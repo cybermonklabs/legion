@@ -266,13 +266,8 @@ func (b *bridge) forget(ds []delivery) {
 // framesHold is whether a frame Claude Code may still hold in its queue keeps every later frame
 // from being written: one whose step ended while it waited there unstarted, until its final state
 // or evidence, and one undecided with no final state. A Claude Code that reports no lifecycle
-// state gives no final state, so its undecided frame holds them until evidence decides it. So does
-// a line held undecided because Claude Code read its uuid and skips it if it comes again
-// (seenHeld): nothing decides it before the next start.
+// state gives no final state, so its undecided frame holds them until evidence decides it.
 func (b *bridge) framesHold() bool {
-	if len(b.seenHeld) > 0 {
-		return true
-	}
 	for _, h := range b.handed {
 		if h.stepEnded && !h.final && (h.waiting || h.undecided) {
 			return true

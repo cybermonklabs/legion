@@ -2128,11 +2128,11 @@ func notTakenOrRefused(t *testing.T, r *rig, inbox, receipts *inboxClient, id st
 	}
 }
 
-// unannouncedRow is the row id the bridge hands the line id, which is no person's Send, over
+// unannouncedRow is the row id the bridge hands the line id, which is not marked rehand_uuid, over
 // again under, which it tells no client of and so logs alone.
 func unannouncedRow(t *testing.T, r *rig, id string) string {
 	t.Helper()
-	prefix := "Envoy delivery " + id + ", which is no person's Send and a line of whose uuid Claude Code dropped for good, goes to Claude Code again under row "
+	prefix := "Envoy delivery " + id + ", whose line is not marked rehand_uuid and a line of whose uuid Claude Code dropped for good, goes to Claude Code again under row "
 	var row string
 	within(t, r, "the row "+id+" goes under again", func() bool {
 		_, rest, ok := strings.Cut(r.log.String(), prefix)
@@ -2140,7 +2140,7 @@ func unannouncedRow(t *testing.T, r *rig, id string) string {
 		return ok
 	})
 	if strings.Contains(r.log.String(), "Envoy delivery "+id+", a line of whose uuid Claude Code has read, goes to Claude Code again under row") {
-		t.Fatalf("the bridge announced a row of %s, which is no person's Send:\n%s", id, r.log)
+		t.Fatalf("the bridge announced a row of %s, whose line is not marked rehand_uuid:\n%s", id, r.log)
 	}
 	return row
 }
@@ -2229,63 +2229,50 @@ func TestARestartTakesAnAgentsMessageByTheRowItWentUnder(t *testing.T) {
 	}
 }
 
-// A claude-envoy 7.3.0 line that names no message, a hook dropped from Claude Code's queue for
-// good, comes again from its relay. Whether it goes to Claude Code again under a row id no client
-// is told of turns on whether it is a person's Send:
-//   - a card whose envelope names a Dispatch message is held, its client knowing no row id of the
-//     bridge's own, and the 7.3.0 Send G behind it waits: a person's Send's card and an agent's
-//     Dispatch message's read alike, and so does a card past its bound, whose Dispatch event is one
-//     line of JSON;
-//   - a card whose envelope cannot be read is held the same way, since it may be one;
-//   - a phase reminder, which has no envelope, a relay's notice, a gap notice, and a card whose
-//     envelope carries no Dispatch event, an agent's message, run once under the new row id,
-//     answered taken, and then G runs.
-//
-// Each line ends in the cancel script the fake plays. A bridge that hands every line naming no
-// message over again re-hands the Dispatch cards and the unreadable one; one that holds every
-// card holds the notices and the agent's card; one that holds a line with no envelope holds the
-// reminder; one that reads no Envoy notice but the relay's holds the gap notice.
-func TestALegacyLineIsHandedOverAgainOnlyWhereItIsNoPersonsSend(t *testing.T) {
+// A line of a claude-envoy that marks no line rehand_uuid, 7.3.0 or 9.0.x, comes again from its
+// relay after a hook dropped it from Claude Code's queue for good. Such a client acknowledges no
+// rehand line and links no row by a line's uuid, so whatever the line is, it goes to Claude Code
+// again under a row id no client is told of, runs once under it, answered taken, and then the
+// 7.3.0 Send G behind it runs. That holds for a person's Send's line ({id, content, blocks,
+// message}, 9.0.x's here with a picture) or card, an agent's Dispatch message, a card past its
+// bound, whose Dispatch event is one line of JSON, a card whose envelope cannot be read, a phase
+// reminder, a relay's or a gap notice, and an agent's Envoy card. Each line ends in the cancel
+// script the fake plays. A head that holds a line of a person's Send until the next start leaves G
+// waiting behind it; one that announces the row waits for an ack that never comes.
+func TestAnOlderPluginsLineAHookDroppedGoesAgainUnderARowNoClientIsToldOf(t *testing.T) {
 	const body = "cancelscript once,queued,started,init,removed:dropped_by_hook,completed,assistant,result:other:1"
 	const agentEvent, agentDispatchEvent, oneLineEvent = "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a", "6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b", "5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c"
 	const header = "envoy:\n  to: you (1d6eaf7b-09d2-4233-9e1b-a37d723b6995)\n"
+	picture := []map[string]any{{"type": "text", "text": body}, {"type": "image", "source": map[string]any{"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="}}}
 	for _, row := range []struct {
-		name, id, content string
-		rehands           bool
+		name, id string
+		line     map[string]any
 	}{
-		{name: "a card of a person's Send", id: releasedCardEvent, content: releasedCard(releasedCardEvent, releasedCardMessage, body)},
+		{name: "a 7.3.0 line of a person's Send", id: "dispatch-f", line: releasedSendLine("dispatch-f", body)},
+		{name: "a 9.0.x line of a person's Send with a picture", id: "dispatch-f", line: map[string]any{"id": "dispatch-f", "message": "dispatch-f", "content": body, "blocks": picture}},
+		{name: "a card of a person's Send", id: releasedCardEvent, line: releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, body))},
 		{name: "a card of an agent's Dispatch message", id: agentDispatchEvent,
-			content: header + "  from: dispatch\n  at: \"2026-12-14T07:47:17Z\"\n  id: " + agentDispatchEvent + "\n  dispatch:\n    type: message.created\n    actor:\n      kind: session\n      id: 0b0b0b0b-0b0b-4b0b-8b0b-0b0b0b0b0b0b\n    payload:\n      id: " + releasedCardMessage + "\n      body: " + body},
+			line: releasedCardLine(agentDispatchEvent, header+"  from: dispatch\n  at: \"2026-12-14T07:47:17Z\"\n  id: "+agentDispatchEvent+"\n  dispatch:\n    type: message.created\n    actor:\n      kind: session\n      id: 0b0b0b0b-0b0b-4b0b-8b0b-0b0b0b0b0b0b\n    payload:\n      id: "+releasedCardMessage+"\n      body: "+body)},
 		{name: "a card past its bound", id: oneLineEvent,
-			content: header + "  from: dispatch\n  at: \"2026-12-14T07:47:17Z\"\n  id: " + oneLineEvent + "\n  dispatch: \"{\\\"type\\\":\\\"message.created\\\",\\\"payload\\\":{\\\"id\\\":\\\"" + releasedCardMessage + "\\\"}}\"\n      body: " + body},
-		{name: "a card whose envelope cannot be read", id: "unreadable", content: "envoy:\n  this header cannot be read\n      body: " + body},
-		{name: "a phase reminder", id: "reminder", content: body, rehands: true},
-		{name: "a relay's notice", id: "notice", content: noticeHeader + "e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0\n  summary: a frame\n      body: " + body, rehands: true},
-		{name: "a gap notice", id: "gap", content: "envoy:\n  notice: messages may be missing\n  detail: a retention gap\n      body: " + body, rehands: true},
-		{name: "a card of an agent's message", id: agentEvent, rehands: true,
-			content: header + "  from: peer (8c8c8c8c-8c8c-4c8c-8c8c-8c8c8c8c8c8c)\n  at: \"2026-12-14T07:47:17Z\"\n  id: " + agentEvent + "\n  expects_reply: optional\n  message:\n      body: " + body},
+			line: releasedCardLine(oneLineEvent, header+"  from: dispatch\n  at: \"2026-12-14T07:47:17Z\"\n  id: "+oneLineEvent+"\n  dispatch: \"{\\\"type\\\":\\\"message.created\\\",\\\"payload\\\":{\\\"id\\\":\\\""+releasedCardMessage+"\\\"}}\"\n      body: "+body)},
+		{name: "a card whose envelope cannot be read", id: "unreadable", line: releasedCardLine("unreadable", "envoy:\n  this header cannot be read\n      body: "+body)},
+		{name: "a phase reminder", id: "reminder", line: releasedCardLine("reminder", body)},
+		{name: "a relay's notice", id: "notice", line: releasedCardLine("notice", noticeHeader+"e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0\n  summary: a frame\n      body: "+body)},
+		{name: "a gap notice", id: "gap", line: releasedCardLine("gap", "envoy:\n  notice: messages may be missing\n  detail: a retention gap\n      body: "+body)},
+		{name: "a card of an agent's message", id: agentEvent,
+			line: releasedCardLine(agentEvent, header+"  from: peer (8c8c8c8c-8c8c-4c8c-8c8c-8c8c8c8c8c8c)\n  at: \"2026-12-14T07:47:17Z\"\n  id: "+agentEvent+"\n  expects_reply: optional\n  message:\n      body: "+body)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			held := &fakeHeld{withdrawal: func(string, string) WithdrawalRead { return WithdrawalRead{} }}
 			r := cancelRig(t, &stopClock{}, func(cfg *Config) { cfg.Held = held })
 			inbox := r.dialInbox()
-			inbox.writeLine(releasedCardLine(row.id, row.content))
+			inbox.writeLine(row.line)
 			if got := inbox.lineFor("the answer of " + row.id); got.ID != row.id || got.OK {
 				t.Fatalf("%s got %+v, want not taken; the bridge logged:\n%s", row.id, got, r.log)
 			}
-			inbox.writeLine(releasedCardLine(row.id, row.content))
-			g := r.dialInbox()
-			if !row.rehands {
-				within(t, r, row.id+" to be held", func() bool {
-					return strings.Contains(r.log.String(), "Envoy delivery "+row.id+" is held undecided: Claude Code dropped a line of its uuid")
-				})
-				g.writeLine(releasedSendLine("dispatch-g", "say G must wait"))
-				if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return userWritesIn(r.recorded()) > 1 }) {
-					t.Fatalf("the bridge wrote Claude Code more than the first line of %s:\n%s", row.id, claudeRead(r.recorded()))
-				}
-				return
-			}
+			inbox.writeLine(row.line)
 			again := unannouncedRow(t, r, row.id)
+			g := r.dialInbox()
 			g.writeLine(releasedSendLine("dispatch-g", "say G ran"))
 			if got := inbox.lineFor("the answer of " + row.id); got.ID != row.id || !got.OK {
 				t.Fatalf("%s got %+v, want taken once it ran under row %s; the bridge logged:\n%s", row.id, got, again, r.log)
@@ -2299,48 +2286,82 @@ func TestALegacyLineIsHandedOverAgainOnlyWhereItIsNoPersonsSend(t *testing.T) {
 	}
 }
 
-// A person's Send F of a claude-envoy that does not mark its line rehand_uuid, which Claude Code
-// dropped unrun at the cancel of a stop that did not take: that client knows no row id of the
-// bridge's own, and Claude Code skips F's own uuid, so F is held undecided, its line answered
-// undecided and reported held as the undecided input, and nothing more of it goes to Claude Code.
-// The queue behind F waits until the next start, as behind any undecided input: G, which the stop
-// gave back, and N, which comes after it, are each saved behind F and answered undecided, and
-// neither is written. The next start, whose Claude Code has read no uuid, decides F. A head that
-// hands F over again under its own uuid leaves F unanswered behind its echo; one that hands it over
-// under a new uuid writes F's words a second time, under a row its client cannot map; one that lets
-// the queue go on writes G.
-func TestAFrameGivenBackOfAPluginThatTakesNoRowIsHeldUndecided(t *testing.T) {
-	files, clock, held := &journalFiles{}, &stopClock{}, &fakeHeld{}
-	r := cancelRig(t, clock, func(cfg *Config) { cfg.journalFile, cfg.Held = files.open, held })
+// A line of a claude-envoy that marks no line rehand_uuid, a hook dropped, goes to Claude Code
+// again under a row id no client is told of, Claude Code writes its row under that id, and the
+// bridge crashes before it reads anything that takes it: the journal's handover record names the
+// row, so the restart finds it and takes the line's attempt by it, answers the line, offered
+// again, taken, and hands nothing over a third time. A bridge whose restart reads the transcript
+// for the line's own uuid finds no row of it and hands it over again.
+func TestARestartTakesAnOlderPluginsLineByTheRowItWentUnder(t *testing.T) {
+	const script = "cancelscript once:queued;started;init:self;row;gate:line-again,queued,started,init,removed:dropped_by_hook,completed,assistant,result:other:1"
+	for _, row := range []struct {
+		name, id string
+		line     func(content string) map[string]any
+	}{
+		{name: "a 7.3.0 line of a person's Send", id: "dispatch-f", line: func(content string) map[string]any { return releasedSendLine("dispatch-f", content) }},
+		{name: "a card of a person's Send", id: releasedCardEvent, line: func(content string) map[string]any {
+			return releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, content))
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			files := &journalFiles{}
+			held := &fakeHeld{withdrawal: func(string, string) WithdrawalRead { return WithdrawalRead{} }}
+			r := cancelRig(t, &stopClock{}, func(cfg *Config) { cfg.journalFile, cfg.Held = files.open, held })
+			t.Cleanup(func() { _ = os.WriteFile(filepath.Join(filepath.Dir(r.record), "line-again"), nil, 0o600) })
+			inbox := r.dialInbox()
+			inbox.writeLine(row.line(script))
+			if got := inbox.lineFor("the answer of " + row.id); got.ID != row.id || got.OK {
+				t.Fatalf("%s got %+v, want not taken; the bridge logged:\n%s", row.id, got, r.log)
+			}
+			inbox.writeLine(row.line(script))
+			again := unannouncedRow(t, r, row.id)
+			within(t, r, "Claude Code to write the line's row under its row id", func() bool { return ownRows(t, rigTranscript(r), again) == 1 })
+			attempt := heldTag(row.id)
+			if r.journalHolds(JournalTake, attempt) != nil {
+				t.Fatalf("the journal holds a take of the line before the crash:\n%+v", r.journal())
+			}
+			restore := restoredFrom(t, r)
+			restarted := r.crashed(files, nil, func(cfg *Config) { restore(cfg); cfg.Held = held })
+			within(t, restarted, "the restart to take the line by its row", func() bool {
+				return strings.Contains(restarted.log.String(), "the restart takes attempt "+attempt+": the restored transcript holds it")
+			})
+			offered := restarted.dialInbox()
+			offered.writeLine(row.line("say the line must not be written"))
+			if got := offered.lineFor("the answer of " + row.id); got.ID != row.id || !got.OK {
+				t.Fatalf("%s offered again got %+v, want taken by its row; the bridge logged:\n%s", row.id, got, restarted.log)
+			}
+			if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return userWritesIn(restarted.recorded()) != 0 }) {
+				t.Fatalf("the restart handed a frame over again, though the line ran under its row:\n%s", claudeRead(restarted.recorded()))
+			}
+		})
+	}
+}
+
+// A person's Send F of a claude-envoy that takes receipts but does not mark its line rehand_uuid,
+// which Claude Code dropped unrun at the cancel of a stop that did not take: Claude Code skips F's
+// own uuid, and that client acknowledges no rehand line, so F goes to Claude Code again under a row
+// id of the bridge's own with no announcement and runs once under it, answered taken; then G, which
+// the stop gave back, and N, which comes after it, run in that order. A head that holds F undecided
+// until the next start leaves G and N waiting behind it; one that announces F's row waits for an
+// ack that never comes.
+func TestAFrameGivenBackOfAPluginThatTakesNoRowGoesAgainUnderARowNoClientIsToldOf(t *testing.T) {
+	clock := &stopClock{}
+	r := cancelRig(t, clock, nil)
 	dropped := droppedAtCancel[0]
 	_, turn, fc := queueBehindOwnTurn(t, r, marked("f", cancelF, dropped.script))
 	g := r.dialInbox()
-	g.writeLine(marked("g", cancelG, "say G must wait"))
+	g.writeLine(marked("g", cancelG, "say G ran"))
 	r.logged("Envoy delivery g waits for the next step")
+	receipts := r.receiptsReading("receipts")
 	stopGivesBack(t, r, clock, turn, dropped.after)
-	if got := fc.lineFor("F's answer"); got.ID != "f" || got.OK || got.Code != codeUndecided {
-		t.Fatalf("F got %+v, want undecided; the bridge logged:\n%s", got, r.log)
-	}
-	if got := g.lineFor("G's answer"); got.ID != "g" || got.OK || got.Code != codeUndecided {
-		t.Fatalf("G got %+v, want undecided behind F; the bridge logged:\n%s", got, r.log)
-	}
+	fRow := unannouncedRow(t, r, "f")
+	takenUnder(t, r, fc, receipts, "f", fRow)
+	r.takenOnceSynced(g, "g")
 	n := r.dialInbox()
-	n.writeLine(marked("n", cancelN, "say N must wait"))
-	if got := n.lineFor("N's answer"); got.ID != "n" || got.OK || got.Code != codeUndecided {
-		t.Fatalf("N got %+v, want undecided behind F; the bridge logged:\n%s", got, r.log)
-	}
-	if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return r.writes(cancelG)+r.writes(cancelN) != 0 }) {
-		t.Fatalf("the bridge wrote a frame queued behind F, which it holds undecided:\n%s", claudeRead(r.recorded()))
-	}
-	if n := strings.Count(claudeRead(r.recorded()), "line:F-queued"); n != 1 {
-		t.Fatalf("Claude Code read F's words %d times, want once:\n%s", n, claudeRead(r.recorded()))
-	}
-	if calls := held.taken(); !slices.ContainsFunc(calls, func(c heldCall) bool {
-		return c.reason == HeldUndecidedInput && (c.method == "Message" && c.message == "dispatch-f" || c.method == "Attempt")
-	}) {
-		t.Fatalf("F's hold is not reported as the undecided input:\n%s", heldCallsString(calls))
-	}
-	decided(t, r.crashed(files, nil, restoredFrom(t, r)), cancelF)
+	n.writeLine(marked("n", cancelN, sendScript))
+	r.takenOnceSynced(n, "n")
+	writtenInOrder(t, r, cancelF, fRow, cancelG, cancelN)
+	ranOnceUnder(t, r, cancelF, fRow)
 }
 
 // The plugin does not acknowledge the rehand line of F, a frame given back: once the bound the

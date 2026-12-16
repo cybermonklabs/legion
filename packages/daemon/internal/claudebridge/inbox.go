@@ -563,41 +563,6 @@ func cardWords(id, content string) (message, body string, at time.Time, ok bool)
 	return message, body, at, true
 }
 
-// legacyNotPersonsSend is whether content, a line of claude-envoy 7.3.0 of wire id id that names
-// no message, is no person's Send. Every route Dispatch delivers a person's message by gives its
-// frame source dispatch (in packages/envoy, internal/dispatch/envoy/client.go:1142,
-// internal/dispatch/api/message_queue_publish.go:152 and internal/dispatch/outbox/publisher.go:1935),
-// a source the listener refuses from anyone else (cmd/listener/api.go:1120-1136, 1623-1652). 7.3.0
-// renders each such frame as a card that opens with envoy: and holds the two-space dispatch block
-// (envoy-client/src/delivery.ts:1437, 1642-1651, 1757-1760 at claude-envoy-v7.3.0), and hands it
-// to the bridge unchanged (claude-envoy/src/envoy-channel-server.ts:1192, legion-inbox.ts:153-165).
-// So a line that does not open with envoy: (a phase reminder, the recreated-workspace notice,
-// Dispatch's follower sentences) is none, nor is an Envoy notice, whose first field is its notice
-// (a relay's, a gap or an outage notice: envoyNoticeText), nor a card whose header reads as
-// legacyCardMessage reads it, through the envelope's id, and that holds no dispatch block (an
-// agent's Envoy message). Three kinds of line are held though they may be none: an agent's
-// Dispatch message, whose card holds the dispatch block and reads as a person's
-// (legacyCardMessage); a card past its bound, whose dispatch block is one line of JSON; and a card
-// whose envelope cannot be read. Each stalls only a 7.3.0 client's queue, until the next start,
-// whose Claude Code has read no uuid.
-func legacyNotPersonsSend(id, content string) bool {
-	rest, ok := strings.CutPrefix(content, "envoy:\n")
-	if !ok || strings.HasPrefix(rest, "  notice: ") {
-		return true
-	}
-	card := cardLines{rest: rest}
-	envelope, ok := card.fields("  ", legacyEnvelope[:4], "id")
-	if !ok || envelope != id && envelope != `"`+id+`"` {
-		return false
-	}
-	for line, more := card.next(); more; line, more = card.next() {
-		if strings.HasPrefix(line, "  dispatch:") {
-			return false
-		}
-	}
-	return true
-}
-
 // toonString is the string a TOON value on one line is: the value as written, or, where it is
 // quoted, what its escapes stand for.
 func toonString(value string) (string, bool) {

@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // otherUUID is an input of Claude Code's that no delivery of a test names: a result that lists it
@@ -442,11 +441,11 @@ func TestEachKindOfTakeEvidenceAnswersTaken(t *testing.T) {
 // A2: a result that names the delivery with num_turns 0 and a prompt_check error is answered not
 // taken at once, with no read of the transcript to wait for. Claude Code never runs such a frame
 // again in the process (0 of 24 repeats, dispatch://LINUX-2471/artifact/real-claude-code-never-runs-a-frame-after-a-prompt-check-result-or-a-hook-drop),
-// so the line left its queue for good (lastingDrops): Envoy's redelivery of a person's Send marked
-// rehand_uuid goes to Claude Code under a row id of the bridge's own, announced and acknowledged
-// first, and runs once under it, then N; an older plugin's redelivery is held undecided, N waiting
-// behind it (leftForGood). A head that writes the redelivery again under its own uuid writes a
-// line Claude Code skips; one that holds a marked redelivery undecided leaves it unrun.
+// so the line left its queue for good (lastingDrops): Envoy's redelivery goes to Claude Code under
+// a row id of the bridge's own and runs once under it, then N (leftForGood). A head that writes the
+// redelivery again under its own uuid writes a line Claude Code skips; one that holds a marked
+// redelivery undecided leaves it unrun; one that holds an older plugin's redelivery until the next
+// start leaves N waiting.
 func TestAPromptCheckResultAnswersNotTakenAndTheRedeliveryRunsUnderARowOfItsOwn(t *testing.T) {
 	leftForGood(t, "script queued,started,init,result:self:0:pc,cancelled", droppedAtPromptCheck)
 }
@@ -455,8 +454,8 @@ func TestAPromptCheckResultAnswersNotTakenAndTheRedeliveryRunsUnderARowOfItsOwn(
 // it (queue-operation remove, dropped_by_hook), so the Send is answered not taken. Claude Code
 // never runs a frame dropped so again in the process (0 of 12 repeats, the artifact above), so
 // Envoy's redelivery goes as leftForGood says. A head that writes the redelivery again under the
-// Send's own uuid writes a line Claude Code skips; one that holds a marked redelivery undecided
-// leaves it unrun.
+// Send's own uuid writes a line Claude Code skips; one that holds a redelivery undecided leaves it
+// unrun.
 func TestARedeliveryOfALineAHookDroppedRunsUnderARowOfItsOwn(t *testing.T) {
 	leftForGood(t, "script queued,started,init,removed:dropped_by_hook,completed,assistant,result:other:1", droppedByHook)
 }
@@ -500,14 +499,11 @@ func TestASuccessWithNoTurnAndNoHooksBlockDecidesNothing(t *testing.T) {
 // leftForGood has a person's Send's line read by Claude Code and, as script plays it, leave Claude
 // Code's queue for good with no run, so the line is answered not taken (at once, or undecided and
 // then refused on the receipts connection, either naming drop, the lasting drop), and Envoy
-// redelivers it:
-//   - marked rehand_uuid: the redelivery goes to Claude Code under a row id of the bridge's own,
-//     which the bridge announces on the receipts connection and writes nothing under until the
-//     plugin acknowledges it; it runs once, under that id, answered taken naming it, and then N,
-//     the Send after it, runs;
-//   - an older plugin's line: the client knows no row id of the bridge's own, so the redelivery is
-//     held undecided, answered so, nothing more of it goes to Claude Code, and N waits behind it,
-//     answered undecided too, until the next start.
+// redelivers it. The redelivery goes to Claude Code under a row id of the bridge's own, runs once
+// under it, answered taken naming it, and then N, the Send after it, runs:
+//   - marked rehand_uuid: the bridge announces the row on the receipts connection and writes
+//     nothing under it until the plugin acknowledges it;
+//   - an older plugin's line: with no announcement, since such a client acknowledges none.
 func leftForGood(t *testing.T, script, drop string) {
 	t.Helper()
 	for _, row := range []struct {
@@ -543,22 +539,13 @@ func leftForGood(t *testing.T, script, drop string) {
 				t.Fatalf("the Send got %+v, want not taken, or undecided and then its refused line; the bridge logged:\n%s", got, r.log)
 			}
 			n := r.dialInbox()
-			if !row.mark {
-				inbox.writeLine(line("send", dispatchUUID, "say the redelivery must not be written"))
-				if got := inbox.lineFor("the redelivery's answer"); got.ID != "send" || got.OK || got.Code != codeUndecided {
-					t.Fatalf("the redelivery got %+v, want undecided; the bridge logged:\n%s", got, r.log)
-				}
-				n.writeLine(line("n", cancelN, sendScript))
-				if got := n.lineFor("N's answer"); got.ID != "n" || got.OK || got.Code != codeUndecided {
-					t.Fatalf("N got %+v, want undecided behind the redelivery; the bridge logged:\n%s", got, r.log)
-				}
-				if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return userWritesIn(r.recorded()) > 1 }) {
-					t.Fatalf("the bridge wrote Claude Code more than the Send's first line:\n%s", claudeRead(r.recorded()))
-				}
-				return
-			}
 			inbox.writeLine(line("send", dispatchUUID, "say the redelivery runs"))
-			sendRow := handedAgain(t, r, receipts, "send", dispatchUUID)
+			var sendRow string
+			if row.mark {
+				sendRow = handedAgain(t, r, receipts, "send", dispatchUUID)
+			} else {
+				sendRow = unannouncedRow(t, r, "send")
+			}
 			takenUnder(t, r, inbox, receipts, "send", sendRow)
 			n.writeLine(line("n", cancelN, sendScript))
 			r.takenOnceSynced(n, "n")

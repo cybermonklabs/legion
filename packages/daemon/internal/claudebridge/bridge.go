@@ -144,9 +144,10 @@ type delivery struct {
 	// mark is the line's rehand_uuid mark (InboxDelivery.RehandUUID). Claude Code skips a line
 	// whose uuid it has read, so a delivery whose uuid the bridge wrote to this Claude Code already
 	// (seen), as a frame given back after a stop's cancel or Envoy's redelivery of a line answered
-	// not taken, goes to it again only under row, a row id of the bridge's own, once the line's
-	// client acknowledges that row (announceRehand), and without the mark is held undecided
-	// instead. row is also the row id a replay writes again (replay), and "" for every other line.
+	// not taken, goes to it again only under row, a row id of the bridge's own: with the mark once
+	// the line's client acknowledges that row, and without it with no announcement
+	// (announceRehand). row is also the row id a replay writes again (replay), and "" for every
+	// other line.
 	mark bool
 	row  string
 }
@@ -463,15 +464,12 @@ type bridge struct {
 	// Claude Code reports, in an echo, a lifecycle row, an init, a result or the transcript, is read
 	// as its attempt's (lineUUID), and a take of the attempt names its row (underRow). The
 	// journal's handover records give both, after a restart too (indexJournal). rehanding is the
-	// announcement of the seen frame at the queue's head, until it is handed over. seenHeld is each
-	// seen line held undecided for want of the rehand_uuid mark, which the queue waits behind until
-	// the next start (framesHold).
+	// announcement of the seen frame at the queue's head, until it is handed over.
 	wrote       map[string]struct{}
 	left        map[string]dropSigns
 	rowAttempts map[string]string
 	rowUUIDs    map[JournalAttempt]string
 	rehanding   *rehandWait
-	seenHeld    []delivery
 	// hookBlocked is whether a UserPromptSubmit hook's block notice of a prompt not kept came since
 	// Claude Code's last result: the next result, a success naming one input alone with no turn,
 	// is that input's block at its turn's start (resultInputs.blocked).
