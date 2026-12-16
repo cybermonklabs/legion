@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -512,7 +514,7 @@ func TestAStuckWakeStrandsTheReleasedClaimItWasForAndNotAnotherClaimOfItsRole(t 
 	own := mustClaimToken(t, issue.Key, claim.RoleImplementer)
 	second := secondAgentToken(t, issue.Key, claim.RoleImplementer)
 	// The plan rows are written as TestAReleaseArmsABackstopForTheWorkerOfEachRunningStep writes
-	// them: both tasks given waiting and moved to their implementer's steps, each step's open run
+	// them, so the record reads both tasks already at their implementer's steps, each step's open run
 	// started under its agent's claim.
 	v := record.PlanVersion{Issue: issue.Key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 		GivenBy: mustClaimToken(t, issue.Key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
@@ -523,7 +525,7 @@ func TestAStuckWakeStrandsTheReleasedClaimItWasForAndNotAnotherClaimOfItsRole(t 
 		agent claim.Agent
 	}{{"a", claim.Agent(claim.RoleImplementer)}, {"b", claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber)}} {
 		tasks = append(tasks, record.PlanTask{Issue: issue.Key, Generation: 1, Task: planned.task, PlanVersion: 1, BlockText: "Do " + planned.task + ".",
-			State: record.TaskWaiting})
+			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
 		steps = append(steps,
 			record.PlanStep{Issue: issue.Key, Generation: 1, Task: planned.task, Position: 1, Role: "implementer", Type: "implementation",
 				Agent: planned.agent},
@@ -543,14 +545,8 @@ func TestAStuckWakeStrandsTheReleasedClaimItWasForAndNotAnotherClaimOfItsRole(t 
 		if err := records.DeletePlan(ctx, tx, issue.Key, issue.Generation); err != nil {
 			return err
 		}
-		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+		if err := recordtest.PutPlan(ctx, tx, records, v, tasks, steps); err != nil {
 			return err
-		}
-		for _, task := range []string{"a", "b"} {
-			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, issue.Key, issue.Generation, task),
-				record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
-				return err
-			}
 		}
 		stored, err := records.Plan(ctx, tx, issue.Key, issue.Generation)
 		if err != nil {

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -58,7 +59,8 @@ func TestAHeldTaskOfAPlanOfTwoIsSentTheTextOfThePlanTaskItsStartNamed(t *testing
 		GivenBy: mustClaimToken(t, issue.Key, claim.RoleArchitect), GivenAt: clock.UTC()}
 	tasks := []record.PlanTask{
 		{Issue: issue.Key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: aText, Needs: []string{"b"}, State: record.TaskWaiting},
-		{Issue: issue.Key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: bNow, State: record.TaskWaiting},
+		{Issue: issue.Key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: bNow, State: record.TaskRunning,
+			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
 	}
 	steps := []record.PlanStep{
 		{Issue: issue.Key, Generation: 1, Task: "a", Position: 1, Role: "reviewer", Type: "review", Agent: "reviewer"},
@@ -67,11 +69,7 @@ func TestAHeldTaskOfAPlanOfTwoIsSentTheTextOfThePlanTaskItsStartNamed(t *testing
 	start := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer, Claim: token, Task: held, PlanTask: "b",
 		Generation: issue.Generation, Phase: issue.Phase, Entry: entry}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
-			return err
-		}
-		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, issue.Key, issue.Generation, "b"),
-			record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+		if err := recordtest.PutPlan(ctx, tx, records, version, tasks, steps); err != nil {
 			return err
 		}
 		// b's implementer's step runs: the run the seed opened on the default plan ends, as a start

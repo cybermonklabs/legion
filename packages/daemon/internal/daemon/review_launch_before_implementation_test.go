@@ -17,6 +17,7 @@ import (
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -224,21 +225,19 @@ func TestAReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) 
 					return err
 				}
 				// A version gives every task of the plan, so the version that changes the role gives
-				// the stored task again, whose row keeps where it stands.
+				// the stored task again, standing where its stop left it.
 				stored, err := records.Plan(ctx, tx, key, 1)
 				if err != nil {
 					return err
 				}
-				var tasks []record.PlanTask
 				var steps []record.PlanStep
-				for _, task := range stored.Tasks {
-					tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: task.Task, PlanVersion: 1, BlockText: task.BlockText,
-						Needs: task.Needs, Merges: task.Merges, StepsByDefault: task.StepsByDefault, State: record.TaskWaiting})
+				for i, task := range stored.Tasks {
+					stored.Tasks[i].PlanVersion = 1
 					steps = append(steps, stored.Steps[task.Task]...)
 				}
 				version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, Source: record.PlanSourceOwner,
 					ArtifactID: "plan-artifact", GivenBy: mustClaimToken(t, key, claim.RoleArchitect), GivenAt: time.Now()}
-				if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+				if err := recordtest.PutPlan(ctx, tx, records, version, stored.Tasks, steps); err != nil {
 					return err
 				}
 				if err := records.PutPlanRoles(ctx, tx, key, 1, 1, []record.PlanRole{{Issue: key, Generation: 1, PlanVersion: 1,
