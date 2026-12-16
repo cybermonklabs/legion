@@ -50,16 +50,18 @@
  * `visible-b-after-resize` hides A and puts B 100 px below the pane, where Chromium paints it out
  * of view, and 200 ms later the driver makes the window 300 px taller, which brings B into view
  * with no scroll: a missing observation whose record names the reader's resize and its time, and
- * no scroll. It writes no scroll, since a scroll the page did not write would be the reader's.
- * `visible-b-after-anchoring` holds the reopened thread's reply unread, so the page keeps that
- * reply where the open put it, and holds the open with a stand-in for content still to draw. Room
- * put after the root's turn, which the page scrolls past to keep the reply, leaves B painted out
- * of view above the pane. Once the press has let the column go, it inserts a block above the
- * view, which the browser's scroll anchoring scrolls past, then removes that block and the room,
- * which anchoring scrolls back past, bringing B into view, and takes the stand-in away: a missing
- * observation whose record names no reader's scroll, since a scroll the browser makes because of
- * the page is the page's. It writes no scroll, and records every write of the column's scroll by
- * a script.
+ * no scroll, the reader's or an ambiguous one. It writes no scroll, since a scroll the page did
+ * not write would be the reader's.
+ * `visible-b-after-anchoring` reopens a root that parts A from B with a gap and follows B with
+ * room, and holds the thread's reply unread, so the page's opening scroll brings that reply into
+ * view below the root and leaves B painted out of view above the pane. It keeps the root out of
+ * the browser's choice of an anchor and holds the open with a stand-in for content still to draw.
+ * Once the press has let the column go, it inserts a block below B, above the view, which the
+ * browser's scroll anchoring scrolls past, then removes that block and the room down to a
+ * paragraph in view, which anchoring scrolls back past, bringing B into view, and takes the
+ * stand-in away: a missing observation whose record names no reader's scroll and no ambiguous
+ * one, since a scroll the browser makes because of the page is the page's. It writes no scroll,
+ * and records every write of the column's scroll by a script.
  * `visible-b-after-fade` puts B in the pane at opacity 0 and fades it in 250 ms later: Chromium
  * times no paint made at opacity 0, and times B's first paint once the fade has made it visible,
  * so the open ends at that paint.
@@ -145,6 +147,8 @@ const MOVED: Partial<Record<Sequence, "b" | "picture">> = {
 const PICTURE_URL = "https://forced-picture.test/loop.png";
 /** The words that open B. */
 const B_MARKER = "Paragraph B is the later holder.";
+/** The words that open each paragraph of the room below B in the anchoring sequence's root. */
+const ROOM_MARKER = "Room paragraph";
 
 const PROJECT = "FORCED";
 const ARM_DELAY_MS = 200;
@@ -248,12 +252,14 @@ function instrument({
   inViewSource,
   laterAttribute,
   moved,
+  roomMarker,
   sequence,
 }: {
   bMarker: string;
   inViewSource: string;
   laterAttribute: string;
   moved: "b" | "picture" | null;
+  roomMarker: string;
   sequence: Sequence;
 }): void {
   const inView = new Function(`return (${inViewSource});`)() as (element: Element) => boolean;
@@ -486,13 +492,12 @@ function instrument({
     state.moving = b;
     const places = placesOf(a, null, scroller);
     state.places = places;
-    // Room below, kept, so no scroll is clamped back, and no scroll anchoring of the browser's
-    // own moves the pane when A goes.
-    scroller.style.paddingBottom = "300vh";
+    // No scroll anchoring of the browser's own moves the pane when the force moves A and B.
     scroller.style.overflowAnchor = "none";
     // B's margins stay inside the body, so the body stands in the pane with A gone as with A there.
     body.style.display = "flow-root";
-    // What follows B stays below the pane wherever the pane stands at B.
+    // What follows B stays below the pane wherever the pane stands at B, and leaves the column room
+    // to scroll that far.
     b.style.marginBottom = "1500px";
     if (sequence === "visible-b-after-resize") {
       // Hidden, A shows nothing, and the force writes no scroll: any scroll of the column the page
@@ -514,6 +519,10 @@ function instrument({
       note("b-prepared", { height: scroller.clientHeight, places: places() });
       return;
     }
+    // Room below, kept, so no scroll is clamped back. A box is never shorter than its own padding,
+    // so this makes the column 300vh tall, its foot below the window's: the resize sequence, whose
+    // column must end at the window's foot to grow with it, writes no scroll and so needs no room.
+    scroller.style.paddingBottom = "300vh";
     if (fade) {
       // B starts transparent with no transition, so it paints nothing before it fades in.
       const style = document.createElement("style");
@@ -578,36 +587,25 @@ function instrument({
     state.moving = b;
     const places = placesOf(a, null, scroller);
     state.places = places;
-    const block = (height: number) => {
-      const made = document.createElement("div");
-      made.style.height = `${height}px`;
-      return made;
-    };
     const turn = b.closest<HTMLElement>("[data-inbox-thread-turn]");
     if (turn === null) {
       note("no-turn");
       return;
     }
-    // The room goes after the root's turn at the level where the reply follows it, so each box the
-    // room lies in shows, after the room, something the browser can anchor to.
-    let after: Element = turn;
+    // The root's turn, at the level where the reply follows it, left out of the browser's choice
+    // of an anchor: the anchor is then the reply, which the page's opening scroll left in view
+    // below the root's room, so whatever goes into or out of the root above it moves the column.
+    let root: HTMLElement = turn;
     while (
-      after.nextElementSibling === null &&
-      after.parentElement !== null &&
-      !after.parentElement.matches("[data-inbox-thread]")
+      root.nextElementSibling === null &&
+      root.parentElement !== null &&
+      !root.parentElement.matches("[data-inbox-thread]")
     ) {
-      after = after.parentElement;
+      root = root.parentElement;
     }
+    root.style.overflowAnchor = "none";
     const box = scroller.getBoundingClientRect();
     const top = box.top + scroller.clientTop;
-    // Taken away later, the room brings B back to where it stands now; until then the page, which
-    // keeps the reply below it, leaves B 1000 px above the pane. Left out of the browser's choice
-    // of an anchor, the room makes the anchor what follows it in view.
-    const room = block(Math.max(0, b.getBoundingClientRect().bottom - top) + 1000);
-    room.style.overflowAnchor = "none";
-    // A stays far above the pane wherever B comes back to.
-    b.style.marginTop = "2000px";
-    after.after(room);
     // While it is in view the open is not complete; fixed, it moves nothing, and the browser never
     // takes it for an anchor.
     const later = document.createElement("div");
@@ -620,9 +618,10 @@ function instrument({
       note("b-prepared", { places: places() });
       letTheColumnGo(scroller);
       afterPaint(() => {
-        const inserted = block(300);
+        const inserted = document.createElement("div");
+        inserted.style.height = "300px";
         const scrollBefore = scroller.scrollTop;
-        room.before(inserted);
+        b.after(inserted);
         note("inserted", {
           height: inserted.offsetHeight,
           overflowAnchor: getComputedStyle(scroller).overflowAnchor,
@@ -630,13 +629,23 @@ function instrument({
         });
         afterPaint(() => {
           note("anchored", { places: places() });
+          // The room from B down to its first paragraph that stands far enough into the pane that
+          // B, which comes down to that paragraph, shows whole.
+          const rooms = [...body.querySelectorAll("p")].filter(
+            (paragraph) => paragraph.textContent?.includes(roomMarker) === true
+          );
+          const reach = b.getBoundingClientRect().height + 40;
+          const kept = rooms.findIndex(
+            (paragraph) => paragraph.getBoundingClientRect().top - top >= reach
+          );
+          const taken = kept === -1 ? rooms : rooms.slice(0, kept);
           const scrollBefore = scroller.scrollTop;
-          const height = inserted.offsetHeight + room.offsetHeight;
+          const bTop = b.getBoundingClientRect().top - top;
           inserted.remove();
-          room.remove();
-          note("removed", { height, scrollBefore });
+          for (const paragraph of taken) paragraph.remove();
+          note("removed", { bTop, rooms: rooms.length, scrollBefore, taken: taken.length });
           afterPaint(() => {
-            note("b-shown", { places: places() });
+            note("b-shown", { bTop: b.getBoundingClientRect().top - top, places: places() });
             later.remove();
             note("released");
           });
@@ -776,18 +785,27 @@ interface ForcedSeed {
 }
 
 /** The Markdown of an unanchored thread's root: for a picture sequence, the picture above its
- *  opening words; for a B sequence, holder A and the later holder B; else the words and list
- *  every other sequence reopens. */
+ *  opening words; for a B sequence, holder A and the later holder B, which the anchoring sequence
+ *  parts with a gap and follows with room, so the root overflows the pane and its first unread
+ *  reply opens scrolled into view below them; else the words and list every other sequence
+ *  reopens. */
 function rootBody(sequence: Sequence, opening: string): string {
   const moved = MOVED[sequence];
   if (moved === "picture") return [`![Loop picture](${PICTURE_URL})`, "", opening].join("\n");
-  if (moved === "b") {
+  const a = `${opening} ${"Holder A keeps its words. ".repeat(6)}`;
+  const b = `${B_MARKER} ${"Holder B keeps its words. ".repeat(6)}`;
+  if (sequence === "visible-b-after-anchoring") {
     return [
-      `${opening} ${"Holder A keeps its words. ".repeat(6)}`,
-      "",
-      `${B_MARKER} ${"Holder B keeps its words. ".repeat(6)}`,
-    ].join("\n");
+      a,
+      ...Array.from({ length: 12 }, (_, index) => `Gap paragraph ${index + 1} keeps A above B.`),
+      b,
+      ...Array.from(
+        { length: 30 },
+        (_, index) => `${ROOM_MARKER} ${index + 1} stands between B and the reply.`
+      ),
+    ].join("\n\n");
   }
+  if (moved === "b") return [a, "", b].join("\n");
   return [
     opening,
     "",
@@ -902,11 +920,13 @@ function outcomeOf(mark: SeenMark | null): "native" | "estimate" | "overBound" |
 
 /** The paths a mark's missed-paint record names: the completion check its last pass stopped at,
  *  the check of each of the open's own entries, the hold its lower bound ends at and whether that
- *  hold kept its part of the view from being shown, the reader's scroll and the reader's resize. */
+ *  hold kept its part of the view from being shown, the reader's scroll, the reader's resize, and
+ *  a scroll of the column the watch could not tell from the browser's anchoring, with its limit. */
 function pathsOf(mark: SeenMark | null): string[] {
   const missed = mark?.context.missed_paint;
   if (typeof missed !== "object" || missed === null) return [];
   const record = missed as {
+    ambiguous_scroll?: { limit?: unknown };
     incomplete?: unknown;
     checks?: Record<string, unknown>;
     lower_bound?: { hold?: unknown; kept_view?: unknown };
@@ -923,6 +943,9 @@ function pathsOf(mark: SeenMark | null): string[] {
         ]),
     ...(record.reader_scroll === undefined ? [] : ["reader-scroll"]),
     ...(record.reader_resize === undefined ? [] : ["reader-resize"]),
+    ...(record.ambiguous_scroll === undefined
+      ? []
+      : [`ambiguous-scroll:${String(record.ambiguous_scroll.limit)}`]),
   ];
 }
 
@@ -1024,6 +1047,12 @@ function forcedProblems(
   } else if (paths.includes("reader-resize")) {
     problems.push("named a reader's resize");
   }
+  if (
+    (sequence === "visible-b-after-resize" || sequence === "visible-b-after-anchoring") &&
+    paths.some((path) => path.startsWith("ambiguous-scroll:"))
+  ) {
+    problems.push("named a scroll of the column it could not tell from the browser's anchoring");
+  }
   if (sequence === "visible-b-after-fade") {
     const faded = placed("b-faded");
     if (
@@ -1068,7 +1097,7 @@ function forcedProblems(
     const removed = noted("removed");
     const shownAt = noted("b-shown")?.at;
     if (!(Number(prepared?.scrollTop) > 0)) {
-      problems.push("did not stand the column below its top, by the page's keeping of its reply");
+      problems.push("did not stand the column below its top, by the page's opening scroll");
     }
     if (inserted?.overflowAnchor === "none") {
       problems.push("found the column's scroll anchoring off, so the browser made no scroll");
@@ -1084,9 +1113,11 @@ function forcedProblems(
     ) {
       problems.push("did not see anchoring scroll the column down by the block put above the view");
     }
+    const scrolledUp = Number(removed?.scrollBefore) - Number(shown?.scrollTop);
     if (
       shown?.b?.shown !== true ||
-      !(Math.abs(Number(removed?.scrollBefore) - shown.scrollTop - Number(removed?.height)) <= 1)
+      !(scrolledUp > Number(inserted?.height)) ||
+      !(Math.abs(scrolledUp - (Number(noted("b-shown")?.bTop) - Number(removed?.bTop))) <= 1)
     ) {
       problems.push("did not see anchoring scroll the column up by what left above the view, B in");
     }
@@ -1191,6 +1222,7 @@ for (const sequence of Object.keys(SEQUENCES) as Sequence[]) {
             inViewSource: inboxOpenInView.toString(),
             laterAttribute: INBOX_OPEN_LATER_ATTRIBUTE,
             moved: MOVED[sequence] ?? null,
+            roomMarker: ROOM_MARKER,
             sequence,
           });
           const page = await context.newPage();

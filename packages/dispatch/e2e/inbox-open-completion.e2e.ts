@@ -12,6 +12,7 @@
  *  decide", so it never passes on a case it did not make. */
 import { writeFile } from "node:fs/promises";
 
+import { markdownWorkerThreshold } from "../web/src/features/refs/markdown-worker-threshold";
 import { INBOX_OPEN_INCOMPLETE, type InboxOpenMissedPaint } from "../web/src/lib/timing-contract";
 import { createAsk, createComment, createIssueArtifact, editComment, getInbox } from "./api";
 import { nextFrames } from "./frames";
@@ -33,6 +34,7 @@ import {
   holdExternalPicture,
   holdGets,
   holdMarkdownEngine,
+  holdParseWorker,
   holdRegistry,
   instrument,
   type Judgement,
@@ -51,6 +53,7 @@ import {
   tapLiveSocket,
   threadTarget,
   withoutApplicationTags,
+  withoutStoredTree,
 } from "./inbox-open-completion-page";
 import { inboxPane, paneScroller, selectRow } from "./inbox-pane";
 import { decisionBlock } from "./inbox-reading-pane";
@@ -906,6 +909,185 @@ test("a picture from another website at the top of a body, answered after the bo
   ).toBe(1);
   expectCounted(judged, "picture", "the open of the external picture");
   expectCounted(judged, "root", "the open of the external picture");
+});
+
+/** Where the body `body` and the element `moved` below it stand now: the body's height, the
+ *  element's top under the column's top, whether the record reads it in view, and the record's
+ *  number for it. */
+function standing(page: Page, body: string, moved: string) {
+  return page.evaluate(
+    ({ body, moved }) => {
+      const state = window.__completion;
+      const column = document.querySelector("[data-inbox-pane-scroller]");
+      const box = document.querySelector(body);
+      const element = document.querySelector(moved);
+      if (state === undefined || column === null || box === null || element === null) {
+        throw new Error(`${body} or ${moved} is not drawn in the column`);
+      }
+      state.flush();
+      return {
+        element: state.idOf(element),
+        height: box.getBoundingClientRect().height,
+        inView: state.inView(element),
+        top: element.getBoundingClientRect().top - column.getBoundingClientRect().top,
+      };
+    },
+    { body, moved }
+  );
+}
+
+// SLOW(>=2s): a thread whose first reply, over 2,000 characters with no stored tree, formats only once the parse worker's chunk is let through.
+test("a long reply with no stored tree at the column's top, formatted after its raw text painted into a shorter body, ends natively with the reply it moved up into view on a valid entry", async ({
+  page,
+}) => {
+  const issue = await seedIssue();
+  const long = `Words above the long reply's footer.\n\n<!-- legion: ${"the footer an agent appends, which formats as nothing, ".repeat(72)}-->`;
+  expect(
+    long.length,
+    "cannot decide: the long reply is short enough to be parsed on the page's own thread"
+  ).toBeGreaterThan(markdownWorkerThreshold);
+  const thread = await seedThread(issue, "The root above a long reply.", [
+    { body: long },
+    { body: "The reply under the long one, which its formatting moves up." },
+    { body: "The last reply of the thread." },
+  ]);
+  const other = await seedThread(issue, "Another thread.", [{ body: "Its reply." }]);
+  await readAll(thread.root);
+  await awaitListed([thread.root, other.root]);
+  await readyPage(page);
+  const [formatted, moved] = thread.replies;
+  await withoutStoredTree(page, formatted);
+  const worker = await holdParseWorker(page);
+  await openInbox(page);
+  const body = `${turnOf(formatted)} [data-inbox-open-body]`;
+  const below = `${turnOf(moved)} [data-inbox-open-body] p`;
+  const target = threadTarget(thread.root, { kinds: { moved: below } });
+  await leaveRow(page, target.row);
+  const from = await aim(page, target);
+  await selectRow(page, target.row);
+  const pane = inboxPane(page);
+  await expect(
+    pane.locator(`${body}[data-markdown-pending]`),
+    "cannot decide: the long reply never stood as its raw text, waiting for its parse"
+  ).toHaveCount(1);
+  await expect
+    .poll(() => worker.seen(), {
+      message: "cannot decide: the page never asked for the parse worker's chunk",
+    })
+    .toBeGreaterThan(0);
+  await expect(pane.locator(below)).toBeAttached();
+  const before = await standing(page, body, below);
+  expect(
+    before.inView,
+    "cannot decide: the reply below the long one was in view while the raw text stood above it"
+  ).toBe(false);
+  const released = await page.evaluate(() => performance.now());
+  worker.release();
+  const opened = await awaitMark(page, from, target);
+  const after = await standing(page, body, below);
+  expect(
+    after.height,
+    "cannot decide: the formatted body is no shorter than the raw text it replaced"
+  ).toBeLessThan(before.height);
+  expect(after.top, "cannot decide: the reply below the long one did not move up").toBeLessThan(
+    before.top
+  );
+  expect(
+    opened.mark?.decision?.moment ?? Number.NEGATIVE_INFINITY,
+    "cannot decide: the open was marked before the parse worker answered"
+  ).toBeGreaterThan(released);
+  const judged = judge(opened);
+  expect(
+    judged.shown.map(({ element }) => element),
+    "cannot decide: the reply the formatting moved up was not in view at the mark"
+  ).toContain(before.element);
+  const why =
+    "Chromium can paint the reply below the long one while the raw text holds it out of view, and the shorter formatted body then moves it up into view with no insertion; unless the page has it painted again in view, its only entry has an empty intersection and the open is a missing observation, a frame estimate whose missed_paint names painted_out_of_view";
+  expect(judged.missedPaint, `the open names no missed paint: ${why}`).toBeNull();
+  expect(judged.renderSource, `the open ends at an element's paint: ${why}`).toBe("element");
+  expectElementEnd(opened, "the open of the long reply");
+  expectCounted(judged, "moved", "the open of the long reply");
+});
+
+// SLOW(>=2s): a thread standing alone whose first reply is a Mermaid block, drawn only once its worker is let through while that reply's byline holds the open.
+test("a Mermaid block at the column's top in a thread standing alone, drawn after its code painted into a shorter diagram, ends natively with the reply it moved up into view on a valid entry", async ({
+  page,
+}) => {
+  const issue = await seedIssue();
+  const chain = Array.from({ length: 40 }, (_, index) => `  S${index + 1} --> S${index + 2}`);
+  const thread = await seedThread(issue, "The root above a diagram.", [
+    { body: ["```mermaid", "graph LR", ...chain, "```"].join("\n"), by: "other" },
+    { body: "The reply under the diagram, which its drawing moves up." },
+    { body: "The last reply of the thread." },
+  ]);
+  const other = await seedThread(issue, "Another thread.", [{ body: "Its reply." }]);
+  await readAll(thread.root);
+  await awaitListed([thread.root, other.root]);
+  await readyPage(page);
+  await holdMermaidWorkers(page);
+  const registry = await holdRegistry(page, OTHER_SESSION.session_id);
+  await openInbox(page);
+  const [drawn, moved] = thread.replies;
+  const body = `${turnOf(drawn)} [data-inbox-open-body]`;
+  const below = `${turnOf(moved)} [data-inbox-open-body] p`;
+  const target = threadTarget(thread.root, { kinds: { moved: below } });
+  await leaveRow(page, target.row);
+  const from = await aim(page, target);
+  await selectRow(page, target.row);
+  const pane = inboxPane(page);
+  await expect(
+    pane.locator(`${turnOf(drawn)} [data-agent-name][data-inbox-open-naming]`),
+    "cannot decide: the diagram's byline never stood unsettled, holding the open"
+  ).toHaveCount(1);
+  await expect(
+    pane.locator(`${body} pre[data-language="mermaid"]`),
+    "cannot decide: the diagram never stood as its code"
+  ).toHaveCount(1);
+  await expect(
+    pane.locator(`${body} .dispatch-mermaid svg`),
+    "cannot decide: the diagram drew before its worker was let through"
+  ).toHaveCount(0);
+  await expect(pane.locator(below)).toBeAttached();
+  const before = await standing(page, body, below);
+  expect(
+    before.inView,
+    "cannot decide: the reply below the diagram was in view while its code stood above it"
+  ).toBe(false);
+  await page.evaluate(() => window.__releaseMermaid?.());
+  await expect(
+    pane.locator(`${body} .dispatch-mermaid svg`),
+    "cannot decide: the diagram never drew"
+  ).toHaveCount(1);
+  const after = await standing(page, body, below);
+  const drawnAt = await page.evaluate(() => performance.now());
+  expect(
+    after.height,
+    "cannot decide: the drawing is no shorter than the code it replaced"
+  ).toBeLessThan(before.height);
+  expect(after.inView, "cannot decide: the drawing did not move the reply below it into view").toBe(
+    true
+  );
+  expect(
+    registry.seen(),
+    "cannot decide: the page read the byline's session elsewhere"
+  ).toBeGreaterThan(0);
+  registry.release();
+  const opened = await awaitMark(page, from, target);
+  expect(
+    opened.mark?.decision?.moment ?? Number.NEGATIVE_INFINITY,
+    "cannot decide: the open was marked before the diagram drew"
+  ).toBeGreaterThan(drawnAt);
+  const judged = judge(opened);
+  expect(
+    judged.shown.map(({ element }) => element),
+    "cannot decide: the reply the drawing moved up was not in view at the mark"
+  ).toContain(before.element);
+  const why =
+    "Chromium can paint the reply below the diagram while its code holds it out of view, and the shorter drawing then moves it up into view with no insertion; unless the page has it painted again in view, its only entry has an empty intersection and the open is a missing observation, a frame estimate whose missed_paint names painted_out_of_view";
+  expect(judged.missedPaint, `the open names no missed paint: ${why}`).toBeNull();
+  expect(judged.renderSource, `the open ends at an element's paint: ${why}`).toBe("element");
+  expectElementEnd(opened, "the open of the diagram's thread");
+  expectCounted(judged, "moved", "the open of the diagram's thread");
 });
 
 // SLOW(>=2s): a thread whose root is deleted, opened once.

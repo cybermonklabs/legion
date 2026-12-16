@@ -970,6 +970,36 @@ export function holdMarkdownEngine(page: Page) {
   return holdGets(page, (url) => /^\/assets\/markdown-serializer-[^/]+\.js$/.test(url.pathname));
 }
 
+/** Holds the parse worker's chunk (`markdown-engine.ts`'s `newParseWorker`) until `release`: a body
+ *  the worker parses holds its raw text until then. The worker's time limit runs only once its
+ *  chunk has loaded, so the held body is never parsed on the page instead. */
+export function holdParseWorker(page: Page) {
+  return holdGets(page, (url) => /\/markdown-parse\.worker[^/]*\.js$/.test(url.pathname));
+}
+
+/** Serves every JSON read of the API with comment `id`'s stored tree taken off, so the page
+ *  parses that body itself, as it does a body read by a server of an earlier build. */
+export async function withoutStoredTree(page: Page, id: string): Promise<void> {
+  await page.route(
+    (url) => url.pathname.startsWith("/api/"),
+    async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      const response = await route.fetch();
+      if (!(response.headers()["content-type"] ?? "").includes("json")) {
+        return route.fulfill({ response });
+      }
+      const strip = (value: unknown): unknown => {
+        if (Array.isArray(value)) return value.map(strip);
+        if (value === null || typeof value !== "object") return value;
+        const entries = Object.entries(value).map(([key, inner]) => [key, strip(inner)] as const);
+        const own = entries.some(([key, inner]) => key === "id" && inner === id);
+        return Object.fromEntries(own ? entries.filter(([key]) => key !== "body_tree") : entries);
+      };
+      return route.fulfill({ json: strip(await response.json()), response });
+    }
+  );
+}
+
 /** Holds the agent registry's read of `session` until `release`, so a byline naming it stays
  *  unsettled. */
 export function holdRegistry(page: Page, session: string) {
