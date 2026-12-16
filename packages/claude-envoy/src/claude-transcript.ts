@@ -24,7 +24,7 @@ import { claudeEchoedCommandLine, claudeMidTurnMessage } from "./claude-rows"
 import { findClaudeTranscript, isNativeClaudeSessionId, readClaudeProject } from "./claude-session"
 import {
   claudeTimelineAt,
-  isClaudeTimelineType,
+  claudeTimelineRow,
   readClaudeTranscriptEvent,
 } from "./claude-transcript-events"
 import { paneCardText } from "./legion-inbox"
@@ -59,8 +59,15 @@ interface TranscriptOptions {
 
 type TranscriptRead = AgentStreamHistoryRead<NativeMessage, StreamInput>
 
+/** A read of the transcript, with where a byte of it stands on the conversation's timeline. */
+export interface ClaudeTranscriptRead extends TranscriptRead {
+  /** The place above every row this read holds that starts before byte `through` of the
+   *  transcript: a row that starts there or later stands at it or above. */
+  readonly liveFrom: (through: number) => number
+}
+
 export interface ClaudeTranscript {
-  read(): Promise<TranscriptRead | undefined>
+  read(): Promise<ClaudeTranscriptRead | undefined>
   noteRow(identity: ClaudeRowIdentity): void
 }
 
@@ -399,7 +406,8 @@ interface IndexedAppend {
 interface NativeRow extends RowRange {
   readonly uuid: string
   readonly digest: string
-  readonly at: number
+  /** The row's own time, absent where it has none (`claudeTimelineRow`). */
+  readonly time: number | undefined
   readonly parent: string | undefined
   readonly assistant?: IndexedAssistant
   readonly append?: IndexedAppend
@@ -417,11 +425,9 @@ interface ResponseGroup {
 }
 
 type NativeMessage = {
+  /** The row's place on the conversation's timeline (`timelinePlaces`), which the publisher sends
+   *  as its `at`. */
   readonly timestamp: number
-  /** The row's place on the conversation's timeline (`claudeTimelineAt`), which the publisher
-   *  sends as its `at` (`HostMessage`'s `streamAt`): absent where a live identity says the live
-   *  view drew the row at its own `at` instead. */
-  readonly streamAt?: number
 } & (
   | { readonly role: "assistant"; readonly streamId: string; readonly group: ResponseGroup }
   | {
@@ -579,27 +585,14 @@ function describeNativeRow(
   options: TranscriptOptions,
   tagOf: (uuid: string) => string | undefined,
 ): readonly [string, NativeRow] | undefined {
-  const { isSidechain, parentUuid, logicalParentUuid, timestamp, type, uuid } = data
-  if (
-    data["sessionId"] !== options.sessionId ||
-    isSidechain === true ||
-    data["agentId"] !== undefined
-  ) {
-    return undefined
-  }
   // The rows the transcript follower places on the conversation's timeline, which
-  // `transcriptMessages` places again in the same order.
-  if (!isClaudeTimelineType(type)) return undefined
-  if (typeof uuid !== "string" || typeof timestamp !== "string") return undefined
-  if (
-    parentUuid !== null &&
-    typeof parentUuid !== "string" &&
-    typeof logicalParentUuid !== "string"
-  ) {
-    return undefined
-  }
-  const at = Date.parse(timestamp)
-  if (!Number.isFinite(at)) return undefined
+  // `timelinePlaces` places again in the same order.
+  const timeline = claudeTimelineRow(data, options.sessionId)
+  if (timeline === undefined) return undefined
+  const { time, type, uuid } = timeline
+  const { parentUuid, logicalParentUuid } = data
+  // The projections below are read for their kind and origin alone, never their time.
+  const at = time ?? Number.NaN
   // A compaction starts a new physical chain but still links to its older conversation.
   const parent =
     typeof parentUuid === "string"
@@ -607,7 +600,7 @@ function describeNativeRow(
       : typeof logicalParentUuid === "string"
         ? logicalParentUuid
         : undefined
-  const row = { ...range, at, digest: rowDigest(body), parent, uuid }
+  const row = { ...range, digest: rowDigest(body), parent, time, uuid }
   if (type === "system" && data["subtype"] === "compact_boundary") {
     return [uuid, { ...row, compact: true, eventOrigin: "Claude Code compaction" }]
   }
@@ -735,8 +728,29 @@ function activeRows(native: JsonlIndex<NativeRow>): NativeRow[] {
   return chain.sort((left, right) => left.start - right.start)
 }
 
+/**
+ * Each row's place on the conversation's timeline, in file order, as the transcript follower gives
+ * it live (`claudeTimelineAt`): a row whose identity keeps the place the follower gave it
+ * (`ClaudeRowIdentity`'s `place`) stands there, and every later row rises from it. So a row a page
+ * or a restore draws stands where the live view drew it, a streamed step among them, whose first
+ * row the follower places at the step's own place rather than its time.
+ */
+function timelinePlaces(
+  native: JsonlIndex<NativeRow>,
+  identityOf: (uuid: string) => ClaudeRowIdentity | undefined,
+): Map<string, number> {
+  const places = new Map<string, number>()
+  let placed = Number.NEGATIVE_INFINITY
+  for (const row of native.rows.values()) {
+    placed = claudeTimelineAt(placed, identityOf(row.uuid)?.place ?? row.time)
+    places.set(row.uuid, placed)
+  }
+  return places
+}
+
 function transcriptMessages(
   native: JsonlIndex<NativeRow>,
+  places: ReadonlyMap<string, number>,
   identityOf: (uuid: string) => ClaudeRowIdentity | undefined,
   tagOf: (uuid: string) => string | undefined,
   options: TranscriptOptions,
@@ -766,34 +780,13 @@ function transcriptMessages(
     group.rows.push({ index: index ?? group.rows.length, row, summarized })
   }
 
-  // Each row's place on the conversation's timeline, given in file order as the transcript
-  // follower gives it live (`claudeTimelineAt`), so a row a page or a restore draws stands where
-  // the live view drew it.
-  const places = new Map<string, number>()
-  let placed = Number.NEGATIVE_INFINITY
-  for (const row of native.rows.values()) {
-    if (row.uuid === "") continue
-    placed = claudeTimelineAt(placed, row.at)
-    places.set(row.uuid, placed)
-  }
-  /** Where `row` stands on the timeline: always for a row read as one of the transcript's own
-   *  events, and for any other row unless its live identity says the live view drew it at its own
-   *  `at` (`ClaudeRowIdentity`'s `placed`). */
-  const placeOf = (
-    row: NativeRow,
-    identity?: ClaudeRowIdentity,
-  ): { readonly streamAt?: number } => {
-    if (identity !== undefined && identity.placed !== true) return {}
-    const streamAt = places.get(row.uuid)
-    return streamAt === undefined ? {} : { streamAt }
-  }
-
   const messages: NativeMessage[] = []
   const usedSteps = new Set<string>()
-  let lastAt = 0
   for (const row of chain) {
     const group = responses.get(row.uuid)
     const append = row.append
+    // Every chain row is a row of `native`, which `places` places.
+    const timestamp = places.get(row.uuid) ?? Number.NaN
     // A row this session claimed as a card (`ClaudeRowIdentity`, `card`), where it has a card's
     // shape. One a Dispatch message names is a person's Send the session took as a card: the tag
     // outranks the card claim, so it is the person's row, as the live view drew it. The tag is the
@@ -810,18 +803,17 @@ function transcriptMessages(
       ) {
         continue
       }
-      // Keep native append order for records stamped in the same millisecond, as below.
-      const timestamp = Math.max(row.at, lastAt + 0.001)
+      // The follower publishes a compaction at the row Claude Code writes after its boundary, its
+      // summary, and with the summary's words: a boundary with no row after it yet is not drawn.
+      if (row.compact === true && native.leaf === row.uuid) continue
       messages.push({
         role: "event",
         id: row.uuid,
         origin: row.eventOrigin,
         row,
         timestamp,
-        ...placeOf(row),
         ...(summaries.has(row.uuid) && { summary: summaries.get(row.uuid) }),
       })
-      lastAt = timestamp
       continue
     }
     if (group === undefined && append === undefined) continue
@@ -830,9 +822,6 @@ function transcriptMessages(
     const stepId = group?.identity?.stepId
     const kept = stepId !== undefined && !usedSteps.has(stepId) ? group?.identity : undefined
     const identity = group === undefined ? identityOf(row.uuid) : kept
-    // Keep native append order for records stamped in the same millisecond.
-    const timestamp = identity?.at ?? Math.max(row.at, lastAt + 0.001)
-    const onTimeline = placeOf(row, identity)
     if (group !== undefined) {
       if (!group.shows) continue
       if (kept?.stepId !== undefined) usedSteps.add(kept.stepId)
@@ -844,7 +833,6 @@ function transcriptMessages(
             ? claudeResponseStreamId(group.id)
             : claudeStepStreamId(kept.stepId),
         timestamp,
-        ...onTimeline,
       })
     } else if (append !== undefined) {
       const visible = identity?.visible ?? (tagOf(row.uuid) === undefined ? undefined : true)
@@ -862,7 +850,6 @@ function transcriptMessages(
           streamId: claudeRowStreamId("user", row.uuid),
           tag: row.uuid,
           timestamp,
-          ...onTimeline,
         })
       } else if (cardOrigin !== undefined) {
         // The live view drew the row as the card this session claimed: an event under the
@@ -874,7 +861,6 @@ function transcriptMessages(
           role: "event",
           row,
           timestamp,
-          ...onTimeline,
         })
       } else if (append.results === undefined) {
         messages.push({
@@ -883,7 +869,6 @@ function transcriptMessages(
           streamId: claudeRowStreamId("user", row.uuid),
           tag: row.uuid,
           timestamp,
-          ...onTimeline,
         })
       } else {
         for (const { index, toolCallId } of append.results) {
@@ -892,14 +877,12 @@ function transcriptMessages(
             role: "toolResult",
             row,
             timestamp,
-            ...onTimeline,
             toolCallId,
             toolName: tools.get(toolCallId),
           })
         }
       }
     }
-    lastAt = Math.max(lastAt, timestamp)
   }
   return messages
 }
@@ -1031,7 +1014,7 @@ function indexedBodies(
 }
 
 function describeIdentity(data: JsonObject): readonly [string, ClaudeRowIdentity] | undefined {
-  const { at, card, dispatchMessageId, placed, stepId, uuid, visible } = data
+  const { at, card, dispatchMessageId, place, stepId, uuid, visible } = data
   if (typeof uuid !== "string" || typeof at !== "number" || !Number.isFinite(at)) return undefined
   return [
     uuid,
@@ -1039,7 +1022,7 @@ function describeIdentity(data: JsonObject): readonly [string, ClaudeRowIdentity
       at,
       ...(card === true && { card }),
       ...(typeof dispatchMessageId === "string" && { dispatchMessageId }),
-      ...(placed === true && { placed }),
+      ...(typeof place === "number" && Number.isFinite(place) && { place }),
       ...(typeof stepId === "string" && { stepId }),
       uuid,
       ...(typeof visible === "boolean" && { visible }),
@@ -1099,7 +1082,7 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
   void pruneClaudeTranscriptAnnotations(configDir).catch(() => {})
   let pending = new Map<string, ClaudeRowIdentity>()
   let writing: ReadonlyMap<string, ClaudeRowIdentity> | undefined
-  let reading: Promise<TranscriptRead | undefined> | undefined
+  let reading: Promise<ClaudeTranscriptRead | undefined> | undefined
   let seenTranscript = false
   let path: string | undefined
   let native: JsonlIndex<NativeRow> | undefined
@@ -1164,7 +1147,7 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
     return undefined
   }
 
-  async function read(): Promise<TranscriptRead | undefined> {
+  async function read(): Promise<ClaudeTranscriptRead | undefined> {
     // One wait covers this read's two index refreshes and the body reads of the snapshot it
     // returns, which its callers make right after it, so a restore's waits together stay inside
     // the deadline its replay waits on.
@@ -1173,6 +1156,7 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
     if (source === undefined) {
       if (seenTranscript) throw new Error("the native transcript is missing")
       return {
+        liveFrom: () => Number.POSITIVE_INFINITY,
         messages: [],
         withMessageBodies: (use) =>
           use(async () => {
@@ -1230,10 +1214,25 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
       if (state === "stale") return undefined
       return warnRead(new TranscriptChanged(unsettledReason("the transcript")))
     }
+    const places = timelinePlaces(snapshot, identityOf)
+    // A later read adds to the rows map this snapshot shares, so the cut reads its own copy.
+    const starts = [...snapshot.rows.values()].map(
+      (row): readonly [start: number, place: number] => [
+        row.start,
+        places.get(row.uuid) ?? Number.NaN,
+      ],
+    )
     return {
       dispatchMessageIdOf: (message) =>
         message.role !== "user" || message.tag === undefined ? undefined : tagOf(message.tag),
-      messages: transcriptMessages(snapshot, identityOf, tagOf, options),
+      // Places rise in file order, so the last row that starts before `through` holds the
+      // greatest place of the rows before it.
+      liveFrom: (through) => {
+        let before = Number.NEGATIVE_INFINITY
+        for (const [start, place] of starts) if (start < through) before = place
+        return before + 1
+      },
+      messages: transcriptMessages(snapshot, places, identityOf, tagOf, options),
       async withMessageBodies(use) {
         try {
           const file = await open(source, READ_FLAGS)

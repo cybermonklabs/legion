@@ -142,15 +142,9 @@ function personTurns(parent: string, offset: number, count: number) {
   }
 }
 
-/** The messages `frames` draw, without `order`: a publisher with no `nextOrder`, as here, gives a
- *  live message its own sequence number and a message read from the transcript the read's index
- *  (the runner places both on one counter). */
+/** The messages `frames` draw. */
 function messagesOf(frames: readonly AgentStreamFrame[]) {
-  return frames.flatMap((frame) => {
-    if (frame.kind !== "message") return []
-    const { order: _order, ...message } = frame.message
-    return [message]
-  })
+  return frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []))
 }
 
 /** One process's live view of the session: the stream, its publisher with a viewer watching,
@@ -357,10 +351,12 @@ test("native response blocks group by message ID, tool results attach, and only 
 })
 
 // A read gives each row the place the transcript follower gives it live: its own time, or a
-// millisecond after the row before it, whether that row shows or not. A row the live view drew at
-// that place, which its identity says (`placed`), is read at it; a row an older live view drew at
-// its own time is read at that time.
-test("a read places rows stamped in one millisecond a millisecond apart, as the live view drew them", async () => {
+// millisecond after the row before it, whether that row shows or not. A row whose identity keeps
+// the place the follower gave it (`place`), such as a streamed step's first row, which stands where
+// the step went out, is read at that place, and the rows after it rise from it. An older identity,
+// whether it says the live view drew the row at its place (`placed`) or names only the time the
+// live view first drew it at, holds no place, and its row is placed by the rule.
+test("a read places a row at the place its identity keeps and every other row by the follower's rule", async () => {
   const configDir = temp()
   const projects = join(configDir, "projects")
   const project = join(projects, "-workspace")
@@ -376,16 +372,18 @@ test("a read places rows stamped in one millisecond a millisecond apart, as the 
     user("first", null, "The first prompt."),
     context("context-1", "first"),
     context("context-2", "context-1"),
-    user("placed", "context-2", "A prompt the live view drew at its place."),
+    user("placed", "context-2", "A prompt whose identity keeps the place the follower gave it."),
     context("context-3", "placed"),
-    user("drawn", "context-3", "A prompt an older live view drew at its own time."),
+    user("legacy", "context-3", "A prompt an older live view drew at its place."),
+    user("drawn", "legacy", "A prompt an older live view drew at its own time."),
   ]
   await writeFile(
     join(project, `${SESSION}.jsonl`),
     `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`,
   )
   const identities = [
-    { at: AT, placed: true, uuid: "placed", visible: true },
+    { at: AT, place: AT + 10, uuid: "placed", visible: true },
+    { at: AT, placed: true, uuid: "legacy", visible: true },
     { at: AT + 40, uuid: "drawn", visible: true },
   ]
   await writeFile(
@@ -417,11 +415,66 @@ test("a read places rows stamped in one millisecond a millisecond apart, as the 
   expect(Object.fromEntries(messages.map(({ at, id }) => [id, at]))).toEqual({
     "e:context-1": AT + 1,
     "e:context-2": AT + 2,
-    "e:context-3": AT + 4,
-    "u:drawn": AT + 40,
+    "e:context-3": AT + 11,
+    "u:drawn": AT + 13,
     "u:first": AT,
-    "u:placed": AT + 3,
+    "u:legacy": AT + 12,
+    "u:placed": AT + 10,
   })
+})
+
+// A row Claude Code wrote with no timestamp, or one that does not parse, takes the place the
+// follower gives it live: a millisecond after the row before it. The rows after it rise from it.
+test("a read places a row with no timestamp a millisecond after the row before it", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  const context = (uuid: string, parentUuid: string, timestamp: string | undefined) => ({
+    ...native(uuid, parentUuid, {
+      attachment: { type: "date" },
+      rendered: [{ content: `The date context of ${uuid}.` }],
+      renderedRole: "system",
+      type: "attachment",
+    }),
+    timestamp,
+  })
+  const rows = [
+    user("first", null, "The first prompt."),
+    context("untimed", "first", undefined),
+    context("unreadable", "untimed", "not a time"),
+    user("after", "unreadable", "A prompt after them."),
+  ]
+  await writeFile(
+    join(project, `${SESSION}.jsonl`),
+    `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`,
+  )
+  const publisher = new AgentStreamPublisher({ now: () => AT, publish: () => undefined })
+  const stream = createClaudeAgentStream({
+    isPane: false,
+    now: () => AT,
+    record: (subject, message, streaming, dispatchId) =>
+      publisher.record(subject, message, streaming, dispatchId),
+  })
+  const source = createClaudeTranscript({
+    appendMessages: stream.appendMessages,
+    canShowNativeAppend: stream.canShowNativeAppend,
+    configDir,
+    sessionId: SESSION,
+    warn: (warning) => {
+      throw new Error(warning)
+    },
+  })
+  const read = await source.read()
+  if (read === undefined) throw new Error("Expected the native transcript")
+  publisher.attachHistory(SESSION, source)
+  expect(await publisher.restoreHistory(read, Number.POSITIVE_INFINITY, () => true)).toBe(true)
+  publisher.noteViewer()
+  expect(messagesOf(publisher.replay(SESSION).frames).map(({ at, id }) => ({ at, id }))).toEqual([
+    { at: AT, id: "u:first" },
+    { at: AT + 1, id: "e:untimed" },
+    { at: AT + 2, id: "e:unreadable" },
+    { at: AT + 3, id: "u:after" },
+  ])
 })
 
 // Claude Code 2.1.310 writes a batch of parallel tool calls as one call row on another, and each
@@ -990,7 +1043,10 @@ test("a body read whose snapshot's append stays in progress for a second answers
 test("a body read whose row-identity index's times stay moved without growth is refused with a warning", async () => {
   const { configDir, source, warnings } = await twoRowTranscript(() => undefined)
   const identities = join(configDir, "projects", `.${SESSION}.envoy-stream.jsonl`)
-  await writeFile(identities, `${JSON.stringify({ at: AT + 42, uuid: "u1", visible: true })}\n`)
+  await writeFile(
+    identities,
+    `${JSON.stringify({ at: AT, place: AT + 42, uuid: "u1", visible: true })}\n`,
+  )
   const read = await source.read()
   if (read === undefined) throw new Error("Expected the native transcript")
   expect([...read.messages]).toMatchObject([{ tag: "u1", timestamp: AT + 42 }, { tag: "u2" }])
@@ -1009,7 +1065,10 @@ test("a body read whose row-identity index is in an append during its bodies ans
   const time = steppedClock()
   const { configDir, source, warnings } = await twoRowTranscript(() => undefined, time.clock)
   const identities = join(configDir, "projects", `.${SESSION}.envoy-stream.jsonl`)
-  await writeFile(identities, `${JSON.stringify({ at: AT + 42, uuid: "u1", visible: true })}\n`)
+  await writeFile(
+    identities,
+    `${JSON.stringify({ at: AT, place: AT + 42, uuid: "u1", visible: true })}\n`,
+  )
   const read = await source.read()
   if (read === undefined) throw new Error("Expected the native transcript")
   expect([...read.messages]).toMatchObject([{ tag: "u1", timestamp: AT + 42 }, { tag: "u2" }])
@@ -1031,7 +1090,7 @@ test("a body read whose row-identity index is in an append during its bodies ans
 test("a body read whose row-identity index is replaced during its bodies is refused in silence", async () => {
   const { configDir, source, warnings } = await twoRowTranscript(() => undefined)
   const identities = join(configDir, "projects", `.${SESSION}.envoy-stream.jsonl`)
-  const identity = `${JSON.stringify({ at: AT + 42, uuid: "u1", visible: true })}\n`
+  const identity = `${JSON.stringify({ at: AT, place: AT + 42, uuid: "u1", visible: true })}\n`
   await writeFile(identities, identity)
   const read = await source.read()
   if (read === undefined) throw new Error("Expected the native transcript")
@@ -1211,7 +1270,10 @@ test("indexes a split UTF-8 row only once complete and drops offsets after a rew
   })
   expect(bodies).toMatchObject({ content: [text(longText)], tag: "large" })
 
-  await writeFile(identities, `${JSON.stringify({ at: AT + 17, uuid: "plugin", visible: true })}\n`)
+  await writeFile(
+    identities,
+    `${JSON.stringify({ at: AT, place: AT + 17, uuid: "plugin", visible: true })}\n`,
+  )
   expect(Array.from((await source.read())?.messages ?? [])).toMatchObject([
     { tag: "first" },
     { tag: "large" },
@@ -1452,7 +1514,7 @@ test("a row reported before its native transcript exists keeps its live identity
   // The wrapper forwards every overload unchanged.
   const stats = spyOn(fs, "stat").mockImplementation(observeMissing as typeof realStat)
   try {
-    source.noteRow({ at: AT + 42, uuid: "first", visible: true })
+    source.noteRow({ at: AT, place: AT + 42, uuid: "first", visible: true })
     await missing.promise
     // Let the rejected lookup finish before the host writes the first row.
     await nextTurn()

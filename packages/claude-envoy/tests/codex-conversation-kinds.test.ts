@@ -560,11 +560,9 @@ describe("the Codex conversation while a viewer watches", () => {
     const frames = rowFrames(live)
     const messages = frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []))
     expect(new Set(messages.map((message) => message.id)).size).toBe(messages.length)
-    expect(messages.map((message) => message.order)).toEqual(
-      messages
-        .map((message) => message.order)
-        .toSorted((left, right) => (left ?? 0) - (right ?? 0)),
-    )
+    const ats = messages.map((message) => message.at)
+    expect(new Set(ats).size).toBe(ats.length)
+    expect(ats).toEqual(ats.toSorted((left, right) => left - right))
   })
 
   test("keeps system prompts, private reasoning, picture bytes and local event paths out of every frame", () => {

@@ -85,10 +85,13 @@ test("a restart replays a bounded native tail and new turns do not duplicate a m
       const turnId = `live-turn-${i}`
       const body = `live-answer-${i}`
       const step = { index: 0, kind: "step", model: "claude-sonnet-5", turnId } as const
+      // The mod stamps each row and step with its own clock, as the rows below are stamped: the
+      // prompt waits for the place the follower gives its row, and the step goes out at its
+      // first snapshot's time, which its first response row then takes.
       live.mod.push(
-        prompt(user, "same question"),
+        { ...prompt(user, "same question"), at: now + 49 },
         { kind: "turn-start", turnId },
-        { ...step, done: false, parts: [{ text: "", type: "reasoning" }] },
+        { ...step, at: now + 50, done: false, parts: [{ text: "", type: "reasoning" }] },
         {
           door: "response",
           kind: "append",
@@ -113,6 +116,7 @@ test("a restart replays a bounded native tail and new turns do not duplicate a m
         },
         {
           ...step,
+          at: now + 50,
           done: true,
           parts: [
             { text: "", type: "reasoning" },
@@ -144,7 +148,13 @@ test("a restart replays a bounded native tail and new turns do not duplicate a m
       ]
       await appendFile(native, `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`)
       parent = `${body}-text`
-      await settle()
+      await waitFor(
+        async () =>
+          conversationFrames(live.frames(SESSION)).some(
+            ({ message }) => message.id === `u:${user}`,
+          ),
+        "the follower to place the prompt's row",
+      )
       now += 200
       liveIds.push(`u:${user}`, `a:${turnId}:0`)
     }
@@ -152,10 +162,17 @@ test("a restart replays a bounded native tail and new turns do not duplicate a m
     expect(conversationFrames(streamed).some(({ message }) => message.streaming)).toBe(true)
     apply(streamed)
     expect(liveIds.every((id) => storedBeforeRestart.has(id))).toBe(true)
+    // Each of the six rows' identities keeps the place the follower gave it.
     await waitFor(async () => {
       const content = await readFile(index, "utf8").catch(() => "")
-      return content.trim().split("\n").length === 6 && content.endsWith("\n")
-    }, "the six identity annotations to reach disk")
+      if (!content.endsWith("\n")) return false
+      const placed = new Set<unknown>()
+      for (const line of content.trim().split("\n")) {
+        const identity = JSON.parse(line) as { readonly place?: unknown; readonly uuid?: unknown }
+        if (typeof identity.place === "number") placed.add(identity.uuid)
+      }
+      return placed.size === 6
+    }, "the six rows' places to reach disk")
     const annotations = await readFile(index, "utf8")
     expect(annotations).not.toContain("same question")
     expect(annotations).not.toContain("same answer")

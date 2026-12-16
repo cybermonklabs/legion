@@ -13,7 +13,6 @@ import {
 } from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
 import {
-  AGENT_STREAM_FIRST_HOST_ORDER,
   type AgentStreamPosition,
   AgentStreamPublisher,
   agentStreamKey,
@@ -21,6 +20,7 @@ import {
 import type { ModConfigRow, ModEffort, ModEvent } from "../hooks/mod-protocol"
 import {
   type ClaudeAgentStreamDeps,
+  type ClaudeRowIdentity,
   claudeAgentStreamCommands,
   createClaudeAgentStream,
 } from "./agent-stream-claude"
@@ -38,9 +38,12 @@ import type { waitForTranscript } from "./legion-claim"
 import type { BridgeTurn, PaneCardInbox } from "./legion-inbox"
 import type { ModLink } from "./mod-link"
 
+/** A streamed step's frame: where it goes out, and whether the transcript follower has placed its
+ *  first row, after which it stands at that row's place. */
 interface StepAnchor {
   readonly key: string
-  position?: AgentStreamPosition
+  position: AgentStreamPosition
+  placed: boolean
 }
 
 type ProjectedRow = [
@@ -69,6 +72,16 @@ export const LIVE_VIEW_READ_FAILED = "the live view could not read this session'
  * rather than kept for the session's life.
  */
 const AGENT_STREAM_SEEN_ROWS_MAX = 512
+
+/**
+ * How long a row the mod appended waits for the transcript follower to place it before it is
+ * published at the publisher's own place. The mod reports a row just before Claude Code writes it,
+ * and the follower reads the file at each change notice and at least every half second
+ * (`followTranscript`), and finds a new file within a tenth of one (`waitForTranscript`): two
+ * seconds is four of its polls, past a missed notice and a slow write, and still short beside the
+ * time a person takes to read a row, so a row the transcript never holds shows soon all the same.
+ */
+const PLACEMENT_WAIT_MS = 2_000
 
 const INVALID_STOP_ANSWER = "Claude Code did not report a valid Stop outcome"
 
@@ -219,16 +232,29 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   let stepAnchor: StepAnchor | undefined
   const positions = new Map<string, AgentStreamPosition>()
   const awaitingPosition = new Map<string, (string | StepAnchor)[]>()
-  /** The rows the live view draws at the place the transcript follower gives them (`positions`):
-   *  each one's identity says so (`ClaudeRowIdentity`'s `placed`), so a read of the transcript
-   *  draws the row at that place too rather than at the time the live view first drew it. */
-  const placedRows = new Set<string>()
-  let order = AGENT_STREAM_FIRST_HOST_ORDER
-  const nextOrder = (): number => order++
+  /** The place the follower gave the last row it placed, and the newest place this stream has
+   *  given any frame: a row or a step that went out before the follower placed its first row. */
+  let placed = Number.NEGATIVE_INFINITY
+  let newest = Number.NEGATIVE_INFINITY
+  /** The byte after the last line the follower read before it went live, once it has. */
+  let caughtUpThrough: number | undefined
+  /** The rows the mod appended that wait for the follower to place them, by the row's uuid, each
+   *  with the timer that publishes them unplaced (`PLACEMENT_WAIT_MS`). */
+  const held = new Map<
+    string,
+    { readonly rows: ProjectedRow[]; readonly timer: ReturnType<typeof setTimeout> }
+  >()
+  /** The rows whose frame stands at the place the follower gives them: a row the mod appended
+   *  with a time of its own, and a streamed step's response rows. Their identities keep that place
+   *  (`ClaudeRowIdentity`'s `place`), so a read of the transcript draws them there too; a row a
+   *  mod with no time of its own appended stands at the receiver's clock, which no read gives. */
+  const anchoredRows = new Set<string>()
+  /** The identities noted for anchored rows the follower has not placed yet, noted again with the
+   *  place once it does. */
+  const unplacedNotes = new Map<string, ClaudeRowIdentity>()
   let connection = options.connection
   let nativeTranscript: ClaudeTranscript | undefined
   let restored = false
-  let transcriptPriorTo = 0
   let restoring: Promise<void> | undefined
   // The link can announce /clear before delivering the queued events that preceded it.
   let observedSession = session
@@ -251,13 +277,13 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   const publisher = new AgentStreamPublisher({
     now,
     publish: (subject, payload) => control.publish(subject, payload),
-    ...(options.transcript === undefined ? {} : { nextOrder }),
   })
   const placeTarget = (target: string | StepAnchor, position: AgentStreamPosition): void => {
     if (typeof target === "string") {
       publisher.reposition(framesSubject(), target, position)
-    } else if (target.position === undefined) {
+    } else if (!target.placed) {
       // A streamed step may have several response rows. Only the first match places it.
+      target.placed = true
       target.position = position
       publisher.reposition(framesSubject(), target.key, position)
     }
@@ -273,22 +299,46 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       } else waiting.push(target)
     }
   }
-  /** Records one projected row, and returns whether the publisher took it as a new snapshot. */
+  /** Publishes the rows held for `uuid` unplaced: the transcript did not hold the row in time. A
+   *  place the follower gives it later still moves it there. */
+  const releaseUnplaced = (uuid: string): void => {
+    const waiting = held.get(uuid)
+    if (waiting === undefined) return
+    held.delete(uuid)
+    clearTimeout(waiting.timer)
+    for (const [subject, message, streaming, dispatchId] of waiting.rows) {
+      if (message.role === "event" && seenTranscriptRows.has(message.id)) continue
+      if (!publisher.record(subject, message, streaming, dispatchId)) continue
+      const key = agentStreamKey(message)
+      if (key !== null) matchPosition(uuid, key)
+    }
+  }
+  /** Records one projected row, and returns whether the publisher took it as a new snapshot, or
+   *  undefined for a row the mod appended that waits for the follower to place it. */
   const publishRow = (
     subject: string,
     message: ProjectedRow[1],
     streaming: boolean,
     dispatchId: string | undefined,
     anchor: string | StepAnchor | undefined,
-  ): boolean => {
+  ): boolean | undefined => {
     if (message.role === "event" && seenTranscriptRows.has(message.id)) return false
-    const position = typeof anchor === "string" ? positions.get(anchor) : anchor?.position
-    const recorded = publisher.record(subject, message, streaming, dispatchId, position)
-    if (recorded && typeof anchor === "string" && position === undefined) {
-      const key = agentStreamKey(message)
-      if (key !== null) matchPosition(anchor, key)
+    if (typeof anchor !== "string") {
+      return publisher.record(subject, message, streaming, dispatchId, anchor?.position)
     }
-    return recorded
+    const position = positions.get(anchor)
+    if (position !== undefined) {
+      return publisher.record(subject, message, streaming, dispatchId, position)
+    }
+    const waiting = held.get(anchor)
+    if (waiting !== undefined) {
+      waiting.rows.push([subject, message, streaming, dispatchId, anchor])
+    } else {
+      const timer = setTimeout(() => releaseUnplaced(anchor), PLACEMENT_WAIT_MS)
+      timer.unref?.()
+      held.set(anchor, { rows: [[subject, message, streaming, dispatchId, anchor]], timer })
+    }
+    return undefined
   }
   const stream = createClaudeAgentStream({
     isPane,
@@ -298,11 +348,14 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       if (transcript !== undefined && source.at !== undefined && Number.isFinite(source.at)) {
         if (source.kind === "append") {
           anchor = source.uuid
-          rememberBounded(placedRows, source.uuid, AGENT_STREAM_SEEN_ROWS_MAX)
+          rememberBounded(anchoredRows, source.uuid, AGENT_STREAM_SEEN_ROWS_MAX)
         } else {
           if (stepAnchor === undefined) {
             const key = agentStreamKey(message)
-            if (key !== null) stepAnchor = { key }
+            if (key !== null) {
+              newest = claudeTimelineAt(newest, source.at)
+              stepAnchor = { key, placed: false, position: { at: newest } }
+            }
           }
           anchor = stepAnchor
         }
@@ -319,8 +372,17 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       }
       return undefined
     },
-    noteRow: (row) =>
-      nativeTranscript?.noteRow(placedRows.has(row.uuid) ? { ...row, placed: true } : row),
+    noteRow: (row) => {
+      const position = positions.get(row.uuid)
+      if (!anchoredRows.has(row.uuid)) {
+        nativeTranscript?.noteRow(row)
+      } else if (position !== undefined) {
+        nativeTranscript?.noteRow({ ...row, place: position.at })
+      } else {
+        rememberBoundedEntry(unplacedNotes, row.uuid, row, AGENT_STREAM_SEEN_ROWS_MAX)
+        nativeTranscript?.noteRow(row)
+      }
+    },
     ...(options.appendedRow === undefined ? {} : { appendedRow: options.appendedRow }),
     ...(options.runsCommandRow === undefined ? {} : { runsCommandRow: options.runsCommandRow }),
     ...(options.runsUnreadPrompt === undefined
@@ -343,7 +405,6 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     if (!options.followsSessionId) {
       publisher.setConversation(agentStreamFramesSubject(session), runtimeSession, changed)
     }
-    transcriptPriorTo = now()
     nativeTranscript = createClaudeTranscript({
       appendMessages: stream.appendMessages,
       canShowNativeAppend: stream.canShowNativeAppend,
@@ -360,14 +421,17 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     const reader = nativeTranscript
     if (reader === undefined || restored) return undefined
     if (restoring !== undefined) return restoring
-    const priorTo = transcriptPriorTo
     const current = (): boolean => !control.stopped && restoring === attempt
     const attempt: Promise<void> = reader
       .read()
       .then(async (read) => {
         if (read === undefined || !current()) return
-        // The mod reports current-process rows itself. A read racing its event queue must not
-        // restore a just-written response before the mod establishes its live identity.
+        // The rows the follower read before it went live are the conversation so far; every later
+        // row is this process's, which the mod reports live, and a restore of one it has not
+        // reported yet would draw a response under its transcript identity beside the live one.
+        // Before the follower has caught up, every row this read holds is among those it reads
+        // first.
+        const priorTo = read.liveFrom(caughtUpThrough ?? Number.POSITIVE_INFINITY)
         const applied = await publisher.restoreHistory(read, priorTo, current)
         if (applied && current()) restored = true
       })
@@ -412,8 +476,14 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     journalRead = undefined
     positions.clear()
     awaitingPosition.clear()
-    placedRows.clear()
+    anchoredRows.clear()
+    unplacedNotes.clear()
+    for (const { timer } of held.values()) clearTimeout(timer)
+    held.clear()
+    placed = Number.NEGATIVE_INFINITY
+    newest = Number.NEGATIVE_INFINITY
     stepAnchor = undefined
+    caughtUpThrough = undefined
     owner?.stop()
   }
 
@@ -425,25 +495,39 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     ) {
       return
     }
-    /** The place the follower gave the last row it placed on the conversation's timeline. */
-    let placed = Number.NEGATIVE_INFINITY
     const owner = followClaudeTranscriptEvents(
       options.transcript.configDir,
       runtimeSession,
-      (uuid, sortAt, timestamp) => {
+      (uuid, time) => {
         if (control.stopped || transcript !== owner) return undefined
         const kept = positions.get(uuid)
         if (kept !== undefined) return kept
-        // Physically later rows get greater tie-breaks even when Claude's timestamp goes back, and
-        // a place a millisecond after the row before them even when it repeats: the transcript
-        // reader places the file's rows alike (`claudeTimelineAt`).
-        placed = claudeTimelineAt(placed, timestamp)
-        const position = { at: placed, order: nextOrder(), sortAt }
-        rememberBoundedEntry(positions, uuid, position, AGENT_STREAM_SEEN_ROWS_MAX)
         const waiting = awaitingPosition.get(uuid)
+        // The first row of a streamed step stands where the step went out, unless a row placed
+        // since stands there or later; every other row stands at its own time. The transcript
+        // reader places the file's rows alike (`claudeTimelineAt`), reading the step's place back
+        // from the row's identity.
+        const step = waiting?.find(
+          (target): target is StepAnchor => typeof target !== "string" && !target.placed,
+        )
+        placed = claudeTimelineAt(placed, step === undefined ? time : step.position.at)
+        newest = Math.max(newest, placed)
+        const position = { at: placed }
+        rememberBoundedEntry(positions, uuid, position, AGENT_STREAM_SEEN_ROWS_MAX)
+        const note = unplacedNotes.get(uuid)
+        if (note !== undefined) {
+          unplacedNotes.delete(uuid)
+          nativeTranscript?.noteRow({ ...note, place: placed })
+        }
         if (waiting !== undefined) {
           awaitingPosition.delete(uuid)
           for (const target of waiting) placeTarget(target, position)
+        }
+        const rows = held.get(uuid)
+        if (rows !== undefined) {
+          held.delete(uuid)
+          clearTimeout(rows.timer)
+          for (const row of rows.rows) publishRow(...row)
         }
         return position
       },
@@ -452,8 +536,9 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
         rememberBounded(seenTranscriptRows, event.id, AGENT_STREAM_SEEN_ROWS_MAX)
         publisher.record(framesSubject(), event, false, undefined, position)
       },
-      (rows) => {
+      (rows, through) => {
         if (control.stopped || transcript !== owner) return
+        caughtUpThrough = through
         for (const { event } of rows) {
           rememberBounded(seenTranscriptRows, event.id, AGENT_STREAM_SEEN_ROWS_MAX)
         }
@@ -792,10 +877,10 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
         event.kind === "append" &&
         event.door === "response" &&
         stepAnchor !== undefined &&
-        stepAnchor.position === undefined
+        !stepAnchor.placed
       ) {
         matchPosition(event.uuid, stepAnchor)
-        rememberBounded(placedRows, event.uuid, AGENT_STREAM_SEEN_ROWS_MAX)
+        rememberBounded(anchoredRows, event.uuid, AGENT_STREAM_SEEN_ROWS_MAX)
       }
       const runtimeDelivery =
         paneCard !== undefined ||
@@ -818,8 +903,10 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   void reading
     .finally(() => {
       try {
-        if (!control.stopped && journalRead !== undefined) {
-          for (const row of journalRead.rows) publishRow(...row)
+        if (!control.stopped) {
+          if (journalRead !== undefined) for (const row of journalRead.rows) publishRow(...row)
+          // No follower places a row once the session's events end.
+          for (const uuid of [...held.keys()]) releaseUnplaced(uuid)
         }
       } finally {
         stopTranscript()

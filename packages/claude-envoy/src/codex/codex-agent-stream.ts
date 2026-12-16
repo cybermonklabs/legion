@@ -1,5 +1,5 @@
 import { type AgentStreamControlMessage, agentStreamFramesSubject } from "@legion/contracts"
-import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
+import { AgentStreamPublisher, agentStreamKey } from "@legion/pi-shared/agent-stream"
 import type { ChannelConnection } from "../channel-topics"
 import { redactFields } from "../claude-transcript-events"
 import { controlSubscription } from "../control-subscription"
@@ -230,15 +230,16 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       return page === undefined ? undefined : JSON.stringify(page)
     },
   })
-  let order = 0
   const publisher = new AgentStreamPublisher({
     now,
-    nextOrder: () => ++order,
     publish: (subject, payload) => control.publish(subject, payload),
   })
   /** The rollout this stream draws, whose index answers "Load earlier turns", once one is
    *  attached. */
   let rollout: CodexRollout | undefined
+  /** The slots the publisher opened for the attached rollout's rows, by key: a row drawn again
+   *  under one of them is newer words for its entry in the rollout's index. */
+  const opened = new Set<string>()
   /** Preserve rollout order even when two rows share a timestamp or a timestamp moves back. */
   let allocated = 0
   let context: CodexRowContext = { model: undefined, paths: [] }
@@ -274,12 +275,15 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     return allocated
   }
   /** Records `row`, and keeps where the rollout holds it (`source`) in the attached rollout's
-   *  index: a slot the publisher opens takes the next place on its journal (`nextOrder`), which
-   *  a page counts its rows by, and a slot its ring still holds takes the row's newer words. */
+   *  index: a slot the publisher opens is a new entry, which a page counts its rows by, and a slot
+   *  it opened before takes the row's newer words. */
   const draw = (row: CodexRow, source: CodexRowSource | undefined): void => {
-    const before = order
     if (!publisher.record(framesSubject(), row.message, false, row.dispatchMessageId)) return
-    rollout?.drawn(row, source, order !== before)
+    const key = agentStreamKey(row.message)
+    if (key === null) return
+    const opens = !opened.has(key)
+    opened.add(key)
+    rollout?.drawn(row, source, opens)
   }
 
   const publishSettings = (): void => {
@@ -423,7 +427,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     context = { model: context.model, paths: [] }
     held = undefined
     opening = undefined
-    order = 0
+    opened.clear()
     rollout = undefined
   }
 

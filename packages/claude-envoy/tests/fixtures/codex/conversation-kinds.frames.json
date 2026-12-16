@@ -10,7 +10,6 @@
     "message": {
       "at": 1794614355037,
       "id": "e:msg_01a1d759-e45d-7e00-b915-a27f84684ee4:0",
-      "order": 1,
       "parts": [
         {
           "text": "Codex instructions:",
@@ -33,7 +32,6 @@
     "message": {
       "at": 1794614355038,
       "id": "e:msg_01a1d759-e45d-7e00-b915-a27f84684ee4:1",
-      "order": 2,
       "parts": [
         {
           "text": "Codex instructions:",
@@ -56,7 +54,6 @@
     "message": {
       "at": 1794614355039,
       "id": "e:msg_01a1d759-e45d-7e00-b915-a27f84684ee4:2",
-      "order": 3,
       "parts": [
         {
           "text": "Codex instructions:",
@@ -79,7 +76,6 @@
     "message": {
       "at": 1794614355040,
       "id": "e:msg_01a1d759-e45d-7e00-b915-a2868e26c863",
-      "order": 4,
       "parts": [
         {
           "text": "Codex environment:",
@@ -111,7 +107,6 @@
     "message": {
       "at": 1794614355148,
       "id": "e:msg_01a1d759-e4cc-7ae2-a401-0be28b98a243",
-      "order": 5,
       "parts": [
         {
           "text": "Codex hook:",
@@ -134,7 +129,6 @@
     "message": {
       "at": 1794614355267,
       "id": "01a1d759-e543-7e92-aa9f-558cabe49b7b",
-      "order": 6,
       "parts": [
         {
           "text": "2",
@@ -153,7 +147,6 @@
     "message": {
       "at": 1794614355272,
       "id": "e:msg_01a1d759-e548-7ce2-a13e-af962b7523f8",
-      "order": 7,
       "parts": [
         {
           "text": "Codex hook:",
@@ -176,7 +169,6 @@
     "message": {
       "at": 1794614355296,
       "id": "msg_18",
-      "order": 8,
       "parts": [
         {
           "text": "ECHO: 2",
@@ -196,7 +188,6 @@
     "message": {
       "at": 1794614356001,
       "id": "e:apps",
-      "order": 9,
       "parts": [
         {
           "text": "Codex instructions:",
@@ -219,7 +210,6 @@
     "message": {
       "at": 1794614356002,
       "id": "e:plugins",
-      "order": 10,
       "parts": [
         {
           "text": "Codex instructions:",
@@ -242,7 +232,6 @@
     "message": {
       "at": 1794614356003,
       "id": "e:plugins-usage",
-      "order": 11,
       "parts": [
         {
           "text": "Codex instructions:",
@@ -265,7 +254,6 @@
     "message": {
       "at": 1794614356004,
       "id": "e:environments",
-      "order": 12,
       "parts": [
         {
           "text": "Codex instructions:",
@@ -288,7 +276,6 @@
     "message": {
       "at": 1794614356005,
       "id": "e:skills-catalog",
-      "order": 13,
       "parts": [
         {
           "text": "Codex instructions:",
@@ -311,7 +298,6 @@
     "message": {
       "at": 1794614356006,
       "id": "e:orchestrator-skills",
-      "order": 14,
       "parts": [
         {
           "text": "Codex instructions:",
@@ -334,7 +320,6 @@
     "message": {
       "at": 1794614356007,
       "id": "e:model-switch:0",
-      "order": 15,
       "parts": [
         {
           "text": "Codex instructions changed:",
@@ -353,7 +338,6 @@
     "message": {
       "at": 1794614356008,
       "id": "e:model-switch:1",
-      "order": 16,
       "parts": [
         {
           "text": "Codex instructions:",
@@ -376,7 +360,6 @@
     "message": {
       "at": 1794614356009,
       "id": "e:model-switch:2",
-      "order": 17,
       "parts": [
         {
           "text": "Codex instructions:",
@@ -399,7 +382,6 @@
     "message": {
       "at": 1794614356010,
       "id": "e:personality:0",
-      "order": 18,
       "parts": [
         {
           "text": "Codex instructions:",
@@ -422,7 +404,6 @@
     "message": {
       "at": 1794614356011,
       "id": "e:personality:1",
-      "order": 19,
       "parts": [
         {
           "text": "Codex instructions:",
@@ -445,7 +426,6 @@
     "message": {
       "at": 1794614356012,
       "id": "e:personality:2",
-      "order": 20,
       "parts": [
         {
           "text": "Codex instructions changed:",
@@ -464,7 +444,6 @@
     "message": {
       "at": 1794614356013,
       "id": "e:multi-mode",
-      "order": 21,
       "parts": [
         {
           "text": "Codex instructions:",
@@ -487,7 +466,6 @@
     "message": {
       "at": 1794614356014,
       "id": "e:multi-role",
-      "order": 22,
       "parts": [
         {
           "text": "Codex instructions:",
@@ -510,7 +488,6 @@
     "message": {
       "at": 1794614356015,
       "id": "e:multi-hint",
-      "order": 23,
       "parts": [
         {
           "text": "Codex instructions:",
@@ -533,7 +510,6 @@
     "message": {
       "at": 1794614356016,
       "id": "e:budget-window",
-      "order": 24,
       "parts": [
         {
           "text": "Codex instructions:",
@@ -556,7 +532,6 @@
     "message": {
       "at": 1794614356017,
       "id": "e:budget-guidance",
-      "order": 25,
       "parts": [
         {
           "text": "Codex instructions:",
@@ -579,7 +554,6 @@
     "message": {
       "at": 1794614356018,
       "id": "e:budget-reminder",
-      "order": 26,
       "parts": [
         {
           "text": "Codex instructions:",
@@ -602,7 +576,6 @@
     "message": {
       "at": 1794614356019,
       "id": "e:auto-fallback",
-      "order": 27,
       "parts": [
         {
           "text": "Codex instructions:",
@@ -625,7 +598,6 @@
     "message": {
       "at": 1794614356020,
       "id": "e:current-time",
-      "order": 28,
       "parts": [
         {
           "text": "Codex instructions:",
@@ -648,7 +620,6 @@
     "message": {
       "at": 1794614356021,
       "id": "e:rollout-budget",
-      "order": 29,
       "parts": [
         {
           "text": "Codex instructions:",
@@ -671,7 +642,6 @@
     "message": {
       "at": 1794614356022,
       "id": "e:realtime-start",
-      "order": 30,
       "parts": [
         {
           "text": "Codex instructions:",
@@ -694,7 +664,6 @@
     "message": {
       "at": 1794614356023,
       "id": "e:realtime-custom",
-      "order": 31,
       "parts": [
         {
           "text": "Codex instructions:",
@@ -717,7 +686,6 @@
     "message": {
       "at": 1794614356024,
       "id": "e:realtime-end",
-      "order": 32,
       "parts": [
         {
           "text": "Codex instructions:",
@@ -740,7 +708,6 @@
     "message": {
       "at": 1794614356025,
       "id": "e:guardian-policy",
-      "order": 33,
       "parts": [
         {
           "text": "Codex instructions:",
@@ -763,7 +730,6 @@
     "message": {
       "at": 1794614356026,
       "id": "e:guardian-node-policy",
-      "order": 34,
       "parts": [
         {
           "text": "Codex instructions:",
@@ -786,7 +752,6 @@
     "message": {
       "at": 1794614356027,
       "id": "e:guardian-action",
-      "order": 35,
       "parts": [
         {
           "text": "Codex instructions:",
@@ -809,7 +774,6 @@
     "message": {
       "at": 1794614356028,
       "id": "e:guardian-followup",
-      "order": 36,
       "parts": [
         {
           "text": "Codex instructions:",
@@ -832,7 +796,6 @@
     "message": {
       "at": 1794614356029,
       "id": "e:approved-prefix",
-      "order": 37,
       "parts": [
         {
           "text": "Codex instructions:",
@@ -855,7 +818,6 @@
     "message": {
       "at": 1794614356030,
       "id": "e:network-rule",
-      "order": 38,
       "parts": [
         {
           "text": "Codex instructions:",
@@ -878,7 +840,6 @@
     "message": {
       "at": 1794614356031,
       "id": "e:resize",
-      "order": 39,
       "parts": [
         {
           "text": "Codex instructions:",
@@ -901,7 +862,6 @@
     "message": {
       "at": 1794614356032,
       "id": "e:persistent",
-      "order": 40,
       "parts": [
         {
           "text": "Codex instructions:",
@@ -924,7 +884,6 @@
     "message": {
       "at": 1794614356033,
       "id": "e:managed",
-      "order": 41,
       "parts": [
         {
           "text": "Codex instructions:",
@@ -947,7 +906,6 @@
     "message": {
       "at": 1794614356034,
       "id": "e:generic",
-      "order": 42,
       "parts": [
         {
           "text": "Codex instructions:",
@@ -970,7 +928,6 @@
     "message": {
       "at": 1794614356035,
       "id": "e:external-developer",
-      "order": 43,
       "parts": [
         {
           "text": "Codex instructions:",
@@ -993,7 +950,6 @@
     "message": {
       "at": 1794614356036,
       "id": "e:deferred-tools",
-      "order": 44,
       "parts": [
         {
           "text": "Codex instructions:",
@@ -1016,7 +972,6 @@
     "message": {
       "at": 1794614356037,
       "id": "e:agents-md",
-      "order": 45,
       "parts": [
         {
           "text": "Codex AGENTS.md instructions:",
@@ -1039,7 +994,6 @@
     "message": {
       "at": 1794614356040,
       "id": "e:idle-envoy",
-      "order": 46,
       "parts": [
         {
           "text": "Envoy message from peer-session:",
@@ -1062,7 +1016,6 @@
     "message": {
       "at": 1794614356041,
       "id": "e:hook-prompt",
-      "order": 47,
       "parts": [
         {
           "text": "Codex hook prompt:",
@@ -1085,7 +1038,6 @@
     "message": {
       "at": 1794614356043,
       "id": "e:shell-command",
-      "order": 48,
       "parts": [
         {
           "text": "Codex shell command:",
@@ -1108,7 +1060,6 @@
     "message": {
       "at": 1794614356044,
       "id": "e:interrupted",
-      "order": 49,
       "parts": [
         {
           "text": "Codex turn interrupted:",
@@ -1131,7 +1082,6 @@
     "message": {
       "at": 1794614356045,
       "id": "e:subagent",
-      "order": 50,
       "parts": [
         {
           "text": "Codex agent message:",
@@ -1154,7 +1104,6 @@
     "message": {
       "at": 1794614356046,
       "id": "e:skill",
-      "order": 51,
       "parts": [
         {
           "text": "Codex context:",
@@ -1177,7 +1126,6 @@
     "message": {
       "at": 1794614356047,
       "id": "e:external-user",
-      "order": 52,
       "parts": [
         {
           "text": "Codex context:",
@@ -1200,7 +1148,6 @@
     "message": {
       "at": 1794614356048,
       "id": "e:internal-context",
-      "order": 53,
       "parts": [
         {
           "text": "Codex context:",
@@ -1223,7 +1170,6 @@
     "message": {
       "at": 1794614356049,
       "id": "e:recommendations",
-      "order": 54,
       "parts": [
         {
           "text": "Codex context:",
@@ -1246,7 +1192,6 @@
     "message": {
       "at": 1794614356050,
       "id": "e:codex-line-65",
-      "order": 55,
       "parts": [
         {
           "text": "Codex compaction:",
@@ -1265,7 +1210,6 @@
     "message": {
       "at": 1794614356052,
       "id": "e:realtime-delegation",
-      "order": 56,
       "parts": [
         {
           "text": "sender not recorded: a realtime delegation or an app-server input:",
@@ -1288,7 +1232,6 @@
     "message": {
       "at": 1794614356054,
       "id": "e:inter-agent-fragment",
-      "order": 57,
       "parts": [
         {
           "text": "Codex agent message from /root/explorer:",
@@ -1311,7 +1254,6 @@
     "message": {
       "at": 1794614356056,
       "id": "e:inter-agent-completion",
-      "order": 58,
       "parts": [
         {
           "text": "Codex agent message from /root/explorer:",
@@ -1334,7 +1276,6 @@
     "message": {
       "at": 1794614356057,
       "id": "context-remaining",
-      "order": 59,
       "parts": [
         {
           "argsText": "{}",
@@ -1368,7 +1309,6 @@
     "message": {
       "at": 1794614356061,
       "id": "e:communication",
-      "order": 61,
       "parts": [
         {
           "text": "Codex agent message from explorer:",
@@ -1391,7 +1331,6 @@
     "message": {
       "at": 1794614356062,
       "id": "e:agent-message",
-      "order": 62,
       "parts": [
         {
           "text": "Codex agent message from tester:",
@@ -1414,7 +1353,6 @@
     "message": {
       "at": 1794614358526,
       "id": "e:dispatch-environment",
-      "order": 63,
       "parts": [
         {
           "text": "Codex environment:",
@@ -1437,7 +1375,6 @@
     "message": {
       "at": 1794614358643,
       "id": "idle-dispatch",
-      "order": 64,
       "parts": [
         {
           "text": "Idle Dispatch words",
@@ -1457,7 +1394,6 @@
     "message": {
       "at": 1794614358668,
       "id": "fc_20",
-      "order": 65,
       "parts": [
         {
           "argsText": "{\n  \"cmd\": \"echo step\"\n}",
@@ -1478,7 +1414,6 @@
     "message": {
       "at": 1794614358724,
       "id": "inbox-wrapper:0",
-      "order": 66,
       "parts": [
         {
           "text": "Mid-turn Dispatch words\nA person wrote to you from Dispatch (message quoted):\nNot an item boundary\nenvoy: is a word here\n\nThe sentence envoy: is not a card.",
@@ -1498,7 +1433,6 @@
     "message": {
       "at": 1794614358725,
       "id": "e:inbox-wrapper:1",
-      "order": 67,
       "parts": [
         {
           "text": "Envoy message from dispatch:",
@@ -1534,7 +1468,6 @@
     "message": {
       "at": 1794614358859,
       "id": "custom",
-      "order": 69,
       "parts": [
         {
           "argsText": "\"*** Begin Patch\\n*** End Patch\"",
@@ -1568,7 +1501,6 @@
     "message": {
       "at": 1794614358861,
       "id": "local-shell",
-      "order": 71,
       "parts": [
         {
           "argsText": "{\n  \"type\": \"exec\",\n  \"command\": [\n    \"/bin/sh\",\n    \"-lc\",\n    \"printf shell\"\n  ],\n  \"timeout_ms\": 1000,\n  \"working_directory\": \"/work/new-project\",\n  \"env\": {},\n  \"user\": null\n}",
@@ -1602,7 +1534,6 @@
     "message": {
       "at": 1794614358863,
       "id": "tool-search",
-      "order": 73,
       "parts": [
         {
           "argsText": "{\n  \"execution\": \"client\",\n  \"arguments\": {\n    \"query\": \"find the project tool\"\n  }\n}",
@@ -1636,7 +1567,6 @@
     "message": {
       "at": 1794614358865,
       "id": "web-search",
-      "order": 75,
       "parts": [
         {
           "argsText": "{\n  \"type\": \"search\",\n  \"query\": \"Codex rollout format\"\n}",
@@ -1670,7 +1600,6 @@
     "message": {
       "at": 1794614358867,
       "id": "image-generation",
-      "order": 77,
       "parts": [
         {
           "argsText": "{\n  \"revised_prompt\": \"A tiny blue square\"\n}",
@@ -1704,7 +1633,6 @@
     "message": {
       "at": 1794614358869,
       "id": "reasoning-summary",
-      "order": 79,
       "parts": [
         {
           "text": "Check the result before replying.",
@@ -1723,7 +1651,6 @@
     "message": {
       "at": 1794614358870,
       "id": "e:codex-line-95",
-      "order": 80,
       "parts": [
         {
           "text": "Codex compaction:",
@@ -1746,7 +1673,6 @@
     "message": {
       "at": 1794614358871,
       "id": "e:compaction",
-      "order": 81,
       "parts": [
         {
           "text": "Codex compaction:",
@@ -1765,7 +1691,6 @@
     "message": {
       "at": 1794614358872,
       "id": "e:context-compaction",
-      "order": 82,
       "parts": [
         {
           "text": "Codex compaction:",
@@ -1784,7 +1709,6 @@
     "message": {
       "at": 1794614358873,
       "id": "e:codex-2026-11-13T23:59:18.872Z-9f2cc0104ab3cd95",
-      "order": 83,
       "parts": [
         {
           "text": "Codex configuration update:",
@@ -1807,7 +1731,6 @@
     "message": {
       "at": 1794614358874,
       "id": "final",
-      "order": 84,
       "parts": [
         {
           "text": "Finished the three turns.",
@@ -1827,7 +1750,6 @@
     "message": {
       "at": 1794614360001,
       "id": "e:user-bundle:0",
-      "order": 85,
       "parts": [
         {
           "text": "Codex AGENTS.md instructions:",
@@ -1850,7 +1772,6 @@
     "message": {
       "at": 1794614360002,
       "id": "e:user-bundle:1",
-      "order": 86,
       "parts": [
         {
           "text": "Codex environment:",
@@ -1873,7 +1794,6 @@
     "message": {
       "at": 1794614360003,
       "id": "e:image-error-input:1",
-      "order": 87,
       "parts": [
         {
           "text": "Codex context:",
@@ -1896,7 +1816,6 @@
     "message": {
       "at": 1794614360004,
       "id": "image-error",
-      "order": 88,
       "parts": [
         {
           "text": "Describe this picture.",
@@ -1915,7 +1834,6 @@
     "message": {
       "at": 1794614360005,
       "id": "e:audio-error-input:1",
-      "order": 89,
       "parts": [
         {
           "text": "Codex context:",
@@ -1938,7 +1856,6 @@
     "message": {
       "at": 1794614360006,
       "id": "audio-error",
-      "order": 90,
       "parts": [
         {
           "text": "Transcribe this recording.",
@@ -1957,7 +1874,6 @@
     "message": {
       "at": 1794614361001,
       "id": "e:local-image-unread-input:1",
-      "order": 91,
       "parts": [
         {
           "text": "Codex context:",
@@ -1980,7 +1896,6 @@
     "message": {
       "at": 1794614361002,
       "id": "local-image-unread",
-      "order": 92,
       "parts": [
         {
           "text": "What is in this picture?",
@@ -1999,7 +1914,6 @@
     "message": {
       "at": 1794614361003,
       "id": "e:local-audio-unread-input:1",
-      "order": 93,
       "parts": [
         {
           "text": "Codex context:",
@@ -2022,7 +1936,6 @@
     "message": {
       "at": 1794614361004,
       "id": "local-audio-unread",
-      "order": 94,
       "parts": [
         {
           "text": "Transcribe this voice note.",
@@ -2041,7 +1954,6 @@
     "message": {
       "at": 1794614361005,
       "id": "e:local-audio-format-input:1",
-      "order": 95,
       "parts": [
         {
           "text": "Codex context:",
@@ -2064,7 +1976,6 @@
     "message": {
       "at": 1794614361006,
       "id": "local-audio-format",
-      "order": 96,
       "parts": [
         {
           "text": "Transcribe this FLAC recording.",
