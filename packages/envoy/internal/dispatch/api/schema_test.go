@@ -65,6 +65,11 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 	if served.Version != pmdoc.BuiltSchemaVersion() || !slices.Equal(names, want) {
 		t.Fatalf("schema = version %d, types %v; want version %d, this build's, and %v", served.Version, names, pmdoc.BuiltSchemaVersion(), want)
 	}
+	// This build serves block schema version 19, the version that creates check's branches and
+	// plan_task's size.
+	if served.Version != 19 {
+		t.Fatalf("schema = version %d, want 19", served.Version)
+	}
 	if ciCheck, declared := served.Types[4].Attributes.Lookup("ci_check"); !declared || ciCheck.Kind != pmdoc.BlockAttributeString {
 		t.Fatalf("check attribute ci_check = %+v (declared %v), want a string", ciCheck, declared)
 	}
@@ -126,16 +131,15 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 		!slices.Equal(merges.Choices, []string{"true", "false"}) || merges.Since != 11 || merges.CreatableSince != 12 {
 		t.Fatalf("plan_task attribute merges = %+v (declared %v), want an enum of true and false, read from version 11 and created from 12", merges, declared)
 	}
-	// check's branches is read from version 18 and created only from the version after this
-	// build's: this build reads a check that names its branches and refuses a write that adds them
-	// to a document that holds none.
+	// check's branches is read from version 18 and created from 19, this build's version: this
+	// build reads a check that names its branches and takes a write that adds them to a document
+	// that holds none.
 	if branches, declared := served.Types[4].Attributes.Lookup("branches"); !declared || branches.Kind != pmdoc.BlockAttributeString ||
-		branches.Since != 18 || branches.CreatableSince != served.Version+1 {
-		t.Fatalf("check attribute branches = %+v (declared %v), want a string read from version 18 and created from %d", branches, declared, served.Version+1)
+		branches.Since != 18 || branches.CreatableSince != 19 || branches.CreatableSince > served.Version {
+		t.Fatalf("check attribute branches = %+v (declared %v), want a string read from version 18 and created from 19, at or below this build's %d", branches, declared, served.Version)
 	}
 	// plan_task's skills and docs are read and created from 16; its size is read from 16 and
-	// created only from 19, the version that creates check's branches, so this build reads a
-	// task's size and refuses a write that adds one.
+	// created from 19, the version that creates check's branches, so this build creates both.
 	for name, want := range map[string]pmdoc.BlockAttributeSchema{
 		"size":   {Kind: pmdoc.BlockAttributeMinutes, Since: 16, CreatableSince: 19},
 		"skills": {Kind: pmdoc.BlockAttributeStringList, Since: 16, CreatableSince: 16},

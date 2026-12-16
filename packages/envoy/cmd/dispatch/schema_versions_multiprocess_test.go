@@ -34,6 +34,7 @@ const (
 	taskMetadataWriter  = `{"kind": "system", "id": "block-schema-plan-task-size-skills-docs"}`
 	checkBranchesWriter = `{"kind": "system", "id": "block-schema-check-branches"}`
 	sizeCreatableWriter = `{"kind": "system", "id": "block-schema-plan-task-size-creatable-19"}`
+	schema19Writer      = `{"kind": "system", "id": "block-schema-19"}`
 )
 
 // taskIssueWriter is the writer of the type migration after taskMetadataWriter's, which adds
@@ -118,12 +119,13 @@ func requireTreeSchemaVersions(t *testing.T, schema pmdoc.BlockSchema) {
 // schemaBeforeTaskMetadata keeps the migration ledger at this build's version,
 // but restores just the schema nodes to 15 before either server starts. It
 // deletes the nodes and tuples of the task metadata, issue and check branches
-// migrations and the size move's tuple. An element these migrations add has a
-// since above 15, which a manifest of version 15 refuses. It then reruns
-// versionFifteenTypeMigration and askWaitsOnPersonMigration, which write back
-// the version 15 attributes of the nodes those migrations moved. That models
-// processes that have not installed a committed type migration yet; neither
-// process's boot reruns a migration already recorded in the ledger.
+// migrations, the size move's tuple and the raise to 19's tuples. An element
+// these migrations add has a since above 15, which a manifest of version 15
+// refuses. It then reruns versionFifteenTypeMigration and
+// askWaitsOnPersonMigration, which write back the version 15 attributes of the
+// nodes those migrations moved. That models processes that have not installed a
+// committed type migration yet; neither process's boot reruns a migration
+// already recorded in the ledger.
 func schemaBeforeTaskMetadata(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -132,7 +134,7 @@ func schemaBeforeTaskMetadata(t *testing.T, database *store.Store) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	for _, writer := range []string{taskMetadataWriter, taskIssueWriter, checkBranchesWriter, sizeCreatableWriter} {
+	for _, writer := range []string{taskMetadataWriter, taskIssueWriter, checkBranchesWriter, sizeCreatableWriter, schema19Writer} {
 		if _, err := tx.Exec(ctx, `delete from graph_tuples where who = $1::jsonb`, writer); err != nil {
 			t.Fatal(err)
 		}

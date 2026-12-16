@@ -540,6 +540,110 @@ func TestAVersionsBlocksCarryTheOwnerOfATaskBlock(t *testing.T) {
 	requireCommittedFixture(t, versionBlocksFixtures, "plan-with-owner.json", read.Body.Bytes(), sameVersionRead)
 }
 
+// A check names the branches whose pull requests it compares with in branches, which block schema
+// version 18, N, reads and version 19, N+1, creates. Each build here is the embedded manifest as of
+// its version (pmdoc.ManifestAsOfForTest), and three Dispatch processes share one database, one
+// after another, as in TestAVersionsBlocksCarryTheParentOfATaskBlock. The build at N+1 writes
+// verification.md of ACME-1, a new document holding check c1 with its branches, and takes a version
+// that adds branches to check n1 of notes.md, which holds none. The build at N reads both and lists
+// each check with its branches, writes a later version of verification.md beside them, and refuses
+// a version that adds branches to a document that holds none, writing no version of it. The build
+// at N-1, whose manifest declares no branches, answers verification.md's version 409
+// DOC_NEWER_CONTENT. The test changes the manifest, a package variable, so it stays serial.
+func TestAVersionsBlocksCarryTheBranchesOfACheckBlock(t *testing.T) {
+	// Not parallel: it changes pmdoc's schema manifest, a package variable, for the whole process.
+	database := storetest.Open(t)
+	seedPeople(t, database, "alice")
+	versions, declared := pmdoc.Element{Kind: pmdoc.AttributeElement, Block: "check", Name: "branches"}.Versions()
+	if !declared || versions.Since != 18 || versions.CreatableSince != 19 {
+		t.Fatalf("check.branches = %+v, %t; want it read from 18 and created from 19", versions, declared)
+	}
+	n := versions.Since
+	const verificationText = ":::check{#c1 branches=\"legion/ACME-1-p1\"}\nCheck the part.\n:::\n"
+	const notesText = ":::check{#n1}\nNote it.\n:::\n"
+	const notesWithBranches = ":::check{#n1 branches=\"legion/ACME-1-p2\"}\nNote it.\n:::\n"
+	branchesOf := func(what string, answer versionBlocksAnswer) map[string]string {
+		t.Helper()
+		got := map[string]string{}
+		for _, block := range *answer.Blocks {
+			if block.Type != "check" {
+				continue
+			}
+			got[block.ID] = ""
+			for _, attribute := range block.Attributes {
+				if attribute.Name != "branches" {
+					continue
+				}
+				if attribute.Kind != string(pmdoc.BlockAttributeString) {
+					t.Errorf("%s: block %s carries branches as a %q attribute, want a string", what, block.ID, attribute.Kind)
+				}
+				got[block.ID] = attribute.Value
+			}
+		}
+		return got
+	}
+
+	restoreNewer, err := pmdoc.UseManifestForTest(manifestAsOf(t, n+1))
+	if err != nil {
+		t.Fatalf("install the manifest of the build at version %d: %v", n+1, err)
+	}
+	testcleanup.Add(t, restoreNewer)
+	newer, stopNewer := versionBlocksProcess(t, database)
+	issue := createPlainIssue(t, newer, "ACME")
+	verification := createIssueDocument(t, newer, issue, "verification.md", verificationText)
+	notes := createIssueDocument(t, newer, issue, "notes.md", notesText)
+	artifacts := "/api/v1/issues/" + issue + "/artifacts"
+	added := dispatchRequest(t, newer, http.MethodPost, artifacts, map[string]any{
+		"name":         "notes.md",
+		"content":      notesWithBranches,
+		"precondition": uploadBaseNamed(t, newer, artifacts, "notes.md"),
+	}, "alice")
+	if added.Code != http.StatusCreated {
+		t.Fatalf("the build at version %d adding branches to a document that holds none: status=%d body=%s", n+1, added.Code, added.Body.String())
+	}
+	stopNewer()
+	restoreNewer()
+
+	restoreCurrent, err := pmdoc.UseManifestForTest(manifestAsOf(t, n))
+	if err != nil {
+		t.Fatalf("install the manifest of the build at version %d: %v", n, err)
+	}
+	testcleanup.Add(t, restoreCurrent)
+	current, stopCurrent := versionBlocksProcess(t, database)
+	if got, want := branchesOf("verification.md version 1, read at 18", readVersionBlocks(t, current, "/api/v1/artifacts/"+verification.ID+"/versions/1?blocks=true")), map[string]string{"c1": "legion/ACME-1-p1"}; !maps.Equal(got, want) {
+		t.Fatalf("the build at version %d reads verification.md's checks and branches as %v, want %v", n, got, want)
+	}
+	if got, want := branchesOf("notes.md version 2, read at 18", readVersionBlocks(t, current, "/api/v1/artifacts/"+notes.ID+"/versions/2?blocks=true")), map[string]string{"n1": "legion/ACME-1-p2"}; !maps.Equal(got, want) {
+		t.Fatalf("the build at version %d reads notes.md's checks and branches as %v, want %v", n, got, want)
+	}
+	uploadIssueDocument(t, current, issue, "verification.md", verificationText+"\n:::check{#c2 branches=\"legion/ACME-1-p3\"}\nCheck another part.\n:::\n")
+	if got, want := branchesOf("verification.md version 2, written at 18", readVersionBlocks(t, current, "/api/v1/artifacts/"+verification.ID+"/versions/2?blocks=true")), map[string]string{"c1": "legion/ACME-1-p1", "c2": "legion/ACME-1-p3"}; !maps.Equal(got, want) {
+		t.Fatalf("the build at version %d writes verification.md's checks and branches as %v, want %v", n, got, want)
+	}
+	plain := createIssueDocument(t, current, issue, "plain.md", notesText)
+	refused := dispatchRequest(t, current, http.MethodPost, artifacts, map[string]any{
+		"name":         "plain.md",
+		"content":      notesWithBranches,
+		"precondition": uploadBaseNamed(t, current, artifacts, "plain.md"),
+	}, "alice")
+	expectRefusal(t, "the build at version 18 adding branches to a document that holds none", refused, http.StatusBadRequest, "INVALID_MARKDOWN",
+		`this Dispatch build reads attribute "branches" of typed block "check" but cannot write it yet`)
+	if again := dispatchRequest(t, current, http.MethodGet, "/api/v1/artifacts/"+plain.ID+"/versions/2", nil, "alice"); again.Code != http.StatusNotFound {
+		t.Fatalf("the refused write left version 2 of the document that holds no branches: status=%d body=%s", again.Code, again.Body.String())
+	}
+	stopCurrent()
+	restoreCurrent()
+
+	restoreOlder, err := pmdoc.UseManifestForTest(manifestAsOf(t, n-1))
+	if err != nil {
+		t.Fatalf("install the manifest of the build at version %d: %v", n-1, err)
+	}
+	testcleanup.Add(t, restoreOlder)
+	older, _ := versionBlocksProcess(t, database)
+	newerContent := dispatchRequest(t, older, http.MethodGet, "/api/v1/artifacts/"+verification.ID+"/versions/1?blocks=true", nil, "alice")
+	expectRefusal(t, "a build of version 17 reading version 1 of verification.md", newerContent, http.StatusConflict, "DOC_NEWER_CONTENT", "branches")
+}
+
 // versionBlocksProcess is one Dispatch process on database, with a document service of its own,
 // as one build of a release serves. stop ends its routes' background work and shuts its service
 // down, so nothing of it reads the manifest once stop returns, and the caller may install another
@@ -664,20 +768,14 @@ func sizedPlanText(size string) string {
 // Each read that lists a typed block's attributes gives a task's size as the JSON number of whole
 // minutes the plan document spells (size="90"), and every other attribute as a JSON string: GET
 // /api/v1/artifacts/{id}/blocks, GET /api/v1/artifacts/{id}/versions/{n}?blocks=true, and /api/v2's
-// version and document reads with include=blocks. This build, at block schema version 17, reads
-// size from version 16 and creates it only from 19 (pmdoc/schema/blocks.json), so the upload is
-// first refused, 400 INVALID_MARKDOWN, saying this build reads the attribute but cannot write it
-// yet. The same server then takes the upload once the process creates what its manifest stages
-// (pmdoc.CreateStagedForTest), as the build that creates size would, and still refuses a size that
-// is no whole number of minutes from 1 to contracts.MinutesAttributeMax, the unit form among them.
+// version and document reads with include=blocks. This build, at block schema version 19, reads
+// size from version 16 and creates it from 19 (pmdoc/schema/blocks.json), so it takes the upload,
+// and refuses a size that is no whole number of minutes from 1 to contracts.MinutesAttributeMax,
+// the unit form among them.
 func TestAVersionReadListsTaskSizeSkillsAndDocs(t *testing.T) {
-	// Not parallel: the hook that lets the second upload create size is process-wide.
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createArtifactIssue(t, handler)
-	refused := postUpload(t, handler, issue.Key, map[string]any{"name": "plan.md", "content": sizedPlanText("90")})
-	expectRefusal(t, "the upload of a plan whose task carries a size, at this build", refused, http.StatusBadRequest, "INVALID_MARKDOWN", `this Dispatch build reads attribute "size" of typed block "plan_task" but cannot write it yet`)
-
-	testcleanup.Add(t, pmdoc.CreateStagedForTest())
 	for _, size := range []string{"90m", "1h30m", "30s", "1.5", "-1", "+5", "0", fmt.Sprint(contracts.MinutesAttributeMax + 1)} {
 		refused := postUpload(t, handler, issue.Key, map[string]any{"name": "plan.md", "content": sizedPlanText(size)})
 		expectRefusal(t, "the upload of a task of size "+size, refused, http.StatusBadRequest, "INVALID_MARKDOWN", fmt.Sprintf("must be a whole number of minutes from 1 to %d", contracts.MinutesAttributeMax))

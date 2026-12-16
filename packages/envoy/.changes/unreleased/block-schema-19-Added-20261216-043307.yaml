@@ -1,0 +1,22 @@
+kind: Added
+body: |-
+  Dispatch block schema version 19 creates `check.branches` and `plan_task.size`: a write may
+  add a check that names its branches, and a task that holds a size, to a document that holds
+  none. `GET /api/v1/schema/blocks` serves version 19, `branches` read from 18 and created from
+  19, and `size` read from 16 and created from 19. A build of 18 still reads both and refuses a
+  write that adds either to a document that holds none; a build of 17 or earlier answers a
+  document that holds `branches` with `409 DOC_NEWER_CONTENT`.
+  Version 19 keeps `plan_role`, `check.ci_repo` and `plan_task.issue` uncreatable until version
+  20, because their writers are not on `main`.
+  Store migration `20261216043307_graph_supertags_schema_19` moves every block type from 18 to 19
+  and moves the `creatable_since` of `plan_role`, `check.ci_repo` and `plan_task.issue` from 19 to
+  20; it runs after `20261211221433_graph_supertags_check_branches` and
+  `20261212000635_graph_supertags_plan_task_size_creatable_19`, preserving
+  `ask.waits_on_person: true`. It uses literal bounded writes, the runner's lock and statement
+  timeouts and CI's migration lint. Roll back the image alone: a build of 18 installs the store's
+  schema at its own version and creates neither `branches` nor `size`.
+  This build serves only once every Legion daemon that reads plans from this Dispatch runs a
+  release that holds the numeric attribute decode of cybermonklabs/legion#9125 or a later one.
+time: 2026-12-16T04:33:07Z
+custom:
+  Issue: INFRA-6538

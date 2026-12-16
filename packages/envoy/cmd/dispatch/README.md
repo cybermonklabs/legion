@@ -2731,7 +2731,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
 - **Stored documents: the elements this build reads and creates.**
   This build reads and creates `check`'s `subject` and `program`, which manifest version 6 reads and version 7 creates.
   This build reads and creates `plan_task`'s `parent` (read from version 7, created from 8), `owner` (read from 8, created from 9) and `merges` (read from 11, created from 12).
-  This build serves manifest version 18.
+  This build reads and creates `check`'s `branches` (read from version 18, created from 19) and `plan_task`'s `size` (read from 16, created from 19).
+  This build serves manifest version 19.
 
 - **Stored documents: task attributes.**
   Block schema version 16 reads three optional `plan_task` values: `skills` and `docs`, each a list of strings, which it creates, and `size`, the task's estimate, a whole number of minutes from 1 to 10000.
@@ -2739,10 +2740,10 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A build that creates `size` refuses a unit (`90m`), a fraction or a sign in every size a write's text carries, one the write leaves unchanged included, so an upload of old text that still spells a size `90m` is refused; every read of the document writes the plain integer, so a write built on a read carries none.
   It refuses zero and more than 10000 only in a size the write sets or changes.
   A build of 16 of the release before stored a size as its total minutes followed by `m` (`size="90m"`), any whole count from 0, and numbered versions keep that form, so a read of a stored document takes it as the count it spells, a count outside 1 to 10000 among them, also after the raise that creates `size`.
-  Until that raise this build refuses every API or markdown write that sets or changes a size, in either spelling and in a document that already holds sizes, takes one that removes a size, and writes every size a document holds in its stored form (`90m`), which that build reads.
-  A write that changes a size a task holds is refused naming the task, its type and the count it holds, which the write may give again, as `90` (in markdown, `90` or `90m`), or remove; one that gives a size to a task that holds none is refused as an element this build cannot write yet.
-  The document's room takes a browser's Yjs update unchecked, though: a page built at `6cece6d2` sets and changes sizes until it reloads, and this build stores each such size in that stored form too.
-  This build reads `size` from version 16 and creates it only from 19, the version that creates `check`'s `branches`, so it refuses an API or markdown write that adds `size` to a task that does not already hold it.
+  Until that raise a build (of 16, 17 or 18) refuses every API or markdown write that sets or changes a size, in either spelling and in a document that already holds sizes, takes one that removes a size, and writes every size a document holds in its stored form (`90m`), which that build reads.
+  A write that changes a size a task holds is refused naming the task, its type and the count it holds, which the write may give again, as `90` (in markdown, `90` or `90m`), or remove; one that gives a size to a task that holds none is refused as an element that build cannot write yet.
+  The document's room takes a browser's Yjs update unchecked, though: a page built at `6cece6d2` sets and changes sizes until it reloads, and such a build stores each such size in that stored form too.
+  This build reads `size` from version 16 and creates it from 19, the version that creates `check`'s `branches`, which this build serves: it writes the plain integer and refuses the unit form in a write.
   This build, too, serves only once every Legion daemon that reads plans from this Dispatch runs a release that holds the daemon pull request's numeric attribute decode (cybermonklabs/legion#9125) or a later one: this build gives a stored `size="90m"` as the JSON number 90 on every read that lists a block's attributes, and an older daemon decodes the value as a string, so that number fails its plan read; the same holds for a build that creates `size` (block schema version 19).
   An omitted `size` stays absent; an empty list records no extra skills or documents.
   During the roll from 15 to 16, every document editor is read-only: while one process registers 16/16 and another 15/12, no page meets the fleet's bounds (Stored documents: the document socket, below), so every page of every document is read-only on every process until the last process of 15 stops, and writable again once every process runs 16.
@@ -2750,19 +2751,21 @@ So for each surface the two builds share, this is what build N+1 may change whil
   After a rollback to 15, a page loaded at 16 stays read-only until it is reloaded, and a reload does not lift the refusal of a document that holds content 15 does not read (`409 DOC_NEWER_CONTENT`).
 
 - **Stored documents: staged elements.**
-  This build reads `plan_task`'s `issue`, one issue written as `dispatch://<KEY>`, from version 17 and creates it from version 19, so it refuses a write that adds `issue` to a document not already holding it.
+  This build reads `plan_task`'s `issue`, one issue written as `dispatch://<KEY>`, from version 17 and creates it from version 20, so it refuses a write that adds `issue` to a document not already holding it.
   This build reads and creates `decision`, `reading` and `ask`'s `shaped`, which version 12 reads and version 15 creates.
   A build of version 12, 13 or 14 refuses a write that adds any of them to a document not already holding that element.
   It accepts a write that adds one where the document already holds that element, and states none of its typed facts; the drain of `refs_decisions_forms_owed` indexes such a version with this build's pass, which states them (migration `20261126040100`, Database migrations, below).
-  This build reads the typed block `plan_role` from version 13 and creates it from version 19, so it refuses a write that adds `plan_role` to a document not already holding it.
-  It reads `check`'s `ci_repo` from version 14 and creates it from version 19, so it refuses a write that adds `ci_repo` to a document that does not already hold it.
-  It reads `check`'s `branches` from version 18 and creates it from version 19, so it refuses a write that adds `branches` to a document that does not already hold it.
+  This build reads the typed block `plan_role` from version 13 and creates it from version 20, so it refuses a write that adds `plan_role` to a document not already holding it.
+  It reads `check`'s `ci_repo` from version 14 and creates it from version 20, so it refuses a write that adds `ci_repo` to a document that does not already hold it.
+  It reads `check`'s `branches` from version 18 and creates it from version 19, this build's version, so it takes a write that adds `branches` to a document that does not already hold it; a build of 18 refuses that write.
   Manifest version 14, which adds `ci_repo`, moved the `creatable_since` of the other four from 14 to 15, and manifest version 15, which creates `decision`, `reading` and `ask`'s `shaped`, moved that of `plan_role` and `ci_repo` from 15 to 16 (The type migrations of the block schema, below).
   Version 16 creates `skills` and `docs` and moves `plan_role` and `ci_repo` from being creatable at 16 to 17, because that release writes neither.
   Version 17 adds `issue`, read from 17 and created from 18, and moves `plan_role` and `ci_repo` from being creatable at 17 to 18, because that release writes none of them.
-  Version 18 adds `branches`, read from 18 and created from 19, and moves `issue`, `plan_role` and `ci_repo` from being creatable at 18 to 19, because this release writes none of them, so version 18 makes nothing creatable.
+  Version 18 adds `branches`, read from 18 and created from 19, and moves `issue`, `plan_role` and `ci_repo` from being creatable at 18 to 19, because that release writes none of them, so version 18 makes nothing creatable.
   Migration `20261212000635` moves `size` from being creatable at 16 to 19, because no build before the raise that creates `check`'s `branches` writes it.
   The roll from 17 to 18 makes no page read-only: version 18 makes nothing creatable, so every process registers a creatable version of 16.
+  Version 19 makes `branches` and `size` creatable, whose writers are on `main` (`docs`' `refuseCheckBranches` and the size rules of `pmdoc`'s `schema_minutes.go`), and moves `issue`, `plan_role` and `ci_repo` from being creatable at 19 to 20, because this release writes none of them (migration `20261216043307`).
+  A process of 19 registers a creatable version of 18, the `since` of `branches`, and a process of 18 registers 18/16.
 
 - **Stored documents: what a build does not know.**
   An element stays readable while stored documents may hold it: no release removes a readable element from the manifest.
@@ -6509,7 +6512,7 @@ An older build filters the unknown attribute before validating the schema and re
 
 Migration `20261211221433` requires `20261211210457` to be applied first, for the order of the versions and the waiting type: it moves every block type from 17 to 18, the version `pmdoc/schema/blocks.json` declares, writing on each type node the whole attributes that migration left, including `ask`'s `waits_on_person: true`, but the values it moves, in the same bounded shape.
 It adds `check`'s `branches` attribute node, a string read from version 18 and created from version 19, after `ci_repo`.
-It moves `creatable_since` from 18 to 19 on `plan_role`, on `check`'s `ci_repo` attribute node and on `plan_task`'s `issue` attribute node, by the same rule: this release writes none of them, so a build at version 18 creates none of them.
+It moves `creatable_since` from 18 to 19 on `plan_role`, on `check`'s `ci_repo` attribute node and on `plan_task`'s `issue` attribute node, by the same rule: that release writes none of them, so a build at version 18 creates none of them.
 It leaves the `creatable_since` of `decision`, `reading`, `decision`'s eight attributes and `ask`'s `shaped` at 15 and that of `plan_task`'s `size`, `skills` and `docs` at 16, so it writes none of their attribute nodes, and version 18 makes nothing creatable.
 It sorts above `20261211210457`, so the runner applies it after that one on every store, including one that has already applied higher-numbered migrations.
 Like every migration, it uses the runner's lock and statement timeouts and CI's migration lint ("Migration guardrails" above).
@@ -6518,6 +6521,12 @@ Like every migration, it uses the runner's lock and statement timeouts and CI's 
 Migration `20261212000635` requires `20261210181500` to be applied first: it moves `creatable_since` from 16 to 19 on `plan_task`'s `size` attribute node, leaves its `since` at 16 and the version of every block type as it was, and changes nothing else.
 So a build at version 16, 17 or 18 reads a task's size, a whole number of minutes written as a base-10 integer, and creates none, and no build creates a size before every build that serves the store reads it: the raise that creates `check`'s `branches` makes `size` creatable with it.
 `TestThePlanTaskSizeCreatableMoveInstallsFromTheStore` runs it over a backfilled store of the release before, whose store creates `size` from 16, and the store it leaves must build the file's schema.
+
+Migration `20261216043307` requires `20261211221433` and `20261212000635` to be applied first, for the order of the versions and the waiting type: it moves every block type from 18 to 19, the version `pmdoc/schema/blocks.json` declares, writing on each type node the whole attributes `20261211221433` left, including `ask`'s `waits_on_person: true`, but the values it moves, in the same bounded shape.
+It leaves the attribute nodes `check/branches` and `plan_task/size` as they are, each already created from 19, so a build at version 19 creates both.
+It moves `creatable_since` from 19 to 20 on `plan_role`, on `check`'s `ci_repo` attribute node and on `plan_task`'s `issue` attribute node, by the same rule: this release writes none of them, so a build at version 19 creates none of them.
+It sorts above both, so the runner applies it after them on every store.
+`TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` applies it over a backfilled store with the rest of the pending migrations and checks the resulting schema, node values and tuples, and api's `TestAnUnrelatedSchemaRaiseKeepsIssueStaged` installs the schema the migrated store builds and creates `branches` and `size` through it.
 
 ### The view over the store
 
@@ -8423,10 +8432,8 @@ The [reference reads](../../internal/dispatch/api/references.go) check that the 
   An entry is a literal Git branch name or `<owner>/<repo>:<branch>` with a valid GitHub owner and repository name.
   The repository name cannot end in `.git`, regardless of letter case.
   The error names the block and, if present, the invalid name.
-  This build serves block schema version 18, and `branches` is created from version 19, its `creatable_since`: until a build serves that version, the schema lets a write add or change `branches` only in a document that already holds it (Stored documents: the elements this build reads and creates, above).
-  Before then a new document holding `branches`, an issue's spec at its create among them, and a rebuild's supplied markdown holding it, which creates every element it holds, are refused earlier as `400 INVALID_MARKDOWN`, an element this build cannot create yet, and so is an upload of a version that adds `branches` to a document that does not already hold it.
-  An edit that adds `branches` to such a document is refused first too, as an element this build cannot create yet.
-  A markdown round trip with `new_document: true` applies the same rules as a new document upload, so this build answers a text holding `branches` with `400 INVALID_MARKDOWN` first.
+  This build serves block schema version 19, and `branches` is created from version 19, its `creatable_since`, so a write may add or change `branches` in any document, and the rule above judges each list it adds or changes.
+  A build of 18 lets a write add or change `branches` only in a document that already holds it: there a new document holding `branches`, an issue's spec at its create among them, a rebuild's supplied markdown holding it, an upload of a version that adds `branches` to a document that does not already hold it, an edit that adds it, and a markdown round trip with `new_document: true` holding it are refused earlier as `400 INVALID_MARKDOWN`, an element that build cannot create yet.
   A round trip without it is answered as the most permissive replacement, one over a document that already holds what the text holds, which relaxes the branch check.
 
 - `409 ANSWERED_ASK_KEPT`

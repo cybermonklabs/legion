@@ -89,8 +89,10 @@ func TestAVersionsBlocksCarryTheIssueOfATaskBlock(t *testing.T) {
 }
 
 // A later unrelated schema raise must defer unactivated issue writers, in stored nodes as well as
-// the file: this build's raise to 18, whose migration 20261211221433 moves issue's creatable_since
-// to 19. Install reads those real nodes, and actual document writes must keep refusing it.
+// the file: this build's raise to 19, whose migration 20261216043307 moves issue's creatable_since
+// to 20. Install reads those real nodes, and actual document writes must keep refusing it. The same
+// raise creates check's branches and plan_task's size, which the stored nodes create from 19, so
+// the same process takes a new document that holds either.
 func TestAnUnrelatedSchemaRaiseKeepsIssueStaged(t *testing.T) {
 	// Not parallel: it installs the schema read from a real store.
 	database := storetest.Open(t)
@@ -105,13 +107,13 @@ func TestAnUnrelatedSchemaRaiseKeepsIssueStaged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if schema.Version != 18 {
+	if schema.Version != 19 {
 		t.Fatalf("stored schema version = %d", schema.Version)
 	}
 	if err := pmdoc.Install(schema); err != nil {
 		t.Fatal(err)
 	}
-	if versions, ok := (pmdoc.Element{Kind: pmdoc.AttributeElement, Block: "plan_task", Name: "issue"}).Versions(); !ok || versions.CreatableSince != 19 {
+	if versions, ok := (pmdoc.Element{Kind: pmdoc.AttributeElement, Block: "plan_task", Name: "issue"}).Versions(); !ok || versions.CreatableSince != 20 {
 		t.Fatalf("store installation activated issue: %+v, %t", versions, ok)
 	}
 	var own pmdoc.BlockSchema
@@ -119,8 +121,8 @@ func TestAnUnrelatedSchemaRaiseKeepsIssueStaged(t *testing.T) {
 		t.Fatal(err)
 	}
 	schema.Nodes, schema.Marks = own.Nodes, own.Marks
-	// This process serves the real stored schema, which reads version 18 but creates issue only at
-	// 19, not a hand-built response, installed as the build's own (pmdoctest.UseBlockSchema), so
+	// This process serves the real stored schema, which reads version 19 but creates issue only at
+	// 20, not a hand-built response, installed as the build's own (pmdoctest.UseBlockSchema), so
 	// GET /api/v1/schema/blocks serves it too: UseManifestForTest would keep serving the capped one
 	// Install left.
 	pmdoctest.UseBlockSchema(t, schema)
@@ -130,16 +132,21 @@ func TestAnUnrelatedSchemaRaiseKeepsIssueStaged(t *testing.T) {
 	if err := json.Unmarshal(body, &served); err != nil {
 		t.Fatal(err)
 	}
-	if served.Version != 18 {
+	if served.Version != 19 {
 		t.Fatalf("served version = %d", served.Version)
 	}
 	for _, typ := range served.Types {
-		if typ.Name != "plan_task" {
-			continue
+		for name, want := range map[string]map[string][2]int{
+			"plan_task": {"issue": {17, 20}, "size": {16, 19}},
+			"check":     {"branches": {18, 19}, "ci_repo": {14, 20}},
+		}[typ.Name] {
+			attribute, ok := typ.Attributes.Lookup(name)
+			if !ok || attribute.Since != want[0] || attribute.CreatableSince != want[1] {
+				t.Fatalf("stored %s.%s = %+v, %t; want it read from %d and created from %d", typ.Name, name, attribute, ok, want[0], want[1])
+			}
 		}
-		attribute, ok := typ.Attributes.Lookup("issue")
-		if !ok || attribute.Kind != pmdoc.BlockAttributeIssue || attribute.Since != 17 || attribute.CreatableSince != 19 {
-			t.Fatalf("unrelated raise lost staging: %+v, %t", attribute, ok)
+		if typ.Name == "plan_role" && (typ.Since != 13 || typ.CreatableSince != 20) {
+			t.Fatalf("stored plan_role = since %d, creatable_since %d; want 13 and 20", typ.Since, typ.CreatableSince)
 		}
 	}
 	issue := createPlainIssue(t, handler, "ACME")
@@ -147,4 +154,6 @@ func TestAnUnrelatedSchemaRaiseKeepsIssueStaged(t *testing.T) {
 	refused := dispatchRequest(t, handler, http.MethodPost, artifacts, map[string]any{"name": "plan.md", "content": qualifiedIssuePlan}, "alice")
 	expectRefusal(t, "unrelated release introducing issue", refused, http.StatusBadRequest, "INVALID_MARKDOWN", `cannot write it yet`)
 	createIssueDocument(t, handler, issue, "legacy.md", ":::plan_task{#build steps=\"implementer\"}\nBuild.\n:::\n")
+	createIssueDocument(t, handler, issue, "verification.md", ":::check{#c1 branches=\"legion/ACME-1-p1\"}\nCheck the part.\n:::\n")
+	createIssueDocument(t, handler, issue, "sized.md", ":::plan_task{#build steps=\"implementer\" size=\"90\"}\nBuild.\n:::\n")
 }

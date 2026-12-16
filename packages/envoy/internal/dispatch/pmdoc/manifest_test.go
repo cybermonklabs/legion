@@ -537,24 +537,31 @@ func TestTheTaskOwnerIsReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 }
 
 // The check block's branches attribute (the branches whose pull requests a before_merge check
-// compares with, a string) is read from manifest version 18, N, and created from the version after
-// this build's: this build reads branches and is not its writer. A build at each version from N to
-// this build's reads a stored check carrying branches and edits a document that already holds one,
-// and it refuses a write that puts one into a document that holds none, saying it cannot write it
-// yet. A build at the version after this build's writes one into a document that holds none. A
+// compares with, a string) is read from manifest version 18, N, and created from version 19, N+1,
+// the version of the release that writes it (docs' refuseCheckBranches holds each branches a write
+// adds or changes to its rule). A build at N reads a stored check carrying branches and edits a
+// document that already holds one, and it refuses a write that puts one into a document that holds
+// none, saying it cannot write it yet. A build at N+1 writes one into a document that holds none. A
 // build at N-1, the release before, does not declare the attribute, and reads a stored check
 // carrying one as an element it does not know (ErrUnknownElement, answered 409
 // DOC_NEWER_CONTENT). Each build is the embedded manifest as of its version (manifestAsOf), so each
 // assertion holds whatever this build's version is.
-func TestCheckBranchesAreReadAtNAndCreatedFromALaterVersion(t *testing.T) {
-	// Not parallel: it installs the process-wide manifest at each version from N-1 to the one after
-	// this build's.
+func TestCheckBranchesAreReadAtNAndWrittenFromNPlusOne(t *testing.T) {
+	// Not parallel: it installs the process-wide manifest at each version from N-1 to N+1.
 	// n is the version that added branches, which no raise moves.
 	const n = 18
 	const markdown = ":::check{#c1 branches=\"legion/ACME-1-p1\"}\nCheck the part.\n:::\n"
 	element := Element{Kind: AttributeElement, Block: "check", Name: "branches"}
-	requireReadFromAndWrittenFrom(t, element, n, SchemaVersion()+1, markdown,
+	requireReadFromAndWrittenFrom(t, element, n, n+1, markdown,
 		":::check{#c2 branches=\"legion/ACME-1-p2\"}\nCheck another part.\n:::\n")
+}
+
+// This build, at block schema version 19, creates check's branches: a write that adds a check
+// naming its branches to a document that holds none is taken.
+func TestTheShippedSchemaCanCreateCheckBranches(t *testing.T) {
+	if _, err := ParseForWrite(":::check{#c1 branches=\"legion/ACME-1-p1\"}\nCheck the part.\n:::\n", nil); err != nil {
+		t.Fatalf("the shipped schema cannot create check.branches: %v", err)
+	}
 }
 
 func TestTheShippedSchemaCanCreateTaskOwner(t *testing.T) {
@@ -725,18 +732,19 @@ func TestThisBuildCreatesTheTaskMerges(t *testing.T) {
 
 // This build creates the decision and reading blocks, every attribute of decision and an ask's
 // shaped, each read from version 12 and created from version 15, the release of the typed-node
-// pass that writes their nodes. It reads the plan_role block, read from version 13, check's
-// ci_repo, read from version 14, and check's branches, read from version 18, and creates none of
-// them: each is created only from the version after this build's. A raise of the version by a
-// change that is not an element's writer sets that element's creatable_since to the new version
-// plus one, so each raise that writes none of the three keeps them created from the version after
-// it. This build reads a document that holds one of them and edits beside it; it writes an element
-// of the decision group into a document that holds none, and refuses a write that puts plan_role,
-// ci_repo or branches into one, saying it cannot write it yet (api's
-// TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass runs the write routes under the manifest
-// of the build at 12, which reads the decision group and creates none of it). This case reads the
-// shipped manifest as it is, so it fails when blocks.json moves a since or the decision group's
-// numbers, or makes one of the three creatable at or before this build's version.
+// pass that writes their nodes, and check's branches, read from version 18 and created from 19,
+// the release that writes it. It reads the plan_role block, read from version 13, and check's
+// ci_repo, read from version 14, and creates neither: each is created only from the version after
+// this build's. A raise of the version by a change that is not an element's writer sets that
+// element's creatable_since to the new version plus one, so each raise that writes neither keeps
+// them created from the version after it. This build reads a document that holds one of them and
+// edits beside it; it writes an element of the decision group, or branches, into a document that
+// holds none, and refuses a write that puts plan_role or ci_repo into one, saying it cannot write
+// it yet (api's TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass runs the write routes under
+// the manifest of the build at 12, which reads the decision group and creates none of it). This
+// case reads the shipped manifest as it is, so it fails when blocks.json moves a since or the
+// decision group's or branches' numbers, or makes plan_role or ci_repo creatable at or before this
+// build's version.
 func TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo(t *testing.T) {
 	t.Parallel()
 	version := SchemaVersion()
@@ -749,7 +757,7 @@ func TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo(t *testing.T
 		{Kind: AttributeElement, Block: "ask", Name: "shaped"}:     decisionGroup,
 		{Kind: TypedBlockElement, Name: "plan_role"}:               {Since: 13, CreatableSince: version + 1},
 		{Kind: AttributeElement, Block: "check", Name: "ci_repo"}:  {Since: 14, CreatableSince: version + 1},
-		{Kind: AttributeElement, Block: "check", Name: "branches"}: {Since: 18, CreatableSince: version + 1},
+		{Kind: AttributeElement, Block: "check", Name: "branches"}: {Since: 18, CreatableSince: 19},
 	}
 	for _, name := range []string{"uncertainty", "uncertainty_reason", "shaped", "from_ask", "replaced", "decided_by", "kept_by", "kept_text_sum"} {
 		want[Element{Kind: AttributeElement, Block: "decision", Name: name}] = decisionGroup
@@ -1159,35 +1167,30 @@ func TestPlanTaskSkillsAndDocsAreLists(t *testing.T) {
 }
 
 // planTaskSizeCreatableSince is the version from which a build creates plan_task's size: the
-// version that creates check's branches, which no build of this manifest reaches.
+// version that creates check's branches, which this build serves.
 const planTaskSizeCreatableSince = 19
 
 // plan_task's size is read from version 16, N, and created only from planTaskSizeCreatableSince:
-// the build that raises the manifest to that version writes it, and no build before it does. This
-// build, at 17, reads a task that holds a size and edits beside it, and refuses a write that adds
-// one, saying it cannot write it yet, as builds of 16 and 18 do; a build of 15 declares no size and
-// reads a document that holds one as an element it does not know (requireReadFromAndWrittenFrom);
-// a build of 19 writes it, as the number the plan document spells.
-func TestPlanTaskSizeIsReadAt16AndCreatedLater(t *testing.T) {
+// the build that raises the manifest to that version writes it, and no build before it does.
+// Builds of 16, 17 and 18 read a task that holds a size and edit beside it, and refuse a write that
+// adds one, saying they cannot write it yet; a build of 15 declares no size and reads a document
+// that holds one as an element it does not know (requireReadFromAndWrittenFrom); a build of 19,
+// this one, writes it, as the number the plan document spells.
+func TestPlanTaskSizeIsReadAt16AndCreatedFrom19(t *testing.T) {
 	// Not parallel: it installs the process-wide manifest at several versions.
 	const markdown = ":::plan_task{#task size=\"90\"}\nBody.\n:::\n"
 	size := Element{Kind: AttributeElement, Block: "plan_task", Name: "size"}
-	if version := SchemaVersion(); version >= planTaskSizeCreatableSince {
-		t.Fatalf("this build's manifest is at version %d, which creates size", version)
+	if version := SchemaVersion(); version < planTaskSizeCreatableSince {
+		t.Fatalf("this build's manifest is at version %d, which does not create size", version)
 	}
-	requireReadFromAndWrittenFrom(t, size, 16, planTaskSizeCreatableSince, markdown, "More.\n")
-	restore, err := UseManifestForTest(manifestAsOf(t, planTaskSizeCreatableSince))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(restore)
 	written, err := ParseForWrite(markdown, nil)
 	if err != nil {
-		t.Fatalf("a build at version %d creating size: %v", planTaskSizeCreatableSince, err)
+		t.Fatalf("this build creating size: %v", err)
 	}
 	if got := written.Children[0].Attrs.Block["size"]; got != float64(90) {
-		t.Errorf("a build at version %d holds size %v (%T), want the number 90", planTaskSizeCreatableSince, got, got)
+		t.Errorf("this build holds size %v (%T), want the number 90", got, got)
 	}
+	requireReadFromAndWrittenFrom(t, size, 16, planTaskSizeCreatableSince, markdown, "More.\n")
 }
 
 // A plan task's size is a whole number of minutes from 1 to 10,000, written as a base-10 integer
@@ -1325,31 +1328,38 @@ func TestPlanTaskSizeIsWholeMinutes(t *testing.T) {
 
 // Until the raise that creates plan_task's size (planTaskSizeCreatableSince), every size a document
 // holds is one a stored document holds (parseStoredTypedAttributeValue), in the form the build that
-// stored it alone reads. So this build keeps a stored size a write leaves unchanged - an edit of
-// another of the task's attributes, a write of the whole document giving the task the count it
-// holds in either spelling, the most permissive replacement - and writes it back in the stored
-// form; it takes a write that removes a size; and it refuses every write that sets or changes one,
-// in a document that already holds sizes too. A count changed to another, in markdown in either
-// spelling, as a value or through Update, is refused naming the task and the count it holds, which
-// the write may give again or remove; a size given to a task that holds none, a new task holding
-// one and a new document holding one are refused saying this build reads size but cannot write it
-// yet. Every `minutes` attribute this build cannot create is plan_task's size, the one whose stored
-// values that build wrote. Where this process creates what the manifest stages, as the build that
-// creates size does, the size is written as the plain integer and a write of the `m` form is
-// refused.
+// stored it alone reads. So a build before the raise, the build of 18 this case installs, keeps a
+// stored size a write leaves unchanged - an edit of another of the task's attributes, a write of the
+// whole document giving the task the count it holds in either spelling, the most permissive
+// replacement - and writes it back in the stored form; it takes a write that removes a size; and it
+// refuses every write that sets or changes one, in a document that already holds sizes too. A count
+// changed to another, in markdown in either spelling, as a value or through Update, is refused
+// naming the task and the count it holds, which the write may give again or remove; a size given to
+// a task that holds none, a new task holding one and a new document holding one are refused saying
+// that build reads size but cannot write it yet. Every `minutes` attribute that build cannot create
+// is plan_task's size, the one whose stored values that build wrote. Where the process creates what
+// the manifest stages, as the build that creates size does, the size is written as the plain
+// integer and a write of the `m` form is refused.
 func TestAStoredPlanTaskSizeIsKeptButNeverSetBeforeTheRaise(t *testing.T) {
-	// Not parallel: it makes the process create what the manifest stages (CreateStagedForTest).
+	// Not parallel: it installs the process-wide manifest as of the version before the raise and
+	// makes the process create what the manifest stages (CreateStagedForTest).
+	before := planTaskSizeCreatableSince - 1
+	restoreBefore, err := UseManifestForTest(manifestAsOf(t, before))
+	if err != nil {
+		t.Fatalf("install the manifest as of version %d: %v", before, err)
+	}
+	t.Cleanup(restoreBefore)
 	size := Element{Kind: AttributeElement, Block: "plan_task", Name: "size"}
 	for _, typ := range embedded.schema.Types {
 		for _, attribute := range typ.Attributes {
 			element := Element{Kind: AttributeElement, Block: typ.Name, Name: attribute.Name}
 			if attribute.Kind == BlockAttributeMinutes && !createsElement(element) && element != size {
-				t.Errorf("this build cannot create %s, a minutes attribute no stored size was written for", element)
+				t.Errorf("a build at version %d cannot create %s, a minutes attribute no stored size was written for", before, element)
 			}
 		}
 	}
 	if createsElement(size) {
-		t.Fatalf("this build creates %s", size)
+		t.Fatalf("a build at version %d creates %s", before, size)
 	}
 	refusal := "this Dispatch build reads " + size.String() + " but cannot write it yet"
 	refused := func(what string, err error) {
@@ -1452,15 +1462,21 @@ func TestAStoredPlanTaskSizeIsKeptButNeverSetBeforeTheRaise(t *testing.T) {
 
 // A document that repeats a typed block's id, as a browser's copy of a sized task leaves it until
 // a settlement stamps the copy, pairs a write's blocks with its own as heldMinutes says. A fragment
-// written into it, as an accepted suggestion's text is parsed (ParseFragmentHolding), has no
-// place among the blocks of that id: its block keeps a size either holder holds, in either
-// spelling, and a size neither holds is refused saying this build reads size but cannot write it
-// yet. Splicing such a fragment over the copy's text, as the accept then writes it (SpliceCut),
-// keeps the copy's own size. The whole document written over it pairs its blocks by place: kept in
-// their order, their sizes are taken, and swapped, the first is refused naming the count its own
-// block holds.
+// written into it by a build before the raise that creates size (the build of 18 this case
+// installs), as an accepted suggestion's text is parsed (ParseFragmentHolding), has no place among
+// the blocks of that id: its block keeps a size either holder holds, in either spelling, and a size
+// neither holds is refused saying that build reads size but cannot write it yet. Splicing such a
+// fragment over the copy's text, as the accept then writes it (SpliceCut), keeps the copy's own
+// size. The whole document written over it pairs its blocks by place: kept in their order, their
+// sizes are taken, and swapped, the first is refused naming the count its own block holds.
 func TestAFragmentBesideARepeatedSizedIDKeepsASizeEitherHolderHolds(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it installs the process-wide manifest as of the version before the raise.
+	before := planTaskSizeCreatableSince - 1
+	restore, err := UseManifestForTest(manifestAsOf(t, before))
+	if err != nil {
+		t.Fatalf("install the manifest as of version %d: %v", before, err)
+	}
+	t.Cleanup(restore)
 	live, err := Parse(":::plan_task{#a size=\"90m\"}\nFirst.\n:::\n\n:::plan_task{#b size=\"45m\"}\nCopy.\n:::\n")
 	if err != nil {
 		t.Fatal(err)
