@@ -43,7 +43,8 @@ const (
 // listing can lag a run that has just been cancelled. ListedFrom, where set, is the fake moment
 // before which no listing names the run, and before which no workflow_run delivery of it has
 // reached Dispatch (rig.deliverWebhooks). WebhooksLost is a run none of whose workflow_run
-// deliveries reached Dispatch.
+// deliveries reached Dispatch. Path, where set, is the workflow file GitHub's answers name for the
+// run in place of testdata's, ci.yaml's.
 type fakeRun struct {
 	ID                  int64
 	Event               string
@@ -54,6 +55,7 @@ type fakeRun struct {
 	ReadStatus          string
 	ListedFrom          time.Time
 	WebhooksLost        bool
+	Path                string
 }
 
 func (run *fakeRun) event() string {
@@ -503,6 +505,9 @@ func (f *fakeGitHub) shape(template map[string]any, run *fakeRun, status string)
 		"url":      "https://api.github.com/repos/acme/widgets/actions/runs/" + strconv.FormatInt(run.ID, 10),
 		"html_url": "https://github.com/acme/widgets/actions/runs/" + strconv.FormatInt(run.ID, 10),
 	})
+	if run.Path != "" {
+		shaped["path"] = run.Path
+	}
 	shaped["actor"].(map[string]any)["login"] = actor
 	shaped["head_commit"].(map[string]any)["id"] = run.HeadSHA
 	return shaped

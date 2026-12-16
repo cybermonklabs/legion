@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
 	"regexp"
 	"slices"
 	"strconv"
@@ -31,8 +32,9 @@ const (
 // run, by the group's branch (the event's head_ref less refs/heads/) and head, among the runs the
 // intake recorded, reading each such run by its ID, and looks again askingEvery after the start of
 // each look that did not find it. The last look askingBound allows also lists the asking run from
-// GitHub, for a run none of whose workflow_run deliveries reached Dispatch; with no asking run by
-// then the event is CI's. Found by its ID, the asking run goes to mergegroupcancel.DecideStarted
+// GitHub, for a run none of whose workflow_run deliveries reached Dispatch; a pass that starts at
+// most passGap past the bound, as a pass due at it may, still makes that look. With no asking run
+// by then the event is CI's. Found by its ID, the asking run goes to mergegroupcancel.DecideStarted
 // beside the runs startedFromStore reads; found by the listing, beside the unfinished merge-group
 // runs and the unfinished replacement dispatches on queue branches, every status and every page,
 // and each run a replacement names that those leave out. The decision cancels no run created at or
@@ -41,7 +43,7 @@ func (p *pass) started(ctx context.Context) result {
 	branch := strings.TrimPrefix(p.ev.HeadRef, "refs/heads/")
 	start := p.clock.Now()
 	bound := p.ev.ReceivedAt.Add(askingBound)
-	if start.After(bound) {
+	if start.After(bound.Add(passGap)) {
 		return result{disposition: dispositionDecide, outcome: OutcomeHandedOff, why: "the asking run's three-minute bound passed before this pass could read; CI's own act cancels the older groups"}
 	}
 	stored, err := readStoredRuns(ctx, p.w.DB, askingRows, p.ev.Repo, p.ev.Workflow, branch, p.ev.HeadSHA)
@@ -117,16 +119,24 @@ func (p *pass) startedFromStore(ctx context.Context, branch string, asking merge
 	return p.act(ctx, mergegroupcancel.DecideStarted(mergegroupcancel.Asking{ID: asking.ID, HeadBranch: branch}, listed), r)
 }
 
+// readStored leaves out a run whose read names another workflow file than the event's: a row names
+// a run only as an envelope did, and the decision judges the runs of the event's workflow alone.
 func (p *pass) readStored(ctx context.Context, ids []int64) ([]mergegroupcancel.Run, error) {
 	var runs []mergegroupcancel.Run
 	for _, id := range ids {
-		run, found, err := p.readRun(ctx, "stored_run_read", id)
+		item, found, err := p.readRun(ctx, "stored_run_read", id)
 		if err != nil {
 			return nil, fmt.Errorf("read recorded run %d: %w", id, err)
 		}
-		if found {
-			runs = append(runs, run)
+		if !found {
+			continue
 		}
+		if path.Base(item.Path) != p.ev.Workflow {
+			p.log.Warn("dispatch: merge group cancel: a recorded run is a run of another workflow; it is left out of the decision",
+				"run_id", id, "path", item.Path)
+			continue
+		}
+		runs = append(runs, item.run())
 	}
 	return runs, nil
 }
@@ -195,7 +205,7 @@ func (p *pass) resolveNamed(ctx context.Context, runs []mergegroupcancel.Run) ([
 			return nil, fmt.Errorf("read the run replacement %d names: %w", run.ID, err)
 		}
 		if found {
-			runs = append(runs, resolved)
+			runs = append(runs, resolved.run())
 		}
 	}
 	return runs, nil

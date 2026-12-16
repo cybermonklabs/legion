@@ -1129,13 +1129,13 @@ The takeover's mark therefore finds every committed attempt, including one that 
 A record using the previous owner's token after takeover writes nothing.
 
 A `checks_requested` event looks for the group's own run, the asking run, among the recorded runs of its branch and head, and reads each such run by its ID: at receipt, then 15 seconds after the start of each look that did not find it, at most 13 looks through three minutes (`askingEvery`, `askingBound`).
-The last look also lists the asking run from GitHub, for a run none of whose deliveries reached Dispatch, and with no asking run by then the event is handed to CI's own act.
+The last look also lists the asking run from GitHub, for a run none of whose deliveries reached Dispatch; a pass that starts up to a second past the bound (`passGap`), as the pass due at it may, still makes it, and with no asking run by then the event is handed to CI's own act.
 Found by its ID, the pass reads by its ID each run recorded unfinished on a queue branch of the asking group's pull request, the only runs the decision may cancel; reads by ID each run a replacement's title names that those leave out; and hands them to `mergegroupcancel.DecideStarted`.
 Found by the listing, the pass lists the workflow's unfinished `merge_group` runs and its unfinished `workflow_dispatch` runs on queue branches instead, one listing for each of the five unfinished statuses, every page of ten runs (`runsPageSize`: a page of a hundred passes the client's 1 MiB answer limit), splitting a creation window whose first page counts more than GitHub's 1,000 results (`resultCap`).
 A `destroyed` event of reason `merged` is kept with no request.
 Any other reads the removed branch alone every 5 seconds while it still names the destroyed head, and keeps the runs once 60 seconds from receipt have passed (`refEvery`, `refBound`); the first read whose branch no longer names that head, with the base read right after it, is the first snapshot, and the second, the branch and its base again, follows 10 seconds after it (`snapshotGap`).
 It then reads by its ID each run recorded unfinished of the destroyed head on the branch, or, where no run of that head and branch is recorded, lists them from GitHub, both events and every page; reads the named runs, compares each distinct unfinished head with the base once, and hands them to `mergegroupcancel.DecideRemoval`; a snapshot that read no base decides nothing, and the event is handed off.
-The decision judges every run as GitHub's read of it answers, so a recorded state that is stale or wrong only chooses which runs are read: it cannot have a run cancelled that GitHub's read shows completed or on another branch.
+The decision judges every run as GitHub's read of it answers, so a recorded state that is stale or wrong only chooses which runs are read: it cannot have a run cancelled that GitHub's read shows completed, on another branch, or of another workflow file than the event's, which is left out of the decision.
 The outcome line names where the pass read the runs (`runs_read_from`: `store` or `listing`).
 
 A read GitHub answers with a 408 or a 5xx, or that gets no answer, is sent again, three attempts in all (`readAttempts`); an answer past the 1 MiB limit and a grant that cannot read are the same at every attempt and are not.
@@ -1178,6 +1178,7 @@ The lines:
 | `dispatch: merge group cancel: the run's force-cancel record changed again before this pass could record its attempt; this event looks again` | INFO | `run_id`, `state`, `attempt_owner`, `attempted_at` |
 | `dispatch: merge group cancel: the cancel App's installation lacks actions: write, so no run is force-cancelled; the event is handed to CI's own act` | WARN | `installation`, `runs` |
 | `dispatch: merge group cancel: no merge_group run of the group's branch and head was listed by the three-minute bound; the event is handed to CI's own act` | WARN | `branch`, `bound` |
+| `dispatch: merge group cancel: a recorded run is a run of another workflow; it is left out of the decision` | WARN | `run_id`, `path` |
 | `dispatch: merge group cancel: a snapshot read no base, so no ref change is established and no run is cancelled; the event is handed to CI's own act` | WARN | none |
 | `dispatch: merge group cancel: the base read failed, so this snapshot's base is unknown` | WARN | `base`, `error` |
 | `dispatch: merge group cancel: a GitHub rate limit holds the cancel's requests past the event's deadline; the event is handed to CI's own act` | WARN | `scope`, `wait`, `deadline`, `error` |

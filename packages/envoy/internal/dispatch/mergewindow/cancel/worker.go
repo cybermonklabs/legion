@@ -23,9 +23,9 @@ import (
 // measured from the event's receipt or from the start of the read before it, never a tick.
 const (
 	// askingEvery is how long after the start of a look that did not find the asking run the next
-	// look is due, and askingBound how long after the receipt the last look may start: looks at 0,
-	// 15, 30 s and on, at most 13 through the three minutes, the last of them listing GitHub too,
-	// then a hand-off to CI's own act.
+	// look is due, and askingBound how long after the receipt the last look may be due, its pass
+	// starting up to passGap later: looks at 0, 15, 30 s and on, at most 13 through the three
+	// minutes, the last of them listing GitHub too, then a hand-off to CI's own act.
 	askingEvery = 15 * time.Second
 	askingBound = 3 * time.Minute
 	// refEvery is how long after the start of a read that found the removed branch still at the

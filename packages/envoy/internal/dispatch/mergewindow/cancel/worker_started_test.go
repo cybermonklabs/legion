@@ -139,6 +139,26 @@ var startedRows = []traceCase{
 		}
 		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
 	}},
+	{"other-workflow-recorded-run-not-cancelled", func(t *testing.T, r *rig) {
+		a, b := r.olderAndAsking(2301, 2302)
+		deploy := groupRun(2303, 7, 3, 2303, ago(9))
+		deploy.Path, deploy.WebhooksLost = ".github/workflows/deploy.yaml", true
+		r.gh.add(deploy)
+		if _, err := cancel.RecordRun(t.Context(), r.db.Pool, cancel.RunRecord{
+			Repo: testRepo, Workflow: testWorkflow, ID: deploy.ID, Attempt: 1, Event: "merge_group", HeadBranch: deploy.HeadBranch,
+			HeadSHA: deploy.HeadSHA, Status: "in_progress", UpdatedAt: deploy.CreatedAt,
+		}, t0); err != nil {
+			t.Fatalf("record run %d of deploy.yaml as a run of %s: %v", deploy.ID, testWorkflow, err)
+		}
+		id := r.record(startedOf("guid-b", b))
+		r.drain(r.worker("a", r.db.Pool))
+		if reads := r.storedReads("a"); !slices.Equal(reads, []int64{b.ID, a.ID, deploy.ID}) {
+			t.Fatalf("the recorded runs read by ID are %v, want %d, %d and %d", reads, b.ID, a.ID, deploy.ID)
+		}
+		r.requirePosts(a.ID)
+		r.requireVerdicts("guid-b", map[int64]string{a.ID: "cancel", b.ID: "keep"})
+		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
+	}},
 	{"older-group-and-replacement", func(t *testing.T, r *rig) {
 		a := groupRun(301, 7, 1, 301, ago(10))
 		b := groupRun(303, 7, 2, 303, ago(5))
@@ -267,6 +287,9 @@ var startedRows = []traceCase{
 			t.Fatalf("no hand-off line of guid-b:\n%s", r.logs.String())
 		}
 	}},
+	{"asking-last-look-pass-on-time", lastLookLate(0, cancel.OutcomeCancelled)},
+	{"asking-last-look-pass-1ms-late", lastLookLate(time.Millisecond, cancel.OutcomeCancelled)},
+	{"asking-last-look-pass-past-gap", lastLookLate(cancel.PassGap+time.Millisecond, cancel.OutcomeHandedOff)},
 	{"events-out-of-order", func(t *testing.T, r *rig) {
 		a := groupRun(1001, 7, 1, 1001, ago(10))
 		b := groupRun(1002, 7, 2, 1002, ago(5))
@@ -309,4 +332,38 @@ func olderGroups(r *rig) *fakeRun {
 	later.Status = "waiting"
 	r.gh.add(a, done, queued, other, b, sameSecond, later)
 	return b
+}
+
+// lastLookLate is a row whose asking run no workflow_run delivery recorded and whose event was
+// received 165 s before the worker's first pass, so that look leaves the next one due at the
+// three-minute bound, and whose passes each start late after the time the one before answered.
+// A pass at most passGap late makes the last look, which lists the asking run and cancels the
+// older group (want OutcomeCancelled); a later one hands the event off with no listing.
+func lastLookLate(late time.Duration, want cancel.Outcome) func(t *testing.T, r *rig) {
+	return func(t *testing.T, r *rig) {
+		r.loseWebhooks()
+		a, b := r.olderAndAsking(2101, 2102)
+		id := r.recordAt(startedOf("guid-b", b), t0.Add(-165*time.Second))
+		w := r.worker("a", r.db.Pool)
+		for range 40 {
+			next := w.Pass(t.Context())
+			if next.IsZero() {
+				break
+			}
+			r.clock.Set(next.Add(late))
+		}
+		lookups := moments(r.lookups())
+		if want == cancel.OutcomeHandedOff {
+			if len(lookups) != 0 {
+				t.Fatalf("the asking run was listed at %v by a pass %v late, want no listing past the bound", lookups, late)
+			}
+			r.requirePosts()
+		} else {
+			if !slices.Equal(lookups, []time.Duration{15*time.Second + late}) {
+				t.Fatalf("the asking run was listed at %v, want once, by the pass due at the bound and started %v late", lookups, late)
+			}
+			r.requirePosts(a.ID)
+		}
+		r.requireOutcome(id, "guid-b", want)
+	}
 }
