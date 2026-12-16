@@ -1,5 +1,7 @@
 kind: Fixed
-body: Claude Code's live view keeps assistant answers whose message has no ID, or an empty ID, visible after a reload and in history. Rows of one streamed step keep that step's identity; separate id-less answers stay separate.
+body: |-
+  Claude Code's live view keeps assistant answers whose message has no ID, or an empty ID, visible after a reload and in history. Rows of one streamed step keep that step's identity; separate id-less answers stay separate.
+  An answer the Legion bridge writes back into Claude Code's transcript after a lost write, which names no message id, shows once in the live view after a reload and in history, by the stable display identity in its Legion label. The session's history ends its active chain where Claude Code resumes, at the latest row that no row rests on, so a row written back at the file's end never takes the place of a later row resting on it.
 time: 2026-12-13T21:36:52.000000000Z
 custom:
     Issue: pr7226

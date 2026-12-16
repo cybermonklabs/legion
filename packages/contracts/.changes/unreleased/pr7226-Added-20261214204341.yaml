@@ -1,8 +1,11 @@
 kind: Added
 body: |-
   Message deliveries and message.delivery receipts carry an optional reply_reason, the reason of
-  the session's error reply (transcript_unread: whether the session has the message cannot be
-  told), and the reply routes take it as reason (DeliveryReplyReasonSchema).
+  the session's error reply, and the reply routes take it as reason (DeliveryReplyReasonSchema).
+  Its one reason is transcript_unread: whether the session has the message cannot be told.
+  Dispatch keeps such an attempt's state, receipt deadline and held report, and stores the reason
+  as the attempt's reply_reason. A reader of an attempt or a message.delivery receipt takes a reply
+  reason this release does not know as "unknown" (readReason), as it does a held reason.
 time: 2026-12-14T20:43:41Z
 custom:
   Issue: pr7226

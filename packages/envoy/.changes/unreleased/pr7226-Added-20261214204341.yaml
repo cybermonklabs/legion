@@ -3,17 +3,23 @@ body: |-
   A session's error reply to a delivery attempt can carry reason transcript_unread: whether the
   session has the message cannot be told. Dispatch then keeps the attempt's state, its pending
   receipt and expiry deadline, and its held report, stores the reason as reply_reason and answers
-  it, and the accept and recover answers read the attempt answered, so the plugin hands nothing
-  over again. The write-receipt and held-report answers, the gone deadline and a later reply, host
-  refusal or withdrawal treat the attempt as unsettled, as before. A reason on anything but an
-  error reply without a command outcome is 400 INVALID_MESSAGE. A migration adds the nullable
-  reply_reason column with a not-valid check, rewriting no row. The agent card and the live view
-  add the reply's words, with no "Failed:"
-  headline and no Retry, under the undecided input's held line where the attempt shows it, in
-  the waiting line's place for an attempt never accepted as a turn, and under the waiting line
-  otherwise, above a gone session and Dispatch's own expiry and below every
-  decided outcome. The not-yet-known words and the undecided input's held line now say that
-  sending the message again may run it twice.
+  with it. The accept and recover answers read such an attempt answered, so the plugin hands nothing
+  over again; the write-receipt and held-report answers, the gone-session deadline and a later
+  reply, host refusal or withdrawal treat it as unsettled. A reason on anything but an error reply
+  without a command outcome is 400 INVALID_MESSAGE. A migration adds the nullable reply_reason column
+  with a not-valid check, rewriting no row.
+  The dashboard shows the reply's words, "Claude Code cannot tell whether this message reached the
+  session. It may already have arrived, so it was not sent again. If you send it again, it may run
+  twice.", with no "Failed:" headline and no Retry. On the message card, in the Inbox thread and in
+  the live view they come under the undecided input's held line where the attempt shows it, in the
+  waiting line's place for an attempt never accepted as a turn, and under the waiting line
+  otherwise. Every surface ranks the reply below a stored reply, a host refusal, a withdrawal and a
+  written receipt, and above the attempt's state, a hold, a gone session, an older plugin's
+  acceptance and Dispatch's own expiry, so a Send an older plugin accepted without a write receipt
+  does not read delivered once that reply comes. The issue page's facts of a message show the words
+  in place of the state's word and of Dispatch's own expiry; the Activity tab and the issue history
+  read the attempt's receipt as "could not tell whether a message reached the session"; and the
+  Agents page's strip of sent broadcasts says how many agents it "cannot tell whether it reached".
 time: 2026-12-14T20:43:41Z
 custom:
   Issue: pr7226

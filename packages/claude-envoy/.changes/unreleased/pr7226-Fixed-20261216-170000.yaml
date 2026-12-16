@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  An answer the Legion bridge writes back into Claude Code's transcript after a lost write, which names no message id, now shows once in the live view, its reload and history by the stable display identity in its Legion label. The session's history now ends its active chain where Claude Code resumes, at the latest row that no row rests on, so a row written back at the file's end never takes the place of a later row resting on it.
-time: 2026-12-16T17:00:00Z
-custom:
-  Issue: pr7226
