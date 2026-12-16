@@ -511,8 +511,13 @@ func TestANextChangesTaskStartsAtItsBasesHeadNow(t *testing.T) {
 	v := record.PlanVersion{Issue: next.Key, Generation: next.Generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenAt: time.Now()}
 	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 		// The record opens the next change's generation before its first step writes the plan and
-		// moves its tasks, and each write of the issue puts it where its rows stand then.
+		// moves its tasks, and each write of the issue puts it where its rows stand then. The
+		// generation's run takes its row before its tasks start, as a run's first phase writes it,
+		// with no task attestations, as generation 1's run (newTaskBranchRig).
 		if err := daemontest.WriteIssue(ctx, tx, rig.records, next); err != nil {
+			return err
+		}
+		if err := rig.records.MarkRunStarted(ctx, tx, next.Key, next.Generation, next.Tree, v.GivenAt, false); err != nil {
 			return err
 		}
 		if err := recordtest.PutPlan(ctx, tx, rig.records, v, rows, record.NameAgents(nil, nil, nil, steps)); err != nil {
