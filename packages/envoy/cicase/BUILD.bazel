@@ -11,12 +11,24 @@ go_library(
     ],
 )
 
+# The test cicase_check_states_test runs; cicase_test skips it.
+CHECK_STATES_TESTS = [
+    "TestEachCaseIsEndedOrNotEndedAndAnyOtherIsUnknown",
+]
+
 go_test(
     name = "cicase_test",
     srcs = [
         "cicase_test.go",
         "ended_test.go",
     ],
+    # The native envoy-go legs run the package's every test except cicase_check_states_test's
+    # (.github/go-legs.yaml, ci-job-envoy-go.yaml's skip list), so no graph run selects this target;
+    # it skips that test too, so a local `bazel test //packages/envoy/...` runs it once.
+    args = [
+        "-test.skip",
+        anchored(CHECK_STATES_TESTS),
+    ],  # keep
     data = [
         # The contracts' list of ended cases and GitHub's documented conclusions, which the ended
         # cases test holds to cievidence's table.
@@ -24,8 +36,6 @@ go_test(
         "//packages/envoy/cievidence:testdata/github-conclusions.json",  # keep
     ],
     embed = [":cicase"],
-    # The native envoy-go legs run the package's every test (.github/go-legs.yaml), so no graph run
-    # selects this target; cicase_check_states_test runs the one test those legs skip.
     tags = ["native-envoy-go"],  # keep
     deps = [
         "//packages/envoy/cievidence",
@@ -44,7 +54,7 @@ go_test_part(
     of = "cicase_test",
     args = [
         "-test.run",
-        anchored(["TestEachCaseIsEndedOrNotEndedAndAnyOtherIsUnknown"]),
+        anchored(CHECK_STATES_TESTS),
     ],
     data = [
         "//packages/contracts:check_state_contract",

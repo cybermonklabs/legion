@@ -124,8 +124,8 @@ LineLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapp
 
 PIN_FILE = ".bun-version"
 SETUP_ACTION = Path(".github/actions/setup-bun/action.yml")
-# Every image a CI job fetches is a copy in this package, named by digest (ci.yaml's ci-images
-# job publishes it from CI_IMAGES), so a Dockerfile's Bun base names a digest and no version.
+# Every image a CI job fetches is a copy in this package, named by digest (image-publish.yaml's
+# ci-images job publishes it from CI_IMAGES), so a Dockerfile's Bun base names a digest and no version.
 # The row that digest belongs to is what says which Bun it is.
 CI_IMAGES = Path(".github/ci-images.yaml")
 # The manifest that pins the digest of the Bun each build variant installs, which the wrapper's

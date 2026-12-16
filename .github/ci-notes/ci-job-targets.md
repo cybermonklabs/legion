@@ -30,7 +30,7 @@ Its `WORK_JOBS`, `TRAIN_PREFIX`, `TRAIN_ACTORS` and `MERGE_BOT_PREFIXES` declara
 | `release` | Off-main dispatch naming only `two-builds-previous` | `release-comparison` tests, all in `test-x86_64` |
 | `named` | Dispatch naming a work job | That class's whole eligible population, including `slow` and `merge-group-placement`; a native caller selects no Bazel tests |
 
-Every route excludes `native-envoy-go` targets because a retained native caller runs every test they contain.
+Every route excludes `native-envoy-go` targets because a retained native caller runs the tests they contain, except those a `*_check_states_test` part runs: the native step's skip list and the target's own `-test.skip` leave those out, so each runs once, in its part.
 No route selects `ci-inner` tests directly: their wrappers run them.
 The ask-card exclusions use these existing routes; they add no route.
 Ask-card runs on a reached pull-request selection, scheduled full and named `test-x86_64`, but not a merge group, train or manual-main full dispatch.

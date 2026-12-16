@@ -17,6 +17,13 @@ go_library(
     ],
 )
 
+# The tests model_check_states_test runs; model_test skips them.
+CHECK_STATES_TESTS = [
+    "TestCheckStateChangedEventPayloadGolden",
+    "TestCheckStateChangedEventPayloadWritesEachListAsAList",
+    "TestTheCICaseTagIsContractsList",
+]
+
 go_test(
     name = "model_test",
     srcs = [
@@ -31,6 +38,12 @@ go_test(
         "issue_relations_test.go",
         "reference_changes_test.go",
     ],
+    # The native envoy-go legs run every test but model_check_states_test's; this target skips
+    # those too, so a local `bazel test //packages/envoy/...` runs each once.
+    args = [
+        "-test.skip",
+        anchored(CHECK_STATES_TESTS),
+    ],  # keep
     data = [
         "//packages/contracts:fixtures/dispatch-events/check-state-changed.json",  # keep
         "//packages/contracts:src/dispatch-api-issues.ts",  # keep
@@ -50,11 +63,7 @@ go_test_part(
     of = "model_test",
     args = [
         "-test.run",
-        anchored([
-            "TestCheckStateChangedEventPayloadGolden",
-            "TestCheckStateChangedEventPayloadWritesEachListAsAList",
-            "TestTheCICaseTagIsContractsList",
-        ]),
+        anchored(CHECK_STATES_TESTS),
     ],
     data = ["//packages/contracts:check_state_contract"],
     tags = [],

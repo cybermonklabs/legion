@@ -1,6 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# The dedicated check-states unit runs these tests; the leg runs every other test.
+# The tests record_check_states_test runs; record_test skips them and runs every other test.
 CHECK_STATES_TESTS = [
     "TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead",
 ]

@@ -26,8 +26,9 @@
 #            change reaches its data, which hold every file that decides what these reads do:
 #            .github/ci-images.yaml, this script,
 #            .github/scripts/ci_images.py (the reference grammar both read a row with, and the
-#            Dockerfiles it registers), .github/scripts/workflow_paths.py (which lists the
-#            workflows), .bun-version (which rule 3 reads), each registered build context (rule 10
+#            Dockerfiles it registers), .github/scripts/workflow_paths.py (imported after the
+#            verdict; the workflows are listed with a glob), .bun-version (which rule 3 reads),
+#            each registered build context (rule 10
 #            hashes it), .github/workflows/ci-image-build.yaml (rule 10 hashes it too),
 #            .github/actions/install-crane, and every file of CI's reach, whose pins rule 9
 #            reads. The package can also change under a run that touches none of them, and a
@@ -121,9 +122,11 @@
 #      .github/workflows/image-publish.yaml on the branch that adds the Dockerfile, or in the
 #      push to main that adds it, and the row carrying the digest it pushed lands in a later
 #      push. The message of a pin names its file and line.
-#      A row or a pin ghcr.io gave no answer for is refused too, as one this mode could not read
-#      and never as one the package lacks: "CHECKS 9 AND 10 AND THE NETWORK" below says which
-#      tries are made again, and for how long.
+#      A row is "not in the package" when ghcr.io answers its manifest HEAD with anything but 200
+#      (a 403 among them). A pin is "not held" only on a 404; any other answer, a 403 among them,
+#      leaves it "could not be read". Either way the check fails. A row or a pin ghcr.io gave no
+#      answer for is "could not be read", never one the package lacks: "CHECKS 9 AND 10 AND THE
+#      NETWORK" below says which tries are made again, and for how long.
 #  10. a `built` row whose published image was built from another build recipe than the one
 #      this tree holds. THE RECIPE IS NOT THE DOCKERFILE ALONE: it is the row's own Dockerfile
 #      path, every file of the build context directory that Dockerfile sits in,
@@ -374,7 +377,7 @@ CRANE_ACTION = ".github/actions/install-crane"
 BUN_PIN = Path(".bun-version")
 WORKER_DOCKERFILE = Path("packages/daemon/docker/worker.Dockerfile")
 # The two upstream repositories a pin of this repository names: rule 3 asks for a row at each
-# pin, and rule 7 holds every reference on a GOLANG_REPOSITORY row to ARG GO_VERSION. Both are
+# pin, and rule 7 holds a Dockerfile FROM on a GOLANG_REPOSITORY row to ARG GO_VERSION. Both are
 # written as upstream_parts gives a repository, with Docker Hub's implicit `library/` spelled
 # out.
 BUN_REPOSITORY = "oven/bun"
@@ -1229,8 +1232,8 @@ def fetches(words: list[str]) -> bool:
 
 
 def scan_shell(path: Path, text: str, first: int, lines: list[str]) -> None:
-    """Rules 4, 5 and 7 over shell text: every assignment that reads as a reference, and the
-    image of every docker fetch."""
+    """Rules 4 and 5 over shell text: every assignment that reads as a reference, and the image of
+    every docker fetch. Rule 7 holds a Dockerfile FROM alone."""
     commands = shell_lines(text, first)
     assigned: dict[str, str] = {}
     for _, command in commands:
@@ -1335,8 +1338,8 @@ def scan_dockerfile(path: Path, lines: list[str]) -> None:
 
 
 def scan_source(path: Path, lines: list[str]) -> None:
-    """Rules 4, 5 and 7 over a Go or TypeScript source: every string literal whose value reads
-    as a reference. Every spelling, not only a `const`."""
+    """Rules 4 and 5 over a Go or TypeScript source: every string literal whose value reads as a
+    reference. Every spelling, not only a `const`. Rule 7 holds a Dockerfile FROM alone."""
     for number, text in enumerate(lines, start=1):
         for found in STRING.finditer(text):
             value = next(group for group in found.groups() if group is not None)
@@ -1350,8 +1353,9 @@ SERVICE_IMAGE_IF = re.compile(
 
 
 def scan_workflow(path: Path, lines: list[str]) -> None:
-    """Rules 4–7 over a workflow or a composite action: runner and service images, buildx
-    driver-opts image=, pull-test-images inputs, and run: scripts."""
+    """Rules 4 to 6 over a workflow or a composite action, with rule 7 for none of them (it holds a
+    Dockerfile FROM alone): runner and service images, buildx driver-opts image=,
+    pull-test-images inputs, and run: scripts."""
     try:
         parsed = yaml.load("\n".join(lines), Loader=LineLoader)
     except yaml.YAMLError as error:
