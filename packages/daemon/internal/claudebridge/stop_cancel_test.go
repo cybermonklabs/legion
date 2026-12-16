@@ -1219,6 +1219,69 @@ func TestAStopWhileAnAgentsFrameIsRecordedAnswersThatFrameNotTaken(t *testing.T)
 	}
 }
 
+// An agent's message a stop withdrew while its handover was recorded is answered not taken, though
+// its handover record becomes durable all the same: the frame never reached Claude Code. After a
+// crash its sender offers it again, and the next bridge hands it over once. Where a later turn of
+// the killed bridge reached the model, a restart that judges the handover as one Claude Code may
+// have taken finds that turn's response after it and leaves it undecided, so the offer is held
+// undecided and the message never reaches the session. Where no later turn reached the model, the
+// restart hands the frame over itself, and the offer joins that hand-over.
+func TestARestartHandsOverOnceAnAgentsFrameAStopAnsweredNotTaken(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	defer upstream.Close()
+	for _, later := range []bool{true, false} {
+		t.Run(map[bool]string{true: "a later turn reached the model", false: "no later turn"}[later], func(t *testing.T) {
+			files := &journalFiles{}
+			files.holdSyncs(t)
+			holding(files, false)
+			extra := append([]string{"ANTHROPIC_BASE_URL=" + upstream.URL}, readAhead...)
+			r := startRigWith(t, extra, nil, func(cfg *Config) { cfg.journalFile = files.open }, "-p", "--session-id", sessionID)
+			t.Cleanup(func() { freeHeldSyncs(files) })
+			w := r.idleWatch()
+			holding(files, true)
+			a := r.dialInbox()
+			agent := InboxDelivery{ID: "a", UUID: agentUUID, Content: "say an agent's message", TakeReceipts: true}
+			a.writeLine(agent)
+			handover := heldSyncWithin(t, r, files, JournalHandover, agentUUID)
+			stop := r.requestStop("stop", w.turnState("watch", true))
+			r.logged("stop stop withdraws Envoy delivery a, whose handover record the journal has not made durable")
+			if got, ok := a.answerWithin(10 * time.Second); !ok || got.ID != "a" || got.OK || got.Error != errNotTaken.Error() {
+				t.Fatalf("the agent's line was answered %+v (answered %t), want not taken; the bridge logged:\n%s", got, ok, r.log)
+			}
+			handover.free()
+			freeHeldSyncs(files)
+			stop.stopAnswer("stop", "stopped")
+			within(t, r, "the agent's handover record durable", func() bool { return r.journalHolds(JournalHandover, agentUUID) != nil })
+			if later {
+				send := r.dialInbox()
+				send.writeLine(marked("send", dispatchUUID, "script queued,started,init,model,echo,assistant,completed,result:self:1"))
+				r.takenOnceSynced(send, "send")
+				handoverSeq := r.journalHolds(JournalHandover, agentUUID).Seq
+				if !slices.ContainsFunc(r.journal(), func(record JournalRecord) bool { return record.Kind == JournalResponse && record.Seq > handoverSeq }) {
+					t.Fatalf("the journal holds no model response after the agent's handover:\n%+v", r.journal())
+				}
+			}
+			if n := r.writes(agentUUID); n != 0 {
+				t.Fatalf("the killed bridge wrote the agent's message %d times, want never", n)
+			}
+			again := r.crashed(files, nil, nil)
+			offer := again.dialInbox()
+			offer.writeLine(agent)
+			// An agent's message is answered taken on its line alone: only a person's Send owes a
+			// settled line.
+			if got, ok := offer.answerWithin(10 * time.Second); !ok || got.ID != "a" || !got.OK || got.Error != "" || got.Code != "" {
+				t.Fatalf("after the restart the agent's offer was answered %+v (answered %t) within 10s, want taken; the bridge logged:\n%s", got, ok, again.log)
+			}
+			if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return again.writes(agentUUID) > 1 }) || again.writes(agentUUID) != 1 {
+				t.Fatalf("after the restart Claude Code read the agent's message %d times, want once; the bridge logged:\n%s", again.writes(agentUUID), again.log)
+			}
+		})
+	}
+}
+
 // A stop whose turn ends by its own result, not interrupted, as the stop presses is answered
 // nothing: it did not take, so its intent for a Send a restart left owed goes with that answer, and
 // the owed Send's read that succeeds after it decides the Send as if no stop had come, handing it
