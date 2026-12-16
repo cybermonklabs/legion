@@ -163,26 +163,36 @@ async function runToolHook(
  * Starts the shipped tool hook stopped where Codex's timeout kills it in these rows: once its
  * output flushed and before its completion record (`flushed`), or once it wrote that record and is
  * about to exit (`exiting`). Answers once the hook stands there. Its `kill` kills it as Codex
- * does, and leaves its `codex` process running, as Codex runs on after it kills a hook. Its `end`
- * kills a hook still stopped, then ends its `codex` process.
+ * does, and leaves its `codex` process running, as Codex runs on after it kills a hook; its
+ * `release` lets it go on and exit, and answers its exit status. Its `end` kills a hook still
+ * stopped, then ends its `codex` process.
  */
 async function toolHookStoppedAt(options: CodexAdmission, point: "flushed" | "exiting") {
   const preload = join(options.stateDirectory, `hold-${hookRun}.ts`)
   const held = join(options.stateDirectory, `held-${hookRun}`)
-  const stop = `writeFileSync(${JSON.stringify(held)}, String(process.pid)); Bun.sleepSync(3_600_000)`
+  const release = join(options.stateDirectory, `release-${hookRun}`)
   writeFileSync(
     preload,
-    point === "flushed"
-      ? `import { writeFileSync } from "node:fs"
-const write = Bun.write
+    `import { existsSync, writeFileSync } from "node:fs"
+// The test opens this gate or kills the hook; the hook stands still until then.
+const hold = () => {
+  writeFileSync(${JSON.stringify(held)}, String(process.pid))
+  while (!existsSync(${JSON.stringify(release)})) Bun.sleepSync(5)
+}
+${
+  point === "flushed"
+    ? `const write = Bun.write
 Bun.write = async (destination, ...rest) => {
   const written = await write(destination, ...rest)
-  if (destination === Bun.stdout) ${stop}
+  if (destination === Bun.stdout) hold()
   return written
+}`
+    : `const exit = process.exit
+process.exit = (code) => {
+  hold()
+  exit.call(process, code)
+}`
 }
-`
-      : `import { writeFileSync } from "node:fs"
-process.exit = () => { ${stop} }
 `,
   )
   const hook = startToolHook(options, options.transcriptPath, preload)
@@ -198,20 +208,26 @@ process.exit = () => { ${stop} }
       10_000,
     )
   } catch (error) {
+    writeFileSync(release, "")
     await hook.end()
     throw error
   }
-  let killed = false
+  let stopped = true
   const kill = async (): Promise<void> => {
-    killed = true
+    stopped = false
     process.kill(pid, "SIGKILL")
     expect(await exitStatus(hook.status, "the killed tool hook's status")).toBe("137")
   }
   return {
     output: hook.output,
     kill,
+    release: (): Promise<string> => {
+      stopped = false
+      writeFileSync(release, "")
+      return exitStatus(hook.status, "the released tool hook's status")
+    },
     end: async (): Promise<void> => {
-      if (!killed) await kill()
+      if (stopped) await kill()
       await hook.end()
     },
   }
@@ -641,6 +657,53 @@ test("a Send whose PostToolUse hook died after its completion record is not offe
     await killed.end()
   }
 })
+
+// A server that stops while the hook that took a Send has not written its completion record
+// leaves the Send's frame unanswered, and the listener sends the Send again to the next server.
+for (const after of ["dies", "finishes"] as const) {
+  test(`a server that stops before a Send's hook wrote its completion record refuses the write, and the Send sent again after the hook ${after} reaches the session once`, async () => {
+    const options = setup()
+    const inbox = codexInboxDirectory(options.stateDirectory, options.sessionId)
+    const first = serverDelivery(options)
+    const send = await sendDuringTurn(first.delivery, inbox, "m")
+    const hook = await toolHookStoppedAt(options, "flushed")
+    try {
+      await first.delivery.stop()
+      await settled()
+      expect(send.outcome()).toStartWith("refused:")
+      // What each hook that exited printed, which Codex takes into the turn.
+      const handed: string[] = []
+      if (after === "dies") await hook.kill()
+      else {
+        expect(await hook.release()).toBe("0")
+        handed.push(readFileSync(hook.output, "utf8"))
+      }
+      const second = serverDelivery(options)
+      try {
+        const again = await sendDuringTurn(second.delivery, inbox, "m")
+        const next = await runToolHook(options)
+        expect(next.stderr).toBe("")
+        if (next.stdout !== "") handed.push(next.stdout)
+        await second.sweep()
+        expect(again.outcome()).toBe("delivered")
+        expect(
+          handed.map((printed) =>
+            hookMessageIds(JSON.parse(printed).hookSpecificOutput.additionalContext),
+          ),
+        ).toEqual([["m"]])
+        await second.delivery.turnEnded()
+        expect({
+          queued: second.queued,
+          warnings: [...first.warnings, ...second.warnings],
+        }).toEqual({ queued: [], warnings: [] })
+      } finally {
+        await second.delivery.stop()
+      }
+    } finally {
+      await hook.end()
+    }
+  })
+}
 
 test("a hook's completion record reads in a claim store an earlier release made as in today's", async () => {
   const layouts: Record<string, string | undefined> = {
