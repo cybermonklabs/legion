@@ -509,9 +509,9 @@ func defaultMark(kind, id string) markV2 {
 
 // The caller's stored marks of a kind but agent's, each read from the kind's own table: $1 the
 // caller's login, and $2 the one target to read, every target where it is null, by target id. A
-// document's mark is left out while its delete marks the document, as every list of documents
-// leaves it out, and comes back with its restore, since the delete keeps it; a read or a write of
-// one such mark by its id is refused 410 ARTIFACT_DELETED before this is read (requireMarkTarget).
+// document's mark is left out while an earlier build's delete marks the document, as every list
+// of documents leaves it out; that delete kept the mark. A read or a write of one such mark by its
+// id is refused 410 ARTIFACT_DELETED before this is read (requireMarkTarget).
 const (
 	issueMarksQuery = `select issue_key, pinned, last_read_seq, dismissed, seq from user_issue_state
 		where login = $1 and ($2::text is null or issue_key = $2) order by issue_key`
@@ -863,8 +863,9 @@ func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 
 // hiddenMarkedDocuments is the documents writes mark whose project the request's credential does
 // not read now (documentsHiddenFrom), for PATCH /api/v2/me/marks, whose body names each mark's
-// target. A route whose path names the mark's target, PATCH /api/v2/me/marks/{kind}/{id}, holds its
-// document before the handler (withinSeenDocument), so this reads nothing for it, nor for writes
+// target. A route whose path names the mark's target, PATCH /api/v2/me/marks/{kind}/{id}, reads its
+// document by its id (requireMarkTarget), which answers a document of a project the caller does not
+// read as one that does not exist (withinSeenDocument), so this reads nothing for it, nor for writes
 // that mark no document whose id is a whole uuid.
 func (s *server) hiddenMarkedDocuments(r *http.Request, writes []markWrite) (map[string]bool, error) {
 	if r.PathValue("kind") != "" {
@@ -886,7 +887,7 @@ func (s *server) hiddenMarkedDocuments(r *http.Request, writes []markWrite) (map
 	if err != nil {
 		return nil, err
 	}
-	return s.documentsHiddenFrom(r.Context(), caller, documentProjectsByID, documents)
+	return s.documentsHiddenFrom(r.Context(), s.viewerOnce(r.Context(), caller), documentProjectsByID, documents)
 }
 
 // writeMarksIn is writeMarks' one transaction, which answers how many marks changed and the events

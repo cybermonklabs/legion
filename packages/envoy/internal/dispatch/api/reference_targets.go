@@ -153,10 +153,11 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 //
 // who is the reader the read answers for, whose visibility predicates both the short ids and the
 // names are read under, and caller the request's credential as optionalActor resolves it, whose
-// projects decide which documents the read names (hiddenDocumentRefs): a document of a project it
-// does not read is looked up as nothing and answered gone, and never ambiguous. trees is the
-// request's own reader, nil for a caller that asked for no tree, which then reads no block's text at
-// all.
+// projects, resolved once for the read and only where it needs them (viewerOnce), decide which
+// documents the read names (hiddenDocumentRefs) and which items its short ids name
+// (wholeReferences): a document of a project it does not read is looked up as nothing and answered
+// gone, and never ambiguous. trees is the request's own reader, nil for a caller that asked for no
+// tree, which then reads no block's text at all.
 //
 // Each reference names its target itself, so a recorded result one names is resolved as one
 // (refs.WithResultNodes): a reference to a result the reader may see answers it, not gone.
@@ -176,11 +177,12 @@ func (s *server) referenceTargets(ctx context.Context, caller, who model.Actor, 
 		}
 		parsed[index] = ref
 	}
-	hidden, err := s.hiddenDocumentRefs(ctx, caller, parsed)
+	viewer := s.viewerOnce(ctx, caller)
+	hidden, err := s.hiddenDocumentRefs(ctx, viewer, parsed)
 	if err != nil {
 		return nil, err
 	}
-	ambiguous, err := s.wholeReferences(ctx, who, parsed)
+	ambiguous, err := s.wholeReferences(ctx, viewer, who, parsed)
 	if err != nil {
 		return nil, err
 	}
@@ -272,8 +274,9 @@ func referenceTargetNameTrees(answers []displaymodel.ReferenceTarget, trees bool
 // distinct id once, in one statement per kind of item and two for the blocks of a document, so
 // a set with no short id costs no statement. The batch reads for who, so an item who may not see
 // is no candidate for any prefix, as GET /api/v1/references reads one prefix for its reader
-// (wholeReference).
-func (s *server) wholeReferences(ctx context.Context, who model.Actor, references []text.Ref) (ambiguous []bool, err error) {
+// (wholeReference), and for the projects viewer resolves, called once the set writes a short id
+// (refs.Viewer.Projects).
+func (s *server) wholeReferences(ctx context.Context, viewer func() (model.Viewer, error), who model.Actor, references []text.Ref) (ambiguous []bool, err error) {
 	short := make([]refs.ShortID, len(references))
 	var asked []refs.ShortID
 	for index, ref := range references {
@@ -287,7 +290,11 @@ func (s *server) wholeReferences(ctx context.Context, who model.Actor, reference
 	if len(asked) == 0 {
 		return nil, nil
 	}
-	whole, many, err := refs.ResolvePrefixes(ctx, s.deps.Store.Pool, &who, asked, s.deps.Origins)
+	projects, err := viewer()
+	if err != nil {
+		return nil, err
+	}
+	whole, many, err := refs.ResolvePrefixes(ctx, s.deps.Store.Pool, &who, refs.Viewer{Origins: s.deps.Origins, Projects: projects}, asked)
 	if err != nil {
 		return nil, err
 	}

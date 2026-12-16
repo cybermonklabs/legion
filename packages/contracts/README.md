@@ -22,7 +22,7 @@ Change the source and regenerate; never edit these by hand.
 
 - `scripts/gen-go.ts` writes, in `packages/envoy`, `listenerwire/envelope_generated.go` (the
   envelope), `internal/contracts/generated.go` (its aliases and every shared constant),
-  `internal/contracts/dispatch_tool_*_generated.go` (one per `src/dispatch-tools.ts` tool)
+  `internal/dispatch/toolspec/dispatch_tool_*_generated.go` (one per `src/dispatch-tools.ts` tool)
   and `dispatch_tools_head_generated.go` (the first tool; each entry links to its successor),
   `internal/dispatch/pmdoc/schema_generated.go` (from `schemas/block-schema.schema.json`),
   `internal/dispatch/text/dashboard-pages.json` (a copy of `src/dashboard-pages.json`, which the
@@ -151,7 +151,7 @@ Dispatch then invalidates every repository.
 Events can only end authority.
 A `publicized` event does not grant public source.
 
-The Dispatch browser stream carries `github_repository.invalidated` in the transaction that applies a repository event.
+The type `github_repository.invalidated` is the browser event that would tell a page a repository event ended authority; the current Dispatch release appends none, because the release a rollback reaches does not know the type.
 Its payload is `{repository_ids: string[], every_repository: boolean}`.
 The ids are numeric GitHub ids as decimal strings, matching `X-Dispatch-Snippet-Repository-ID`.
 When `every_repository` is true, the array is empty and every repository is affected.
