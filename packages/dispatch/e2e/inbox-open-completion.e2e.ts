@@ -462,42 +462,46 @@ test("a reselection in one document (A, then B, then A) with an open ask and a D
   expectTagsWrittenAtBuild(reopened, "the reopen of decision A");
 });
 
-/** Starts sampling, at every frame until `stopFrames`, the height of turn `turn` and whether each
- *  of its drawn parts is drawn: a loaded picture, a drawn diagram, a snippet's lines, coloured code
- *  and the words of its links. */
-async function watchTurnFrames(page: Page, turn: string): Promise<void> {
-  await page.evaluate((turn) => {
-    const frames: unknown[] = [];
+/** Starts sampling, at every frame until `stopTurnFrames`, the height of each turn of `turns` and
+ *  whether each of its drawn parts is drawn: a loaded picture, a drawn diagram, a snippet's lines,
+ *  coloured code and the words of its links. */
+async function watchTurnFrames(page: Page, turns: readonly string[]): Promise<void> {
+  await page.evaluate((turns) => {
+    const frames: TurnFrame[] = [];
     let stopped = false;
     Reflect.set(window, "__turnFrames", frames);
     Reflect.set(window, "__stopTurnFrames", () => {
       stopped = true;
     });
     const read = () => {
-      const element = document.querySelector(turn);
-      frames.push({
-        at: performance.now(),
-        code: element?.querySelector("pre > code .proof-code-token") != null,
-        // The drawn SVG stands in the preview's own shadow root (`showMermaidSvg`), which a
-        // document query does not reach.
-        diagram:
-          element?.querySelector(".dispatch-mermaid-preview")?.shadowRoot?.querySelector("svg") !=
-          null,
-        height: element?.getBoundingClientRect().height ?? 0,
-        links: [...(element?.querySelectorAll("a[href]") ?? [])]
-          .map((link) => (link.textContent ?? "").trim())
-          .join(" | "),
-        picture: [...(element?.querySelectorAll("img") ?? [])].some(
-          (image) => image instanceof HTMLImageElement && image.complete && image.naturalWidth > 0
-        ),
-        snippet:
-          (element?.querySelector("figure[data-github-snippet] pre code")?.textContent ?? "") !==
-          "",
-      });
+      const at = performance.now();
+      for (const turn of turns) {
+        const element = document.querySelector(turn);
+        frames.push({
+          at,
+          code: element?.querySelector("pre > code .proof-code-token") != null,
+          // The drawn SVG stands in the preview's own shadow root (`showMermaidSvg`), which a
+          // document query does not reach.
+          diagram:
+            element?.querySelector(".dispatch-mermaid-preview")?.shadowRoot?.querySelector("svg") !=
+            null,
+          height: element?.getBoundingClientRect().height ?? 0,
+          links: [...(element?.querySelectorAll("a[href]") ?? [])]
+            .map((link) => (link.textContent ?? "").trim())
+            .join(" | "),
+          picture: [...(element?.querySelectorAll("img") ?? [])].some(
+            (image) => image instanceof HTMLImageElement && image.complete && image.naturalWidth > 0
+          ),
+          snippet:
+            (element?.querySelector("figure[data-github-snippet] pre code")?.textContent ?? "") !==
+            "",
+          turn,
+        });
+      }
       if (!stopped) requestAnimationFrame(read);
     };
     read();
-  }, turn);
+  }, turns);
 }
 
 interface TurnFrame {
@@ -508,6 +512,8 @@ interface TurnFrame {
   readonly links: string;
   readonly picture: boolean;
   readonly snippet: boolean;
+  /** The selector of the turn the frame read. */
+  readonly turn: string;
 }
 
 function stopTurnFrames(page: Page): Promise<TurnFrame[]> {
@@ -517,22 +523,24 @@ function stopTurnFrames(page: Page): Promise<TurnFrame[]> {
   });
 }
 
-/** Holds every frame from the press to completion to the turn as it stood before the press: no
- *  shorter, and with each part it drew still drawn. */
+/** Holds every frame of turn `turn` from the press to completion to the turn as it stood before
+ *  the press: no shorter, and with each part it drew still drawn. */
 function expectNoFrameLost(
   frames: readonly TurnFrame[],
+  turn: string,
   press: number,
   completion: number,
   what: string
 ): void {
-  const [before] = frames;
+  const own = frames.filter((frame) => frame.turn === turn);
+  const [before] = own;
   expect(before, `cannot decide: ${what}: no frame before the press`).toMatchObject({
     code: true,
     diagram: true,
     picture: true,
     snippet: true,
   });
-  const during = frames.filter((frame) => frame.at >= press && frame.at <= completion);
+  const during = own.filter((frame) => frame.at >= press && frame.at <= completion);
   expect(
     during.length,
     `cannot decide: ${what}: no frame between the press and completion`
@@ -551,7 +559,26 @@ function expectNoFrameLost(
   ).toEqual([]);
 }
 
-// SLOW(>=2s): two anchored threads in one spec, A's root drawing a picture, a diagram, a snippet, code and a reference, opened A, B, A.
+/** Waits until turn `turn` shows each of its parts drawn: its picture loaded, which a scroll to it
+ *  lets load, its diagram, its snippet's lines, its coloured code and its reference's name. */
+async function expectPartsDrawn(page: Page, turn: string): Promise<void> {
+  const shown = inboxPane(page).locator(turn);
+  await shown.locator("img").first().scrollIntoViewIfNeeded();
+  await expect
+    .poll(() =>
+      shown
+        .locator("img")
+        .first()
+        .evaluate((image: HTMLImageElement) => image.naturalWidth)
+    )
+    .toBeGreaterThan(0);
+  await expect(shown.locator(".dispatch-mermaid svg")).toHaveCount(1);
+  await expect(shown.locator("figure[data-github-snippet] pre code")).toHaveText(/\S/);
+  await expect(shown.locator("pre > code .proof-code-token").first()).toBeAttached();
+  await expect(shown.locator("p", { hasText: "Words before" })).not.toContainText("dispatch://");
+}
+
+// SLOW(>=2s): two anchored threads in one spec, A's root and its unread reply each drawing a picture, a diagram, a snippet, code and a reference, opened A, B, A.
 test("a reselected body that holds a loaded picture, a drawn diagram, an expanded snippet, coloured code and a reference link, above and inside the view, is in no frame from the press to completion shorter than before, and none of those parts is undrawn in any frame", async ({
   page,
 }) => {
@@ -560,55 +587,49 @@ test("a reselected body that holds a loaded picture, a drawn diagram, an expande
   const link = await seedSnippet(10, 12);
   const picture = await seedPicture(issue, "drawn.png", 320, 200);
   const b = await seedThread(issue, "Thread B's root.", [{ body: "Thread B's reply." }], quotes[1]);
+  const parts = [
+    picture.markdown,
+    MERMAID,
+    link,
+    ["```go", 'func main() { fmt.Println("coloured") }', "```"].join("\n"),
+    `Words before dispatch://${issue}/comment/${b.root} and words after.`,
+  ];
+  // An open places A's first unread reply at the column's top, so the root's parts stand above
+  // the view and the reply's inside it.
   const a = await seedThread(
     issue,
     [
-      "Thread A opens with its picture and its diagram.",
-      picture.markdown,
-      MERMAID,
+      "Thread A opens with its parts.",
+      ...parts.slice(0, 2),
       filler(14, "Thread A"),
-      link,
-      ["```go", 'func main() { fmt.Println("coloured") }', "```"].join("\n"),
-      `Words before dispatch://${issue}/comment/${b.root} and words after.`,
+      ...parts.slice(2),
     ].join("\n\n"),
-    [{ body: "Thread A's unread reply, which the open places in view." }],
+    [{ body: ["Thread A's unread reply draws the same parts.", ...parts].join("\n\n") }],
     quotes[0]
   );
   await awaitListed([a.root, b.root]);
   await readyPage(page);
   await openInbox(page);
-  const targetA = threadTarget(a.root, { kinds: { root: turnOf(a.root) } });
+  const root = turnOf(a.root);
+  const reply = turnOf(a.replies[0]);
+  const targetA = threadTarget(a.root, { kinds: { reply, root } });
   await openRow(page, threadTarget(b.root));
   expectElementEnd(await openRow(page, targetA), "the first open of A");
-  const turn = inboxPane(page).locator(turnOf(a.root));
-  await turn.locator("img").first().scrollIntoViewIfNeeded();
-  await expect
-    .poll(() =>
-      turn
-        .locator("img")
-        .first()
-        .evaluate((image: HTMLImageElement) => image.naturalWidth)
-    )
-    .toBeGreaterThan(0);
-  await expect(turn.locator(".dispatch-mermaid svg")).toHaveCount(1);
-  await expect(turn.locator("figure[data-github-snippet] pre code")).toHaveText(/\S/);
-  await expect(turn.locator("pre > code .proof-code-token").first()).toBeAttached();
-  await expect(turn.locator("p", { hasText: "Words before" })).not.toContainText("dispatch://");
-  // The turn as it stands while A is selected, before B is pressed, is what every frame of the
+  await expectPartsDrawn(page, reply);
+  await expectPartsDrawn(page, root);
+  // Each turn as it stands while A is selected, before B is pressed, is what every frame of the
   // reopen is held to.
-  await watchTurnFrames(page, turnOf(a.root));
+  await watchTurnFrames(page, [root, reply]);
   await openRow(page, threadTarget(b.root));
   const reopened = await openRow(page, targetA);
   const frames = await stopTurnFrames(page);
   const judged = expectElementEnd(reopened, "the reopen of A");
-  expectCounted(judged, "root", "the reopen of A");
-  expectWholeHolders(judged, "root", "the reopen of A");
-  expectNoFrameLost(
-    frames,
-    judged.press ?? Number.NaN,
-    reopened.mark?.decision?.moment ?? Number.NaN,
-    "the reopen of A"
-  );
+  expectCounted(judged, "reply", "the reopen of A");
+  expectWholeHolders(judged, "reply", "the reopen of A");
+  const press = judged.press ?? Number.NaN;
+  const completion = reopened.mark?.decision?.moment ?? Number.NaN;
+  expectNoFrameLost(frames, root, press, completion, "the reopen of A, its root");
+  expectNoFrameLost(frames, reply, press, completion, "the reopen of A, its reply");
   expectTagsWrittenAtBuild(reopened, "the reopen of A");
 });
 
@@ -1348,8 +1369,9 @@ test("a scroll by the reader before completion gives a missing observation carry
     `${turnOf(thread.replies[0])} [data-agent-name][data-inbox-open-naming]`
   );
   await expect(naming, "cannot decide: the byline never stood unsettled").toHaveCount(1);
-  // Every paragraph of the long reply, those below the fold too, has its entry before the wheel,
-  // so what the wheel brings into view was painted out of view.
+  // Every paragraph of the long reply's body, those below the fold too, has its entry before the
+  // wheel, so what the wheel brings into view was painted out of view. The byline's own `p` is
+  // no timed element, so the body is named.
   await page.waitForFunction(
     (selector) => {
       const state = window.__completion;
@@ -1367,7 +1389,7 @@ test("a scroll by the reader before completion gives a missing observation carry
         })
       );
     },
-    `${turnOf(thread.replies[1])} p`,
+    `${turnOf(thread.replies[1])} [data-inbox-open-body] p`,
     { timeout: 15_000 }
   );
   // The wheel moves the column by less than the held byline stands below the column's top, so

@@ -527,8 +527,8 @@ bun run build:contracts && bun run build:web &&
 ```
 For the narrow capture check, add `--grep '(decision|document-comment|unanchored-document-comment):'`.
 Use the same filter in both builds, replacing `candidate` with `base` for the frozen base.
-The `R4:` row's base run also writes `r4-base-reopen.json`: the turn at the column's top in the reopened thread's first placed frame, its distance below the column's top, and the read marks after the thread's first open.
-The candidate's `R4:` row reads it from the directory that `DISPATCH_E2E_THREAD_PARITY_BASE_RESULTS` names, so run the base first and give the candidate its output directory; without it the row cannot decide.
+The `R4:` row's base run also writes `r4-base-reopen.json`: the base checkout's commit (`git rev-parse HEAD`), the spec file's sha256, the Chromium version and the viewport at the sampled reopen, the turn at the column's top in the reopened thread's first placed frame, its distance below the column's top, and the read marks after the thread's first open.
+The candidate's `R4:` row reads it from the directory that `DISPATCH_E2E_THREAD_PARITY_BASE_RESULTS` names, which must hold exactly one such file, and holds the record's commit to `DISPATCH_E2E_THREAD_PARITY_FROZEN_BASE`, which names the commit the base run's checkout stood at, and its spec file, Chromium and viewport to the candidate run's own; without either variable, or against a record that differs, the row cannot decide.
 
 Each row writes and attaches `parity.json` under its own Playwright output directory.
 Generated fixture IDs, including the document owner, use stable aliases in these snapshots.

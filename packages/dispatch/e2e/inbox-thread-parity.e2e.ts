@@ -1,7 +1,8 @@
 /** @stack real scoped reads, reader authorization, stored delivery, live changes and visibility dwell need Dispatch and PostgreSQL rather than recorded answers. */
-import { randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
 import { readdir, readFile, writeFile } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import type { Route } from "@playwright/test";
 import { BATCH_WINDOW_MS } from "../web/src/api/event-feed";
@@ -72,7 +73,7 @@ import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { navigateInApp, refusePosts, WRITE_REFUSED_TEXT } from "./sends";
 import { settledState, settledValue } from "./settled";
-import { expect, type Page, test } from "./test";
+import { expect, type Page, type TestInfo, test } from "./test";
 import { asUser, signIn } from "./users";
 
 // A candidate's open that never reaches its mark or never settles its placement waits out each
@@ -1299,10 +1300,34 @@ async function sampleReadingPlace(
     });
 }
 
+/** The run a sampled reopen was recorded in: the checkout's commit, the sha256 of this spec file,
+ *  the Chromium version and the viewport at the sampled reopen. */
+interface ReopenScenario {
+  readonly commit: string;
+  readonly spec: string;
+  readonly chromium: string;
+  readonly viewport: { readonly width: number; readonly height: number } | null;
+}
+
+async function reopenScenario(page: Page, info: TestInfo): Promise<ReopenScenario> {
+  return {
+    chromium: page.context().browser()?.version() ?? "",
+    commit: execFileSync("git", ["rev-parse", "HEAD"], {
+      cwd: dirname(info.file),
+      encoding: "utf8",
+    }).trim(),
+    spec: createHash("sha256")
+      .update(await readFile(info.file))
+      .digest("hex"),
+    viewport: page.viewportSize(),
+  };
+}
+
 /** What the base build shows in the R4 row's sampled reopen, which the candidate's must match: the
  *  turn at the column's top in thread A's first placed frame and where it stands (`ReadingPlace`),
- *  and the read marks the page sent after A's first open, each by the reply it reads through. */
-interface BaseReopen {
+ *  and the read marks the page sent after A's first open, each by the reply it reads through; with
+ *  the run it was recorded in. */
+interface BaseReopen extends ReopenScenario {
   readonly first: { readonly turn: number; readonly top: number };
   readonly marks: readonly number[];
 }
@@ -1310,16 +1335,19 @@ interface BaseReopen {
 /** The base run writes its `BaseReopen` here, in the row's output directory. */
 const BASE_REOPEN_FILE = "r4-base-reopen.json";
 
-/** The candidate run reads the base run's `BaseReopen` from the base run's output directory, which
- *  `DISPATCH_E2E_THREAD_PARITY_BASE_RESULTS` names; undefined where it names none or holds none. */
-async function readBaseReopen(): Promise<BaseReopen | undefined> {
+/** Every `BaseReopen` under the base run's output directory, which
+ *  `DISPATCH_E2E_THREAD_PARITY_BASE_RESULTS` names; none where it names none. */
+async function readBaseReopens(): Promise<BaseReopen[]> {
   const directory = process.env.DISPATCH_E2E_THREAD_PARITY_BASE_RESULTS;
-  if (directory === undefined || directory === "") return undefined;
-  const found = (await readdir(directory, { recursive: true })).find(
+  if (directory === undefined || directory === "") return [];
+  const found = (await readdir(directory, { recursive: true })).filter(
     (path) => basename(path) === BASE_REOPEN_FILE
   );
-  if (found === undefined) return undefined;
-  return JSON.parse(await readFile(join(directory, found), "utf8")) as BaseReopen;
+  return Promise.all(
+    found.map(
+      async (path) => JSON.parse(await readFile(join(directory, path), "utf8")) as BaseReopen
+    )
+  );
 }
 
 // SLOW(>=2s): two anchored threads of one spec; A is opened with its document held, drawn, read, edited live, sent to and reopened three times.
@@ -1474,18 +1502,23 @@ test("R4: a reopen in one document keeps the composer's draft, focus, caret and 
   // rule marks read through the newest unread reply that stands three quarters in view for the
   // dwell, so that is the one mark the page may send.
   await expect(placedA.locator(".dispatch-mermaid svg")).toHaveCount(1);
-  await expect(placedA.locator("pre > code .proof-code-token").first()).toBeAttached();
+  await expect(
+    placedA.locator('pre[data-language="ts"] > code .proof-code-token').first()
+  ).toBeAttached();
   // An Inbox body wraps a code block's long line: its box fits the column, it has nothing to
-  // scroll sideways, and it holds the whole line.
+  // scroll sideways, and it holds the whole line. Reply six also keeps its diagram's source in a
+  // `pre` of its own, so the code block is read by its language.
   const codeBlock = () =>
-    placedA.locator(`[data-inbox-thread-turn="${replies[5].id}"] pre`).evaluate((pre) => {
-      const column = document.querySelector("[data-inbox-pane-scroller]");
-      return {
-        fits: column !== null && pre.getBoundingClientRect().width <= column.clientWidth,
-        overflow: pre.scrollWidth - pre.clientWidth,
-        words: (pre.textContent ?? "").trim(),
-      };
-    });
+    placedA
+      .locator(`[data-inbox-thread-turn="${replies[5].id}"] pre[data-language="ts"]`)
+      .evaluate((pre) => {
+        const column = document.querySelector("[data-inbox-pane-scroller]");
+        return {
+          fits: column !== null && pre.getBoundingClientRect().width <= column.clientWidth,
+          overflow: pre.scrollWidth - pre.clientWidth,
+          words: (pre.textContent ?? "").trim(),
+        };
+      });
   if (candidate) {
     expect(await codeBlock(), "reply six's code block: wrapped and whole").toEqual({
       fits: true,
@@ -1650,29 +1683,45 @@ test("R4: a reopen in one document keeps the composer's draft, focus, caret and 
   const first = place.first;
   if (first === null)
     throw new Error("cannot decide: no frame showed thread A placed again after B");
+  const scenario = await reopenScenario(page, info);
   if (!candidate) {
-    const recorded: BaseReopen = { first, marks: marksAfterFirstOpen };
+    const recorded: BaseReopen = { ...scenario, first, marks: marksAfterFirstOpen };
     const path = info.outputPath(BASE_REOPEN_FILE);
     await writeFile(path, JSON.stringify(recorded, null, 2));
     await info.attach(BASE_REOPEN_FILE, { contentType: "application/json", path });
     return;
   }
-  const base = await readBaseReopen();
+  const frozen = process.env.DISPATCH_E2E_THREAD_PARITY_FROZEN_BASE ?? "";
   expect(
-    base,
-    "cannot decide: no base record of the sampled reopen; run this row at the base and name its output directory in DISPATCH_E2E_THREAD_PARITY_BASE_RESULTS"
-  ).toBeDefined();
+    frozen,
+    "cannot decide: DISPATCH_E2E_THREAD_PARITY_FROZEN_BASE names no frozen base commit for the base record to be held to"
+  ).not.toBe("");
+  const records = await readBaseReopens();
+  expect(
+    records.length,
+    `cannot decide: ${records.length} base records of the sampled reopen under DISPATCH_E2E_THREAD_PARITY_BASE_RESULTS, where one is needed`
+  ).toBe(1);
+  const [base] = records;
+  expect(
+    {
+      chromium: base.chromium,
+      commit: base.commit,
+      spec: base.spec,
+      viewport: base.viewport,
+    },
+    "cannot decide: the base record is not of this scenario: its commit against the frozen base, and its spec file, Chromium and viewport against this run's"
+  ).toEqual({ ...scenario, commit: frozen });
   expect(
     marksAfterFirstOpen,
     "cannot decide: the read marks after A's first open differ from the base's, so the reopens are not one scenario"
-  ).toEqual(base?.marks);
+  ).toEqual(base.marks);
   expect(
     first.turn,
     "the turn at the column's top in A's first placed frame after the reopen (0 the root, n the nth reply), against the base's"
-  ).toBe(base?.first.turn);
+  ).toBe(base.first.turn);
   expect(
-    Math.abs(first.top - (base?.first.top ?? Number.NaN)),
-    `how far that turn stands from where the base shows it, ${base?.first.top} px below the column's top`
+    Math.abs(first.top - base.first.top),
+    `how far that turn stands from where the base shows it, ${base.first.top} px below the column's top`
   ).toBeLessThanOrEqual(1);
   expect(
     place.moves.filter((move) => move > 1),
