@@ -1436,7 +1436,7 @@ func (s *SessionConsumers) applySettings(config *jetstream.ConsumerConfig, filte
 	// often a message the session refuses comes back is the relay's nak ladder (cmd/listener
 	// relayNakDelayFor, up to relayNakDelayMax). A limit would stop delivering a message the
 	// session never took, and ackFloor would read it as acked.
-	config.MaxDeliver = -1
+	config.MaxDeliver = 20
 	config.InactiveThreshold = s.inactiveThreshold
 	config.FilterSubject = ""
 	config.FilterSubjects = filters
