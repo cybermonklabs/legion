@@ -1,7 +1,3 @@
-import { mathCreatable } from "@legion/proof-editor/display";
-
-import type { BlockSchema } from "../../api/types";
-
 /** How Define's citation names the block it cites: by
  *  what the block carries - its own label where it is a typed block with one, the bold lead of a
  *  requirement's or a check's first paragraph up to its first full stop ("R3" of
@@ -25,10 +21,12 @@ export function blockMarkdown(bytes: Uint8Array, block: CitedBlock): string {
 }
 
 /** The markdown of each block of `markdown`, cut at its range: as UTF-8 bytes (`blockMarkdown`)
- *  where `schema` creates math (`mathCreatable`). A build that creates no math takes the same
- *  numbers as string indexes, so that what it draws does not depend on math. */
-export function blockCutter(markdown: string, schema: BlockSchema): (block: CitedBlock) => string {
-  if (!mathCreatable(schema)) return (block) => markdown.slice(block.from, block.to);
+ *  where the build creates math (`createsMath`, its schema's `mathCreatable`). A build that
+ *  creates no math takes the same numbers as string indexes, so that what it draws does not depend
+ *  on math. The flag is passed in, not read here, because the end-to-end specs load this module
+ *  under Node, which cannot load the editor's display module. */
+export function blockCutter(markdown: string, createsMath: boolean): (block: CitedBlock) => string {
+  if (!createsMath) return (block) => markdown.slice(block.from, block.to);
   const bytes = new TextEncoder().encode(markdown);
   return (block) => blockMarkdown(bytes, block);
 }
@@ -49,19 +47,19 @@ function ownLabel(markdown: string): string | undefined {
   return label === "" ? undefined : label;
 }
 
-/** The label of the block `blockId` of `markdown`, whose blocks are `blocks`, cut as a build of
- *  `schema` cuts them (`blockCutter`). */
+/** The label of the block `blockId` of `markdown`, whose blocks are `blocks`, cut as a build
+ *  that does or does not create math cuts them (`blockCutter`). */
 export function citationLabel(
   markdown: string,
   blocks: readonly CitedBlock[],
   blockId: string,
-  schema: BlockSchema
+  createsMath: boolean
 ): string {
   const ordered = [...blocks].sort((first, second) => first.from - second.from);
   const index = ordered.findIndex((block) => block.id === blockId);
   const cited = ordered[index];
   if (cited === undefined) return "block";
-  const cut = blockCutter(markdown, schema);
+  const cut = blockCutter(markdown, createsMath);
   if (LABELLED_TYPES[cited.type] === true) {
     const own = ownLabel(cut(cited));
     if (own !== undefined) return own;

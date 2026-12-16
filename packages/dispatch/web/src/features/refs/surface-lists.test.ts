@@ -2399,7 +2399,8 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     file: `${FEATURES}/inbox/DefinePopover.tsx`,
     holds:
       "Define's name of the block a citation names (`citationLabel`): the block's own label, or the heading it stands under, as a reference's name is drawn (`RefLink`'s `named`)",
-    written: "citationLabel(text.markdown, text.blocks ?? [], blockId, compiledBlockSchema)",
+    written:
+      "citationLabel(text.markdown, text.blocks ?? [], blockId, mathCreatable(compiledBlockSchema))",
   },
   {
     file: `${FEATURES}/inbox/RewriteBadge.tsx`,

@@ -22,8 +22,9 @@ export function blockQuestionMarkdown(
 ): string | undefined {
   const block = blocks.find((candidate) => candidate.id === blockId && candidate.type === "ask");
   if (block === undefined) return undefined;
-  const lines = blockCutter(markdown, schema)(block).split("\n");
-  const body = mathCreatable(schema) ? withoutContainerPrefix(lines) : lines.slice(1);
+  const createsMath = mathCreatable(schema);
+  const lines = blockCutter(markdown, createsMath)(block).split("\n");
+  const body = createsMath ? withoutContainerPrefix(lines) : lines.slice(1);
   const end = body.findIndex((line) => line.startsWith("- ") || line.startsWith(":::"));
   const question = (end < 0 ? body : body.slice(0, end)).join("\n").trim();
   return question === "" ? undefined : question;

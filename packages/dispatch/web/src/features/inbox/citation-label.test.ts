@@ -50,18 +50,28 @@ const creatingSchema: BlockSchema = {
 
 describe("citationLabel", () => {
   test("names a typed block by its own label, up to the label's full stop", () => {
-    expect(citationLabel(markdown, blocksOf(), "r3", compiledBlockSchema)).toBe("R3");
+    expect(citationLabel(markdown, blocksOf(), "r3", mathCreatable(compiledBlockSchema))).toBe(
+      "R3"
+    );
   });
 
   test("names a block with no label of its own by the heading it stands under", () => {
-    expect(citationLabel(markdown, blocksOf(), "p", compiledBlockSchema)).toBe("Requirements");
-    expect(citationLabel(markdown, blocksOf(), "c1", compiledBlockSchema)).toBe("Requirements");
+    expect(citationLabel(markdown, blocksOf(), "p", mathCreatable(compiledBlockSchema))).toBe(
+      "Requirements"
+    );
+    expect(citationLabel(markdown, blocksOf(), "c1", mathCreatable(compiledBlockSchema))).toBe(
+      "Requirements"
+    );
   });
 
   test("says block where the block has neither, or the document holds no such block", () => {
     const withoutHeading = blocksOf().filter((block) => block.type !== "heading");
-    expect(citationLabel(markdown, withoutHeading, "p", compiledBlockSchema)).toBe("block");
-    expect(citationLabel(markdown, blocksOf(), "gone", compiledBlockSchema)).toBe("block");
+    expect(citationLabel(markdown, withoutHeading, "p", mathCreatable(compiledBlockSchema))).toBe(
+      "block"
+    );
+    expect(citationLabel(markdown, blocksOf(), "gone", mathCreatable(compiledBlockSchema))).toBe(
+      "block"
+    );
   });
 
   test("where the build creates math, reads each block's range as UTF-8 bytes, so a prefix outside ASCII moves no label", () => {
@@ -74,8 +84,10 @@ describe("citationLabel", () => {
       to: block.to + shift,
     }));
     const prefixed = `${prefix}\n\n${markdown}`;
-    expect(citationLabel(prefixed, shifted, "r3", creatingSchema)).toBe("R3");
-    expect(citationLabel(prefixed, shifted, "c1", creatingSchema)).toBe("Requirements");
+    expect(citationLabel(prefixed, shifted, "r3", mathCreatable(creatingSchema))).toBe("R3");
+    expect(citationLabel(prefixed, shifted, "c1", mathCreatable(creatingSchema))).toBe(
+      "Requirements"
+    );
   });
 
   test("where the build creates no math, cuts each block's range as string indexes, so a prefix outside ASCII moves the label", () => {
@@ -91,7 +103,11 @@ describe("citationLabel", () => {
       to: block.to + shift,
     }));
     const prefixed = `${prefix}\n\n${markdown}`;
-    expect(citationLabel(prefixed, shifted, "r3", compiledBlockSchema)).toBe("lease is held");
-    expect(citationLabel(prefixed, shifted, "c1", compiledBlockSchema)).toBe("lease is held");
+    expect(citationLabel(prefixed, shifted, "r3", mathCreatable(compiledBlockSchema))).toBe(
+      "lease is held"
+    );
+    expect(citationLabel(prefixed, shifted, "c1", mathCreatable(compiledBlockSchema))).toBe(
+      "lease is held"
+    );
   });
 });

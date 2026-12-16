@@ -1,3 +1,4 @@
+import { mathCreatable } from "@legion/proof-editor/display";
 import { rangeBoxOutsideFolds } from "@legion/proof-editor/fold-anchor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -150,7 +151,7 @@ function useCitationName(route: PagedReferenceRoute): string {
   const document = shortForm({ ...route, block: undefined } as DispatchReferenceRoute);
   if (blockId === undefined) return document;
   if (text === undefined) return shortForm(route);
-  return `${document} · ${citationLabel(text.markdown, text.blocks ?? [], blockId, compiledBlockSchema)}`;
+  return `${document} · ${citationLabel(text.markdown, text.blocks ?? [], blockId, mathCreatable(compiledBlockSchema))}`;
 }
 
 /** A link of the record to the place that defines the words: a `dispatch://` reference opens
