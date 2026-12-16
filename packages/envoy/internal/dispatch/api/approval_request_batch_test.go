@@ -143,18 +143,20 @@ func countedApprovalRequest(t *testing.T, handler http.Handler, artifactID strin
 //     answers as one that does not exist;
 //  3. the artifact row the coverage is read for (loadArtifact);
 //  4. a batch of 3: that artifact's versions, its latest review and its open approval request
-//     (loadArtifactRow, queueArtifactDetails);
+//     (loadArtifactDetails, queueArtifactDetails);
 //  5. the issue's spec and whether it has a plan (issueCoverage);
-//  6. the spec's settled version, to read its text at (docs.Text, through requirementBlocksIn);
-//  7. begin, that text read's read-only snapshot;
-//  8. the document's stored snapshot;
-//  9. the updates after it;
+//  6. the spec's stamp - the version at its head and that row's transaction id - which its text
+//     is read at (docs.Text, through requirementBlocksIn), from no cache, so the read loads it;
+//  7. begin, that load's read-only snapshot;
+//  8. the stamp again, with the count and the bytes of the stored updates up to it
+//     (readStoredLog);
+//  9. those updates, in order (eachUpdateThrough);
 //  10. commit, which ends the text read; this spec marks no requirement, so the coverage asks
 //     nothing further - no descendant walk and no count of what serves each requirement;
 //  11. begin, the request's own transaction;
 //  12. the artifact row (loadArtifact);
 //  13. a batch of 3: that artifact's versions, its latest review and its open approval request
-//     (loadArtifactRow, queueArtifactDetails);
+//     (loadArtifactDetails, queueArtifactDetails);
 //  14. a batch of 2: the owning issue's owner lock, and in the statement after it the row that
 //     lock guards (requireOpenOwner, through store.LockOwnerAndRead). The lock assigns no
 //     transaction id, and the read is a statement of its own because a statement's snapshot is
@@ -209,10 +211,10 @@ func countedApprovalRequest(t *testing.T, handler http.Handler, artifactID strin
 // ever ask for that document, and the read is not made. A request whose summary writes a `#`
 // pays it once for the two of them.
 //
-// The transaction takes its transaction id at the first statement of 22 and gives it up at 23;
-// the per-route window test measures that window, and this test bounds what the route sends
-// around it. The one-phase route sent thirty-seven, its write statements each a round trip of
-// its own between the reads.
+// The transaction takes its transaction id at the first write of 22, the insert of the ask's node,
+// and gives it up at 23; the per-route window test measures that window, and this test bounds what
+// the route sends around it. The one-phase route sent thirty-seven, its write statements each a
+// round trip of its own between the reads.
 func TestApprovalRequestsCostAtMostTwentyFiveRoundTrips(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
