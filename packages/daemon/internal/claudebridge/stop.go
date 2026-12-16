@@ -1017,14 +1017,16 @@ func (b *bridge) settleAtBound(p *turnStop) {
 
 // unfound answers ds, the deliveries whose step a stop ended without their echo, that the stop does
 // not withdraw and that the read it waited for did not find (takeWritten), and each line that waits
-// on them. One Claude Code dropped for good (gone), and one with no native UUID, whose row no read
-// can find, is not taken (unstopped). Any other is undecided: a read that finds no row may have
-// passed a write still to come, and absence decides an undecided frame only in a restart's recovery.
+// on them. One the bridge holds no hand-over of (handOver), as the frame a stop withdrew while its
+// record was being made (stopRecording), one Claude Code dropped for good (gone), and one with no
+// native UUID, whose row no read can find, is not taken (unstopped). Any other is undecided: a read
+// that finds no row may have passed a write still to come, and absence decides an undecided frame
+// only in a restart's recovery.
 func (b *bridge) unfound(ds []delivery) {
 	frames := make(map[string][]delivery)
 	var order []string
 	for _, d := range ds {
-		if d.uuid == "" || b.gone(d) {
+		if d.uuid == "" || b.handed[d.uuid] == nil || b.gone(d) {
 			b.unstopped(d)
 			continue
 		}
@@ -1039,8 +1041,8 @@ func (b *bridge) unfound(ds []delivery) {
 }
 
 // unstopped answers d, a delivery a stop does not withdraw that Claude Code dropped unrun
-// (withdrawCancelled, unfound) or that has no native UUID (unfound), and each line that waits on
-// it, not taken.
+// (withdrawCancelled, unfound), that the bridge holds no hand-over of (unfound) or that has no
+// native UUID (unfound), and each line that waits on it, not taken.
 func (b *bridge) unstopped(d delivery) {
 	answer := func(w delivery) {
 		b.retireHeld(w)
