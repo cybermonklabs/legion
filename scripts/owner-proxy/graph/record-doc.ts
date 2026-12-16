@@ -274,10 +274,17 @@ export async function appendRecordEntry(
     if (answer.ok) {
       // An accepted send is done only when the entry reads back: one Dispatch stores in a form
       // the reader cannot parse would otherwise read as written while it is lost.
-      const after = await readRecordDocument(deps.dispatchGet, project, day).catch((error) => {
-        if (error instanceof Unreadable) return null;
-        throw error;
-      });
+      let after: RecordDocument | null;
+      try {
+        after = await readRecordDocument(deps.dispatchGet, project, day);
+      } catch (error) {
+        if (!(error instanceof Unreadable)) throw error;
+        return {
+          ok: false,
+          sends,
+          reason: `the send was accepted, but the read back failed: ${error.message}`,
+        };
+      }
       if (after !== null && held(after).has(wanted)) return { ok: true, sends };
       return {
         ok: false,

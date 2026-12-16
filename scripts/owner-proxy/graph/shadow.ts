@@ -861,7 +861,7 @@ async function report(
     recordText,
     `Judge models: ${[...models].sort().join(", ") || "none"}`,
     isolated
-      ? "Writes: only the kind's own section of the day's record document. No ask, comment, issue or graph write, and no judge had a tool."
+      ? "Writes: only the day's record document: the kind's own section, and the document's heading when it makes the document. No ask, comment, issue or graph write, and no judge had a tool."
       : "Writes: UNKNOWN. A judge called or was offered a tool, or an advisor ran beside it.",
     ""
   );

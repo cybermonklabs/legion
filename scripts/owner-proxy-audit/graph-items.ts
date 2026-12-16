@@ -220,7 +220,7 @@ interface Log {
   source: string;
   entries: GraphEntry[];
   bad: { where: string; raw: unknown; why: string }[];
-  /** The days whose document was read with every block of the kind an entry. */
+  /** The days whose document was read with every block of the kind an entry, or that have none. */
   whole: Set<string>;
   /** How many of the days had a document. */
   found: number;
