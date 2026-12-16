@@ -424,6 +424,21 @@ check "it fails by name, as before" "$(is "$status|$(errors)" '75|1')"
 check "one warning, 0 of 15000" "$(is "$(rate_warnings)" "$(warning actions-token core 0 15000 3000 "$(spent_until)" "$(served_at 1)")")"
 check "and the report's lowest is 0" "$(is "$(reports)" "$(expected_reports actions-token 20)")"
 
+# The call gh_wait_reset makes once it has waited out a reset is read like any other: its answer
+# here names another resource, so it has a warning and a report line of its own.
+rate_case "the call made after waiting out a reset is read and reported too"
+# The job's limit is read off the real clock, so this case's stand-in clock starts at it.
+rm -f "$work/state/clock-offset"
+echo 3 > "$work/state/spend-for"
+drive_rate GITHUB_ACTIONS=true JOB_TIMEOUT_MINUTES=5 RESET="$reset" PATH="$work/clockbin:$work/ratebin:$PATH" -- \
+  'answer-rate 2500 15000 search "$RESET"; gh_wait_reset gh api repos/o/r/pulls/1'
+check "it waits, then is answered by its second request" \
+  "$(is "$status|$out|$(calls /repos/o/r/pulls/1)|$(lines "$(served)")" '0|{"title":"t"}|2|2')"
+check "a warning for the refusal and one for the answer after the wait" \
+  "$(is "$(rate_warnings)" "$(warning actions-token core 0 15000 3000 "$(spent_until)" "$(served_at 1)")
+$(warning actions-token search 2500 15000 3000 "$reset" "$(served_at 2)")")"
+check "and a report line for each" "$(is "$(reports)" "$(expected_reports actions-token 20)")"
+
 rate_case "an answer without a Date is timed by this host's clock"
 touch "$work/state/no-date"
 before=$(date +%s)
