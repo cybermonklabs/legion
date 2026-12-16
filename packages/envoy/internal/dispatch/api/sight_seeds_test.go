@@ -38,6 +38,7 @@ func sightTourRig(tour *routeTour) *brokerTokenRig {
 // otherwise than EMPTY's.
 func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 	t.Helper()
+	seedHiddenSessionReads(t, tour, f)
 	issue := tourIssue{Key: f.hidden.issue,
 		Document: f.lookup(`select id::text from artifacts where issue_key = $1 order by created_at limit 1`, f.hidden.issue)}
 	if second := createProjectDocument(t, tour.handler, sightHidden, "notes.md", "# Notes\n\nHIDDEN's second version.\n"); second.ID != f.hidden.document {
@@ -139,6 +140,16 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 			map[string]any{"state": graphstore.StateProposed}, "alice"); state.Code != http.StatusOK {
 			t.Fatalf("propose HIDDEN's constraint: %d %s", state.Code, state.Body.String())
 		}
+	}
+	seedHiddenRefsReads(t, tour, f)
+	seedHiddenOrgReads(t, tour, f)
+	seedHiddenOrgChain(t, f)
+	seedSeenTreeAndBoard(t, f)
+	for what, statement := range map[string]string{
+		"SEEN's Legion daemon":  `update legion_settings set created_by = ` + hiddenWriter + ` where project = $2`,
+		"the delivery settings": `update delivery_settings set updated_by = ` + hiddenWriter + ` where $2::text is not null`,
+	} {
+		seedExec(t, tour.database, "make HIDDEN's session the writer of "+what, statement, f.hiddenSession, sightSeen)
 	}
 	fillCoverageCounts(t, tour.database)
 	for path, body := range map[string]string{

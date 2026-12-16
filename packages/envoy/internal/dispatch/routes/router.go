@@ -273,6 +273,9 @@ type AppContextOptions struct {
 	// which cmd/dispatch gives the fill too (textversions.Config.Latency); nil times none. See
 	// api.Deps.AnswersLatency.
 	AnswersLatency *sessionanswers.Latency
+	// AnswerNames is this process's memory of the answer hold's names, which cmd/dispatch
+	// registers on its listener hub; nil keeps nothing. See api.Deps.AnswerNames.
+	AnswerNames *api.AnswerNames
 	// DevSignIn mounts GET /auth/_dev/signin, which issues the session cookie for any person
 	// named with no sign-in issuer exchange, and makes the whole router refuse a request whose Host
 	// is not the dashboard origin. cmd/dispatch sets it from DISPATCH_DEV_SIGNIN behind its boot
@@ -408,6 +411,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		DashboardAssets:          dashboardAssets,
 		ParentStatusRule:         opts.ParentStatusRule,
 
+		AnswerNames:                  opts.AnswerNames,
 		CheckStatesCurrentHeadExpiry: opts.CheckStatesCurrentHeadExpiry,
 	})
 	if err != nil {

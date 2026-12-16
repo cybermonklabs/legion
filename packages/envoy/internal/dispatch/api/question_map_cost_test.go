@@ -45,9 +45,10 @@ func questionBlockText(id, question string) string {
 	return ":::ask{#" + id + " urgency=\"med\" multiple=\"false\"}\n" + question + "\n:::\n"
 }
 
-// GET /api/v1/references/questions reads the question map of a document with one statement to
-// Postgres: whether the reader may see the document, its latest version and the asks of its
-// blocks the reader may see. It sends a second statement only for a block copied from another
+// GET /api/v1/references/questions reads the question map of a document with two statements to
+// Postgres: what its caller sees, which the row is held to (sightFiltered, api/sight.go), and the
+// map itself - whether the reader may see the document, its latest version and the asks of its
+// blocks the reader may see. It sends a third statement only for a block copied from another
 // document, whose ask it reads there, and the read of a comment's map adds the one statement that
 // finds the comment's document. None counts the sight gate's resolve of the reader's viewer, which
 // every request of the route sends before the handler (withoutViewerResolve). Each read answers the
@@ -122,13 +123,13 @@ func TestAQuestionMapOfADocumentCostsOneStatement(t *testing.T) {
 		document       string
 		alice, bob     []questionMapEntry
 	}{
-		{"a document with no question block", "artifact", plain, 1, plain, nil, nil},
-		{"a document with three settled question blocks", "artifact", issue.PrimaryArtifactID, 1, issue.PrimaryArtifactID, everyAsk, withoutQ2},
+		{"a document with no question block", "artifact", plain, 2, plain, nil, nil},
+		{"a document with three settled question blocks", "artifact", issue.PrimaryArtifactID, 2, issue.PrimaryArtifactID, everyAsk, withoutQ2},
 		// A document source sends its map statement alone first; only when it sees a copy does it
 		// open a RepeatableRead transaction and re-read map + copy in one snapshot.
-		{"a document with a copied block", "artifact", copied, 3, copied, []questionMapEntry{ask("q2")}, nil},
+		{"a document with a copied block", "artifact", copied, 4, copied, []questionMapEntry{ask("q2")}, nil},
 		// Non-artifact sources run scope + map inside a RepeatableRead read-only transaction.
-		{"a comment that names its document", "comment", comment, 2, issue.PrimaryArtifactID, everyAsk, withoutQ2},
+		{"a comment that names its document", "comment", comment, 3, issue.PrimaryArtifactID, everyAsk, withoutQ2},
 	} {
 		t.Run(read.name, func(t *testing.T) {
 			for _, reader := range []struct {
@@ -148,7 +149,7 @@ func TestAQuestionMapOfADocumentCostsOneStatement(t *testing.T) {
 					statements = append(statements, sql)
 				}
 				if len(statements) != read.statements {
-					t.Errorf("%s's read of the question map of %s %s sent %d statements, want %d: %q",
+					t.Errorf("%s's read of the question map of %s %s sent %d statements, want %d, the caller's viewer and the map's own: %q",
 						reader.login, read.kind, read.id, len(statements), read.statements, rawStatements)
 				}
 				answer := decodeBody[questionMapAnswer](t, response)
@@ -314,8 +315,9 @@ func replyChain(t *testing.T, database *store.Store, issueKey, anchor string, de
 	return chain
 }
 
-// The question map of a comment costs the same statements at every reply depth: one that finds
-// the document the comment's text belongs to, however far up its thread that is, and one that reads
+// The question map of a comment costs the same statements at every reply depth: one that reads
+// what its caller sees, which the row is held to (sightFiltered, api/sight.go), one that finds the
+// document the comment's text belongs to, however far up its thread that is, and one that reads
 // that document's map, plus the one that reads the asks of copied blocks where the map holds a copy.
 // Here two threads 50 replies deep, one whose root names no document, so its replies belong to the
 // issue's spec, and one whose root is anchored to a document copying q2; the map of the reply at
@@ -359,8 +361,8 @@ func TestAQuestionMapReadForACommentSendsTheSameStatementsAtEveryDepth(t *testin
 		questions  []questionMapEntry
 		statements int
 	}{
-		{"a thread whose root names no document", "", issue.PrimaryArtifactID, []questionMapEntry{ask("q1"), ask("q2"), ask("q3")}, 2},
-		{"a thread whose root is anchored to a document holding a copy", copied, copied, []questionMapEntry{ask("q2")}, 3},
+		{"a thread whose root names no document", "", issue.PrimaryArtifactID, []questionMapEntry{ask("q1"), ask("q2"), ask("q3")}, 3},
+		{"a thread whose root is anchored to a document holding a copy", copied, copied, []questionMapEntry{ask("q2")}, 4},
 	} {
 		t.Run(thread.name, func(t *testing.T) {
 			chain := replyChain(t, server.database, issue.Key, thread.anchor, depths[len(depths)-1])
@@ -379,7 +381,7 @@ func TestAQuestionMapReadForACommentSendsTheSameStatementsAtEveryDepth(t *testin
 			}
 			for _, count := range counts {
 				if count != thread.statements {
-					t.Fatalf("the question maps of the replies at depths %v sent %v statements, want %d at every depth",
+					t.Fatalf("the question maps of the replies at depths %v sent %v statements, want %d at every depth, the caller's viewer and the read's own: the row is held to what its caller sees",
 						depths, counts, thread.statements)
 				}
 			}

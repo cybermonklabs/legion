@@ -94,6 +94,9 @@ type startupState struct {
 	listenerHub *pglisten.Hub
 	wakes       startupWakes
 	registered  atomic.Pointer[processes.Registration]
+	// answerNames is the answer hold's memory of its names, which configureRuntime makes for the
+	// API's dependencies and configureWakes registers on the listener hub.
+	answerNames *api.AnswerNames
 
 	recordGitHubRead    githubreads.Recorder
 	gitHubReadCopy      *githubreads.Copy

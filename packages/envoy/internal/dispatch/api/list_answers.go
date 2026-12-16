@@ -13,8 +13,10 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -263,23 +265,31 @@ func listAnswerKeyFor(r *http.Request, route, owner, etag string) listAnswerKey 
 
 // listAnswerSight is the part of a kept list answer's key that names whose answer it is: empty for
 // a viewer that sees every row (viewerSeesEveryRow), whose answer is every such viewer's, and
-// otherwise a hash of the projects the viewer sees, sorted as access.Resolve answers them, so two
-// viewers share an answer only when they see the same projects. A request that carries no viewer
-// (viewerFrom) keys its answer apart from every viewer's.
+// otherwise a hash of the viewer as every clause binds it (access.VisibilityArgument): its person,
+// its session, whether it is open, the projects it sees, whether any project is private and the
+// projects its credential lists. So two viewers share an answer only where each clause reads them
+// alike. A request that carries no viewer (viewerFrom) keys its answer apart from every viewer's.
 func listAnswerSight(ctx context.Context) string {
 	viewer, held := viewerFrom(ctx)
 	switch {
 	case !held:
-		return "unresolved"
+		return unresolvedAnswerSight
 	case viewerSeesEveryRow(viewer):
 		return ""
 	}
-	digest := sha256.New()
-	for _, project := range viewer.Sees {
-		digest.Write([]byte(project))
-		digest.Write([]byte{0})
-	}
-	return hex.EncodeToString(digest.Sum(nil))
+	return viewerSightKey(viewer)
+}
+
+// unresolvedAnswerSight names, among the sights an answer can be kept or sealed under, the one of
+// a caller whose viewer could not be read: it is of no viewer, so it is shared by no viewer.
+const unresolvedAnswerSight = "unresolved"
+
+// viewerSightKey names what one viewer sees, for an answer kept or sealed under it: a hash of the
+// viewer as every clause binds it (access.VisibilityArgument). Two viewers share a key only where
+// each clause reads them alike.
+func viewerSightKey(viewer model.Viewer) string {
+	digest := sha256.Sum256(access.VisibilityArgument(viewer))
+	return hex.EncodeToString(digest[:])
 }
 
 // listETag closes a hash with the three lines both lists' ETags and an issue's references read's

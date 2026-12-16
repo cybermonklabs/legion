@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -138,8 +139,9 @@ const personNodeNotGone = refs.StoredState + ` is distinct from '` + graphstore.
 // personNodesHeld is the nodes one person holds that the reader may see (personNodeNotGone), each
 // once with every relation that ties it to them, and beside each the state and the visibility the
 // store holds for it (refs.StoredNodeJoin), stored_state and stored_visibility, which its row
-// answers.
-var personNodesHeld = personNodeTies + `, related as (
+// answers. Where seen binds a viewer, each is one that viewer sees too (personNodeSeen).
+func personNodesHeld(seen string) string {
+	return personNodeTies + `, related as (
 		select from_kind, from_id, array_agg(distinct relation order by relation) as relations
 		from (select * from authored union all select * from received) ties
 		group by from_kind, from_id
@@ -148,8 +150,21 @@ var personNodesHeld = personNodeTies + `, related as (
 		from related r
 		` + relatedStoredJoin + `
 		where ` + refs.VisibleNode("r.from_kind", "r.from_id", "$2") + `
-		  and ` + personNodeNotGone + `
+		  and ` + personNodeNotGone + personNodeSeen("r.from_kind", "r.from_id", seen) + `
 	)`
+}
+
+// personNodeSeen is the project rule of the node a tie names by its kind and id, for the viewer
+// bound at seen (refs.SeenNode), which a read held to a viewer binds beside the visibility predicate
+// of the node's own kind, and "" for a read whose caller sees every row, which binds none and sends
+// the statement it sent before a project could be private. A tie names a document by its ref_key,
+// as every tuple does.
+func personNodeSeen(kindExpr, idExpr, seen string) string {
+	if seen == "" {
+		return ""
+	}
+	return ` and ` + refs.SeenNode(kindExpr, idExpr, true, seen)
+}
 
 // relatedStoredJoin and relatedStoredColumns are the stored state and visibility of each node
 // personNodesHeld ties to the person, and tieStoredJoin the same of each tie personPageShownQuery
@@ -163,23 +178,38 @@ var (
 // person: the store holds the person, not gone and visible to the reader, and the person holds
 // at least one node the reader may see. That second test is made over the ties one by one, not
 // over the page's grouped rows (personNodesHeld), so it stops at the first tie the reader may see
-// rather than grouping and probing every tie first.
-var personPageShownQuery = personNodeTies + `
+// rather than grouping and probing every tie first. personPageShownSeenQuery is the same test for
+// a reader held to the viewer $3: the person is one that viewer sees (access.PersonClause), so a
+// person outside a restricted member's projects answers it as a login nobody holds does, and the
+// node a tie names is one that viewer sees (personNodeSeen).
+var (
+	personPageShownQuery     = personPageShownStatement("")
+	personPageShownSeenQuery = personPageShownStatement("$3")
+)
+
+func personPageShownStatement(seen string) string {
+	person := ""
+	if seen != "" {
+		person = ` and ` + access.PersonClause("$1", seen)
+	}
+	return personNodeTies + `
 	select exists (
 		select 1 from graph_nodes
 		where kind = '` + graphstore.KindPerson + `' and id = $1 and state <> '` + graphstore.StateGone + `'
-		  and ` + refs.VisibleRow("graph_nodes", "$2") + `
+		  and ` + refs.VisibleRow("graph_nodes", "$2") + person + `
 	) and exists (
 		select 1 from (select from_kind, from_id from authored union all select from_kind, from_id from received) tie
 		` + tieStoredJoin + `
 		where ` + refs.VisibleNode("tie.from_kind", "tie.from_id", "$2") + `
-		  and ` + personNodeNotGone + `
+		  and ` + personNodeNotGone + personNodeSeen("tie.from_kind", "tie.from_id", seen) + `
 	)`
+}
 
 // personNodesQuery pages the nodes one person holds that the reader may see (personNodesHeld),
 // $3 and $4 being the page, and $5 the projects a /api/v2 read keeps, empty for every project (GET
 // /api/v1 binds it empty): a comment's project is its issue's or its document's, and a node of the
-// store alone is in the project its row holds (graph_nodes.project_key).
+// store alone is in the project its row holds (graph_nodes.project_key). personNodesSeenQuery is
+// the same page for a reader held to the viewer $6 as well.
 //
 // The items arm resolves each held node into the row a reader opens. A node of a kind this build
 // cannot open is skipped rather than refused, exactly as refs.resolveNodes skips an end a newer
@@ -207,7 +237,13 @@ var personPageShownQuery = personNodeTies + `
 // delete left. An edit or a delete of a comment delivers from the comment's own node (the
 // outbox's deliveredItem), so the delivered_to tuples it writes fold into the comment's one row
 // in related, and no correction is a row of its own.
-var personNodesQuery = personNodesHeld + `, items as (
+var (
+	personNodesQuery     = personNodesStatement("")
+	personNodesSeenQuery = personNodesStatement("$6")
+)
+
+func personNodesStatement(seen string) string {
+	return personNodesHeld(seen) + `, items as (
 		select h.from_kind as kind, c.id::text as id, h.relations, c.body as text, c.created_at, h.stored_state, h.stored_visibility,
 		       case
 		         when i.key is not null then '/issues/' || i.key || '/comments/' || c.id::text
@@ -253,6 +289,7 @@ var personNodesQuery = personNodesHeld + `, items as (
 	) page
 	left join graph_nodes n on page.text is null and n.kind = page.stored_kind and n.id = page.id
 	order by page.created_at desc, page.kind, page.id desc`
+}
 
 // listPersonNodes answers GET /api/v1/people/{login}/nodes: what one person wrote and what
 // reached them, newest first, as readPersonNodes reads it for both versions.
@@ -302,6 +339,10 @@ func (s *server) listPersonNodes(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	r, _, held := s.readsHeldToCaller(w, r)
+	if !held {
+		return
+	}
 	read, shown, err := s.readPersonNodes(r.Context(), caller, credential, r.PathValue("login"), nil, limit, offset)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -317,10 +358,12 @@ func (s *server) listPersonNodes(w http.ResponseWriter, r *http.Request) {
 
 // readPersonNodes is the page of the person rawLogin names as caller may read it, keeping the
 // rows of projects alone where it names any, as listPersonNodes describes it: each row's predicate
-// bound at credential, the credential the request itself proved. shown is false for a page the
-// caller may not open, which reads no row: GET /api/v1/people/{login}/nodes answers it 404
-// NOT_FOUND, and GET /api/v2/nodes, whose person is a filter, the empty page a filter value that
-// names nothing answers.
+// bound at credential, the credential the request itself proved, and, where ctx holds its reads to
+// a viewer (refs.WithViewer), the person and each row held to that viewer too
+// (personPageShownSeenQuery, personNodesSeenQuery). shown is false for a page the caller may not
+// open, which reads no row: GET /api/v1/people/{login}/nodes answers it 404 NOT_FOUND, and GET
+// /api/v2/nodes, whose person is a filter, the empty page a filter value that names nothing
+// answers.
 func (s *server) readPersonNodes(ctx context.Context, caller, credential model.Actor, rawLogin string, projects []string, limit, offset int) (personNodes, bool, error) {
 	login := model.CanonicalLogin(rawLogin)
 	if projects == nil {
@@ -329,6 +372,13 @@ func (s *server) readPersonNodes(ctx context.Context, caller, credential model.A
 	// The acting credential is marshalled once and bound by both reads: it is one value for
 	// the request, and the two statements name the same reader.
 	seen := refs.VisibilityArg(credential)
+	shownQuery, shownArgs := personPageShownQuery, []any{login, seen}
+	listQuery, listArgs := personNodesQuery, []any{login, seen, limit, offset, projects}
+	if sees := refs.HeldViewer(ctx); sees != nil {
+		sight := access.VisibilityArgument(*sees)
+		shownQuery, shownArgs = personPageShownSeenQuery, append(shownArgs, sight)
+		listQuery, listArgs = personNodesSeenQuery, append(listArgs, sight)
+	}
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return personNodes{}, false, err
@@ -337,7 +387,7 @@ func (s *server) readPersonNodes(ctx context.Context, caller, credential model.A
 	defer tx.Rollback(ctx)
 	response := personNodes{Person: login, Rows: []personNode{}, Limit: limit, Offset: offset}
 	var shown bool
-	if err := tx.QueryRow(ctx, personPageShownQuery, login, seen).Scan(&shown); err != nil {
+	if err := tx.QueryRow(ctx, shownQuery, shownArgs...).Scan(&shown); err != nil {
 		return personNodes{}, false, err
 	}
 	if !shown {
@@ -350,7 +400,7 @@ func (s *server) readPersonNodes(ctx context.Context, caller, credential model.A
 	if s.betweenPersonPageReads != nil {
 		s.betweenPersonPageReads()
 	}
-	rows, err := tx.Query(ctx, personNodesQuery, login, seen, limit, offset, projects)
+	rows, err := tx.Query(ctx, listQuery, listArgs...)
 	if err != nil {
 		return personNodes{}, false, err
 	}
@@ -421,6 +471,10 @@ func (s *server) listPersonNodesV2(w http.ResponseWriter, r *http.Request) {
 		if !slices.Contains(projects, project) {
 			projects = append(projects, project)
 		}
+	}
+	r, _, held := s.readsHeldToCaller(w, r)
+	if !held {
+		return
 	}
 	read, _, err := s.readPersonNodes(r.Context(), caller, credential, *query.Person, projects, query.Limit, query.Offset)
 	if err != nil {

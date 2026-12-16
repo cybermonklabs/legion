@@ -6,7 +6,9 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -59,7 +61,10 @@ type knownSessions struct {
 // A session whose only trace is a live registration younger than the stored copy (at most
 // routeRosterTTL old) has no record here yet; a caller asks this route only for the sessions the
 // live registry, GET /api/v1/agents, does not list.
-const knownSessionsStatement = `
+//
+// A session the reader bound at $2 does not see (access.SessionClause) is answered as one with no
+// record, so the route says nothing of a session of a private project to a reader not on it.
+var knownSessionsStatement = `
 	with listed as (
 		select distinct on (entry->>'session_id')
 		       entry->>'session_id' as id, nullif(entry->>'title', '') as title
@@ -69,7 +74,7 @@ const knownSessionsStatement = `
 	select asked.id, listed.title
 	from unnest($1::text[]) with ordinality as asked (id, position)
 	left join listed on listed.id = asked.id
-	where listed.id is not null
+	where (listed.id is not null
 	   or exists (select 1 from events e
 	              where e.actor->>'kind' = 'session' and e.actor->>'id' = asked.id)
 	   or exists (select 1 from messages m
@@ -77,7 +82,8 @@ const knownSessionsStatement = `
 	   or exists (select 1 from message_deliveries d where d.session_id = asked.id)
 	   or exists (select 1 from comment_deliveries c where c.session_id = asked.id)
 	   or exists (select 1 from artifacts a where a.session_id = asked.id)
-	   or exists (select 1 from ask_followers f where f.session_id = asked.id)
+	   or exists (select 1 from ask_followers f where f.session_id = asked.id))
+	  and ` + access.SessionClause("asked.id", "$2") + `
 	order by asked.position`
 
 // knownSessionIDMax is the longest session id, in bytes, GET /api/v1/agents/known answers for. The
@@ -93,9 +99,9 @@ const knownSessionIDMax = text.MaxTargetBytes
 // the id. A page asks once for every such reference it holds (knownSessionsStatement reads them
 // in one statement), naming each in `id`, 1 to contracts.KnownSessionsMax times.
 //
-// The record of a session belongs to no project, so every authenticated caller reads it, as every
-// caller reads the people list (listUsers). The route takes no `session` parameter, so one a
-// request sends is read by nothing.
+// The record of a session belongs to no project, so every authenticated caller reads it, but for
+// the sessions the caller does not see (knownSessionsStatement). The route takes no `session`
+// parameter, so one a request sends is read by nothing.
 //
 // `id` is held to its rule before anything is read, each refusal 400 INVALID_QUERY naming it: no
 // `id` at all, more than contracts.KnownSessionsMax of them (counted as sent, duplicates
@@ -104,10 +110,11 @@ const knownSessionIDMax = text.MaxTargetBytes
 // is read by nothing, so it changes no answer (no_reach_test.go,
 // TestTheStoreAddsNoReachAndNoReadChangesShape).
 func (s *server) listKnownSessions(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	_, viewer, ok := s.actingViewer(w, r)
+	if !ok {
 		return
 	}
-	sessions, err := s.knownSessionsOf(r.Context(), r.URL.Query()["id"])
+	sessions, err := s.knownSessionsOf(r.Context(), viewer, r.URL.Query()["id"])
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -118,8 +125,9 @@ func (s *server) listKnownSessions(w http.ResponseWriter, r *http.Request) {
 // knownSessionsOf is the work GET /api/v1/agents/known and GET /api/v2/known-sessions
 // (listKnownSessionsV2) both do once each has authenticated its caller: asked held to
 // the rule listKnownSessions describes, a refusal 400 INVALID_QUERY naming id, and then the
-// sessions of asked Dispatch holds any record of, in the order asked, each once, [] for none.
-func (s *server) knownSessionsOf(ctx context.Context, asked []string) ([]knownSession, error) {
+// sessions of asked Dispatch holds any record of and viewer sees, in the order asked, each once,
+// [] for none.
+func (s *server) knownSessionsOf(ctx context.Context, viewer model.Viewer, asked []string) ([]knownSession, error) {
 	switch {
 	case len(asked) == 0:
 		return nil, errorf(apicode.InvalidQuery,
@@ -146,7 +154,7 @@ func (s *server) knownSessionsOf(ctx context.Context, asked []string) ([]knownSe
 		}
 	}
 
-	rows, err := s.deps.Store.Pool.Query(ctx, knownSessionsStatement, ids)
+	rows, err := s.deps.Store.Pool.Query(ctx, knownSessionsStatement, ids, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, err
 	}
@@ -174,11 +182,12 @@ type knownSessionsV2Query struct {
 // listKnownSessionsV2 answers GET /api/v2/known-sessions: the sessions GET /api/v1/agents/known
 // answers (knownSessionsOf), to every authenticated caller, as one page of the list envelope.
 func (s *server) listKnownSessionsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	_, viewer, ok := s.actingViewer(w, r)
+	if !ok {
 		return
 	}
 	query := v2Query[knownSessionsV2Query](r)
-	sessions, err := s.knownSessionsOf(r.Context(), query.ID)
+	sessions, err := s.knownSessionsOf(r.Context(), viewer, query.ID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

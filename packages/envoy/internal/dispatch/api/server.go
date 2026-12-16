@@ -420,6 +420,13 @@ type Deps struct {
 	// itself, goes there whatever Logger is. A test that reads the server's lines passes one of its
 	// own, so it runs beside the others.
 	Logger *slog.Logger
+	// AnswerNames is this process's memory of the names the answer hold reads: the sessions the
+	// store knows, and what each sight it has answered sees of the sessions and persons that have
+	// appeared in an answer (answer_names.go). cmd/dispatch registers one on the listener hub, so
+	// a write that moves a decision drops it. Nil, which every test rig and every other binary
+	// leaves it, keeps nothing: each answer reads its names again and takes every session-shaped
+	// string for a candidate, which is slower and answers the same.
+	AnswerNames *AnswerNames
 }
 
 // defaultStreamHeartbeat is StreamHeartbeat when DepsInput leaves it zero.
@@ -583,6 +590,9 @@ type DepsInput struct {
 	// Logger is where the server writes its lines; see Deps.Logger. Nil is the default logger as
 	// it is at each line.
 	Logger *slog.Logger
+	// AnswerNames is this process's memory of the answer hold's names; see Deps.AnswerNames. Nil
+	// keeps nothing.
+	AnswerNames *AnswerNames
 }
 
 // NewDeps parses boot configuration once and returns API dependencies. It refuses an input with
@@ -708,6 +718,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		ParentStatusRule:         input.ParentStatusRule,
 		Logger:                   input.Logger,
 
+		AnswerNames:                  input.AnswerNames,
 		CheckStatesCurrentHeadExpiry: input.CheckStatesCurrentHeadExpiry,
 	}
 	if input.Store != nil {
@@ -1393,7 +1404,12 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// row, a write to a row it does not see and a write to a row nobody holds get the gate's
 		// one answer before the project check reads either, since that check answers a row of
 		// another project and a missing row differently. The session, login and sign-in checks
-		// outside answer first, as they do for a missing row (sight.go).
+		// outside answer first, as they do for a missing row (sight.go). Just inside it, the answer
+		// hold, outside the keyed layer and every check inside the gate, so every answer of those
+		// - a keyed replay, a refusal, the handler's own - is held to what its caller sees of the
+		// sessions, persons and projects it names, the gate having carried the viewer it reads
+		// (answer_hold.go).
+		handler = s.holdAnswers(handler)
 		handler = s.holdToSight(route, handler)
 		handler = s.withinSessionScope(route, handler)
 		// Outermost of the three, so a machine's credential that names a service and no person,
@@ -1410,7 +1426,8 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		handler = s.refuseChangedLogin(handler)
 	} else {
 		// The sight gate of a read, just inside the prefix layer, so the row it reads is the
-		// whole id the handler reads (sight.go).
+		// whole id the handler reads (sight.go), with the answer hold just inside it, as a write's.
+		handler = s.holdAnswers(handler)
 		handler = s.holdToSight(route, handler)
 	}
 	// Outside the two scope checks and outside the GET test, so it runs before them and

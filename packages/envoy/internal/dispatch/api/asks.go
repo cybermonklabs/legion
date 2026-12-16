@@ -1252,7 +1252,12 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// A follower the caller does not see is no row of the thread, as the followers route answers
+	// it (followersSeenBy).
 	followers, err := asks.Followers(r.Context(), s.deps.Store.Pool, ask.ID)
+	if err == nil {
+		followers, err = followersSeenBy(s, r, followers, func(follower model.AskFollower) string { return follower.SessionID })
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

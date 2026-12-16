@@ -68,7 +68,9 @@ const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.p
 //     source that person may not see), while this key names no person, so the kept bytes carry
 //     the count the reader that filled them was given. Every node Dispatch writes today is
 //     visible to everyone who may read its project (refs/visibility.go), so the two readings
-//     are one; a node kind reserved for its author would have to be named in this key.
+//     are one; a node kind reserved for its author would have to be named in this key. The
+//     count also drops an edge whose source is of a project the caller does not see
+//     (readsHeldToCarried), which the key names (listAnswerKey's sight).
 //   - The part ids of the options and the answer, and the ask's part revision, from ask_blocks.
 //     Every write of an ask indexes its parts in the transaction that appends the ask's event
 //     (queueAskParts, over docs.Ledger.QueueAskParts, which reviews.go reaches as the ask routes
