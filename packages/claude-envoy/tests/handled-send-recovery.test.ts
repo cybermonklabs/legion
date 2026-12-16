@@ -4,10 +4,10 @@
  * records each attempt handled before it asks Dispatch and saves no reservation, its bridge kept no
  * journal, and its closing relay posts the moved-Send reply for a frame it never handed over. The
  * frame is taken from Dispatch's existing acceptance as the person's own turn where nothing
- * reached Claude Code and Dispatch opened its attempt within R3's bound before the restart, gets
- * the cannot-tell reply where nothing reached Claude Code past that bound, and keeps its card
- * otherwise; no path makes an ordinary accept of it. A frame of an attempt this release handled
- * keeps its card and asks Dispatch nothing.
+ * reached Claude Code, as a turn or as a card, and the moved-Send reply answered it or Dispatch
+ * opened its attempt within R3's bound before the restart; one with no answer past that bound gets
+ * the cannot-tell reply, and any other keeps its card; no path makes an ordinary accept of it. A
+ * frame of an attempt this release handled keeps its card and asks Dispatch nothing.
  */
 import { afterEach, expect, test } from "bun:test"
 import { once } from "node:events"
@@ -27,7 +27,7 @@ import {
   createChannelDelivery,
   startChannelSession,
 } from "../src/envoy-channel-server"
-import { inboxAttemptUUID } from "../src/inbox-uuid"
+import { inboxAttemptUUID, inboxUserUUID } from "../src/inbox-uuid"
 import { createInboxNotifier } from "../src/legion-inbox"
 import { modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
@@ -175,6 +175,7 @@ function dispatchFake(input: {
 interface BridgeLine {
   readonly id: string
   readonly uuid: string
+  readonly legacy_uuid?: string
   readonly message?: string
   readonly content: unknown
 }
@@ -443,25 +444,88 @@ test("a Send this release kept as its card keeps it when its frame comes back, a
 })
 
 // R3's bound is an hour after the attempt: past it Dispatch may have shown the person that the
-// Send did not reach the agent, and they may have sent it again. The frame of a Send whose attempt
-// Dispatch opened more than an hour before this process started gets the cannot-tell reply, whose
-// reason keeps the attempt held at Dispatch, is never handed to Claude Code nor shown as a card,
-// and a later frame of it settles with no request, as the turn file records the reply.
-test("a late frame of a Send whose attempt Dispatch opened more than an hour before this process started gets the cannot-tell reply and is never run", async () => {
-  for (const reply of [{ author: SESSION, body: MOVED_ACCEPTED_SEND_REPLY }, undefined]) {
-    const fake = dispatchFake(
-      reply === undefined ? { acceptance: "legacy" } : { acceptance: "legacy", reply },
-    )
-    const pane = await restartedPane(fake, [], { startedAt: CREATED_MS + HOUR_MS + 1 })
+// Send did not reach the agent, and they may have sent it again. The frame of a Send Dispatch holds
+// no answer of whose attempt Dispatch opened more than an hour before this process started gets
+// the cannot-tell reply, whose reason keeps the attempt held at Dispatch, is never handed to Claude
+// Code nor shown as a card, and a later frame of it settles with no request, as the turn file
+// records the reply.
+test("a late frame of a Send Dispatch holds no answer of, whose attempt Dispatch opened more than an hour before this process started, gets the cannot-tell reply and is never run", async () => {
+  const fake = dispatchFake({ acceptance: "legacy" })
+  const pane = await restartedPane(fake, [], { startedAt: CREATED_MS + HOUR_MS + 1 })
+  try {
+    expect(await pane.channel.enqueue(personSend(S2, 1), openDelivery)).toBe(true)
+    expect(pane.lines).toEqual([])
+    expect(fake.requests).toEqual([`recover ${S2}#1`, `thread ${S2}`])
+    expect(fake.replies).toEqual([
+      { error: NATIVE_WRITE_UNKNOWN_REPLY, reason: "transcript_unread", followUp: false },
+    ])
+    expect(pane.state().receiptConfirmed(`${S2}#1`)).toBe(true)
+    expect(pane.warnings.filter((line) => line.includes("arrives as a card"))).toEqual([])
+  } finally {
+    await pane.close()
+  }
+})
+
+// The moved-Send reply told the person the message can reach the agent if this session resumes:
+// the late frame of such a Send reaches Claude Code once as the person's own turn when it does,
+// however long ago Dispatch opened its attempt, and nothing is posted on the attempt, so the
+// moved reply stays, now true.
+test("a late frame of a Send answered with this session's moved-Send reply reaches Claude Code once, as the person's own turn, however long ago Dispatch opened its attempt", async () => {
+  const fake = dispatchFake({
+    acceptance: "legacy",
+    reply: { author: SESSION, body: MOVED_ACCEPTED_SEND_REPLY },
+  })
+  const pane = await restartedPane(fake, [], { startedAt: CREATED_MS + 30 * 24 * HOUR_MS })
+  try {
+    await expectPersonTurn(pane, fake)
+  } finally {
+    await pane.close()
+  }
+})
+
+/** The card a later process of the earlier release showed of S2's attempt 1, as Claude Code's
+ *  transcript holds it: the card writes the message's words on one line of its own (`body`). */
+const EARLIER_CARD = [
+  "envoy:",
+  "  to: you (ses_claude)",
+  "  from: dispatch",
+  '  at: "2025-10-09T08:53:20Z"',
+  `  id: evt-${S2}-1`,
+  "  reply_with:",
+  `    command: dispatch message --body ... --in-reply-to ${S2}`,
+  "  dispatch:",
+  "    type: message.created",
+  "    actor:",
+  "      kind: user",
+  "      id: alice",
+  "    payload:",
+  `      id: ${S2}`,
+  `      body: ${STORED}`,
+].join("\n")
+
+// A later process of the earlier release, which saved no reservation, ran S2's attempt as a card
+// after its moved-Send reply, at any age. The card in Claude Code's transcript, alone in its row or
+// folded behind another input, holds the Send's words, so the upgraded session's frame of it is no
+// own turn and falls back to its card. The Legion bridge answers such a card taken where the
+// transcript already holds a row of its message (its card rules, packages/daemon's claudebridge),
+// which this stand-in does not do: what reaches it is the card, under the attempt's own row id
+// with the message's tag beside it.
+test("a Send the earlier release showed as a card after its moved-Send reply falls back to its card, never the person's own turn", async () => {
+  for (const row of [EARLIER_CARD, `an input before it\n${EARLIER_CARD}`]) {
+    const fake = dispatchFake({
+      acceptance: "legacy",
+      reply: { author: SESSION, body: MOVED_ACCEPTED_SEND_REPLY },
+    })
+    const pane = await restartedPane(fake, [{ text: row, at: CREATED_MS + 60_000 }], {
+      startedAt: CREATED_MS + 30 * 24 * HOUR_MS,
+    })
     try {
-      expect(await pane.channel.enqueue(personSend(S2, 1), openDelivery)).toBe(true)
-      expect(pane.lines).toEqual([])
-      expect(fake.requests).toEqual([`recover ${S2}#1`, `thread ${S2}`])
-      expect(fake.replies).toEqual([
-        { error: NATIVE_WRITE_UNKNOWN_REPLY, reason: "transcript_unread", followUp: false },
+      await expectCard(pane)
+      expect(pane.lines.map(({ uuid, legacy_uuid }) => ({ uuid, legacy_uuid }))).toEqual([
+        { uuid: OWN_ROW, legacy_uuid: inboxUserUUID(S2) },
       ])
-      expect(pane.state().receiptConfirmed(`${S2}#1`)).toBe(true)
-      expect(pane.warnings.filter((line) => line.includes("arrives as a card"))).toEqual([])
+      expect(fake.requests).toEqual([`recover ${S2}#1`, `thread ${S2}`])
+      expect(fake.replies).toEqual([])
     } finally {
       await pane.close()
     }

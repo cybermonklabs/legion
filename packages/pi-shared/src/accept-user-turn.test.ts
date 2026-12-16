@@ -1919,35 +1919,43 @@ const startedSoon = {
 // An earlier release, beside a bridge that kept no journal, records each attempt handled before
 // it accepts, and posts the moved-Send reply for a frame its closing relay never handed over: the
 // frame that comes back to the restarted session is of a Send that never reached the host. It is
-// taken from Dispatch's existing acceptance, which recovery reads, and never from an accept.
-test("a handled attempt an earlier release accepted and answered only with this session's moved-Send reply becomes the person's turn, from recovery alone", async () => {
-  const unwritten: unknown[] = [];
-  const session = host({ handledAlready: [`${MESSAGE}#1`] });
-  const accepted = await acceptUserTurn({
-    rendered: renderInbound(personSends("frame words"), SESSION, DIRECT),
-    ...session,
-    dispatch: handledDispatch(session.order, {
-      acceptance: "legacy",
-      attempt: { reply_id: movedReply.id },
-      replies: [movedReply],
-    }),
-    handledSends: {
-      handledBeforeReceipts,
-      ...startedSoon,
-      unwritten: async (...args) => {
-        unwritten.push(args);
-        return false;
+// taken from Dispatch's existing acceptance, which recovery reads, and never from an accept. A
+// later process of that release may have shown the frame as a card since, so the host's own
+// record of the words decides too, from Dispatch's time of the message.
+test("a handled attempt an earlier release accepted and answered only with this session's moved-Send reply becomes the person's turn, from recovery alone, only where the host holds no write of its words", async () => {
+  for (const written of [false, true]) {
+    const unwritten: unknown[] = [];
+    const session = host({ handledAlready: [`${MESSAGE}#1`] });
+    const accepted = await acceptUserTurn({
+      rendered: renderInbound(personSends("frame words"), SESSION, DIRECT),
+      ...session,
+      dispatch: handledDispatch(session.order, {
+        acceptance: "legacy",
+        attempt: { reply_id: movedReply.id },
+        replies: [movedReply],
+      }),
+      handledSends: {
+        handledBeforeReceipts,
+        ...startedSoon,
+        unwritten: async (...args) => {
+          unwritten.push(args);
+          return !written;
+        },
       },
-    },
-  });
+    });
 
-  expect(accepted).toMatchObject({
-    receipt: "legacy",
-    turn: { body: "stored words", messageId: MESSAGE, mode: "steer" },
-  });
-  expect(session.order).toEqual([`recover:${MESSAGE}#1`, `thread:${MESSAGE}`]);
-  // The moved reply proves no handoff, so the host's record is not read.
-  expect(unwritten).toEqual([]);
+    expect(unwritten).toEqual([["stored words", Date.parse(CREATED_AT)]]);
+    if (written) {
+      expect(accepted).toBeUndefined();
+      expect(session.order).toEqual([`recover:${MESSAGE}#1`, `thread:${MESSAGE}`, "warn:handled"]);
+    } else {
+      expect(accepted).toMatchObject({
+        receipt: "legacy",
+        turn: { body: "stored words", messageId: MESSAGE, mode: "steer" },
+      });
+      expect(session.order).toEqual([`recover:${MESSAGE}#1`, `thread:${MESSAGE}`]);
+    }
+  }
 });
 
 // With no answer at all, the earlier process may have handed the Send over before it died, so the
@@ -2063,48 +2071,72 @@ test("a handled attempt no release before write receipts handled keeps its card 
 });
 
 // R3's bound is an hour after the attempt: past it Dispatch may have shown the person that the
-// Send did not reach the agent, and they may have sent it again. A Send whose attempt Dispatch
-// opened more than that before this host process started gets the host's cannot-tell reply and
-// is never run, whether its one answer is the moved-Send reply or none. The bound counts from the
-// attempt's own time: the message is older than the bound in every row here.
-test("a handled attempt Dispatch opened more than an hour before this host started gets the cannot-tell reply and never becomes the turn", async () => {
-  for (const answered of [true, false]) {
-    for (const [startedAfter, turned] of [
-      [HOUR_MS, true],
-      [HOUR_MS + 1, false],
-    ] as const) {
-      const refused: DispatchDelivery[] = [];
-      const session = host({ handledAlready: [`${MESSAGE}#1`] });
-      const accepted = await acceptUserTurn({
-        rendered: renderInbound(personSends("frame words"), SESSION, DIRECT),
-        ...session,
-        dispatch: handledDispatch(
-          session.order,
-          answered
-            ? { acceptance: "legacy", attempt: { reply_id: movedReply.id }, replies: [movedReply] }
-            : { acceptance: "legacy" }
-        ),
-        handledSends: {
-          handledBeforeReceipts,
-          processStartedAt: Date.parse(OPENED_AT) + startedAfter,
-          refuse: async (delivery) => {
-            refused.push(delivery);
-          },
-          unwritten: async () => true,
+// Send did not reach the agent, and they may have sent it again. A Send with no answer whose
+// attempt Dispatch opened more than that before this host process started gets the host's
+// cannot-tell reply and is never run. The bound counts from the attempt's own time: the message
+// is older than the bound in every row here.
+test("a handled attempt Dispatch holds no answer of, opened more than an hour before this host started, gets the cannot-tell reply and never becomes the turn", async () => {
+  for (const [startedAfter, turned] of [
+    [HOUR_MS, true],
+    [HOUR_MS + 1, false],
+  ] as const) {
+    const refused: DispatchDelivery[] = [];
+    const session = host({ handledAlready: [`${MESSAGE}#1`] });
+    const accepted = await acceptUserTurn({
+      rendered: renderInbound(personSends("frame words"), SESSION, DIRECT),
+      ...session,
+      dispatch: handledDispatch(session.order, { acceptance: "legacy" }),
+      handledSends: {
+        handledBeforeReceipts,
+        processStartedAt: Date.parse(OPENED_AT) + startedAfter,
+        refuse: async (delivery) => {
+          refused.push(delivery);
         },
-      });
+        unwritten: async () => true,
+      },
+    });
 
-      expect(session.order).toEqual([`recover:${MESSAGE}#1`, `thread:${MESSAGE}`]);
-      if (turned) {
-        expect(accepted).toMatchObject({ receipt: "legacy", turn: { body: "stored words" } });
-        expect(refused).toEqual([]);
-      } else {
-        expect(accepted).toBe("taken");
-        expect(refused.map(({ id, attempt }) => ({ id, attempt }))).toEqual([
-          { id: MESSAGE, attempt: 1 },
-        ]);
-      }
+    expect(session.order).toEqual([`recover:${MESSAGE}#1`, `thread:${MESSAGE}`]);
+    if (turned) {
+      expect(accepted).toMatchObject({ receipt: "legacy", turn: { body: "stored words" } });
+      expect(refused).toEqual([]);
+    } else {
+      expect(accepted).toBe("taken");
+      expect(refused.map(({ id, attempt }) => ({ id, attempt }))).toEqual([
+        { id: MESSAGE, attempt: 1 },
+      ]);
     }
+  }
+});
+
+// The moved-Send reply told the person the message can reach the agent if this session resumes,
+// so the Send becomes the person's turn when it does, however long ago Dispatch opened its
+// attempt: the reply stays true, and nothing is refused.
+test("a handled attempt answered only with this session's moved-Send reply becomes the turn however long before this host started Dispatch opened it", async () => {
+  for (const startedAfter of [HOUR_MS + 1, 30 * 24 * HOUR_MS]) {
+    const refused: DispatchDelivery[] = [];
+    const session = host({ handledAlready: [`${MESSAGE}#1`] });
+    const accepted = await acceptUserTurn({
+      rendered: renderInbound(personSends("frame words"), SESSION, DIRECT),
+      ...session,
+      dispatch: handledDispatch(session.order, {
+        acceptance: "legacy",
+        attempt: { reply_id: movedReply.id },
+        replies: [movedReply],
+      }),
+      handledSends: {
+        handledBeforeReceipts,
+        processStartedAt: Date.parse(OPENED_AT) + startedAfter,
+        refuse: async (delivery) => {
+          refused.push(delivery);
+        },
+        unwritten: async () => true,
+      },
+    });
+
+    expect(accepted).toMatchObject({ receipt: "legacy", turn: { body: "stored words" } });
+    expect(refused).toEqual([]);
+    expect(session.order).toEqual([`recover:${MESSAGE}#1`, `thread:${MESSAGE}`]);
   }
 });
 

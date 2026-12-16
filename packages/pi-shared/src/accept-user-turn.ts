@@ -48,9 +48,9 @@ import {
  *     handled attempt makes no accept: it becomes a turn only where a release before write
  *     receipts handled the attempt, from this session's existing acceptance, which recovery
  *     reads, where that acceptance predates write receipts, Dispatch and the host show the Send
- *     never reached the host, and Dispatch opened the attempt within R3's bound before this host
- *     process started; past that bound the host refuses it with its cannot-tell reply
- *     (`handledTurn`).
+ *     never reached the host, and its one answer is this session's moved-Send reply or Dispatch
+ *     opened the attempt within R3's bound before this host process started; past that bound the
+ *     host refuses a Send with no answer with its cannot-tell reply (`handledTurn`).
  *   - the attempt recorded as handled **before** Dispatch is asked, so no later frame can make
  *     a fresh accept for it. A definite refusal keeps its card; an unresolved accept keeps its
  *     reservation and leaves the frame for listener redelivery through recovery only, which
@@ -273,9 +273,9 @@ export interface HandledSendRecovery {
    *  or settled it, or refused the attempt before any accept, and a frame of it asks Dispatch
    *  nothing. */
   readonly handledBeforeReceipts: (key: string) => boolean;
-  /** When this host process started, in milliseconds since the epoch. Only a Send whose attempt
-   *  Dispatch opened no more than `HANDLED_SEND_BOUND_MS` before then becomes the person's turn;
-   *  an older one is refused (`refuse`). */
+  /** When this host process started, in milliseconds since the epoch. A Send Dispatch holds no
+   *  answer of becomes the person's turn only where Dispatch opened its attempt no more than
+   *  `HANDLED_SEND_BOUND_MS` before then; an older one is refused (`refuse`). */
   readonly processStartedAt: number;
   /** Posts the host's reply saying that whether it has the Send cannot be told on the attempt
    *  `delivery` names, and records that Dispatch holds that answer, so no later frame of the
@@ -283,16 +283,18 @@ export interface HandledSendRecovery {
    *  fails rejects. */
   readonly refuse: (delivery: DispatchDelivery) => Promise<void>;
   /** Whether the host's own record holds no write of the person's words `body`, which Dispatch
-   *  stored at `createdAt` (milliseconds since the epoch). It resolves false where the record
-   *  holds one, and where the record cannot be read. */
+   *  stored at `createdAt` (milliseconds since the epoch), as a turn or as a card. It resolves
+   *  false where the record holds one, and where the record cannot be read. */
   readonly unwritten: (body: string, createdAt: number) => Promise<boolean>;
 }
 
 /** How long before this host process started Dispatch may have opened the attempt of a Send a
- *  release before write receipts accepted, and the Send still become the person's turn
- *  (`handledTurn`): R3's bound, an hour after the attempt, which is the listener's gone horizon.
- *  Past it Dispatch may already have shown the person that the Send did not reach the agent, and
- *  they may have sent it again, so handing it over could run it twice. */
+ *  release before write receipts accepted and Dispatch holds no answer of, and the Send still
+ *  become the person's turn (`handledTurn`): R3's bound, an hour after the attempt, which is the
+ *  listener's gone horizon. Past it Dispatch may already have shown the person that the Send did
+ *  not reach the agent, and they may have sent it again, so handing it over could run it twice. A
+ *  Send answered with this session's moved-Send reply has no bound: that reply told the person the
+ *  message can reach the agent if the session resumes. */
 const HANDLED_SEND_BOUND_MS = SESSION_GONE_HORIZON_MS;
 
 /**
@@ -942,8 +944,9 @@ export function acceptUserTurn(
  *  it rejects as unresolved, saying nothing. A frame of an attempt already handled and holding no
  *  reservation keeps its card, but where a release before write receipts handled the attempt and
  *  the host's read and Dispatch show the turn it accepted never reached the host (`handledTurn`):
- *  such a Send becomes the turn within R3's bound, and past it gets the host's cannot-tell reply
- *  and settles as taken.
+ *  such a Send becomes the turn where this session's moved-Send reply answered it or within R3's
+ *  bound, and one with no answer past that bound gets the host's cannot-tell reply and settles as
+ *  taken.
  *  The host's record of its Stops' withdrawals is read before a fresh accept and again once
  *  Dispatch answered: a frame of an attempt a Stop withdrew makes no fresh accept and keeps no
  *  card, and one whose withdrawal's answer was owed when its request started finishes it
@@ -1074,17 +1077,19 @@ async function freshUserTurn(
 /**
  * A frame of an attempt a release before write receipts handled, of which this session holds no
  * reservation: the person's turn where Dispatch holds this session's acceptance of the attempt
- * made without a write receipt, which only such a release makes, shows the Send never reached the
- * host, and opened the attempt no more than `HANDLED_SEND_BOUND_MS` before this host process
- * started, by the delivery's own `created_at` in Dispatch's thread; "taken" where the attempt is
- * older, once the host's cannot-tell reply is posted and recorded (`HandledSendRecovery.refuse`);
- * else undefined, and the frame keeps its card as before. Such a release, whose bridge kept no
- * journal, records each attempt handled before it asks Dispatch, so the frame a restart brings
- * back may be of a Send it accepted and then never handed over. Dispatch is asked to recover the
- * acceptance and never to accept: that release kept an attempt whose accept failed as a card, and
- * an accept inside the minute would deliver it a second time. A failure to read Dispatch keeps the
- * card, as every such frame kept it before; a refusal that fails leaves the frame unresolved, so
- * a Send past the bound is never shown. An attempt whose time cannot be read is past the bound.
+ * made without a write receipt, which only such a release makes, and shows, as the host's record
+ * of the words does, that the Send never reached the host (`unreachedAttempt`), where its one
+ * answer is this session's moved-Send reply or where Dispatch opened the attempt, by the
+ * delivery's own `created_at` in Dispatch's thread, no more than `HANDLED_SEND_BOUND_MS` before
+ * this host process started; "taken" for an attempt with no answer that is older, once the host's
+ * cannot-tell reply is posted and recorded (`HandledSendRecovery.refuse`); else undefined, and the
+ * frame keeps its card as before. Such a release, whose bridge kept no journal, records each
+ * attempt handled before it asks Dispatch, so the frame a restart brings back may be of a Send it
+ * accepted and then never handed over. Dispatch is asked to recover the acceptance and never to
+ * accept: that release kept an attempt whose accept failed as a card, and an accept inside the
+ * minute would deliver it a second time. A failure to read Dispatch keeps the card, as every such
+ * frame kept it before; a refusal that fails leaves the frame unresolved, so a Send past the bound
+ * is never shown. An attempt whose time cannot be read is past the bound.
  */
 async function handledTurn(
   options: UserTurnAcceptOptions,
@@ -1092,7 +1097,7 @@ async function handledTurn(
   delivery: DispatchDelivery
 ): Promise<AcceptedUserTurnDelivery | "taken" | undefined> {
   let turn: AcceptedUserTurn;
-  let openedAt: number;
+  let unreached: UnreachedAttempt;
   try {
     options.checkRecipient();
     const client = await options.dispatch();
@@ -1113,20 +1118,23 @@ async function handledTurn(
     )
       return undefined;
     const thread = await client.getMessageThread(delivery.id, options.actorId);
-    const opened = await unreachedAttemptOpened(
+    const read = await unreachedAttempt(
       thread,
       delivery,
       options.actorId,
       recovered.body,
       recovery
     );
-    if (opened === undefined) return undefined;
+    if (read === undefined) return undefined;
     turn = recovered;
-    openedAt = opened;
+    unreached = read;
   } catch {
     return undefined;
   }
-  if (recovery.processStartedAt - openedAt <= HANDLED_SEND_BOUND_MS)
+  if (
+    unreached.answer === "moved" ||
+    recovery.processStartedAt - unreached.openedAt <= HANDLED_SEND_BOUND_MS
+  )
     return { delivery, turn, receipt: "legacy" };
   try {
     await recovery.refuse(delivery);
@@ -1136,23 +1144,31 @@ async function handledTurn(
   return "taken";
 }
 
+/** An attempt Dispatch's thread and the host's record show never reached the host
+ *  (`unreachedAttempt`): its one answer is this session's moved-Send reply (`moved`), or it has
+ *  none (`none`) and Dispatch opened it at `openedAt` (its delivery's `created_at`, in milliseconds
+ *  since the epoch, NaN where that time cannot be read). */
+type UnreachedAttempt =
+  | { readonly answer: "moved" }
+  | { readonly answer: "none"; readonly openedAt: number };
+
 /**
- * When Dispatch opened the attempt of the Send `delivery` names (its delivery's `created_at`, in
- * milliseconds since the epoch, NaN where that time cannot be read), where Dispatch's `thread` of
- * the Send shows the attempt never reached the host; undefined where it may have. An attempt
- * whose one answer is the moved-Send reply this session posted never did: a closing relay posts
- * that reply only for a frame whose handoff never started. An attempt with no answer at all may
- * have reached the host before its process died, so the host's own record decides
- * (`HandledSendRecovery.unwritten`). Any other answer, a withdrawal or a failure settled the
- * attempt with something the person has read, so the Send is not handed over.
+ * The attempt of the Send `delivery` names, where Dispatch's `thread` of the Send and the host's
+ * record of its words show it never reached the host; undefined where it may have. An attempt
+ * whose one answer is the moved-Send reply this session posted never did when that reply went
+ * out: a closing relay posts it only for a frame whose handoff never started. A later process of
+ * that release may still have shown the frame as a card since, and an attempt with no answer at
+ * all may have reached the host before its process died, so for either the host's own record
+ * decides (`HandledSendRecovery.unwritten`). Any other answer, a withdrawal or a failure settled
+ * the attempt with something the person has read, so the Send is not handed over.
  */
-async function unreachedAttemptOpened(
+async function unreachedAttempt(
   thread: MessageRead,
   delivery: DispatchDelivery,
   actorId: string,
   body: string,
   recovery: HandledSendRecovery
-): Promise<number | undefined> {
+): Promise<UnreachedAttempt | undefined> {
   const message =
     thread.message.id === delivery.id
       ? thread.message
@@ -1161,19 +1177,23 @@ async function unreachedAttemptOpened(
   if (message === undefined || attempt === undefined) return undefined;
   if (attempt.withdrawn_at != null || attempt.reply_reason != null || attempt.state === "failed")
     return undefined;
-  const openedAt = Date.parse(attempt.created_at);
+  let unreached: UnreachedAttempt;
   if (attempt.reply_id == null) {
-    const createdAt = Date.parse(message.created_at);
-    return Number.isFinite(createdAt) && (await recovery.unwritten(body, createdAt))
-      ? openedAt
-      : undefined;
+    unreached = { answer: "none", openedAt: Date.parse(attempt.created_at) };
+  } else {
+    const reply = thread.replies?.find((each) => each.id === attempt.reply_id);
+    if (
+      reply === undefined ||
+      reply.author.kind !== "session" ||
+      reply.author.id !== actorId ||
+      reply.body !== MOVED_ACCEPTED_SEND_REPLY
+    )
+      return undefined;
+    unreached = { answer: "moved" };
   }
-  const reply = thread.replies?.find((each) => each.id === attempt.reply_id);
-  return reply !== undefined &&
-    reply.author.kind === "session" &&
-    reply.author.id === actorId &&
-    reply.body === MOVED_ACCEPTED_SEND_REPLY
-    ? openedAt
+  const createdAt = Date.parse(message.created_at);
+  return Number.isFinite(createdAt) && (await recovery.unwritten(body, createdAt))
+    ? unreached
     : undefined;
 }
 

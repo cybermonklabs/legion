@@ -37,6 +37,7 @@ import {
 } from "@legion/envoy-client/dispatch-http"
 import { pictureAddresses } from "@legion/envoy-client/dispatch-pictures"
 import { messageFor } from "@legion/envoy-client/errors"
+import { readInboundCard } from "@legion/envoy-client/inbound-card"
 import {
   type AcceptedUserTurnDelivery,
   acceptUserTurn,
@@ -143,6 +144,21 @@ function holdsLines(row: readonly string[], send: readonly string[]): boolean {
     if (send.every((line, index) => row[start + index] === line)) return true
   }
   return false
+}
+
+/** Whether the transcript row text `text` holds the comparable lines `send`: among its own lines
+ *  (`holdsLines`), or among the words of a card it holds (`readInboundCard`). A card writes the
+ *  message's words on one line of its own (`body`), so no line of the row says them alone, and it
+ *  may stand after other inputs Claude Code folded into the row, so each line that opens a card
+ *  (`envoy:`) is read as one. */
+function rowHolds(text: string, send: readonly string[]): boolean {
+  if (holdsLines(comparableLines(text), send)) return true
+  const lines = text.split("\n")
+  return lines.some((line, index) => {
+    if (line !== "envoy:") return false
+    const words = readInboundCard(lines.slice(index).join("\n"))?.words?.text
+    return words !== undefined && holdsLines(comparableLines(words), send)
+  })
 }
 
 export function commandStillRunning(command: string): string {
@@ -577,14 +593,14 @@ export interface UserTurnRouterOptions {
   readonly log?: (text: string) => void
   readonly commandWaitingMs?: number
   /** The person's words Claude Code's transcript of this session holds (`readClaudeNativeSendTexts`
-   *  in `./claude-transcript`), which decide whether a Send an earlier release accepted and
-   *  Dispatch holds no answer of reached Claude Code (`sendUnwritten`). A session that reads none
-   *  keeps such a Send's card. */
+   *  in `./claude-transcript`), which decide whether a Send an earlier release accepted reached
+   *  Claude Code, as a turn or as a card (`sendUnwritten`). A session that reads none keeps such a
+   *  Send's card. */
   readonly nativeSends?: () => Promise<readonly NativeSendText[]>
   /** When this process started, in milliseconds since the epoch: a Send an earlier release
-   *  accepted becomes the person's turn only where Dispatch opened its attempt within R3's bound
-   *  before then (`HandledSendRecovery.processStartedAt`). This process's own start
-   *  (`performance.timeOrigin`) where none is given. */
+   *  accepted and Dispatch holds no answer of becomes the person's turn only where Dispatch opened
+   *  its attempt within R3's bound before then (`HandledSendRecovery.processStartedAt`). This
+   *  process's own start (`performance.timeOrigin`) where none is given. */
   readonly processStartedAt?: number
 }
 
@@ -1292,10 +1308,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   /** Whether Claude Code's transcript holds no row of the person's words `body`, which Dispatch
    *  stored at `createdAt` (`HandledSendRecovery.unwritten`): a row holds them where its lines
    *  hold the body's lines, by the shared line rule (`comparableLines`), also among the inputs
-   *  Claude Code folded into the row (`holdsLines`). A row dated before then, beyond the clocks'
-   *  allowance, is an earlier message that said the same. A message of pictures alone has no
-   *  words to match, so it never counts unwritten, and nothing counts unwritten where the
-   *  transcript cannot be read. */
+   *  Claude Code folded into the row, or where a card it holds carries them (`rowHolds`). A row
+   *  dated before then, beyond the clocks' allowance, is an earlier message that said the same. A
+   *  message of pictures alone has no words to match, so it never counts unwritten, and nothing
+   *  counts unwritten where the transcript cannot be read. */
   const sendUnwritten = async (body: string, createdAt: number): Promise<boolean> => {
     const words = comparableLines(body)
     if (words.length === 0 || options.nativeSends === undefined) return false
@@ -1309,10 +1325,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       return false
     }
     const since = createdAt - HANDLED_SEND_CLOCK_ALLOWANCE_MS
-    return !sends.some(
-      ({ text, at }) =>
-        (at === undefined || at >= since) && holdsLines(comparableLines(text), words),
-    )
+    return !sends.some(({ text, at }) => (at === undefined || at >= since) && rowHolds(text, words))
   }
   const processStartedAt = options.processStartedAt ?? performance.timeOrigin
 
