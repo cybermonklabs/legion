@@ -100,7 +100,8 @@ theorem returned_task (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (rea
   intro T P out T'
   have heq := returnWork_eq st ti rt c reason round ended worked (defectOf_implements rt himp)
     (returnAttested_implements c round himp) hne
-  let T2 : Task := { T with wait := "", «at» := P.1, pass := T.pass + 1 }
+  let T2 : Task := { T with wait := "", «at» := P.1, pass := T.pass + 1,
+                            reruns := if (P.1 == T.«at») = true then T.reruns + 1 else 0 }
   let ct := if (round || P.2) = true then countRound st.s T2 st.s.pullRequest T.«at» else (T2, [])
   have hct : ct.1.id = T.id ∧ ct.1.«at» = P.1 ∧ ct.1.pass = T.pass + 1 ∧
       ((round || P.2) = true → ct.1.rounds = T.rounds + 1) ∧ ((round || P.2) = false → ct.1.rounds = T.rounds) := by
@@ -112,9 +113,10 @@ theorem returned_task (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (rea
     · have hct : ct = (T2, []) := by simp only [ct, hc, Bool.false_eq_true, ↓reduceIte]
       rw [hct]
       exact ⟨rfl, rfl, rfl, fun h => absurd h hc, fun _ => rfl⟩
-  have hout : out = tailOf st ti ct.1 ct.2 c reason ended { worked with result := ResultFailed, returnedTo := P.1 } :=
+  have hout : out = tailOf st ti ct.1 ct.2 (P.1 == T.«at») c reason ended
+      { worked with result := ResultFailed, returnedTo := P.1 } :=
     heq
-  obtain ⟨hkey, i, hlast⟩ := tailOf_spec st ti ct.1 ct.2 c reason ended
+  obtain ⟨hkey, i, hlast⟩ := tailOf_spec st ti ct.1 ct.2 (P.1 == T.«at») c reason ended
     { worked with result := ResultFailed, returnedTo := P.1 } hti (hct.1.symm ▸ rfl) (by rw [hct.1]; exact hfirst)
   rw [← hout] at hkey hlast
   have hk : T'.id = ct.1.id ∧ T'.«at» = ct.1.«at» ∧ T'.pass = ct.1.pass ∧ T'.rounds = ct.1.rounds := by

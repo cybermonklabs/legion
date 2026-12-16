@@ -31,13 +31,14 @@ theorem duplicate_starts_refused : ¬ ReturnWhole ReviewReturnSol.duplicateRetur
     (fun h => absurd h (by decide))).1 "b"
   exact absurd this (by decide)
 
-/-- One more agent told at the cap. -/
+/-- One more agent told at the cap: refused by the count of the cap's effects the second re-check read, which
+`ReturnExact` implies (`returnExact_r2`). -/
 theorem extra_recipient_refused : ¬ ReturnWhole ReviewReturnRecipientsSol.extraRecipient := by
   intro h
   have hdue : CapDue ReviewModelSol.capped (ReviewModelSol.capped.s.tasks.getD 0 default) 0 false :=
     ⟨Or.inr ⟨by decide, Or.inl (by decide)⟩, by decide, by decide⟩
-  have := (((h.2 ReviewModelSol.capped 0 0 default "" false default default (by decide) (by decide) (by decide)
-    (by decide) (by decide) (by unfold ImplementsAtSteps; decide) (by unfold Working; decide)
+  have := (((returnExact_r2 h.2 ReviewModelSol.capped 0 0 default "" false default default (by decide) (by decide)
+    (by decide) (by decide) (by decide) (by unfold ImplementsAtSteps; decide) (by unfold Working; decide)
     (fun h => absurd h (by decide))).2.2.2 (by decide)).1 hdue).1
   exact absurd this (by decide)
 

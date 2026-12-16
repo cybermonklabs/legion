@@ -405,4 +405,10 @@ theorem starts_enter_ge (id : String) (st : Stepping) (t : Task) (mb : Bool) (c 
       | omega
       | exact Nat.le_trans h1 (hr _ _ _ _ _ _ _ _ _ _)
 
+/-- The agents the round cap tells read only the task's id and line, so a count of runs again changes none. -/
+theorem capAgents_congr {s : State} {t u : Task} (hi : t.id = u.id) (hl : t.line = u.line) :
+    capAgents s t = capAgents s u := by
+  unfold capAgents isStepPlace stepAt
+  rw [hi, hl]
+
 end Workflow.Rows

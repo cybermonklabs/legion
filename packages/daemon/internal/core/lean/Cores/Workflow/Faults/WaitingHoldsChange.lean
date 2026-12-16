@@ -17,14 +17,15 @@ open Workflow Workflow.Rows Workflow.Rows.HeadFailed Workflow.Rows.ChangeGuard W
 /-- A task the core runs holds the next change, whether it has an open run or waits on its inputs. -/
 def holdsToday (_ : State) (t : Task) : Bool := t.state == TaskRunning
 
-/-- The state the cancel of `f` reaches, once its open run has ended. -/
+/-- The state the cancel of `f` reaches; the cancel ends `f`'s open run itself (`endOpenRuns`; LEGION, 22:33Z). -/
 def cancelled : State :=
-  { (step (integration aOnMain) (NewHeadFailed 200 (ciAt "f" "f1"))).1 with openRuns := [] }
+  (step (integration aOnMain) (NewHeadFailed 200 (ciAt "f" "f1"))).1
 
 theorem refutes : ¬ FreesChange holdsToday := by
   intro h
   have hc : Contract (integration aOnMain) := by unfold Contract ImplementsAtSteps; decide
-  have := h (integration aOnMain) 200 (ciAt "f" "f1") hc (by decide) (by decide) (by decide) cancelled rfl rfl
+  have := h (integration aOnMain) 200 (ciAt "f" "f1") hc (by decide) (by decide) (by decide) cancelled rfl
+    (by decide +kernel)
   exact absurd this (by decide)
 
 /-- The sequence: `f` is cancelled and `d` waits on it. Under `holdsToday` the next change never may start;

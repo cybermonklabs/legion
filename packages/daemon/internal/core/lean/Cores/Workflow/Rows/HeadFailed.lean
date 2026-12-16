@@ -12,11 +12,15 @@ and 18:53Z, and its gap review of 19:22Z):
   implementation step, `returnPlace`), as one counted return, its passed head cleared.
 - A task that implements nothing (an integration task), where the work of every task it reads is on main
   (done, with its own merge), records a defect and ends cancelled (R16's disposition): not merged and with
-  no pass.
+  no pass. The defect is recorded once (LEGION, 22:33Z): where the same `{Task, Place, Why}` already waits for
+  its next change to start (`State.openDefects`), no second one is recorded.
 - Otherwise each task it reads that may go back (passed, or done with no merge of its own: its work reaches
   main only through T) returns, counted; T waits, passed, with its join cleared, so the settle joins it again
   and reruns it from its first attesting step once its inputs passed (every attestation of the old head is
   stale; the steps before the first attesting step attest nothing of it and do not run again).
+- At the head of T's last return (`Task.lastReturn`), a second failure makes no second return (LEGION,
+  00:01Z); `HeadFailedRule` states the three shapes of a first return only, and `HeadFailedWhole`
+  (`Rows/HeadFailedWhole.lean`) states the repeat.
 
 `HeadFailedRule` states this over any step function; `head_failed_rule` proves it of the copy's `step`.
 Its last clause is the guarantee: after a `head_failed` at T's current head, some work returns, or a defect is
@@ -64,8 +68,9 @@ def HeadFailedRule (step : StepFn) : Prop :=
     let T := named s hf
     let T' := out.1.tasks.getD ti default
     let inputs := implementationInputs s.tasks T
+    let defect : Defect := { task := T.id, place := T.«at», why := headFailedDefectWords s.issue T.id hf }
     (¬ CurrentHead s hf → out = (s, [])) ∧
-    (CurrentHead s hf →
+    (CurrentHead s hf → T.lastReturn.head ≠ hf.head →
       (implements T = true → ReturnsToStep T →
         out.1.tasks.length = s.tasks.length ∧
         T'.«at» = (returnPlace T 0).1 ∧ T'.pass = T.pass + 1 ∧ T'.rounds = T.rounds + 1 ∧
@@ -73,7 +78,8 @@ def HeadFailedRule (step : StepFn) : Prop :=
         ∀ j, j ≠ ti → out.1.tasks.getD j default = s.tasks.getD j default) ∧
       (implements T = false → (∀ x ∈ inputs, OnMain (taskOf s.tasks x).1) →
         out.1.tasks.length = s.tasks.length ∧
-        countDefects out.2 = 1 ∧ T'.state = TaskCancelled ∧ T'.passedHead = "" ∧
+        countDefects out.2 = (if defect ∈ s.openDefects then 0 else 1) ∧
+        T'.state = TaskCancelled ∧ T'.passedHead = "" ∧
         (∃ e ∈ out.2, e.kind = EffectCancelTask ∧ e.defect.task = T.id) ∧ (∀ i, countStarts i out.2 = 0) ∧
         ∀ j, j ≠ ti → out.1.tasks.getD j default = s.tasks.getD j default) ∧
       (implements T = false → ¬ (∀ x ∈ inputs, OnMain (taskOf s.tasks x).1) →
@@ -96,36 +102,19 @@ theorem step_headFailed (s : State) (at_ : Core.Time) (hf : HeadFailed) :
   simp [EventReport, EventDelivered, EventPullRequest, EventAgentAvailable, EventAgentWaitsWithdrawn, EventAwaitAgent,
     EventSettle, EventSettleStart, EventWorkPoint, EventHeadFailed]
 
-/-- `endFailedRun` writes no task and emits at most an `end_step`. -/
-theorem endFailedRun_spec (st : Stepping) (t : Option StepRecord) (r : Int64) :
-    (endFailedRun st t r).s.tasks = st.s.tasks ∧ defects (endFailedRun st t r) = defects st ∧
-      ∀ i, starts i (endFailedRun st t r) = starts i st := by
-  unfold endFailedRun
-  refine ⟨?_, ?_, fun i => ?_⟩
-  all_goals
-    repeat' split
-    all_goals first | rfl | (simp only [defects, starts, count_emit]; kinds)
-
-theorem endFailedRun_keeps (st : Stepping) (t : Option StepRecord) (r : Int64) :
-    ∀ e ∈ st.effects, e ∈ (endFailedRun st t r).effects := by
-  intro e he
-  unfold endFailedRun
-  repeat' split
-  all_goals first | exact he | (simp only [emit, List.mem_append]; exact Or.inl he)
-
 theorem emitTells_eq (tells : List Effect) (x : Stepping) :
     Id.run (forIn tells x fun e r => pure (ForInStep.yield (emit r e).2)) =
       (forIn tells x fun e r => pure (ForInStep.yield (emit r e).2) : Id Stepping) := rfl
 
-/-- Entering `u`, written at `k`, then emitting quiet tells: only `k` written, `u`'s key kept there, no
-defect recorded, `u`'s start owed or held, no start removed. -/
-theorem enterTail_spec (st : Stepping) (k : Nat) (u : Task) (tells : List Effect) (c : Handoff) (reason : String)
-    (n : Notice) (hkk : (taskIndex st.s.tasks u.id).1 = k) (hk : k < st.s.tasks.length)
+/-- Entering `u`, written at `k`, then marking the rerun's start fresh and emitting quiet tells: only `k`
+written, `u`'s key kept there, no defect recorded, `u`'s start owed or held, no start removed. -/
+theorem enterTail_spec (st : Stepping) (k : Nat) (u : Task) (id : String) (tells : List Effect) (again : Bool)
+    (c : Handoff) (reason : String) (n : Notice) (hkk : (taskIndex st.s.tasks u.id).1 = k) (hk : k < st.s.tasks.length)
     (hid : (st.s.tasks.getD k default).id = u.id)
     (ha : (stepAt u u.«at»).1.phase ≠ Accepting) (hr : (stepAt u u.«at»).1.phase ≠ Retro)
     (hm : (stepAt u u.«at»).1.phase ≠ Merging) (htells : Quiet tells) :
-    let out := Id.run (forIn tells (enter { st with s.tasks := putTask st.s.tasks k u } u true c reason n)
-      fun e r => pure (ForInStep.yield (emit r e).2))
+    let out := rerunTail (enter { st with s.tasks := putTask st.s.tasks k u } u true c reason n) st.effects.length
+      id u again tells
     Frame k (putTask st.s.tasks k u) out.s.tasks ∧ key (out.s.tasks.getD k default) = key u ∧
       defects out = defects st ∧ starts u.id st < starts u.id out ∧ ∀ i, starts i st ≤ starts i out := by
   intro out
@@ -141,8 +130,10 @@ theorem enterTail_spec (st : Stepping) (k : Nat) (u : Task) (tells : List Effect
   have hdef := defects_enter st1 u true c reason n
   have hst := enter_starts st1 u true c reason n hkey ha hr hm
   have hge := fun i => starts_enter_ge i st1 u true c reason n
-  obtain ⟨hTt, hTd⟩ := emitTells isDefect (fun e h => quiet_defect h) tells htells (enter st1 u true c reason n)
-  have hTs := fun i => (emitTells (isStart i) (fun e h => quiet_start i h) tells htells (enter st1 u true c reason n)).2
+  obtain ⟨hTt, hTd⟩ := rerunTail_spec isDefect (fun e h => quiet_defect h) isDefect_fresh
+    (enter st1 u true c reason n) st.effects.length id u again tells htells
+  have hTs := fun i => (rerunTail_spec (isStart i) (fun e h => quiet_start i h) (isStart_fresh i)
+    (enter st1 u true c reason n) st.effects.length id u again tells htells).2
   simp only [defects, starts] at hTd hTs hdef hst hge ⊢
   have h1 : count isDefect st1 = count isDefect st := rfl
   have h1s : ∀ i, count (isStart i) st1 = count (isStart i) st := fun _ => rfl
@@ -172,51 +163,6 @@ theorem prefixOf_spec (s : State) (at_ : Core.Time) (T : Task) :
   · simp only [defects, prefixOf, count_forget, count_mootOwed _ moot_not_defect]; rfl
   · simp only [starts, prefixOf, count_forget, count_mootOwed _ (moot_not_start i)]; rfl
 
-def tellsLoop (tells : List Effect) (x : Stepping) : Stepping :=
-  Id.run (forIn tells x fun e r => pure (ForInStep.yield (emit r e).2))
-
-/-- `headFailed` past its guard, branch by branch, as the copy writes it. -/
-def branches (s : State) (at_ : Core.Time) (hf : HeadFailed) : State × List Effect :=
-  let ti := (taskIndex s.tasks hf.task).1
-  let t := s.tasks.getD ti default
-  let why := headFailedWords s.issue t.id hf.head hf.kind
-  let P := prefixOf s at_ t
-  if implements t then
-    let target := (returnPlace t 0).1
-    let ct := countRound P.s { t with «at» := target, state := TaskRunning, wait := "", pass := t.pass + 1, passedHead := "" }
-      (ownPull t) t.«at»
-    let r := endFailedRun (tellsLoop ct.2 (enter { P with s.tasks := putTask P.s.tasks ti ct.1 } ct.1 true default why default))
-      (openRunOf s t) target
-    (r.s, r.effects)
-  else if (implementationInputs s.tasks t).all (fun id => onMain (taskOf s.tasks id).1) then
-    let defectWhy := headFailedDefectWords s.issue t.id hf.head hf.kind
-    let P1 := (emit P { (default : Effect) with
-      kind := EffectRecordDefect, defect := { task := t.id, place := t.«at», why := defectWhy } }).2
-    let cancelled := { t with state := TaskCancelled, wait := "", passedHead := "", joinedHead := "", joinedInputs := [] }
-    let P2 := (emit { P1 with s.tasks := putTask P1.s.tasks ti cancelled } { (default : Effect) with
-      kind := EffectCancelTask, defect := { task := t.id, place := t.«at», why := defectWhy } }).2
-    let r := endFailedRun P2 (openRunOf s t) 0
-    (r.s, r.effects)
-  else
-    let waiting := { t with state := TaskPassed, wait := "", joinedHead := "", joinedInputs := [] }
-    let r := endFailedRun (returnInputs { P with s.tasks := putTask P.s.tasks ti waiting } (implementationInputs s.tasks t)
-      { (default : FailedInput) with task := t.id, place := t.«at» } true default why) (openRunOf s t) 0
-    (r.s, r.effects)
-
-theorem headFailed_current (s : State) (at_ : Core.Time) (hf : HeadFailed) (h : CurrentHead s hf) :
-    headFailed s at_ hf = branches s at_ hf := by
-  obtain ⟨hm, hl, hne, hph, hrun, hok⟩ := h
-  have e1 := (taskIndex_found_iff _ _).mpr hm
-  have e3 : (hf.head == "") = false := by simpa using hne
-  have e4 : (hf.head != (named s hf).pullHead) = false := by simpa using hph
-  have e5 : ((named s hf).state == TaskRunning || (named s hf).state == TaskPassed) = true := by
-    rcases hrun with h | h <;> rw [h] <;> decide
-  simp only [named] at e4 e5 hok
-  unfold headFailed
-  simp only [Id.run_bind, id_pure, id_run, id_bind, e1, hl, e3, e4, e5, hok, Bool.not_true, Bool.or_false,
-    Bool.false_or, Bool.false_eq_true, ↓reduceIte]
-  rfl
-
 theorem putTask_getD_ne {l : List Task} {k j : Nat} {u : Task} (h : j ≠ k) : (putTask l k u).getD j default = l.getD j default := by
   simp [putTask, List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm h)]
 
@@ -245,122 +191,6 @@ theorem target_phases (T : Task) (hT : ImplementsAtSteps T) (hN : T.line.length 
       rw [hp]
       exact h
 
-theorem branch_impl (s : State) (at_ : Core.Time) (hf : HeadFailed) (hc : Contract s) (h : CurrentHead s hf)
-    (himp : implements (named s hf) = true) (hret : ReturnsToStep (named s hf)) :
-    let out := branches s at_ hf
-    let ti := (taskIndex s.tasks hf.task).1
-    let T := named s hf
-    let T' := out.1.tasks.getD ti default
-    out.1.tasks.length = s.tasks.length ∧ T'.«at» = (returnPlace T 0).1 ∧ T'.pass = T.pass + 1 ∧
-      T'.rounds = T.rounds + 1 ∧ 0 < countStarts T.id out.2 ∧ countDefects out.2 = 0 ∧
-      ∀ j, j ≠ ti → out.1.tasks.getD j default = s.tasks.getD j default := by
-  simp only []
-  obtain ⟨hnd, hsteps, hN⟩ := hc
-  obtain ⟨hti, hTid⟩ := taskIndex_mem h.1
-  have hTmem : named s hf ∈ s.tasks := getD_mem hti
-  obtain ⟨hPt, hPd, hPs⟩ := prefixOf_spec s at_ (named s hf)
-  generalize hTdef : named s hf = T at himp hret hTmem hPt hPd hPs ⊢
-  generalize htidef : (taskIndex s.tasks hf.task).1 = ti at hti hTid ⊢
-  have hTti : s.tasks.getD ti default = T := by rw [← hTdef, ← htidef]
-  let P := prefixOf s at_ T
-  let why := headFailedWords s.issue T.id hf.head hf.kind
-  let target := (returnPlace T 0).1
-  let T1 : Task := { T with «at» := target, state := TaskRunning, wait := "", pass := T.pass + 1, passedHead := "" }
-  let ct := countRound P.s T1 (ownPull T) T.«at»
-  obtain ⟨hcid, hcat, hcpass, hcrounds, hcline⟩ := countRound_key P.s T1 (ownPull T) T.«at»
-  have hq : Quiet ct.2 := countRound_tells P.s T1 (ownPull T) T.«at»
-  let E := enter { P with s.tasks := putTask P.s.tasks ti ct.1 } ct.1 true default why default
-  let L := Id.run (forIn ct.2 E fun e r => pure (ForInStep.yield (emit r e).2))
-  let R := endFailedRun L (openRunOf s T) target
-  have hout : branches s at_ hf = (R.s, R.effects) := by
-    unfold branches
-    simp only [hTti, htidef, himp, ↓reduceIte]
-    rfl
-  rw [hout]
-  have hs : stepAt ct.1 ct.1.«at» = stepAt T target := by
-    rw [hcat, stepAt_congr hcline]; exact stepAt_congr rfl _
-  obtain ⟨ha, hr, hm⟩ := target_phases T (hsteps T hTmem) (hN T hTmem) hret
-  have hkk : (taskIndex P.s.tasks ct.1.id).1 = ti := by
-    rw [hPt, hcid]; show (taskIndex s.tasks T.id).1 = ti; rw [← hTti, hTid, htidef]
-  obtain ⟨hfr, hkey, hdef, hst, -⟩ := enterTail_spec P ti ct.1 ct.2 default why default hkk (by rw [hPt]; exact hti)
-    (by rw [hPt, hcid, hTti]) (by rw [hs]; exact ha) (by rw [hs]; exact hr) (by rw [hs]; exact hm) hq
-  obtain ⟨hEt, hEd, hEs⟩ := endFailedRun_spec L (openRunOf s T) target
-  have hk : key (R.s.tasks.getD ti default) = key ct.1 := by rw [hEt]; exact hkey
-  simp only [key, Prod.mk.injEq] at hk
-  rw [hcid] at hst
-  refine ⟨?_, hk.2.1.trans hcat, hk.2.2.1.trans hcpass, hk.2.2.2.1.trans hcrounds, ?_, ?_, fun j hj => ?_⟩
-  · rw [hEt, hfr.1]; simp only [putTask, List.length_set]; exact congrArg List.length hPt
-  · show 0 < starts T.id R
-    rw [hEs]; rw [hPs] at hst; exact hst
-  · show defects R = 0
-    rw [hEd, hdef, hPd]
-  · rw [hEt, hfr.2.1 j hj, putTask_getD_ne hj, hPt]
-
-theorem branch_cancel (s : State) (at_ : Core.Time) (hf : HeadFailed) (h : CurrentHead s hf)
-    (himp : implements (named s hf) = false)
-    (hall : ∀ x ∈ implementationInputs s.tasks (named s hf), OnMain (taskOf s.tasks x).1) :
-    let out := branches s at_ hf
-    let ti := (taskIndex s.tasks hf.task).1
-    let T := named s hf
-    let T' := out.1.tasks.getD ti default
-    out.1.tasks.length = s.tasks.length ∧ countDefects out.2 = 1 ∧ T'.state = TaskCancelled ∧ T'.passedHead = "" ∧
-      (∃ e ∈ out.2, e.kind = EffectCancelTask ∧ e.defect.task = T.id) ∧ (∀ i, countStarts i out.2 = 0) ∧
-      ∀ j, j ≠ ti → out.1.tasks.getD j default = s.tasks.getD j default := by
-  simp only []
-  obtain ⟨hti, -⟩ := taskIndex_mem h.1
-  obtain ⟨hPt, hPd, hPs⟩ := prefixOf_spec s at_ (named s hf)
-  have hallb : ((implementationInputs s.tasks (named s hf)).all fun id => onMain (taskOf s.tasks id).1) = true :=
-    List.all_eq_true.mpr hall
-  generalize hTdef : named s hf = T at himp hallb hPt hPd hPs ⊢
-  generalize htidef : (taskIndex s.tasks hf.task).1 = ti at hti ⊢
-  have hTti : s.tasks.getD ti default = T := by rw [← hTdef, ← htidef]
-  let P := prefixOf s at_ T
-  let defectWhy := headFailedDefectWords s.issue T.id hf.head hf.kind
-  let P1 := (emit P { (default : Effect) with
-    kind := EffectRecordDefect, defect := { task := T.id, place := T.«at», why := defectWhy } }).2
-  let cancelled := { T with state := TaskCancelled, wait := "", passedHead := "", joinedHead := "", joinedInputs := [] }
-  let ce : Effect := { (default : Effect) with
-    kind := EffectCancelTask, defect := { task := T.id, place := T.«at», why := defectWhy } }
-  let P2 := (emit { P1 with s.tasks := putTask P1.s.tasks ti cancelled } ce).2
-  let R := endFailedRun P2 (openRunOf s T) 0
-  have hout : branches s at_ hf = (R.s, R.effects) := by
-    unfold branches
-    simp only [hTti, htidef, himp, hallb, Bool.false_eq_true, ↓reduceIte]
-    rfl
-  rw [hout]
-  obtain ⟨hEt, hEd, hEs⟩ := endFailedRun_spec P2 (openRunOf s T) 0
-  have hP2t : P2.s.tasks = putTask s.tasks ti cancelled := by
-    show putTask P1.s.tasks ti cancelled = _
-    show putTask P.s.tasks ti cancelled = _
-    rw [hPt]
-  refine ⟨?_, ?_, ?_, ?_, ⟨{ ce with id := P1.s.lastEffect + 1 }, endFailedRun_keeps P2 (openRunOf s T) 0 _ ?_, rfl, rfl⟩,
-    fun i => ?_, fun j hj => ?_⟩
-  · rw [hEt, hP2t]; simp [putTask]
-  · show defects R = 1
-    rw [hEd]
-    show count isDefect (emit _ ce).2 = 1
-    rw [count_emit]
-    show count isDefect (emit P _).2 + _ = 1
-    rw [count_emit]
-    simp only [defects] at hPd
-    rw [hPd]
-    kinds
-    simp [ce, EffectCancelTask]
-  · rw [hEt, hP2t, putTask_getD_self hti]
-  · rw [hEt, hP2t, putTask_getD_self hti]
-  · simp [P2, emit]
-  · show starts i R = 0
-    rw [hEs]
-    show count (isStart i) (emit _ ce).2 = 0
-    rw [count_emit]
-    show count (isStart i) (emit P _).2 + _ = 0
-    rw [count_emit]
-    have := hPs i
-    simp only [starts] at this
-    rw [this]
-    simp [ce, isStart, EffectCancelTask, EffectRecordDefect, EffectOweTask, EffectAwaitAgent, EffectAwaitChildren]
-  · rw [hEt, hP2t, putTask_getD_ne hj]
-
 theorem mem_set_cases {l : List Task} {i : Nat} {v u : Task} (h : u ∈ l.set i v) : u = v ∨ u ∈ l := by
   rcases List.mem_or_eq_of_mem_set h with h | h
   · exact Or.inr h
@@ -380,139 +210,5 @@ theorem contract_put (s : State) (hc : Contract s) {ti : Nat} {T u : Task} (hT :
   · rcases mem_set_cases hv with rfl | hv
     · rw [hline]; exact hN T hTmem
     · exact hN v hv
-
-theorem branch_wait (s : State) (at_ : Core.Time) (hf : HeadFailed) (hc : Contract s) (h : CurrentHead s hf)
-    (himp : implements (named s hf) = false)
-    (hall : ¬ ∀ x ∈ implementationInputs s.tasks (named s hf), OnMain (taskOf s.tasks x).1) :
-    let out := branches s at_ hf
-    let ti := (taskIndex s.tasks hf.task).1
-    let T := named s hf
-    let T' := out.1.tasks.getD ti default
-    let inputs := implementationInputs s.tasks T
-    out.1.tasks.length = s.tasks.length ∧
-      countDefects out.2 = 0 ∧ T'.state = TaskPassed ∧ T'.wait = "" ∧ T'.joinedHead = "" ∧ T'.joinedInputs = [] ∧
-        (∀ j < s.tasks.length, j ≠ ti →
-          (Goes inputs (s.tasks.getD j default) →
-            Returned true (s.tasks.getD j default) (out.1.tasks.getD j default) ∧
-            0 < countStarts (s.tasks.getD j default).id out.2) ∧
-          (¬ Goes inputs (s.tasks.getD j default) → out.1.tasks.getD j default = s.tasks.getD j default)) ∧
-        ∃ x ∈ inputs, ¬ OnMain (taskOf s.tasks x).1 ∧
-          (Goes inputs (taskOf s.tasks x).1 ∨
-            ((taskOf s.tasks x).1.state ≠ TaskPassed ∧ isDone (taskOf s.tasks x).1 = false)) := by
-  simp only []
-  have hc' := hc
-  obtain ⟨hnd, hsteps, hN⟩ := hc'
-  obtain ⟨hti, hTid⟩ := taskIndex_mem h.1
-  have hTmem : named s hf ∈ s.tasks := getD_mem hti
-  obtain ⟨hPt, hPd, hPs⟩ := prefixOf_spec s at_ (named s hf)
-  have hallb : ((implementationInputs s.tasks (named s hf)).all fun id => onMain (taskOf s.tasks id).1) = false := by
-    cases hb : ((implementationInputs s.tasks (named s hf)).all fun id => onMain (taskOf s.tasks id).1)
-    · rfl
-    · exact absurd (fun x hx => List.all_eq_true.mp hb x hx) hall
-  obtain ⟨hind, hinm⟩ := implementationInputs_spec s.tasks (named s hf) hnd
-  generalize hTdef : named s hf = T at himp hallb hPt hPd hPs hTmem hall hind hinm ⊢
-  generalize htidef : (taskIndex s.tasks hf.task).1 = ti at hti hTid ⊢
-  have hTti : s.tasks.getD ti default = T := by rw [← hTdef, ← htidef]
-  let P := prefixOf s at_ T
-  let why := headFailedWords s.issue T.id hf.head hf.kind
-  let waiting := { T with state := TaskPassed, wait := "", joinedHead := "", joinedInputs := [] }
-  let inputs := implementationInputs s.tasks T
-  let base : FailedInput := { (default : FailedInput) with task := T.id, place := T.«at» }
-  let X : Stepping := { P with s.tasks := putTask P.s.tasks ti waiting }
-  let RI := returnInputs X inputs base true default why
-  let R := endFailedRun RI (openRunOf s T) 0
-  have hout : branches s at_ hf = (R.s, R.effects) := by
-    unfold branches
-    simp only [hTti, htidef, himp, hallb, Bool.false_eq_true, ↓reduceIte]
-    rfl
-  rw [hout]
-  have hXt : X.s.tasks = putTask s.tasks ti waiting := by show putTask P.s.tasks ti waiting = _; rw [hPt]
-  have hXc : Contract X.s := contract_put s hc (u := waiting) hTti rfl rfl hTmem X.s hXt
-  have hinX : ∀ id ∈ inputs, id ∈ X.s.tasks.map (·.id) := by
-    intro id hid
-    rw [hXt, ids_put (by rw [hTti])]
-    obtain ⟨u, hu, rfl, -⟩ := hinm id hid
-    exact List.mem_map_of_mem hu
-  obtain ⟨hlen, hjs, hdef, hge⟩ := returnInputs_spec X inputs base true default why hXc hind hinX
-  obtain ⟨hEt, hEd, hEs⟩ := endFailedRun_spec RI (openRunOf s T) 0
-  have hTnot : T.id ∉ inputs := by
-    intro hm
-    obtain ⟨u, hu, hue, huimp⟩ := hinm T.id hm
-    have h1 := taskOf_getD hnd hu
-    have h2 := taskOf_getD hnd hTmem
-    rw [hue] at h1
-    rw [h1] at h2
-    rw [h2] at huimp
-    rw [huimp] at himp
-    cases himp
-  have hXlen : X.s.tasks.length = s.tasks.length := by rw [hXt]; simp [putTask]
-  have hXti : X.s.tasks.getD ti default = waiting := by rw [hXt, putTask_getD_self hti]
-  have hXj : ∀ j, j ≠ ti → X.s.tasks.getD j default = s.tasks.getD j default := fun j hj => by
-    rw [hXt, putTask_getD_ne hj]
-  have hXs : ∀ i, starts i X = 0 := fun i => hPs i
-  have hT' : R.s.tasks.getD ti default = waiting := by
-    rw [hEt, (hjs ti (by rw [hXlen]; exact hti)).2 (fun hg => hTnot (by rw [hXti] at hg; exact hg.1)), hXti]
-  have hexists : ∃ x ∈ inputs, ¬ OnMain (taskOf s.tasks x).1 := by
-    apply Classical.byContradiction
-    intro hn
-    apply hall
-    intro x hx
-    apply Classical.byContradiction
-    intro hno
-    exact hn ⟨x, hx, hno⟩
-  refine ⟨by rw [hEt, hlen, hXlen], ?_, by rw [hT'], by rw [hT'], by rw [hT'], by rw [hT'], fun j hj hne => ?_, ?_⟩
-  · show defects R = 0
-    rw [hEd, hdef]; exact hPd
-  · have hjX := hjs j (by rw [hXlen]; exact hj)
-    rw [hXj j hne] at hjX
-    refine ⟨fun hg => ?_, fun hg => ?_⟩
-    · obtain ⟨hret, hst, -⟩ := hjX.1 hg
-      refine ⟨?_, ?_⟩
-      · show Returned true (s.tasks.getD j default) (R.s.tasks.getD j default)
-        rw [show R.s.tasks = RI.s.tasks from hEt]; exact hret
-      · show 0 < starts _ R
-        rw [hEs]; rw [hXs] at hst; exact hst
-    · show R.s.tasks.getD j default = _
-      rw [hEt]; exact hjX.2 hg
-  · obtain ⟨x, hx, hno⟩ := hexists
-    refine ⟨x, hx, hno, ?_⟩
-    obtain ⟨u, hu, hue, huimp⟩ := hinm x hx
-    have hxu : (taskOf s.tasks x).1 = u := by rw [← hue]; exact taskOf_getD hnd hu
-    rw [hxu] at hno ⊢
-    have hlast := (lastImplementation_spec u (hN u hu)).2 huimp
-    cases hr : returnable u
-    · right
-      simp only [OnMain, Bool.not_eq_true] at hno
-      unfold returnable at hr
-      unfold onMain at hno
-      cases hd : isDone u <;> cases hm : merges u <;> simp_all
-    · left
-      exact ⟨hue ▸ hx, hr, hlast⟩
-
-theorem head_failed_rule : HeadFailedRule step := by
-  intro s at_ hf hc
-  have hc' := hc
-  obtain ⟨hnd, hsteps, hN⟩ := hc'
-  simp only [step_headFailed]
-  refine ⟨fun h => ?_, fun h => ?_⟩
-  · unfold headFailed
-    simp only [Id.run_bind, id_pure, id_run, id_bind]
-    split
-    · rfl
-    · rename_i hg
-      exfalso
-      apply h
-      simp only [Bool.or_eq_true, Bool.not_eq_true', beq_iff_eq, bne_iff_ne, ne_eq, not_or, Bool.not_eq_false,
-        Decidable.not_not] at hg
-      obtain ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩ := hg
-      exact ⟨(taskIndex_found_iff _ _).mp (by simpa using h1), by simpa using h2, h3, h4, by simpa using h5,
-        by simpa using h6⟩
-  · rw [headFailed_current s at_ hf h]
-    exact ⟨fun himp hret => branch_impl s at_ hf hc h himp hret,
-      fun himp hall => branch_cancel s at_ hf h himp hall,
-      fun himp hall => branch_wait s at_ hf hc h himp hall⟩
-
-/-- info: 'Workflow.Rows.HeadFailed.head_failed_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms head_failed_rule
 
 end Workflow.Rows.HeadFailed

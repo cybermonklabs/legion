@@ -169,6 +169,9 @@ structure ChildrenWait where
   reason : String
   since : Core.Time
   children : List String
+  /-- The start it holds begins a new session (design row 4): the runner starts it fresh once the children
+  close. -/
+  fresh : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.OpenChild` (`tree.go`). -/
@@ -203,6 +206,15 @@ structure LineStep where
   claimAgent : String := ""
   deriving DecidableEq, Repr, Inhabited
 
+/-- `workflow.HeadReturn` (design row 1 of INFRA-3570; LEGION, 00:01Z): the head of the task's last
+`head_failed` return and the failing checks that return has carried so far. The runner clears it when the
+task's pull request's head moves; the core reads it only at a `head_failed` whose head is the task's own
+(its stale guard), so a moved head never matches it either way. -/
+structure HeadReturn where
+  head : String := ""
+  failing : List String := []
+  deriving DecidableEq, Repr, Inhabited
+
 structure Task where
   id : String
   line : List LineStep
@@ -226,6 +238,12 @@ structure Task where
   conflictRounds : Int64
   capTold : Int64
   agentHeldByChildren : Bool := false
+  /-- The runs again of the step at `«at»` in a row (design row 4 of INFRA-3570); 0 once the task leaves
+  that place. -/
+  reruns : Int64 := 0
+  /-- The task's last `head_failed` return (LEGION, 00:01Z): a later `head_failed` at that head makes no
+  second return and counts no round. -/
+  lastReturn : HeadReturn := {}
   deriving DecidableEq, Repr, Inhabited
 
 structure Run where
@@ -318,6 +336,9 @@ structure Owe where
   failed : FailedInput
   resent : Bool
   fromAgentWait : Bool := false
+  /-- The start begins a new session of its claim (design row 4: a step that ran again `rerunFreshAfter`
+  times in a row). -/
+  fresh : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 structure AgentOccupant where
@@ -346,6 +367,14 @@ structure AgentWaitIdentity where
   since : Core.Time
   agent : String
   claimAgent : String
+  deriving DecidableEq, Repr, Inhabited
+
+/-- `workflow.Defect` (`types.go`): the `task` and `place` of the failed step, and `why`, the defect's
+text. -/
+structure Defect where
+  task : String
+  place : Int64
+  why : String
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.OpenRun` (`settle.go`). -/
@@ -402,6 +431,12 @@ structure State where
   openRuns : List OpenRun := []
   treeWaits : Bool := false
   mergeCannotLand : Bool := false
+  /-- The deployment's `rerun_fresh_after` (design row 4): a step that runs again this many times in a row
+  starts a fresh agent; twice this many tells the controller. 0 never. -/
+  rerunFreshAfter : Int64 := 0
+  /-- The defects recorded whose next change has not started (LEGION, 22:33Z): a failure that would record
+  one of them again records nothing new. -/
+  openDefects : List Defect := []
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.EventKind`. -/
@@ -483,11 +518,15 @@ structure PullRequestEvent where
   tells : Bool
   deriving DecidableEq, Repr, Inhabited
 /-- `workflow.HeadFailed` (design row 1 of INFRA-3570): a check of CI (`kind` "ci") or the merge
-(`kind` "merge") failed at `head`, the head of `task`'s own pull request. -/
+(`kind` "merge") failed at `head`, the head of `task`'s own pull request. `failing` and `cancelled` are
+the check names the record reads once the settlement applies (LEGION, 22:53Z; the lists `wake.go` takes
+from `settled.Failing` and `settled.Cancelled`), so the one start the core owes carries them (R7a). -/
 structure HeadFailed where
   task : String
   head : String
   kind : String
+  failing : List String := []
+  cancelled : List String := []
   deriving DecidableEq, Repr, Inhabited
 
 structure Event where
@@ -600,6 +639,11 @@ def NoticePhaseFinished : String := "phase-finished"
 def NoticePullRequestMissing : String := "pull-request-missing"
 def NoticeReviewStuck : String := "review-stuck"
 def NoticePullRequestBlocked : String := "pr-blocked"
+/-- Design row 4: a step ran again `rerunFreshAfter` times in a row and starts a fresh agent. -/
+def NoticeRerunFresh : String := "rerun-fresh"
+/-- Design row 4: the controller is told of a step that keeps running again; the runner routes a notice
+of this kind, addressed to no one, to the project's controller. -/
+def NoticeRerunController : String := "rerun-controller"
 
 structure Notice where
   to : String
@@ -683,14 +727,6 @@ structure Message where
   to : String
   role : String
   body : String
-  deriving DecidableEq, Repr, Inhabited
-
-/-- `workflow.Defect` (`types.go`): the `task` and `place` of the failed step, and `why`, the defect's
-text. -/
-structure Defect where
-  task : String
-  place : Int64
-  why : String
   deriving DecidableEq, Repr, Inhabited
 
 structure Effect where
