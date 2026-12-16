@@ -20,6 +20,7 @@ go_test(
     name = "docstest_test",
     srcs = ["peer_end_test.go"],
     embed = [":docstest"],
+    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testwait",

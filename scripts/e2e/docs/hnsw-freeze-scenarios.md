@@ -20,7 +20,7 @@ Start that scratch server with `autovacuum_freeze_max_age=50010000` and `autovac
 The resulting production threshold is 10000, so the proof exercises the real subtraction of 50000000 without consuming 150 million transaction IDs or changing a production flag.
 No threshold override is set in cases a–e and g.
 Case f sets an absolute threshold above every table's age.
-Allow at least two full-size Dispatch processes plus the proof's clients in `max_connections`; 1040 also supports the named Go tests.
+Allow at least two full-size Dispatch processes plus the proof's clients in `max_connections`; 1055 also supports the named Go tests.
 Use disk-backed PostgreSQL storage; the two slowed-autovacuum cases each build about 4000 heap pages and their HNSW index.
 
 The driver runs `Migrate` followed by `BuildSearchIndexes` on each empty scenario database before the harness creates controlled fixtures, locks or snapshots.
@@ -48,8 +48,8 @@ The cases check:
 Each case also checks a completed startup inventory against the complete catalog class, including below-threshold tables.
 The fixed inventory regression in `cmd/dispatch` separately checks each sampled age against its catalog bounds without shortening the production hourly interval.
 The process tests reuse these cases with isolated `storetest` databases, `startDispatchProcessWith`, `testwait` and an absolute age threshold of 10000.
-On admitted non-pull-request CI runs (merge groups, schedules and ordinary `workflow_dispatch` runs as applicable), the inventory regression and process cases a–e and g run sequentially through `//packages/envoy/cmd/dispatch:dispatch_alone_test` in envoy-go's existing `alone` unit.
-The native package legs skip all seven tests even on pull requests, where `envoy-go-alone` is held.
+In CI, the inventory regression and process cases a–e and g run sequentially through `//packages/envoy/cmd/dispatch:dispatch_alone_test`, an `exclusive` target that Bazel runs alone in its test leg, on a pull request whose change reaches it as on every merge group and daily run.
+The native package legs skip all seven tests.
 This placement keeps other package binaries sharing the service from changing PostgreSQL's server-wide XID counter or snapshot horizon during the freeze fixtures.
 Case f remains in the regular `dispatch_test` target.
 

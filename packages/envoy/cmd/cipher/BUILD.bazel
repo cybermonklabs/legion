@@ -391,6 +391,7 @@ go_test(
     embed = [":cipher_lib"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
+        "native-envoy-go",
         "no-sandbox",
         "requires-network",
     ],  # keep
@@ -556,6 +557,7 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
+    deadline = 600,
     tags = [
         "exclusive",
         "no-sandbox",
@@ -563,6 +565,8 @@ go_test_part(
     ],
 )
 
+# After its tests pass, envoy-go skips's store-form count over this run's log: each test of
+# BACKEND_COUNT must pass on every store of the registry (check).
 # keep
 go_test_part(
     name = "cipher_backend_count_test",
@@ -570,6 +574,14 @@ go_test_part(
     args = [
         "-test.run",
         anchored(BACKEND_COUNT),
+    ],
+    check = "//packages/envoy/scripts:backend_count_check",  # keep
+    deadline = 900,
+    # Its own tags, so it does not take native-envoy-go from cipher_test: the native envoy-go legs
+    # skip its tests.
+    tags = [
+        "no-sandbox",
+        "requires-network",
     ],
 )
 

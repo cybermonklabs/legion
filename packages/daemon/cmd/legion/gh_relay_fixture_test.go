@@ -115,6 +115,7 @@ type ghRelayCapturedRequest struct {
 	capturedRequest
 	method, uri string
 	headers     http.Header
+	body        string
 }
 
 func (p *captureProxy) relayTake() []ghRelayCapturedRequest {
@@ -130,12 +131,18 @@ func (p *captureProxy) relayTake() []ghRelayCapturedRequest {
 // ghRelayReply is an upstream response. Conditional answers 304 only for the validator of
 // this response; Headers are deliberately not merged into the cached response on a 304.
 // A sequence consumes every member but its last, which repeats. Close sends no HTTP answer.
+// Delay holds the answer back, as a slow GitHub does. Arrived, a channel of capacity one, is
+// sent to once the request reaches the fake, and After, once given, holds the answer back until
+// it is closed: a handshake that orders the answer after an event of the test's own.
 type ghRelayReply struct {
 	Status      int
 	Headers     http.Header
 	Body        string
 	Conditional bool
 	Close       bool
+	Delay       time.Duration
+	Arrived     chan<- struct{}
+	After       <-chan struct{}
 }
 
 func (p *captureProxy) relayReplies(host, method, uri string, replies ...ghRelayReply) {
@@ -147,9 +154,19 @@ func (p *captureProxy) relayReplies(host, method, uri string, replies ...ghRelay
 	p.relayAnswers[host+" "+method+" "+uri] = replies
 }
 
-func (p *captureProxy) answerRelay(w http.ResponseWriter, r *http.Request) bool {
+// answerRelay answers r, whose body is body, with the next reply relayReplies set for its host,
+// method and URI. A GraphQL request takes first the replies set for its URI followed by
+// `#<operation>`, the operation its query names, and a request with no reply set for its URI
+// takes those set for its path with the query `?*`, which stands for any.
+func (p *captureProxy) answerRelay(w http.ResponseWriter, r *http.Request, body []byte) bool {
 	p.mu.Lock()
 	key := r.Host + " " + r.Method + " " + r.URL.RequestURI()
+	if match := capturedOperation.FindStringSubmatch(string(body)); r.URL.Path == "/graphql" && match != nil && len(p.relayAnswers[key+"#"+match[1]]) > 0 {
+		key += "#" + match[1]
+	}
+	if len(p.relayAnswers[key]) == 0 {
+		key = r.Host + " " + r.Method + " " + r.URL.Path + "?*"
+	}
 	replies := p.relayAnswers[key]
 	if len(replies) == 0 {
 		p.mu.Unlock()
@@ -160,6 +177,18 @@ func (p *captureProxy) answerRelay(w http.ResponseWriter, r *http.Request) bool 
 		p.relayAnswers[key] = replies[1:]
 	}
 	p.mu.Unlock()
+	if reply.Arrived != nil {
+		select {
+		case reply.Arrived <- struct{}{}:
+		default:
+		}
+	}
+	if reply.After != nil {
+		<-reply.After
+	}
+	if reply.Delay > 0 {
+		time.Sleep(reply.Delay)
+	}
 	if reply.Close {
 		conn, _, err := w.(http.Hijacker).Hijack()
 		if err == nil {
@@ -247,7 +276,6 @@ func ghRelayRig(t *testing.T) (map[string]string, *captureProxy) {
 	env["NO_PROXY"], env["no_proxy"] = "", ""
 	env[testGhChildEnv] = "SSL_CERT_FILE=" + proxy.caFile
 	env["DISPATCH_HOST"], env["DISPATCH_SESSION_ID"] = "omp", "relay-fixture-session"
-	env["LEGION_GH_SESSION_REST_BUDGET"] = "100"
 	proxy.relayReplies("api.github.com", "GET", "/repos/acme/widgets", ghRelayOK())
 	proxy.relayReplies("api.github.com", "POST", "/graphql", ghRelayReply{Body: `{"data":{"repository":{"nameWithOwner":"acme/widgets","visibility":"PRIVATE"}}}`})
 	return env, proxy
@@ -472,6 +500,14 @@ func ghRelayStandIn(args []string) int {
 			return 1
 		}
 	}
+	// GH_STANDIN_RELAY_DONE, where set, is a file written once gh has every answer and has closed
+	// its connections to the relay, so a test can order its own steps after gh has gone away.
+	if done := os.Getenv("GH_STANDIN_RELAY_DONE"); done != "" {
+		transport.CloseIdleConnections()
+		if err := os.WriteFile(done, nil, 0o600); err != nil {
+			return fail(err)
+		}
+	}
 	return 0
 }
 
@@ -510,11 +546,12 @@ func ghRelayFixtureTransport(socket, proxyAddress, roots string) (*http.Transpor
 
 // The curl stand-in still makes real HTTP to the capture proxy. It reads the actual Bearer
 // header on stdin, as CurlGet supplies it. The script fixes proxy and roots independently of
-// the environment CurlGet filters; no shell token or network curl is involved.
+// the environment CurlGet filters; no shell token or network curl is involved. It names
+// copyGORACE itself, since that filtered environment holds none.
 func ghRelayCurlProgram(t *testing.T, proxy *captureProxy) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "curl")
-	script := "#!/bin/sh\nexec " + shellWord(legionCopy(t)) + " --test-gh-relay-curl " + shellWord(proxy.url) + " " + shellWord(proxy.caFile) + " \"$@\"\n"
+	script := "#!/bin/sh\nGORACE=" + shellWord(copyGORACE) + " exec " + shellWord(legionCopy(t)) + " --test-gh-relay-curl " + shellWord(proxy.url) + " " + shellWord(proxy.caFile) + " \"$@\"\n"
 	if err := execfile.Write(path, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}

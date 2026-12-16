@@ -325,11 +325,13 @@
     },
     {
       "id": "G18",
-      "reads": "the text tree fill's reads of a review's reason, with selects of artifact_reviews of its own: the reviews whose reason holds text, by time, and the reason of each",
+      "reads": "the text tree fill's reads of a review's reason, with selects of artifact_reviews of its own: the reviews whose reason holds text, by keyset over the table's primary key, and the reason of each",
       "anchors": [
-        ["envoy/internal/dispatch/texttreefill/texttreefill.go", "var storedTexts ="],
-        ["envoy/internal/dispatch/texttreefill/texttreefill.go", "var headOfKind ="],
-        ["envoy/internal/dispatch/texttreefill/texttreefill.go", "func textsOfKind("]
+        [
+          "envoy/internal/dispatch/texttreefill/texttreefill.go",
+          "textSource(kindReview, \"artifact_reviews\", \"reason\")"
+        ],
+        ["envoy/internal/dispatch/texttreefill/texttreefill.go", "func readSource("]
       ],
       "mode": "go typed",
       "held": [],
@@ -794,7 +796,7 @@
       "id": "T9",
       "reads": "pi-envoy, which renders through T8 and runs the envoy-client CLI",
       "anchors": [
-        ["pi-envoy/extensions/envoy.ts", "renderInbound(relayed.data, session, relayed.subject"]
+        ["pi-envoy/extensions/envoy.ts", "renderInbound(raw, session, subject, wholeBody"]
       ],
       "mode": "zod passthrough",
       "held": [],

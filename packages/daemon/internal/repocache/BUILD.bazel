@@ -38,6 +38,7 @@ go_test(
         "reap_linux_test.go",
         "server_test.go",
     ],
+    deadline = 900,  # keep
     embed = [":repocache"],
     # Its tests start NATS containers through the runner's Docker (testnats).
     tags = [

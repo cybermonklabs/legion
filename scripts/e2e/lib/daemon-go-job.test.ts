@@ -6,6 +6,19 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 const scratch = temporaryDirectories("daemon-go-job");
 const root = join(import.meta.dir, "../../..");
 const runner = join(import.meta.dir, "daemon-go-job-run.sh");
+const postgresCommand = Bun.spawnSync(
+  ["bash", join(root, ".github/scripts/postgres-service-settings.sh"), "--command"],
+  { stdout: "pipe", stderr: "pipe" }
+);
+const connectionSetting = /(?:^|\s)max_connections=(\d+)(?:\s|$)/.exec(
+  postgresCommand.stdout.toString()
+);
+if (postgresCommand.exitCode !== 0 || !connectionSetting) {
+  throw new Error(
+    `could not read PostgreSQL connection limit: ${postgresCommand.stderr.toString()}`
+  );
+}
+const maxConnections = Number(connectionSetting[1]);
 
 // A small checkout with its own origin/main makes the client's history checks independent of CI checkout depth.
 function checkout(dir: string): string {
@@ -54,7 +67,7 @@ function fakePostgres(bin: string): void {
     `#!/bin/bash
 case "$*" in
   *rolsuper*) echo "\${PG_SUPER:-t}";;
-  *max_connections*) echo "\${PG_CONNECTIONS:-1040}";;
+  *max_connections*) echo "\${PG_CONNECTIONS:-${maxConnections}}";;
   *max_prepared_transactions*) echo "\${PG_PREPARED:-10}";;
 esac
 `,
@@ -1205,6 +1218,11 @@ esac`
   expect(readFileSync(join(remote, "verdict.tsv"), "utf8")).toBe(
     "1\tTestFirst\tSKIP\t./internal/admit\n2\tTestSecond\tPASS\t./internal/intake\n3\tTestThird\tFAIL\t./internal/intake\n"
   );
+  expect(JSON.parse(readFileSync(join(remote, "run.json"), "utf8")).postgresql).toEqual({
+    rolsuper: true,
+    max_connections: maxConnections,
+    max_prepared_transactions: 10,
+  });
   expect(JSON.parse(readFileSync(join(remote, "run.json"), "utf8")).step_exit_codes).toEqual([
     0, 1, 1,
   ]);

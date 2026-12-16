@@ -14,4 +14,5 @@ go_test(
     name = "fileowner_test",
     srcs = ["fileowner_unix_test.go"],
     embed = [":fileowner"],
+    tags = ["native-envoy-go"],
 )

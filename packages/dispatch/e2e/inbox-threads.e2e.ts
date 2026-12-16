@@ -5,6 +5,7 @@ import { createIssue, createProject } from "./api";
 import { openFilterPanel } from "./filters";
 import { inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { replyRowId, seedCommentThread, seedTwelve, THREAD_SESSION } from "./inbox-threads";
+import { pressOnceTheShellListens } from "./keyboard";
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
 
@@ -114,6 +115,9 @@ async function clampedParts(turn: Locator): Promise<string[]> {
 }
 
 // It is no stubbed row either: it carries `@phone`, and the `iphone` project runs none.
+// SLOW(>=2s): it seeds an issue and a thread with a forty-line reply, signs in, loads the Inbox and
+// then the Agents page with the Inbox drawer open, reads the whole reply in each and walks every
+// element of it for a clamp.
 test("a long reply shows whole in the reading pane and on a card @phone", async ({ browser }) => {
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
@@ -131,7 +135,7 @@ test("a long reply shows whole in the reading pane and on a card @phone", async 
     await expectWholeReply(inboxPane(page).locator("[data-inbox-thread-body]"));
 
     await openAgents(page);
-    await page.keyboard.press("i");
+    await pressOnceTheShellListens(page, "i");
     const drawer = page.getByRole("dialog", { name: "Inbox" });
     await expect(drawer).toBeVisible();
     await expectWholeReply(

@@ -11,4 +11,5 @@ go_test(
     name = "httpoutage_test",
     srcs = ["httpoutage_test.go"],
     embed = [":httpoutage"],
+    tags = ["native-envoy-go"],
 )

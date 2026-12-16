@@ -36,11 +36,10 @@
 // two Apps' tokens are workflowTokenRecorder's placeholders, which is also where the review App's
 // login comes from: appLoginsAtBoot asks the lease for it and gets `legion-review[bot]`, the
 // reviewAppLogin this package already spells (pull_request_reads_test.go). No agent runs: the fake
-// runtime launches whatever claim a move starts, and the proof acts as no role. The three issues,
-// their pull requests and their slots are seeded through the store, as every daemon test seeds its
-// fixture, and so is the reviewer's claim of the two whose reviews the proof publishes, recording
-// the session those reviews' footers name, so each review is the reviewer's own (workflow's
-// byReviewer); what is driven is the change.
+// runtime launches whatever claim a move starts, and the proof acts as no role. The seeded
+// reviewer runs retain their entry tasks and step rows, so the review handler and the state
+// projection read the same round. Each released reviewer claim keeps its own session, which its
+// reviews name together with the stored run's entry.
 package daemon
 
 import (
@@ -63,6 +62,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -87,10 +88,6 @@ const (
 	mergeWaitFirstHead  = "4c1d0b9a7e52f38610d4c2b7a9e5f0318d6b2c47"
 	mergeWaitSecondHead = "8b3e5f1c9d04a7268f1b3c5d7e9a0b2c4d6e8f13"
 )
-
-// mergeWaitReviewerSession is the session the seeded reviewer claims record and every review the
-// proof publishes names in its Legion footer (publishReview).
-const mergeWaitReviewerSession = "ses-reviewer"
 
 // The head of each issue the negative control reads: the issue whose round waits on nothing, and
 // the issue whose pull request the record does not hold open. Both are full SHAs for the same
@@ -183,20 +180,8 @@ func newMergeWaitReadableLive(t *testing.T) *mergeWaitReadableLive {
 	return r
 }
 
-// seed records the three issues as the daemon would hold them at the moment their reviewers took
-// the work, each a root handed to Legion, in reviewing, holding its tree's admission slot, its
-// lifecycle open under the workflow, on a pull request of its own, but for one state the daemon
-// never holds: the two whose reviews the proof publishes have a reviewer claim and no reviewer
-// row, which is left for the review itself to write, where the daemon writes that row when it
-// enters the reviewer (workflow's enter). The closed issue's reviewer row is seeded with the
-// approval that stands at its head, because no review of it is
-// published and that approval is what would make the rule say its round waits, were its pull
-// request open: the rule's own test of the open pull request is what leaves its round waiting on
-// nothing. The reviewer's claim of each of the two whose reviews the proof publishes records
-// mergeWaitReviewerSession, as the registration of its agent records it, and stands as the release
-// of an idle pod leaves it (supervise.SuspendedByReleased), with the session kept: the boot's
-// resume by rule resumes no such claim, and with no session recorded each review would wait and
-// decide nothing (workflow's RefusedWhileNoSession).
+// A raised entry is required even without an agent: the state projection finds the reviewer's
+// decision through the run whose start raised that entry, not through an unentered phase row.
 func (r *mergeWaitReadableLive) seed() {
 	t := r.t
 	t.Helper()
@@ -215,12 +200,12 @@ func (r *mergeWaitReadableLive) seed() {
 			{r.moving, r.movingNumber, mergeWaitMovingHead, record.PullRequestOpen},
 			{r.closed, r.closedNumber, mergeWaitClosedHead, record.PullRequestClosed},
 		} {
-			if err := r.records.PutIssue(ctx, tx, record.Issue{
+			if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 				Key: seeded.key, Repo: liveRepo, DefaultBranch: mergeWaitBase, GitHubRepo: liveRepo, Tree: seeded.key,
 				Project: r.cfg.Project, Title: "the issue whose approval waits on GitHub", Phase: phase.Reviewing,
 				Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: fmt.Sprintf("U%d", i),
 				LastDispatchSeq: 1, HandedOver: true,
-			}); err != nil {
+			}, phase.Reviewing); err != nil {
 				return err
 			}
 			if err := r.records.PutPullRequest(ctx, tx, record.PullRequest{
@@ -230,10 +215,22 @@ func (r *mergeWaitReadableLive) seed() {
 			}); err != nil {
 				return err
 			}
-		}
-		if err := r.records.PutPhase(ctx, tx, record.PhaseRow{Issue: r.closed, Role: claim.RoleReviewer,
-			Decision: &record.ReviewDecision{State: "approved", Head: mergeWaitClosedHead}}); err != nil {
-			return err
+			task := fmt.Sprintf("Review pull request #%d at %s.", seeded.number, seeded.head) + reviewround.Sentences("", 1)
+			run, err := recordtest.SeedEntry(ctx, tx, r.records, seeded.key, claim.RoleReviewer,
+				record.RunEntry{Entry: 1, Task: task, Given: task,
+					GivenPull: record.PullRequestSnapshot{Known: true, Repo: liveRepo, Number: seeded.number}}, time.Time{})
+			if err != nil {
+				return err
+			}
+			reviewer := record.PhaseRow{Issue: seeded.key, Role: claim.RoleReviewer, Claim: run.Claim,
+				StepTask: run.Ref.Task().String(), StepPlace: run.Ref.Position()}
+			if seeded.state == record.PullRequestClosed {
+				reviewer.Decision = &record.ReviewDecision{State: "approved", Head: seeded.head}
+				reviewer.ReviewedHead = seeded.head
+			}
+			if err := r.records.PutPhase(ctx, tx, reviewer); err != nil {
+				return err
+			}
 		}
 		return r.admit(ctx, tx, r.stuck, r.moving, r.closed)
 	})
@@ -249,11 +246,11 @@ func (r *mergeWaitReadableLive) seed() {
 		if key == r.closed {
 			continue
 		}
-		r.admitReleased(r.token(key, claim.RoleReviewer), key, claim.RoleReviewer, mergeWaitReviewerSession)
+		r.admitReleased(r.token(key, claim.RoleReviewer), key, claim.RoleReviewer, "ses-reviewer-"+strings.ToLower(key))
 	}
-	r.note("seeded: %s in reviewing on open pull request #%d at %s, %s in reviewing on open #%d at %s, and %s in reviewing with #%d recorded closed at %s, its reviewer's approval standing there; the reviewer's claim of %s and of %s released with session %s kept; base %s, GitHub's clock %s",
+	r.note("seeded: %s in reviewing on open pull request #%d at %s, %s in reviewing on open #%d at %s, and %s in reviewing with #%d recorded closed at %s, its reviewer's approval standing there; each reviewer run holds entry 1 and its task; the reviewer's claim of %s and of %s released with distinct sessions kept; base %s, GitHub's clock %s",
 		r.stuck, r.stuckNumber, mergeWaitShort(mergeWaitFirstHead), r.moving, r.movingNumber, mergeWaitShort(mergeWaitMovingHead),
-		r.closed, r.closedNumber, mergeWaitShort(mergeWaitClosedHead), r.stuck, r.moving, mergeWaitReviewerSession,
+		r.closed, r.closedNumber, mergeWaitShort(mergeWaitClosedHead), r.stuck, r.moving,
 		mergeWaitBase, r.openedAt.Format(time.RFC3339))
 }
 
@@ -289,7 +286,7 @@ func (r *mergeWaitReadableLive) mergeWaitAppears() {
 	r.publishChecks(r.stuckNumber, mergeWaitFirstHead, "lint", "unit")
 	r.note("drove CI's settlement of #%d at %s: lint and unit reported, both concluded, so every check GitHub reported on the head is over (classify.ChecksConcludedOnHead)",
 		r.stuckNumber, mergeWaitShort(mergeWaitFirstHead))
-	r.publishReview(r.stuckNumber, "approved", mergeWaitFirstHead)
+	r.publishReview(r.stuck, r.stuckNumber, "approved", mergeWaitFirstHead)
 	r.note("drove the reviewer's APPROVE of %s, the head the pull request stands at, while GitHub answers that head mergeable_state %q",
 		mergeWaitShort(mergeWaitFirstHead), "draft")
 
@@ -435,7 +432,7 @@ func (r *mergeWaitReadableLive) aPushMovesTheHead() {
 		mergeWaitShort(moved.PullRequest.Head), r.stuck, mergeWaitShort(mergeWaitFirstHead))
 
 	r.publishChecks(r.stuckNumber, mergeWaitSecondHead, "unit")
-	r.publishReview(r.stuckNumber, "approved", mergeWaitSecondHead)
+	r.publishReview(r.stuck, r.stuckNumber, "approved", mergeWaitSecondHead)
 	r.note("drove CI's settlement of the new head, one run of unit, and the reviewer's APPROVE of %s", mergeWaitShort(mergeWaitSecondHead))
 	testwait.Eventually(t, "the daemon's read of the new head, which GitHub answers nothing for", func() bool {
 		return r.github.refusals(r.stuckNumber) > 0
@@ -481,7 +478,7 @@ func (r *mergeWaitReadableLive) aPushMovesTheHead() {
 // the same value and only one of them is what the daemon writes.
 func (r *mergeWaitReadableLive) theNegativeControl() {
 	t := r.t
-	r.publishReview(r.movingNumber, "changes_requested", mergeWaitMovingHead)
+	r.publishReview(r.moving, r.movingNumber, "changes_requested", mergeWaitMovingHead)
 	r.note("drove the reviewer's REQUEST_CHANGES of %s at %s, which ends its round", r.moving, mergeWaitShort(mergeWaitMovingHead))
 	rejected := r.waitForIssue(r.moving, "the issue "+r.moving+" back in implementing",
 		func(got api.Issue) bool { return got.Phase == phase.Implementing })
@@ -633,15 +630,20 @@ func (r *mergeWaitReadableLive) publishChecks(number int, head string, names ...
 	r.publishSettlementOf(number, head, r.seq, names, nil)
 }
 
-// publishReview publishes the reviewer's review of the pull request at head (publishReviewAs), its
-// footer naming mergeWaitReviewerSession, the session the seeded reviewer claim records, so the
-// review is the reviewer's own (workflow's byReviewer). The footer names no entry: the review
-// decides its round as before, and this proof reads no commit the reviewer read.
-func (r *mergeWaitReadableLive) publishReview(number int, state, head string) {
+func (r *mergeWaitReadableLive) publishReview(issue string, number int, state, head string) {
 	r.t.Helper()
+	run := roleEntryRun(r.t, r.st.Pool(), issue, claim.RoleReviewer)
+	if run.Entry.Entry < 1 || run.Entry.Task == "" {
+		r.t.Fatalf("%s's reviewer has no stored entry task: %+v", issue, run.Entry)
+	}
+	reviewer, found, err := r.st.ReadClaim(context.Background(), run.Claim)
+	if err != nil || !found || reviewer.Session == "" {
+		r.t.Fatalf("read the session of %s's stored reviewer claim %s: found %t, error %v, session %q",
+			issue, run.Claim, found, err, reviewer.Session)
+	}
 	r.seq++
 	r.reviewID++
-	r.publishReviewAs(number, state, head, legionFooter(mergeWaitReviewerSession, head), r.seq, r.reviewID)
+	r.publishReviewAs(number, state, head, legionEntryFooter(reviewer.Session, head, run.Entry.Entry), r.seq, r.reviewID)
 }
 
 // publishPush publishes the implementer's push of to onto from on issue's branch (publishPushOf).

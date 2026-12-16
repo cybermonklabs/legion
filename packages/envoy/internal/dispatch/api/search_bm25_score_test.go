@@ -283,22 +283,41 @@ func TestBM25FreshAndSpilledDocumentLengths(t *testing.T) {
 	}
 }
 
-// bm25TextReadLoops reports the candidate-text plan nodes and their total loops. A missing node
+// bm25TextReadLoops reports the total loops of the plan's candidate-text nodes. A missing node
 // is an error, not proof that the text lookup did not run.
-func bm25TextReadLoops(t testing.TB, plan json.RawMessage) ([]explaintest.Node, float64) {
+func bm25TextReadLoops(t testing.TB, plan json.RawMessage) float64 {
 	t.Helper()
-	var nodes []explaintest.Node
+	found := false
 	var loops float64
 	for _, node := range explaintest.Nodes(t, plan) {
 		if node.Relation == "search_items" && node.Alias == "candidate_text" {
-			nodes = append(nodes, node)
+			found = true
 			loops += node.Loops
 		}
 	}
-	if len(nodes) == 0 {
+	if !found {
 		t.Fatal("the plan has no candidate_text node")
 	}
-	return nodes, loops
+	return loops
+}
+
+// explainAndReadBM25 runs the bm25 read of parameters twice: under explain analyze, for how many
+// times it scored a candidate from its text (bm25TextReadLoops), and then as a search runs it
+// (readBM25ForTest), in a transaction rolled back after it, for its answer.
+func explainAndReadBM25(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters) (float64, searchBM25Read) {
+	t.Helper()
+	plan := explainBM25Read(t, ctx, database, "explain (analyze, format json) ", bm25ReadOf(parameters), parameters)
+	loops := bm25TextReadLoops(t, plan)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	read, err := readBM25ForTest(ctx, tx, parameters, searchStatementBound)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return loops, read
 }
 
 // bm25ReadLists reports whether the read includes id in its body and title lists.
@@ -329,17 +348,7 @@ func TestBM25ReadScoresEveryTextWhileGINIndexIsMissing(t *testing.T) {
 	}
 	parameters := searchParameters{text: "orrery", limit: searchDefaultLimit,
 		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer, missingIndexes: missing}
-	plan := explainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", bm25ReadOf(parameters), parameters)
-	_, loops := bm25TextReadLoops(t, plan)
-	tx, err := w.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	read, err := readBM25ForTest(ctx, tx, parameters, searchStatementBound)
-	if err != nil {
-		t.Fatal(err)
-	}
+	loops, read := explainAndReadBM25(t, ctx, w.database, parameters)
 	candidates := make(map[string]bool)
 	for at, kind := range read.kinds {
 		candidates[kind+" "+read.ids[at]] = true
@@ -373,18 +382,9 @@ func TestBM25ReadScoresBuiltKindWhileAllKindIndexIsMissing(t *testing.T) {
 	}
 	parameters := searchParameters{text: "orrery", kinds: kinds, limit: searchDefaultLimit,
 		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer, missingIndexes: missing}
-	plan := explainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", bm25ReadOf(parameters), parameters)
-	if _, loops := bm25TextReadLoops(t, plan); loops != 0 {
+	loops, read := explainAndReadBM25(t, ctx, w.database, parameters)
+	if loops != 0 {
 		t.Fatalf("per-kind body scan reread candidate text %v times", loops)
-	}
-	tx, err := w.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	read, err := readBM25ForTest(ctx, tx, parameters, searchStatementBound)
-	if err != nil {
-		t.Fatal(err)
 	}
 	strongAt, weakAt := slices.Index(read.ids, strong), slices.Index(read.ids, weak)
 	if strongAt < 0 || weakAt < 0 || strongAt >= weakAt {
@@ -411,18 +411,9 @@ func TestBM25ReadKeepsBodyScoreWhenTitleAlsoMatches(t *testing.T) {
 	}
 	parameters := searchParameters{text: "orrery", kinds: kinds, limit: searchDefaultLimit,
 		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer, missingIndexes: missing}
-	plan := explainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", bm25ReadOf(parameters), parameters)
-	if _, loops := bm25TextReadLoops(t, plan); loops != 0 {
+	loops, read := explainAndReadBM25(t, ctx, w.database, parameters)
+	if loops != 0 {
 		t.Fatalf("a candidate both scans found was scored from its text %v times", loops)
-	}
-	tx, err := w.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	read, err := readBM25ForTest(ctx, tx, parameters, searchStatementBound)
-	if err != nil {
-		t.Fatal(err)
 	}
 	body, title := bm25ReadLists(read, w.issue)
 	if !body || !title {
@@ -462,19 +453,9 @@ func TestBM25TitleOnlyCandidateUsesKindTextFallback(t *testing.T) {
 	}
 	parameters := searchParameters{text: "orrery", kinds: kinds, limit: searchDefaultLimit,
 		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer, missingIndexes: missing}
-	plan := explainBM25Read(t, ctx, database, "explain (analyze, format json) ", bm25ReadOf(parameters), parameters)
-	_, textReads := bm25TextReadLoops(t, plan)
+	textReads, read := explainAndReadBM25(t, ctx, database, parameters)
 	if textReads != 1 {
 		t.Fatalf("title-only candidate caused %v text-score lookups; want one", textReads)
-	}
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	read, err := readBM25ForTest(ctx, tx, parameters, searchStatementBound)
-	if err != nil {
-		t.Fatal(err)
 	}
 	body, title := bm25ReadLists(read, target.Key)
 	if body || !title {
