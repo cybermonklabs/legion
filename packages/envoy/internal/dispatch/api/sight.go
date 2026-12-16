@@ -508,6 +508,9 @@ func (s *server) resolveViewer(r *http.Request) (*http.Request, model.Viewer, bo
 	if err != nil {
 		return r, model.Viewer{}, false, nil
 	}
+	// The memory's sequence before the read, so a viewer a notification crosses is not kept
+	// (AnswerNames.rememberViewer): the write it announces may be one this read did not see.
+	at := s.deps.AnswerNames.viewerMark()
 	viewer, err := access.Resolve(asof.WithoutCut(r.Context()), s.deps.Store.Pool, actor)
 	switch {
 	case errors.Is(err, access.ErrUnresolvedActor):
@@ -516,8 +519,9 @@ func (s *server) resolveViewer(r *http.Request) (*http.Request, model.Viewer, bo
 		return r, model.Viewer{}, false, err
 	}
 	// Kept for the reads that need only what this caller sees and would otherwise resolve it
-	// again, such as the sight a question-map validator binds (questionMapSightAAD).
-	s.deps.AnswerNames.rememberViewer(callerCredential(actor), viewer)
+	// again, such as the sight a question-map validator binds (questionMapSightAAD), under the
+	// caller as optionalActor answers it, its credential included (callerCredential).
+	s.deps.AnswerNames.rememberViewer(callerCredential(actor), viewer, at)
 	return r.WithContext(context.WithValue(r.Context(), viewerKey{}, viewer)), viewer, true, nil
 }
 

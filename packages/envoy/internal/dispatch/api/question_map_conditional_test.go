@@ -29,7 +29,9 @@ import (
 
 // conditionalQuestionMapServer is a test server with an untraced identity pool, a traced store
 // pool, and a wire-level SentStatements recorder so each question-map poll records its exact
-// statements and verifies the revision-table and conditional-read invariants.
+// statements and verifies the revision-table and conditional-read invariants. heard waits until
+// the rig's memory of its callers (AnswerNames) has handled one notification
+// (runningAnswerNamesHeard).
 type conditionalQuestionMapServer struct {
 	handler  http.Handler
 	database *store.Store
@@ -37,6 +39,7 @@ type conditionalQuestionMapServer struct {
 	sent     *storetest.SentStatements
 	counter  *roundTrips
 	seal     questionMapETagSeal
+	heard    func(*testing.T, string)
 }
 
 func newConditionalQuestionMapServer(t *testing.T, opts testServerOptions) conditionalQuestionMapServer {
@@ -59,7 +62,7 @@ func newConditionalQuestionMapServer(t *testing.T, opts testServerOptions) condi
 	// dropped here as it is there. A server with none resolves a caller's viewer on every
 	// conditional read of a route whose tag binds what that caller sees (questionMapSightAAD),
 	// so the counts below would measure a rig without the process's memory rather than the route.
-	names, stop := runningAnswerNames(t, database)
+	names, heard, stop := runningAnswerNamesHeard(t, database)
 	testcleanup.Add(t, stop)
 	served.deps.AnswerNames = names
 	return conditionalQuestionMapServer{
@@ -69,6 +72,7 @@ func newConditionalQuestionMapServer(t *testing.T, opts testServerOptions) condi
 		sent:     sent,
 		counter:  counter,
 		seal:     newQuestionMapETagSeal(deps.QuestionMapETagKeys),
+		heard:    heard,
 	}
 }
 
@@ -79,13 +83,21 @@ func (s conditionalQuestionMapServer) poll(t *testing.T, login, kind, id string,
 
 func (s conditionalQuestionMapServer) pollPath(t *testing.T, login, target string, ifNoneMatch ...string) (*httptest.ResponseRecorder, []storetest.SentStatement) {
 	t.Helper()
-	before := len(s.sent.Statements())
-	s.counter.take()
-	ctx := context.WithValue(context.Background(), countedRead{}, true)
-	req := httptest.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	req := httptest.NewRequest(http.MethodGet, target, nil)
 	if login != "" {
 		req.Header.Set("X-Dispatch-User", login)
 	}
+	return s.pollRequest(t, req, ifNoneMatch...)
+}
+
+// pollRequest is pollPath for a request its caller built, such as one presenting a broker token
+// (brokerCaller.presenting): it carries req through the handler with ifNoneMatch added and answers
+// the statements req's own context sent.
+func (s conditionalQuestionMapServer) pollRequest(t *testing.T, req *http.Request, ifNoneMatch ...string) (*httptest.ResponseRecorder, []storetest.SentStatement) {
+	t.Helper()
+	before := len(s.sent.Statements())
+	s.counter.take()
+	req = req.WithContext(context.WithValue(req.Context(), countedRead{}, true))
 	for _, value := range ifNoneMatch {
 		req.Header.Add("If-None-Match", value)
 	}

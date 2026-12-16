@@ -652,10 +652,11 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// aad binds a whole-id read's tags, the one it checks and the one it seals: nil for a read by a
-	// prefix, or where the seal has no key.
+	// prefix, or where the seal has no key. The tag binds the recorded caller (who), and its sight
+	// is read under the caller with its credential (actor), as resolveViewer remembered it.
 	var aad []byte
 	if canonicalID != "" && s.questionMapSeal.ready() {
-		aad = s.questionMapSightAAD(r, who, s.questionMapAAD(trees, kind, canonicalID, who))
+		aad = s.questionMapSightAAD(r, actor, s.questionMapAAD(trees, kind, canonicalID, who))
 		matchedETag, notModified, checkErr := s.checkQuestionMapNotModified(r.Context(), aad, r.Header.Values("If-None-Match"))
 		if checkErr != nil {
 			s.writeHandlerError(w, r, checkErr)

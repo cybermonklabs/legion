@@ -9,12 +9,13 @@
 -- `s:<session id>`, `p:<login>`, or empty, which drops everything.
 --
 -- The tables are those the two rules read. access.SessionClause reads session_projects,
--- session_owners (through the hold's own test of the sessions the store knows),
 -- route_roster_session_projects, which route_roster's own trigger keeps, and
--- session_projects_filled; access.PersonClause reads people, projects, project_access and
--- access_group_members. A write of the last three announces dispatch_access_changed already
--- (store.AnnounceAccessChange), which the hold takes as a drop of everything, so they need no
--- trigger here; this migration covers the rest.
+-- session_projects_filled; the hold's own test of the sessions the store knows reads
+-- session_owners and session_reached_projects beside session_projects and the roster's records;
+-- access.PersonClause reads people, projects, project_access and access_group_members. A write of
+-- the last three announces dispatch_access_changed already (store.AnnounceAccessChange), which the
+-- hold takes as a drop of everything, so they need no trigger here; this migration covers the
+-- rest.
 --
 -- Statement-level triggers with transition tables, so one statement that writes many rows sends
 -- one round of notifications rather than one for each row. A statement that moves more than 100
@@ -29,10 +30,10 @@
 -- announces only the session ids whose presence or whose projects changed. A rewrite that changes
 -- nothing announces nothing.
 --
--- This migration adds triggers and one function. It reads no row of any table outside a trigger's
--- own transition tables, rewrites none and refuses none, and the release before this one neither
--- listens on the channel nor is affected by the notifications, so it rolls beside this one. The
--- census answers 0, and rolling back past it is an image rollback alone.
+-- This migration adds triggers and the functions they run. It reads no row of any table outside a
+-- trigger's own transition tables, rewrites none and refuses none, and the release before this one
+-- neither listens on the channel nor is affected by the notifications, so it rolls beside this
+-- one. The census answers 0, and rolling back past it is an image rollback alone.
 
 create function announce_answer_names(kind text, names text[]) returns void
 language plpgsql as $$
@@ -82,6 +83,14 @@ create trigger session_owners_answer_names_insert
 create trigger session_owners_answer_names_delete
     after delete on session_owners
     referencing old table as deleted
+    for each statement execute function announce_session_projects();
+
+-- A pair of session_reached_projects makes its session one the store knows, so its insert moves
+-- what the hold decides of that session. Nothing removes a pair (migration
+-- 20261121150000_session_reached_projects), so no delete has a trigger.
+create trigger session_reached_projects_answer_names_insert
+    after insert on session_reached_projects
+    referencing new table as inserted
     for each statement execute function announce_session_projects();
 
 -- The roster's records as a map from session id to its projects, for the comparison below: a
