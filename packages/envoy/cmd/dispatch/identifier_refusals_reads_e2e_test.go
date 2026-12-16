@@ -300,6 +300,9 @@ func actRowObserveRead(t *testing.T, stack *identifierRoleStack, entry identifie
 	// A read that lists the caller's tokens answers its own credential's last_used_at, which the read
 	// stamps once a minute has passed since the last stamp; a stamp falling due between the clean and
 	// the CR read, or their paired GETs, would differ between them and from the other stack.
+	if _, err := stack.Pool.Exec(context.Background(), `UPDATE agent_tokens SET last_used_at = now() - interval '59.5 seconds' WHERE token_hash = sha256(convert_to($1, 'UTF8'))`, stack.Creds.PersonalPersonToken); err != nil {
+		t.Fatalf("boundary: hold the token's stamp 59.5 s old: %v", err)
+	}
 	famKeyedSettleTokenUse(t, stack.Role+" before read "+entry.ID, stack, famKeyedBuiltAuthorization(stack, clean), []string{"agent_tokens"})
 	before := captureEffectSnapshot(t, context.Background(), stack.Pool, nil, nil)
 	cleanAnswer, _, cleanWindow, _, cleanClocks := stack.sendBuiltWitnessed(t, clean)
