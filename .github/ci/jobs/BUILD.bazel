@@ -95,12 +95,11 @@ filegroup(
     ],
 )
 
-# .github/scripts/postgres-service-settings.sh (fetches a workflow revision it lacks through
-# .github/scripts/fetch-depth-if-shallow.sh).
+# .github/scripts/postgres-service-settings.sh (reads a workflow revision's copy of itself from
+# git, and no other file of the tree).
 filegroup(
     name = "postgres_service_settings",
     srcs = [
-        "//.github/scripts:fetch-depth-if-shallow.sh",
         "//.github/scripts:postgres-service-settings.sh",
     ],
 )

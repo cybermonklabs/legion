@@ -135,12 +135,17 @@
 # Run from anywhere: the checkout is the git repository this file is in, found from the file's own
 # path. With no revision (neither variable set) it reads only that checkout's commit, to name it,
 # and outside a git checkout it names this copy of the script instead. With one it reads the
-# checkout's commit, and for another commit that the checkout lacks it fetches that one commit by
-# its sha from ${GITHUB_SERVER_URL:-https://github.com}/<repository> into the checkout's
-# repository, through the checkout's fetch-depth-if-shallow.sh: shallow into a shallow checkout,
-# as actions/checkout leaves one, and whole into a full one (that script's header says why). The
-# fetch moves no ref, writes no FETCH_HEAD and leaves the checkout's HEAD and files as they were,
-# and this repository is public, so the job's checkout needs no credential for it. Its test is
+# checkout's commit, and it reads the revision's own copy of this file from the checkout wherever
+# the checkout holds that commit, as it does in a job that ran .github/scripts/fetch-main-history.sh
+# after its checkout. A job whose checkout stays one commit deep, as actions/checkout leaves it
+# (ci-job-envoy-go.yaml and ci-job-envoy-go-race-docs.yaml read no history, so they run no history
+# step), holds its own commit alone: the script then fetches that one commit by its sha from
+# ${GITHUB_SERVER_URL:-https://github.com}/<repository>, without its files, into a scratch
+# repository of its own that it deletes after the read, and reads the file from there. It fetches
+# into no checkout and no clone: a fetch with a depth would make a developer's whole clone shallow,
+# and one without a depth would pull a whole history into a job that reads one file. The
+# checkout's HEAD, refs and files are left as they were, and this repository is public, so the
+# job's checkout needs no credential for the fetch. Its test is
 # .github/scripts/postgres-service-settings.test.sh, which a test leg of ci.yaml runs.
 set -euo pipefail
 shopt -s inherit_errexit
@@ -254,20 +259,33 @@ else
   if [ "$sha" = "$head" ]; then
     relation="which is the checked-out commit"
   else
-    # The revision's list is the line its own copy of this file prints with --command. A
-    # checkout lacks the revision when it is shallow, as actions/checkout leaves it, so the one
-    # commit is fetched by its sha first, shallow only into a shallow checkout.
-    if ! git -C "$here" cat-file -e "$sha^{commit}" 2>/dev/null; then
+    # The revision's list is the line its own copy of this file prints with --command. The
+    # checkout holds the revision where its job fetched the history; where it does not, the one
+    # commit is fetched into a scratch repository of the script's own, without its files
+    # (--filter=blob:none), and the `git show` below fetches the one file it reads from the same
+    # URL. The header says why neither the checkout nor a developer's clone is fetched into.
+    #
+    # GIT_NO_LAZY_FETCH holds the question to what the checkout's own object store holds: the
+    # history step's fetch leaves the files out, which makes the checkout a partial clone, where
+    # git fetches any object a read names from the checkout's own origin, so this test would
+    # answer true for every commit that origin holds and fetch that commit, with its history,
+    # into the checkout. A git that does not know the variable ignores it, and the test then
+    # answers through that fetch.
+    scratch=$(mktemp -d)
+    trap 'rm -rf "$scratch"' EXIT
+    from=$here
+    if ! GIT_NO_LAZY_FETCH=1 git -C "$here" cat-file -e "$sha^{commit}" 2>/dev/null; then
       url=${GITHUB_SERVER_URL:-https://github.com}/$repository
-      if ! (cd "$here" && ./fetch-depth-if-shallow.sh --depth=1 --quiet --no-tags --no-write-fetch-head "$url" "$sha"); then
-        echo "::error::$label: git could not fetch the workflow revision $at from $url into the" \
-          "checkout at $here"
+      from=$scratch
+      if ! (git init -q "$scratch" && git -C "$scratch" remote add origin "$url" &&
+        git -C "$scratch" fetch --quiet --depth=1 --no-tags --filter=blob:none origin "$sha"); then
+        echo "::error::$label: git could not fetch the workflow revision $at from $url into a" \
+          "scratch repository of its own"
         exit 1
       fi
     fi
-    copy=$(mktemp)
-    trap 'rm -f "$copy"' EXIT
-    if ! git -C "$here" show "$sha:$self" >"$copy"; then
+    copy=$scratch/copy
+    if ! git -C "$from" show "$sha:$self" >"$copy"; then
       echo "::error::$label: git could not read $self at the workflow revision $at"
       exit 1
     fi

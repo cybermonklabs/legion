@@ -91,14 +91,14 @@ def github_targets():
 
     # Job test-arm64: the pull request payload both pr-title checks read (a stand-in gh), and
     # merge-group-entries.sh, the reader of a merge group's range that find-pr-payload.sh runs, on
-    # its own; that script runs edited-migrations-base.sh, which fetches through
-    # fetch-depth-if-shallow.sh.
+    # its own; that script runs edited-migrations-base.sh, in a checkout the history step
+    # (fetch-main-history.sh) made whole.
     harness_test(
         name = "find_pr_payload_test",
         src = "find-pr-payload.test.sh",
         data = [
             "edited-migrations-base.sh",
-            "fetch-depth-if-shallow.sh",
+            "fetch-main-history.sh",
             "find-pr-payload.sh",
             "gh-read.sh",
             "merge-group-entries.sh",

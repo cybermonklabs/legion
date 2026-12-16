@@ -37,8 +37,9 @@ rig_binaries(
 # The target's wrapper, worker-image.sh, sets both, as that step's job computes them, and fails
 # naming the one it cannot set: LEGION_REVISION, the checkout's HEAD, and LEGION_CONTRACT_ORDER,
 # the contract entries' merge order, which scripts/daemon-contract-order.sh reads from git history
-# (an input no file holds). In a CI leg, .github/scripts/ci-leg.sh points origin/main at the change
-# base and fetches HEAD's whole history before any test runs. The wrapper also sets the two plugin
+# (an input no file holds). In a CI leg, the step "Fetch HEAD's and main's history, without their
+# files" fetches HEAD's whole history and .github/scripts/ci-leg.sh points origin/main at the change
+# base, before any test runs. The wrapper also sets the two plugin
 # versions, PI_LEGION_VERSION and PI_ENVOY_VERSION, each to the value the target inherits from the
 # run, which a person sets only to reproduce a release's build, else to the empty string, as
 # worker-image.yaml's build gets them outside a release, so the build keeps each plugin manifest's

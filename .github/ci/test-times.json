@@ -336,10 +336,6 @@
       "uncached_seconds": 1.7,
       "uncached_runs": ["49384048764"]
     },
-    "//.github/scripts:fetch_depth_if_shallow_test": {
-      "uncached_seconds": 1,
-      "uncached_runs": ["49384048764"]
-    },
     "//.github/scripts:fetch_main_history_test": {
       "uncached_seconds": 1,
       "uncached_runs": ["49384048764"]

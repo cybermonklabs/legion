@@ -122,7 +122,6 @@ def release_targets():
         data = [
             "check-changelog-fragments.py",
             "edited-migrations-base.sh",
-            "fetch-depth-if-shallow.sh",
             "test-lib.sh",
         ],
     )
