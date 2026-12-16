@@ -112,13 +112,10 @@ type commitPayload struct {
 }
 
 // FetchPullRequest fetches one pull request's complete facts: GET
-// /repos/{owner}/{repo}/pulls/{number} for everything but the first commit, then GET
-// /repos/{owner}/{repo}/pulls/{number}/commits?per_page=1 for FirstCommitAt (the first page's
-// first element's commit.author.date, or commit.committer.date when GitHub reports no author for
-// that commit). Mints its own token via client.RepositoryToken(ctx, owner, repo). A merged pull
-// request cannot have zero commits, but an empty or malformed commits answer is reported as an
-// error rather than indexed into, and every GitHub call error is wrapped with which call failed
-// and for which pull request. Both reads wait between their tries on waits (readGitHubPage).
+// /repos/{owner}/{repo}/pulls/{number} for everything but the first commit, then its first commit
+// (fetchedPullRequest). Mints its own token via client.RepositoryToken(ctx, owner, repo). Every
+// GitHub call error is wrapped with which call failed and for which pull request. Both reads wait
+// between their tries on waits (readGitHubPage).
 func FetchPullRequest(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, number int) (FetchedPullRequest, error) {
 	token, err := client.RepositoryToken(ctx, owner, repo)
 	if err != nil {
@@ -128,6 +125,16 @@ func FetchPullRequest(ctx context.Context, waits pageClock, client *githubapp.Cl
 	if err != nil {
 		return FetchedPullRequest{}, err
 	}
+	return fetchedPullRequest(ctx, waits, client, token, owner, repo, number, payload)
+}
+
+// fetchedPullRequest is FetchPullRequest's answer for payload, GitHub's answer to a read of the
+// pull request made with token: it reads GET /repos/{owner}/{repo}/pulls/{number}/commits?per_page=1
+// for FirstCommitAt (the first page's first element's commit.author.date, or
+// commit.committer.date when GitHub reports no author for that commit). A merged pull request
+// cannot have zero commits, but an empty or malformed commits answer is reported as an error
+// rather than indexed into. Its read waits between its tries on waits (readGitHubPage).
+func fetchedPullRequest(ctx context.Context, waits pageClock, client *githubapp.Client, token, owner, repo string, number int, payload pullRequestPayload) (FetchedPullRequest, error) {
 	commitsPath := fmt.Sprintf("/repos/%s/%s/pulls/%d/commits?per_page=1", url.PathEscape(owner), url.PathEscape(repo), number)
 	commitsBody, commitsStatus, commitsHeader, err := readGitHubPage(ctx, waits, client, token, commitsPath)
 	if err != nil {

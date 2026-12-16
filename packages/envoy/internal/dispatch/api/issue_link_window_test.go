@@ -105,7 +105,7 @@ func TestAnIssueLinkReadsItsPullRequestOnceAndMovesTheMergeWindow(t *testing.T) 
 	}
 	hub := &pglisten.Hub{Owner: "issue-link-window-test", Dial: h.Store.Pool.Listener}
 	wake := hub.Wake(delivery.MergeWindowRefreshChannel)
-	reconcile := delivery.NewWindowReconcile(h.Store.Pool, h.GitHubClient(), h.CI, []string{mergewindowtest.Repo}, nil)
+	reconcile := delivery.NewWindowReconcile(h.Store.Pool, h.GitHubClient(), []string{mergewindowtest.Repo}, nil)
 	listenerDone, runnerDone := make(chan struct{}), make(chan struct{})
 	go func() { defer close(listenerDone); hub.Run(ctx) }()
 	go func() { defer close(runnerDone); reconcile.Run(ctx, lease, wake) }()

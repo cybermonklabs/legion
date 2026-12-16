@@ -84,7 +84,14 @@ import (
 //   - webhook_intake: delivery/intake.go, github_prs.go, github_runs.go and github_pages.go, from
 //     the GitHub intake and the job intake; and delivery/ci_results.go, from the GitHub intake's
 //     read of a completed CI-results run (readCIResultsRun), whose row reads a push run as far as
-//     its caller's file (CIResults.readCaller's RepositoryToken and File).
+//     its caller's file (CIResults.readCaller's RepositoryToken and File). The github_intake row's
+//     pull request is stored merged already, so its envelope asks no merge read.
+//   - merge_read: delivery/pull_request_heads.go (recordMergeRead, through readPullRequest), from
+//     the GitHub intake's read of a pull request a merged envelope names whose row is not merged.
+//   - checks_read: delivery/window_checks.go (readWindowChecks), from the GitHub intake's read of
+//     the checks of the head a checks settlement of a merge window repository names
+//     (recordWindowChecks), and from the merge window reconcile's read of a head's checks
+//     (WindowReconcile.readChecks), which the merge_window rows reach no head for.
 //   - architecture_import: architecture/importer.go and flight.go, from the leased pass and the
 //     import a push starts.
 //   - delivery_reconcile: delivery/reconcile.go, the delivery reads it shares with the intakes,
@@ -141,6 +148,8 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		values ('ARCH', 'acme/arch', 'main', 1, '{"kind":"session","id":"test"}');
 		insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at)
 		values ('acme/window', 5, 'alice', 1, 'APPROVED', 'sha5', now());
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, merged_at, event_at, checked_at)
+		values ('acme/deploy', 77, '`+fmt.Sprintf("%040d", 77)+`', 'a-branch', 'main', 'merged', now(), now(), now());
 	`); err != nil {
 		t.Fatalf("seed the projects, the architecture source and the approval: %v", err)
 	}
@@ -242,7 +251,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	intakeCtx, stopIntakeCtx := context.WithCancel(t.Context())
 	stopIntakes, err := delivery.StartIntakes(intakeCtx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, database.Pool, intakeLeasesOf(t, database.Pool), appCtx.GitHub(), broker, nil, appCtx.Architecture(), attributor, nil, nil)
+	}, database.Pool, intakeLeasesOf(t, database.Pool), appCtx.GitHub(), broker, nil, appCtx.Architecture(), attributor, []string{"acme/window"}, nil)
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)
 	}
@@ -316,7 +325,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			return kinds.rowTotal() > 0
 		})
 	}
-	window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), &windowCIRecords{client: natsClient}, []string{"acme/window"}, nil).
+	window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), []string{"acme/window"}, nil).
 		WithHeads(attributor, broker)
 
 	for _, row := range []struct {
@@ -369,6 +378,27 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			testwait.Eventually(t, "the GitHub intake to handle and acknowledge the merged pull request", func() bool {
 				events := consumer(bus.DispatchDeliveryDurable)
 				return events != nil && events.AckFloor.Consumer >= 1 && events.NumAckPending == 0 && kinds.rowTotal() > 0
+			})
+		}},
+		{"github_intake_merge_read", "the GitHub intake's read of a pull request a merged envelope names (delivery.recordMergeRead)", "merge_read", func(t *testing.T) {
+			before := consumer(bus.DispatchDeliveryDurable).AckFloor.Consumer
+			publishGitHubEvent(t, natsClient, contracts.GithubResourceSubject("acme", "deploy", "pr", "78"), map[string]string{
+				"kind": "pr", "action": "closed", "merged": "true", "repo": "acme/deploy", "number": "78", "author": "octocat",
+				"head_repo": "stranger/deploy", "head_ref": "a-branch", "head_sha": fmt.Sprintf("%040d", 78),
+			})
+			testwait.Eventually(t, "the GitHub intake to handle and acknowledge the merged pull request", func() bool {
+				events := consumer(bus.DispatchDeliveryDurable)
+				return events != nil && events.AckFloor.Consumer > before && events.NumAckPending == 0 && kinds.rowTotal() > 0
+			})
+		}},
+		{"github_intake_checks_read", "the GitHub intake's read of a settled head's checks (delivery.recordWindowChecks)", "checks_read", func(t *testing.T) {
+			before := consumer(bus.DispatchDeliveryDurable).AckFloor.Consumer
+			publishGitHubEvent(t, natsClient, contracts.GithubSubject("acme", "window", "pr.5.checks"), map[string]string{
+				"kind": "checks", "repo": "acme/window", "number": "5", "sha": "sha5",
+			})
+			testwait.Eventually(t, "the GitHub intake to handle and acknowledge the settlement", func() bool {
+				events := consumer(bus.DispatchDeliveryDurable)
+				return events != nil && events.AckFloor.Consumer > before && events.NumAckPending == 0 && kinds.rowTotal() > 0
 			})
 		}},
 		{"github_intake_ci_results", "the GitHub intake's read of a completed CI-results run (delivery.CIResults.Read, from readCIResultsRun)", "webhook_intake", func(t *testing.T) {

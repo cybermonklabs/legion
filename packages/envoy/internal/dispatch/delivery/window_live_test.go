@@ -156,7 +156,7 @@ func TestWindowReconcileLive(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(&metrics, nil))
 	run := func(repo string) {
 		t.Helper()
-		r := NewWindowReconcile(pool, fake.newTestClient(), &windowTestCI{present: false}, []string{repo}, logger)
+		r := NewWindowReconcile(pool, fake.newTestClient(), []string{repo}, logger)
 		// The pass runs on the production clock, with its waits, against real GitHub: its own
 		// deadline (windowPassTimeout) ends a pass still reading past its 4 minutes with that
 		// deadline's error, which fails the row. The time read here is the row's own verdict on

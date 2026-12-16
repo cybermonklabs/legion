@@ -34,6 +34,8 @@ The three share one module, which pins their dependency versions, and one image;
 - Dispatch reads the result of a check carrying `ci_check` from CI, and refuses an agent's (`CHECK_PROVED_BY_CI`).
   Dispatch records GitHub's commit statuses, which the listener drops since they name no pull request; a commit status and a check run of the same name stay separate entries, so one cannot retire the other.
 
+- A GitHub event on the bus is a hint: any session that reaches the notification stream can get a message stored there, so Dispatch stores a pull request's merge and the merge window's check results only from GitHub's answer to its own read, and a read that fails leaves the fact unread for the next read, never taken from the message.
+
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
 
 - An ask waits on its explicit recipient, else its issue's assignee, else the project's default assignee, until someone hands it to another person.

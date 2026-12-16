@@ -203,9 +203,9 @@ func requireApprovalCheck(t *testing.T, step string, r *WindowReconcile, number 
 }
 
 // recordApprovalSettlement records the settlement of acme/widgets#number at head, as the intake
-// records one with windowTestApprovalCheck configured (Intake.route): ci-ok and CodeQL passed, as
-// windowGreenRecord has them, and run of the approval check's name concluded conclusion, "" for a
-// run still in progress. The CI record keys the run by its name and names no App.
+// records one with windowTestApprovalCheck configured (Intake.route), where GitHub's answer for the
+// head is the settlement's (settledGitHub): ci-ok and CodeQL passed, as windowGreenRecord has them,
+// and run of the approval check's name concluded conclusion, "" for a run still in progress.
 func recordApprovalSettlement(t *testing.T, ctx context.Context, pool *store.Pool, number int, head string, run uint64, conclusion string) {
 	t.Helper()
 	s := cistore.SummaryOf(windowGreenRecord)
@@ -219,7 +219,7 @@ func recordApprovalSettlement(t *testing.T, ctx context.Context, pool *store.Poo
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := recordWindowFields(ctx, pool, []string{"acme/widgets"}, windowTestApprovalCheck, flatPayload(fields), fields); err != nil {
+	if _, err := recordWindowFields(ctx, pool, settledGitHub(t, s), []string{"acme/widgets"}, windowTestApprovalCheck, flatPayload(fields)); err != nil {
 		t.Fatalf("record the settlement %s: %v", raw, err)
 	}
 }
@@ -302,14 +302,14 @@ func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 
 	t.Run("the selection", func(t *testing.T) {
 		t.Parallel()
-		if got := NewWindowReconcile(nil, nil, nil, []string{"acme/widgets"}, nil).selection; got != windowPullSelection {
+		if got := NewWindowReconcile(nil, nil, []string{"acme/widgets"}, nil).selection; got != windowPullSelection {
 			t.Errorf("the selection with no approval check = %s, want windowPullSelection", got)
 		}
-		if got := NewWindowReconcile(nil, nil, nil, []string{"acme/widgets"}, nil).WithApprovalCheck(mergewindow.ApprovalCheck{}).selection; got != windowPullSelection {
+		if got := NewWindowReconcile(nil, nil, []string{"acme/widgets"}, nil).WithApprovalCheck(mergewindow.ApprovalCheck{}).selection; got != windowPullSelection {
 			t.Errorf("the selection with an empty approval check = %s, want windowPullSelection", got)
 		}
 		odd := mergewindow.ApprovalCheck{Name: `legion "approval" \ check`, AppID: 4242}
-		selection := NewWindowReconcile(nil, nil, nil, []string{"acme/widgets"}, nil).WithApprovalCheck(odd).selection
+		selection := NewWindowReconcile(nil, nil, []string{"acme/widgets"}, nil).WithApprovalCheck(odd).selection
 		if runs := windowTestQueryFilter(selection, "checkRuns("); !runs.named || runs.name != odd.Name {
 			t.Errorf("the runs' filter of the selection with %q names %q, want that name as a GraphQL string: %s", odd.Name, runs.name, selection)
 		}
@@ -474,7 +474,7 @@ func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 			checks[check.Name] = cistore.Check{Name: check.Name, CheckRunID: 701, Status: status, Conclusion: conclusion}
 			return cistore.State{Generation: generation, Checks: checks}
 		}
-		ci := r.ci.(*windowTestCI)
+		ci := fake.ci.(*windowTestCI)
 		ci.set(record(2, ""), true, nil)
 		fake.mu.Lock()
 		fake.pulls = []map[string]any{answer(approvalCheckRun(701, ""))}
@@ -719,7 +719,7 @@ func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 		if err := json.Unmarshal(raw, &fields); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := recordWindowFields(ctx, r.pool, []string{"acme/widgets"}, check, flatPayload(fields), fields); err != nil {
+		if _, err := recordWindowFields(ctx, r.pool, settledGitHub(t, s), []string{"acme/widgets"}, check, flatPayload(fields)); err != nil {
 			t.Fatalf("record the settlement %s: %v", raw, err)
 		}
 		snapshot, p := approvalCheckPull(t, r, 8)

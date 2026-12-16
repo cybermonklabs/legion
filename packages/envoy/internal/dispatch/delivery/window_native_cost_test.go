@@ -40,7 +40,7 @@ func TestNativeCostWindowRetainsPriceBeforePacing(t *testing.T) {
 				}
 				_, _ = fmt.Fprintf(w, `{"data":{"rateLimit":{"cost":%d}},"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]}`, price)
 			})
-			r := NewWindowReconcile(pool, fake.newHoldingClient(githubapp.WithRateCounter(counter), githubapp.WithLimits(ratelimit.New(pool))), &windowTestCI{}, []string{"acme/widgets"}, nil)
+			r := NewWindowReconcile(pool, fake.newHoldingClient(githubapp.WithRateCounter(counter), githubapp.WithLimits(ratelimit.New(pool))), []string{"acme/widgets"}, nil)
 			r.clock = clock
 			ctx, cancel := clock.WithTimeout(githubrate.WithCaller(ctx, "merge_window"), windowPassTimeout)
 			defer cancel()

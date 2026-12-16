@@ -140,13 +140,12 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 	}, nil
 }
 
-// windowCIRecords is a read of the listener's CI record bucket (delivery.CIRecords), bound as
+// ciRecordReader is a read of the listener's CI record bucket (delivery.CIRecords), bound as
 // ciReconciler's writer is: through the client's own connection and JetStream context, so a read
 // after a reconnect binds the connection the client now holds. It binds once per connection rather
 // than once per read, with opts (cistore.OpenReader). A bus that is down answers an error, which
-// the merge window reads as the head's checks unread and the check states settler as a failed
-// read, and does not stop the boot.
-type windowCIRecords struct {
+// the check states settler reads as a failed read, and does not stop the boot.
+type ciRecordReader struct {
 	client *bus.Client
 	opts   []cistore.ReaderOption
 	mu     sync.Mutex
@@ -154,22 +153,15 @@ type windowCIRecords struct {
 	reader *cistore.Reader
 }
 
-// newCIRecords is a reader of the CI record bucket over client, opened with opts.
-func newCIRecords(client *bus.Client, opts ...cistore.ReaderOption) *windowCIRecords {
-	return &windowCIRecords{client: client, opts: opts}
+// settlerCIRecords is the check states settler's reader of the CI record bucket over client
+// (api.Deps.CIRecords): it reads every key of the head under any case of the repository's name
+// (cistore.WithSettlerLookup), since the listener keys a record by the name as each webhook spells
+// it. The merge window reads no record: it reads a head's checks from GitHub.
+func settlerCIRecords(client *bus.Client) *ciRecordReader {
+	return &ciRecordReader{client: client, opts: []cistore.ReaderOption{cistore.WithSettlerLookup()}}
 }
 
-// ciRecordReaders is the process's two readers of the listener's CI record bucket over client,
-// one each, so neither's lookup reaches the other. window is the merge window reconcile's
-// (delivery.NewWindowReconcile): it reads the one key a head's identity builds, as it always has.
-// settler is the check states settler's (api.Deps.CIRecords): it reads every key of the head under
-// any case of the repository's name (cistore.WithSettlerLookup), since the listener keys a record
-// by the name as each webhook spells it.
-func ciRecordReaders(client *bus.Client) (window, settler *windowCIRecords) {
-	return newCIRecords(client), newCIRecords(client, cistore.WithSettlerLookup())
-}
-
-func (r *windowCIRecords) Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
+func (r *ciRecordReader) Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
 	reader, err := r.bind()
 	if err != nil {
 		return cistore.State{}, false, err
@@ -178,7 +170,7 @@ func (r *windowCIRecords) Head(ctx context.Context, owner, repo, number, sha str
 }
 
 // bind is the reader of the client's current connection.
-func (r *windowCIRecords) bind() (*cistore.Reader, error) {
+func (r *ciRecordReader) bind() (*cistore.Reader, error) {
 	if !r.client.Connected() {
 		return nil, errors.New("NATS is not connected, so the CI record reader cannot be bound yet")
 	}

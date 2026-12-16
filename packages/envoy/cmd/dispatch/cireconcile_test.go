@@ -9,21 +9,19 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// The process reads the listener's CI record bucket through two readers that main wires over its
-// one publisher client (ciRecordReaders): the merge window reconcile's, which reads the one key a
-// head's identity builds as it always has, and the check states settler's (api.Deps.CIRecords),
-// which reads a head under every case spelling of its repository's name. Each row writes one
-// record, as the listener's webhook route writes it, under a name that differs from the one the
-// head is asked under, and reads it through both readers over a client built as main builds its
-// publisher, on a NATS of its own: the settler's reader answers the record, and the merge window's
-// answers no record, with no error. A process that wired one reader for both fails a row here.
-func TestWiredCIRecordReadersSeparateTheSettlersLookupFromMergeWindow(t *testing.T) {
+// The check states settler reads the listener's CI record bucket through a reader main wires over
+// its one publisher client (settlerCIRecords), which reads a head under every case spelling of its
+// repository's name. Each row writes one record, as the listener's webhook route writes it, under a
+// name that differs from the one the head is asked under, and reads it through the reader over a
+// client built as main builds its publisher, on a NATS of its own: the reader answers the record.
+// A reader that read the one key the asked name builds fails a row here.
+func TestTheSettlersCIRecordReaderFindsEverySpellingOfTheRepository(t *testing.T) {
 	t.Parallel()
 	_, natsURL := testnats.Start(t)
 	listener := makeCIStateBucket(t, natsURL)
 	t.Cleanup(listener.StopWatch)
 	client := connectDispatchPublisher(t, natsURL, natsURL)
-	window, settler := ciRecordReaders(client)
+	settler := settlerCIRecords(client)
 	for _, row := range []struct {
 		name                    string
 		storedOwner, storedRepo string
@@ -49,10 +47,6 @@ func TestWiredCIRecordReadersSeparateTheSettlersLookupFromMergeWindow(t *testing
 				t.Fatalf("the settler's reader asked under %s/%s#%s answered held %t, acme-unit %+v (ran %t), error %v; "+
 					"want the success recorded under %s/%s", row.askedOwner, row.askedRepo, row.number, held, check, ran, err,
 					row.storedOwner, row.storedRepo)
-			}
-			if _, held, err := window.Head(testnats.Context(t), row.askedOwner, row.askedRepo, row.number, sha); held || err != nil {
-				t.Fatalf("the merge window's reader asked under %s/%s#%s answered held %t, error %v; want no record, as it "+
-					"reads the one key that name builds", row.askedOwner, row.askedRepo, row.number, held, err)
 			}
 		})
 	}

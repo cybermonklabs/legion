@@ -1724,38 +1724,62 @@ func (s *Store) recordStatus(ctx context.Context, observation contracts.StatusOb
 		return false, fmt.Errorf("cistore: commit status %q in state %q not recorded: the record keeps a status in success, failure or error alone",
 			observation.Context, observation.State)
 	}
-	name := observation.Context
-	return s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, name, s.marked(byRead, func(st *State) bool {
-		next := Status{
-			Context:     name,
-			State:       observation.State,
-			CreatedAt:   observation.CreatedAt,
-			URL:         observation.URL,
-			Description: observation.Description,
-		}
-		current, held := st.Statuses[name]
-		if held {
-			if !statusMayReplace(observation.CreatedAt, current.CreatedAt) {
-				return false
-			}
-			next.ObservedAt = current.ObservedAt
-			if current == next {
-				return false
-			}
-		}
-		now := s.clock.Now().UnixMilli()
-		next.ObservedAt = now
-		if st.Statuses == nil {
-			st.Statuses = map[string]Status{}
-		}
-		st.Statuses[name] = next
-		if !held || current.State != next.State {
-			rearm(st)
-			st.SettledHash = ""
-			st.LastEventAt = now
-		}
-		return true
+	return s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, observation.Context, s.marked(byRead, func(st *State) bool {
+		return s.applyStatus(st, observation)
 	}))
+}
+
+// applyStatus folds one terminal commit status into st by recordStatus's rules and reports
+// whether that changed it.
+func (s *Store) applyStatus(st *State, observation contracts.StatusObservation) bool {
+	name := observation.Context
+	next := Status{
+		Context:     name,
+		State:       observation.State,
+		CreatedAt:   observation.CreatedAt,
+		URL:         observation.URL,
+		Description: observation.Description,
+	}
+	current, held := st.Statuses[name]
+	if held {
+		if !statusMayReplace(observation.CreatedAt, current.CreatedAt) {
+			return false
+		}
+		next.ObservedAt = current.ObservedAt
+		if current == next {
+			return false
+		}
+	}
+	now := s.clock.Now().UnixMilli()
+	next.ObservedAt = now
+	if st.Statuses == nil {
+		st.Statuses = map[string]Status{}
+	}
+	st.Statuses[name] = next
+	if !held || current.State != next.State {
+		rearm(st)
+		st.SettledHash = ""
+		st.LastEventAt = now
+	}
+	return true
+}
+
+// ReadOf is the record that one read of a head from GitHub makes on its own: the check runs and
+// terminal commit statuses the read listed, folded into an empty record by the rules a record
+// folds them by (applyCheckRun, applyStatus). A reader that takes GitHub's answer for a head
+// rather than the listener's record then names and groups the head's checks as SummaryOf names
+// and groups a record's. It marks no run as the merge window's own, as no Writer does, and a
+// record that never settled has Generation 0.
+func ReadOf(owner, repo, number, sha string, runs []contracts.CIObservation, statuses []contracts.StatusObservation) State {
+	st := State{Owner: owner, Repo: repo, Number: number, SHA: sha}
+	fold := &Store{clock: clock.Real()}
+	for _, run := range runs {
+		fold.applyCheckRun(&st, run)
+	}
+	for _, status := range statuses {
+		fold.applyStatus(&st, status)
+	}
+	return st
 }
 
 // statusMayReplace reports whether a commit status created at incomingAt may replace the kept

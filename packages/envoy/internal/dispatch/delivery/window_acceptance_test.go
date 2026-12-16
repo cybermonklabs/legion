@@ -97,14 +97,16 @@ func TestAReviewWithNoAuthorIsNoOpinion(t *testing.T) {
 	}
 }
 
-// A settlement's running and queued checks are no failed checks, nor passed ones: they still run,
-// so a pull request that requires one is not ready until it passes.
-func TestASettlementsRunningChecksAreNoFailedChecks(t *testing.T) {
+// A head's running and queued checks are no failed checks, nor passed ones: they still run, so a
+// pull request that requires one is not ready until it passes.
+func TestAHeadsRunningChecksAreNoFailedChecks(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedApprovedSeven(t, ctx, pool, "h1")
-	if _, err := RecordWindowEnvelope(ctx, pool, []string{"acme/widgets"},
-		`{"kind":"checks","repo":"acme/widgets","number":"7","sha":"h1","check_runs":[{"name":"ci-ok","id":1},{"name":"lint","id":3,"conclusion":"failure"},{"name":"pr-title","id":2}],"failed":{"count":1,"checks":["lint"]},"running":{"count":1,"checks":["ci-ok"]},"queued":{"count":1,"checks":["pr-title"]}}`); err != nil {
+	queued := githubCheckRun(2, "pr-title", "h1", "")
+	queued["status"] = "queued"
+	github, _ := checkRunsGitHub(t, "h1", 0, githubCheckRun(1, "ci-ok", "h1", ""), githubCheckRun(3, "lint", "h1", "failure"), queued)
+	if err := deliverSettlement(t, ctx, pool, github, windowSettlement("h1", 1, nil)); err != nil {
 		t.Fatal(err)
 	}
 	p := windowCurrentChecks(t, ctx, pool)

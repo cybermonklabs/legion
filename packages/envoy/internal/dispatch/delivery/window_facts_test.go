@@ -304,34 +304,31 @@ func TestAPullRequestEventIsFencedByTheRowItLocks(t *testing.T) {
 	}
 }
 
-// Only a settlement at the row's head clears its checks from unread: a late settlement of an
+// Only an observation of the row's head clears its checks from unread: a late observation of an
 // older head says nothing of the head's own checks, which stay unread until their own record or
-// settlement comes.
-func TestALateSettlementLeavesTheHeadsChecksUnread(t *testing.T) {
+// read comes.
+func TestALateObservationLeavesTheHeadsChecksUnread(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedApprovedSeven(t, ctx, pool, "h2")
-	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "checks", "number": "7", "sha": "h1", "failed": map[string]any{"checks": []string{"ci-ok"}}})
+	recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 1, []windowSettledRun{{"ci-ok", 100, "failure"}}))
 	if got, want := windowCurrentChecks(t, ctx, pool), "checks= failed=[] passed=[] running=[] unread=true"; got != want {
-		t.Fatalf("after a late settlement of h1, #7 reads %s, want %s", got, want)
+		t.Fatalf("after a late observation of h1, #7 reads %s, want %s", got, want)
 	}
-	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "checks", "number": "7", "sha": "h2"})
+	recordWindowSettlement(t, ctx, pool, windowSettlement("h2", 1, nil))
 	if got, want := windowCurrentChecks(t, ctx, pool), "checks=h2 failed=[] passed=[] running=[] unread=false"; got != want {
-		t.Fatalf("after the settlement of h2, #7 reads %s, want %s", got, want)
+		t.Fatalf("after the observation of h2, #7 reads %s, want %s", got, want)
 	}
 }
 
-// recordWindowSettlement records a checks settlement of #7 of acme/widgets, as the listener
-// publishes one (cistore.Summary), failing the test on an error.
+// recordWindowSettlement records an observation of #7 of acme/widgets in the settlement shape the
+// listener renders its record in (cistore.Summary), ordered by its generation alone: a read that
+// began before every write (windowChecksRead{}), failing the test on an error.
 func recordWindowSettlement(t *testing.T, ctx context.Context, pool *store.Pool, s cistore.Summary) {
 	t.Helper()
 	s.Kind, s.Repo, s.Number = "checks", "acme/widgets", "7"
-	raw, err := json.Marshal(s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := RecordWindowEnvelope(ctx, pool, []string{"acme/widgets"}, string(raw)); err != nil {
-		t.Fatalf("record the settlement %s: %v", raw, err)
+	if _, err := recordWindowObservation(ctx, pool, "acme/widgets", 7, s.SHA, s, windowChecksRead{}, nil); err != nil {
+		t.Fatalf("record the observation %+v: %v", s, err)
 	}
 }
 

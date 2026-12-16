@@ -149,7 +149,7 @@ func TestMergeBotBootBarrierIsScopedToEnabledModes(t *testing.T) {
 			}
 			transport := newMergeableBootTransport(t)
 			client := h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: transport}))
-			reconcile := delivery.NewWindowReconcile(database.Pool, client, h.CI, repos, nil).WithMergeableReadSince(since, processes.LiveWindow)
+			reconcile := delivery.NewWindowReconcile(database.Pool, client, repos, nil).WithMergeableReadSince(since, processes.LiveWindow)
 			if err := reconcile.Refresh(t.Context()); err != nil {
 				t.Fatal(err)
 			}

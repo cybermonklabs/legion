@@ -1443,7 +1443,8 @@ func (h heldInstallation) Strike(context.Context, string, time.Duration) (rateli
 // publishes a merged pull request for the GitHub intake to fetch and a job event for a tracked
 // deploy run for the job intake to list jobs. The reading at
 // start counts no call of the intakes, and the reading before the reset counts every one of their
-// reads as webhook_intake, the settings save's as api's one call and the proxy's read as proxy's
+// reads as webhook_intake or, the GitHub intake's read of the merged pull request the envelope
+// names, as merge_read, the settings save's as api's one call and the proxy's read as proxy's
 // one, the reading's own among the rest, and no call as other. The webhook redelivery sweep reads
 // with the App's JWT alone, which no installation pays for, so it is in neither own count: its
 // calls count under the App (app_jwt_own). Each caller's own kind, one row a caller, is
@@ -1575,8 +1576,11 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 			t.Errorf("the reading counts no call of %s: %v", kind, own)
 		}
 	}
-	if own[intakeKind] < float64(intakeReads) {
-		t.Errorf("the reading counts %v calls of the intakes, want at least their %d reads of the pull request and the run's jobs: %v", own[intakeKind], intakeReads, own)
+	if own[mergeReadKind] == 0 {
+		t.Errorf("the reading counts no merge read of the merged pull request: %v", own)
+	}
+	if own[intakeKind]+own[mergeReadKind] < float64(intakeReads) {
+		t.Errorf("the reading counts %v calls of the intakes and %v merge reads, want at least their %d reads of the pull request and the run's jobs: %v", own[intakeKind], own[mergeReadKind], intakeReads, own)
 	}
 	if own["api"] != 1 || own["proxy"] != 1 {
 		t.Errorf("the reading counts %v calls of the API and %v of the GitHub proxy, want the settings save's one and the proxy's one: %v", own["api"], own["proxy"], own)
@@ -1590,8 +1594,12 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 }
 
 // intakeKind is the caller kind both delivery intakes tag their calls with (delivery's
-// intakeCaller), which the binary test reads its counts under.
-const intakeKind = "webhook_intake"
+// intakeCaller), and mergeReadKind the GitHub intake's read of a pull request a merged envelope
+// names (delivery's mergeReadCaller), which the binary test reads its counts under.
+const (
+	intakeKind    = "webhook_intake"
+	mergeReadKind = "merge_read"
+)
 
 // The intakes' reads the binary test's GitHub counts: the GitHub intake's of the merged pull
 // request, its commits among them, and the job intake's of the deploy run's jobs.

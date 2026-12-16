@@ -227,7 +227,7 @@ func TestAReapprovalNoWritersOnlyReadReturnedLeavesItsHeadNotJudged(t *testing.T
 	// refresh is the writers-only refresh a review event wakes (WindowReconcile.Refresh).
 	refresh := func(when string) {
 		t.Helper()
-		if err := delivery.NewWindowReconcile(h.Store.Pool, h.GitHubClient(), h.CI, []string{mergewindowtest.Repo}, nil).Refresh(t.Context()); err != nil {
+		if err := delivery.NewWindowReconcile(h.Store.Pool, h.GitHubClient(), []string{mergewindowtest.Repo}, nil).Refresh(t.Context()); err != nil {
 			t.Fatalf("%s: the writers-only refresh: %v", when, err)
 		}
 	}

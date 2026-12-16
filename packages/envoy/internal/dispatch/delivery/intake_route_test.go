@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -500,14 +502,15 @@ func TestIntakeRoutesByTheSettingsInForceWhenAnEnvelopeArrives(t *testing.T) {
 	}
 }
 
-// The merge window's facts as the intake records them (RecordWindowEnvelope), one envelope after
+// The merge window's facts as the intake records them (recordWindowFields), one envelope after
 // another, the rows exactly after each: a review approved at h1, which counts for nothing until a
-// writers-only read answers it, so its row is no writer's; a settlement at h1 that failed ci-ok,
-// cancelled a run and failed a status; the queue's enqueue and dequeue, each of which takes the
-// next queue request and asserts no membership; a push to h2 that read the pull request's stack,
-// a queue move too, since a queue read is still due; that head's settlement; a merge group asked
-// checks of and then destroyed, whose row stays, marked destroyed. A late settlement of h1 does
-// not replace h2's checks, and an envelope of a repository outside the setting writes nothing.
+// writers-only read answers it, so its row is no writer's; a settlement at h1, whose read of GitHub
+// finds ci-ok failed, a run cancelled and a status failed; the queue's enqueue and dequeue, each
+// of which takes the next queue request and asserts no membership; a push to h2 that read the pull
+// request's stack, a queue move too, since a queue read is still due; that head's settlement; a
+// merge group asked checks of and then destroyed, whose row stays, marked destroyed. A late
+// settlement of h1 does not replace h2's checks, and an envelope of a repository outside the
+// setting writes nothing.
 // Negative control: a queue move that takes no request leaves request=<nil> after the enqueue,
 // and one that takes no new request after a dequeue leaves request=1.
 func TestTheIntakeRecordsWindowFacts(t *testing.T) {
@@ -516,37 +519,44 @@ func TestTheIntakeRecordsWindowFacts(t *testing.T) {
 	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{Repo: "acme/widgets", Number: 7, HeadSHA: "h1", HeadRef: "feature", BaseRef: "main", State: "open"}); err != nil {
 		t.Fatalf("seed the head row of #7: %v", err)
 	}
+	first, _ := checksGitHub(t, map[string]headChecks{
+		"h1": {runs: []map[string]any{githubCheckRun(1, "ci-ok", "h1", "failure"), githubCheckRun(2, "lint", "h1", "cancelled")},
+			statuses: []map[string]any{{"context": "legacy", "state": "error", "created_at": "2026-01-01T00:00:00Z"}, {"context": "fine", "state": "success", "created_at": "2026-01-01T00:00:00Z"}}},
+		"h2": {},
+	})
+	late, _ := checkRunsGitHub(t, "h1", 0, githubCheckRun(5, "older-head-check", "h1", "failure"))
 	steps := []struct {
 		name    string
 		payload map[string]any
+		github  *githubapp.Client
 		want    string
 	}{
 		{"a review approved at h1",
-			map[string]any{"kind": "review", "action": "submitted", "author": "alice", "review_id": "12", "state": "approved", "commit_id": "h1", "head_sha": "h1", "submitted_at": "2026-01-01T00:00:00Z"},
+			map[string]any{"kind": "review", "action": "submitted", "author": "alice", "review_id": "12", "state": "approved", "commit_id": "h1", "head_sha": "h1", "submitted_at": "2026-01-01T00:00:00Z"}, nil,
 			"facts head=h1 draft=<nil> queued=false request=<nil> failed=[] checks= stack=/:<nil>/<nil> unread=[state]\nreview alice 12 APPROVED h1"},
 		{"a settlement at h1",
-			map[string]any{"kind": "checks", "sha": "h1", "failed": map[string]any{"checks": []string{"ci-ok"}}, "cancelled": map[string]any{"checks": []string{"lint"}}, "statuses": []any{map[string]any{"context": "legacy", "state": "error"}, map[string]any{"context": "fine", "state": "success"}}},
+			map[string]any{"kind": "checks", "sha": "h1"}, first,
 			"facts head=h1 draft=<nil> queued=false request=<nil> failed=[ci-ok legacy lint] checks=h1 stack=/:<nil>/<nil> unread=[state]\nreview alice 12 APPROVED h1"},
 		{"an enqueue",
-			map[string]any{"kind": "pr", "action": "enqueued", "head_sha": "h1", "base_ref": "main", "draft": "false"},
+			map[string]any{"kind": "pr", "action": "enqueued", "head_sha": "h1", "base_ref": "main", "draft": "false"}, nil,
 			"facts head=h1 draft=false queued=false request=1 failed=[ci-ok legacy lint] checks=h1 stack=/:<nil>/<nil> unread=[]\nreview alice 12 APPROVED h1"},
 		{"a dequeue",
-			map[string]any{"kind": "pr", "action": "dequeued", "head_sha": "h1", "base_ref": "main", "draft": "false"},
+			map[string]any{"kind": "pr", "action": "dequeued", "head_sha": "h1", "base_ref": "main", "draft": "false"}, nil,
 			"facts head=h1 draft=false queued=false request=2 failed=[ci-ok legacy lint] checks=h1 stack=/:<nil>/<nil> unread=[]\nreview alice 12 APPROVED h1"},
 		{"a push to h2 that read the stack",
-			map[string]any{"kind": "pr", "action": "synchronize", "head_sha": "h2", "base_ref": "feature-base", "draft": "false", "stack_read": "true", "stack_number": "3", "stack_base_ref": "main"},
+			map[string]any{"kind": "pr", "action": "synchronize", "head_sha": "h2", "base_ref": "feature-base", "draft": "false", "stack_read": "true", "stack_number": "3", "stack_base_ref": "main"}, nil,
 			"facts head=h2 draft=false queued=false request=3 failed=[] checks= stack=h2/feature-base:3/main unread=[]\nreview alice 12 APPROVED h1"},
 		{"the settlement of h2",
-			map[string]any{"kind": "checks", "sha": "h2"},
+			map[string]any{"kind": "checks", "sha": "h2"}, first,
 			"facts head=h2 draft=false queued=false request=3 failed=[] checks=h2 stack=h2/feature-base:3/main unread=[]\nreview alice 12 APPROVED h1"},
 		{"a late settlement of h1",
-			map[string]any{"kind": "checks", "sha": "h1", "generation": 2, "failed": map[string]any{"checks": []string{"older-head-check"}}},
+			map[string]any{"kind": "checks", "sha": "h1", "generation": 2}, late,
 			"facts head=h2 draft=false queued=false request=3 failed=[] checks=h2 stack=h2/feature-base:3/main unread=[]\nreview alice 12 APPROVED h1"},
 		{"a merge group asked checks of",
-			map[string]any{"kind": "merge_group", "action": "checks_requested", "head_sha": "group", "head_ref": "gh-readonly-queue/main/pr-7", "base_sha": "base"},
+			map[string]any{"kind": "merge_group", "action": "checks_requested", "head_sha": "group", "head_ref": "gh-readonly-queue/main/pr-7", "base_sha": "base"}, nil,
 			"facts head=h2 draft=false queued=false request=3 failed=[] checks=h2 stack=h2/feature-base:3/main unread=[]\ngroup group gh-readonly-queue/main/pr-7 base\nreview alice 12 APPROVED h1"},
 		{"the merge group destroyed",
-			map[string]any{"kind": "merge_group", "action": "destroyed", "head_sha": "group"},
+			map[string]any{"kind": "merge_group", "action": "destroyed", "head_sha": "group"}, nil,
 			"facts head=h2 draft=false queued=false request=3 failed=[] checks=h2 stack=h2/feature-base:3/main unread=[]\ngroup group gh-readonly-queue/main/pr-7 base destroyed\nreview alice 12 APPROVED h1"},
 	}
 	for _, step := range steps {
@@ -555,7 +565,11 @@ func TestTheIntakeRecordsWindowFacts(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if wrote, err := RecordWindowEnvelope(ctx, pool, []string{"acme/widgets"}, string(payload)); err != nil || !wrote {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(payload, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if wrote, err := recordWindowFields(ctx, pool, step.github, []string{"acme/widgets"}, mergewindow.ApprovalCheck{}, flatPayload(fields)); err != nil || !wrote {
 			t.Fatalf("%s: wrote %t, %v; want a write", step.name, wrote, err)
 		}
 		if got := windowRows(t, ctx, pool); got != step.want {
@@ -572,16 +586,18 @@ func TestTheIntakeRecordsWindowFacts(t *testing.T) {
 }
 
 // The intake hands the merge window a review, a settlement and a merge group of its repositories,
-// and answers each not handled: none is a delivery fact, so none moves the event freshness. With
-// no window repositories it records none of them.
+// and answers each not handled: none is a delivery fact, so none moves the event freshness. The
+// settlement's facts are GitHub's answer for its head. With no window repositories it records
+// none of them.
 func TestTheRouteRecordsWindowFacts(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
+	github, _ := checkRunsGitHub(t, "h1", 0, githubCheckRun(1, "ci-ok", "h1", "failure"))
 	for _, repos := range [][]string{nil, {"acme/widgets"}} {
-		in := &Intake{pool: pool, attributor: NewAttributor(), windowRepos: repos}
+		in := &Intake{pool: pool, github: github, attributor: NewAttributor(), windowRepos: repos}
 		for _, payload := range []string{
 			`{"kind":"review","action":"submitted","repo":"acme/widgets","number":"7","head_sha":"h1","author":"alice","review_id":"12","state":"approved","commit_id":"h1","submitted_at":"2026-01-01T00:00:00Z"}`,
-			`{"kind":"checks","repo":"acme/widgets","number":"7","sha":"h1","failed":{"checks":["ci-ok"]}}`,
+			`{"kind":"checks","repo":"acme/widgets","number":"7","sha":"h1"}`,
 			`{"kind":"merge_group","action":"checks_requested","repo":"acme/widgets","head_sha":"group","head_ref":"queue","base_sha":"base"}`,
 		} {
 			if handled, err := in.route(ctx, nil, &contracts.Envelope{Payload: payload}); err != nil || handled {

@@ -1,6 +1,7 @@
 package mergewindowtest
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -84,11 +85,13 @@ type PostedCheckRun struct {
 }
 
 // GitHub is the harness's fake GitHub: the App's installation and token mint, the reconcile's
-// queue, open pull request list, direct and rules reads, and the check runs the evaluator posts.
+// queue, open pull request list, direct and rules reads, the check runs the evaluator posts, and
+// a head's whole check-run listing, which answers the harness's CIRecords (ci).
 // It also answers a search of approved open pull requests, for a negative control whose
 // reconcile searches.
 type GitHub struct {
 	t             *testing.T
+	ci            *CIRecords
 	mu            sync.Mutex
 	pulls         map[int]Pull
 	base          string
@@ -542,8 +545,9 @@ func NewHarness(t *testing.T, database *store.Store) *Harness {
 	origin := NewOrigin(t)
 	worker := httptest.NewServer(conflicts.NewHandler(t.TempDir(), origin.URL(), 4))
 	t.Cleanup(worker.Close)
-	gh := &GitHub{t: t, pulls: map[int]Pull{}, base: origin.SHA("main"), checks: "write", nextRun: 1000, runs: map[int64]string{}, requiredChecks: []string{"ci-ok"}}
-	h := &Harness{t: t, Store: database, Origin: origin, GitHub: gh, CI: &CIRecords{states: map[string]cistore.State{}, absent: map[string]bool{}, refused: map[string]bool{}},
+	ci := &CIRecords{states: map[string]cistore.State{}, absent: map[string]bool{}, refused: map[string]bool{}}
+	gh := &GitHub{t: t, ci: ci, pulls: map[int]Pull{}, base: origin.SHA("main"), checks: "write", nextRun: 1000, runs: map[int64]string{}, requiredChecks: []string{"ci-ok"}}
+	h := &Harness{t: t, Store: database, Origin: origin, GitHub: gh, CI: ci,
 		Clock: clocktest.Held(), heads: map[int]*headRow{}}
 	h.client = appClient(t, gh)
 	attributor := delivery.NewAttributor()
@@ -704,7 +708,7 @@ func (h *Harness) queue(n int, queued bool) {
 func (h *Harness) TryQueue(n int, queued bool) error {
 	h.t.Helper()
 	h.MoveUnread(n, queued)
-	return delivery.NewWindowReconcile(h.Store.Pool, h.client, h.CI, []string{Repo}, nil).Refresh(h.t.Context())
+	return delivery.NewWindowReconcile(h.Store.Pool, h.client, []string{Repo}, nil).Refresh(h.t.Context())
 }
 
 // MoveUnread is a move of pull request n into the merge queue (queued) or out of it that no read
@@ -791,25 +795,17 @@ func (h *Harness) Dismiss(n int) {
 	h.Deliver(map[string]any{"kind": "review", "action": "dismissed", "number": strconv.Itoa(n), "author": "alice", "review_id": strconv.Itoa(row.reviewID), "head_sha": row.head})
 }
 
-// Settle delivers the checks settlement of pull request n at head, failed naming its failed
-// checks; every other check of head's record (CIRecords.Failed), ci-ok among them, passed.
+// Settle delivers the checks settlement of pull request n at head as the intake hands one to the
+// window, which reads head's checks from the fake GitHub (delivery.RecordWindowEnvelopeWith): its
+// listing answers head's record (CIRecords.Failed), failed naming its failed checks and every
+// other check, ci-ok among them, passed.
 func (h *Harness) Settle(n int, head string, failed ...string) {
 	h.t.Helper()
 	h.CI.Failed(head, failed...)
-	state, _, _ := h.CI.Head(h.t.Context(), "o", "r", strconv.Itoa(n), head)
-	summary := cistore.SummaryOf(state)
-	// The fake CI record is per head and carries no pull request number; its owner, repository
-	// and SHA (CIRecords.Failed) give the settlement Repo and head.
-	summary.Number = strconv.Itoa(n)
-	raw, err := json.Marshal(summary)
-	if err != nil {
-		h.t.Fatal(err)
+	payload := fmt.Sprintf(`{"kind":"checks","repo":%q,"number":"%d","sha":%q}`, Repo, n, head)
+	if _, err := delivery.RecordWindowEnvelopeWith(h.t.Context(), h.Store.Pool, h.client, []string{Repo}, payload); err != nil {
+		h.t.Fatalf("record the settlement of #%d at %s: %v", n, head, err)
 	}
-	var payload map[string]any
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		h.t.Fatal(err)
-	}
-	h.Deliver(payload)
 }
 
 // PushMain delivers a push of the default branch from before to after, which the fake GitHub's
@@ -851,13 +847,13 @@ func (h *Harness) Commit(parent, message string, files map[string]string) string
 // ends.
 func (h *Harness) TryReconcile() error {
 	h.t.Helper()
-	return delivery.NewWindowReconcile(h.Store.Pool, h.client, h.CI, []string{Repo}, nil).Pass(h.t.Context())
+	return delivery.NewWindowReconcile(h.Store.Pool, h.client, []string{Repo}, nil).Pass(h.t.Context())
 }
 
 // Reconcile runs one pass of the window reconcile of Repo against the fake GitHub and CIRecords.
 func (h *Harness) Reconcile() {
 	h.t.Helper()
-	if err := delivery.NewWindowReconcile(h.Store.Pool, h.client, h.CI, []string{Repo}, nil).Pass(h.t.Context()); err != nil {
+	if err := delivery.NewWindowReconcile(h.Store.Pool, h.client, []string{Repo}, nil).Pass(h.t.Context()); err != nil {
 		h.t.Fatalf("the window reconcile: %v", err)
 	}
 }
@@ -871,7 +867,7 @@ func (h *Harness) Reconcile() {
 // lease; the harness runs no runner, so its events drive it here.
 func (h *Harness) refresh() {
 	h.t.Helper()
-	if err := delivery.NewWindowReconcile(h.Store.Pool, h.client, h.CI, []string{Repo}, nil).Refresh(h.t.Context()); err != nil {
+	if err := delivery.NewWindowReconcile(h.Store.Pool, h.client, []string{Repo}, nil).Refresh(h.t.Context()); err != nil {
 		h.t.Fatalf("refresh the window's reads: %v", err)
 	}
 }
@@ -978,6 +974,23 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		g.encode(w, http.StatusOK, map[string]any{"id": 1, "slug": "merge-window-test"})
+	case r.Method == http.MethodGet && strings.HasSuffix(path, "/check-runs") && strings.Contains(path, "/commits/") && r.URL.Query().Get("check_name") == "":
+		_, suffix, _ := strings.Cut(path, "/commits/")
+		head, _, _ := strings.Cut(suffix, "/")
+		state, present, err := g.ci.Head(r.Context(), "", "", "", head)
+		if err != nil || !present {
+			g.encode(w, http.StatusServiceUnavailable, map[string]any{"message": "the head's checks are not read"})
+			return
+		}
+		runs := []any{}
+		for name, check := range state.Checks {
+			run := map[string]any{"id": uint64(check.CheckRunID), "name": cmp.Or(check.Name, name), "head_sha": head, "status": check.Status}
+			if check.Conclusion != "" {
+				run["conclusion"] = check.Conclusion
+			}
+			runs = append(runs, run)
+		}
+		g.encode(w, http.StatusOK, map[string]any{"total_count": len(runs), "check_runs": runs})
 	case r.Method == http.MethodGet && strings.HasSuffix(path, "/check-runs") && strings.Contains(path, "/commits/"):
 		g.publicationReads++
 		filter := r.URL.Query().Get("filter")

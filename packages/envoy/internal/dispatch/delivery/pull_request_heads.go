@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -140,22 +141,24 @@ func PullRequestHeadState(state string, merged bool) string {
 
 // envelopeHeadState is the state a `pull_request` envelope's head write stores
 // (PullRequestHeadState), and whether the envelope says it: from the pull request's state the
-// listener copied from the webhook (contracts' githubPayload). An envelope with no state is one
-// a listener published before it copied the field, which the stream can still hold, or
-// redeliver, when this build starts. Its merge, and its action where that is opened, reopened
-// or closed, still say the state. Any other action says nothing of it, and the write stores
-// open, as every build before this one did, without stating it: recordPullRequestHead stamps
-// no read for it, which leaves the row unread (UpsertPullRequestHead), so the guess holds only
-// until the reconcile's next pass reads the row.
+// listener copied from the webhook (contracts' githubPayload). It is never merged: any NATS user
+// that reaches the GitHub lane can put an envelope there, so the merge is stored only from GitHub's
+// answer to a read of the pull request (recordPullRequestHead), and an envelope that says merged
+// says closed, the state GitHub gives a merged pull request. An envelope with no state is one a
+// listener published before it copied the field, which the stream can still hold, or redeliver,
+// when this build starts. Its action, where that is opened, reopened or closed, still says the
+// state, and so does its merge. Any other action says nothing of it, and the write stores open, as
+// every build before this one did, without stating it: recordPullRequestHead stamps no read for
+// it, which leaves the row unread (UpsertPullRequestHead), so the guess holds only until the
+// reconcile's next pass reads the row.
 func envelopeHeadState(payload map[string]string) (state string, stated bool) {
-	merged := payload["merged"] == "true"
-	if given := payload["state"]; given != "" || merged {
-		return PullRequestHeadState(given, merged), true
+	if given := payload["state"]; given != "" {
+		return PullRequestHeadState(given, false), true
 	}
-	switch payload["action"] {
-	case "closed":
+	switch {
+	case payload["action"] == "closed", payload["merged"] == "true":
 		return "closed", true
-	case "opened", "reopened":
+	case payload["action"] == "opened", payload["action"] == "reopened":
 		return "open", true
 	}
 	return "open", false
@@ -234,8 +237,9 @@ func markHeadNotStored(err error) error {
 //
 //   - a write that carries no read: an envelope or a read-through that did not read every
 //     attribution source (AttributionComplete above), a refresh whose commit list GitHub failed
-//     to return now (readPullRequestHead), and an envelope that does not say the pull request's
-//     state (envelopeHeadState);
+//     to return now (readPullRequestHead), an envelope that does not say the pull request's
+//     state (envelopeHeadState), and a merged envelope whose read of the pull request failed,
+//     which writes it open (recordMergeRead);
 //   - an event's copy no newer than the row that says open where the row says closed, closed
 //     where it says open, or another head: two copies of one second delivered in the other
 //     order cannot be ordered (headLaidRules);
@@ -1819,9 +1823,10 @@ const PullRequestHeadBatch = 200
 // A merged row is revisited by nothing but this pass: a merged row is written once more at
 // most, by an envelope or a read-through, and a recorded result reads through only for a commit
 // no head Dispatch knows. So a merged row whose last write did not decide its issue stays as that
-// write left it: a merge delivered by a `pull_request` envelope naming no head repository, or
-// carrying a body the listener cut from a pull request whose head is this repository's, is one
-// such row (recordPullRequestHead attributes nothing from either), and so is every pull request
+// write left it: a merge whose read met a rate limit on its commit messages (recordMergeRead), and
+// a later envelope of a merged pull request naming no head repository, or
+// carrying a body the listener cut from a pull request whose head is this repository's, are such
+// rows (recordEnvelopeHead attributes nothing from either), and so is every pull request
 // merged under an older attribution rule. Such a row credited to nobody leaves every
 // `before_merge` result at its head standing at no basis for ever, and one that kept the issue
 // an earlier read credited keeps it for ever, though the pull request was edited to name another
@@ -2589,14 +2594,23 @@ func (a *Attributor) freshPullRequestHead(
 	if err != nil {
 		return FreshHead{}, false, err
 	}
+	head, err := a.storeHeadRead(ctx, pool, broker, read, owedRead)
+	return head, err == nil, err
+}
+
+// storeHeadRead writes the row of read, one read of GitHub, and judges the pull request again
+// from the same read (leaveUnreadIfOvertaken). An owed read keeps the generation of the window's
+// link read it selected; any other write of an open row of a merge window's repository that read
+// fewer sources than decide it owes the window its delayed link read (windowAttributionPending).
+func (a *Attributor) storeHeadRead(ctx context.Context, pool *store.Pool, broker *events.Broker, read headRead, owedRead bool) (FreshHead, error) {
 	head := &read.head
 	head.windowAttributionPending = !owedRead && head.State == "open" && !head.AttributionComplete &&
 		a.servesWindow(head.Repo)
 	if err := upsertHeadKeepingOneRow(ctx, pool, broker, *head); err != nil {
-		return FreshHead{}, false, err
+		return FreshHead{}, err
 	}
 	if err := a.leaveUnreadIfOvertaken(ctx, pool, &read); err != nil {
-		return FreshHead{}, false, err
+		return FreshHead{}, err
 	}
 	return FreshHead{
 		PullRequestHead:      *head,
@@ -2604,7 +2618,7 @@ func (a *Attributor) freshPullRequestHead(
 		Locked:               read.locked,
 		BaseArchived:         read.baseArchived,
 		CommitReadUnanswered: read.commitReadUnanswered,
-	}, true, nil
+	}, nil
 }
 
 // headRead holds the row from one GitHub read and the inputs for the writer's
@@ -2634,37 +2648,64 @@ func (a *Attributor) readPullRequestHead(
 	if err != nil {
 		return headRead{}, true, err
 	}
+	pull, stamp, err := readPullRequest(ctx, waits, client, owner, repo, number)
+	if stamp || err != nil {
+		return headRead{}, stamp, err
+	}
+	attributed, err := a.attributePayload(ctx, waits, pool, client, messages, pull.token, repoFull, pull.payload)
+	if err != nil {
+		return headRead{}, false, err
+	}
+	return headReadOf(repoFull, pull.payload, attributed, now), false, nil
+}
+
+// pullRequestRead is one answer GitHub gave to a read of a pull request, with the installation
+// token it was read with, which a read of what follows from it, such as its commits, reads with.
+type pullRequestRead struct {
+	token   string
+	payload pullRequestPayload
+}
+
+// readPullRequest reads owner/repo's pull request number with the App's installation token,
+// whose page waits between its tries on waits (readGitHubPage). refused means GitHub refused it for
+// good: no installation covers the repository, the token is refused it, or the pull request is
+// gone (RepositoryUnreadable, ErrPullRequestNotFound), which no read made again changes, and it
+// comes with no error. Every other failure is a read to make again, and is its error.
+func readPullRequest(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, number int) (read pullRequestRead, refused bool, err error) {
 	token, err := client.RepositoryToken(ctx, owner, repo)
 	if err != nil {
 		if RepositoryUnreadable(err) {
-			return headRead{}, true, nil
+			return pullRequestRead{}, true, nil
 		}
-		return headRead{}, false, fmt.Errorf("mint installation token for %s PR #%d: %w", repoFull, number, err)
+		return pullRequestRead{}, false, fmt.Errorf("mint installation token for %s/%s PR #%d: %w", owner, repo, number, err)
 	}
 	payload, err := fetchPullRequestPayload(ctx, waits, client, token, owner, repo, number)
 	if err != nil {
 		if errors.Is(err, ErrPullRequestNotFound) || RepositoryUnreadable(err) {
-			return headRead{}, true, nil
+			return pullRequestRead{}, true, nil
 		}
-		return headRead{}, false, err
+		return pullRequestRead{}, false, err
 	}
-	attributed, err := a.attributePayload(ctx, waits, pool, client, messages, token, repoFull, payload)
-	if err != nil {
-		return headRead{}, false, err
-	}
-	// A commit list GitHub failed to return now (commitReadUnanswered: any failure but those it
-	// refuses for good) leaves the read with no read time, as the intake leaves an envelope's row
-	// it could not complete, so freshPullRequestHead writes the row
-	// incomplete and unread: the upsert keeps the stored issue and, with no read time, the stored
-	// attribution_rule, a new row is inserted unread with no issue, and the next pass reads it
-	// again (UpsertPullRequestHead, ListStalePullRequestHeads). An open row of a merge window's
-	// repository owes the window only its delayed link read (windowAttributionPending), and the
-	// recheck applies the same refusal (leaveUnreadIfOvertaken), so it agrees with the write unless
-	// a source above the commit trailers overtook the read. attributeHead noted the failure on the
-	// pass's attempt (githubreads), so the read returns no error. A commit list GitHub refused for
-	// good (commitReadRefusedForGood) is stamped at now. The read hands the same classification to
-	// the close step (FreshHead.CommitReadUnanswered), which waits on an unanswered read and defers
-	// a lasting refusal.
+	return pullRequestRead{token: token, payload: payload}, false, nil
+}
+
+// headReadOf is the head read GitHub's answer payload makes under repoFull, with attributed, the
+// attribution its facts reached, stamped read at now.
+//
+// A commit list GitHub failed to return now (commitReadUnanswered: any failure but those it
+// refuses for good) leaves the read with no read time, as the intake leaves an envelope's row it
+// could not complete, so storeHeadRead writes the row incomplete and unread: the upsert keeps the
+// stored issue and, with no read time, the stored attribution_rule, a new row is inserted unread
+// with no issue, and the next pass reads it again (UpsertPullRequestHead,
+// ListStalePullRequestHeads). An open row of a merge window's repository owes the window only its
+// delayed link read (windowAttributionPending), and the recheck applies the same refusal
+// (leaveUnreadIfOvertaken), so it agrees with the write unless a source above the commit trailers
+// overtook the read. attributeHead noted the failure on the pass's attempt (githubreads), so the
+// read returns no error. A commit list GitHub refused for good (commitReadRefusedForGood) is
+// stamped at now. The read hands the same classification to the close step
+// (FreshHead.CommitReadUnanswered), which waits on an unanswered read and defers a lasting
+// refusal.
+func headReadOf(repoFull string, payload pullRequestPayload, attributed headAttributionResult, now time.Time) headRead {
 	checkedAt := &now
 	if attributed.commitReadUnanswered {
 		checkedAt = nil
@@ -2679,7 +2720,7 @@ func (a *Attributor) readPullRequestHead(
 		baseArchived:         payload.Base.Repo.Archived,
 		commitReadRefused:    attributed.commitReadRefused,
 		commitReadUnanswered: attributed.commitReadUnanswered,
-	}, false, nil
+	}
 }
 
 // ReadPullRequestHead reads exactly what RefreshPullRequestHead reads, but writes nothing.
@@ -2864,11 +2905,128 @@ func mergeLearnedOnBranch(answers HeadAnswers, repoFull, branch, sha string) boo
 	return false
 }
 
+// mergeReadCaller is the caller kind of the read of a pull request that a merged `pull_request`
+// envelope asks for (recordMergeRead), which the rate reading and the GitHub series on /metrics
+// count apart from the intake's own calls (intakeCaller).
+const mergeReadCaller = "merge_read"
+
+// headWrite is what the head write of one envelope read on its way (recordPullRequestHead): the
+// commit messages its attribution paged, nil where it paged none, and the read of the pull request
+// a merged envelope asked for, nil where the envelope asked none.
+type headWrite struct {
+	messages []string
+	merge    *mergeRead
+}
+
+// mergeRead is the outcome of the read of a pull request a merged envelope asked for: GitHub's
+// answer where it answered (pull), and where it did not, why (err).
+type mergeRead struct {
+	pull *pullRequestRead
+	err  error
+}
+
 // recordPullRequestHead writes the head row one `pull_request` envelope reports, whatever its
-// action, author or repository, and answers the commit messages it read, nil when it read none.
-// It runs before the merge-only guard in handlePullRequestEnvelope, so an `opened`,
-// `synchronize`, `reopened` or `edited` event — which the delivery timeline ignores — still
-// moves the head a check result is measured against.
+// action, author or repository, and answers what it read on its way (headWrite). It runs before
+// the merge-only guard in handlePullRequestEnvelope, so an `opened`, `synchronize`, `reopened` or
+// `edited` event — which the delivery timeline ignores — still moves the head a check result is
+// measured against.
+//
+// An envelope is a hint and never a merge: any NATS user that reaches the GitHub lane can put
+// one there. So an envelope that says the pull request merged, of a pull request whose row is not
+// merged, has its row written from GitHub's answer to one read of the pull request
+// (recordMergeRead), and every other envelope writes its own head, title, branches and open or
+// closed state, never a merge (recordEnvelopeHead). A row merged already keeps its merge, which no
+// write takes away (headWriteKeepsMerge), so a later envelope of the same pull request, a label or
+// an edit, asks GitHub nothing.
+//
+// The split this function makes for itself is the one failure it returns bare: a name that is not
+// `owner/repo` is malformed in the envelope, so the next delivery of the same envelope carries the
+// same name and would fail on it again. Every failure of Postgres on the way to the write is
+// marked (markHeadNotStored, ErrHeadNotStored).
+func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]string, number int) (headWrite, error) {
+	repoFull := payload["repo"]
+	owner, repo, err := refs.SplitGitHubRepo(repoFull)
+	if err != nil {
+		return headWrite{}, err
+	}
+	if payload["merged"] == "true" {
+		merged, err := headStoredMerged(ctx, in.pool, repoFull, number)
+		if err != nil {
+			return headWrite{}, markHeadNotStored(err)
+		}
+		if !merged {
+			return in.recordMergeRead(ctx, payload, owner, repo, number)
+		}
+	}
+	messages, err := in.recordEnvelopeHead(ctx, payload, owner, repo, number, false)
+	return headWrite{messages: messages}, err
+}
+
+// headStoredMerged reports whether repoFull's pull request number has a row stored merged, under
+// any case spelling of the repository.
+func headStoredMerged(ctx context.Context, pool *store.Pool, repoFull string, number int) (bool, error) {
+	var merged bool
+	err := pool.QueryRow(ctx, `
+		select exists (select from pull_request_heads where lower(repo) = lower($1) and number = $2 and state = 'merged')`,
+		repoFull, number).Scan(&merged)
+	if err != nil {
+		return false, fmt.Errorf("read whether the head of %s#%d is stored merged: %w", repoFull, number, err)
+	}
+	return merged, nil
+}
+
+// recordMergeRead writes the head row of a pull request a merged envelope names from GitHub's
+// answer to one read of it (readPullRequest), counted under mergeReadCaller: the merge, its merge
+// commit and its merge time where GitHub answers it merged, and the state GitHub answers where it
+// does not, so an envelope GitHub contradicts costs that read and changes nothing GitHub would not.
+// The row is attributed from GitHub's answer, with the commit messages read where no source above
+// commit trailers decides it (attributePayload), as the reconcile's refresh writes a row
+// (storeHeadRead); a rate limit on those pages writes the row incomplete and unread instead.
+//
+// A pull request GitHub refuses for good, a repository the App cannot read or a pull request that
+// is gone, has the envelope's own facts written without the merge (recordEnvelopeHead), since no
+// read will ever confirm it. A read that fails now, a rate limit, an outage or a broken connection,
+// writes the envelope's facts with the pull request open and unread (recordEnvelopeHead's owed):
+// the merge is owed to the reconcile's next read of the row (ListStalePullRequestHeads), as an open
+// row whose close a push says may have been lost is (LeaveClosedHeadsUnread), and the close the
+// envelope claims waits for that read with it. Its answer says what it read (mergeRead), so the
+// delivery timeline's completion of the merge takes the pull request from this read and does not
+// read it again.
+func (in *Intake) recordMergeRead(ctx context.Context, payload map[string]string, owner, repo string, number int) (headWrite, error) {
+	repoFull := payload["repo"]
+	now := time.Now()
+	pull, refused, err := readPullRequest(githubrate.WithCaller(ctx, mergeReadCaller), in.clock, in.github, owner, repo, number)
+	switch {
+	case refused:
+		messages, writeErr := in.recordEnvelopeHead(ctx, payload, owner, repo, number, false)
+		return headWrite{messages: messages, merge: &mergeRead{err: fmt.Errorf("GitHub answers no pull request %s#%d the App can read", repoFull, number)}}, writeErr
+	case err != nil:
+		in.tuning.log.Warn("dispatch delivery: the read of a merged pull request failed; its head is written open and unread, for the reconcile's next read",
+			"repo", repoFull, "number", number, "error", err)
+		messages, writeErr := in.recordEnvelopeHead(ctx, payload, owner, repo, number, true)
+		return headWrite{messages: messages, merge: &mergeRead{err: err}}, writeErr
+	}
+	attributed, err := in.attributor.attributePayload(ctx, in.clock, in.pool, in.github, nil, pull.token, repoFull, pull.payload)
+	if limited, ok := githubapp.AsRateLimit(err); ok {
+		in.tuning.log.Warn("dispatch delivery: a merged pull request's head is written without its commit messages: rate limit",
+			"repo", repoFull, "number", number, "error", limited)
+		attributed, err = headAttributionResult{source: string(sourceNone)}, nil
+		attributed.refuseCommitRead()
+		attributed.commitReadUnanswered = true
+	}
+	if err != nil {
+		return headWrite{}, markHeadNotStored(err)
+	}
+	if _, err := in.attributor.storeHeadRead(ctx, in.pool, in.events, headReadOf(repoFull, pull.payload, attributed, now), false); err != nil {
+		return headWrite{}, markHeadNotStored(err)
+	}
+	return headWrite{messages: attributed.messages, merge: &mergeRead{pull: &pull}}, nil
+}
+
+// recordEnvelopeHead writes the head row an envelope reports from the envelope alone, never a
+// merge (envelopeHeadState), and answers the commit messages it read, nil when it read none. owed
+// writes the pull request open and unread, whatever state the envelope says, for a merged envelope
+// whose read of the pull request failed (recordMergeRead).
 //
 // The envelope carries the title, body, branch and head commit. Commit messages are read when
 // no rank above commit trailers names an issue, even when the title or body already mentions one
@@ -2895,19 +3053,12 @@ func mergeLearnedOnBranch(answers HeadAnswers, repoFull, branch, sha string) boo
 // The envelope's own `repo` comes from outside — the topic a publisher built — and the row is
 // written under it as it is given. It is also what the head is held to (headInOwnRepository).
 //
-// The split, the attribution and the write can fail here, and each failure is marked, or left
-// bare, by what a redelivery of the envelope would do with it (markHeadNotStored,
-// ErrHeadNotStored). The attribution's read of Postgres comes before the head row is written, so
-// its failure loses the head row exactly as a refused insert does and is marked. The split this
-// function makes for itself is the one failure it returns bare: a name that is not `owner/repo` is
-// malformed in the envelope, so the next delivery of the same envelope carries the same name and
-// would fail on it again.
-func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]string, number int) ([]string, error) {
+// The attribution and the write can fail here, and each failure is marked by what a redelivery
+// of the envelope would do with it (markHeadNotStored, ErrHeadNotStored). The attribution's read
+// of Postgres comes before the head row is written, so its failure loses the head row exactly as
+// a refused insert does and is marked.
+func (in *Intake) recordEnvelopeHead(ctx context.Context, payload map[string]string, owner, repo string, number int, owed bool) ([]string, error) {
 	repoFull := payload["repo"]
-	owner, repo, err := refs.SplitGitHubRepo(repoFull)
-	if err != nil {
-		return nil, err
-	}
 	// An envelope carries at most 2048 runes of the body and says so in body_truncated: a trailer
 	// past the cut may override an issue mentioned before it. A truncated body therefore cannot
 	// decide attribution for a head in this repository: its write is incomplete, and the
@@ -2932,6 +3083,7 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 	if payload["body_truncated"] == "true" {
 		attributed.complete = headRepo != "" && !headInOwnRepository(repoFull, headRepo)
 	} else {
+		var err error
 		attributed, err = in.attributor.attributeHead(ctx, in.clock, in.tuning.log, in.pool, in.github,
 			func() (string, error) { return in.github.RepositoryToken(ctx, owner, repo) },
 			nil, facts, headRepo, number)
@@ -2949,9 +3101,13 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 	// read was incomplete, because the commit messages were wanted and could not be had, the
 	// envelope named no head repository or its body was cut from a head of this repository, which
 	// leaves the row unread for the next pass to settle, or the envelope does not say the state
-	// (envelopeHeadState), which leaves the row unread for the next pass too. headLaidRules decides
-	// whether this event's stamp can replace the one the row holds.
+	// (envelopeHeadState), or says a merge no read has confirmed (owed), which each leave the row
+	// unread for the next pass too. headLaidRules decides whether this event's stamp can replace
+	// the one the row holds.
 	state, stated := envelopeHeadState(payload)
+	if owed {
+		state, stated = "open", false
+	}
 	var checkedAt *time.Time
 	if attributed.complete && stated {
 		now := time.Now()
@@ -2969,7 +3125,6 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 		IssueKey: attributed.issueKey, AttributionSource: attributed.source, AttributionReason: attributed.reason,
 		AttributionComplete: attributed.complete, Title: payload["title"], URL: payload["url"],
 		EventAt: envelopeTime(payload["updated_at"]), CheckedAt: checkedAt,
-		MergeCommitSHA: payload["merge_commit_sha"], MergedAt: envelopeTime(payload["merged_at"]),
 		FromEvent: true, Before: before, Reopened: reopened, attributionCheck: check,
 	})
 }

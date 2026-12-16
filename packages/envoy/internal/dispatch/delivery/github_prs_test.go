@@ -64,6 +64,9 @@ type fakeGitHub struct {
 	// test changes it between passes.
 	mu                 sync.Mutex
 	installationStatus map[string]int
+	// tokenPermissions, where set, are the permissions each minted token's answer names, which
+	// decide whether the client reads commit statuses with it (RepositoryTokenWithStatuses).
+	tokenPermissions map[string]string
 }
 
 // answerInstallation makes the installation lookup of repo ("owner/repo") answer status, and
@@ -154,7 +157,11 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		token, expires := fmt.Sprintf("ghs_fake_%s_%d", r.PathValue("id"), mints), f.clock.Now().Add(lifetime)
 		f.tokenExpiry.Store(token, expires)
 		w.WriteHeader(http.StatusCreated)
-		if err := json.NewEncoder(w).Encode(map[string]any{"token": token, "expires_at": expires.Format(time.RFC3339Nano)}); err != nil {
+		answer := map[string]any{"token": token, "expires_at": expires.Format(time.RFC3339Nano)}
+		if f.tokenPermissions != nil {
+			answer["permissions"] = f.tokenPermissions
+		}
+		if err := json.NewEncoder(w).Encode(answer); err != nil {
 			f.t.Errorf("encode token: %v", err)
 		}
 	})

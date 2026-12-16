@@ -81,15 +81,12 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 		slog.Error("dispatch: open the CI reconcile pass", "error", err)
 		os.Exit(1)
 	}
-	// The process's two readers of the listener's CI record bucket (ciRecordReaders), one each:
-	// the merge window reconcile's, which startGitHubLoops gives the reconcile and which reads the
-	// one key a head's identity builds, and the check states settler's, which the API's
-	// dependencies carry (api.Deps.CIRecords) and which reads a head under every case spelling of
-	// its repository's name. With NATS off the settler has no reader, and each check a CI job
-	// proves reads unknown for read_failed.
-	windowRecords, settlerRecords := ciRecordReaders(natsClient)
+	// The check states settler's reader of the listener's CI record bucket (settlerCIRecords),
+	// which the API's dependencies carry (api.Deps.CIRecords) and which reads a head under every
+	// case spelling of its repository's name. With NATS off the settler has no reader, and each
+	// check a CI job proves reads unknown for read_failed.
 	if natsClient != nil {
-		built.CIRecords = settlerRecords
+		built.CIRecords = settlerCIRecords(natsClient)
 		// With NATS on and no CI reconcile pass (no App private key), no pass reads a current
 		// head again once its record expires, so the settler wakes itself at that expiry and
 		// publishes the head's state from what the bucket then holds.
@@ -118,7 +115,6 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 	startup.ciReconcileInterval = ciReconcileInterval
 	startup.ciInstance = ciInstance
 	startup.reconciler = reconciler
-	startup.windowRecords = windowRecords
 	returned = true
 	return closeWatch, true
 }

@@ -78,7 +78,7 @@ func TestWindowCallerCountsEveryGitHubCallOfTheWindow(t *testing.T) {
 		}
 		return calls
 	}
-	reconcile := delivery.NewWindowReconcile(h.Store.Pool, counted, h.CI, []string{mergewindowtest.Repo}, nil)
+	reconcile := delivery.NewWindowReconcile(h.Store.Pool, counted, []string{mergewindowtest.Repo}, nil)
 	step("the reconcile's complete pass", func() {
 		if err := reconcile.Pass(ctx); err != nil {
 			t.Fatalf("the complete pass: %v", err)

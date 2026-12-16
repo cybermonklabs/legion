@@ -71,7 +71,7 @@ func TestWindowReconcileFindsEveryOpenPullRequest(t *testing.T) {
 	h.GitHub.StaleSearch()
 
 	var logs logtest.Buffer
-	reconcile := delivery.NewWindowReconcile(h.Store.Pool, h.GitHubClient(), h.CI, []string{mergewindowtest.Repo}, slog.New(slog.NewJSONHandler(&logs, nil)))
+	reconcile := delivery.NewWindowReconcile(h.Store.Pool, h.GitHubClient(), []string{mergewindowtest.Repo}, slog.New(slog.NewJSONHandler(&logs, nil)))
 	if err := reconcile.Pass(t.Context()); err != nil {
 		t.Fatalf("the window reconcile: %v", err)
 	}

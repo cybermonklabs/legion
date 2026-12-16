@@ -105,7 +105,7 @@ func TestMergeBotRequiresAMergeableReadSinceProcessStart(t *testing.T) {
 		groups[0].LeftOut[0].Number != 1 || groups[0].LeftOut[0].Reason != mergebot.LeftOutNotMergeable {
 		t.Fatalf("stale affirmative pair was admitted after an unrelated write: %+v", groups)
 	}
-	refresh := delivery.NewWindowReconcile(w.h.Store.Pool, w.h.GitHubClient(), w.h.CI, []string{mergewindowtest.Repo}, nil).
+	refresh := delivery.NewWindowReconcile(w.h.Store.Pool, w.h.GitHubClient(), []string{mergewindowtest.Repo}, nil).
 		WithMergeableReadSince(started, processes.LiveWindow)
 	if err := refresh.Refresh(t.Context()); err != nil {
 		t.Fatal(err)
@@ -148,7 +148,7 @@ func TestOlderReconcilerRefreshesForTheNewestLiveEvaluator(t *testing.T) {
 	}
 	startedA := databaseTime()
 	registerReplica("reconciler A", startedA)
-	reconcileA := delivery.NewWindowReconcile(w.h.Store.Pool, w.h.GitHubClient(), w.h.CI, []string{mergewindowtest.Repo}, nil).
+	reconcileA := delivery.NewWindowReconcile(w.h.Store.Pool, w.h.GitHubClient(), []string{mergewindowtest.Repo}, nil).
 		WithMergeableReadSince(startedA, processes.LiveWindow)
 	leases := storetest.Leases(t, w.h.Store.Pool)
 	// A keeps the actual reconcile lease while B later evaluates under the independent window

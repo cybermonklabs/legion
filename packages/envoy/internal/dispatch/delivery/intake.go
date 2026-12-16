@@ -218,14 +218,15 @@ func (in *Intake) Run(ctx context.Context) {
 // are errMalformedPayload.
 //
 // Every envelope is then handed to the merge window (recordWindowFields), which records a pull
-// request's, a push's, a review's, a checks settlement's and a merge group's facts for its
-// repositories (windowRepos), with the approval check of the intake's Attributor
-// (WithApprovalCheck), whose run a settlement may ask the window's reconcile to read, and ignores
+// request's, a push's, a review's and a merge group's facts for its repositories (windowRepos),
+// and for a checks settlement reads the checks of the head it names from GitHub through the
+// intake's client and records GitHub's answer, with the approval check of the intake's Attributor
+// (WithApprovalCheck), whose run that read may ask the window's reconcile to read, and ignores
 // every other kind and repository. It comes after the handler, so the head row the window reads
 // is this event's. None of its facts is a delivery fact, so a review, a settlement and a merge
-// group are answered not handled. A window write that fails is logged and changes neither answer,
-// so the envelope's delivery facts and freshness stand and the window's reconcile repairs the
-// facts within five minutes.
+// group are answered not handled. A window write or read that fails is logged and changes neither
+// answer, so the envelope's delivery facts and freshness stand and the window's reconcile repairs
+// the facts within five minutes.
 //
 // A merge group of a repository of the merge-group cancel's (cancels) is then recorded for the
 // cancel (recordMergeGroupCancel), under the envelope's dedupe key and delivery GUID, which is why
@@ -293,7 +294,7 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 		handled = settings != nil
 	}
 	if len(in.windowRepos) != 0 {
-		if _, windowErr := recordWindowFields(ctx, in.pool, in.windowRepos, in.attributor.approvalCheck, payload, fields); windowErr != nil {
+		if _, windowErr := recordWindowFields(ctx, in.pool, in.github, in.windowRepos, in.attributor.approvalCheck, payload); windowErr != nil {
 			in.tuning.log.Error("dispatch delivery: record the merge window's facts; the window's reconcile repairs them",
 				"kind", kind, "error", windowErr)
 		}
@@ -897,6 +898,8 @@ func markOpenHeadsOwed(ctx context.Context, pool *store.Pool) error {
 // (recordPullRequestHead, pull_request_heads.go), for any author and any repository, since a
 // check result is measured against that head. A `synchronize` also records the head its push
 // replaced, and a `reopened` starts a new open lifetime of the pull request (envelopeHeadMove).
+// An envelope that says the pull request merged is a hint: its head row takes the merge only from
+// GitHub's answer to one read of the pull request (recordMergeRead).
 // A head write that could not be made at all is
 // the one failure this hands the envelope back for (delivery.ErrHeadNotStored): nothing else
 // repairs a head row that write did not reach, since the reconcile's passes read only the rows a
@@ -917,7 +920,10 @@ func markOpenHeadsOwed(ctx context.Context, pool *store.Pool) error {
 // the head write and is handed back with it. Only a merge (action "closed", merged "true") does
 // anything else for the delivery timeline, and only by the settings; its author and
 // excluded-repository checks run on the envelope's own fields, so a merge by anyone outside the
-// population costs no GitHub call of its own. It reports whether it stored the pull request's
+// population costs no GitHub call beyond the head write's read. A merge in the population is
+// completed from the pull request that read answered, and not read again; where that read failed
+// or GitHub refused the pull request, its error is the completion's, and the reconcile's
+// merged-PR search completes the pull request. It reports whether it stored the pull request's
 // delivery row: a head write is not one, and neither is a row it deleted or a pull request
 // outside the population, so neither ships with anything.
 //
@@ -938,8 +944,8 @@ func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *Deliv
 		}
 	}
 	// The commit messages the head write read, when it needed them, so the merge below pages
-	// the same commits once rather than twice.
-	messages, headErr := in.recordPullRequestHead(ctx, payload, number)
+	// the same commits once rather than twice, and the pull request it read for a merge.
+	head, headErr := in.recordPullRequestHead(ctx, payload, number)
 	if headErr != nil {
 		in.tuning.log.Warn("dispatch delivery: record a pull request's head",
 			"repo", repoFull, "number", number, "error", headErr)
@@ -964,7 +970,16 @@ func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *Deliv
 		return false, err
 	}
 
-	fetched, fetchErr := FetchPullRequest(ctx, in.clock, in.github, owner, repo, number)
+	var fetched FetchedPullRequest
+	var fetchErr error
+	switch {
+	case head.merge == nil:
+		fetched, fetchErr = FetchPullRequest(ctx, in.clock, in.github, owner, repo, number)
+	case head.merge.pull != nil:
+		fetched, fetchErr = fetchedPullRequest(ctx, in.clock, in.github, head.merge.pull.token, owner, repo, number, head.merge.pull.payload)
+	default:
+		fetchErr = head.merge.err
+	}
 	if fetchErr != nil {
 		// The population/task-label decision needs the fetch (labels aren't in the webhook
 		// payload); without it we cannot tell whether this PR belongs in the population at all,
@@ -988,7 +1003,7 @@ func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *Deliv
 		return false, DeletePullRequest(ctx, in.pool, repoFull, number)
 	}
 
-	if err := in.attributor.completePullRequest(ctx, in.clock, in.pool, in.github, owner, repo, repoFull, number, fetched, messages); err != nil {
+	if err := in.attributor.completePullRequest(ctx, in.clock, in.pool, in.github, owner, repo, repoFull, number, fetched, head.messages); err != nil {
 		return false, err
 	}
 	return true, nil

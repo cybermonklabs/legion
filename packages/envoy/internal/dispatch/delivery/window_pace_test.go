@@ -125,7 +125,7 @@ func windowHeavyPass(t *testing.T, share time.Duration) windowHeavyRead {
 		mustEncode(t, w, map[string]any{"data": data})
 	})
 	fake.handle("GET /repos/{owner}/{repo}/rules/branches/main", func(w http.ResponseWriter, _ *http.Request) { mustEncode(t, w, []any{}) })
-	r := NewWindowReconcile(pool, fake.newHoldingClient(), &windowTestCI{present: true}, []string{"acme/widgets", "acme/other"}, nil)
+	r := NewWindowReconcile(pool, fake.newHoldingClient(), []string{"acme/widgets", "acme/other"}, nil)
 	r.share, r.clock = share, pace.clock
 	waits, took, err := pace.run(t, func() error { return r.Pass(ctx) })
 	return windowHeavyRead{waits: waits, took: took, err: err}

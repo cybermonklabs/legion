@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -114,18 +115,23 @@ func settlementPayload(repo string, number int, sha string) string {
 // checks (notifications.github.<owner>.<repo>.pr.<n>.checks), delivered to the intake with the
 // merge window holding acme/tools alone, marks the check states of every issue that holds the
 // open pull request: the issue its row is attributed to and the issue whose link names it, one
-// mark each; a settlement of acme/tools also records the window's facts, and one of a repository
-// outside the window marks alone. A settlement of a pull request that is closed, or that no issue
-// holds, marks nothing; nor does one of an unheld acme/tools#73 mark ACME-OTHER, which holds
-// other/repo#73 (and neither does a write of acme/tools#73's head row): the mark binds the
-// repository the settlement names, not the number alone. It fails at main, where the intake drops
-// a settlement of a repository outside the window and marks nothing for one inside it.
+// mark each; a settlement of acme/tools also records the window's facts, which GitHub's answer for
+// the head gives, and one of a repository outside the window marks alone. A settlement of a pull
+// request that is closed, or that no issue holds, marks nothing; nor does one of an unheld
+// acme/tools#73 mark ACME-OTHER, which holds other/repo#73 (and neither does a write of
+// acme/tools#73's head row): the mark binds the repository the settlement names, not the number
+// alone. It fails at main, where the intake drops a settlement of a repository outside the window
+// and marks nothing for one inside it.
 func TestASettlementOfAPullRequestsChecksMarksItsIssue(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedMarksIssues(t, ctx, pool)
 	natsClient := intakeTestClient(t)
-	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(),
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/tools/commits/{sha}/check-runs", func(w http.ResponseWriter, r *http.Request) {
+		mustEncode(t, w, map[string]any{"total_count": 1, "check_runs": []any{githubCheckRun(901, "acme-unit", r.PathValue("sha"), "success")}})
+	})
+	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(),
 		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	intake.windowRepos = []string{marksRepo}
 	startIntake(t, intake)

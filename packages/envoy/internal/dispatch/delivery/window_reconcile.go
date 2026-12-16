@@ -89,9 +89,10 @@ const windowReviewPages = 10
 // late delivery finds them and does not record them afresh.
 const windowReplayHorizon = 72 * time.Hour
 
-// CIRecords is what the reconcile reads failed checks from: the listener's CI record bucket
-// (cistore.Reader) in the server, a fake in a test. Head answers false where the bucket holds no
-// record of the head, and an error for a read that failed.
+// CIRecords is what the check states settler reads a head's checks from (api's check states): the
+// listener's CI record bucket (cistore.Reader) in the server, a fake in a test. Head answers false
+// where the bucket holds no record of the head, and an error for a read that failed. The merge
+// window reads no record: it reads a head's checks from GitHub (readWindowChecks).
 type CIRecords interface {
 	Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error)
 }
@@ -101,7 +102,6 @@ type CIRecords interface {
 type WindowReconcile struct {
 	pool   *store.Pool
 	github *githubapp.Client
-	ci     CIRecords
 	repos  []string
 	logger *slog.Logger
 	// attributor and broker write the head row of a pull request no event reached (headRow), and
@@ -144,8 +144,8 @@ type WindowReconcile struct {
 // NewWindowReconcile builds the reconcile of repos. A nil logger is the default logger. Its
 // attributor, until WithHeads gives it the process's own, is one of its own whose merge window is
 // repos (Attributor.WithMergeWindow).
-func NewWindowReconcile(pool *store.Pool, github *githubapp.Client, ci CIRecords, repos []string, logger *slog.Logger) *WindowReconcile {
-	return &WindowReconcile{pool: pool, github: github, ci: ci, repos: slices.Clone(repos), logger: cmp.Or(logger, slog.Default()),
+func NewWindowReconcile(pool *store.Pool, github *githubapp.Client, repos []string, logger *slog.Logger) *WindowReconcile {
+	return &WindowReconcile{pool: pool, github: github, repos: slices.Clone(repos), logger: cmp.Or(logger, slog.Default()),
 		attributor: NewAttributor().WithMergeWindow(repos), clock: clock.Real(), share: WindowGraphQLTimePerMinute,
 		selection: windowPullSelection, mergeableLiveWindow: processes.LiveWindow}
 }
@@ -726,11 +726,16 @@ func windowGraphQLRefusal(e windowGraphQLError) error {
 	return fmt.Errorf("window GraphQL %s: %s", e.Type, e.Message)
 }
 
-// windowClock is the database's clock now: the clock every event write stamps updated_at on,
-// so a fence compares two readings of one clock.
+// windowClock is the database's clock now (databaseClock).
 func (r *WindowReconcile) windowClock(ctx context.Context) (time.Time, error) {
+	return databaseClock(ctx, r.pool)
+}
+
+// databaseClock is the database's clock now: the clock every event write stamps updated_at on,
+// so a fence compares two readings of one clock.
+func databaseClock(ctx context.Context, pool *store.Pool) (time.Time, error) {
 	var now time.Time
-	err := r.pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&now)
+	err := pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&now)
 	return now, err
 }
 
@@ -1872,27 +1877,24 @@ func (r *WindowReconcile) answerLinkRead(ctx context.Context, read windowLinkRea
 	return err
 }
 
-// readChecks reads a head's checks from the listener's CI record: the view of the head's checks
-// the record renders (cistore.SummaryOf), which gives the window the head's failed, passed and
-// running check names (windowCheckResults). A record's view is reduced into that head's checks
-// fact (recordWindowObservation); an absent record, one past its 7 days included, or a failed
-// read writes no checks fact and marks checks unread, since absence is no proof that nothing
-// failed.
+// readChecks reads a head's checks from GitHub (readWindowChecks), counted under
+// checksReadCaller, which gives the window the head's failed, passed and running check names
+// (windowCheckResults), and records GitHub's answer as a read that began at started
+// (recordWindowObservation). A read that fails writes no checks fact and marks checks unread
+// (markWindowChecksUnread), since a failed read is no proof that nothing failed. The listener's CI
+// record is a copy on the bus, so the window reads none.
 func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, number int, head string, cost *windowPassCost) error {
 	started, err := r.windowClock(ctx)
 	if err != nil {
 		return err
 	}
-	state, present, err := r.ci.Head(ctx, repo.owner, repo.name, strconv.Itoa(number), head)
-	if err != nil || !present {
+	view, statuses, err := readWindowChecks(githubrate.WithCaller(ctx, checksReadCaller), r.github, repo.owner+"/"+repo.name, number, head)
+	if err != nil {
 		cost.checksUnread++
-		_, err := r.pool.Exec(ctx, `
-			update pull_request_window_checks set unread = true
-			where repo = $1 and number = $2 and head_sha = $3 and updated_at < $4 and not unread`,
-			repo.full, number, head, started)
-		return err
+		r.logger.Warn("dispatch: merge window reconcile: a head's checks are left unread", "repo", repo.full, "number", number, "head", head, "error", err)
+		return markWindowChecksUnread(ctx, r.pool, repo.full, number, head, started)
 	}
-	_, err = recordWindowObservation(ctx, r.pool, repo.full, number, head, cistore.SummaryOf(state), nil)
+	_, err = recordWindowObservation(ctx, r.pool, repo.full, number, head, view, windowChecksRead{began: started, statuses: statuses}, nil)
 	return err
 }
 
