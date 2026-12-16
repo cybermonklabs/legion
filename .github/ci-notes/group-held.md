@@ -1,0 +1,92 @@
+# Notes for the held check
+
+The derivations of `.github/scripts/group-held.sh` and of the ci.yaml and envoy-go steps that run
+it. Each `# why:` line of those steps names the section below that holds the derivation it rests
+on.
+
+## A group the queue let go
+
+Main's merge queue keeps a group's branch, `gh-readonly-queue/<base>/pr-<n>-<parent sha>`, at the
+group's head while it holds the group, and deletes the branch when the group leaves it: merged,
+replaced by a newer group of the same pull request, or removed (a failing check, a conflict, a
+person's dequeue). A run of a group the queue let go tests a tree that will not land. What its
+tests finish is still worth keeping: every leg writes each result it computes to the remote cache
+(R6), and the group the queue builds next, which holds most of the same pull requests, reads them.
+
+So such a run starts no new test work and keeps what it is doing:
+
+- `targets` checks first, and a group the queue no longer holds gets no selection, so no leg of it
+  starts.
+- Each test leg checks right after its checkout, and stops there, before any setup, when the
+  queue no longer holds its group.
+- Each test leg checks again right before its ordinary `bazel test`. A leg that reaches that step
+  after the queue let the group go starts no test. A leg already inside its tests runs them to the
+  end: they reach the remote cache, and the job's post step drains bazel-remote's queue to the
+  bucket ([the drain](ci-caches.md#the-remote-cache)).
+- The native envoy-go legs check at the same two points. Their go tests write no remote cache, so
+  finishing one keeps nothing; the check before the test stops every leg that has not started it.
+- ci-ok withholds the verdict ([below](#the-withheld-verdict)).
+
+A stopped job ends at the step that found the group gone, with an `::error::` naming the branch's
+two reads: its later steps skip, and its `always()` and post steps run. The run's train (a dispatch
+of a `refs/heads/force-march/` ref) is held to the same rule over its branch.
+
+The check reads the branch twice, 10 seconds apart, and finds the group gone only when both reads
+were made, both list the remote's `HEAD`, and both show the branch absent or at another commit. A
+branch the queue deletes and makes again within seconds is not read as gone, and a read that fails
+or lists nothing never stops a run: failing a group the queue still holds would take it out of the
+queue. A run whose branch the queue never deletes (on 2026-11-29, 1 such branch in 14 days, against
+3,787 merge-group runs) runs to its end.
+
+Why the stop is inside each job, and no canceller acts from outside: GitHub cancels a whole run,
+never one job of it. A graceful cancel (`POST .../cancel`) sends SIGINT to every running step, so
+it ends the tests a leg is running as surely as a force-cancel; a force-cancel also skips every
+later step, the drain among them. Before this change, all 69 merge-group runs cancelled on
+2026-12-16 between 11:00 and 17:17Z were force-cancelled by Dispatch's merge-group cancel, each
+within about 30 seconds of a removal; 211 of their legs were inside their tests, with 1,258
+leg-minutes of tests run, and none drained.
+
+What each choice cost, per manual queue removal, over the 18 manual removals of 2026-12-16 between
+11:00 and 17:17Z (each job's rest is the median time of jobs of its name in that day's completed
+merge-group runs, less the time it had run):
+
+| What the runs of a let-go group do | Runner-minutes per removal | What reaches the cache |
+| --- | --- | --- |
+| Run to their end | +1,363 (2.7 whole group runs) | everything, mostly computed again beside the next group's run |
+| A graceful cancel | +8 | the drain's queue alone: its median is 1 s, its 90th percentile 2 s |
+| Finish the tests already running, start no other (this rule) | +86 for the Bazel legs, +5 for the envoy-go legs | every test the legs had started |
+
+The owner's direction, 2026-12-16T17:11Z: "Failing fast can also make things worse if it means you
+can't reuse the runs that would have finished. Fix test reuse, stop finding excuses not to do it."
+
+## The withheld verdict
+
+ci-ok needs every other job, so when it starts every leg has ended. Before it sets up Bun or judges,
+it runs `group-held.sh --withhold`. For a group the queue no longer holds, the step force-cancels
+the run: ci-ok's check run concludes `cancelled`, with no verdict, and the run concludes
+`cancelled`, as a let-go group's run did before. It holds `actions: write` for that call.
+
+A job that starts always gets a check run, and a job's own exit can only end it `success` or
+`failure`; a skipped required check counts as passing, so a skipped ci-ok is no withheld verdict. A
+force-cancel refused, or a run still going 300 s after GitHub accepted one, fails ci-ok, which
+posts no pass either way.
+
+A verdict posted for a group's head is read for that head alone. A group the queue built again at
+the same commit is the same tree, and the check finds its branch at the run's head, so ci-ok judges
+it.
+
+## How to prove it
+
+The rule is proven on the train's route, which starts every job of a merge group on a branch:
+
+1. Push a branch `force-march/<name>` at a commit whose tests no other run has (a commit that adds
+   a `--test_env` of its own to `.bazelrc`'s ci config), and dispatch ci.yaml on it as
+   sjawhar-agent[bot].
+2. While its legs are inside their tests, read `date -u` and delete the branch.
+3. The run's legs that were inside their tests end with their tests run, each drain's
+   `setup-bazel remote-cache-uploads:` line shows its uploads stored, the legs that had not started
+   them end at "Start no tests for a group the queue no longer holds", and ci-ok's check run
+   concludes `cancelled`.
+4. Push the same commit to another `force-march/` branch and dispatch ci.yaml on it: its legs'
+   `setup-bazel remote-cache-hits:` lines count the test results the first run's legs stored.
+5. Delete the second branch.

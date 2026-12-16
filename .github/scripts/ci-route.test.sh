@@ -364,6 +364,9 @@ class Routes(unittest.TestCase):
                                  cwd=REPO, env=env, capture_output=True, text=True)
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines()) if output.exists() else {}
         steps = {validator["id"]: {"outputs": outputs}}
+        # A leg's checks that the queue still holds its group succeed, as every step but the
+        # validator does here.
+        held = {step: {"outcome": "success", "outputs": {}} for step in ("held", "held-test")}
         invocations = []
         for name, job in document["jobs"].items():
             if results[name] == "skipped":
@@ -371,7 +374,7 @@ class Routes(unittest.TestCase):
             rows, unresolved = resolved_matrix((job.get("strategy") or {}).get("matrix", {}), Evaluator(context))
             self.assertEqual(unresolved, {}, name)
             for row in rows:
-                evaluator = Evaluator({**context, "matrix": row, "steps": steps if name == "targets" else {}},
+                evaluator = Evaluator({**context, "matrix": row, "steps": steps if name == "targets" else held},
                                       failure=name == "targets" and ran.returncode != 0)
                 for step in job.get("steps") or []:
                     commands = [line.strip() for line in str(step.get("run", "")).splitlines()
@@ -418,16 +421,17 @@ class Routes(unittest.TestCase):
     def test_broken_graph_check_gates_change_observable_invocations(self):
         arm = ("test-arm64", 1, GRAPH_COMMAND)
         targets = ("targets", None, GRAPH_COMMAND)
+        held = "steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure'"
         for label, replacements, case_name, expected, broken in (
             ("test-arm64 forgets its named dispatch",
              [("|| inputs.job == 'test-arm64' }}", "}}")],
              "named test-arm64 on a branch", [arm], []),
             ("the leg gate omits only merge groups",
-             [("${{ !cancelled() && matrix.leg == 1 }}",
-               "${{ !cancelled() && matrix.leg == 1 && github.event_name != 'merge_group' }}")],
+             [(f"${{{{ !cancelled() && matrix.leg == 1 && {held} }}}}",
+               f"${{{{ !cancelled() && matrix.leg == 1 && {held} && github.event_name != 'merge_group' }}}}")],
              "merge group", [arm], []),
             ("the leg gate is removed",
-             [("${{ !cancelled() && matrix.leg == 1 }}", "${{ !cancelled() }}")],
+             [(f"${{{{ !cancelled() && matrix.leg == 1 && {held} }}}}", f"${{{{ !cancelled() && {held} }}}}")],
              "pull request", [arm], [("test-arm64", leg, GRAPH_COMMAND) for leg in range(1, MOST["test-arm64"] + 1)]),
             ("the targets gate is removed",
              [("        if: ${{ !cancelled() && (steps.route.outputs.route == 'release' || "
@@ -502,7 +506,9 @@ class Routes(unittest.TestCase):
         case = next(case for case in CASES if case.name == "pull request")
         tiny = {job: 1 for job in TEST_JOBS}
         self.assertEqual(self.graph_check_invocations(load(CI_TEXT), case, tiny), [("test-arm64", 1, GRAPH_COMMAND)])
-        broken = mutate(("${{ !cancelled() && matrix.leg == 1 }}", "${{ !cancelled() && matrix.leg == 3 }}"))
+        held = "steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure'"
+        broken = mutate((f"${{{{ !cancelled() && matrix.leg == 1 && {held} }}}}",
+                         f"${{{{ !cancelled() && matrix.leg == 3 && {held} }}}}"))
         self.assertEqual(self.graph_check_invocations(broken, case, tiny), [])
 
     def test_browser_widened_to_every_dispatch_is_caught(self):
@@ -1000,9 +1006,11 @@ class Shape(unittest.TestCase):
 
 def leg_own(step):
     """A step a leg whose part is empty still runs: its checkout, its selection's download, its
-    evidence's upload, and ci-leg.sh's subcommands, which decide an empty part themselves."""
+    evidence's upload, ci-leg.sh's subcommands, which decide an empty part themselves, and
+    group-held.sh's checks that the queue still holds the run's group."""
     action = str(step.get("uses", "")).split("@")[0]
-    return "ci-leg.sh" in str(step.get("run", "")) or action in (
+    run = str(step.get("run", ""))
+    return "ci-leg.sh" in run or "group-held.sh" in run or action in (
         "actions/checkout", "actions/download-artifact", "actions/upload-artifact")
 
 

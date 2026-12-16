@@ -65,6 +65,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # A leg that starts after the queue let its group go stops here, before any setup, and one
+      # that has not reached its race test starts none.
+      # why: .github/ci-notes/group-held.md#a-group-the-queue-let-go
+      - name: Stop when the queue no longer holds this run's group
+        run: .github/scripts/group-held.sh
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -92,6 +97,8 @@ jobs:
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
+      - name: Start no tests for a group the queue no longer holds
+        run: .github/scripts/group-held.sh
       # The sampler reads the native go test -json stream, records the tests at each memory sample,
       # and fails above 8 GiB. The cleanup detector runs beside the race detector.
       # go_legs.py lists the current package tests before assigning their anchored -run pattern;
