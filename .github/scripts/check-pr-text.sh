@@ -26,9 +26,10 @@
 # merge commit's own diff, each path masked where it holds a name.
 #
 # It also requires the title to be a conventional commit subject (`type(scope): summary`, the
-# scope and a `!` optional): squash merges use the title as main's commit subject, and the release
-# workflows version from conventional subjects; this repository's squash merges write an empty
-# body, so the title is the only text they read. That failure prints no title text
+# scope and a `!` optional) that holds no CI skip marker: squash merges use the title as main's
+# commit subject, the release workflows version from conventional subjects, and GitHub starts no
+# push run of a commit whose message holds `[skip ci]` or its kin; this repository's squash merges
+# write an empty body, so the title is the only text they read. That failure prints no title text
 # either.
 #
 # It reads the event payload GitHub writes to GITHUB_EVENT_PATH, never the step's environment,
@@ -315,6 +316,13 @@ base_ref=$(jq -r '.baseRefName // "main"' "$live")
 title_status=0
 if ! grep -qE '^[a-z]+(\([^)]+\))?!?: .+' "$text/title"; then
   echo "::error::PR title must be a conventional commit subject (type(scope): summary). Squash merges use the PR title as the commit subject, and the release workflows version from conventional subjects — this repository's squash merges write an empty body, so the title is the only text they read."
+  title_status=1
+fi
+# The merge queue's squash commit carries the title, and GitHub starts no push run of a commit
+# whose message holds a skip marker: the merge bot's CI of a final tree no staging tested is the
+# push run of that commit, so a marker in a title would leave its check without a run.
+if grep -qiE '\[(skip ci|ci skip|no ci|skip actions|actions skip)\]' "$text/title"; then
+  echo "::error::PR title holds a CI skip marker ([skip ci], [ci skip], [no ci], [skip actions] or [actions skip]). The merge queue's commit carries the title, and GitHub starts no push run of a commit that holds one, so the merge bot's CI of an untested final tree would never start."
   title_status=1
 fi
 

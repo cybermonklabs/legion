@@ -1212,7 +1212,7 @@ SPEC_DIR = ".dispatch/spec"
 SPEC_SUFFIX = ".yaml"
 RESULTS_TRIGGERS = (WORKFLOW_CALL, "schedule")
 PUSH_TRIGGERS = ("push",)
-RESULTS_BRANCHES_IGNORE = ["main", "gh-readonly-queue/**", "dependabot/**"]
+RESULTS_BRANCHES_IGNORE = ["main", "gh-readonly-queue/**", "automation/merge-bot/**", "dependabot/**"]
 RESULTS_CRON = "23 3 * * *"
 # The call's one input, the depth, with its two keys (a description beside them is free), and the
 # depth of a run as the workflow reads it: a call that passes no depth gets the default, ci, and a
@@ -1304,8 +1304,8 @@ RESULTS_WHY = {
           f"the depth deep, so another input, key or default changes what a run runs, and a secrets key declares a "
           f"stored secret for the jobs (rule (q)); the schedule is the one daily run on main; and Dispatch takes a "
           f"push run of {CI_RESULTS_PUSH} of any branch, and main's results are the schedule's, so branches-ignore "
-          f"with main is what keeps a push run of main out, with the merge queue's and Dependabot's branches, and a "
-          f"branches, tags, paths or paths-ignore key changes which pushes run"),
+          f"with main is what keeps a push run of main out, with the merge queue's, the merge bot's and "
+          f"Dependabot's branches, and a branches, tags, paths or paths-ignore key changes which pushes run"),
     "l": ("a job with no `name:` makes a check run named by its id, `<caller job> / <id>` on a push run, and Dispatch "
           "reads the job of each result from that name, so a `name:` gives the check run a name that is no job of "
           "the file"),

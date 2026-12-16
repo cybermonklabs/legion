@@ -17,7 +17,8 @@ func recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
 	restart, setup, test := false, false, false
 	var setupWorks []string
 	for _, job := range jobs {
-		// The run's private-names decides nothing, as judgeRun reads the run.
+		// The run's private-names is no recovery evidence: a failure of it is the members' own
+		// text, which a restart cannot erase, so the run stays red as the staging step reads it.
 		if job.Name == PrivateNamesCheck {
 			continue
 		}

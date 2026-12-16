@@ -5,9 +5,8 @@ import (
 )
 
 // CIOKCheck is the name of the check run that reports the whole of a head's CI
-// (.github/workflows/ci.yaml). The cutover takes it out of the repository's required checks and
-// keeps it a fact the bot reads: no pull request enters a group without a success for it at its
-// current head.
+// (.github/workflows/ci.yaml), which main's ruleset requires today; the bot requires it at a head
+// while the ruleset does, and reads it as the verdict of its own push runs.
 const CIOKCheck = "ci-ok"
 
 const PrivateNamesCheck = "private-names"
@@ -73,10 +72,11 @@ type Readiness struct {
 //     is no part of it.
 //   - GitHub answers that its merge adds no conflict (mergewindow.MergeableYes): an UNKNOWN
 //     answer, and a head GitHub has not answered, are not that answer (LeftOutNotMergeable).
-//   - Its checks were read at this head (LeftOutFactChecks), and a success stands there for ci-ok
-//     (LeftOutCIOKNotPassed) and for each required check (LeftOutCheckNotPassed, the check in
-//     Check), excluding mergewindow.CheckRunName and mergewindow.BotCheckRunName.
-//     Counting either as a required check would make readiness circular. A check
+//   - Its checks were read at this head (LeftOutFactChecks), and a success stands there for each
+//     check main's ruleset requires (mergewindow.RequiredHeadChecks): ci-ok first where the ruleset
+//     requires it (LeftOutCIOKNotPassed), and any other (LeftOutCheckNotPassed, the check in Check),
+//     excluding mergewindow.CheckRunName and mergewindow.BotCheckRunName. Counting either as a
+//     required check would make readiness circular. A check
 //     still running, one the record holds no conclusion of, a skipped one and a cancelled one are
 //     no success (the strict-success output of delivery.windowCheckResults).
 //   - In stage and land mode, its issue's design gate reads open (LeftOutDesignGateNotOpen).

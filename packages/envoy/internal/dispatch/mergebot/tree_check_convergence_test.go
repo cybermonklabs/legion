@@ -617,13 +617,13 @@ func TestMergeBotGroupCheckNewestApplicablePrefixSurvivesUnrelatedNewerGroups(t 
 	}
 }
 
-type missingIntentReads struct {
+type missingRunReads struct {
 	mergebot.TreeCheckReads
 	started, release chan struct{}
 	first            bool
 }
 
-func (g *missingIntentReads) EventRuns(ctx context.Context, repo, sha, event string) ([]mergebot.StagingRun, error) {
+func (g *missingRunReads) EventRuns(ctx context.Context, repo, sha, event string) ([]mergebot.StagingRun, error) {
 	if !g.first {
 		g.first = true
 		close(g.started)
@@ -655,7 +655,7 @@ func TestMergeBotGroupCheckOverlappingPassesResendOnlyOnce(t *testing.T) {
 		h.group(treeQueue())
 		h.step()
 		h.exec(`update merge_bot_tree_checks set state=$1,sending_at=clock_timestamp()-interval '11 minutes' where kind='merge_group'`, mergebot.TreeCISending)
-		barrier := &missingIntentReads{TreeCheckReads: h.gh, started: make(chan struct{}), release: make(chan struct{})}
+		barrier := &missingRunReads{TreeCheckReads: h.gh, started: make(chan struct{}), release: make(chan struct{})}
 		stale := &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: h.st, TreeGitHub: barrier, Writes: h.w, Builder: h.w, Tokens: h.w}
 		staleDone := make(chan struct{})
 		go func() { defer close(staleDone); stale.TreeStepForTest(t.Context(), treeRepo) }()

@@ -159,10 +159,11 @@ bot lists the push runs at the staged commit and binds the lowest one on the pus
 run of another branch is not the push's run, and the bot starts and cancels no workflow run, so it
 needs no Actions write. It reads attempt 1 even after a human reruns the run. The judge reads the
 run as main's ruleset reads a merge group: completed jobs, `ci-ok` once at the staging head, and a
-run GitHub ended in success; the run's own `private-names` decides nothing. A run GitHub ended
-failed is red even without its verdict, and so is a timed-out job or a test that failed where the
-run's groups run. A push whose run no listing shows within **10 database-time minutes** of its send
-takes the `start` restart below.
+run GitHub ended in success. A run GitHub ended failed is red even without its verdict, so a failed
+`private-names` job, which ends the run failed, turns the staging red, as the queue's merge group
+run would; so does a timed-out job or a test that failed where the run's groups run. A push whose
+run no listing shows within **10 database-time minutes** of its send takes the `start` restart
+below.
 Before a verdict, the bot records the selected run's completion using database time and
 requires fresh readiness for the exact built heads.
 

@@ -94,7 +94,7 @@ const (
 // ErrCheckWriteBudget is a definite refusal before a check write reaches GitHub.
 var ErrCheckWriteBudget = errors.New("merge bot check-write budget exhausted")
 
-// treeStep is dormant outside land, including already persisted check and dispatch intents.
+// treeStep is dormant outside land, including already persisted check and CI push intents.
 func (b *Bot) treeStep(ctx context.Context, repo string) {
 	if b.Modes.Of(repo) != ModeLand || b.Writes == nil || b.TreeGitHub == nil || b.TreeChecks == nil || b.Builder == nil || b.Tokens == nil {
 		return
@@ -248,8 +248,8 @@ func (b *treePass) bindTreeCheck(ctx context.Context, c TreeCheck, now time.Time
 	return c, false, nil
 }
 
-// treeCheckExternalID is the check run's external_id: stable for one intent and not the intent
-// itself, so a reader of check runs cannot copy the intent into a dispatch the bot would bind.
+// treeCheckExternalID is the check run's external_id: stable for one check and not its id itself,
+// which names the check's CI branches.
 func treeCheckExternalID(c TreeCheck) string {
 	sum := sha256.Sum256([]byte("merge-bot-check-v1\x00" + c.ID.String()))
 	return "merge-bot-" + hex.EncodeToString(sum[:])
@@ -342,9 +342,6 @@ func (b *treePass) resumeTreeCheck(ctx context.Context, c TreeCheck, now time.Ti
 				to.Conclusion = "success"
 			}
 		case TreeCompleteIntended:
-			if err := b.deleteTreeCIRefs(ctx, c); err != nil {
-				return err
-			}
 			title := "CI completed on this merge group"
 			if c.CIRun == 0 {
 				title = "CI could not be started on this merge group"
@@ -352,6 +349,8 @@ func (b *treePass) resumeTreeCheck(ctx context.Context, c TreeCheck, now time.Ti
 			if err := b.Writes.CompleteCheck(ctx, c.Repo, c.CheckRun, c.Conclusion, title, title); err != nil {
 				return err
 			}
+			// The result is posted first: a staging-worker outage must not hold it back.
+			b.deleteTreeCIRefsBestEffort(ctx, c)
 			to.State = TreeDone
 		case TreeDone:
 			return nil
@@ -529,9 +528,20 @@ func (b *treePass) treeSubjectActive(ctx context.Context, c TreeCheck) (bool, er
 	return !pr.Closed && !pr.Merged && pr.Head == c.HeadSHA, nil
 }
 
+// retireTreeCheck stops reconciling an inactive check head, and deletes the branches its CI pushes
+// made: a merge group that went away mid-CI leaves them behind otherwise.
 func (b *treePass) retireTreeCheck(ctx context.Context, c TreeCheck) error {
 	b.log().Info("dispatch: merge bot: stop reconciling an inactive check head", "head", c.HeadSHA)
+	b.deleteTreeCIRefsBestEffort(ctx, c)
 	return b.TreeChecks.RecordTreeReconciled(ctx, c.Repo, c.ID, c.CheckRuns, false)
+}
+
+// deleteTreeCIRefsBestEffort deletes the check's CI branches and logs a failure: a branch left
+// behind costs nothing a later sweep cannot remove, and the result it served is already posted.
+func (b *treePass) deleteTreeCIRefsBestEffort(ctx context.Context, c TreeCheck) {
+	if err := b.deleteTreeCIRefs(ctx, c); err != nil {
+		b.log().Warn("dispatch: merge bot: delete a tree check's CI branches", "repo", c.Repo, "check", c.ID, "pushes", c.CISends, "error", err)
+	}
 }
 
 // A run that already reads failure needs no second write. A post that GitHub accepted but whose

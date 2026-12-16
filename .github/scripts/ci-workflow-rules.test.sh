@@ -1209,7 +1209,7 @@ cat > "$caller" <<'YAML'
 name: CI results on a push
 on:
   push:
-    branches-ignore: [main, 'gh-readonly-queue/**', 'dependabot/**']
+    branches-ignore: [main, 'gh-readonly-queue/**', 'automation/merge-bot/**', 'dependabot/**']
 permissions:
   contents: read
 jobs:
@@ -1447,7 +1447,7 @@ results_refused "a schedule entry with a key beside cron" \
   "$refused_at's on.schedule is \[{\"cron\": \"23 3 \* \* \*\", \"timezone\": \"UTC\"}\], where it is exactly .*: rule 19 (k)" \
   "    - cron: '23 3 * * *'" $'    - cron: \'23 3 * * *\'\n      timezone: UTC'
 caller_refused "a branches-ignore without main" \
-  "$caller_refused_at's on.push.branches-ignore is \[\"gh-readonly-queue/\*\*\", \"dependabot/\*\*\"\], where it is exactly .*: rule 19 (k)" \
+  "$caller_refused_at's on.push.branches-ignore is \[\"gh-readonly-queue/\*\*\", \"automation/merge-bot/\*\*\", \"dependabot/\*\*\"\], where it is exactly .*: rule 19 (k)" \
   "branches-ignore: [main, " "branches-ignore: ["
 caller_refused "a branches key beside branches-ignore" \
   "$caller_refused_at's on.push holds \[\"branches\", \"branches-ignore\"\], where it holds the one key branches-ignore: rule 19 (k)" \
@@ -1461,7 +1461,7 @@ results_refused "no workflow_call" "$refused_at's on has no workflow_call: rule 
 results_refused "no schedule" "$refused_at's on has no schedule: rule 19 (k)" \
   $'  schedule:\n    - cron: \'23 3 * * *\'\n' ""
 caller_refused "a caller with no push" "$caller_refused_at's on has no push: rule 19 (k)" \
-  $'  push:\n    branches-ignore: [main, \'gh-readonly-queue/**\', \'dependabot/**\']\n' ""
+  $'  push:\n    branches-ignore: [main, \'gh-readonly-queue/**\', \'automation/merge-bot/**\', \'dependabot/**\']\n' ""
 # (l)
 results_refused "a reporting job with a name" "$refused_at job go-checks has \`name: Go checks\`: rule 19 (l)" \
   $'  go-checks:\n' $'  go-checks:\n    name: Go checks\n'
