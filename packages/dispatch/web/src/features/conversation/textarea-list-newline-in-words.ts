@@ -233,25 +233,45 @@ function literalEscapes(
 }
 
 /** The blanks after the caret that the new item keeps (`kept`), out of `blanks` (`inWordsPlace`),
- *  and the content column it is written with (`writtenWidth`). After a task's new box all of them
- *  are words and move nothing, and a link keeps every blank there inside its brackets. After a
- *  marker, leading spaces and tabs outside a link stay where the parser reads them as wider
- *  padding (`keepsBlanks`), and later blocks move by that parsed column; where they would instead
- *  open code, they go, and Unicode whitespace stays as words before the reopened marks. */
+ *  the content column it is written with (`writtenWidth`), and how many characters of the new
+ *  marker's padding the caret stands before (`inPadding`). After a task's new box all of them are
+ *  words and move nothing, and a link keeps every blank there inside its brackets. After a marker,
+ *  leading spaces and tabs outside a link stay where the parser reads them as wider padding
+ *  (`keepsBlanks`), and later blocks move by that parsed column. Where they would instead open
+ *  code, one space of them stays as that padding, so a word typed at the caret before it stays
+ *  apart from the words after it, as the editor keeps those blanks in its words; the others go,
+ *  and Unicode whitespace stays as words before the reopened marks. Where even one space would
+ *  open code, past a marker padded to four columns, they all go, and the caret stands after the
+ *  padding's first space instead, so the rest of the padding keeps the typed word apart. */
 function keptBlanks(
   context: SplitContext,
   blanks: string
-): { readonly kept: string; readonly keepsBlanks: boolean; readonly writtenWidth: number } {
+): {
+  readonly kept: string;
+  readonly keepsBlanks: boolean;
+  readonly writtenWidth: number;
+  readonly inPadding: number;
+} {
   const { box, lead, linkAt, newWidth, padding, token } = context;
+  if (box !== undefined || linkAt !== -1) {
+    return { inPadding: 0, keepsBlanks: false, kept: blanks, writtenWidth: newWidth };
+  }
   const paddingEnd = /^[ \t]*/.exec(blanks)?.[0].length ?? 0;
-  const padded =
-    box === undefined && linkAt === -1 && paddingEnd > 0
-      ? newMarkerColumns(lead, token, `${padding}${blanks.slice(0, paddingEnd)}`)
-      : undefined;
-  const keepsBlanks = padded !== undefined && padded.width > newWidth;
-  const kept =
-    box !== undefined || keepsBlanks || linkAt !== -1 ? blanks : blanks.slice(paddingEnd);
-  return { keepsBlanks, kept, writtenWidth: keepsBlanks ? padded.width : newWidth };
+  const kept = blanks.slice(paddingEnd);
+  if (paddingEnd === 0) return { inPadding: 0, keepsBlanks: false, kept, writtenWidth: newWidth };
+  for (const spaces of [blanks.slice(0, paddingEnd), " "]) {
+    const padded = newMarkerColumns(lead, token, `${padding}${spaces}`);
+    if (padded.width > newWidth) {
+      return {
+        inPadding: 0,
+        keepsBlanks: true,
+        kept: `${spaces}${kept}`,
+        writtenWidth: padded.width,
+      };
+    }
+  }
+  const inPadding = padding.length - 1;
+  return { inPadding, keepsBlanks: inPadding > 0, kept, writtenWidth: newWidth };
 }
 
 /** What the split item's line ends with after the words the split leaves, which end at `cut`
@@ -379,7 +399,7 @@ export function splitInWords(text: string, context: SplitContext): SplitOutcome 
   if (leftWords?.kind !== "cut") return leftWords;
   const { bracket, escapedRun, escapes, literal } = literalEscapes(text, context, breakAt, resume);
   const cut = literal === undefined ? leftWords.cut : literal[0];
-  const { kept, keepsBlanks, writtenWidth } = keptBlanks(context, blanks);
+  const { inPadding, kept, keepsBlanks, writtenWidth } = keptBlanks(context, blanks);
   const leftEnd = leftLineEnd(text, context, leftWords, cut, breakAt, literal);
   const line = `${leftEnd}${newMarker}${emptyBox}`;
   const reopenLater = inner !== undefined && !inner.code && resume === lineEnd;
@@ -394,11 +414,12 @@ export function splitInWords(text: string, context: SplitContext): SplitOutcome 
   // With no blank first, the words typed there take the marks the new item's words open with,
   // but the editor's code mark does not reach words typed right before the code. Where the marks
   // open on a later line (`reopenLater`), the kept whitespace holds more than spaces and tabs, so
-  // it is never empty. Blanks a link holds follow its opening delimiters, before the caret.
+  // it is never empty. Blanks a link holds follow its opening delimiters, before the caret, and a
+  // caret inside the padding stands before every opener.
   const opened =
-    kept === ""
+    kept === "" && inPadding === 0
       ? outerOpeners.length + afterOpeners(text, nodes, resume) - resume
-      : linkOpeners.length;
+      : linkOpeners.length - inPadding;
   const newWords: LineOpenings["newWords"] =
     inner === undefined &&
     box === undefined &&

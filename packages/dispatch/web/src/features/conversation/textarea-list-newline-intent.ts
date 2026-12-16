@@ -131,7 +131,7 @@ function formFailure(
     read.kind === "failed"
       ? read.failure
       : (rawReadsNamed(text, written, edits, before, after, read.compared, read.priors) ??
-        rawKeepsAgreed(written, before, after, place, names, read.gone, agreed));
+        rawKeepsAgreed(text, written, before, after, place, names, read.gone, agreed));
   if (failure !== undefined) {
     return failure.later || !changesLaterBlocks(written, before, after, place, names, agreed)
       ? failure

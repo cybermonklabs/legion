@@ -14,7 +14,7 @@ import {
   gfmTree,
   itemWords,
 } from "../../__tests__/markdown-list-items";
-import { listBlocks, pressNewline, typeMore } from "./textarea-list-fixture";
+import { listBlocks, pressNewline, typeMore, typeZed } from "./textarea-list-fixture";
 
 for (const [family, beforeHead, newMarker, at, innerIndent, numKidIndent, bulKidIndent] of [
   ["bullet-p1", "- Zed", "- ", 5, "     ", "        ", "       "],
@@ -282,6 +282,84 @@ for (const [before, after, caret, items] of [
   test(`the newline key keeps a wider number's later lines in its item: ${JSON.stringify(before)}`, () => {
     expect(pressNewline(before, before.indexOf("\n"))).toEqual({ caret, text: after });
     expect(gfmItems(after)).toEqual(items);
+  });
+}
+
+// GFM reads `[\t]` as a task's box only where its tab takes one column, so a wider number that
+// moves a later line opening an item's words with one would make words a task or a task words.
+// The key writes the box so the item keeps the reading GFM gave it, as the editor writes it: a
+// backslash before words, `[ ]` for a task. GFM reads the items after the key and after `Zed`
+// typed at its caret.
+for (const [before, at, after, caret, items, typed] of [
+  [
+    "9. a\n   - [\t] b",
+    0,
+    "9. \n10. a\n    - \\[\t] b",
+    8,
+    [
+      ["", null, 1, null],
+      ["a", null, 1, null],
+      ["[\t] b", "a", 2, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["Zeda", null, 1, null],
+      ["[\t] b", "Zeda", 2, null],
+    ],
+  ],
+  [
+    "9. a\n   - [\t] b",
+    4,
+    "9. a\n10. \n    - \\[\t] b",
+    9,
+    [
+      ["a", null, 1, null],
+      ["", null, 1, null],
+      ["[\t] b", "", 2, null],
+    ],
+    [
+      ["a", null, 1, null],
+      ["Zed", null, 1, null],
+      ["[\t] b", "Zed", 2, null],
+    ],
+  ],
+  [
+    "99. a\n    - [\t] b",
+    0,
+    "99. \n100. a\n     - [ ] b",
+    10,
+    [
+      ["", null, 1, null],
+      ["a", null, 1, null],
+      ["b", "a", 2, false],
+    ],
+    [
+      ["", null, 1, null],
+      ["Zeda", null, 1, null],
+      ["b", "Zeda", 2, false],
+    ],
+  ],
+  [
+    "99. a\n    - [\t] b",
+    5,
+    "99. a\n100. \n     - [ ] b",
+    11,
+    [
+      ["a", null, 1, null],
+      ["", null, 1, null],
+      ["b", "", 2, false],
+    ],
+    [
+      ["a", null, 1, null],
+      ["Zed", null, 1, null],
+      ["b", "Zed", 2, false],
+    ],
+  ],
+] as const) {
+  test(`the newline key keeps the reading of a tab box a wider number moves: ${JSON.stringify(before)} at ${at}`, () => {
+    expect(pressNewline(before, at)).toEqual({ caret, text: after });
+    expect(gfmItems(after)).toEqual(items);
+    expect(gfmItems(typeZed(after, caret))).toEqual(typed);
   });
 }
 

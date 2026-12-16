@@ -4,7 +4,7 @@ import { editedText, placeAfter, type SourceEdit } from "./textarea-list-edits";
 import { codeSpanAt } from "./textarea-list-inline";
 import { lineColumn, markerAt, TASK_BOX_WIDTH, taskBoxAt } from "./textarea-list-marker";
 import type { LineOpenings, SplitContext, SplitForm } from "./textarea-list-newline-split-context";
-import { markerLineBox } from "./textarea-list-place";
+import { markerLineBox, opensItemContent } from "./textarea-list-place";
 import {
   type Block,
   emptyItemChain,
@@ -437,6 +437,65 @@ function shiftedItemEscapes(
   }
 }
 
+/** `item`, an item of the box's reading, and each item it holds, through each block that holds
+ *  blocks (`holdsBlocks`), in document order. */
+function heldItems(item: Item): Item[] {
+  const items: Item[] = [];
+  const visit = (blocks: readonly Block[]) => {
+    for (const block of blocks) {
+      if (block.type === "listItem") items.push(block);
+      if (holdsBlocks(block)) visit(block.children);
+    }
+  };
+  visit([item]);
+  return items;
+}
+
+/** GFM reads `[\t]` as a task's box only where its tab takes one column, so a line of the split
+ *  item that the key moves to another column, as a number that gains a digit moves its later lines
+ *  (`shiftLaterLines`) and a split at the start moves a footnote definition's first line to the
+ *  definition's indent, can make that box words or words that box. Where such a box opens the
+ *  first words of an item that holds words after it, the item `found` holds or that item itself,
+ *  and its reading changes once `edits` are made, it is written to keep that reading among
+ *  `edits`: as `[ ]` where it was a task's unchecked box, as the editor writes it, and with a
+ *  backslash before it where it was words, as the editor escapes it. A box an edit already
+ *  rewrites or escapes stays as that edit writes it. Returns where the caret, at `caret`, ends once
+ *  the backslashes go in. */
+function tabBoxSpellings(
+  text: string,
+  { found, leftLine }: SplitContext,
+  edits: SourceEdit[],
+  caret: number
+): number {
+  const placed = placeAfter(edits);
+  const written = editedText(text, edits);
+  let lineCaret = caret;
+  for (const item of heldItems(found.item)) {
+    const first = item.children[0];
+    const at = first?.type === "paragraph" ? first.position?.start.offset : undefined;
+    const end = first?.position?.end.offset;
+    const itemAt = item.position?.start.offset;
+    if (at === undefined || end === undefined || itemAt === undefined) continue;
+    if (!text.startsWith("[\t]", at) || !opensItemContent(text, itemAt, at)) continue;
+    if (!/^(?:[ \t]*\r?\n|[ \t]+[^ \t\r\n])/.test(text.slice(at + TASK_BOX_WIDTH, end))) continue;
+    const rewritten = edits.some(
+      (edit) =>
+        (edit.start <= at + 1 && at < edit.end) ||
+        (edit.start === at && edit.end === at && edit.text === "\\")
+    );
+    if (rewritten) continue;
+    const task = taskBoxAt(text, at, "gfm");
+    if (task === taskBoxAt(written, placed(at), "gfm")) continue;
+    if (task) {
+      putEdit(edits, { end: at + 2, start: at + 1, text: " " });
+      continue;
+    }
+    if (placed(at) < lineCaret + leftLine.shift) lineCaret++;
+    putEdit(edits, { end: at, start: at, text: "\\" });
+  }
+  return lineCaret;
+}
+
 /** Every other opening of a paragraph line of the item (`paragraphOpeningWords`) takes its opener
  *  among `edits` (`opener`) where it reads as block syntax in the text the key writes, judged
  *  against the whole written item, since a changed lazy line can alter a later line's interruption
@@ -518,9 +577,10 @@ function tableRowEscapes(text: string, form: SplitForm, edits: SourceEdit[]): vo
  *  the caret at `caret`; returns where the caret ends once the escapes go in. Each line opening of
  *  the written item is judged by its own rule, in this order, and one that a rule escapes is not
  *  escaped again: the words the split moves (`movedWordsEscapes`), the line it leaves
- *  (`leftLineEscapes`), the items it moves (`shiftedItemEscapes`), every other opening of a
- *  paragraph line of the item (`paragraphOpeningEscapes`), and the rows of the new item's words
- *  that would read as a table's (`tableRowEscapes`). */
+ *  (`leftLineEscapes`), the items it moves (`shiftedItemEscapes`), the `[\t]` boxes whose lines it
+ *  moves (`tabBoxSpellings`), every other opening of a paragraph line of the item
+ *  (`paragraphOpeningEscapes`), and the rows of the new item's words that would read as a table's
+ *  (`tableRowEscapes`). */
 export function escapeLineOpenings(
   text: string,
   context: SplitContext,
@@ -539,7 +599,8 @@ export function escapeLineOpenings(
       : undefined;
   const lineCaret = caret + leftLineEscapes(text, form, tagAt, edits);
   shiftedItemEscapes(text, context, form, edits);
-  const ended = paragraphOpeningEscapes(text, context, tagAt, edits, lineCaret);
+  const boxed = tabBoxSpellings(text, context, edits, lineCaret);
+  const ended = paragraphOpeningEscapes(text, context, tagAt, edits, boxed);
   tableRowEscapes(text, form, edits);
   return ended;
 }

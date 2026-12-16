@@ -22,8 +22,10 @@ import { itemRuns, pressNewline, typeZed } from "./textarea-list-fixture";
 // them inside the marks. The words typed there go before the spaces and outside the marks, where
 // the editor's take the marks: the one way the box's words differ from the editor's. After a
 // task's new box the spaces are the task's words, and move nothing. Padding of five columns or more
-// is one column to CommonMark, so there the spaces go, nothing moves, and the caret ends after the
-// marks opened again, where the words typed take them, as the editor's do.
+// is one column to CommonMark, and the rest code, so there one space stays as that padding, the
+// caret before it, and the others go: the words typed there stay apart from the next word, as in
+// the editor. Past a marker padded to four columns even one space would open code, so the caret
+// stands after the padding's first space, the rest of the padding before the marks opened again.
 for (const [before, at, after, caret, items, runs, typed, typedRuns] of [
   [
     "- **Bold text**\n  - Kid",
@@ -642,8 +644,8 @@ for (const [before, at, after, caret, items, runs, typed, typedRuns] of [
   [
     "- **Bold    text**\n  - Kid",
     8,
-    "- **Bold**\n- **text**\n  - Kid",
-    15,
+    "- **Bold**\n-  **text**\n   - Kid",
+    13,
     [
       ["", null, 1, null],
       ["", null, 1, null],
@@ -656,12 +658,50 @@ for (const [before, at, after, caret, items, runs, typed, typedRuns] of [
     ],
     [
       ["", null, 1, null],
+      ["Zed ", null, 1, null],
+      ["Kid", "Zed ", 2, null],
+    ],
+    [
+      [null, [["Bold", "strong"]]],
+      [
+        null,
+        [
+          ["Zed ", ""],
+          ["text", "strong"],
+        ],
+      ],
+      [null, [["Kid", ""]]],
+    ],
+  ],
+  [
+    "-    **Bold text**\n     - Kid",
+    11,
+    "-    **Bold**\n-    **text**\n     - Kid",
+    16,
+    [
+      ["", null, 1, null],
       ["", null, 1, null],
       ["Kid", "", 2, null],
     ],
     [
       [null, [["Bold", "strong"]]],
-      [null, [["Zedtext", "strong"]]],
+      [null, [["text", "strong"]]],
+      [null, [["Kid", ""]]],
+    ],
+    [
+      ["", null, 1, null],
+      ["Zed   ", null, 1, null],
+      ["Kid", "Zed   ", 2, null],
+    ],
+    [
+      [null, [["Bold", "strong"]]],
+      [
+        null,
+        [
+          ["Zed   ", ""],
+          ["text", "strong"],
+        ],
+      ],
       [null, [["Kid", ""]]],
     ],
   ],
@@ -682,10 +722,13 @@ for (const [before, at, after, caret, items, runs, typed, typedRuns] of [
 // marker's padding and so the new item's content column: the item's later lines at or past that
 // column move right as far and stay in the new item, as the editor keeps them, before and after
 // typing. GFM reads the blanks as padding, where the editor's words start with them. Padding of
-// five columns or more is one column to CommonMark, and the rest code, so there the blanks go and
-// nothing moves; the words typed there run on into the next word, where the editor keeps the
-// blanks. After a task's new box the blanks are the task's words to GFM, as in the editor, and
-// move nothing. A line the item reads lazily goes on with the moved words.
+// five columns or more is one column to CommonMark, and the rest code, so there one space of the
+// blanks stays as that padding, the caret before it, and the others go: the words typed there stay
+// apart from the next word, as in the editor. Past a marker padded to four columns even one space
+// would open code, so none stays, and the caret stands after the padding's first space, the rest
+// of the padding between the words typed there and the next word. After a task's new box the
+// blanks are the task's words to GFM, as in the editor, and move nothing. A line the item reads
+// lazily goes on with the moved words.
 for (const [before, at, after, caret, items, typed] of [
   [
     "- Bold text\n  - Kid",
@@ -768,7 +811,7 @@ for (const [before, at, after, caret, items, typed] of [
   [
     "- Bold    text\n  - Kid",
     6,
-    "- Bold\n- text\n  - Kid",
+    "- Bold\n-  text\n   - Kid",
     9,
     [
       ["Bold", null, 1, null],
@@ -777,8 +820,82 @@ for (const [before, at, after, caret, items, typed] of [
     ],
     [
       ["Bold", null, 1, null],
-      ["Zedtext", null, 1, null],
-      ["Kid", "Zedtext", 2, null],
+      ["Zed text", null, 1, null],
+      ["Kid", "Zed text", 2, null],
+    ],
+  ],
+  [
+    "- a\t\tb",
+    3,
+    "- a\n-  b",
+    6,
+    [
+      ["a", null, 1, null],
+      ["b", null, 1, null],
+    ],
+    [
+      ["a", null, 1, null],
+      ["Zed b", null, 1, null],
+    ],
+  ],
+  [
+    "> - [\t] a",
+    5,
+    "> - [\n> -  ] a",
+    10,
+    [
+      ["[", null, 1, null],
+      ["] a", null, 1, null],
+    ],
+    [
+      ["[", null, 1, null],
+      ["Zed ] a", null, 1, null],
+    ],
+  ],
+  [
+    "9. a\n   [\t] b",
+    9,
+    "9. a\n   [\n10.  ] b",
+    14,
+    [
+      ["a\n[", null, 1, null],
+      ["] b", null, 1, null],
+    ],
+    [
+      ["a\n[", null, 1, null],
+      ["Zed ] b", null, 1, null],
+    ],
+  ],
+  [
+    "-    Bold text\n     - Kid",
+    9,
+    "-    Bold\n-    text\n     - Kid",
+    12,
+    [
+      ["Bold", null, 1, null],
+      ["text", null, 1, null],
+      ["Kid", "text", 2, null],
+    ],
+    [
+      ["Bold", null, 1, null],
+      ["Zed   text", null, 1, null],
+      ["Kid", "Zed   text", 2, null],
+    ],
+  ],
+  [
+    "1.    Bold text\n      - Kid",
+    10,
+    "1.    Bold\n2.    text\n      - Kid",
+    14,
+    [
+      ["Bold", null, 1, null],
+      ["text", null, 1, null],
+      ["Kid", "text", 2, null],
+    ],
+    [
+      ["Bold", null, 1, null],
+      ["Zed   text", null, 1, null],
+      ["Kid", "Zed   text", 2, null],
     ],
   ],
   [

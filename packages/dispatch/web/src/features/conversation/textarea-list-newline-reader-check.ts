@@ -273,8 +273,13 @@ export function agreedBefore(
 
 /** Check 3 protects only pre-key agreement, including an item's own words and holder, and
  *  excludes unaffected supplied subtrees (`agreedBefore`). The split paragraph's words, a
- *  respelled task box and removed blocks are already judged by their intent in checks 1 and 2. */
+ *  respelled task box and removed blocks are already judged by their intent in checks 1 and 2. An
+ *  item's first paragraph whose task's box the key writes otherwise for the same state, as `[ ]`
+ *  for a `[\t]` box whose line it moves, which check 1 judged in the box's reading, is kept where
+ *  micromark reads it as the box does and reads the same state (`taskState`) in `text`, the text
+ *  before the key, and in `written`. */
 export function rawKeepsAgreed(
+  text: string,
   written: string,
   before: Readings,
   after: Readings,
@@ -284,6 +289,7 @@ export function rawKeepsAgreed(
   agreed: ReadonlyMap<ReadBlock, ReadBlock>
 ): Failure | undefined {
   const read = identities(written, after.raw);
+  const box = identities(written, after.box);
   const lost = before.raw.find((block) => {
     const kept = agreed.get(block);
     if (
@@ -298,7 +304,15 @@ export function rawKeepsAgreed(
       return read.holders.get(place(block.at))?.kind !== "listItem";
     }
     if (block.holds) return false;
-    return read.leaves.get(lineStart(written, place(block.at)))?.reading !== block.reading;
+    const line = lineStart(written, place(block.at));
+    const now = read.leaves.get(line);
+    if (now?.reading === block.reading) return false;
+    const state = taskState(text, block);
+    return (
+      state === undefined ||
+      taskState(written, now) !== state ||
+      box.leaves.get(line)?.reading !== now?.reading
+    );
   });
   return lost === undefined
     ? undefined

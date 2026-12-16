@@ -694,6 +694,49 @@ test("the newline contract throws where the word typed at the caret takes in the
   expect(() => checkedNewline("- one two", plan, 5)).toThrow("does not begin");
 });
 
+// GFM reads `[\t]` as a task's box only where its tab takes one column, so a wider number that
+// moves a later line opening an item's words with one makes words a task, or a task words. Check 1
+// compares every item's task state, so a plan that moves such a line as it stands, as the key
+// wrote these before it wrote the box anew, fails, and with no other form the contract throws.
+for (const [text, edits, caret, words] of [
+  [
+    "9. a\n   - [\t] b",
+    [
+      { end: 3, start: 3, text: "\n10. " },
+      { end: 8, start: 5, text: "    " },
+    ],
+    8,
+    3,
+  ],
+  [
+    "99. a\n    - [\t] b",
+    [
+      { end: 4, start: 4, text: "\n100. " },
+      { end: 10, start: 6, text: "     " },
+    ],
+    10,
+    4,
+  ],
+] as const) {
+  test(`the newline contract refuses a move that changes a tab box's task state: ${JSON.stringify(text)}`, () => {
+    const plan: NewlinePlan = {
+      caret,
+      edits,
+      intent: {
+        bare: false,
+        box: false,
+        cut: words,
+        item: 0,
+        kind: "split",
+        lead: 0,
+        start: true,
+        words,
+      },
+    };
+    expect(() => checkedNewline(text, plan, 0)).toThrow("task state");
+  });
+}
+
 /** A split of the item whose marker starts at `item`, whose words start at `words`, at `cut`, by
  *  `edits` that write its new marker `lead` characters into its line, with the caret at `caret`;
  *  `bare` and `box` as the intent names them. */
