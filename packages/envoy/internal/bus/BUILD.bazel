@@ -135,6 +135,7 @@ go_test(
         "drain_hook_edges_test.go",
         "drain_kv_watcher_test.go",
         "drain_late_bind_test.go",
+        "drain_requests_test.go",
         "drain_test.go",
         "duplicate_in_process_test.go",
         "error_identity_test.go",
