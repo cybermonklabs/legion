@@ -940,8 +940,8 @@ func TestEachCallToABoundHostLogsOneLine(t *testing.T) {
 // service has answered - the command went away, the service broke off its answer, or the watcher
 // ended the call because its grant stopped carrying it - ReverseProxy aborts the handler, and the
 // line still comes, marked aborted, with the status the service answered, so whoever counts the
-// lines counts the call. The control is a call whose answer was copied whole: its line is,
-// byte for byte, the line such a call has always written, and names nothing aborted.
+// lines counts the call. The control is a call whose answer was copied whole: its whole line,
+// masked only in its time and its answer id, is the one below, and names nothing aborted.
 func TestACarriedCallWhoseAnswerIsCutLogsItsOneLine(t *testing.T) {
 	const partial = "partial"
 	served := airlockAnswers("served", "HTTP_200")
@@ -1040,7 +1040,7 @@ func TestACarriedCallWhoseAnswerIsCutLogsItsOneLine(t *testing.T) {
 		})
 	}
 
-	t.Run("control: an answer copied whole writes the line it always has", func(t *testing.T) {
+	t.Run("control: an answer copied whole writes its whole line and names nothing aborted", func(t *testing.T) {
 		registry := metrics.New()
 		r := newRig(t, Options{Clock: fakeClock(), Answers: answer.NewAnswers(registry)})
 		reply, _ := r.get(r.client(workerPlaceholder), "https://"+boundHost+"/v1/things", "Authorization", "Bearer "+workerPlaceholder)

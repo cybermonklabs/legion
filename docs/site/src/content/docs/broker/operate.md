@@ -3085,8 +3085,8 @@ line.
 A carried call whose answer stopped before its end still writes its one call line, with
 `aborted` `true`: the command went away, the service broke off its answer, or the grant stopped
 carrying the call while its answer streamed. Its `status` is the status the command was sent and
-`upstream_status` the one the service answered, and its `cache` is as below, `none` where the
-answer could not be stored. A call whose grant stopped carrying it also writes
+`upstream_status` the one the service answered, and its `cache` is as below. A call whose grant
+stopped carrying it also writes
 `airlock proxy: a carried call its grant no longer carries`, which says why it was ended; that line
 is no second call line. A call whose answer reached its end names no `aborted`.
 
