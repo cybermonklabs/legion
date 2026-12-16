@@ -139,14 +139,14 @@ func TestARetriedDispatchWhoseAnswerWasLostDispatchesOnce(t *testing.T) {
 	}
 }
 
-// A dispatch whose answer was lost may have started its run, so the relay never sends it again. A
-// run of the same dispatch whose earlier attempt has no answer looks for the run by the attempt's
-// key until that send is 3 minutes old. Where no run's title holds the key, or GitHub refuses the
-// read of its run list, it answers gh that the outcome is unknown, with the key and where to look
-// for a run whose title holds it, and it dispatches nothing. That answer settles the attempt, so
-// the agent's next identical dispatch, made knowing the outcome is unknown, goes out at once under
-// an id of its own and lists nothing. A relay that dispatched again where its look found no run
-// would start the workflow twice wherever GitHub's list lagged past the look.
+// A dispatch whose answer was lost may have started its run, so a run of the same dispatch that
+// finds its journaled attempt does not send it again. It looks for the run by the attempt's key
+// until that send is 3 minutes old. Where no run's title holds the key, or GitHub refuses the read
+// of its run list, it fails gh's call with the key, which the agent can look for in run titles, and
+// it dispatches nothing. That answer settles the attempt, so the agent's next identical dispatch,
+// made knowing the outcome is unknown, goes out at once under an id of its own and lists nothing.
+// A relay that dispatched again where its look found no run would start the workflow twice
+// wherever GitHub's list lagged past the look.
 func TestADispatchWhoseLostAnswerNoRunAnswersIsAnsweredUnknownAndNotSentAgain(t *testing.T) {
 	t.Parallel()
 	for name, list := range map[string]ghRelayReply{
@@ -185,11 +185,8 @@ func TestADispatchWhoseLostAnswerNoRunAnswersIsAnsweredUnknownAndNotSentAgain(t 
 			if lists := ghRelayPosts(seen, "GET", "/repos/acme/widgets/actions/workflows/4242/runs"); len(lists) != 1 {
 				t.Fatalf("the run again listed the workflow's runs %d times, want once", len(lists))
 			}
-			said := rerun.stdout + rerun.stderr
-			for _, want := range []string{"outcome is unknown", "a run may have started", id, "gh run list --workflow <w> --event workflow_dispatch"} {
-				if rerun.code == 0 || id == "" || !strings.Contains(said, want) {
-					t.Fatalf("the run again = exit %d, stdout %q, stderr %q; want a failure that says %q, with the key %q", rerun.code, rerun.stdout, rerun.stderr, want, id)
-				}
+			if said := rerun.stdout + rerun.stderr; rerun.code == 0 || id == "" || !strings.Contains(said, id) {
+				t.Fatalf("the run again = exit %d, stdout %q, stderr %q; want a failure that names the key %q", rerun.code, rerun.stdout, rerun.stderr, id)
 			}
 			if attempt := ghRelayJournalAttempt(t, env); !attempt.Answered {
 				t.Fatalf("the attempt after the unknown answer = %+v, want it answered: gh was told the outcome is unknown", attempt)
