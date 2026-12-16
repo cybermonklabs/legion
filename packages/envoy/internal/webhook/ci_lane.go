@@ -28,7 +28,8 @@ type githubOptions struct {
 }
 
 // WithCILane has GitHubHandler publish each completed workflow_job delivery on lane, the CI lane,
-// and count each workflow_job delivery in counted by its action and its result (CILaneResults).
+// and count each workflow_job delivery in counted by its action and its result (ciLaneStored and
+// the other results below).
 func WithCILane(lane CILane, counted *metrics.Counter) GitHubOption {
 	return func(o *githubOptions) {
 		o.ciLane = lane
@@ -57,9 +58,6 @@ const (
 	ciLaneRefused   = "refused"
 	ciLaneFailed    = "failed"
 )
-
-// CILaneResults are every result the CI lane's counter counts under.
-var CILaneResults = []string{ciLaneStored, ciLaneDuplicate, ciLaneMarker, ciLaneSkipped, ciLaneRefused, ciLaneFailed}
 
 // ciLaneAction is the one workflow_job action the lane stores: a completed delivery carries the
 // job's created, started and completed times and its steps, which the queued, in_progress and
