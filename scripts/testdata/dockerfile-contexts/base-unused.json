@@ -1,0 +1,12 @@
+{
+  "bases": {
+    "ghcr.io/example/alpine@sha256:8efd6beb64a5da2a94c7df664356aa74aa24a8fe84a78326ac64cc9fb6fd8e17": "@worker_base_alpine//:context",
+    "ghcr.io/example/debian@sha256:d324ad962926243ef89f9946976fde952549c48beae689c05977ad081f71cd1a": "@worker_base_debian//:context",
+    "ghcr.io/example/debian@sha256:dfb2237bf691be95e97f92d5a30689f1b0fc7b21583cb47567246326c6bddc46": "@worker_base_debian_old//:context"
+  },
+  "contexts": {
+    "debs-runtime": "@worker_debs_runtime//:context",
+    "fetch-mise": "@worker_fetch_mise//:context",
+    "fetch-pgdg-key": "@worker_fetch_pgdg_key//:context"
+  }
+}

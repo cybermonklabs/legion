@@ -168,6 +168,26 @@ filegroup(
     ],
 )
 
+# Job test-arm64: the worker image's contexts gate (check-dockerfile-contexts.sh) over its fixtures:
+# a RUN without --network=none, a name that is neither a stage nor a table entry, a base read other
+# than by FROM, a COPY of a context without --chmod, a heredoc body, and an empty Dockerfile, each
+# held to its failure line. It runs the host's awk and jq.
+harness_test(
+    name = "check_dockerfile_contexts_test",
+    src = "check-dockerfile-contexts.test.sh",
+    data = [
+        "check-dockerfile-contexts.sh",
+        "//.github/scripts:test-lib.sh",
+    ] + glob(["testdata/dockerfile-contexts/**"]),
+)
+
+# The contexts gate, for the worker image's own contexts test (//packages/daemon), which holds
+# worker.Dockerfile to the tables of packages/daemon/docker/contexts.bzl.
+exports_files(
+    ["check-dockerfile-contexts.sh"],
+    visibility = ["//packages/daemon:__pkg__"],
+)
+
 # Not a target: daemon-contract-convert.test.sh, which no job runs (bazel/test-inventory.sh's
 # EXCLUDED).
 
