@@ -1,34 +1,13 @@
 load("//bazel/go:cover_test_binary.bzl", "go_cover_test_binary")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load(":counted.bzl", "COUNTED")  # keep
 
 # The web app's display-tree fixture check (pmdoc_web_fixture_test).
 # keep
 WEB_FIXTURE = [
     "TestTheWebFixtureFindsItsFilesFromAnyDirectory",
     "TestWebDisplayFixture",
-]
-
-# The rows that count work in pmdoc_counted_test_binary (countedRows in counted_work_test.go, each
-# a runLinearRow) and the census of that binary against this build: they run in
-# pmdoc_counted_test alone, whose data holds that binary, so pmdoc_test skips them, and so does the
-# envoy-go legs' skip_counted (.github/workflows/ci-job-envoy-go.yaml).
-# keep
-COUNTED = [
-    "TestBareURLShapesParseAndRenderLinearly",
-    "TestDisplayBodyIsLinearInItsComments",
-    "TestHeavyBodiesAtTheBlockCapAreStoredOrRefusedWithinTheirStepsAndBytesPerCharacter",
-    "TestHeavyBodiesAtTheBlockCapParseInWorkProportionalToTheirLength",
-    "TestHeavyBodiesAtTheBodyCapParseAndEncodeInWorkProportionalToTheirLength",
-    "TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText",
-    "TestParseForWriteRefusesDeeplyNestedBareDirectivesQuickly",
-    "TestParseIsLinearInATableOfEscapedPipes",
-    "TestParseIsLinearInFootnoteReferences",
-    "TestRenderIsLinearOnRunsFootnoteLabelsAndLineFeeds",
-    "TestSearchSnippetIsLinearInItsSource",
-    "TestTheCountedBuildReadsEveryTextAsThePlainBuild",
-    "TestUnclosedRawHTMLShapesParseAndRenderLinearly",
-    "TestUpdateIsLinearInTheBlockCount",
 ]
 
 go_library(
@@ -547,4 +526,11 @@ filegroup(
         exclude = ["**/*_test.go"],
     ),
     visibility = ["//packages/pi-legion:__pkg__"],
+)
+
+# The native legs read COUNTED (.github/scripts/go_legs.py --counted).
+# keep
+exports_files(
+    ["counted.bzl"],
+    visibility = ["//.github/ci/jobs:__pkg__"],
 )

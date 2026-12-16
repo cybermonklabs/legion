@@ -1,12 +1,7 @@
 load("//bazel/go:cover_test_binary.bzl", "go_cover_test_binary")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
-
-# The work table, which counts each judgment in specform_counted_test_binary: it runs in
-# specform_counted_test alone, whose data holds that binary, so specform_test skips it, and so does
-# the envoy-go legs' skip_counted (.github/workflows/ci-job-envoy-go.yaml).
-# keep
-COUNTED = ["TestTheWorkOfAJudgmentGrowsInProportionToItsText"]
+load(":counted.bzl", "COUNTED")  # keep
 
 go_library(
     name = "specform",
@@ -105,4 +100,11 @@ go_srcs(
     name = "specform_test_go_srcs",
     testonly = True,
     deps = [":specform_test"],
+)
+
+# The native legs read COUNTED (.github/scripts/go_legs.py --counted).
+# keep
+exports_files(
+    ["counted.bzl"],
+    visibility = ["//.github/ci/jobs:__pkg__"],
 )

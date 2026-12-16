@@ -551,7 +551,8 @@ class NativeStormRoute(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="ci-route-native-") as directory:
             directory = Path(directory)
             enumerator = directory / "python3"
-            enumerator.write_text("#!/bin/sh\nprintf '%s\\n' example/package\n")
+            enumerator.write_text("#!/bin/sh\ncase \" $* \" in *' --counted '*) printf '%s\\n' TestCountedStub ;; "
+                                  "*) printf '%s\\n' example/package ;; esac\n")
             enumerator.chmod(0o755)
             xargs = directory / "xargs"
             xargs.write_text("#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' \"$@\" > \"$CAPTURE\"\n")

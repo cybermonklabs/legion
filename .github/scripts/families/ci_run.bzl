@@ -95,10 +95,9 @@ def ci_run_targets():
 
     # Job test-arm64: go_name_lists.py over wrapped Go targets, with a stand-in Bazel that answers
     # its one query from a fixture graph: each wrapper read as its inner under its own label, rules
-    # 1 to 5 through wrappers (the plugin-pack part and a counted part among them, rule 5 against a
-    # fixture native leg's workflow and go-legs.yaml), a wrapper whose args name its inner in no
-    # $(rootpath), and a failed query. go_build_tags.py lists the fixture's test files with the go
-    # on PATH.
+    # 1 to 5 through wrappers (the plugin-pack part and a counted part among them, rule 5 against
+    # the fixture package's counted.bzl), a wrapper whose args name its inner in no $(rootpath), and
+    # a failed query. go_build_tags.py lists the fixture's test files with the go on PATH.
     harness_test(
         name = "go_name_lists_test",
         src = "go-name-lists.test.sh",
@@ -106,9 +105,23 @@ def ci_run_targets():
             "go_build_tags.py",
             "go_legs.py",
             "go_name_lists.py",
-            "shell_commands.py",
             "test-lib.sh",
             "//bazel:bazel_patterns.py",
+        ],
+    )
+
+    # Job test-arm64: a native leg of a fixture module as the workflow steps run one (skip_counted
+    # from go_legs.py --counted), against countedtest.Declared: it leaves out the tests counted.bzl
+    # names, and fails by countedtest's refusal on one counted.bzl lacks. The go on PATH builds the
+    # fixture.
+    harness_test(
+        name = "go_legs_counted_test",
+        src = "go-legs-counted.test.sh",
+        data = [
+            "go_build_tags.py",
+            "go_legs.py",
+            "test-lib.sh",
+            "//packages/envoy/internal/countedtest:go_files",
         ],
     )
 

@@ -117,6 +117,16 @@ go_srcs(
     deps = ["//packages/envoy/internal/testpg/roundtrips"],
 )
 
+# The counted lists go_legs.py --counted reads for each native job's skip_counted: every counted.bzl
+# of packages/envoy, since go-legs.yaml decides which of them a job's packages hold.
+COUNTED_LISTS = [
+    "//packages/envoy/internal/dispatch/api:counted.bzl",
+    "//packages/envoy/internal/dispatch/delivery/distinct:counted.bzl",
+    "//packages/envoy/internal/dispatch/docs:counted.bzl",
+    "//packages/envoy/internal/dispatch/pmdoc:counted.bzl",
+    "//packages/envoy/internal/dispatch/specform:counted.bzl",
+]
+
 job_steps_test(
     name = "envoy-go_steps",
     data = [
@@ -147,7 +157,7 @@ job_steps_test(
         "//packages/envoy/internal/tests3:seaweedfs.go",
         "//packages/envoy/scripts:backend-count.sh",
         "//packages/envoy/scripts:database-skips.sh",
-    ],
+    ] + COUNTED_LISTS,
 )
 
 # envoy-go-race-docs: .github/workflows/ci-job-envoy-go-race-docs.yaml.
@@ -161,5 +171,5 @@ job_steps_test(
         "//.github/scripts:race_memory.py",
         "//:native_go_legs",
         "//packages/envoy:go.mod",
-    ],
+    ] + COUNTED_LISTS,
 )

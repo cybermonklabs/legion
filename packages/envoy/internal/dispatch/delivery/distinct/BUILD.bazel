@@ -1,11 +1,7 @@
 load("//bazel/go:cover_test_binary.bzl", "go_cover_test_binary")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
-
-# The test that counts the steps of adding values in distinct_counted_test_binary: it runs in
-# distinct_counted_test alone, whose data holds that binary, so distinct_test skips it.
-# keep
-COUNTED = ["TestAddingCostsAConstantNumberOfStepsAValue"]
+load(":counted.bzl", "COUNTED")  # keep
 
 go_library(
     name = "distinct",
@@ -60,4 +56,11 @@ go_srcs(
     name = "distinct_test_go_srcs",
     testonly = True,
     deps = [":distinct_test"],
+)
+
+# The native legs read COUNTED (.github/scripts/go_legs.py --counted).
+# keep
+exports_files(
+    ["counted.bzl"],
+    visibility = ["//.github/ci/jobs:__pkg__"],
 )

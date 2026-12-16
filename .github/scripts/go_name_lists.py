@@ -28,16 +28,15 @@ stay green. This program holds the targets' lists, read from Bazel, to these rul
    run by another Go test target of the package by its `-test.run` and not excluded by its
    `-test.skip`: where a BUILD file writes a skip and its part's run as two lists, a name renamed
    or dropped in one would run nowhere.
-5. The native legs skip exactly the counted tests of the packages they run. A counted part is a Go
-   test target whose data holds a go_cover_test_binary (bazel/go/cover_test_binary.bzl): it runs
-   the counted test binary a build action made, and in a GitHub Actions job a plain go test of one
-   of its tests fails (countedtest.Declared). Each workflow step that runs a job's legs through
-   .github/scripts/go_legs.py names, in its `run:`'s `skip_counted='A|B'`, each test a counted part
-   of a package the job's legs run runs by its `-test.run`, and no other name, and its go test's
-   skip, with skip_counted put in and every other variable left empty, takes each of them. A name
-   the BUILD file's part drops and skip_counted keeps would run nowhere, and one the part adds and
-   skip_counted lacks would fail the native leg; a counted part with no `-test.run` names nothing
-   to hold, so it fails too.
+5. Each counted part runs exactly its package's counted list. A counted part is a Go test target
+   whose data holds a go_cover_test_binary (bazel/go/cover_test_binary.bzl): it runs the counted
+   test binary a build action made, and in a GitHub Actions job a plain go test of one of its tests
+   fails (countedtest.Declared). The package's counted.bzl lists those tests: its BUILD file loads
+   that COUNTED for the part's `-test.run`, and each native leg that runs the package leaves them
+   out (go_legs.py --counted). So a test the part runs that the list lacks would run in a native
+   leg and fail there, and a name the list keeps that no part runs would run nowhere. A counted part
+   with no `-test.run`, a package with counted parts and no counted.bzl, and a counted.bzl of a
+   package with no counted part fail too.
 
 The targets are read from the graph, in one query of every go_test, sh_test, service_test,
 timed_service_test and go_cover_test_binary of //packages/... and //tools/... (go_tests). A go_test
@@ -54,8 +53,7 @@ module's), and a by-name file (a _test.go file whose tests a plain part's -test.
 the claim model's or the pg_stat_statements rows') that lost its `//go:build !race` (its tests
 would then run twice, in the race target and in their part, not nowhere).
 
-Usage: go_name_lists.py   (run from the repository's root, whose .github/go-legs.yaml and
-.github/workflows rule 5 reads)
+Usage: go_name_lists.py   (run from the repository's root)
 BAZEL names the Bazel command to run (default: bazel). Prints each problem, and exits 1 on any.
 """
 
@@ -65,15 +63,12 @@ import sys
 from pathlib import Path
 from typing import NamedTuple
 
-import yaml
-
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(REPO_ROOT / "bazel")]
 import bazel_patterns  # noqa: E402
 import go_legs  # noqa: E402
 from bazel_patterns import flag_value  # noqa: E402
 from go_build_tags import compiled_files  # noqa: E402
-import shell_commands  # noqa: E402
 
 # The build whose test files the rules read: linux/amd64, ubuntu-24.04's (the Go jobs on
 # ubuntu-24.04-arm compile linux/arm64).
@@ -216,167 +211,10 @@ def declared_by_package(packages: set) -> dict:
 TEST_GROUPS = "**/test_groups.bzl"
 GROUP_NAME = re.compile(r'^\s*"((?:Test|Fuzz|Example)\w*)",\s*$')
 
+# Rule 5: the rule of a counted test binary, and each package's list of the tests its counted part
+# runs, which the native legs read too (go_legs.py --counted).
 COUNTED_BINARY = "go_cover_test_binary"
-WORKFLOWS = Path(".github/workflows")
-# A skip rule 5 can read: an anchored alternation of whole test names (bazel/go/defs.bzl's anchored),
-# each name free of regex metacharacters (go_legs.TEST_NAME), so a name it takes is one it lists.
-ANCHORED = re.compile(r"\^\((.+)\)\$")
-# The words that open and close a compound command, around which an assignment is conditional.
-OPENS, CLOSES = {"if", "case", "for", "while", "until", "select", "{"}, {"fi", "esac", "done", "}"}
-
-
-class NativeStep(NamedTuple):
-    """A workflow step that runs legs of a job through go_legs.py: its workflow, the module and job
-    go_legs.py reads, the names of its skip_counted and the names its go test's skip takes, or why
-    rule 5 cannot read them."""
-
-    workflow: str
-    module: str
-    job: str
-    counted: tuple
-    skipped: tuple
-    unread: str | None
-
-
-def raw_commands(run: str) -> list:
-    """Each simple command of a `run:` as (its words with their quotes kept, the unquoted `|`, `;`,
-    `&` or newline that ends it, how many compound commands it sits in). A quote runs across
-    newlines, a `#` at a word's start comments out the rest of its line, and a backslash-newline
-    outside single quotes joins two lines; a `${{ }}` expression is the word EXPR, as
-    shell_commands.commands_of reads it."""
-    text, commands, words, word, quote, depth = shell_commands.EXPRESSION.sub("EXPR", run), [], [], "", None, 0
-    i = 0
-    while i < len(text):
-        char = text[i]
-        if quote:
-            word += char
-            if char == "\\" and quote == '"':
-                word += text[i + 1:i + 2]
-                i += 1
-            elif char == quote:
-                quote = None
-        elif char == "\\":
-            if text[i + 1:i + 2] != "\n":
-                word += text[i:i + 2]
-            i += 1
-        elif char in "'\"":
-            quote, word = char, word + char
-        elif char == "#" and not word:
-            i = text.find("\n", i) - 1 if "\n" in text[i:] else len(text)
-        elif char in " \t" or char in "|;&\n":
-            if word:
-                words.append(word)
-            word = ""
-            if char not in " \t" and words:
-                if words[0] in CLOSES:
-                    depth -= 1
-                commands.append((words, char, depth))
-                if words[0] in OPENS:
-                    depth += 1
-                words = []
-        else:
-            word += char
-        i += 1
-    if word:
-        words.append(word)
-    if words:
-        commands.append((words, "\n", depth))
-    return commands
-
-
-def shell_word(raw: str, variables: dict) -> str:
-    """The value bash gives the raw word `raw`: single-quoted text as it stands, and double-quoted
-    text with each ${NAME} or $NAME put in (variables[NAME], "" for an unset one). It refuses what it
-    does not model, so a word it reads is one bash reads the same: an unquoted `$` or backslash, a
-    backslash, `$(` or backtick inside double quotes, and an unclosed quote."""
-    value, i = "", 0
-    while i < len(raw):
-        char = raw[i]
-        if char == "'":
-            end = raw.find("'", i + 1)
-            if end < 0:
-                raise ValueError(f"{raw!r} leaves a single quote open")
-            value, i = value + raw[i + 1:end], end + 1
-        elif char == '"':
-            end = raw.find('"', i + 1)
-            if end < 0:
-                raise ValueError(f"{raw!r} leaves a double quote open")
-            inner = raw[i + 1:end]
-            if "\\" in inner or "`" in inner or "$(" in inner:
-                raise ValueError(f"{raw!r} holds a backslash, a backtick or a $( inside double quotes")
-            value += re.sub(r"\$(?:\{(\w+)\}|(\w+))", lambda m: variables.get(m.group(1) or m.group(2), ""), inner)
-            i = end + 1
-        elif char in "$\\`":
-            raise ValueError(f"{raw!r} holds an unquoted {char}")
-        else:
-            value, i = value + char, i + 1
-    return value
-
-
-def native_step(path: Path, commands: list, at: int) -> NativeStep:
-    """The NativeStep of the go_legs.py command commands[at] of a step's `run:` (raw_commands). A
-    step that sets no skip_counted skips no counted test."""
-    words, end, _ = commands[at]
-    script = next(i for i, word in enumerate(words) if word.endswith("/go_legs.py"))
-    module, job = (words[script + 1:script + 3] + ["", ""])[:2]
-
-    def unread(why: str) -> NativeStep:
-        return NativeStep(path.as_posix(), module, job, (), (), why)
-
-    assigned = [words[0] for words, _, depth in commands
-                if len(words) == 1 and words[0].startswith("skip_counted=") and depth == 0]
-    if not assigned:
-        return NativeStep(path.as_posix(), module, job, (), (), None)
-    if len(assigned) > 1:
-        return unread(f"sets skip_counted {len(assigned)} times outside a compound command")
-    if end != "|" or at + 1 == len(commands):
-        return unread("pipes go_legs.py's packages to no command")
-    go_test = commands[at + 1][0]
-    flags = [i for i, word in enumerate(go_test) if word in ("-skip", "--skip") or word.startswith(("-skip=", "--skip="))]
-    if len(flags) != 1:
-        return unread(f"gives its go test {len(flags)} skip flags, not one")
-    flag = go_test[flags[0]]
-    raw = flag.partition("=")[2] if "=" in flag else (go_test[flags[0] + 1] if flags[0] + 1 < len(go_test) else "")
-    try:
-        counted = shell_word(assigned[0].removeprefix("skip_counted="), {})
-        skip = shell_word(raw, {"skip_counted": counted})
-    except ValueError as error:
-        return unread(f"has a word this rule cannot read as bash does: {error}")
-    anchored = ANCHORED.fullmatch(skip)
-    names, skipped = counted.split("|"), anchored.group(1).split("|") if anchored else []
-    if not all(go_legs.TEST_NAME.fullmatch(name) for name in names):
-        return unread(f"sets skip_counted to {counted!r}, which is not test names joined by |")
-    if not skipped or not all(go_legs.TEST_NAME.fullmatch(name) for name in skipped):
-        return unread(f"gives its go test the skip {skip!r}, which is not ^( test names joined by | )$")
-    return NativeStep(path.as_posix(), module, job, tuple(names), tuple(skipped), None)
-
-
-def native_steps() -> list:
-    """Each NativeStep of the workflows, once (a YAML alias repeats a job's steps)."""
-    found = set()
-    for path in sorted(WORKFLOWS.glob("*.y*ml")):
-        for job in (yaml.safe_load(path.read_text()) or {}).get("jobs", {}).values():
-            for step in (job or {}).get("steps") or []:
-                run = step.get("run") if isinstance(step, dict) else None
-                if not isinstance(run, str) or "go_legs.py" not in run:
-                    continue
-                commands = raw_commands(run)
-                found |= {native_step(path, commands, at) for at, (words, _, _) in enumerate(commands)
-                          if any(word.endswith("/go_legs.py") for word in words)}
-    return sorted(found, key=lambda step: (step.workflow, step.module, step.job, step.unread or ""))
-
-
-def native_jobs(package: str) -> set:
-    """The jobs of .github/go-legs.yaml whose legs run `package`: those that place it, or, where none
-    does and it is not elsewhere, its module's unlisted job; none for a module the file lacks."""
-    module = module_of(Path(package))
-    try:
-        entry = go_legs.module_entry(module.as_posix(), Path(go_legs.LEGS))
-    except LookupError:
-        return set()
-    relative = Path(package).relative_to(module).as_posix()
-    placed = {place.job for place in go_legs.places(entry)[0] if place.package == relative}
-    return placed - {go_legs.ELSEWHERE} if placed else {entry.get(go_legs.UNLISTED)} - {None}
+COUNTED_FILES = f"**/{go_legs.COUNTED_FILE}"
 
 
 def bazel_query(text: str, output: str = "label") -> list:
@@ -648,47 +486,48 @@ def main():
                             f"raceEnabled), the race build of {race_labels} runs the package, and no plain target "
                             "runs it: name it in a plain part of the package (its _norace_test)")
     # Rule 5.
-    counted_names: dict = {}
+    parts: dict = {}
     for label, test in sorted(rules.items()):
         held = sorted(test.data & binaries)
         if not held:
             continue
         if label not in names_of:
             problems.append(f"{label}: its data holds the counted test binary {', '.join(held)}, and its args give no "
-                            "-test.run, so which tests the native legs must skip cannot be read: name them in its "
-                            "-test.run")
+                            "-test.run, so which tests it counts cannot be read: name them, its package's COUNTED, "
+                            "in its -test.run")
             continue
-        counted_names.setdefault(test.package, {}).update(dict.fromkeys(names_of[label], label))
-    runs: dict = {}
-    for package, names in sorted(counted_names.items()):
-        for job in native_jobs(package):
-            runs.setdefault((module_of(Path(package)).as_posix(), job), {}).update(names)
-    steps = native_steps()
-    if not counted_names:
+        parts.setdefault(test.package, {})[label] = names_of[label]
+    if not parts:
         problems.append(f"no Go test target of //packages/... or //tools/... holds a {COUNTED_BINARY} in its data, so "
-                        "the rule of the native legs' counted skips reads no counted part")
-    if not steps:
-        problems.append(f"no step of {WORKFLOWS} runs go_legs.py, so the rule of the native legs' counted skips reads "
-                        "no native leg")
-    for step in steps:
-        names = runs.get((step.module, step.job), {})
-        where = f"{step.workflow}: the go_legs.py step of job {step.job}"
-        if step.unread:
-            problems.append(f"{where} {step.unread}, so which tests it skips cannot be read: write skip_counted='A|B' "
-                            "once, and put ${skip_counted} in its go test's one skip, ^(...)$ of test names")
+                        "the rule of the counted lists reads no counted part")
+    lists = {path.parent.as_posix(): path
+             for path in sorted([*Path("packages").glob(COUNTED_FILES), *Path("tools").glob(COUNTED_FILES)])
+             if "testdata" not in path.parts}
+    for package, labels in sorted(parts.items()):
+        path = lists.get(package)
+        if path is None:
+            problems.append(f"//{package}: {', '.join(labels)} run counted test binaries, and the package has no "
+                            f"{go_legs.COUNTED_FILE}, which the native legs read for the tests to leave out "
+                            "(go_legs.py --counted): write its COUNTED, and load it for the parts' -test.run")
             continue
-        listed = set(step.counted)
-        for name in sorted(set(names) - listed):
-            problems.append(f"{where} runs the package of {names[name]}, a counted part that runs {name}, and its "
-                            "skip_counted does not name it: a plain go test of it in a GitHub Actions job fails "
-                            "(countedtest.Declared), so add it to skip_counted")
-        for name in sorted(listed - set(names)):
-            problems.append(f"{where} names {name} in its skip_counted, which no counted part of a package its legs "
-                            "run runs by its -test.run, so the leg skips it and no target may run it: take it out of "
-                            "skip_counted, or name it in its package's counted part")
-        for name in sorted(listed - set(step.skipped)):
-            problems.append(f"{where}: its go test's skip does not take {name}, which its skip_counted names: put "
-                            "${skip_counted} in the skip's alternation")
+        try:
+            listed = set(go_legs.counted_names(path))
+        except ValueError as refused:
+            problems.append(str(refused))
+            continue
+        for label, names in sorted(labels.items()):
+            for name in sorted(names - listed):
+                problems.append(f"{label} runs {name} from a counted test binary, and {path}'s COUNTED does not name "
+                                "it, so a native leg that runs the package runs it too, where a plain go test of it "
+                                "fails: name it in COUNTED, and load COUNTED for the part's -test.run")
+        for name in sorted(listed - set().union(*labels.values())):
+            problems.append(f"{path}'s COUNTED names {name}, which no counted part of //{package} runs, so the native "
+                            "legs leave it out and no target runs it: take it out, or run it in the package's counted "
+                            "part")
+    for package, path in sorted(lists.items()):
+        if package not in parts:
+            problems.append(f"{path} lists counted tests, and no Go test target of //{package} holds a counted test "
+                            "binary, so the native legs leave them out and no target runs them")
 
 
 if __name__ == "__main__":

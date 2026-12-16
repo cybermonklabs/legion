@@ -56,12 +56,11 @@ The caller's `pipefail` and `xargs -r` then fail the leg without running a parti
 
 ## What the race step leaves out
 
-The race step's `-skip` takes the names of its `skip_counted`, `TestBlockPathVisitsInProportionToItsPath`.
+The race step's `-skip` takes the tests of `skip_counted`, which `go_legs.py --counted` prints from the `counted.bzl` of each package the leg runs: `TestBlockPathVisitsInProportionToItsPath`, of `internal/dispatch/docs`.
 That test counts BlockPath's visits in a second build of the package's tests with coverage counters, and CI builds that binary only in a Bazel action (`docs_counted_test_binary`, `bazel/go/cover_test_binary.bzl`), never with the host go when a test runs.
-The plain Bazel part `docs_counted_test` runs it from that binary, so a run here would compile the binary again with the host go.
+The plain Bazel part `docs_counted_test` runs it from that binary, so a run here would compile the binary again with the host go; the part's `-test.run` loads the same `COUNTED`, and rule 5 of `.github/scripts/go_name_lists.py` holds the part to exactly that list.
 The group file lists it in group 2, where the name's CRC32 already placed it, so the helper warns of no unlisted test.
-In a GitHub Actions job a plain `go test` of it fails rather than builds (`countedtest.Declared`).
-Rule 5 of `.github/scripts/go_name_lists.py` holds `skip_counted` to exactly the tests `docs_counted_test` runs, and the `-skip` to taking each of them.
+In a GitHub Actions job a plain `go test` of it fails rather than builds (`countedtest.Declared`), so a counted test the list lacks fails here by name.
 
 ## Why this package keeps the race and cleanup detectors
 

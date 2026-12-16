@@ -1,14 +1,8 @@
 load("//bazel/go:cover_test_binary.bzl", "go_cover_test_binary")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load(":counted.bzl", "COUNTED")  # keep
 load(":test_groups.bzl", "GROUPS")  # keep
-
-# The test of BlockPath's visits, which counts them in docs_counted_test_binary
-# (block_path_visits_test.go): it runs in docs_counted_test alone, whose data holds that binary, so
-# docs_test skips it, and so does the race legs' skip_counted
-# (.github/workflows/ci-job-envoy-go-race-docs.yaml).
-# keep
-COUNTED = ["TestBlockPathVisitsInProportionToItsPath"]
 
 go_library(
     name = "docs",
@@ -732,4 +726,11 @@ filegroup(
         "//packages/envoy/internal/dispatch/docs/docstest/newerversion:all_files",
     ],
     visibility = ["//visibility:public"],
+)
+
+# The native legs read COUNTED (.github/scripts/go_legs.py --counted).
+# keep
+exports_files(
+    ["counted.bzl"],
+    visibility = ["//.github/ci/jobs:__pkg__"],
 )

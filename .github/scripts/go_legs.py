@@ -14,6 +14,16 @@ go test step pipes what this prints to xargs:
 
     python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go ${{ matrix.leg }} ${{ strategy.job-total }} | xargs go test …
 
+    go_legs.py --counted <module> <job>
+
+prints on one line the tests the job's legs leave out because a Bazel part runs them from a counted
+test binary, joined by |: the COUNTED of each counted.bzl of a package the job runs (COUNTED_FILE).
+A plain go test of such a test in a CI job fails (packages/envoy/internal/countedtest), and the
+package's BUILD file loads the same list for that part, so the two cannot name different tests.
+A step puts it in its go test's skip:
+
+    skip_counted=$(python3 ../../.github/scripts/go_legs.py --counted packages/envoy envoy-go)
+
 The native package-placement rules, errors and warnings are in
 .github/ci-notes/ci-job-envoy-go.md#how-the-native-package-assignments-are-validated.
 The split-test rules are in
@@ -80,6 +90,10 @@ TEST_NAME = re.compile(r"^(?:Test|Fuzz|Example)[^\s.*+?()\[\]{}|^$\\]*$")
 # starts a second go test with the arguments that did not fit, which here would be the package with
 # no -run. This bound leaves the step's own flags their room under both.
 PATTERN_LIMIT = 100_000
+# A package's list of the tests its counted Bazel part runs, which its BUILD file loads: one
+# `COUNTED = [...]` of quoted test names (TEST_NAME), each once.
+COUNTED_FILE = "counted.bzl"
+COUNTED_LIST = re.compile(r"^COUNTED = \[(.*?)\]$", re.S | re.M)
 
 
 class Place:
@@ -488,5 +502,61 @@ def main(argv: list) -> int:
     return 0
 
 
+def counted_names(path: Path) -> list:
+    """The names the COUNTED of the counted.bzl at path lists, refusing (ValueError) a file with no
+    COUNTED, one whose list holds anything but quoted test names, and an empty or repeated name."""
+    found = COUNTED_LIST.search(path.read_text())
+    if not found:
+        raise ValueError(f"{path} holds no `COUNTED = [...]` alone on its lines")
+    body = found.group(1)
+    if re.sub(r'"[^"\n]*"|,|\s|#[^\n]*', "", body):
+        raise ValueError(f"{path}'s COUNTED holds something other than quoted test names")
+    names = re.findall(r'"([^"\n]*)"', body)
+    bad = [name for name in names if not TEST_NAME.fullmatch(name)]
+    if not names or bad:
+        raise ValueError(f"{path}'s COUNTED names {bad or 'nothing'}, not test names")
+    if len(set(names)) != len(names):
+        raise ValueError(f"{path}'s COUNTED names a test twice")
+    return names
+
+
+def counted_of_job(module: str, job: str, entry: dict) -> list:
+    """The names of each counted.bzl of a package the job's legs run: one a place of the job names,
+    or one no place names when the job is the module's unlisted job; never one of testdata."""
+    jobs = {}
+    for place in places(entry)[0]:
+        jobs.setdefault(place.package, set()).add(place.job)
+    names = []
+    for path in sorted((ROOT / module).glob(f"**/{COUNTED_FILE}")):
+        if "testdata" in path.relative_to(ROOT / module).parts:
+            continue
+        package = path.parent.relative_to(ROOT / module).as_posix()
+        if job in jobs.get(package, set()) or (package not in jobs and entry.get(UNLISTED) == job):
+            names += counted_names(path)
+    return sorted(names)
+
+
+def counted_main(argv: list) -> int:
+    if len(argv) != 2:
+        print("go_legs.py: usage: go_legs.py --counted <module> <job>", file=sys.stderr)
+        return 2
+    module, job = argv
+    try:
+        entry = module_entry(module, ROOT / LEGS)
+    except LookupError as missing:
+        print(f"go_legs.py: {missing}", file=sys.stderr)
+        return 2
+    if job in NOT_JOBS or job not in entry:
+        print(f"go_legs.py: {LEGS} has no job {job} under {module}", file=sys.stderr)
+        return 2
+    try:
+        names = counted_of_job(module, job, entry)
+    except ValueError as refused:
+        print(f"go_legs.py: {refused}", file=sys.stderr)
+        return 1
+    print("|".join(names))
+    return 0
+
+
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(counted_main(sys.argv[2:]) if sys.argv[1:2] == ["--counted"] else main(sys.argv[1:]))
