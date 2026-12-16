@@ -1,12 +1,18 @@
-name: Browser online-state probe 7 (scratch)
+name: Update banner rows, sandboxed with and without the online fixture (scratch)
 on:
   workflow_dispatch:
 permissions:
   contents: read
+  id-token: write
 jobs:
-  probe:
+  diag:
+    strategy:
+      fail-fast: false
+      matrix:
+        # 84ddf34a: #9902 as reviewed, groups sandboxed, no online fixture. The other: #9902 now.
+        ref: [84ddf34a94862ca62f6c093f138fda15262ef113, scratch/infra-6469-s24-diag-cur]
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     container:
       image: ghcr.io:443/cybermonklabs/legion/ci@sha256:16a4233544d0cfcae863db136df8fa4681ae362f9ca67bbb9ee7b2b8ca73391c
       options: --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
@@ -14,22 +20,45 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          ref: ${{ matrix.ref }}
       - uses: ./.github/actions/setup-bun
-      - name: Install
-        run: bun install --frozen-lockfile --ignore-scripts
-      - name: Probe the host and a loopback-only namespace
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+          export-go-env: 'true'
+      - name: Declare runtime inputs
         shell: bash
-        working-directory: packages/dispatch
+        run: |
+          set -euo pipefail
+          bazel build --config=ci //tools/bazelci/cmd/runtime-inputs
+          bazel run --config=ci //bazel/tools:publish_bun_checkout || true
+          bun packages/contracts/scripts/gen-api.ts
+          (cd packages/contracts && bun run build:dispatch)
+          runtime_inputs="$(bazel info --config=ci execution_root)/$(bazel cquery --config=ci --output=files //tools/bazelci/cmd/runtime-inputs)"
+          "$runtime_inputs" browser full >> "$GITHUB_ENV"
+      - name: Run the group of issues-table and issue-page-l
+        shell: bash
         run: |
           set -uo pipefail
-          cp "$GITHUB_WORKSPACE/.github/online-probe7.mjs" ./online-probe7.mjs
-          echo "== host namespace"
-          timeout 600 node online-probe7.mjs host
-          # A namespace like Bazel's sandbox: its own network with loopback up and nothing else.
-          echo "== loopback only, lo up"
-          unshare -rn bash -c 'python3 -c "
-          import fcntl, socket, struct
-          s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-          flags = struct.unpack(\"16sH\", fcntl.ioctl(s, 0x8913, struct.pack(\"16sH\", b\"lo\", 0)))[1]
-          fcntl.ioctl(s, 0x8914, struct.pack(\"16sH\", b\"lo\", flags | 1))
-          "; timeout 600 node online-probe7.mjs loopback-only'
+          out="$RUNNER_TEMP/diag"; mkdir -p "$out"
+          git rev-parse HEAD | tee "$out/head.txt"
+          status=0
+          bazel test --config=ci --test_output=errors --build_event_json_file="$out/bep.json" //packages/dispatch:e2e_full_shard_23 > "$out/test.out" 2>&1 || status=$?
+          grep -E '✘|✓|passed|failed|flaky|status=' "$out/test.out" | head -60
+          logs="$(bazel info --config=ci bazel-testlogs)"
+          cp "$logs/packages/dispatch/e2e_full_shard_23/test.outputs/outputs.zip" "$out/outputs.zip" 2>/dev/null || true
+          cp "$logs/packages/dispatch/e2e_full_shard_23/test.log" "$out/test.log" 2>/dev/null || true
+          echo "bazel test exit $status"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: diag-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/diag
+          if-no-files-found: ignore
