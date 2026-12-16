@@ -61,6 +61,7 @@ import {
   answerOf,
   keptEditEntry,
   keptEditsPanel,
+  missingCount,
   missingRows,
   olderBuildCopies,
   openedOffline,
@@ -2405,13 +2406,9 @@ test(`residual R-1: a page of ${builds.b} admitted read-only prunes the rows of 
     const older = await context.newPage();
     await older.goto(document.path);
     await expect(documentEditor(older)).toContainText(stored.trim());
-    await expect
-      .poll(async () => (await missingRows(older, document.id, copies)).length, {
-        message: "the rows of the older build's key its read-only page pruned",
-        timeout: 20_000,
-      })
-      .toBeGreaterThanOrEqual(0);
-    pruned = (await missingRows(older, document.id, copies)).length;
+    // A pruned row has nothing on the page to say it has gone: the count waits, bounded, for all
+    // of them, and reports how many went (`missingCount`).
+    pruned = await missingCount(older, document.id, copies);
   } finally {
     await context.close();
   }

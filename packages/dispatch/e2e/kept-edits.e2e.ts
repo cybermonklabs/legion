@@ -18,6 +18,7 @@ import {
   keptEditEntry,
   keptEditsPanel,
   keptKey,
+  missingCount,
   missingRows,
   olderBuildCopies,
   openedOffline,
@@ -510,13 +511,9 @@ test("residual R-2: a writable restore drops a saved row whose text the document
     const restoring = await alice.newPage();
     await restoring.goto(document.path);
     await expect(connectedDot(restoring)).toHaveText("connected");
-    await expect
-      .poll(async () => (await missingRows(restoring, document.id, copies)).length, {
-        message: "the copies this tree's page dropped",
-      })
-      .toBeGreaterThanOrEqual(0);
-    await sleep(WATCH_MS);
-    dropped = (await missingRows(restoring, document.id, copies)).length;
+    // A dropped row has nothing on the page to say it has gone: the count waits, bounded, for all
+    // of them, and reports how many went (`missingCount`).
+    dropped = await missingCount(restoring, document.id, copies);
     test.info().annotations.push({
       description: `${dropped} of ${copies.length} rows whose text the document already held were dropped`,
       type: "residual R-2",

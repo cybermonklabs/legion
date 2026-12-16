@@ -148,6 +148,32 @@ export async function missingRows(
   return rows.map(rowName).filter((name) => !held.has(name));
 }
 
+/** How long `missingCount` waits for every one of its rows to go: longer than a page's admission,
+ *  its restore and its writes, so a deletion that lands late is counted. */
+const MISSING_WAIT_MS = 15_000;
+
+/**
+ * How many of `rows` the store of `page`'s origin no longer holds, read once all of them have gone
+ * or once MISSING_WAIT_MS has passed, whichever is first: a count that only reports, so it fails
+ * on neither, but a deletion landing late is counted rather than read as fewer rows.
+ */
+export async function missingCount(
+  page: Page,
+  id: string,
+  rows: readonly StoredEditRow[]
+): Promise<number> {
+  try {
+    await expect
+      .poll(async () => (await missingRows(page, id, rows)).length, {
+        timeout: MISSING_WAIT_MS,
+      })
+      .toBe(rows.length);
+  } catch {
+    // Not every row went within the wait: the count read below reports how many did.
+  }
+  return (await missingRows(page, id, rows)).length;
+}
+
 /** How long `rowsStay` reads the store: longer than a page's admission, its restore and its
  *  answer to a read the server refused, so a row the page deletes has gone by its end. */
 const ROWS_WATCH_MS = 3000;
