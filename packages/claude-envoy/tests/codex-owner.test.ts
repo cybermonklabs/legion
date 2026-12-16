@@ -14,7 +14,9 @@ import {
 import * as fsPromises from "node:fs/promises"
 import { readdir } from "node:fs/promises"
 import { join, resolve } from "node:path"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import { settled } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
 import {
   acceptingCodexOwner,
@@ -82,6 +84,25 @@ function heldListing() {
       await released.promise
       return names
     },
+  }
+}
+
+/** Reads `stream` a line at a time: each call answers the next line, without its newline, and
+ *  fails when the stream ends first. */
+function lineReader(stream: ReadableStream<Uint8Array>): () => Promise<string> {
+  const reader = stream.getReader()
+  const decoder = new TextDecoder()
+  let buffered = ""
+  return async () => {
+    while (!buffered.includes("\n")) {
+      const { done, value } = await reader.read()
+      if (done) throw new Error(`the stream ended after ${JSON.stringify(buffered)}`)
+      buffered += decoder.decode(value, { stream: true })
+    }
+    const end = buffered.indexOf("\n")
+    const line = buffered.slice(0, end)
+    buffered = buffered.slice(end + 1)
+    return line
   }
 }
 
@@ -558,31 +579,73 @@ describe("the owner of a codex process's Envoy session", () => {
     WAITING_ROW_TIMEOUT_MS,
   )
 
-  test("two server processes racing for a dead owner's place: exactly one owns", async () => {
-    for (let run = 0; run < 10; run++) {
-      const directory = join(root, `race-${run}`)
-      await registerServer(directory, 2 ** 22 + 17, "dead")
-      const racer = () =>
-        Bun.spawn(
-          [
-            process.execPath,
-            "-e",
-            `const m = await import(${JSON.stringify(ownerModule)});
-             const self = await m.registerServer(${JSON.stringify(directory)}, process.pid, null);
-             await Bun.sleep(50);
-             const owner = await m.currentOwner(${JSON.stringify(directory)});
-             process.stdout.write(owner?.pid === process.pid ? "owner" : "standby");
-             await Bun.sleep(300);`,
-          ],
-          { stdout: "pipe" },
+  test(
+    "two server processes racing for a dead owner's place: exactly one owns",
+    async () => {
+      useRowGuard(WAITING_ROW_TIMEOUT_MS)
+      // The row steps both racers through their stdin, never by a sleep. Each reads the directory
+      // and waits there, so both go for the number after the dead owner's and one link loses; both
+      // look once both have registered; and neither ends before both have looked. A racer that
+      // looked after the other had ended would rightly own, the other's entry being a dead server's
+      // by then; with each racer's look and exit timed by sleeps, a racer that started late did
+      // just that. The steps fix the order, so a round differs from another only in which racer's
+      // link wins, and two rounds are enough.
+      for (let run = 0; run < 2; run++) {
+        const directory = join(root, `race-${run}`)
+        await registerServer(directory, 2 ** 22 + 17, "dead")
+        const racers = [0, 1].map(() =>
+          Bun.spawn(
+            [
+              process.execPath,
+              "-e",
+              `import { readdir } from "node:fs/promises";
+               import { currentOwner, registerServer } from ${JSON.stringify(ownerModule)};
+               const steps = Bun.stdin.stream().getReader();
+               const self = await registerServer(${JSON.stringify(directory)}, process.pid, null, async (path) => {
+                 const names = await readdir(path);
+                 process.stdout.write("listed\\n");
+                 await steps.read();
+                 return names;
+               });
+               process.stdout.write("registered " + self.seq + "\\n");
+               await steps.read();
+               const owner = await currentOwner(${JSON.stringify(directory)});
+               process.stdout.write(String(owner?.pid ?? "none") + "\\n");
+               while (!(await steps.read()).done);`,
+            ],
+            { stdin: "pipe", stdout: "pipe" },
+          ),
         )
-      const a = racer()
-      const b = racer()
-      const said = [await new Response(a.stdout).text(), await new Response(b.stdout).text()]
-      await Promise.all([a.exited, b.exited])
-      expect(said.sort()).toEqual(["owner", "standby"])
-    }
-  }, 60_000)
+        const lines = racers.map((racer) => lineReader(racer.stdout))
+        const bothSaid = (what: string) => settled(what, Promise.all(lines.map((next) => next())))
+        const stepBoth = async (step: "publish" | "look") => {
+          for (const racer of racers) {
+            await racer.stdin.write(`${step}\n`)
+            await racer.stdin.flush()
+          }
+        }
+        try {
+          expect(await bothSaid("both racers' directory reads")).toEqual(["listed", "listed"])
+          await stepBoth("publish")
+          // Both read the directory before either linked, so one link lost the number after the
+          // dead owner's and took the next.
+          const registered = await bothSaid("both racers' entries")
+          expect([...registered].sort()).toEqual(["registered 2", "registered 3"])
+          await stepBoth("look")
+          // Both name as owner the racer that took number 2: two self-owners fail, and so does a
+          // look that decided no owner.
+          const owner = String(racers[registered.indexOf("registered 2")]?.pid)
+          expect(await bothSaid("both racers' owners")).toEqual([owner, owner])
+        } finally {
+          // A racer waits on its stdin until the row is done with it, or hangs where a failed step
+          // left it; SIGKILL ends either at once, so the wait for the exits is no wait for a fact.
+          for (const racer of racers) racer.kill("SIGKILL")
+          await Promise.all(racers.map((racer) => racer.exited))
+        }
+      }
+    },
+    WAITING_ROW_TIMEOUT_MS,
+  )
 })
 
 describe("a session's end", () => {
