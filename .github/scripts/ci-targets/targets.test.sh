@@ -930,8 +930,9 @@ class Legs(unittest.TestCase):
 
     def assertStepLimits(self, graph, setup_of):
         """Each leg's test step limit is its limit less its setup and the 5 minutes after the step:
-        at least 1, below the leg's limit, and for a leg that holds a deadline test, at least the
-        deadline and the 15 minutes of builds."""
+        at least 2, below the leg's limit, the leg's step_minutes in selection.json (ci-leg.sh's
+        own deadline reads it), and for a leg that holds a deadline test, at least the deadline and
+        the 15 minutes of builds."""
         limits, steps = graph.timeouts(), graph.ordinary_timeouts()
         self.assertEqual(set(steps), set(limits))
         for job, legs in graph.selection()["legs"].items():
@@ -939,8 +940,9 @@ class Legs(unittest.TestCase):
                 key = f"{job}-{n}"
                 with self.subTest(leg=key):
                     self.assertEqual(steps[key], limits[key] - setup_of(job) - 5)
-                    self.assertGreaterEqual(steps[key], 1)
+                    self.assertGreaterEqual(steps[key], 2)
                     self.assertLess(steps[key], limits[key])
+                    self.assertEqual(leg["step_minutes"], steps[key])
                     if "//a:arm2_test" in leg["labels"]:
                         self.assertGreaterEqual(steps[key], 60 + 15)
 
@@ -957,15 +959,21 @@ class Legs(unittest.TestCase):
                 route, event, ref = args
                 self.assertEqual(graph.select(route, event=event, ref=ref).returncode, 0, graph.stderr)
                 self.assertStepLimits(graph, lambda job: 10 if tabled and job == "test-arm64" else 15)
-        # A limit that leaves the test step no minute is refused by name (no deadline test here, whose
-        # own term would raise its leg's limit).
-        short = Partition().table()
-        short["limits"]["test-arm64"] = {"ordinary_minutes": 15, "pair_minutes": 70, "setup_minutes": 10}
+        # A limit that leaves the test step under 2 minutes is refused by name, and 2 is taken (no
+        # deadline test here, whose own term would raise its leg's limit).
         undated = {label: {**rule, "tags": [tag for tag in rule.get("tags", []) if not tag.startswith("deadline:")]}
                    for label, rule in GRAPH.items()}
-        refused = Graph(undated, table=short)
-        self.assertEqual(refused.select("full", event="pull_request").returncode, 1)
-        self.assertIn("limit of 15 minutes leaves its test step 0 after its setup of 10", refused.stderr)
+        for minutes, code in ((16, 1), (17, 0)):
+            with self.subTest(limit=minutes):
+                short = Partition().table()
+                short["limits"]["test-arm64"] = {"ordinary_minutes": minutes, "pair_minutes": 70, "setup_minutes": 10}
+                graph = Graph(undated, table=short)
+                self.assertEqual(graph.select("full", event="pull_request").returncode, code, graph.stderr)
+                if code:
+                    self.assertIn("limit of 16 minutes leaves its test step 1 after its setup of 10 and the 5 minutes "
+                                  "after the step (LEG_TAIL_MINUTES), where it needs 2", graph.stderr)
+                else:
+                    self.assertEqual({leg["step_minutes"] for leg in graph.selection()["legs"]["test-arm64"].values()}, {2})
 
     def test_a_stalled_leg_is_cut_at_its_limit(self):
         # A leg of 600 s of estimated work, its class's setup of 15 minutes: 15 + 20 + 15 = 50

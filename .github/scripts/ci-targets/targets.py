@@ -82,10 +82,12 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      LEG_TAIL_MINUTES is longer, that. The setup is the table's setup_minutes for the family,
      which test-times measures as all of a leg's time outside its test step (the steps before it
      and the steps after it), else DEFAULT_SETUP_MINUTES. The test step's own limit is the leg's
-     less its setup and LEG_TAIL_MINUTES: at that limit the runner signals ci-leg.sh, which
-     interrupts Bazel, and the step ends `failure`, so the evidence, upload and verdict steps
-     after it still run. GitHub cancels a leg that runs past its own limit, which then runs no
-     step under `!cancelled()`, and ci-ok fails a cancelled leg.
+     less its setup and LEG_TAIL_MINUTES, at least 2 minutes (a shorter one refuses the
+     selection), and the leg's entry carries it as step_minutes: ci-leg.sh interrupts Bazel 60 s
+     before it, in a job container too, where the runner's signal at the limit reaches no process
+     of the step, and the step ends `failure`, so the evidence, upload and verdict steps after it
+     still run. GitHub cancels a leg that runs past its own limit, which then runs no step under
+     `!cancelled()`, and ci-ok fails a cancelled leg.
   It writes, under --out: parts/<job>-<leg>.txt for each leg of each test job, 1 to the job's
   count (one label a line, empty for a class's one empty leg); selection.json, the manifest every
   leg validates before it runs (.github/scripts/ci-leg.sh validate); and browser-expected.json,
@@ -181,10 +183,11 @@ LEG_BUILD_MINUTES = 15
 # What a leg runs after its step "Run this leg's ordinary bazel test", which that step's own limit
 # (the `ordinary-timeouts` output: the leg's limit less its setup and this) leaves time for: the
 # evidence, upload and verdict steps, leg 1's graph checks, the post steps and the containers' stop.
-# At the step's limit the runner sends the step's shell SIGINT, then SIGTERM 7.5 s later; the step
-# runs ci-leg.sh with exec, which forwards each to the Bazel client as SIGINT, so the server cancels
-# the run and the step ends `failure`. Those steps then run and keep its evidence, where a job cut
-# at its own limit is `cancelled` and runs none of them. Measured over 860 legs of 50 runs
+# ci-leg.sh interrupts the Bazel client 60 s before that limit (its own deadline, from the leg's
+# step_minutes, which a step in a job container needs, since the runner's signal at the limit
+# reaches no process there), so the server cancels the run and the step ends `failure`. Those steps
+# then run and keep its evidence, where a job cut at its own limit is `cancelled` and runs none of
+# them. Measured over 860 legs of 50 runs
 # (2026-12-16): at most 3.25 minutes, on a leg 1 whose graph checks took 181 s, and 0.75 for the
 # other legs; setup-bazel's remote-cache drain, which may wait 60 s, took a second or less in the
 # slowest legs, so its bound adds about a minute: 5.
@@ -612,12 +615,17 @@ def select(args):
                       f"runner gives a job; it gets {MAX_MINUTES}", file=sys.stderr)
                 minutes = MAX_MINUTES
             step = minutes - setup - LEG_TAIL_MINUTES
-            if step < 1:
+            # ci-leg.sh's own deadline falls 60 s before the step's limit (its
+            # CI_LEG_DEADLINE_MARGIN_SECONDS), so the step needs that minute and at least one more.
+            if step < 2:
                 raise Refusal(f"{job} leg {number}'s limit of {minutes} minutes leaves its test step {step} after its "
                               f"setup of {setup} and the {LEG_TAIL_MINUTES} minutes after the step "
-                              f"(LEG_TAIL_MINUTES): raise the limit {TIMES} names")
+                              f"(LEG_TAIL_MINUTES), where it needs 2: raise the limit {TIMES} names")
             timeouts[f"{job}-{number}"] = minutes
             ordinary[f"{job}-{number}"] = step
+            # The same limit, for ci-leg.sh's own deadline, which a step in a job container needs:
+            # there the runner's signal at the step's limit reaches no process of the step.
+            legs[job][str(number)]["step_minutes"] = step
 
     selection = {
         "run_id": os.environ.get("GITHUB_RUN_ID", ""),

@@ -642,8 +642,8 @@ jobs:
       - &service
         name: Write and freeze this leg's runtime.bazelrc
         run: bash .github/scripts/ci-leg.sh service "$GITHUB_JOB" "${{ matrix.leg }}"
-      # At its limit the runner signals this step's shell alone; exec makes it ci-leg.sh, which
-      # interrupts Bazel's client: the step fails, and the steps below keep its evidence.
+      # ci-leg.sh interrupts Bazel a minute before this limit, so the step fails and the steps
+      # below keep its evidence; exec lets the runner's signals reach it too on a host leg.
       - &ordinary
         name: Run this leg's ordinary bazel test
         id: ordinary
