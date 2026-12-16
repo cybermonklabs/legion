@@ -31,6 +31,8 @@ const DISPATCH_KEY = /\b[A-Z][A-Z0-9]{1,9}-\d+\b/g;
 const GITHUB_URL_IN_TEXT =
   /https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/(?:pull|issues)\/(\d+)/g;
 const GITHUB_REF_IN_TEXT = /(?<![\w/.-])([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)\b/g;
+/** A repository in a code span followed by its number, as records often write it: `` `o/r` #12 ``. */
+const GITHUB_QUOTED_REF_IN_TEXT = /`([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)`\s*#(\d+)\b/g;
 const ASK_ID_IN_TEXT = /\/asks?\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/g;
 
 function unique(values: string[]): string[] {
@@ -77,6 +79,7 @@ export function recordFacts(text: string): RecordFacts {
   }
   for (const m of text.matchAll(GITHUB_URL_IN_TEXT)) github.push(`${m[1]}#${m[2]}`);
   for (const m of text.matchAll(GITHUB_REF_IN_TEXT)) github.push(`${m[1]}#${m[2]}`);
+  for (const m of text.matchAll(GITHUB_QUOTED_REF_IN_TEXT)) github.push(`${m[1]}#${m[2]}`);
   return {
     front,
     pointers: unique(claims.filter((s) => !/^https?:\/\//.test(s))),

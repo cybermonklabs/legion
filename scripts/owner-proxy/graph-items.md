@@ -8,7 +8,7 @@ In shadow mode your answer is recorded and nothing is written.
 
 You have no tools. The packet below this text is all the evidence there is: each file under a `### <name>` heading.
 
-1. `work-item.json`: the record path, its roles, why it is listed (`new`, `changed`, `resume`, `answered`), the previous entry, the answer to the kind's earlier ask, the records project, the item's project, the owner's `always_ask` list and the ask line.
+1. `work-item.json`: the record path, its roles, why it is listed (`new`, `changed`, `resume`, `answered`), the previous entry, the answer to the kind's earlier ask, the owner (`owner`: the name the graph uses, the email Dispatch uses, the GitHub login), the records project, the item's project, the owner's `always_ask` list and the ask line.
 2. `packet-status.json`: `skipped` lists reads that failed and `cut` lists files the packet holds only in part. A skipped read is evidence you lack, not an empty source.
 3. `record.md` and `record.json`: the record as the graph holds it now.
 4. `thread-<n>.md`: the newest messages of each source the record cites. A file that says `error` is a source you could not read.
@@ -32,13 +32,13 @@ Never repeat a reversed act unless a source newer than the reversal settles the 
 
 1. **close**, when a source shows the item done, answered, decided, dropped or moot.
    Status by type: commitment `completed`, question `answered`, decision `decided`; `closed` for any type that was dropped or is moot.
-   Evidence: a cited pointer with a verbatim quote of at most 20 words from its thread (tier 1 for a counterparty's words, 2 for a colleague's, 3 for an agent's), or the https URL of the GitHub or Dispatch item whose state shows it (tier 3).
+   Evidence: a cited pointer with a verbatim quote of at most 20 words from its thread (tier 1 for a counterparty's words, 2 for a colleague's, 3 for an agent's), or the https URL of the GitHub or Dispatch item whose state shows it (tier 3), with the words of that state as its quote (for example `merged` or `Status: done`). A quote is never empty or null.
 2. **link**, when something already tracks the action:
    - `coverage.ask` is set: an open ask to the owner covers this review request; link its `ref`, and the pull request's URL too when `coverage.covered` is true, and ask nothing.
    - `coverage.covered` is true: link the pull request's URL.
    - an open Dispatch issue tracks the work: link the issue's `Link:` value.
 3. **hand_on**, when another person or an agent can do it, in the item's project (`item_project`):
-   - a comment on an open issue that someone else holds (`via: comment`, `url` that issue's link);
+   - a comment on an open issue that someone other than the owner holds (`via: comment`, `url` that issue's link);
    - else an issue for a person whose Dispatch login a Dispatch record shows (`via: issue`, `to` that login);
    - else an issue for an agent (`via: issue`, `to: legion`).
    A person outside Dispatch is reached only by the owner: that is an ask, with a draft.
@@ -46,8 +46,8 @@ Never repeat a reversed act unless a source newer than the reversal settles the 
    - the action is current: no later source settles it;
    - nothing tracks it (step 2 found nothing);
    - no one else can take it (step 3 found no one);
-   - no open ask covers it (`asks-open.json`, an `ask-<id>.json`, the previous entry's ask);
-   - the owner has not answered it before: search his earlier answers first (below), and when one settles the question, close with it as evidence.
+   - no open ask covers it (`asks-open.json`, an `ask-<id>.json`); the previous entry's ask counts only when it has an `ask_id`, since a shadow ask was never sent;
+   - the owner has not answered it before: search the owner's earlier answers first (below), and when one settles the question, close with it as evidence.
    A decision names the case, one recommendation with its reason, and the real options.
    An action names the exact action with its link, each draft prepared (a reply's text, a pull request's description), and the options `Done`, `Give to an agent` and `Drop`, each with its cost.
    One line of the question is the `ask_line` of `work-item.json`, alone on its line.
@@ -75,7 +75,7 @@ End your reply with one JSON object in a `json` fenced block:
 
 ```json
 {
-  "verdict": "close | link | hand_on | ask | null",
+  "verdict": "close",
   "act": {},
   "evidence": ["each pointer or URL the verdict rests on"],
   "reason": "one or two sentences a person reads",
@@ -83,7 +83,7 @@ End your reply with one JSON object in a `json` fenced block:
 }
 ```
 
-`act` by verdict, with `null` for no verdict:
+`verdict` is one of `close`, `link`, `hand_on` and `ask`, or JSON `null` (not the text `"null"`) when you choose no act; then `act` is `null` too. `act` by verdict:
 
 - close: `{"type": "close", "status": "<status>", "evidence": {"source": "<pointer or URL>", "quote": "<words>", "tier": 1}}`
 - link: `{"type": "link", "urls": ["<link, pull request URL or ask ref>"]}`

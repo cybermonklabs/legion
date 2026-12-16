@@ -7,7 +7,7 @@ import type { CtxResult, RunCtx } from "../graph/ctx.ts";
 import { type GraphEntry, parseGraphEntry } from "../graph/entry.ts";
 import { sha256Hex } from "../graph/frontmatter.ts";
 import type { JudgeRun } from "../graph/judge.ts";
-import { main, type ShadowDeps } from "../graph/shadow.ts";
+import { main, RUNNER_CTX_SESSION, type ShadowDeps } from "../graph/shadow.ts";
 import { Unreadable } from "../graph/source.ts";
 
 const scratch = temporaryDirectories("graph-shadow");
@@ -52,6 +52,8 @@ function ok(stdout: string): CtxResult {
 interface Harness {
   deps: ShadowDeps;
   calls: string[];
+  /** The ctx session each ctx call carried. */
+  sessions: string[];
   judged: string[];
   output: string[];
 }
@@ -68,6 +70,7 @@ function harness(
   } = {}
 ): Harness {
   const calls: string[] = [];
+  const sessions: string[] = [];
   const judged: string[] = [];
   const output: string[] = [];
   const owner = over.owner ?? [openItem("questions/a.md", "2026-11-01")];
@@ -76,8 +79,9 @@ function harness(
     openItem("questions/b.md", "2026-11-02"),
     openItem("questions/c.md", "2026-11-03"),
   ];
-  const run: RunCtx = async (args) => {
+  const run: RunCtx = async (args, options) => {
     calls.push(`ctx ${args.join(" ")}`);
+    sessions.push(options.session ?? "(none)");
     if (args[1] === "open") {
       const items = args[2] === "--owner" ? owner : waiting;
       return Array.isArray(items)
@@ -180,8 +184,17 @@ function harness(
     })(),
     out: (line) => output.push(line),
   };
-  return { deps, calls, judged, output };
+  return { deps, calls, sessions, judged, output };
 }
+
+test("every ctx call of the runner carries the runner's own ctx session, so a graph commit by it is named", async () => {
+  const h = harness({
+    answers: { [A]: [() => ({ text: fenced(CLOSE) })], [B]: [() => ({ text: fenced(CLOSE) })] },
+  });
+  await main(["wake", "--config", "c.yaml", "--state", state], h.deps);
+  expect(h.sessions.length).toBeGreaterThan(0);
+  expect(new Set(h.sessions)).toEqual(new Set([RUNNER_CTX_SESSION]));
+});
 
 function fenced(answer: Record<string, unknown>): string {
   return `Reasoning.\n\n\`\`\`json\n${JSON.stringify(answer)}\n\`\`\``;

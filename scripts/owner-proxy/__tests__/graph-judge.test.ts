@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import {
@@ -143,6 +143,18 @@ test("the judge's omp is the first omp on PATH that is not a launcher script, an
   expect(() => resolveJudgeOmp(undefined, wrapperDir)).toThrow(
     "no omp on PATH is the binary itself"
   );
+});
+
+test("a version manager's shim named omp, a link to the manager's own binary, is not the judge's omp", () => {
+  const managerDir = join(dir, "manager");
+  const shimDir = join(dir, "shims");
+  const releaseDir = join(dir, "release");
+  for (const d of [managerDir, shimDir, releaseDir]) mkdirSync(d, { recursive: true });
+  const manager = executable(join(managerDir, "mise"), Buffer.from([0x7f, 0x45, 0x4c, 0x46, 1, 1]));
+  symlinkSync(manager, join(shimDir, "omp"));
+  const release = executable(join(releaseDir, "omp"), Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 2]));
+  expect(resolveJudgeOmp(undefined, `${shimDir}:${releaseDir}`)).toBe(release);
+  expect(() => resolveJudgeOmp(join(shimDir, "omp"), "")).toThrow("is a launcher or a shim");
 });
 
 function fakeOmp(name: string, advisor: string, declared: string): string {

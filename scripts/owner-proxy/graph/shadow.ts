@@ -91,15 +91,43 @@ type ReadableWake = Extract<WakeRecord, { ok: true }>;
 
 /** The session an entry names when the runner, not a judge, wrote it. */
 const RUNNER_SESSION = "graph-shadow-runner";
+/**
+ * The ctx session of every call the runner makes, so a graph commit it made would carry
+ * `Session: owner-proxy.graph_items.shadow-runner` and the audit's commit check would name it.
+ */
+export const RUNNER_CTX_SESSION = "owner-proxy.graph_items.shadow-runner";
 const MAX_SEARCHES = 3;
 const MAX_NEEDED_ISSUES = 5;
 const SEARCH_BYTES = 8_000;
 const DAY_MS = 86_400_000;
 
+/** Why the judge cost is a floor: model calls with no price, or an advisor whose calls no stream prices. */
+function costFloor(unpriced: number, advisor: number): string {
+  const causes: string[] = [];
+  if (unpriced > 0) causes.push(`${unpriced} model calls carried no price`);
+  if (advisor > 0) causes.push(`an advisor ran (${advisor} events) and its calls carry no price`);
+  return causes.length === 0 ? "" : `; ${causes.join(" and ")}, so the cost is a floor`;
+}
+
+/** Adds reads that failed or were cut after the packet was built to its `packet-status.json`. */
+async function addPacketStatus(dir: string, skipped: string[], cut: string[]): Promise<void> {
+  if (skipped.length === 0 && cut.length === 0) return;
+  const path = join(dir, "packet-status.json");
+  const status: unknown = JSON.parse(await readFile(path, "utf8"));
+  const before = { skipped: field(status, "skipped"), cut: field(status, "cut") };
+  if (!isStrings(before.skipped) || !isStrings(before.cut)) {
+    throw new Error(`${path} holds no skipped and cut lists`);
+  }
+  await writeFile(
+    path,
+    `${JSON.stringify({ skipped: [...before.skipped, ...skipped], cut: [...before.cut, ...cut] }, null, 2)}\n`
+  );
+}
+
 const USAGE = `usage:
   graph-shadow wake --config <owner-proxy.yaml> --state <dir> [--repeat <n>] [--omp <binary>] [--model <id>]
   graph-shadow report --state <dir> [--config <owner-proxy.yaml>] [--day <YYYY-MM-DD>]
-  graph-shadow check-judge [--omp <path>] [--state <dir>]`;
+  graph-shadow check-judge [--omp <path>] [--config <owner-proxy.yaml>] [--model <id>] [--state <dir>]`;
 
 export function flag(argv: string[], name: string): string | undefined {
   const i = argv.indexOf(name);
@@ -273,6 +301,8 @@ class Wake {
   }
 
   private async serveNeeds(searches: Search[], issues: string[], dir: string): Promise<void> {
+    const skipped: string[] = [];
+    const cut: string[] = [];
     const discovered: string[] = [];
     for (const [i, search] of searches.entries()) {
       const project =
@@ -280,10 +310,15 @@ class Wake {
           ? search.project
           : null;
       const r = await this.deps.dispatchSearch(search.query, project);
-      const text = r.ok ? r.text : `error: ${r.text}`;
+      const name = `search-${i + 1}.md`;
+      if (!r.ok) skipped.push(`${name}: ${r.text.trim().split("\n")[0]}`);
+      if (r.ok && r.text.length > SEARCH_BYTES) {
+        cut.push(`${name}: only its first ${SEARCH_BYTES} characters`);
+      }
+      const text = r.ok ? r.text.slice(0, SEARCH_BYTES) : `error: ${r.text}`;
       await writeFile(
-        join(dir, `search-${i + 1}.md`),
-        `# dispatch search ${search.query}${project === null ? "" : ` (project ${project})`}\n\n${text.slice(0, SEARCH_BYTES)}\n`
+        join(dir, name),
+        `# dispatch search ${search.query}${project === null ? "" : ` (project ${project})`}\n\n${text}\n`
       );
       if (r.ok) discovered.push(...(r.text.match(/\b[A-Z][A-Z0-9]*-\d+\b/g) ?? []));
     }
@@ -294,11 +329,13 @@ class Wake {
     );
     for (const key of keys) {
       const r = await this.deps.dispatchRead(key);
+      if (!r.ok) skipped.push(`dispatch ${key}: ${r.text.trim().split("\n")[0]}`);
       await writeFile(
         join(dir, `dispatch-${key}.md`),
         r.ok ? issueText(r.text) : `error: ${r.text.trim().split("\n")[0]}\n`
       );
     }
+    await addPacketStatus(dir, skipped, cut);
   }
 
   async judge(work: GraphWorkItem): Promise<void> {
@@ -496,7 +533,8 @@ async function judgeWake(
 
   const isolation = await deps.checkJudge();
   if (isolation !== null) return unreadable(`the judge is not isolated: ${isolation}`);
-  const run = deps.ctx(config.server);
+  const ctx = deps.ctx(config.server);
+  const run: RunCtx = (args, options) => ctx(args, { ...options, session: RUNNER_CTX_SESSION });
   const read = await readGraphItems(config, run, previousOf(await readWakes(state)));
   if (!read.ok) return unreadable(read.reason);
   const asks = await readGraphAsks(config, entries, deps.dispatchGet);
@@ -555,7 +593,7 @@ async function judgeWake(
     projects,
     repoProjects,
     recordsProject: config.recordsProject,
-    ownerEmail: config.ownerEmail,
+    owner: { person: config.person, email: config.ownerEmail, github: config.ownerGithub },
     alwaysAsk: settings.alwaysAsk,
   };
 
@@ -680,6 +718,7 @@ async function report(
   } catch (error) {
     if (!absent(error)) throw error;
   }
+  let failedEarly = 0;
   for (const name of names) {
     const judgement: unknown = JSON.parse(await readFile(join(dir, name), "utf8"));
     const called = field(judgement, "tools");
@@ -688,6 +727,7 @@ async function report(
     const advised = field(judgement, "advisor");
     const unpricedCalls = field(judgement, "unpriced");
     const answered = field(judgement, "models");
+    const failure = field(judgement, "failure");
     // These counts are the report's evidence that no judge could write: an uncountable run stops it.
     if (
       !isStrings(called) ||
@@ -695,9 +735,18 @@ async function report(
       typeof spent !== "number" ||
       typeof advised !== "number" ||
       typeof unpricedCalls !== "number" ||
-      !isStrings(answered)
+      !isStrings(answered) ||
+      (failure !== null && typeof failure !== "string")
     ) {
       throw new Error(`${join(dir, name)} holds no tools, offered tools, advisor, cost and models`);
+    }
+    runs += 1;
+    cost += spent;
+    // A run that failed before any model call offered nothing and answered nothing: it is a
+    // failed run, not a judge whose tools are unknown.
+    if (failure !== null && declared === null && called.length === 0 && advised === 0) {
+      failedEarly += 1;
+      continue;
     }
     tools.push(...called);
     if (declared === null) offered.push("(unknown)");
@@ -705,8 +754,6 @@ async function report(
     advisor += advised;
     unpriced += unpricedCalls;
     for (const model of answered) models.add(model);
-    cost += spent;
-    runs += 1;
   }
   const costText = await costOf(configPath, day, wakes, deps);
 
@@ -727,8 +774,8 @@ async function report(
     `Wakes: ${wakes.length}, unreadable ${wakes.filter((w) => !w.ok).length}`,
     `${finals.length} items judged: close ${count("close")}, link ${count("link")}, hand_on ${count("hand_on")}, ask ${count("ask")}; retry ${retries.length}`,
     `Judgements in progress ${inProgress.length}`,
-    `Judge runs ${runs}: tool calls ${tools.length}, tools offered ${offered.length}, advisor events ${advisor}`,
-    `Judge cost: $${cost.toFixed(2)} over ${runs} judge runs${unpriced === 0 ? "" : `; ${unpriced} model calls carried no price, so the cost is a floor`}`,
+    `Judge runs ${runs}: tool calls ${tools.length}, tools offered ${offered.length}, advisor events ${advisor}; failed before a model call ${failedEarly}`,
+    `Judge cost: $${cost.toFixed(2)} over ${runs} judge runs${costFloor(unpriced, advisor)}`,
     costText,
     `Judge models: ${[...models].sort().join(", ") || "none"}`,
     isolated

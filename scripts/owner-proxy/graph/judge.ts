@@ -1,6 +1,14 @@
-import { accessSync, closeSync, constants, openSync, readSync, statSync } from "node:fs";
+import {
+  accessSync,
+  closeSync,
+  constants,
+  openSync,
+  readSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
 import { copyFile, mkdir, writeFile } from "node:fs/promises";
-import { delimiter, isAbsolute, join } from "node:path";
+import { basename, delimiter, isAbsolute, join } from "node:path";
 import { captureCommand } from "./commands.ts";
 import { asObject, field, isStrings, listField, stringField } from "./json.ts";
 
@@ -117,23 +125,43 @@ function isExecutableFile(path: string): boolean {
 }
 
 /**
- * The omp the judge runs: `explicit` when given, else the first `omp` on `pathEnv` that is not a
- * launcher script. A script is refused: a launcher adds settings and setup the judge must not have.
+ * The real file behind `path` when it is the omp release itself: an executable file named `omp`
+ * that is not a script. A launcher script, or a version manager's shim (a link to the manager's
+ * own binary, which starts whatever launcher it finds), is null: either adds settings and setup
+ * the judge must not have.
+ */
+function ompBinary(path: string): string | null {
+  let real: string;
+  try {
+    real = realpathSync(path);
+  } catch {
+    return null;
+  }
+  if (basename(real) !== "omp" || !isExecutableFile(real) || isScript(real)) return null;
+  return real;
+}
+
+/**
+ * The omp the judge runs: `explicit` when given, else the first `omp` on `pathEnv` whose real file
+ * is the omp release itself (`ompBinary`).
  */
 export function resolveJudgeOmp(explicit: string | undefined, pathEnv: string): string {
   if (explicit !== undefined) {
     const path = isAbsolute(explicit) ? explicit : join(process.cwd(), explicit);
     if (!isExecutableFile(path))
       throw new JudgeBinaryError(`${explicit} is not an executable file`);
-    if (isScript(path)) {
-      throw new JudgeBinaryError(`${explicit} is a launcher script; give the omp binary itself`);
+    const real = ompBinary(path);
+    if (real === null) {
+      throw new JudgeBinaryError(
+        `${explicit} is a launcher or a shim, not the omp binary itself; give the binary`
+      );
     }
-    return path;
+    return real;
   }
   for (const dir of pathEnv.split(delimiter)) {
     if (dir === "") continue;
-    const path = join(dir, "omp");
-    if (isExecutableFile(path) && !isScript(path)) return path;
+    const real = ompBinary(join(dir, "omp"));
+    if (real !== null) return real;
   }
   throw new JudgeBinaryError("no omp on PATH is the binary itself; give it with --omp");
 }

@@ -59,6 +59,13 @@ test("a GitHub item and a Dispatch ask named only in the record's text are read 
   expect(facts.pointers).toEqual(["gmail:abc"]);
 });
 
+test("a repository written in a code span before its number is a GitHub item, and a path with a number is not", () => {
+  const facts = recordFacts(
+    "---\ntype: question\nstatus: open\n---\n\nReview `acme/inspect_app` #153 soon; see docs/guide #2 for the steps.\n"
+  );
+  expect(facts.github).toEqual(["acme/inspect_app#153"]);
+});
+
 test("a single source claim with no quotes is a pointer too", () => {
   const facts = recordFacts(
     '---\ntype: commitment\nstatus: open\nsource: slack:C1/2\nquote: "x"\ntier: 2\n---\nbody\n'

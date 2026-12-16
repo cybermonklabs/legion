@@ -162,7 +162,7 @@ function deps(over: Partial<PacketDeps> = {}): PacketDeps & { calls: string[] } 
     projects: new Set(["ACME", "REC"]),
     repoProjects: new Map([["acme/app", "ACME"]]),
     recordsProject: "REC",
-    ownerEmail: "ada@example.org",
+    owner: { person: "Ada Lovelace", email: "ada@example.org", github: "ada" },
     alwaysAsk: ["a change of a permission boundary"],
     ...over,
   };
@@ -456,6 +456,7 @@ test("a GitHub item and a Dispatch ask the record names only in its text are rea
   expect(item).toMatchObject({
     item_project: "ACME",
     always_ask: ["a change of a permission boundary"],
+    owner: { person: "Ada Lovelace", email: "ada@example.org", github: "ada" },
   });
 });
 

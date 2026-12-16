@@ -30,7 +30,8 @@ export interface PacketDeps {
   /** Each repository's project, from the projects' `default_repo`. */
   repoProjects: ReadonlyMap<string, string>;
   recordsProject: string;
-  ownerEmail: string;
+  /** The owner the item belongs to, as the graph, Dispatch and GitHub name them. */
+  owner: { person: string; email: string; github: string };
   /** The config's `always_ask`: kinds of change the owner always decides. */
   alwaysAsk: readonly string[];
 }
@@ -211,6 +212,7 @@ export async function buildPacket(
         revision_listed: work.revision,
         revision_read: shown.sha256,
         records_project: deps.recordsProject,
+        owner: deps.owner,
         item_project: itemProject,
         always_ask: deps.alwaysAsk,
         ask_line: graphAskLine(work.item),
@@ -305,6 +307,11 @@ export async function buildPacket(
       continue;
     }
     const github = githubFacts(body);
+    if (stringField(body, "body").length > GITHUB_BODY) {
+      cut.push(
+        `github-${pr.owner}-${pr.repo}-${pr.number}.json: only the first ${GITHUB_BODY} characters of its body`
+      );
+    }
     if (github.is_pull_request) {
       try {
         github.coverage = await deps.coverage(pr);
@@ -348,7 +355,7 @@ export async function buildPacket(
         ) {
           throw new Unreadable(`${path} gave an unreadable ask`);
         }
-        if (stringField(row, "waiting_on_person") === deps.ownerEmail) {
+        if (stringField(row, "waiting_on_person") === deps.owner.email) {
           const id = stringField(row, "id");
           if (askRef(row, id) === null) {
             throw new Unreadable(`${path} gave ask ${id} no usable reference`);

@@ -40,6 +40,20 @@ async function judgeHome(omp: string): Promise<string> {
   return prepareJudgeHome(home, await modelsFileOf(omp));
 }
 
+async function readConfigFile(path: string): Promise<Record<string, unknown>> {
+  let text: string;
+  try {
+    text = await readFile(path, "utf8");
+  } catch (error) {
+    throw new Error(
+      `the config ${path} cannot be read: ${error instanceof Error ? error.message : String(error)}`
+    );
+  }
+  const parsed = asObject(Bun.YAML.parse(text));
+  if (parsed === null) throw new Error(`${path} is not a YAML mapping`);
+  return parsed;
+}
+
 if (argv[0] === "check-judge") {
   // A diagnostic: it reads whatever omp it is given, a launcher script included, so the wrapped
   // form can be shown beside the binary itself.
@@ -53,11 +67,13 @@ if (argv[0] === "check-judge") {
   const settings = await judgeHome(omp);
   const dir = join(state, "check-judge");
   await Bun.write(join(dir, ".keep"), "");
-  const found = await judgeIsolation(
-    { omp, dir, home, settings, model: modelFlag ?? DEFAULT_JUDGE_MODEL },
-    GRAPH_JUDGE_LIMIT_MS
-  );
+  const configPath = flag(argv, "--config");
+  const configModel =
+    configPath === undefined ? undefined : (await readConfigFile(configPath)).model;
+  const model = modelFlag ?? (typeof configModel === "string" ? configModel : DEFAULT_JUDGE_MODEL);
+  const found = await judgeIsolation({ omp, dir, home, settings, model }, GRAPH_JUDGE_LIMIT_MS);
   console.log(`omp: ${omp}`);
+  console.log(`model: ${model}`);
   console.log(`settings: ${found.settings ?? "advisor.enabled false, memory.backend off"}`);
   console.log(
     `offered tools: ${found.offered === null ? "unknown" : JSON.stringify(found.offered)}`
@@ -67,31 +83,22 @@ if (argv[0] === "check-judge") {
   process.exit(found.settings === null && found.run === null ? 0 : 1);
 }
 
-let omp: string;
-try {
-  omp = resolveJudgeOmp(flag(argv, "--omp"), process.env.PATH ?? "");
-} catch (error) {
-  if (!(error instanceof JudgeBinaryError)) throw error;
-  console.log(`graph_items: ${error.message}`);
-  process.exit(2);
+// Only a wake runs a judge; `report` must work on a box with no omp binary on PATH.
+let omp = "";
+if (argv[0] === "wake") {
+  try {
+    omp = resolveJudgeOmp(flag(argv, "--omp"), process.env.PATH ?? "");
+  } catch (error) {
+    if (!(error instanceof JudgeBinaryError)) throw error;
+    console.log(`graph_items: ${error.message}`);
+    process.exit(2);
+  }
 }
 let settingsReady: Promise<string> | null = null;
 const settings = () => (settingsReady ??= judgeHome(omp));
 
 const code = await main(argv, {
-  readConfig: async (path) => {
-    let text: string;
-    try {
-      text = await readFile(path, "utf8");
-    } catch (error) {
-      throw new Error(
-        `the config ${path} cannot be read: ${error instanceof Error ? error.message : String(error)}`
-      );
-    }
-    const parsed = asObject(Bun.YAML.parse(text));
-    if (parsed === null) throw new Error(`${path} is not a YAML mapping`);
-    return parsed;
-  },
+  readConfig: readConfigFile,
   ctx: (server) => spawnCtx(server),
   dispatchGet: async (path) => {
     const r = await captureCommand(["dispatch", "api", "--path", path], {
