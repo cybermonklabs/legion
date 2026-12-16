@@ -4965,6 +4965,9 @@ type Store interface {
 	BacklogReleased(ctx context.Context, tx pgx.Tx, issue string, at time.Time) error
 	// EndBacklogPause clears issue's pause: a todo returned it, or took it back before its save.
 	EndBacklogPause(ctx context.Context, tx pgx.Tx, issue string) error
+	// PutChainStopped writes issue's verdict of rule 2 over the chain Dispatch shows above it
+	// (issues.chain_stopped, record.ChainStops), which Issue.AncestorStopped reads.
+	PutChainStopped(ctx context.Context, tx pgx.Tx, issue string, stopped bool) error
 	// ReleaseTreeSlots frees the slot of every issue of tree and clears Issue.ReleasedForWaitAt
 	// from every issue of it, and answers the issues whose slot it freed, in slot order: the
 	// re-admission of the tree's own root, which ends the generation those rows and marks were of

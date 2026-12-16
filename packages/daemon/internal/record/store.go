@@ -193,12 +193,15 @@ var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.is
 	`case when held_from is not null then (select held_at from issue_holds where issue_holds.issue = issues.key) end, ` +
 	pods.RunningColumn("issues.key", "issues.generation") + `, ` + string(tasksStoppedColumn))
 
-// ancestorStoppedColumn is Issue.AncestorStopped of the issue of the outer row of issues: an issue
-// of its parent chain stops every issue below it (Issue.StopsBelow): its status holds work
-// (HoldStatus, so a done ancestor stops nothing), or it is a root whose legion label is off
-// (Issue.LabelOff). The walk reads every recorded ancestor, whatever its project.
-var ancestorStoppedColumn = builtSQL(`exists (with recursive up(key) as (select issues.parent union select p.parent from issues p join up on p.key = up.key)
-	select 1 from up join issues a on a.key = up.key where a.status in (` + sqlTexts(holdStatuses()) + `) or (a.key = a.tree and not a.handed_over))`)
+// ancestorStoppedColumn is Issue.AncestorStopped of the issue of the outer row of issues: the
+// verdict of rule 2 over the chain Dispatch last showed above it (chain_stopped, which admission
+// writes with record.ChainStops and the projects the deployment runs, and which reads ancestors the
+// daemon does not record), or an issue of its recorded parent chain that stops every issue below
+// it (Issue.StopsBelow): its status holds work (HoldStatus, so a done ancestor stops nothing), or it
+// is a root whose legion label is off (Issue.LabelOff). Every recorded issue is of a project the
+// deployment runs, so its label is one rule 2 reads.
+var ancestorStoppedColumn = builtSQL(`(issues.chain_stopped or exists (with recursive up(key) as (select issues.parent union select p.parent from issues p join up on p.key = up.key)
+	select 1 from up join issues a on a.key = up.key where a.status in (` + sqlTexts(holdStatuses()) + `) or (a.key = a.tree and not a.handed_over)))`)
 
 // holdStatuses is the statuses HoldStatus answers true for, from OutOfWorkflowStatuses.
 func holdStatuses() []string {

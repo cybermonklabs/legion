@@ -113,6 +113,7 @@ go_test(
         "branch_from_test.go",
         "branch_refusals_test.go",
         "branch_started_test.go",
+        "chain_stops_test.go",
         "child_in_backlog_elsewhere_test.go",
         "children_close_echo_test.go",
         "children_wait_test.go",

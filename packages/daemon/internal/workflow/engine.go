@@ -58,6 +58,11 @@ type Config struct {
 	// Project is the project key, which is what the record's own tables hold: an issue's
 	// `project`, a production check's, the Dispatch mirror's.
 	Project string
+	// RunProjects are the Dispatch projects the deployment runs (the keys of legion.yaml's
+	// `projects`), which rule 2 reads an ancestor's legion label for (RunsProject). Nil is Project
+	// alone. They change only at a daemon start, whose boot listing writes each issue's verdict
+	// again.
+	RunProjects []string
 	// Pods is the daemon's project-scoped record of claim message marks and pod volume notices
 	// (Pods, wake.go). It holds the project as the claim-keyed tables spell it, derived from
 	// Project once where it is built (store.Store.PodRecordsOf). Nil records no listener report.

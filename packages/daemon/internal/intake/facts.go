@@ -72,6 +72,13 @@ type DispatchIssue struct {
 	// of Dispatch's issues writes them with the rest of the observation (blockers.Mirror), and
 	// nothing else reads them: a decision reads HandedOver.
 	Labels []string
+	// AncestorStates is each issue above the issue as the observation showed it, parent first, of
+	// any project (Dispatch's ancestor_states): admission applies rule 2 over it with the projects
+	// the deployment runs (record.ChainStops). AncestorStatesKnown is whether the observation
+	// carried the field at all: an event of a Dispatch before it carries none, and says nothing of
+	// the chain.
+	AncestorStates      []record.AncestorState
+	AncestorStatesKnown bool
 	// ActorSession is the id of a non-daemon session that wrote a delivered event.
 	// A listing recovers no ActorSession.
 	ActorSession string

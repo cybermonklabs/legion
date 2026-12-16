@@ -1645,6 +1645,11 @@ func (a *Admission) putNewRoot(ctx context.Context, tx pgx.Tx, observation intak
 		return fmt.Errorf("record admitted root %s: %w", observation.Key, err)
 	}
 	a.engine.HearRepository(ctx, issue.GitHubRepo)
+	if observation.AncestorStatesKnown {
+		if err := a.store.PutChainStopped(ctx, tx, issue.Key, record.ChainStops(observation.AncestorStates, a.engine.RunsProject)); err != nil {
+			return err
+		}
+	}
 	if err := a.drawExperiments(ctx, tx, issue.Key, config.ExperimentIssue); err != nil {
 		return err
 	}
@@ -1840,6 +1845,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	o := observed{
 		Title: summary.Title, Parent: summary.Parent, Rank: summary.Rank, Priority: summary.Priority, Resolved: summary.Resolved,
 		Status: status, Shown: summary.Status, Ancestry: summary.Ancestry, HandedOver: handed, Seq: seq,
+		AncestorStates: summary.AncestorStates, AncestorStatesKnown: summary.AncestorStatesKnown,
 	}
 	// An equal-sequence listing can refresh observations, but cannot authorize re-admission.
 	// The event fence still permits an unsequenced listing.
@@ -1913,6 +1919,7 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 	o := observed{
 		Title: observation.Title, Parent: observation.Parent, Rank: observation.Rank, Priority: observation.Priority, Resolved: observation.Resolved,
 		Status: observation.Status, Shown: observation.Status, Ancestry: observation.Ancestry, HandedOver: handed, Seq: observation.Seq,
+		AncestorStates: observation.AncestorStates, AncestorStatesKnown: observation.AncestorStatesKnown,
 	}
 	if observation.DaemonActor && observation.HandedOver && observation.Status == "todo" {
 		if handover, err := a.store.Handover(ctx, tx, stored.Key); err != nil || handover == nil {
@@ -2058,6 +2065,10 @@ type observed struct {
 	Ancestry                           []string
 	HandedOver                         bool
 	Seq                                int64
+	// AncestorStates is the chain Dispatch showed above the issue, and AncestorStatesKnown whether
+	// the observation carried it (intake.DispatchIssue's): recordObservation writes its verdict.
+	AncestorStates      []record.AncestorState
+	AncestorStatesKnown bool
 }
 
 // recordObservation is where admission writes a Dispatch observation to an issue record: a live
@@ -2070,6 +2081,14 @@ type observed struct {
 // here: the only path that does is adoption, which the same fact's promote runs next
 // (adoptQueuedRoots) for a todo root that never ran and whose new parent is in a live tree.
 func (a *Admission) recordObservation(ctx context.Context, tx pgx.Tx, stored record.Issue, o observed) error {
+	// The verdict of rule 2 over the chain the observation carries, with the projects the
+	// deployment runs now (record.ChainStops): a cache of a rule whose input changes only at a
+	// start, whose boot listing writes it again. An observation that carries no chain keeps it.
+	if o.AncestorStatesKnown {
+		if err := a.store.PutChainStopped(ctx, tx, stored.Key, record.ChainStops(o.AncestorStates, a.engine.RunsProject)); err != nil {
+			return err
+		}
+	}
 	ancestry, err := a.engine.Ancestry(ctx, tx, stored, o.Ancestry)
 	if err != nil {
 		return fmt.Errorf("read whether %s ran as a tree of its own: %w", stored.Key, err)

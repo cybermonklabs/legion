@@ -499,6 +499,15 @@ func ArchitectHearsSlotted(root record.Issue) bool {
 // admission reads to decide a re-admitted root's kept approval (Admission.keepStaleApproval).
 func (e *Engine) GatedSteps() []record.DesignStep { return e.cfg.Steps }
 
+// RunsProject says whether the deployment runs project (Config.RunProjects), the one question rule
+// 2 asks before it reads an ancestor's legion label.
+func (e *Engine) RunsProject(project string) bool {
+	if e.cfg.RunProjects == nil {
+		return project == e.cfg.Project
+	}
+	return slices.Contains(e.cfg.RunProjects, project)
+}
+
 // stepRef is the Dispatch reference of the document a design-gate step reviews on issue key: the
 // issue's spec for the spec step, which is the reference every design decision carried before a
 // deployment could gate more than one step, and the slug Dispatch files the Verification document

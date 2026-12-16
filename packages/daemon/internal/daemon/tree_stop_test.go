@@ -176,3 +176,75 @@ func TestTheTreeModelsHoldAndReturnCasesFromGood(t *testing.T) {
 		})
 	}
 }
+
+// childChain is a quiet Dispatch event of the rig's child at seq naming ancestor_states alone, its
+// status kept, with chain as the issues above it Dispatch shows.
+func childChain(rig *childArchitectRig, seq int64, status string, chain ...record.AncestorState) intake.DispatchIssue {
+	rig.dispatch.issue = childAt(status, seq)
+	return intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: status, Title: doorChild,
+		Parent: doorRoot, Rank: "V", AncestorStates: chain, AncestorStatesKnown: true}
+}
+
+// A held ancestor of a project the daemon does not record stops the work below it (rule 2 of
+// INFRA-6532's tree model, design point 6): Dispatch's event on the child carries the chain, the
+// daemon finds the foreign epic held and pauses the child as a move to backlog would, with no
+// status written; the epic's return brings the child back to the same work.
+func TestAHeldAncestorOfAnotherProjectStopsTheChildAndItsReturnRestoresIt(t *testing.T) {
+	t.Parallel()
+	rig := newChildArchitectRig(t)
+	before, childArchitect := startedChild(t, rig)
+	root := record.AncestorState{Key: doorRoot, Project: "LEGION", Labelled: true}
+	wrote := len(rig.dispatch.statuses)
+
+	rig.apply("epic-held", childChain(rig, 4, before.Status, root, record.AncestorState{Key: "OTHER-9", Project: "OTHER", Held: true}))
+	rig.drain()
+	if _, err := rig.pool.Exec(rig.ctx, `update outbox set next_at = now() where issue = $1`, doorChild); err != nil {
+		t.Fatal(err)
+	}
+	rig.drain()
+	child := readIssue(t, rig.pool, doorChild)
+	if child.Backlog == nil || child.Backlog.SavedAt == nil || child.Status != before.Status || !child.AncestorStopped {
+		t.Fatalf("the child under a held foreign epic = status %s, pause %+v, stopped %t; want it paused at %s", child.Status, child.Backlog, child.AncestorStopped, before.Status)
+	}
+	if got := rig.dispatch.statuses[wrote:]; len(got) != 0 {
+		t.Fatalf("the epic's hold wrote the statuses %v to Dispatch, want none", got)
+	}
+	called := len(rig.rt.Calls())
+
+	rig.apply("epic-back", childChain(rig, 5, before.Status, root, record.AncestorState{Key: "OTHER-9", Project: "OTHER"}))
+	rig.drain()
+	child = readIssue(t, rig.pool, doorChild)
+	if child.Backlog != nil || child.AncestorStopped || child.Phase != before.Phase || child.Generation != before.Generation {
+		t.Fatalf("the child after the epic came back = %s at %d, pause %+v, stopped %t; want %s at %d, running", child.Phase, child.Generation, child.Backlog, child.AncestorStopped, before.Phase, before.Generation)
+	}
+	if launches := launchesSince(rig.rt, childArchitect.Token, called); len(launches) != 1 || launches[0].Method != "Resume" {
+		t.Fatalf("the epic's return launched the child's architect %+v, want it resumed once", launches)
+	}
+}
+
+// The two ancestors Main named (rule 2 is final, Cases.sami): a root under an unlabelled epic of a
+// project the deployment does not run (SAMI-1) keeps running, since that label is never read; a
+// root under an unlabelled ancestor of a project it runs stops.
+func TestARootUnderAForeignEpicRunsAndOneUnderAnUnlabelledRunAncestorStops(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		above record.AncestorState
+		stops bool
+	}{
+		{name: "an unlabelled SAMI-1 epic", above: record.AncestorState{Key: "SAMI-1", Project: "SAMI"}, stops: false},
+		{name: "an unlabelled ancestor of a run project", above: record.AncestorState{Key: "LEGION-55", Project: "LEGION"}, stops: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newChildArchitectRig(t)
+			before, _ := startedChild(t, rig)
+			root := record.AncestorState{Key: doorRoot, Project: "LEGION", Labelled: true}
+			rig.apply("chain", childChain(rig, 4, before.Status, root, tc.above))
+			rig.drain()
+			if child := readIssue(t, rig.pool, doorChild); child.AncestorStopped != tc.stops || (child.Backlog != nil) != tc.stops {
+				t.Fatalf("the child under %s = stopped %t, pause %+v; want stopped %t", tc.name, child.AncestorStopped, child.Backlog, tc.stops)
+			}
+		})
+	}
+}
