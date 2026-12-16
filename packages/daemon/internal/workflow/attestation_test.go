@@ -31,16 +31,8 @@ func TestFailedAttestedInputReturnsOnceToItsLastImplementationAndRejoins(t *test
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"planner", "implementer"}, agents: []claim.Agent{"planner", "implementer"}, state: record.TaskPassed, place: stepPlace(2)},
 		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskPassed, place: stepPlace(1)},
-		planTask{id: "c", steps: []string{"tester", "reviewer"}, agents: []claim.Agent{"tester", "reviewer"}, needs: []string{"a", "b"}, state: record.TaskRunning, place: stepPlace(1)})
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		ctx := t.Context()
-		stored, err := records.Plan(ctx, tx, root.Key, 1)
-		if err != nil {
-			return err
-		}
-		inputs, _ := stored.JoinInputs("c")
-		return records.SetJoinedHeads(ctx, tx, root.Key, 1, "c", "joined-1", inputs)
-	})
+		planTask{id: "c", steps: []string{"tester", "reviewer"}, agents: []claim.Agent{"tester", "reviewer"}, needs: []string{"a", "b"}, state: record.TaskRunning, place: stepPlace(1),
+			joined: "joined-1"})
 	assertAttestationRun(t, pool, root.Key, root.Generation)
 	// The issue branch must hold only the task's pull request, not the generic root #42.
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -188,25 +180,19 @@ func TestFailedAttestedInputReturnsOnceToItsLastImplementationAndRejoins(t *test
 func TestAttestationCompletionFencesOldHeadsEntriesAttemptsAndSources(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
-		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
-		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
-	seedRecord(t, f.pool, func(tx pgx.Tx) error {
-		ctx, records := t.Context(), record.NewStore()
-		if err := records.SetPassedHead(ctx, tx, f.issue.Key, 1, "a", "fixed-a"); err != nil {
-			return err
-		}
-		if err := records.SetJoinedHeads(ctx, tx, f.issue.Key, 1, "a", "fixed-a", nil); err != nil {
-			return err
-		}
-		if err := records.SetJoinedHeads(ctx, tx, f.issue.Key, 1, "c", "joined-2", map[string]string{"a": "fixed-a", "work:a": "fixed-a"}); err != nil {
-			return err
-		}
-		// c's start waited for its first join, attempt 1; the corrected join is attempt 2.
-		if _, err := records.WaitForJoin(ctx, tx, f.issue.Key, 1, "c", stepClock); err != nil {
-			return err
-		}
-		return records.SetStepWait(ctx, tx, f.issue.Key, 1, "c", record.StepWaitNone, nil)
-	})
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1), passed: "fixed-a"},
+		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1), joins: true})
+	// c's first join, attempt 1, read a before its fix, so c joins again (requeueJoin); the corrected
+	// join is attempt 2.
+	apply := applyFactsRaw(t, f.pool, f.engine)
+	c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
+	stale := intake.TaskJoined{Issue: f.issue.Key, Generation: 1, Task: "c", Branch: c.BranchOf(f.issue.Key), Needs: c.Needs,
+		Attempt: c.JoinAttempt, Head: "joined-1", SourceHeads: map[string]string{"a": "old-a"}, Inputs: map[string]string{"a": "old-a"}}
+	mustTake(t, "c's join of a before its fix", apply("stale-join", stale))
+	corrected := stale
+	corrected.Attempt, corrected.Head = tasksOf(t, f.pool, f.engine, f.issue.Key)["c"].JoinAttempt, "joined-2"
+	corrected.SourceHeads, corrected.Inputs = map[string]string{"a": "fixed-a"}, map[string]string{"a": "fixed-a"}
+	mustTake(t, "c's corrected join", apply("corrected-join", corrected))
 	run := seedRunAt(t, f.pool, f.issue.Key, 1, record.StepPlace{Task: "c", Kind: record.PlaceStep, Place: 1},
 		agentClaim(t, f.issue.Key, "test-c"), record.RunEntry{Entry: 4, Task: "Read the corrected join."}, stepClock, true)
 	var s TaskScope
@@ -500,18 +486,15 @@ func newAttestationFixture(t *testing.T, tasks ...planTask) *attestationFixture 
 			return err
 		}
 		for _, task := range tasks {
-			inputs, _ := stored.JoinInputs(task.id)
-			if err := records.SetJoinedHeads(ctx, tx, f.issue.Key, 1, task.id, "head-"+task.id, inputs); err != nil {
-				return err
+			if task.state != record.TaskPassed {
+				continue
 			}
-			if task.state == record.TaskPassed {
-				for _, step := range stored.Steps[task.id] {
-					if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: f.issue.Key, Role: claim.Role(step.Role),
-						StepTask: task.id, StepPlace: step.Position,
-						HandoffCommit: "head-" + task.id, HandoffRecord: "original-" + task.id + "-" + step.Role,
-						LastHandoff: "original-" + task.id + "-" + step.Role, HandoffVersion: 1, CompletedAt: stepClock}); err != nil {
-						return err
-					}
+			for _, step := range stored.Steps[task.id] {
+				if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: f.issue.Key, Role: claim.Role(step.Role),
+					StepTask: task.id, StepPlace: step.Position,
+					HandoffCommit: "head-" + task.id, HandoffRecord: "original-" + task.id + "-" + step.Role,
+					LastHandoff: "original-" + task.id + "-" + step.Role, HandoffVersion: 1, CompletedAt: stepClock}); err != nil {
+					return err
 				}
 			}
 		}
@@ -990,11 +973,9 @@ func TestAnAttestationWaitKeepsTheHeadOfItsLastOwnStepPass(t *testing.T) {
 	f := newAttestationFixture(t,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
 		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a"}, state: record.TaskPassed, place: stepPlace(1)},
-		planTask{id: "d", steps: []string{"implementer", "acceptance:owner"}, agents: []claim.Agent{"impl-d", "owner"}, needs: []string{"c"}, state: record.TaskRunning, place: stepPlace(2)})
+		planTask{id: "d", steps: []string{"implementer", "acceptance:owner"}, agents: []claim.Agent{"impl-d", "owner"}, needs: []string{"c"}, state: record.TaskRunning, place: stepPlace(2),
+			passed: "head-d"})
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
-		if err := f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "d", "head-d"); err != nil {
-			return err
-		}
 		since := stepClock
 		return f.engine.store.SetStepWait(t.Context(), tx, f.issue.Key, 1, "d", record.StepWaitAttestation, &since)
 	})

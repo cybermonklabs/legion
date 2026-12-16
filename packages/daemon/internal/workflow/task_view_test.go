@@ -21,9 +21,11 @@ import (
 // planTask is one task of a plan these tests write through the store: its id, each of its steps
 // as `role` or `role:key`, with a leading `+` (plan.JoinMark) on a step that runs together with
 // the step before it, the name of the step's agent beside it, the tasks it needs, where it stands,
-// and whether its first step still waits for the join its start queued. The agents are named as
-// given, not by record.NameAgents: seedTasks writes each step's Agent exactly as the test gives it
-// (recordtest.PutPlan), so a plan of several tasks of one role names each agent as the test needs.
+// whether its first step still waits for the join its start queued, and, in a run that takes task
+// attestations, the head its steps passed at and the head its join left, where the test names them.
+// The agents are named as given, not by record.NameAgents: seedTasks writes each step's Agent
+// exactly as the test gives it (recordtest.PutPlan), so a plan of several tasks of one role names
+// each agent as the test needs.
 type planTask struct {
 	id     string
 	steps  []string
@@ -32,15 +34,18 @@ type planTask struct {
 	state  record.TaskState
 	place  record.TaskPlace
 	joins  bool
+	passed string
+	joined string
 }
 
 // seedTasks writes version 1 of the owner's plan of key at generation, holding tasks: each task's
-// block is "Do <id>.", and each step takes the type its role has among Legion's own roles. A task
-// whose own steps passed keeps their head, "head-<id>". The store's own writes put each task at the
-// case's state and place (recordtest.PutPlan), a stopped task stopped by its owner, each after the
-// tasks it needs (needsFirst), then it updates the issue's copy from those rows (standAsRows). A
-// task that joins keeps its step's wait for the join of its first start (record.StepWaitJoin), with
-// what that start keeps for after the wait (firstStartKept). The issue must be recorded.
+// block is "Do <id>.", and each step takes the type its role has among Legion's own roles. The
+// store's own writes put each task at the case's state and place (recordtest.PutPlan), a stopped
+// task stopped by its owner, each after the tasks it needs (needsFirst), then it updates the issue's
+// copy from those rows (standAsRows). A task that joins keeps its step's wait for the join of its
+// first start (record.StepWaitJoin), with what that start keeps for after the wait
+// (firstStartKept). In a run that takes task attestations, which the run's row says before the plan
+// is written, each task keeps the heads those writes leave (nameHeads). The issue must be recorded.
 func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...planTask) {
 	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -50,7 +55,7 @@ func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 	var steps []record.PlanStep
 	for _, task := range tasks {
 		row := record.PlanTask{Issue: key, Generation: generation, Task: task.id, PlanVersion: 1, BlockText: "Do " + task.id + ".",
-			Needs: task.needs, State: task.state, Place: task.place}
+			Needs: task.needs, State: task.state, Place: task.place, PassedHead: task.passed, JoinedHead: task.joined}
 		if task.state == record.TaskStopped {
 			row.StoppedReason = "the owner stopped it"
 		}
@@ -64,26 +69,52 @@ func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 				Type: roles[role].Type, Agent: task.agents[i], Together: joined})
 		}
 	}
+	ordered := needsFirst(rows)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		ctx, records := t.Context(), record.NewStore()
-		if err := recordtest.PutPlan(ctx, tx, records, v, needsFirst(rows), steps); err != nil {
+		run, err := records.RunRetro(ctx, tx, key, generation)
+		if err != nil {
 			return err
 		}
-		for _, task := range tasks {
-			if !task.state.StepsPassed() {
-				continue
-			}
-			head := "head-" + task.id
-			if err := records.SetPassedHead(ctx, tx, key, generation, task.id, head); err != nil {
-				return err
-			}
-			if err := records.SetJoinedHeads(ctx, tx, key, generation, task.id, head, nil); err != nil {
-				return err
-			}
+		if run != nil && run.TaskAttestations {
+			nameHeads(ordered, steps)
 		}
-		return nil
+		return recordtest.PutPlan(ctx, tx, records, v, ordered, steps)
 	})
 	standAsRows(t, pool, key)
+}
+
+// nameHeads names on each of rows, in the order recordtest.PutPlan takes them, the heads a run that
+// takes task attestations leaves where the row names none: head-<id> as the passed head of a task
+// whose own steps passed (record.Store.PassStep), and head-<id> as the joined head of a task whose
+// start's join ended, with the inputs that join read (record.StoredPlan.JoinInputs), as the engine's
+// end of that join writes them (record.Store.EndJoin). A start joins where the task needs others or
+// works on a branch of its own, which each task to start takes but the first, which takes the
+// issue's own branch (record.Store.AssignTaskBranch).
+func nameHeads(rows []record.PlanTask, steps []record.PlanStep) {
+	stored := &record.StoredPlan{TaskAttestations: true, Tasks: rows, Steps: map[string][]record.PlanStep{}}
+	for _, step := range steps {
+		stored.Steps[step.Task] = append(stored.Steps[step.Task], step)
+	}
+	first := true
+	for i := range rows {
+		row := &rows[i]
+		if row.PassedHead == "" && row.State.StepsPassed() {
+			row.PassedHead = "head-" + row.Task
+		}
+		if !row.Place.Started() {
+			continue
+		}
+		joins := !first || len(row.Needs) > 0
+		first = false
+		if !joins || row.StepWait == record.StepWaitJoin {
+			continue
+		}
+		if row.PassedHead == "" && row.JoinedHead == "" {
+			row.JoinedHead = "head-" + row.Task
+		}
+		row.JoinedInputs, _ = stored.JoinInputs(row.Task)
+	}
 }
 
 // firstStartKept is what the engine's first start of a task waiting at no act keeps for after the
@@ -207,14 +238,12 @@ func assertTask(t *testing.T, tasks map[string]record.PlanTask, task string, sta
 // leaves A done and starts nothing of it.
 func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 	t.Parallel()
+	// A's implementer already passed at the head its reviewer now reads.
 	f := newAttestationFixture(t,
-		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
+		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(2),
+			passed: "head-a"},
 		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskWaiting})
 	pool, engine, root := f.pool, f.engine, f.issue
-	// A's implementer already passed at the head its reviewer now reads.
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return engine.store.SetPassedHead(t.Context(), tx, root.Key, root.Generation, "a", "head-a")
-	})
 	deliverStart(t, pool, root.Key, "a", claim.RoleReviewer)
 	mustTake(t, "A's completed review", f.complete("a", claim.RoleReviewer, "reviewer", "", "a-reviewed"))
 
