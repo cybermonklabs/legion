@@ -991,13 +991,14 @@ Dispatch freezes HNSW-indexed heaps before wraparound autovacuum is due, with in
 The HNSW freeze (`packages/envoy/internal/dispatch/hnswfreeze`) runs independently of NATS and the embedder.
 
 Its fixed hourly ticker starts at boot, under the normal `hnsw-freeze` duty lease.
-Each pass rediscovers every distinct heap with an HNSW index from `pg_index`, the index's `pg_class` row and `pg_am`, in every schema.
+Each pass rediscovers every distinct heap with an HNSW index from `pg_index`, the index's `pg_class` row and `pg_am`, in every schema: each table, partition or materialized view, never a partitioned parent or a temporary table.
+A partitioned parent holds no rows and has no frozen transaction ID of its own, and VACUUM skips another session's temporary table.
 It freezes only heaps with a transaction-ID age strictly greater than `autovacuum_freeze_max_age - 50000000`.
 It runs `VACUUM (FREEZE, INDEX_CLEANUP OFF, VERBOSE)` outside an explicit transaction.
 The login must own the table or have `MAINTAIN` on it.
 
 The direct per-pass connection comes from a copy of the store's connection configuration, names itself `dispatch-hnsw-freeze` and holds no shared request connection.
-Only the VACUUM has `lock_timeout=30s` and `statement_timeout=0`.
+Only the VACUUM has `lock_timeout=30s`, `statement_timeout=0` and `transaction_timeout=0`, so a role or database default cannot end a long freeze.
 Following catalog reads use the connection's original settings.
 An ordinary autovacuum yields when PostgreSQL cancels it for the lock request.
 A wraparound autovacuum does not, and the job logs `lock_not_taken` and leaves the table to a later pass.

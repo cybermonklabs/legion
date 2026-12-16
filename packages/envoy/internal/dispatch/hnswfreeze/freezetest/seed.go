@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -213,7 +214,7 @@ func (h Harness) sizes(ctx context.Context) ([]heapSize, error) {
 		pg_relation_size(c.oid)/current_setting('block_size')::int,
 		case when c.reltoastrelid=0 then 0 else pg_relation_size(c.reltoastrelid)/current_setting('block_size')::int end,
 		c.reltuples::bigint from pg_class c join pg_namespace n on n.oid=c.relnamespace
-		where exists(select from pg_index i join pg_class idx on idx.oid=i.indexrelid join pg_am a on a.oid=idx.relam where i.indrelid=c.oid and a.amname='hnsw') order by n.nspname,c.relname`)
+		where `+hnswfreeze.Population+` order by n.nspname,c.relname`)
 	if err != nil {
 		return nil, err
 	}

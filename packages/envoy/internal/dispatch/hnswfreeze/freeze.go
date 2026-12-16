@@ -73,18 +73,27 @@ type table struct {
 	Name   string `json:"-"`
 }
 
-// catalog is deliberately executed every pass. EXISTS deduplicates heaps with several indexes
-// and includes every schema, without assuming that any particular embeddings table exists.
-const catalog = `select c.oid, n.nspname, c.relname,
-	pg_catalog.format('%I.%I', n.nspname, c.relname), pg_catalog.age(c.relfrozenxid)::bigint
-	from pg_catalog.pg_class c
-	join pg_catalog.pg_namespace n on n.oid = c.relnamespace
-	where exists (
+// Population is the condition, over pg_class c, that picks the heaps the freeze reads: a table or
+// materialized view with at least one HNSW index, in any schema. A partitioned table's HNSW index
+// is the parent of its partitions' indexes; the parent holds no rows and its relfrozenxid is 0,
+// which age() reads as 2147483647, so a VACUUM of it every pass would freeze every partition and
+// report no heap of its own. Each partition is a table of its own here. A temporary table belongs
+// to one session, and VACUUM skips another session's. The proof drivers read the same population
+// (freezetest).
+const Population = `c.relkind in ('r', 'm') and c.relpersistence <> 't' and exists (
 		select 1 from pg_catalog.pg_index i
 		join pg_catalog.pg_class idx on idx.oid = i.indexrelid
 		join pg_catalog.pg_am am on am.oid = idx.relam
 		where i.indrelid = c.oid and am.amname = 'hnsw'
-	) order by n.nspname, c.relname`
+	)`
+
+// catalog is deliberately executed every pass. EXISTS deduplicates heaps with several indexes,
+// without assuming that any particular embeddings table exists.
+const catalog = `select c.oid, n.nspname, c.relname,
+	pg_catalog.format('%I.%I', n.nspname, c.relname), pg_catalog.age(c.relfrozenxid)::bigint
+	from pg_catalog.pg_class c
+	join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+	where ` + Population + ` order by n.nspname, c.relname`
 
 // Pass reads the complete inventory before vacuuming and logs it once, after all first-pass
 // attempts. Catalog ages are retained even when the vacuum changes the catalog meanwhile.
@@ -217,8 +226,12 @@ type frozen struct {
 	age int64
 }
 
-// vacuum scopes both session settings to the one VACUUM, outside an explicit transaction.
-// Catalog reads before and after it keep the connection's original timeouts.
+// vacuum scopes the session's three timeouts to the one VACUUM, outside an explicit transaction.
+// From PostgreSQL 17, transaction_timeout also bounds a single statement's implicit transaction
+// and ends the session when it fires, so a role or database default shorter than a VACUUM would
+// end every long freeze; PostgreSQL 16 has no such setting to clear or give back (pgmigrate's
+// indexBuildSettings clears it the same way). Catalog reads before and after the VACUUM keep the
+// connection's original timeouts.
 func vacuum(ctx context.Context, conn *pgx.Conn, t table) (result frozen, err error) {
 	// After a shutdown cut an earlier VACUUM short, pgx has closed the connection. A table
 	// reached after that reports the shutdown's own error rather than the closed connection's.
@@ -226,10 +239,14 @@ func vacuum(ctx context.Context, conn *pgx.Conn, t table) (result frozen, err er
 		return
 	}
 	var lock, statement string
-	if err = conn.QueryRow(ctx, `select current_setting('lock_timeout'), current_setting('statement_timeout')`).Scan(&lock, &statement); err != nil {
+	var transaction *string
+	if err = conn.QueryRow(ctx, `select current_setting('lock_timeout'), current_setting('statement_timeout'),
+		current_setting('transaction_timeout', true)`).Scan(&lock, &statement, &transaction); err != nil {
 		return
 	}
-	if _, err = conn.Exec(ctx, `select set_config('lock_timeout', '30s', false), set_config('statement_timeout', '0', false)`); err != nil {
+	if _, err = conn.Exec(ctx, `select set_config('lock_timeout', '30s', false), set_config('statement_timeout', '0', false),
+		case when current_setting('transaction_timeout', true) is null then null
+		     else set_config('transaction_timeout', '0', false) end`); err != nil {
 		return
 	}
 	_, err = conn.Exec(ctx, `VACUUM (FREEZE, INDEX_CLEANUP OFF, VERBOSE) `+pgx.Identifier{t.Schema, t.Name}.Sanitize())
@@ -242,11 +259,12 @@ func vacuum(ctx context.Context, conn *pgx.Conn, t table) (result frozen, err er
 		return
 	}
 	restore, cancel := context.WithTimeout(ctx, connectionTimeout)
-	_, restored := conn.Exec(restore, `select set_config('lock_timeout', $1, false), set_config('statement_timeout', $2, false)`, lock, statement)
+	_, restored := conn.Exec(restore, `select set_config('lock_timeout', $1, false), set_config('statement_timeout', $2, false),
+		case when $3::text is null then null else set_config('transaction_timeout', $3, false) end`, lock, statement, transaction)
 	cancel()
 	if restored != nil {
 		err = errors.Join(err, fmt.Errorf("restore VACUUM timeouts: %w", restored))
-		// No following read may inherit the VACUUM's unlimited statement timeout.
+		// No following read may inherit the VACUUM's unlimited statement and transaction timeouts.
 		// This connection can no longer serve the pass; close without unlocking.
 		cleanup, cancel := context.WithTimeout(context.Background(), connectionTimeout)
 		err = errors.Join(err, conn.Close(cleanup))

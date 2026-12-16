@@ -90,7 +90,7 @@ func TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge(t *testing.T) {
 		pg_catalog.age(c.relfrozenxid)::bigint
 		from pg_catalog.pg_class c
 		join pg_catalog.pg_namespace n on n.oid = c.relnamespace
-		where exists (
+		where c.relkind in ('r', 'm') and c.relpersistence <> 't' and exists (
 			select 1 from pg_catalog.pg_index i
 			join pg_catalog.pg_class idx on idx.oid = i.indexrelid
 			join pg_catalog.pg_am am on am.oid = idx.relam

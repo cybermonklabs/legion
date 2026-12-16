@@ -2,6 +2,7 @@ package hnswfreeze
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -75,7 +76,7 @@ func TestACutShortFirstPassStillLogsEveryRunLineAndItsInventory(t *testing.T) {
 	// Every HNSW heap past the threshold, in the pass's own order: the template's tables too.
 	rows, err := db.Pool.Query(ctx, `select format('%I.%I', n.nspname, c.relname) from pg_class c
 		join pg_namespace n on n.oid=c.relnamespace
-		where age(c.relfrozenxid) > 1 and exists(select from pg_index i join pg_class idx on idx.oid=i.indexrelid
+		where c.relkind in ('r', 'm') and c.relpersistence <> 't' and age(c.relfrozenxid) > 1 and exists(select from pg_index i join pg_class idx on idx.oid=i.indexrelid
 			join pg_am a on a.oid=idx.relam where i.indrelid=c.oid and a.amname='hnsw')
 		order by n.nspname, c.relname`)
 	if err != nil {
@@ -173,7 +174,7 @@ func TestVacuumRestoresItsTimeoutsAfterSuccessAndServerError(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close(context.Background())
-	for _, sql := range []string{`create table timeout_heap (id int)`, `set lock_timeout='7s'`, `set statement_timeout='11s'`} {
+	for _, sql := range []string{`create table timeout_heap (id int)`, `set lock_timeout='7s'`, `set statement_timeout='11s'`, `set transaction_timeout='13s'`} {
 		if _, err = conn.Exec(ctx, sql); err != nil {
 			t.Fatal(err)
 		}
@@ -187,12 +188,202 @@ func TestVacuumRestoresItsTimeoutsAfterSuccessAndServerError(t *testing.T) {
 		if (name == "missing_heap") != (err != nil) {
 			t.Fatalf("vacuum %s: %v", name, err)
 		}
-		var lock, statement string
-		if err = conn.QueryRow(ctx, `select current_setting('lock_timeout'),current_setting('statement_timeout')`).Scan(&lock, &statement); err != nil {
+		var lock, statement, transaction string
+		if err = conn.QueryRow(ctx, `select current_setting('lock_timeout'),current_setting('statement_timeout'),current_setting('transaction_timeout')`).Scan(&lock, &statement, &transaction); err != nil {
 			t.Fatal(err)
 		}
-		if lock != "7s" || statement != "11s" {
-			t.Fatalf("after %s: lock=%s statement=%s", name, lock, statement)
+		if lock != "7s" || statement != "11s" || transaction != "13s" {
+			t.Fatalf("after %s: lock=%s statement=%s transaction=%s", name, lock, statement, transaction)
+		}
+	}
+}
+
+// From PostgreSQL 17, transaction_timeout also bounds a single statement's implicit transaction,
+// and when it fires it ends the session. A role or database default far shorter than a VACUUM
+// would end every long freeze, so the VACUUM clears it for itself, as it clears statement_timeout.
+// The database's new sessions take a 1 s transaction_timeout here, and the VACUUM of slow_lock
+// waits on a lock for more than twice that before it runs, so it outlasts the limit by
+// construction. The run must complete, and no run may fail.
+func TestAVacuumOutlivesADatabaseTransactionTimeout(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	db := storetest.Open(t)
+	for _, sql := range []string{
+		`create table slow_lock (embedding vector(3)) with (autovacuum_enabled=false)`,
+		`insert into slow_lock values ('[1,0,0]')`,
+		`create index on slow_lock using hnsw (embedding vector_cosine_ops)`,
+	} {
+		if _, err := db.Pool.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The lock holder's session predates the default and clears the limit for itself.
+	holder, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Close(context.Background())
+	var supported *string
+	if err = holder.QueryRow(ctx, `select current_setting('transaction_timeout', true)`).Scan(&supported); err != nil {
+		t.Fatal(err)
+	}
+	if supported == nil {
+		t.Fatal("this server has no transaction_timeout; Dispatch requires PostgreSQL 17 or later")
+	}
+	name := db.Pool.Config().ConnConfig.Database
+	if _, err = holder.Exec(ctx, `set transaction_timeout = 0`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = holder.Exec(ctx, `alter database `+pgx.Identifier{name}.Sanitize()+` set transaction_timeout = '1s'`); err != nil {
+		t.Fatal(err)
+	}
+	// Control: the freeze's login, a new session of this database, reads the default.
+	probe, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var inherited string
+	err = probe.QueryRow(ctx, `select current_setting('transaction_timeout')`).Scan(&inherited)
+	probe.Close(context.Background())
+	if err != nil || inherited != "1s" {
+		t.Fatalf("a new session's transaction_timeout is %q (%v), want the database's 1s", inherited, err)
+	}
+	if _, err = holder.Exec(ctx, `begin; lock table slow_lock in share update exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	var output logtest.Buffer
+	w := Worker{Pool: db.Pool, Threshold: 1, Logger: slog.New(slog.NewTextHandler(&output, nil))}
+	ended := make(chan struct{})
+	go func() { w.Pass(ctx); close(ended) }()
+	testwait.Until(t, "the VACUUM of slow_lock waiting twice the transaction_timeout, or the pass ending", func() (string, bool) {
+		select {
+		case <-ended:
+			return "the pass ended", true
+		default:
+		}
+		var waited float64
+		// Not the holder's session: inside its transaction pg_stat_activity is one cached snapshot.
+		if err := db.Pool.QueryRow(ctx, `select coalesce(max(extract(epoch from clock_timestamp() - a.query_start)), 0)::float8
+			from pg_stat_activity a join pg_locks l on l.pid = a.pid
+			where a.datname = current_database() and a.application_name = $1
+			and l.relation = 'slow_lock'::regclass and not l.granted`, ApplicationName).Scan(&waited); err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprintf("the VACUUM has waited %.1f s", waited), waited >= 2
+	})
+	if _, err = holder.Exec(ctx, `commit`); err != nil {
+		t.Fatal(err)
+	}
+	<-ended
+	done := false
+	for line := range strings.Lines(output.String()) {
+		if msg, _ := horizontest.Field(line, "msg"); msg != "dispatch: HNSW freeze" {
+			continue
+		}
+		outcome, _ := horizontest.Field(line, "outcome")
+		if outcome != "done" {
+			t.Fatalf("a run under the database's 1 s transaction_timeout did not complete:\n%s", output.String())
+		}
+		table, _ := horizontest.Field(line, "table")
+		done = done || table == "public.slow_lock"
+	}
+	if !done {
+		t.Fatalf("no completed run for public.slow_lock:\n%s", output.String())
+	}
+}
+
+// The freeze reads only heaps it can freeze: a table or materialized view with an HNSW index. A
+// partitioned table's HNSW index is the parent of its partitions' indexes; the parent holds no rows
+// and its relfrozenxid is 0, which age() reads as 2147483647, so a VACUUM of it every pass would
+// freeze every partition and report no heap of its own. Another session's temporary table is that
+// session's alone, and VACUUM skips it. Each partition and the materialized view are frozen.
+func TestTheFreezeReadsPartitionsAndViewsButNoPartitionedParentOrTemporaryTable(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	db := storetest.Open(t)
+	for _, sql := range []string{
+		`create table freeze_parted (id int, embedding vector(3)) partition by list (id)`,
+		`create table freeze_parted_a partition of freeze_parted for values in (1) with (autovacuum_enabled=false)`,
+		`create table freeze_parted_b partition of freeze_parted for values in (2) with (autovacuum_enabled=false)`,
+		`insert into freeze_parted values (1, '[1,0,0]'), (2, '[0,1,0]')`,
+		`create index on freeze_parted using hnsw (embedding vector_cosine_ops)`,
+		`create materialized view freeze_view as select id, embedding from freeze_parted_a`,
+		`create index on freeze_view using hnsw (embedding vector_cosine_ops)`,
+	} {
+		if _, err := db.Pool.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close(context.Background())
+	for _, sql := range []string{
+		`create temporary table freeze_temp (embedding vector(3))`,
+		`insert into freeze_temp values ('[1,0,0]')`,
+		`create index on freeze_temp using hnsw (embedding vector_cosine_ops)`,
+	} {
+		if _, err = other.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var temp string
+	if err = other.QueryRow(ctx, `select format('%I.%I', n.nspname, c.relname) from pg_class c
+		join pg_namespace n on n.oid = c.relnamespace where c.oid = 'freeze_temp'::regclass`).Scan(&temp); err != nil {
+		t.Fatal(err)
+	}
+	// Control: the catalog holds an HNSW index on each excluded relation, and the parent's age is
+	// past every threshold.
+	var parentAge int64
+	var excludedWithHNSW int
+	if err = db.Pool.QueryRow(ctx, `select age(relfrozenxid)::bigint from pg_class where oid = 'freeze_parted'::regclass`).Scan(&parentAge); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Pool.QueryRow(ctx, `select count(distinct i.indrelid) from pg_index i
+		join pg_class idx on idx.oid = i.indexrelid join pg_am a on a.oid = idx.relam
+		join pg_class c on c.oid = i.indrelid join pg_namespace n on n.oid = c.relnamespace
+		where a.amname = 'hnsw' and format('%I.%I', n.nspname, c.relname) in ('public.freeze_parted', $1)`, temp).Scan(&excludedWithHNSW); err != nil {
+		t.Fatal(err)
+	}
+	if parentAge != 2147483647 || excludedWithHNSW != 2 {
+		t.Fatalf("the fixture must give the parent an age of 2147483647 (got %d) and both it and %s an HNSW index (got %d)", parentAge, temp, excludedWithHNSW)
+	}
+	var output logtest.Buffer
+	w := Worker{Pool: db.Pool, Threshold: 1, Logger: slog.New(slog.NewTextHandler(&output, nil))}
+	w.Pass(ctx)
+	done := map[string]bool{}
+	var inventory []string
+	for line := range strings.Lines(output.String()) {
+		switch msg, _ := horizontest.Field(line, "msg"); msg {
+		case "dispatch: HNSW freeze":
+			table, _ := horizontest.Field(line, "table")
+			outcome, _ := horizontest.Field(line, "outcome")
+			if outcome != "done" {
+				t.Fatalf("the run for %s did not complete:\n%s", table, output.String())
+			}
+			done[table] = true
+		case "dispatch: HNSW freeze inventory":
+			raw, _ := horizontest.Field(line, "tables")
+			var listed []struct {
+				Table string `json:"table"`
+			}
+			if err := json.Unmarshal([]byte(raw), &listed); err != nil {
+				t.Fatal(err)
+			}
+			for _, entry := range listed {
+				inventory = append(inventory, entry.Table)
+			}
+		}
+	}
+	for _, excluded := range []string{"public.freeze_parted", temp} {
+		if done[excluded] || slices.Contains(inventory, excluded) {
+			t.Fatalf("the pass read %s, which it cannot freeze; inventory %v:\n%s", excluded, inventory, output.String())
+		}
+	}
+	for _, heap := range []string{"public.freeze_parted_a", "public.freeze_parted_b", "public.freeze_view"} {
+		if !done[heap] || !slices.Contains(inventory, heap) {
+			t.Fatalf("the pass did not freeze and inventory %s; inventory %v:\n%s", heap, inventory, output.String())
 		}
 	}
 }

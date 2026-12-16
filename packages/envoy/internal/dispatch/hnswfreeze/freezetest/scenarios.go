@@ -117,10 +117,10 @@ func (h Harness) start(ctx context.Context, label string, threshold int64, every
 	return p, err
 }
 
-// hnswHeaps is every heap with an HNSW index, by its schema-qualified name: the population the
-// freeze inventories.
+// hnswHeaps is every heap the freeze reads (hnswfreeze.Population), by its schema-qualified name:
+// the population the freeze inventories.
 func (h Harness) hnswHeaps(ctx context.Context) ([]string, error) {
-	rows, err := h.DB.Pool.Query(ctx, `select format('%I.%I', n.nspname, c.relname) from pg_class c join pg_namespace n on n.oid=c.relnamespace where exists(select from pg_index i join pg_class idx on idx.oid=i.indexrelid join pg_am a on a.oid=idx.relam where i.indrelid=c.oid and a.amname='hnsw')`)
+	rows, err := h.DB.Pool.Query(ctx, `select format('%I.%I', n.nspname, c.relname) from pg_class c join pg_namespace n on n.oid=c.relnamespace where `+hnswfreeze.Population)
 	if err != nil {
 		return nil, err
 	}
