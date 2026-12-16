@@ -245,9 +245,13 @@ const failedAtDispatch = new Map<string, string>()
  *  keeps the attempt's state, and clears the reason when a later error reply fails the attempt. */
 const reasonAtDispatch = new Map<string, string>()
 
-/** The scratch directories whose Send's attempt Dispatch holds accepted: a pane's accept of it,
- *  or an accept a process before it made. */
+/** The scratch directories whose Send's attempt Dispatch holds accepted with a write receipt: a
+ *  pane's accept of it, or an accept a process before it made. */
 const acceptedAtDispatch = new Set<string>()
+
+/** The scratch directories whose Send's attempt Dispatch holds accepted with no write receipt, as
+ *  a release before write receipts accepted each Send, keeping no reservation of it. */
+const acceptedWithoutReceiptAtDispatch = new Set<string>()
 
 /** The scratch directories whose Send's attempt Dispatch holds written, which its answer to a
  *  recovery of the attempt then says. */
@@ -300,6 +304,10 @@ async function pane(
     },
     recoverMessageDelivery: async (id: string, attempt: number) => {
       dispatchCalls.push(["recover", id, attempt])
+      if (acceptedWithoutReceiptAtDispatch.has(directory)) {
+        const { write_receipt: _receipt, ...legacy } = accepted(id)
+        return { ...legacy, accepted_as: "user_turn" }
+      }
       return writtenAtDispatch.has(directory)
         ? { ...accepted(id), write_receipt: "written" }
         : accepted(id)
@@ -318,7 +326,15 @@ async function pane(
             state: failedAtDispatch.has(directory) ? "failed" : "sent",
             error: failedAtDispatch.get(directory) ?? null,
             reply_id: null,
-            accepted_at: acceptedAtDispatch.has(directory) ? "2026-12-15T00:00:00Z" : null,
+            accepted_at:
+              acceptedAtDispatch.has(directory) || acceptedWithoutReceiptAtDispatch.has(directory)
+                ? "2026-12-15T00:00:00Z"
+                : null,
+            ...(acceptedAtDispatch.has(directory)
+              ? { accepted_as: "user_turn", write_receipt: "pending" }
+              : acceptedWithoutReceiptAtDispatch.has(directory)
+                ? { accepted_as: "user_turn" }
+                : {}),
             ...(reasonAtDispatch.has(directory)
               ? { reply_reason: reasonAtDispatch.get(directory) }
               : {}),
@@ -2092,9 +2108,10 @@ test("a card's cannot-tell reply Dispatch does not answer is owed in the turn fi
   }
 })
 
-// A card answered transcript_unread whose attempt Dispatch's thread shows accepted is of a Send a
-// process of this session took as its turn: it gets no cannot-tell reply here, and owes none.
-test("a card of a person's Send the bridge answers transcript_unread whose attempt Dispatch's thread shows accepted gets no reply, and owes none", async () => {
+// A card answered transcript_unread whose attempt Dispatch's thread shows accepted with a write
+// receipt is of a Send a process of this release took as its turn: it gets no cannot-tell reply
+// here, and owes none.
+test("a card of a person's Send the bridge answers transcript_unread whose attempt Dispatch's thread shows accepted with a write receipt gets no reply, and owes none", async () => {
   const directory = scratch()
   await handledWithNoReservation(directory)
   acceptedAtDispatch.add(directory)
@@ -2109,6 +2126,44 @@ test("a card of a person's Send the bridge answers transcript_unread whose attem
     expect(
       (await readUserTurnState(userTurnStateFile(directory, SESSION))).card_replies,
     ).toBeUndefined()
+  } finally {
+    await session.close()
+  }
+})
+
+// A release before write receipts accepted the Send and kept no reservation of it, so Dispatch
+// holds the attempt accepted with no write receipt, which reads delivered to the person while
+// nothing has told whether Claude Code has the Send. This session shows the frame as its card,
+// since it cannot read Claude Code's transcript for the Send's words, and the bridge answers that
+// card transcript_unread, never writing it. The cannot-tell reply's reason fails nothing, so it
+// posts on that accepted and unanswered attempt too, once, and the person's card reads not yet
+// known; nothing records the Send written or taken, and a later frame hands the bridge nothing.
+test("a card of a person's Send an earlier release accepted with no write receipt gets the cannot-tell reply once when the bridge answers it transcript_unread, and nothing records the Send written or taken", async () => {
+  const directory = scratch()
+  await handledWithNoReservation(directory, "before receipts")
+  acceptedWithoutReceiptAtDispatch.add(directory)
+  const inbox = await bridge(join(directory, "inbox.sock"), "ok", undefined, "transcript_unread")
+  const session = await pane(directory, new Set<string>())
+  try {
+    expect(await session.deliver(1)).toBe("done")
+    expect(session.posts).toEqual([["reply", CANNOT_TELL.result]])
+    expect(await session.attemptAtDispatch()).toMatchObject({
+      state: "sent",
+      error: null,
+      accepted_as: "user_turn",
+      reply_reason: "transcript_unread",
+    })
+    expect(inbox.cards()).toHaveLength(1)
+    expect(inbox.sends()).toEqual([])
+    expect(inbox.notices()).toEqual([])
+    expect(session.takes).toEqual([])
+    expect(session.dispatchCalls.filter(([call]) => call !== "recover")).toEqual([])
+
+    expect(await session.deliver(2)).toBe("done")
+    await session.router().recover()
+    expect(inbox.cards()).toHaveLength(1)
+    expect(session.posts).toHaveLength(1)
+    expect(session.takes).toEqual([])
   } finally {
     await session.close()
   }
