@@ -795,13 +795,13 @@ def failedTells (st : Stepping) (t : Task) (l : List String) : Stepping :=
     (evidenceOf p.s.evidence id t.id t.«at»).1.sourceHead "failed"
     (evidenceOf p.s.evidence id t.id t.«at»).1.readHead)))
 
-/-- The failed input `id` moved back to its last implementing place, and the tells of the round the
-move counts: where `round` holds, or where the input was done (design row 1 of INFRA-3570, the report
-path 1a: `returnInputs` counts `round || isDone input`). -/
+/-- The failed input `id` moved back to its last implementing place, its count of runs again 0 (design row 4: the
+count is 0 once the task leaves its place), and the tells of the round the move counts: where `round` holds, or where
+the input was done (design row 1 of INFRA-3570, the report path 1a: `returnInputs` counts `round || isDone input`). -/
 def returnedInput (s : State) (id : String) (round : Bool) : Task × List Effect :=
   let input := s.tasks.getD (taskIndex s.tasks id).1 default
   let moved := { input with «at» := lastImplementation input, state := TaskRunning, wait := "",
-                            pass := input.pass + 1 }
+                            pass := input.pass + 1, reruns := 0 }
   if round || isDone input then countRound s moved (ownPull moved) input.«at» else (moved, [])
 
 def returnWhy (s : State) (t : Task) (row : Row) (id : String) : FailedInput :=

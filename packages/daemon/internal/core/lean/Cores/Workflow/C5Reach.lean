@@ -1,6 +1,7 @@
 import Cores.Workflow.C5Frames
 import Cores.Workflow.ProofsSettle
 import Cores.Workflow.ProofsReturn
+import Cores.Workflow.Rows.Return
 
 /-! # C5Reach: what rule 17 does with a taken report, with the task it moves
 
@@ -599,16 +600,51 @@ theorem passAttested_clears (st : Stepping) (ti : Nat) :
     | with_reducible exact eq_of_not_bne' (by assumption)
     | contradiction
 
+/-- `resetReruns` writes only the `reruns` of the task at `ti`, so that task keeps its wait. -/
+theorem resetReruns_getD_wait (P : Stepping) (ti : Nat) :
+    ((resetReruns P ti).s.tasks.getD ti default).wait = (P.s.tasks.getD ti default).wait := by
+  unfold resetReruns putTask
+  by_cases hl : ti < P.s.tasks.length
+  · rw [List.getD_eq_getElem?_getD, List.getElem?_set_self hl]
+    rfl
+  · rw [List.set_eq_of_length_le (Nat.le_of_not_lt hl)]
+
+theorem waits_resetReruns {P : Stepping} {ti : Nat} (h : Waits s r P.s.tasks) :
+    Waits s r (resetReruns P ti).s.tasks := by
+  unfold resetReruns putTask
+  exact h.set ((h.getD ti).fields rfl rfl rfl rfl)
+
+/-- `recordDefect` writes only the open defects and the effects. -/
+theorem recordDefect_tasks (st : Stepping) (d : Defect) : (recordDefect st d).s.tasks = st.s.tasks := by
+  unfold recordDefect
+  split <;> rfl
+
+theorem setAgentWaitFresh_tasks (st : Stepping) (ep : Core.EffectID) :
+    (setAgentWaitFresh st ep).s.tasks = st.s.tasks := by
+  obtain ⟨ws, h⟩ := Rows.setAgentWaitFresh_eq st ep
+  rw [h]
+
+theorem setChildrenWaitFresh_tasks (st : Stepping) (task : String) :
+    (setChildrenWaitFresh st task).s.tasks = st.s.tasks := by
+  unfold setChildrenWaitFresh
+  split <;> rfl
+
 set_option backward.split false in
 theorem waits_moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
     (h : Waits s r st.s.tasks) (hs : SrcAt s r st ti) : Waits s r (moveOn st ti c n w).s.tasks := by
-  have hp := waits_passAttested h hs
-  have hc := passAttested_clears st ti
+  have hp0 := waits_passAttested h hs
+  have hc0 := passAttested_clears st ti
   unfold moveOn
   dsimp only [Id.run, pure, bind]
-  generalize passAttested st ti = p at hp hc ⊢
-  obtain ⟨held, P⟩ := p
-  dsimp only at hp hc ⊢
+  generalize passAttested st ti = p at hp0 hc0 ⊢
+  obtain ⟨held, P0⟩ := p
+  dsimp only at hp0 hc0 ⊢
+  have hp : Waits s r (resetReruns P0 ti).s.tasks := waits_resetReruns hp0
+  have hc : held = false → ((resetReruns P0 ti).s.tasks.getD ti default).wait = "" := fun hb => by
+    rw [resetReruns_getD_wait]
+    exact hc0 hb
+  clear hp0 hc0
+  generalize resetReruns P0 ti = P at hp hc ⊢
   cases held
   · have hw := hc rfl
     simp only [Bool.false_eq_true, ↓reduceIte]
@@ -700,7 +736,7 @@ theorem waits_returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {
   dsimp only [Id.run, pure, bind]
   -- `NoStop`: a failure no return can take back records its defect and moves on.
   split
-  · exact waits_moveOn (by simp only [emit_tasks]; exact h) (hs.same (by simp only [emit_tasks]))
+  · exact waits_moveOn (by rw [recordDefect_tasks]; exact h) (hs.same (recordDefect_tasks _ _))
   generalize hra : returnAttested st ti c round = p at hr ⊢
   obtain ⟨returned, P⟩ := p
   dsimp only at hr ⊢
@@ -720,7 +756,7 @@ theorem waits_returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {
       | with_reducible refine waits_enter ?_ (by waitok)
       | with_reducible refine Waits.set' ?_ (fun _ => by waitok)
       | simp only [emit_tasks, tellEnded_tasks, mootOwed_tasks, owe_tasks, forget_tasks, mootAgentTask_tasks',
-          putTask])
+          putTask, setAgentWaitFresh_tasks, setChildrenWaitFresh_tasks])
   · simp only [↓reduceIte]
     split <;> (try simp only [emit_tasks]) <;> exact hr
 
@@ -877,9 +913,9 @@ theorem ids_returnWork (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (re
   -- `NoStop`: a failure no return can take back records its defect and moves on.
   split
   · refine Eq.trans (ids_moveOn _ _ _ _ _ ?_ ?_) ?_
-    · simp only [emit_tasks]; exact hN
-    · simp only [emit_tasks]; exact hti
-    · simp only [emit_tasks]
+    · rw [recordDefect_tasks]; exact hN
+    · rw [recordDefect_tasks]; exact hti
+    · rw [recordDefect_tasks]
   generalize hra : returnAttested st ti c round = p at hr ⊢
   obtain ⟨returned, P⟩ := p
   dsimp only at hr ⊢
@@ -899,7 +935,8 @@ theorem ids_returnWork (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (re
       | (with_reducible refine ids_put ?_ ?_; id_same)
       | (with_reducible refine found_put ?_ hti; id_same)
       | (with_reducible refine nodup_put ?_ hN; id_same)
-      | simp only [emit_tasks, tellEnded_tasks, mootOwed_tasks, owe_tasks, forget_tasks, mootAgentTask_tasks'])
+      | simp only [emit_tasks, tellEnded_tasks, mootOwed_tasks, owe_tasks, forget_tasks, mootAgentTask_tasks',
+          setAgentWaitFresh_tasks, setChildrenWaitFresh_tasks])
   · simp only [↓reduceIte]
     split <;> (try simp only [emit_tasks]) <;> exact hr
 

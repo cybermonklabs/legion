@@ -67,7 +67,8 @@ theorem kept_update {x : Stepping} {issue tree owner : String} {mergerOwed : Boo
     Kept a ⟨⟨issue, tree, x.s.generation, owner, x.s.lingers, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, x.s.outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, roundCap, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, x.s.treeWaits, x.s.mergeCannotLand⟩,
+      agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, x.s.treeWaits, x.s.mergeCannotLand,
+      x.s.rerunFreshAfter, x.s.openDefects⟩,
       effects, x.«at»⟩ :=
   h
 
@@ -395,6 +396,8 @@ theorem Kept.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason 
     (h : Kept a st) : Kept a (enter st t mb c reason n) := by
   kept_unfold [Workflow.enter]
   repeat' kept_step
+
+theorem Kept.resetReruns {st : Stepping} {ti : Nat} (h : Kept a st) : Kept a (resetReruns st ti) := h
 
 theorem Kept.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Kept a st) :
     Kept a (moveOn st ti c n w) := by

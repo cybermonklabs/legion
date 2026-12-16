@@ -7051,7 +7051,8 @@ The return of the failed input `id` from the stepping `B` (design row 1 of INFRA
 dispatch://INFRA-3570/artifact/design-2026-12-15-md, LEGION's ruling of 18:08Z; ModelRows' rule-2-for-go.md, "The
 report path (1a)"), for the attesting task `t` whose row at its place is `row`: an input that may not go back (not
 `returnable`: it neither passed nor is done with no merge of its own), or has no implementing place, stays as it is.
-Else it moves to its last implementing place, running, its wait cleared and its pass count raised, a review round
+Else it moves to its last implementing place, running, its wait cleared, its pass count raised and its count of runs
+again 0 (design row 4: the count is 0 once the task leaves its place), a review round
 counted on it where `round` or where it was done (ended at the place it left, read on its own pull request), and that
 place is entered moved back with no notice told (`Entry`, whose cases are the owe, the agent wait, the children wait,
 the retro hold and the merge). Of that entry's effects only the last `owe_task` or `await_agent` of the input
@@ -7064,7 +7065,7 @@ def InputReturn (B : Stepping) (t : Task) (row : Row) (carried : Handoff) (round
   let k := (taskIndex B.s.tasks id).1
   let input := B.s.tasks.getD k default
   let moved := { input with «at» := lastImplementation input, state := TaskRunning, wait := "",
-                            pass := input.pass + 1 }
+                            pass := input.pass + 1, reruns := 0 }
   let counted := if round || isDone input then countRound B.s moved (ownPull moved) input.«at» else (moved, [])
   let why : FailedInput := { task := t.id, place := t.«at», input := id, head := input.passedHead,
                              reviewHead := row.decision.head, reviewBody := row.decision.body }

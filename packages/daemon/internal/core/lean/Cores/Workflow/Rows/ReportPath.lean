@@ -1,6 +1,7 @@
 import Cores.Workflow.Rows.HeadFailed
 import Cores.Workflow.Rows.FailedFix
 import Cores.Workflow.Rows.EnterExact
+import Cores.Workflow.GateRules
 import Lean.Elab.Tactic.ElabTerm
 
 /-!
@@ -463,18 +464,6 @@ theorem forIn_pos {α β : Type} [Inhabited α] (l : List α) (init : β) (f : �
     rw [List.forIn_cons, hf]
     exact ih (pre ++ [a]) b' (by rw [← hl]; simp) (by simpa using hb')
 
-/-- A loop that may leave early keeps an invariant every pass keeps. -/
-theorem forIn_inv' {α β : Type} (I : β → Prop) (f : α → β → Id (ForInStep β))
-    (hf : ∀ a x, I x → ∃ y, (f a x = pure (ForInStep.yield y) ∨ f a x = pure (ForInStep.done y)) ∧ I y) :
-    ∀ (xs : List α) (b : β), I b → I (forIn xs b f).run
-  | [], _, hb => hb
-  | a :: xs, b, hb => by
-    obtain ⟨y, hy | hy, hI⟩ := hf a b hb
-    · rw [List.forIn_cons, hy]
-      exact forIn_inv' I f hf xs y hI
-    · rw [List.forIn_cons, hy]
-      exact hI
-
 theorem getD_set_self {α : Type} [Inhabited α] {l : List α} {i : Nat} {a : α} (h : i < l.length) :
     (l.set i a).getD i default = a := by
   simp [List.getD_eq_getElem?_getD, h]
@@ -553,21 +542,8 @@ theorem finishRounds_gate {p : Effect → Bool} (hq : Quiet p) : ∀ (fuel : Nat
 theorem mergeAttested_gate {p : Effect → Bool} (hq : Quiet p) (st : Stepping) (ti : Nat) :
     Gate p st (mergeAttested st ti).2 := by
   have hF : Gate p st (finishAttested st) := finishRounds_gate hq _ st
-  unfold mergeAttested
-  simp only [Id.run_bind]
-  split
-  · rename_i r heq
-    revert heq
-    refine forIn_inv' (fun x : Option (Bool × Stepping) × Unit => x.1 = some r → Gate p st r.2) _ ?_ _ _ ?_
-    · intro _ x _
-      split
-      · refine ⟨_, Or.inr rfl, fun h => ?_⟩
-        cases h
-        exact hF
-      · exact ⟨_, Or.inl rfl, fun h => by cases h⟩
-    · intro h
-      cases h
-  · exact hF.trans (queue_keeps hq _ _ _).gate
+  rw [SettleAttest.mergeAttested_reads]
+  exact hF.trans (queue_keeps hq _ _ _).gate
 
 /-! ## What `passAttested` writes -/
 
@@ -709,6 +685,9 @@ theorem passGate_eq (st : Stepping) (j : Nat) (ls : Bool) (t : Task) (ch : Bool)
       else if ch = true then (false, { st with s.tasks := putTask st.s.tasks j { t with wait := "" } })
       else (false, st) := by
   unfold passGate
+  dsimp only
+  -- Named, so that `rfl` does not try to reduce the gate's ancestry read on free tasks.
+  generalize mergeAttested { st with s.tasks := putTask st.s.tasks j t } j = M
   rfl
 
 theorem passGate_moves {p : Effect → Bool} (hq : Quiet p) (st : Stepping) (j : Nat) (ls : Bool) (t : Task) (ch : Bool)
@@ -2084,26 +2063,11 @@ theorem mergeAttested_spec (X : Stepping) (ti : Nat) :
     ∃ q, (mergeAttested X ti).2.effects = (gate X).effects ++ q ∧
       (∀ e ∈ q, e.kind = EffectReadInputs ∧ e.inputs.task = ((gate X).s.tasks.getD ti default).id) ∧
       (mergeAttested X ti).2.s.tasks = (gate X).s.tasks := by
-  unfold mergeAttested
-  simp only [Id.run_bind]
-  rw [finishAttested_eq]
-  split
-  · rename_i r heq
-    have hr : r.2 = gate X := by
-      revert heq
-      refine forIn_inv' (fun x : Option (Bool × Stepping) × Unit => x.1 = some r → r.2 = gate X) _ ?_ _ _ ?_
-      · intro _ x _
-        split
-        · refine ⟨_, Or.inr rfl, fun h => ?_⟩
-          cases h
-          rfl
-        · exact ⟨_, Or.inl rfl, fun h => by cases h⟩
-      · intro h
-        cases h
-    exact ⟨[], by show r.2.effects = _; rw [hr]; simp, by simp, by show r.2.s.tasks = _; rw [hr]⟩
-  · rw [queue_eq]
-    obtain ⟨g, hg, hk⟩ := askOnce_adds (gate X) (readFor (gate X).s ((gate X).s.tasks.getD ti default)).toList
-    exact ⟨g, hg, fun e he => ⟨(hk e he).1, readFor_task (hk e he).2⟩, askOnce_tasks _ _⟩
+  rw [SettleAttest.mergeAttested_reads]
+  dsimp only
+  rw [finishAttested_eq, queue_eq]
+  obtain ⟨g, hg, hk⟩ := askOnce_adds (gate X) (readFor (gate X).s ((gate X).s.tasks.getD ti default)).toList
+  exact ⟨g, hg, fun e he => ⟨(hk e he).1, readFor_task (hk e he).2⟩, askOnce_tasks _ _⟩
 
 /-- The copy's record of a pass is doc.go's (`recordedPass`). -/
 theorem passRecorded_eq (st : Stepping) (ti : Nat) :
@@ -2389,27 +2353,10 @@ theorem od_gateRounds : ∀ (n : Nat) (st : Stepping), OD st (gateRounds n st)
 
 theorem od_mergeAttested (X : Stepping) (ti : Nat) : OD X (mergeAttested X ti).2 := by
   have hF : OD X (gate X) := od_gateRounds _ X
-  unfold mergeAttested
-  simp only [Id.run_bind]
-  rw [finishAttested_eq]
-  split
-  · rename_i r heq
-    have hr : r.2 = gate X := by
-      revert heq
-      refine forIn_inv' (fun x : Option (Bool × Stepping) × Unit => x.1 = some r → r.2 = gate X) _ ?_ _ _ ?_
-      · intro _ x _
-        split
-        · refine ⟨_, Or.inr rfl, fun h => ?_⟩
-          cases h
-          rfl
-        · exact ⟨_, Or.inl rfl, fun h => by cases h⟩
-      · intro h
-        cases h
-    show OD X r.2
-    rw [hr]
-    exact hF
-  · rw [queue_eq]
-    exact hF.trans (od_askOnce _ _)
+  rw [SettleAttest.mergeAttested_reads]
+  dsimp only
+  rw [finishAttested_eq, queue_eq]
+  exact hF.trans (od_askOnce _ _)
 
 theorem od_waitAttestation (st : Stepping) (ti : Nat) : OD st (waitAttestation st ti) := by
   unfold waitAttestation
@@ -2421,7 +2368,8 @@ theorem od_waitAttestation (st : Stepping) (ti : Nat) : OD st (waitAttestation s
 theorem od_passAttested (st : Stepping) (ti : Nat) : OD st (passAttested st ti).2 := by
   rw [passAttested_eq, recordThen_eq, passGate_eq]
   have hM : OD st (mergeAttested { st with s.tasks := putTask st.s.tasks ti (passRecorded st ti).1 } ti).2 :=
-    (OD.upd _ rfl (OD.refl st)).trans (od_mergeAttested _ ti)
+    OD.trans (b := { st with s.tasks := putTask st.s.tasks ti (passRecorded st ti).1 }) rfl
+      (od_mergeAttested { st with s.tasks := putTask st.s.tasks ti (passRecorded st ti).1 } ti)
   generalize mergeAttested { st with s.tasks := putTask st.s.tasks ti (passRecorded st ti).1 } ti = M at hM
   split
   · split
