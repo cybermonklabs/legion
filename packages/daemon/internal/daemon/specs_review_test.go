@@ -219,7 +219,8 @@ func TestHostReviewerPreparesObjectsInTheExistingWorkspace(t *testing.T) {
 // role of the plan (runtime.SpawnSpec.PlanRole). Where the plan and the deployment define one name,
 // the plan's type decides, both ways; on an issue whose plan defines no role of the name, the
 // deployment's type decides, as it did before plans defined roles. A role that reviews nothing
-// reads no commits and is told none.
+// reads no commits and is told none. Each launch is told the type that decides
+// (runtime.RoleTypeVariable).
 func TestAPlanReviewRoleLaunchesWithTheCommitsItReviews(t *testing.T) {
 	t.Parallel()
 	const head = "0123456789abcdef0123456789abcdef01234567"
@@ -280,19 +281,21 @@ func TestAPlanReviewRoleLaunchesWithTheCommitsItReviews(t *testing.T) {
 					}
 				}
 			}
-			// A role of the plan is told its step's type, which picks its skills (pi-legion's
-			// sessionSkills); the deployment's role is told none.
+			// A role of the plan, and one of the deployment too, is told its step's type, which picks
+			// its skills (pi-legion's sessionSkills, claudelaunch's generic step): the type of the
+			// definition the role takes on this issue.
+			want := tc.deployed
+			if tc.planRole {
+				want = tc.planned
+			}
+			if got, told := spec.Env[runtime.RoleTypeVariable]; !told || got != string(want) {
+				t.Errorf("the critic is told %s=%q (told %t), want its type %q", runtime.RoleTypeVariable, got, told, want)
+			}
 			if !tc.planRole {
 				if spec.PlanRole || spec.Model != "m-deployed" {
 					t.Errorf("the deployment's critic launches on the model %q as the plan's role %t, want m-deployed as the deployment's", spec.Model, spec.PlanRole)
 				}
-				if value, told := spec.Env[runtime.RoleTypeVariable]; told {
-					t.Errorf("the deployment's critic is told %s=%q, which a role of the plan alone is told", runtime.RoleTypeVariable, value)
-				}
 				return
-			}
-			if got := spec.Env[runtime.RoleTypeVariable]; got != string(tc.planned) {
-				t.Errorf("the plan's critic is told %s=%q, want its type %q", runtime.RoleTypeVariable, got, tc.planned)
 			}
 			requirePlanCriticLaunch(t, "the plan's critic", spec, marker)
 		})

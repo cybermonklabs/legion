@@ -56,8 +56,8 @@ function legionOnly(legion: readonly string[]): RoleSkills {
 }
 
 /**
- * The row a role of a plan takes by the type of its step: the row of Legion's role of that type.
- * The design type and a deployment's own types have none.
+ * The row a role of the deployment or of a plan takes by the type of its step: the row of Legion's
+ * role of that type. The design type and a deployment's own types have none.
  */
 const STEP_TYPE_ROWS: Readonly<Record<string, RoleSkillRow>> = {
   planning: "planner",

@@ -53,10 +53,10 @@ test("each kind of session takes its role's row, and a session that is no role t
   for (const pkg of COMMUNITY_PACKAGES) expect(plain.skills[pkg]).toEqual([]);
 });
 
-// A role of a plan is told the type of its step (LEGION_ROLE_TYPE), and takes the row of Legion's
-// role of that type, so a prompt written for that type of work can load the skills it names. The
-// architect's `brainstorming` is in none of those rows.
-test("a role of a plan takes the row of its step's type; one of a type with no row takes Legion's generic step skills alone", () => {
+// A role of the deployment or of a plan is told the type of its step (LEGION_ROLE_TYPE), and takes
+// the row of Legion's role of that type, so a prompt written for that type of work can load the
+// skills it names. The architect's `brainstorming` is in none of those rows.
+test("a role of the deployment or of a plan takes the row of its step's type; one of a type with no row takes Legion's generic step skills alone", () => {
   const worker = { kind: "phase-worker", role: "prober", tree: "ACME-1", issue: "ACME-2" } as const;
   for (const [type, row] of [
     ["planning", "planner"],

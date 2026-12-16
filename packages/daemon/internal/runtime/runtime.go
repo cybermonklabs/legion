@@ -1323,9 +1323,10 @@ func (s SpawnSpec) RoleProfile() string {
 	return LegacyRoleProfile
 }
 
-// RoleTypeVariable is the type of the step a role the plan of the launch's issue defines works
-// (plan.Type), set on that role's launch alone. Its name is none of Legion's, so the type is how
-// pi-legion picks the skills of the row of Legion's role of that type for it.
+// RoleTypeVariable is the type of the step of a role that is none of Legion's (plan.Type): a role
+// the deployment defines or one the plan of the launch's issue defines, set on that role's launch
+// where the role has a type. Its name is none of Legion's, so the type is how pi-legion and
+// claudelaunch pick the skills of the row of Legion's role of that type for it.
 const RoleTypeVariable = "LEGION_ROLE_TYPE"
 
 // Variant is one arm of one declared experiment a launch runs in (SpawnSpec.Variants): the

@@ -504,7 +504,10 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	// role's launch inputs are merged into whatever map the launch holds by then. The stall limits
 	// are merged after the fork, onto every launch (SpawnSpec).
 	maps.Copy(spec.Env, reviewerEnv)
-	if resolved.source == stepplan.SourcePlan {
+	// A role that is none of Legion's is told the type of its step, the plan's or the
+	// deployment's, which picks the skills it loads (pi-legion's sessionSkills, claudelaunch's
+	// generic step). Each of Legion's own roles loads its own row, so it is told none.
+	if resolved.source != stepplan.SourceLegion && resolved.def.Type != "" {
 		spec.Env[runtime.RoleTypeVariable] = string(resolved.def.Type)
 	}
 	return spec, nil
