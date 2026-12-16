@@ -110,10 +110,8 @@ def ci_run_targets():
         ],
     )
 
-    # Job test-arm64: a native leg of a fixture module as the workflow steps run one (skip_counted
-    # from go_legs.py --counted), against countedtest.Declared: it leaves out the tests counted.bzl
-    # names, and fails by countedtest's refusal on one counted.bzl lacks. The go on PATH builds the
-    # fixture.
+    # Job test-arm64: a fixture native leg run as the workflow steps run one, against the real
+    # countedtest.go. The go on PATH builds the fixture.
     harness_test(
         name = "go_legs_counted_test",
         src = "go-legs-counted.test.sh",

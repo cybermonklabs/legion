@@ -118,6 +118,8 @@ defaults() {
   counted_run='^(TestCountedA)$$'
   counted_list='"TestCountedA"'
   counted_binary=yes
+  counted_tags=-
+  counted_second_run=
 }
 
 # graph <file>: the fixture graph.
@@ -156,9 +158,13 @@ graph() {
       smoke "$dir" "$tagged_inner"
     rule "$pkg:daemon_tagged_service_test_run" sh_test - manual "$pkg:daemon_tagged_service_test_inner"
     rule "$pkg:daemon_tagged_service_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files"
-    rule "$pkg:daemon_counted_test" go_test - - \
+    rule "$pkg:daemon_counted_test" go_test - "$counted_tags" \
       "$pkg:all_files${counted_binary:+,$pkg:daemon_counted_test_binary}" \
       ${counted_run:+-test.run} ${counted_run:+"$counted_run"}
+    if [ -n "$counted_second_run" ]; then
+      rule "$pkg:daemon_counted_two_test" go_test - - "$pkg:all_files,$pkg:daemon_counted_test_binary" \
+        -test.run "$counted_second_run"
+    fi
     rule "$pkg:daemon_counted_test_binary" go_cover_test_binary - - -
     # An sh_test that holds no inner test is no Go target.
     rule "$pkg:steps_test" sh_test - - "//bazel/sh:harness.sh" steps.test.sh
@@ -306,14 +312,43 @@ check "names the part, the test and the list" \
   "$(contains "$out" "^$pkg:daemon_counted_test runs TestCountedB from a counted test binary, and $dir/counted.bzl's COUNTED does not name it")"
 check "names no other test" "$(is "$(grep -c . <<<"$out")" 1)"
 
-echo "case: rule 5 fails naming a name counted.bzl keeps that no counted part runs"
+echo "case: rule 5 fails naming a name counted.bzl keeps that the counted part does not run"
 defaults
 counted_list='"TestCountedA", "TestCountedB"'
 run_check counted_dropped
 check "exits 1" "$(is "$status" 1)"
-check "names the name no counted part runs" \
-  "$(contains "$out" "^$dir/counted.bzl's COUNTED names TestCountedB, which no counted part of $pkg runs")"
+check "names the name and the part" \
+  "$(contains "$out" "^$dir/counted.bzl's COUNTED names TestCountedB, which $pkg:daemon_counted_test does not run")"
 check "names no other test" "$(is "$(grep -c . <<<"$out")" 1)"
+
+echo "case: rule 5 holds each counted part to the whole list, not their union"
+defaults
+counted_list='"TestCountedA", "TestCountedB"'
+counted_second_run='^(TestCountedB)$$'
+run_check counted_split
+check "exits 1" "$(is "$status" 1)"
+check "names the first part, which does not run TestCountedB" \
+  "$(contains "$out" "^$dir/counted.bzl's COUNTED names TestCountedB, which $pkg:daemon_counted_test does not run")"
+check "names the second part, which does not run TestCountedA" \
+  "$(contains "$out" "^$dir/counted.bzl's COUNTED names TestCountedA, which $pkg:daemon_counted_two_test does not run")"
+
+echo "case: rule 5 fails naming a counted part no route of CI selects"
+defaults
+counted_tags=native-envoy-go
+run_check counted_native
+check "exits 1" "$(is "$status" 1)"
+check "names the part and its tag" \
+  "$(contains "$out" "^$pkg:daemon_counted_test runs counted tests and is tagged native-envoy-go, so no route of CI selects it")"
+
+echo "case: rule 5 fails naming another package of the module that declares a counted name"
+defaults
+mkdir -p "$root/packages/daemon/internal/other"
+printf 'package other\n\nimport "testing"\n\nfunc TestCountedA(t *testing.T) {}\n' > "$root/packages/daemon/internal/other/other_test.go"
+run_check counted_shared
+rm -r "$root/packages/daemon/internal/other"
+check "exits 1" "$(is "$status" 1)"
+check "names the file, the name and the list's package" \
+  "$(contains "$out" "^packages/daemon/internal/other/other_test.go declares TestCountedA, which $pkg's counted.bzl names")"
 
 echo "case: rule 5 fails naming a package with a counted part and no counted.bzl"
 defaults

@@ -34,9 +34,11 @@ stay green. This program holds the targets' lists, read from Bazel, to these rul
    fails (countedtest.Declared). The package's counted.bzl lists those tests: its BUILD file loads
    that COUNTED for the part's `-test.run`, and each native leg that runs the package leaves them
    out (go_legs.py --counted). So a test the part runs that the list lacks would run in a native
-   leg and fail there, and a name the list keeps that no part runs would run nowhere. A counted part
-   with no `-test.run`, a package with counted parts and no counted.bzl, and a counted.bzl of a
-   package with no counted part fail too.
+   leg and fail there, and a name the list keeps that a part does not run would run nowhere. A
+   counted part with no `-test.run` or tagged so no route selects it, a package with counted parts
+   and no counted.bzl, a counted.bzl of a package with no counted part, and a counted name another
+   package of the module declares too (a native leg's one skip pattern would leave that test out)
+   fail too.
 
 The targets are read from the graph, in one query of every go_test, sh_test, service_test,
 timed_service_test and go_cover_test_binary of //packages/... and //tools/... (go_tests). A go_test
@@ -226,14 +228,24 @@ def bazel_query(text: str, output: str = "label") -> list:
 
 class GoTest(NamedTuple):
     """A Go test target as CI runs it: its package, the arguments its go test binary gets, whether
-    it is a race build, the tag of a tagged wrapper, which runs only that tag's tests, and the data
-    of its go_test (a wrapper's inner's), where a counted part holds its counted test binary."""
+    it is a race build, the tag of a tagged wrapper, which runs only that tag's tests, the data of
+    its go_test (a wrapper's inner's), where a counted part holds its counted test binary, and the
+    public target's own Bazel tags."""
 
     package: str
     args: list
     race: bool
     tag: str | None
     data: frozenset
+    tags: frozenset
+
+
+# The tags of a target no route of CI selects (.github/scripts/ci-targets/targets.py: NATIVE_TAG, and
+# manual, which no wildcard pattern matches): a counted part with one runs nowhere.
+UNSELECTED_TAGS = frozenset({"native-envoy-go", "manual"})
+# A top-level test a _test.go file declares, for rule 5's check that no other package of the module
+# declares a counted test's name, which a native leg's job-wide skip would leave out there too.
+DECLARED_TEST = re.compile(r"^func ((?:Test|Fuzz|Example)\w*)\(", re.M)
 
 
 def absolute(label: str, package: str) -> str:
@@ -286,7 +298,7 @@ def go_tests() -> tuple:
         elif rule.get("ruleClass") == "go_test":
             test = GoTest(package, strings(attributes, "args"),
                           attributes.get("race", {}).get("stringValue") == "on", None,
-                          frozenset(strings(attributes, "data")))
+                          frozenset(strings(attributes, "data")), frozenset(strings(attributes, "tags")))
             (inners if "ci-inner" in strings(attributes, "tags") else tests)[label] = test
         elif rule.get("ruleClass") in ("service_test", "timed_service_test"):
             kind = rule["ruleClass"]
@@ -294,11 +306,12 @@ def go_tests() -> tuple:
                 value = attributes.get(attr, {}).get("stringValue")
                 if value:
                     internal.add(absolute(value, package))
-            services.append((label, package, kind, strings(attributes, "args"), strings(attributes, "data")))
+            services.append((label, package, kind, strings(attributes, "args"), strings(attributes, "data"),
+                             frozenset(strings(attributes, "tags"))))
         else:
             wrappers.append((label, package, strings(attributes, "args"), strings(attributes, "data"),
-                             env_of(attributes).get("LEGION_WRAPPED_TEST", "")))
-    for label, package, args, data, wrapped in wrappers:
+                             env_of(attributes).get("LEGION_WRAPPED_TEST", ""), frozenset(strings(attributes, "tags"))))
+    for label, package, args, data, wrapped, tags in wrappers:
         if label in internal:
             continue
         held = [item for item in data if item in inners]
@@ -320,7 +333,7 @@ def go_tests() -> tuple:
             if len(args) > 1 and args[0].isdigit() and LABEL_VARIABLE.fullmatch(args[1]):
                 args = args[2:]
             inner = inners[absolute(LABEL_VARIABLE.fullmatch(wrapped).group(1), package)]
-            tests[label] = GoTest(inner.package, args, inner.race, None, inner.data)
+            tests[label] = GoTest(inner.package, args, inner.race, None, inner.data, tags)
             continue
         at = named[0]
         inner = inners[absolute(LABEL_VARIABLE.fullmatch(args[at]).group(1), package)]
@@ -330,8 +343,8 @@ def go_tests() -> tuple:
             tag = before[before.index("--tagged") + 2]
         if "--test" in before and before.index("--test") + 1 < len(before):
             passed = ["-test.run", f"^{before[before.index('--test') + 1]}$"] + passed
-        tests[label] = GoTest(inner.package, passed, inner.race, tag, inner.data)
-    for label, package, kind, args, data in services:
+        tests[label] = GoTest(inner.package, passed, inner.race, tag, inner.data, tags)
+    for label, package, kind, args, data, tags in services:
         if label in internal:
             continue
         held = [item for item in data if item in inners]
@@ -372,7 +385,7 @@ def go_tests() -> tuple:
                 tag = before[before.index("--tagged") + 2]
             if "--test" in before and before.index("--test") + 1 < len(before):
                 args = ["-test.run", f"^{before[before.index('--test') + 1]}$"] + args
-        tests[label] = GoTest(inner.package, args, inner.race, tag, inner.data)
+        tests[label] = GoTest(inner.package, args, inner.race, tag, inner.data, tags)
     return tests, binaries
 
 
@@ -496,6 +509,11 @@ def main():
                             "-test.run, so which tests it counts cannot be read: name them, its package's COUNTED, "
                             "in its -test.run")
             continue
+        unselected = sorted(test.tags & UNSELECTED_TAGS)
+        if unselected:
+            problems.append(f"{label} runs counted tests and is tagged {', '.join(unselected)}, so no route of CI "
+                            "selects it while the native legs leave its tests out: give it tags of its own without "
+                            "them")
         parts.setdefault(test.package, {})[label] = names_of[label]
     if not parts:
         problems.append(f"no Go test target of //packages/... or //tools/... holds a {COUNTED_BINARY} in its data, so "
@@ -503,6 +521,7 @@ def main():
     lists = {path.parent.as_posix(): path
              for path in sorted([*Path("packages").glob(COUNTED_FILES), *Path("tools").glob(COUNTED_FILES)])
              if "testdata" not in path.parts}
+    counted_in: dict = {}
     for package, labels in sorted(parts.items()):
         path = lists.get(package)
         if path is None:
@@ -515,19 +534,31 @@ def main():
         except ValueError as refused:
             problems.append(str(refused))
             continue
+        counted_in.update(dict.fromkeys(listed, package))
         for label, names in sorted(labels.items()):
             for name in sorted(names - listed):
                 problems.append(f"{label} runs {name} from a counted test binary, and {path}'s COUNTED does not name "
                                 "it, so a native leg that runs the package runs it too, where a plain go test of it "
                                 "fails: name it in COUNTED, and load COUNTED for the part's -test.run")
-        for name in sorted(listed - set().union(*labels.values())):
-            problems.append(f"{path}'s COUNTED names {name}, which no counted part of //{package} runs, so the native "
-                            "legs leave it out and no target runs it: take it out, or run it in the package's counted "
-                            "part")
+            for name in sorted(listed - names):
+                problems.append(f"{path}'s COUNTED names {name}, which {label} does not run, so the native legs leave "
+                                "it out and that part does not run it: run COUNTED whole in each counted part, or take "
+                                "it out")
     for package, path in sorted(lists.items()):
         if package not in parts:
             problems.append(f"{path} lists counted tests, and no Go test target of //{package} holds a counted test "
                             "binary, so the native legs leave them out and no target runs them")
+    # A native leg's skip is one pattern over every package of its job, so a counted name another
+    # package of the module also declares would be left out there too.
+    for module in sorted({module_of(Path(package)) for package in counted_in.values()}):
+        for source in sorted(module.glob("**/*_test.go")):
+            if any(part.startswith((".", "_")) or part == "testdata" for part in source.relative_to(module).parts):
+                continue
+            for name in DECLARED_TEST.findall(source.read_text(errors="replace")):
+                owner = counted_in.get(name)
+                if owner is not None and source.parent.as_posix() != owner and module_of(Path(owner)) == module:
+                    problems.append(f"{source} declares {name}, which //{owner}'s {go_legs.COUNTED_FILE} names, so a "
+                                    "native leg that runs both packages leaves this test out too: rename one")
 
 
 if __name__ == "__main__":

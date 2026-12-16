@@ -58,6 +58,7 @@ The repository is the one this script sits in, so a copy of it in a fixture tree
 tree's file and module.
 """
 
+import ast
 import re
 import subprocess
 import sys
@@ -90,10 +91,9 @@ TEST_NAME = re.compile(r"^(?:Test|Fuzz|Example)[^\s.*+?()\[\]{}|^$\\]*$")
 # starts a second go test with the arguments that did not fit, which here would be the package with
 # no -run. This bound leaves the step's own flags their room under both.
 PATTERN_LIMIT = 100_000
-# A package's list of the tests its counted Bazel part runs, which its BUILD file loads: one
-# `COUNTED = [...]` of quoted test names (TEST_NAME), each once.
+# The file of a package's tests that its counted Bazel part runs (counted_names reads it), which
+# its BUILD file loads.
 COUNTED_FILE = "counted.bzl"
-COUNTED_LIST = re.compile(r"^COUNTED = \[(.*?)\]$", re.S | re.M)
 
 
 class Place:
@@ -503,15 +503,25 @@ def main(argv: list) -> int:
 
 
 def counted_names(path: Path) -> list:
-    """The names the COUNTED of the counted.bzl at path lists, refusing (ValueError) a file with no
-    COUNTED, one whose list holds anything but quoted test names, and an empty or repeated name."""
-    found = COUNTED_LIST.search(path.read_text())
-    if not found:
-        raise ValueError(f"{path} holds no `COUNTED = [...]` alone on its lines")
-    body = found.group(1)
-    if re.sub(r'"[^"\n]*"|,|\s|#[^\n]*', "", body):
+    """The names the COUNTED of the counted.bzl at path lists. The file must be data alone: an
+    optional docstring and one `COUNTED = [...]` of string literals, each a test name, each once
+    (comments are free); anything else is refused (ValueError), since a reader that skipped it
+    could read a list other than the one Bazel loads."""
+    try:
+        body = ast.parse(path.read_text(), filename=str(path)).body
+    except SyntaxError as error:
+        raise ValueError(f"{path} is not data alone: {error}") from None
+    if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) \
+            and isinstance(body[0].value.value, str):
+        body = body[1:]
+    if len(body) != 1 or not isinstance(body[0], ast.Assign) or len(body[0].targets) != 1 \
+            or not isinstance(body[0].targets[0], ast.Name) or body[0].targets[0].id != "COUNTED":
+        raise ValueError(f"{path} holds something other than a docstring and one `COUNTED = [...]`")
+    value = body[0].value
+    if not isinstance(value, ast.List) or not all(
+            isinstance(item, ast.Constant) and isinstance(item.value, str) for item in value.elts):
         raise ValueError(f"{path}'s COUNTED holds something other than quoted test names")
-    names = re.findall(r'"([^"\n]*)"', body)
+    names = [item.value for item in value.elts]
     bad = [name for name in names if not TEST_NAME.fullmatch(name)]
     if not names or bad:
         raise ValueError(f"{path}'s COUNTED names {bad or 'nothing'}, not test names")
@@ -520,16 +530,28 @@ def counted_names(path: Path) -> list:
     return names
 
 
+def counted_files(module: str) -> list:
+    """Each counted.bzl of a package of the module, as `go list ./...` finds packages: none under a
+    directory whose name starts with . or _ or is testdata, nor in a nested module."""
+    found = []
+    for path in sorted((ROOT / module).glob(f"**/{COUNTED_FILE}")):
+        parts = path.parent.relative_to(ROOT / module).parts
+        if any(part.startswith((".", "_")) or part == "testdata" for part in parts):
+            continue
+        if any((ROOT / module).joinpath(*parts[:depth], "go.mod").exists() for depth in range(1, len(parts) + 1)):
+            continue
+        found.append(path)
+    return found
+
+
 def counted_of_job(module: str, job: str, entry: dict) -> list:
-    """The names of each counted.bzl of a package the job's legs run: one a place of the job names,
-    or one no place names when the job is the module's unlisted job; never one of testdata."""
+    """The names of each counted.bzl (counted_files) of a package the job's legs run: one a place of
+    the job names, or one no place names when the job is the module's unlisted job."""
     jobs = {}
     for place in places(entry)[0]:
         jobs.setdefault(place.package, set()).add(place.job)
     names = []
-    for path in sorted((ROOT / module).glob(f"**/{COUNTED_FILE}")):
-        if "testdata" in path.relative_to(ROOT / module).parts:
-            continue
+    for path in counted_files(module):
         package = path.parent.relative_to(ROOT / module).as_posix()
         if job in jobs.get(package, set()) or (package not in jobs and entry.get(UNLISTED) == job):
             names += counted_names(path)
