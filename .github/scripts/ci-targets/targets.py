@@ -65,8 +65,9 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      GitHub fails a job whose matrix has no row, and no job's `if:` reads a selection, so the
      job's one leg validates its empty part and skips its setup (ci-leg.sh restores' empty=true).
   5. For each leg: its labels; bun_checkout, true where a test of it reaches @bun_checkout's
-     install through its data; playwright, true where one reaches //packages/dispatch:e2e_data,
-     the data of every Dispatch Playwright target, whose contracts bundle the leg then builds;
+     install through its data (a filegroup's srcs counting as its data); playwright, true where
+     one reaches //packages/dispatch:e2e_data the same way, the data of every Dispatch
+     Playwright target, whose contracts bundle the leg then builds;
      dispatch_host, true where a test has the tag leg-prepare:dispatch-host (a Dispatch
      Playwright target that runs on the host: the leg installs packages/dispatch's Chromium and
      pulls the pinned Postgres image); docs_chromium, true where one has the tag
@@ -169,7 +170,8 @@ DEFAULT_SETUP_MINUTES = 15
 # so a leg that stalls is cut within about an hour, not after GitHub's 360 minutes.
 LEG_WORK_FACTOR = 2
 LEG_BUILD_MINUTES = 15
-# How many wrappers deep a test's data is followed for bun_checkout and playwright.
+# How many wrappers deep a test's data is followed for bun_checkout and playwright (a filegroup's
+# srcs count as its data: query_xml).
 DATA_DEPTH = 4
 
 
@@ -187,6 +189,9 @@ def quoted_set(labels):
 
 def query_xml(expression):
     """The rules `bazel query` answers for expression, by label: kind, tags, data and env_inherit.
+    A filegroup's data holds its srcs too: they reach a test's runfiles as its data does, and
+    //packages/dispatch:e2e_harness_data holds PLAYWRIGHT_DATA in its srcs alone. Another rule's
+    srcs are its own sources (a test's script, a binary's code), which data_reach does not follow.
     The expression goes through --query_file, since an impacted set can hold thousands of labels."""
     with tempfile.NamedTemporaryFile("w", suffix=".query", delete=False) as handle:
         handle.write(expression + "\n")
@@ -206,6 +211,8 @@ def query_xml(expression):
         lists = {item.get("name"): item for item in element.findall("list")}
         tags = [value.get("value") for value in lists["tags"].findall("string")] if "tags" in lists else []
         data = [value.get("value") for value in lists["data"].findall("label")] if "data" in lists else []
+        if element.get("class") == "filegroup" and "srcs" in lists:
+            data += [value.get("value") for value in lists["srcs"].findall("label")]
         env_inherit = ([value.get("value") for value in lists["env_inherit"].findall("string")]
                        if "env_inherit" in lists else [])
         rules[element.get("name")] = {"kind": element.get("class"), "tags": tags, "data": data,
