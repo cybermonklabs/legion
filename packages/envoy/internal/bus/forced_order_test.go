@@ -250,15 +250,14 @@ func (r *forcedRig) publish(t *testing.T, subject string, n int) []uint64 {
 // the consumer can be pulled on its connection again (forcedPull); a consumer that is really gone
 // starts no pull, and the comparison of what arrived reports its loss. A pull that ends any other
 // way fails t with its error, so that loss is reported where it happened. The window begins once
-// the first pull has started, within forcedLed: a pull starts only once the consumer can be pulled
-// on its connection (forcedPull), and a registration can answer a consumer before it is led.
+// the first pull has started, and that start waits to the shared wait's give-up
+// (testwait.Context): a row proves that its window begins at the first pull, not that the consumer
+// is led within a span, and the holds these rows force can keep a loaded runner minutes.
 func delivered(t *testing.T, until []uint64, pull func(context.Context) (*SessionPull, error)) []uint64 {
 	t.Helper()
-	ledCtx, cancelLed := context.WithTimeout(context.Background(), forcedLed)
-	p, err := pull(ledCtx)
-	cancelLed()
+	p, err := pull(testwait.Context(t))
 	if err != nil {
-		t.Logf("the first pull did not start within %s: %v", forcedLed, err)
+		t.Logf("the first pull did not start before the shared wait's give-up: %v", err)
 		p = nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), forcedWindow)
@@ -409,8 +408,14 @@ func (r *forcedRig) sameNameControl(t *testing.T) {
 		t.Fatalf("control: create %s: %v", name, err)
 	}
 	consumer := r.controlConsumer(t, name)
+	fetchEnd := time.Now().Add(testwait.PastTheRun)
+	if end, bounded := testwait.GiveUpAt(t); bounded {
+		fetchEnd = end
+	}
 	fetchAck := func(n int) {
-		batch, err := consumer.Fetch(n, jetstream.FetchMaxWait(10*time.Second))
+		// The fetch sets the control's measurement up; it is no part of what the control proves,
+		// so it waits to the shared wait's give-up rather than a span of its own.
+		batch, err := consumer.Fetch(n, jetstream.FetchMaxWait(time.Until(fetchEnd)))
 		if err != nil {
 			t.Fatalf("control: %s (nats-server %s): fetch %d of %s: %v", t.Name(), natsserver.VERSION, n, name, err)
 		}
