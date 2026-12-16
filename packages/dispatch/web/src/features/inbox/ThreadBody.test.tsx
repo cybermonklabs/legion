@@ -511,6 +511,175 @@ test("a long root attached in slices keeps the first unread reply below it where
   }
 });
 
+/**
+ * A thread whose root holds a picture, its first unread reply under the root, opened at that
+ * reply in a column with a column's height of room under the reply. The root's paragraphs are
+ * each 20 px tall, the first one holding the picture, which is 200 px once it has loaded
+ * (`load`), and the reply 100 px under them. `edit` is a live edit that adds a paragraph at the
+ * root's end.
+ */
+async function openUnderPicture(loadedAtOpen: boolean) {
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  const picture = "![chart](https://example.com/a.png)\n\nThe chart.";
+  const read = {
+    comment: comment("comment-1", picture),
+    replies: [
+      comment("comment-2", "Agreed.", {
+        author: { id: "bob", kind: "user" },
+        created_at: "2026-10-12T01:00:00Z",
+        reply_to: "comment-1",
+      }),
+    ],
+  };
+  spy("getComment", read);
+  let loaded = loadedAtOpen;
+  const complete = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "complete");
+  Object.defineProperty(HTMLImageElement.prototype, "complete", {
+    configurable: true,
+    get: () => loaded,
+  });
+  restores.push({
+    mockRestore: () => {
+      if (complete === undefined) {
+        Reflect.deleteProperty(HTMLImageElement.prototype, "complete");
+      } else {
+        Object.defineProperty(HTMLImageElement.prototype, "complete", complete);
+      }
+    },
+  });
+  const paragraphs = () => [
+    ...column.querySelectorAll('[data-inbox-thread-turn="comment-1"] .dispatch-markdown p'),
+  ];
+  const pictureHeight = () => (loaded ? 200 : 0);
+  const rootHeight = () => 20 * paragraphs().length + pictureHeight();
+  let scrolled = 0;
+  const column = document.createElement("div");
+  column.style.overflowY = "auto";
+  const end = () => rootHeight() + 100 + COLUMN_HEIGHT;
+  Object.defineProperty(column, "clientHeight", { configurable: true, get: () => COLUMN_HEIGHT });
+  Object.defineProperty(column, "scrollHeight", { configurable: true, get: end });
+  Object.defineProperty(column, "scrollTop", {
+    configurable: true,
+    get: () => scrolled,
+    set: (next: number) => {
+      scrolled = Math.max(0, Math.min(next, end() - COLUMN_HEIGHT));
+    },
+  });
+  document.body.append(column);
+  restores.push(
+    spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      if (this === column) {
+        return {
+          bottom: COLUMN_TOP + COLUMN_HEIGHT,
+          height: COLUMN_HEIGHT,
+          top: COLUMN_TOP,
+        } as DOMRect;
+      }
+      const top = COLUMN_TOP - column.scrollTop;
+      if (this instanceof HTMLImageElement) {
+        return { bottom: top + pictureHeight(), height: pictureHeight(), top } as DOMRect;
+      }
+      const index = paragraphs().indexOf(this);
+      if (index >= 0) {
+        const at = top + 20 * index + (index > 0 ? pictureHeight() : 0);
+        const height = index === 0 ? 20 + pictureHeight() : 20;
+        return { bottom: at + height, height, top: at } as DOMRect;
+      }
+      if (this.matches('[data-inbox-thread-turn="comment-1"] .dispatch-markdown')) {
+        return { bottom: top + rootHeight(), height: rootHeight(), top } as DOMRect;
+      }
+      const holdsUnread = this.querySelector("[data-inbox-thread-first-unread]") !== null;
+      const at = top + (holdsUnread ? rootHeight() : 0);
+      return { bottom: at + 100, height: 100, top: at } as DOMRect;
+    })
+  );
+  const replyAt = () =>
+    (column
+      .querySelector("[data-inbox-thread-first-unread]")
+      ?.parentElement?.getBoundingClientRect().top ?? Number.NaN) - COLUMN_TOP;
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  client.setQueryData(issueQuery("CORE-1").queryKey, {
+    closed_at: null,
+  } as unknown as IssueDetails);
+  client.setQueryData(["comment", "comment-1"], read);
+  const dispose = () => {
+    cleanup();
+    column.remove();
+  };
+  try {
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <ThreadBody openAtFirstUnread thread={commentRow()} />
+        </QueryClientProvider>
+      </MemoryRouter>,
+      { container: column }
+    );
+    await act(async () => {});
+  } catch (error) {
+    dispose();
+    throw error;
+  }
+  const shown = column.querySelector('[data-inbox-thread-turn="comment-1"] img');
+  const load = async () => {
+    loaded = true;
+    await act(async () => {
+      shown?.dispatchEvent(new Event("load"));
+    });
+  };
+  const edit = async () => {
+    await act(async () => {
+      client.setQueryData(["comment", "comment-1"], {
+        ...read,
+        comment: comment("comment-1", `${picture}\n\nAs of today.`),
+      });
+    });
+  };
+  return { column, dispose, edit, load, paragraphs, replyAt, shown };
+}
+
+// A picture still loading in the root holds the column at the thread's first unread reply: its
+// load grows the root above the reply, and the reply stays where the placement put it. Once the
+// thread holds nothing still drawing, the column is the reader's. A live edit that grows the root
+// later moves the reply down and writes nothing to the column, whose place Chromium's own scroll
+// anchoring keeps, as it keeps any reader's place.
+test("a thread opened under a picture still loading holds its first unread reply until the picture loads, and a later live edit above the reply moves no column", async () => {
+  const { column, dispose, edit, load, paragraphs, replyAt, shown } = await openUnderPicture(false);
+  try {
+    expect(shown, "cannot decide: the root drew no picture").not.toBeNull();
+    // The placement brings the reply to the column's top.
+    expect(replyAt()).toBe(0);
+    const placed = column.scrollTop;
+    await load();
+    expect(column.scrollTop, "the load is answered where it is seen").toBe(placed + 200);
+    expect(replyAt()).toBe(0);
+    await edit();
+    expect(paragraphs().length, "the edit drew its new paragraph").toBe(3);
+    expect(column.scrollTop).toBe(placed + 200);
+    expect(replyAt()).toBe(20);
+  } finally {
+    dispose();
+  }
+});
+
+// A thread that holds nothing still drawing once it has opened leaves the column to the reader
+// from the start: the first live edit above the reply writes nothing to the column either.
+test("a thread opened with nothing still drawing leaves the column to the reader, so a live edit above its first unread reply moves no column", async () => {
+  const { column, dispose, edit, paragraphs, replyAt, shown } = await openUnderPicture(true);
+  try {
+    expect(shown, "cannot decide: the root drew no picture").not.toBeNull();
+    expect(replyAt()).toBe(0);
+    const placed = column.scrollTop;
+    await edit();
+    expect(paragraphs().length, "the edit drew its new paragraph").toBe(3);
+    expect(column.scrollTop).toBe(placed);
+    expect(replyAt()).toBe(20);
+  } finally {
+    dispose();
+  }
+});
+
 test("a thread selected again under a new generation builds Send's words again and keeps the composer's draft, focus and caret", async () => {
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
   const client = new QueryClient(NO_RETRY);

@@ -1245,6 +1245,92 @@ for (const { grow, name } of GROWTHS) {
   });
 }
 
+/** How tall a slice's table rows draw, and how much shorter once their cell widths are written. */
+const ROWS_DRAWN = 60;
+const ROWS_NARROWED = 40;
+
+/**
+ * One frame of a table drawn in slices above the reply: the slice's batch inserts rows
+ * `ROWS_DRAWN` px tall, and in the frame's animation frames, after the column's own pass, the
+ * cell drawer writes the rows' widths (`drawCellLineWidths`, whose observer is made after the
+ * column's), which makes them `ROWS_NARROWED` px shorter. The browser delivers the resize after
+ * the animation frames and before it paints. Gives where the reply stands under the column's top
+ * in that paint.
+ */
+async function frameWithCellWidths(
+  container: HTMLElement,
+  layout: ThreadLayout,
+  resizes: ResizeControl,
+  slice: number
+): Promise<number> {
+  let painted = Number.NaN;
+  await act(async () => {
+    layout.grow(ROWS_DRAWN);
+    container
+      .querySelector('[data-inbox-thread-turn="comment-1"]')
+      ?.setAttribute("data-rows", `${slice}`);
+    await Promise.resolve();
+    const frame = Promise.withResolvers<void>();
+    requestAnimationFrame(() => {
+      layout.grow(-ROWS_NARROWED);
+      const content = container.querySelector("[data-inbox-pane-content]");
+      if (content === null) throw new Error("the column holds no content box");
+      resizes.resize(content);
+      painted = boxOf(container, "reply").top;
+      frame.resolve();
+    });
+    await frame.promise;
+  });
+  return painted;
+}
+
+test("a table drawn in slices above the reply the early stage opened at keeps the reply where it stood in each frame's paint, after the cell widths are written", async () => {
+  const resizes = installResizeObserver();
+  // The document is never read, so the thread stands alone for the whole row.
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  getComment.mockResolvedValue(THREAD_READ);
+  const { view } = renderPane(issueThread());
+  const layout = layOutThread(COLUMN_HEIGHT);
+  try {
+    const scroller = screen.getByTestId("inbox-pane-scroller");
+    await waitFor(() => expect(scroller.scrollTop).toBe(EARLY_TURNS["comment-2"]));
+    const painted: number[] = [];
+    for (let slice = 0; slice < 3; slice += 1) {
+      painted.push(await frameWithCellWidths(view.container, layout, resizes, slice));
+    }
+    expect(painted).toEqual([0, 0, 0]);
+  } finally {
+    view.unmount();
+    layout.restore();
+    resizes.restore();
+  }
+});
+
+test("a table drawn in slices above a thread placed under its block keeps the placed reply where it stood in each frame's paint, after the cell widths are written", async () => {
+  // On the fake clock, so the hold's quiet cannot end it while the row runs.
+  jest.useFakeTimers();
+  const resizes = installResizeObserver();
+  getComment.mockResolvedValue(THREAD_READ);
+  const { runtime, view } = renderPane(issueThread(), drawMarkedSection);
+  const layout = layOutThread(COLUMN_HEIGHT);
+  try {
+    const scroller = screen.getByTestId("inbox-pane-scroller");
+    await waitFor(() => expect(scroller.scrollTop).toBe(EARLY_TURNS["comment-2"]));
+    await placeThread(runtime, view.container);
+    const placed = boxOf(view.container, "reply").top;
+    const painted: number[] = [];
+    for (let slice = 0; slice < 3; slice += 1) {
+      painted.push(await frameWithCellWidths(view.container, layout, resizes, slice));
+    }
+    expect(painted).toEqual([placed, placed, placed]);
+  } finally {
+    view.unmount();
+    layout.restore();
+    resizes.restore();
+    realClock();
+  }
+});
+
 // A fall-back's card whose foot stands within the band the column keeps clear for the phone's
 // strip counts as wholly outside the column: it opens at its first unread reply (rule 8 of the
 // order table below), which comes to the band's foot.
@@ -2225,7 +2311,9 @@ test("a thread selected under another block of a document already drawn opens un
           reply
             ?.closest("[data-dispatch-thread-anchor]")
             ?.getAttribute("data-dispatch-thread-anchor") ?? undefined,
-        placed: document.querySelector("[data-inbox-placed]")?.getAttribute("data-inbox-placed"),
+        placed:
+          document.querySelector("[data-inbox-placed]")?.getAttribute("data-inbox-placed") ??
+          undefined,
         top: column.scrollTop,
       });
     }

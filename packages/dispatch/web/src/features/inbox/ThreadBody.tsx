@@ -213,6 +213,16 @@ function ThreadTurnView({
 /** What the reader does in the column that takes it over from the page (`holdTheOpeningTurn`). */
 const READER_ACTS = ["pointerdown", "wheel", "touchstart", "keydown"] as const;
 
+/** Whether `thread` still draws on its own: a body still parsing or attaching its slices, or a
+ *  picture still loading. */
+function stillDrawing(thread: HTMLElement): boolean {
+  if (thread.querySelector("[data-markdown-pending]") !== null) return true;
+  for (const picture of thread.querySelectorAll("img")) {
+    if (!picture.complete) return true;
+  }
+  return false;
+}
+
 /**
  * Holds `turn`, the turn a thread opened at, on the line of the column where its opening scroll
  * put it while what stands above it still draws: a long body attaching its slices, a picture
@@ -220,36 +230,47 @@ const READER_ACTS = ["pointerdown", "wheel", "touchstart", "keydown"] as const;
  * scroll the turn to its top, the words above the turn are in view, and the place it and the
  * body's own painter keep (`keepTheReadersPlace`) is those words, which the slices attached
  * after them do not move, so the turn would be pushed out of view. Each growth is answered
- * where it is seen - a `MutationObserver`'s microtask, a `ResizeObserver`'s callback - before
- * the browser paints it, through the recorded write (`moveTheBox`), so the other keepers read
- * it as the page's own. The hold ends at the reader's first press, wheel, touch or key in the
- * column, as the column's placement ends (`pane-placement.ts`), and once they scroll: from then
- * the column is theirs, and an order they pick reorders the thread where it stands. Returns the
- * dispose.
+ * where it is seen - a `MutationObserver`'s microtask, a `ResizeObserver`'s callback, a picture's
+ * load - before the browser paints it, through the recorded write (`moveTheBox`), so the other
+ * keepers read it as the page's own. The hold ends once the thread holds nothing still drawing
+ * (`stillDrawing`): a live edit after that keeps the reader's place as any growth above it does.
+ * It ends sooner at the reader's first press, wheel, touch or key in the column, as the column's
+ * placement ends (`pane-placement.ts`), and once they scroll: from then the column is theirs,
+ * and an order they pick reorders the thread where it stands. Returns the dispose.
  */
 function holdTheOpeningTurn(turn: HTMLElement): () => void {
+  const around = turn.closest<HTMLElement>("[data-inbox-thread]") ?? turn;
   const scroller = whatScrolls(turn);
   const at = () => turn.getBoundingClientRect().top - scrollportTop(scroller);
   const top = at();
+  let released = false;
   const check = () => {
-    if (!turn.isConnected || theReaderIsScrolling()) return;
+    if (released || !turn.isConnected || theReaderIsScrolling()) return;
     moveTheBox(scroller, at() - top);
+    if (!stillDrawing(around)) release();
   };
-  const around = turn.closest<HTMLElement>("[data-inbox-thread]") ?? turn;
   const mutations = new MutationObserver(check);
-  mutations.observe(around, { characterData: true, childList: true, subtree: true });
+  mutations.observe(around, {
+    attributeFilter: ["data-markdown-pending"],
+    characterData: true,
+    childList: true,
+    subtree: true,
+  });
   const sizes = new ResizeObserver(check);
   sizes.observe(around);
   const target: HTMLElement | Window = scroller ?? window;
-  let released = false;
   const release = () => {
     if (released) return;
     released = true;
     mutations.disconnect();
     sizes.disconnect();
+    around.removeEventListener("load", check, true);
+    around.removeEventListener("error", check, true);
     for (const type of READER_ACTS) target.removeEventListener(type, release, true);
     stopWatching();
   };
+  around.addEventListener("load", check, true);
+  around.addEventListener("error", check, true);
   for (const type of READER_ACTS) {
     target.addEventListener(type, release, { capture: true, passive: true });
   }
@@ -257,6 +278,10 @@ function holdTheOpeningTurn(turn: HTMLElement): () => void {
     if (scrolled) release();
     else check();
   });
+  // A body marks itself pending in a render after the commit that drew it, asked for in its own
+  // layout effect, before this one: only once that render is in does the thread say whether it
+  // still draws.
+  queueMicrotask(check);
   return release;
 }
 

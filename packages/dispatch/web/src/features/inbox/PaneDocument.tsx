@@ -645,7 +645,10 @@ function useDocumentAtBlock({
       const bar = sectionBarOf(drawn, heading, block);
       setSectionBar((current) => (sameBar(current, bar) ? current : bar));
     };
-    // The mutations and resizes of one frame are one pass, at the frame.
+    // The mutations of one frame are one pass, at the frame. A resize is answered in its own
+    // callback, which the browser runs after the frame's animation frames and before it paints:
+    // the cell widths a table's drawer writes in an animation frame after this pass's
+    // (`drawCellLineWidths`) move what stands under the table in that same paint.
     let frame: number | undefined;
     const nextFrame = () => {
       frame ??= requestAnimationFrame(() => {
@@ -664,7 +667,7 @@ function useDocumentAtBlock({
       childList: true,
       subtree: true,
     });
-    const resizing = new ResizeObserver(nextFrame);
+    const resizing = new ResizeObserver(place);
     resizing.observe(drawn);
     return () => {
       drawing.disconnect();
@@ -688,25 +691,27 @@ function useDocumentAtBlock({
   const writes = useCallback(() => placement.current?.hold.writes() === true, []);
 
   // The early stage's turn is kept where the scroll that opened it put it, on every change of what
-  // the column holds, as the placed stage's is above: the browser's own anchoring is off while the
-  // hold is on (`pane-placement.ts`), and an earlier turn edited live or a picture drawn above it
-  // would otherwise push it down the column.
+  // the column holds, as the placed stage's is above, a resize in its own callback: the browser's
+  // own anchoring is off while the hold is on (`pane-placement.ts`), and an earlier turn edited
+  // live or a picture drawn above it would otherwise push it down the column.
   useEffect(() => {
     const column = scroller.current;
     const drawn = content.current;
     if (!hasEarly || column === null || drawn === null) {
       return;
     }
-    let frame: number | undefined;
     const keep = () => {
-      frame = undefined;
       const turn = earlyRef.current?.theirTurn.current;
       if (turn !== undefined && earlyRef.current?.holds() === true && writes()) {
         keepTheirTurn(turn, column);
       }
     };
+    let frame: number | undefined;
     const nextFrame = () => {
-      frame ??= requestAnimationFrame(keep);
+      frame ??= requestAnimationFrame(() => {
+        frame = undefined;
+        keep();
+      });
     };
     const changes = new MutationObserver(nextFrame);
     changes.observe(drawn, {
@@ -715,7 +720,7 @@ function useDocumentAtBlock({
       childList: true,
       subtree: true,
     });
-    const sizes = new ResizeObserver(nextFrame);
+    const sizes = new ResizeObserver(keep);
     sizes.observe(drawn);
     return () => {
       changes.disconnect();
