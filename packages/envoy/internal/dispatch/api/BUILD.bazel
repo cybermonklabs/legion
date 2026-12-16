@@ -974,6 +974,12 @@ DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
 # group holds it leaves it out of its -test.run.
 ACCESS_PLAN = ["TestTheProjectAccessTestsKeepEachStatementsPlan"]
 
+# The access-case ledger (access_cases_test.go), which reads the 13 access cases of
+# dispatch://INFRA-6168 against testdata/access_cases.tsv. It runs in api_access_cases_test, a
+# part with no slow tag, so a pull request's CI runs it wherever a change reaches this package:
+# api_test skips it, and a group part whose group holds it leaves it out of its -test.run.
+ACCESS_CASES = ["TestTheAccessCasesReadAsTheLedgerSays"]
+
 # The two walks of the list of terms whose plain build counts each walk's statements in a counted
 # test binary the declared go builds in the tree of the files its part declares
 # (spec_form_terms_counted_test.go, source_tree): they run in api_norace_counted_test, in the
@@ -1038,7 +1044,7 @@ go_test(
     # is here.
     args = [
         "-test.skip",
-        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + CORPUS_MEASUREMENTS + APPEND_COST),
+        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + CORPUS_MEASUREMENTS + APPEND_COST),
     ],  # keep
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -1322,6 +1328,24 @@ go_test_part(
     args = [
         "-test.run",
         anchored(ACCESS_PLAN),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 900,
+    shared = True,
+    tags = _API_PART_TAGS,
+)
+
+# The access-case ledger (ACCESS_CASES) alone, on the package's Postgres service and with no slow
+# tag, so a pull request's CI runs it wherever a change reaches this package: it is the
+# instrument each policy slice of dispatch://INFRA-6168 is held to, and a slice whose diff does
+# not reach this package still moves what it reads.
+# keep
+go_test_part(
+    name = "api_access_cases_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(ACCESS_CASES),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 900,

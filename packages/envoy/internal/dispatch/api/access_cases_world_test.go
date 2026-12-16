@@ -1,0 +1,599 @@
+// access_cases_world_test.go builds the world TestTheAccessCasesReadAsTheLedgerSays measures the
+// access cases of dispatch://INFRA-6168/artifact/access-cases-for-6138-md on: main's
+// newPrivateDocumentRig (alice owns PRIV, carol is on its access list, bob is a full member it
+// does not name, BRK is public), extended with the seeds, and none of the fixes, of the
+// access-cases branch's rigs at cybermonklabs/legion d35f7def, and with the two projects case 12's
+// finding names. Nothing here holds a row to a project: each slice of INFRA-6168 does that, and
+// this world is what its ledger row is measured on before and after it.
+package api
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+
+	gws "github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+)
+
+const (
+	// accessCaseSecret is text only the private project's document holds: the version the world
+	// writes adds it, so that version's artifact.version event carries it (case 7).
+	accessCaseSecret = "The vault under the private project opens at dusk."
+	// accessCaseLastWriter is a person on the private project's access list who writes last in
+	// each thread the world seeds, so each thread is unread for everyone else in it (case 6).
+	accessCaseLastWriter = "dave@example.com"
+	// accessCaseReadSession is the session case 12's read-only token acts as, and
+	// accessCaseReadToken the token itself: a full member's token that names no project.
+	accessCaseReadSession = "ses_accesscasesread"
+	accessCaseReadToken   = "a-read-only-token-of-a-full-member"
+	// accessCasePublicX and accessCasePrivateX are case 12's two projects, as the finding names
+	// them (dispatch://INFRA-7328/comment/df990c65-f1f2-48b2-9ab7-41f4d9495816): three issues
+	// each, PRIVX private and alice its owner, bob a full member its list does not name.
+	accessCasePublicX  = "PUBX"
+	accessCasePrivateX = "PRIVX"
+	// accessCasePrivateLens is the lens the world writes on the private project's issue, and
+	// accessCaseMissingLens one no row holds (case 9).
+	accessCasePrivateLens = "3f1c9a2e-6b7d-4e8f-9a0b-1c2d3e4f5a6b"
+	accessCaseMissingLens = "4a2d0b3f-7c8e-4f90-8b1c-2d3e4f5a6b7c"
+	// accessCaseMissingSlug is a document slug no document carries, and accessCaseMissingIssueX
+	// an issue key of case 12's shape that no issue holds.
+	accessCaseMissingSlug   = "no-such-document-md"
+	accessCaseMissingIssueX = "NONEX-1"
+)
+
+// The ids of the twin: one per row of a place, so reading the twin's answer as the private one
+// (accessCaseWorld.twinAsHidden) maps each id to the row it stands for and to no other.
+const (
+	accessCaseMissingAsk                = "4b2d6a11-7c3e-4f5a-9b8c-0d1e2f3a4b5c"
+	accessCaseMissingMessage            = "6d4f8c33-9e5a-4b7c-9dae-2f3a4b5c6d7e"
+	accessCaseMissingDocumentComment    = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
+	accessCaseMissingThread             = "8e5a1c47-2d3b-4e6f-9a8b-7c6d5e4f3a2b"
+	accessCaseMissingDocumentThread     = "1b2c3d4e-5f6a-4b8c-9d0e-1f2a3b4c5d6e"
+	accessCaseMissingDefinition         = "2e8f4a61-3b5c-4d7e-8f9a-0b1c2d3e4f5a"
+	accessCaseMissingDocumentDefinition = "5c4b3a29-1807-4f6e-9d5c-4b3a29180765"
+	accessCaseMissingListAsk            = "7f6e5d4c-3b2a-4190-8f7e-6d5c4b3a2910"
+)
+
+// accessCaseShortKind is one kind of item written with a short id (case 1): the eight-character
+// prefix one item of each project carries (shared), the one the private project's item alone
+// carries (hidden), and one no item carries (unheld), which is that kind's twin. The ids
+// themselves are chosenID(prefix, nth), as id_prefix_test.go spells them.
+type accessCaseShortKind struct{ kind, shared, hidden, unheld string }
+
+// accessCaseShortKinds are the four kinds an id written short names, with the prefixes the world
+// seeds, as the access-cases branch's shortItems seeds them (private_project_items_test.go:519 at
+// d35f7def). Each kind's unheld prefix is its own, so reading a twin's answer as the private
+// project's reads one kind's prefix as that kind's item and no other's.
+var accessCaseShortKinds = []accessCaseShortKind{
+	{"ask", "a1000001", "a1000002", "e9999991"},
+	{"comment", "c1000001", "c1000002", "e9999992"},
+	{"message", "d1000001", "d1000002", "e9999993"},
+	{"artifact", "f1000001", "f1000002", "e9999994"},
+}
+
+// accessCasePlace is the rows of one project the cases name, or, for the twin, a row of each kind
+// that no row holds. fill reads a request's pattern against it.
+type accessCasePlace struct {
+	project, issue, issueSlug             string
+	document, documentSlug                string
+	ask, comment, message                 string
+	documentComment                       string
+	thread, documentThread                string
+	definitionOfAsk, definitionOfDocument string
+	listAsk, ownerAsk                     string
+	// The four prefixes an id written short carries here (case 1): the private project's are the
+	// ones its own item alone carries, the public project's are whole ids, since no prefix names
+	// one item of the public project alone, and the twin's are prefixes no item carries.
+	shortAsk, shortComment, shortMessage, shortDocument string
+	// sharedAsk is the whole id of this place's ask under the prefix one ask of each project
+	// carries, which is what a reader must not be told of the private project's.
+	sharedAsk string
+	// issueX is the first issue of case 12's project of this place's visibility.
+	issueX string
+}
+
+// fill is pattern with each placeholder read as this place's row. A pattern names a row by its
+// own name, so one pattern serves the private project, the public project and the twin.
+func (place accessCasePlace) fill(pattern string) string {
+	return strings.NewReplacer(
+		"{project}", place.project,
+		"{issue}", place.issue,
+		"{issue_slug}", place.issueSlug,
+		"{document}", place.document,
+		"{slug}", place.documentSlug,
+		"{ask}", place.ask,
+		"{comment}", place.comment,
+		"{message}", place.message,
+		"{document_comment}", place.documentComment,
+		"{thread}", place.thread,
+		"{document_thread}", place.documentThread,
+		"{definition}", place.definitionOfAsk,
+		"{document_definition}", place.definitionOfDocument,
+		"{list_ask}", place.listAsk,
+		"{owner_ask}", place.ownerAsk,
+		"{short_ask}", place.shortAsk,
+		"{short_comment}", place.shortComment,
+		"{short_message}", place.shortMessage,
+		"{short_document}", place.shortDocument,
+		"{shared_ask}", place.sharedAsk,
+		"{privatex_issue}", place.issueX,
+	).Replace(pattern)
+}
+
+// accessCaseWorld is the world a case is read on: the private-document rig and every row the
+// cases name, in the private project (hidden), in the public one (shown) and as rows no row holds
+// (absent).
+type accessCaseWorld struct {
+	*privateDocumentRig
+	hidden, shown, absent accessCasePlace
+	// reads records the statements a handler sends on a context the test marks, which is how the
+	// read-only cases (2c and 9) are measured.
+	reads *accessCaseReads
+	// privateXIssue and publicXIssue are the first issue of each of case 12's projects.
+	privateXIssue, publicXIssue string
+	// live dials the live socket of this world's server (case 7's socket row).
+	live func(header http.Header) *socketClient
+}
+
+// newAccessCaseWorld builds the world: the private-document rig on a traced store, the items,
+// documents, threads, definitions, short ids, lens, version and projects the cases name, and the
+// read-only token of case 12. Its order is fixed, since the observation table the test writes
+// must read the same bytes on two runs of the same tree.
+func newAccessCaseWorld(t *testing.T) *accessCaseWorld {
+	t.Helper()
+	reads := &accessCaseReads{}
+	// A Define calls a model, so case 4's row needs one that answers: a stand-in that answers
+	// one definition of the word the rows send.
+	stand := modeltest.New(t, modeltest.Rule{Contains: defineMarker, Reply: modeltest.Reply{Text: accessCaseDefinition}})
+	rig := newPrivateDocumentRig(t, testServerOptions{
+		store:         storetest.TracedStore(t, storetest.Open(t), reads),
+		rewriteDefine: NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
+	})
+	world := &accessCaseWorld{privateDocumentRig: rig, reads: reads}
+	world.absent = accessCasePlace{
+		project: missingProject, issue: missingIssue, issueSlug: "spec",
+		document: missingDocument, documentSlug: accessCaseMissingSlug,
+		ask: accessCaseMissingAsk, comment: missingComment, message: accessCaseMissingMessage,
+		documentComment: accessCaseMissingDocumentComment,
+		thread:          accessCaseMissingThread, documentThread: accessCaseMissingDocumentThread,
+		definitionOfAsk: accessCaseMissingDefinition, definitionOfDocument: accessCaseMissingDocumentDefinition,
+		listAsk: accessCaseMissingListAsk, issueX: accessCaseMissingIssueX,
+		shortAsk:      accessCaseShortKinds[0].unheld,
+		shortComment:  accessCaseShortKinds[1].unheld,
+		shortMessage:  accessCaseShortKinds[2].unheld,
+		shortDocument: accessCaseShortKinds[3].unheld,
+	}
+	world.hidden = world.seedItems(t, rig.private)
+	world.shown = world.seedItems(t, rig.public)
+	world.seedThreads(t)
+	world.seedDefinitions(t)
+	world.seedListAsks(t)
+	world.seedShortItems(t)
+	world.seedLens(t)
+	world.writeHiddenVersion(t, "Where the vault is")
+	world.seedCase12(t)
+	awaitSettled(t, rig.database, world.hidden.document, world.shown.document)
+	world.live = accessCaseLiveSockets(t, rig.handler, rig.database)
+	return world
+}
+
+// seedItems opens an ask, writes a comment and sends a message on place's issue and comments on
+// place's own document, all as the private project's owner, and answers the place those rows
+// make. The thread, definition and list-ask fields are filled once both places hold their items.
+func (world *accessCaseWorld) seedItems(t *testing.T, place documentPlace) accessCasePlace {
+	t.Helper()
+	seeded := accessCasePlace{
+		project: place.project, issue: place.issue, issueSlug: place.issueSlug,
+		document: place.document, documentSlug: place.documentSlug,
+		ask:     createReferenceAPIAsk(t, world.handler, place.issue, "Which way for "+place.project+"?").ID,
+		comment: createThreadComment(t, world.handler, place.issue, map[string]any{"body": "A remark on " + place.project + "."}, brokerTestPerson).ID,
+		message: createIssueMessage(t, world.handler, place.issue, map[string]any{"body": "A note on " + place.project + "."}, brokerTestPerson).ID,
+	}
+	written := dispatchRequest(t, world.handler, http.MethodPost, "/api/v1/artifacts/"+place.document+"/comments",
+		map[string]any{"body": "A note on the handbook of " + place.project + "."}, brokerTestPerson)
+	requireTaken(t, "comment on "+place.project+"'s handbook", written, http.StatusCreated)
+	seeded.documentComment = decodeBody[model.Comment](t, written).ID
+	return seeded
+}
+
+// seedThreads makes the private project public for a moment, has bob open a comment thread on
+// each project's issue and on each project's own document, has carol, alice and
+// accessCaseLastWriter reply in each, in that order, and makes the project private again, as the
+// access-cases branch's seedInboxThreads does (private_project_inbox_definitions_test.go:209 at
+// d35f7def). Each thread is then unread for everyone but its last writer, and bob's rows of the
+// private project are rows of a project bob no longer reads (case 6).
+func (world *accessCaseWorld) seedThreads(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	by := model.Actor{Kind: "user", ID: brokerTestPerson}
+	seedMember(t, world.database, world.deps, accessCaseLastWriter, "full", privateTestProject)
+	visibility := func(to string) {
+		accessWrite(t, world.database, "make "+privateTestProject+" "+to, func(tx pgx.Tx) error {
+			_, _, err := access.SetVisibility(ctx, tx, world.deps.Events, privateTestProject, to, by)
+			return err
+		})
+	}
+	thread := func(path string) string {
+		t.Helper()
+		write := func(login string, input map[string]any) string {
+			response := dispatchRequest(t, world.handler, http.MethodPost, path, input, login)
+			requireTaken(t, login+" writes on "+path, response, http.StatusCreated)
+			return decodeBody[model.Comment](t, response).ID
+		}
+		root := write(unlistedPerson, map[string]any{"body": "Is this current?"})
+		for _, login := range []string{listedPerson, brokerTestPerson, accessCaseLastWriter} {
+			write(login, map[string]any{"body": "A reply from " + login + ".", "reply_to": root})
+		}
+		return root
+	}
+	visibility(model.ProjectPublic)
+	world.hidden.thread = thread("/api/v1/issues/" + world.hidden.issue + "/comments")
+	world.hidden.documentThread = thread("/api/v1/artifacts/" + world.hidden.document + "/comments")
+	world.shown.thread = thread("/api/v1/issues/" + world.shown.issue + "/comments")
+	world.shown.documentThread = thread("/api/v1/artifacts/" + world.shown.document + "/comments")
+	visibility(model.ProjectPrivate)
+}
+
+// seedDefinitions stores bob's saved definition of each project's ask and of each project's own
+// document, by raw SQL as the access-cases branch's seedDefinitions does
+// (private_project_inbox_definitions_test.go:40 at d35f7def): bob saved them while bob still read
+// the private project, so each is a definition of a project its person no longer reads (case 8).
+func (world *accessCaseWorld) seedDefinitions(t *testing.T) {
+	t.Helper()
+	saved := func(ask, document string, minutes int) string {
+		t.Helper()
+		var id string
+		if err := world.database.Pool.QueryRow(context.Background(), `
+			insert into definitions (id, person, ask_id, artifact_id, words, created_at)
+			values (gen_random_uuid(), $1, nullif($2, '')::uuid, nullif($3, '')::uuid, '{handbook}',
+			        now() - make_interval(mins => $4::int))
+			returning id::text`, unlistedPerson, ask, document, minutes).Scan(&id); err != nil {
+			t.Fatalf("save %s's definition of ask %q document %q: %v", unlistedPerson, ask, document, err)
+		}
+		return id
+	}
+	world.shown.definitionOfAsk = saved(world.shown.ask, "", 4)
+	world.shown.definitionOfDocument = saved("", world.shown.document, 3)
+	world.hidden.definitionOfAsk = saved(world.hidden.ask, "", 2)
+	world.hidden.definitionOfDocument = saved("", world.hidden.document, 1)
+}
+
+// seedListAsks opens one ask on each project's issue as one session, which alice then answers,
+// so every list and count under case 5 holds both asks for a caller that reads both projects,
+// and the answers of that session hold both answers. The private project's ask is opened through
+// the broker token that names it, since the shared session helper names no project and reads no
+// private one, as the access-cases branch's newAskListRig does
+// (private_project_ask_lists_test.go:29 at d35f7def). It then opens, on each project's issue,
+// one ask addressed to the person who reads that project - alice for the private project, bob
+// for the public one - so each project's waiting count counts one ask for its own reader.
+func (world *accessCaseWorld) seedListAsks(t *testing.T) {
+	t.Helper()
+	opened := world.send(t, namingToken, http.MethodPost, "/api/v1/issues/"+world.hidden.issue+"/asks", map[string]any{
+		"question": accessCaseListQuestion(privateTestProject),
+		"actor":    map[string]any{"kind": "session", "id": brokerTestSession},
+		"options":  []map[string]string{{"label": "Yes"}, {"label": "No"}},
+	})
+	requireTaken(t, "open the private project's list ask", opened, http.StatusCreated)
+	world.hidden.listAsk = decodeBody[model.Ask](t, opened).ID
+	world.shown.listAsk = openAskAs(t, world.handler, world.shown.issue, brokerTestSession, accessCaseListQuestion(brokerTestProject))
+	for _, ask := range []string{world.shown.listAsk, world.hidden.listAsk} {
+		answered := dispatchRequest(t, world.handler, http.MethodPost, "/api/v1/asks/"+ask+"/answer",
+			map[string]any{"text": "The way is kept."}, brokerTestPerson)
+		requireTaken(t, "answer the list ask "+ask, answered, http.StatusOK)
+	}
+	askedOf := func(issue, of string) string {
+		t.Helper()
+		asked := dispatchRequest(t, world.handler, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{
+			"question": "Which way, " + of + ", on " + issue + "?", "asked_of": of,
+			"options": []map[string]string{{"label": "Yes"}, {"label": "No"}},
+		}, brokerTestPerson)
+		requireTaken(t, "ask "+of+" on "+issue, asked, http.StatusCreated)
+		return decodeBody[model.Ask](t, asked).ID
+	}
+	world.hidden.ownerAsk = askedOf(world.hidden.issue, brokerTestPerson)
+	world.shown.ownerAsk = askedOf(world.shown.issue, unlistedPerson)
+}
+
+// accessCaseListQuestion is the question of the ask seedListAsks opens on project's issue: text
+// that names the project, so a list that holds the ask names the project in its body.
+func accessCaseListQuestion(project string) string {
+	return "Which way, the list ask of " + project + "?"
+}
+
+// seedShortItems seeds, by raw SQL as id_prefix_test.go does, one ask, one comment, one message
+// and one document on each project's issue, so each kind's shared prefix names one item in each
+// project, and one more of each kind in the private project, so each kind's hidden prefix names
+// an item of the private project alone (case 1). It is the access-cases branch's shortItems
+// (private_project_items_test.go:519 at d35f7def).
+func (world *accessCaseWorld) seedShortItems(t *testing.T) {
+	t.Helper()
+	seed := func(place accessCasePlace, kind, id, name string) {
+		t.Helper()
+		switch kind {
+		case "ask":
+			seedAsk(t, world.database, place.issue, id, "Which way, "+name+"?")
+		case "comment":
+			seedExec(t, world.database, "a comment", `insert into comments (id, issue_key, author, body) values ($1::uuid, $2, $3::jsonb, $4)`,
+				id, place.issue, idPrefixAuthor, "A remark, "+name+".")
+		case "message":
+			seedExec(t, world.database, "a message", `insert into messages (id, issue_key, author, body) values ($1::uuid, $2, $3::jsonb, $4)`,
+				id, place.issue, idPrefixAuthor, "A note, "+name+".")
+		case "artifact":
+			slug := strings.ReplaceAll(name, " ", "-") + "-md"
+			seedExec(t, world.database, "a document", `insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
+				values ($1::uuid, $2, $3, $4, $5, 'doc', $6::jsonb)`, id, place.issue, place.project, slug, slug+".md", idPrefixAuthor)
+			seedExec(t, world.database, "a document version", `insert into artifact_versions (artifact_id, number, markdown) values ($1::uuid, 1, $2)`,
+				id, "# "+name+"\n\nA document.")
+		}
+	}
+	for nth, place := range []*accessCasePlace{&world.shown, &world.hidden} {
+		for _, short := range accessCaseShortKinds {
+			seed(*place, short.kind, chosenID(short.shared, nth+1), short.kind+" of "+place.project)
+		}
+		// The public project's prefixes are whole ids: no eight-character prefix names one item
+		// of the public project alone, and a control reader must read one item, not be refused
+		// an ambiguity.
+		place.shortAsk = chosenID(accessCaseShortKinds[0].shared, nth+1)
+		place.shortComment = chosenID(accessCaseShortKinds[1].shared, nth+1)
+		place.shortMessage = chosenID(accessCaseShortKinds[2].shared, nth+1)
+		place.shortDocument = chosenID(accessCaseShortKinds[3].shared, nth+1)
+		place.sharedAsk = chosenID(accessCaseShortKinds[0].shared, nth+1)
+	}
+	for _, short := range accessCaseShortKinds {
+		seed(world.hidden, short.kind, chosenID(short.hidden, 1), short.kind+" alone")
+	}
+	// The private project's prefixes are the ones its own item alone carries, which is what a
+	// reader who does not read the project must be answered nothing for.
+	world.hidden.shortAsk = accessCaseShortKinds[0].hidden
+	world.hidden.shortComment = accessCaseShortKinds[1].hidden
+	world.hidden.shortMessage = accessCaseShortKinds[2].hidden
+	world.hidden.shortDocument = accessCaseShortKinds[3].hidden
+}
+
+// seedLens writes the lens of the private project's issue a write under the public project's
+// issue names in its path or its body (case 9).
+func (world *accessCaseWorld) seedLens(t *testing.T) {
+	t.Helper()
+	writeReasoningAs(t, world.database, world.hidden.issue, model.Actor{Kind: "user", ID: brokerTestPerson},
+		reasoningNode{kind: graphstore.KindLens, id: accessCasePrivateLens, parentKind: graphstore.KindIssue, parentID: world.hidden.issue})
+}
+
+// writeHiddenVersion writes a version of the private project's document, as its owner, that adds
+// accessCaseSecret, so the artifact.version event of that version carries the document's text
+// (case 7). It is the access-cases branch's writePrivateVersion
+// (private_project_events_test.go:39 at d35f7def). The world writes one while it is seeded, and
+// case 7's socket row writes another while its feeds are open.
+func (world *accessCaseWorld) writeHiddenVersion(t *testing.T, summary string) {
+	t.Helper()
+	requireTaken(t, "write a version of the private project's document", dispatchRequest(t, world.handler, http.MethodPost,
+		"/api/v1/artifacts/"+world.hidden.document+"/edits", map[string]any{
+			"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": accessCaseSecret + "\n"}},
+			"summary": summary,
+		}, brokerTestPerson), http.StatusOK)
+}
+
+// seedCase12 makes the two projects of case 12's finding, three issues each, PRIVX private with
+// alice its owner and bob a full member its list does not name, and tells the stub broker about
+// the read-only token of a full member that names no project: project scope read-person, the two
+// words read and person, bob as its person, no project list (shapeOf, ciphertoken/shape.go:167).
+func (world *accessCaseWorld) seedCase12(t *testing.T) {
+	t.Helper()
+	for _, project := range []string{accessCasePublicX, accessCasePrivateX} {
+		created := world.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project})
+		requireTaken(t, "create project "+project, created, http.StatusCreated)
+		for nth := 1; nth <= 3; nth++ {
+			key := world.issue(t, project, fmt.Sprintf("The %s issue %d", project, nth), nil)
+			if nth == 1 && project == accessCasePublicX {
+				world.publicXIssue = key
+			}
+			if nth == 1 && project == accessCasePrivateX {
+				world.privateXIssue = key
+			}
+		}
+	}
+	world.hidden.issueX, world.shown.issueX = world.privateXIssue, world.publicXIssue
+	ctx := context.Background()
+	by := model.Actor{Kind: "user", ID: brokerTestPerson}
+	accessWrite(t, world.database, "make "+accessCasePrivateX+" private", func(tx pgx.Tx) error {
+		if _, _, err := access.SetOwner(ctx, tx, world.deps.Events, accessCasePrivateX, brokerTestPerson, by); err != nil {
+			return err
+		}
+		_, _, err := access.SetVisibility(ctx, tx, world.deps.Events, accessCasePrivateX, model.ProjectPrivate, by)
+		return err
+	})
+	answer := liveNamedToken(world.caller.jkt)
+	answer.Session, answer.Person = accessCaseReadSession, unlistedPerson
+	answer.ProjectScope, answer.Projects = oauthwire.ProjectScopeReadPerson, nil
+	answer.Scope = ciphertoken.ScopeRead + " " + oauthwire.ScopePerson
+	world.broker.Says(accessCaseReadToken, answer)
+}
+
+// accessCaseReplacer reads each row of from as the same row of to, so two answers that differ
+// only in the row they name are one answer (answerDifferences). extra's pairs are read first,
+// which is where a request's own Idempotency-Key goes. A pair whose first half is empty, or
+// whose first half another pair already names, is left out: an empty one would match between
+// every byte, and a repeated one would read one row's name as another's.
+func accessCaseReplacer(from, to accessCasePlace, extra []string) *strings.Replacer {
+	pairs := []string{}
+	named := map[string]bool{}
+	add := func(first, second string) {
+		if first == "" || named[first] {
+			return
+		}
+		named[first] = true
+		pairs = append(pairs, first, second)
+	}
+	for nth := 0; nth+1 < len(extra); nth += 2 {
+		add(extra[nth], extra[nth+1])
+	}
+	for _, pair := range [][2]string{
+		{from.issue, to.issue},
+		{from.project, to.project},
+		{from.document, to.document},
+		{strings.ToUpper(from.document), strings.ToUpper(to.document)},
+		{from.documentSlug, to.documentSlug},
+		{from.issueSlug, to.issueSlug},
+		{from.ask, to.ask},
+		{from.comment, to.comment},
+		{from.message, to.message},
+		{from.documentComment, to.documentComment},
+		{from.thread, to.thread},
+		{from.documentThread, to.documentThread},
+		{from.definitionOfAsk, to.definitionOfAsk},
+		{from.definitionOfDocument, to.definitionOfDocument},
+		{from.listAsk, to.listAsk},
+		{from.ownerAsk, to.ownerAsk},
+		{from.shortAsk, to.shortAsk},
+		{from.shortComment, to.shortComment},
+		{from.shortMessage, to.shortMessage},
+		{from.shortDocument, to.shortDocument},
+		{from.sharedAsk, to.sharedAsk},
+		{from.issueX, to.issueX},
+		{accessCaseMissingLens, accessCasePrivateLens},
+	} {
+		add(pair[0], pair[1])
+	}
+	return strings.NewReplacer(pairs...)
+}
+
+// accessCaseReads records each statement sent on a context accessCaseHandlerStatements marks,
+// with its arguments: the access-cases branch's hiddenRowReads
+// (private_project_documents_test.go:346 at d35f7def). It is the instrument the read-only cases
+// are measured with.
+type accessCaseReads struct {
+	mu   sync.Mutex
+	sent []sentStatement
+}
+
+// accessCaseHandlerStatements marks the context the test's wrapper around a route's own handler
+// runs that handler on, so accessCaseReads records the handler's statements and none of the
+// layers' around it.
+type accessCaseHandlerStatements struct{}
+
+func (reads *accessCaseReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if ctx.Value(accessCaseHandlerStatements{}) != nil {
+		reads.mu.Lock()
+		reads.sent = append(reads.sent, sentStatement{sql: data.SQL, args: data.Args})
+		reads.mu.Unlock()
+	}
+	return ctx
+}
+
+func (reads *accessCaseReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// take answers the statements recorded since the last take, and forgets them.
+func (reads *accessCaseReads) take() []sentStatement {
+	reads.mu.Lock()
+	defer reads.mu.Unlock()
+	sent := reads.sent
+	reads.sent = nil
+	return sent
+}
+
+// accessCaseNamesHidden answers the first value of names a statement's arguments hold, and
+// whether one does: an argument equal to it, an element of a list equal to it, or any argument
+// whose text holds it. It is the branch's namesHidden
+// (private_project_documents_test.go:374 at d35f7def).
+func accessCaseNamesHidden(statement sentStatement, names []string) (string, bool) {
+	for _, arg := range statement.args {
+		var texts []string
+		switch value := arg.(type) {
+		case []string:
+			texts = value
+		case []byte:
+			texts = []string{string(value)}
+		default:
+			texts = []string{fmt.Sprint(value)}
+		}
+		for _, text := range texts {
+			for _, name := range names {
+				if name != "" && strings.Contains(strings.ToLower(text), strings.ToLower(name)) {
+					return name, true
+				}
+			}
+		}
+	}
+	return "", false
+}
+
+// handlerReads runs request through the chain register builds for the route method and pattern
+// name, with that route's own handler wrapped so the statements it sends are recorded, and
+// answers the answer and those statements. A route the table does not hold fails the test, so a
+// ledger row that names a route this tree no longer serves is a failure and not a pass.
+func (world *accessCaseWorld) handlerReads(t *testing.T, method, pattern string, request *http.Request) (*httptest.ResponseRecorder, []sentStatement) {
+	t.Helper()
+	name := method + " " + pattern
+	for _, route := range world.served.routes() {
+		if route.Method+" "+route.Pattern != name {
+			continue
+		}
+		own := route.Handler
+		route.Handler = func(w http.ResponseWriter, r *http.Request) {
+			own(w, r.WithContext(context.WithValue(r.Context(), accessCaseHandlerStatements{}, true)))
+		}
+		mux := http.NewServeMux()
+		mux.Handle(name, world.served.routeHandler(route))
+		world.reads.take()
+		response := httptest.NewRecorder()
+		mux.ServeHTTP(response, request)
+		return response, world.reads.take()
+	}
+	t.Fatalf("the route table holds no %s", name)
+	return nil, nil
+}
+
+// accessCaseLiveSockets serves handler on a listener of its own and answers a dial of its live
+// socket, as a page of build dev under header, read from once open, whose event feed waits on
+// database: the access-cases branch's liveSocketsOn (private_project_events_test.go:287 at
+// d35f7def).
+func accessCaseLiveSockets(t *testing.T, handler http.Handler, database *store.Store) func(header http.Header) *socketClient {
+	t.Helper()
+	server := httptest.NewServer(handler)
+	testcleanup.Add(t, server.Close)
+	address := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/live?" + url.Values{contracts.LiveSocketWebBuildParam: {"dev"}}.Encode()
+	return func(header http.Header) *socketClient {
+		t.Helper()
+		return openLiveSocketAt(t, gws.DefaultDialer, address, header).servedBy(database).read()
+	}
+}
+
+// accessCaseFeedThrough reads sub's events on client up to and with the first one done names, and
+// answers every frame's bytes: the branch's feedThrough (private_project_events_test.go:300 at
+// d35f7def), which answers the raw events so a case reads what reached the caller.
+func accessCaseFeedThrough(t *testing.T, client *socketClient, sub, what string, done func([]byte) bool) []byte {
+	t.Helper()
+	var sent []byte
+	for range maxLiveReplay {
+		frame := eventFeedEvent(t, client, sub).Event
+		sent = append(sent, frame...)
+		sent = append(sent, '\n')
+		if done(frame) {
+			return sent
+		}
+	}
+	t.Fatalf("%s did not reach %s within %d events", sub, what, maxLiveReplay)
+	return nil
+}
+
+// accessCaseRenameTitle is the title the public project's issue is renamed to while every live
+// feed under test is open: the event each feed waits for, since every caller reads the public
+// project. It is one fixed text, so two runs of the same tree write one observation table.
+const accessCaseRenameTitle = "Renamed for the access cases"
