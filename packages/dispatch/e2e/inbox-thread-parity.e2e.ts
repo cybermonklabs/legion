@@ -1221,8 +1221,9 @@ async function recordScrollCalls(page: Page): Promise<void> {
 interface ReadingPlace {
   /** In the first frame that shows the thread placed in its document with its row selected, after
    *  a frame that did not, whether or not any of it is in the column: the turn at the column's
-   *  top, by its place in the thread (0 the root, n its nth reply, -1 another), and where it
-   *  stands, which is below the column's foot where the column shows none of the thread. */
+   *  top, by its place in the thread (0 the root, n its nth reply), and where it stands, which is
+   *  below the column's foot where the column shows the thread below it; where the thread stands
+   *  wholly above the column, turn -1 and the place of the turn `chosen` names. */
   readonly first: { readonly turn: number; readonly top: number } | null;
   /** In that same frame, the column's height, and the boxes of the turn `chosen` names and of the
    *  comment's mark `mark` names (the union of its drawn spans), each by its top and bottom below
@@ -1303,11 +1304,7 @@ async function sampleReadingPlace(
         });
         const id = shown?.getAttributeNode("data-inbox-thread-turn")?.value;
         anchor = shown === undefined || id === undefined ? null : { top: below(shown), turn: id };
-        if (anchor !== null && sampled.first === null) {
-          sampled.first = {
-            top: Math.round(anchor.top * 10) / 10,
-            turn: turns.indexOf(anchor.turn),
-          };
+        if (sampled.first === null) {
           const edges = (rects: DOMRect[]) =>
             rects.length === 0
               ? null
@@ -1319,14 +1316,23 @@ async function sampleReadingPlace(
             const box = element?.getBoundingClientRect();
             return box === undefined || box.width <= 0 || box.height <= 0 ? [] : [box];
           };
+          const chosenBox = edges(
+            drawn(placed.querySelector(`[data-inbox-thread-turn="${chosen}"]`))
+          );
           sampled.placed = {
-            chosen: edges(drawn(placed.querySelector(`[data-inbox-thread-turn="${chosen}"]`))),
+            chosen: chosenBox,
             column: column.height,
             mark: edges(
               [...document.querySelectorAll(`[data-id="${CSS.escape(mark)}"]`)].flatMap(drawn)
             ),
           };
-          Reflect.set(window, "__readingReference", { host, turn: anchor.turn });
+          // A frame that shows the thread wholly above the column is a first placed frame too:
+          // the turn there is none, and the chosen turn is the place every later move is from.
+          sampled.first =
+            anchor === null
+              ? { top: Math.round((chosenBox?.top ?? Number.NaN) * 10) / 10, turn: -1 }
+              : { top: Math.round(anchor.top * 10) / 10, turn: turns.indexOf(anchor.turn) };
+          Reflect.set(window, "__readingReference", { host, turn: anchor?.turn ?? chosen });
         }
       }
       if (!stopped) requestAnimationFrame(read);
@@ -1364,14 +1370,29 @@ async function reopenScenario(page: Page, info: TestInfo): Promise<ReopenScenari
   };
 }
 
+/** The reply box drawn for thread A after the sampled reopen: whether one is drawn, its words,
+ *  whether it holds the focus, its caret and selection (start, end, direction), and whether the
+ *  box the reader typed the draft into before the reopen is still on the page. */
+interface ComposerState {
+  readonly caret: readonly (number | string | null)[];
+  readonly drawn: boolean;
+  readonly focused: boolean;
+  readonly savedConnected: boolean;
+  readonly value: string;
+}
+
 /** What the base build shows in the R4 row's sampled reopen, with the run it was recorded in: as
  *  evidence of the base's own placement, the turn at the column's top in thread A's first placed
- *  frame and where it stands (`ReadingPlace`) and the read marks the page sent after A's first
- *  open, each by the reply it reads through; and each of A's tables by its sideways offset once
- *  the reopen settled, which the candidate's must equal. */
+ *  frame and where it stands (`ReadingPlace`), the read marks the page sent after A's first
+ *  open, each by the reply it reads through, and the longest unbroken time A's newest message
+ *  stood three quarters in the column until then; and, which the candidate's must equal, each of
+ *  A's tables by its sideways offset once the reopen settled and the reply box drawn for A after
+ *  it (its focus, its caret and whether the box typed into is still on the page). */
 interface BaseReopen extends ReopenScenario {
   readonly first: { readonly turn: number; readonly top: number };
   readonly marks: readonly number[];
+  readonly firstOpenExposure: number;
+  readonly composer: ComposerState;
   readonly tables: readonly number[];
 }
 
@@ -1394,7 +1415,7 @@ async function readBaseReopens(): Promise<BaseReopen[]> {
 }
 
 // SLOW(>=2s): two anchored threads of one spec; A is opened with its document held, drawn, read, edited live, sent to and reopened three times.
-test("R4: a reopen in one document keeps the composer's draft, focus, caret and selection, the selected row, the reading position, the fold, the pending and the refused send, the read marks and the delivery target, and every timed element is its owner's", async ({
+test("R4: a reopen in one document keeps the composer's draft, with its focus, caret and selection as the base keeps them, the selected row, the reading position, the fold, the pending and the refused send, the read marks and the delivery target, and every timed element is its owner's", async ({
   page,
 }, info) => {
   // The base run takes the same steps up to the sampled reopen, records what that reopen shows
@@ -1488,6 +1509,37 @@ test("R4: a reopen in one document keeps the composer's draft, focus, caret and 
     await documentRead.promise;
     return route.fallback();
   });
+  // From the page's first script on, the longest unbroken time A's newest message stands three
+  // quarters in the column, by frames, early stage included: the read mark's dwell counts from
+  // the first frame of such a time.
+  await page.addInitScript(
+    ({ newest, thread }) => {
+      const exposure: { longest: number; since: number | null } = { longest: 0, since: null };
+      Reflect.set(window, "__newestExposure", exposure);
+      const read = () => {
+        const column = document
+          .querySelector("[data-inbox-pane-scroller]")
+          ?.getBoundingClientRect();
+        const turn = document
+          .querySelector(`${thread} [data-inbox-thread-turn="${newest}"]`)
+          ?.getBoundingClientRect();
+        const now = performance.now();
+        const shown =
+          column === undefined || turn === undefined || turn.height <= 0
+            ? 0
+            : (Math.min(turn.bottom, column.bottom) - Math.max(turn.top, column.top)) / turn.height;
+        if (shown >= 0.75) {
+          exposure.since ??= now;
+          exposure.longest = Math.max(exposure.longest, now - exposure.since);
+        } else {
+          exposure.since = null;
+        }
+        requestAnimationFrame(read);
+      };
+      requestAnimationFrame(read);
+    },
+    { newest: replies[replies.length - 1].id, thread: `[data-inbox-thread="${root.id}"]` }
+  );
   await page.goto("/?assignee=everyone");
   const pane = inboxPane(page);
   const threadA = `[data-inbox-thread="${root.id}"]`;
@@ -1607,11 +1659,16 @@ test("R4: a reopen in one document keeps the composer's draft, focus, caret and 
     }),
     { intervals: [2 * DWELL_MS], timeout: 15_000 }
   );
+  // The longest exposure is a running maximum the page has kept since its first script, so one
+  // read after the settled frame already holds the answer of every frame before it.
+  const firstOpenExposure = await page.evaluate(
+    () => (Reflect.get(window, "__newestExposure") as { longest: number }).longest
+  );
   if (candidate) {
     expect(
       firstRead.marks,
-      `the read marks after A's first open, by the base's rule on what the page shows, where the newest message ${firstRead.newest ? "stands" : "does not stand"} three quarters in view`
-    ).toEqual(firstRead.newest ? [newestShownAt] : []);
+      `the read marks after A's first open, by the base's rule on what the page showed: the newest message stood three quarters in view for ${Math.round(firstOpenExposure)} ms unbroken at the longest, against a dwell of ${DWELL_MS} ms`
+    ).toEqual(firstOpenExposure >= DWELL_MS ? [newestShownAt] : []);
   }
   const markedReply = (mark: string) => {
     const at = replies.findIndex((reply) => reply.created_at === mark);
@@ -1912,8 +1969,30 @@ test("R4: a reopen in one document keeps the composer's draft, focus, caret and 
   const tables = await placedA
     .locator("table")
     .evaluateAll((all) => all.map((table) => table.scrollLeft));
+  // The reply box drawn for A after the reopen, and whether the box the draft was typed into
+  // before it is still that element on the page.
+  const composer: ComposerState = await field.evaluateAll((boxes) => {
+    const area = boxes[0] as HTMLTextAreaElement | undefined;
+    const savedConnected = (Reflect.get(window, "__composer") as HTMLTextAreaElement).isConnected;
+    return area === undefined
+      ? { caret: [], drawn: false, focused: false, savedConnected, value: "" }
+      : {
+          caret: [area.selectionStart, area.selectionEnd, area.selectionDirection],
+          drawn: true,
+          focused: document.activeElement === area,
+          savedConnected,
+          value: area.value,
+        };
+  });
   if (!candidate) {
-    const recorded: BaseReopen = { ...scenario, first, marks: marksAfterFirstOpen, tables };
+    const recorded: BaseReopen = {
+      ...scenario,
+      composer,
+      first,
+      firstOpenExposure,
+      marks: marksAfterFirstOpen,
+      tables,
+    };
     const path = info.outputPath(BASE_REOPEN_FILE);
     await writeFile(path, JSON.stringify(recorded, null, 2));
     await info.attach(BASE_REOPEN_FILE, { contentType: "application/json", path });
@@ -1960,11 +2039,11 @@ test("R4: a reopen in one document keeps the composer's draft, focus, caret and 
   const markInView = mark.top >= -1 && mark.bottom <= height + 1;
   expect(
     {
-      mark: bothFit ? markInView : markInView || Math.abs(chosen.top) <= 1,
+      placement: bothFit ? markInView : Math.abs(chosen.top) <= 1,
       start: chosen.top >= -1 && chosen.top < height,
     },
-    `A's first placed frame after the reopen: turn ${firstUnread} (the base's unread-selection rule for a thread read through reply ${readThrough}: its first unread reply, else its first turn) with its start inside the column, and the comment's mark in view where the two fit in one column (${bothFit ? "they do" : "they do not"}), else that turn at the column's top or the mark in view; the turn at ${JSON.stringify(chosen)}, the mark at ${JSON.stringify(mark)}, the column ${height} px tall`
-  ).toEqual({ mark: true, start: true });
+    `A's first placed frame after the reopen: turn ${firstUnread} (the base's unread-selection rule for a thread read through reply ${readThrough}: its first unread reply, else its first turn) with its start inside the column, and the comment's mark in view where the two fit in one column (${bothFit ? "they do" : "they do not"}), else that turn keeping its place at the column's top; the turn at ${JSON.stringify(chosen)}, the mark at ${JSON.stringify(mark)}, the column ${height} px tall`
+  ).toEqual({ placement: true, start: true });
   expect(
     place.moves.filter((move) => move > 1),
     "frames in which the content-relative reading position moved by more than a pixel"
@@ -1973,18 +2052,26 @@ test("R4: a reopen in one document keeps the composer's draft, focus, caret and 
     place.calls.filter((call) => Math.abs(call.to - first.top) > 1),
     "scroll calls after A's first placed frame that moved its turn away from where that frame showed it"
   ).toEqual([]);
+  // Across a reopen the reply box is judged by the base's: it holds the draft again, and its focus,
+  // its caret and whether the box typed into is still the element on the page are the base's.
+  const baseComposer = (base as Partial<BaseReopen>).composer;
+  if (baseComposer === undefined) {
+    throw new Error("cannot decide: the base record holds no composer after the reopen");
+  }
   expect(
-    await page.evaluate(() => {
-      const box = Reflect.get(window, "__composer") as HTMLTextAreaElement;
-      return {
-        caret: [box.selectionStart, box.selectionEnd, box.selectionDirection],
-        connected: box.isConnected,
-        focused: document.activeElement === box,
-        value: box.value,
-      };
-    }),
-    "the composer after the reopen: the same element, its draft, focus, caret and selection"
-  ).toEqual({ caret: [2, 6, "backward"], connected: true, focused: true, value: REOPEN_DRAFT });
+    {
+      caret: composer.caret,
+      focused: composer.focused,
+      savedConnected: composer.savedConnected,
+      value: composer.value,
+    },
+    "the reply box drawn for A after the reopen: its draft, and its focus, caret and whether the box typed into is still on the page, against the base's"
+  ).toEqual({
+    caret: baseComposer.caret,
+    focused: baseComposer.focused,
+    savedConnected: baseComposer.savedConnected,
+    value: REOPEN_DRAFT,
+  });
   await expect(fold, "the folded reply group after the reopen").toBeVisible();
   expect(await codeBlock(), "reply six's code block after the reopen: wrapped and whole").toEqual({
     fits: true,
