@@ -134,7 +134,7 @@ func (c Claim) LastRefusal() string {
 // A turn that ran no prompt of the daemon's — a phase reminder the plugin sent (pi.sendMessage),
 // an Envoy message, a background job's result — is held to dispatch://INFRA-4508's R1 as a
 // prompt's turn is. A refusal whose status cannot clear (classifyProviderError) fails the claim at
-// once with CauseProviderError, so the workflow holds the issue for its architect, and the
+// once with CauseProviderError; the workflow decides how to handle that failure, and the
 // plugin's reminders end: the daemon answers their owed check that a failed claim owes nothing
 // (api's claimOwed), which drops every reminder. A refusal that can clear, one the producer
 // classed as OpenAI's cyber-policy refusal (RequestTurnOutcome.Code) whatever its status among
@@ -230,7 +230,7 @@ func (m *Machine) refusedTurnAfter(sequence uint64) bool {
 // retry_or_escalate, the next start of its role, an operator's retry that asks for nothing —
 // resumes the recorded session with fresh budgets, but for the two cases at the end, whatever the
 // claim's run of refused turns (dispatch://INFRA-4508's R5). That run is no sign that the session
-// is bad: a refusal that cannot clear fails the claim on the turn it ends, and holds the issue, so
+// is bad: a refusal that cannot clear fails the claim on the turn it ends, so
 // a run is mostly refusals that can clear or carry no status, such as a team limit's 429, which
 // refuses every session of the team alike. A claim failed on a refusal that cannot clear resumes
 // too; if its session is refused again, it fails again at once. A claim a daemon before this one
