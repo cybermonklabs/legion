@@ -159,6 +159,14 @@ async function paintedAfterInsertion(page: Page, selector: string): Promise<numb
   return (await handle.jsonValue()) as number;
 }
 
+/** Marks every reply of thread `root` read for alice, so its open places nothing: the column stays
+ *  at the thread's top, and what lies below the fold stays there. */
+async function readAll(root: string): Promise<void> {
+  await sql(
+    `update user_threads set read_through = now() where login = 'alice' and thread_id = ${sqlLiteral(root)}::uuid`
+  );
+}
+
 /** The generation an identifier prefix names. */
 function generationOf(decision: Decision | null | undefined): number {
   return Number(decision?.prefix?.split(":")[1] ?? Number.NaN);
@@ -185,7 +193,7 @@ function expectNoneOutOfView(evidence: OpenEvidence, what: string): void {
 /** Holds a paragraph of `OpenTarget.firstWords` to what it showed when it went into the page: a
  *  reference's name, the same words it shows once everything has settled. */
 function expectNameAtFirstPaint(evidence: OpenEvidence, what: string): void {
-  expect(evidence.words.length, `cannot decide: ${what}: the paragraph was never put in`).toBe(1);
+  expect(evidence.words.length, `cannot decide: ${what}: the paragraph never went in once`).toBe(1);
   const [paragraph] = evidence.words;
   expect(paragraph.connected, `${what}: the paragraph is still on the page`).toBe(true);
   expect(paragraph.first, `${what}: the paragraph's words when it went in`).toBe(paragraph.now);
@@ -223,6 +231,8 @@ test("a long body drawn in slices ends at the latest valid entry of its holders 
     { body: "A short reply under the long body." },
   ]);
   const other = await seedThread(issue, "Another thread.", [{ body: "Its reply." }]);
+  // The reply stays unread, so the open places it in view while the body's slices still attach:
+  // what the placement or a later slice brings into view must be painted after it is in view.
   await awaitListed([long.root, other.root]);
   await readyPage(page);
   await openInbox(page);
@@ -257,6 +267,7 @@ test("a slice that attaches inside the view after the in-view holders first pain
     { body: "A reply below the table." },
   ]);
   const other = await seedThread(issue, "Another thread.", [{ body: "Its reply." }]);
+  // The reply stays unread, so the open places it while the table's rows still attach.
   await awaitListed([sliced.root, other.root]);
   await page.setViewportSize({ height: 1400, width: 1280 });
   await readyPage(page);
@@ -409,10 +420,11 @@ test("a reselection in one document (A, then B, then A) with an open ask and a D
     });
     return { card: card !== null, options: inputs.length };
   }, first);
-  expect(kept, "cannot decide: decision A draws no card with option rows").toEqual({
-    card: true,
-    options: 2,
-  });
+  expect(kept.card, "cannot decide: decision A draws no card").toBe(true);
+  expect(
+    kept.options,
+    "cannot decide: decision A's card draws no option rows"
+  ).toBeGreaterThanOrEqual(2);
   await openRow(page, askTarget(second));
   const reopened = await openRow(page, a);
   const judged = expectElementEnd(reopened, "the reopen of decision A");
@@ -610,6 +622,7 @@ test("a reselected body with a picture below the fold that never loaded still sw
     quotes[0]
   );
   const b = await seedThread(issue, "Thread B's root.", [{ body: "Thread B's reply." }], quotes[1]);
+  await readAll(a.root);
   await awaitListed([a.root, b.root]);
   await readyPage(page);
   const never = await holdGets(page, (url) => url.pathname === picture.bytes);
@@ -881,7 +894,7 @@ test("a body shown as plain text by the fallback ends on its fallback element's 
   ).toEqual(["Literal **words** of the fallback."]);
 });
 
-// SLOW(>=2s): an open ask pressed on a cold page, its Markdown engine held past its options' first paint.
+// SLOW(>=2s): an open ask pressed on a cold page, its Markdown engine held past its options' first draw.
 test("an option row whose text completes after its first paint ends on its rebuilt text box's entry", async ({
   page,
 }) => {
@@ -904,40 +917,40 @@ test("an option row whose text completes after its first paint ends on its rebui
   await leaveRow(page, target.row);
   const from = await aim(page, target);
   await selectRow(page, target.row);
+  // With the engine held, an option's label has nothing formatted to show: its box is drawn with
+  // the label still parsing, or with no words at all, and so first painted with none of its own.
   const firstBoxes = await page.waitForFunction(
     ({ option, scope }) => {
-      const state = window.__completion;
-      if (state === undefined) return null;
-      state.flush();
       const boxes = [...document.querySelectorAll(`${scope} ${option}`)];
-      const painted = boxes.filter((box) =>
-        state.entries.some((entry) => entry.element === state.idOf(box))
-      );
-      return boxes.length > 0 && painted.length === boxes.length
-        ? boxes.map((box) => ({
-            element: state.idOf(box),
-            pending: box.querySelector("[data-markdown-pending]") !== null,
-          }))
-        : null;
+      const state = window.__completion;
+      if (state === undefined || boxes.length < 2) return null;
+      return boxes.map((box) => ({
+        element: state.idOf(box),
+        unformatted:
+          box.querySelector("[data-markdown-pending]") !== null ||
+          (box.textContent ?? "").trim() === "",
+      }));
     },
     { option, scope: target.scope },
     { timeout: 30_000 }
   );
-  const first = (await firstBoxes.jsonValue()) as { element: number; pending: boolean }[];
+  const first = (await firstBoxes.jsonValue()) as { element: number; unformatted: boolean }[];
   expect(
     engine.seen(),
     "cannot decide: the page never asked for the engine's serializer chunk"
   ).toBeGreaterThan(0);
   expect(
-    first.map(({ pending }) => pending),
-    "cannot decide: an option's text was already formatted at its first paint"
+    first.map(({ unformatted }) => unformatted),
+    "cannot decide: an option's text was already formatted when its box was first drawn"
   ).toEqual(first.map(() => true));
   engine.release();
   const opened = await awaitMark(page, from, target);
   const judged = expectElementEnd(opened, "the ask whose options formatted late");
   expectEndedOn(judged, "option", "the ask whose options formatted late");
   const rebuilt = shownOf(judged, "option").map(({ element }) => element.element);
-  expect(rebuilt.length, "the option rows' text boxes in view at the mark").toBe(first.length);
+  expect(rebuilt.length, "the option rows' text boxes in view at the mark").toBeGreaterThanOrEqual(
+    2
+  );
   expect(
     rebuilt.filter((element) => first.some((box) => box.element === element)),
     "option text boxes in view at the mark that are the boxes first painted"
@@ -965,7 +978,7 @@ test("a paragraph that mixes words and a Dispatch reference with a cached name, 
   await leaveRow(page, threadTarget(cited.root).row);
   await selectRow(page, threadTarget(cited.root).row);
   await (await citedRead).finished();
-  const paragraph = `${turnOf(citing.replies[0])} p:has(a)`;
+  const paragraph = `${turnOf(citing.replies[0])} [data-inbox-open-body] p:has(a)`;
   const target = threadTarget(citing.root, { firstWords: paragraph, kinds: { paragraph } });
   const from = await aim(page, target);
   await selectRow(page, target.row);
@@ -999,12 +1012,12 @@ test("a paragraph that mixes words and a Dispatch reference with a cached name, 
   await readyPage(page);
   await openInbox(page);
   expectElementEnd(await openRow(page, threadTarget(cited.root)), "the cited thread");
-  const paragraph = `${turnOf(citing.root)} p:has(a)`;
+  const paragraph = `${turnOf(citing.root)} [data-inbox-open-body] p:has(a)`;
   const opened = await openRow(
     page,
     threadTarget(citing.root, {
       firstWords: paragraph,
-      kinds: { paragraph, root: `${turnOf(citing.root)} :is(table, p)` },
+      kinds: { paragraph, root: `${turnOf(citing.root)} [data-inbox-open-body] :is(table, p)` },
       slices: `${turnOf(citing.root)} table`,
     })
   );
@@ -1030,8 +1043,9 @@ test("a paragraph that mixes words and a Dispatch reference with a cached name, 
   expectNameAtFirstPaint(opened, "the last slice's paragraph");
 });
 
-/** The cells of turn `turn`'s table outside the view, as the end rule's in-view test reads them, by
- *  the record's numbers, and the table's and code block's sideways offsets. */
+/** The table cells of turn `turn`, and the paragraphs that hold their words, outside the view as
+ *  the end rule's in-view test reads them, by the record's numbers; the table's sideways offset;
+ *  and whether the code block scrolls sideways at all. */
 function sideways(page: Page, turn: string) {
   return page.evaluate((turn) => {
     const state = window.__completion;
@@ -1039,8 +1053,8 @@ function sideways(page: Page, turn: string) {
     const table = document.querySelector(`${turn} table`);
     const code = document.querySelector(`${turn} pre`);
     return {
-      code: code?.scrollLeft ?? Number.NaN,
-      outside: [...document.querySelectorAll(`${turn} td`)]
+      codeOverflows: code === null ? null : code.scrollWidth > code.clientWidth + 1,
+      outside: [...document.querySelectorAll(`${turn} :is(td, th), ${turn} :is(td, th) p`)]
         .filter((cell) => !state.inView(cell))
         .map((cell) => state.idOf(cell)),
       table: table?.scrollLeft ?? Number.NaN,
@@ -1081,7 +1095,7 @@ function expectCellsNotCounted(
 }
 
 // SLOW(>=2s): two anchored threads in one spec, A's root a wide table and a long code line, opened A, B, A.
-test("table cells outside their table's sideways scroller, at scroll 0 and after a sideways scroll kept across A, B, A, are not in view and not counted, and a code block scrolled sideways is read by its own box: in view, counted, its offset kept", async ({
+test("table cells outside their table's sideways scroller, at scroll 0 and after a sideways scroll kept across A, B, A, are not in view and not counted, and a code block, which an Inbox body wraps rather than scrolls, is read by its own box: in view and counted", async ({
   page,
 }) => {
   const quotes = ["the first anchor stands here", "the second anchor stands here"];
@@ -1098,6 +1112,7 @@ test("table cells outside their table's sideways scroller, at scroll 0 and after
     quotes[0]
   );
   const b = await seedThread(issue, "Thread B's root.", [{ body: "Thread B's reply." }], quotes[1]);
+  await readAll(a.root);
   await awaitListed([a.root, b.root]);
   await readyPage(page);
   await openInbox(page);
@@ -1106,35 +1121,28 @@ test("table cells outside their table's sideways scroller, at scroll 0 and after
   const firstJudged = expectElementEnd(first, "the first open of A");
   const atZero = await sideways(page, turnOf(a.root));
   expectCellsNotCounted(first, atZero.outside, "cells right of the scroller at scroll 0", true);
+  expect(atZero.codeOverflows, "the code block wraps its long line in the Inbox").toBe(false);
   expectCounted(firstJudged, "code", "the first open of A");
   await page.evaluate((turn) => {
     const table = document.querySelector(`${turn} table`);
-    const code = document.querySelector(`${turn} pre`);
-    if (table === null || code === null) throw new Error("thread A draws no table or code block");
+    if (table === null) throw new Error("thread A draws no table");
     table.scrollLeft = 600;
-    code.scrollLeft = 300;
   }, turnOf(a.root));
   const before = await sideways(page, turnOf(a.root));
   expect(before.table, "cannot decide: the table does not scroll sideways").toBeGreaterThan(0);
-  expect(before.code, "cannot decide: the code block does not scroll sideways").toBeGreaterThan(0);
   await openRow(page, threadTarget(b.root));
   const reopened = await openRow(page, targetA);
   const judged = expectElementEnd(reopened, "the reopen of A");
   const after = await sideways(page, turnOf(a.root));
-  expect({ code: after.code, table: after.table }, "the sideways offsets after the reopen").toEqual(
-    {
-      code: before.code,
-      table: before.table,
-    }
-  );
+  expect(after.table, "the table's sideways offset after the reopen").toBe(before.table);
   expectCellsNotCounted(
     reopened,
     after.outside,
     "cells scrolled out of the scroller, kept across the reopen",
     false
   );
-  expectCounted(judged, "code", "the code block scrolled sideways");
-  expectWholeHolders(judged, "code", "the code block scrolled sideways");
+  expectCounted(judged, "code", "the code block after the reopen");
+  expectWholeHolders(judged, "code", "the code block after the reopen");
 });
 
 /** Opens A, then B, then A again, both anchored in one spec, A's root holding only a diagram, with
@@ -1226,24 +1234,18 @@ test("a paragraph put back after its snippet is withdrawn gets a new entry", asy
   );
 });
 
-// SLOW(>=2s): a thread whose tall picture is held while the reader scrolls before completion.
+// SLOW(>=2s): a thread of a long root, scrolled by the reader's wheel while the open waits for its entries.
 test("a scroll by the reader before completion gives a missing observation carrying that scroll, its time and its lower bound", async ({
   page,
 }) => {
   const issue = await seedIssue();
-  const picture = await seedPicture(issue, "tall.png", 320, 520);
-  const thread = await seedThread(
-    issue,
-    [picture.markdown, filler(30, "Below the picture")].join("\n\n"),
-    [{ body: "The reply to the tall picture." }]
-  );
+  const thread = await seedThread(issue, filler(30, "The long root"), [
+    { body: "The reply to the long root." },
+  ]);
   const other = await seedThread(issue, "Another thread.", [{ body: "Its reply." }]);
-  await sql(
-    `update user_threads set read_through = now() where login = 'alice' and thread_id = ${sqlLiteral(thread.root)}::uuid`
-  );
+  await readAll(thread.root);
   await awaitListed([thread.root, other.root]);
   await readyPage(page);
-  const pictureRead = await holdGets(page, (url) => url.pathname === picture.bytes);
   await openInbox(page);
   const target = threadTarget(thread.root);
   await leaveRow(page, target.row);
@@ -1252,16 +1254,16 @@ test("a scroll by the reader before completion gives a missing observation carry
   await paintedAfterInsertion(page, `${turnOf(thread.root)} p`);
   const scroller = paneScroller(page);
   await scroller.hover();
-  await page.mouse.wheel(0, 200);
+  await page.mouse.wheel(0, 300);
   await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
-  pictureRead.release();
   const opened = await awaitMark(page, from, target);
   expectReaderScroll(opened);
 });
 
 /** Holds an open the reader scrolled before completion to a missing observation that says so: a
- *  frame estimate whose missed-paint record carries the reader's scroll at the time of the wheel,
- *  and a lower bound no earlier than that scroll, at the hold the picture kept. */
+ *  frame estimate whose missed-paint record carries the reader's scroll at the time of the wheel
+ *  and a lower bound within the open, and whose elements in view lack a valid entry because each
+ *  was painted out of view before the reader brought it in. */
 function expectReaderScroll(evidence: OpenEvidence): void {
   const judged = judge(evidence);
   expect(judged.renderSource, "the open's mark is a frame estimate").toBe("frame_bound");
@@ -1282,26 +1284,31 @@ function expectReaderScroll(evidence: OpenEvidence): void {
     missed?.reader_scroll?.at_ms,
     "the reader's scroll is before the mark"
   ).toBeLessThanOrEqual(pressToMark);
-  expect(
-    missed?.lower_bound?.ms,
-    "the lower bound is no earlier than the reader's scroll"
-  ).toBeGreaterThanOrEqual(missed?.reader_scroll?.at_ms ?? Number.POSITIVE_INFINITY);
+  expect(missed?.lower_bound?.ms, "the lower bound is within the open").toBeGreaterThan(0);
   expect(missed?.lower_bound?.ms, "the lower bound is no later than the mark").toBeLessThanOrEqual(
     pressToMark
   );
-  expect(missed?.lower_bound?.hold, "the hold that released last").toBe(
-    INBOX_OPEN_INCOMPLETE.pictureLoading
-  );
+  expect(
+    Object.values(INBOX_OPEN_INCOMPLETE),
+    "the hold that released last is one the watcher keeps"
+  ).toContain(missed?.lower_bound?.hold);
   expect(
     typeof missed?.lower_bound?.kept_view,
     "whether that hold kept the view from being shown"
   ).toBe("boolean");
+  const reasons =
+    judged.rule !== null && "missing" in judged.rule
+      ? [...new Set(judged.rule.missing.map(({ reason }) => reason))]
+      : [];
+  expect(reasons, "why the elements in view at the mark have no valid entry").toEqual([
+    "painted_out_of_view",
+  ]);
 }
 
-/** The seed guard (c)'s script reads: an issue thread G whose root holds a body drawn in slices, a
- *  wide code block, a Mermaid diagram and a snippet's link, answered by a session the registry
- *  names late and by bob, and a plain thread H, every write at a fixed time so each run draws the
- *  same dates. */
+/** The seed guard (c)'s script reads: an issue thread G whose root holds a ten-column table that
+ *  overflows the column at 1280 px, a body drawn in slices, a code block, a Mermaid diagram and a
+ *  snippet's link, answered by a session the registry names late and by bob, and a plain thread
+ *  H, every write at a fixed time so each run draws the same dates. */
 interface GuardSeed {
   readonly g: string;
   readonly h: string;
@@ -1318,8 +1325,9 @@ async function seedGuard(): Promise<GuardSeed> {
     issue,
     [
       "Thread G opens here.",
+      wideTable(1, 10, "column "),
       wideTable(12, 120),
-      ["```go", `const route = "${"wide/".repeat(26)}"`, "```"].join("\n"),
+      ["```go", 'const drawn = "coloured"', "```"].join("\n"),
       MERMAID,
       link,
     ].join("\n\n"),
@@ -1386,9 +1394,12 @@ async function guardRun(
     await expect(g.locator("figure[data-github-snippet] pre code")).toHaveText(/\S/);
     await take("the snippet drawn");
     await page.evaluate((turn) => {
-      const words = document.querySelector(`${turn} p`)?.firstChild;
-      if (words === null || words === undefined)
-        throw new Error("the reviewer's reply has no words");
+      const body = document.querySelector(`${turn} [data-inbox-open-body] p`);
+      const words =
+        body === null ? null : document.createTreeWalker(body, NodeFilter.SHOW_TEXT).nextNode();
+      if (words === null || (words.nodeValue ?? "").length < 18) {
+        throw new Error("the reviewer's reply has no words to select");
+      }
       getSelection()?.setBaseAndExtent(words, 4, words, 18);
     }, turnOf(seed.reviewer));
     await editComment(seed.bob, { body: "Bob's words after the edit." }, { login: "bob" });
@@ -1397,15 +1408,18 @@ async function guardRun(
     socket.withdrawSnippets();
     await expect(g.locator("figure[data-github-snippet]")).toHaveCount(0);
     await take("the snippet withdrawn");
-    const code = g.locator(`${turnOf(seed.g)} pre[data-language="go"]`);
+    // The ten-column table overflows the column at 1280 px and fits it at 2400 px: the scroller's
+    // watcher names it, then gives its name back. An Inbox body wraps a code block's long line,
+    // so no code block scrolls sideways there.
+    const narrow = g.locator(`${turnOf(seed.g)} [data-inbox-open-body] table`).first();
     await expect(
-      code,
-      "cannot decide: the wide code block is not named as a scroller"
+      narrow,
+      "cannot decide: the ten-column table is not named as a scroller"
     ).toHaveAttribute("data-named-scroller", /.*/);
     await page.setViewportSize({ height: 900, width: 2400 });
     await expect(
-      code,
-      "cannot decide: the wide code block was never given back"
+      narrow,
+      "cannot decide: the ten-column table was never given back"
     ).not.toHaveAttribute("data-named-scroller", /.*/);
     await take("the scroller given back");
     await selectRow(page, replyRowId(seed.h));

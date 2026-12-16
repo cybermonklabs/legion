@@ -4,6 +4,7 @@
  *  with the open's result read in the call that makes its mark; the judge that reads that record
  *  with the application's own end rule (`web/src/lib/inbox-open-end.ts`); and the seeds, holds and
  *  samplers its rows share. */
+import { writeFile } from "node:fs/promises";
 import { deflateSync } from "node:zlib";
 import type { Page, WebSocketRoute } from "@playwright/test";
 
@@ -31,7 +32,7 @@ import { inboxList, selectedRow, selectRow } from "./inbox-pane";
 import { asSession, OTHER_SESSION, replyRowId, THREAD_SESSION } from "./inbox-threads";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { settledState } from "./settled";
-import { expect } from "./test";
+import { expect, test } from "./test";
 
 /** How far apart the mark's end and the end rule's may be. Both are `renderTime`s of one entry;
  *  the mark takes its press from the event's own time, and the record reads the same event. */
@@ -50,6 +51,28 @@ export interface Rect {
   readonly height: number;
 }
 
+/** Where an element painted with no area stood when its entry arrived (`SeenEntry.clip`). */
+export interface Clip {
+  readonly element: Rect;
+  readonly scroller: (Rect & { readonly top: number }) | null;
+  readonly window: { readonly width: number; readonly height: number };
+  /** The first box around the element whose scrollport it stood wholly outside, and that box's
+   *  own scroll; null where none did. */
+  readonly by: {
+    readonly name: string;
+    readonly box: Rect;
+    readonly scrollLeft: number;
+    readonly scrollTop: number;
+  } | null;
+}
+
+/** A scroll of the pane's scroller: when, to where, and how tall its scrollport stood. */
+export interface Scroll {
+  readonly at: number;
+  readonly top: number;
+  readonly height: number;
+}
+
 /** One Element Timing entry as the page's own observer received it. */
 export interface SeenEntry {
   readonly identifier: string;
@@ -60,6 +83,9 @@ export interface SeenEntry {
   readonly renderTime: number;
   readonly paintTime: number | null;
   readonly rect: Rect | null;
+  /** For an Inbox open's entry painted with no area, where its element stood when the entry
+   *  arrived: its box, the pane's scroller, and the first box around it that cut it off. */
+  readonly clip?: Clip;
   /** When the page received it. */
   readonly arrival: number;
 }
@@ -130,6 +156,7 @@ interface CompletionState {
   readonly entries: SeenEntry[];
   readonly marks: SeenMark[];
   readonly tagWrites: TagWrite[];
+  readonly scrolls: Scroll[];
   readonly words: Map<number, string>;
   readonly elements: Element[];
   idOf: (element: Element) => number;
@@ -174,6 +201,7 @@ export interface OpenEvidence {
   /** How many distinct moments put the tagged elements of `OpenTarget.slices` into the page. */
   readonly insertionMoments: number;
   readonly words: readonly Words[];
+  readonly scrolls: readonly Scroll[];
 }
 
 /** Where the record stood when a row aimed it at an open. */
@@ -251,9 +279,67 @@ export async function instrument(page: Page): Promise<void> {
         marks: [],
         tagWrites: [],
         target: null,
+        scrolls: [],
         words: new Map(),
       };
       window.__completion = state;
+      addEventListener(
+        "scroll",
+        (event) => {
+          const scroller = event.target;
+          if (!(scroller instanceof Element) || !scroller.matches("[data-inbox-pane-scroller]")) {
+            return;
+          }
+          state.scrolls.push({
+            at: performance.now(),
+            height: scroller.clientHeight,
+            top: scroller.scrollTop,
+          });
+        },
+        { capture: true, passive: true }
+      );
+      const boxOf = (element: Element) => {
+        const rect = element.getBoundingClientRect();
+        return { height: rect.height, width: rect.width, x: rect.x, y: rect.y };
+      };
+      const clipOf = (element: Element): Clip => {
+        const rect = element.getBoundingClientRect();
+        const scroller = document.querySelector("[data-inbox-pane-scroller]");
+        let by: Clip["by"] = null;
+        for (
+          let box = element.parentElement;
+          box !== null && by === null;
+          box = box.parentElement
+        ) {
+          const style = getComputedStyle(box);
+          if (style.overflowX === "visible" && style.overflowY === "visible") continue;
+          const outer = box.getBoundingClientRect();
+          const left = outer.left + box.clientLeft;
+          const top = outer.top + box.clientTop;
+          if (
+            rect.right <= left ||
+            rect.left >= left + box.clientWidth ||
+            rect.bottom <= top ||
+            rect.top >= top + box.clientHeight
+          ) {
+            by = {
+              box: { height: box.clientHeight, width: box.clientWidth, x: left, y: top },
+              name: `${box.localName}.${[...box.classList].join(".")}`,
+              scrollLeft: box.scrollLeft,
+              scrollTop: box.scrollTop,
+            };
+          }
+        }
+        return {
+          by,
+          element: boxOf(element),
+          scroller:
+            scroller === null
+              ? null
+              : { ...boxOf(scroller), height: scroller.clientHeight, top: scroller.scrollTop },
+          window: { height: innerHeight, width: innerWidth },
+        };
+      };
       for (const type of ["pointerdown", "mousedown", "click", "keydown", "wheel"]) {
         addEventListener(
           type,
@@ -275,8 +361,13 @@ export async function instrument(page: Page): Promise<void> {
         for (const raw of list) {
           const entry = raw as ElementEntry;
           const rect = entry.intersectionRect;
+          const clipped =
+            entry.element !== null &&
+            entry.identifier.startsWith("inbox-open:") &&
+            (rect === null || rect.width <= 0 || rect.height <= 0);
           state.entries.push({
             arrival,
+            ...(clipped && entry.element !== null ? { clip: clipOf(entry.element) } : {}),
             element: entry.element === null ? null : idOf(entry.element),
             identifier: entry.identifier,
             paintTime: typeof entry.paintTime === "number" ? entry.paintTime : null,
@@ -437,7 +528,7 @@ export async function awaitMark(page: Page, from: Aim, target: OpenTarget): Prom
     .catch((error: unknown) => {
       if (!(error instanceof Error && error.name === "TimeoutError")) throw error;
     });
-  return page.evaluate(
+  const evidence: OpenEvidence = await page.evaluate(
     async ({ frames, from, target }) => {
       const framesDone = Promise.withResolvers<void>();
       let left = frames;
@@ -469,6 +560,7 @@ export async function awaitMark(page: Page, from: Aim, target: OpenTarget): Prom
         insertedAfterMark: after,
         insertionMoments: moments.size,
         mark,
+        scrolls: state.scrolls.filter((scroll) => scroll.at >= from.at),
         tagWrites: state.tagWrites.slice(from.tagWrites),
         target,
         words: [...state.words].map(([element, first]) => {
@@ -484,7 +576,17 @@ export async function awaitMark(page: Page, from: Aim, target: OpenTarget): Prom
     },
     { frames: FRAMES_AFTER_MARK, from, target }
   );
+  // Every open's record goes with the row, whatever its checks find, so a failure can be read
+  // element by element rather than from the mark's summary alone.
+  const info = test.info();
+  const path = info.outputPath(`open-${opens.next++}-${target.threadId}.json`);
+  await writeFile(path, JSON.stringify(evidence));
+  await info.attach(`open ${target.row}`, { contentType: "application/json", path });
+  return evidence;
 }
+
+/** How many opens this worker has recorded, which names each record's file uniquely. */
+const opens = { next: 1 };
 
 /** Moves the column's selection off `row` where it stands on it, by a press on another row, since
  *  a press on the row already selected opens nothing. */
@@ -595,7 +697,16 @@ export function judge(evidence: OpenEvidence): Judgement {
  *  at the rule's end. Answers the judgement for the row's own checks. */
 export function expectElementEnd(evidence: OpenEvidence, what: string): Judgement {
   const judged = judge(evidence);
-  const record = JSON.stringify({ endedOn: judged.endedOn, missed: judged.missedPaint });
+  const words = new Map(judged.shown.map((element) => [element.element, element.words]));
+  const missing =
+    judged.rule !== null && "missing" in judged.rule
+      ? judged.rule.missing.map(({ element, reason }) => `${reason}: ${words.get(element)}`)
+      : [];
+  const record = JSON.stringify({
+    missing,
+    overBound: evidence.mark?.context.over_bound_ms ?? null,
+    shown: judged.shown.length,
+  });
   expect(evidence.mark, `${what}: the open's mark`).not.toBeNull();
   expect(judged.renderSource, `${what}: what timed the mark (${record})`).toBe("element");
   expect(judged.rule, `${what}: the end rule over the page's record`).toHaveProperty("end");
@@ -730,7 +841,7 @@ function pngChunk(type: string, data: Buffer): Buffer {
 }
 
 /** A PNG of one colour, `width` by `height`: a picture Chromium paints at a size of its own. */
-export function solidPng(width: number, height: number): Uint8Array {
+export function solidPng(width: number, height: number): Uint8Array<ArrayBuffer> {
   const header = Buffer.alloc(13);
   header.writeUInt32BE(width, 0);
   header.writeUInt32BE(height, 4);
@@ -739,7 +850,7 @@ export function solidPng(width: number, height: number): Uint8Array {
   const row = Buffer.alloc(1 + width * 3);
   for (let x = 0; x < width; x += 1) row.set([40, 110, 200], 1 + x * 3);
   const pixels = Buffer.concat(Array.from({ length: height }, () => row));
-  return new Uint8Array(
+  return Uint8Array.from(
     Buffer.concat([
       Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
       pngChunk("IHDR", header),
@@ -1044,12 +1155,44 @@ export function checkpoint(page: Page, name: string): Promise<Checkpoint> {
   }, name);
 }
 
+/** React's `useId` tokens (`_r_1f_`, and the older `«r1f»` and `:r1f:`), whose counter follows the
+ *  order components mount in: a read that lands earlier in one run mounts a stand-in the other run
+ *  never mounts, and every later token shifts. */
+const USE_ID = /_r_[0-9a-z]+_|«r[0-9a-z]+»|:r[0-9a-z]+:/g;
+
+/** `point` with each `useId` token named by its order of first appearance in the checkpoint, the
+ *  DOM first, so two runs that mounted alike in a different order name the same tokens alike. An
+ *  identifier keeps its prefix, its generation and its thread as they are. */
+function withIdsInOrder(point: Checkpoint): Checkpoint {
+  const order = new Map<string, string>();
+  const rename = (text: string) =>
+    text.replace(USE_ID, (token) => {
+      let name = order.get(token);
+      if (name === undefined) {
+        name = `«id${order.size + 1}»`;
+        order.set(token, name);
+      }
+      return name;
+    });
+  return {
+    dom: rename(point.dom),
+    focus: rename(point.focus),
+    holders: point.holders.map(rename),
+    name: point.name,
+    records: point.records.map(rename).sort(),
+    scroll: point.scroll,
+    selection: rename(point.selection),
+  };
+}
+
 /** Where two runs of guard (c)'s script part: each checkpoint's part that differs, with the first
- *  place it differs. */
+ *  place it differs, once each run's `useId` tokens are named by their order of appearance. */
 export function checkpointDifferences(
-  first: readonly Checkpoint[],
-  second: readonly Checkpoint[]
+  firstRun: readonly Checkpoint[],
+  secondRun: readonly Checkpoint[]
 ): string[] {
+  const first = firstRun.map(withIdsInOrder);
+  const second = secondRun.map(withIdsInOrder);
   const parts = ["dom", "holders", "records", "selection", "focus", "scroll"] as const;
   const found: string[] = [];
   if (first.length !== second.length)

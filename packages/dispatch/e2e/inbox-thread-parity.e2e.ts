@@ -1146,42 +1146,73 @@ async function recordTimedElements(
     }, scope);
 }
 
-/** Samples, at every frame in which thread `thread` stands placed in the column, how far the turn
- *  the reader read at the frame before has moved in the column: the content-relative reading
- *  position's move. Answers the read that stops the sampling and gives every move. */
-async function sampleReadingPlace(page: Page, thread: string): Promise<() => Promise<number[]>> {
+/** The content-relative reading place of thread `thread` across a reopen, sampled from now: the
+ *  turn the reader reads now and where it stands in the column (`before`); how far that same turn
+ *  stands from there in the first frame that shows the thread placed again (`first`); and, at
+ *  every frame after that, how far the turn read at the frame before has moved (`moves`).
+ *  Answers the read that stops the sampling. */
+async function sampleReadingPlace(
+  page: Page,
+  thread: string
+): Promise<() => Promise<{ before: string; first: number | null; moves: number[] }>> {
   await page.evaluate((thread) => {
-    const moves: number[] = [];
+    const column = () =>
+      document.querySelector("[data-inbox-pane-scroller]")?.getBoundingClientRect();
+    const placedHost = () =>
+      document.querySelector(`[data-inbox-placed="${thread}"] [data-inbox-thread="${thread}"]`);
+    const turnRead = (host: Element, top: number) =>
+      [...host.querySelectorAll("[data-inbox-thread-turn]")].find(
+        (turn) => turn.getBoundingClientRect().bottom > top
+      );
+    const box = column();
+    const host = placedHost();
+    const read0 = box === undefined || host === null ? undefined : turnRead(host, box.top);
+    if (box === undefined || read0 === undefined) {
+      throw new Error("thread A stands placed with no turn in the column");
+    }
+    const before = {
+      top: read0.getBoundingClientRect().top - box.top,
+      turn: read0.getAttributeNode("data-inbox-thread-turn")?.value ?? "",
+    };
+    const sampled: { before: string; first: number | null; moves: number[] } = {
+      before: before.turn,
+      first: null,
+      moves: [],
+    };
+    let away = false;
     let stopped = false;
     let anchor: Element | null = null;
     let anchorTop = 0;
-    Reflect.set(window, "__readingMoves", moves);
+    Reflect.set(window, "__readingPlace", sampled);
     Reflect.set(window, "__stopReading", () => {
       stopped = true;
     });
     const read = () => {
-      const column = document.querySelector("[data-inbox-pane-scroller]")?.getBoundingClientRect();
-      const host = document.querySelector(
-        `[data-inbox-placed="${thread}"] [data-inbox-thread="${thread}"]`
-      );
-      const placed = host?.getBoundingClientRect();
+      const shown = column();
+      const placed = placedHost();
+      const rect = placed?.getBoundingClientRect();
       if (
-        column === undefined ||
-        host == null ||
-        placed === undefined ||
-        placed.bottom <= column.top ||
-        placed.top >= column.bottom
+        shown === undefined ||
+        placed == null ||
+        rect === undefined ||
+        rect.bottom <= shown.top ||
+        rect.top >= shown.bottom
       ) {
+        away = true;
         anchor = null;
       } else {
-        if (anchor?.isConnected === true) {
-          moves.push(Math.abs(anchor.getBoundingClientRect().top - column.top - anchorTop));
+        if (away && sampled.first === null) {
+          const same = placed.querySelector(`[data-inbox-thread-turn="${before.turn}"]`);
+          sampled.first =
+            same === null
+              ? Number.POSITIVE_INFINITY
+              : Math.abs(same.getBoundingClientRect().top - shown.top - before.top);
         }
-        anchor =
-          [...host.querySelectorAll("[data-inbox-thread-turn]")].find(
-            (turn) => turn.getBoundingClientRect().bottom > column.top
-          ) ?? host;
-        anchorTop = anchor.getBoundingClientRect().top - column.top;
+        if (anchor?.isConnected === true) {
+          sampled.moves.push(Math.abs(anchor.getBoundingClientRect().top - shown.top - anchorTop));
+        }
+        anchor = turnRead(placed, shown.top) ?? placed;
+        anchorTop = anchor.getBoundingClientRect().top - shown.top;
       }
       if (!stopped) requestAnimationFrame(read);
     };
@@ -1190,7 +1221,11 @@ async function sampleReadingPlace(page: Page, thread: string): Promise<() => Pro
   return () =>
     page.evaluate(() => {
       (Reflect.get(window, "__stopReading") as () => void)();
-      return Reflect.get(window, "__readingMoves") as number[];
+      return Reflect.get(window, "__readingPlace") as {
+        before: string;
+        first: number | null;
+        moves: number[];
+      };
     });
 }
 
@@ -1209,17 +1244,18 @@ test("R4: a reopen in one document keeps the composer's draft, focus, caret and 
     anchor: { artifact: "spec", quote: REOPEN_QUOTES[0] },
     body: REOPEN_ROOT,
   });
+  const codeLine = `const route = "${"wide/".repeat(40)}"; // the line runs past the column`;
   const bodies = [
     "Read reply 1.",
     "Read reply 2.",
     "Read reply 3.",
     "Read reply 4.",
     [
-      "Reply five holds a wide code block.",
+      "Reply five holds a ten-column table, wider than the column at 1280 px.",
       "",
-      "```go",
-      `const route = "${"wide/".repeat(40)}"`,
-      "```",
+      `| ${Array.from({ length: 10 }, (_, column) => `column ${column + 1}`).join(" | ")} |`,
+      `| ${Array.from({ length: 10 }, () => "---").join(" | ")} |`,
+      `| ${Array.from({ length: 10 }, (_, column) => `cell ${column + 1}`).join(" | ")} |`,
     ].join("\n"),
     [
       "Reply six draws a diagram and code.",
@@ -1230,7 +1266,7 @@ test("R4: a reopen in one document keeps the composer's draft, focus, caret and 
       "```",
       "",
       "```ts",
-      "const drawn = true;",
+      codeLine,
       "```",
     ].join("\n"),
     "Reply seven, which a live edit changes.",
@@ -1292,17 +1328,25 @@ test("R4: a reopen in one document keeps the composer's draft, focus, caret and 
 
   // A first open whose reader selects words of a body in the early stage, before placement.
   await expect(pane.locator(`[data-inbox-pane-early] ${threadA}`)).toContainText(REOPEN_ROOT);
-  const earlyWords = await page.evaluate(
-    ({ root, thread }) => {
-      const words = document.querySelector(
-        `[data-inbox-pane-early] ${thread} [data-inbox-thread-turn="${root}"] p`
-      )?.firstChild;
-      if (words == null) throw new Error("thread A's root shows no words in the early stage");
-      getSelection()?.setBaseAndExtent(words, 4, words, 26);
-      Reflect.set(window, "__heldWords", words);
-      return getSelection()?.toString() ?? "";
-    },
-    { root: root.id, thread: threadA }
+  const selectWords = (scope: string, from: number, to: number) =>
+    page.evaluate(
+      ({ from, scope, to }) => {
+        const body = document.querySelector(`${scope} [data-inbox-open-body] p`);
+        const words =
+          body === null ? null : document.createTreeWalker(body, NodeFilter.SHOW_TEXT).nextNode();
+        if (words === null || (words.nodeValue ?? "").length < to) {
+          throw new Error(`${scope} shows no words to select`);
+        }
+        getSelection()?.setBaseAndExtent(words, from, words, to);
+        Reflect.set(window, "__heldWords", words);
+        return getSelection()?.toString() ?? "";
+      },
+      { from, scope, to }
+    );
+  const earlyWords = await selectWords(
+    `[data-inbox-pane-early] ${threadA} [data-inbox-thread-turn="${root.id}"]`,
+    4,
+    26
   );
   const heldSelection = () =>
     page.evaluate(() => {
@@ -1324,50 +1368,82 @@ test("R4: a reopen in one document keeps the composer's draft, focus, caret and 
     text: earlyWords,
   });
 
-  // A real Mermaid and code draw, and the unread replies crossing their read-mark dwell.
+  // A real Mermaid and code draw, and the unread replies crossing their read-mark dwell: the base's
+  // rule marks read through the newest unread reply that stands three quarters in view for the
+  // dwell, so that is the one mark the page may send.
   await expect(placedA.locator(".dispatch-mermaid svg")).toHaveCount(1);
   await expect(placedA.locator("pre > code .proof-code-token").first()).toBeAttached();
+  // An Inbox body wraps a code block's long line: its box fits the column, it has nothing to
+  // scroll sideways, and it holds the whole line.
+  const codeBlock = () =>
+    placedA.locator(`[data-inbox-thread-turn="${replies[5].id}"] pre`).evaluate((pre) => {
+      const column = document.querySelector("[data-inbox-pane-scroller]");
+      return {
+        fits: column !== null && pre.getBoundingClientRect().width <= column.clientWidth,
+        overflow: pre.scrollWidth - pre.clientWidth,
+        words: (pre.textContent ?? "").trim(),
+      };
+    });
+  expect(await codeBlock(), "reply six's code block: wrapped and whole").toEqual({
+    fits: true,
+    overflow: 0,
+    words: codeLine,
+  });
+  const eligible = await page.evaluate(
+    ({ ids, thread }) => {
+      const column = document.querySelector("[data-inbox-pane-scroller]")?.getBoundingClientRect();
+      if (column === undefined) throw new Error("the column is not drawn");
+      return ids.filter((id) => {
+        const turn = document
+          .querySelector(`${thread} [data-inbox-thread-turn="${id}"]`)
+          ?.getBoundingClientRect();
+        if (turn === undefined || turn.height <= 0) return false;
+        const shown = Math.min(turn.bottom, column.bottom) - Math.max(turn.top, column.top);
+        return shown >= 0.75 * turn.height;
+      });
+    },
+    { ids: replies.slice(4).map((reply) => reply.id), thread: threadA }
+  );
+  const expectedMark = replies
+    .filter((reply) => eligible.includes(reply.id))
+    .map((reply) => reply.created_at)
+    .sort()
+    .at(-1);
+  expect(
+    expectedMark,
+    "cannot decide: no unread reply stands three quarters in view"
+  ).toBeDefined();
   await expect
-    .poll(() => readMarks.length, {
-      message: "the unread replies in view cross their read-mark dwell",
+    .poll(() => readMarks, {
+      message: "the read marks the page sent once the unread replies in view crossed the dwell",
       timeout: 15_000,
     })
-    .toBeGreaterThan(0);
+    .toEqual([expectedMark]);
   const fold = placedA.getByRole("button", { name: /^Show \d+ earlier repl/ });
   await expect(fold, "cannot decide: thread A draws no folded reply group").toBeVisible();
 
-  // A scroller give-back: the wide code block stops overflowing once the column widens.
-  const wide = placedA.locator(`[data-inbox-thread-turn="${replies[4].id}"] pre`);
+  // A scroller give-back: the ten-column table stops overflowing once the column widens. The table
+  // is the scroller whose sideways offset the reopen must keep.
+  const wide = placedA.locator(`[data-inbox-thread-turn="${replies[4].id}"] table`);
   await expect(
     wide,
-    "cannot decide: the wide code block is not named as a scroller"
+    "cannot decide: the ten-column table is not named as a scroller"
   ).toHaveAttribute("data-named-scroller", /.*/);
   await page.setViewportSize({ height: 720, width: 2400 });
-  await expect(wide, "cannot decide: the wide code block was never given back").not.toHaveAttribute(
-    "data-named-scroller",
-    /.*/
-  );
+  await expect(
+    wide,
+    "cannot decide: the ten-column table was never given back"
+  ).not.toHaveAttribute("data-named-scroller", /.*/);
   await page.setViewportSize({ height: 720, width: 1280 });
   await expect(wide).toHaveAttribute("data-named-scroller", /.*/);
   const offset = await wide.evaluate((element) => {
     element.scrollLeft = 64;
     return element.scrollLeft;
   });
-  expect(offset, "cannot decide: the code block does not scroll sideways").toBeGreaterThan(0);
+  expect(offset, "cannot decide: the table does not scroll sideways").toBeGreaterThan(0);
 
   // A live edit to one body while the reader holds a selection in another.
-  const rootWords = await page.evaluate(
-    ({ root, thread }) => {
-      const words = document.querySelector(
-        `${thread} [data-inbox-thread-turn="${root}"] p`
-      )?.firstChild;
-      if (words == null) throw new Error("thread A's root shows no words");
-      getSelection()?.setBaseAndExtent(words, 0, words, 12);
-      Reflect.set(window, "__heldWords", words);
-      return getSelection()?.toString() ?? "";
-    },
-    { root: root.id, thread: threadA }
-  );
+  const rootWords = await selectWords(`${threadA} [data-inbox-thread-turn="${root.id}"]`, 0, 12);
   await editComment(replies[6].id, { body: "Reply seven, changed by a live edit." }, asSession());
   await expect(placedA.getByText("Reply seven, changed by a live edit.")).toBeVisible();
   expect(
@@ -1410,8 +1486,9 @@ test("R4: a reopen in one document keeps the composer's draft, focus, caret and 
   await expect(field).toHaveValue(REOPEN_SENT);
   await page.unroute(comments);
 
-  // The draft, the focus, the caret and the selection survive a reopen, and the reading position
-  // moves by no more than a pixel in any frame from the reopen until the open settles.
+  // The draft, the focus, the caret and the selection survive a reopen; the turn the reader reads
+  // stands within a pixel of where it stood before B was selected in A's first frame back, and
+  // moves by no more than a pixel in any frame after that until the open settles.
   await field.fill(REOPEN_DRAFT);
   await field.evaluate((box) => {
     if (!(box instanceof HTMLTextAreaElement)) throw new Error("the reply box is no textarea");
@@ -1419,19 +1496,23 @@ test("R4: a reopen in one document keeps the composer's draft, focus, caret and 
     box.setSelectionRange(2, 6, "backward");
     Reflect.set(window, "__composer", box);
   });
-  const readingMoves = await sampleReadingPlace(page, root.id);
+  const readingPlace = await sampleReadingPlace(page, root.id);
   await reopen();
   await expect(placedA.locator("[data-markdown-pending]")).toHaveCount(0);
   await expect(placedA.locator(".dispatch-mermaid svg")).toHaveCount(1);
   await nextFrames(page);
   await nextFrames(page);
-  const moves = await readingMoves();
+  const place = await readingPlace();
   expect(
-    moves.length,
-    "cannot decide: no frame showed thread A placed after the reopen"
-  ).toBeGreaterThan(0);
+    place.first,
+    `cannot decide: no frame showed thread A placed again after B (the turn read was ${place.before})`
+  ).not.toBeNull();
   expect(
-    moves.filter((move) => move > 1),
+    place.first,
+    "how far the turn read before the reopen stands from its place in A's first frame back"
+  ).toBeLessThanOrEqual(1);
+  expect(
+    place.moves.filter((move) => move > 1),
     "frames in which the content-relative reading position moved by more than a pixel"
   ).toEqual([]);
   expect(
@@ -1449,11 +1530,14 @@ test("R4: a reopen in one document keeps the composer's draft, focus, caret and 
   await expect(fold, "the folded reply group after the reopen").toBeVisible();
   expect(
     await wide.evaluate((element) => element.scrollLeft),
-    "the code block's sideways offset after the reopen"
+    "the table's sideways offset after the reopen"
   ).toBe(offset);
-  expect(readMarks, "the read marks the page sent, which never move back").toEqual(
-    [...readMarks].sort()
-  );
+  expect(await codeBlock(), "reply six's code block after the reopen: wrapped and whole").toEqual({
+    fits: true,
+    overflow: 0,
+    words: codeLine,
+  });
+  expect(readMarks, "the read marks the page sent, after three reopens").toEqual([expectedMark]);
 
   // A reply sent after the reopen lands under thread A's root, on the issue.
   await pane.getByRole("button", { exact: true, name: "Send" }).click();
