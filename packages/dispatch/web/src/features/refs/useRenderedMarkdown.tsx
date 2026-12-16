@@ -482,6 +482,33 @@ function holdSidewaysOffsets(block: Node): () => void {
   };
 }
 
+/** The property a body's table cell keeps its one-line width in, which `drawCellLineWidths`
+ *  writes and the page's table rules read (`styles.css`). */
+const CELL_LINE = "--proof-cell-line";
+
+/** The table cells of `block`, itself included, in the order they are drawn. */
+function tableCells(block: Element): HTMLElement[] {
+  return [...(block.matches("td, th") ? [block] : []), ...block.querySelectorAll("td, th")].filter(
+    (cell): cell is HTMLElement => cell instanceof HTMLElement
+  );
+}
+
+/** Gives each table cell of `next` the one-line width of its counterpart in `prior` that draws
+ *  the same words, matched by their order. A cell with none lays out a character wide until the
+ *  drawer reads it in the next frame, so a table of such cells may not scroll at all in the task
+ *  that puts it in, and the offset it takes there would be clamped away before its first paint. */
+function keepCellLines(prior: Node, next: Node): void {
+  if (!(prior instanceof Element) || !(next instanceof Element)) return;
+  const before = tableCells(prior);
+  for (const [at, cell] of tableCells(next).entries()) {
+    const counterpart = before[at];
+    const width = counterpart?.style.getPropertyValue(CELL_LINE) ?? "";
+    if (width !== "" && counterpart?.textContent === cell.textContent) {
+      cell.style.setProperty(CELL_LINE, width);
+    }
+  }
+}
+
 /**
  * Puts `built`'s blocks into `element` in place of the blocks it shows, in order from the top, a
  * batch a task: each new block goes in where its counterpart stands, which comes out in the same
@@ -543,6 +570,7 @@ function* swapInBlocks(element: HTMLElement, built: HTMLElement): Generator<Slic
             beforePage();
             yield "page";
           }
+          if (prior !== undefined) keepCellLines(prior, next);
           parent.insertBefore(next, before);
           undo.push(() => next.remove());
           batch.left -= size;
