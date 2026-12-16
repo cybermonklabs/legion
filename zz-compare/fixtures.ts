@@ -7506,6 +7506,7 @@ want("thematic marker variants append both phases after every earlier intent cas
 await seedGroupControls(root);
 await heldBlockControls(root);
 await ruling6Controls(root);
+await chainLineControls(root);
 await excuseControls(root);
 console.log(`${rows} fixtures passed (fixtures, not a Go run)`);
 }
@@ -7597,4 +7598,61 @@ export async function ruling6Controls(root: string) {
     selections.length,
     selections.filter((spec) => readBackRefusalAt(chains.spec.text, parse, chains.items, spec) !== undefined).map(({ id }) => id),
   ], [118, []]);
+}
+
+// Difference (2) on the chain seeds, where Dispatch takes each `b` into the chain item above it
+// and the box reads it as a later paragraph of `a`: Shift+Tab with the caret on a `b` line acts on
+// the box's reading, a first-level item, and changes nothing. Enter at the first word of the `b`
+// under the third chain moves that whole paragraph into the new item, so form 3 gives the chain
+// just before it a blank line too; the chain under the `b` above stays absorbed in that `b`'s
+// words in no form, as it is a later paragraph of `a`, which stays. At that `b`'s end the plain
+// form passes, its last chain staying absorbed in the moved `b`.
+export async function chainLineControls(root: string) {
+  const { isReference, parse } = await fixtureHelpers(root);
+  const set = planSet((text) => itemPlaces(text, parse(text), isReference));
+  const plan = (id: string) => {
+    const found = set.plans.find(({ spec }) => spec.id === id);
+    assert.ok(found !== undefined, `${id} generated`);
+    return found;
+  };
+  const onB = ["seeds/tester/v37-line37-chains", "seeds/tester/v37-line37-chains-numbered"].flatMap((id) => {
+    const each = plan(id);
+    return each.cases
+      .filter((spec) => spec.key === "Shift-Tab" && spec.scope === "caret" && spec.from.name.startsWith("cont-1-"))
+      .map((spec) => plainMoveAt(each.spec.text, parse, each.items, spec) === each.spec.text);
+  });
+  const numbered = plan("seeds/tester/v37-line37-chains-numbered");
+  const enter = (caret: number) => {
+    const spec = numbered.cases.find((each) => each.key === "Enter" && each.scope !== "selection" && offsetOf(numbered.items, each.from) === caret);
+    assert.ok(spec !== undefined, `Enter at ${caret} generated`);
+    return [newlineIntentAt(numbered.spec.text, parse, numbered.items, spec), plainNewlineAt(numbered.spec.text, parse, numbered.items, spec)?.text];
+  };
+  want("chain lines: Shift+Tab on a b line changes nothing, and Enter on the third b writes form 3 with the chain above it, or the plain form", [
+    onB.length, onB.filter((same) => !same).length,
+    ...enter(45),
+    ...enter(46),
+  ], [
+    8, 0,
+    { form: 3, operation: "O2" }, "- a\n  - - \n  b\n  1.\n  - - \n  b\n\n  1.\n  - - \n- b\n\n  1.\n  - - \n  b\n\n  1.",
+    { form: 1, operation: "O1" }, "- a\n  - - \n  b\n  1.\n  - - \n  b\n  1.\n  - - \n  b\n- \n  1.\n  - - \n  b\n  1.",
+  ]);
+  // Shift+Tab at the end of the first chain line moves no later chain, but Dispatch then reads the
+  // second chain's items as holding their inner markers as words, the `    1. 1.` line included,
+  // and takes the `b` under them in: difference (2)'s loss on every line of that run, so the key
+  // acts. A selection from inside the inner `1.` of `    1. 1.` lifts that inner item.
+  const shift = (id: string, label: string, scope: "caret" | "selection") => {
+    const each = plan(id);
+    const spec = each.cases.find((one) => one.key === "Shift-Tab" && one.scope === scope && placeLabel(one) === label);
+    assert.ok(spec !== undefined, `${id} Shift-Tab ${label} generated`);
+    return [plainMoveAt(each.spec.text, parse, each.items, spec), readBackRefusalAt(each.spec.text, parse, each.items, spec) ?? null];
+  };
+  want("chain lines: a later chain's items may hold their inner markers as words on every line of the run, and a selection end stands in the item the box reads", [
+    ...shift("seeds/tester/v37-line37-v1", "2:line-end", "caret"),
+    ...shift("seeds/tester/v37-line37-chains-numbered", "2:line-end", "caret"),
+    ...shift("seeds/tester/v37-line37-v1", "3:word-middle..4:line-start", "selection"),
+  ], [
+    "- a\n  -\n  - \n    1. 1.\n  b\n  - - \n    1. 1.\n  b\n  - - \n    1. 1.\n  b\n  - - \n    1. 1.\n  b\n- Last x", null,
+    "- a\n  -\n  - \n  b\n  1.\n  - - \n  b\n  1.\n  - - \n  b\n  1.\n  - - \n  b\n  1.", null,
+    "- a\n  - - \n    1.\n    1. \n  b\n- - \n  1. 1. \n  b\n  - - \n    1. 1.\n  b\n  - - \n    1. 1.\n  b\n- Last x", null,
+  ]);
 }

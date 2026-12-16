@@ -542,7 +542,15 @@ function readBack(reading: BoxReading, parse: (text: string) => MdNode, move: Pl
   const lost = before.find((unit) => unit.kind === "item" && preserved.has(unit.line) && !afterById.has(unit.id));
   if (lost !== undefined) return { actual: null, expected: readingOf(lost, lost.container), reason: "moved-item-not-preserved", unit: lost.id };
   if (!heldBlocks) return undefined;
-  const chainLines = new Set([...afterText.ownLines.keys()].flatMap((line) => result[line].source ?? []));
+  // A run goes on through the lines of list markers alone right under its topmost line, as the
+  // `    1. 1.` under each `  - - ` of `seeds/tester/v37-line37-v1`: each is a line of the run.
+  const markersAlone = /^(?:[ \t]*>[ \t]?)*[ \t]*(?:[-+*]|\d{1,9}[.)])(?:[ \t]+(?:[-+*]|\d{1,9}[.)]))*[ \t]*$/;
+  const runLines = [...afterText.ownLines.keys()].flatMap((top) => {
+    const lines = [top];
+    for (let line = top + 1; line < result.length && markersAlone.test(result[line].text); line++) lines.push(line);
+    return lines;
+  });
+  const chainLines = new Set(runLines.flatMap((line) => result[line].source ?? []));
   // Without a line of difference (2)'s empty items before or after the key, Dispatch reads both
   // texts as the box does, and the outside units above already held.
   return heldBlockRefusal(reading, parse, result, movedSources, chainLines, reading.ownLines.size > 0 || afterText.ownLines.size > 0);
@@ -1041,6 +1049,18 @@ function keyModel(
     const starting = lineItems.filter((index) => !reading.text.slice(items[index].markerAt, items[lineItems.at(-1)!].markerAt).includes(">"));
     return starting.length === 0 ? undefined : (starting.findLast((index) => items[index].markerAt < at) ?? starting[0]);
   };
+  // The innermost item of the box's reading with a paragraph, a later one included, on the line
+  // of `at`, an offset of the box's text.
+  const paragraphHolder = (at: number) => {
+    const line = lineOf(boxStarts, at);
+    const found = items.findLastIndex((item) => (item.node.children ?? []).some((block) => {
+      const start = block.position?.start.offset;
+      const end = block.position?.end?.offset;
+      return block.type === "paragraph" && start !== undefined && end !== undefined &&
+        lineOf(boxStarts, start) <= line && line <= lineOf(boxStarts, end);
+    }));
+    return found === -1 ? undefined : found;
+  };
   // The item the box alone reads where a place stands on a line that continues an item's words, a
   // continuation place or an exact caret (`at-<offset>`): on a line where the box starts items, the
   // one the caret stands in (`onMarkers`); else the one whose first paragraph, which opens under
@@ -1056,16 +1076,14 @@ function keyModel(
       const end = first?.position?.end?.offset;
       return first?.type === "paragraph" && start !== undefined && end !== undefined && start <= at && at <= end;
     });
-    const line = lineOf(boxStarts, at);
-    const found = items.findLastIndex((item) => (item.node.children ?? []).some((block) => {
-      const start = block.position?.start.offset;
-      const end = block.position?.end?.offset;
-      return block.type === "paragraph" && start !== undefined && end !== undefined &&
-        lineOf(boxStarts, start) <= line && line <= lineOf(boxStarts, end);
-    }));
-    return found === -1 ? undefined : found;
+    return paragraphHolder(at);
   };
-  const acting = (place: Place) => onMarkers(offsetOf(places, place)) ?? ownItem(place) ?? kept[place.item];
+  // Difference (2): a key on a line that Dispatch takes into a chain item's words, as `b` of
+  // `- a` / `  - - ` / `  b`, acts on the box's reading, where that line is a paragraph of `a`.
+  const continued = (place: Place) => place.name.startsWith("cont-") || place.name.startsWith("at-")
+    ? paragraphHolder(reading.offsetIn(offsetOf(places, place)))
+    : undefined;
+  const acting = (place: Place) => onMarkers(offsetOf(places, place)) ?? ownItem(place) ?? continued(place) ?? kept[place.item];
   let touched: number[];
   if (spec.scope === "selection" && spec.to !== undefined) {
     const words = items.map((item) => {
@@ -1078,7 +1096,14 @@ function keyModel(
     });
     const end = (place: Place) => {
       const offset = reading.offsetIn(r7Offset(text, places, place, spec.key, "selection"));
-      const index = ownItem(place) ?? kept[place.item];
+      // On a line where the box starts items an end stands in the item the box reads there, as a
+      // caret does: inside the inner `1.` of `    1. 1.`, which Dispatch reads as a word, it is
+      // that inner item's. On a continuation line that the box reads in another item than
+      // Dispatch does, as a `b` that Dispatch takes into the `1.` above it, the end stays where it
+      // is, in the box's later paragraph, outside every item's own words.
+      const boxItem = continued(place);
+      const index = onMarkers(offsetOf(places, place)) ?? ownItem(place) ??
+        (boxItem !== undefined && boxItem !== kept[place.item] ? -1 : kept[place.item]);
       if (index === -1) return offset;
       const [start, stop] = words[index];
       return Math.min(Math.max(offset, start), stop);
@@ -1234,7 +1259,11 @@ export function noOpDecision(
     const { items, kept, lineIn, ownItems, ownLines } = model.reading;
     const kind = spec.key === "Tab" ? "first-item" : "first-level";
     const boxLines = new Set([...ownLines.keys()].map((line) => lineIn[line]));
-    const boxList = model.touched.some((index) => items.some((item, at) =>
+    // A caret on a continuation line that the box reads in another item than Dispatch does, as a
+    // `b` that Dispatch takes into a chain item's words, is the box's reading to decide too.
+    const continued = spec.scope !== "selection" && /^(?:cont|at)-/.test(spec.from.name) &&
+      model.touched.some((index) => index !== kept[spec.from.item]);
+    const boxList = continued || model.touched.some((index) => items.some((item, at) =>
       item.list === items[index].list && (ownItems.has(at) || boxLines.has(item.startLine))));
     const boxNoItem = model.touched.length > 0 &&
       (spec.key === "Tab"
@@ -2986,7 +3015,9 @@ function unitBefore(reading: BoxReading, unit: Unit): Unit | undefined {
 
 /** The source lines that check 2's prior-absorption clause protects from a form's blank line: an
  *  untouched difference-(2) line that Dispatch's reading before the key absorbed into the words of
- *  an affected unit or of the block just before one. Check 2 keeps a line absorbed only with the
+ *  an affected unit or of the block just before one: an affected paragraph, or an item's own words,
+ *  never a later paragraph of an item that stays where it is (the chain under `b` above the split
+ *  at 45 of `seeds/tester/v37-line37-chains-numbered`). Check 2 keeps a line absorbed only with the
  *  same contiguous lines after it, from that block's first difference-(2) line to its end, so a
  *  block whose lines there `form` rewrites, moves apart or drops protects none; nor does one whose
  *  item Dispatch reads with another task state than the box, as a task's words over a lone `-`
@@ -3018,7 +3049,8 @@ function absorbedLines(model: KeyModel, operation: NewlineDecision["operation"],
     const ownerIndex = raw.items.findIndex((each) => each.node === rawOwner?.node);
     const owner = ownerIndex === -1 ? undefined : reading.units.find((unit) => unit.node === reading.items[reading.kept[ownerIndex]]?.node);
     const own = reading.units.find((unit) => unit.kind === block.kind && unit.line === from);
-    if ((owner === undefined || !touching.has(owner.id)) && (own === undefined || !touching.has(own.id))) continue;
+    const ownerWords = owner !== undefined && touching.has(owner.id) && rawOwner?.node.children?.[0] === block.node;
+    if (!ownerWords && (own === undefined || !touching.has(own.id))) continue;
     if (owner !== undefined && owner.checked !== rawOwner?.checked) continue;
     let first = from + 1;
     while (first <= to && !reading.ownLines.has(first)) first++;
@@ -3088,6 +3120,15 @@ function relevantRuns(
     reading.units.find((unit) => unit.node === each.node)?.container === container);
   if (previous !== undefined) runs.push(runBefore(reading, previous));
   for (const moved of affected.slice(1)) if (moved.kind === "item") runs.push(runBefore(reading, moved));
+  // A split at the first word of a later paragraph of the item moves that whole paragraph into the
+  // new item, so the run just before it in the item stands just before an affected block, as the
+  // chain above `b` at 45 of `seeds/tester/v37-line37-chains-numbered` does.
+  const split = operation === "O1" || operation === "O2" ? model.paragraph : undefined;
+  if (split !== undefined && split !== item.node.children?.[0] && model.offset <= firstWordOf(reading, split)) {
+    const paragraph = reading.units.find((unit) => unit.node === split);
+    const before = paragraph === undefined ? undefined : unitBefore(reading, paragraph);
+    if (before?.kind === "item") runs.push(runBefore(reading, before));
+  }
   return [...new Set(runs.filter((run): run is number => run !== undefined))].sort((a, b) => a - b);
 }
 
