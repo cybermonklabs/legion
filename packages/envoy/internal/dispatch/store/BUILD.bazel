@@ -109,6 +109,7 @@ go_test(
         "check_constraints_test.go",
         "check_results_no_role_migration_test.go",
         "comment_list_marks_migration_test.go",
+        "core_outage_items_migration_test.go",
         "cursor_fill_test.go",
         "definitions_migration_test.go",
         "delivery_rank_migration_test.go",

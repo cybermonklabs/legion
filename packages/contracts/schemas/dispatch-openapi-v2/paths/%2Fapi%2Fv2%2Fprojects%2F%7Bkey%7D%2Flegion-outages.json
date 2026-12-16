@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Join or end the project's Legion outage. Only its own proven daemon may call this route. The server chooses the outage's assignee and issue; each effect is idempotent.",
+    "description": "Join or end the project's Legion outage. Only its own proven daemon may call this route. The server chooses the outage's assignee and issue; each effect is idempotent. A join while another item's outage is open, and an end of an item whose join has not opened its issue, are 503 OUTAGE_NOT_READY and write nothing: each lands when the same write is sent again, under its own key, once the other has.",
     "operationId": "postApiV2ProjectsByKeyLegionOutages",
     "parameters": [
       {
@@ -99,6 +99,7 @@
       "NUL_CHARACTER": 400,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
+      "OUTAGE_NOT_READY": 503,
       "PROJECT_NOT_FOUND": 404,
       "PROJECT_SCOPE": 403,
       "QUERY_KEY_UNKNOWN": 400,
