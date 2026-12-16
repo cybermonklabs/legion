@@ -212,14 +212,15 @@ bun_script_test(
 # Job test-arm64: `bun run test:stall` (whose --timeout is the suite's one guard) on
 # tests/envoy-channel-stall.test.ts, which runs bin/envoy-channel.ts against the Envoy stack. The
 # stack starts the natsd, fixturebuckets and listener of //packages/envoy:envoy_stack_binaries,
-# which the target holds in its data: the test-arm64 leg builds the bundle once before any test and
-# names its copy in LEGION_ENVOY_STACK_BIN, which the target inherits (.github/scripts/ci-leg.sh
-# prepare), so it runs no host go; it reads the bundle nowhere in its own copy of the tree, so the
-# runner copies none of its binaries there: the BUN_RUNNER_RUNFILE_ONLY_ entry names the bundle's
-# runfile, which bazel/bun/runner.sh then leaves out of $TEST_TMPDIR/ws, and the bundle stays in
-# the data for the test's key. It runs outside the sandbox, as the session-stall suites of
-# //packages/envoy-client do, so the natsd of every stack on the runner claims its loopback address
-# in the one claim directory under /tmp.
+# which the target holds in its data and names in LEGION_ENVOY_STACK_BIN by its rlocationpath,
+# which the stack helpers read under TEST_SRCDIR (packages/envoy-client/test/envoy-stack.ts), so
+# it runs no host go. It reads the bundle nowhere in its own copy of the tree, so the runner copies
+# none of its binaries there: the BUN_RUNNER_RUNFILE_ONLY_ entry names the bundle's runfile, which
+# bazel/bun/runner.sh then leaves out of $TEST_TMPDIR/ws, and the bundle stays in the data for the
+# test's key. It runs in the sandbox with the network blocked, as the session-stall suites of
+# //packages/envoy-client do: linux-sandbox gives it a network namespace of its own, whose loopback
+# holds each address its natsd claims, and a /tmp of its own, whose claim directory
+# (packages/envoy/internal/testport) its own stack alone uses.
 bun_test(
     name = "bun_test_stall",
     srcs = ["tests/envoy-channel-stall.test.ts"],
@@ -229,13 +230,9 @@ bun_test(
         "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
         "LEGION_E2E_DISPATCH_STACK": "1",
         "LEGION_E2E_ENVOY_STACK": "1",
+        "LEGION_ENVOY_STACK_BIN": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
     },
-    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     script = "test:stall",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
 )
 
 # The sources pi-shared's daemon-client.test.ts walks, holding the daemon answer reads to the
@@ -273,11 +270,14 @@ filegroup(
 
 # The Claude Code channel server (bin/envoy-channel.ts) and the modules it runs on: its sources
 # reach across the package (src/ imports hooks/ and codex/package.json), so the package's files
-# but its tests and build outputs, and the workspace packages they import.
+# but its tests and build outputs, and the workspace packages they import. Run from a tree rather
+# than a pack, its manifest names no daemon API contract, so src/legion-claim.ts counts the tree's
+# own from the daemon API fixtures (packages/contracts/src/daemon-contract.ts).
 # //packages/pi-envoy:smoke_role_takeover spawns it as a `claude` process's channel.
 filegroup(
     name = "channel_server",
     srcs = _PACKAGE + [
+        "//packages/contracts:daemon_api_fixtures",
         "//packages/envoy-client:srcs",
         "//packages/pi-shared:srcs",
     ],

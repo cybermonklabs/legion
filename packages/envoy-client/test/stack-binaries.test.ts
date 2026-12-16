@@ -2,9 +2,11 @@
 //
 // The stack helpers under LEGION_ENVOY_STACK_BIN (test/envoy-stack.ts, test/dispatch-stack.ts): a
 // stack of this checkout starts each command it names from that directory and runs no `go`; a
-// command the directory lacks, or one STACK_COMMANDS does not name, fails by name before anything
-// runs; without the variable, and for another checkout, the command is built with `go`. Each case
-// runs in a child bun, since envoy-stack.ts reads the variable once, when it loads.
+// relative value names a directory under TEST_SRCDIR, as a Bazel target sets it to its bundle's
+// rlocationpath, and fails by name where TEST_SRCDIR is unset; a command the directory lacks, or
+// one STACK_COMMANDS does not name, fails by name before anything runs; without the variable, and
+// for another checkout, the command is built with `go`. Each case runs in a child bun, since
+// envoy-stack.ts reads the variable once, when it loads.
 
 import { expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
@@ -23,18 +25,31 @@ interface Run {
   readonly output: string;
   /** Whether the stand-in `go` ran. */
   readonly ranGo: boolean;
-  /** The directory LEGION_ENVOY_STACK_BIN named, when it was set. */
+  /** The absolute directory LEGION_ENVOY_STACK_BIN named, when it was set. */
   readonly stack: string;
   /** The `bin` the call was given. */
   readonly bin: string;
 }
 
 /**
- * Runs `call`, a TypeScript expression over `checkoutBinaries`, `buildDispatchServer` and `bin`,
- * in a child with `prebuilt` (name to contents) in the directory LEGION_ENVOY_STACK_BIN names
- * (unset when `prebuilt` is undefined), and a `go` first on PATH that records its run and fails.
+ * How the child's LEGION_ENVOY_STACK_BIN names the stack's directory: by its absolute path; as
+ * `stack-bin`, the path from the child's own directory, which is also its TEST_SRCDIR, as a Bazel
+ * test's runfiles root; or as `stack-bin` with no TEST_SRCDIR.
  */
-function run(name: string, prebuilt: Record<string, string> | undefined, call: string): Run {
+type Naming = "absolute" | "runfiles" | "relative";
+
+/**
+ * Runs `call`, a TypeScript expression over `checkoutBinaries`, `buildDispatchServer` and `bin`,
+ * in a child with `prebuilt` (name to contents) in the directory LEGION_ENVOY_STACK_BIN names as
+ * `naming` says (unset when `prebuilt` is undefined), and a `go` first on PATH that records its
+ * run and fails.
+ */
+function run(
+  name: string,
+  prebuilt: Record<string, string> | undefined,
+  call: string,
+  naming: Naming = "absolute"
+): Run {
   const work = makeDirectory(name);
   const stack = join(work, "stack-bin");
   const fakeGo = join(work, "fake-go");
@@ -63,7 +78,10 @@ try {
 `
   );
   const env: Record<string, string> = { PATH: `${fakeGo}:/usr/bin:/bin`, HOME: work };
-  if (prebuilt !== undefined) env.LEGION_ENVOY_STACK_BIN = stack;
+  if (prebuilt !== undefined) {
+    env.LEGION_ENVOY_STACK_BIN = naming === "absolute" ? stack : "stack-bin";
+    if (naming === "runfiles") env.TEST_SRCDIR = work;
+  }
   const child = spawnWithin(
     { part: "the child bun", boundMs: CHILD_BOUND_MS },
     [process.execPath, "run", "./child.ts"],
@@ -99,6 +117,46 @@ test("a command LEGION_ENVOY_STACK_BIN does not hold fails the stack, naming it,
   expect(output).toBe(
     `threw: LEGION_ENVOY_STACK_BIN=${JSON.stringify(stack)} holds no calloutd as a regular file`
   );
+  expect(ranGo).toBe(false);
+});
+
+test("a relative LEGION_ENVOY_STACK_BIN names a directory under TEST_SRCDIR, whose commands the stack starts, running no go", () => {
+  const { output, ranGo, stack } = run(
+    "runfiles",
+    { listener: "prebuilt" },
+    checkout(["./cmd/listener"]),
+    "runfiles"
+  );
+
+  expect(output).toBe(`answered ${stack}`);
+  expect(ranGo).toBe(false);
+});
+
+test("a relative LEGION_ENVOY_STACK_BIN under TEST_SRCDIR that lacks a command fails the stack, naming both paths, and runs no go", () => {
+  const { output, ranGo, stack } = run(
+    "runfiles-missing",
+    { listener: "prebuilt" },
+    checkout(["./cmd/listener", "./internal/testnats/cmd/natsd"]),
+    "runfiles"
+  );
+
+  expect(output).toBe(
+    `threw: LEGION_ENVOY_STACK_BIN="stack-bin" (${stack}) holds no natsd as a regular file`
+  );
+  expect(ranGo).toBe(false);
+});
+
+// The child runs in the directory that holds stack-bin, so a helper that read the value from its
+// own directory would answer it here: the refusal shows it does not.
+test("without TEST_SRCDIR a relative LEGION_ENVOY_STACK_BIN fails the stack, naming it, and runs no go", () => {
+  const { output, ranGo } = run(
+    "relative",
+    { listener: "prebuilt" },
+    checkout(["./cmd/listener"]),
+    "relative"
+  );
+
+  expect(output).toBe(`threw: LEGION_ENVOY_STACK_BIN="stack-bin" names no absolute directory`);
   expect(ranGo).toBe(false);
 });
 

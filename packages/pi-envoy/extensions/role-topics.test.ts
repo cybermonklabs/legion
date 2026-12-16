@@ -7,8 +7,8 @@
 //
 // The rows run only with LEGION_E2E_ENVOY_STACK=1, which the env of the Bazel target
 // //packages/pi-envoy:bun_test_role_topics sets, in the test-arm64 leg: they start the natsd and
-// listener that leg's prepare step builds once (LEGION_ENVOY_STACK_BIN), or build them with Go
-// where that variable is unset.
+// listener of //packages/envoy:envoy_stack_binaries, which that target names in
+// LEGION_ENVOY_STACK_BIN by its runfiles path, or build them with Go where that variable is unset.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHmac, randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
