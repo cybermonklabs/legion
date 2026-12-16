@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
@@ -49,13 +50,13 @@ func (s *server) withinSeenDocument(route apiRoute, handler http.HandlerFunc) ht
 	if !named {
 		return handler
 	}
-	missing := hiddenDocumentError(route, of)
+	refuse := s.hiddenDocumentAnswer(route, of)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Context().Value(documentCheckedKey{}) != nil {
 			handler(w, r)
 			return
 		}
-		if r, ok := s.readsDocumentProjectOf(w, r, resolve, missing); ok {
+		if r, ok := s.readsDocumentProjectOf(w, r, resolve, refuse); ok {
 			handler(w, r)
 		}
 	}
@@ -79,14 +80,14 @@ func (s *server) seenDocumentBeforeBlockPrefixes(route apiRoute, handler http.Ha
 	if !named {
 		return handler
 	}
-	missing := hiddenDocumentError(route, of)
+	refuse := s.hiddenDocumentAnswer(route, of)
 	return func(w http.ResponseWriter, r *http.Request) {
 		canonicalizeUUIDPath(r, "id")
 		if mentions.IsIDPrefix(r.PathValue("id")) {
 			handler(w, r)
 			return
 		}
-		if r, ok := s.readsDocumentProjectOf(w, r, resolve, missing); ok {
+		if r, ok := s.readsDocumentProjectOf(w, r, resolve, refuse); ok {
 			handler(w, r.WithContext(context.WithValue(r.Context(), documentCheckedKey{}, true)))
 		}
 	}
@@ -121,6 +122,40 @@ func hiddenDocumentError(route apiRoute, of projectPath) func(*http.Request) err
 		return func(r *http.Request) error { return errorf(apicode.IssueNotFound, "no issue %s", r.PathValue("key")) }
 	}
 	return func(*http.Request) error { return errProjectNotFound() }
+}
+
+// hiddenDocumentAnswer writes what route answers documents that do not exist, for documents of a
+// project its caller does not read, headers included: hiddenDocumentError's refusal, after the
+// Vary a read of asksVaryingReads names, and the empty list GET /api/v1/issues/{key}/artifacts
+// answers an issue that does not exist.
+func (s *server) hiddenDocumentAnswer(route apiRoute, of projectPath) http.HandlerFunc {
+	name := route.Method + " " + route.Pattern
+	varies := asksVaryingReads[name]
+	if name == "GET /api/v1/issues/{key}/artifacts" {
+		return func(w http.ResponseWriter, _ *http.Request) { WriteJSON(w, http.StatusOK, []artifactRead{}) }
+	}
+	missing := hiddenDocumentError(route, of)
+	return func(w http.ResponseWriter, r *http.Request) {
+		if varies {
+			w.Header().Add("Vary", contracts.DispatchAsksHeader)
+		}
+		s.writeHandlerError(w, r, missing(r))
+	}
+}
+
+// asksVaryingReads are the document reads whose handler names Dispatch-Asks in Vary before it reads
+// anything, since they answer markdown in the form that header asks for, so their answer for a
+// missing document carries it too (getArtifactText, getArtifactV2, listIssueArtifactsV2,
+// listProjectArtifactsV2). TestAPrivateProjectsDocumentAnswersAsAMissingOne compares every
+// header of each document read with its answer for a missing document, so a read that comes to
+// vary or stops is named there.
+var asksVaryingReads = map[string]bool{
+	"GET /api/v1/artifacts/{id}/text":                  true,
+	"GET /api/v1/issues/{key}/artifacts/{slug}/text":   true,
+	"GET /api/v1/projects/{key}/artifacts/{slug}/text": true,
+	"GET /api/v2/artifacts/{id}":                       true,
+	"GET /api/v2/issues/{key}/artifacts":               true,
+	"GET /api/v2/projects/{key}/artifacts":             true,
 }
 
 // documentSocket is the document service's socket as register mounts it: its handler, and its
