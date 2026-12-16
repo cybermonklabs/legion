@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -211,6 +212,9 @@ func (h *r4PreparedRosterHook) holdFirstAnswered(target string) (<-chan struct{}
 			return true
 		}
 		req.Header = r.Header.Clone()
+		// The listener front records each call's Host, which the comparison holds to the address
+		// Dispatch dials (effectEndpoints), this hook's, as the forwarding proxy keeps it.
+		req.Host = r.Host
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			close(held)
@@ -238,6 +242,68 @@ func (h *r4PreparedRosterHook) holdFirstAnswered(target string) (<-chan struct{}
 			h.set(nil)
 		})
 	}
+}
+
+// TestPreparedRosterHeldReadReachesItsTargetUnderTheHookHost holds the read holdFirstAnswered takes,
+// and a read the hook lets through after it, to one Host at their target: the hook's, the address
+// Dispatch dials (effectEndpoints), to which the comparison holds the Host the stack's listener
+// front records for each call. The held read is sent again from the hook, so without the hook's
+// Host it reaches the target under the target's own address.
+func TestPreparedRosterHeldReadReachesItsTargetUnderTheHookHost(t *testing.T) {
+	t.Parallel()
+	hosts := make(chan string, 2)
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hosts <- r.Host
+		_, _ = io.WriteString(w, "[]")
+	}))
+	t.Cleanup(target.Close)
+	proxy := r4PreparedStartHookProxy(t, target.URL)
+	hook := &r4PreparedRosterHook{}
+	proxy.Set(hook.serve)
+	held, release := hook.holdFirstAnswered(target.URL)
+	defer release()
+	hookURL, err := url.Parse(proxy.server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Transport: &http.Transport{}, Timeout: 10 * time.Second}
+	t.Cleanup(client.CloseIdleConnections)
+	read := func() error {
+		resp, err := client.Get(proxy.server.URL + "/v1/sessions?include=unresponsive")
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		_, err = io.ReadAll(resp.Body)
+		return err
+	}
+	reached := func(label string) {
+		t.Helper()
+		select {
+		case got := <-hosts:
+			if got != hookURL.Host {
+				t.Errorf("%s reached its target under Host %q, not the hook's %q", label, got, hookURL.Host)
+			}
+		default:
+			t.Fatalf("%s reached no target", label)
+		}
+	}
+	done := make(chan error, 1)
+	go func() { done <- read() }()
+	select {
+	case <-held:
+	case err := <-done:
+		t.Fatalf("the first read ended before the hook held it: %v", err)
+	}
+	reached("the held read")
+	release()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if err := read(); err != nil {
+		t.Fatal(err)
+	}
+	reached("a read the hook lets through")
 }
 
 // r4PreparedRosterRun is one program's observation of one roster case.
