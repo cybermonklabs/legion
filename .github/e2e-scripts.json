@@ -853,7 +853,7 @@
     },
     {
       "script": "upgrade-row.sh",
-      "needs": "a legion-remote-test.sh Job of the build farm at two refs (the head and an old daemon's commit), with the claude-envoy 7.3.0 package and the tmux source as inputs, go, bun, tmux and the worker image's pinned Claude Code; it runs real Claude Code against a model stand-in and starts its own NATS, listener, Dispatch and daemons"
+      "needs": "a legion-remote-test.sh Job of the build farm at two refs (the head and an old daemon's commit), with a published claude-envoy package (7.3.0, 8.3.3 or 9.0.2) and the tmux source as inputs, go, bun, tmux and the worker image's pinned Claude Code; it runs real Claude Code against a model stand-in and starts its own NATS, listener, Dispatch and daemons"
     },
     {
       "script": "clean-session-stop-tmux.sh",
