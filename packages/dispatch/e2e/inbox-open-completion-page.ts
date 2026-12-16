@@ -119,6 +119,10 @@ export interface Decision {
   readonly naming: boolean;
   readonly active: number | null;
   readonly scrollTop: number | null;
+  /** The table cells of the result, and the elements inside them, that stood wholly outside their
+   *  table's scrollport on its sideways axis, by the record's own box arithmetic rather than the
+   *  end rule's in-view test. */
+  readonly sidewaysOut: readonly number[];
 }
 
 export interface SeenMark {
@@ -449,6 +453,17 @@ export async function instrument(page: Page): Promise<void> {
           ),
           prefix: newest < 0 ? null : `inbox-open:${newest}:${target.threadId}:`,
           scrollTop: document.querySelector("[data-inbox-pane-scroller]")?.scrollTop ?? null,
+          sidewaysOut: scopes.flatMap((scope) =>
+            [...scope.querySelectorAll(":is(td, th), :is(td, th) *")]
+              .filter((cell) => {
+                const table = cell.closest("table");
+                if (table === null) return false;
+                const rect = cell.getBoundingClientRect();
+                const left = table.getBoundingClientRect().left + table.clientLeft;
+                return rect.right <= left || rect.left >= left + table.clientWidth;
+              })
+              .map(idOf)
+          ),
           shown: own
             .filter(({ element }) => demanded(element) && inView(element))
             .map(({ element, identifier }) => ({
@@ -1160,9 +1175,11 @@ export function checkpoint(page: Page, name: string): Promise<Checkpoint> {
  *  never mounts, and every later token shifts. */
 const USE_ID = /_r_[0-9a-z]+_|«r[0-9a-z]+»|:r[0-9a-z]+:/g;
 
-/** `point` with each `useId` token named by its order of first appearance in the checkpoint, the
- *  DOM first, so two runs that mounted alike in a different order name the same tokens alike. An
- *  identifier keeps its prefix, its generation and its thread as they are. */
+/** `point` with each `useId` token named by its order of first appearance in the checkpoint: the
+ *  DOM, the focus, the holders and the selection first, then the records in the order of their
+ *  words with every token masked, so neither the order components mounted in nor the order the
+ *  records arrived in names a token. An identifier keeps its prefix, its generation and its thread
+ *  as they are. */
 function withIdsInOrder(point: Checkpoint): Checkpoint {
   const order = new Map<string, string>();
   const rename = (text: string) =>
@@ -1174,15 +1191,17 @@ function withIdsInOrder(point: Checkpoint): Checkpoint {
       }
       return name;
     });
-  return {
-    dom: rename(point.dom),
-    focus: rename(point.focus),
-    holders: point.holders.map(rename),
-    name: point.name,
-    records: point.records.map(rename).sort(),
-    scroll: point.scroll,
-    selection: rename(point.selection),
-  };
+  const dom = rename(point.dom);
+  const focus = rename(point.focus);
+  const holders = point.holders.map(rename);
+  const selection = rename(point.selection);
+  const masked = (record: string) => record.replace(USE_ID, "«id»");
+  const records = point.records
+    .map((record) => ({ masked: masked(record), record }))
+    .sort((one, other) => (one.masked < other.masked ? -1 : one.masked > other.masked ? 1 : 0))
+    .map(({ record }) => rename(record))
+    .sort();
+  return { dom, focus, holders, name: point.name, records, scroll: point.scroll, selection };
 }
 
 /** Where two runs of guard (c)'s script part: each checkpoint's part that differs, with the first

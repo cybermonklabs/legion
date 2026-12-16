@@ -1,6 +1,7 @@
 /** @stack real scoped reads, reader authorization, stored delivery, live changes and visibility dwell need Dispatch and PostgreSQL rather than recorded answers. */
 import { randomUUID } from "node:crypto";
-import { writeFile } from "node:fs/promises";
+import { readdir, readFile, writeFile } from "node:fs/promises";
+import { basename, join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import type { Route } from "@playwright/test";
 import { BATCH_WINDOW_MS } from "../web/src/api/event-feed";
@@ -1146,97 +1147,188 @@ async function recordTimedElements(
     }, scope);
 }
 
-/** The content-relative reading place of thread `thread` across a reopen, sampled from now: the
- *  turn the reader reads now and where it stands in the column (`before`); how far that same turn
- *  stands from there in the first frame that shows the thread placed again (`first`); and, at
- *  every frame after that, how far the turn read at the frame before has moved (`moves`).
- *  Answers the read that stops the sampling. */
+/** A scroll call the page made while a reopen's reading place was watched, that moved the turn at
+ *  the column's top in that reopen's first placed frame: where that turn stood below the column's
+ *  top before the call and after it. */
+interface ScrollCall {
+  readonly at: number;
+  readonly call: string;
+  readonly from: number;
+  readonly to: number;
+}
+
+/** From the page's first script on, wraps every call that scrolls an element (`scrollIntoView`,
+ *  `scrollTo`, `scrollBy`, `scroll`, the `scrollTop` and `scrollLeft` setters, and `focus`, which
+ *  scrolls what it focuses into view) and records each one that moves the turn a reopen's reading
+ *  place is measured from (`sampleReadingPlace`) while that place is watched. */
+async function recordScrollCalls(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const calls: ScrollCall[] = [];
+    Reflect.set(window, "__scrollCalls", calls);
+    const place = (): number | null => {
+      const reference = Reflect.get(window, "__readingReference") as
+        | { host: string; turn: string }
+        | undefined;
+      if (reference === undefined) return null;
+      const column = document.querySelector("[data-inbox-pane-scroller]");
+      const turn = document.querySelector(
+        `${reference.host} [data-inbox-thread-turn="${reference.turn}"]`
+      );
+      if (column === null || turn === null) return null;
+      return turn.getBoundingClientRect().top - column.getBoundingClientRect().top;
+    };
+    const watched = <T>(call: string, run: () => T): T => {
+      const from = place();
+      const result = run();
+      const to = place();
+      if (from !== null && to !== null && Math.abs(to - from) > 0.5) {
+        calls.push({ at: performance.now(), call, from, to });
+      }
+      return result;
+    };
+    for (const name of ["scrollIntoView", "scrollTo", "scrollBy", "scroll"] as const) {
+      const original = Element.prototype[name] as (this: Element, ...args: unknown[]) => void;
+      Object.defineProperty(Element.prototype, name, {
+        configurable: true,
+        value(this: Element, ...args: unknown[]) {
+          return watched(`${this.localName}.${name}`, () => original.apply(this, args));
+        },
+        writable: true,
+      });
+    }
+    for (const name of ["scrollTop", "scrollLeft"] as const) {
+      const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, name);
+      const set = descriptor?.set;
+      if (descriptor === undefined || set === undefined) continue;
+      Object.defineProperty(Element.prototype, name, {
+        ...descriptor,
+        set(this: Element, value: number) {
+          watched(`${this.localName}.${name}`, () => set.call(this, value));
+        },
+      });
+    }
+    const focus = HTMLElement.prototype.focus;
+    HTMLElement.prototype.focus = function (this: HTMLElement, options?: FocusOptions) {
+      watched(`${this.localName}.focus`, () => focus.call(this, options));
+    };
+  });
+}
+
+/** Where a reopen's first placed frame shows its thread, and how its reading place moves after.
+ *  The turn at the column's top is the first of the thread's drawn turns whose bottom is below
+ *  the column's top, and where it stands is how far its top is below the column's top. */
+interface ReadingPlace {
+  /** In the first frame that shows the thread placed in its document in the column with its row
+   *  selected, after a frame that did not: the turn at the column's top, by its place in the
+   *  thread (0 the root, n its nth reply, -1 another), and where it stands. */
+  readonly first: { readonly turn: number; readonly top: number } | null;
+  /** At each frame after that one, how far the turn at the column's top in the frame before has
+   *  moved; a frame that shows the thread unplaced, or that turn gone, moves it infinitely far. */
+  readonly moves: readonly number[];
+  /** The scroll calls that moved the first placed frame's turn (`recordScrollCalls`). */
+  readonly calls: readonly ScrollCall[];
+}
+
+/** Samples a reopen's reading place (`ReadingPlace`) from now until the read it answers, at every
+ *  frame: `host` is the thread placed in its document, `row` its row, and `turns` its turns' ids,
+ *  the root first. Its first placed frame's turn is the reference `recordScrollCalls` measures
+ *  calls by. */
 async function sampleReadingPlace(
   page: Page,
-  thread: string
-): Promise<() => Promise<{ before: string; first: number | null; moves: number[] }>> {
-  await page.evaluate((thread) => {
-    const column = () =>
-      document.querySelector("[data-inbox-pane-scroller]")?.getBoundingClientRect();
-    const placedHost = () =>
-      document.querySelector(`[data-inbox-placed="${thread}"] [data-inbox-thread="${thread}"]`);
-    const turnRead = (host: Element, top: number) =>
-      [...host.querySelectorAll("[data-inbox-thread-turn]")].find(
-        (turn) => turn.getBoundingClientRect().bottom > top
-      );
-    const box = column();
-    const host = placedHost();
-    const read0 = box === undefined || host === null ? undefined : turnRead(host, box.top);
-    if (box === undefined || read0 === undefined) {
-      throw new Error("thread A stands placed with no turn in the column");
-    }
-    const before = {
-      top: read0.getBoundingClientRect().top - box.top,
-      turn: read0.getAttributeNode("data-inbox-thread-turn")?.value ?? "",
-    };
-    const sampled: { before: string; first: number | null; moves: number[] } = {
-      before: before.turn,
-      first: null,
-      moves: [],
-    };
+  watched: { host: string; row: string; turns: readonly string[] }
+): Promise<() => Promise<ReadingPlace>> {
+  await page.evaluate(({ host, row, turns }) => {
+    const sampled: { first: ReadingPlace["first"]; moves: number[] } = { first: null, moves: [] };
     let away = false;
     let stopped = false;
-    let anchor: Element | null = null;
-    let anchorTop = 0;
+    let anchor: { turn: string; top: number } | null = null;
     Reflect.set(window, "__readingPlace", sampled);
     Reflect.set(window, "__stopReading", () => {
       stopped = true;
+      Reflect.deleteProperty(window, "__readingReference");
     });
     const read = () => {
-      const shown = column();
-      const placed = placedHost();
+      const column = document.querySelector("[data-inbox-pane-scroller]")?.getBoundingClientRect();
+      const placed = document.querySelector(host);
       const rect = placed?.getBoundingClientRect();
       if (
-        shown === undefined ||
-        placed == null ||
+        column === undefined ||
+        placed === null ||
         rect === undefined ||
-        rect.bottom <= shown.top ||
-        rect.top >= shown.bottom
+        rect.height <= 0 ||
+        rect.bottom <= column.top ||
+        rect.top >= column.bottom ||
+        document.querySelector(`${row}[data-inbox-selected="true"]`) === null
       ) {
-        away = true;
-        anchor = null;
-      } else {
-        if (away && sampled.first === null) {
-          const same = placed.querySelector(`[data-inbox-thread-turn="${before.turn}"]`);
-          sampled.first =
-            same === null
-              ? Number.POSITIVE_INFINITY
-              : Math.abs(same.getBoundingClientRect().top - shown.top - before.top);
+        if (sampled.first === null) away = true;
+        else if (anchor !== null) {
+          sampled.moves.push(Number.POSITIVE_INFINITY);
+          anchor = null;
         }
-        if (anchor?.isConnected === true) {
-          sampled.moves.push(Math.abs(anchor.getBoundingClientRect().top - shown.top - anchorTop));
+      } else if (away) {
+        const below = (turn: Element) => turn.getBoundingClientRect().top - column.top;
+        if (anchor !== null) {
+          const same = placed.querySelector(`[data-inbox-thread-turn="${anchor.turn}"]`);
+          sampled.moves.push(
+            same === null ? Number.POSITIVE_INFINITY : Math.abs(below(same) - anchor.top)
+          );
         }
-        anchor = turnRead(placed, shown.top) ?? placed;
-        anchorTop = anchor.getBoundingClientRect().top - shown.top;
+        const shown = [...placed.querySelectorAll("[data-inbox-thread-turn]")].find((turn) => {
+          const box = turn.getBoundingClientRect();
+          return box.height > 0 && box.bottom > column.top;
+        });
+        const id = shown?.getAttributeNode("data-inbox-thread-turn")?.value;
+        anchor = shown === undefined || id === undefined ? null : { top: below(shown), turn: id };
+        if (anchor !== null && sampled.first === null) {
+          sampled.first = {
+            top: Math.round(anchor.top * 10) / 10,
+            turn: turns.indexOf(anchor.turn),
+          };
+          Reflect.set(window, "__readingReference", { host, turn: anchor.turn });
+        }
       }
       if (!stopped) requestAnimationFrame(read);
     };
     requestAnimationFrame(read);
-  }, thread);
+  }, watched);
   return () =>
     page.evaluate(() => {
       (Reflect.get(window, "__stopReading") as () => void)();
-      return Reflect.get(window, "__readingPlace") as {
-        before: string;
-        first: number | null;
-        moves: number[];
-      };
+      const sampled = Reflect.get(window, "__readingPlace") as Omit<ReadingPlace, "calls">;
+      return { ...sampled, calls: Reflect.get(window, "__scrollCalls") as ScrollCall[] };
     });
+}
+
+/** What the base build shows in the R4 row's sampled reopen, which the candidate's must match: the
+ *  turn at the column's top in thread A's first placed frame and where it stands (`ReadingPlace`),
+ *  and the read marks the page sent after A's first open, each by the reply it reads through. */
+interface BaseReopen {
+  readonly first: { readonly turn: number; readonly top: number };
+  readonly marks: readonly number[];
+}
+
+/** The base run writes its `BaseReopen` here, in the row's output directory. */
+const BASE_REOPEN_FILE = "r4-base-reopen.json";
+
+/** The candidate run reads the base run's `BaseReopen` from the base run's output directory, which
+ *  `DISPATCH_E2E_THREAD_PARITY_BASE_RESULTS` names; undefined where it names none or holds none. */
+async function readBaseReopen(): Promise<BaseReopen | undefined> {
+  const directory = process.env.DISPATCH_E2E_THREAD_PARITY_BASE_RESULTS;
+  if (directory === undefined || directory === "") return undefined;
+  const found = (await readdir(directory, { recursive: true })).find(
+    (path) => basename(path) === BASE_REOPEN_FILE
+  );
+  if (found === undefined) return undefined;
+  return JSON.parse(await readFile(join(directory, found), "utf8")) as BaseReopen;
 }
 
 // SLOW(>=2s): two anchored threads of one spec; A is opened with its document held, drawn, read, edited live, sent to and reopened three times.
 test("R4: a reopen in one document keeps the composer's draft, focus, caret and selection, the selected row, the reading position, the fold, the pending and the refused send, the read marks and the delivery target, and every timed element is its owner's", async ({
   page,
-}) => {
-  test.skip(
-    PARITY_BUILD === "base",
-    "the row holds the candidate to R4's states and to its owners' timed elements, which the base draws none of"
-  );
+}, info) => {
+  // The base run takes the same steps up to the sampled reopen, records what that reopen shows
+  // (`BaseReopen`) for the candidate run to match, and holds itself to none of R4's states.
+  const candidate = PARITY_BUILD === "candidate";
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "REOPEN", name: "Reopen in one document" });
   const issue = await createIssue({ project: "REOPEN", spec: REOPEN_SPEC, title: "Reopen" });
@@ -1308,6 +1400,7 @@ test("R4: a reopen in one document keeps the composer's draft, focus, caret and 
     }
   });
   await enableOpenMarks(page);
+  await recordScrollCalls(page);
   const timedElements = await recordTimedElements(page);
   const documentRead = Promise.withResolvers<void>();
   await page.route(`**/api/v1/artifacts/${artifact}`, async (route) => {
@@ -1318,7 +1411,9 @@ test("R4: a reopen in one document keeps the composer's draft, focus, caret and 
   await page.goto("/?assignee=everyone");
   const pane = inboxPane(page);
   const threadA = `[data-inbox-thread="${root.id}"]`;
-  const placedA = pane.locator(`[data-inbox-placed="${root.id}"] ${threadA}`);
+  // Both builds place the thread under its block, in the slot the drawn document holds for it.
+  const placedHost = `[data-testid="inbox-pane"] [data-document-drawn="true"] [data-dispatch-thread-slot] ${threadA}`;
+  const placedA = page.locator(placedHost);
   const rowOf = (row: string) => inboxList(page).locator(`[data-inbox-row="${row}"]`);
   const where = await settledState("the selection the column makes by itself", [
     ["on A", rowOf(rowA).and(page.locator('[data-inbox-selected="true"]'))],
@@ -1326,12 +1421,12 @@ test("R4: a reopen in one document keeps the composer's draft, focus, caret and 
   ]);
   if (where === "elsewhere") await selectRow(page, rowA);
 
-  // A first open whose reader selects words of a body in the early stage, before placement.
-  await expect(pane.locator(`[data-inbox-pane-early] ${threadA}`)).toContainText(REOPEN_ROOT);
+  // A first open whose reader selects words of the root's body: in the candidate's early stage,
+  // before placement, and in the base, which draws no early stage, once placed.
   const selectWords = (scope: string, from: number, to: number) =>
     page.evaluate(
       ({ from, scope, to }) => {
-        const body = document.querySelector(`${scope} [data-inbox-open-body] p`);
+        const body = document.querySelector(`${scope} .dispatch-markdown p`);
         const words =
           body === null ? null : document.createTreeWalker(body, NodeFilter.SHOW_TEXT).nextNode();
         if (words === null || (words.nodeValue ?? "").length < to) {
@@ -1343,11 +1438,6 @@ test("R4: a reopen in one document keeps the composer's draft, focus, caret and 
       },
       { from, scope, to }
     );
-  const earlyWords = await selectWords(
-    `[data-inbox-pane-early] ${threadA} [data-inbox-thread-turn="${root.id}"]`,
-    4,
-    26
-  );
   const heldSelection = () =>
     page.evaluate(() => {
       const selection = getSelection();
@@ -1361,12 +1451,24 @@ test("R4: a reopen in one document keeps the composer's draft, focus, caret and 
         text: selection?.toString() ?? "",
       };
     });
-  documentRead.resolve();
-  await expect(placedA).toBeVisible();
-  expect(await heldSelection(), "the early stage's selection after placement").toEqual({
-    kept: true,
-    text: earlyWords,
-  });
+  if (candidate) {
+    await expect(pane.locator(`[data-inbox-pane-early] ${threadA}`)).toContainText(REOPEN_ROOT);
+    const earlyWords = await selectWords(
+      `[data-inbox-pane-early] ${threadA} [data-inbox-thread-turn="${root.id}"]`,
+      4,
+      26
+    );
+    documentRead.resolve();
+    await expect(placedA).toBeVisible();
+    expect(await heldSelection(), "the early stage's selection after placement").toEqual({
+      kept: true,
+      text: earlyWords,
+    });
+  } else {
+    documentRead.resolve();
+    await expect(placedA).toBeVisible();
+    await selectWords(`${threadA} [data-inbox-thread-turn="${root.id}"]`, 4, 26);
+  }
 
   // A real Mermaid and code draw, and the unread replies crossing their read-mark dwell: the base's
   // rule marks read through the newest unread reply that stands three quarters in view for the
@@ -1384,11 +1486,13 @@ test("R4: a reopen in one document keeps the composer's draft, focus, caret and 
         words: (pre.textContent ?? "").trim(),
       };
     });
-  expect(await codeBlock(), "reply six's code block: wrapped and whole").toEqual({
-    fits: true,
-    overflow: 0,
-    words: codeLine,
-  });
+  if (candidate) {
+    expect(await codeBlock(), "reply six's code block: wrapped and whole").toEqual({
+      fits: true,
+      overflow: 0,
+      words: codeLine,
+    });
+  }
   const eligible = await page.evaluate(
     ({ ids, thread }) => {
       const column = document.querySelector("[data-inbox-pane-scroller]")?.getBoundingClientRect();
@@ -1409,50 +1513,78 @@ test("R4: a reopen in one document keeps the composer's draft, focus, caret and 
     .map((reply) => reply.created_at)
     .sort()
     .at(-1);
-  expect(
-    expectedMark,
-    "cannot decide: no unread reply stands three quarters in view"
-  ).toBeDefined();
-  await expect
-    .poll(() => readMarks, {
-      message: "the read marks the page sent once the unread replies in view crossed the dwell",
-      timeout: 15_000,
-    })
-    .toEqual([expectedMark]);
+  const markedReply = (mark: string) => {
+    const at = replies.findIndex((reply) => reply.created_at === mark);
+    return at < 0 ? -1 : at + 1;
+  };
+  if (candidate) {
+    expect(
+      expectedMark,
+      "cannot decide: no unread reply stands three quarters in view"
+    ).toBeDefined();
+    await expect
+      .poll(() => readMarks, {
+        message: "the read marks the page sent once the unread replies in view crossed the dwell",
+        timeout: 15_000,
+      })
+      .toEqual([expectedMark]);
+  } else {
+    await expect
+      .poll(() => readMarks.length, {
+        message: "the base's read marks once the unread replies in view crossed the dwell",
+        timeout: 15_000,
+      })
+      .toBeGreaterThan(0);
+    await settledValue("the base's read marks", async () => [...readMarks], {
+      intervals: [DWELL_MS],
+    });
+  }
+  const marksAfterFirstOpen = readMarks.map(markedReply);
   const fold = placedA.getByRole("button", { name: /^Show \d+ earlier repl/ });
-  await expect(fold, "cannot decide: thread A draws no folded reply group").toBeVisible();
+  if (candidate) {
+    await expect(fold, "cannot decide: thread A draws no folded reply group").toBeVisible();
+  }
 
   // A scroller give-back: the ten-column table stops overflowing once the column widens. The table
   // is the scroller whose sideways offset the reopen must keep.
   const wide = placedA.locator(`[data-inbox-thread-turn="${replies[4].id}"] table`);
-  await expect(
-    wide,
-    "cannot decide: the ten-column table is not named as a scroller"
-  ).toHaveAttribute("data-named-scroller", /.*/);
+  if (candidate) {
+    await expect(
+      wide,
+      "cannot decide: the ten-column table is not named as a scroller"
+    ).toHaveAttribute("data-named-scroller", /.*/);
+  }
   await page.setViewportSize({ height: 720, width: 2400 });
-  await expect(
-    wide,
-    "cannot decide: the ten-column table was never given back"
-  ).not.toHaveAttribute("data-named-scroller", /.*/);
+  if (candidate) {
+    await expect(
+      wide,
+      "cannot decide: the ten-column table was never given back"
+    ).not.toHaveAttribute("data-named-scroller", /.*/);
+  } else await nextFrames(page);
   await page.setViewportSize({ height: 720, width: 1280 });
-  await expect(wide).toHaveAttribute("data-named-scroller", /.*/);
+  if (candidate) await expect(wide).toHaveAttribute("data-named-scroller", /.*/);
+  else await nextFrames(page);
   const offset = await wide.evaluate((element) => {
     element.scrollLeft = 64;
     return element.scrollLeft;
   });
-  expect(offset, "cannot decide: the table does not scroll sideways").toBeGreaterThan(0);
+  if (candidate) {
+    expect(offset, "cannot decide: the table does not scroll sideways").toBeGreaterThan(0);
+  }
 
   // A live edit to one body while the reader holds a selection in another.
   const rootWords = await selectWords(`${threadA} [data-inbox-thread-turn="${root.id}"]`, 0, 12);
   await editComment(replies[6].id, { body: "Reply seven, changed by a live edit." }, asSession());
   await expect(placedA.getByText("Reply seven, changed by a live edit.")).toBeVisible();
-  expect(
-    await heldSelection(),
-    "the selection in the root after a live edit of reply seven"
-  ).toEqual({
-    kept: true,
-    text: rootWords,
-  });
+  if (candidate) {
+    expect(
+      await heldSelection(),
+      "the selection in the root after a live edit of reply seven"
+    ).toEqual({
+      kept: true,
+      text: rootWords,
+    });
+  }
 
   // Each reopen goes to B and back to A in the page's own history, as a reader's back and
   // forward do, so no press moves the focus out of the composer.
@@ -1474,21 +1606,29 @@ test("R4: a reopen in one document keeps the composer's draft, focus, caret and 
   const field = await showReplyBox(page);
   await field.fill(REOPEN_SENT);
   await pane.getByRole("button", { exact: true, name: "Send" }).click();
-  await expect(field, "the send is out").toBeDisabled();
+  if (candidate) await expect(field, "the send is out").toBeDisabled();
   await reopen();
-  await expect(field, "the pending send after the reopen").toBeDisabled();
-  await expect(field).toHaveValue(REOPEN_SENT);
+  if (candidate) {
+    await expect(field, "the pending send after the reopen").toBeDisabled();
+    await expect(field).toHaveValue(REOPEN_SENT);
+  }
   refuse();
-  await expect(pane.getByText(WRITE_REFUSED_TEXT)).toBeVisible();
-  await expect(field).toBeEnabled();
+  if (candidate) {
+    await expect(pane.getByText(WRITE_REFUSED_TEXT)).toBeVisible();
+    await expect(field).toBeEnabled();
+  } else await nextFrames(page);
   await reopen();
-  await expect(pane.getByText(WRITE_REFUSED_TEXT), "the refusal after the reopen").toBeVisible();
-  await expect(field).toHaveValue(REOPEN_SENT);
+  if (candidate) {
+    await expect(pane.getByText(WRITE_REFUSED_TEXT), "the refusal after the reopen").toBeVisible();
+    await expect(field).toHaveValue(REOPEN_SENT);
+  }
   await page.unroute(comments);
 
-  // The draft, the focus, the caret and the selection survive a reopen; the turn the reader reads
-  // stands within a pixel of where it stood before B was selected in A's first frame back, and
-  // moves by no more than a pixel in any frame after that until the open settles.
+  // The sampled reopen: the reader writes a draft and leaves a caret and a selection in it. A
+  // reopen is a new open, so its first placed frame shows the turn the base shows, where the base
+  // shows it, and from that frame until the open settles the content-relative reading position
+  // moves by no more than a pixel in any frame, and no scroll call moves it away.
+  await showReplyBox(page);
   await field.fill(REOPEN_DRAFT);
   await field.evaluate((box) => {
     if (!(box instanceof HTMLTextAreaElement)) throw new Error("the reply box is no textarea");
@@ -1496,24 +1636,51 @@ test("R4: a reopen in one document keeps the composer's draft, focus, caret and 
     box.setSelectionRange(2, 6, "backward");
     Reflect.set(window, "__composer", box);
   });
-  const readingPlace = await sampleReadingPlace(page, root.id);
+  const readingPlace = await sampleReadingPlace(page, {
+    host: placedHost,
+    row: `[data-inbox-row="${rowA}"]`,
+    turns: [root.id, ...replies.map((reply) => reply.id)],
+  });
   await reopen();
   await expect(placedA.locator("[data-markdown-pending]")).toHaveCount(0);
   await expect(placedA.locator(".dispatch-mermaid svg")).toHaveCount(1);
   await nextFrames(page);
   await nextFrames(page);
   const place = await readingPlace();
+  const first = place.first;
+  if (first === null)
+    throw new Error("cannot decide: no frame showed thread A placed again after B");
+  if (!candidate) {
+    const recorded: BaseReopen = { first, marks: marksAfterFirstOpen };
+    const path = info.outputPath(BASE_REOPEN_FILE);
+    await writeFile(path, JSON.stringify(recorded, null, 2));
+    await info.attach(BASE_REOPEN_FILE, { contentType: "application/json", path });
+    return;
+  }
+  const base = await readBaseReopen();
   expect(
-    place.first,
-    `cannot decide: no frame showed thread A placed again after B (the turn read was ${place.before})`
-  ).not.toBeNull();
+    base,
+    "cannot decide: no base record of the sampled reopen; run this row at the base and name its output directory in DISPATCH_E2E_THREAD_PARITY_BASE_RESULTS"
+  ).toBeDefined();
   expect(
-    place.first,
-    "how far the turn read before the reopen stands from its place in A's first frame back"
+    marksAfterFirstOpen,
+    "cannot decide: the read marks after A's first open differ from the base's, so the reopens are not one scenario"
+  ).toEqual(base?.marks);
+  expect(
+    first.turn,
+    "the turn at the column's top in A's first placed frame after the reopen (0 the root, n the nth reply), against the base's"
+  ).toBe(base?.first.turn);
+  expect(
+    Math.abs(first.top - (base?.first.top ?? Number.NaN)),
+    `how far that turn stands from where the base shows it, ${base?.first.top} px below the column's top`
   ).toBeLessThanOrEqual(1);
   expect(
     place.moves.filter((move) => move > 1),
     "frames in which the content-relative reading position moved by more than a pixel"
+  ).toEqual([]);
+  expect(
+    place.calls.filter((call) => Math.abs(call.to - first.top) > 1),
+    "scroll calls after A's first placed frame that moved its turn away from where that frame showed it"
   ).toEqual([]);
   expect(
     await page.evaluate(() => {

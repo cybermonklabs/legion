@@ -478,7 +478,11 @@ async function watchTurnFrames(page: Page, turn: string): Promise<void> {
       frames.push({
         at: performance.now(),
         code: element?.querySelector("pre > code .proof-code-token") != null,
-        diagram: element?.querySelector(".dispatch-mermaid svg") != null,
+        // The drawn SVG stands in the preview's own shadow root (`showMermaidSvg`), which a
+        // document query does not reach.
+        diagram:
+          element?.querySelector(".dispatch-mermaid-preview")?.shadowRoot?.querySelector("svg") !=
+          null,
         height: element?.getBoundingClientRect().height ?? 0,
         links: [...(element?.querySelectorAll("a[href]") ?? [])]
           .map((link) => (link.textContent ?? "").trim())
@@ -1043,34 +1047,24 @@ test("a paragraph that mixes words and a Dispatch reference with a cached name, 
   expectNameAtFirstPaint(opened, "the last slice's paragraph");
 });
 
-/** The table cells of turn `turn`, and the paragraphs that hold their words, outside the view as
- *  the end rule's in-view test reads them, by the record's numbers; the table's sideways offset;
- *  and whether the code block scrolls sideways at all. */
+/** The sideways offset of turn `turn`'s table, and whether its code block scrolls sideways at all. */
 function sideways(page: Page, turn: string) {
   return page.evaluate((turn) => {
-    const state = window.__completion;
-    if (state === undefined) throw new Error("the completion record is not on this page");
     const table = document.querySelector(`${turn} table`);
     const code = document.querySelector(`${turn} pre`);
     return {
       codeOverflows: code === null ? null : code.scrollWidth > code.clientWidth + 1,
-      outside: [...document.querySelectorAll(`${turn} :is(td, th), ${turn} :is(td, th) p`)]
-        .filter((cell) => !state.inView(cell))
-        .map((cell) => state.idOf(cell)),
       table: table?.scrollLeft ?? Number.NaN,
     };
   }, turn);
 }
 
-/** Holds the cells outside their table's scroller out of the open's count: none of them is among
- *  the elements in view at the mark. A cell that was `neverInView` has no entry painted in view
- *  either: an empty intersection or none. */
-function expectCellsNotCounted(
-  evidence: OpenEvidence,
-  outside: readonly number[],
-  what: string,
-  neverInView: boolean
-): void {
+/** Holds the cells that stood wholly outside their table's scrollport at the mark, read in the
+ *  mark's own call because the table's later layout can move a cell across that edge, out of the
+ *  open's count: none of them is among the elements in view at the mark. A cell that was
+ *  `neverInView` has no entry painted in view either: an empty intersection or none. */
+function expectCellsNotCounted(evidence: OpenEvidence, what: string, neverInView: boolean): void {
+  const outside = evidence.mark?.decision?.sidewaysOut ?? [];
   expect(
     outside.length,
     `cannot decide: ${what}: no cell stands outside its table's scroller`
@@ -1120,7 +1114,7 @@ test("table cells outside their table's sideways scroller, at scroll 0 and after
   const first = await openRow(page, targetA);
   const firstJudged = expectElementEnd(first, "the first open of A");
   const atZero = await sideways(page, turnOf(a.root));
-  expectCellsNotCounted(first, atZero.outside, "cells right of the scroller at scroll 0", true);
+  expectCellsNotCounted(first, "cells right of the scroller at scroll 0", true);
   expect(atZero.codeOverflows, "the code block wraps its long line in the Inbox").toBe(false);
   expectCounted(firstJudged, "code", "the first open of A");
   await page.evaluate((turn) => {
@@ -1137,12 +1131,109 @@ test("table cells outside their table's sideways scroller, at scroll 0 and after
   expect(after.table, "the table's sideways offset after the reopen").toBe(before.table);
   expectCellsNotCounted(
     reopened,
-    after.outside,
     "cells scrolled out of the scroller, kept across the reopen",
     false
   );
   expectCounted(judged, "code", "the code block after the reopen");
   expectWholeHolders(judged, "code", "the code block after the reopen");
+});
+
+interface TableFrame {
+  readonly at: number;
+  /** The record's number for the table element, null in a frame with no table. */
+  readonly element: number | null;
+  /** How far the table can scroll sideways. */
+  readonly reach: number;
+  readonly scrollLeft: number;
+}
+
+/** Starts sampling, at every frame until the read it answers, the sideways offset of the table
+ *  `table` matches and how far that table can scroll. */
+async function watchTableOffset(page: Page, table: string): Promise<() => Promise<TableFrame[]>> {
+  await page.evaluate((table) => {
+    const frames: TableFrame[] = [];
+    let stopped = false;
+    Reflect.set(window, "__tableFrames", frames);
+    Reflect.set(window, "__stopTableFrames", () => {
+      stopped = true;
+    });
+    const read = () => {
+      const element = document.querySelector(table);
+      frames.push({
+        at: performance.now(),
+        element: element === null ? null : (window.__completion?.idOf(element) ?? null),
+        reach: element === null ? 0 : element.scrollWidth - element.clientWidth,
+        scrollLeft: element?.scrollLeft ?? 0,
+      });
+      if (!stopped) requestAnimationFrame(read);
+    };
+    read();
+  }, table);
+  return () =>
+    page.evaluate(() => {
+      (Reflect.get(window, "__stopTableFrames") as () => void)();
+      return Reflect.get(window, "__tableFrames") as TableFrame[];
+    });
+}
+
+// SLOW(>=2s): two anchored threads in one spec, A's reply a table of sixty rows of ten cells scrolled sideways, opened A, B, A.
+test("a reselected reply whose sideways-scrolled table is more than one batch of nodes ends on an element entry, and the table holds the reader's offset in every frame of the reopen in which it can scroll that far", async ({
+  page,
+}) => {
+  const quotes = ["the first anchor stands here", "the second anchor stands here"];
+  const issue = await seedIssue(specWith(quotes));
+  const a = await seedThread(
+    issue,
+    "Thread A's root, above its reply's table.",
+    [{ body: `The table follows.\n\n${wideTable(60, 10)}` }],
+    quotes[0]
+  );
+  const b = await seedThread(issue, "Thread B's root.", [{ body: "Thread B's reply." }], quotes[1]);
+  await readAll(a.root);
+  await awaitListed([a.root, b.root]);
+  await readyPage(page);
+  await openInbox(page);
+  const table = `${turnOf(a.replies[0])} table`;
+  const targetA = threadTarget(a.root, { kinds: { table } });
+  expectElementEnd(await openRow(page, targetA), "the first open of A");
+  const drawn = await inboxPane(page)
+    .locator(table)
+    .evaluate((element) => {
+      element.scrollLeft = 200;
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_ALL);
+      let nodes = 0;
+      while (walker.nextNode() !== null) nodes += 1;
+      return { nodes, offset: element.scrollLeft };
+    });
+  expect(drawn.offset, "cannot decide: the table does not scroll sideways").toBeGreaterThan(0);
+  expect(
+    drawn.nodes,
+    "cannot decide: the table is no more than one batch of nodes, so the painter attaches it whole"
+  ).toBeGreaterThan(500);
+  const tableFrames = await watchTableOffset(page, table);
+  await openRow(page, threadTarget(b.root));
+  const reopened = await openRow(page, targetA);
+  const frames = await tableFrames();
+  const judged = expectElementEnd(reopened, "the reopen of A");
+  expectCounted(judged, "table", "the reopen of A");
+  const able = frames.filter(
+    (frame) =>
+      frame.at >= (judged.press ?? Number.NaN) &&
+      frame.element !== null &&
+      frame.reach >= drawn.offset
+  );
+  expect(
+    able.length,
+    "cannot decide: no frame of the reopen drew the table able to scroll that far"
+  ).toBeGreaterThan(0);
+  expect(
+    able.filter((frame) => Math.abs(frame.scrollLeft - drawn.offset) > 1),
+    `frames of the reopen in which the table could scroll ${drawn.offset} px and stood elsewhere`
+  ).toEqual([]);
+  expect(frames.at(-1)?.scrollLeft, "the table's offset once the reopen settled").toBe(
+    drawn.offset
+  );
+  expectTagsWrittenAtBuild(reopened, "the reopen of A");
 });
 
 /** Opens A, then B, then A again, both anchored in one spec, A's root holding only a diagram, with
@@ -1234,29 +1325,81 @@ test("a paragraph put back after its snippet is withdrawn gets a new entry", asy
   );
 });
 
-// SLOW(>=2s): a thread of a long root, scrolled by the reader's wheel while the open waits for its entries.
+// SLOW(>=2s): a thread whose first reply's byline the registry names late, scrolled by the reader's wheel while that byline holds the open.
 test("a scroll by the reader before completion gives a missing observation carrying that scroll, its time and its lower bound", async ({
   page,
 }) => {
   const issue = await seedIssue();
-  const thread = await seedThread(issue, filler(30, "The long root"), [
-    { body: "The reply to the long root." },
+  const thread = await seedThread(issue, filler(4, "The root"), [
+    { body: "The reviewer's reply, whose byline the registry names late.", by: "other" },
+    { body: filler(30, "The long reply") },
   ]);
   const other = await seedThread(issue, "Another thread.", [{ body: "Its reply." }]);
   await readAll(thread.root);
   await awaitListed([thread.root, other.root]);
   await readyPage(page);
+  const registry = await holdRegistry(page, OTHER_SESSION.session_id);
   await openInbox(page);
   const target = threadTarget(thread.root);
   await leaveRow(page, target.row);
   const from = await aim(page, target);
   await selectRow(page, target.row);
-  await paintedAfterInsertion(page, `${turnOf(thread.root)} p`);
+  const naming = inboxPane(page).locator(
+    `${turnOf(thread.replies[0])} [data-agent-name][data-inbox-open-naming]`
+  );
+  await expect(naming, "cannot decide: the byline never stood unsettled").toHaveCount(1);
+  // Every paragraph of the long reply, those below the fold too, has its entry before the wheel,
+  // so what the wheel brings into view was painted out of view.
+  await page.waitForFunction(
+    (selector) => {
+      const state = window.__completion;
+      if (state === undefined) return false;
+      state.flush();
+      const paragraphs = [...document.querySelectorAll(selector)];
+      return (
+        paragraphs.length > 0 &&
+        paragraphs.every((paragraph) => {
+          const number = state.idOf(paragraph);
+          const inserted = state.latestOf(paragraph) ?? Number.NEGATIVE_INFINITY;
+          return state.entries.some(
+            (entry) => entry.element === number && entry.renderTime > inserted
+          );
+        })
+      );
+    },
+    `${turnOf(thread.replies[1])} p`,
+    { timeout: 15_000 }
+  );
+  // The wheel moves the column by less than the held byline stands below the column's top, so
+  // the byline keeps the open waiting, in view, across the scroll.
+  const room = await naming.evaluate((byline) => {
+    const column = document.querySelector("[data-inbox-pane-scroller]");
+    if (column === null) throw new Error("the column is not drawn");
+    return byline.getBoundingClientRect().top - column.getBoundingClientRect().top;
+  });
+  const delta = Math.floor(Math.min(200, room - 40));
+  expect(delta, "cannot decide: the held byline stands too near the column's top").toBeGreaterThan(
+    20
+  );
   const scroller = paneScroller(page);
   await scroller.hover();
-  await page.mouse.wheel(0, 300);
+  await page.mouse.wheel(0, delta);
   await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+  expect(
+    await naming.evaluate((byline) => window.__completion?.inView(byline) ?? false),
+    "cannot decide: the held byline left the view with the wheel"
+  ).toBe(true);
+  expect(
+    registry.seen(),
+    "cannot decide: the page read the byline's session elsewhere"
+  ).toBeGreaterThan(0);
+  registry.release();
   const opened = await awaitMark(page, from, target);
+  const wheel = opened.inputs.find((input) => input.type === "wheel");
+  expect(
+    wheel?.at ?? Number.POSITIVE_INFINITY,
+    "cannot decide: the open was marked before the reader's wheel"
+  ).toBeLessThan(opened.mark?.decision?.moment ?? Number.NEGATIVE_INFINITY);
   expectReaderScroll(opened);
 });
 
