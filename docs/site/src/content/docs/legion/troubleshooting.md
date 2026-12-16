@@ -815,7 +815,8 @@ round ends at its bound whether or not a turn of that role succeeds.
 **One provider error fails the claim**: an error whose HTTP status is a client error, 400 to 499,
 that is none of 401, 403, 408 and 429, and that does not carry the code `cyber_policy` (below). A
 malformed request is the case it exists for. The claim fails with `why` reading `a provider error
-that cannot clear ended this claim's turn: <cause>`, where the cause names that status, and the
+that cannot clear ended this claim's turn: <cause>`, where the cause names the status or, for a
+cost cap or no route, the class Oh My Pi gave the error, and the
 workflow decides how to handle that failure, as for any failed claim. The claim's own
 record carries that failure under the cause word `provider_error`, with the same sentence as its
 `detail`.
