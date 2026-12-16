@@ -917,7 +917,6 @@ var keyedLoneCRRules = map[string]loneCRRule{
 	http.MethodPost + " /api/v1/issues/{key}/constraints":                        loneCRV1BodyActorRule,
 	http.MethodPost + " /api/v1/issues/{key}/handoffs/{phase}":                   loneCRV1BodyActorRule,
 	http.MethodPost + " /api/v1/issues/{key}/lenses":                             loneCRV1BodyActorRule,
-	http.MethodPost + " /api/v1/issues/{key}/messages":                           loneCRV1BodyActorRule,
 	http.MethodPost + " /api/v1/issues/{key}/nodes/{id}/findings":                loneCRV1BodyActorRule,
 	http.MethodPost + " /api/v1/issues/{key}/nodes/{id}/pointers":                loneCRV1BodyActorRule,
 	http.MethodPost + " /api/v1/issues/{key}/nodes/{id}/settle":                  loneCRV1NodeStateRule,
