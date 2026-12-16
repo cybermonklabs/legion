@@ -85,15 +85,15 @@ func (s *server) decideServiceToken(handler http.HandlerFunc) http.HandlerFunc {
 // (projectrepos.readAnswer); refs.ProjectRepositories answers an empty list, never nil.
 type projectRepositories struct {
 	Project      string   `json:"project" description:"The project's key, as the path names it."`
-	Repositories []string `json:"repositories" nullable:"false" description:"Each repository an issue of the project resolves to, of any status: the issue's own, else the nearest one above it in its project, else the project's default. Each owner/name is in lower case and appears once, sorted byte by byte; the list is empty where no issue resolves to one."`
+	Repositories []string `json:"repositories" nullable:"false" description:"Each repository an issue of the project resolves to, of any status (the issue's own, else the nearest one above it in its project, else the project's default), and the repository of each pull request attributed to one of those issues or linked from one. Each owner/name is in lower case and appears once, sorted byte by byte; the list is empty where none is found."`
 }
 
 // projectRepositoryReaderRefusal is the route's refusal of a caller that readsProjectRepositories
 // does not admit.
 var projectRepositoryReaderRefusal = apicode.Refusal{Condition: apicode.CallerReadsNoProjectRepositories, Code: apicode.ProjectRepositoryReaderRequired}
 
-// getProjectRepositories answers GET /api/v2/access/projects/{key}/repositories and its /api/v1
-// path. A caller that does not resolve is answered as every route answers it
+// getProjectRepositories answers GET /api/v2/access/projects/{key}/repositories. A caller that
+// does not resolve is answered as every route answers it
 // (writeAuthenticationError: 401 NO_IDENTITY for a request with no credential), and one that
 // resolves to anything but a listed reader 403 PROJECT_REPOSITORY_READER_REQUIRED; neither refusal
 // reads anything, and neither names the project. A listed reader is answered 404

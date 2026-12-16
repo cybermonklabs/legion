@@ -1153,9 +1153,8 @@ func TestControllerStartsAddressingGainsTheReachItsAppGives(t *testing.T) {
 			t.Fatalf("the controller's gh holds no token for %s (%v), so this case proves nothing", owner, err)
 		}
 	}
-	want := "\n\nDesign gate steps: none. Your role's GitHub App is installed on the owners acme, example-org, and its token reaches only the repositories of your work there.\n\n"
-	if prompt := c.systemPrompt(); !strings.Contains(prompt, want) {
-		t.Fatalf("Oh My Pi's system prompt = %q; want it to contain %q", prompt, want)
+	if prompt, want := c.systemPrompt(), daemon.RepositoriesSentence([]string{"acme", "example-org"}); !strings.Contains(prompt, want) {
+		t.Fatalf("Oh My Pi's system prompt = %q; want it to carry the reach of acme and example-org, %q", prompt, want)
 	}
 }
 
@@ -1217,9 +1216,8 @@ func TestControllerStartsAddressingNamesNeitherARenameAliasNorAnOwnerItsGhHoldsN
 		t.Fatalf("Oh My Pi's argv = %q, want three words", argv)
 	}
 	prompt := c.systemPrompt()
-	want := "\n\nDesign gate steps: none. Your role's GitHub App is installed on the owner cybermonklabs, and its token reaches only the repositories of your work there.\n\n"
-	if !strings.Contains(prompt, want) {
-		t.Errorf("Oh My Pi's system prompt = %q; want it to contain %q", prompt, want)
+	if want := daemon.RepositoriesSentence([]string{"cybermonklabs"}); !strings.Contains(prompt, want) {
+		t.Errorf("Oh My Pi's system prompt = %q; want it to carry the reach of cybermonklabs alone, %q", prompt, want)
 	}
 	// The negative controls: the sentence each source alone would have written is not the
 	// controller's, and each of them names the owner the other half is false of.
@@ -1298,15 +1296,13 @@ func TestControllerStartLaunchesWhereNoLiveRepositoryHasBothApps(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(c.defaultDir, "gh", "example-org", ghconfig.HostsFile)); err != nil {
 		t.Fatalf("the controller's gh holds no token for example-org (%v), so this case proves nothing", err)
 	}
-	want := "\n\nDesign gate steps: none. Your role's GitHub App is installed on the owner example-org, and its token reaches only the repositories of your work there.\n\n"
-	if prompt := c.systemPrompt(); !strings.Contains(prompt, want) {
-		t.Fatalf("Oh My Pi's system prompt = %q; want it to contain %q", prompt, want)
+	if prompt, want := c.systemPrompt(), daemon.RepositoriesSentence([]string{"example-org"}); !strings.Contains(prompt, want) {
+		t.Fatalf("Oh My Pi's system prompt = %q; want it to carry the reach of example-org, %q", prompt, want)
 	}
 }
 
 // An empty `live` (no workflow reached, or no record live) also launches. This daemon has no
-// GitHub App, so the controller is told its App is installed on no owner — the same wording and
-// behavior on both launch paths.
+// GitHub App, so the controller is told the reach of no owner, as the issue pods' addressing is.
 func TestControllerStartLaunchesWithNoLiveRepository(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := newControllerDaemonWithOptions(t, controllerDaemonOptions{steps: config.DesignGateOff.Steps(), repositories: []string{}})
@@ -1314,9 +1310,8 @@ func TestControllerStartLaunchesWithNoLiveRepository(t *testing.T) {
 	if code, _, errb := c.run(); code != 0 {
 		t.Fatalf("legion controller start = %d, stderr %q", code, errb)
 	}
-	want := "Your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository.\n\n"
-	if prompt := c.systemPrompt(); !strings.Contains(prompt, want) {
-		t.Fatalf("Oh My Pi's system prompt = %q; want it to contain %q", prompt, want)
+	if prompt, want := c.systemPrompt(), daemon.RepositoriesSentence(nil); !strings.Contains(prompt, want) {
+		t.Fatalf("Oh My Pi's system prompt = %q; want it to carry the reach of no owner, %q", prompt, want)
 	}
 }
 
