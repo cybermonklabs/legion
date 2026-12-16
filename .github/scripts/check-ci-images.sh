@@ -80,7 +80,7 @@
 #      than for any other host, so Docker pulls the same bytes anonymously, and
 #      tools/bazelci/runtimeinputs keys an image the same under either spelling. The runner pulls
 #      a step's `docker://` image with no login, and a step's own command pulls every other
-#      image, so every other reference names ghcr.io itself,
+#      image, so every other reference may name the package either way,
 #   5. a reference in CI's reach that is not pinned by digest (`@sha256:` and 64 hex characters):
 #      a tag is a name the registry can move, so only a digest names the bytes a job ran,
 #   6. a reference in CI's reach whose digest no row of .github/ci-images.yaml holds,
@@ -1177,8 +1177,10 @@ def note(path: Path, line: int, text: str, how: str, runner: bool = False) -> No
 
 def judge(path: str, line: int, text: str, how: str, runner: bool) -> None:
     """Rules 4, 5, 6 and 7: one reference, read against the rows. A reference the runner pulls,
-    a job's `services:` or `container:` image, names the package as RUNNER_REGISTRY."""
+    a job's `services:` or `container:` image, names the package as RUNNER_REGISTRY; any other
+    reference names it as REGISTRY or RUNNER_REGISTRY, one package under either spelling."""
     registry = RUNNER_REGISTRY if runner else REGISTRY
+    accepted = {RUNNER_REGISTRY} if runner else {REGISTRY, RUNNER_REGISTRY}
     parts = split_reference(text)
     if parts is None:
         problems.append(
@@ -1197,7 +1199,7 @@ def judge(path: str, line: int, text: str, how: str, runner: bool) -> None:
             f"login (rule 4 of this check's header says why)."
         )
         return
-    if named != registry:
+    if named not in accepted:
         problems.append(
             f"{path}:{line}: {how} names {one_line(named)}, and every image a CI job fetches is "
             f"a copy in {REGISTRY}. Add a row for it to {CI_IMAGES}, which {MIRROR_JOB} "

@@ -850,12 +850,21 @@ check "a container image on ghcr.io fails" "$(is "$status" 1)"
 check "names the container" "$(contains "$out" "this job's container image names $REGISTRY, and before the runner pulls")"
 check "and nothing of the service, which names ghcr.io:443" "$(is "$(contains "$out" "the nats service's image")" false)"
 
+# A step's own docker pull logs in nowhere, so the package may be named either way there.
 root=$(fixture runner-spelling-in-a-step)
 sed -i "s|run: docker pull $REGISTRY@$NATS|run: docker pull $RUNNER_REGISTRY@$NATS|" "$root/.github/workflows/ci.yaml"
 run_check tree "$root"
-check "a step's docker pull naming ghcr.io:443 fails: the runner logs in for no step" "$(is "$status" 1)"
-check "names what it found and the one package" \
-  "$(contains "$out" "names $RUNNER_REGISTRY, and every image a CI job fetches is a copy in $REGISTRY")"
+check "a step's docker pull naming ghcr.io:443 passes: the runner logs in for no step" "$(is "$status" 0)"
+root=$(fixture runner-spelling-in-a-step-unknown-digest)
+sed -i "s|run: docker pull $REGISTRY@$NATS|run: docker pull $RUNNER_REGISTRY@$UNKNOWN|" "$root/.github/workflows/ci.yaml"
+run_check tree "$root"
+check "under that spelling a step's digest is still held to the rows" \
+  "$(is "$status:$(contains "$out" 'names a digest no row of .github/ci-images.yaml holds')" 1:true)"
+root=$(fixture other-port-in-a-step)
+sed -i "s|run: docker pull $REGISTRY@$NATS|run: docker pull ghcr.io:5000/cybermonklabs/legion/ci@$NATS|" "$root/.github/workflows/ci.yaml"
+run_check tree "$root"
+check "another port is another registry, and fails" \
+  "$(is "$status:$(contains "$out" "names ghcr.io:5000/cybermonklabs/legion/ci, and every image a CI job fetches is a copy in $REGISTRY")" 1:true)"
 
 echo "case: rule 5 — a reference that is not pinned by digest"
 root=$(fixture tag-not-digest)
