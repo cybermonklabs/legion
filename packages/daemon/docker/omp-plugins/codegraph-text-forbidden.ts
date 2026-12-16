@@ -30,8 +30,7 @@ const FORBIDDEN_PATTERNS = [
 ] as const;
 
 // Each pattern with a copy that has neither the g nor the y flag: its test reads and writes no
-// lastIndex, so a module-level copy holds no state between calls. The global copy each call makes
-// keeps every flag of the pattern.
+// lastIndex, so a module-level copy holds no state between calls.
 const PATTERNS = FORBIDDEN_PATTERNS.map((entry) => ({
   ...entry,
   first: new RegExp(entry.pattern.source, entry.pattern.flags.replace(/[gy]/g, "")),
@@ -39,10 +38,9 @@ const PATTERNS = FORBIDDEN_PATTERNS.map((entry) => ({
 
 // Each line's matches of each pattern, in that order, as line.matchAll(pattern) gives them. Row I
 // of codegraph-text.test.ts calls this on every literal of the CodeGraph bundle (about 48,000), and
-// matchAll copies the pattern for every line. Here a line is tested first with the stateless copy,
-// and only a line that matches gets a global copy of its own, local to this call, to step through
-// its matches. An empty match moves on by one code point under the u or v flag and by one code
-// unit otherwise, as matchAll does.
+// matchAll copies its pattern on each call, so a line is tested first with the stateless copy and
+// matchAll runs only on a line that matches. matchAll reads the shared pattern's lastIndex, which
+// nothing here moves, and steps its own copy.
 export function findForbiddenMatches(text: string) {
   const matches: { id: number; name: string; lineNumber: number; line: string; match: string }[] =
     [];
@@ -50,15 +48,8 @@ export function findForbiddenMatches(text: string) {
   for (const [index, line] of lines.entries()) {
     for (const { id, name, pattern, first } of PATTERNS) {
       if (!first.test(line)) continue;
-      const each = new RegExp(pattern);
-      const codePoints = /[uv]/.test(each.flags);
-      for (let found = each.exec(line); found; found = each.exec(line)) {
-        matches.push({ id, name, lineNumber: index + 1, line, match: found[0] });
-        if (found[0] === "") {
-          const at = each.lastIndex;
-          each.lastIndex = at + (codePoints && (line.codePointAt(at) ?? 0) > 0xffff ? 2 : 1);
-        }
-      }
+      for (const [match] of line.matchAll(pattern))
+        matches.push({ id, name, lineNumber: index + 1, line, match });
     }
   }
   return matches;
