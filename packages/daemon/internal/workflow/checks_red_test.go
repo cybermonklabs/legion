@@ -103,21 +103,14 @@ func TestASettlementTellsTheRoleOfTheStepAStopEnded(t *testing.T) {
 	seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: "tester-claim"})
 	v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 		GivenBy: claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), GivenAt: stepClock}
-	task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting}
+	task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskStopped,
+		Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, StoppedReason: "stopped by its owner"}
 	steps := []record.PlanStep{
 		{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
 		{Issue: key, Generation: 1, Task: "a", Position: 2, Role: "tester", Type: "testing"},
 	}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		records := record.NewStore()
-		if err := records.PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps); err != nil {
-			return err
-		}
-		id := storedTaskID(t, tx, records, key, 1, "a")
-		if err := records.MoveTask(t.Context(), tx, id, record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
-			return err
-		}
-		return records.StopTask(t.Context(), tx, id, "stopped by its owner")
+		return recordtest.PutPlan(t.Context(), tx, record.NewStore(), v, []record.PlanTask{task}, steps)
 	})
 	seedAt(t, pool, issue, phase.Held)
 	applyRefusingNothing(t, pool, mergingEngine(), settledAt("head", 1, "unit"))

@@ -74,7 +74,10 @@ func taskRecordsAt(t *testing.T, issue record.Issue, stored *record.StoredPlan, 
 		if task.State == "" {
 			task.State = record.TaskWaiting
 		}
-		given[i] = asGiven(*task)
+		// A fixture names its task's branch as no start gives it (AssignTaskBranch), so that branch
+		// is written on the task's row after the plan.
+		given[i] = *task
+		given[i].Branch = ""
 		for _, step := range steps[task.Task] {
 			step.Issue, step.Generation = kept.Key, kept.Generation
 			flat = append(flat, step)
@@ -90,13 +93,8 @@ func taskRecordsAt(t *testing.T, issue record.Issue, stored *record.StoredPlan, 
 	}
 	version := record.PlanVersion{Issue: kept.Key, Generation: kept.Generation, Version: 1, ArtifactID: "round-plan",
 		Source: record.PlanSourceOwner, GivenBy: owner, GivenAt: stepClock}
-	if err := records.PutPlan(t.Context(), tx, version, given, flat); err != nil {
+	if err := recordtest.PutPlan(t.Context(), tx, records, version, given, flat); err != nil {
 		t.Fatal(err)
-	}
-	for _, task := range tasks {
-		if err := standTask(t.Context(), tx, records, storedTaskID(t, tx, records, kept.Key, kept.Generation, task.Task), task); err != nil {
-			t.Fatal(err)
-		}
 	}
 	for _, task := range tasks {
 		if task.Branch != "" {

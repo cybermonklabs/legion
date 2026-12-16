@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // planTask is one task of a plan these tests write through the store: its id, each of its steps
@@ -32,9 +33,9 @@ type planTask struct {
 }
 
 // seedTasks writes version 1 of the owner's plan of key at generation, holding tasks: each task's
-// block is "Do <id>.", and each step takes the type its role has among Legion's own roles. The
-// version gives each task waiting at no act, and the task's moves put it at the case's state and
-// place (standTask). A task whose own steps passed keeps their head, "head-<id>". Then it updates
+// block is "Do <id>.", and each step takes the type its role has among Legion's own roles. A task
+// whose own steps passed keeps their head, "head-<id>". The store's own writes put each task at the
+// case's state and place (recordtest.PutPlan), a stopped task stopped by its owner, then it updates
 // the issue's copy from those rows (standAsRows). The issue must be recorded.
 func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...planTask) {
 	t.Helper()
@@ -44,8 +45,12 @@ func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 	var rows []record.PlanTask
 	var steps []record.PlanStep
 	for _, task := range tasks {
-		rows = append(rows, record.PlanTask{Issue: key, Generation: generation, Task: task.id, PlanVersion: 1, BlockText: "Do " + task.id + ".",
-			Needs: task.needs, State: record.TaskWaiting})
+		row := record.PlanTask{Issue: key, Generation: generation, Task: task.id, PlanVersion: 1, BlockText: "Do " + task.id + ".",
+			Needs: task.needs, State: task.state, Place: task.place}
+		if task.state == record.TaskStopped {
+			row.StoppedReason = "the owner stopped it"
+		}
+		rows = append(rows, row)
 		for i, word := range task.steps {
 			role, agentKey, joined := stepWord(word)
 			steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: task.id, Position: i + 1, Role: role, AgentKey: agentKey,
@@ -54,14 +59,10 @@ func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 	}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		ctx, records := t.Context(), record.NewStore()
-		if err := records.PutPlan(ctx, tx, v, rows, steps); err != nil {
+		if err := recordtest.PutPlan(ctx, tx, records, v, rows, steps); err != nil {
 			return err
 		}
 		for _, task := range tasks {
-			if err := standTask(ctx, tx, records, storedTaskID(t, tx, records, key, generation, task.id),
-				record.PlanTask{State: task.state, Place: task.place}); err != nil {
-				return err
-			}
 			if !task.state.StepsPassed() {
 				continue
 			}
@@ -76,37 +77,6 @@ func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 		return nil
 	})
 	standAsRows(t, pool, key)
-}
-
-// standTask puts task, which its version gave waiting at no act, where at stands (its State,
-// Place, HoldReason and StoppedReason) with the moves the daemon writes it there with: a move
-// (record.Store.MoveTask) to every state but held and stopped; a hold of the task running at the
-// place (HoldTask); and a stop of the task running at the place, or waiting at no act for a stop
-// before its first act (StopTask), for at's reason, or for its owner's where at names none.
-func standTask(ctx context.Context, tx pgx.Tx, records record.Store, task record.TaskID, at record.PlanTask) error {
-	moved := at.State
-	if at.State == record.TaskHeld || at.State == record.TaskStopped {
-		moved = record.TaskRunning
-		if !at.Place.Started() {
-			moved = record.TaskWaiting
-		}
-	}
-	if moved != record.TaskWaiting || at.Place.Started() {
-		if err := records.MoveTask(ctx, tx, task, at.Place, moved); err != nil {
-			return err
-		}
-	}
-	switch at.State {
-	case record.TaskHeld:
-		return records.HoldTask(ctx, tx, task, at.HoldReason)
-	case record.TaskStopped:
-		why := at.StoppedReason
-		if why == "" {
-			why = "the owner stopped it"
-		}
-		return records.StopTask(ctx, tx, task, why)
-	}
-	return nil
 }
 
 // asGiven is task as a version gives it (record.Store.PutPlan): its text, needs and steps' source,
