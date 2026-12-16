@@ -1000,7 +1000,7 @@ func earlyWatchOf(client *Client, conn *nats.Conn) earlyWatch {
 	if conn == nil {
 		return early
 	}
-	early.epoch, _ = captureOf(conn)
+	early.epoch = followedLife(conn)
 	if life := followedConnLife(conn); life != nil {
 		early.terminal = life.quit
 		return early
