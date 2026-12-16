@@ -441,19 +441,35 @@ function decodeLoadedPictures(
  *  drawn diagram's preview. */
 const PAINTED_SCROLLERS = "pre, table, .dispatch-mermaid-preview";
 
-/** Gives each painted scroller of `next` the sideways offset of its counterpart in `prior`, the
- *  same words drawn before it, matched by their order. */
-function keepSidewaysOffsets(prior: Node, next: Node): void {
-  if (!(prior instanceof Element) || !(next instanceof Element)) return;
-  const scrollers = (block: Element): Element[] => [
+/** The painted scrollers of `block`, itself included, in the order they are drawn. */
+function paintedScrollers(block: Node): Element[] {
+  if (!(block instanceof Element)) return [];
+  return [
     ...(block.matches(PAINTED_SCROLLERS) ? [block] : []),
     ...block.querySelectorAll(PAINTED_SCROLLERS),
   ];
-  const offsets = scrollers(prior).map((scroller) => scroller.scrollLeft);
-  for (const [at, scroller] of scrollers(next).entries()) {
+}
+
+/** Gives each painted scroller of `next` the sideways offset of its counterpart in `prior`, the
+ *  same words drawn before it, matched by their order. */
+function keepSidewaysOffsets(prior: Node, next: Node): void {
+  const offsets = paintedScrollers(prior).map((scroller) => scroller.scrollLeft);
+  for (const [at, scroller] of paintedScrollers(next).entries()) {
     const offset = offsets[at] ?? 0;
     if (offset !== 0) scroller.scrollLeft = offset;
   }
+}
+
+/** Reads the sideways offsets of `block`'s painted scrollers and answers what gives them back:
+ *  a block that leaves the page loses them, and a swap that is undone puts it back. */
+function holdSidewaysOffsets(block: Node): () => void {
+  const held = paintedScrollers(block).flatMap((scroller) => {
+    const offset = scroller.scrollLeft;
+    return offset === 0 ? [] : [{ offset, scroller }];
+  });
+  return () => {
+    for (const { offset, scroller } of held) scroller.scrollLeft = offset;
+  };
 }
 
 /**
@@ -468,10 +484,12 @@ function keepSidewaysOffsets(prior: Node, next: Node): void {
 function* swapInBlocks(element: HTMLElement, built: HTMLElement): Generator<SliceYield> {
   const undo: (() => void)[] = [];
   const batch = { left: ATTACH_BATCH };
+  /** Fills `parent` from `old` with `fresh`, calling `beforePage` before it ends each task. */
   function* swap(
     parent: Node,
     old: readonly ChildNode[],
-    fresh: readonly ChildNode[]
+    fresh: readonly ChildNode[],
+    beforePage: () => void
   ): Generator<SliceYield> {
     for (let at = 0; at < Math.max(old.length, fresh.length); at += 1) {
       const prior = old[at];
@@ -481,23 +499,38 @@ function* swapInBlocks(element: HTMLElement, built: HTMLElement): Generator<Slic
         const size = nodeCount(next, ATTACH_BATCH + 1);
         if (size > ATTACH_BATCH && next instanceof Element && opensForAttach(next)) {
           // The old container's own offset, read before its children leave it, which clamps it
-          // to 0, and given to the new one once its children are in and it can scroll.
-          const offset =
-            prior instanceof Element && prior.matches(PAINTED_SCROLLERS) ? prior.scrollLeft : 0;
+          // to what the children left allow. The new one takes it at the end of every task that
+          // fills it, so its rows never show at another offset than the old ones beside them, and
+          // the old one takes it back with its children if the swap is undone.
+          const scroller =
+            prior instanceof Element && prior.matches(PAINTED_SCROLLERS) ? prior : undefined;
+          const offset = scroller?.scrollLeft ?? 0;
           const children = [...next.childNodes];
           next.replaceChildren();
           parent.insertBefore(next, before);
           undo.push(() => next.remove());
+          if (scroller !== undefined && offset !== 0) {
+            undo.push(() => {
+              scroller.scrollLeft = offset;
+            });
+          }
           batch.left -= 1;
           yield* swap(
             next,
             prior?.nodeName === next.nodeName ? [...prior.childNodes] : [],
-            children
+            children,
+            offset === 0
+              ? beforePage
+              : () => {
+                  beforePage();
+                  next.scrollLeft = offset;
+                }
           );
           if (offset !== 0) next.scrollLeft = offset;
         } else {
           if (size > ATTACH_BATCH && batch.left < ATTACH_BATCH) {
             batch.left = ATTACH_BATCH;
+            beforePage();
             yield "page";
           }
           parent.insertBefore(next, before);
@@ -509,18 +542,23 @@ function* swapInBlocks(element: HTMLElement, built: HTMLElement): Generator<Slic
       if (prior !== undefined) {
         const from = prior.parentNode;
         const after = prior.nextSibling;
+        const giveBack = holdSidewaysOffsets(prior);
         prior.remove();
-        undo.push(() => from?.insertBefore(prior, after));
+        undo.push(() => {
+          from?.insertBefore(prior, after);
+          giveBack();
+        });
       }
       if (batch.left <= 0) {
         batch.left = ATTACH_BATCH;
+        beforePage();
         yield "page";
       }
     }
   }
   let landed = false;
   try {
-    yield* swap(element, [...element.childNodes], [...built.childNodes]);
+    yield* swap(element, [...element.childNodes], [...built.childNodes], () => {});
     landed = true;
   } finally {
     if (!landed) for (let at = undo.length - 1; at >= 0; at -= 1) undo[at]();

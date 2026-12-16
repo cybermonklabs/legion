@@ -858,14 +858,16 @@ async function paintAgainstOpen(
     subtree: true,
   });
   let watch: PaintWatch | undefined;
-  // A task that writes nothing is left out: how many off-page slices a build takes depends on
-  // the machine's clock, not on the page.
+  // A task that writes nothing is left out: the log is of what reaches the page.
   const ended = (): void => {
     watch?.taskEnded();
     const records = changes.take();
     if (records.length === 0) return;
     log.push(...records.map((record) => sameAcrossRoots(recorded(main, record))), "-- task end");
   };
+  // The clock stands still for the run, so a task's work ends only at a batch that reached the
+  // page, in every run alike, however fast the machine runs it.
+  const clock = spyOn(performance, "now").mockReturnValue(performance.now());
   const tasks = pageTasks(ended);
   let view: RenderResult | undefined;
   try {
@@ -926,6 +928,7 @@ async function paintAgainstOpen(
     watch?.stop();
     changes.stop();
     tasks.restore();
+    clock.mockRestore();
     view?.unmount();
     opens?.restore();
     main.remove();

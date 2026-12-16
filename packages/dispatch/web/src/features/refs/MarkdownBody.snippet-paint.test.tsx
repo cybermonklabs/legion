@@ -58,7 +58,7 @@ for (const { holder, markdown, name } of [
     );
     try {
       const body = view.container.querySelector<HTMLElement>(".dispatch-markdown") as HTMLElement;
-      const identifier = body.querySelector(holder)?.getAttribute("elementtiming");
+      const identifier = body.querySelector(holder)?.getAttribute("elementtiming") ?? null;
       expect(identifier).toStartWith(PREFIX);
       const watch = watchPaint(body);
       await act(async () => answer.resolve(notes()));

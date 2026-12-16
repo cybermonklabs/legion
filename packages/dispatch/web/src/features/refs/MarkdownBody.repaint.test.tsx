@@ -781,21 +781,37 @@ test("a reselection's swap puts no more than a batch of new nodes on the page in
   }
 });
 
+/** How far a table scrolls sideways: as far as its widest cell's words run past a column 100 px
+ *  wide, at 8 px a character. */
+function tableReach(table: HTMLTableElement): number {
+  return Math.max(
+    0,
+    ...Array.from(
+      table.querySelectorAll("td, th"),
+      (cell) => (cell.textContent?.length ?? 0) * 8 - 100
+    )
+  );
+}
+
 /**
- * Gives every table a sideways scroll a browser clamps to 0 once the table holds no cell, as it
- * does when the table has nothing left to scroll; happy-dom keeps whatever it is given. Answers
- * the restore.
+ * Gives every table a sideways scroll a browser holds within what the table's rows allow
+ * (`tableReach`): each frame's layout clamps the offset, here each read, and a clamped offset
+ * stays clamped when wider rows come back. A table off the page has no box to scroll, so it
+ * loses its offset, as Chromium's tables do when they are removed and put back. happy-dom keeps
+ * whatever it is given. Answers the restore.
  */
 function clampTableScroll(): () => void {
   const offsets = new WeakMap<Element, number>();
+  const reach = (table: HTMLTableElement): number => (table.isConnected ? tableReach(table) : 0);
   Object.defineProperty(HTMLTableElement.prototype, "scrollLeft", {
     configurable: true,
     get(this: HTMLTableElement): number {
-      if (this.querySelector("td, th") === null) offsets.set(this, 0);
-      return offsets.get(this) ?? 0;
+      const offset = Math.min(offsets.get(this) ?? 0, reach(this));
+      offsets.set(this, offset);
+      return offset;
     },
     set(this: HTMLTableElement, offset: number) {
-      offsets.set(this, this.querySelector("td, th") === null ? 0 : offset);
+      offsets.set(this, Math.min(offset, reach(this)));
     },
   });
   return () => {
@@ -803,10 +819,111 @@ function clampTableScroll(): () => void {
   };
 }
 
-test("a reselection's swap keeps the sideways offset of a table of more than a batch's nodes", async () => {
+/** A table of more than a batch's nodes whose widest rows come first: it reaches furthest
+ *  sideways once its first rows are in, and less with each row it gives up from the top. */
+const WIDE_FIRST = [
+  "| Number | Words |",
+  "|---|---|",
+  ...Array.from({ length: 150 }, (_, row) => `| ${row} | ${"x".repeat(Math.max(1, 60 - row))} |`),
+].join("\n");
+
+test("a reselection's swap keeps the sideways offset of a table of more than a batch's nodes at every task end", async () => {
   const restoreScroll = clampTableScroll();
-  const rows = Array.from({ length: 150 }, (_, row) => `| ${row} | a wide cell |`).join("\n");
-  const markdown = `| Number | Words |\n|---|---|\n${rows}`;
+  const tree = displayTree(WIDE_FIRST);
+  const draw = (generation: string, selected: boolean) => (
+    <SelectedResult generation={generation} selected={selected}>
+      <MarkdownBody markdown={WIDE_FIRST} taskComments={WHOLE_TEXT} tree={tree} />
+    </SelectedResult>
+  );
+  const view = renderWithQueries(draw("1", true));
+  let tasks: PageTasks | undefined;
+  try {
+    const body = view.container.querySelector(".dispatch-markdown") as HTMLElement;
+    await waitFor(() => expect(body).not.toHaveAttribute("data-markdown-pending"));
+    const table = body.querySelector("table") as HTMLTableElement;
+    const all = table.querySelectorAll("tr").length;
+    table.scrollLeft = 40;
+    expect(table.scrollLeft).toBe(40);
+    view.rerender(draw("2", false));
+    /** Each task end at which the new table showed its rows at another offset than the reader's. */
+    const moved: string[] = [];
+    let partial = 0;
+    let ended = 0;
+    tasks = pageTasks(() => {
+      ended += 1;
+      const swapped = [...body.querySelectorAll("table")].find((found) => found !== table);
+      if (swapped?.querySelector("td") == null) return;
+      const rows = swapped.querySelectorAll("tr").length;
+      if (rows < all) partial += 1;
+      if (swapped.scrollLeft !== 40)
+        moved.push(`task ${ended}: ${swapped.scrollLeft} px, ${rows} rows`);
+    });
+    view.rerender(draw("3", true));
+    tasks.until(() => !body.hasAttribute("data-markdown-pending"));
+    tasks.restore();
+    tasks = undefined;
+    expect(partial).toBeGreaterThan(0);
+    expect(moved).toEqual([]);
+    const swapped = body.querySelector("table") as HTMLTableElement;
+    expect(swapped === table).toBe(false);
+    expect(body.querySelector("td")?.getAttribute("elementtiming")).toStartWith(
+      inboxOpenPrefix("3", "thread-1")
+    );
+    expect(swapped.scrollLeft).toBe(40);
+  } finally {
+    tasks?.restore();
+    view.unmount();
+    restoreScroll();
+  }
+});
+
+test("a reselection interrupted in the middle of its swap puts the old table's rows back at its sideways offset", async () => {
+  const restoreScroll = clampTableScroll();
+  const tree = displayTree(WIDE_FIRST);
+  const draw = (generation: string, selected: boolean) => (
+    <SelectedResult generation={generation} selected={selected}>
+      <MarkdownBody markdown={WIDE_FIRST} taskComments={WHOLE_TEXT} tree={tree} />
+    </SelectedResult>
+  );
+  const view = renderWithQueries(draw("1", true));
+  let tasks: PageTasks | undefined;
+  try {
+    const body = view.container.querySelector(".dispatch-markdown") as HTMLElement;
+    await waitFor(() => expect(body).not.toHaveAttribute("data-markdown-pending"));
+    const table = body.querySelector("table") as HTMLTableElement;
+    const all = table.querySelectorAll("tr").length;
+    table.scrollLeft = 40;
+    view.rerender(draw("2", false));
+    // Each task end lays out every table on the page, which clamps its offset.
+    tasks = pageTasks(() => {
+      for (const found of body.querySelectorAll("table")) void found.scrollLeft;
+    });
+    view.rerender(draw("3", true));
+    tasks.until(() => body.querySelectorAll("table").length === 2);
+    // The old table has given up its widest rows, so it can no longer stand at the offset.
+    expect(tableReach(table)).toBeLessThan(40);
+    view.rerender(draw("4", true));
+    expect([body.querySelectorAll("table").length, body.querySelector("table") === table]).toEqual([
+      1,
+      true,
+    ]);
+    expect(table.querySelectorAll("tr").length).toBe(all);
+    expect(table.scrollLeft).toBe(40);
+    tasks.until(() => !body.hasAttribute("data-markdown-pending"));
+    tasks.restore();
+    tasks = undefined;
+    const swapped = body.querySelector("table") as HTMLTableElement;
+    expect([swapped === table, swapped.scrollLeft]).toEqual([false, 40]);
+  } finally {
+    tasks?.restore();
+    view.unmount();
+    restoreScroll();
+  }
+});
+
+test("a reselection interrupted after a small wide table went out whole puts it back at its sideways offset", async () => {
+  const restoreScroll = clampTableScroll();
+  const markdown = `| Wide |\n|---|\n| ${"x".repeat(40)} |\n\n${"- x\n".repeat(300)}`;
   const tree = displayTree(markdown);
   const draw = (generation: string, selected: boolean) => (
     <SelectedResult generation={generation} selected={selected}>
@@ -822,17 +939,23 @@ test("a reselection's swap keeps the sideways offset of a table of more than a b
     table.scrollLeft = 40;
     expect(table.scrollLeft).toBe(40);
     view.rerender(draw("2", false));
-    tasks = pageTasks(() => {});
+    // Each task end lays the old table out, wherever it is.
+    tasks = pageTasks(() => {
+      void table.scrollLeft;
+    });
     view.rerender(draw("3", true));
+    tasks.until(() => !table.isConnected);
+    // The table went out whole in a task of a swap that still has the list to put in.
+    expect(body).toHaveAttribute("data-markdown-pending");
+    expect(table.scrollLeft).toBe(0);
+    view.rerender(draw("4", true));
+    expect([table.isConnected, body.querySelector("table") === table]).toEqual([true, true]);
+    expect(table.scrollLeft).toBe(40);
     tasks.until(() => !body.hasAttribute("data-markdown-pending"));
     tasks.restore();
     tasks = undefined;
     const swapped = body.querySelector("table") as HTMLTableElement;
-    expect(swapped === table).toBe(false);
-    expect(body.querySelector("td")?.getAttribute("elementtiming")).toStartWith(
-      inboxOpenPrefix("3", "thread-1")
-    );
-    expect(swapped.scrollLeft).toBe(40);
+    expect([swapped === table, swapped.scrollLeft]).toEqual([false, 40]);
   } finally {
     tasks?.restore();
     view.unmount();
