@@ -386,30 +386,15 @@ const clipAnswered = new WeakMap<
  *  watch keeps turning away costs one extra paint, not one per frame. */
 const unreportedAnswered = new WeakSet<InboxOpenRenewal>();
 
-/** The element that takes over a tagged element's words takes its tag, as a code block's coloured
- *  copy does and as a GitHub snippet's lines do in place of their link's paragraph, and back. It
- *  is tracked as the element was: the last release removes that tag too, and a later open of the
- *  same result never counts a target that already painted under an earlier open. The element it
- *  took over loses its tag: one still on the page, as a tight list item around a snippet is, no
- *  longer draws those words, so Chromium would make no entry for it while the open waited on it;
- *  and one put back after the open has ended must time nothing. One put back while the open waits,
- *  in the body `returnedIn`, may hold a paint the watch took under this tag before it gave the
- *  words up, and Chromium makes one entry for a box: so that body is renewed, which hands the
- *  words to a fresh element. */
-export function continueInboxOpenTarget(
-  element: HTMLElement,
-  next: HTMLElement,
-  returnedIn?: Element
-): void {
+/** A clone that takes a tagged element's place, as a code block's coloured copy does, copies its
+ *  tag, so it is tracked as the element was: the last release removes that tag too, and a later
+ *  open of the same result never counts a target that already painted under an earlier open. */
+export function continueInboxOpenTarget(element: HTMLElement, clone: HTMLElement): void {
   if (!tagged.delete(element)) return;
-  const identifier = element.getAttribute("elementtiming");
-  element.removeAttribute("elementtiming");
-  if (identifier !== null) next.setAttribute("elementtiming", identifier);
-  tagged.add(next);
-  holders.set(next, holders.get(element) ?? element);
-  // A frame painted before `next` took the words says nothing of its paint.
-  renewedAt.set(next, performance.now());
-  if (returnedIn !== undefined) renewInboxOpenBodies([returnedIn]);
+  tagged.add(clone);
+  holders.set(clone, holders.get(element) ?? element);
+  // A frame painted before the clone took its place says nothing of the clone's paint.
+  renewedAt.set(clone, performance.now());
 }
 
 function recoveryOf(renewal: InboxOpenRenewal): Recovery {
@@ -704,12 +689,8 @@ function renewBatch(): void {
 }
 
 const TEXT_BLOCKS = "p, li, pre, h1, h2, h3, h4, h5, h6, td, th";
-/** The elements Chromium credits words to: the text blocks, and the groups of a GitHub snippet's
- *  header, each a flex item, so a box between the figure, or the list item around it, and the
- *  words. */
-const TEXT_HOLDERS = `[data-snippet-part], ${TEXT_BLOCKS}`;
-/** A body's candidate holders: the holders of words and the images a renewal can time. */
-export const INBOX_OPEN_CANDIDATES = `${TEXT_HOLDERS}, img`;
+/** A body's candidate holders: the blocks of words and the images a renewal can time. */
+export const INBOX_OPEN_CANDIDATES = `${TEXT_BLOCKS}, img`;
 /** The text blocks' displays whose box a style-only recalc rebuilds in place. */
 const RETAINED_DISPLAYS: Readonly<Record<string, true>> = {
   block: true,
@@ -753,7 +734,7 @@ function paintTarget(
   let inspected: HTMLElement | undefined;
   for (let text = texts.nextNode(); text !== null; text = texts.nextNode()) {
     if (text.textContent?.trim() === "") continue;
-    const holder = text.parentElement?.closest<HTMLElement>(TEXT_HOLDERS);
+    const holder = text.parentElement?.closest<HTMLElement>(TEXT_BLOCKS);
     if (holder === undefined || holder === null || holder === inspected || !root.contains(holder))
       continue;
     inspected = holder;
