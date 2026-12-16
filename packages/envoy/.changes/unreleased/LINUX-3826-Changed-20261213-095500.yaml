@@ -48,10 +48,12 @@ body: |-
   view, it names the reader's act after that paint which brought the element in: `reader_scroll`
   for a scroll of the reading column the page did not write, `reader_resize` for a resize of the
   window, or `ambiguous_scroll` with its limit for a scroll that cannot be told from the
-  browser's scroll anchoring.
+  browser's scroll anchoring. An act made before that paint, which cannot have brought the
+  element in, keeps its time marked `before_paint: true` as no cause.
   While a selected thread opens, what it first draws after a body still formatting or a Mermaid
   diagram still drawing stays laid out but unpainted until that block settles, fails or reaches
-  its bound, the opening ends, the reader scrolls, resizes or presses, or 15 seconds pass. Before,
+  its bound, the opening ends, the reader scrolls, resizes or presses, or 15 seconds from the
+  selection pass; an open is not complete while such content lies in view (`held_back`). Before,
   it painted at once and moved up into view when the block settled shorter.
   A return of focus to a pressed control (a menu, a picker, a copy button, the approval chip), the
   composer, an answer form and Enter in the Inbox list bring their target into view through the

@@ -201,7 +201,7 @@ import {
 import { PaneDivider, usePaneWidth } from "./PaneDivider";
 import { PhoneInboxBar } from "./PhoneInboxBar";
 import { type PhoneMore, PhoneReadingView } from "./PhoneReadingView";
-import { type PlacedRow, usePaneSelection } from "./pane-selection";
+import { InboxSelectionContext, type PlacedRow, usePaneSelection } from "./pane-selection";
 import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
 import { useFoldedGroups } from "./preferences";
 import { ReadingPane } from "./ReadingPane";
@@ -4099,14 +4099,16 @@ function InboxBody({
       subject === undefined ? null : (
         <HeadReviewsContext value={headReviews}>
           <InboxOpenGenerationContext value={paneSelection.generation}>
-            <ReadingPane
-              onAnswered={recordAnswered}
-              openTiming={
-                openTiming.current?.id === rowId(subject) ? openTiming.current.timing : undefined
-              }
-              row={subject}
-              viewer={viewer}
-            />
+            <InboxSelectionContext value={paneSelection.selection}>
+              <ReadingPane
+                onAnswered={recordAnswered}
+                openTiming={
+                  openTiming.current?.id === rowId(subject) ? openTiming.current.timing : undefined
+                }
+                row={subject}
+                viewer={viewer}
+              />
+            </InboxSelectionContext>
           </InboxOpenGenerationContext>
         </HeadReviewsContext>
       );

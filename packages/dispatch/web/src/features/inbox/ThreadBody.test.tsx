@@ -56,7 +56,11 @@ import {
 } from "../../lib/browser-timings";
 import { INBOX_OPEN_TEXT_BOX_ATTRIBUTE, inboxOpenPrefix } from "../../lib/inbox-open-end";
 import { InboxOpenGenerationContext, InboxOpenPaintScope } from "../../lib/inbox-open-paint";
-import { INBOX_OPEN_NAMING_ATTRIBUTE, PRESS_LIMIT_MS } from "../../lib/timing-contract";
+import {
+  INBOX_OPEN_HELD_ATTRIBUTE,
+  INBOX_OPEN_NAMING_ATTRIBUTE,
+  PRESS_LIMIT_MS,
+} from "../../lib/timing-contract";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { moveTheBox, thePageLeftItThere } from "../doc/readers-place";
 import { agentStatesQuery } from "../refs/agent-registry";
@@ -86,8 +90,13 @@ import { SelectedWordsBar } from "../threads/SelectedWordsBar";
 import * as layout from "../threads/thread-layout";
 import { AskCard } from "./AskCard";
 import { answeredAsk, thread as askRead } from "./ask-card-fixture";
+import {
+  type DocumentThreadPlacement,
+  DocumentThreadPlacementContext,
+} from "./document-thread-placement";
 import { InboxOpenContext, type InboxOpenTiming } from "./inbox-open-timing";
 import { renderInbox, rowIds, shortRow } from "./inbox-page-fixture";
+import { type InboxSelection, InboxSelectionContext } from "./pane-selection";
 import { ThreadBody } from "./ThreadBody";
 import { ThreadRowCard } from "./ThreadRowCard";
 
@@ -4058,32 +4067,78 @@ function laidOut(element: Element | null | undefined): boolean {
   return element?.checkVisibility() === true;
 }
 
-/** Thread `comment-1`, its root and `replies` read before it draws, drawn as the Inbox's selected
- *  result, opened at its first unread reply where `opensAtFirstUnread` says so, in `container`
- *  where one is given. */
+/** The mark on what the opening holds back, which the open's end rule reads. */
+const HELD = `[${INBOX_OPEN_HELD_ATTRIBUTE}]`;
+
+/** Whether the opening holds `element` back: laid out, not painted, and under the mark. */
+function heldBack(element: Element | null | undefined): boolean {
+  return laidOut(element) && !painted(element) && element?.closest(HELD) != null;
+}
+
+/** Whether `element` is painted, with no mark on it or on any element around it. */
+function shownWhole(element: Element | null | undefined): boolean {
+  return painted(element) && element?.closest(HELD) == null;
+}
+
+/** Whether the mark stands exactly where nothing is painted: on no painted element, and over
+ *  every message and reply box of `container` that is not painted. */
+function markedWhereHidden(container: Element): boolean {
+  const parts = [...container.querySelectorAll("[data-inbox-thread-turn], textarea")];
+  return (
+    [...container.querySelectorAll(HELD)].every((marked) => !painted(marked)) &&
+    parts.every((part) => painted(part) === (part.closest(HELD) === null))
+  );
+}
+
+/** A document that places a thread under its block and scrolls nothing (`PaneDocument`). */
+const PLACED: DocumentThreadPlacement = { failed() {}, opened() {}, reading: () => () => {} };
+
+/** Thread `comment-1`, its root and `replies` drawn as the Inbox's selected result: under
+ *  `selection` where one is given, placed under its block in a document where `placed` says so,
+ *  opened at its first unread reply where `opensAtFirstUnread` says so, in `container` where one
+ *  is given. Its read is answered before it draws, or by `read` where one is given. */
 function openSelectedThread(
   root: Comment,
   replies: readonly Comment[],
   {
     container,
     opensAtFirstUnread = false,
-  }: { container?: HTMLElement; opensAtFirstUnread?: boolean } = {}
+    placed = false,
+    read,
+    selection,
+  }: {
+    container?: HTMLElement;
+    opensAtFirstUnread?: boolean;
+    placed?: boolean;
+    read?: Promise<CommentRead>;
+    selection?: InboxSelection;
+  } = {}
 ) {
   const client = new QueryClient(NO_RETRY);
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   client.setQueryData(issueQuery("CORE-1").queryKey, {
     closed_at: null,
   } as unknown as IssueDetails);
-  client.setQueryData(["comment", "comment-1"], { comment: root, replies });
+  if (read === undefined) client.setQueryData(["comment", "comment-1"], { comment: root, replies });
+  else restores.push(spyOn(api, "getComment").mockReturnValue(read));
+  const body = (
+    <ThreadBody
+      openAtFirstUnread={opensAtFirstUnread}
+      thread={commentRow({ read_through: ROOT_AT })}
+    />
+  );
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <InboxOpenPaintScope threadId="comment-1">
-          <ThreadBody
-            openAtFirstUnread={opensAtFirstUnread}
-            thread={commentRow({ read_through: ROOT_AT })}
-          />
-        </InboxOpenPaintScope>
+        <InboxSelectionContext value={selection}>
+          <InboxOpenPaintScope threadId="comment-1">
+            {placed ? (
+              <DocumentThreadPlacementContext value={PLACED}>{body}</DocumentThreadPlacementContext>
+            ) : (
+              body
+            )}
+          </InboxOpenPaintScope>
+        </InboxSelectionContext>
       </QueryClientProvider>
     </MemoryRouter>,
     container === undefined ? undefined : { container }
@@ -4133,25 +4188,60 @@ async function openUnderAReplyStillParsing(worker: InstalledParseWorker, contain
   return { ...opened, parsing };
 }
 
-test("an opening thread lays out but does not paint what it draws after a reply still parsing, and paints it in the turn the reply formats", async () => {
+test("an opening thread lays out but does not paint what it draws after a reply still parsing, marked as held, and paints it unmarked in the turn the reply formats", async () => {
   const worker = installFakeParseWorker();
   try {
     const opened = await openUnderAReplyStillParsing(worker);
-    expect(painted(opened.turn("comment-1")), "the root, before the long reply").toBe(true);
-    expect(painted(opened.turn("comment-2")), "the long reply's own text").toBe(true);
-    expect(painted(opened.turn("comment-3")), "the reply under the long one").toBe(false);
-    expect(laidOut(opened.turn("comment-3")), "the reply under the long one keeps its box").toBe(
-      true
-    );
-    expect(painted(opened.composer()), "the reply box under the long one").toBe(false);
+    expect(shownWhole(opened.turn("comment-1")), "the root, before the long reply").toBe(true);
+    expect(shownWhole(opened.turn("comment-2")), "the long reply's own text").toBe(true);
+    expect(heldBack(opened.turn("comment-3")), "the reply under the long one").toBe(true);
+    expect(heldBack(opened.composer()), "the reply box under the long one").toBe(true);
+    expect(markedWhereHidden(opened.view.container), "the mark, while the reply parses").toBe(true);
     const formatted = readOnceSettled(
       opened.view.container,
       () => opened.parsing?.hasAttribute("data-markdown-pending") === false,
-      () => painted(opened.turn("comment-3")) && painted(opened.composer())
+      () =>
+        shownWhole(opened.turn("comment-3")) &&
+        shownWhole(opened.composer()) &&
+        markedWhereHidden(opened.view.container)
     );
     await act(() => worker.answer(0));
     await waitFor(() => expect(opened.parsing?.hasAttribute("data-markdown-pending")).toBe(false));
     expect(formatted()).toEqual([true]);
+  } finally {
+    cleanup();
+    restoreParseWorker();
+  }
+});
+
+// A reply that lands while the thread opens is a live update: it is drawn as it comes, and what
+// the opening drew of the replies its read held stays held back after the reply still parsing.
+test("an opening thread paints at once a live reply that lands under a reply still parsing, and keeps holding back what its own draw put there", async () => {
+  const worker = installFakeParseWorker();
+  try {
+    const opened = await openUnderAReplyStillParsing(worker);
+    expect(heldBack(opened.turn("comment-3")), "the reply under the long one").toBe(true);
+    await act(async () => {
+      opened.client.setQueryData(["comment", "comment-1"], {
+        comment: comment("comment-1", "The plan."),
+        replies: [
+          bobsReply("comment-2", PARSED_LATE, 1),
+          bobsReply("comment-3", "The reply under the long one.", 2),
+          bobsReply("comment-4", "A reply that lands while the thread opens.", 3),
+        ],
+      });
+    });
+    expect(opened.turn("comment-4"), "cannot decide: the live reply was not drawn").not.toBeNull();
+    expect(
+      opened.parsing?.hasAttribute("data-markdown-pending"),
+      "cannot decide: the long reply formatted before the live reply landed"
+    ).toBe(true);
+    expect(shownWhole(opened.turn("comment-4")), "the live reply").toBe(true);
+    expect(heldBack(opened.turn("comment-3")), "the opening's own reply under the long one").toBe(
+      true
+    );
+    expect(heldBack(opened.composer()), "the opening's own reply box").toBe(true);
+    expect(markedWhereHidden(opened.view.container)).toBe(true);
   } finally {
     cleanup();
     restoreParseWorker();
@@ -4207,8 +4297,8 @@ test("only the Inbox's selected thread holds anything back: a thread outside the
       turn("comment-92")?.querySelector("[data-markdown-pending]"),
       "cannot decide: the other thread's long reply is not parsing"
     ).not.toBeNull();
-    expect(painted(turn("comment-3")), "under the long reply of the selected thread").toBe(false);
-    expect(painted(turn("comment-93")), "under the long reply of the other thread").toBe(true);
+    expect(heldBack(turn("comment-3")), "under the long reply of the selected thread").toBe(true);
+    expect(shownWhole(turn("comment-93")), "under the long reply of the other thread").toBe(true);
   } finally {
     cleanup();
     restoreParseWorker();
@@ -4219,11 +4309,14 @@ test("an opening thread paints what it held back after a reply in the turn the p
   const worker = installFakeParseWorker();
   try {
     const opened = await openUnderAReplyStillParsing(worker);
-    expect(painted(opened.turn("comment-3")), "the reply under the long one").toBe(false);
+    expect(heldBack(opened.turn("comment-3")), "the reply under the long one").toBe(true);
     const refused = readOnceSettled(
       opened.view.container,
       () => opened.parsing?.hasAttribute("data-markdown-pending") === false,
-      () => painted(opened.turn("comment-3")) && painted(opened.composer())
+      () =>
+        shownWhole(opened.turn("comment-3")) &&
+        shownWhole(opened.composer()) &&
+        markedWhereHidden(opened.view.container)
     );
     const [request] = worker.requests;
     await act(async () => {
@@ -4246,11 +4339,14 @@ test("an opening thread paints what it held back after a reply in the turn the p
   setParseDeadline(250);
   try {
     const opened = await openUnderAReplyStillParsing(worker);
-    expect(painted(opened.turn("comment-3")), "the reply under the long one").toBe(false);
+    expect(heldBack(opened.turn("comment-3")), "the reply under the long one").toBe(true);
     const parsed = readOnceSettled(
       opened.view.container,
       () => opened.parsing?.hasAttribute("data-markdown-pending") === false,
-      () => painted(opened.turn("comment-3")) && painted(opened.composer())
+      () =>
+        shownWhole(opened.turn("comment-3")) &&
+        shownWhole(opened.composer()) &&
+        markedWhereHidden(opened.view.container)
     );
     await waitFor(() => expect(opened.parsing?.hasAttribute("data-markdown-pending")).toBe(false));
     expect(
@@ -4302,28 +4398,33 @@ async function openUnderADiagram(source: string) {
 }
 
 test.each([
-  ["draws", DIAGRAM],
-  ["is refused", REFUSED_DIAGRAM],
+  ["draws", DIAGRAM, undefined],
+  ["is refused", REFUSED_DIAGRAM, "Unable to render Mermaid diagram"],
 ] as const)(
   "an opening thread paints what it held back after a diagram in the turn the diagram %s, while a byline still holds the opening",
-  async (_, source) => {
+  async (_, source, refusal) => {
     const held = holdDiagramsAndNames();
     try {
       const opened = await openUnderADiagram(source);
-      expect(painted(opened.turn("comment-2")), "the diagram's own code").toBe(true);
-      expect(painted(opened.turn("comment-3")), "the reply under the diagram").toBe(false);
-      expect(laidOut(opened.turn("comment-3")), "the reply under the diagram keeps its box").toBe(
+      expect(shownWhole(opened.turn("comment-2")), "the diagram's own code").toBe(true);
+      expect(heldBack(opened.turn("comment-3")), "the reply under the diagram").toBe(true);
+      expect(markedWhereHidden(opened.view.container), "the mark, while the diagram waits").toBe(
         true
       );
       const drawn = readOnceSettled(
         opened.view.container,
         () => opened.block?.hasAttribute(MERMAID_PENDING_ATTRIBUTE) === false,
-        () => painted(opened.turn("comment-3"))
+        () => shownWhole(opened.turn("comment-3")) && markedWhereHidden(opened.view.container)
       );
       await act(async () => held.draw());
-      await waitFor(() =>
-        expect(opened.turn("comment-2")?.querySelector("figure.dispatch-mermaid")).not.toBeNull()
-      );
+      const figure = await waitFor(() => {
+        const done = opened.turn("comment-2")?.querySelector("figure.dispatch-mermaid");
+        if (done == null) throw new Error("the diagram's figure is not drawn yet");
+        return done;
+      });
+      const status = figure.querySelector("[role=status]")?.textContent;
+      if (refusal === undefined) expect(status, "a drawn diagram's figure").toBeUndefined();
+      else expect(status, "the refusal's reason").toStartWith(refusal);
       expect(
         opened.naming(),
         "cannot decide: the byline settled before the diagram drew"
@@ -4341,11 +4442,14 @@ test("an opening thread paints what it held back after a diagram still to be dra
   const held = holdDiagramsAndNames();
   try {
     const opened = await openUnderADiagram(DIAGRAM);
-    expect(painted(opened.turn("comment-3")), "the reply under the diagram").toBe(false);
+    expect(heldBack(opened.turn("comment-3")), "the reply under the diagram").toBe(true);
     const named = readOnceSettled(
       opened.view.container,
       () => opened.naming() === null,
-      () => painted(opened.turn("comment-3")) && painted(opened.composer())
+      () =>
+        shownWhole(opened.turn("comment-3")) &&
+        shownWhole(opened.composer()) &&
+        markedWhereHidden(opened.view.container)
     );
     await act(async () => held.name());
     await waitFor(() => expect(opened.naming()).toBeNull());
@@ -4364,18 +4468,19 @@ test("an opening thread keeps holding back what it drew after a reply still pars
   const column = readingColumn();
   try {
     const opened = await openUnderAReplyStillParsing(worker, column);
-    expect(painted(opened.turn("comment-3")), "the reply under the long one").toBe(false);
+    expect(heldBack(opened.turn("comment-3")), "the reply under the long one").toBe(true);
     await act(async () => {
       moveTheBox(column, 40);
       column.dispatchEvent(new Event("scroll"));
     });
-    expect(painted(opened.turn("comment-3")), "after the page's own scroll").toBe(false);
+    expect(heldBack(opened.turn("comment-3")), "after the page's own scroll").toBe(true);
     await act(async () => {
       column.scrollTop = 120;
       column.dispatchEvent(new Event("scroll"));
     });
-    expect(painted(opened.turn("comment-3")), "after the reader's scroll").toBe(true);
-    expect(painted(opened.composer()), "the reply box, after the reader's scroll").toBe(true);
+    expect(shownWhole(opened.turn("comment-3")), "after the reader's scroll").toBe(true);
+    expect(shownWhole(opened.composer()), "the reply box, after the reader's scroll").toBe(true);
+    expect(markedWhereHidden(opened.view.container)).toBe(true);
   } finally {
     cleanup();
     column.remove();
@@ -4400,14 +4505,15 @@ test.each([
     const worker = installFakeParseWorker();
     try {
       const opened = await openUnderAReplyStillParsing(worker);
-      expect(painted(opened.turn("comment-3")), "the reply under the long one").toBe(false);
+      expect(heldBack(opened.turn("comment-3")), "the reply under the long one").toBe(true);
       const root = opened.turn("comment-1");
       if (root === null) throw new Error("the thread drew no root");
       await act(async () => {
         reader(root);
       });
-      expect(painted(opened.turn("comment-3")), "the reply under the long one").toBe(true);
-      expect(painted(opened.composer()), "the reply box under the long one").toBe(true);
+      expect(shownWhole(opened.turn("comment-3")), "the reply under the long one").toBe(true);
+      expect(shownWhole(opened.composer()), "the reply box under the long one").toBe(true);
+      expect(markedWhereHidden(opened.view.container)).toBe(true);
     } finally {
       cleanup();
       restoreParseWorker();
@@ -4419,9 +4525,9 @@ test("a thread that has opened holds nothing back when a live edit sets a reply 
   const worker = installFakeParseWorker();
   try {
     const opened = await openUnderAReplyStillParsing(worker);
-    expect(painted(opened.turn("comment-3")), "held while the thread opens").toBe(false);
+    expect(heldBack(opened.turn("comment-3")), "held while the thread opens").toBe(true);
     await act(() => worker.answer(0));
-    await waitFor(() => expect(painted(opened.turn("comment-3"))).toBe(true));
+    await waitFor(() => expect(shownWhole(opened.turn("comment-3"))).toBe(true));
     await act(async () => {
       opened.client.setQueryData(["comment", "comment-1"], {
         comment: comment("comment-1", "The plan."),
@@ -4436,8 +4542,8 @@ test("a thread that has opened holds nothing back when a live edit sets a reply 
       opened.turn("comment-2")?.querySelector("[data-markdown-pending]"),
       "cannot decide: the edited reply is not parsing"
     ).not.toBeNull();
-    expect(painted(opened.turn("comment-3")), "under the edited reply").toBe(true);
-    expect(painted(opened.composer()), "the reply box under the edited reply").toBe(true);
+    expect(shownWhole(opened.turn("comment-3")), "under the edited reply").toBe(true);
+    expect(shownWhole(opened.composer()), "the reply box under the edited reply").toBe(true);
   } finally {
     cleanup();
     restoreParseWorker();
@@ -4458,8 +4564,8 @@ test("an opening thread never hides what it has shown: a live edit that sets a r
     ]);
     await act(async () => {});
     expect(opened.naming(), "cannot decide: no byline holds the opening").not.toBeNull();
-    expect(painted(opened.turn("comment-3")), "the diagram's reply").toBe(true);
-    expect(painted(opened.turn("comment-4")), "under a diagram still to be drawn").toBe(false);
+    expect(shownWhole(opened.turn("comment-3")), "the diagram's reply").toBe(true);
+    expect(heldBack(opened.turn("comment-4")), "under a diagram still to be drawn").toBe(true);
     await act(async () => {
       opened.client.setQueryData(["comment", "comment-1"], {
         comment: root,
@@ -4471,12 +4577,13 @@ test("an opening thread never hides what it has shown: a live edit that sets a r
       opened.turn("comment-2")?.querySelector("[data-markdown-pending]"),
       "cannot decide: the edited reply is not parsing"
     ).not.toBeNull();
-    expect(painted(opened.turn("comment-3")), "shown before the reply above it was edited").toBe(
+    expect(shownWhole(opened.turn("comment-3")), "shown before the reply above it was edited").toBe(
       true
     );
-    expect(painted(opened.turn("comment-4")), "still under a diagram still to be drawn").toBe(
-      false
+    expect(heldBack(opened.turn("comment-4")), "still under a diagram still to be drawn").toBe(
+      true
     );
+    expect(markedWhereHidden(opened.view.container)).toBe(true);
   } finally {
     cleanup();
     await held.restore();
@@ -4484,13 +4591,32 @@ test("an opening thread never hides what it has shown: a live edit that sets a r
   }
 });
 
+/** A parse worker whose chunk never loads, so a long body stays parsing and starts no bound of its
+ *  own, until the row puts the page's worker back (`restoreParseWorker`). */
+function parseWorkerNeverLoads(): void {
+  setParseWorkerFactory(
+    () => ({ addEventListener() {}, postMessage() {}, terminate() {} }) as unknown as Worker
+  );
+}
+
+/** Expects the long reply `comment-2` still parsing and a byline still unnamed `when`: what keeps
+ *  the opening going, so only its bound can end it. */
+function expectStillOpening(
+  opened: { naming: () => Element | null; turn: (id: string) => Element | null },
+  when: string
+): void {
+  expect(
+    opened.turn("comment-2")?.querySelector("[data-markdown-pending]"),
+    `cannot decide: the long reply is not parsing ${when}`
+  ).not.toBeNull();
+  expect(opened.naming(), `cannot decide: no byline holds the opening ${when}`).not.toBeNull();
+}
+
 // A parse worker whose chunk never loads starts no bound of the body it holds, and a byline may
 // never be named: the opening still ends at the open's own bound, and paints what it held back.
 test("an opening thread whose body never formats and whose byline is never named paints what it held back at the open's own bound, and not a millisecond before", async () => {
   heldStates([session]);
-  setParseWorkerFactory(
-    () => ({ addEventListener() {}, postMessage() {}, terminate() {} }) as unknown as Worker
-  );
+  parseWorkerNeverLoads();
   jest.useFakeTimers();
   try {
     const opened = openSelectedThread(
@@ -4501,31 +4627,161 @@ test("an opening thread whose body never formats and whose byline is never named
       ]
     );
     await act(async () => {});
-    const stillOpening = (when: string) => {
-      expect(
-        opened.turn("comment-2")?.querySelector("[data-markdown-pending]"),
-        `cannot decide: the long reply is not parsing ${when}`
-      ).not.toBeNull();
-      expect(opened.naming(), `cannot decide: no byline holds the opening ${when}`).not.toBeNull();
-    };
-    stillOpening("as the thread opens");
-    expect(painted(opened.turn("comment-3")), "the reply under the long one, at the open").toBe(
-      false
+    expectStillOpening(opened, "as the thread opens");
+    expect(heldBack(opened.turn("comment-3")), "the reply under the long one, at the open").toBe(
+      true
     );
     // `tick` leaves the clock a millisecond past the span it is given.
     await tick(PRESS_LIMIT_MS - 2);
-    stillOpening("a millisecond before the open's bound");
-    expect(painted(opened.turn("comment-3")), "a millisecond before the open's bound").toBe(false);
+    expectStillOpening(opened, "a millisecond before the open's bound");
+    expect(heldBack(opened.turn("comment-3")), "a millisecond before the open's bound").toBe(true);
     await jump(0);
-    stillOpening("at the open's bound");
-    expect(painted(opened.turn("comment-3")), "the reply under the long one, at the bound").toBe(
+    expectStillOpening(opened, "at the open's bound");
+    expect(shownWhole(opened.turn("comment-3")), "the reply under the long one, at the bound").toBe(
       true
     );
-    expect(painted(opened.composer()), "the reply box, at the open's bound").toBe(true);
+    expect(shownWhole(opened.composer()), "the reply box, at the open's bound").toBe(true);
+    expect(markedWhereHidden(opened.view.container)).toBe(true);
   } finally {
     cleanup();
     realClock();
     restoreParseWorker();
+  }
+});
+
+// The open's bound runs from the selection of the thread, not from the commit in which its own
+// read lets its turns draw: what the opening holds back shows no later than the open ends.
+test("an opening thread's bound is counted from the selection of the thread, however long its read kept its turns from drawing", async () => {
+  heldStates([session]);
+  parseWorkerNeverLoads();
+  const root = comment("comment-1", "The plan.", { author: REPLYING_SESSION });
+  const replies = [
+    bobsReply("comment-2", PARSED_LATE, 1),
+    bobsReply("comment-3", "The reply under the long one.", 2),
+  ];
+  const read = Promise.withResolvers<CommentRead>();
+  jest.useFakeTimers();
+  try {
+    const selection: InboxSelection = { at: performance.now() };
+    const opened = openSelectedThread(root, replies, { read: read.promise, selection });
+    await act(async () => {});
+    expect(opened.turn("comment-1"), "cannot decide: the thread drew before its read").toBeNull();
+    const readTook = 5_000;
+    // `jump` leaves the clock a millisecond past the span it is given.
+    await jump(readTook - 1);
+    await act(async () => read.resolve({ comment: root, replies }));
+    expect(opened.turn("comment-1"), "cannot decide: the read drew no thread").not.toBeNull();
+    expectStillOpening(opened, "as its turns draw");
+    expect(heldBack(opened.turn("comment-3")), "the reply under the long one, as it draws").toBe(
+      true
+    );
+    await tick(PRESS_LIMIT_MS - readTook - 2);
+    expectStillOpening(opened, "a millisecond before the open's bound");
+    expect(heldBack(opened.turn("comment-3")), "a millisecond before the open's bound").toBe(true);
+    await jump(0);
+    expectStillOpening(opened, "at the open's bound");
+    expect(
+      shownWhole(opened.turn("comment-3")),
+      "the reply under the long one, at the open's bound from the selection"
+    ).toBe(true);
+    expect(markedWhereHidden(opened.view.container)).toBe(true);
+  } finally {
+    cleanup();
+    realClock();
+    restoreParseWorker();
+  }
+});
+
+// A document places its thread under the thread's block in a commit after the selection, and a
+// host may draw the selection's thread again: the open's bound still runs from the selection,
+// which the Inbox carries down beside its generation.
+test("a thread drawn under its block after its selection holds back nothing past the open's bound counted from that selection", async () => {
+  heldStates([session]);
+  parseWorkerNeverLoads();
+  jest.useFakeTimers();
+  try {
+    const selection: InboxSelection = { at: performance.now() };
+    const placedAfter = 5_000;
+    // `jump` leaves the clock a millisecond past the span it is given.
+    await jump(placedAfter - 1);
+    const opened = openSelectedThread(
+      comment("comment-1", "The plan.", { author: REPLYING_SESSION }),
+      [
+        bobsReply("comment-2", PARSED_LATE, 1),
+        bobsReply("comment-3", "The reply under the long one.", 2),
+      ],
+      { placed: true, selection }
+    );
+    await act(async () => {});
+    expectStillOpening(opened, "as it is drawn under its block");
+    expect(heldBack(opened.turn("comment-3")), "the reply under the long one, as it draws").toBe(
+      true
+    );
+    await tick(PRESS_LIMIT_MS - placedAfter - 2);
+    expectStillOpening(opened, "a millisecond before the open's bound");
+    expect(heldBack(opened.turn("comment-3")), "a millisecond before the open's bound").toBe(true);
+    await jump(0);
+    expectStillOpening(opened, "at the open's bound");
+    expect(
+      shownWhole(opened.turn("comment-3")),
+      "the reply under the long one, at the open's bound from the selection"
+    ).toBe(true);
+    expect(markedWhereHidden(opened.view.container)).toBe(true);
+  } finally {
+    cleanup();
+    realClock();
+    restoreParseWorker();
+  }
+});
+
+// What a selection's thread showed the reader stays shown for that selection: a host that draws
+// the thread again in it draws what the reader has seen, so it holds nothing back.
+test("a thread drawn under its block again in its selection, after its first draw showed a reply, holds that reply back at no frame", async () => {
+  const held = holdDiagramsAndNames();
+  const root = comment("comment-1", "The plan.", { author: REPLYING_SESSION });
+  const replies = [
+    bobsReply("comment-2", DIAGRAM, 1),
+    bobsReply("comment-3", "The reply under the diagram.", 2),
+  ];
+  const selection: InboxSelection = { at: performance.now() };
+  try {
+    const first = openSelectedThread(root, replies, { selection });
+    await act(async () => {});
+    expect(heldBack(first.turn("comment-3")), "the reply under the diagram, at first").toBe(true);
+    const firstRoot = first.turn("comment-1");
+    if (firstRoot === null) throw new Error("the first draw drew no root");
+    await act(async () => {
+      firstRoot.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    });
+    expect(shownWhole(first.turn("comment-3")), "the reply, shown by the reader's press").toBe(
+      true
+    );
+    first.view.unmount();
+    const marked: string[] = [];
+    const marks = new MutationObserver((records) => {
+      for (const record of records) marked.push((record.target as Element).localName);
+    });
+    marks.observe(document.body, {
+      attributeFilter: [INBOX_OPEN_HELD_ATTRIBUTE],
+      subtree: true,
+    });
+    try {
+      const again = openSelectedThread(root, replies, { placed: true, selection });
+      await act(async () => {});
+      expect(
+        again.turn("comment-2")?.querySelector(`[${MERMAID_PENDING_ATTRIBUTE}]`),
+        "cannot decide: the diagram is not waiting under its block"
+      ).not.toBeNull();
+      expect(again.naming(), "cannot decide: no byline holds the opening").not.toBeNull();
+      expect(shownWhole(again.turn("comment-3")), "the reply the first draw showed").toBe(true);
+      for (const record of marks.takeRecords()) marked.push((record.target as Element).localName);
+      expect(marked, "every element the second draw marked as held").toEqual([]);
+    } finally {
+      marks.disconnect();
+    }
+  } finally {
+    cleanup();
+    await held.restore();
   }
 });
 
@@ -4557,8 +4813,8 @@ test("a thread opened at its first unread reply under a root still parsing paint
         `cannot decide: ${id} is not parsing`
       ).not.toBeNull();
     }
-    expect(painted(opened.turn("comment-2")), "the reply the thread opens at").toBe(true);
-    expect(painted(opened.turn("comment-3")), "the reply under the one it opens at").toBe(false);
+    expect(shownWhole(opened.turn("comment-2")), "the reply the thread opens at").toBe(true);
+    expect(heldBack(opened.turn("comment-3")), "the reply under the one it opens at").toBe(true);
   } finally {
     cleanup();
     restoreParseWorker();

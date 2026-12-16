@@ -41,6 +41,7 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Inbox open timing: each owner tags the text it builds when it builds it, with the identifiers `lib/inbox-open-paint.tsx` gives, and the timing modules only read the page, so the page draws the same whether or not an open is timed; `lib/inbox-open-paint.test.tsx` names those modules (`TIMING_MODULES`) and its source scan refuses a page write in them.
   Chromium times an element's first paint only, so while a selected thread opens, what it draws after a block still settling stays laid out and unpainted until the block settles (`features/inbox/ThreadBody.tsx`); a block that settles shorter then moves nothing already painted into view.
+  What the opening holds back carries `INBOX_OPEN_HELD_ATTRIBUTE`, and the open is not complete while such a box lies in view by its position, so held content can never let an open end before it shows.
 
 ## What not to do
 
