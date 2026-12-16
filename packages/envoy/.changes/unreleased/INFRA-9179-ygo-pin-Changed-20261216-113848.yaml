@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  Dispatch pins ygo at `cybermonklabs/ygo` `v1.55.1-legion.22` in place of `v1.55.1-legion.17`.
+  The new release keeps every member of `v1.55.1-legion.17`, with `rel/v1.55.1-judged-applies` in
+  place of its ancestor `rel/v1.55.1-transaction-reads`, and adds `Server.OnPeerSend`, a hook that
+  can hold each message the server is about to queue for one peer until a channel closes. The
+  release also brings lighter transaction bookkeeping, a split-work callback and opt-in judged
+  applies with guarded parking, which Dispatch does not turn on; the fork's RELEASE_NOTES.md lists
+  them. No other module version changes because `v1.55.1-legion.22` requires the same modules as
+  `v1.55.1-legion.17`.
+time: 2026-12-16T11:38:48Z
+custom:
+    Issue: INFRA-9179
