@@ -32,7 +32,8 @@ import {
   outline,
   type ReadBlock,
 } from "./textarea-list-readback";
-import { lineStart } from "./textarea-list-reading";
+import { type Block, lineStart } from "./textarea-list-reading";
+import { holdsBlocks } from "./textarea-list-tree";
 
 /**
  * The newline key's one edit contract: what the key means to do (`NewlineIntent`), named from the
@@ -48,11 +49,28 @@ import { lineStart } from "./textarea-list-reading";
  * words.
  */
 
-/** Both readings of `text`, from the one reading of the text the source keeps for both. */
+/** Both readings of `text`, from the one reading of the text the source keeps for both, and the
+ *  node of the box's reading each block of it that holds no other stands for. */
 function readings(text: string): Readings | undefined {
-  const box = outline(text, boxBlocks(text));
+  const blocks = boxBlocks(text);
+  const box = outline(text, blocks);
   const raw = outline(text, micromarkBlocks(text));
-  return box === undefined || raw === undefined ? undefined : { box, raw };
+  if (box === undefined || raw === undefined) return undefined;
+  const nodes = new Map<number, Block>();
+  const visit = (each: readonly Block[]) => {
+    for (const node of each) {
+      const at = node.position?.start.offset;
+      if (holdsBlocks(node)) visit(node.children);
+      else if (at !== undefined) nodes.set(at, node);
+    }
+  };
+  visit(blocks);
+  const leaves = new Map<ReadBlock, Block>();
+  for (const block of box) {
+    const node = block.holds ? undefined : nodes.get(block.at);
+    if (node !== undefined) leaves.set(block, node);
+  }
+  return { box, leaves, raw };
 }
 
 /** The blocks of `before`, the box's reading of `text`, the text before the key, that `intent`
@@ -108,7 +126,7 @@ function formFailure(
   caret: number
 ): Failure | undefined {
   const place = placeAfter(edits);
-  const read = boxReadsIntent(text, written, before.box, after.box, place, names, caret);
+  const read = boxReadsIntent(text, written, before, after, place, names, caret);
   const failure =
     read.kind === "failed"
       ? read.failure
@@ -127,7 +145,9 @@ function formFailure(
 }
 
 /** Why the key changes nothing where no form passes, from `failed`, the check each form failed:
- *  `typedWord` where a form that passed the first three checks failed the typed word; `heldCode`
+ *  none where a form's caret, or the line a removal leaves, stands where the intent puts neither
+ *  (`misplaced`), the plan's own error; `typedWord` where a form that passed the first three
+ *  checks failed the typed word, a later block it changes; `heldCode`
  *  where micromark's reading of `plain`, the plain form (`raw`), still holds indented code open at
  *  one of `empties`, the places of the empty items the plain form writes or leaves, where no blank
  *  line or other form can end it; `laterBlock`
@@ -146,6 +166,7 @@ function refusal(
   raw: readonly ReadBlock[],
   empties: readonly (number | undefined)[]
 ): "laterBlock" | "typedWord" | "heldCode" | undefined {
+  if (failed.some(({ failure }) => failure.misplaced)) return undefined;
   if (failed.some(({ failure }) => failure.check === 4)) return "typedWord";
   if (empties.some((at) => at !== undefined && holdsCodeOpen(plain, raw, at))) return "heldCode";
   const emptyOrBare =

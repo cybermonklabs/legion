@@ -309,11 +309,40 @@ export function rawKeepsAgreed(
       };
 }
 
+/** Whether the word that `typing` types into `written` at `word` stands in a paragraph past that
+ *  paragraph's start and changes no other block of `written`: each keeps its identity
+ *  (`blockImages`), reading and holder. */
+function typedInsideWords(written: string, typing: SourceEdit, word: number): boolean {
+  const before = outline(written);
+  const typed = editedText(written, [typing]);
+  const after = outline(typed);
+  if (before === undefined || after === undefined) return false;
+  const words = after.find(
+    (block) => block.kind === "paragraph" && block.at <= word && word < block.end
+  );
+  if (words === undefined || words.wordsAt === word) return false;
+  const { image } = blockImages(typed, after, placeAfter([typing]));
+  const images = new Map<ReadBlock, ReadBlock>();
+  const taken = new Set<ReadBlock>();
+  for (const block of before) {
+    const holder = block.holder === undefined ? undefined : images.get(block.holder);
+    if (block.holder !== undefined && holder === undefined) return false;
+    const found = image(block, holder);
+    if (found === undefined || found.holder !== holder || taken.has(found)) return false;
+    if (found !== words && found.reading !== block.reading) return false;
+    images.set(block, found);
+    taken.add(found);
+  }
+  return taken.size === after.length;
+}
+
 /** Check 4: whether a word typed at `caret` in `written` keeps every block `written` holds but
  *  the paragraph it begins (`keepsTypedBlocks`), typed as list typing types it (`listTypingEdit`).
- *  For a removal (`removed`), that paragraph must also stand in `home`, the image in `written` of
- *  the block the removed item stood in, or in none where it stood in none: the line the marker
- *  leaves stays in that quote, item or footnote. Returns the failure where it does not. */
+ *  Where it changes only the paragraph it stands in, past that paragraph's start, the caret stands
+ *  inside words, not where the form's words begin, which is check 1's. For a removal (`removed`),
+ *  that paragraph must also stand in `home`, the image in `written` of the block the removed item
+ *  stood in, or in none where it stood in none: the line the marker leaves stays in that quote,
+ *  item or footnote, check 1's too. Returns the failure where it does not. */
 export function typedWord(
   written: string,
   caret: number,
@@ -325,11 +354,18 @@ export function typedWord(
     start: caret,
     text: TYPED_WORD,
   };
+  const word = typing.start + typing.text.indexOf(TYPED_WORD);
   if (!keepsTypedBlocks(written, typing)) {
-    return { check: 4, later: false, reason: "a word typed at the caret changes a later block" };
+    return typedInsideWords(written, typing, word)
+      ? {
+          check: 1,
+          later: false,
+          misplaced: true,
+          reason: "a word typed at the caret does not begin its paragraph",
+        }
+      : { check: 4, later: false, reason: "a word typed at the caret changes a later block" };
   }
   if (removed === undefined) return undefined;
-  const word = typing.start + typing.text.indexOf(TYPED_WORD);
   const typed = outline(editedText(written, [typing]))?.find(
     (block) => block.kind === "paragraph" && block.at <= word && word < block.end
   );
@@ -342,8 +378,9 @@ export function typedWord(
   return stays
     ? undefined
     : {
-        check: 4,
+        check: 1,
         later: false,
+        misplaced: true,
         reason: "a word typed at the caret leaves the removed item's holder",
       };
 }

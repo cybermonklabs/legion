@@ -171,7 +171,8 @@ export function markerAt(
 }
 
 /** The list marker that starts at `at` in `text`, read from its bytes alone: a bullet, or a number
- *  of one to nine digits and its delimiter. */
+ *  of one to nine digits and its delimiter. It reads bytes, not the line's pieces (`markerAt`), as
+ *  a reading may no longer be kept for a text read early in the key (`sourceLine`). */
 export function markerToken(text: string, at: number): string | undefined {
   const token = /[-+*]|\d{1,9}[.)]/y;
   token.lastIndex = at;
@@ -245,11 +246,16 @@ export function continuesParagraph(
   return followsParagraph(text, head, paragraphEnd) && blankStart(head);
 }
 
+/** Whether the list marker `token` is a number and its delimiter, not a bullet. */
+export function numberedMarker(token: string): boolean {
+  return /^\d/.test(token);
+}
+
 /** The marker of the item after one marked `token` in its list: the same bullet, or the next
  *  number with the same delimiter; undefined after 999999999, the largest number CommonMark
  *  reads, where a ten-digit number would be no marker. */
 export function nextMarker(token: string): string | undefined {
-  if (!/^\d/.test(token)) return token;
+  if (!numberedMarker(token)) return token;
   const next = Number(token.slice(0, -1)) + 1;
   return next > 999_999_999 ? undefined : `${next}${token.at(-1)}`;
 }

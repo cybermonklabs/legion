@@ -1,15 +1,26 @@
 import { expect, test } from "bun:test";
+import { fromMarkdown } from "mdast-util-from-markdown";
+import { gfmFootnoteFromMarkdown } from "mdast-util-gfm-footnote";
+import { gfmTaskListItemFromMarkdown } from "mdast-util-gfm-task-list-item";
 import { parse, postprocess, preprocess } from "micromark";
 import { gfmAutolinkLiteral } from "micromark-extension-gfm-autolink-literal";
+import { gfmFootnote } from "micromark-extension-gfm-footnote";
 import { gfmStrikethrough } from "micromark-extension-gfm-strikethrough";
 import { gfmTable } from "micromark-extension-gfm-table";
+import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
 
+import { gfmItems } from "../../__tests__/markdown-list-items";
+import { boxBlocks, micromarkBlocks } from "./textarea-list-box-reading";
 import type { SourceEdit } from "./textarea-list-edits";
+import { pressedNewline } from "./textarea-list-fixture";
 import {
+  boxAlone,
   type Destination,
   keepsTypedBlocks,
   type MovedBlock,
+  outline,
   readsBack,
+  taskState,
 } from "./textarea-list-readback";
 import { readEvents } from "./textarea-list-reading";
 
@@ -195,4 +206,82 @@ for (const [name, text, edits] of [
   test(`the read-back refuses a plan that ${name}`, () => {
     expect(readsBack(text, edits, [])).toBe(false);
   });
+}
+
+/** The task state GFM reads for the first list item of `text`, footnote definitions included:
+ *  `x` for a checked box, a space for an unchecked one, undefined for no task. */
+function gfmTaskState(text: string): string | undefined {
+  interface Node {
+    readonly type: string;
+    readonly checked?: boolean | null;
+    readonly children?: readonly Node[];
+  }
+  const first = (nodes: readonly Node[]): Node | undefined => {
+    for (const node of nodes) {
+      const found = node.type === "listItem" ? node : first(node.children ?? []);
+      if (found !== undefined) return found;
+    }
+    return undefined;
+  };
+  const tree: Node = fromMarkdown(text, {
+    extensions: [gfmFootnote(), gfmTaskListItem()],
+    mdastExtensions: [gfmFootnoteFromMarkdown(), gfmTaskListItemFromMarkdown()],
+  });
+  const checked = first(tree.children ?? [])?.checked;
+  return checked === true ? "x" : checked === false ? " " : undefined;
+}
+
+// The checks read a task's state where GFM does: its box must open the item's first content as
+// micromark's task tokenizer reads it, on the marker line, or on the next line right at the item's
+// content column where nothing at all follows the marker. A blank after the marker, or an indent of
+// the box's own, leaves the box words, in the box's reading and in Dispatch's alike. A box alone,
+// whose state the checks do not compare until words follow it, is one only there too.
+for (const [text, state, alone] of [
+  ["- \n  [x] q", undefined, false],
+  ["- \n  [ ] q", undefined, false],
+  ["- \n  [X] q", undefined, false],
+  ["> - \n>   [x] q", undefined, false],
+  ["-\n   [ ] q", undefined, false],
+  ["-\n\t[x] q", undefined, false],
+  ["- \r\n  [x] q", undefined, false],
+  ["[^1]: - \n      [x] q", undefined, false],
+  ["- \n  [x]", undefined, false],
+  ["-\n  [ ] q", " ", false],
+  ["1.\n   [X] q", "x", false],
+  ["- [x]\n  q", "x", false],
+  ["- [x] q", "x", false],
+  ["> -\n>   [x] q", "x", false],
+  ["-\r\n  [x] q", "x", false],
+  ["[^1]: -\n      [x] q", "x", false],
+  ["-\n  [x]", undefined, true],
+  ["- [x]", undefined, true],
+] as const) {
+  test(`the checks read the task state GFM reads: ${JSON.stringify(text)}`, () => {
+    expect(gfmTaskState(text)).toBe(state);
+    for (const blocks of [boxBlocks(text), micromarkBlocks(text)]) {
+      const read = outline(text, blocks) ?? [];
+      const item = read.find((block) => block.kind === "listItem");
+      const first = read.find((block) => item !== undefined && block.holder === item);
+      expect([taskState(text, first), boxAlone(text, first)]).toEqual([state, alone]);
+    }
+  });
+}
+
+// The newline key on an item whose marker line ends in a blank and whose words open on the next
+// line with a box, which GFM reads as words, splits them as the editor's Enter does, the box
+// escaped where it opens the new marker line: GFM reads the box's text as it reads the editor's
+// stored Markdown (`editor`), both with no task, where the checks once read a task and threw.
+for (const [text, carets, after, caret, editor] of [
+  ["- \n  [x] q", [1, 2, 3, 4, 5], "- \n- \\[x] q", 5, "*\n* \\[x] q\n"],
+  ["- \n  [x] q", [6], "- \n  [\n- x] q", 9, "* \\[\n* x] q\n"],
+  ["- \n  [ ] q", [5], "- \n- \\[ ] q", 5, "*\n* \\[ ] q\n"],
+  ["- \n  [X] q", [5], "- \n- \\[X] q", 5, "*\n* \\[X] q\n"],
+  ["> - \n>   [x] q", [9], "> - \n> - \\[x] q", 9, "> *\n> * \\[x] q\n"],
+] as const) {
+  for (const at of carets) {
+    test(`the newline key splits words that open with a box GFM reads as words: ${JSON.stringify(text)} at ${at}`, () => {
+      expect(pressedNewline(text, at)).toEqual({ caret, text: after });
+      expect(gfmItems(after)).toEqual(gfmItems(editor));
+    });
+  }
 }

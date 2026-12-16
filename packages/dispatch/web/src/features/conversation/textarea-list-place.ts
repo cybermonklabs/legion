@@ -6,6 +6,7 @@ import {
   marker,
   markerAt,
   markerLine,
+  markerToken,
   TASK_BOX_WIDTH,
   taskBoxAt,
 } from "./textarea-list-marker";
@@ -203,6 +204,41 @@ export function markerLineBox(
   const wordsAfter = blanks !== "" && words + TASK_BOX_WIDTH + blanks.length < head.end;
   if (!head.empty && !wordsBelow && !wordsAfter) return undefined;
   return text.slice(words, words + TASK_BOX_WIDTH + blanks.length);
+}
+
+/** Whether `at` is the first content of the item whose marker starts at `item` in `text`, as
+ *  micromark's task tokenizer reads it (`gfmTaskListItem`), the one place GFM reads a task's box:
+ *  on the item's marker line, or, where nothing at all follows the marker there, on the next line
+ *  right at the item's content column, with no indent of its own. A blank after the marker starts
+ *  the item's content on the marker line, so a box on the next line is words. */
+export function opensItemContent(text: string, item: number, at: number): boolean {
+  const markerEnd = lineEndAt(text, item);
+  if (at <= markerEnd) return true;
+  if (item + (markerToken(text, item)?.length ?? 0) !== markerEnd) return false;
+  const next = text.indexOf("\n", markerEnd) + 1;
+  return (
+    lineStart(text, at) === next && sourceLine(text, next).pieces.at(-1)?.role === "itemIndent"
+  );
+}
+
+/** The task's box that opens the words of `item`, whose marker `head` reads, on the line after a
+ *  marker that nothing follows, at the item's first content (`opensItemContent`), with the blanks
+ *  after it, where words follow it on its line: where it starts (`at`) and its source (`box`), as
+ *  `markerLineBox` gives a box on the marker line. GFM and the Proof editor read it as the item's
+ *  task box. Undefined for any other item. */
+export function boxBelowMarker(
+  text: string,
+  item: Item,
+  head: ListMarker
+): { readonly at: number; readonly box: string } | undefined {
+  const first = item.children[0];
+  const at = first?.type === "paragraph" ? first.position?.start.offset : undefined;
+  if (at === undefined || at <= head.end || !taskBoxAt(text, at, "gfm")) return undefined;
+  if (!opensItemContent(text, head.at, at)) return undefined;
+  const end = lineEndAt(text, at);
+  const blanks = /^[ \t]*/.exec(text.slice(at + TASK_BOX_WIDTH, end))?.[0] ?? "";
+  if (blanks === "" || at + TASK_BOX_WIDTH + blanks.length >= end) return undefined;
+  return { at, box: text.slice(at, at + TASK_BOX_WIDTH + blanks.length) };
 }
 
 /** Where the words of `item`, whose marker `head` reads, start where its marker line holds none,

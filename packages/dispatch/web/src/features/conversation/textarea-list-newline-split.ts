@@ -78,7 +78,10 @@ export function splitAboveWords(text: string, context: SplitContext): SplitOutco
   );
   const prefix = ownLine && !labeled ? text.slice(start, head.at) : lead;
   const kept = text.slice(tokenEnd, words);
-  const keepsPadding = newMarkerColumns(lead, token, kept).width === oldWidth;
+  // A task's box on the line after a bare marker comes up onto the new marker line, as the editor
+  // writes a task, so the line break before it is no padding to keep.
+  const keepsPadding =
+    !kept.includes("\n") && newMarkerColumns(lead, token, kept).width === oldWidth;
   if (keepsPadding) writtenWidth = oldWidth;
   const written = keepsPadding ? kept : padding;
   const above = ` ${emptyBox}\n${prefix}${token}${written}`;
@@ -514,7 +517,7 @@ function joinedForm(
     edits: joined,
     escapes: [],
     intent,
-    joinedEnd: listEnd,
+    joins: true,
     // The caret ends right before the inner marker, at the start of the new item's words.
     lineCaret: split + closed + newMarker.length,
     openings: { rows: [] },

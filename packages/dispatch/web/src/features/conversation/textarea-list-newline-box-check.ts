@@ -1,17 +1,32 @@
 import { sourceLine } from "./textarea-list-box-reading";
+import { codePlace, codeSpanAt } from "./textarea-list-code-span";
 import { editedText, placeAfter, type SourceEdit } from "./textarea-list-edits";
-import { lineColumn, markerToken, TASK_BOX_WIDTH, taskBoxState } from "./textarea-list-marker";
-import type { Failure, Named, SplitIntent } from "./textarea-list-newline-contract";
+import { textLength } from "./textarea-list-inline";
+import {
+  lineColumn,
+  markerToken,
+  numberedMarker,
+  TASK_BOX_WIDTH,
+  taskBoxState,
+} from "./textarea-list-marker";
+import type { Failure, Named, Readings, SplitIntent } from "./textarea-list-newline-contract";
 import {
   type BlockImages,
   blockImages,
   boxAlone,
+  movedReading,
   placements,
   previousSibling,
   type ReadBlock,
   taskState,
 } from "./textarea-list-readback";
-import { lineEndAt, lineStart, linesBetween } from "./textarea-list-reading";
+import {
+  type Block,
+  type Inline,
+  lineEndAt,
+  lineStart,
+  linesBetween,
+} from "./textarea-list-reading";
 
 /** Check 1 of the newline key's contract (`checkedNewline`): the box reads the intent, and no line
  *  outside the items it names changes but as the intent names. */
@@ -19,101 +34,146 @@ import { lineEndAt, lineStart, linesBetween } from "./textarea-list-reading";
 /** The words of a task's empty box, `[ ]`, as a reading holds words (`ReadBlock`): with no blank. */
 const EMPTY_BOX = "[]";
 
+/** What check 1's bytes read (`keepsOtherLines`): the text before the key and the plain form its
+ *  edits write (`result`), where each offset of the first stands in the second (`place`), the
+ *  blocks the intent affects (`affected`), the blocks it names (`names`) and `before`, the box's
+ *  reading of the text before the key. */
+interface ByteRule {
+  readonly text: string;
+  readonly result: string;
+  readonly place: (offset: number) => number;
+  readonly affected: readonly ReadBlock[];
+  readonly names: Named;
+  readonly before: readonly ReadBlock[];
+}
+
+/** The lines of the text before the key that the intent writes (`keepsOtherLines`): the first line
+ *  of each affected block, of the paragraph a split at the start moves whole among them, and every
+ *  line of the paragraph a split cuts or a box intent spaces and of an item a lift moves. */
+function writtenLines({ affected, names, text }: ByteRule): ReadonlySet<number> {
+  const { intent, paragraph } = names;
+  const written = new Set(affected.map((block) => lineStart(text, block.at)));
+  if (paragraph !== undefined) written.add(lineStart(text, paragraph.at));
+  const whole = [
+    ...(paragraph === undefined || (intent.kind === "split" && intent.start) ? [] : [paragraph]),
+    ...(intent.kind === "lift" ? names.moved.keys() : []),
+  ];
+  for (const block of whole) {
+    for (const line of linesBetween(text, block.at, block.end)) written.add(line);
+  }
+  return written;
+}
+
+/** How many columns the lines of `block`, an affected block, move: those of the split item as far
+ *  as its first block, which the key writes on a new marker line where it splits at the start. */
+function moveOf({ before, names, place, result, text }: ByteRule, block: ReadBlock): number {
+  const { intent, item } = names;
+  const lead =
+    intent.kind === "split" && block === item
+      ? (before.find((each) => each.holder === item) ?? item)
+      : block;
+  const at = place(lead.at);
+  const start = lineColumn(result, at) - lineColumn(text, lead.at);
+  // A tab after an empty item's marker can take up the columns a move adds, so the column the
+  // block starts at shows the move where its line's content column does not.
+  return start !== 0
+    ? start
+    : sourceLine(result, lineStart(result, at)).contentColumn -
+        sourceLine(text, lineStart(text, lead.at)).contentColumn;
+}
+
+/** Whether `edit` changes `line`, a line of an affected block that the intent does not write, only
+ *  in its columns before its content: by a backslash, or where it moves the line's content, or the
+ *  first of what stands after it on a line that holds none, as an empty item's marker, as far as
+ *  the innermost affected block that holds the line moves (`moveOf`). An edit with only blanks
+ *  after it on such a line moves no column. */
+function inPrefix(rule: ByteRule, edit: SourceEdit, line: number): boolean {
+  const { affected, place, result, text } = rule;
+  const content = sourceLine(text, line).contentStart;
+  const backslash = edit.start === edit.end && edit.text === "\\";
+  const token = backslash ? markerToken(text, content) : undefined;
+  // The editor's writer escapes an ordered marker's `.` or `)` after its number, as `1\)`.
+  const delimiter =
+    token !== undefined && numberedMarker(token) && edit.start === content + token.length - 1;
+  if (edit.start < line || (edit.end > content && !delimiter)) return false;
+  const innermost = affected
+    .filter((block) => lineStart(text, block.at) <= line && line <= lineStart(text, block.end))
+    .reduce<ReadBlock | undefined>(
+      (inner, block) => (inner === undefined || block.at > inner.at ? block : inner),
+      undefined
+    );
+  if (innermost === undefined) return false;
+  if (backslash) return true;
+  const move = moveOf(rule, innermost);
+  const lineEnd = lineEndAt(text, line);
+  const rest = /[^ \t]/.test(text.slice(content, lineEnd))
+    ? content - edit.end
+    : text.slice(edit.end, lineEnd).search(/[^ \t]/);
+  if (move === 0 || rest === -1) return move !== 0;
+  const after = edit.end + rest;
+  return lineColumn(result, place(after)) - lineColumn(text, after) === move;
+}
+
+/** Whether `edit` is one the intent names beside the lines it writes: the blank line a removal
+ *  puts in after the emptied line (`blankLines`), or the bullet a split whose emptied marker line
+ *  would read as a thematic break gives an item of its list in place of the marker's one byte. */
+function namedEdit({ before, names, text }: ByteRule, edit: SourceEdit): boolean {
+  const { intent, item } = names;
+  if (intent.kind === "remove") {
+    const blankAfter = text.indexOf("\n", item.at) + 1;
+    return (
+      edit.start === edit.end && edit.start === blankAfter && intent.blankLines.includes(edit.start)
+    );
+  }
+  return (
+    intent.kind === "split" &&
+    intent.bullet !== undefined &&
+    edit.end === edit.start + 1 &&
+    edit.text === intent.bullet &&
+    before.some(
+      (block) => block.kind === "listItem" && block.list === item.list && block.at === edit.start
+    )
+  );
+}
+
 /** Check 1, its bytes: whether each of `edits`, the plain form's edits of `text`, writes only the
- *  lines the intent `names` holds writes. Those are the first line of each affected block (the
- *  item it names, the blocks a split moves into the new item and those a lift moves), every line
- *  of the paragraph a split cuts or a box intent spaces and of an item a lift moves, and the blank
- *  lines among the affected blocks. Another line of an affected block changes only in its
- *  columns before its content: where the block moves to another column, as a split moves the
- *  split item's later lines as far as its first block moves, and each block it moves into the new
- *  item as far as that block's first line; and by a backslash put in before the block syntax its
- *  content or its markers open with, as the editor's writer escapes a line that would read
- *  otherwise once the key moves the lines around it, which check 1's readings then judge. A
- *  removal also puts in the blank line after the emptied line that its intent names
- *  (`blankLines`), and a split whose emptied marker line would read as a thematic break gives each
- *  item of its list, as `before`, the box's reading of `text`, reads it, the bullet its intent
- *  names (`bullet`), in place of the marker's one byte. The blank lines of the forms after the
- *  plain form are blank by construction. Literal code and HTML inside the affected items keep
- *  their values by check 1's readings, which leave out the columns a list key writes. */
+ *  lines the intent `names` holds writes (`writtenLines`) and the blank lines among the affected
+ *  blocks (the item it names, the blocks a split moves into the new item and those a lift moves).
+ *  Another line of an affected block changes only in its columns before its content (`inPrefix`):
+ *  where the block moves to another column, as far as it moves, as a split moves the split item's
+ *  later lines as far as its first block moves, and each block it moves into the new item as far
+ *  as that block's first line; and by a backslash put in before the block syntax its content or
+ *  its markers open with, as the editor's writer escapes a line that would read otherwise once the
+ *  key moves the lines around it, which check 1's readings then judge. The intent's own blank line
+ *  after a removal and bullets (`namedEdit`), with `before`, the box's reading of `text`, are
+ *  allowed too. The blank lines of the forms after the plain form are blank by construction.
+ *  Literal code and HTML inside the affected items keep their values by check 1's readings, which
+ *  leave out the columns a list key writes. */
 export function keepsOtherLines(
   text: string,
   edits: readonly SourceEdit[],
   names: Named,
   before: readonly ReadBlock[]
 ): Failure | undefined {
-  const { intent, item, paragraph } = names;
-  const affected = [item, ...names.into, ...names.moved.keys()];
+  const affected = [names.item, ...names.into, ...names.moved.keys()];
+  const rule: ByteRule = {
+    affected,
+    before,
+    names,
+    place: placeAfter(edits),
+    result: editedText(text, edits),
+    text,
+  };
   const from = Math.min(...affected.map((block) => lineStart(text, block.at)));
   const to = Math.max(...affected.map((block) => lineEndAt(text, block.end)));
-  const written = new Set(affected.map((block) => lineStart(text, block.at)));
-  const whole = [
-    ...(paragraph === undefined ? [] : [paragraph]),
-    ...(intent.kind === "lift" ? names.moved.keys() : []),
-  ];
-  for (const block of whole) {
-    for (const line of linesBetween(text, block.at, block.end)) written.add(line);
-  }
   const blank = (line: number) =>
     line >= from && line <= to && /^[ \t>]*$/.test(text.slice(line, lineEndAt(text, line)));
-  const place = placeAfter(edits);
-  let result: string | undefined;
-  // Whether `block`'s lines move to another column: those of the split item as far as its first
-  // block, which the key writes on a new marker line where it splits at the start.
-  const shifts = (block: ReadBlock) => {
-    const lead =
-      intent.kind === "split" && block === item
-        ? (before.find((each) => each.holder === item) ?? item)
-        : block;
-    result ??= editedText(text, edits);
-    const at = place(lead.at);
-    // A tab after an empty item's marker can take up the columns a move adds, so the column the
-    // block starts at shows the move where its line's content column does not.
-    return (
-      lineColumn(result, at) !== lineColumn(text, lead.at) ||
-      sourceLine(result, lineStart(result, at)).contentColumn !==
-        sourceLine(text, lineStart(text, lead.at)).contentColumn
-    );
-  };
-  const inPrefix = (edit: SourceEdit, line: number) => {
-    const content = sourceLine(text, line).contentStart;
-    const backslash = edit.start === edit.end && edit.text === "\\";
-    // The editor's writer escapes an ordered marker's `.` or `)` after its number, as `1\)`.
-    const delimiter =
-      backslash &&
-      /^\d{1,9}$/.test(text.slice(content, edit.start)) &&
-      /[.)]/.test(text[edit.start]);
-    if (edit.start < line || (edit.end > content && !delimiter)) return false;
-    const holders = affected.filter(
-      (block) => lineStart(text, block.at) <= line && line <= lineStart(text, block.end)
-    );
-    const innermost = holders.reduce<ReadBlock | undefined>(
-      (inner, block) => (inner === undefined || block.at > inner.at ? block : inner),
-      undefined
-    );
-    if (innermost === undefined) return false;
-    return backslash || shifts(innermost);
-  };
-  const blankAfter = text.indexOf("\n", item.at) + 1;
-  const blankLine = (edit: SourceEdit) =>
-    intent.kind === "remove" &&
-    edit.start === edit.end &&
-    edit.start === blankAfter &&
-    intent.blankLines.includes(edit.start);
-  const respelled =
-    intent.kind === "split" && intent.bullet !== undefined
-      ? before.filter((block) => block.kind === "listItem" && block.list === item.list)
-      : [];
-  const bullet = (edit: SourceEdit) =>
-    intent.kind === "split" &&
-    edit.end === edit.start + 1 &&
-    edit.text === intent.bullet &&
-    respelled.some((block) => block.at === edit.start);
+  const written = writtenLines(rule);
   const outside = edits.find(
     (edit) =>
-      !blankLine(edit) &&
-      !bullet(edit) &&
+      !namedEdit(rule, edit) &&
       linesBetween(text, edit.start, edit.end).some(
-        (line) => !written.has(line) && !blank(line) && !inPrefix(edit, line)
+        (line) => !written.has(line) && !blank(line) && !inPrefix(rule, edit, line)
       )
   );
   return outside === undefined
@@ -126,45 +186,58 @@ export function keepsOtherLines(
 }
 
 /** One character of a paragraph's words as a reading reads them, or one node it holds whole (an
- *  HTML tag, a picture, a hard break), with the marks over it, each by its node and what it names,
- *  a link's address among them, sorted and joined. A line break inside the words reads as the
- *  space the Proof editor holds there (`leafReading` in `textarea-list-readback.ts`), in a code
- *  span too. */
-type Run = readonly [text: string, marks: string];
+ *  HTML tag, a picture, a hard break) with what it reads as (`reads`), under the marks over it
+ *  (`marks`), each by its node and what it names, a link's address among them, sorted and joined.
+ *  A line break inside the words reads as the space the Proof editor holds there, in a code span
+ *  too, as a reading of the box reads it (`outline`). */
+type Run =
+  | { readonly kind: "character"; readonly character: string; readonly marks: string }
+  | {
+      readonly kind: "atom";
+      readonly node: Inline;
+      readonly reads: string;
+      readonly marks: string;
+    };
 
-/** An inline node as a reading records it (`ReadBlock`'s `reading`). */
-interface InlineNode {
-  readonly type: string;
-  readonly value?: string;
-  readonly children?: readonly InlineNode[];
+/** What `node`, an inline node held whole or a mark, reads as: its kind and what it names, without
+ *  its place or what it holds. */
+function nodeReading(node: Inline): string {
+  return JSON.stringify(node, (key: string, value: unknown) =>
+    key === "position" || key === "children" ? undefined : value
+  );
 }
 
-/** The runs of `block`'s words (`Run`), from the nodes its reading records. */
-function runs(block: ReadBlock): Run[] {
+/** The runs (`Run`) of the words `nodes`, under `marks`. */
+function inlineRuns(nodes: readonly Inline[], marks: readonly string[] = []): Run[] {
   const all: Run[] = [];
-  const walk = (nodes: readonly InlineNode[], marks: readonly string[]) => {
-    const joined = [...marks].sort().join("+");
-    for (const node of nodes) {
-      if (node.type === "text" && node.value !== undefined) {
-        for (const character of node.value) all.push([character, joined]);
-      } else if (node.type === "inlineCode" && node.value !== undefined) {
-        const code = [...marks, "inlineCode"].sort().join("+");
-        for (const character of node.value.replace(/\r?\n/g, " ")) all.push([character, code]);
-      } else if (node.children !== undefined) {
-        const { children, ...mark } = node;
-        walk(children, [...marks, JSON.stringify(mark)]);
-      } else {
-        all.push([JSON.stringify(node), joined]);
+  const joined = [...marks].sort().join("+");
+  for (const node of nodes) {
+    if (node.type === "text") {
+      for (const character of node.value.replace(/[ \t]*\r?\n[ \t]*/g, " ")) {
+        all.push({ character, kind: "character", marks: joined });
       }
+    } else if (node.type === "inlineCode") {
+      const code = [...marks, "inlineCode"].sort().join("+");
+      for (const character of node.value.replace(/\r?\n/g, " ")) {
+        all.push({ character, kind: "character", marks: code });
+      }
+    } else if ("children" in node) {
+      all.push(...inlineRuns(node.children, [...marks, nodeReading(node)]));
+    } else {
+      all.push({ kind: "atom", marks: joined, node, reads: nodeReading(node) });
     }
-  };
-  walk((JSON.parse(block.reading) as InlineNode).children ?? [], []);
+  }
   return all;
+}
+
+/** What `run` reads as, its marks aside: its character, or what its atom reads as. */
+function runReading(run: Run): string {
+  return run.kind === "character" ? run.character : run.reads;
 }
 
 /** Whether runs `a` and `b` are the same character or atom under the same marks. */
 function sameRun(a: Run, b: Run): boolean {
-  return a[0] === b[0] && a[1] === b[1];
+  return a.kind === b.kind && runReading(a) === runReading(b) && a.marks === b.marks;
 }
 
 /** Whether `a` and `b` hold the same runs. */
@@ -172,37 +245,54 @@ function sameRuns(a: readonly Run[], b: readonly Run[]): boolean {
   return a.length === b.length && a.every((run, index) => sameRun(run, b[index]));
 }
 
-/** A hard break as a run records it (`runs`). */
-const HARD_BREAK = JSON.stringify({ type: "break" });
-
 /** Whether `run` is a blank at a split: a whitespace character or a hard break, which a split next
  *  to it inside marked words writes outside the mark, since GFM closes no mark after a blank and
  *  opens none before one. */
-function blankRun([text]: Run): boolean {
-  return /^\s$/u.test(text) || text === HARD_BREAK;
+function blankRun(run: Run): boolean {
+  return run.kind === "character" ? /^\s$/u.test(run.character) : run.node.type === "break";
+}
+
+/** Whether `run` is a space or a tab: under any mark but code where `marked`, and under none
+ *  where not. */
+function spaceOrTab(run: Run | undefined, marked: boolean): boolean {
+  return (
+    run?.kind === "character" &&
+    /^[ \t]$/.test(run.character) &&
+    (marked ? !run.marks.split("+").includes("inlineCode") : run.marks === "")
+  );
 }
 
 /** Whether a split may drop `run` at its cut: a space or a tab outside code, which CommonMark drops
  *  at the end of an item's words or at the start of the next item's. Any other whitespace stays,
  *  and a hard break and a code span's blanks are words of their own. */
-function droppable([text, marks]: Run): boolean {
-  return /^[ \t]$/.test(text) && !marks.split("+").includes("inlineCode");
+function droppable(run: Run): boolean {
+  return spaceOrTab(run, true);
 }
 
 /** Whether `left` and `rest`, the runs of the words a split leaves in the split item and writes in
- *  the new item, are `whole`, the runs of the paragraph it cut, but for the blanks at the cut
- *  (`blankRun`): there the split may drop spaces and tabs (`droppable`) and write the blanks it
- *  keeps outside their marks, in their order. Every other run keeps its character or atom and its
+ *  the new item, are `whole`, the runs of the paragraph it cut, the first `cut` of them in the
+ *  split item and the others in the new item, but for the blanks at the cut (`blankRun`): there
+ *  the split may drop spaces and tabs (`droppable`) and write the blanks it keeps on either side
+ *  and outside their marks, in their order. Every other run keeps its character or atom and its
  *  marks. */
-function keptAcross(whole: readonly Run[], left: readonly Run[], rest: readonly Run[]): boolean {
+function keptAcross(
+  whole: readonly Run[],
+  left: readonly Run[],
+  rest: readonly Run[],
+  cut: number
+): boolean {
   const split = [...left, ...rest];
-  if (sameRuns(whole, split)) return true;
-  const cut = left.length;
   let head = 0;
-  while (head < cut && head < whole.length && sameRun(whole[head], split[head])) head++;
+  while (
+    head < Math.min(left.length, cut) &&
+    head < whole.length &&
+    sameRun(whole[head], split[head])
+  ) {
+    head++;
+  }
   let tail = 0;
   while (
-    tail < split.length - cut &&
+    tail < Math.min(rest.length, whole.length - cut) &&
     tail < whole.length - head &&
     sameRun(whole[whole.length - 1 - tail], split[split.length - 1 - tail])
   ) {
@@ -212,8 +302,8 @@ function keptAcross(whole: readonly Run[], left: readonly Run[], rest: readonly 
   const kept = split.slice(head, split.length - tail);
   if (!lost.every(blankRun) || !kept.every(blankRun)) return false;
   let at = 0;
-  for (const [text] of kept) {
-    while (at < lost.length && lost[at][0] !== text) {
+  for (const run of kept) {
+    while (at < lost.length && runReading(lost[at]) !== runReading(run)) {
       if (!droppable(lost[at])) return false;
       at++;
     }
@@ -225,34 +315,66 @@ function keptAcross(whole: readonly Run[], left: readonly Run[], rest: readonly 
 
 /** Whether a split that leaves `html`, an HTML block, on a line of the split item and writes
  *  `rest` in the new item keeps `whole`, the runs of the paragraph it cut from where that line
- *  starts: the block holds the inline HTML tag or tags, and the blanks between them, that the
- *  paragraph held before the cut, and nothing else, as the editor's own Markdown stores such a
- *  line, and the rest are kept as across a split (`keptAcross`). */
-function keptAfterTag(whole: readonly Run[], html: ReadBlock, rest: readonly Run[]): boolean {
-  const { value } = JSON.parse(html.reading) as { readonly value: string };
+ *  starts, which stand before `cut` and after it: the block holds the inline HTML tag or tags, and
+ *  the blanks between them, that the paragraph held before the cut, and nothing else, as the
+ *  editor's own Markdown stores such a line, and the rest are kept as across a split
+ *  (`keptAcross`). */
+function keptAfterTag(
+  whole: readonly Run[],
+  html: Block | undefined,
+  rest: readonly Run[],
+  cut: number
+): boolean {
+  if (html?.type !== "html") return false;
   let held = "";
-  for (const [index, [text, marks]] of whole.entries()) {
-    const tag = text.startsWith('{"type":') ? (JSON.parse(text) as InlineNode) : undefined;
-    if (marks !== "" || (tag?.type !== "html" && !/^[ \t]$/.test(text))) return false;
-    held += tag?.value ?? text;
-    if (tag !== undefined && held.trimStart() === value.trimEnd()) {
-      return keptAcross(whole.slice(index + 1), [], rest);
+  for (const [index, run] of whole.entries()) {
+    const tag = run.kind === "atom" && run.node.type === "html" ? run.node : undefined;
+    if (run.marks !== "" || (tag === undefined && !spaceOrTab(run, false))) return false;
+    held += tag?.value ?? runReading(run);
+    if (tag !== undefined && held.trim() === html.value.trim()) {
+      return index < cut && keptAcross(whole.slice(index + 1), [], rest, cut - index - 1);
     }
   }
   return false;
 }
 
+/** How many runs of the words `nodes` of `text` (`inlineRuns`) stand before `cut`, a place among
+ *  them: those of each node before it, and of the node across it, a mark's own that stand before
+ *  it, a text's characters before it (`textLength`), or a code span's code before it
+ *  (`codePlace`); a node held whole counts once `cut` is past it. */
+function runsBefore(text: string, nodes: readonly Inline[], cut: number): number {
+  let count = 0;
+  for (const node of nodes) {
+    const start = node.position?.start.offset;
+    const end = node.position?.end.offset;
+    if (start === undefined || end === undefined || start >= cut) break;
+    if (end <= cut) {
+      count += inlineRuns([node]).length;
+      continue;
+    }
+    if (node.type === "text") return count + textLength(text, start, cut);
+    if ("children" in node) return count + runsBefore(text, node.children, cut);
+    const span = node.type === "inlineCode" ? codeSpanAt(text, [node], start) : undefined;
+    if (span === undefined) return count;
+    const { at, line, lines } = codePlace(text, span, cut);
+    const above = lines.slice(0, line).reduce((sum, each) => sum + [...each].length + 1, 0);
+    return count + above + [...(lines[line] ?? "").slice(0, at)].length;
+  }
+  return count;
+}
+
 /** The marker a list's first item reads as, by what CommonMark reads of it: a bullet, or a number
  *  read as one and its delimiter. */
 function listMarks(token: string | undefined): string | undefined {
-  return token !== undefined && /^\d/.test(token)
+  return token !== undefined && numberedMarker(token)
     ? `${Number(token.slice(0, -1))}${token.at(-1)}`
     : token;
 }
 
 /** What every step of check 1 reads (`boxReadsIntent`): the text before the key and the form of
- *  its result (`written`), the box's reading of each (`before`, `after`), where each offset of
- *  `text` stands in `written` (`place`), the caret the form leaves, the blocks the intent names
+ *  its result (`written`), the box's reading of each (`before`, `after`), the node of the box's
+ *  reading that each block of those that holds no other stands for (`leafOf`), where each offset
+ *  of `text` stands in `written` (`place`), the caret the form leaves, the blocks the intent names
  *  (`names`), the marker a lift writes for each item it moves, by where its marker starts
  *  (`markers`), and the blocks of `after` by identity (`form`, `blockImages`). */
 interface CheckOne {
@@ -260,6 +382,7 @@ interface CheckOne {
   readonly written: string;
   readonly before: readonly ReadBlock[];
   readonly after: readonly ReadBlock[];
+  readonly leafOf: (block: ReadBlock) => Block | undefined;
   readonly place: (offset: number) => number;
   readonly caret: number;
   readonly names: Named;
@@ -360,46 +483,86 @@ function matchSplitItem(
   return undefined;
 }
 
+/** The first `TASK_BOX_WIDTH` of `runs` as a task's box reads them: their characters, and whether
+ *  a mark stands over any of them. */
+function boxRuns(runs: readonly Run[]): { readonly box: string; readonly marked: boolean } {
+  const head = runs.slice(0, TASK_BOX_WIDTH);
+  return { box: head.map(runReading).join(""), marked: head.some((run) => run.marks !== "") };
+}
+
 /** The runs of the words the item a task's split adds holds after its box, out of `rest`, the runs
  *  of that item's first paragraph, where `whole` are the runs of the paragraph the split cuts;
  *  undefined where `rest` opens with no unchecked box. The new box takes the blanks that follow
  *  the split task's own box, which are no words, or one space or tab of its own. */
 function wordsAfterNewBox(whole: readonly Run[], rest: readonly Run[]): readonly Run[] | undefined {
-  const box = rest
-    .slice(0, TASK_BOX_WIDTH)
-    .map(([text, marks]) => `${text}${marks}`)
-    .join("");
-  if (box !== "[ ]") return undefined;
-  const own = /^\[[ \txX]\]$/.test(
-    whole
-      .slice(0, TASK_BOX_WIDTH)
-      .map(([text]) => text)
-      .join("")
-  );
+  const fresh = boxRuns(rest);
+  if (fresh.box !== "[ ]" || fresh.marked) return undefined;
+  const own = /^\[[ \txX]\]$/.test(boxRuns(whole).box);
   let blanks = 0;
-  while (
-    own &&
-    /^[ \t]$/.test(whole[TASK_BOX_WIDTH + blanks]?.[0] ?? "") &&
-    whole[TASK_BOX_WIDTH + blanks][1] === ""
-  ) {
-    blanks++;
-  }
+  while (own && spaceOrTab(whole[TASK_BOX_WIDTH + blanks], false)) blanks++;
   const separator = whole.slice(TASK_BOX_WIDTH, TASK_BOX_WIDTH + blanks);
   const copied =
     blanks > 0 && sameRuns(rest.slice(TASK_BOX_WIDTH, TASK_BOX_WIDTH + blanks), separator);
-  const one = /^[ \t]$/.test(rest[TASK_BOX_WIDTH]?.[0] ?? "") && rest[TASK_BOX_WIDTH][1] === "";
+  const one = spaceOrTab(rest[TASK_BOX_WIDTH], false);
   return rest.slice(TASK_BOX_WIDTH + (copied ? blanks : one ? 1 : 0));
+}
+
+/** The runs of the words of `block`, a paragraph or a heading of either reading check 1 reads, from
+ *  its node in the box's reading (`inlineRuns`); none for any other block. */
+function wordsOf(check: CheckOne, block: ReadBlock): Run[] {
+  const node = check.leafOf(block);
+  return node?.type === "paragraph" || node?.type === "heading" ? inlineRuns(node.children) : [];
+}
+
+/** Whether a split keeps `whole`, the runs of `block`, the paragraph it cuts, the first `cut` of
+ *  them in `left`, the split item's block on that paragraph's first line, where one stands there,
+ *  and the others in `rest`, the new item's words: across the split (`keptAcross`), or with the
+ *  inline HTML tags the split leaves alone on the split item's line, or on a later line of the
+ *  words right under those it keeps, as an HTML block (`keptAfterTag`). The block on that later
+ *  line is returned too (`tagged`). */
+function splitWordsKept(
+  check: CheckOne,
+  matched: Matched,
+  block: ReadBlock,
+  left: ReadBlock | undefined,
+  rest: readonly Run[],
+  cut: number
+): { readonly keeps: boolean; readonly tagged?: ReadBlock } {
+  const { after, written } = check;
+  const whole = wordsOf(check, block);
+  if (left === undefined) return { keeps: keptAcross(whole, [], rest, cut) };
+  if (left.kind === "html" && block.kind === "paragraph") {
+    return { keeps: keptAfterTag(whole, check.leafOf(left), rest, cut) };
+  }
+  if (left.kind !== block.kind) return { keeps: false };
+  const leftRuns = wordsOf(check, left);
+  const tagLine = written.indexOf("\n", left.end) + 1;
+  const tagged =
+    left.kind === "paragraph"
+      ? after.find(
+          (each) =>
+            each.kind === "html" &&
+            each.holder === left.holder &&
+            !matched.taken.has(each) &&
+            lineStart(written, each.at) === tagLine
+        )
+      : undefined;
+  const afterWords =
+    tagged !== undefined &&
+    sameRuns(whole.slice(0, leftRuns.length), leftRuns) &&
+    keptAfterTag(whole.slice(leftRuns.length), check.leafOf(tagged), rest, cut - leftRuns.length);
+  const keeps = keptAcross(whole, leftRuns, rest, cut) || afterWords;
+  return { keeps, tagged: afterWords ? tagged : undefined };
 }
 
 /** Check 1 on `block`, the paragraph a split cuts (`SplitIntent`). In a split at the start the
  *  split item keeps it whole, as its first block. In any other, its words with their marks, links
- *  and atoms stand across the split item and the item the split adds (`keptAcross`), a new item's
- *  unchecked box aside (`wordsAfterNewBox`), or the split leaves an inline HTML tag alone on the
- *  split item's line, or on a later line of the words right under those it keeps, as an HTML
- *  block (`keptAfterTag`). The new item's own words stand on lines before the first block that
- *  stood after the paragraph: a block the split moves into the new item, or a later one it would
- *  take in. They need not stand before where the paragraph's end goes, as a task's new box after
- *  blank lines does not. */
+ *  and atoms stand across the split item and the item the split adds, those before the intent's
+ *  `cut` in the split item and the others in the new item, a new item's unchecked box aside
+ *  (`wordsAfterNewBox`, `splitWordsKept`). The new item's own words stand on lines before the
+ *  first block that stood after the paragraph: a block the split moves into the new item, or a
+ *  later one it would take in. They need not stand before where the paragraph's end goes, as a
+ *  task's new box after blank lines does not. */
 function matchSplitWords(
   check: CheckOne,
   matched: Matched,
@@ -417,7 +580,7 @@ function matchSplitWords(
     if (
       first === undefined ||
       first.kind !== block.kind ||
-      !sameRuns(runs(first), runs(block)) ||
+      !sameRuns(wordsOf(check, first), wordsOf(check, block)) ||
       !take(matched, first)
     ) {
       return failure(names.item, "the split item does not keep its words", block);
@@ -434,35 +597,14 @@ function matchSplitWords(
   if (rest !== undefined && rest.kind !== "paragraph") {
     return failure(names.item, "the new item opens with another block than words", block);
   }
-  const whole = runs(block);
-  const restWords = rest === undefined ? [] : runs(rest);
-  const restRuns = split.box ? wordsAfterNewBox(whole, restWords) : restWords;
+  const restWords = rest === undefined ? [] : wordsOf(check, rest);
+  const restRuns = split.box ? wordsAfterNewBox(wordsOf(check, block), restWords) : restWords;
   if (restRuns === undefined) {
     return failure(names.item, "the new item has no unchecked box", block);
   }
-  const tagLine = left === undefined ? -1 : written.indexOf("\n", left.end) + 1;
-  const tagged =
-    left?.kind === "paragraph"
-      ? after.find(
-          (each) =>
-            each.kind === "html" &&
-            each.holder === left.holder &&
-            !matched.taken.has(each) &&
-            lineStart(written, each.at) === tagLine
-        )
-      : undefined;
-  const leftRuns = left?.kind === block.kind ? runs(left) : undefined;
-  const afterWords =
-    leftRuns !== undefined &&
-    tagged !== undefined &&
-    sameRuns(whole.slice(0, leftRuns.length), leftRuns) &&
-    keptAfterTag(whole.slice(leftRuns.length), tagged, restRuns);
-  const keeps =
-    left === undefined
-      ? keptAcross(whole, [], restRuns)
-      : left.kind === "html" && block.kind === "paragraph"
-        ? keptAfterTag(whole, left, restRuns)
-        : leftRuns !== undefined && (keptAcross(whole, leftRuns, restRuns) || afterWords);
+  const node = check.leafOf(block);
+  const cut = node?.type === "paragraph" ? runsBefore(check.text, node.children, split.cut) : 0;
+  const { keeps, tagged } = splitWordsKept(check, matched, block, left, restRuns, cut);
   if (
     !keeps ||
     (left !== undefined && !take(matched, left)) ||
@@ -470,7 +612,7 @@ function matchSplitWords(
   ) {
     return failure(names.item, "the split paragraph's words are not kept", block);
   }
-  if (afterWords && tagged !== undefined) take(matched, tagged);
+  if (tagged !== undefined) take(matched, tagged);
   if (left !== undefined) matched.images.set(block, left);
   return undefined;
 }
@@ -497,15 +639,15 @@ function matchBlock(
   if (found.holder !== expected) return failure(item, "a block stands in another holder", block);
   if (!take(matched, found)) return failure(item, "two blocks stand as one", block);
   const marker = block.kind === "listItem" ? markers.get(block.at) : undefined;
-  const reading = marker === undefined ? block.reading : `listItem ${/^\d/.test(marker)}`;
+  const reading = movedReading(block.reading, marker);
   const spaced = (whole: readonly Run[]): readonly Run[] => [
     ...whole.slice(0, TASK_BOX_WIDTH),
-    [" ", ""],
+    { character: " ", kind: "character", marks: "" },
     ...whole.slice(TASK_BOX_WIDTH),
   ];
   const relaxed =
     block === paragraph
-      ? found.kind === block.kind && sameRuns(runs(found), spaced(runs(block)))
+      ? found.kind === block.kind && sameRuns(wordsOf(check, found), spaced(wordsOf(check, block)))
       : block === respelled && found.kind === "paragraph" && found.words === EMPTY_BOX;
   if (found.reading !== reading && !relaxed) return failure(item, "a block reads otherwise", block);
   if (marker !== undefined && markerToken(written, found.at) !== marker) {
@@ -751,8 +893,8 @@ function matchPlacements(
 export function boxReadsIntent(
   text: string,
   written: string,
-  before: readonly ReadBlock[],
-  after: readonly ReadBlock[],
+  before: Readings,
+  after: Readings,
   place: (offset: number) => number,
   names: Named,
   caret: number
@@ -760,10 +902,11 @@ export function boxReadsIntent(
   const { intent } = names;
   const split = intent.kind === "split" ? intent : undefined;
   const check: CheckOne = {
-    after,
-    before,
+    after: after.box,
+    before: before.box,
     caret,
-    form: blockImages(written, after, place),
+    form: blockImages(written, after.box, place),
+    leafOf: (block) => before.leaves.get(block) ?? after.leaves.get(block),
     markers: new Map<number, string | undefined>(
       intent.kind === "lift" ? intent.moved.map(({ at, marker }) => [at, marker]) : []
     ),

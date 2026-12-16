@@ -1,5 +1,6 @@
 import type { SourceEdit } from "./textarea-list-edits";
 import type { Destination, MovedBlock, ReadBlock } from "./textarea-list-readback";
+import type { Block } from "./textarea-list-reading";
 
 /** The terms of the newline key's contract that its plan, its one check (`checkedNewline`) and the
  *  checks and forms that check runs share: what the key means to do (`NewlineIntent`) and the plan
@@ -10,17 +11,19 @@ import type { Destination, MovedBlock, ReadBlock } from "./textarea-list-readbac
  *
  *  - `split`: a split of the item whose marker starts at `item`. At the end of one of its own
  *    paragraphs or inside one (`start` false), the new item goes right after it, in the same
- *    list, and takes what follows the caret in that paragraph, `words` being where the paragraph
- *    starts, and every block the item holds after it. At the start of its first paragraph, or on
- *    an empty item that holds blocks (`start` true), a new empty item goes right before it, and
- *    the split item keeps its words, its task state and everything it holds; there the old marker
- *    becomes the new empty item and the marker the key writes leads the split item. `words` is
- *    undefined where the item opens with no paragraph. `box` is whether the item the key adds takes
- *    an unchecked box, and `bare` whether the new item's marker line holds no words of its own, at
- *    the end of the words or of a line inside them. The marker the key writes stands `lead`
- *    characters past the start of the line of the caret the plain form leaves, or before that
- *    start where `lead` is negative: at the start of a task's words that open on the line after
- *    its kept box, the caret ends on that line, under the marker (`keptBox` in
+ *    list, and takes what follows `cut` in that paragraph, `words` being where the paragraph
+ *    starts, and every block the item holds after it: `cut` is where the new item's words start,
+ *    the caret's place once a caret inside a construct the keys keep whole, in a mark's delimiters
+ *    or before a hard break stands at its edge, the blanks there aside. At the start of its first
+ *    paragraph, or on an empty item that holds blocks (`start` true), a new empty item goes right
+ *    before it, and the split item keeps its words, its task state and everything it holds; there
+ *    the old marker becomes the new empty item and the marker the key writes leads the split item.
+ *    `words` is undefined where the item opens with no paragraph. `box` is whether the item the
+ *    key adds takes an unchecked box, and `bare` whether the new item's marker line holds no words
+ *    of its own, at the end of the words or of a line inside them. The marker the key writes
+ *    stands `lead` characters past the start of the line of the caret the plain form leaves, or
+ *    before that start where `lead` is negative: at the start of a task's words that open on the
+ *    line after its kept box, the caret ends on that line, under the marker (`keptBox` in
  *    `textarea-list-newline-split-context.ts`). Where the marker line a split at the start
  *    empties would read as a thematic break, `bullet` is the bullet the item's list takes in place
  *    of its own on that line, on the new marker and on each later item of the list
@@ -45,6 +48,7 @@ export interface SplitIntent {
   readonly start: boolean;
   readonly item: number;
   readonly words: number | undefined;
+  readonly cut: number;
   readonly box: boolean;
   readonly bare: boolean;
   readonly lead: number;
@@ -62,10 +66,12 @@ export interface NewlinePlan {
   readonly ownLine?: { readonly edits: readonly SourceEdit[]; readonly caret: number };
 }
 
-/** The blocks of a text as the box (`box`) and as micromark (`raw`) read it. */
+/** The blocks of a text as the box (`box`) and as micromark (`raw`) read it, and the node of the
+ *  box's reading that each block of `box` that holds no other stands for (`leaves`). */
 export interface Readings {
   readonly box: readonly ReadBlock[];
   readonly raw: readonly ReadBlock[];
+  readonly leaves: ReadonlyMap<ReadBlock, Block>;
 }
 
 /** The blocks of the box's reading of the text before the key that the intent names: the item it
@@ -84,9 +90,12 @@ export interface Named {
 
 /** Why a form fails the contract: the check it fails, 1 to 4, what failed there, and whether it
  *  changes a block that stood after the named item, outside it (`later`). A preceding failure can
- *  be reported while the later-block comparison still finds such a change. */
+ *  be reported while the later-block comparison still finds such a change. `misplaced` marks a
+ *  check-1 failure that a word typed at the caret shows: the caret, or the line a removal leaves,
+ *  stands where the intent puts neither, an error of the plan that no refusal takes. */
 export interface Failure {
   readonly check: number;
   readonly reason: string;
   readonly later: boolean;
+  readonly misplaced?: boolean;
 }

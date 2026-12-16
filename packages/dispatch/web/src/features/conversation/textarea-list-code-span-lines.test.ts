@@ -3,9 +3,9 @@
  * the span, and at the start of one, where its closing delimiter would otherwise open fenced code.
  */
 
-import { test } from "bun:test";
+import { expect, test } from "bun:test";
 
-import { expectSplitWords } from "./textarea-list-fixture";
+import { expectSplitWords, itemRuns, pressedNewline } from "./textarea-list-fixture";
 
 // Where the code of a code span that goes on past its line holds runs of both one and two
 // backticks, a split on any of its lines keeps its fence and puts the span on the new item's first
@@ -374,5 +374,52 @@ for (const [before, after, runs, typed] of [
 ] as const) {
   test(`the newline key leaves no block syntax in the words it splits: ${JSON.stringify(before)}`, () => {
     expectSplitWords(before, after, runs, typed);
+  });
+}
+
+// A code span whose code is a line ending alone stands on two lines. In a quote the second line's
+// `>` and indent are the quote's and the item's, no code, so a split right before the span writes
+// the code GFM reads, one space, on the new item's line, as it does outside a quote, and GFM reads
+// that space as the new item's code before ` b` and the lazy line that goes on with it.
+for (const [text, caret, written, words] of [
+  ["> - a ``\n>   `` b", 5, { caret: 10, text: "> - a\n> -  `` `` b" }, " b"],
+  ["> - a `\n>   ` b", 5, { caret: 10, text: "> - a\n> -  ` ` b" }, " b"],
+  ["> 1. a ``\n>    `` b", 6, { caret: 12, text: "> 1. a\n> 2.  `` `` b" }, " b"],
+  [
+    "> - P\n>   - a ``\n>     `` b",
+    13,
+    { caret: 20, text: "> - P\n>   - a\n>   -  `` `` b" },
+    " b",
+  ],
+  ["> - a ``\n>   `` b\n> - c", 5, { caret: 10, text: "> - a\n> -  `` `` b\n> - c" }, " b"],
+  [
+    "> - P\n>   - a ``\n>     `` b\n> - Q",
+    13,
+    { caret: 20, text: "> - P\n>   - a\n>   -  `` `` b\n> - Q" },
+    " b",
+  ],
+  ["> - a ``\n>   `` b\nlazy", 5, { caret: 10, text: "> - a\n> -  `` `` b\nlazy" }, " b\nlazy"],
+  [
+    "> > - a ``\n> >   `` b\n> > - Q",
+    7,
+    { caret: 14, text: "> > - a\n> > -  `` `` b\n> > - Q" },
+    " b",
+  ],
+  [
+    "- P\n  > - a ``\n  >   `` b\n  > - Q",
+    11,
+    { caret: 18, text: "- P\n  > - a\n  > -  `` `` b\n  > - Q" },
+    " b",
+  ],
+] as const) {
+  test(`the newline key splits right before a quoted code span of a line ending alone: ${JSON.stringify(text)} at ${caret}`, () => {
+    expect(pressedNewline(text, caret)).toEqual(written);
+    expect(itemRuns(written.text)).toContainEqual([
+      null,
+      [
+        [" ", "inlineCode"],
+        [words, ""],
+      ],
+    ]);
   });
 }

@@ -16,7 +16,7 @@ import {
 } from "./textarea-list-marker";
 import type { SplitIntent } from "./textarea-list-newline-contract";
 import { type EmptiedLine, emptiedLine, NO_LINE_EDITS } from "./textarea-list-newline-empty";
-import { markerLineBox, openingWords } from "./textarea-list-place";
+import { boxBelowMarker, markerLineBox, openingWords } from "./textarea-list-place";
 import { type Block, type Inline, type Item, lineEndAt } from "./textarea-list-reading";
 import type { Located } from "./textarea-list-tree";
 
@@ -124,8 +124,8 @@ export interface SplitContext extends NewlineItem {
  *  pass that every branch shares: its edits, in order, with those of the marker line it empties
  *  first (`EmptiedLine`), where the caret ends in the text it writes (`lineCaret`), or in the text
  *  before the key where a later line it stands on can move (`wordsCaret`), the new item's
- *  content column as written (`writtenWidth`), where a sublist whose first marker the new marker
- *  line takes ends (`joinedEnd`), the place after whose line the item's later lines move where the
+ *  content column as written (`writtenWidth`), whether the new marker line takes a sublist's first
+ *  marker (`joins`), the place after whose line the item's later lines move where the
  *  branch itself writes lines past the split's line (`shiftAfter`): that sublist's end, the start
  *  of the line after the split's line where the branch writes its indent, or the closing delimiter
  *  of a link whose words go on past the split's line, which the new marker line takes in, whether
@@ -138,7 +138,7 @@ export interface SplitForm {
   readonly lineCaret: number;
   readonly wordsCaret?: number;
   readonly writtenWidth: number;
-  readonly joinedEnd?: number;
+  readonly joins?: boolean;
   readonly shiftAfter?: number;
   readonly wordsOnMarker?: boolean;
   readonly escapes: readonly SourceEdit[];
@@ -205,102 +205,161 @@ export function wordsAfterLine(text: string, lineEnd: number, blanks: RegExp): n
   return text.length;
 }
 
-/** What the split of the item `located`, which ends at `end`, reads once for every branch
- *  (`SplitContext`). Inside marked words, each mark the caret stands in closes before the new
- *  line and opens again after the new marker (`splitMarks`). A caret at the end of the line that
- *  a hard break ends stands after it, the later edge where both are as near, so the split is
- *  there too (`completedBreakRun`), but a link that closes right after the run takes the split
- *  past it, and keeps the run. A numbered item counts on, but where the split is at the start of
- *  the item and a line the box reads as a chain of empty items follows its words, the kept item
- *  keeps its number: CommonMark counts it on from the new empty item, and a number that gained a
- *  digit would move that otherwise untouched line to another content column. A marker that holds
- *  words keeps the parser's content column; an empty marker takes one space. Undefined after item
- *  999999999, the largest number CommonMark reads (`nextMarker`), where the newline is the
- *  browser's own. */
-export function splitContext(
-  text: string,
-  located: NewlineItem,
-  end: number
-): SplitContext | undefined {
-  const { found, head, lead, nodes, offset, opensWords, paragraph, start, tree } = located;
-  const words = head.wordsStart;
-  const table = text.slice(start, end).includes("|") ? tree : undefined;
-  const nextToken = nextMarker(head.token);
-  if (nextToken === undefined) return undefined;
-  let token = nextToken;
-  const opening = openingWords(text, found.item, head);
-  const box = markerLineBox(text, head, opening !== undefined);
-  let { marks, place } = splitMarks(text, nodes, unitEdge(text, nodes, offset, box !== undefined));
+/** Where the split of the item `located` stands and the task's box it meets (`SplitContext`).
+ *  Inside marked words, each mark the caret stands in closes before the new line and opens again
+ *  after the new marker (`splitMarks`). A caret at the end of the line that a hard break ends
+ *  stands after it, the later edge where both are as near, so the split is there too
+ *  (`completedBreakRun`), but a link that closes right after the run takes the split past it, and
+ *  keeps the run. `breakOpens` is whether a task's box alone on its line followed by a hard break
+ *  of spaces, as `[X]   ` over a later line, opens GFM's words with that break: a split at the
+ *  marker line's end or on the next line stands after it, so the split item keeps the break, and
+ *  its box with it, and the new box takes one space. A caret before that line's end stands at the
+ *  start of the words, before the break. A task's box that opens the words on the line after a
+ *  marker that nothing follows (`boxBelowMarker`) is the item's box as one on its marker line is,
+ *  and the words start there (`words`). */
+function splitPlace(text: string, located: NewlineItem) {
+  const { found, head, nodes, offset, opensWords } = located;
+  const below = boxBelowMarker(text, found.item, head);
+  const words = below?.at ?? head.wordsStart;
+  const opening = below === undefined ? openingWords(text, found.item, head) : undefined;
+  const box = below?.box ?? markerLineBox(text, head, opening !== undefined);
+  const boxEnd = words + (box?.length ?? 0);
+  let { marks, place } = splitMarks(
+    text,
+    nodes,
+    unitEdge(text, nodes, offset, box !== undefined, boxEnd)
+  );
   let completed = completedBreakRun(text, nodes, place);
   if (completed !== undefined && completed.place !== place) {
     ({ marks, place } = splitMarks(text, nodes, completed.place));
     if (place !== completed.place) completed = undefined;
   }
   const blankMarkerLine = head.empty && place <= head.end;
-  const boxEnd = words + (box?.length ?? 0);
   const startOfWords =
     box === undefined ? boxEnd : Math.min(boxEnd, words + box.trimEnd().length + 1);
-  // A task's box alone on its line followed by a hard break of spaces, as `[X]   ` over a later
-  // line, opens GFM's words with that break: a split at the marker line's end or on the next line
-  // stands after it, so the split item keeps the break, and its box with it, and the new box takes
-  // one space. A caret before that line's end stands at the start of the words, before the break.
   const breakOpens =
     !opensWords && completed !== undefined && box !== undefined && completed.start < boxEnd;
   const keptBox = box !== undefined && (blankMarkerLine || (place === opening && !breakOpens));
-  const inner = marks.at(-1);
+  return {
+    blankMarkerLine,
+    box,
+    boxEnd,
+    breakOpens,
+    completed,
+    keptBox,
+    marks,
+    opening,
+    place,
+    startOfWords,
+    words,
+  };
+}
+
+/** How the split closes the marks `marks` it stands in and opens them again (`SplitContext`).
+ *  Every blank at a split inside a link stays inside its brackets: the link and the marks around
+ *  it close after the blanks before the split and open again before those after it, and the
+ *  marks inside the link close before them and open again after them, as strong, emphasis and
+ *  strikethrough close after no blank and open before none. Without a link, every mark is inside. */
+function splitDelimiters(text: string, marks: readonly Mark[]) {
   const closing = marks
     .map((mark) => (mark.code ? mark.close : relocatedClose(text, mark.wordsEnd, mark.end)))
     .reverse();
   const closers = closing.join("");
-  const openers = marks.map((mark) => mark.open).join("");
-  // Every blank at a split inside a link stays inside its brackets: the link and the marks around
-  // it close after the blanks before the split and open again before those after it, and the
-  // marks inside the link close before them and open again after them, as strong, emphasis and
-  // strikethrough close after no blank and open before none. Without a link, every mark is inside.
   const linkAt = marks.findIndex((mark) => !mark.flanking && !mark.code);
-  const linkOpeners = marks
-    .slice(0, linkAt + 1)
-    .map((mark) => mark.open)
-    .join("");
   const innerClosers = closing.slice(0, marks.length - 1 - linkAt).join("");
-  const linkClosers = closers.slice(innerClosers.length);
-  const lineEnd = lineEndAt(text, place);
-  const atEnd = /^[ \t]*$/.test(text.slice(place, lineEnd));
-  const emptyBox =
-    box === undefined
-      ? ""
-      : atEnd || keptBox || breakOpens || place <= boxEnd
-        ? "[ ] "
-        : uncheckedBox(box);
-  // A backslash right before the line's end is a hard break only where the words go on past the
-  // split's line, as in a heading underlined on a later line, and a word at the end of their last
-  // line (`closingPlace`).
+  return {
+    closers,
+    closing,
+    inner: marks.at(-1),
+    innerClosers,
+    linkAt,
+    linkClosers: closers.slice(innerClosers.length),
+    linkOpeners: marks
+      .slice(0, linkAt + 1)
+      .map((mark) => mark.open)
+      .join(""),
+    openers: marks.map((mark) => mark.open).join(""),
+  };
+}
+
+/** Where the words the key splits, `paragraph`'s, a block of `item`, end (`paragraphEnd`), the end
+ *  of the split's line, `lineEnd`, where they hold no paragraph or heading, whether they go on past
+ *  that line (`goesOn`), and where the run of lines they open ends (`wordsRunEnd`). */
+function wordsExtent(item: Item, paragraph: Block | undefined, lineEnd: number) {
   const wordsEnd =
     paragraph?.type === "paragraph" || paragraph?.type === "heading"
       ? paragraph.position?.end.offset
       : undefined;
   const paragraphEnd = wordsEnd ?? lineEnd;
-  const goesOn = paragraphEnd > lineEnd;
-  const runEnd = wordsRunEnd(found.item, paragraph, paragraphEnd);
-  // Where the split leaves the marker line nothing after its marker that it held before: at the
-  // start of its words, where it holds no box. GFM must read the empty item left there as that
-  // item, not as a thematic break (`emptiedLine`).
-  const emptied = box === undefined && !atEnd && place <= boxEnd;
-  const atStart = blankMarkerLine || (!breakOpens && place <= (opening ?? boxEnd));
+  return {
+    goesOn: paragraphEnd > lineEnd,
+    paragraphEnd,
+    runEnd: wordsRunEnd(item, paragraph, paragraphEnd),
+  };
+}
+
+/** The new marker of the split of the item `located` (`SplitContext`), at its start (`atStart`) or
+ *  at the end of a line's words (`atEnd`), where it empties the marker line (`emptied`, whose edits
+ *  are `leftLine`) and the words end at `paragraphEnd`. A numbered item counts on, but where the
+ *  split is at the start of the item and a line the box reads as a chain of empty items follows
+ *  its words, the kept item keeps its number: CommonMark counts it on from the new empty item, and
+ *  a number that gained a digit would move that otherwise untouched line to another content
+ *  column. A marker that holds words keeps the parser's content column; an empty marker takes one
+ *  space. Undefined after item 999999999, the largest number CommonMark reads (`nextMarker`). */
+function newMarkerOf(
+  text: string,
+  { head, lead }: NewlineItem,
+  atStart: boolean,
+  atEnd: boolean,
+  leftLine: EmptiedLine,
+  paragraphEnd: number
+) {
+  let token = nextMarker(head.token);
+  if (token === undefined) return undefined;
   if (atStart && token.length > head.token.length) {
     const after = text.indexOf("\n", paragraphEnd) + 1;
     if (after > 0 && isEmptyItemChain(text, after)) token = head.token;
   }
-  const leftLine = emptied ? emptiedLine(text, start, found, head, lead) : NO_LINE_EDITS;
   if (leftLine.bullet !== undefined) token = leftLine.bullet;
   const padding = " ".repeat(atEnd ? 1 : Math.max(1, head.width - token.length));
-  const laterStart =
-    paragraph?.type === "paragraph" &&
-    paragraph !== found.item.children[0] &&
-    place <= (paragraph.position?.start.offset ?? place);
+  const newHead = newMarkerColumns(lead, token, padding);
+  return {
+    newHead,
+    newMarker: `\n${lead}${token}${padding}`,
+    newWidth: newHead.width,
+    padding,
+    token,
+  };
+}
+
+/** What the split of the item `located`, which ends at `end`, reads once for every branch
+ *  (`SplitContext`): where it stands (`splitPlace`), the marks it closes and opens again
+ *  (`splitDelimiters`), how far the words it splits go (`wordsExtent`) and its new marker
+ *  (`newMarkerOf`). Undefined after item 999999999, the largest number CommonMark reads, where
+ *  the newline is the browser's own. */
+export function splitContext(
+  text: string,
+  located: NewlineItem,
+  end: number
+): SplitContext | undefined {
+  const { found, head, lead, paragraph, start, tree } = located;
+  const { breakOpens, ...placed } = splitPlace(text, located);
+  const { blankMarkerLine, box, boxEnd, keptBox, opening, place } = placed;
+  const lineEnd = lineEndAt(text, place);
+  const atEnd = /^[ \t]*$/.test(text.slice(place, lineEnd));
+  const extent = wordsExtent(found.item, paragraph, lineEnd);
+  const atStart = blankMarkerLine || (!breakOpens && place <= (opening ?? boxEnd));
+  // Where the split leaves the marker line nothing after its marker that it held before: at the
+  // start of its words, where it holds no box. GFM must read the empty item left there as that
+  // item, not as a thematic break (`emptiedLine`).
+  const emptied = box === undefined && !atEnd && place <= boxEnd;
+  const leftLine = emptied ? emptiedLine(text, start, found, head, lead) : NO_LINE_EDITS;
+  const marker = newMarkerOf(text, located, atStart, atEnd, leftLine, extent.paragraphEnd);
+  if (marker === undefined) return undefined;
   const intent: SplitIntent = {
     bare: atEnd && !atStart,
     box: box !== undefined,
+    cut: place,
     item: head.at,
     kind: "split",
     lead: lead.length,
@@ -308,48 +367,32 @@ export function splitContext(
     words: paragraph?.type === "paragraph" ? paragraph.position?.start.offset : undefined,
     bullet: leftLine.bullet,
   };
-  const newMarker = `\n${lead}${token}${padding}`;
-  const newHead = newMarkerColumns(lead, token, padding);
   const ownLine = head.split === undefined;
   return {
     ...located,
+    ...placed,
+    ...splitDelimiters(text, placed.marks),
+    ...extent,
+    ...marker,
     aboveWords: !keptBox && !atEnd && place <= boxEnd && ownLine,
     atEnd,
     atStart,
-    blankMarkerLine,
-    box,
-    boxEnd,
-    closers,
-    closing,
-    completed,
-    emptyBox,
+    emptyBox:
+      box === undefined
+        ? ""
+        : atEnd || keptBox || breakOpens || place <= boxEnd
+          ? "[ ] "
+          : uncheckedBox(box),
     end,
-    goesOn,
-    innerClosers,
-    inner,
     intent,
-    keptBox,
-    laterStart,
+    laterStart:
+      paragraph?.type === "paragraph" &&
+      paragraph !== found.item.children[0] &&
+      place <= (paragraph.position?.start.offset ?? place),
     leftLine,
     lineEnd,
-    linkAt,
-    linkClosers,
-    linkOpeners,
-    marks,
-    newHead,
-    newMarker,
-    newWidth: newHead.width,
     oldWidth: head.width,
-    opening,
-    openers,
     ownLine,
-    padding,
-    paragraphEnd,
-    place,
-    runEnd,
-    startOfWords,
-    table,
-    token,
-    words,
+    table: text.slice(start, end).includes("|") ? tree : undefined,
   };
 }

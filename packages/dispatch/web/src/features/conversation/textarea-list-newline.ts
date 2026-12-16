@@ -1,5 +1,11 @@
 import { boxBlocks, sourceLine } from "./textarea-list-box-reading";
-import { composeEdits, editedText, type NewlineEdit, placeAfter } from "./textarea-list-edits";
+import {
+  composeEdits,
+  editedText,
+  type NewlineEdit,
+  placeAfter,
+  placeBefore,
+} from "./textarea-list-edits";
 import { marker, markerLine, TASK_BOX_WIDTH, taskBoxAt } from "./textarea-list-marker";
 import { shiftLaterLines } from "./textarea-list-move";
 import type { NewlinePlan } from "./textarea-list-newline-contract";
@@ -198,7 +204,12 @@ function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | u
   if (outcome.kind === "join") {
     const plan = newlinePlan(editedText(text, [outcome.join]), outcome.at);
     if (plan === undefined || plan === "unchanged") return plan;
-    return { ...plan, edits: composeEdits(text, outcome.join, plan.edits) };
+    const { intent } = plan;
+    const edits = composeEdits(text, outcome.join, plan.edits);
+    if (intent.kind !== "split") return { ...plan, edits };
+    // A cut inside the backslash the join writes stands where the join starts.
+    const cut = placeBefore([outcome.join], intent.cut) ?? outcome.join.start;
+    return { ...plan, edits, intent: { ...intent, cut } };
   }
   const plan = finishSplit(text, context, outcome.form);
   if (plan === undefined || outcome.ownLine === undefined) return plan;

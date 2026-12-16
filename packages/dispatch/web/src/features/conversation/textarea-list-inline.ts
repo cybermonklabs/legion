@@ -45,7 +45,7 @@ function markOf(text: string, node: Inline): Mark | undefined {
   let wordsEnd: number;
   if (node.type === "inlineCode") {
     const fence = /^`*/.exec(text.slice(start, end))?.[0].length ?? 0;
-    const pad = stripsSpace(text.slice(start + fence, end - fence)) ? 1 : 0;
+    const pad = stripsSpace(codeBetween(text, start + fence, end - fence)) ? 1 : 0;
     wordsStart = start + fence + pad;
     wordsEnd = end - fence - pad;
   } else if (
@@ -170,9 +170,8 @@ function codeReads(mark: Mark, words: string): boolean {
 
 /** The code GFM reads in the source of a code span from `from` to `to`: each line of it after its
  *  first, and its first where `from` starts a line, without what its containers, its quotes and
- *  its item's content column, take from that line's start (`codePlace` in
- *  `textarea-list-code-span.ts` reads a span's lines so too). */
-function codeBetween(text: string, from: number, to: number): string {
+ *  its item's content column, take from that line's start. */
+export function codeBetween(text: string, from: number, to: number): string {
   const lines: string[] = [];
   for (let at = from; at <= to; ) {
     const start = at === lineStart(text, at) ? Math.max(at, sourceLine(text, at).contentStart) : at;
@@ -226,25 +225,62 @@ function codeSplitChanges(text: string, mark: Mark, offset: number, bare: boolea
 const ESCAPE_OR_REFERENCE =
   /\\[!-/:-@[-`{-~]|&(?:([0-9A-Za-z]{1,31})|#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6});/g;
 
+/** How many characters GFM reads in the source of a text of an item's words from `from` to `to`,
+ *  as a reading holds them (`outline`): an escape or a character reference as the characters it
+ *  stands for, and a line ending, with the blanks around it and what the next line's containers
+ *  take from its start, as the one space the Proof editor holds there. */
+export function textLength(text: string, from: number, to: number): number {
+  const reference = new RegExp(ESCAPE_OR_REFERENCE.source, "y");
+  const ending = /[ \t]*\r?\n/y;
+  let count = 0;
+  for (let at = from; at < to; count++) {
+    ending.lastIndex = at;
+    if (ending.test(text)) {
+      at = sourceLine(text, ending.lastIndex).contentStart;
+      while (text[at] === " " || text[at] === "\t") at++;
+      continue;
+    }
+    reference.lastIndex = at;
+    const found = reference.exec(text);
+    const name = found?.[1];
+    const named = name === undefined ? undefined : decodeNamedCharacterReference(name);
+    if (found !== null && named !== false) {
+      count += named === undefined ? 0 : [...named].length - 1;
+      at += found[0].length;
+      continue;
+    }
+    at += (text.codePointAt(at) ?? 0) > 0xffff ? 2 : 1;
+  }
+  return count;
+}
+
 /** The start and end of the construct of the words `nodes` around `offset` that the list keys keep
  *  whole, as one unit, and whether it is a code span (`code`): one the Proof editor has no place
  *  inside, a picture, an inline HTML tag, a footnote reference, an escape or a character
  *  reference, which the editor holds as the one character it stands for; one whose parts the
  *  editor writes as links of their own, which the box would have to write anew, an autolink
  *  written `<address>`, a bare web address, or a collapsed `[words][]` or shortcut `[words]`
- *  reference link, whose words are its label; and a code span whose split there would change its
- *  code (`codeSplitChanges`), where its part after the split would open the new item's words bare
- *  (`bare`) or not. Undefined where `offset` stands in none, at its edges included. */
+ *  reference link, whose words are its label; a link with no words at `opening`, where the item's
+ *  words open, which the editor holds no place in, nor right after it, so both its edges stand at
+ *  the start of the words; and a code span whose split there would change its code
+ *  (`codeSplitChanges`), where its part after the split would open the new item's words bare
+ *  (`bare`) or not. Undefined where `offset` stands in none, at its edges included, but for the
+ *  end of a link with no words that opens the words. */
 function unitAround(
   text: string,
   nodes: readonly Inline[],
   offset: number,
-  bare: boolean
+  bare: boolean,
+  opening: number | undefined
 ): { readonly start: number; readonly end: number; readonly code: boolean } | undefined {
   for (const node of nodes) {
     const start = node.position?.start.offset;
     const end = node.position?.end.offset;
-    if (start === undefined || end === undefined || offset <= start || offset >= end) continue;
+    if (start === undefined || end === undefined || offset <= start || offset > end) continue;
+    if (node.type === "link" && node.children.length === 0 && start === opening) {
+      return { code: false, end: start, start };
+    }
+    if (offset === end) continue;
     if (node.type === "text") {
       for (const found of text.slice(start, end).matchAll(ESCAPE_OR_REFERENCE)) {
         const at = start + found.index;
@@ -275,7 +311,7 @@ function unitAround(
     ) {
       return { code: false, end, start };
     }
-    return "children" in node ? unitAround(text, node.children, offset, false) : undefined;
+    return "children" in node ? unitAround(text, node.children, offset, false, opening) : undefined;
   }
   return undefined;
 }
@@ -283,14 +319,18 @@ function unitAround(
 /** Where the caret stands for `offset` in the words `nodes`: inside a construct the list keys
  *  keep whole (`unitAround`), at its nearer edge, its start where both are as near; anywhere
  *  else, at `offset`. Where `afterBox`, a split there gives the new item a task's box before its
- *  words. */
+ *  words. Where `words` gives where the item's words start, past a task's box, a link with no
+ *  words that opens them past the opening delimiters there (`afterOpeners`) is one such
+ *  construct. */
 export function unitEdge(
   text: string,
   nodes: readonly Inline[],
   offset: number,
-  afterBox = false
+  afterBox = false,
+  words?: number
 ): number {
-  const unit = unitAround(text, nodes, offset, !afterBox);
+  const opening = words === undefined ? undefined : afterOpeners(text, nodes, words);
+  const unit = unitAround(text, nodes, offset, !afterBox, opening);
   if (unit === undefined) return offset;
   const { end, start } = unit;
   return offset - start <= end - offset ? start : end;

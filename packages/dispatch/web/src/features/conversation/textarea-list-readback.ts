@@ -1,8 +1,14 @@
 import { boxBlocks, micromarkBlocks, sourceLine } from "./textarea-list-box-reading";
 import { editedText, placeAfter, type SourceEdit } from "./textarea-list-edits";
 import { afterOpeners } from "./textarea-list-inline";
-import { markerAt, TASK_BOX_WIDTH, taskBoxAt, taskBoxState } from "./textarea-list-marker";
-import { afterTaskBox, markerLineBox } from "./textarea-list-place";
+import {
+  markerAt,
+  numberedMarker,
+  TASK_BOX_WIDTH,
+  taskBoxAt,
+  taskBoxState,
+} from "./textarea-list-marker";
+import { afterTaskBox, markerLineBox, opensItemContent } from "./textarea-list-place";
 import { type Block, type Inline, lineEndAt, lineStart } from "./textarea-list-reading";
 import { holdsBlocks } from "./textarea-list-tree";
 
@@ -29,8 +35,10 @@ export type Destination =
 
 /** A block a key's plan moves: the one that starts at `at` in the text before the key, an item at
  *  its marker, and where it then stands (`to`). For an item, `marker` is the marker the plan
- *  writes for it, which can be another kind than its own, as it takes the kind of the list it goes
- *  in. A list is no block of its own here: its items are, and it holds no words. */
+ *  writes for it where it puts it in another list than its own, which can be another kind than its
+ *  own, as it takes the kind of the list it goes in; an item with none goes in the list of the item
+ *  it goes beside, or stands in one list with the items of its list that go into the same item
+ *  (`listsKept`). A list is no block of its own here: its items are, and it holds no words. */
 export interface MovedBlock {
   readonly at: number;
   readonly to: Destination;
@@ -72,23 +80,29 @@ export function previousSibling(
 
 /** The task state GFM reads for an item whose first block a reading reads as `first` in `text`:
  *  `x` for a checked box and a space for an unchecked one, where that block is a paragraph that
- *  opens with GFM's box (`taskBoxAt`) and holds words after it, on its line or the next
- *  (`gfmTaskListItem`); none for a heading, which holds no task, and for any other block. */
+ *  opens with GFM's box (`taskBoxAt`) at the item's first content (`opensItemContent`) and holds
+ *  words after it, on its line or the next (`gfmTaskListItem`); none for a heading, which holds no
+ *  task, and for any other block. */
 export function taskState(text: string, first: ReadBlock | undefined): string | undefined {
   if (first?.kind !== "paragraph" || !taskBoxAt(text, first.at, "gfm")) return undefined;
+  const item = first.holder;
+  if (item?.kind !== "listItem" || !opensItemContent(text, item.at, first.at)) return undefined;
   const after = text.slice(first.at + TASK_BOX_WIDTH, first.end);
   if (!/^(?:[ \t]*\r?\n|[ \t]+[^ \t\r\n])/.test(after)) return undefined;
   return taskBoxState(text, first.at);
 }
 
 /** Whether `first`, an item's first block in a reading of `text`, holds GFM's task box alone
- *  (`taskBoxAt`): an empty task, whose task state the newline key's checks do not compare, as both
- *  readings read its box as words until words follow. */
+ *  (`taskBoxAt`) at the item's first content (`opensItemContent`): an empty task, whose task state
+ *  the newline key's checks do not compare, as both readings read its box as words until words
+ *  follow. */
 export function boxAlone(text: string, first: ReadBlock | undefined): boolean {
   return (
     first?.words !== undefined &&
+    first.holder?.kind === "listItem" &&
     taskBoxAt(text, first.at, "gfm") &&
-    first.words === text.slice(first.at, first.at + TASK_BOX_WIDTH).replace(/\s/gu, "")
+    first.words === text.slice(first.at, first.at + TASK_BOX_WIDTH).replace(/\s/gu, "") &&
+    opensItemContent(text, first.holder.at, first.at)
   );
 }
 
@@ -130,6 +144,18 @@ function plainWords(nodes: readonly Inline[]): string {
   return words;
 }
 
+/** What an item reads as (`ReadBlock.reading`): an item of its list's kind, numbered or not. */
+function itemReading(numbered: boolean): string {
+  return `listItem ${numbered}`;
+}
+
+/** What a block that read as `reading` reads as once a key writes `marker` for it, an item's
+ *  marker, which can be of another kind than its own (`MovedBlock`); `reading` where the key
+ *  writes none. */
+export function movedReading(reading: string, marker: string | undefined): string {
+  return marker === undefined ? reading : itemReading(numberedMarker(marker));
+}
+
 /** Each block of `text` as `blocks`, a reading of the whole of `text`, reads it, the box's
  *  (`boxBlocks`) where none is given, in document order, so an item, a quote or a footnote's
  *  definition comes before the blocks it holds: every block but a list, whose items stand right in
@@ -158,7 +184,7 @@ export function outline(
       const end = node.position?.end.offset;
       if (start === undefined || end === undefined) return false;
       if (holdsBlocks(node)) {
-        const reading = node.type === "listItem" ? `listItem ${numbered}` : node.type;
+        const reading = node.type === "listItem" ? itemReading(numbered) : node.type;
         const block = {
           at: start,
           end,
@@ -475,7 +501,7 @@ function keepsDispatchReading(
       continue;
     }
     const marker = block.kind === "listItem" ? markers.get(block.at) : undefined;
-    const reading = marker === undefined ? read.reading : `listItem ${/^\d/.test(marker)}`;
+    const reading = movedReading(read.reading, marker);
     const below = written.indexOf("\n", image.end) + 1;
     const under = written.slice(below, lineEndAt(written, below));
     const joined =
@@ -509,6 +535,40 @@ function keepsDispatchReading(
   return true;
 }
 
+/** Whether each group of items of `before`, a reading of the text before a key, stands as one list
+ *  once the key is made, at their images (`images`), and no two groups stand as one: a group is the
+ *  items of one list that stay, with the items the plan moves beside one of them, or the items of
+ *  one list that the plan moves into one item (`destinations`). The items the plan writes a marker
+ *  for (`markers`) go in the list their marker puts them in instead. A plan that would join a list
+ *  to the list next to it in the same holder, or split one, reads otherwise, though every item
+ *  keeps its holder and its reading. */
+function listsKept(
+  before: readonly ReadBlock[],
+  images: ReadonlyMap<ReadBlock, ReadBlock>,
+  destinations: ReadonlyMap<ReadBlock, Destination>,
+  markers: ReadonlyMap<number, string | undefined>
+): boolean {
+  const lists = new Map<string, number>();
+  const owners = new Map<number, string>();
+  for (const block of before) {
+    const image = images.get(block);
+    if (block.list === undefined || image === undefined || markers.get(block.at) !== undefined) {
+      continue;
+    }
+    if (image.list === undefined) return false;
+    const to = destinations.get(block);
+    const besides =
+      to?.kind === "beside" ? before.find((each) => each.holds && each.at === to.item) : undefined;
+    const group =
+      to?.kind === "into" ? `${block.list} into ${to.item}` : `${besides?.list ?? block.list}`;
+    if ((lists.get(group) ?? image.list) !== image.list) return false;
+    if ((owners.get(image.list) ?? group) !== group) return false;
+    lists.set(group, image.list);
+    owners.set(image.list, group);
+  }
+  return true;
+}
+
 /** Whether `text`, once `edits`, in order of `start` and apart, are made to it, reads as the key's
  *  plan means it to, as the box reads both texts (`outline`). A block keeps its identity by the
  *  source lines it stood on before the key: an item by its marker, which must start an item where
@@ -521,19 +581,22 @@ function keepsDispatchReading(
  *  item or quote that its holder became, or at the top level where it stood there: a list, or an
  *  item or a quote, that moved blocks enter or leave does not count as changed for that. An item of
  *  `moved` that the plan writes a marker for reads instead as an item of that marker's kind,
- *  numbered or not, as it takes the kind of the list it goes in. Each block of `moved`, which the
- *  plan names by where it starts before the key, as an item does and each of its blocks, stands
- *  where the plan puts it instead (`Destination`), one level from where it stood: out of the item
- *  that held it, or into an item that stood beside it; where it goes, it is no block, nor is any
- *  block it holds, as a task's box that goes with its marker. No two blocks may stand as one, and
- *  no block may stand where none stood: each block of the new text is one block of the text
- *  before. False where any block reads otherwise, where the key changes nothing: this is the key's
- *  whole guard of what it writes, so a plan moves no line of a block outside the items and blocks
- *  it moves to keep it in place. The writing of a moved item's own marker line that a key makes
- *  after its plan, as the space after a bare marker or a task's box (`spaceAfterMarker` in
- *  `textarea-list-tab.ts`), is no move and is not read here. Dispatch's reading of each block the
- *  plan moves must not change but as an empty item on a line of only markers under an item's words
- *  is lost to those words (`keepsDispatchReading`). */
+ *  numbered or not, as it takes the kind of the list it goes in, and stands in the list that
+ *  marker puts it in; every other item stands in one list with the items it goes with, and with no
+ *  other item (`listsKept`): the items of its list that stay, where it stays, those of the list of
+ *  the item it goes beside, or those of its list that go into the same item. Each block of
+ *  `moved`, which the plan names by where it starts before the key, as an item does and each of
+ *  its blocks, stands where the plan puts it instead (`Destination`), one level from where it
+ *  stood: out of the item that held it, or into an item that stood beside it; where it goes, it
+ *  is no block, nor is any block it holds, as a task's box that goes with its marker. No two
+ *  blocks may stand as one, and no block may stand where none stood: each block of the new text is
+ *  one block of the text before. False where any block reads otherwise, where the key changes
+ *  nothing: this is the key's whole guard of what it writes, so a plan moves no line of a block
+ *  outside the items and blocks it moves to keep it in place. The writing of a moved item's own
+ *  marker line that a key makes after its plan, as the space after a bare marker or a task's box
+ *  (`spaceAfterMarker` in `textarea-list-tab.ts`), is no move and is not read here. Dispatch's
+ *  reading of each block the plan moves must not change but as an empty item on a line of only
+ *  markers under an item's words is lost to those words (`keepsDispatchReading`). */
 export function readsBack(
   text: string,
   edits: readonly SourceEdit[],
@@ -559,13 +622,13 @@ export function readsBack(
     const expected = holder === undefined ? undefined : images.get(holder);
     if (holder !== undefined && expected === undefined) return false;
     const marker = block.kind === "listItem" ? markers.get(block.at) : undefined;
-    const reading = marker === undefined ? block.reading : `listItem ${/^\d/.test(marker)}`;
-    const found = match(block, expected, reading);
+    const found = match(block, expected, movedReading(block.reading, marker));
     if (found === undefined || taken.has(found)) return false;
     images.set(block, found);
     taken.add(found);
   }
   if (taken.size !== after.length) return false;
+  if (!listsKept(before, images, destinations, markers)) return false;
   const moves = (block: ReadBlock): boolean =>
     destinations.has(block) || (block.holder !== undefined && moves(block.holder));
   const into = new Set<ReadBlock>();

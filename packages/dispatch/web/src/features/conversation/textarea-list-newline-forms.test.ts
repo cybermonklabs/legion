@@ -545,7 +545,16 @@ test("the newline contract keeps a moved line in the new item's words only untou
       { end: 4, start: 4, text: "\n- " },
       { end: 11, start: 11, text: " " },
     ],
-    intent: { bare: false, box: false, item: 0, kind: "split", lead: 0, start: false, words: 2 },
+    intent: {
+      bare: false,
+      box: false,
+      cut: 4,
+      item: 0,
+      kind: "split",
+      lead: 0,
+      start: false,
+      words: 2,
+    },
   };
   expect(applyNewlineEdit(text, checkedNewline(text, plan, 4))).toEqual({
     caret: 7,

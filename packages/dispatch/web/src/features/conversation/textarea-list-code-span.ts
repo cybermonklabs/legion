@@ -1,5 +1,5 @@
 import type { SourceEdit } from "./textarea-list-edits";
-import { stripsSpace } from "./textarea-list-inline";
+import { codeBetween, stripsSpace } from "./textarea-list-inline";
 import { type Inline, lineEndAt } from "./textarea-list-reading";
 
 /** How the newline key rewrites a code span that the split cuts or moves to the start of the new
@@ -61,7 +61,7 @@ export function codeSpanAt(
  *  the end of the opening fence stands at the code's start. */
 export function codePlace(text: string, span: CodeSpan, at: number) {
   const { end, run, start } = span;
-  const own = text.slice(start + run, end - run);
+  const own = codeBetween(text, start + run, end - run);
   const pad = stripsSpace(own) ? " " : "";
   const lines = span.value.split(/\r?\n/);
   if (at <= start + run) return { at: 0, line: 0, lines, pad };

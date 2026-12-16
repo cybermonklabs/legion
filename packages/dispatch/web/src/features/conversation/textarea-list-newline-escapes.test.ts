@@ -529,6 +529,24 @@ test("the newline key at the end of a parent's words escapes its nested item's m
   expect(itemRuns(text)).toEqual(plainItems("a", "y", "", "2. z"));
 });
 
+// Where the parent's words go on past the caret's line, their next line goes between the new
+// marker line and the nested item, which still stands under words: its markers read as words with
+// a backslash or without one, so they keep their bytes.
+for (const [before, caret, after] of [
+  ["- a\n  2) y\n     - 2. z", 3, { caret: 6, text: "- a\n- \n  2\\) y\n     - 2. z" }],
+  [
+    "> - a\n>   2) y\n>      - 2. z",
+    5,
+    { caret: 10, text: "> - a\n> - \n>   2\\) y\n>      - 2. z" },
+  ],
+] as const) {
+  test(`the newline key leaves a nested item's markers as written under words that go on: ${JSON.stringify(before)}`, () => {
+    expect(pressNewline(before, caret)).toEqual(after);
+    expect(itemRuns(after.text)).toEqual(plainItems("a", "2) y", "2. z"));
+    expect(itemRuns(after.text.replace("2. z", "2\\. z"))).toEqual(itemRuns(after.text));
+  });
+}
+
 // A line of markers alone that a split moves into the new item, where it goes on a paragraph that
 // moves with it, as `      -` under `a` and `a`, still reads as that paragraph's last line, both
 // in GFM's reading and in the box's, so it keeps its bytes; a split before a later chain gives each

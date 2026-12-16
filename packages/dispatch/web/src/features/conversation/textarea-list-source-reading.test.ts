@@ -45,17 +45,17 @@ function deeperLineChains(units: number): string {
   return `- - a\n${lines.join("\n")}\n- Last ${crypto.randomUUID()}`;
 }
 
-function press(text: string, key: Key): void {
-  if (key === "Enter") listNewlineEdit(text, text.length);
-  else listTabEdit(text, text.length, false);
+function press(text: string, key: Key, caret = text.length): void {
+  if (key === "Enter") listNewlineEdit(text, caret);
+  else listTabEdit(text, caret, false);
 }
 
-/** What a key, or `boxBlocks`, reads of `text`: the whole text, or a line of it. */
-function reads(text: string, key: Key | "boxBlocks"): string[] {
+/** What a key at `caret`, or `boxBlocks`, reads of `text`: the whole text, or a line of it. */
+function reads(text: string, key: Key | "boxBlocks", caret = text.length): string[] {
   const read = spyOn(markdown, "fromMarkdown");
   try {
     if (key === "boxBlocks") boxBlocks(text);
-    else press(text, key);
+    else press(text, key, caret);
     return read.mock.calls.map(([value]) => String(value));
   } finally {
     read.mockRestore();
@@ -63,8 +63,8 @@ function reads(text: string, key: Key | "boxBlocks"): string[] {
 }
 
 /** A line read alone, as a chain's own line is, is no whole-text read. */
-function wholeReads(text: string, key: Key | "boxBlocks"): number {
-  return reads(text, key).filter((value) => value.length > text.length / 2).length;
+function wholeReads(text: string, key: Key | "boxBlocks", caret = text.length): number {
+  return reads(text, key, caret).filter((value) => value.length > text.length / 2).length;
 }
 
 /** The physical line numbers the box reads as chains of empty items. */
@@ -191,6 +191,29 @@ test("Enter at the end of an outline reads three texts whole", () => {
   const reading = wholeReads(outline(40), "boxBlocks");
   expect(reading).toBeGreaterThan(0);
   expect(wholeReads(outline(40), "Enter")).toBe(3 * reading);
+});
+
+/** An item whose words go on over `lines` lines that each open with a number's `)`, which reads as
+ *  words there, as it cannot interrupt a paragraph. */
+function numberedLines(lines: number): string {
+  const more = Array.from({ length: lines }, () => "  2) x");
+  return `- a b\n${more.join("\n")}\n- Last ${crypto.randomUUID()}`;
+}
+
+// A split inside the words moves each of those lines into the new item, where the escape pass
+// judges whether it would open block syntax: it judges them in the readings the key makes anyway,
+// so their number adds no whole-text read, and nine at most are made.
+test("Enter inside an item's words reads as many whole texts over 20 and 40 lines that open with block syntax", () => {
+  press(numberedLines(2), "Enter", 3);
+  const text = numberedLines(20);
+  const edit = listNewlineEdit(text, 3);
+  const written =
+    edit === undefined ? text : `${text.slice(0, edit.start)}${edit.text}${text.slice(edit.end)}`;
+  expect(written).toBe(text.replace("- a b", "- a\n-  b").replaceAll("\n  2) x", "\n   2) x"));
+  const reads = [20, 40].map((lines) => wholeReads(numberedLines(lines), "Enter", 3));
+  expect(reads[0]).toBeGreaterThan(0);
+  expect(reads[0]).toBeLessThanOrEqual(9);
+  expect(reads).toEqual([reads[0], reads[0]]);
 });
 
 for (const key of ["Enter", "Tab"] as const) {

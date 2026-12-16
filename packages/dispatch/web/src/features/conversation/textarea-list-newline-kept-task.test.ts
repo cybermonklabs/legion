@@ -105,3 +105,45 @@ for (const [before, carets, after, items, typed] of [
     });
   }
 }
+
+// The editor holds no place inside a link with no words, nor right after it: where such a link
+// opens a checked task's words, each of those carets stands at the start of the words, and the key
+// puts a new empty task above the task, which keeps its box with its words. `|` marks the caret
+// after the key.
+for (const [before, carets, after] of [
+  ["- [x] [](u)b c", [8, 9, 10, 11], "- [ ] \n- [x] |[](u)b c"],
+  ["- [x] [](u) b", [8, 9, 10, 11], "- [ ] \n- [x] |[](u) b"],
+  ["- [x] [](u)b", [8, 9, 10, 11], "- [ ] \n- [x] |[](u)b"],
+  ["- [x] **[](u)b** c", [10, 11, 12, 13], "- [ ] \n- [x] **|[](u)b** c"],
+  ["- [x] []()<div> y", [8, 9, 10], "- [ ] \n- [x] |[]()<div> y"],
+] as const) {
+  for (const at of carets) {
+    test(`the newline key in or after a link with no words that opens a task's words keeps the task: ${JSON.stringify(before)} at ${at}`, () => {
+      const text = after.replace("|", "");
+      expect(pressedNewline(before, at)).toEqual({ caret: after.indexOf("|"), text });
+      expect(gfmItems(text).at(-1)?.[3]).toBe(true);
+    });
+  }
+}
+
+// GFM reads a task's box on the line after a marker that nothing follows, right at the item's
+// content column, as the item's box, and so does the editor. Before the words, the box included,
+// the key puts a new empty task above, with the task's box and words on its new marker line, as
+// the editor writes a task; inside or at the end of the words, the new item takes an unchecked
+// box, as it does after a box on the marker line. `|` marks the caret after the key; `states` are
+// the task states GFM reads after it.
+for (const [before, carets, after, states] of [
+  ["-\n  [ ] q", [0, 1, 2, 3, 4, 5, 6, 7, 8], "- [ ] \n- [ ] |q", [null, false]],
+  ["1.\n   [X] q", [0, 1, 2, 3, 4, 5, 6, 7, 8, 9], "1. [ ] \n2. [X] |q", [null, true]],
+  ["> -\n>   [x] q", [0, 3, 8, 11], "> - [ ] \n> - [x] |q", [null, true]],
+  ["-\n  [ ] q", [9], "-\n  [ ] q\n- [ ] |", [false, null]],
+  ["-\n  [x] q r", [10], "-\n  [x] q \n- [ ] |r", [true, false]],
+] as const) {
+  for (const at of carets) {
+    test(`the newline key keeps a task whose box opens the line after a bare marker: ${JSON.stringify(before)} at ${at}`, () => {
+      const text = after.replace("|", "");
+      expect(pressedNewline(before, at)).toEqual({ caret: after.indexOf("|"), text });
+      expect(gfmItems(text).map((item) => item[3])).toEqual([...states]);
+    });
+  }
+}

@@ -22,10 +22,12 @@ interface ListNode extends TaskNode {
 }
 
 /** A plan that splits the item whose marker starts at `item` inside or at the end of its words,
- *  which start at `words`, with `edits`, and leaves the caret at `caret`. */
+ *  which start at `words`, the new item's words starting at `cut`, with `edits`, and leaves the
+ *  caret at `caret`. */
 function wordsSplit(
   item: number,
   words: number,
+  cut: number,
   edits: readonly SourceEdit[],
   caret: number,
   bare = false
@@ -33,7 +35,7 @@ function wordsSplit(
   return {
     caret,
     edits,
-    intent: { bare, box: false, item, kind: "split", lead: 0, start: false, words },
+    intent: { bare, box: false, cut, item, kind: "split", lead: 0, start: false, words },
   };
 }
 
@@ -142,7 +144,16 @@ for (const [name, text, caret, plan, own] of [
         { end: 1, start: 0, text: "1" },
         { end: 3, start: 3, text: "\n2. " },
       ],
-      intent: { bare: false, box: false, item: 0, kind: "split", lead: 0, start: true, words: 3 },
+      intent: {
+        bare: false,
+        box: false,
+        cut: 3,
+        item: 0,
+        kind: "split",
+        lead: 0,
+        start: true,
+        words: 3,
+      },
     },
     { caret: 7, text: "3. \n4. A\n4. B" },
   ],
@@ -150,21 +161,21 @@ for (const [name, text, caret, plan, own] of [
     "a task read in words that held a literal box",
     "- a [ ] b",
     4,
-    wordsSplit(0, 2, [{ end: 4, start: 4, text: "\n- " }], 7),
+    wordsSplit(0, 2, 4, [{ end: 4, start: 4, text: "\n- " }], 7),
     { caret: 7, text: "- a \n- \\[ ] b" },
   ],
   [
     "strong words that lose their mark",
     "- **Bold text**",
     8,
-    wordsSplit(0, 2, [{ end: 15, start: 2, text: "Bold\n- text" }], 9),
+    wordsSplit(0, 2, 8, [{ end: 15, start: 2, text: "Bold\n- text" }], 9),
     { caret: 13, text: "- **Bold**\n-  **text**" },
   ],
   [
     "linked words that lose their link",
     "- [one two](http://x.y)",
     7,
-    wordsSplit(0, 2, [{ end: 23, start: 6, text: "](http://x.y)\n- two" }], 22),
+    wordsSplit(0, 2, 7, [{ end: 23, start: 6, text: "](http://x.y)\n- two" }], 22),
     { caret: 24, text: "- [one ](http://x.y)\n- [two](http://x.y)" },
   ],
   [
@@ -174,6 +185,7 @@ for (const [name, text, caret, plan, own] of [
     wordsSplit(
       0,
       2,
+      6,
       [
         { end: 6, start: 6, text: "\n- " },
         { end: 10, start: 9, text: "" },
@@ -189,6 +201,7 @@ for (const [name, text, caret, plan, own] of [
     wordsSplit(
       0,
       2,
+      10,
       [
         { end: 6, start: 5, text: "" },
         { end: 10, start: 10, text: "\n- " },
@@ -204,12 +217,72 @@ for (const [name, text, caret, plan, own] of [
   });
 }
 
+// Each plan below keeps the words of the paragraph it splits across the two items, but cuts them
+// elsewhere than its intent's cut, the place of the caret: a letter early or a word late, inside a
+// mark, at the end of the words where the caret stood inside them, and a task's word late. The
+// contract writes none of them; the key's own plan for the same press passes.
+for (const [name, text, caret, plan, own] of [
+  [
+    "a letter before the caret",
+    "- one two",
+    5,
+    wordsSplit(0, 2, 5, [{ end: 4, start: 4, text: "\n- " }], 7),
+    { caret: 8, text: "- one\n-  two" },
+  ],
+  [
+    "a word after the caret",
+    "- one two three",
+    6,
+    wordsSplit(0, 2, 6, [{ end: 10, start: 9, text: "\n- " }], 12),
+    { caret: 9, text: "- one \n- two three" },
+  ],
+  [
+    "a letter before the caret inside a mark",
+    "- **one two**",
+    7,
+    wordsSplit(0, 2, 7, [{ end: 6, start: 6, text: "**\n- **" }], 13),
+    { caret: 12, text: "- **one**\n-  **two**" },
+  ],
+  [
+    "the end of the words for a caret inside them",
+    "- one two",
+    5,
+    wordsSplit(0, 2, 5, [{ end: 9, start: 9, text: "\n- " }], 12, true),
+    { caret: 8, text: "- one\n-  two" },
+  ],
+  [
+    "a task's word after the caret",
+    "- [x] one two three",
+    10,
+    {
+      caret: 20,
+      edits: [{ end: 14, start: 13, text: "\n- [ ] " }],
+      intent: {
+        bare: false,
+        box: true,
+        cut: 10,
+        item: 0,
+        kind: "split",
+        lead: 0,
+        start: false,
+        words: 2,
+      },
+    },
+    { caret: 17, text: "- [x] one \n- [ ] two three" },
+  ],
+] as const) {
+  test(`the newline contract refuses a split that cuts the words elsewhere: ${name}`, () => {
+    expect(() => checkedNewline(text, plan, caret)).toThrow("words are not kept");
+    expect(pressedNewline(text, caret)).toEqual(own);
+  });
+}
+
 // A split that leaves an inline HTML tag alone on the split item's line keeps the tag as written:
 // the box then reads that line as an HTML block, as the editor's own stored Markdown does. The
 // block may hold that tag and nothing else.
 test("the newline contract writes a split that leaves an inline HTML tag alone on its line", () => {
   const text = "- <b>tag</b> x";
-  const plan = wordsSplit(0, 2, [{ end: 5, start: 5, text: "\n- " }], 8);
+  const plan = wordsSplit(0, 2, 5, [{ end: 5, start: 5, text: "\n- " }], 8);
   expect(applyNewlineEdit(text, checkedNewline(text, plan, 5))).toEqual({
     caret: 8,
     text: "- <b>\n- tag</b> x",
@@ -217,8 +290,8 @@ test("the newline contract writes a split that leaves an inline HTML tag alone o
 });
 
 for (const [name, caret, plan] of [
-  ["another tag", 5, wordsSplit(0, 2, [{ end: 5, start: 2, text: "<i>\n- " }], 8)],
-  ["words beside the tag", 8, wordsSplit(0, 2, [{ end: 8, start: 5, text: "\n  tag\n- " }], 15)],
+  ["another tag", 5, wordsSplit(0, 2, 5, [{ end: 5, start: 2, text: "<i>\n- " }], 8)],
+  ["words beside the tag", 8, wordsSplit(0, 2, 8, [{ end: 8, start: 5, text: "\n  tag\n- " }], 15)],
 ] as const) {
   test(`the newline contract refuses an HTML block on the split item's line that holds ${name}`, () => {
     expect(() => checkedNewline("- <b>tag</b> x", plan, caret)).toThrow();
@@ -227,8 +300,9 @@ for (const [name, caret, plan] of [
 
 // Every line outside the lines the key writes keeps its bytes, also inside an item that the key
 // moves where no column of it moves, and outside the blank lines that a list's end puts around the
-// emptied line. Neither plan below changes a reading: one rewrites a moved item's later line, one
-// loosens a later list.
+// emptied line. A later line of a block the key moves moves as far as that block's first line, no
+// further. None of the plans below changes a reading: one rewrites a moved item's later line, one
+// loosens a later list, two move a later line of the split item past its first block's move.
 for (const [name, text, caret, plan] of [
   [
     "a later line of a moved item rewritten",
@@ -237,6 +311,7 @@ for (const [name, text, caret, plan] of [
     wordsSplit(
       0,
       2,
+      3,
       [
         { end: 3, start: 3, text: "\n- " },
         { end: 15, start: 11, text: "" },
@@ -267,6 +342,7 @@ for (const [name, text, caret, plan] of [
     wordsSplit(
       0,
       2,
+      3,
       [
         { end: 3, start: 3, text: "\n- " },
         { end: 10, start: 10, text: "\\" },
@@ -282,6 +358,7 @@ for (const [name, text, caret, plan] of [
     wordsSplit(
       0,
       2,
+      3,
       [
         { end: 3, start: 3, text: "\n- " },
         { end: 19, start: 19, text: "\\" },
@@ -289,6 +366,51 @@ for (const [name, text, caret, plan] of [
       6,
       true
     ),
+  ],
+  [
+    "a lazy line moved past the split item's first block",
+    "9. Alpha\n   more",
+    3,
+    {
+      caret: 8,
+      edits: [
+        { end: 3, start: 3, text: "\n10. " },
+        { end: 12, start: 9, text: "       " },
+      ],
+      intent: {
+        bare: false,
+        box: false,
+        cut: 3,
+        item: 0,
+        kind: "split",
+        lead: 0,
+        start: true,
+        words: 3,
+      },
+    },
+  ],
+  [
+    "a later paragraph moved past the split item's first block",
+    "9. Alpha\n   more\n\n   para",
+    3,
+    {
+      caret: 8,
+      edits: [
+        { end: 3, start: 3, text: "\n10. " },
+        { end: 12, start: 9, text: "    " },
+        { end: 21, start: 18, text: "       " },
+      ],
+      intent: {
+        bare: false,
+        box: false,
+        cut: 3,
+        item: 0,
+        kind: "split",
+        lead: 0,
+        start: true,
+        words: 3,
+      },
+    },
   ],
 ] as const) {
   test(`the newline contract refuses a plan that rewrites a line the key does not write: ${name}`, () => {
@@ -385,7 +507,16 @@ test("the newline contract refuses a new task whose words gain a blank", () => {
   const plan: NewlinePlan = {
     caret: 15,
     edits: [{ end: 10, start: 8, text: "- [ ]\t\t" }],
-    intent: { bare: false, box: true, item: 0, kind: "split", lead: 0, start: false, words: 10 },
+    intent: {
+      bare: false,
+      box: true,
+      cut: 10,
+      item: 0,
+      kind: "split",
+      lead: 0,
+      start: false,
+      words: 10,
+    },
   };
   expect(() => checkedNewline("- [x]\t\n\n  more", plan, 9)).toThrow();
 });
@@ -467,7 +598,7 @@ for (const [text, caret, written] of [
 // A split may drop only spaces and tabs at its cut: an NBSP there is a word. The box intent writes
 // one space after the box and keeps every mark of the words.
 test("the newline contract refuses a split that drops an NBSP at its cut", () => {
-  const plan = wordsSplit(0, 2, [{ end: 6, start: 5, text: "\n- " }], 8);
+  const plan = wordsSplit(0, 2, 6, [{ end: 6, start: 5, text: "\n- " }], 8);
   expect(() => checkedNewline("- one\u00a0two", plan, 6)).toThrow();
 });
 
@@ -490,18 +621,30 @@ test("the newline key's removal keeps the emptied line in a footnote's definitio
   expect(pressedNewline("[^1]: - a\n    - ", 16)).toEqual({ caret: 15, text: "[^1]: - a\n\n    " });
 });
 
-test("the newline contract refuses a removal that moves the line out of its quote", () => {
+// A removal that leaves its line outside the quote it stood in, or a caret past the start of the
+// words the split gives the new item, is the plan's own error and no reason to change nothing: the
+// contract throws, naming the case.
+test("the newline contract throws on a removal that moves the line out of its quote", () => {
   const plan: NewlinePlan = {
     caret: 7,
     edits: [{ end: 10, start: 6, text: "\n" }],
     intent: { blankLines: [], item: 8, kind: "remove" },
   };
-  expect(checkedNewline("> - a\n> - ", plan, 10)).toEqual({
-    caret: 10,
-    end: 10,
-    start: 10,
-    text: "",
+  expect(() => checkedNewline("> - a\n> - ", plan, 10)).toThrow("removed item's holder");
+});
+
+for (const caret of [10, 12]) {
+  test(`the newline contract throws on a split whose caret stands inside the new item's words: at ${caret}`, () => {
+    const plan = wordsSplit(0, 2, 5, [{ end: 6, start: 5, text: "\n-  " }], caret);
+    expect(() => checkedNewline("- one two", plan, 5)).toThrow("does not begin");
   });
+}
+
+// Before the new marker, the typed word joins the words above and the new item reads as words: it
+// changes a later block, which no form keeps, so the key changes nothing.
+test("the newline contract changes nothing where the word typed at the caret takes in the new item", () => {
+  const plan = wordsSplit(0, 2, 5, [{ end: 6, start: 5, text: "\n-  " }], 6);
+  expect(checkedNewline("- one two", plan, 5)).toEqual({ caret: 5, end: 5, start: 5, text: "" });
 });
 
 // A footnote's definition that an item holds on a later line stands at that item's content column,
@@ -530,8 +673,8 @@ for (const [text, caret, written] of [
 
 // A list on the first line of a footnote's definition that an item holds stands in the definition,
 // past its label: a new line of that list takes the item's content column and the definition's four
-// columns, as the editor's Enter writes it, and an empty item removed there leaves its line in the
-// definition, past those columns.
+// columns, as the editor's Enter writes it. An empty item removed there, or in a list on a later
+// line of such a definition, leaves its line in the definition, past those columns.
 for (const [text, caret, written] of [
   ["- x\n\n  [^1]: - a\n", 16, { caret: 25, text: "- x\n\n  [^1]: - a\n      - \n" }],
   ["- x\n\n  [^1]: - a\n", 15, { caret: 24, text: "- x\n\n  [^1]: - \n      - a\n" }],
@@ -552,6 +695,12 @@ for (const [text, caret, written] of [
     "- x\n  [^1]: y\n      - a\n      - ",
     32,
     { caret: 31, text: "- x\n  [^1]: y\n      - a\n\n      " },
+  ],
+  ["- [^1]: x\n      - a\n      - ", 27, { caret: 27, text: "- [^1]: x\n      - a\n\n      " }],
+  [
+    "- [^1]: x\n      - a\n      - \n      - b",
+    27,
+    { caret: 27, text: "- [^1]: x\n      - a\n\n      \n\n      - b" },
   ],
 ] as const) {
   test(`the newline key keeps a list on a footnote's first line in the definition an item holds: ${JSON.stringify(text)} at ${caret}`, () => {

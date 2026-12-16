@@ -29,18 +29,19 @@ test("the newline contract discovers the supplied run the lifted item left", () 
 });
 
 /** A plan that splits the item whose marker starts at `item` at the end of its words, which start
- *  at `words`, with `edits` that leave the new item's marker line bare, and leaves the caret at
- *  `caret`. */
+ *  at `words` and end at `cut`, with `edits` that leave the new item's marker line bare, and
+ *  leaves the caret at `caret`. */
 function endSplit(
   item: number,
   words: number,
+  cut: number,
   edits: readonly SourceEdit[],
   caret: number
 ): NewlinePlan {
   return {
     caret,
     edits,
-    intent: { bare: true, box: false, item, kind: "split", lead: 0, start: false, words },
+    intent: { bare: true, box: false, cut, item, kind: "split", lead: 0, start: false, words },
   };
 }
 
@@ -53,13 +54,13 @@ for (const [name, text, plan, outcome] of [
   [
     "a new empty item",
     "- a\n- b",
-    endSplit(0, 2, [{ end: 3, start: 3, text: "\n- " }], 6),
+    endSplit(0, 2, 3, [{ end: 3, start: 3, text: "\n- " }], 6),
     { caret: 6, text: "- a\n- \n- b" },
   ],
   [
     "the split item's child moved into the new item",
     "- a\n  - b",
-    endSplit(0, 2, [{ end: 3, start: 3, text: "\n- " }], 6),
+    endSplit(0, 2, 3, [{ end: 3, start: 3, text: "\n- " }], 6),
     { caret: 6, text: "- a\n- \n  - b" },
   ],
   [
@@ -68,6 +69,7 @@ for (const [name, text, plan, outcome] of [
     endSplit(
       0,
       2,
+      3,
       [
         { end: 3, start: 3, text: "\n- " },
         { end: 9, start: 8, text: "c" },
@@ -79,7 +81,7 @@ for (const [name, text, plan, outcome] of [
   [
     "a later sibling taken into the new item",
     "-  a\n  - b",
-    endSplit(0, 3, [{ end: 4, start: 4, text: "\n- " }], 7),
+    endSplit(0, 3, 4, [{ end: 4, start: 4, text: "\n- " }], 7),
     "unchanged",
   ],
   [
@@ -88,6 +90,7 @@ for (const [name, text, plan, outcome] of [
     endSplit(
       0,
       2,
+      3,
       [
         { end: 3, start: 3, text: "\n- " },
         { end: 7, start: 6, text: "c" },
@@ -102,6 +105,7 @@ for (const [name, text, plan, outcome] of [
     endSplit(
       0,
       2,
+      3,
       [
         { end: 3, start: 3, text: "\n- " },
         { end: 7, start: 6, text: "# b" },
@@ -116,6 +120,7 @@ for (const [name, text, plan, outcome] of [
     endSplit(
       6,
       8,
+      9,
       [
         { end: 5, start: 2, text: "older" },
         { end: 9, start: 9, text: "\n- " },
@@ -186,6 +191,7 @@ test("the newline contract reports a plan that rewrites a line outside the affec
   const plan = endSplit(
     0,
     2,
+    3,
     [
       { end: 3, start: 3, text: "\n- " },
       { end: 6, start: 6, text: " " },
@@ -209,7 +215,17 @@ function startSplit(
   return {
     caret,
     edits,
-    intent: { bare: false, box: false, bullet, item, kind: "split", lead, start: true, words },
+    intent: {
+      bare: false,
+      box: false,
+      bullet,
+      cut: words,
+      item,
+      kind: "split",
+      lead,
+      start: true,
+      words,
+    },
   };
 }
 
@@ -232,6 +248,7 @@ for (const [boundary, text, written] of [
       intent: {
         bare: false,
         box: false,
+        cut: 8,
         item: 6,
         kind: "split",
         lead: 2,

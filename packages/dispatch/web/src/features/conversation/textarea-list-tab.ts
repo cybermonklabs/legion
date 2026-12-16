@@ -13,16 +13,17 @@ import {
   continuesParagraph,
   type ListMarker,
   markerLine,
+  numberedMarker,
   selectionMarker,
 } from "./textarea-list-marker";
 import {
   blanksAfterEmptyItem,
-  dispatchHoldsAny,
   itemOpening,
   itemTabEdit,
+  joinSublist,
   liftItems,
   moveItem,
-  sinkToken,
+  type Sublist,
   sublistOf,
 } from "./textarea-list-move";
 import {
@@ -137,10 +138,13 @@ function spaceAfterMarker(text: string, edit: ListTabEdit, at: number): ListTabE
   };
 }
 
-/** `edit`, a key's edit of `text`, with one space after each bare marker or task's box alone that
- *  ends a line it rewrites (`needsSpaceAt`, `spaceAfterMarker`): the empty item of a line the key
- *  moves takes the space a caret at its one place gives it, as a box reads as part of an empty
- *  task's marker. A line the key leaves as it was keeps its bytes. */
+/** `edit`, a key's edit of `text`, with one space after the bare marker or task's box alone that
+ *  ends a line of `text` the edit reaches, where that line already ends so before the key
+ *  (`needsSpaceAt`) and the key writes it otherwise (`spaceAfterMarker`): the empty item of a line
+ *  the key moves takes the space a caret at its one place gives it, as a box reads as part of an
+ *  empty task's marker. A line the key leaves as it was keeps its bytes, and so does a marker the
+ *  key leaves bare, as the outer marker of `- - Bravo` that a lift of Bravo leaves alone on its
+ *  line. */
 function spaceRewrittenLines(text: string, edit: ListTabEdit): ListTabEdit {
   const written = text.slice(0, edit.start) + edit.replacement + text.slice(edit.end);
   let spaced = edit;
@@ -267,13 +271,10 @@ interface SinkTarget {
   otherHead: ListMarker | undefined;
   /** Whether an item has been put in `other` since it became the target. */
   filled: boolean;
-  /** The marker of the item the next item put in `other` comes right after in its sublist
-   *  (`sinkToken`): the last item of the list `other` ends with, for the first, then the last
-   *  item put there; undefined where none stands there. */
-  last: string | undefined;
-  /** Where the markers of that sublist's items start, those put there included, which Dispatch's
-   *  reading must hold one of for a numbered item put after them to count on (`sinkToken`). */
-  earlier: number[];
+  /** The list the next item put in `other` comes right after the last item of (`joinSublist`):
+   *  the list `other` ends with, for the first, then the one the items put there stand in;
+   *  undefined where none stands there. */
+  sublist: Sublist | undefined;
   /** Where the paragraph ends that the next item put in `other` comes right after, if any: the
    *  one `other` ends with, for the first, and in a numbered list one the items before it became
    *  more of. */
@@ -284,14 +285,14 @@ interface SinkTarget {
  *  `head` reads: it moves into the sublist of `target.other` at that item's content column
  *  (`contentIndent`), one past the marker of an empty item that only blanks follow, and joins the
  *  list of its kind `other` ends with, or the one an item put before it opened, as the Proof editor
- *  joins it there (`sinkToken`). Where no list of its kind stands there, a numbered item opens one
+ *  joins it there (`joinSublist`). Where no list of its kind stands there, a numbered item opens one
  *  at 1. An item that comes right after a paragraph is written as the Proof editor writes it there
  *  (`itemOpening`). An item that already stands at that column goes in with no change of its
  *  indent: only the items before it that the key put in `other`, or the blank lines it takes out,
  *  kept it out of `other`. The first item put in an empty `other` that holds nothing, after blank
  *  lines that end `other` in CommonMark, takes those blank lines out, as the editor stores the
  *  item there (`blanksAfterEmptyItem`). Adds the changes to `edits` and the item to `moved`, in
- *  `other` (`readsBack`), keeps `target`'s `last` and `paragraphEnd` for the next item put in
+ *  `other` (`readsBack`), keeps `target`'s `sublist` and `paragraphEnd` for the next item put in
  *  `other`, and returns whether `item` went in `other`. */
 function sinkItem(
   text: string,
@@ -315,15 +316,9 @@ function sinkItem(
   if (!target.filled) {
     target.filled = true;
     target.paragraphEnd = endingParagraph(other);
-    const sublist = sublistOf(text, other, quotes);
-    target.last = sublist?.last;
-    target.earlier = [...(sublist?.items ?? [])];
+    target.sublist = sublistOf(text, other, quotes);
   }
-  const held =
-    !list.ordered ||
-    target.last === undefined ||
-    dispatchHoldsAny(text, edits, head.at, target.earlier);
-  const token = sinkToken(head.token, target.last, held);
+  const { sublist, token } = joinSublist(text, edits, target.sublist, head);
   const opening = itemOpening(text, item, head, target.paragraphEnd, quotes);
   const placed = moveItem(text, item, head, by, token, edits, opening);
   if (placed === undefined) return false;
@@ -332,13 +327,11 @@ function sinkItem(
   // In a numbered list, an item put in `other` after no numbered item there would open a list
   // there: one that cannot interrupt the paragraph it comes right after becomes more of it, which
   // then runs to the item's end. Any other opens the list the next item joins, after no paragraph.
-  const opens = list.ordered === true && (target.last === undefined || !/^\d/.test(target.last));
+  const opens =
+    list.ordered === true && (target.sublist === undefined || !numberedMarker(target.sublist.last));
   const continues =
     opens && opening === undefined && continuesParagraph(text, head, target.paragraphEnd);
-  if (!continues) {
-    target.last = token;
-    target.earlier.push(head.at);
-  }
+  if (!continues) target.sublist = sublist;
   target.paragraphEnd = continues ? placed.end : undefined;
   return true;
 }
@@ -458,12 +451,11 @@ function selectionTabEdit(
       const lifted: number[] = [];
       // What a touched item joins on Tab (`sinkItem`): no item before the list's first stays.
       const target: SinkTarget = {
-        earlier: [],
         filled: false,
-        last: undefined,
         other: undefined,
         otherHead: undefined,
         paragraphEnd: undefined,
+        sublist: undefined,
       };
       for (let index = 0; index < node.children.length; index++) {
         const item = node.children[index];

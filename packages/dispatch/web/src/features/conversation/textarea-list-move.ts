@@ -13,6 +13,7 @@ import {
   type ListMarker,
   marker,
   nextMarker,
+  numberedMarker,
   selectionMarker,
   TASK_BOX_WIDTH,
 } from "./textarea-list-marker";
@@ -388,9 +389,10 @@ export function moveItem(
  *  on into that item: CommonMark ends an item that holds nothing at a blank line after its marker
  *  line, as an item may begin with one blank line only, so with those blank lines it would leave
  *  what the key put there out of the item, where the Proof editor stores it in the item. Tab puts
- *  an item into such an item (`itemTabEdit`, `sinkItem` in `textarea-list-tab.ts`), and Shift+Tab
- *  puts into an empty item it lifts the first later item of its list, or, where none follows it,
- *  the blocks after that list (`liftItems`). Undefined where no blank line comes between. */
+ *  an item into such an item (`itemTabEdit`, and `sinkItem` in `textarea-list-tab.ts`), and
+ *  Shift+Tab puts into an empty item it lifts the first later item of its list, or, where none
+ *  follows it, the blocks after that list (`liftItems`). Undefined where no blank line comes
+ *  between. */
 export function blanksAfterEmptyItem(
   text: string,
   head: ListMarker,
@@ -402,14 +404,16 @@ export function blanksAfterEmptyItem(
     : undefined;
 }
 
-/** The list `other` ends with, inside `quotes` quotes: its last item's marker (`last`) and where
- *  each of its items' markers starts (`items`); undefined where `other` ends with no list, or
- *  where that marker cannot be read. */
-export function sublistOf(
-  text: string,
-  other: Item,
-  quotes: number
-): { readonly last: string; readonly items: readonly number[] } | undefined {
+/** A list a key puts an item right after the last item of: that item's marker (`last`) and where
+ *  the markers of the list's items start (`items`). */
+export interface Sublist {
+  readonly last: string;
+  readonly items: readonly number[];
+}
+
+/** The list `other` ends with, inside `quotes` quotes; undefined where `other` ends with no list,
+ *  or where its last item's marker cannot be read. */
+export function sublistOf(text: string, other: Item, quotes: number): Sublist | undefined {
   const nested = other.children.at(-1);
   if (nested?.type !== "list") return undefined;
   const last = nested.children.at(-1);
@@ -428,13 +432,32 @@ export function sublistOf(
  *  items there (`held`, `dispatchHoldsAny`), as after a line of only markers it reads as the words
  *  above: only 1 can interrupt those words. After an item of the other kind, or none, it opens a
  *  list of its own, a numbered one at 1, the one number whose list can interrupt a paragraph. */
-export function sinkToken(token: string, last: string | undefined, held: boolean): string {
-  const numbered = /^\d/.test(token);
-  if (last === undefined || /^\d/.test(last) !== numbered) {
+function sinkToken(token: string, last: string | undefined, held: boolean): string {
+  const numbered = numberedMarker(token);
+  if (last === undefined || numberedMarker(last) !== numbered) {
     return numbered ? `1${token.at(-1)}` : token;
   }
   if (numbered && !held) return `1${last.at(-1)}`;
   return last.at(-1) === token.at(-1) ? token : (nextMarker(last) ?? last);
+}
+
+/** The marker the item whose marker `head` reads takes where a key, once `edits` are made, puts it
+ *  right after `sublist`, the list the item it goes in ends with, or after none (`sinkToken`): the
+ *  item joins that list where it is of the item's kind, and opens a list of its own otherwise.
+ *  Also returns `sublist` as the next item put right after this one reads it: this item's marker
+ *  last, and this item among its items. */
+export function joinSublist(
+  text: string,
+  edits: readonly SourceEdit[],
+  sublist: Sublist | undefined,
+  head: ListMarker
+): { readonly token: string; readonly sublist: Sublist } {
+  const held =
+    sublist === undefined ||
+    !numberedMarker(head.token) ||
+    dispatchHoldsAny(text, edits, head.at, sublist.items);
+  const token = sinkToken(head.token, sublist?.last, held);
+  return { sublist: { items: [...(sublist?.items ?? []), head.at], last: token }, token };
 }
 
 /** The items of the list that holds the item whose marker starts at `at` among `nodes`, up to and
@@ -488,7 +511,7 @@ function paragraphAt(nodes: readonly Block[], end: number): boolean {
 /** Whether Dispatch's reading (`micromarkBlocks`) of `text` once `edits` are made, up to the line
  *  where the marker at `at` then stands, holds an item at any of `earlier`, offsets of `text`. It
  *  holds none where those items stand on lines of only markers right under an item's words. */
-export function dispatchHoldsAny(
+function dispatchHoldsAny(
   text: string,
   edits: readonly SourceEdit[],
   at: number,
@@ -527,7 +550,7 @@ export function dispatchHoldsAny(
  *  holds no item of that list before the first lifted item (`dispatchHoldsList`), that item opens
  *  the list there, numbered 1, the one number that can interrupt the words above it. The items a
  *  lifted item takes in join the list of their kind it ends with, whatever that list's bullet or
- *  delimiter, as the editor joins them (`sinkToken`). Adds the changes to `edits` and each block
+ *  delimiter, as the editor joins them (`joinSublist`). Adds the changes to `edits` and each block
  *  it moves to `moved`, with where it then stands (`readsBack`): each lifted item beside `parent`,
  *  each item after it in the last lifted item before that item, and each block of `after`, each
  *  item of a list among them, in the last lifted item. Returns where the last line it changes
@@ -542,126 +565,255 @@ export function liftItems(
   edits: SourceEdit[],
   moved: MovedBlock[]
 ): number | undefined {
-  let column = 0;
-  // The column, after its quotes, where the content of the last lifted item then starts.
-  let content = 0;
-  let last = -1;
-  let next = 0;
-  let end: number | undefined;
-  // The marker of the last lifted item.
-  let liftedHead: ListMarker | undefined;
-  // The marker of the item in `parent`'s list that the next lifted item comes right after.
-  let beside = parent.token;
-  // The markers of the items the last lifted item has taken in so far, and the number of the last.
-  const adopted: number[] = [];
-  let adoptedNumber = 0;
-  // The list of the adopted items' kind that the last lifted item ends with, which they join: its
-  // last marker so far and where its items' markers start.
-  let joins: { readonly last: string; readonly items: readonly number[] } | undefined;
-  // The last item taken in: where its content then starts, after its quotes, whether it holds
-  // nothing, and where its marker line ends.
-  let takenIn:
-    | { readonly content: number; readonly empty: boolean; readonly end: number }
-    | undefined;
+  const lift: Lift = {
+    adopted: [],
+    adoptedNumber: 0,
+    beside: parent.token,
+    count: 0,
+    end: undefined,
+    joins: undefined,
+    last: undefined,
+    takenIn: undefined,
+  };
   for (let index = lifted[0]; index < list.children.length; index++) {
-    const item = list.children[index];
-    const head = selectionMarker(text, item, quotes);
-    if (head === undefined) return undefined;
-    const lifts = index === lifted[next];
-    // Proof's lift wraps the remaining siblings in a new sublist under the lifted item. Count
-    // that list from 1 so CommonMark does not read it as a lazy continuation, and start it at 1
-    // again where Dispatch's reading holds none of its earlier items there.
-    const opens =
-      lifts && last === -1 && /^\d/.test(parent.token) && !dispatchHoldsList(text, parent, head);
-    let token: string;
-    if (opens) token = `1${parent.token.at(-1)}`;
-    else if (lifts) token = nextMarker(beside) ?? beside;
-    else if (last === -1) token = head.token;
-    else if (joins !== undefined) {
-      // The editor puts the items it takes in into that list whatever its bullet or delimiter.
-      const held = !list.ordered || dispatchHoldsAny(text, edits, head.at, joins.items);
-      token = sinkToken(head.token, joins.last, held);
-      joins = { items: [...joins.items, head.at], last: token };
-    } else if (!list.ordered) token = head.token;
-    else {
-      const holds = adopted.length > 0 && dispatchHoldsAny(text, edits, head.at, adopted);
-      adoptedNumber = holds ? adoptedNumber + 1 : 1;
-      adopted.push(head.at);
-      token = `${adoptedNumber}${head.token.at(-1)}`;
-    }
-    const indent = lifts
-      ? parent.indent
-      : column - head.baseColumn - (head.needsQuoteSpace ? 1 : 0);
-    // The first adopted item comes right after the lifted item's last paragraph, where one ends
-    // it. Where its marker line holds nothing but its marker and box, it goes on as the document
-    // editor writes it there (`itemOpening`).
-    const firstAdopted = !lifts && index === last + 1;
-    const paragraphEnd = firstAdopted ? endingParagraph(list.children[last]) : undefined;
-    const opening = itemOpening(text, item, head, paragraphEnd, quotes);
-    // A lifted item that holds nothing keeps the first item it takes in only with no blank line
-    // between them.
-    if (firstAdopted && liftedHead !== undefined && list.children[last].children.length === 0) {
-      const blanks = blanksAfterEmptyItem(text, liftedHead, head.at - head.indentEnd);
-      if (blanks !== undefined) edits.push(blanks);
-    }
-    const by = indent - head.indent;
-    const placed = moveItem(text, item, head, by, token, edits, opening);
-    if (placed === undefined) return undefined;
-    if (lifts) {
-      moved.push({ at: head.at, marker: token, to: { item: parent.at, kind: "beside" } });
-      column = placed.column;
-      content = placed.content;
-      last = index;
-      next++;
-      liftedHead = head;
-      beside = token;
-      adopted.length = 0;
-      takenIn = undefined;
-      const sublist = sublistOf(text, item, quotes);
-      joins =
-        sublist !== undefined && /^\d/.test(sublist.last) === Boolean(list.ordered)
-          ? sublist
-          : undefined;
-    } else if (liftedHead !== undefined) {
-      moved.push({ at: head.at, marker: token, to: { item: liftedHead.at, kind: "into" } });
-      takenIn = { content: placed.content, empty: item.children.length === 0, end: head.end };
-    }
-    end = placed.end;
+    const lifts = index === lifted[lift.count];
+    if (!liftStep(text, list, index, lifts, parent, quotes, lift, edits, moved)) return undefined;
   }
-  if (end === undefined || liftedHead === undefined) return undefined;
+  return liftBlocksAfter(text, list, parent, after, quotes, lift, edits, moved);
+}
+
+/** Where a lift (`liftItems`) stands as it moves the items of a list, in order. */
+interface Lift {
+  /** The last lifted item: its index in the list, its marker, and where its content then starts,
+   *  its column (`column`) and that column after its quotes (`content`). */
+  last:
+    | {
+        readonly index: number;
+        readonly head: ListMarker;
+        readonly column: number;
+        readonly content: number;
+      }
+    | undefined;
+  /** How many items it has lifted. */
+  count: number;
+  /** The marker of the item in `parent`'s list that the next lifted item comes right after. */
+  beside: string;
+  /** The markers of the items the last lifted item has taken in so far, and the number of the
+   *  last. */
+  adopted: number[];
+  adoptedNumber: number;
+  /** The list of the adopted items' kind that the last lifted item ends with, which they join. */
+  joins: Sublist | undefined;
+  /** The last item taken in: the marker written for it, where its content then starts, after its
+   *  quotes, whether it holds nothing, and where its marker line ends. */
+  takenIn:
+    | {
+        readonly token: string;
+        readonly content: number;
+        readonly empty: boolean;
+        readonly end: number;
+      }
+    | undefined;
+  /** Where the last line it changed ends. */
+  end: number | undefined;
+}
+
+/** Moves the item at `index` of `list` for `liftItems`, with `lift` where it stands: out beside
+ *  `parent` where it `lifts`, into the last lifted item otherwise, with the marker `liftToken`
+ *  gives it. False where its marker cannot be read or a line it moves has no place in the source. */
+function liftStep(
+  text: string,
+  list: List,
+  index: number,
+  lifts: boolean,
+  parent: ListMarker,
+  quotes: number,
+  lift: Lift,
+  edits: SourceEdit[],
+  moved: MovedBlock[]
+): boolean {
+  const item = list.children[index];
+  const head = selectionMarker(text, item, quotes);
+  if (head === undefined) return false;
+  const token = liftToken(text, list, parent, head, lifts, lift, edits);
+  const { last } = lift;
+  const indent =
+    lifts || last === undefined
+      ? parent.indent
+      : last.column - head.baseColumn - (head.needsQuoteSpace ? 1 : 0);
+  // The first adopted item comes right after the lifted item's last paragraph, where one ends
+  // it. Where its marker line holds nothing but its marker and box, it goes on as the document
+  // editor writes it there (`itemOpening`).
+  const firstAdopted = !lifts && last !== undefined && index === last.index + 1;
+  const paragraphEnd = firstAdopted ? endingParagraph(list.children[last.index]) : undefined;
+  const opening = itemOpening(text, item, head, paragraphEnd, quotes);
+  // A lifted item that holds nothing keeps the first item it takes in only with no blank line
+  // between them.
+  if (firstAdopted && list.children[last.index].children.length === 0) {
+    const blanks = blanksAfterEmptyItem(text, last.head, head.at - head.indentEnd);
+    if (blanks !== undefined) edits.push(blanks);
+  }
+  const placed = moveItem(text, item, head, indent - head.indent, token, edits, opening);
+  if (placed === undefined) return false;
+  if (lifts) {
+    moved.push({ at: head.at, marker: token, to: { item: parent.at, kind: "beside" } });
+    const sublist = sublistOf(text, item, quotes);
+    lift.last = { column: placed.column, content: placed.content, head, index };
+    lift.count++;
+    lift.beside = token;
+    lift.adopted = [];
+    lift.takenIn = undefined;
+    lift.joins =
+      sublist !== undefined && numberedMarker(sublist.last) === Boolean(list.ordered)
+        ? sublist
+        : undefined;
+  } else if (last !== undefined) {
+    moved.push({ at: head.at, marker: token, to: { item: last.head.at, kind: "into" } });
+    const empty = item.children.length === 0;
+    lift.takenIn = { content: placed.content, empty, end: head.end, token };
+  }
+  lift.end = placed.end;
+  return true;
+}
+
+/** The marker `liftItems` writes for the item of `list` whose marker `head` reads, where `edits`
+ *  are made so far: where it `lifts`, the marker after the one it comes right after in `parent`'s
+ *  list (`nextMarker`), or 1 for the first, where Dispatch's reading holds no item of that list
+ *  there (`dispatchHoldsList`); otherwise the marker of an item the last lifted item takes in
+ *  (`takenInToken`). */
+function liftToken(
+  text: string,
+  list: List,
+  parent: ListMarker,
+  head: ListMarker,
+  lifts: boolean,
+  lift: Lift,
+  edits: readonly SourceEdit[]
+): string {
+  if (!lifts) return takenInToken(text, list, head, lift, edits);
+  // Start the list at 1 again where Dispatch's reading holds none of its earlier items there.
+  const opens =
+    lift.last === undefined &&
+    numberedMarker(parent.token) &&
+    !dispatchHoldsList(text, parent, head);
+  if (opens) return `1${parent.token.at(-1)}`;
+  return nextMarker(lift.beside) ?? lift.beside;
+}
+
+/** The marker of an item of `list`, whose marker `head` reads, that the last lifted item takes in,
+ *  where `edits` are made so far, kept in `lift` for the next: it joins the list of its kind that
+ *  item ends with, whatever that list's bullet or delimiter, as the editor puts it there
+ *  (`joinSublist`). Otherwise Proof's lift wraps the items it takes in in a new sublist under the
+ *  lifted item: bullets keep their own, and a numbered list counts from 1, so CommonMark does not
+ *  read it as a lazy continuation, and from 1 again where Dispatch's reading holds none of its
+ *  earlier items there. */
+function takenInToken(
+  text: string,
+  list: List,
+  head: ListMarker,
+  lift: Lift,
+  edits: readonly SourceEdit[]
+): string {
+  if (lift.joins !== undefined) {
+    const joined = joinSublist(text, edits, lift.joins, head);
+    lift.joins = joined.sublist;
+    return joined.token;
+  }
+  if (!list.ordered) return head.token;
+  const holds = lift.adopted.length > 0 && dispatchHoldsAny(text, edits, head.at, lift.adopted);
+  lift.adoptedNumber = holds ? lift.adoptedNumber + 1 : 1;
+  lift.adopted.push(head.at);
+  return `${lift.adoptedNumber}${head.token.at(-1)}`;
+}
+
+/** Moves `after`, the blocks after `list` in `parent`'s item, into the last lifted item for
+ *  `liftItems`, once `lift` has moved the list's items: each line as far as that item's content
+ *  column then stands from `parent`'s, or, where they would then start in the last item it takes
+ *  in, to its content column. A list that opens them and would join the list that item then ends
+ *  with keeps apart from it with another bullet or delimiter (`apartEdits`). Returns where the
+ *  last line the lift changes ends; undefined where it lifted nothing or a block has no place in
+ *  the source. */
+function liftBlocksAfter(
+  text: string,
+  list: List,
+  parent: ListMarker,
+  after: readonly Block[],
+  quotes: number,
+  lift: Lift,
+  edits: SourceEdit[],
+  moved: MovedBlock[]
+): number | undefined {
+  const { end, last, takenIn } = lift;
+  if (end === undefined || last === undefined) return undefined;
   const first = after[0]?.position?.start.offset;
   if (first === undefined) return end;
   for (const block of after) {
     for (const node of block.type === "list" ? block.children : [block]) {
       const at = node.position?.start.offset;
       if (at === undefined) return undefined;
-      moved.push({ at, to: { item: liftedHead.at, kind: "into" } });
+      moved.push({ at, to: { item: last.head.at, kind: "into" } });
     }
   }
   const blocksEnd = blockEnd(text, after[after.length - 1]);
   if (blocksEnd === undefined) return undefined;
   const blocksStart = lineStart(text, first);
-  const endsList = last === list.children.length - 1;
+  const endsList = last.index === list.children.length - 1;
   // The blank lines after the last lifted item's marker line go where that item ends the list and
   // holds nothing.
   const blanks =
-    endsList && list.children[last].children.length === 0
-      ? blanksAfterEmptyItem(text, liftedHead, blocksStart)
+    endsList && list.children[last.index].children.length === 0
+      ? blanksAfterEmptyItem(text, last.head, blocksStart)
       : undefined;
   if (blanks !== undefined) edits.push(blanks);
-  const oldContent = contentIndent(parent);
-  let shift = content - oldContent;
+  let shift = last.content - contentIndent(parent);
   // Blocks that would start at or past the content column of the last item taken in would read
   // in that item, unless it holds nothing and a blank line ends it before them; they go to the
   // lifted item's content column, where the editor puts them.
   const firstIndent = lineView(sourceLine(text, blocksStart), quotes, parent.definitions).indent;
   const ended = takenIn?.empty === true && /\n[ \t>]*\n/.test(text.slice(takenIn.end, blocksStart));
   if (takenIn !== undefined && !ended && firstIndent + shift >= takenIn.content) {
-    shift = content - firstIndent;
+    shift = last.content - firstIndent;
   }
   shiftLines(text, blocksStart, blocksEnd, shift, itemDepth(text, parent), edits);
-  if (shift !== 0) return blocksEnd;
+  // The lifted item ends with the list its taken-in items stand in, or else with its own.
+  const ending = takenIn?.token ?? sublistOf(text, list.children[last.index], quotes)?.last;
+  const apart = apartEdits(text, after, ending, quotes);
+  edits.push(...apart);
+  if (shift !== 0 || apart.length > 0) return blocksEnd;
   return blanks !== undefined ? blocksStart : end;
+}
+
+/** The edits that keep the list that opens `after` apart from the list right before it once a
+ *  lift puts both in one item, where the list before it ends with an item marked `last`: CommonMark
+ *  reads two lists side by side as one where they share a bullet, or a delimiter, so where they do,
+ *  each of its items takes a bullet or delimiter that neither list nor a list right after it has,
+ *  its number kept, as the editor writes two lists side by side. None where `after` opens with no
+ *  list, or with one of the other kind or mark, or where no such mark is left, as for numbered
+ *  lists between two of both delimiters, which the read-back then refuses (`readsBack`). */
+function apartEdits(
+  text: string,
+  after: readonly Block[],
+  last: string | undefined,
+  quotes: number
+): SourceEdit[] {
+  const [next, following] = after;
+  if (last === undefined || next?.type !== "list") return [];
+  const markOf = (item: Item | undefined) =>
+    item === undefined ? undefined : selectionMarker(text, item, quotes)?.token.at(-1);
+  const mark = last.at(-1);
+  if (markOf(next.children[0]) !== mark) return [];
+  const taken = following?.type === "list" ? markOf(following.children[0]) : undefined;
+  const other = (numberedMarker(last) ? [".", ")"] : ["-", "*", "+"]).find(
+    (each) => each !== mark && each !== taken
+  );
+  if (other === undefined) return [];
+  const apart: SourceEdit[] = [];
+  for (const item of next.children) {
+    const head = selectionMarker(text, item, quotes);
+    if (head === undefined) return [];
+    apart.push({ end: head.tokenEnd, start: head.tokenEnd - 1, text: other });
+  }
+  return apart;
 }
 
 /** The moves of a key's plan for one item: its edits, in the order the moves make them, each
@@ -698,7 +850,7 @@ export function itemLiftPlan(text: string, found: Located): ItemMovePlan | "unch
 
 /** Tab's plan for the item `found`, whose own line starts at `start`: it moves into the item
  *  before it in its list, at that item's content column (`itemTabEdit`), and joins the list that
- *  item ends with, or opens one there (`sinkToken`). `unchanged` where no item comes before it,
+ *  item ends with, or opens one there (`joinSublist`). `unchanged` where no item comes before it,
  *  where that item's marker cannot be read, where the item already stands there with no blank line
  *  to take out, or where the move would nest blocks deeper than the Proof editor holds them
  *  (`fits`); undefined where its own marker or a line it moves has no place in the source. */
@@ -721,12 +873,7 @@ function itemSinkPlan(
   if (by === 0 && blanks === undefined) return "unchanged";
   if (!fits(found.item, found.depth + 2)) return "unchanged";
   const edits: SourceEdit[] = blanks === undefined ? [] : [blanks];
-  const sublist = sublistOf(text, previous, quotes);
-  const held =
-    sublist === undefined ||
-    !/^\d/.test(current.token) ||
-    dispatchHoldsAny(text, edits, current.at, sublist.items);
-  const token = sinkToken(current.token, sublist?.last, held);
+  const { token } = joinSublist(text, edits, sublistOf(text, previous, quotes), current);
   const opening = itemOpening(text, found.item, current, endingParagraph(previous), quotes);
   const placed = moveItem(text, found.item, current, by, token, edits, opening);
   if (placed === undefined) return undefined;
