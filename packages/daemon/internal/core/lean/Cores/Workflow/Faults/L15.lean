@@ -179,7 +179,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     if r.verdict == VerdictPass then
       st := moveOn st ti carried ended worked
     else if r.verdict == VerdictFail then
-      st := returnWork st ti r.returnTo carried "" (stands == StepPhase && reviewFails t) ended worked
+      st := returnWork st ti r.returnTo carried "" ended worked
   else if stands == Reviewing then
     st := settleRound st ti row before «at» carried ended worked
   if stands == Retro && r.rating != 0 then
@@ -208,7 +208,7 @@ theorem refutes : ¬ ValidReportAdvances step := by
   have hcase : StaleEntryBehind reentered lateTester ∧
       owes reentered.owed lateTester.claim (Case.entry reentered lateTester) = false := by
     decide
-  have h5 := ((h reentered 200 lateTester).2.2.2.2.2.2.2.2.1 hcase.1).2 hcase.2
+  have h5 := ((h.at reentered 200 lateTester).2.2.2.2.2.2.2.2.1 hcase.1).2 hcase.2
   have howed := congrArg State.owed h5.1
   exact absurd howed (by decide +kernel)
 

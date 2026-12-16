@@ -833,23 +833,21 @@ theorem KeepsStarts.rejectedAttestation {a x : Stepping} {t : Task} {row : Row} 
   ok_unfold [Workflow.rejectedAttestation]
   repeat' keeps_step
 
-/-- One failed input's return: its entry, the rewrite of its owe's failed input, the search for its start, then its
-round's tells. -/
-theorem KeepsStarts.returnInputStep {a p : Stepping} {t : Task} {row : Row} {carried : Handoff} {round : Bool}
-    {id : String} (h : KeepsStarts a p) : KeepsStarts a (returnInputStep p t row carried round id) := by
+/-- One failed input's return: its entry, the rewrite of its owe's failed input, then the search for its start. -/
+theorem KeepsStarts.returnInputStep {a p : Stepping} {t : Task} {row : Row} {carried : Handoff}
+    {id : String} (h : KeepsStarts a p) : KeepsStarts a (returnInputStep p t row carried id) := by
   unfold Workflow.returnInputStep
   dsimp only
   split
   · exact h
-  · refine forIn_inv (KeepsStarts a) ?_ fun _ _ q hq => KeepsStarts.emit hq
-    exact KeepsStarts.markAgentWait (KeepsStarts.oweFailedFrom (KeepsStarts.enter (KeepsStarts.mk h rfl rfl rfl)))
+  · exact KeepsStarts.markAgentWait (KeepsStarts.oweFailedFrom (KeepsStarts.enter (KeepsStarts.mk h rfl rfl rfl)))
 
 /-- The return of attested work, through its trace (`returnAttested_input_trace`, `ProofsReturn.lean`): each failed
 input's return is `returnInputStep`, whose search writes the failed input only into the start an `await_agent` of its
 own entry holds. -/
-theorem KeepsStarts.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} {round : Bool} (h : KeepsStarts a x) :
-    KeepsP a (returnAttested x ti c round) := by
-  show KeepsStarts a (Workflow.returnAttested x ti c round).2
+theorem KeepsStarts.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h : KeepsStarts a x) :
+    KeepsP a (returnAttested x ti c) := by
+  show KeepsStarts a (Workflow.returnAttested x ti c).2
   by_cases hg : (!x.s.attests || implements (x.s.tasks.getD ti default) ||
       (attestedInputs x.s (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).length == 0) = true
   · unfold Workflow.returnAttested
@@ -868,14 +866,14 @@ theorem KeepsStarts.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} {ro
     intro hn
     rw [hn] at hf
     exact hf rfl
-  rw [returnAttested_input_trace x ti c round ha himp hins hf', returnInputTrace_loop]
+  rw [returnAttested_input_trace x ti c ha himp hins hf', returnInputTrace_loop]
   refine forIn_inv (KeepsStarts a) ?_ fun _ _ p hp => KeepsStarts.returnInputStep hp
   unfold failedTells
   exact forIn_inv (KeepsStarts a) (KeepsStarts.waitAttestation h) fun _ _ p hp => KeepsStarts.tellInputHead hp
 
 theorem KeepsStarts.returnWork {a x : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
-    {round : Bool} {n : Notice} {w : StepRecord} (h : KeepsStarts a x) :
-    KeepsStarts a (returnWork x ti rt c reason round n w) := by
+    {n : Notice} {w : StepRecord} (h : KeepsStarts a x) :
+    KeepsStarts a (returnWork x ti rt c reason n w) := by
   ok_unfold [Workflow.returnWork]
   repeat' keeps_step
 
@@ -935,7 +933,7 @@ theorem reachAt_keepsStarts {s : State} {t : Core.Time} {r : Report} {st : Stepp
   induction h with
   | pre hp => exact pre_keepsStarts hp
   | moveOn c n w hp => exact KeepsStarts.moveOn (pre_keepsStarts hp)
-  | returnWork c reason round n w hp => exact KeepsStarts.returnWork (pre_keepsStarts hp)
+  | returnWork c reason n w hp => exact KeepsStarts.returnWork (pre_keepsStarts hp)
   | settleRound row before at' c n w hp => exact KeepsStarts.settleRound (pre_keepsStarts hp)
   | plain f _ _ ih => exact KeepsStarts.emit ih
   | ite _ _ iha ihb => exact keeps_ite iha ihb

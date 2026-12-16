@@ -16,7 +16,7 @@ def repair (s : State) : State :=
     | none => y
 
 def witness : State :=
-  ⟨[(1, ⟨.done, none, true, 1, 0⟩), (2, ⟨.todo, some 1, true, 1, 1⟩)], [1]⟩
+  ⟨[(1, ⟨.done, none, true, 1, 0⟩), (2, ⟨.todo, some 1, true, 1, 1⟩)], [1], [1]⟩
 
 theorem refutes : ¬ RepairKeepsLinks repair := by
   intro h

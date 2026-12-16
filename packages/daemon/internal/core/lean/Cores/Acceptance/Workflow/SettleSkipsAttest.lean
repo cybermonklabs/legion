@@ -5,10 +5,10 @@ import Cores.Workflow.SettlePasses
 
 At `e6eeae09` `AttestationsSettled st A` held for `A = st` for every stepping, so `skipAttest`, a `Settle` that runs no
 attestation settle at all, satisfied the shape `settle_passes` states for `settle`. `AttestationsSettled` now carries
-the chain of the pass's steps (`SettleAttest.SettleChain`), in which a task that moves on by the rule leaves its place
-(`MovesFrom`). On the attesting `soloCase` its one task waits for attestation at its last place, its row completed, so
-the rule moves it past its last place and it waits for nothing; the later passes keep its wait. `skipAttest` leaves
-it waiting (`skip_differs`, the control), so `skip_fails_settle_passes` states that it fails the statement.
+the chain of the pass's steps (`SettleAttest.SettleChain`), which is the copy's settle (`chain_is_the_copy`). On the
+attesting `soloCase` its one task waits for attestation at its last place, its row completed, so the rule moves it
+past its last place and it waits for nothing; the later passes keep its wait. `skipAttest` leaves it waiting
+(`skip_differs`, the control), so `skip_fails_settle_passes` states that it fails the statement.
 -/
 
 namespace AccWf.SettleSkipsAttest
@@ -44,22 +44,14 @@ theorem skip_fails_settle_passes :
   intro h
   obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := h SettleFrame.soloCase.s 300 (by decide)
   obtain ⟨hK, -, -, -, hid, m, -, -, hr⟩ := hA
-  obtain ⟨X, -, hAF, ht, hend, hs, -⟩ := (hr rfl rfl).2
-  have hlen : (finishedTasks SettleFrame.soloCase.s).length = 1 := by decide +kernel
-  rw [hlen] at hend hs
-  have h0 := hs 0 (by decide)
-  unfold SettleStep at h0
-  dsimp only at h0
-  have hm := h0.2.1 (by decide +kernel)
-  unfold MovedStep at hm
-  dsimp only at hm
-  obtain ⟨B0, hB0F, hB0, hMF⟩ := hm.1 (Or.inl (by decide +kernel))
-  have hk : 0 < B0.s.tasks.length := by rw [length_of_frame hB0F, length_of_frame hAF]; decide
+  have hAc : A = settleAttestations { s := SettleFrame.soloCase.s, effects := [], «at» := 300 } :=
+    chain_is_the_copy (by decide) rfl rfl (hr rfl rfl).2
   have hAw : (A.s.tasks.getD 0 default).wait = "" := by
-    rw [← hend]; exact (movesFrom_task hMF hB0 hk).1 (by decide +kernel)
+    rw [hAc]
+    decide +kernel
   have hAs : (A.s.tasks.getD 0 default).state ≠ TaskHeldForChildren := by
-    rw [← hend]
-    rcases movesFrom_last_state hMF hB0 hk (by decide +kernel) with h | h <;> rw [h] <;> decide
+    rw [hAc]
+    decide +kernel
   have hAl : A.s.tasks.length = 1 := by
     have := congrArg List.length hid
     simp only [List.length_map] at this

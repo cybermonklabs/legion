@@ -51,7 +51,7 @@ theorem broken_other {s : State} {e : Event} (h : ¬ (s = s0 ∧ e = e0)) : brok
 
 theorem refutes : ¬ ValidReportAdvances broken := by
   intro h
-  have hc := h s0 300 rb
+  have hc := h.at s0 300 rb
   have hb : broken s0 (NewReport 300 rb) = ({ (step s0 e0).1 with agentWaiters := [] }, (step s0 e0).2) := by
     simp only [broken, e0, and_self, ↓reduceIte]
   unfold ValidReportAdvancesAt at hc

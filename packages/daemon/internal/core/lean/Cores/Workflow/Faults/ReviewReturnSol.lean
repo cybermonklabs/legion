@@ -1,72 +1,103 @@
 import Cores.Workflow.Rows.ReturnRule
-import Cores.Workflow.Faults.ReviewModelSol
-import Cores.Workflow.Faults.ReviewHeadFailedSol
+import Cores.Workflow.Rows.Fixtures
 
-/-! Re-check of the strengthened row-5 contract, without changing reviewed sources. -/
+/-!
+# The re-check's mutants of row 5 that meet `ReturnRule`
+
+The re-check of row 5 built step functions that meet `ReturnRule` while getting the start wrong: `wrongReturnStarts`
+owes the start at another place, role, claim and entry, its open dropped; `duplicateReturnStarts` owes every start
+twice. `Faults/ReviewReturnRefused.lean` refuses each by `ReturnWhole`. `fixing` is the fixture they run on: task `b`
+of `LEG-7` at its fixer's step 2, after its coder's step 1, both of the type implementation, before its implementer.
+-/
+
 namespace Workflow.Faults.ReviewReturnSol
 
-open Workflow Workflow.Rows Workflow.Rows.FailedFix Workflow.Rows.HeadFailed Workflow.Rows.ReturnRule
+open Workflow Workflow.Rows Workflow.Rows.Fixtures Workflow.Rows.ReturnRule
 
-/-- Keep the fields the rule reads; corrupt the start and cap-message payloads it does not read. -/
+/-- The coder's passed row of step 1 of task `b`. -/
+def coded : Row :=
+  { (default : Row) with
+    task := "b", place := 1, role := "coder", claim := "LEG-7/coder", commit := "h1", verdict := VerdictPass,
+    summary := "coded", completed := 100 }
+
+/-- Task `b` at its fixer's step 2, the coder's step 1 passed. -/
+def fixing : Stepping :=
+  { s := { issue [task "b" [coder, fixer, implementer] 2] [run "b" 1 "coder" 1, run "b" 2 "fixer" 1] with
+            rows := [coded] },
+    effects := [], «at» := 200 }
+
+/-- Keep the kind and the task the rule reads; corrupt the rest of the start and drop its open's payload. -/
 def wrongPayload (e : Effect) : Effect :=
-  { ReviewHeadFailedSol.wrongStart e with
-    tell := { e.tell with role := "wrong-role", why := "unrelated-cap-text" }
-    message := { e.message with body := "unrelated-post-text" } }
+  { e with owe := { e.owe with place := 99, role := "wrong-role", claim := "wrong-claim", entry := 99,
+                                movedBack := false, failed := default },
+           «open» := default }
 
-def wrongReturnStarts : ReturnFn := fun st ti rt c reason round ended worked =>
-  let out := returnWork st ti rt c reason round ended worked
+def wrongReturnStarts : ReturnFn := fun st ti rt c reason ended worked =>
+  let out := returnWork st ti rt c reason ended worked
   { out with effects := out.effects.map wrongPayload }
 
-theorem wrong_counts (l : List Effect) :
-    countDefects (l.map wrongPayload) = countDefects l ∧
-    (∀ id, countStarts id (l.map wrongPayload) = countStarts id l) := by
-  constructor
-  · simp only [countDefects, List.countP_map]; rfl
-  · intro id
-    simp only [countStarts, List.countP_map]; rfl
+theorem wrong_count (id : String) (l : List Effect) :
+    (l.map wrongPayload).countP (isStart id) = l.countP (isStart id) := by
+  simp only [List.countP_map]; rfl
 
 theorem wrong_ends {l : List Effect} {d : Int64} (h : EndsFailed l d) : EndsFailed (l.map wrongPayload) d := by
   obtain ⟨e, he, hk, hr, hd⟩ := h
   exact ⟨wrongPayload e, by simp only [List.getLast?_map, he, Option.map_some], hk, hr, hd⟩
 
-theorem wrong_cap {owner : String} {t : Task} {b : Bool} {agents : List CapAgent} {l : List Effect}
-    (h : CapSeen owner t b agents l) : CapSeen owner t b agents (l.map wrongPayload) := by
-  obtain ⟨⟨e, he, hk, hn, ho, ht⟩, hmore⟩ := h
-  refine ⟨⟨wrongPayload e, List.mem_map.mpr ⟨e, he, rfl⟩, hk, hn, ho, ht⟩, fun hb => ?_⟩
-  obtain ⟨⟨p, hp, hpk⟩, hall⟩ := hmore hb
-  refine ⟨⟨wrongPayload p, List.mem_map.mpr ⟨p, hp, rfl⟩, hpk⟩, fun a ha => ?_⟩
-  obtain ⟨q, hq, hqk, hqc, hqt⟩ := hall a ha
-  exact ⟨wrongPayload q, List.mem_map.mpr ⟨q, hq, rfl⟩, hqk, hqc, hqt⟩
-
 theorem wrong_starts_satisfy_return_rule : ReturnRule wrongReturnStarts := by
-  intro st ti rt c reason round ended worked hti hfirst himp hok hN hsteps hw hwrt
-  obtain ⟨hd, hp, hc1, hc0, hs, hdef, hf, he, hn, hcap⟩ :=
-    return_rule st ti rt c reason round ended worked hti hfirst himp hok hN hsteps hw hwrt
-  refine ⟨hd, hp, hc1, hc0, ?_, ?_, hf, wrong_ends he, ?_, ?_⟩
-  · change starts _ st < countStarts _ ((returnWork st ti rt c reason round ended worked).effects.map wrongPayload)
-    rw [(wrong_counts _).2]
+  intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
+  obtain ⟨hd, hp, hs, hc0, he, hn⟩ :=
+    return_rule st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
+  refine ⟨hd, hp, ?_, hc0, wrong_ends he, ?_⟩
+  · change starts _ st < ((returnWork st ti rt c reason ended worked).effects.map wrongPayload).countP (isStart _)
+    rw [wrong_count]
     exact hs
-  · change countDefects ((returnWork st ti rt c reason round ended worked).effects.map wrongPayload) = defects st
-    rw [(wrong_counts _).1]
-    exact hdef
   · intro hkind
     obtain ⟨e, he, hk, hn⟩ := hn hkind
     exact ⟨wrongPayload e, List.mem_map.mpr ⟨e, he, rfl⟩, hk, hn⟩
-  · intro hcounts hmerge hlimit
-    exact wrong_cap (hcap hcounts hmerge hlimit)
 
-theorem wrong_start_and_cap_payloads :
-    let out := wrongReturnStarts ReviewModelSol.capped 0 0 default "" false default default
+theorem wrong_start_payloads :
+    let out := wrongReturnStarts fixing 0 0 default "" default default
     out.effects.any (fun e => isStart "b" e && e.owe.place == 99 && e.owe.role == "wrong-role" &&
       e.owe.entry == 99 && e.owe.claim == "wrong-claim") = true ∧
-    out.effects.any (fun e => isStart "b" e && e.owe.place == 1) = false ∧
-    out.effects.any (fun e => e.kind == EffectTell && e.tell.role != "wrong-role") = false ∧
-    out.effects.any (fun e => e.kind == EffectTell && e.tell.why == "unrelated-cap-text") = true ∧
-    out.effects.any (fun e => e.kind == EffectPost && e.message.body == "unrelated-post-text") = true := by
+    out.effects.any (fun e => isStart "b" e && e.owe.place == 1) = false := by
   decide
 
+/-- Every start owed twice, every other effect kept. -/
+def duplicateStarts : List Effect → List Effect
+  | [] => []
+  | e :: es =>
+      if isStart e.owe.task e then e :: e :: duplicateStarts es else e :: duplicateStarts es
+
+theorem duplicate_count (id : String) (l : List Effect) :
+    (duplicateStarts l).countP (isStart id) = 2 * l.countP (isStart id) := by
+  induction l with
+  | nil => simp [duplicateStarts]
+  | cons e es ih =>
+    have hn : isStart e.owe.task e = false → isStart id e = false := by
+      simp only [isStart, beq_self_eq_true, Bool.and_true]
+      intro h
+      rw [h, Bool.false_and]
+    by_cases h : isStart e.owe.task e = true
+    · simp only [duplicateStarts, h, ↓reduceIte, List.countP_cons, ih]
+      split <;> omega
+    · have hf : isStart e.owe.task e = false := by simpa using h
+      simp only [duplicateStarts, hf, Bool.false_eq_true, ↓reduceIte, List.countP_cons, hn hf, ih]
+      omega
+
+theorem duplicate_keeps (l : List Effect) : ∀ e ∈ l, e ∈ duplicateStarts l := by
+  induction l with
+  | nil => simp
+  | cons a l ih =>
+    intro e he
+    rcases List.mem_cons.mp he with rfl | he
+    · simp [duplicateStarts]; split <;> simp
+    · have := ih e he
+      simp only [duplicateStarts]
+      split <;> simp [this]
+
 theorem duplicate_last {l : List Effect} {e : Effect} (hl : l.getLast? = some e) (hk : e.kind = EffectEndStep) :
-    (ReviewHeadFailedSol.duplicateStarts l).getLast? = some e := by
+    (duplicateStarts l).getLast? = some e := by
   induction l with
   | nil => cases hl
   | cons a l ih =>
@@ -74,71 +105,58 @@ theorem duplicate_last {l : List Effect} {e : Effect} (hl : l.getLast? = some e)
     · subst l
       simp only [List.getLast?_singleton, Option.some.injEq] at hl
       subst e
-      simp [ReviewHeadFailedSol.duplicateStarts, isStart, hk, EffectEndStep, EffectOweTask,
-        EffectAwaitAgent, EffectAwaitChildren]
+      simp [duplicateStarts, isStart, hk, EffectEndStep, EffectOweTask, EffectAwaitAgent, EffectAwaitChildren]
     · have htail : l.getLast? = some e := by simpa only [List.getLast?_cons_of_ne_nil hnil] using hl
       have hi := ih htail
-      have hne : ReviewHeadFailedSol.duplicateStarts l ≠ [] := by
+      have hne : duplicateStarts l ≠ [] := by
         intro hz
         rw [hz] at hi
         cases hi
-      rw [ReviewHeadFailedSol.duplicateStarts]
+      rw [duplicateStarts]
       split
       · rw [List.getLast?_cons_cons, List.getLast?_cons_of_ne_nil hne]
         exact hi
       · rw [List.getLast?_cons_of_ne_nil hne]
         exact hi
 
-def duplicateReturnStarts : ReturnFn := fun st ti rt c reason round ended worked =>
-  let out := returnWork st ti rt c reason round ended worked
-  { out with effects := ReviewHeadFailedSol.duplicateStarts out.effects }
+def duplicateReturnStarts : ReturnFn := fun st ti rt c reason ended worked =>
+  let out := returnWork st ti rt c reason ended worked
+  { out with effects := duplicateStarts out.effects }
 
 theorem duplicate_starts_satisfy_return_rule : ReturnRule duplicateReturnStarts := by
-  intro st ti rt c reason round ended worked hti hfirst himp hok hN hsteps hw hwrt
-  obtain ⟨hd, hp, hc1, hc0, hs, hdef, hf, ⟨e, he, hek, her, hed⟩, hn, hcap⟩ :=
-    return_rule st ti rt c reason round ended worked hti hfirst himp hok hN hsteps hw hwrt
-  refine ⟨hd, hp, hc1, hc0, ?_, ?_, hf, ⟨e, duplicate_last he hek, hek, her, hed⟩, ?_, ?_⟩
-  · change starts _ st < countStarts _ (ReviewHeadFailedSol.duplicateStarts _)
-    rw [(ReviewHeadFailedSol.duplicate_counts _).2]
-    change countStarts _ _ < 2 * countStarts _ _
-    change countStarts _ _ < countStarts _ _ at hs
+  intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
+  obtain ⟨hd, hp, hs, hc0, ⟨e, he, hek, her, hed⟩, hn⟩ :=
+    return_rule st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
+  refine ⟨hd, hp, ?_, hc0, ⟨e, duplicate_last he hek, hek, her, hed⟩, ?_⟩
+  · change starts _ st < (duplicateStarts _).countP (isStart _)
+    rw [duplicate_count]
+    change count _ _ < count _ _ at hs
+    simp only [count] at hs ⊢
     omega
-  · change countDefects (ReviewHeadFailedSol.duplicateStarts _) = defects st
-    rw [(ReviewHeadFailedSol.duplicate_counts _).1]
-    exact hdef
   · intro hkind
     obtain ⟨e, he, hk, hn⟩ := hn hkind
-    exact ⟨e, ReviewHeadFailedSol.duplicate_keeps _ e he, hk, hn⟩
-  · intro hcounts hmerge hlimit
-    apply capSeen_lift (hcap hcounts hmerge hlimit)
-    intro e he
-    refine ⟨e.id, ?_⟩
-    have hid : { e with id := e.id } = e := by cases e; rfl
-    rw [hid]
-    exact ReviewHeadFailedSol.duplicate_keeps _ e he
+    exact ⟨e, duplicate_keeps _ e he, hk, hn⟩
 
 theorem two_return_starts :
-    countStarts "b" (returnWork ReviewModelSol.capped 0 0 default "" false default default).effects = 1 ∧
-    countStarts "b" (duplicateReturnStarts ReviewModelSol.capped 0 0 default "" false default default).effects = 2 := by
+    (returnWork fixing 0 0 default "" default default).effects.countP (isStart "b") = 1 ∧
+    (duplicateReturnStarts fixing 0 0 default "" default default).effects.countP (isStart "b") = 2 := by
   decide
 
-def wrongClaims : ReturnFn := fun st ti rt c reason round ended worked =>
-  let out := returnWork st ti rt c reason round ended worked
-  { out with effects := out.effects.map fun e => { e with tell := { e.tell with claim := "unrelated-claim" } } }
-
-/-- Control: required claim recipients are already bound by CapSeen and cannot all be replaced. -/
-theorem wrong_required_claims_are_refused : ¬ ReturnRule wrongClaims := by
-  intro h
-  have hc : Counts (ReviewModelSol.capped.s.tasks.getD 0 default) 0 false := by
-    right
-    exact ⟨by decide, Or.inl (by decide)⟩
-  have hcap := (h ReviewModelSol.capped 0 0 default "" false default default (by decide) (by decide) (by decide)
-    (by decide) (by decide) (by unfold ImplementsAtSteps; decide) (by unfold Working; decide)
-    (fun h => absurd h (by decide))).2.2.2.2.2.2.2.2.2 hc (by decide) (by decide)
-  exact absurd hcap (by unfold CapSeen; decide)
-
-#print axioms wrong_starts_satisfy_return_rule
-#print axioms duplicate_starts_satisfy_return_rule
-#print axioms wrong_required_claims_are_refused
+/--
+info: 'Workflow.Faults.ReviewReturnSol.wrong_starts_satisfy_return_rule' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms wrong_starts_satisfy_return_rule
+/-- info: 'Workflow.Faults.ReviewReturnSol.wrong_start_payloads' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms wrong_start_payloads
+/--
+info: 'Workflow.Faults.ReviewReturnSol.duplicate_starts_satisfy_return_rule' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms duplicate_starts_satisfy_return_rule
+/-- info: 'Workflow.Faults.ReviewReturnSol.two_return_starts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms two_return_starts
 
 end Workflow.Faults.ReviewReturnSol

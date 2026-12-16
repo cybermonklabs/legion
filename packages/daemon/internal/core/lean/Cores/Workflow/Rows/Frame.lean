@@ -181,8 +181,8 @@ theorem taskIndex_getD_self (l : List Task) (id : String) :
 
 /-! ## The frame -/
 
-/-- What `enter` keeps of each task: its id, place, count of returns, count of rounds and line. -/
-def key (t : Task) : String × Int64 × Int64 × Int64 × List LineStep := (t.id, t.«at», t.pass, t.rounds, t.line)
+/-- What `enter` keeps of each task: its id, place, count of returns and line. -/
+def key (t : Task) : String × Int64 × Int64 × List LineStep := (t.id, t.«at», t.pass, t.line)
 
 /-- `b` is `a` but for the task at index `k`, which keeps its `key`. -/
 def Frame (k : Nat) (a b : List Task) : Prop :=

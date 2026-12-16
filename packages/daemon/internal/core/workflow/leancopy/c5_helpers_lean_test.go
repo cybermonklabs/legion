@@ -73,7 +73,6 @@ var startPointClosesOther = leanlink.NewTheorems("../../lean", "Cores.Workflow.F
 var c5Frames = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5Frames",
 	"Workflow.C5Frames.lines_refl", "Workflow.C5Frames.linked_of_fields", "Workflow.C5Frames.linked_getD",
 	"Workflow.C5Frames.lines_putTask", "Workflow.C5Frames.linked_merging", "Workflow.C5Frames.linked_forIn",
-	"Workflow.C5Frames.countRound_fields", "Workflow.C5Frames.linked_countRound",
 	"Workflow.C5Frames.taskIndex_found", "Workflow.C5Frames.taskIndex_absent", "Workflow.C5Frames.taskIndex_ids",
 	"Workflow.C5Frames.map_id_set", "Workflow.C5Frames.getD_set_self")
 
@@ -145,12 +144,6 @@ func TestLean_C5Frames_linked_merging(t *testing.T) {
 }
 func TestLean_C5Frames_linked_forIn(t *testing.T) {
 	c5Frames.Check(t, "Workflow.C5Frames.linked_forIn")
-}
-func TestLean_C5Frames_countRound_fields(t *testing.T) {
-	c5Frames.Check(t, "Workflow.C5Frames.countRound_fields")
-}
-func TestLean_C5Frames_linked_countRound(t *testing.T) {
-	c5Frames.Check(t, "Workflow.C5Frames.linked_countRound")
 }
 func TestLean_OpenOnResend_refutes_open_once(t *testing.T) {
 	c5ResendFault.Check(t, "Workflow.Faults.OpenOnResend.refutes_open_once")

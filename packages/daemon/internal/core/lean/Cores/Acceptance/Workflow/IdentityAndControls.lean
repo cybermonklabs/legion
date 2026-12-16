@@ -24,7 +24,7 @@ def idStep (s : State) (_ : Event) : State × List Effect := (s, [])
 
 theorem id_rejects_report : ¬ ValidReportAdvances idStep := by
   intro h
-  obtain ⟨_, f, hf, _⟩ := (h (at_ 1) 200 { planner with returnTo := -1 }).1 (by decide)
+  obtain ⟨_, f, hf, _⟩ := (h.at (at_ 1) 200 { planner with returnTo := -1 }).1 (by decide)
   exact absurd hf (by simp [idStep])
 
 theorem id_rejects_open : ¬ OpenOnce idStep := by
@@ -63,7 +63,7 @@ theorem drops_pass_facts : Valid (at_ 1) planner ∧ Passing (at_ 1) 200 planner
 theorem drops_pass_rejected : ¬ ValidReportAdvances dropsPass := by
   intro h
   obtain ⟨hv, hp, ha, he, -⟩ := drops_pass_facts
-  have hc := (((h (at_ 1) 200 planner).2.2.2.2.2.2.2.2.2.2.2.2.1 hv hp).1 ha).2
+  have hc := (((h.at (at_ 1) 200 planner).2.2.2.2.2.2.2.2.2.2.2.2.1 hv hp).1 ha).2
   unfold Advances at hc
   exact advancesFrom_ne hc he
 

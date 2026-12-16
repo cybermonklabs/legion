@@ -4,18 +4,22 @@ import Cores.Workflow.SettleAttest
 /-!
 # INFRA-6532 R9 with every case read from doc.go and the settle read through `settle_moves`' relation
 
-`ValidReportAdvancesRuleAt` (`Proofs.lean`) reads every case of a report from doc.go, but reads the settle of the
+`ValidReportAdvancesRuleOn` (`Proofs.lean`) reads every case of a report from doc.go, but reads the settle of the
 attestations (doc.go lines 651-660) through the copy's own function: `Settles pre out` says `out` is
-`settleAttestations pre`. `ValidReportAdvancesRuleSettleAt` is the same statement with the settle read through
+`settleAttestations pre`. `ValidReportAdvancesRuleSettleOn` is the same statement with the settle read through
 `SettlesRule`: `out` is a stepping `A` that, where the tasks' ids are distinct (the contract `settle_moves` takes), meets
 `settle_moves`' conclusion (`SettleMovesTo`: the frame, each task's `AttestRule`, and the `SettleChain` of steps the
-settle takes). `valid_report_advances_rule_settle` proves it for the copy's `step`, from `valid_report_advances_rule`
-and `settle_moves`.
+settle takes). `ValidReportAdvancesRuleSettle` states it of a step function's answer to every event of kind `Report`,
+and `valid_report_advances_rule_settle` proves it for the copy's `step`, from `valid_report_advances_rule` and
+`settle_moves`.
 
-This statement is not stronger than `ValidReportAdvancesRuleAt` unless `SettlesRule` fixes its output: where more than
-one `out` meets `SettleMovesTo` for the same stepping, a step function whose settle picks another of them satisfies this
-statement and not the copy's. Whether the relation fixes the output is a separate question (`SettleDetermined.lean`);
-this module neither assumes nor proves it. Where the tasks' ids repeat, `SettlesRule` states nothing of `out`.
+The relation fixes its output (`SettleAttest.chain_determines`; `SettleDetermined.settle_moves_determines`), so where
+the tasks' ids are distinct `SettleMovesTo st A` holds exactly where `A` is the copy's `settleAttestations st`
+(`settleMovesTo_iff`), and `SettlesRule st out` exactly where `Settles st out` (`settlesRule_iff`). Read through the
+relation, the settle is the copy's settle wherever its input's tasks' ids are distinct, and there
+`valid_report_advances_rule_settle` is equal in strength to the copy's statement `valid_report_advances_rule`. The two
+differ only at a settle whose input repeats a task's id, where `SettlesRule` states nothing of `out`, as `settle_moves`
+takes distinct ids as its contract.
 -/
 
 namespace Workflow
@@ -45,6 +49,31 @@ def SettlesRule (st : Stepping) (out : State × List Effect) : Prop :=
 /-- The copy's settle meets the relation (`settle_moves`). -/
 theorem settlesRule_of {st : Stepping} {out : State × List Effect} (h : Settles st out) : SettlesRule st out :=
   ⟨settleAttestations st, h, fun hN => settle_moves st hN⟩
+
+/-- Where the tasks' ids are distinct, `SettleMovesTo` holds of the copy's settle and of nothing else: its chain fixes
+the settle (`SettleAttest.chain_determines`). -/
+theorem settleMovesTo_iff {st A : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup) :
+    SettleMovesTo st A ↔ A = settleAttestations st := by
+  refine ⟨fun h => ?_, fun h => by subst h; exact settle_moves st hN⟩
+  by_cases hi : st.s.attests = false ∨ st.s.lingers = true
+  · exact (h.1 hi).trans ((settle_moves st hN).1 hi).symm
+  · have ha : st.s.attests = true := by
+      cases hx : st.s.attests
+      · exact absurd (Or.inl hx) hi
+      · rfl
+    have hl : st.s.lingers = false := by
+      cases hx : st.s.lingers
+      · rfl
+      · exact absurd (Or.inr hx) hi
+    obtain ⟨-, -, -, -, _m, -, -, hr⟩ := h
+    exact chain_is_the_copy hN ha hl (hr ha hl).2
+
+/-- Where the tasks' ids are distinct, the settle read through the relation is the copy's settle. -/
+theorem settlesRule_iff {st : Stepping} {out : State × List Effect} (hN : (st.s.tasks.map (·.id)).Nodup) :
+    SettlesRule st out ↔ Settles st out := by
+  refine ⟨fun ⟨A, ho, h⟩ => ?_, settlesRule_of⟩
+  unfold Settles
+  rw [ho, (settleMovesTo_iff hN).mp (h hN)]
 
 /-! ## Each outcome only grows when its settle does -/
 
@@ -98,15 +127,13 @@ theorem HeldAnyOutcomeWith.mono (hS : ∀ st o, S st o → S' st o) (h : HeldAny
 
 /-- The statement only grows when its settle does: the settle stands in it only as what an outcome's stepping settles
 to. -/
-theorem ValidReportAdvancesRuleWithAt.mono (hS : ∀ st o, S st o → S' st o)
-    {stepFn : State → Event → State × List Effect} (h : ValidReportAdvancesRuleWithAt S stepFn s t r) :
-    ValidReportAdvancesRuleWithAt S' stepFn s t r := by
-  unfold ValidReportAdvancesRuleWithAt at h ⊢
+theorem ValidReportAdvancesRuleWithOn.mono (hS : ∀ st o, S st o → S' st o)
+    (h : ValidReportAdvancesRuleWithOn S out s t r) : ValidReportAdvancesRuleWithOn S' out s t r := by
+  unfold ValidReportAdvancesRuleWithOn at h ⊢
   dsimp only at h ⊢
   obtain ⟨c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15, c16, c17, c18, c19, c20, c21, c22, c23,
     c24, c25, c26, c27, c28, c29, c30, c31, c32, c33, c34, c35, c36⟩ := h
-  have ex : ∀ {P : Stepping → Prop}, (∃ pre, S pre (stepFn s (NewReport t r)) ∧ P pre) →
-      ∃ pre, S' pre (stepFn s (NewReport t r)) ∧ P pre :=
+  have ex : ∀ {P : Stepping → Prop}, (∃ pre, S pre out ∧ P pre) → ∃ pre, S' pre out ∧ P pre :=
     fun ⟨pre, h1, h2⟩ => ⟨pre, hS _ _ h1, h2⟩
   refine ⟨c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, fun h1 h2 => ?_, fun h1 h2 => ?_, fun h1 h2 => ?_,
     fun h1 h2 => ?_, fun h1 h2 h3 => (c17 h1 h2 h3).mono ex, fun h1 h2 h3 => (c18 h1 h2 h3).mono ex,
@@ -116,7 +143,7 @@ theorem ValidReportAdvancesRuleWithAt.mono (hS : ∀ st o, S st o → S' st o)
     fun h1 h2 h3 => ex (c26 h1 h2 h3), fun h1 h2 h3 h4 => (c27 h1 h2 h3 h4).mono hS,
     fun h1 h2 h3 h4 => (c28 h1 h2 h3 h4).mono hS, fun h1 h2 h3 h4 h5 => (c29 h1 h2 h3 h4 h5).mono hS,
     fun h1 h2 h3 h4 => (c30 h1 h2 h3 h4).mono hS, fun h1 h2 h3 h4 h5 => (c31 h1 h2 h3 h4 h5).mono hS,
-    fun h1 h2 h3 h4 h5 h6 h7 h8 => (c32 h1 h2 h3 h4 h5 h6 h7 h8).mono hS,
+    fun h1 h2 h3 h4 h5 h6 h7 => (c32 h1 h2 h3 h4 h5 h6 h7).mono hS,
     fun h1 h2 h3 h4 h5 => (c33 h1 h2 h3 h4 h5).mono hS, fun h1 h2 h3 h4 h5 => (c34 h1 h2 h3 h4 h5).mono hS,
     fun h1 h2 h3 h4 => (c35 h1 h2 h3 h4).mono hS, fun h1 h2 h3 h4 => (c36 h1 h2 h3 h4).mono hS⟩
   · exact (c13 h1 h2).mono fun h => h.imp (LateReviewOutcomeWith.mono hS)
@@ -133,29 +160,42 @@ end Mono
 
 /-! ## The statement with the settle read through the relation -/
 
-/-- INFRA-6532 R9 over a step function, every case read from doc.go and the attestations' settle read through
+/-- INFRA-6532 R9 of one answer to a report, every case read from doc.go and the attestations' settle read through
 `settle_moves`' relation (`SettlesRule`). -/
+abbrev ValidReportAdvancesRuleSettleOn := ValidReportAdvancesRuleWithOn SettlesRule
+
+/-- `ValidReportAdvancesRuleSettleOn` over a step function, at `NewReport t r`. -/
 abbrev ValidReportAdvancesRuleSettleAt := ValidReportAdvancesRuleWithAt SettlesRule
 
-/-- `ValidReportAdvancesRuleSettleAt` at every state, time and report. -/
+/-- `ValidReportAdvancesRuleSettleOn` over a step function: its answer to every event of kind `Report`, whatever its
+other fields, at every state, at the event's time and report. -/
 def ValidReportAdvancesRuleSettle (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (t : Core.Time) (r : Report), ValidReportAdvancesRuleSettleAt stepFn s t r
+  ∀ (s : State) (e : Event), e.kind = EventReport → ValidReportAdvancesRuleSettleOn (stepFn s e) s e.«at» e.report
+
+/-- `ValidReportAdvancesRuleSettle` read at `NewReport t r`. -/
+theorem ValidReportAdvancesRuleSettle.at {stepFn : State → Event → State × List Effect}
+    (h : ValidReportAdvancesRuleSettle stepFn) (s : State) (t : Core.Time) (r : Report) :
+    ValidReportAdvancesRuleSettleAt stepFn s t r :=
+  h s (NewReport t r) rfl
 
 /-- Every step function the doc.go reading with the copy's settle accepts, this reading accepts. -/
 theorem validReportAdvancesRuleSettle_of {stepFn : State → Event → State × List Effect}
     (h : ValidReportAdvancesRule stepFn) : ValidReportAdvancesRuleSettle stepFn :=
-  fun s t r => (h s t r).mono fun _ _ => settlesRule_of
+  fun s e he => ValidReportAdvancesRuleWithOn.mono (fun _ _ => settlesRule_of) (h s e he)
 
 /-- INFRA-6532 R9 for the copy's `step`, every case read from doc.go and the settle read through `settle_moves`'
-relation. -/
-theorem valid_report_advances_rule_settle (s : State) (t : Core.Time) (r : Report) :
-    ValidReportAdvancesRuleSettleAt step s t r :=
-  (valid_report_advances_rule s t r).mono fun _ _ => settlesRule_of
+relation, at every event of kind `Report`. -/
+theorem valid_report_advances_rule_settle : ValidReportAdvancesRuleSettle step :=
+  validReportAdvancesRuleSettle_of valid_report_advances_rule
 
 end Workflow
 
 /-- info: 'Workflow.settlesRule_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.settlesRule_of
+/-- info: 'Workflow.settleMovesTo_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.settleMovesTo_iff
+/-- info: 'Workflow.settlesRule_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.settlesRule_iff
 /-- info: 'Workflow.PlanCases.mono' does not depend on any axioms -/
 #guard_msgs in #print axioms Workflow.PlanCases.mono
 /-- info: 'Workflow.LateReviewOutcomeWith.mono' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -174,8 +214,10 @@ end Workflow
 #guard_msgs in #print axioms Workflow.NormalReturnOutcomeWith.mono
 /-- info: 'Workflow.HeldAnyOutcomeWith.mono' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.HeldAnyOutcomeWith.mono
-/-- info: 'Workflow.ValidReportAdvancesRuleWithAt.mono' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ValidReportAdvancesRuleWithAt.mono
+/-- info: 'Workflow.ValidReportAdvancesRuleWithOn.mono' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.ValidReportAdvancesRuleWithOn.mono
+/-- info: 'Workflow.ValidReportAdvancesRuleSettle.at' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.ValidReportAdvancesRuleSettle.at
 /-- info: 'Workflow.validReportAdvancesRuleSettle_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.validReportAdvancesRuleSettle_of
 /-- info: 'Workflow.valid_report_advances_rule_settle' depends on axioms: [propext, Classical.choice, Quot.sound] -/

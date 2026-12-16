@@ -384,7 +384,7 @@ theorem wrong_enter (st : Stepping) (t : Task) (c : Handoff) (reason : String) (
     have hat : (st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default).«at» = t.«at» :=
       congrArg (fun k => k.2.1) hkey
     have hline : (st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default).line = t.line :=
-      congrArg (fun k => k.2.2.2.2) hkey
+      congrArg (fun k => k.2.2.2) hkey
     generalize st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default = u at hat hline ⊢
     have hstep : stepAt u u.«at» = stepAt t t.«at» := by
       unfold stepAt
@@ -499,22 +499,6 @@ theorem opensAfter_oweFailedFrom (l : List Effect) (fr : Nat) (id : String) (why
 /-- info: 'Workflow.Rows.opensAfter_oweFailedFrom' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms opensAfter_oweFailedFrom
 
-/-- Marking the last start of a task fresh changes neither the kind, the id nor the `open` of an effect, so
-it keeps `OpensAfter`. -/
-theorem opensAfter_oweFreshFrom (l : List Effect) (fr : Nat) (id : String) (h : OpensAfter l) :
-    OpensAfter (oweFreshFrom l fr id).1 := by
-  unfold oweFreshFrom
-  simp only [Id.run_bind]
-  split
-  · exact h
-  · refine opensAfter_set _ _ _ h ?_
-    intro y hy
-    rw [List.getD_eq_getElem?_getD, hy]
-    exact ⟨rfl, rfl, rfl⟩
-
-/-- info: 'Workflow.Rows.opensAfter_oweFreshFrom' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms opensAfter_oweFreshFrom
-
 theorem countP_set_same {α : Type} [Inhabited α] (p : α → Bool) :
     ∀ (l : List α) (i : Nat) (v : α), p v = p (l.getD i default) → (l.set i v).countP p = l.countP p
   | [], _, _, _ => rfl
@@ -526,16 +510,6 @@ theorem countP_set_same {α : Type} [Inhabited α] (p : α → Bool) :
     simp only [List.set_cons_succ, List.countP_cons]
     simp only [List.getD_cons_succ] at h
     rw [countP_set_same p xs i v h]
-
-/-- Marking the last start of a task fresh keeps every count of effects that does not read `owe.fresh`. -/
-theorem countP_oweFreshFrom (p : Effect → Bool) (hp : ∀ e : Effect, p { e with owe.fresh := true } = p e)
-    (effects : List Effect) (from_ : Nat) (id : String) :
-    (oweFreshFrom effects from_ id).1.countP p = effects.countP p := by
-  unfold oweFreshFrom
-  simp only [Id.run_bind, id_pure, id_run, id_bind]
-  split
-  · rfl
-  · exact countP_set_same p _ _ _ (hp _)
 
 theorem opensAfter_emit (st : Stepping) (e : Effect) (hk : ¬(e.kind = EffectOweTask ∨ e.kind = EffectAwaitAgent))
     (h : OpensAfter st.effects) : OpensAfter (emit st e).2.effects :=

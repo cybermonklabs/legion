@@ -16,7 +16,11 @@ import (
 // The axioms a theorem of a copy may rest on: Lean's three standard axioms.
 var standardAxioms = []string{"propext", "Classical.choice", "Quot.sound"}
 
-var axiomsLine = regexp.MustCompile(`'([^']+)' (?:depends on axioms: \[([^\]]*)\]|does not depend on any axioms)`)
+// One line of `#print axioms` per name, which starts with the name in single quotes. The name is read up
+// to the first quote followed by " depends" or " does" on its line, so a name that ends in a prime (Lean
+// prints the prime, then the closing quote) or one Lean writes as «…» keeps its own text. The axiom list
+// may wrap onto later lines.
+var axiomsLine = regexp.MustCompile(`(?m)^'(.+?)' (?:depends on axioms: \[([^\]]*)\]|does not depend on any axioms)`)
 
 // Theorems are the theorems of one Lean module of a copy, each with a Go test TestLean_<theorem>
 // that Check runs. The first Check builds the module with lake build and prints the axioms of every

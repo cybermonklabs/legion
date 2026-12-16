@@ -17,6 +17,7 @@ hypotheses met by a concrete state.
 - Theorem 4 (`hold_stops_subtree`, `hold_then_return`, `return_restarts_what_hold_stopped`,
   `hold_frame`, and the label's): a hold stops exactly the work at and below it, writes elsewhere
   leave that work's records as they were, and the return restarts exactly that work.
+  `label_unread`: the label of an issue of a project the deployment does not run is never read.
 - The agents (`no_step_no_agent`, `repair_agents`, `repair_slots`, `reopen_agents`).
 - The listed projects (`reopen_walk_exact`, `unlisted_never_reopened`, `repair_keeps_unlisted`).
 - The transitions (`hold_accepted`, `close_refused`, `close_accepted`, `reopen_accepted`,
@@ -44,6 +45,8 @@ theorem get_modify (s : State) (f : Id → Issue → Issue) (j : Id) :
 
 theorem get_insert (s : State) (i j : Id) (x : Issue) :
     get (insert s i x) j = if i = j then some x else get s j := rfl
+
+@[simp] theorem runs_modify (s : State) (f : Id → Issue → Issue) : (modify s f).runs = s.runs := rfl
 
 theorem at_self (i : Id) (g : Issue → Issue) (y : Issue) : at_ i g i y = g y := by simp [at_]
 
@@ -782,42 +785,42 @@ theorem anc_frame_fwd {s s' : State} {d a : Id} (ha : Anc s d a) :
     have hp' : parentOf s' d = some p := by unfold parentOf at hp ⊢; rw [← e]; exact hp
     exact Anc.up hp' (ih (fun c hc => h c (Or.inr (anc_of_ancOrSelf_parent hp' hc))))
 
-/-- Rule 2 at `d` reads only the records at and above `d`. -/
-theorem runnable_frame {s s' : State} {d : Id} (h : ∀ c, AncOrSelf s' d c → get s c = get s' c) :
-    Runnable s d ↔ Runnable s' d := by
+theorem blocks_congr {s s' : State} {a : Id} (hg : get s a = get s' a) (hr : s.runs = s'.runs) :
+    Blocks s a ↔ Blocks s' a := by
+  unfold Blocks; rw [hg, hr]
+
+/-- Rule 2 at `d` reads only the records at and above `d`, and the projects the deployment runs. -/
+theorem runnable_frame {s s' : State} {d : Id} (hr : s.runs = s'.runs)
+    (h : ∀ c, AncOrSelf s' d c → get s c = get s' c) : Runnable s d ↔ Runnable s' d := by
   have hself := h d (Or.inl rfl)
   have hanc : ∀ a, AncOrSelf s d a ↔ AncOrSelf s' d a := fun a =>
     ⟨fun ha => ha.imp id (fun ha => anc_frame_fwd ha h),
      fun ha => ha.imp id (fun ha => anc_frame_back ha h)⟩
-  unfold Runnable Working stat
-  rw [hself]
+  have hw : Working s d ↔ Working s' d := by unfold Working stat; rw [hself]
+  have hs : Served s d ↔ Served s' d := by unfold Served; rw [hself, hr]
+  unfold Runnable
+  rw [hw, hs]
   constructor
-  · rintro ⟨hw, hb⟩
-    refine ⟨hw, fun a ha => ?_⟩
-    have e := h a ha
-    have := hb a ((hanc a).mpr ha)
-    unfold Blocks at this ⊢
-    rw [← e]
-    exact this
-  · rintro ⟨hw, hb⟩
-    refine ⟨hw, fun a ha => ?_⟩
+  · rintro ⟨hw, hs, hb⟩
+    refine ⟨hw, hs, fun a ha => ?_⟩
+    rw [← blocks_congr (h a ha) hr]
+    exact hb a ((hanc a).mpr ha)
+  · rintro ⟨hw, hs, hb⟩
+    refine ⟨hw, hs, fun a ha => ?_⟩
     have ha' := (hanc a).mp ha
-    have e := h a ha'
-    have := hb a ha'
-    unfold Blocks at this ⊢
-    rw [e]
-    exact this
+    rw [blocks_congr (h a ha') hr]
+    exact hb a ha'
 
-theorem runnable_congr {s s' : State} (h : ∀ j, get s j = get s' j) (d : Id) :
+theorem runnable_congr {s s' : State} (hr : s.runs = s'.runs) (h : ∀ j, get s j = get s' j) (d : Id) :
     Runnable s d ↔ Runnable s' d :=
-  runnable_frame (fun c _ => h c)
+  runnable_frame hr (fun c _ => h c)
 
 theorem blocksB_iff (s : State) (a : Id) : blocksB s a = true ↔ Blocks s a := by
   unfold blocksB Blocks
   cases get s a <;> simp
 
-theorem workingB_iff (s : State) (d : Id) : workingB s d = true ↔ Working s d := by
-  unfold workingB Working stat
+theorem workingB_iff (s : State) (d : Id) : workingB s d = true ↔ Working s d ∧ Served s d := by
+  unfold workingB Working Served stat
   cases get s d <;> simp
 
 /-- The engine's walk-based check is rule 2. -/
@@ -826,12 +829,12 @@ theorem engineCheck_iff (s : State) (d : Id) : engineCheck s d = true ↔ Runnab
   unfold engineCheck
   simp only [Bool.and_eq_true, Bool.not_eq_true', List.all_eq_true, workingB_iff]
   constructor
-  · rintro ⟨⟨hw, hb⟩, ha⟩
-    refine ⟨hw, fun h => ?_, fun a hm h => ?_⟩
+  · rintro ⟨⟨⟨hw, hs⟩, hb⟩, ha⟩
+    refine ⟨hw, hs, fun h => ?_, fun a hm h => ?_⟩
     · rw [← blocksB_iff] at h; rw [h] at hb; exact nomatch hb
     · have := ha a hm; rw [← blocksB_iff] at h; rw [h] at this; exact nomatch this
-  · rintro ⟨hw, hb, ha⟩
-    refine ⟨⟨hw, ?_⟩, fun a hm => ?_⟩
+  · rintro ⟨hw, hs, hb, ha⟩
+    refine ⟨⟨⟨hw, hs⟩, ?_⟩, fun a hm => ?_⟩
     · cases e : blocksB s d
       · rfl
       · exact absurd ((blocksB_iff s d).mp e) hb
@@ -852,8 +855,9 @@ theorem below_iff (s : State) (rows : List Id) (d : Id) :
     · exact ⟨d, hc, Or.inl rfl⟩
     · exact ⟨c, hc, Or.inr ((anc_iff_mem_up s d c).mp ha)⟩
 
-/-- The engine's step is right whenever every row the write changed is among `rows`. -/
-theorem engineStep_correct {s s' : State} {rows : List Id} {E : Id → Bool}
+/-- The engine's step is right whenever every row the write changed is among `rows` and the
+projects the deployment runs are the same. -/
+theorem engineStep_correct {s s' : State} {rows : List Id} {E : Id → Bool} (hr : s.runs = s'.runs)
     (frame : ∀ c, get s c ≠ get s' c → c ∈ rows) (hE : ∀ d, E d = true ↔ Runnable s d) (d : Id) :
     engineStep s' rows E d = true ↔ Runnable s' d := by
   unfold engineStep
@@ -861,7 +865,7 @@ theorem engineStep_correct {s s' : State} {rows : List Id} {E : Id → Bool}
   · exact engineCheck_iff s' d
   next hn =>
     rw [hE]
-    apply runnable_frame
+    apply runnable_frame hr
     intro c hc
     apply Classical.byContradiction
     intro hne
@@ -871,6 +875,51 @@ theorem get_at_ne {s : State} {i c : Id} {g : Issue → Issue} (h : c ≠ i) :
     get (modify s (at_ i g)) c = get s c := by
   rw [get_modify]
   cases get s c <;> simp [at_ne _ _ h]
+
+/-- No write changes the projects the deployment runs. -/
+theorem runs_apply {s s' : State} {e : Event} (h : apply s e = some s') : s'.runs = s.runs := by
+  cases e with
+  | setStatus i st =>
+    simp only [apply] at h
+    split at h
+    · simp at h
+    split at h
+    · simp at h
+    split at h <;> (obtain rfl := Option.some.inj h; rfl)
+  | setLabel i b =>
+    simp only [apply] at h
+    split at h
+    · simp at h
+    · obtain rfl := Option.some.inj h; rfl
+  | plan i k =>
+    simp only [apply] at h
+    split at h
+    · simp at h
+    · obtain rfl := Option.some.inj h; rfl
+  | create i x =>
+    simp only [apply] at h
+    split at h
+    · simp at h
+    split at h
+    · obtain rfl := Option.some.inj h; rfl
+    split at h
+    · simp at h
+    · obtain rfl := Option.some.inj h; rfl
+  | move i p =>
+    simp only [apply] at h
+    split at h
+    · simp at h
+    split at h
+    · obtain rfl := Option.some.inj h; rfl
+    split at h
+    · simp at h
+    · obtain rfl := Option.some.inj h; rfl
+
+theorem runs_step (s : State) (e : Event) : (step s e).runs = s.runs := by
+  unfold step
+  cases h : apply s e with
+  | none => rfl
+  | some s' => exact runs_apply h
 
 /-- Every row an accepted write changes is among the rows the engine reads again. -/
 theorem touched_frame (s : State) (e : Event) :
@@ -967,7 +1016,7 @@ def EngineRunsRule2 (eng : State → Event → (Id → Bool) → Id → Bool) : 
 
 /-- Theorem 3: the engine's own step keeps its start and stop set equal to rule 2's set. -/
 theorem engine_runs_rule2 : EngineRunsRule2 engine := fun s e _ hE d =>
-  engineStep_correct (touched_frame s e) hE d
+  engineStep_correct (runs_step s e).symm (touched_frame s e) hE d
 
 theorem repair_frame (s : State) : ∀ c, get s c ≠ get (repair s) c → c ∈ repairRows s := by
   intro c hc
@@ -983,7 +1032,7 @@ theorem repair_frame (s : State) : ∀ c, get s c ≠ get (repair s) c → c ∈
 /-- Theorem 3 at Dispatch's start: the engine's step over the repair's rows. -/
 theorem engine_repair_runs_rule2 (s : State) (E : Id → Bool) (hE : ∀ d, E d = true ↔ Runnable s d)
     (d : Id) : engineRepair s E d = true ↔ Runnable (repair s) d :=
-  engineStep_correct (repair_frame s) hE d
+  engineStep_correct (s := s) (s' := repair s) rfl (repair_frame s) hE d
 
 /-- Theorem 3 over any sequence of events. -/
 theorem engine_run_runs_rule2 (es : List Event) :
@@ -1046,10 +1095,10 @@ theorem runnable_at_blocking {s : State} {p : Id} {g : Issue → Issue}
   have hl := parentOf_at s p g hg
   by_cases hdp : AncOrSelf s d p
   · simp only [hdp, not_true_eq_false, and_false, iff_false]
-    rintro ⟨-, hbk⟩
+    rintro ⟨-, -, hbk⟩
     exact hbk p ((ancOrSelf_congr hl).mpr hdp) hb
   · simp only [hdp, not_false_eq_true, and_true]
-    refine runnable_frame (fun c hc => get_at_ne ?_)
+    refine runnable_frame rfl (fun c hc => get_at_ne ?_)
     rintro rfl
     exact hdp hc
 
@@ -1089,7 +1138,7 @@ theorem return_restarts_what_hold_stopped {s : State} {p : Id} {x : Issue} {h : 
     (Runnable (step (step s (.setStatus p h)) (.setStatus p x.status)) d ∧
         ¬ Runnable (step s (.setStatus p h)) d ↔ Runnable s d ∧ AncOrSelf s d p) := by
   have hp : Open s p := open_iff.mpr ⟨x, hx, hxs⟩
-  have h2 := runnable_congr (hold_then_return hx hxs hh) d
+  have h2 := runnable_congr (by rw [runs_step, runs_step]) (hold_then_return hx hxs hh) d
   have h1 := hold_stops_subtree hp hh d
   refine ⟨h2, ?_⟩
   rw [h2, h1]
@@ -1099,13 +1148,17 @@ theorem return_restarts_what_hold_stopped {s : State} {p : Id} {x : Issue} {h : 
   · rintro ⟨hr, hd⟩
     exact ⟨hr, fun h => h.2 hd⟩
 
-/-- Theorem 4, the label: a label removal stops exactly what was runnable at and below the issue. -/
-theorem unlabel_stops_subtree {s : State} {p : Id} (hp : (get s p).isSome = true) (d : Id) :
+/-- Theorem 4, the label: a label removal of an issue of a project the deployment runs stops exactly
+what was runnable at and below the issue. -/
+theorem unlabel_stops_subtree {s : State} {p : Id} {x : Issue} (hx : get s p = some x)
+    (hrun : x.project ∈ s.runs) (d : Id) :
     Runnable (step s (.setLabel p false)) d ↔ Runnable s d ∧ ¬ AncOrSelf s d p := by
+  have hp : (get s p).isSome = true := by simp [hx]
   rw [step_label hp]
   refine runnable_at_blocking (g := ({ · with label := false })) (fun _ => rfl) ?_ d
-  obtain ⟨x, hx⟩ := Option.isSome_iff_exists.mp hp
-  simp [Blocks, get_modify, hx, at_self]
+  unfold Blocks
+  rw [runs_modify, get_modify, hx]
+  simp [at_self, hrun]
 
 /-- Theorem 4, the label back gives back every record. -/
 theorem unlabel_then_label {s : State} {p : Id} {x : Issue} (hx : get s p = some x) (j : Id) :
@@ -1121,13 +1174,12 @@ theorem unlabel_then_label {s : State} {p : Id} {x : Issue} (hx : get s p = some
 
 /-- Theorem 4, the label: the label back restarts exactly the work the removal stopped. -/
 theorem relabel_restarts_what_unlabel_stopped {s : State} {p : Id} {x : Issue}
-    (hx : get s p = some x) (d : Id) :
+    (hx : get s p = some x) (hrun : x.project ∈ s.runs) (d : Id) :
     (Runnable (step (step s (.setLabel p false)) (.setLabel p x.label)) d ↔ Runnable s d) ∧
     (Runnable (step (step s (.setLabel p false)) (.setLabel p x.label)) d ∧
         ¬ Runnable (step s (.setLabel p false)) d ↔ Runnable s d ∧ AncOrSelf s d p) := by
-  have hp : (get s p).isSome = true := by simp [hx]
-  have h2 := runnable_congr (unlabel_then_label hx) d
-  have h1 := unlabel_stops_subtree hp d
+  have h2 := runnable_congr (by rw [runs_step, runs_step]) (unlabel_then_label hx) d
+  have h1 := unlabel_stops_subtree hx hrun d
   refine ⟨h2, ?_⟩
   rw [h2, h1]
   constructor
@@ -1135,6 +1187,67 @@ theorem relabel_restarts_what_unlabel_stopped {s : State} {p : Id} {x : Issue}
     exact ⟨hr, Classical.byContradiction fun hd => hn ⟨hr, hd⟩⟩
   · rintro ⟨hr, hd⟩
     exact ⟨hr, fun h => h.2 hd⟩
+
+/-- Rule 2's label rule, as a statement over any reading `R` of rule 2: a change of the label of an
+issue of a project the deployment does not run changes no issue's place. -/
+def LabelUnread (R : State → Id → Prop) : Prop :=
+  ∀ s a b d x, get s a = some x → x.project ∉ s.runs →
+    (R (modify s (at_ a ({ · with label := b }))) d ↔ R s d)
+
+theorem stat_at {s : State} {i d : Id} {g : Issue → Issue} (hs : ∀ y, (g y).status = y.status) :
+    stat (modify s (at_ i g)) d = stat s d := by
+  unfold stat; rw [get_modify]; cases get s d <;> simp [status_at hs]
+
+theorem served_at {s : State} {i d : Id} {g : Issue → Issue} (hp : ∀ y, (g y).project = y.project) :
+    Served (modify s (at_ i g)) d ↔ Served s d := by
+  unfold Served; rw [get_modify]; cases get s d <;> simp [project_at hp, modify]
+
+theorem blocks_label_unrun {s : State} {a : Id} {b : Bool} {x : Issue} (hx : get s a = some x)
+    (hr : x.project ∉ s.runs) (c : Id) :
+    Blocks (modify s (at_ a ({ · with label := b }))) c ↔ Blocks s c := by
+  unfold Blocks
+  rw [get_modify]
+  by_cases hc : c = a
+  · subst hc; rw [runs_modify, hx]; simp [at_self, hr]
+  · rw [runs_modify]; cases get s c <;> simp [at_ne _ _ hc]
+
+/-- Rule 2's stop rule for issues of projects the deployment does not run, as a statement over any
+stop test `B`: such an issue stops the work below it exactly when it is held. -/
+def UnrunStopsOnlyWhenHeld (B : State → Id → Prop) : Prop :=
+  ∀ s a x, get s a = some x → x.project ∉ s.runs → (B s a ↔ x.status.held = true)
+
+/-- An issue of a project the deployment does not run stops the work below it exactly when it is
+held, whatever its labels (LEGION, 00:01Z): an unlabelled SAMI-1 epic stops nothing. -/
+theorem unrun_stops_only_when_held : UnrunStopsOnlyWhenHeld Blocks := by
+  intro s a x hx hr
+  unfold Blocks
+  rw [hx]
+  simp [hr]
+
+/-- An issue of a project the deployment runs stops the work below it exactly when it is held or
+lacks the label. -/
+theorem run_stops_when_held_or_unlabelled {s : State} {a : Id} {x : Issue} (hx : get s a = some x)
+    (hr : x.project ∈ s.runs) : Blocks s a ↔ x.status.held = true ∨ x.label = false := by
+  unfold Blocks
+  rw [hx]
+  simp [hr]
+
+/-- The label of an issue of a project the deployment does not run is never read (LEGION, 00:01Z):
+changing it changes no issue's place under rule 2, so a Legion root under such an epic keeps
+running whatever the epic's labels. -/
+theorem label_unread : LabelUnread Runnable := by
+  intro s a b d x hx hr
+  have hl := parentOf_at s a ({ · with label := b }) (fun _ => rfl)
+  unfold Runnable Working
+  rw [stat_at (g := ({ · with label := b })) (fun _ => rfl),
+    served_at (g := ({ · with label := b })) (fun _ => rfl)]
+  simp only [ancOrSelf_congr hl, blocks_label_unrun hx hr]
+
+/-- A label write on an issue of a project the deployment does not run stops and starts nothing. -/
+theorem unrun_label_keeps {s : State} {p : Id} {x : Issue} {b : Bool} (hx : get s p = some x)
+    (hr : x.project ∉ s.runs) (d : Id) : Runnable (step s (.setLabel p b)) d ↔ Runnable s d := by
+  rw [step_label (by simp [hx] : (get s p).isSome = true)]
+  exact label_unread s p b d x hx hr
 
 /-! ## The engine's desired agents and slots -/
 
@@ -1162,16 +1275,17 @@ theorem blocks_repair (s : State) (a : Id) : Blocks (repair s) a ↔ Blocks s a 
     · obtain ⟨x, hx, hxs⟩ := closed_iff.mp hc.1.2
       rw [hg] at hx
       cases hx
-      simp [hc, reopen, hxs, Status.held]
-    · simp [hc]
+      simp [hc, reopen, hxs, Status.held, repair, modify]
+    · simp [hc, repair, modify]
 
 theorem runnable_repair {s : State} {i : Id} (h : ¬ (RuleClosed s i ∧ HasOpenDesc s i)) :
     Runnable (repair s) i ↔ Runnable s i := by
   have hself : get (repair s) i = get s i := by
     rw [get_repair]; cases get s i <;> simp [repairWrite, h]
-  unfold Runnable Working stat
+  unfold Runnable Working Served stat
   rw [hself]
   simp only [ancOrSelf_congr (repair_keeps_links s), blocks_repair]
+  rfl
 
 /-- The repair adds nothing to the admission line: the agents after it are the agents before it. -/
 theorem repair_agents (s : State) (i : Id) (k : Nat) : Agent (repair s) i k ↔ Agent s i k := by
@@ -1215,11 +1329,43 @@ theorem reopen_no_step : ReopenStartsEmpty apply := by
   · cases get s j <;> simp [reopenWrite, hji, hra, reopen]
   · exfalso; apply hj; cases get s j <;> simp [reopenWrite, hji, hra]
 
+/-- A reopen makes no issue stop less: what blocked before still blocks. -/
+theorem blocks_reopenWrite {s : State} {i : Id} {st : Status} (hc : Closed s i) (a : Id)
+    (h : Blocks s a) : Blocks (modify s (reopenWrite s i st)) a := by
+  unfold Blocks at h ⊢
+  rw [get_modify]
+  cases hg : get s a with
+  | none => rw [hg] at h; simp at h
+  | some y =>
+    rw [hg] at h
+    simp only [Option.map_some, Option.some.injEq] at h ⊢
+    have hp : (reopenWrite s i st a y).project = y.project := reopenWrite_project s i st a y
+    have hl : (reopenWrite s i st a y).label = y.label := by
+      unfold reopenWrite reopen; split
+      · rfl
+      · split <;> rfl
+    show ((reopenWrite s i st a y).status.held ||
+      (decide ((reopenWrite s i st a y).project ∈ s.runs) && !(reopenWrite s i st a y).label)) = true
+    rw [hp, hl]
+    by_cases hheld : y.status.held = true
+    · have hne : ¬ Closed s a := by
+        intro hca
+        obtain ⟨z, hz, hzs⟩ := closed_iff.mp hca
+        rw [hg] at hz; cases hz
+        rw [hzs] at hheld; exact absurd hheld (by decide)
+      have hai : a ≠ i := fun e => hne (e ▸ hc)
+      unfold reopenWrite
+      rw [ite_eq_right hai, ite_eq_right (fun h => hne h.2.2)]
+      simp [hheld]
+    · simp only [Bool.not_eq_true] at hheld
+      rw [hheld, Bool.false_or] at h
+      rw [h, Bool.or_true]
+
 /-- A reopen adds no agent and no slot: each issue it reopens restarts with no open step. -/
 theorem reopen_agents {s : State} {i : Id} {st : Status} (hc : Closed s i) (hst : st ≠ .done)
     (j : Id) (k : Nat) (h : Agent (step s (.setStatus i st)) j k) : Agent s j k := by
   rw [step_reopen hc hst] at h
-  obtain ⟨⟨hw, hb⟩, hk⟩ := h
+  obtain ⟨⟨hw, hsv, hb⟩, hk⟩ := h
   have hgj : get (modify s (reopenWrite s i st)) j = (get s j).map (reopenWrite s i st j) :=
     get_modify _ _ _
   by_cases hji : j = i
@@ -1237,29 +1383,9 @@ theorem reopen_agents {s : State} {i : Id} {st : Status} (hc : Closed s i) (hst 
   have hsame : get (modify s (reopenWrite s i st)) j = get s j := by
     rw [hgj]; cases get s j <;> simp [reopenWrite, hji, hra]
   have hl := parentOf_modify s _ (reopenWrite_parent s i st)
-  refine ⟨⟨?_, fun a ha hba => hb a ((ancOrSelf_congr hl).mpr ha) ?_⟩, ?_⟩
+  refine ⟨⟨?_, ?_, fun a ha hba => hb a ((ancOrSelf_congr hl).mpr ha) (blocks_reopenWrite hc a hba)⟩, ?_⟩
   · unfold Working stat at hw ⊢; rw [← hsame]; exact hw
-  · unfold Blocks at hba ⊢
-    rw [get_modify]
-    cases hg : get s a with
-    | none => simp [hg] at hba
-    | some y =>
-      rw [hg] at hba
-      simp only [Option.map_some, Option.some.injEq] at hba ⊢
-      unfold reopenWrite
-      by_cases hai : a = i
-      · subst hai
-        obtain ⟨x, hx, hxs⟩ := closed_iff.mp hc
-        rw [hg] at hx; cases hx
-        simp [hxs, Status.held] at hba
-        simp [hba]
-      · rw [ite_eq_right hai]
-        by_cases hr : Anc s i a ∧ RuleClosed s a
-        · obtain ⟨x, hx, hxs⟩ := closed_iff.mp hr.2.2
-          rw [hg] at hx; cases hx
-          simp [hxs, Status.held] at hba
-          simp [hr, reopen, Status.held, hba]
-        · rw [ite_eq_right hr]; exact hba
+  · unfold Served at hsv ⊢; rw [← hsame]; exact hsv
   · unfold stepsOf at hk ⊢; rw [hsame] at hk; exact hk
 
 theorem reopen_slots {s : State} {i : Id} {st : Status} (hc : Closed s i) (hst : st ≠ .done)
@@ -1559,9 +1685,19 @@ info: 'Tree.return_restarts_what_hold_stopped' depends on axioms: [propext, Clas
 info: 'Tree.relabel_restarts_what_unlabel_stopped' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms relabel_restarts_what_unlabel_stopped
-/-- info: 'Tree.no_step_no_agent' depends on axioms: [propext] -/
+/-- info: 'Tree.label_unread' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms label_unread
+/-- info: 'Tree.unrun_stops_only_when_held' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms unrun_stops_only_when_held
+/-- info: 'Tree.run_stops_when_held_or_unlabelled' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms run_stops_when_held_or_unlabelled
+/-- info: 'Tree.unrun_label_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms unrun_label_keeps
+/-- info: 'Tree.runs_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms runs_step
+/-- info: 'Tree.no_step_no_agent' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms no_step_no_agent
-/-- info: 'Tree.slot_iff_agent' depends on axioms: [propext] -/
+/-- info: 'Tree.slot_iff_agent' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms slot_iff_agent
 /-- info: 'Tree.repair_agents' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms repair_agents

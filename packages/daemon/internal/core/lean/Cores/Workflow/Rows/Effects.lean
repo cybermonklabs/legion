@@ -1,14 +1,13 @@
 import Cores.Workflow.Rows.Frame
 
 /-!
-# What entering a task emits: the defects it records and the starts it owes
+# What entering a task emits: the starts it owes
 
-The proofs of the design rows count two kinds of effect in a step's effects: `record_defect`
-(`defects`) and the start of a task's step (`starts id`: an `owe_task`, an `await_agent` or an
-`await_children` naming task `id`). `enter_defects` says that `enter` records no defect, and
-`enter_starts` that entering a task at a step place that is neither its acceptance, its retro nor its
-merge owes or holds that task's start: one more start of it among the effects. Every function here only
-appends effects, so a start or a defect once emitted stays.
+The proofs of the design rows count the starts of a task's step in a step's effects (`starts id`: an
+`owe_task`, an `await_agent` or an `await_children` naming task `id`). `enter_starts` says that
+entering a task at a step place that is neither its acceptance, its retro nor its merge owes or holds
+that task's start: one more start of it among the effects. Every function here only appends effects,
+so a start once emitted stays.
 -/
 
 namespace Workflow.Rows
@@ -20,12 +19,8 @@ set_option linter.unusedSimpArgs false
 /-- How many effects of the stepping `p` selects. -/
 def count (p : Effect → Bool) (st : Stepping) : Nat := st.effects.countP p
 
-def isDefect (e : Effect) : Bool := e.kind == EffectRecordDefect
-
 def isStart (id : String) (e : Effect) : Bool :=
   (e.kind == EffectOweTask || e.kind == EffectAwaitAgent || e.kind == EffectAwaitChildren) && e.owe.task == id
-
-abbrev defects (st : Stepping) : Nat := count isDefect st
 
 abbrev starts (id : String) (st : Stepping) : Nat := count (isStart id) st
 
@@ -106,99 +101,17 @@ theorem count_ite' {c : Prop} [Decidable c] (p : Effect → Bool) (a b : Steppin
 theorem count_mk (p : Effect → Bool) (s' : State) (st : Stepping) (a : Core.Time) :
     count p { s := s', effects := st.effects, «at» := a } = count p st := rfl
 
-theorem moot_not_defect : ∀ e : Effect, e.kind = EffectMoot → isDefect e = false := by
-  intro e h; simp [isDefect, h, EffectMoot, EffectRecordDefect]
-
 theorem moot_not_start (id : String) : ∀ e : Effect, e.kind = EffectMoot → isStart id e = false := by
   intro e h; simp [isStart, h, EffectMoot, EffectOweTask, EffectAwaitAgent, EffectAwaitChildren]
 
-/-- The kinds `enter` emits, by name, so `simp` can read `isDefect` and `isStart` of a literal effect. -/
+/-- The kinds `enter` emits, by name, so `simp` can read `isStart` of a literal effect. -/
 macro "kinds" : tactic =>
-  `(tactic| simp (config := { decide := true }) only [isDefect, isStart, defects, starts, EffectNotice, EffectMoot,
+  `(tactic| simp (config := { decide := true }) only [isStart, starts, EffectNotice, EffectMoot,
     EffectOpen, EffectOweTask, EffectAwaitAgent, EffectAwaitChildren, EffectTakeMerge, EffectTellCloseHolds,
-    EffectRecordDefect, EffectEndStep, EffectPost, EffectTell, EffectClose, EffectJoin, String.reduceBEq, count_mk,
+    EffectEndStep, EffectPost, EffectTell, EffectClose, EffectJoin, String.reduceBEq, count_mk,
     beq_self_eq_true, Bool.or_true, Bool.true_or, Bool.and_true, Bool.or_false, Bool.false_or, Bool.and_false,
     Bool.false_and, Bool.true_and, Bool.false_eq_true, ↓reduceIte, Nat.add_zero, and_false, false_and, and_true,
     true_and, ite_self])
-
-/-! ## `enter` records no defect -/
-
-theorem defects_owe (st : Stepping) (kind : EffectKind) (o : Owe) (hk : (kind == EffectRecordDefect) = false) :
-    defects (owe st kind o) = defects st := by
-  simp only [defects, count, owe, emit, List.countP_append, List.countP_singleton, isDefect, hk]
-  simp [EffectOpen, EffectRecordDefect]
-
-theorem defects_waitAgent (st : Stepping) (t : Task) (step : LineStep) (start : Owe) (since : Core.Time) :
-    defects (waitAgent st t step start since) = defects st := by
-  have := count_mootAgentTask isDefect moot_not_defect st t.id Core.EntrySuperseded
-  unfold waitAgent
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, defects, count, emit, List.countP_append,
-    List.countP_singleton, isDefect]
-  simp only [count] at this
-  simp [EffectOpen, EffectAwaitAgent, EffectRecordDefect, this]
-
-theorem defects_mootOwed (st : Stepping) (m : Owed → Bool) (by_ : Core.Withdrawal) :
-    defects (mootOwed st m by_) = defects st := count_mootOwed isDefect moot_not_defect st m by_
-
-theorem defects_mootAgentTask (st : Stepping) (task : String) (by_ : Core.Withdrawal) :
-    defects (mootAgentTask st task by_) = defects st := count_mootAgentTask isDefect moot_not_defect st task by_
-
-theorem defects_oweTask (st : Stepping) (o : Owe) : defects (owe st EffectOweTask o) = defects st :=
-  defects_owe st EffectOweTask o (by decide)
-
-/-- Rewrites a goal's `defects` through each function that records no defect, and reads the literal
-effects the rest emit. -/
-macro "defects_kept" : tactic =>
-  `(tactic| (simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite, count_ite', count_emit,
-      count_tellEnded, count_forget, count_remember, count_rememberHeld, defects_mootOwed, defects_mootAgentTask,
-      defects_oweTask, defects_waitAgent]; kinds))
-
-theorem defects_holdRetro (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) (ended : Notice) :
-    defects (holdRetro st ti t hold ended) = defects st := by
-  unfold holdRetro
-  defects_kept
-
-theorem defects_awaitChildren (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice) :
-    defects (awaitChildren st ti t mb c ended) = defects st := by
-  unfold awaitChildren
-  defects_kept
-
-theorem defects_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice) :
-    defects (holdsStart st t mb c ended).2 = defects st := by
-  unfold holdsStart
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  repeat' split
-  all_goals first | rfl | exact defects_holdRetro _ _ _ _ _ | exact defects_awaitChildren _ _ _ _ _ _
-
-theorem defects_takeMerge (st : Stepping) (t : Task) (step : LineStep) (claim : String) (ended : Notice) :
-    defects (takeMerge st t step claim ended) = defects st := by
-  unfold takeMerge
-  defects_kept
-
-set_option maxHeartbeats 2000000 in
-theorem defects_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
-    (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) :
-    defects (enterReady st t step claim mb c reason ended fromAgent failed) = defects st := by
-  unfold enterReady
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite, count_ite', count_emit,
-    count_tellEnded, count_forget, count_remember, count_rememberHeld, defects_mootOwed, defects_mootAgentTask,
-    defects_oweTask, defects_waitAgent, defects_takeMerge, count_mk]
-  kinds
-
-/-- `enter` records no defect. -/
-theorem defects_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) :
-    defects (enter st t mb c reason ended) = defects st := by
-  have h1 := defects_holdsStart (forgetRunningAgent st t.id) t mb c ended
-  rw [show defects (forgetRunningAgent st t.id) = defects st from count_forget _ _ _] at h1
-  unfold enter
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c ended = p at h1 ⊢
-  obtain ⟨holds, st2⟩ := p
-  dsimp only at h1 ⊢
-  rw [← h1]
-  simp only [count_ite, count_ite', count_emit, count_tellEnded, count_rememberHeld, defects_mootOwed,
-    defects_waitAgent, defects_enterReady, count_mk]
-  kinds
 
 /-! ## `enter` owes or holds the start of the task it enters -/
 
@@ -286,7 +199,7 @@ theorem enter_starts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reaso
   have hstep : stepAt (st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default)
       (st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default).«at» = stepAt t t.«at» := by
     have hat := congrArg (fun k => k.2.1) hkey
-    have hline := congrArg (fun k => k.2.2.2.2) hkey
+    have hline := congrArg (fun k => k.2.2.2) hkey
     simp only [key] at hat hline
     unfold stepAt
     rw [hat, hline]
@@ -404,11 +317,5 @@ theorem starts_enter_ge (id : String) (st : Stepping) (t : Task) (mb : Bool) (c 
     first
       | omega
       | exact Nat.le_trans h1 (hr _ _ _ _ _ _ _ _ _ _)
-
-/-- The agents the round cap tells read only the task's id and line, so a count of runs again changes none. -/
-theorem capAgents_congr {s : State} {t u : Task} (hi : t.id = u.id) (hl : t.line = u.line) :
-    capAgents s t = capAgents s u := by
-  unfold capAgents isStepPlace stepAt
-  rw [hi, hl]
 
 end Workflow.Rows

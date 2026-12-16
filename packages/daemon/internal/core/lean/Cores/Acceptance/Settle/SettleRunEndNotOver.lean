@@ -161,7 +161,7 @@ theorem run_end_owes : SettleRunEndOwes broken := by
 `broken` five. -/
 theorem runs_end_rejects : ¬ SettleStartRunsEnd broken := by
   intro h
-  obtain ⟨B, hB, hS⟩ := h s0 300 ⟨"a", 2⟩
+  obtain ⟨B, hB, hS⟩ := h.at_newSettleStart s0 300 ⟨"a", 2⟩
   have he : NewSettleStart 300 (⟨"a", 2⟩ : StartPlace).task (⟨"a", 2⟩ : StartPlace).place = e0 := rfl
   rw [he, broken_at (Or.inl rfl)] at hS
   have h1 : (endsB e0).2.length = 5 := by decide +kernel
@@ -176,7 +176,7 @@ theorem runs_end_rejects : ¬ SettleStartRunsEnd broken := by
 retro, the rule's `Settle` writes one effect, `broken` three. -/
 theorem settle_passes_rejects : ¬ SettlePassesAt broken := by
   intro h
-  obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := h s0 300 (by decide)
+  obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := h.at_newSettle s0 300 (by decide)
   obtain ⟨hK, hidle, -, -, -, -, -, -, -⟩ := hA
   have hA0 : A = { s := s0, effects := [], «at» := 300 } := hidle (Or.inl rfl)
   subst hA0

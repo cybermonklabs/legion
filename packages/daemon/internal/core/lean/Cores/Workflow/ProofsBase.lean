@@ -660,8 +660,8 @@ inductive Reach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   | rows {st : Stepping} (rows : List Row) : Reach s t r st → Reach s t r { st with s.rows := rows }
   | moveOn {st : Stepping} (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord) : Reach s t r st →
       Reach s t r (moveOn st ti c n w)
-  | returnWork {st : Stepping} (ti : Nat) (rt : Int64) (c : Handoff) (reason : String) (round : Bool) (n : Notice)
-      (w : StepRecord) : Reach s t r st → Reach s t r (returnWork st ti rt c reason round n w)
+  | returnWork {st : Stepping} (ti : Nat) (rt : Int64) (c : Handoff) (reason : String) (n : Notice)
+      (w : StepRecord) : Reach s t r st → Reach s t r (returnWork st ti rt c reason n w)
   | settleRound {st : Stepping} (ti : Nat) (row : Row) (before : Round) (at' : Core.Time) (c : Handoff) (n : Notice)
       (w : StepRecord) : Reach s t r st → Reach s t r (settleRound st ti row before at' c n w)
   | lateReview {st : Stepping} (ti : Nat) (entry : Int64) (c : Handoff) (row : Row) : Reach s t r st →

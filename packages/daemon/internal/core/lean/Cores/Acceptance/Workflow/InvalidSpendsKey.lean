@@ -65,7 +65,7 @@ theorem rule15_case :
 planted answer spends the key. -/
 theorem refutes : ¬ ValidReportAdvances broken := by
   intro h
-  have hc := h (at_ 1) 200 r0
+  have hc := h.at (at_ 1) 200 r0
   unfold ValidReportAdvancesAt at hc
   rw [show NewReport 200 r0 = e0 from rfl, planted] at hc
   obtain ⟨-, -, -, -, -, -, -, -, -, c10, -⟩ := hc
@@ -101,7 +101,7 @@ theorem f0_only {f : Effect} (hf : f ∈ (broken (at_ 1) e0).2) : f.kind = Effec
   rw [hf]; exact f0_facts.1
 
 theorem satisfies_c5 : AccWf.Transport.AllC5 broken := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · intro s e
     by_cases h : s = at_ 1 ∧ e = e0
     · obtain ⟨rfl, rfl⟩ := h
@@ -198,6 +198,9 @@ theorem satisfies_c5 : AccWf.Transport.AllC5 broken := by
       decide +kernel
     · rw [broken_other h]
       exact waiters_keep_order s e ho
+  · intro s e he hN
+    rw [broken_kind (by rw [he]; decide)]
+    exact settle_passes_step s e he hN
 
 /-- After the copy's refusal the same report with its body is taken and the planner's task moves on; after `broken`'s,
 it is refused HANDOFF_RETRY_CHANGED. -/

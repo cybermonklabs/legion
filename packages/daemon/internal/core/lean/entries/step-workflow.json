@@ -45,7 +45,8 @@
       "Cores.Acceptance.Workflow.LeftForgetsHeldStart",
       "Cores.Acceptance.Workflow.InvalidSpendsKey",
       "Cores.Acceptance.Workflow.AttestingStillDropsMergerOwed",
-      "Cores.Acceptance.Workflow.StartOutputCorrupted"
+      "Cores.Acceptance.Workflow.StartOutputCorrupted",
+      "Cores.Acceptance.Workflow.OtherEventOfKind"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -576,16 +577,6 @@
       "name": "Workflow.C5Frames.linked_forIn",
       "module": "Cores.Workflow.C5Frames",
       "test": "TestLean_C5Frames_linked_forIn"
-    },
-    {
-      "name": "Workflow.C5Frames.countRound_fields",
-      "module": "Cores.Workflow.C5Frames",
-      "test": "TestLean_C5Frames_countRound_fields"
-    },
-    {
-      "name": "Workflow.C5Frames.linked_countRound",
-      "module": "Cores.Workflow.C5Frames",
-      "test": "TestLean_C5Frames_linked_countRound"
     },
     {
       "name": "Workflow.C5Frames.taskIndex_found",
@@ -1131,11 +1122,6 @@
       "name": "Workflow.returnInputTrace_coverage",
       "module": "Cores.Workflow.ProofsReturn",
       "test": "TestLean_returnInputTrace_coverage"
-    },
-    {
-      "name": "Workflow.returnInputTrace_round_coverage",
-      "module": "Cores.Workflow.ProofsReturn",
-      "test": "TestLean_returnInputTrace_round_coverage"
     },
     {
       "name": "Workflow.returnAttested_coverage",
@@ -1803,24 +1789,9 @@
       "test": "TestLean_SettlePasses_settle_passes_step"
     },
     {
-      "name": "Workflow.defect_records_and_moves_on",
-      "module": "Cores.Workflow.Proofs",
-      "test": "TestLean_Proofs_defect_records_and_moves_on"
-    },
-    {
-      "name": "Workflow.defectOf_spec",
-      "module": "Cores.Workflow.Proofs",
-      "test": "TestLean_Proofs_defectOf_spec"
-    },
-    {
       "name": "Workflow.returnPlace_eq",
       "module": "Cores.Workflow.Proofs",
       "test": "TestLean_Proofs_returnPlace_eq"
-    },
-    {
-      "name": "Workflow.Faults.FailReturns.entry_task_rounds",
-      "module": "Cores.Workflow.Faults.FailReturns",
-      "test": "TestLean_Faults_FailReturns_entry_task_rounds"
     },
     {
       "name": "AccCoreWf.PullRequestSilent.silent_differs",
@@ -1828,9 +1799,9 @@
       "test": "TestLean_Acc_PullRequestSilent_silent_differs"
     },
     {
-      "name": "AccCoreWf.PullRequestMootsOther.moot_ok",
+      "name": "AccCoreWf.PullRequestMootsOther.moot_refused",
       "module": "Cores.Acceptance.Workflow.PullRequestMootsOther",
-      "test": "TestLean_Acc_PullRequestMootsOther_moot_ok"
+      "test": "TestLean_Acc_PullRequestMootsOther_moot_refused"
     },
     {
       "name": "AccCoreWf.PullRequestMootsOther.paired",
@@ -1978,6 +1949,506 @@
       "test": "TestLean_validReportAdvancesRule_iff"
     },
     {
+      "name": "Workflow.settleMovesTo_iff",
+      "module": "Cores.Workflow.ReportRuleSettle",
+      "test": "TestLean_ReportRuleSettle_settleMovesTo_iff"
+    },
+    {
+      "name": "Workflow.settlesRule_iff",
+      "module": "Cores.Workflow.ReportRuleSettle",
+      "test": "TestLean_ReportRuleSettle_settlesRule_iff"
+    },
+    {
+      "name": "Workflow.SettleDetermined.settle_moves_determines",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_settle_moves_determines"
+    },
+    {
+      "name": "Workflow.SettleDetermined.settle_moves_is_the_copy",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_settle_moves_is_the_copy"
+    },
+    {
+      "name": "Workflow.SettleDetermined.settle_moves_iff",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_settle_moves_iff"
+    },
+    {
+      "name": "Workflow.SettleDetermined.settled_determines",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_settled_determines"
+    },
+    {
+      "name": "Workflow.SettleDetermined.settled_is_the_copy",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_settled_is_the_copy"
+    },
+    {
+      "name": "Workflow.SettleDetermined.oldMovesBody_of",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_oldMovesBody_of"
+    },
+    {
+      "name": "Workflow.SettleDetermined.oldSettled_of",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_oldSettled_of"
+    },
+    {
+      "name": "Workflow.SettleDetermined.old_moves_not_determined",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_old_moves_not_determined"
+    },
+    {
+      "name": "Workflow.SettleDetermined.solo_copy",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_solo_copy"
+    },
+    {
+      "name": "Workflow.SettleDetermined.old_solo_copy",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_old_solo_copy"
+    },
+    {
+      "name": "Workflow.SettleDetermined.solo_rejects",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_solo_rejects"
+    },
+    {
+      "name": "Workflow.SettleDetermined.solo_shape_rejects",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_solo_shape_rejects"
+    },
+    {
+      "name": "Workflow.SettleDetermined.soloOut_writes",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_soloOut_writes"
+    },
+    {
+      "name": "Workflow.SettleDetermined.holdOut_writes",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_holdOut_writes"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_issue",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_issue"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_tree",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_tree"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_owner",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_owner"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_mergerOwed",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_mergerOwed"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_receipts",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_receipts"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_attests",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_attests"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_evidence",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_evidence"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_told",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_told"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_pullRequest",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_pullRequest"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_implementer",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_implementer"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_tasks",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_tasks"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_rows",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_rows"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_lastEffect",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_lastEffect"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_planRoles",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_planRoles"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_ownArchitect",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_ownArchitect"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_childrenWait",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_childrenWait"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_childrenWaitedAt",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_childrenWaitedAt"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_openChildren",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_openChildren"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_beneath",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_beneath"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_resting",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_resting"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_linked",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_linked"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_closeHeld",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_closeHeld"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_entries",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_entries"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_agentWaiters",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_agentWaiters"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_runningAgentsKnown",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_runningAgentsKnown"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_runningAgents",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_runningAgents"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_effects",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_effects"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_effects_read",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_effects_read"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_at",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_at"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_generation",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_generation"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_lingers",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_lingers"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_outOfWorkflow",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_outOfWorkflow"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_openRuns",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_openRuns"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_treeWaits",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_treeWaits"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_mergeCannotLand",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_mergeCannotLand"
+    },
+    {
+      "name": "Workflow.SettleDetermined.free_runs_owed",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_free_runs_owed"
+    },
+    {
+      "name": "Workflow.step_settle_kind",
+      "module": "Cores.Workflow.SettlePasses",
+      "test": "TestLean_SettlePasses_step_settle_kind"
+    },
+    {
+      "name": "Workflow.SettlePassesAt.at_newSettle",
+      "module": "Cores.Workflow.SettlePasses",
+      "test": "TestLean_SettlePasses_SettlePassesAt_at_newSettle"
+    },
+    {
+      "name": "Workflow.step_settleStart_kind",
+      "module": "Cores.Workflow.SettleRules",
+      "test": "TestLean_SettleRules_step_settleStart_kind"
+    },
+    {
+      "name": "Workflow.SettleStartRunsEnd.at_newSettleStart",
+      "module": "Cores.Workflow.SettleRules",
+      "test": "TestLean_SettleRules_SettleStartRunsEnd_at_newSettleStart"
+    },
+    {
+      "name": "Workflow.ValidReportAdvances.at",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_Proofs_ValidReportAdvances_at"
+    },
+    {
+      "name": "Workflow.ValidReportAdvancesRule.at",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_Proofs_ValidReportAdvancesRule_at"
+    },
+    {
+      "name": "Workflow.validReportAdvancesRuleOn_iff",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_Proofs_validReportAdvancesRuleOn_iff"
+    },
+    {
+      "name": "Workflow.n3_applied_retry_changes_nothing",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_n3_applied_retry_changes_nothing"
+    },
+    {
+      "name": "Workflow.n3_failed_report_runs_its_step_again",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_n3_failed_report_runs_its_step_again"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_0",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_0"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_1",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_1"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_10",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_10"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_11",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_11"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_13",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_13"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_14",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_14"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_15",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_15"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_16",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_16"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_17",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_17"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_19",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_19"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_2",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_2"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_21",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_21"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_22",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_22"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_24",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_24"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_25",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_25"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_26",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_26"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_27",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_27"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_3",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_3"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_4",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_4"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_5a",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_5a"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_5b",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_5b"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_6",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_6"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_6b",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_6b"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_7",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_7"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_7_holds",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_7_holds"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_8",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_8"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_9",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_9"
+    },
+    {
+      "name": "Workflow.valid_report_advances_coverage_9b",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances_coverage_9b"
+    },
+    {
+      "name": "Workflow.no_inputs_runs_its_step_again",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_Proofs_no_inputs_runs_its_step_again"
+    },
+    {
+      "name": "Workflow.ValidReportAdvancesRuleSettle.at",
+      "module": "Cores.Workflow.ReportRuleSettle",
+      "test": "TestLean_ReportRuleSettle_ValidReportAdvancesRuleSettle_at"
+    },
+    {
+      "name": "AccWf.OtherEventOfKind.AtSettle.copy_same",
+      "module": "Cores.Acceptance.Workflow.OtherEventOfKind",
+      "test": "TestLean_Acc_OtherEventOfKind_AtSettle_copy_same"
+    },
+    {
+      "name": "AccWf.OtherEventOfKind.AtSettle.plant_other",
+      "module": "Cores.Acceptance.Workflow.OtherEventOfKind",
+      "test": "TestLean_Acc_OtherEventOfKind_AtSettle_plant_other"
+    },
+    {
+      "name": "AccWf.OtherEventOfKind.AtSettleStart.copy_same",
+      "module": "Cores.Acceptance.Workflow.OtherEventOfKind",
+      "test": "TestLean_Acc_OtherEventOfKind_AtSettleStart_copy_same"
+    },
+    {
+      "name": "AccWf.OtherEventOfKind.AtSettleStart.plant_other",
+      "module": "Cores.Acceptance.Workflow.OtherEventOfKind",
+      "test": "TestLean_Acc_OtherEventOfKind_AtSettleStart_plant_other"
+    },
+    {
+      "name": "AccWf.OtherEventOfKind.AtReport.copy_same",
+      "module": "Cores.Acceptance.Workflow.OtherEventOfKind",
+      "test": "TestLean_Acc_OtherEventOfKind_AtReport_copy_same"
+    },
+    {
+      "name": "AccWf.OtherEventOfKind.AtReport.plant_other",
+      "module": "Cores.Acceptance.Workflow.OtherEventOfKind",
+      "test": "TestLean_Acc_OtherEventOfKind_AtReport_plant_other"
+    },
+    {
+      "name": "AccWf.OtherEventOfKind.AtReport.case_facts",
+      "module": "Cores.Acceptance.Workflow.OtherEventOfKind",
+      "test": "TestLean_Acc_OtherEventOfKind_AtReport_case_facts"
+    },
+    {
+      "name": "AccWf.OtherEventOfKind.AtReport.old_holds",
+      "module": "Cores.Acceptance.Workflow.OtherEventOfKind",
+      "test": "TestLean_Acc_OtherEventOfKind_AtReport_old_holds"
+    },
+    {
+      "name": "AccWf.OtherEventOfKind.AtReport.refutes",
+      "module": "Cores.Acceptance.Workflow.OtherEventOfKind",
+      "test": "TestLean_Acc_OtherEventOfKind_AtReport_refutes"
+    },
+    {
       "name": "Workflow.SettleAttest.mergeAttested_reads",
       "module": "Cores.Workflow.GateRules",
       "test": "TestLean_GateRules_mergeAttested_reads"
@@ -1986,6 +2457,1926 @@
       "name": "Workflow.Faults.GateReadAfterOthers.case_facts",
       "module": "Cores.Workflow.Faults.GateReadAfterOthers",
       "test": "TestLean_Faults_GateReadAfterOthers_case_facts"
+    },
+    {
+      "name": "Workflow.Rows.count_emit",
+      "module": "Cores.Workflow.Rows.Effects",
+      "test": "TestLean_Rows_Effects_Rows_count_emit"
+    },
+    {
+      "name": "Workflow.Rows.count_forget",
+      "module": "Cores.Workflow.Rows.Effects",
+      "test": "TestLean_Rows_Effects_Rows_count_forget"
+    },
+    {
+      "name": "Workflow.Rows.count_ite",
+      "module": "Cores.Workflow.Rows.Effects",
+      "test": "TestLean_Rows_Effects_Rows_count_ite"
+    },
+    {
+      "name": "Workflow.Rows.count_ite'",
+      "module": "Cores.Workflow.Rows.Effects",
+      "test": "TestLean_Rows_Effects_Rows_count_ite_prime"
+    },
+    {
+      "name": "Workflow.Rows.count_mk",
+      "module": "Cores.Workflow.Rows.Effects",
+      "test": "TestLean_Rows_Effects_Rows_count_mk"
+    },
+    {
+      "name": "Workflow.Rows.count_mootAgentTask",
+      "module": "Cores.Workflow.Rows.Effects",
+      "test": "TestLean_Rows_Effects_Rows_count_mootAgentTask"
+    },
+    {
+      "name": "Workflow.Rows.count_mootOwed",
+      "module": "Cores.Workflow.Rows.Effects",
+      "test": "TestLean_Rows_Effects_Rows_count_mootOwed"
+    },
+    {
+      "name": "Workflow.Rows.count_remember",
+      "module": "Cores.Workflow.Rows.Effects",
+      "test": "TestLean_Rows_Effects_Rows_count_remember"
+    },
+    {
+      "name": "Workflow.Rows.count_rememberHeld",
+      "module": "Cores.Workflow.Rows.Effects",
+      "test": "TestLean_Rows_Effects_Rows_count_rememberHeld"
+    },
+    {
+      "name": "Workflow.Rows.count_tellEnded",
+      "module": "Cores.Workflow.Rows.Effects",
+      "test": "TestLean_Rows_Effects_Rows_count_tellEnded"
+    },
+    {
+      "name": "Workflow.Rows.enter_starts",
+      "module": "Cores.Workflow.Rows.Effects",
+      "test": "TestLean_Rows_Effects_Rows_enter_starts"
+    },
+    {
+      "name": "Workflow.Rows.holdsStart_starts",
+      "module": "Cores.Workflow.Rows.Effects",
+      "test": "TestLean_Rows_Effects_Rows_holdsStart_starts"
+    },
+    {
+      "name": "Workflow.Rows.moot_not_start",
+      "module": "Cores.Workflow.Rows.Effects",
+      "test": "TestLean_Rows_Effects_Rows_moot_not_start"
+    },
+    {
+      "name": "Workflow.Rows.starts_awaitChildren",
+      "module": "Cores.Workflow.Rows.Effects",
+      "test": "TestLean_Rows_Effects_Rows_starts_awaitChildren"
+    },
+    {
+      "name": "Workflow.Rows.starts_awaitChildren_ge",
+      "module": "Cores.Workflow.Rows.Effects",
+      "test": "TestLean_Rows_Effects_Rows_starts_awaitChildren_ge"
+    },
+    {
+      "name": "Workflow.Rows.starts_enterReady",
+      "module": "Cores.Workflow.Rows.Effects",
+      "test": "TestLean_Rows_Effects_Rows_starts_enterReady"
+    },
+    {
+      "name": "Workflow.Rows.starts_enterReady_ge",
+      "module": "Cores.Workflow.Rows.Effects",
+      "test": "TestLean_Rows_Effects_Rows_starts_enterReady_ge"
+    },
+    {
+      "name": "Workflow.Rows.starts_enter_ge",
+      "module": "Cores.Workflow.Rows.Effects",
+      "test": "TestLean_Rows_Effects_Rows_starts_enter_ge"
+    },
+    {
+      "name": "Workflow.Rows.starts_holdRetro_ge",
+      "module": "Cores.Workflow.Rows.Effects",
+      "test": "TestLean_Rows_Effects_Rows_starts_holdRetro_ge"
+    },
+    {
+      "name": "Workflow.Rows.starts_holdsStart_ge",
+      "module": "Cores.Workflow.Rows.Effects",
+      "test": "TestLean_Rows_Effects_Rows_starts_holdsStart_ge"
+    },
+    {
+      "name": "Workflow.Rows.starts_mootAgentTask",
+      "module": "Cores.Workflow.Rows.Effects",
+      "test": "TestLean_Rows_Effects_Rows_starts_mootAgentTask"
+    },
+    {
+      "name": "Workflow.Rows.starts_mootOwed",
+      "module": "Cores.Workflow.Rows.Effects",
+      "test": "TestLean_Rows_Effects_Rows_starts_mootOwed"
+    },
+    {
+      "name": "Workflow.Rows.starts_owe",
+      "module": "Cores.Workflow.Rows.Effects",
+      "test": "TestLean_Rows_Effects_Rows_starts_owe"
+    },
+    {
+      "name": "Workflow.Rows.starts_takeMerge_ge",
+      "module": "Cores.Workflow.Rows.Effects",
+      "test": "TestLean_Rows_Effects_Rows_starts_takeMerge_ge"
+    },
+    {
+      "name": "Workflow.Rows.starts_waitAgent",
+      "module": "Cores.Workflow.Rows.Effects",
+      "test": "TestLean_Rows_Effects_Rows_starts_waitAgent"
+    },
+    {
+      "name": "Workflow.Rows.starts_waitAgent_eq",
+      "module": "Cores.Workflow.Rows.Effects",
+      "test": "TestLean_Rows_Effects_Rows_starts_waitAgent_eq"
+    },
+    {
+      "name": "Workflow.Rows.starts_waitAgent_ge",
+      "module": "Cores.Workflow.Rows.Effects",
+      "test": "TestLean_Rows_Effects_Rows_starts_waitAgent_ge"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.agentOn_eq",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_agentOn_eq"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.awaitChildren_shape",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_awaitChildren_shape"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.busyBlock_counts",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_busyBlock_counts"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.busyBlock_id",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_busyBlock_id"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.busyBlock_shape",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_busyBlock_shape"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.busy_forget",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_busy_forget"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.busy_iff",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_busy_iff"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.busy_put",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_busy_put"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.childrenHold_forget",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_childrenHold_forget"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.childrenHold_iff",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_childrenHold_iff"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.childrenReason_eq",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_childrenReason_eq"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.countP_filter_ne",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_countP_filter_ne"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.countP_filter_self",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_countP_filter_self"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.countP_mark",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_countP_mark"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.countP_put",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_countP_put"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.emit_count",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_emit_count"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.emit_moot",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_emit_moot"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.endedTail_default",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_endedTail_default"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.endedTail_length",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_endedTail_length"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.enterReady_counts",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_enterReady_counts"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.enterReady_eq",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_enterReady_eq"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.enterReady_shape",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_enterReady_shape"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.enter_busy_await_id",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_enter_busy_await_id"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.enter_busy_counts",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_enter_busy_counts"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.enter_cases",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_enter_cases"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.enter_counts",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_enter_counts"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.eq_of_countP_one",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_eq_of_countP_one"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.failure_loop",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_failure_loop"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.find?_findIdx?",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_find_q_findIdx_q"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.find?_set_ne",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_find_q_set_ne"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.findIdx_loop",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_findIdx_loop"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.firstWithId_eq",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_firstWithId_eq"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.forIn_any",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_forIn_any"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.forIn_congr",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_forIn_congr"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.forIn_yield_foldl",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_forIn_yield_foldl"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.forget_eq",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_forget_eq"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.fresh_after",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_fresh_after"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.grows_app",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_grows_app"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.grows_busyBlock",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_grows_busyBlock"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.grows_emit",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_grows_emit"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.grows_enterReady",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_grows_enterReady"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.grows_mootAgentTask",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_grows_mootAgentTask"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.grows_mootOwed",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_grows_mootOwed"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.grows_owe",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_grows_owe"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.grows_oweTail",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_grows_oweTail"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.grows_readyTail",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_grows_readyTail"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.grows_remember",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_grows_remember"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.grows_rowsIf",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_grows_rowsIf"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.grows_same",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_grows_same"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.grows_tellEnded",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_grows_tellEnded"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.grows_trans",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_grows_trans"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.grows_waitAgent",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_grows_waitAgent"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.holdingPhase_iff",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_holdingPhase_iff"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.holdsStart_working",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_holdsStart_working"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.idsCtl_breaks",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_idsCtl_breaks"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.idsCtl_busy",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_idsCtl_busy"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.inputTail_counts",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_inputTail_counts"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.inputTail_exact",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_inputTail_exact"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.keys_loop",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_keys_loop"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.le_sum_map",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_le_sum_map"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.length_put",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_length_put"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.liftTask_id",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_liftTask_id"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.liftedWait_keep",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_liftedWait_keep"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.map_beforeWait",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_map_beforeWait"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.mem_put",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_mem_put"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.mem_put_of_ne",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_mem_put_of_ne"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.mem_set_cases",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_mem_set_cases"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.mem_set_or",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_mem_set_or"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.mootAgentTask_loop",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_mootAgentTask_loop"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.mootAgentTask_spec",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_mootAgentTask_spec"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.mootOf_owed",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_mootOf_owed"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.mootOf_wait",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_mootOf_wait"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.mootOwed_eq",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_mootOwed_eq"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.mootOwed_ids",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_mootOwed_ids"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.not_childrenHold_default",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_not_childrenHold_default"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.oneAgent_iff",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_oneAgent_iff"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.oweFailedFrom_last",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_oweFailedFrom_last"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.oweFailedFrom_length",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_oweFailedFrom_length"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.oweTail_owed",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_oweTail_owed"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.oweTail_shape",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_oweTail_shape"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.owe_owed",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_owe_owed"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.readyTail_owed",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_readyTail_owed"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.readyTail_shape",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_readyTail_shape"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.rememberHeld_eq",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_rememberHeld_eq"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.remember_eq",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_remember_eq"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.returnInput_counts",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_returnInput_counts"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.returnInputs_foldl",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_returnInputs_foldl"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.returnInputs_lifted",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_returnInputs_lifted"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.rowsIf_eq",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_rowsIf_eq"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.runsAs_iff",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_runsAs_iff"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.setAgentWaitFailure_cases",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_setAgentWaitFailure_cases"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.set_exists_iff",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_set_exists_iff"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.skip_or_done",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_skip_or_done"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.startWithdrawals_length",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_startWithdrawals_length"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.startWithdrawals_spec",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_startWithdrawals_spec"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.takeWhile_all",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_takeWhile_all"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.takeWhile_stop",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_takeWhile_stop"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.tellEnded_shape",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_tellEnded_shape"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.toInt_add_ofNat",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_toInt_add_ofNat"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.toInt_after",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_toInt_after"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.toInt_next",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_toInt_next"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.waitAgent_id",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_waitAgent_id"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.waitAgent_shape",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_waitAgent_shape"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.waitStale_eq",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_waitStale_eq"
+    },
+    {
+      "name": "Workflow.Rows.EnterExact.waitValid_stale",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_waitValid_stale"
+    },
+    {
+      "name": "Workflow.Rows.enter_exact",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_Rows_enter_exact"
+    },
+    {
+      "name": "Workflow.Rows.mootCtl_kind",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_Rows_mootCtl_kind"
+    },
+    {
+      "name": "Workflow.Rows.mootCtl_own",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_Rows_mootCtl_own"
+    },
+    {
+      "name": "Workflow.Rows.mootCtl_refused",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_Rows_mootCtl_refused"
+    },
+    {
+      "name": "Workflow.Rows.returnInput_exact",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_Rows_returnInput_exact"
+    },
+    {
+      "name": "Workflow.Rows.returnInputs_exact",
+      "module": "Cores.Workflow.Rows.EnterExact",
+      "test": "TestLean_Rows_EnterExact_Rows_returnInputs_exact"
+    },
+    {
+      "name": "Workflow.Rows.Entered.refl",
+      "module": "Cores.Workflow.Rows.EnterFields",
+      "test": "TestLean_Rows_EnterFields_Rows_Entered_refl"
+    },
+    {
+      "name": "Workflow.Rows.enterReady_tasks_eq",
+      "module": "Cores.Workflow.Rows.EnterFields",
+      "test": "TestLean_Rows_EnterFields_Rows_enterReady_tasks_eq"
+    },
+    {
+      "name": "Workflow.Rows.enter_fields",
+      "module": "Cores.Workflow.Rows.EnterFields",
+      "test": "TestLean_Rows_EnterFields_Rows_enter_fields"
+    },
+    {
+      "name": "Workflow.Rows.putTask_getD_same",
+      "module": "Cores.Workflow.Rows.EnterFields",
+      "test": "TestLean_Rows_EnterFields_Rows_putTask_getD_same"
+    },
+    {
+      "name": "Workflow.Rows.Frame.ids",
+      "module": "Cores.Workflow.Rows.Frame",
+      "test": "TestLean_Rows_Frame_ids"
+    },
+    {
+      "name": "Workflow.Rows.Frame.ite",
+      "module": "Cores.Workflow.Rows.Frame",
+      "test": "TestLean_Rows_Frame_ite"
+    },
+    {
+      "name": "Workflow.Rows.Frame.key_eq",
+      "module": "Cores.Workflow.Rows.Frame",
+      "test": "TestLean_Rows_Frame_key_eq"
+    },
+    {
+      "name": "Workflow.Rows.Frame.of_eq",
+      "module": "Cores.Workflow.Rows.Frame",
+      "test": "TestLean_Rows_Frame_of_eq"
+    },
+    {
+      "name": "Workflow.Rows.Frame.put",
+      "module": "Cores.Workflow.Rows.Frame",
+      "test": "TestLean_Rows_Frame_put"
+    },
+    {
+      "name": "Workflow.Rows.Frame.refl",
+      "module": "Cores.Workflow.Rows.Frame",
+      "test": "TestLean_Rows_Frame_refl"
+    },
+    {
+      "name": "Workflow.Rows.Frame.taskIndex",
+      "module": "Cores.Workflow.Rows.Frame",
+      "test": "TestLean_Rows_Frame_taskIndex"
+    },
+    {
+      "name": "Workflow.Rows.Frame.trans",
+      "module": "Cores.Workflow.Rows.Frame",
+      "test": "TestLean_Rows_Frame_trans"
+    },
+    {
+      "name": "Workflow.Rows.awaitChildren_tasks",
+      "module": "Cores.Workflow.Rows.Frame",
+      "test": "TestLean_Rows_Frame_Rows_awaitChildren_tasks"
+    },
+    {
+      "name": "Workflow.Rows.closeOwed_tasks",
+      "module": "Cores.Workflow.Rows.Frame",
+      "test": "TestLean_Rows_Frame_Rows_closeOwed_tasks"
+    },
+    {
+      "name": "Workflow.Rows.emit_tasks",
+      "module": "Cores.Workflow.Rows.Frame",
+      "test": "TestLean_Rows_Frame_Rows_emit_tasks"
+    },
+    {
+      "name": "Workflow.Rows.enterReady_frame",
+      "module": "Cores.Workflow.Rows.Frame",
+      "test": "TestLean_Rows_Frame_Rows_enterReady_frame"
+    },
+    {
+      "name": "Workflow.Rows.enter_frame",
+      "module": "Cores.Workflow.Rows.Frame",
+      "test": "TestLean_Rows_Frame_Rows_enter_frame"
+    },
+    {
+      "name": "Workflow.Rows.firstIndex_first",
+      "module": "Cores.Workflow.Rows.Frame",
+      "test": "TestLean_Rows_Frame_Rows_firstIndex_first"
+    },
+    {
+      "name": "Workflow.Rows.firstIndex_none",
+      "module": "Cores.Workflow.Rows.Frame",
+      "test": "TestLean_Rows_Frame_Rows_firstIndex_none"
+    },
+    {
+      "name": "Workflow.Rows.firstIndex_of_first",
+      "module": "Cores.Workflow.Rows.Frame",
+      "test": "TestLean_Rows_Frame_Rows_firstIndex_of_first"
+    },
+    {
+      "name": "Workflow.Rows.firstIndex_some_get",
+      "module": "Cores.Workflow.Rows.Frame",
+      "test": "TestLean_Rows_Frame_Rows_firstIndex_some_get"
+    },
+    {
+      "name": "Workflow.Rows.forIn_inv",
+      "module": "Cores.Workflow.Rows.Frame",
+      "test": "TestLean_Rows_Frame_Rows_forIn_inv"
+    },
+    {
+      "name": "Workflow.Rows.forIn_inv_mem",
+      "module": "Cores.Workflow.Rows.Frame",
+      "test": "TestLean_Rows_Frame_Rows_forIn_inv_mem"
+    },
+    {
+      "name": "Workflow.Rows.forgetRunningAgent_tasks",
+      "module": "Cores.Workflow.Rows.Frame",
+      "test": "TestLean_Rows_Frame_Rows_forgetRunningAgent_tasks"
+    },
+    {
+      "name": "Workflow.Rows.holdRetro_tasks",
+      "module": "Cores.Workflow.Rows.Frame",
+      "test": "TestLean_Rows_Frame_Rows_holdRetro_tasks"
+    },
+    {
+      "name": "Workflow.Rows.holdsStart_frame",
+      "module": "Cores.Workflow.Rows.Frame",
+      "test": "TestLean_Rows_Frame_Rows_holdsStart_frame"
+    },
+    {
+      "name": "Workflow.Rows.id_bind",
+      "module": "Cores.Workflow.Rows.Frame",
+      "test": "TestLean_Rows_Frame_Rows_id_bind"
+    },
+    {
+      "name": "Workflow.Rows.id_pure",
+      "module": "Cores.Workflow.Rows.Frame",
+      "test": "TestLean_Rows_Frame_Rows_id_pure"
+    },
+    {
+      "name": "Workflow.Rows.id_run",
+      "module": "Cores.Workflow.Rows.Frame",
+      "test": "TestLean_Rows_Frame_Rows_id_run"
+    },
+    {
+      "name": "Workflow.Rows.ite_id_s_tasks",
+      "module": "Cores.Workflow.Rows.Frame",
+      "test": "TestLean_Rows_Frame_Rows_ite_id_s_tasks"
+    },
+    {
+      "name": "Workflow.Rows.ite_s_tasks",
+      "module": "Cores.Workflow.Rows.Frame",
+      "test": "TestLean_Rows_Frame_Rows_ite_s_tasks"
+    },
+    {
+      "name": "Workflow.Rows.mootAgentTask_tasks",
+      "module": "Cores.Workflow.Rows.Frame",
+      "test": "TestLean_Rows_Frame_Rows_mootAgentTask_tasks"
+    },
+    {
+      "name": "Workflow.Rows.mootOwed_tasks",
+      "module": "Cores.Workflow.Rows.Frame",
+      "test": "TestLean_Rows_Frame_Rows_mootOwed_tasks"
+    },
+    {
+      "name": "Workflow.Rows.owe_tasks",
+      "module": "Cores.Workflow.Rows.Frame",
+      "test": "TestLean_Rows_Frame_Rows_owe_tasks"
+    },
+    {
+      "name": "Workflow.Rows.rememberHeldRetroAgent_tasks",
+      "module": "Cores.Workflow.Rows.Frame",
+      "test": "TestLean_Rows_Frame_Rows_rememberHeldRetroAgent_tasks"
+    },
+    {
+      "name": "Workflow.Rows.rememberRunningAgent_tasks",
+      "module": "Cores.Workflow.Rows.Frame",
+      "test": "TestLean_Rows_Frame_Rows_rememberRunningAgent_tasks"
+    },
+    {
+      "name": "Workflow.Rows.takeMerge_tasks",
+      "module": "Cores.Workflow.Rows.Frame",
+      "test": "TestLean_Rows_Frame_Rows_takeMerge_tasks"
+    },
+    {
+      "name": "Workflow.Rows.taskIndex_eq",
+      "module": "Cores.Workflow.Rows.Frame",
+      "test": "TestLean_Rows_Frame_Rows_taskIndex_eq"
+    },
+    {
+      "name": "Workflow.Rows.taskIndex_getD_self",
+      "module": "Cores.Workflow.Rows.Frame",
+      "test": "TestLean_Rows_Frame_Rows_taskIndex_getD_self"
+    },
+    {
+      "name": "Workflow.Rows.taskIndex_loop",
+      "module": "Cores.Workflow.Rows.Frame",
+      "test": "TestLean_Rows_Frame_Rows_taskIndex_loop"
+    },
+    {
+      "name": "Workflow.Rows.taskIndex_of_ids",
+      "module": "Cores.Workflow.Rows.Frame",
+      "test": "TestLean_Rows_Frame_Rows_taskIndex_of_ids"
+    },
+    {
+      "name": "Workflow.Rows.tellEnded_tasks",
+      "module": "Cores.Workflow.Rows.Frame",
+      "test": "TestLean_Rows_Frame_Rows_tellEnded_tasks"
+    },
+    {
+      "name": "Workflow.Rows.waitAgent_tasks",
+      "module": "Cores.Workflow.Rows.Frame",
+      "test": "TestLean_Rows_Frame_Rows_waitAgent_tasks"
+    },
+    {
+      "name": "Workflow.Rows.countP_oweFailedFrom",
+      "module": "Cores.Workflow.Rows.Inputs",
+      "test": "TestLean_Rows_Inputs_Rows_countP_oweFailedFrom"
+    },
+    {
+      "name": "Workflow.Rows.forIn_prefix",
+      "module": "Cores.Workflow.Rows.Inputs",
+      "test": "TestLean_Rows_Inputs_Rows_forIn_prefix"
+    },
+    {
+      "name": "Workflow.Rows.getD_mem",
+      "module": "Cores.Workflow.Rows.Inputs",
+      "test": "TestLean_Rows_Inputs_Rows_getD_mem"
+    },
+    {
+      "name": "Workflow.Rows.ids_of_getD",
+      "module": "Cores.Workflow.Rows.Inputs",
+      "test": "TestLean_Rows_Inputs_Rows_ids_of_getD"
+    },
+    {
+      "name": "Workflow.Rows.inputTail_spec",
+      "module": "Cores.Workflow.Rows.Inputs",
+      "test": "TestLean_Rows_Inputs_Rows_inputTail_spec"
+    },
+    {
+      "name": "Workflow.Rows.isStart_failed",
+      "module": "Cores.Workflow.Rows.Inputs",
+      "test": "TestLean_Rows_Inputs_Rows_isStart_failed"
+    },
+    {
+      "name": "Workflow.Rows.mem_of_stepAt",
+      "module": "Cores.Workflow.Rows.Inputs",
+      "test": "TestLean_Rows_Inputs_Rows_mem_of_stepAt"
+    },
+    {
+      "name": "Workflow.Rows.returnInput_eq",
+      "module": "Cores.Workflow.Rows.Inputs",
+      "test": "TestLean_Rows_Inputs_Rows_returnInput_eq"
+    },
+    {
+      "name": "Workflow.Rows.returnInput_spec",
+      "module": "Cores.Workflow.Rows.Inputs",
+      "test": "TestLean_Rows_Inputs_Rows_returnInput_spec"
+    },
+    {
+      "name": "Workflow.Rows.returnInputs_spec",
+      "module": "Cores.Workflow.Rows.Inputs",
+      "test": "TestLean_Rows_Inputs_Rows_returnInputs_spec"
+    },
+    {
+      "name": "Workflow.Rows.setAgentWaitFailure_tasks",
+      "module": "Cores.Workflow.Rows.Inputs",
+      "test": "TestLean_Rows_Inputs_Rows_setAgentWaitFailure_tasks"
+    },
+    {
+      "name": "Workflow.Rows.stepAt_congr",
+      "module": "Cores.Workflow.Rows.Inputs",
+      "test": "TestLean_Rows_Inputs_Rows_stepAt_congr"
+    },
+    {
+      "name": "Workflow.Rows.taskIndex_mem",
+      "module": "Cores.Workflow.Rows.Inputs",
+      "test": "TestLean_Rows_Inputs_Rows_taskIndex_mem"
+    },
+    {
+      "name": "Workflow.Rows.taskIndex_nodup",
+      "module": "Cores.Workflow.Rows.Inputs",
+      "test": "TestLean_Rows_Inputs_Rows_taskIndex_nodup"
+    },
+    {
+      "name": "Workflow.Rows.implementationInputs_spec",
+      "module": "Cores.Workflow.Rows.InputsOf",
+      "test": "TestLean_Rows_InputsOf_Rows_implementationInputs_spec"
+    },
+    {
+      "name": "Workflow.Rows.taskOf_getD",
+      "module": "Cores.Workflow.Rows.InputsOf",
+      "test": "TestLean_Rows_InputsOf_Rows_taskOf_getD"
+    },
+    {
+      "name": "Workflow.Rows.visitInputs_ok",
+      "module": "Cores.Workflow.Rows.InputsOf",
+      "test": "TestLean_Rows_InputsOf_Rows_visitInputs_ok"
+    },
+    {
+      "name": "Workflow.Rows.lastAux_take",
+      "module": "Cores.Workflow.Rows.LastImpl",
+      "test": "TestLean_Rows_LastImpl_Rows_lastAux_take"
+    },
+    {
+      "name": "Workflow.Rows.lastImplementation_eq",
+      "module": "Cores.Workflow.Rows.LastImpl",
+      "test": "TestLean_Rows_LastImpl_Rows_lastImplementation_eq"
+    },
+    {
+      "name": "Workflow.Rows.lastImplementation_spec",
+      "module": "Cores.Workflow.Rows.LastImpl",
+      "test": "TestLean_Rows_LastImpl_Rows_lastImplementation_spec"
+    },
+    {
+      "name": "Workflow.Rows.agentWaitSubject_doc",
+      "module": "Cores.Workflow.Rows.OpenSpec",
+      "test": "TestLean_Rows_OpenSpec_Rows_agentWaitSubject_doc"
+    },
+    {
+      "name": "Workflow.Rows.openRight_congr",
+      "module": "Cores.Workflow.Rows.OpenSpec",
+      "test": "TestLean_Rows_OpenSpec_Rows_openRight_congr"
+    },
+    {
+      "name": "Workflow.Rows.opensIn_awaitChildren",
+      "module": "Cores.Workflow.Rows.OpenSpec",
+      "test": "TestLean_Rows_OpenSpec_Rows_opensIn_awaitChildren"
+    },
+    {
+      "name": "Workflow.Rows.opensIn_emit",
+      "module": "Cores.Workflow.Rows.OpenSpec",
+      "test": "TestLean_Rows_OpenSpec_Rows_opensIn_emit"
+    },
+    {
+      "name": "Workflow.Rows.opensIn_enter",
+      "module": "Cores.Workflow.Rows.OpenSpec",
+      "test": "TestLean_Rows_OpenSpec_Rows_opensIn_enter"
+    },
+    {
+      "name": "Workflow.Rows.opensIn_enterReady",
+      "module": "Cores.Workflow.Rows.OpenSpec",
+      "test": "TestLean_Rows_OpenSpec_Rows_opensIn_enterReady"
+    },
+    {
+      "name": "Workflow.Rows.opensIn_forget",
+      "module": "Cores.Workflow.Rows.OpenSpec",
+      "test": "TestLean_Rows_OpenSpec_Rows_opensIn_forget"
+    },
+    {
+      "name": "Workflow.Rows.opensIn_holdRetro",
+      "module": "Cores.Workflow.Rows.OpenSpec",
+      "test": "TestLean_Rows_OpenSpec_Rows_opensIn_holdRetro"
+    },
+    {
+      "name": "Workflow.Rows.opensIn_holdsStart",
+      "module": "Cores.Workflow.Rows.OpenSpec",
+      "test": "TestLean_Rows_OpenSpec_Rows_opensIn_holdsStart"
+    },
+    {
+      "name": "Workflow.Rows.opensIn_ite",
+      "module": "Cores.Workflow.Rows.OpenSpec",
+      "test": "TestLean_Rows_OpenSpec_Rows_opensIn_ite"
+    },
+    {
+      "name": "Workflow.Rows.opensIn_mootAgentTask",
+      "module": "Cores.Workflow.Rows.OpenSpec",
+      "test": "TestLean_Rows_OpenSpec_Rows_opensIn_mootAgentTask"
+    },
+    {
+      "name": "Workflow.Rows.opensIn_mootOwed",
+      "module": "Cores.Workflow.Rows.OpenSpec",
+      "test": "TestLean_Rows_OpenSpec_Rows_opensIn_mootOwed"
+    },
+    {
+      "name": "Workflow.Rows.opensIn_owe",
+      "module": "Cores.Workflow.Rows.OpenSpec",
+      "test": "TestLean_Rows_OpenSpec_Rows_opensIn_owe"
+    },
+    {
+      "name": "Workflow.Rows.opensIn_remember",
+      "module": "Cores.Workflow.Rows.OpenSpec",
+      "test": "TestLean_Rows_OpenSpec_Rows_opensIn_remember"
+    },
+    {
+      "name": "Workflow.Rows.opensIn_rememberHeld",
+      "module": "Cores.Workflow.Rows.OpenSpec",
+      "test": "TestLean_Rows_OpenSpec_Rows_opensIn_rememberHeld"
+    },
+    {
+      "name": "Workflow.Rows.opensIn_takeMerge",
+      "module": "Cores.Workflow.Rows.OpenSpec",
+      "test": "TestLean_Rows_OpenSpec_Rows_opensIn_takeMerge"
+    },
+    {
+      "name": "Workflow.Rows.opensIn_tellEnded",
+      "module": "Cores.Workflow.Rows.OpenSpec",
+      "test": "TestLean_Rows_OpenSpec_Rows_opensIn_tellEnded"
+    },
+    {
+      "name": "Workflow.Rows.opensIn_waitAgent",
+      "module": "Cores.Workflow.Rows.OpenSpec",
+      "test": "TestLean_Rows_OpenSpec_Rows_opensIn_waitAgent"
+    },
+    {
+      "name": "Workflow.Rows.opensRight_append",
+      "module": "Cores.Workflow.Rows.OpenSpec",
+      "test": "TestLean_Rows_OpenSpec_Rows_opensRight_append"
+    },
+    {
+      "name": "Workflow.Rows.opensRight_append_open",
+      "module": "Cores.Workflow.Rows.OpenSpec",
+      "test": "TestLean_Rows_OpenSpec_Rows_opensRight_append_open"
+    },
+    {
+      "name": "Workflow.Rows.opensRight_emit",
+      "module": "Cores.Workflow.Rows.OpenSpec",
+      "test": "TestLean_Rows_OpenSpec_Rows_opensRight_emit"
+    },
+    {
+      "name": "Workflow.Rows.opensRight_enter",
+      "module": "Cores.Workflow.Rows.OpenSpec",
+      "test": "TestLean_Rows_OpenSpec_Rows_opensRight_enter"
+    },
+    {
+      "name": "Workflow.Rows.opensRight_oweFailedFrom",
+      "module": "Cores.Workflow.Rows.OpenSpec",
+      "test": "TestLean_Rows_OpenSpec_Rows_opensRight_oweFailedFrom"
+    },
+    {
+      "name": "Workflow.Rows.opensRight_set",
+      "module": "Cores.Workflow.Rows.OpenSpec",
+      "test": "TestLean_Rows_OpenSpec_Rows_opensRight_set"
+    },
+    {
+      "name": "Workflow.Rows.subjectOf_doc",
+      "module": "Cores.Workflow.Rows.OpenSpec",
+      "test": "TestLean_Rows_OpenSpec_Rows_subjectOf_doc"
+    },
+    {
+      "name": "Workflow.Rows.at_ne_zero_of_stepAt",
+      "module": "Cores.Workflow.Rows.Return",
+      "test": "TestLean_Rows_Return_Rows_at_ne_zero_of_stepAt"
+    },
+    {
+      "name": "Workflow.Rows.firstImpl_spec",
+      "module": "Cores.Workflow.Rows.Return",
+      "test": "TestLean_Rows_Return_Rows_firstImpl_spec"
+    },
+    {
+      "name": "Workflow.Rows.ids_put",
+      "module": "Cores.Workflow.Rows.Return",
+      "test": "TestLean_Rows_Return_Rows_ids_put"
+    },
+    {
+      "name": "Workflow.Rows.implements_of_stepAt",
+      "module": "Cores.Workflow.Rows.Return",
+      "test": "TestLean_Rows_Return_Rows_implements_of_stepAt"
+    },
+    {
+      "name": "Workflow.Rows.mem_of_getD_implements",
+      "module": "Cores.Workflow.Rows.Return",
+      "test": "TestLean_Rows_Return_Rows_mem_of_getD_implements"
+    },
+    {
+      "name": "Workflow.Rows.ofNat_ne_zero",
+      "module": "Cores.Workflow.Rows.Return",
+      "test": "TestLean_Rows_Return_Rows_ofNat_ne_zero"
+    },
+    {
+      "name": "Workflow.Rows.ofNat_succ",
+      "module": "Cores.Workflow.Rows.Return",
+      "test": "TestLean_Rows_Return_Rows_ofNat_succ"
+    },
+    {
+      "name": "Workflow.Rows.ofNat_succ_sub",
+      "module": "Cores.Workflow.Rows.Return",
+      "test": "TestLean_Rows_Return_Rows_ofNat_succ_sub"
+    },
+    {
+      "name": "Workflow.Rows.ofNat_toInt",
+      "module": "Cores.Workflow.Rows.Return",
+      "test": "TestLean_Rows_Return_Rows_ofNat_toInt"
+    },
+    {
+      "name": "Workflow.Rows.returnTarget_eq",
+      "module": "Cores.Workflow.Rows.Return",
+      "test": "TestLean_Rows_Return_Rows_returnTarget_eq"
+    },
+    {
+      "name": "Workflow.Rows.returnTarget_spec",
+      "module": "Cores.Workflow.Rows.Return",
+      "test": "TestLean_Rows_Return_Rows_returnTarget_spec"
+    },
+    {
+      "name": "Workflow.Rows.returnWork_eq",
+      "module": "Cores.Workflow.Rows.Return",
+      "test": "TestLean_Rows_Return_Rows_returnWork_eq"
+    },
+    {
+      "name": "Workflow.Rows.stepAt_place",
+      "module": "Cores.Workflow.Rows.Return",
+      "test": "TestLean_Rows_Return_Rows_stepAt_place"
+    },
+    {
+      "name": "Workflow.Rows.tailOf_spec",
+      "module": "Cores.Workflow.Rows.Return",
+      "test": "TestLean_Rows_Return_Rows_tailOf_spec"
+    },
+    {
+      "name": "Workflow.Rows.targetLoop",
+      "module": "Cores.Workflow.Rows.Return",
+      "test": "TestLean_Rows_Return_Rows_targetLoop"
+    },
+    {
+      "name": "Workflow.Rows.ReturnRule.count_ite_emit",
+      "module": "Cores.Workflow.Rows.ReturnRule",
+      "test": "TestLean_Rows_ReturnRule_count_ite_emit"
+    },
+    {
+      "name": "Workflow.Rows.ReturnRule.count_ite_emit_id",
+      "module": "Cores.Workflow.Rows.ReturnRule",
+      "test": "TestLean_Rows_ReturnRule_count_ite_emit_id"
+    },
+    {
+      "name": "Workflow.Rows.ReturnRule.count_ite_ge",
+      "module": "Cores.Workflow.Rows.ReturnRule",
+      "test": "TestLean_Rows_ReturnRule_count_ite_ge"
+    },
+    {
+      "name": "Workflow.Rows.ReturnRule.count_ite_ge_id",
+      "module": "Cores.Workflow.Rows.ReturnRule",
+      "test": "TestLean_Rows_ReturnRule_count_ite_ge_id"
+    },
+    {
+      "name": "Workflow.Rows.ReturnRule.holdsStart_told",
+      "module": "Cores.Workflow.Rows.ReturnRule",
+      "test": "TestLean_Rows_ReturnRule_holdsStart_told"
+    },
+    {
+      "name": "Workflow.Rows.ReturnRule.mem_emit_of_mem",
+      "module": "Cores.Workflow.Rows.ReturnRule",
+      "test": "TestLean_Rows_ReturnRule_mem_emit_of_mem"
+    },
+    {
+      "name": "Workflow.Rows.ReturnRule.mem_emit_self",
+      "module": "Cores.Workflow.Rows.ReturnRule",
+      "test": "TestLean_Rows_ReturnRule_mem_emit_self"
+    },
+    {
+      "name": "Workflow.Rows.ReturnRule.moot_not_told",
+      "module": "Cores.Workflow.Rows.ReturnRule",
+      "test": "TestLean_Rows_ReturnRule_moot_not_told"
+    },
+    {
+      "name": "Workflow.Rows.ReturnRule.return_rule",
+      "module": "Cores.Workflow.Rows.ReturnRule",
+      "test": "TestLean_Rows_ReturnRule_return_rule"
+    },
+    {
+      "name": "Workflow.Rows.ReturnRule.told_enter",
+      "module": "Cores.Workflow.Rows.ReturnRule",
+      "test": "TestLean_Rows_ReturnRule_told_enter"
+    },
+    {
+      "name": "Workflow.Rows.ReturnRule.told_enterReady",
+      "module": "Cores.Workflow.Rows.ReturnRule",
+      "test": "TestLean_Rows_ReturnRule_told_enterReady"
+    },
+    {
+      "name": "Workflow.Rows.ReturnRule.told_takeMerge",
+      "module": "Cores.Workflow.Rows.ReturnRule",
+      "test": "TestLean_Rows_ReturnRule_told_takeMerge"
+    },
+    {
+      "name": "Workflow.Rows.ReturnRule.told_waitAgent",
+      "module": "Cores.Workflow.Rows.ReturnRule",
+      "test": "TestLean_Rows_ReturnRule_told_waitAgent"
+    },
+    {
+      "name": "Workflow.Rows.ReturnRule.working_dest",
+      "module": "Cores.Workflow.Rows.ReturnRule",
+      "test": "TestLean_Rows_ReturnRule_working_dest"
+    },
+    {
+      "name": "Workflow.Rows.ReturnRule.enteredAs_put",
+      "module": "Cores.Workflow.Rows.ReturnWhole",
+      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_enteredAs_put"
+    },
+    {
+      "name": "Workflow.Rows.ReturnRule.mootOf_put",
+      "module": "Cores.Workflow.Rows.ReturnWhole",
+      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_mootOf_put"
+    },
+    {
+      "name": "Workflow.Rows.ReturnRule.opensAfter_append_right",
+      "module": "Cores.Workflow.Rows.ReturnWhole",
+      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_opensAfter_append_right"
+    },
+    {
+      "name": "Workflow.Rows.ReturnRule.opensPast_append",
+      "module": "Cores.Workflow.Rows.ReturnWhole",
+      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_opensPast_append"
+    },
+    {
+      "name": "Workflow.Rows.ReturnRule.opensPast_append_open",
+      "module": "Cores.Workflow.Rows.ReturnWhole",
+      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_opensPast_append_open"
+    },
+    {
+      "name": "Workflow.Rows.ReturnRule.opensPast_refl",
+      "module": "Cores.Workflow.Rows.ReturnWhole",
+      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_opensPast_refl"
+    },
+    {
+      "name": "Workflow.Rows.ReturnRule.opensSince_awaitChildren",
+      "module": "Cores.Workflow.Rows.ReturnWhole",
+      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_opensSince_awaitChildren"
+    },
+    {
+      "name": "Workflow.Rows.ReturnRule.opensSince_emit",
+      "module": "Cores.Workflow.Rows.ReturnWhole",
+      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_opensSince_emit"
+    },
+    {
+      "name": "Workflow.Rows.ReturnRule.opensSince_enter",
+      "module": "Cores.Workflow.Rows.ReturnWhole",
+      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_opensSince_enter"
+    },
+    {
+      "name": "Workflow.Rows.ReturnRule.opensSince_enterReady",
+      "module": "Cores.Workflow.Rows.ReturnWhole",
+      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_opensSince_enterReady"
+    },
+    {
+      "name": "Workflow.Rows.ReturnRule.opensSince_forget",
+      "module": "Cores.Workflow.Rows.ReturnWhole",
+      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_opensSince_forget"
+    },
+    {
+      "name": "Workflow.Rows.ReturnRule.opensSince_holdRetro",
+      "module": "Cores.Workflow.Rows.ReturnWhole",
+      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_opensSince_holdRetro"
+    },
+    {
+      "name": "Workflow.Rows.ReturnRule.opensSince_holdsStart",
+      "module": "Cores.Workflow.Rows.ReturnWhole",
+      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_opensSince_holdsStart"
+    },
+    {
+      "name": "Workflow.Rows.ReturnRule.opensSince_ite",
+      "module": "Cores.Workflow.Rows.ReturnWhole",
+      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_opensSince_ite"
+    },
+    {
+      "name": "Workflow.Rows.ReturnRule.opensSince_mootAgentTask",
+      "module": "Cores.Workflow.Rows.ReturnWhole",
+      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_opensSince_mootAgentTask"
+    },
+    {
+      "name": "Workflow.Rows.ReturnRule.opensSince_mootOwed",
+      "module": "Cores.Workflow.Rows.ReturnWhole",
+      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_opensSince_mootOwed"
+    },
+    {
+      "name": "Workflow.Rows.ReturnRule.opensSince_owe",
+      "module": "Cores.Workflow.Rows.ReturnWhole",
+      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_opensSince_owe"
+    },
+    {
+      "name": "Workflow.Rows.ReturnRule.opensSince_remember",
+      "module": "Cores.Workflow.Rows.ReturnWhole",
+      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_opensSince_remember"
+    },
+    {
+      "name": "Workflow.Rows.ReturnRule.opensSince_rememberHeld",
+      "module": "Cores.Workflow.Rows.ReturnWhole",
+      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_opensSince_rememberHeld"
+    },
+    {
+      "name": "Workflow.Rows.ReturnRule.opensSince_takeMerge",
+      "module": "Cores.Workflow.Rows.ReturnWhole",
+      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_opensSince_takeMerge"
+    },
+    {
+      "name": "Workflow.Rows.ReturnRule.opensSince_tellEnded",
+      "module": "Cores.Workflow.Rows.ReturnWhole",
+      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_opensSince_tellEnded"
+    },
+    {
+      "name": "Workflow.Rows.ReturnRule.opensSince_waitAgent",
+      "module": "Cores.Workflow.Rows.ReturnWhole",
+      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_opensSince_waitAgent"
+    },
+    {
+      "name": "Workflow.Rows.ReturnRule.returnExactR3_r2",
+      "module": "Cores.Workflow.Rows.ReturnWhole",
+      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_returnExactR3_r2"
+    },
+    {
+      "name": "Workflow.Rows.ReturnRule.returnExact_r2",
+      "module": "Cores.Workflow.Rows.ReturnWhole",
+      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_returnExact_r2"
+    },
+    {
+      "name": "Workflow.Rows.ReturnRule.returnExact_r3",
+      "module": "Cores.Workflow.Rows.ReturnWhole",
+      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_returnExact_r3"
+    },
+    {
+      "name": "Workflow.Rows.ReturnRule.return_exact",
+      "module": "Cores.Workflow.Rows.ReturnWhole",
+      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_return_exact"
+    },
+    {
+      "name": "Workflow.Rows.ReturnRule.return_whole",
+      "module": "Cores.Workflow.Rows.ReturnWhole",
+      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_return_whole"
+    },
+    {
+      "name": "Workflow.Rows.ReturnRule.entered_exact",
+      "module": "Cores.Workflow.Rows.ReturnWhole",
+      "test": "TestLean_Rows_ReturnWhole_Rows_ReturnRule_entered_exact"
+    },
+    {
+      "name": "Workflow.Rows.beq_of_one",
+      "module": "Cores.Workflow.Rows.StartsExact",
+      "test": "TestLean_Rows_StartsExact_Rows_beq_of_one"
+    },
+    {
+      "name": "Workflow.Rows.claimOf_working",
+      "module": "Cores.Workflow.Rows.StartsExact",
+      "test": "TestLean_Rows_StartsExact_Rows_claimOf_working"
+    },
+    {
+      "name": "Workflow.Rows.countP_set_same",
+      "module": "Cores.Workflow.Rows.StartsExact",
+      "test": "TestLean_Rows_StartsExact_Rows_countP_set_same"
+    },
+    {
+      "name": "Workflow.Rows.count_ite_emit'",
+      "module": "Cores.Workflow.Rows.StartsExact",
+      "test": "TestLean_Rows_StartsExact_Rows_count_ite_emit_prime"
+    },
+    {
+      "name": "Workflow.Rows.count_ite_emit_id'",
+      "module": "Cores.Workflow.Rows.StartsExact",
+      "test": "TestLean_Rows_StartsExact_Rows_count_ite_emit_id_prime"
+    },
+    {
+      "name": "Workflow.Rows.forget_runs",
+      "module": "Cores.Workflow.Rows.StartsExact",
+      "test": "TestLean_Rows_StartsExact_Rows_forget_runs"
+    },
+    {
+      "name": "Workflow.Rows.holdsStart_le",
+      "module": "Cores.Workflow.Rows.StartsExact",
+      "test": "TestLean_Rows_StartsExact_Rows_holdsStart_le"
+    },
+    {
+      "name": "Workflow.Rows.holdsStart_runs",
+      "module": "Cores.Workflow.Rows.StartsExact",
+      "test": "TestLean_Rows_StartsExact_Rows_holdsStart_runs"
+    },
+    {
+      "name": "Workflow.Rows.mootAgentTask_runs",
+      "module": "Cores.Workflow.Rows.StartsExact",
+      "test": "TestLean_Rows_StartsExact_Rows_mootAgentTask_runs"
+    },
+    {
+      "name": "Workflow.Rows.mootOwed_runs",
+      "module": "Cores.Workflow.Rows.StartsExact",
+      "test": "TestLean_Rows_StartsExact_Rows_mootOwed_runs"
+    },
+    {
+      "name": "Workflow.Rows.moot_not_wrong",
+      "module": "Cores.Workflow.Rows.StartsExact",
+      "test": "TestLean_Rows_StartsExact_Rows_moot_not_wrong"
+    },
+    {
+      "name": "Workflow.Rows.opensAfter_append",
+      "module": "Cores.Workflow.Rows.StartsExact",
+      "test": "TestLean_Rows_StartsExact_Rows_opensAfter_append"
+    },
+    {
+      "name": "Workflow.Rows.opensAfter_append_open",
+      "module": "Cores.Workflow.Rows.StartsExact",
+      "test": "TestLean_Rows_StartsExact_Rows_opensAfter_append_open"
+    },
+    {
+      "name": "Workflow.Rows.opensAfter_awaitChildren",
+      "module": "Cores.Workflow.Rows.StartsExact",
+      "test": "TestLean_Rows_StartsExact_Rows_opensAfter_awaitChildren"
+    },
+    {
+      "name": "Workflow.Rows.opensAfter_emit",
+      "module": "Cores.Workflow.Rows.StartsExact",
+      "test": "TestLean_Rows_StartsExact_Rows_opensAfter_emit"
+    },
+    {
+      "name": "Workflow.Rows.opensAfter_enter",
+      "module": "Cores.Workflow.Rows.StartsExact",
+      "test": "TestLean_Rows_StartsExact_Rows_opensAfter_enter"
+    },
+    {
+      "name": "Workflow.Rows.opensAfter_enterReady",
+      "module": "Cores.Workflow.Rows.StartsExact",
+      "test": "TestLean_Rows_StartsExact_Rows_opensAfter_enterReady"
+    },
+    {
+      "name": "Workflow.Rows.opensAfter_forget",
+      "module": "Cores.Workflow.Rows.StartsExact",
+      "test": "TestLean_Rows_StartsExact_Rows_opensAfter_forget"
+    },
+    {
+      "name": "Workflow.Rows.opensAfter_holdRetro",
+      "module": "Cores.Workflow.Rows.StartsExact",
+      "test": "TestLean_Rows_StartsExact_Rows_opensAfter_holdRetro"
+    },
+    {
+      "name": "Workflow.Rows.opensAfter_holdsStart",
+      "module": "Cores.Workflow.Rows.StartsExact",
+      "test": "TestLean_Rows_StartsExact_Rows_opensAfter_holdsStart"
+    },
+    {
+      "name": "Workflow.Rows.opensAfter_ite",
+      "module": "Cores.Workflow.Rows.StartsExact",
+      "test": "TestLean_Rows_StartsExact_Rows_opensAfter_ite"
+    },
+    {
+      "name": "Workflow.Rows.opensAfter_mootAgentTask",
+      "module": "Cores.Workflow.Rows.StartsExact",
+      "test": "TestLean_Rows_StartsExact_Rows_opensAfter_mootAgentTask"
+    },
+    {
+      "name": "Workflow.Rows.opensAfter_mootOwed",
+      "module": "Cores.Workflow.Rows.StartsExact",
+      "test": "TestLean_Rows_StartsExact_Rows_opensAfter_mootOwed"
+    },
+    {
+      "name": "Workflow.Rows.opensAfter_owe",
+      "module": "Cores.Workflow.Rows.StartsExact",
+      "test": "TestLean_Rows_StartsExact_Rows_opensAfter_owe"
+    },
+    {
+      "name": "Workflow.Rows.opensAfter_oweFailedFrom",
+      "module": "Cores.Workflow.Rows.StartsExact",
+      "test": "TestLean_Rows_StartsExact_Rows_opensAfter_oweFailedFrom"
+    },
+    {
+      "name": "Workflow.Rows.opensAfter_remember",
+      "module": "Cores.Workflow.Rows.StartsExact",
+      "test": "TestLean_Rows_StartsExact_Rows_opensAfter_remember"
+    },
+    {
+      "name": "Workflow.Rows.opensAfter_rememberHeld",
+      "module": "Cores.Workflow.Rows.StartsExact",
+      "test": "TestLean_Rows_StartsExact_Rows_opensAfter_rememberHeld"
+    },
+    {
+      "name": "Workflow.Rows.opensAfter_set",
+      "module": "Cores.Workflow.Rows.StartsExact",
+      "test": "TestLean_Rows_StartsExact_Rows_opensAfter_set"
+    },
+    {
+      "name": "Workflow.Rows.opensAfter_takeMerge",
+      "module": "Cores.Workflow.Rows.StartsExact",
+      "test": "TestLean_Rows_StartsExact_Rows_opensAfter_takeMerge"
+    },
+    {
+      "name": "Workflow.Rows.opensAfter_tellEnded",
+      "module": "Cores.Workflow.Rows.StartsExact",
+      "test": "TestLean_Rows_StartsExact_Rows_opensAfter_tellEnded"
+    },
+    {
+      "name": "Workflow.Rows.opensAfter_waitAgent",
+      "module": "Cores.Workflow.Rows.StartsExact",
+      "test": "TestLean_Rows_StartsExact_Rows_opensAfter_waitAgent"
+    },
+    {
+      "name": "Workflow.Rows.start_of_enter",
+      "module": "Cores.Workflow.Rows.StartsExact",
+      "test": "TestLean_Rows_StartsExact_Rows_start_of_enter"
+    },
+    {
+      "name": "Workflow.Rows.starts_awaitChildren_le",
+      "module": "Cores.Workflow.Rows.StartsExact",
+      "test": "TestLean_Rows_StartsExact_Rows_starts_awaitChildren_le"
+    },
+    {
+      "name": "Workflow.Rows.starts_enterReady_le",
+      "module": "Cores.Workflow.Rows.StartsExact",
+      "test": "TestLean_Rows_StartsExact_Rows_starts_enterReady_le"
+    },
+    {
+      "name": "Workflow.Rows.starts_enter_exact",
+      "module": "Cores.Workflow.Rows.StartsExact",
+      "test": "TestLean_Rows_StartsExact_Rows_starts_enter_exact"
+    },
+    {
+      "name": "Workflow.Rows.starts_enter_le",
+      "module": "Cores.Workflow.Rows.StartsExact",
+      "test": "TestLean_Rows_StartsExact_Rows_starts_enter_le"
+    },
+    {
+      "name": "Workflow.Rows.starts_takeMerge_le",
+      "module": "Cores.Workflow.Rows.StartsExact",
+      "test": "TestLean_Rows_StartsExact_Rows_starts_takeMerge_le"
+    },
+    {
+      "name": "Workflow.Rows.starts_waitAgent_le",
+      "module": "Cores.Workflow.Rows.StartsExact",
+      "test": "TestLean_Rows_StartsExact_Rows_starts_waitAgent_le"
+    },
+    {
+      "name": "Workflow.Rows.wrong_awaitChildren",
+      "module": "Cores.Workflow.Rows.StartsExact",
+      "test": "TestLean_Rows_StartsExact_Rows_wrong_awaitChildren"
+    },
+    {
+      "name": "Workflow.Rows.wrong_enter",
+      "module": "Cores.Workflow.Rows.StartsExact",
+      "test": "TestLean_Rows_StartsExact_Rows_wrong_enter"
+    },
+    {
+      "name": "Workflow.Rows.wrong_enterReady",
+      "module": "Cores.Workflow.Rows.StartsExact",
+      "test": "TestLean_Rows_StartsExact_Rows_wrong_enterReady"
+    },
+    {
+      "name": "Workflow.Rows.wrong_holdsStart",
+      "module": "Cores.Workflow.Rows.StartsExact",
+      "test": "TestLean_Rows_StartsExact_Rows_wrong_holdsStart"
+    },
+    {
+      "name": "Workflow.Rows.wrong_owe",
+      "module": "Cores.Workflow.Rows.StartsExact",
+      "test": "TestLean_Rows_StartsExact_Rows_wrong_owe"
+    },
+    {
+      "name": "Workflow.Rows.wrong_takeMerge",
+      "module": "Cores.Workflow.Rows.StartsExact",
+      "test": "TestLean_Rows_StartsExact_Rows_wrong_takeMerge"
+    },
+    {
+      "name": "Workflow.Rows.wrong_waitAgent",
+      "module": "Cores.Workflow.Rows.StartsExact",
+      "test": "TestLean_Rows_StartsExact_Rows_wrong_waitAgent"
+    },
+    {
+      "name": "Workflow.Faults.ReviewReturnExactRefused.childrenInstead_meets_r3",
+      "module": "Cores.Workflow.Faults.ReviewReturnExactRefused",
+      "test": "TestLean_Faults_ReviewReturnExactRefused_childrenInstead_meets_r3"
+    },
+    {
+      "name": "Workflow.Faults.ReviewReturnExactRefused.copy_heads",
+      "module": "Cores.Workflow.Faults.ReviewReturnExactRefused",
+      "test": "TestLean_Faults_ReviewReturnExactRefused_copy_heads"
+    },
+    {
+      "name": "Workflow.Faults.ReviewReturnExactRefused.heldOwe_of_ne",
+      "module": "Cores.Workflow.Faults.ReviewReturnExactRefused",
+      "test": "TestLean_Faults_ReviewReturnExactRefused_heldOwe_of_ne"
+    },
+    {
+      "name": "Workflow.Faults.ReviewReturnExactRefused.isStart_held",
+      "module": "Cores.Workflow.Faults.ReviewReturnExactRefused",
+      "test": "TestLean_Faults_ReviewReturnExactRefused_isStart_held"
+    },
+    {
+      "name": "Workflow.Faults.ReviewReturnExactRefused.meets_r3_of",
+      "module": "Cores.Workflow.Faults.ReviewReturnExactRefused",
+      "test": "TestLean_Faults_ReviewReturnExactRefused_meets_r3_of"
+    },
+    {
+      "name": "Workflow.Faults.ReviewReturnExactRefused.opensRight_cons",
+      "module": "Cores.Workflow.Faults.ReviewReturnExactRefused",
+      "test": "TestLean_Faults_ReviewReturnExactRefused_opensRight_cons"
+    },
+    {
+      "name": "Workflow.Faults.ReviewReturnExactRefused.opensRight_prepend",
+      "module": "Cores.Workflow.Faults.ReviewReturnExactRefused",
+      "test": "TestLean_Faults_ReviewReturnExactRefused_opensRight_prepend"
+    },
+    {
+      "name": "Workflow.Faults.ReviewReturnExactRefused.ready_head",
+      "module": "Cores.Workflow.Faults.ReviewReturnExactRefused",
+      "test": "TestLean_Faults_ReviewReturnExactRefused_ready_head"
+    },
+    {
+      "name": "Workflow.Faults.ReviewReturnExactRefused.strayMoot_meets_r3",
+      "module": "Cores.Workflow.Faults.ReviewReturnExactRefused",
+      "test": "TestLean_Faults_ReviewReturnExactRefused_strayMoot_meets_r3"
+    },
+    {
+      "name": "Workflow.Faults.ReviewReturnExactRefused.strayMoots_kind",
+      "module": "Cores.Workflow.Faults.ReviewReturnExactRefused",
+      "test": "TestLean_Faults_ReviewReturnExactRefused_strayMoots_kind"
+    },
+    {
+      "name": "Workflow.Faults.ReviewReturnExactRefused.wrong_held",
+      "module": "Cores.Workflow.Faults.ReviewReturnExactRefused",
+      "test": "TestLean_Faults_ReviewReturnExactRefused_wrong_held"
+    },
+    {
+      "name": "Workflow.Faults.ReviewReturnRefused2.getElem?_getD",
+      "module": "Cores.Workflow.Faults.ReviewReturnRefused2",
+      "test": "TestLean_Faults_ReviewReturnRefused2_getElem_q_getD"
+    },
+    {
+      "name": "Workflow.Faults.ReviewReturnSol.duplicate_last",
+      "module": "Cores.Workflow.Faults.ReviewReturnSol",
+      "test": "TestLean_Faults_ReviewReturnSol_duplicate_last"
+    },
+    {
+      "name": "Workflow.Faults.ReviewReturnSol.duplicate_starts_satisfy_return_rule",
+      "module": "Cores.Workflow.Faults.ReviewReturnSol",
+      "test": "TestLean_Faults_ReviewReturnSol_duplicate_starts_satisfy_return_rule"
+    },
+    {
+      "name": "Workflow.Faults.ReviewReturnSol.two_return_starts",
+      "module": "Cores.Workflow.Faults.ReviewReturnSol",
+      "test": "TestLean_Faults_ReviewReturnSol_two_return_starts"
+    },
+    {
+      "name": "Workflow.Faults.ReviewReturnSol.wrong_ends",
+      "module": "Cores.Workflow.Faults.ReviewReturnSol",
+      "test": "TestLean_Faults_ReviewReturnSol_wrong_ends"
+    },
+    {
+      "name": "Workflow.Faults.ReviewReturnSol.wrong_starts_satisfy_return_rule",
+      "module": "Cores.Workflow.Faults.ReviewReturnSol",
+      "test": "TestLean_Faults_ReviewReturnSol_wrong_starts_satisfy_return_rule"
+    },
+    {
+      "name": "Workflow.Faults.ReviewReturnSol.wrong_count",
+      "module": "Cores.Workflow.Faults.ReviewReturnSol",
+      "test": "TestLean_Faults_ReviewReturnSol_wrong_count"
+    },
+    {
+      "name": "Workflow.Faults.ReviewReturnSol.wrong_start_payloads",
+      "module": "Cores.Workflow.Faults.ReviewReturnSol",
+      "test": "TestLean_Faults_ReviewReturnSol_wrong_start_payloads"
+    },
+    {
+      "name": "Workflow.Faults.ReviewReturnSol.duplicate_count",
+      "module": "Cores.Workflow.Faults.ReviewReturnSol",
+      "test": "TestLean_Faults_ReviewReturnSol_duplicate_count"
+    },
+    {
+      "name": "Workflow.Faults.ReviewReturnSol.duplicate_keeps",
+      "module": "Cores.Workflow.Faults.ReviewReturnSol",
+      "test": "TestLean_Faults_ReviewReturnSol_duplicate_keeps"
+    },
+    {
+      "name": "Workflow.Faults.ReviewReturnWholeSol.corrupt_open_payload_present",
+      "module": "Cores.Workflow.Faults.ReviewReturnWholeSol",
+      "test": "TestLean_Faults_ReviewReturnWholeSol_corrupt_open_payload_present"
+    },
+    {
+      "name": "Workflow.Faults.ReviewReturnWholeSol.poison_ends",
+      "module": "Cores.Workflow.Faults.ReviewReturnWholeSol",
+      "test": "TestLean_Faults_ReviewReturnWholeSol_poison_ends"
+    },
+    {
+      "name": "Workflow.Faults.ReviewReturnWholeSol.poison_episode",
+      "module": "Cores.Workflow.Faults.ReviewReturnWholeSol",
+      "test": "TestLean_Faults_ReviewReturnWholeSol_poison_episode"
+    },
+    {
+      "name": "Workflow.Faults.ReviewReturnWholeSol.poison_opens",
+      "module": "Cores.Workflow.Faults.ReviewReturnWholeSol",
+      "test": "TestLean_Faults_ReviewReturnWholeSol_poison_opens"
+    },
+    {
+      "name": "Workflow.Faults.ReviewReturnWholeSol.poison_wrong_count",
+      "module": "Cores.Workflow.Faults.ReviewReturnWholeSol",
+      "test": "TestLean_Faults_ReviewReturnWholeSol_poison_wrong_count"
+    },
+    {
+      "name": "Workflow.Faults.ReviewReturnWholeSol.poisoned_return_exact",
+      "module": "Cores.Workflow.Faults.ReviewReturnWholeSol",
+      "test": "TestLean_Faults_ReviewReturnWholeSol_poisoned_return_exact"
+    },
+    {
+      "name": "Workflow.Faults.ReviewReturnWholeSol.poisoned_return_rule",
+      "module": "Cores.Workflow.Faults.ReviewReturnWholeSol",
+      "test": "TestLean_Faults_ReviewReturnWholeSol_poisoned_return_rule"
+    },
+    {
+      "name": "Workflow.Faults.ReviewReturnWholeSol.poisoned_satisfies_whole",
+      "module": "Cores.Workflow.Faults.ReviewReturnWholeSol",
+      "test": "TestLean_Faults_ReviewReturnWholeSol_poisoned_satisfies_whole"
+    },
+    {
+      "name": "Workflow.Faults.ReviewReturnWholeSol.poison_count",
+      "module": "Cores.Workflow.Faults.ReviewReturnWholeSol",
+      "test": "TestLean_Faults_ReviewReturnWholeSol_poison_count"
+    },
+    {
+      "name": "Workflow.Faults.AttestingApprovalRefused.adjacent",
+      "module": "Cores.Workflow.Faults.AttestingApprovalRefused",
+      "test": "TestLean_Faults_AttestingApprovalRefused_adjacent"
+    },
+    {
+      "name": "Workflow.Faults.AttestingApprovalRefused.adjacent_reject",
+      "module": "Cores.Workflow.Faults.AttestingApprovalRefused",
+      "test": "TestLean_Faults_AttestingApprovalRefused_adjacent_reject"
+    },
+    {
+      "name": "Workflow.Faults.AttestingApprovalRefused.refutes",
+      "module": "Cores.Workflow.Faults.AttestingApprovalRefused",
+      "test": "TestLean_Faults_AttestingApprovalRefused_refutes"
+    },
+    {
+      "name": "Workflow.Faults.AttestingApprovalRefused.refutes_reject",
+      "module": "Cores.Workflow.Faults.AttestingApprovalRefused",
+      "test": "TestLean_Faults_AttestingApprovalRefused_refutes_reject"
+    },
+    {
+      "name": "Workflow.Faults.AttestingFail.cases",
+      "module": "Cores.Workflow.Faults.AttestingFail",
+      "test": "TestLean_Faults_AttestingFail_cases"
+    },
+    {
+      "name": "Workflow.Faults.AttestingFail.empty_case",
+      "module": "Cores.Workflow.Faults.AttestingFail",
+      "test": "TestLean_Faults_AttestingFail_empty_case"
+    },
+    {
+      "name": "Workflow.Faults.AttestingFail.refutes_empty",
+      "module": "Cores.Workflow.Faults.AttestingFail",
+      "test": "TestLean_Faults_AttestingFail_refutes_empty"
+    },
+    {
+      "name": "Workflow.Faults.AttestingFail.refutes_inputs",
+      "module": "Cores.Workflow.Faults.AttestingFail",
+      "test": "TestLean_Faults_AttestingFail_refutes_inputs"
+    },
+    {
+      "name": "Workflow.Faults.AttestingFail.refutes_normal",
+      "module": "Cores.Workflow.Faults.AttestingFail",
+      "test": "TestLean_Faults_AttestingFail_refutes_normal"
+    },
+    {
+      "name": "Workflow.Faults.AttestingMoves.cases",
+      "module": "Cores.Workflow.Faults.AttestingMoves",
+      "test": "TestLean_Faults_AttestingMoves_cases"
+    },
+    {
+      "name": "Workflow.Faults.AttestingMoves.refutes_defer",
+      "module": "Cores.Workflow.Faults.AttestingMoves",
+      "test": "TestLean_Faults_AttestingMoves_refutes_defer"
+    },
+    {
+      "name": "Workflow.Faults.AttestingMoves.refutes_still",
+      "module": "Cores.Workflow.Faults.AttestingMoves",
+      "test": "TestLean_Faults_AttestingMoves_refutes_still"
+    },
+    {
+      "name": "Workflow.Faults.AttestingMoves.refutes_stuck",
+      "module": "Cores.Workflow.Faults.AttestingMoves",
+      "test": "TestLean_Faults_AttestingMoves_refutes_stuck"
+    },
+    {
+      "name": "Workflow.Faults.AttestingPassThrough.drops_a_pass_let_through",
+      "module": "Cores.Workflow.Faults.AttestingPassThrough",
+      "test": "TestLean_Faults_AttestingPassThrough_drops_a_pass_let_through"
+    },
+    {
+      "name": "Workflow.Faults.AttestingPassThrough.refutes",
+      "module": "Cores.Workflow.Faults.AttestingPassThrough",
+      "test": "TestLean_Faults_AttestingPassThrough_refutes"
+    },
+    {
+      "name": "Workflow.Faults.AttestingPass.drops_a_valid_pass",
+      "module": "Cores.Workflow.Faults.AttestingPass",
+      "test": "TestLean_Faults_AttestingPass_drops_a_valid_pass"
+    },
+    {
+      "name": "Workflow.Faults.AttestingPass.refutes",
+      "module": "Cores.Workflow.Faults.AttestingPass",
+      "test": "TestLean_Faults_AttestingPass_refutes"
+    },
+    {
+      "name": "Workflow.Faults.AttestingReviewGate.adjacent",
+      "module": "Cores.Workflow.Faults.AttestingReviewGate",
+      "test": "TestLean_Faults_AttestingReviewGate_adjacent"
+    },
+    {
+      "name": "Workflow.Faults.AttestingReviewGate.refutes",
+      "module": "Cores.Workflow.Faults.AttestingReviewGate",
+      "test": "TestLean_Faults_AttestingReviewGate_refutes"
+    },
+    {
+      "name": "Workflow.Faults.AttestingSilent.refutes_held",
+      "module": "Cores.Workflow.Faults.AttestingSilent",
+      "test": "TestLean_Faults_AttestingSilent_refutes_held"
+    },
+    {
+      "name": "Workflow.Faults.AttestingSilent.refutes_merger",
+      "module": "Cores.Workflow.Faults.AttestingSilent",
+      "test": "TestLean_Faults_AttestingSilent_refutes_merger"
+    },
+    {
+      "name": "Workflow.Faults.AttestingSilent.silences",
+      "module": "Cores.Workflow.Faults.AttestingSilent",
+      "test": "TestLean_Faults_AttestingSilent_silences"
+    },
+    {
+      "name": "Workflow.Faults.RefusalReceipt.refusal_changes_a_later_report",
+      "module": "Cores.Workflow.Faults.RefusalReceipt",
+      "test": "TestLean_Faults_RefusalReceipt_refusal_changes_a_later_report"
+    },
+    {
+      "name": "Workflow.Faults.RefusalReceipt.refutes",
+      "module": "Cores.Workflow.Faults.RefusalReceipt",
+      "test": "TestLean_Faults_RefusalReceipt_refutes"
+    },
+    {
+      "name": "Workflow.Faults.ResetAllocator.refutes",
+      "module": "Cores.Workflow.Faults.ResetAllocator",
+      "test": "TestLean_Faults_ResetAllocator_refutes"
+    },
+    {
+      "name": "Workflow.Faults.ResetAllocator.reset_allocator_reuses_an_effect_id",
+      "module": "Cores.Workflow.Faults.ResetAllocator",
+      "test": "TestLean_Faults_ResetAllocator_reset_allocator_reuses_an_effect_id"
     }
   ],
   "faults": [
@@ -2987,16 +5378,6 @@
       "valid_test": "TestLean_Faults_LateReviewAnyTask_control"
     },
     {
-      "id": "fail-returns-defect-stays",
-      "kind": "lean",
-      "module": "Cores.Workflow.Faults.FailReturns",
-      "refutes": "Workflow.valid_report_advances_rule",
-      "witness": "Workflow.Faults.FailReturns.defect_stays_refuted",
-      "test": "TestLean_Faults_FailReturns_defect_stays_refuted",
-      "valid": "Workflow.Faults.FailReturns.defect_facts",
-      "valid_test": "TestLean_Faults_FailReturns_defect_facts"
-    },
-    {
       "id": "fail-returns-returns-here",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.FailReturns",
@@ -3005,16 +5386,6 @@
       "test": "TestLean_Faults_FailReturns_returns_here_refuted",
       "valid": "Workflow.Faults.FailReturns.return_facts",
       "valid_test": "TestLean_Faults_FailReturns_return_facts"
-    },
-    {
-      "id": "fail-returns-uncounted",
-      "kind": "lean",
-      "module": "Cores.Workflow.Faults.FailReturns",
-      "refutes": "Workflow.valid_report_advances_rule",
-      "witness": "Workflow.Faults.FailReturns.uncounted_refuted",
-      "test": "TestLean_Faults_FailReturns_uncounted_refuted",
-      "valid": "Workflow.Faults.FailReturns.self_facts",
-      "valid_test": "TestLean_Faults_FailReturns_self_facts"
     },
     {
       "id": "acc-pull-request-silent",
@@ -3127,6 +5498,36 @@
       "valid_test": "TestLean_Acc_StartOutputCorrupted_corruptAux_is_wrong"
     },
     {
+      "id": "acc-other-event-settle",
+      "kind": "lean",
+      "module": "Cores.Acceptance.Workflow.OtherEventOfKind",
+      "refutes": "Workflow.settle_passes_step",
+      "witness": "AccWf.OtherEventOfKind.AtSettle.refutes",
+      "test": "TestLean_Acc_OtherEventOfKind_AtSettle_refutes",
+      "valid": "AccWf.OtherEventOfKind.AtSettle.old_holds",
+      "valid_test": "TestLean_Acc_OtherEventOfKind_AtSettle_old_holds"
+    },
+    {
+      "id": "acc-other-event-settle-start",
+      "kind": "lean",
+      "module": "Cores.Acceptance.Workflow.OtherEventOfKind",
+      "refutes": "Workflow.settle_start_runs_end_step",
+      "witness": "AccWf.OtherEventOfKind.AtSettleStart.refutes",
+      "test": "TestLean_Acc_OtherEventOfKind_AtSettleStart_refutes",
+      "valid": "AccWf.OtherEventOfKind.AtSettleStart.old_holds",
+      "valid_test": "TestLean_Acc_OtherEventOfKind_AtSettleStart_old_holds"
+    },
+    {
+      "id": "acc-other-event-report",
+      "kind": "lean",
+      "module": "Cores.Acceptance.Workflow.OtherEventOfKind",
+      "refutes": "Workflow.valid_report_advances_rule",
+      "witness": "AccWf.OtherEventOfKind.AtReport.refutes_rule",
+      "test": "TestLean_Acc_OtherEventOfKind_AtReport_refutes_rule",
+      "valid": "AccWf.OtherEventOfKind.AtReport.old_holds_rule",
+      "valid_test": "TestLean_Acc_OtherEventOfKind_AtReport_old_holds_rule"
+    },
+    {
       "id": "gate-read-after-others",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.GateReadAfterOthers",
@@ -3135,6 +5536,56 @@
       "test": "TestLean_Faults_GateReadAfterOthers_refutes",
       "valid": "Workflow.Faults.GateReadAfterOthers.control",
       "valid_test": "TestLean_Faults_GateReadAfterOthers_control"
+    },
+    {
+      "id": "mr-review-return-stray-moot",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ReviewReturnExactRefused",
+      "refutes": "Workflow.Rows.ReturnRule.return_whole",
+      "witness": "Workflow.Faults.ReviewReturnExactRefused.strayMoot_refused",
+      "test": "TestLean_Faults_ReviewReturnExactRefused_strayMoot_refused",
+      "valid": "Workflow.Faults.ReviewReturnExactRefused.strayMoot_meets_r3",
+      "valid_test": "TestLean_Faults_ReviewReturnExactRefused_strayMoot_meets_r3"
+    },
+    {
+      "id": "mr-review-return-children-instead",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ReviewReturnExactRefused",
+      "refutes": "Workflow.Rows.ReturnRule.return_whole",
+      "witness": "Workflow.Faults.ReviewReturnExactRefused.childrenInstead_refused",
+      "test": "TestLean_Faults_ReviewReturnExactRefused_childrenInstead_refused",
+      "valid": "Workflow.Faults.ReviewReturnExactRefused.childrenInstead_meets_r3",
+      "valid_test": "TestLean_Faults_ReviewReturnExactRefused_childrenInstead_meets_r3"
+    },
+    {
+      "id": "mr-review-return-wrong-starts",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ReviewReturnRefused",
+      "refutes": "Workflow.Rows.ReturnRule.return_whole",
+      "witness": "Workflow.Faults.ReviewReturnRefused.wrong_starts_refused",
+      "test": "TestLean_Faults_ReviewReturnRefused_wrong_starts_refused",
+      "valid": "Workflow.Faults.ReviewReturnSol.wrong_starts_satisfy_return_rule",
+      "valid_test": "TestLean_Faults_ReviewReturnSol_wrong_starts_satisfy_return_rule"
+    },
+    {
+      "id": "mr-review-return-duplicate-starts",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ReviewReturnRefused",
+      "refutes": "Workflow.Rows.ReturnRule.return_whole",
+      "witness": "Workflow.Faults.ReviewReturnRefused.duplicate_starts_refused",
+      "test": "TestLean_Faults_ReviewReturnRefused_duplicate_starts_refused",
+      "valid": "Workflow.Faults.ReviewReturnSol.duplicate_starts_satisfy_return_rule",
+      "valid_test": "TestLean_Faults_ReviewReturnSol_duplicate_starts_satisfy_return_rule"
+    },
+    {
+      "id": "mr-review-return-poisoned",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ReviewReturnRefused2",
+      "refutes": "Workflow.Rows.ReturnRule.return_whole",
+      "witness": "Workflow.Faults.ReviewReturnRefused2.poisoned_refused",
+      "test": "TestLean_Faults_ReviewReturnRefused2_poisoned_refused",
+      "valid": "Workflow.Faults.ReviewReturnWholeSol.poisoned_satisfies_whole",
+      "valid_test": "TestLean_Faults_ReviewReturnWholeSol_poisoned_satisfies_whole"
     }
   ]
 }

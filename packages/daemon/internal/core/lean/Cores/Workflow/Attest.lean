@@ -662,6 +662,12 @@ def waitAttestation (st : Stepping) (ti : Nat) : Stepping :=
     { st with s.tasks := putTask st.s.tasks ti { t with wait := WaitAttestation } }
   else st
 
+/-- Go's `allDone`: `ids` names at least one task, and every task of `ids` is one the state holds and
+is done. A failure of such inputs alone can send nothing back (`returnAttested`, whose copy is in
+`Step.lean`). -/
+def allDone (tasks : List Task) (ids : List String) : Bool :=
+  ids.all (fun id => (taskOf tasks id).2 && isDone (taskOf tasks id).1) && !ids.isEmpty
+
 /-- Go's `ownPull`: the pull request of `t`'s own branch, which a review round counted on `t` reads.
 It follows `returnAttested` in `attest.go`, whose copy is in `Step.lean`. -/
 def ownPull (t : Task) : PullRequest :=
@@ -715,8 +721,7 @@ def rejoinAttester (st : Stepping) (ti : Nat) : Stepping := Id.run do
     return st
   let «from» := standing t
   st := mootOwed st (fun o => o.task == t.id) Core.EntrySuperseded
-  let reruns := if place == t.«at» then t.reruns else 0
-  t := { t with «at» := place, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1, joinAttempt := t.joinAttempt + 1, reruns }
+  t := { t with «at» := place, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1, joinAttempt := t.joinAttempt + 1 }
   st := { st with s.tasks := putTask st.s.tasks ti t }
   st := (emit st { (default : Effect) with
     kind := EffectJoin

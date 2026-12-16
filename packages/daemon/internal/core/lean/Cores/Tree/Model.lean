@@ -38,7 +38,10 @@ not modelled.
 Assumptions (not theorems): the repair runs at every Dispatch start while the parent rule's
 setting is on, and that setting is switched on only after every project runs the new engine, so no
 old engine reads a state the repair or a reopen writes. The listed projects change only at a
-Dispatch start (`start`), which runs the repair.
+Dispatch start (`start`), which runs the repair. The projects the deployment runs (`runs`, the
+daemon's `projects` in `legion.yaml`, read once at boot) change only at a daemon start, where the
+engine builds its set again from rule 2 (`runnableSet`, `engine_from_scratch`); no event changes
+them (`runs_step`).
 -/
 
 namespace Tree
@@ -132,19 +135,20 @@ def touched (s : State) : Event → List Id
 def repairRows (s : State) : List Id :=
   (keys s).filter fun j => decide (RuleClosed s j ∧ HasOpenDesc s j)
 
-/-- Whether issue `a` stops what is at and below it: held, or without the label. -/
+/-- Whether issue `a` stops what is at and below it: held, or without the label in a project the
+deployment runs. -/
 def blocksB (s : State) (a : Id) : Bool :=
   match get s a with
-  | some x => x.status.held || !x.label
+  | some x => x.status.held || (s.runs.contains x.project && !x.label)
   | none => false
 
 def workingB (s : State) (d : Id) : Bool :=
   match get s d with
-  | some x => x.status.working
+  | some x => x.status.working && s.runs.contains x.project
   | none => false
 
-/-- The engine's check of rule 2 at `d`: `d` is in the workflow, and neither `d` nor any issue on
-the walk from `d` to its root is held or unlabelled. -/
+/-- The engine's check of rule 2 at `d`: `d` is in the workflow and of a project the deployment
+runs, and neither `d` nor any issue on the walk from `d` to its root stops it. -/
 def engineCheck (s : State) (d : Id) : Bool :=
   workingB s d && !blocksB s d && (up s (fuel s) d).all fun a => !blocksB s a
 
