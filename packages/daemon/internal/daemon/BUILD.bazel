@@ -701,9 +701,9 @@ deadline_test(
         "-test.v",
     ],
     data = _PLUGIN_PACK_DATA + [
-        ":all_files",
         ":commands_go_srcs",
         ":daemon_step_models_chain_test_inner",
+        ":test_files",
         "//:.bun-version",
         "//:bazel_pins",
         "//packages/claude-envoy:tree",
