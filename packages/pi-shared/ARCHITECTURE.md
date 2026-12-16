@@ -39,8 +39,14 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
 - Every tool schema field, the phase ops' included, is built with the host's Zod, `pi.zod` in Oh My Pi:
   Oh My Pi's converter reads internals only its own Zod produces, and one field from another Zod fails the whole extension load.
 
-- A person's message becomes the user's own turn only through `acceptUserTurn`, which every host runs.
-  Any session on the bus can publish a frame saying a person wrote it, so only Dispatch's accept makes a turn, with the body Dispatch stored.
+- A person's message becomes the user's own turn only through `src/accept-user-turn.ts`: `acceptUserTurn` for a frame, and `recoverReservations`, where its host asks for a handoff, for a reservation the session saved.
+  Any session on the bus can publish a frame saying a person wrote it, so only Dispatch's answer to an accept or a recovery makes a turn, with the body Dispatch stored.
+
+- In every host, each action on an attempt of a person's Send or Aside runs through that attempt's one owner, one action at a time (`actOnAttempt` in `src/accept-user-turn.ts`): a frame's accept, a recovery step, a settle, a reply or refusal posted on the attempt, and the host's handoff.
+  Under the owner an action reads the attempt's state and acts on that alone, so two paths never act on one attempt at once, and a path that finds the attempt settled by another leaves it alone.
+  An action never waits under the owner for something that needs the same attempt, such as the host's queue, a Stop or the person, since the two would then wait for each other for good.
+  A Stop records its withdrawal outside the owner, since that record only ever adds, and each path that would hand the Send over reads it under the owner; a BTW's reply, which answers an attempt nothing else acts on, and Oh My Pi's moved-Send reply, which must not hold up the returned copies of its frame, do not take the owner.
+  The owner is module state, and each host process bundles one copy, so it covers one process: after a restart, the saved state and Dispatch decide.
 
 - `src/role-skills.json` is the one role skill catalog, which also names the Legion skills pi-legion ships, and `src/role-skills.ts` holds the one model-invocation policy.
   Each community skill it names, one a role loads but its release keeps for a person's command, loses its `disable-model-invocation` line in that row's copy, since no person types in a role.
