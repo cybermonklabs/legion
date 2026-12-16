@@ -462,7 +462,8 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 			return
 		}
 		_, presented := ciphertoken.Presented(r)
-		if !(auth.brokers != nil && presented) && fromForwardingProxy(r.RemoteAddr, auth.trustedProxies) {
+		viaTrustedProxy := fromForwardingProxy(r.RemoteAddr, auth.trustedProxies)
+		if !(auth.brokers != nil && presented) && viaTrustedProxy {
 			auth.refuseProxiedWithoutBrokerToken(w, r, routeOf(r))
 			return
 		}
@@ -482,16 +483,20 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 			}
 		}
 		if auth.brokers != nil && presented {
-			// An edge listener, and any listener behind a load balancer that retries, gives a
-			// body-less request its proof back on a 503 (proofReleasingWriter), so the one retry
-			// Google's load balancer sends of it is not refused as a replay.
+			// An edge listener, and a listener reached through a trusted proxy, gives a body-less
+			// request its proof back on a 503 (proofReleasingWriter), so the one retry the load
+			// balancer in front of it sends of that request, with the same proof, is not refused as
+			// a replay. A peer reached directly sends no such retry.
 			var spend *proofSpend
-			if r.ContentLength == 0 && len(auth.edgeProjects) > 0 {
+			if r.ContentLength == 0 && (len(auth.edgeProjects) > 0 || viaTrustedProxy) {
 				spend = &proofSpend{}
 				r = r.WithContext(withProofSpend(r.Context(), spend))
 			}
 			caller, err := auth.brokers.verify(r)
 			if err != nil {
+				if reason := brokerTokenReason(err); viaTrustedProxy && brokerTokenRefused(reason) {
+					auth.recordProxyRefusal(r, routeOf(r), reason)
+				}
 				refuseBrokerToken(w, auth.logger, r, auth.brokers, err)
 				return
 			}
@@ -607,17 +612,27 @@ const proxiedNeedsBrokerToken = "a request through a trusted proxy (ENVOY_TRUSTE
 // is a load balancer that every machine on its network reaches, so a listener that serves its
 // direct callers with no credential, or on a token they share, would serve that whole network as
 // well; behind it the broker token, bound to one session's key, is the one credential that says
-// which session is calling. It counts the refusal in envoy_listener_proxy_refusals_total by route
-// and logs one line naming the forwarded caller and the class of what it presented, so a reading
-// of who still calls without a broker token names each caller this would refuse.
+// which session is calling. It records the refusal as recordProxyRefusal does, under the reason
+// no_broker_token.
 func (a listenerAPIAuth) refuseProxiedWithoutBrokerToken(w http.ResponseWriter, r *http.Request, path string) {
+	a.recordProxyRefusal(r, path, "no_broker_token")
+	writeJSONError(w, http.StatusUnauthorized, proxiedNeedsBrokerToken)
+}
+
+// recordProxyRefusal counts one request from a trusted proxy that the listener refused for want of
+// a verified broker token in envoy_listener_proxy_refusals_total by route, and logs one line naming
+// the forwarded caller, the class of what it presented and the reason, so a reading of who still
+// calls without a working broker token names each caller refused, whether it sent no token or one
+// that did not verify. A refusal for the listener's own failure (a broker that did not answer, a
+// rate limit) is not counted here: that caller's token may be good (brokerTokenRefused).
+func (a listenerAPIAuth) recordProxyRefusal(r *http.Request, path, reason string) {
 	a.proxyRefusals.Inc([2]string{"path", path})
 	a.logger.Warn("listener: request through a trusted proxy without a broker token",
 		slog.String("caller", callerPeer(r)),
 		slog.String("path", path),
 		slog.String("presented", presentedClass(r)),
+		slog.String("reason", reason),
 		slog.String("remote", r.RemoteAddr))
-	writeJSONError(w, http.StatusUnauthorized, proxiedNeedsBrokerToken)
 }
 
 // presentedClass names what a request's Authorization header holds, in a fixed vocabulary, for a
@@ -765,6 +780,17 @@ func brokerTokenReason(err error) string {
 	// The residue is this listener's own failure to run the check — its spent-proof store did
 	// not answer — which ciphertoken reports as neither the broker's nor the caller's.
 	return brokerTokenCheckFailed
+}
+
+// brokerTokenRefused reports whether a presentation of reason brokerTokenReason gives is a verdict
+// on the token, which refuseBrokerToken answers 401, rather than a check this listener could not
+// finish, which it answers 503 or 429 and a later try may pass.
+func brokerTokenRefused(reason string) bool {
+	switch reason {
+	case "starting", "rate_limited", "unavailable", brokerTokenCheckFailed:
+		return false
+	}
+	return true
 }
 
 // servesHost reports whether a request's Host names this listener: its name, port stripped,

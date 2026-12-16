@@ -382,13 +382,16 @@ type spentProofs struct {
 // (bus.IsCASConflict), and the key is gone once the bucket's TTL has outlived the proof's window.
 // Two listeners creating one key at the same moment therefore see one success and one conflict,
 // as two Dispatch pods see one insert and one conflict. A key whose last record is the delete
-// marker a release leaves (proofSpend.release), which only an edge listener makes, is created
-// again over that marker: the edge's bucket handles read with stream message gets
-// (bus.WithStreamMessageReads), so its create reads the marker from the stream's leader and
-// writes against the marker's revision, and of two such creates the one that loses gets the
-// server's wrong-last-sequence error, the second write's own answer, 10071 on a bucket of one copy
-// and 10164 on a replicated one; it is the same answer, that another presentation holds the proof
-// (bus.IsCASConflict reads both codes).
+// marker a release leaves (proofSpend.release), which an edge listener and a listener behind a
+// trusted proxy make, is created again over that marker. The edge's bucket handles read with
+// stream message gets (bus.WithStreamMessageReads), so its create reads the marker from the
+// stream's leader and writes against the marker's revision, and of two such creates the one that
+// loses gets the server's wrong-last-sequence error, the second write's own answer, 10071 on a
+// bucket of one copy and 10164 on a replicated one; it is the same answer, that another
+// presentation holds the proof (bus.IsCASConflict reads both codes). Any other listener's create
+// reads the marker with a direct get, which a replica of the bucket may answer: one that has not
+// yet applied the release answers the spent record, and the retry is refused as a replay, as it
+// would be with no release. Every write goes to the leader, so no read lets a proof be spent twice.
 //
 // The key is the proof's 'jti' and normalized target URI hashed together, for the reason
 // Dispatch's store keys on the same two: jkt, nonce and htm only ever widen the key, and this
@@ -477,13 +480,14 @@ func (s *proofSpend) release(ctx context.Context) error {
 	return err
 }
 
-// proofReleasingWriter is the writer a body-less request an edge listener admitted on a broker
-// token is served through. The first status it writes, when that status is 503, releases the
-// request's proof (proofSpend.release) before the status is written, so the balancer in front of
-// the edge cannot send its retry before the record is gone. Every other status keeps the proof
-// spent: the request was served, or refused, and a proof reused after that is a replay. No other
-// listener has that balancer in front of it, so no other listener releases a proof: there a
-// release would gain nothing and would leave the proof good for one more request.
+// proofReleasingWriter is the writer a body-less request admitted on a broker token is served
+// through, by an edge listener or from a peer in ENVOY_TRUSTED_PROXY_RANGES. The first status it
+// writes, when that status is 503, releases the request's proof (proofSpend.release) before the
+// status is written, so the load balancer in front of the listener cannot send its retry before
+// the record is gone. Every other status keeps the proof spent: the request was served, or
+// refused, and a proof reused after that is a replay. A peer that reaches the listener directly
+// has no such balancer in front of it, so its proof is not released: there a release would gain
+// nothing and would leave the proof good for one more request.
 //
 // A 503 says the listener cannot tell whether it acted, and a client may ask again: a route
 // answers it for a fault it met before it served the request (a list copy refilling, a bus that

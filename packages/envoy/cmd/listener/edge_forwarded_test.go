@@ -376,11 +376,13 @@ func TestATrustedProxysForwardedAddressIsTheRecordedCaller(t *testing.T) {
 }
 
 // A listener behind a trusted proxy serves a request from it on a broker token alone. One with no
-// credential, and one with the shared Envoy bearer, is refused 401 and counted by route in
-// envoy_listener_proxy_refusals_total. The same requests from a peer that is no trusted proxy, as
-// through the tailnet door, are served as before, and so are the health paths through the proxy,
-// which take no credential. Each refusal's line names the class of what the request presented, and
-// no part of its Authorization header: a header of one word is a credential, not a scheme.
+// credential, one with the shared Envoy bearer, and one with a DPoP token the broker does not know
+// is refused 401 before its route runs, and counted by route in envoy_listener_proxy_refusals_total
+// and logged with its forwarded caller. The same requests from a peer that is no trusted proxy, as
+// through the tailnet door, are served or refused as before and counted nowhere, and the health
+// paths through the proxy take no credential. Each refusal's line names the class of what the
+// request presented and the reason, and no byte of its Authorization or DPoP header: a header of
+// one word is a credential, not a scheme.
 func TestATrustedProxyServesABrokerTokenAlone(t *testing.T) {
 	t.Parallel()
 	const shared = "shared-envoy-bearer"
@@ -408,14 +410,15 @@ func TestATrustedProxyServesABrokerTokenAlone(t *testing.T) {
 		}
 		return request
 	}
-	signed := func(peer string) *http.Request {
-		presentation := presentEdgeLB(t, caller, http.MethodGet, "/v1/sessions", edgeLBToken, "")
+	signed := func(peer, token string) *http.Request {
+		presentation := presentEdgeLB(t, caller, http.MethodGet, "/v1/sessions", token, "")
 		if peer == proxy {
 			return presentation.through(peer, forwardedFor("203.0.113.9"))
 		}
 		return presentation.through(peer)
 	}
-	const spaceless, tabbed = "token-written-with-no-scheme", "token-after-a-tab"
+	const spaceless, tabbed, unknown = "token-written-with-no-scheme", "token-after-a-tab", "access-token-the-broker-does-not-know"
+	unknownThroughProxy := signed(proxy, unknown)
 	for _, row := range []struct {
 		what    string
 		handler http.Handler
@@ -426,10 +429,12 @@ func TestATrustedProxyServesABrokerTokenAlone(t *testing.T) {
 		{"the shared Envoy bearer through the proxy", bearer, plain(proxy, "/v1/sessions", "Bearer "+shared), http.StatusUnauthorized},
 		{"a credential of one word through the proxy", open, plain(proxy, "/v1/sessions", spaceless), http.StatusUnauthorized},
 		{"a credential after a tab through the proxy", open, plain(proxy, "/v1/sessions", "Bearer\t"+tabbed), http.StatusUnauthorized},
-		{"a broker token through the proxy, on the open listener", open, signed(proxy), http.StatusNoContent},
-		{"a broker token through the proxy, beside the shared bearer", bearer, signed(proxy), http.StatusNoContent},
+		{"a broker token the broker does not know, through the proxy", open, unknownThroughProxy, http.StatusUnauthorized},
+		{"a broker token through the proxy, on the open listener", open, signed(proxy, edgeLBToken), http.StatusNoContent},
+		{"a broker token through the proxy, beside the shared bearer", bearer, signed(proxy, edgeLBToken), http.StatusNoContent},
 		{"no credential from a peer that is no trusted proxy", open, plain(direct, "/v1/sessions", ""), http.StatusNoContent},
 		{"the shared Envoy bearer from a peer that is no trusted proxy", bearer, plain(direct, "/v1/sessions", "Bearer "+shared), http.StatusNoContent},
+		{"a broker token the broker does not know, from a peer that is no trusted proxy", open, signed(direct, unknown), http.StatusUnauthorized},
 		{"the health path through the proxy", open, plain(proxy, "/healthz", ""), http.StatusNoContent},
 	} {
 		recorder := httptest.NewRecorder()
@@ -438,19 +443,26 @@ func TestATrustedProxyServesABrokerTokenAlone(t *testing.T) {
 			t.Errorf("%s: status %d, want %d: %s", row.what, recorder.Code, row.want, recorder.Body.String())
 		}
 	}
-	for _, credential := range []string{shared, spaceless, tabbed} {
+	for _, credential := range []string{shared, spaceless, tabbed, unknown, unknownThroughProxy.Header.Get("DPoP")} {
 		if strings.Contains(logs.String(), credential) {
 			t.Errorf("the refusal log repeats a credential it refused:\n%s", logs.String())
 		}
 	}
-	for _, want := range []string{`"presented":"none"`, `"presented":"bearer"`, `"presented":"other"`} {
+	for _, want := range []string{`"presented":"none"`, `"presented":"bearer"`, `"presented":"other"`, `"presented":"dpop"`, `"reason":"not_active"`} {
 		if !strings.Contains(logs.String(), want) {
 			t.Errorf("no refusal line carries %s:\n%s", want, logs.String())
 		}
 	}
+	refused := strings.Split(strings.TrimSpace(logs.Lines("listener: request through a trusted proxy without a broker token")), "\n")
+	if len(refused) != 5 {
+		t.Errorf("%d refusal lines, want one for each of the five requests through the proxy refused:\n%s", len(refused), logs.String())
+	}
+	for _, line := range refused {
+		assertRecordFields(t, soleRecord(t, line), map[string]any{"caller": "203.0.113.9"})
+	}
 	scrape := httptest.NewRecorder()
 	met.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	if want := `envoy_listener_proxy_refusals_total{path="/v1/sessions"} 4`; !strings.Contains(scrape.Body.String(), want) {
+	if want := `envoy_listener_proxy_refusals_total{path="/v1/sessions"} 5`; !strings.Contains(scrape.Body.String(), want) {
 		t.Errorf("the refusals counted are not %s:\n%s", want, scrape.Body.String())
 	}
 }

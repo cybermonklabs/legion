@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -128,8 +129,10 @@ func faultOnce(fault func(http.ResponseWriter)) http.Handler {
 
 // newEdgeLBRig is the rig as an edge listener of edgeLBProject, whose bucket handles read with
 // stream message gets as an edge's do (bus.WithStreamMessageReads, edgeGrant.connectOptions), or
-// with edge false, as a listener of no edge that takes broker tokens beside no bearer.
-func newEdgeLBRig(t *testing.T, edge bool) *edgeLBRig {
+// with edge false, as a listener of no edge that takes broker tokens beside no bearer, with the
+// bucket handles a hub's listener holds, trusting the forwarding proxies in trusted
+// (ENVOY_TRUSTED_PROXY_RANGES).
+func newEdgeLBRig(t *testing.T, edge bool, trusted ...netip.Prefix) *edgeLBRig {
 	t.Helper()
 	var options []bus.ConnectOption
 	if edge {
@@ -156,7 +159,7 @@ func newEdgeLBRig(t *testing.T, edge bool) *edgeLBRig {
 	gate := newStartingGate("v1", logging.NewWithWriter("test-machine", io.Discard))
 	gate.open(routes)
 	logger := logging.NewWithWriter("test-machine", io.Discard)
-	auth := listenerAPIAuth{brokers: tokens, logger: logger}
+	auth := listenerAPIAuth{brokers: tokens, trustedProxies: trusted, logger: logger}
 	if edge {
 		auth = edgeLBAuth(tokens, logger)
 	}
@@ -214,19 +217,39 @@ func TestEdgeRetryOfAProofAfterAPostAuth503(t *testing.T) {
 	}
 }
 
-// A listener that is no edge gives no proof back: no load balancer in front of it sends a retry
+// A listener reached directly gives no proof back: no load balancer in front of it sends a retry
 // with the same proof, so a release there would gain nothing and would leave a proof good for one
 // more request. Its route's 503 keeps the proof spent, and its client sends the request again with
-// a fresh proof.
-func TestEdgeAloneGivesAProofBackOnA503(t *testing.T) {
+// a fresh proof. A listener behind a trusted proxy, an internal Application Load Balancer that
+// retries a body-less request answered 503 once with the same headers, gives the proof back, as
+// the edge does, with a hub's bucket handles: the retry re-creates the key over the release's
+// delete marker and is served, and the proof reused after that is refused. Control: the same proof
+// from a peer outside the trusted ranges, to the same listener, stays spent.
+func TestEdgeAndATrustedProxyAloneGiveAProofBackOnA503(t *testing.T) {
 	t.Parallel()
-	rig := newEdgeLBRig(t, false)
-	p := presentEdgeLB(t, rig.caller, http.MethodGet, "/v1/sessions", edgeLBToken, "")
-	if got := rig.send(p, "35.191.7.7:40001"); got.Code != http.StatusServiceUnavailable {
-		t.Fatalf("the first presentation: status %d body %s, want 503", got.Code, got.Body.String())
-	}
-	if got := rig.send(p, "130.211.1.2:40002"); got.Code != http.StatusUnauthorized {
-		t.Fatalf("the same proof again at a listener of no edge: status %d body %s, want 401", got.Code, got.Body.String())
+	for _, row := range []struct {
+		what    string
+		trusted []netip.Prefix
+		peer    string
+		retried int
+	}{
+		{"a listener reached directly", nil, "35.191.7.7", http.StatusUnauthorized},
+		{"a listener behind a trusted proxy", []netip.Prefix{trustedProxyRange}, "10.129.0.7", http.StatusNoContent},
+		{"a peer outside the trusted ranges of a listener behind a proxy", []netip.Prefix{trustedProxyRange}, "192.0.2.10", http.StatusUnauthorized},
+	} {
+		t.Run(row.what, func(t *testing.T) {
+			rig := newEdgeLBRig(t, false, row.trusted...)
+			p := presentEdgeLB(t, rig.caller, http.MethodGet, "/v1/sessions", edgeLBToken, "")
+			if got := rig.send(p, row.peer+":40001"); got.Code != http.StatusServiceUnavailable {
+				t.Fatalf("the first presentation: status %d body %s, want 503", got.Code, got.Body.String())
+			}
+			if got := rig.send(p, row.peer+":40002"); got.Code != row.retried {
+				t.Fatalf("the same proof again: status %d body %s, want %d", got.Code, got.Body.String(), row.retried)
+			}
+			if got := rig.send(p, row.peer+":40003"); got.Code != http.StatusUnauthorized {
+				t.Fatalf("the same proof once more: status %d body %s, want 401", got.Code, got.Body.String())
+			}
+		})
 	}
 }
 
