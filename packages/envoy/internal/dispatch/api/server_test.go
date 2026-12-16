@@ -269,6 +269,12 @@ type testServerOptions struct {
 	// a timer, or sets the moment a route judges against or a row is dated at, passes a
 	// clocktest.Fake.
 	clock clock.Clock
+	// pageWaits is the clock the Attributor's own reads wait on between a GitHub page's tries
+	// (delivery.Attributor.WithPageWaits): nil keeps the real clock NewAttributor gives it, and a
+	// test whose GitHub answers a page 502 on purpose passes a clocktest.Fake it moves.
+	pageWaits interface {
+		Sleep(ctx context.Context, d time.Duration) error
+	}
 	// streamHeartbeat replaces the sockets' fifteen-second heartbeat.
 	streamHeartbeat time.Duration
 	// takeoverWindow replaces the listener take-over window (Deps.ListenerTakeoverWindow); zero is
@@ -686,6 +692,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	deps.LiveSocketPingClock = options.liveSocketPingClock
 	deps.GoingStreamPollClock = options.goingStreamPollClock
 	deps.BodyDrainClock = options.bodyDrainClock
+	if options.pageWaits != nil {
+		deps.Attributor.WithPageWaits(options.pageWaits)
+	}
 	if options.noMergeBot {
 		deps.MergeBot = nil
 	}
