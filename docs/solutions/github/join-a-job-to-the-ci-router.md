@@ -66,20 +66,24 @@ CI by being a Bazel test target, and by nothing else.
    the whole table's, or at 60 s), and the `targets` job names it in a notice
    ([test times](../../../.github/ci-notes/ci-job-targets.md#test-times)).
    `.github/workflows/test-times.yaml` writes the artifact on each push to `main`: it reads the
-   leg artifacts of the successful group runs (merge groups, the train's runs and main's scheduled
-   runs) that the artifact has not read, and merges them into it with the writer
-   `tools/bazelci/cmd/test-times`, which the job builds with `go build`. No pull request writes
-   timing data.
+   leg artifacts of the group runs that the artifact has not read (successful merge groups and
+   train runs, and main's scheduled runs whatever their result, of which it counts only the tests
+   that passed), and merges them into it with the writer `tools/bazelci/cmd/test-times`, which the
+   job builds with `go build`. No pull request writes timing data.
 
 ## Listing the tests a pull request leaves out for their time
 
-The tests the newest `test-times` artifact measures above 600 s uncached
+The tests the newest `test-times` artifact measures above 600 s uncached, less those tagged
+`merge-group-excluded`, which stay on the pull request whatever their time
 ([slow tests and placements](../../../.github/ci-notes/ci-job-targets.md#slow-tests-and-placements)):
 
     id=$(gh run list -R cybermonklabs/legion -w test-times.yaml -b main -s success -L 1 --json databaseId --jq '.[0].databaseId')
     dir=$(mktemp -d)
     gh run download "$id" -R cybermonklabs/legion -n test-times -D "$dir"
-    jq -r '.targets | to_entries[] | select(.value.uncached_seconds > 600) | .key' "$dir/test-times.json"
+    bazel query 'attr(tags, "\bmerge-group-excluded\b", tests(//...))' > "$dir/excluded.txt"
+    jq -r --rawfile excluded "$dir/excluded.txt" '($excluded | split("\n")) as $x
+      | .targets | to_entries[] | select(.value.uncached_seconds > 600) | .key
+      | select(. as $label | $x | index($label) | not)' "$dir/test-times.json"
 
 ## What a test does not need
 

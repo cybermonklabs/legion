@@ -131,7 +131,7 @@ A tiny pull request starts 12 jobs: `targets`, `pr-title`, one leg a class, five
 
 A pull request leaves out every test the test times measure above 600 seconds uncached (`SLOW_SECONDS`, developing-ci's ten-minute bar for a pull-request job); the merge group, the daily run and dispatches still select it, and the `targets` log names each one it left out.
 A test tagged `merge-group-excluded` is the exception: no merge group runs it, so the pull request is the one route that blocks a merge on it, and it stays on the pull request whatever its time; the `targets` log names each such test it kept.
-A test the test times hold no measurement of runs on pull requests until a merge group measures it, and no tag moves a test off pull requests for its time.
+A test the test times hold no measurement of runs on pull requests until a group run measures it: a merge group, a train run or the daily run; only the daily run measures a test tagged `merge-group-excluded`, which no merge group or train runs. No tag moves a test off pull requests for its time.
 
 The `merge-group-placement` tag keeps the full browser shards, the two-build work, the worker image build, and the real-cluster sandbox rigs that need a head-built image on the merge group and daily run rather than on pull requests.
 The pull-request and references browser shards are selected by graph reach on ready pull requests and included in the scheduled full run, but excluded from groups, trains and manual-main full dispatches.
