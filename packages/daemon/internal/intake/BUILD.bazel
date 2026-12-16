@@ -169,13 +169,15 @@ go_test(
         "LEGION_TEST_BUILD_LISTENER": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_plain)",
     },  # keep
     race = "on",  # keep
-    # The consumer-lag judge's test runs the runner's jq and date, host tools LEGION_RUNNER_TOOLS
-    # keys.
+    # The consumer-lag judge's test runs scripts/e2e/consumer-lag-judge.sh on the declared jq
+    # (tools), the pinned release first on PATH, and the runner's bash and date, host tools
+    # LEGION_RUNNER_TOOLS keys.
     services = [
         "nats_jetstream_pool",
         "postgres",
     ],
     tags = ["x86_64"],  # keep
+    tools = ["jq"],  # keep
     deps = [
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/alertline",
