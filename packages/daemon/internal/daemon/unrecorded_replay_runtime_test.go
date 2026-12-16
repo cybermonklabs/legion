@@ -16,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
+	"github.com/sjawhar/legion/daemon/internal/ghanswer/ghanswertest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -253,7 +254,7 @@ func newBoundRig(t *testing.T, pool *store.Pool, maxAge time.Duration, now time.
 		Logger: slog.New(slog.NewTextHandler(&b.log, nil)), Now: b.clock,
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the bound test's consumers"),
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the bound test's consumers"),
-	})
+	}.WithGitHub(ghanswertest.NoReads(t, "the bound test's consumers")))
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}

@@ -126,7 +126,7 @@ func (w *workflowRuntime) readReviews(ctx, read context.Context, github githubre
 // holds every review the pull request has ever had, so a person's listed approval, or a
 // review-App approval of a head the branch has left, would otherwise stand in front of the
 // reviewer's own approval of the head on this read and on every read after it. The fact carries
-// intake.PullRequestReview.ReadFromList, which is what has a person's listed review refused
+// intake.PullRequestReview.CommitFromRead, which is what has a person's listed review refused
 // here: the list's commit_id is no evidence of the head a review read, since GitHub moves it to
 // the pull request's current head (dispatch://INFRA-1557). That same person's review by webhook
 // decides as it always has, on the commit_id the event carried.
@@ -159,7 +159,7 @@ func (w *workflowRuntime) reviewToApply(ctx context.Context, github githubrest.C
 	var candidates []intake.PullRequestReview
 	for _, listed := range reviews {
 		review := intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, ID: listed.ID, SubmittedAt: listed.SubmittedAt,
-			State: strings.ToLower(listed.State), CommitID: listed.CommitID, Author: listed.User.Login, Body: listed.Body, ReadFromList: true}
+			State: strings.ToLower(listed.State), CommitID: listed.CommitID, Author: listed.User.Login, Body: listed.Body, CommitFromRead: true}
 		if !review.Decides() {
 			continue
 		}

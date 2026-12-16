@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
+	"github.com/sjawhar/legion/daemon/internal/ghanswer/ghanswertest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -58,7 +59,8 @@ func TestAReviewWhoseBodyHoldsNULIsAppliedOnceWithAReplacementCharacter(t *testi
 	}); err != nil {
 		t.Fatalf("seed the pull request of %s: %v", nulIssue, err)
 	}
-	js, stream, logs, _ := runNULConsumers(t, pool)
+	holds := &ghanswertest.GitHub{}
+	js, stream, logs, _ := runNULConsumers(t, pool, holds)
 
 	n := strconv.Itoa(nulNumber)
 	// The listener's normalizer marshals the review's fields as strings, so the payload carries
@@ -69,6 +71,9 @@ func TestAReviewWhoseBodyHoldsNULIsAppliedOnceWithAReplacementCharacter(t *testi
 		"review_id": "7012", "submitted_at": "2026-11-19T09:00:00Z", "commit_id": nulHead, "head_sha": nulHead,
 		"body": "looks good\x00 ship it",
 	})
+	if err := holds.HoldDelivered(review.data); err != nil {
+		t.Fatalf("hold the review: %v", err)
+	}
 	sent, err := js.Publish(requestContext(t), review.subject, review.data)
 	if err != nil {
 		t.Fatalf("publish %s: %v", review.subject, err)
@@ -96,7 +101,7 @@ func TestAnIssueEventWhoseTitleHoldsNULIsAppliedOnceWithAReplacementCharacter(t 
 	ctx := context.Background()
 	pool := testpg.ClonePool(t, "legion_intake_nul_test")
 	seedNULIssue(t, pool, phase.Implementing, "in_progress", claim.RoleImplementer)
-	js, stream, logs, feed := runNULConsumers(t, pool)
+	js, stream, logs, feed := runNULConsumers(t, pool, ghanswertest.NoReads(t, "the NUL consumers"))
 
 	subject := "notifications.dispatch.issue." + nulProject + "." + nulIssue + ".issue.updated"
 	// Dispatch marshals the event, so its payload carries the NUL as \u0000 and the envelope,
@@ -134,8 +139,8 @@ func TestAnIssueEventWhoseTitleHoldsNULIsAppliedOnceWithAReplacementCharacter(t 
 // is written through, and reading each Dispatch fact back from the feed it answers, which a row
 // fills before it publishes its event. The consumer and the handlers log at warn and above into
 // the returned buffer, which is where a refused fact's error, and its SQLSTATE, is to be read.
-// GitHub answers that every reviewer can write to the repository.
-func runNULConsumers(t *testing.T, pool *pgxpool.Pool) (jetstream.JetStream, jetstream.Stream, *testlog.Buffer, *dispatchtest.Feed) {
+// GitHub answers that every reviewer can write to the repository, and holds what github holds.
+func runNULConsumers(t *testing.T, pool *pgxpool.Pool, github *ghanswertest.GitHub) (jetstream.JetStream, jetstream.Stream, *testlog.Buffer, *dispatchtest.Feed) {
 	t.Helper()
 	js := testnats.JetStream(t)
 	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
@@ -154,7 +159,7 @@ func runNULConsumers(t *testing.T, pool *pgxpool.Pool) (jetstream.JetStream, jet
 		AckWait: testwait.Remaining(t), NakDelay: time.Second, Logger: log, ReadDispatchEvent: feed.Read,
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the NUL consumers"),
 		ReviewPermission:         func(context.Context, intake.PullRequestReview) (bool, error) { return true, nil },
-	})
+	}.WithGitHub(github))
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}

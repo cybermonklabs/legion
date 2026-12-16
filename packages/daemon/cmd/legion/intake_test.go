@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
+	"github.com/sjawhar/legion/daemon/internal/ghanswer/ghanswertest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -270,7 +271,7 @@ func TestIntakeCommandsReplayAndDiscardRecordedGiveUps(t *testing.T) {
 	// (intake.ConsumerSpec.ReadDispatchEvent): given stores the event as it gives it up.
 	var stored dispatchtest.Feed
 	giveUps, err := intake.NewGiveUps(intake.Records{Pool: st.Pool(), Spec: intake.ConsumerSpec{Project: project, Logger: quiet, ReadDispatchEvent: stored.Read,
-		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the give-up replay")},
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the give-up replay")}.WithGitHub(ghanswertest.NoReads(t, "the give-up replay")),
 		Repositories: func() []ghrepo.Repository { return nil }},
 		blockers.NewMirror(records, project), engine, admit.New(records, engine, 2, project, quiet))
 	if err != nil {

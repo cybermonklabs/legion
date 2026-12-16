@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghanswer/ghanswertest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -495,7 +496,7 @@ func TestABootListingKeepsTheAskerOfAnUnpublishedCommittedWrite(t *testing.T) {
 		Project: mnwProject, Repositories: []ghrepo.Repository{ghrepo.MustParse(liveRepo)},
 		AckWait: time.Second, NakDelay: time.Millisecond, Logger: quietLogger(),
 		ReadDispatchEvent: client.IssueEvent, ReadDispatchProjectEvent: client.ProjectEvent,
-	})
+	}.WithGitHub(ghanswertest.NoReads(t, "the scratch Dispatch's consumers")))
 	if err != nil {
 		t.Fatal(err)
 	}

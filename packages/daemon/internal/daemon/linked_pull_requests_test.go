@@ -54,14 +54,31 @@ type linkedPull struct {
 	updatedAt, mergedAt             time.Time
 }
 
+// linkedReview is one review GitHub holds of pull request number of repo, by its id, with GitHub's
+// spelling of its state (APPROVED, CHANGES_REQUESTED, COMMENTED).
+type linkedReview struct {
+	repo, state, commit, author, body string
+	number                            int
+	id                                int64
+	submittedAt                       time.Time
+}
+
+// linkedRun is one check run GitHub holds of commit sha of repo, completed with conclusion.
+type linkedRun struct {
+	repo, sha, name, conclusion string
+	id                          int64
+}
+
 // linkedGitHub is GitHub's REST and GraphQL APIs over the pull requests it holds, found by
-// repository, compared without case, and number.
+// repository, compared without case, and number, with the reviews and check runs it holds.
 type linkedGitHub struct {
-	t     *testing.T
-	url   string
-	mu    sync.Mutex
-	pulls []linkedPull
-	seen  []string
+	t       *testing.T
+	url     string
+	mu      sync.Mutex
+	pulls   []linkedPull
+	reviews []linkedReview
+	runs    []linkedRun
+	seen    []string
 }
 
 func newLinkedGitHub(t *testing.T, pulls ...linkedPull) *linkedGitHub {
@@ -86,6 +103,59 @@ func (g *linkedGitHub) find(repo string, number int) *linkedPull {
 		}
 	}
 	return nil
+}
+
+// holdReview has GitHub hold review beside its pull requests.
+func (g *linkedGitHub) holdReview(review linkedReview) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.reviews = append(g.reviews, review)
+}
+
+// holdRun has GitHub hold check run run of its commit.
+func (g *linkedGitHub) holdRun(run linkedRun) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.runs = append(g.runs, run)
+}
+
+// merge has GitHub hold pull request number of repo merged at head.
+func (g *linkedGitHub) merge(repo string, number int, head string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for at := range g.pulls {
+		if strings.EqualFold(g.pulls[at].repo, repo) && g.pulls[at].number == number {
+			g.pulls[at].state, g.pulls[at].merged, g.pulls[at].head = "closed", true, head
+		}
+	}
+}
+
+// reviewAnswer is GitHub's answer for review id of pull request number of repo, false for none.
+func (g *linkedGitHub) reviewAnswer(repo string, number int, id int64) (map[string]any, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, review := range g.reviews {
+		if strings.EqualFold(review.repo, repo) && review.number == number && review.id == id {
+			return map[string]any{"id": id, "state": review.state, "commit_id": review.commit, "user": map[string]any{"login": review.author},
+				"body": review.body, "submitted_at": review.submittedAt.UTC().Format(time.RFC3339),
+				"pull_request_url": fmt.Sprintf("https://api.github.com/repos/%s/pulls/%d", repo, number)}, true
+		}
+	}
+	return nil, false
+}
+
+// checkRunsAnswer is GitHub's list of the check runs of commit sha of repo, false where it holds
+// none, which GitHub answers for a commit it does not hold.
+func (g *linkedGitHub) checkRunsAnswer(repo, sha string) ([]map[string]any, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var runs []map[string]any
+	for _, run := range g.runs {
+		if strings.EqualFold(run.repo, repo) && run.sha == sha {
+			runs = append(runs, map[string]any{"id": run.id, "name": run.name, "head_sha": sha, "status": "completed", "conclusion": run.conclusion})
+		}
+	}
+	return runs, len(runs) > 0
 }
 
 // asked is each request GitHub was asked, "<method> <path>", in order.
@@ -189,13 +259,30 @@ func (g *linkedGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		case tail == "reviews":
 			reply([]any{})
 		case strings.HasPrefix(tail, "reviews/"):
-			reply(map[string]any{"body": "the body GitHub holds"})
+			var id int64
+			_, _ = fmt.Sscanf(strings.TrimPrefix(tail, "reviews/"), "%d", &id)
+			if review, held := g.reviewAnswer(repo, number, id); held {
+				reply(review)
+			} else {
+				http.NotFound(w, r)
+			}
 		case tail == "":
 			g.mu.Lock()
 			defer g.mu.Unlock()
 			reply(g.pullAnswer(*pull))
 		default:
 			http.NotFound(w, r)
+		}
+	case strings.HasPrefix(rest, "commits/") && (strings.HasSuffix(rest, "/check-runs") || strings.HasSuffix(rest, "/statuses")):
+		sha, list, _ := strings.Cut(strings.TrimPrefix(rest, "commits/"), "/")
+		runs, held := g.checkRunsAnswer(repo, sha)
+		switch {
+		case !held:
+			http.Error(w, `{"message":"No commit found for SHA: `+sha+`"}`, http.StatusUnprocessableEntity)
+		case list == "check-runs":
+			reply(map[string]any{"total_count": len(runs), "check_runs": runs})
+		default:
+			reply([]any{})
 		}
 	case strings.HasPrefix(rest, "collaborators/"):
 		reply(map[string]any{"permission": "write", "user": map[string]any{"login": strings.Split(rest, "/")[1]}})
@@ -403,12 +490,12 @@ func linkedPullRow(issue, repo string, number int, branch, head string) record.P
 // request acme/widgets#86 and links acme/deploy#86, a pull request of the same number in the second
 // repository, so a read that names the number in the other repository answers the wrong pull
 // request. One row each for the merge state (readPullRequest, the ladder, the batch with its head
-// rollup), the review reads (readReviews, reviewBody, readPermission), the merge-queue read and its
-// message, the conflict's second read and its base's rules, the link read, the repository a live
-// link makes the daemon hear in the same pass, a link to a repository whose Legion App is not
-// installed (refused as unserved, one notice, the close held), and hearing a linked repository in
-// GitHub's spelling. Every row reads what GitHub was asked, and fails on a request that names
-// acme/widgets for the linked pull request.
+// rollup), the review reads (readReviews, the review's read-back, readPermission), the
+// merge-queue read and its message, the conflict's second read and its base's rules, the link
+// read, the repository a live link makes the daemon hear in the same pass, a link to a repository
+// whose Legion App is not installed (refused as unserved, one notice, the close held), and hearing
+// a linked repository in GitHub's spelling. Every row reads what GitHub was asked, and fails on a
+// request that names acme/widgets for the linked pull request.
 func TestTheDaemonReadsEachPullRequestInItsOwnRepository(t *testing.T) {
 	t.Parallel()
 	seed := func(t *testing.T, github *linkedGitHub) *linkedRig {
@@ -473,7 +560,7 @@ func TestTheDaemonReadsEachPullRequestInItsOwnRepository(t *testing.T) {
 		})
 	})
 
-	t.Run("the review reads: readReviews, readPermission and reviewBody", func(t *testing.T) {
+	t.Run("the review reads: readReviews, readPermission and the review's read-back", func(t *testing.T) {
 		t.Parallel()
 		github := newLinkedGitHub(t, pulls()...)
 		rig := seed(t, github)
@@ -487,10 +574,11 @@ func TestTheDaemonReadsEachPullRequestInItsOwnRepository(t *testing.T) {
 		if can, err := rig.w.readPermission(ctx, ghrepo.MustParse(linkedDeploy), "a-person"); err != nil || !can {
 			t.Fatalf("readPermission = %t, %v; want write access", can, err)
 		}
-		rig.w.reviewAppLogin = "review[bot]"
-		body, err := rig.w.reviewBody(ctx, intake.PullRequestReview{Repo: linkedDeploy, Number: 86, ID: 7, Author: "review[bot]", Body: "cut"})
-		if err != nil || body != "the body GitHub holds" {
-			t.Fatalf("reviewBody = %q, %v; want the body GitHub holds for review 7 of acme/deploy#86", body, err)
+		github.holdReview(linkedReview{repo: linkedDeploy, number: 86, id: 7, state: "APPROVED", commit: "linked-head", author: "review[bot]",
+			body: "the body GitHub holds", submittedAt: time.Date(2026, 11, 27, 0, 0, 0, 0, time.UTC)})
+		review, found, err := rig.w.githubReadBack().Review(ctx, linkedDeploy, 86, 7)
+		if err != nil || !found || review.Body != "the body GitHub holds" {
+			t.Fatalf("the read-back of review 7 = %+v, %t, %v; want the review GitHub holds for review 7 of acme/deploy#86", review, found, err)
 		}
 		for _, want := range []string{"GET /repos/acme/deploy/pulls/86/reviews", "GET /repos/acme/deploy/collaborators/a-person/permission", "GET /repos/acme/deploy/pulls/86/reviews/7"} {
 			if !slices.Contains(github.asked(), want) {
@@ -678,9 +766,15 @@ func TestALinkUnderAnOldRepositoryNameTakesItsPullRequestsEventsUnderTheNewName(
 	github := &linkedGitHub{t: t, pulls: []linkedPull{{repo: linkedDeploy, number: 7001, branch: "fix/renamed", base: "main", head: "renamed-head", state: "open"},
 		{repo: linkedDeploy, number: 7002, branch: "legion/CAPTURE-2", base: "main", head: "own-head", state: "open"}}}
 	github.url = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-		if pull, renamed := strings.CutPrefix(r.URL.Path, "/repos/"+legacy+"/pulls/"); renamed {
-			http.Redirect(w, r, "/repos/"+linkedDeploy+"/pulls/"+pull, http.StatusMovedPermanently)
-			return
+		for _, part := range []string{"/pulls/", "/commits/"} {
+			if rest, renamed := strings.CutPrefix(r.URL.Path, "/repos/"+legacy+part); renamed {
+				target := "/repos/" + linkedDeploy + part + rest
+				if r.URL.RawQuery != "" {
+					target += "?" + r.URL.RawQuery
+				}
+				http.Redirect(w, r, target, http.StatusMovedPermanently)
+				return
+			}
 		}
 		github.serve(w, r)
 	}})
@@ -693,7 +787,7 @@ func TestALinkUnderAnOldRepositoryNameTakesItsPullRequestsEventsUnderTheNewName(
 	consumers, err := intake.OpenConsumers(ctx, js, pool, intake.ConsumerSpec{Project: "CAPTURE", Repositories: heard,
 		AckWait: hangGuardAckWait(t), NakDelay: 10 * time.Millisecond, Logger: quietLogger(), ReviewPermission: rig.w.reviewerCanWrite,
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the renamed link's consumers"),
-		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the renamed link's consumers")})
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the renamed link's consumers")}.WithGitHub(rig.w.githubReadBack()))
 	if err != nil {
 		t.Fatalf("open the intake consumers: %v", err)
 	}
@@ -769,28 +863,31 @@ func TestALinkUnderAnOldRepositoryNameTakesItsPullRequestsEventsUnderTheNewName(
 	if err := rig.outbox().pullRequestLinkRead(ctx, record.OutboxRow{ID: 3, Issue: "CAPTURE-2"}, record.PullRequestLinkRead{Repo: legacy, Number: 7002}); err != nil {
 		t.Fatalf("the read of the link to %s#7002: %v", legacy, err)
 	}
+	// GitHub holds each review and the check run the webhooks name, which intake reads back from it
+	// before it applies them.
+	submitted := time.Now().UTC().Truncate(time.Second)
+	github.holdReview(linkedReview{repo: linkedDeploy, number: 7002, id: 52, state: "APPROVED", commit: "own-head", author: "a-person", body: "approved", submittedAt: submitted})
+	github.holdReview(linkedReview{repo: linkedDeploy, number: 7001, id: 51, state: "APPROVED", commit: "renamed-head", author: "a-person", body: "approved", submittedAt: submitted})
+	github.holdRun(linkedRun{repo: linkedDeploy, sha: "renamed-head", name: "deploy-ci", conclusion: "success", id: 7})
 	publish("notifications.github.acme.deploy.pr.7002.review", "own-7002-review", map[string]any{"kind": "review", "repo": linkedDeploy,
 		"number": "7002", "action": "submitted", "state": "approved", "commit_id": "own-head", "head_sha": "own-head", "author": "a-person",
-		"body": "approved", "body_truncated": "false", "review_id": "52", "submitted_at": time.Now().UTC().Format(time.RFC3339)})
+		"body": "approved", "body_truncated": "false", "review_id": "52", "submitted_at": submitted.Format(time.RFC3339)})
 	publish("notifications.github.acme.deploy.pr.7001.review", "renamed-7001-review", map[string]any{"kind": "review", "repo": linkedDeploy,
 		"number": "7001", "action": "submitted", "state": "approved", "commit_id": "renamed-head", "head_sha": "renamed-head", "author": "a-person",
-		"body": "approved", "body_truncated": "false", "review_id": "51", "submitted_at": time.Now().UTC().Format(time.RFC3339)})
+		"body": "approved", "body_truncated": "false", "review_id": "51", "submitted_at": submitted.Format(time.RFC3339)})
 	publish("notifications.github.acme.deploy.pr.7001.checks", "renamed-7001-checks", map[string]any{"kind": "checks", "repo": linkedDeploy,
 		"number": "7001", "sha": "renamed-head", "check_runs": []map[string]any{{"name": "deploy-ci", "id": 7}}, "generation": 1,
 		"snapshot": "renamed-settled", "failed": none(), "cancelled": none(), "skipped": none()})
 	publish("notifications.github.acme.deploy.push.branch.fix/renamed", "renamed-push", map[string]any{"kind": "push", "repo": linkedDeploy,
 		"ref": "refs/heads/fix/renamed", "before": "renamed-head", "after": "pushed-head", "pusher": "a-person"})
-	// The merge names no head, so it keeps the pushes the row holds (workflow's merged).
-	publish("notifications.github.acme.deploy.pr.7001", "renamed-7001-merged", map[string]any{"kind": "pr", "repo": linkedDeploy, "number": "7001",
-		"action": "closed", "merged": "true", "merge_commit_sha": "merge-renamed-head", "base_ref": "main", "head_ref": "fix/renamed",
-		"head_repo": linkedDeploy})
-	var row *record.PullRequest
-	testwait.Eventually(t, "GitHub's merge of acme/deploy#7001 on the row of "+legacy+"#7001", func() bool {
-		row = linkedRow(t, pool, legacy, 7001)
-		return row != nil && row.State == record.PullRequestMerged
-	})
-	// GitHub intake handles a consumer's messages in the order they were published, so the rows
-	// read at the merge have been through every event published before it.
+	requireDaemonGrantAcknowledged(t, stream, "legion-go-CAPTURE-github")
+	// GitHub intake handles a consumer's messages in the order they were published, and a message
+	// whose read-back failed would be delivered again, never acknowledged, so the rows read once
+	// every message is acknowledged have been through every event.
+	row := linkedRow(t, pool, legacy, 7001)
+	if row == nil {
+		t.Fatalf("the record holds no row of %s#7001", legacy)
+	}
 	if row.ReviewSeen.ID != 51 {
 		t.Errorf("the row of %s#7001 has seen the deciding review %+v, want review 51 of acme/deploy#7001", legacy, row.ReviewSeen)
 	}
@@ -806,6 +903,19 @@ func TestALinkUnderAnOldRepositoryNameTakesItsPullRequestsEventsUnderTheNewName(
 	}
 	if own.ReviewSeen.ID != 52 {
 		t.Errorf("CAPTURE-2's own pull request %s#7002 has seen the deciding review %+v, want review 52: a task's own pull request on legion/<KEY> keeps its reviews whatever name a link gives it", linkedDeploy, own.ReviewSeen)
+	}
+	// GitHub merges acme/deploy#7001 at the head the push moved it to, and the merge applies as
+	// GitHub answers it.
+	github.merge(linkedDeploy, 7001, "pushed-head")
+	publish("notifications.github.acme.deploy.pr.7001", "renamed-7001-merged", map[string]any{"kind": "pr", "repo": linkedDeploy, "number": "7001",
+		"action": "closed", "merged": "true", "merge_commit_sha": "merge-pushed-head", "head_sha": "pushed-head", "base_ref": "main", "head_ref": "fix/renamed",
+		"head_repo": linkedDeploy})
+	testwait.Eventually(t, "GitHub's merge of acme/deploy#7001 on the row of "+legacy+"#7001", func() bool {
+		row = linkedRow(t, pool, legacy, 7001)
+		return row != nil && row.State == record.PullRequestMerged
+	})
+	if row.MergeSHA != "merge-pushed-head" {
+		t.Errorf("the row of %s#7001 merged as %s, want GitHub's merge commit merge-pushed-head", legacy, row.MergeSHA)
 	}
 }
 

@@ -397,12 +397,15 @@ type workflowRuntime struct {
 	reviewAppLogin string
 	// permissions holds, by repository and login, until when reviewerCanWrite's read of GitHub
 	// stands as no write access; permissionTTL is how long one stands, zero, in production, being
-	// reviewPermissionTTL, and a test shortens it. limitedUntil is when GitHub's last rate limit
-	// stops asking to be left alone: while it stands, no read is made.
-	permissionsMu sync.Mutex
-	permissions   map[permissionKey]time.Time
-	permissionTTL time.Duration
-	limitedUntil  time.Time
+	// reviewPermissionTTL, and a test shortens it. limitedUntil is when GitHub's last rate limit on
+	// the review App stops asking to be left alone, and readBackLimitedUntil the same for the
+	// implement App's installation on each lowercased owner the read-backs of GitHub deliveries
+	// read (githubReader): while one stands, no read on it is made.
+	permissionsMu        sync.Mutex
+	permissions          map[permissionKey]time.Time
+	permissionTTL        time.Duration
+	limitedUntil         time.Time
+	readBackLimitedUntil map[string]time.Time
 	// refusedReviews is every review, by GitHub's review id, whose author a read of a pull
 	// request's reviews found the workflow does not let decide (reviewToApply), so this process
 	// judges each such review once, as a webhook's review is judged once when it is delivered: an
@@ -733,17 +736,16 @@ func (s *startWaits) register(begin, until time.Time) (time.Time, time.Duration)
 // It returns the review App's login, which the engine reads every push and review against
 // (workflow's byReviewApp): a review by that login decides a round only when its Legion footer
 // names the session the reviewer's claim records (byReviewer) and the pull request's current head
-// (RefusesRound), a push by it is recorded as the review App's, and the daemon reads such a
-// review's whole body and never asks GitHub for its author's write access (reviewBody,
-// reviewerCanWrite). Two Apps keep a review from coming from the account that wrote the change
-// (config.GitHubApps), so one login for both roles is refused, unless the file sets
-// github_apps.one_app_for_both_roles (oneAppForBothRoles). That is a test deployment's setting,
-// for the Claude Code test deployment in a Legion pod whose secrets broker serves no review App:
-// under it the one login is taken for both roles, every push and review of the one App is then
-// read as the review App's, and two different logins are refused, naming the setting, since the
-// loader took the file only for one App id. A review App that names no login is refused with or
-// without the setting: an empty login is no one's (byReviewApp), so no review would ever be the
-// reviewer's own.
+// (RefusesRound), a push by it is recorded as the review App's, and the daemon never asks GitHub
+// for such a review's author's write access (reviewerCanWrite). Two Apps keep a review from coming
+// from the account that wrote the change (config.GitHubApps), so one login for both roles is
+// refused, unless the file sets github_apps.one_app_for_both_roles (oneAppForBothRoles). That is a
+// test deployment's setting, for the Claude Code test deployment in a Legion pod whose secrets
+// broker serves no review App: under it the one login is taken for both roles, every push and
+// review of the one App is then read as the review App's, and two different logins are refused,
+// naming the setting, since the loader took the file only for one App id. A review App that names
+// no login is refused with or without the setting: an empty login is no one's (byReviewApp), so no
+// review would ever be the reviewer's own.
 func appLoginsAtBoot(ctx context.Context, apps appauth.Logins, oneAppForBothRoles bool, waits *startWaits, log *slog.Logger) (string, error) {
 	const call = "GitHub App logins read"
 	logins := map[appauth.AppRole]string{}
@@ -1945,17 +1947,19 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 	// The give-up bound takes intake's production values (ConsumerSpec's defaults), and a give-up's
 	// notice wakes its outbox lane through the records' own lane wake once it commits.
 	// The GitHub consumer sends each failed watched run to the alert route, including cancellations
-	// with no newer replacement (intake.ConsumerSpec.WatchedWorkflows, watchedRunReplaced).
+	// with no newer replacement (intake.ConsumerSpec.WatchedWorkflows, watchedRunReplaced). Every
+	// GitHub merge, review, checks settlement and failed watched run is read back from GitHub
+	// before it applies (intake.ConsumerSpec.WithGitHub, githubReadBack).
 	spec := intake.ConsumerSpec{
 		Project: cfg.Project, Repositories: heard, Renames: cfg.RepositoryRenames,
 		WatchedWorkflows: cfg.Projects[cfg.Project].WatchedWorkflows, Alerts: w.alerts,
 		WatchedRunReplaced: w.watchedRunReplaced, AckWait: cfg.WorkerRPCTimeout,
 		NakDelay: time.Second, Logger: w.log, Now: w.clockNow, KeptSweepTicks: w.keptSweepTicks,
-		ReviewPermission: w.reviewerCanWrite, ReviewBody: w.reviewBody,
+		ReviewPermission:  w.reviewerCanWrite,
 		PrepareRepository: w.prepareRepository, PrepareArtifact: w.prepareArtifact,
 		WakeOutbox: w.wakeOutbox,
 		RankWatch:  w.admission.RankWatch,
-	}
+	}.WithGitHub(w.githubReadBack())
 	// Every Dispatch fact is read back by the daemon's own Dispatch client before it applies
 	// (intake.ConsumerSpec.ReadDispatchEvent and ReadDispatchProjectEvent). A workflow with no
 	// client sets neither reader. OpenConsumers refuses it, naming the missing field.

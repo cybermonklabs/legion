@@ -2,13 +2,15 @@ package intake
 
 import (
 	"context"
-	"encoding/json"
 	"reflect"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/ghanswer"
+	"github.com/sjawhar/legion/daemon/internal/ghanswer/ghanswertest"
 )
 
 // The three rows of this file hold the relation dispatch://INFRA-1574 put in the place of the
@@ -131,7 +133,7 @@ func TestTheIntakeHandlerLimitCoversTheReadsItsWindowBounds(t *testing.T) {
 // name, with what each one reads: the reads boundedReadsPerFact counts, each of them cut at one
 // AckWait inside handleMessage and made one after another, so they add up rather than overlap.
 var reviewBoundedReads = map[string]string{
-	"ReviewBody":       "a truncated review-App review's full body, read from GitHub so the workflow can read the Legion footer the cap cut off (resolveReviewBody)",
+	"ReadGitHubReview": "the review read back from GitHub by its id, whose state, author, commit, body and submission time are the ones applied (readGitHubFact, ReadReviewBack)",
 	"ReviewPermission": "whether the review's author may write to the repository, which is what lets the review decide a round (resolveReviewPermission)",
 }
 
@@ -145,6 +147,9 @@ var otherFactBoundedReads = map[string]string{
 	"PrepareArtifact":          "a DispatchArtifact fact has the issue its review is on readied before it is applied (prepareArtifact); it reaches the pool and GitHub through nothing else, for the same reason a DispatchIssue fact does not: one read in all beside its read-back",
 	"ReadDispatchEvent":        "a Dispatch fact is read back from Dispatch by its issue and id before anything else reads it (readDispatchFact), and then makes its one preparation (prepareRepository or prepareArtifact) of the stored fact: two windows in all, one fewer than a review's three",
 	"ReadDispatchProjectEvent": "a project rank cue reads one stored project event before it applies (readDispatchFact), instead of ReadDispatchEvent, and takes no preparation: one bounded window",
+	"ReadGitHubPullRequest":    "a merge reads its pull request back from GitHub before it applies (readGitHubFact, readMergeBack): it is no review, so recordedPullRequest answers true with no read of the pool: one window in all",
+	"ReadGitHubChecks":         "a checks settlement reads whether its pull request is recorded and then its commit's checks back from GitHub (readGitHubFact, ReadChecksBack), and takes no permission read: two windows in all, one fewer than a review's three",
+	"ReadGitHubWorkflowRun":    "a failed run of a watched workflow decodes to no fact; consumeMessage reads that run attempt back from GitHub within AckWait before its alert (alertWatchedRun), under a work context of its own, then the replaced-run read and the alert's publish: one AckWait window in a handling that makes none of a fact's",
 	"WatchedRunReplaced":       "a failed run of a watched workflow is a GitHub workflow event, which decodes to no fact (decodeGitHubFact); consumeMessage handles it before the fact path, under a work context of its own, and reads whether a newer run replaced it only for a run that ended cancelled and names its number, branch and end (watchedRunAlert). The read is bounded at replacedReadBound, a fixed bound inside the limit's floor (defaultHandlerLimit), not at AckWait, and only the alert's publish (Alerts) follows it: one read in all, in a handling that makes none of a fact's",
 }
 
@@ -255,34 +260,12 @@ func (r *recordedDeadline) read() (called, hasDeadline bool, remaining time.Dura
 	return r.called, r.hasDeadline, r.remaining
 }
 
-// truncatedReviewApproval is the captured review envelope with its payload rewritten to carry a
-// review id and a truncated body, the two things resolveReviewBody asks of a review before it
-// reads GitHub for the full text; the capture names an author and an approval already, which is
-// what makes the review decide a round and so makes resolveReviewPermission read as well. The
-// payload is rewritten the way TestDecodingCarriesTheReviewOrder rewrites it: the envelope
-// carries its payload as JSON text, so the text is parsed, changed and written back.
-func truncatedReviewApproval(t *testing.T) []byte {
+// reviewApprovalWithID is the captured review envelope, which names an author, an approval and a
+// review id, so its handling reads the review back from GitHub and, the review deciding a round,
+// its author's permission as well (resolveReviewPermission).
+func reviewApprovalWithID(t *testing.T) []byte {
 	t.Helper()
-	var envelope map[string]any
-	if err := json.Unmarshal(capturedGitHubEnvelope(t, "review.json"), &envelope); err != nil {
-		t.Fatalf("parse the captured review: %v", err)
-	}
-	var payload map[string]any
-	if err := json.Unmarshal([]byte(envelope["payload"].(string)), &payload); err != nil {
-		t.Fatalf("parse the captured review's payload: %v", err)
-	}
-	payload["review_id"] = "5325101010"
-	payload["body_truncated"] = "true"
-	text, err := json.Marshal(payload)
-	if err != nil {
-		t.Fatalf("encode the review's payload: %v", err)
-	}
-	envelope["payload"] = string(text)
-	data, err := json.Marshal(envelope)
-	if err != nil {
-		t.Fatalf("encode the review: %v", err)
-	}
-	return data
+	return capturedGitHubEnvelope(t, "review.json")
 }
 
 // readSlack is how much less than a whole acknowledgement window a bounded read may be left with
@@ -321,10 +304,14 @@ func TestAReviewFactsBoundedReadsFitTheDerivedLimit(t *testing.T) {
 		t.Fatalf("HandlerLimitFor(%s) = %s, %t; want %s and a derived limit, which is what this row runs the consumer under", spec.AckWait, limit, derived, want)
 	}
 
-	var body, permission, handler recordedDeadline
-	spec.ReviewBody = func(ctx context.Context, _ PullRequestReview) (string, error) {
-		body.record(ctx)
-		return "Captured review, restored from GitHub", nil
+	var review, permission, handler recordedDeadline
+	github := &ghanswertest.GitHub{}
+	if err := github.HoldDelivered(reviewApprovalWithID(t)); err != nil {
+		t.Fatalf("hold the captured review: %v", err)
+	}
+	spec.ReadGitHubReview = func(ctx context.Context, repo string, number int, id int64) (ghanswer.Review, bool, error) {
+		review.record(ctx)
+		return github.Review(ctx, repo, number, id)
 	}
 	spec.ReviewPermission = func(ctx context.Context, _ PullRequestReview) (bool, error) {
 		permission.record(ctx)
@@ -342,14 +329,14 @@ func TestAReviewFactsBoundedReadsFitTheDerivedLimit(t *testing.T) {
 	}))
 	defer stop()
 
-	published := publishAt(t, js, "notifications.github.sjawhar.legion.pr.42.review", truncatedReviewApproval(t))
+	published := publishAt(t, js, "notifications.github.sjawhar.legion.pr.42.review", reviewApprovalWithID(t))
 	waitAcknowledged(t, stream, githubConsumerName(spec.Project), published)
 
 	for _, read := range []struct {
 		name     string
 		recorded *recordedDeadline
 	}{
-		{"the review's truncated body", &body},
+		{"the review read back from GitHub", &review},
 		{"the review author's repository permission", &permission},
 	} {
 		called, hasDeadline, remaining := read.recorded.read()

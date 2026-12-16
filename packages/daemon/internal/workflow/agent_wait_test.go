@@ -1176,7 +1176,7 @@ func TestAReviewAppReviewOfTheRoundBeforeDecidesNoLaterRoundWhileALaterStepWaits
 			assertRow("in round 2", 2)
 
 			listed := review
-			listed.ReadFromList = true
+			listed.CommitFromRead = true
 			mustTake(t, tc.name, applyFacts(t, pool, engine)("review-listed-in-round-2", listed))
 			assertRow("after the read of the reviews in round 2", 2)
 			assertSeen("after the read of the reviews in round 2")

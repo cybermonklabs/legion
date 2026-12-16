@@ -436,7 +436,7 @@ esac`, appauth.TokenCommandOwner, tc.pending, time.Now().Add(time.Hour).UTC().Fo
 // removed, while a record still names the repository, which GitHub intake keeps hearing) decides
 // nothing: the mint's refusal is answered at once as no write access, logged at error naming the
 // owner, and held for the permission window, rather than returned for a delivery that would mint
-// again on every redelivery. The review App's own review is restored from what was delivered.
+// again on every redelivery.
 func TestAReviewOnAnOwnerTheReviewAppIsNotInstalledOnDecidesNothing(t *testing.T) {
 	t.Parallel()
 	pool := reviewPermissionPool(t)
@@ -458,10 +458,6 @@ func TestAReviewOnAnOwnerTheReviewAppIsNotInstalledOnDecidesNothing(t *testing.T
 	}
 	if !strings.Contains(logged.String(), `"installation_owner":"acme"`) || !strings.Contains(logged.String(), `"level":"ERROR"`) {
 		t.Fatalf("log = %s, want an error naming the owner the review App is not installed on", logged.String())
-	}
-	w.reviewAppLogin = "legion-review[bot]"
-	if body, err := w.reviewBody(context.Background(), review("legion-review[bot]")); err != nil || body != "delivered body" {
-		t.Fatalf("the review App's own review body = %q, %v; want the delivered body and no error", body, err)
 	}
 }
 
@@ -590,15 +586,15 @@ func reviewPermissionTransferredPool(t *testing.T) *store.Pool {
 // review arrives under the old name whenever the daemon was down or behind across the transfer,
 // or its delivery was redelivered across it, and that is also the name the record keeps. Both
 // GitHub reads such a review costs are made on cybermonklabs/legion, the repository GitHub holds
-// it under now (reviewAppClient, through repositories.serving), since only cybermonklabs'
-// installation covers the repository: this token source mints for that owner alone and refuses
-// every other, as GitHub's does after a transfer (servedOwnerTokens).
+// it under now (reviewAppClient and servedClient, through repositories.serving), since only
+// cybermonklabs' installation covers the repository: this token source mints for that owner alone
+// and refuses every other, as GitHub's does after a transfer (servedOwnerTokens).
 //
-// Both callers of the mint are driven: a person's review, whose permission read decides the
-// round, and the review App's own, whose body is read fresh for the footer. With no pair
-// configured the mint is made for the owner the review names and refused, which is the failure
-// the pair exists to prevent: a permission read refused decides nothing, and a body read refused
-// is returned as an error, which intake negatively acknowledges and delivers again.
+// Both reads are driven: a person's review, whose permission read decides the round, and the
+// review's read-back from GitHub, which every delivered review takes before it applies. With no
+// pair configured the mint is made for the owner the review names and refused, which is the
+// failure the pair exists to prevent: a permission read refused decides nothing, and a read-back
+// refused is returned as an error, which intake negatively acknowledges and delivers again.
 func TestAReviewPublishedBeforeATransferIsReadOnTheRepositoryGitHubHoldsItUnderNow(t *testing.T) {
 	t.Parallel()
 	pool := reviewPermissionTransferredPool(t)
@@ -611,6 +607,9 @@ func TestAReviewPublishedBeforeATransferIsReadOnTheRepositoryGitHubHoldsItUnderN
 		asked string
 		// answers is what that path answers.
 		answers string
+		// refused is what the read's refusal says when its mint is made for the owner the review
+		// names.
+		refused string
 		// read drives the caller, asserting what it answered, and returns what it refused with.
 		read func(t *testing.T, w *workflowRuntime) error
 	}{
@@ -618,6 +617,7 @@ func TestAReviewPublishedBeforeATransferIsReadOnTheRepositoryGitHubHoldsItUnderN
 			name:    "a person's review, whose permission decides the round",
 			asked:   "/repos/cybermonklabs/legion/collaborators/a-writer/permission",
 			answers: `{"permission":"write","user":{"login":"a-writer"}}`,
+			refused: "mint the review App token for sjawhar/legion: no installation of the review App on sjawhar covers the repository",
 			read: func(t *testing.T, w *workflowRuntime) error {
 				t.Helper()
 				author := review
@@ -633,19 +633,19 @@ func TestAReviewPublishedBeforeATransferIsReadOnTheRepositoryGitHubHoldsItUnderN
 			},
 		},
 		{
-			name:    "the review App's own review, whose body is read for its footer",
-			asked:   "/repos/cybermonklabs/legion/pulls/42/reviews/7",
-			answers: `{"body":"Approved.\n\n<!-- legion:review -->"}`,
+			name:  "the review's read-back from GitHub",
+			asked: "/repos/cybermonklabs/legion/pulls/42/reviews/7",
+			answers: `{"id":7,"state":"APPROVED","commit_id":"head","user":{"login":"legion-reviewer[bot]"},"body":"Approved.\n\n<!-- legion:review -->",` +
+				`"submitted_at":"2026-12-01T00:00:00Z","pull_request_url":"https://api.github.com/repos/cybermonklabs/legion/pulls/42"}`,
+			refused: "no installation of the implement App on sjawhar covers the repository",
 			read: func(t *testing.T, w *workflowRuntime) error {
 				t.Helper()
-				own := review
-				own.Author, own.Body, own.BodyTruncated = "legion-reviewer[bot]", "Approved.", true
-				body, err := w.reviewBody(context.Background(), own)
+				answer, found, err := w.githubReadBack().Review(context.Background(), review.Repo, review.Number, review.ID)
 				if err != nil {
 					return err
 				}
-				if body != "Approved.\n\n<!-- legion:review -->" {
-					t.Errorf("the review's body = %q, want the full one GitHub answered", body)
+				if !found || answer.Body != "Approved.\n\n<!-- legion:review -->" {
+					t.Errorf("the review read back = %+v, found %t; want the review GitHub answered", answer, found)
 				}
 				return nil
 			},
@@ -661,8 +661,7 @@ func TestAReviewPublishedBeforeATransferIsReadOnTheRepositoryGitHubHoldsItUnderN
 				refused string
 			}{
 				{name: "the pair configured", renames: transferredLegion, asked: []string{caller.asked}},
-				{name: "no pair configured", renames: ghrepo.Renames{},
-					refused: "mint the review App token for sjawhar/legion: no installation of the review App on sjawhar covers the repository"},
+				{name: "no pair configured", renames: ghrepo.Renames{}, refused: caller.refused},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					var asked []string
@@ -687,7 +686,7 @@ func TestAReviewPublishedBeforeATransferIsReadOnTheRepositoryGitHubHoldsItUnderN
 					switch {
 					case tc.refused == "" && err != nil:
 						t.Fatalf("the read of the review on %s: %v", review.Repo, err)
-					case tc.refused != "" && (err == nil || err.Error() != tc.refused):
+					case tc.refused != "" && (err == nil || !strings.Contains(err.Error(), tc.refused)):
 						t.Fatalf("the read of the review on %s = %v, want it refused with %q", review.Repo, err, tc.refused)
 					}
 					if !slices.Equal(asked, tc.asked) {

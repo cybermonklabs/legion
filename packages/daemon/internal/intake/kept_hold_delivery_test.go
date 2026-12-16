@@ -40,15 +40,18 @@ func (h *holdDeliveryHandler) Apply(context.Context, pgx.Tx, Fact) (Result, erro
 	}
 	return Result{}, nil
 }
-func (h *holdDeliveryHandler) ResolveKeptReview(_ context.Context, review PullRequestReview) (PullRequestReview, error) {
+func (h *holdDeliveryHandler) ResolveKeptReview(_ context.Context, review PullRequestReview) (GitHubAnswer[PullRequestReview], error) {
 	h.reads++
 	if h.cancel != nil {
 		h.cancel()
 	}
 	if h.fail {
-		return review, errors.New("GitHub answered 502")
+		return GitHubAnswer[PullRequestReview]{}, errors.New("GitHub answered 502")
 	}
-	return review, nil
+	return GitHubAnswer[PullRequestReview]{Fact: review, Applies: true}, nil
+}
+func (h *holdDeliveryHandler) ResolveKeptChecks(_ context.Context, checks PullRequestChecks) (GitHubAnswer[PullRequestChecks], error) {
+	return GitHubAnswer[PullRequestChecks]{Fact: checks, Applies: true}, nil
 }
 func (h *holdDeliveryHandler) PullRequestNames(repo string) []string { return []string{repo} }
 func (h *holdDeliveryHandler) Project() string                       { return "CAPTURE" }

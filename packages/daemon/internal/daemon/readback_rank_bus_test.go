@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghanswer/ghanswertest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -202,7 +203,7 @@ func giveUpFutureRankCue(t *testing.T, r *busRig, seq uint64, id int64, read rec
 		NakDelay: 10 * time.Millisecond, NakDelayCap: 40 * time.Millisecond,
 		GiveUpDeliveries: 3, GiveUpAfter: 300 * time.Millisecond,
 		ReadDispatchEvent: client.IssueEvent, ReadDispatchProjectEvent: client.ProjectEvent,
-	})
+	}.WithGitHub(ghanswertest.NoReads(t, "the rank bus consumers")))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -96,17 +96,16 @@ func (w *workflowRuntime) reviewerCanWrite(ctx context.Context, review intake.Pu
 }
 
 // reviewedRepository says whether the pull request review is on is recorded, and parses its
-// repository, the one lookup reviewerCanWrite and reviewBody both need before either reads
-// GitHub. Whether it is recorded is all either reads of the record, so it asks that alone
-// (record.PullRequestRecorded, PullRequestByNumber's lookup), in one read-only transaction for
-// every name it asks under. It asks under the name the review carries and then, when that finds
-// nothing, under the other name of the pair that names it (ghrepo.Under, repositories.renames): a
-// pull request already open when its repository was transferred is recorded under the name it
-// moved from, while the review names the one it moved to. A review on a pull request neither name
-// finds answers recorded=false, which both callers take as nothing left to do: the workflow drops
-// such a review unread, so no check of it is ever read. A kept review read just before the
-// transaction that records its pull request (intake.ResolvingKeptReview) is read as recorded, since
-// that transaction applies it.
+// repository, the one lookup reviewerCanWrite needs before it reads GitHub. Whether it is recorded
+// is all it reads of the record, so it asks that alone (record.PullRequestRecorded,
+// PullRequestByNumber's lookup), in one read-only transaction for every name it asks under. It
+// asks under the name the review carries and then, when that finds nothing, under the other name
+// of the pair that names it (ghrepo.Under, repositories.renames): a pull request already open when
+// its repository was transferred is recorded under the name it moved from, while the review names
+// the one it moved to. A review on a pull request neither name finds answers recorded=false, which
+// reviewerCanWrite takes as nothing left to do: the workflow drops such a review unread, so no
+// check of it is ever read. A kept review read just before the transaction that records its pull
+// request (intake.ResolvingKeptReview) is read as recorded, since that transaction applies it.
 func (w *workflowRuntime) reviewedRepository(ctx context.Context, review intake.PullRequestReview) (repository ghrepo.Repository, recorded bool, err error) {
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -129,7 +128,7 @@ func (w *workflowRuntime) reviewedRepository(ctx context.Context, review intake.
 
 // rateLimitRefusal is the intake.RetryLater a read answers when GitHub's rate limit already
 // stands for left, so the read is never made: what names the read reviewerCanWrite's permission
-// read and reviewBody's body read each say for themselves.
+// read and each read-back of a GitHub delivery (readBack) say for themselves.
 func rateLimitRefusal(left time.Duration, what string) *intake.RetryLater {
 	return &intake.RetryLater{After: left,
 		Err: fmt.Errorf("%s: GitHub's rate limit stands for another %s, so this read was not made", what, left)}
@@ -162,19 +161,18 @@ const tokenRefusedWait = 5 * time.Second
 
 // reviewAppClient mints the review App's installation token for the repository GitHub holds
 // repository under now (repositories.serving) and returns a githubrest.Client addressing that
-// repository, as reviewerCanWrite and reviewBody both need. It answers that repository too, even
-// when the mint failed, since it is the one the mint was made for and so the one its caller's log
-// lines and refusals name.
+// repository, as readPermission needs. It answers that repository too, even when the mint failed,
+// since it is the one the mint was made for and so the one its caller's log lines and refusals
+// name.
 //
 // The rename rule is needed because the daemon hears both names of a configured pair
 // (heardRepositories): a review GitHub published before a transfer and processed after it — the
 // daemon down or behind across the transfer, or its delivery redelivered across it — arrives
 // under the name the repository moved away from, whose owner's installation no longer covers it.
 // A token minted for that owner reaches the repository under neither name, and GitHub answers
-// the read 404, which reviewerCanWrite would take as the author having no write access and
-// reviewBody would nak and have redelivered. A repository GitHub already serves is
-// its own serving repository, so a review published after the transfer is read exactly as it is
-// today.
+// the read 404, which reviewerCanWrite would take as the author having no write access. A
+// repository GitHub already serves is its own serving repository, so a review published after the
+// transfer is read exactly as it is today.
 //
 // A mint that fails as GitHub's trouble rather than an answer (appauth.TransientError) is
 // returned as an intake.RetryLater naming a minute's wait, since minting on through the App's own

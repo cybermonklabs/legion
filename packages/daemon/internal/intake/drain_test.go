@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
+	"github.com/sjawhar/legion/daemon/internal/ghanswer/ghanswertest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -144,6 +145,13 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 	// GitHub answers that the approver can write to the repository; the count is every review the
 	// consumer asked GitHub about.
 	var asked atomic.Int64
+	// GitHub confirms every GitHub delivery of the backlog.
+	holds := &ghanswertest.GitHub{}
+	for _, event := range drainBacklog() {
+		if err := holds.HoldDelivered(event.data); err != nil {
+			t.Fatalf("hold %s: %v", event.subject, err)
+		}
+	}
 	consumers, err := intake.OpenConsumers(ctx, js, pool, intake.ConsumerSpec{
 		Project: drainProject, Repositories: []ghrepo.Repository{repository},
 		AckWait: testwait.Remaining(t), NakDelay: time.Second, Logger: log,
@@ -153,7 +161,7 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 			asked.Add(1)
 			return true, nil
 		},
-	})
+	}.WithGitHub(holds))
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}

@@ -48,14 +48,15 @@ const (
 
 // boundedReadsPerFact is the most bounded reads one fact's handling makes, each of them bounded
 // at AckWait. A review makes three — whether its pull request is recorded (recordedPullRequest),
-// its truncated body (resolveReviewBody) and its author's repository permission
-// (resolveReviewPermission) — and handleMessage makes them one after another, so they add up
-// rather than overlap. A Dispatch fact makes at most two windows: its read-back from Dispatch
-// (readDispatchFact, ConsumerSpec.ReadDispatchEvent or ReadDispatchProjectEvent), then its preparation
-// (prepareRepository or prepareArtifact), if needed. Rank cues need no preparation.
-// Every other fact makes one read or none. The operator's sentence for the limit names the review's three reads
-// (daemon.IntakeHandlerLimitLine), written by hand there, so a read added here has to be named
-// there by hand too.
+// the review read back from GitHub (readGitHubFact, ConsumerSpec.ReadGitHubReview) and its
+// author's repository permission (resolveReviewPermission) — and handleMessage makes them one
+// after another, so they add up rather than overlap. A checks settlement makes two: whether its
+// pull request is recorded, then its read-back. A Dispatch fact makes at most two windows: its
+// read-back from Dispatch (readDispatchFact, ConsumerSpec.ReadDispatchEvent or
+// ReadDispatchProjectEvent), then its preparation (prepareRepository or prepareArtifact), if
+// needed. Rank cues need no preparation. Every other fact makes one read or none. The operator's
+// sentence for the limit names the review's three reads (daemon.IntakeHandlerLimitLine), written
+// by hand there, so a read added here has to be named there by hand too.
 const boundedReadsPerFact = 3
 
 // HandlerLimitCeiling is the derived limit above which a wedged handler's message no longer
@@ -231,16 +232,6 @@ type ConsumerSpec struct {
 	// with a permission nobody read. No resolver (a test, or a daemon without one) leaves every
 	// review's AuthorCanWrite false, so only the review App's own reviews decide.
 	ReviewPermission func(ctx context.Context, review PullRequestReview) (bool, error)
-	// ReviewBody restores a review-App review's full body from GitHub when Envoy's normalizer
-	// capped it (PullRequestReview.BodyTruncated), since the capped body can cut the trailing
-	// Legion footer the workflow reads to tell the reviewer's review from any other review-App
-	// session's (PullRequestReview.LegionSession). It is read here, before the fact is applied,
-	// within AckWait, the same bound on the one read rather than on the delivery (ReviewPermission),
-	// and only for a review the review App submitted, with an id and a truncated body
-	// (resolveReviewBody); a failed read is returned, and the message is retried the same way a
-	// failed ReviewPermission read is. No resolver (a test, or a daemon without one) leaves every
-	// truncated review's body capped.
-	ReviewBody func(ctx context.Context, review PullRequestReview) (string, error)
 	// PrepareRepository readies what the workflow reads in memory of the repository a Dispatch
 	// issue event resolves to (DispatchIssue.ResolvedRepo), before the fact is applied, within
 	// AckWait, which bounds this one preparation rather than the delivery (ReviewPermission), and
@@ -282,6 +273,22 @@ type ConsumerSpec struct {
 	// A higher first id is a confirmed gap. An empty page is retryable, not a confirmed miss.
 	// It has the same AckWait bound as ReadDispatchEvent, and OpenConsumers requires both readers.
 	ReadDispatchProjectEvent func(ctx context.Context, project string, id int64) (json.RawMessage, bool, error)
+	// ReadGitHubPullRequest, ReadGitHubReview, ReadGitHubChecks and ReadGitHubWorkflowRun read
+	// from GitHub the pull request, review, commit checks and workflow run attempt a GitHub
+	// delivery names, so a delivered fact applies only as GitHub answers it (github_readback.go):
+	// a merge reads its pull request (readMergeBack), a review its review by id (ReadReviewBack),
+	// a checks settlement its commit's check runs and commit statuses (ReadChecksBack), and a
+	// failed run of a watched workflow that attempt of the run (readWatchedRunBack). Each read is
+	// made within AckWait. A delivery GitHub contradicts applies nothing and is acknowledged; a
+	// read that fails is retried after the nak delay (nakDelay) and given up at the bound, as a
+	// failed preparation is. A review or a checks settlement of a pull request the daemon does not
+	// record yet is kept unread (kept.go) and read when a path records the pull request
+	// (ReviewResolver). OpenConsumers refuses a spec without all four: a consumer that applied a
+	// GitHub delivery unread would apply whatever any publisher got stored on the stream.
+	ReadGitHubPullRequest ReadPullRequestFunc
+	ReadGitHubReview      ReadReviewFunc
+	ReadGitHubChecks      ReadChecksFunc
+	ReadGitHubWorkflowRun ReadWorkflowRunFunc
 	// KeptSweepTicks, when not nil, is the moments the deletion pass of kept facts runs at, one pass
 	// for each moment received and none else (sweepKeptFacts), in place of its ticker: a
 	// whole-daemon test sends one to run one pass when it chooses, on the daemon's clock (Now). With
@@ -294,7 +301,7 @@ type ConsumerSpec struct {
 // of the nak delay its delivery count earns (nakDelay) when that is longer (retryDelay). The
 // daemon's preparations return one when a fact must wait for something outside the daemon, such
 // as GitHub's rate limit, a review App token GitHub has not yet accepted, or a repository mapping
-// that is being read again (internal/daemon's repositories.go, review_body.go and
+// that is being read again (internal/daemon's repositories.go, github_readback.go and
 // review_permission.go). The workflow returns one, with Waiting set, when a listener's wake report
 // finds its claim in a release that has not ended (workflow's listenerWakeInRelease).
 //
@@ -366,8 +373,9 @@ type Consumers struct {
 // it, and takes the rest of this boot's configuration. A consumer that applied messages before and
 // is now missing starts at the last one it applied (openConsumer). pool is required: it is where
 // facts are applied and positions kept. Both ReadDispatchEvent and ReadDispatchProjectEvent are
-// required for read-back before a Dispatch fact applies. A missing reader is refused by name,
-// before any consumer opens.
+// required for read-back before a Dispatch fact applies, and the four GitHub readers
+// (ReadGitHubPullRequest and the three beside it) before a GitHub fact applies. A missing reader is
+// refused by name, before any consumer opens.
 //
 // Once the three are open, it deletes the consumers its earlier releases made for this project and
 // this one no longer opens (deletePreviousConsumers, previousConsumerNames). A delete that fails,
@@ -394,6 +402,19 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	}
 	if spec.ReadDispatchProjectEvent == nil {
 		return nil, errors.New("intake consumers need ConsumerSpec.ReadDispatchProjectEvent, the reader project updates are read back by before they apply")
+	}
+	for _, missing := range []struct {
+		name    string
+		missing bool
+	}{
+		{"ReadGitHubPullRequest", spec.ReadGitHubPullRequest == nil},
+		{"ReadGitHubReview", spec.ReadGitHubReview == nil},
+		{"ReadGitHubChecks", spec.ReadGitHubChecks == nil},
+		{"ReadGitHubWorkflowRun", spec.ReadGitHubWorkflowRun == nil},
+	} {
+		if missing.missing {
+			return nil, fmt.Errorf("intake consumers need ConsumerSpec.%s, a reader GitHub deliveries are read back by before they apply", missing.name)
+		}
 	}
 	if err := natsversion.ConnectedRefusal(ctx, js.Conn()); err != nil {
 		return nil, fmt.Errorf("open the intake consumers: %w", err)
@@ -1196,26 +1217,25 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 		return run.undecodable(ctx, message, metadata, err)
 	}
 	// A failed run of a watched workflow is the deployment's alert, never a fact and never the
-	// controller's (watchedRunAlert). It is delivered before the acknowledgement that every run
-	// takes below, since a run decodes to no fact, with the message kept in progress while the
-	// delivery and its read run; a delivery that fails is a failed delivery of the message, naked
-	// and delivered again, and given up, with the controller told as for any message, once the
-	// bound is reached (consumerRun.failed). A route with no topic (alertline.ErrNoTopic) is no
-	// such failure: no redelivery reaches a person while the daemon runs with no topic, and a
-	// give-up would tell the controller of the run, so the run is acknowledged below, the route's
-	// alert line and its line at ERROR saying it reached no one.
+	// controller's (watchedRunAlert). It is read back from GitHub and its alert delivered before the
+	// acknowledgement that every run takes below, since a run decodes to no fact, with the message
+	// kept in progress while the read and the delivery run (alertWatchedRun); a read or a delivery
+	// that fails is a failed delivery of the message, naked and delivered again, and given up, with
+	// the controller told as for any message, once the bound is reached (consumerRun.failed). A
+	// route with no topic (alertline.ErrNoTopic) is no such failure: no redelivery reaches a person
+	// while the daemon runs with no topic, and a give-up would tell the controller of the run, so
+	// the run is acknowledged below, the route's alert line and its line at ERROR saying it reached
+	// no one.
 	if failed, ok := spec.watched.failedRun(message.Subject(), message.Data()); ok {
 		work, cancel := context.WithTimeout(ctx, spec.HandlerLimit)
 		stop := keepInProgress(work, message, spec.AckWait/3, spec.Logger)
-		var err error
-		if alert, alerts := watchedRunAlert(work, spec, failed); alerts {
-			err = spec.Alerts.Deliver(work, alert)
-		}
+		outcome := alertWatchedRun(work, spec, failed, func(level slog.Level, line string, attributes ...any) {
+			logMessage(spec.Logger, level, line, message, attributes...)
+		})
 		stop()
 		cancel()
-		if err != nil && !errors.Is(err, alertline.ErrNoTopic) {
-			return run.failed(ctx, message, metadata, decoded, nakOutcome("deliver the alert of a failed watched run",
-				"nak the failed watched run whose alert was not delivered", err))
+		if outcome.kind == outcomeNak {
+			return run.failed(ctx, message, metadata, decoded, outcome)
 		}
 	}
 	// A Dispatch fact is read back before it applies (handleMessage, readDispatchFact), and the
@@ -1385,9 +1405,10 @@ const (
 	// (recordDuplicate), found applied already, whose transaction deleted the open failure too,
 	// and whose line the caller writes (logDuplicate).
 	outcomeDuplicate
-	// outcomeNotStored is the acknowledgement of a Dispatch fact whose event Dispatch does not
-	// store (dropNotStored), whose open failure the handling deleted before it asked for this.
-	// A replay closes its record as no fact.
+	// outcomeNotStored is the acknowledgement of a fact its source does not hold: a Dispatch fact
+	// whose event Dispatch does not store (dropNotStored), or a GitHub fact GitHub contradicts
+	// (readGitHubFact), whose open failure the handling deleted before it asked for this. A replay
+	// closes its record as no fact.
 	outcomeNotStored
 	// outcomeNak is a nak, with what nakResolve names the failure by.
 	outcomeNak
@@ -1414,8 +1435,8 @@ func appliedOutcome() messageOutcome { return messageOutcome{kind: outcomeApplie
 // duplicateOutcome asks for the acknowledgement of a fact found applied already.
 func duplicateOutcome() messageOutcome { return messageOutcome{kind: outcomeDuplicate} }
 
-// notStoredOutcome asks for the acknowledgement of a Dispatch fact whose event Dispatch does not
-// store, with its open failure deleted already.
+// notStoredOutcome asks for the acknowledgement of a fact its source does not hold, with its open
+// failure deleted already.
 func notStoredOutcome() messageOutcome { return messageOutcome{kind: outcomeNotStored} }
 
 // nakOutcome asks for the nak nakResolve makes: what failed, which it logs at warn, nakWhat, which
@@ -1434,12 +1455,13 @@ func nakOutcome(what, nakWhat string, err error) messageOutcome {
 type messageLog func(level slog.Level, line string, attributes ...any)
 
 // handleMessage does one decoded message's work — for a Dispatch fact its read-back first
-// (readDispatchFact), then the reads its fact needs, then the fact's transaction, which records
-// position (withStreamPosition) — under work, the deadline context of consumeMessage's handling,
-// and says what should become of the message. It acknowledges, naks and terminates nothing, and
-// reads nothing of a jetstream.Msg: log writes its lines, and a replay runs it with no message and
-// no position (nil). Each read keeps its own AckWait bound, nested under work, so one dependency
-// that is slow to answer is cut while the handling as a whole runs to HandlerLimit.
+// (readDispatchFact), then the reads its fact needs, a GitHub fact's read-back among them
+// (readGitHubFact), then the fact's transaction, which records position (withStreamPosition) —
+// under work, the deadline context of consumeMessage's handling, and says what should become of
+// the message. It acknowledges, naks and terminates nothing, and reads nothing of a jetstream.Msg:
+// log writes its lines, and a replay runs it with no message and no position (nil). Each read
+// keeps its own AckWait bound, nested under work, so one dependency that is slow to answer is cut
+// while the handling as a whole runs to HandlerLimit.
 func handleMessage(work context.Context, log messageLog, position *streamPosition, spec ConsumerSpec, pool store.TxPool, decoded decodedMessage, handlers []Handler) messageOutcome {
 	// decoded.Fact is never nil here: consumeMessage acknowledges a message that decodes to none
 	// before it starts the keeper this work runs under, and a replay answers such a message no fact.
@@ -1450,23 +1472,29 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 		}
 		decoded = stored
 	}
-	// A review of a pull request the daemon does not record goes to its transaction with no read
-	// of GitHub, where it is kept for the path that records the pull request, which reads the pull
-	// request's reviews again then (kept.go); a recorded one reads its body and its author's
-	// permission first, as before. A message with no stream position cannot be kept, and a review
-	// of it is acknowledged with no transaction, as before. A checks settlement needs no read and
-	// is not looked up here: its transaction keeps it or applies it.
+	// A review or a checks settlement of a pull request the daemon does not record goes to its
+	// transaction with no read of GitHub, where it is kept for the path that records the pull
+	// request, which reads it back then (kept.go); a recorded one is read back first. A message
+	// with no stream position cannot be kept: a review of it is acknowledged with no transaction,
+	// and a checks settlement of it is read back and applied, for the workflow to drop where its
+	// pull request is still not recorded.
 	recorded, err := recordedPullRequest(work, spec, pool, decoded.Fact)
 	if err != nil {
 		return nakOutcome("read whether the pull request is recorded", "nak the pull request read", err)
 	}
 	if !recorded {
-		if _, keeps := streamMessageOf(work); !keeps {
+		_, keeps := streamMessageOf(work)
+		_, review := decoded.Fact.(PullRequestReview)
+		switch {
+		case keeps:
+			work = context.WithValue(work, unreadFactKey{}, true)
+		case review:
 			log(slog.LevelDebug, "a review of a pull request the daemon does not record, with no stream position, is acknowledged without a fact transaction",
 				"event_id", decoded.EventID)
 			return ackOutcome()
+		default:
+			recorded = true
 		}
-		work = context.WithValue(work, unresolvedReviewKey{}, true)
 	}
 	prepared, err := prepareRepository(work, spec, decoded.Fact)
 	if err != nil {
@@ -1479,11 +1507,12 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 	}
 	decoded.Fact = prepared
 	if recorded {
-		withBody, err := resolveReviewBody(work, spec, decoded.Fact)
-		if err != nil {
-			return nakOutcome("restore the review's truncated body", "nak the review body restore", err)
+		read, outcome, done := readGitHubFact(work, log, position, spec, pool, decoded)
+		if done {
+			return outcome
 		}
-		fact, err := resolveReviewPermission(work, spec, withBody)
+		decoded = read
+		fact, err := resolveReviewPermission(work, spec, decoded.Fact)
 		if err != nil {
 			return nakOutcome("read the reviewer's repository permission", "nak the reviewer's permission read", err)
 		}
@@ -1703,24 +1732,29 @@ func consumerOf(metadata *jetstream.MsgMetadata) string {
 	return metadata.Consumer
 }
 
-// recordedPullRequest says whether the daemon records the pull request a review names
-// (PullRequestReview), by repository and number as the workflow looks it up
-// (record.PullRequestRecorded), and is true for every other fact. It asks under the name the fact
-// carries and then, when that finds nothing, under the other name of the pair that names it
-// (ghrepo.Under, ConsumerSpec.Renames), as the workflow reads the row: a pull request already open
-// when its repository was transferred is recorded under the name it moved from, while the fact
-// names the one it moved to. It is one read-only transaction per name within the one AckWait, made
-// before the review's GitHub reads (resolveReviewBody, resolveReviewPermission), so a review of a
-// pull request the daemon does not record costs no GitHub read: it is kept with none (kept.go), and
-// the path that records its pull request reads the pull request's reviews from GitHub. A pull
-// request recorded after this read and before the review's transaction is found there, and the
-// review is applied again on its next delivery, which reads it (errWaitForRecording).
+// recordedPullRequest says whether the daemon records the pull request a review or a checks
+// settlement names (PullRequestReview, PullRequestChecks), by repository and number as the
+// workflow looks it up (record.PullRequestRecorded), and is true for every other fact. It asks
+// under the name the fact carries and then, when that finds nothing, under the other name of the
+// pair that names it (ghrepo.Under, ConsumerSpec.Renames), as the workflow reads the row: a pull
+// request already open when its repository was transferred is recorded under the name it moved
+// from, while the fact names the one it moved to. It is one read-only transaction per name within
+// the one AckWait, made before the fact's GitHub reads (readGitHubFact, resolveReviewPermission),
+// so a review or a settlement of a pull request the daemon does not record costs no GitHub read: it
+// is kept with none (kept.go), and the path that records its pull request reads it back from
+// GitHub then. A pull request recorded after this read and before the fact's transaction is found
+// there, and the fact is applied again on its next delivery, which reads it (errWaitForRecording).
 func recordedPullRequest(ctx context.Context, spec ConsumerSpec, pool store.TxPool, fact Fact) (bool, error) {
-	review, ok := fact.(PullRequestReview)
-	if !ok {
+	var repo string
+	var number int
+	switch f := fact.(type) {
+	case PullRequestReview:
+		repo, number = f.Repo, f.Number
+	case PullRequestChecks:
+		repo, number = f.Repo, f.Number
+	default:
 		return true, nil
 	}
-	repo, number := review.Repo, review.Number
 	read, cancel := context.WithTimeout(ctx, spec.AckWait)
 	defer cancel()
 	return ghrepo.Under(spec.Renames, repo, func(name string) (bool, error) {
@@ -1787,28 +1821,6 @@ func ResolveAuthorCanWrite(ctx context.Context, review PullRequestReview, permis
 	}
 	review.AuthorCanWrite = canWrite
 	return review, nil
-}
-
-// resolveReviewBody restores a truncated review-App review's body from GitHub
-// (ConsumerSpec.ReviewBody), before the fact enters its transaction and before
-// resolveReviewPermission reads its author's permission, since a restored body carries the Legion
-// footer the workflow needs. Only a review the normalizer capped (BodyTruncated), with an id to
-// look it up by and an author, is read: one with no id (a listener that predates it) keeps its
-// capped body and BodyTruncated true, so the workflow sets it aside as footer-less rather than
-// guessing at a footer it cannot restore (restoreReviewBody). Every other fact, and a review the
-// normalizer did not cap, passes through untouched.
-func resolveReviewBody(ctx context.Context, spec ConsumerSpec, fact Fact) (Fact, error) {
-	review, ok := fact.(PullRequestReview)
-	if !ok {
-		return fact, nil
-	}
-	read, cancel := context.WithTimeout(ctx, spec.AckWait)
-	defer cancel()
-	restored, err := restoreReviewBody(read, review, spec.ReviewBody)
-	if err != nil {
-		return nil, err
-	}
-	return restored, nil
 }
 
 // nakResolve naks message, whose delivery delivered failed as outcome says, at the delay that

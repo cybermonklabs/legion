@@ -123,12 +123,13 @@ func consumeDelivery(ctx context.Context, d *fakeDelivery, run consumerRun, hand
 // productionRun is the Dispatch durable of project CAPTURE as the daemon runs it: the spec
 // normalizedSpec gives the NakDelay the daemon's connect sets (1 s) and nothing else of the
 // bound, on a stream that keeps a message for notificationStreamMaxAge, with now as its clock. It
-// reads each Dispatch fact back from the captured events (readCapturedEvent), as consumerSpec does.
+// reads each Dispatch fact back from the captured events (readCapturedEvent), and each GitHub fact
+// from the captured GitHub (capturedGitHub), as consumerSpec does.
 func productionRun(t *testing.T, pool store.TxPool, logs *lockedBuffer, now func() time.Time) consumerRun {
 	t.Helper()
 	spec, err := normalizedSpec(ConsumerSpec{Project: "CAPTURE", Repositories: capturedRepositories, NakDelay: time.Second,
 		Logger: slog.New(slog.NewTextHandler(logs, nil)), Now: now, ReadDispatchEvent: readCapturedEvent,
-		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the production run")})
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the production run")}.WithGitHub(capturedGitHub()))
 	if err != nil {
 		t.Fatalf("normalizedSpec: %v", err)
 	}

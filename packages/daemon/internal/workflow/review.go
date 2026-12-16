@@ -990,9 +990,10 @@ const (
 	// again at the head the record holds then (daemon's reviewToApply).
 	RefusedAtThisHead RefusalLasts = iota + 1
 	// RefusedAtEveryHead is a refusal that stands whatever the record comes to hold: who wrote the
-	// review (DecidesRound), and a person's review read from GitHub's list, whose commit_id is
-	// GitHub's own and moves with the pull request. It is no decision the round lost, so the
-	// reviewer's row keeps nothing of it, and the daemon's read remembers it (reviewToApply).
+	// review (DecidesRound), and a person's review on the commit_id the daemon read from GitHub
+	// (intake.PullRequestReview.CommitFromRead), which is GitHub's own and moves with the pull
+	// request. It is no decision the round lost, so the reviewer's row keeps nothing of it, and the
+	// daemon's read remembers it (reviewToApply).
 	RefusedAtEveryHead
 	// RefusedWhileNoSession is the refusal of a review App's review only because the reviewer's
 	// claim records no session yet, so that nothing recorded says whether it is the reviewer's own:
@@ -1028,14 +1029,14 @@ func (e *Engine) RefusesRound(review intake.PullRequestReview, pr record.PullReq
 // (intake.PullRequestReview.Decides) and that DecidesRound counts must still not decide pr's
 // round, a RoundRefusal with no reason when nothing refuses it. The whole rule, in this order:
 //
-//   - A review the daemon read from GitHub's list of pr's reviews
-//     (intake.PullRequestReview.ReadFromList) that the review App did not submit decides nothing,
-//     at every head the record can come to hold. The list answers with GitHub's own commit_id for
-//     every review it holds, and that id moves to the pull request's current head
-//     (dispatch://INFRA-1557), so a person's listed approval would stand for code it never read,
-//     and no head the record reaches makes the list's answer evidence of the code it read. The
-//     same person's review by webhook decides as it always has, on the commit_id the event
-//     carried.
+//   - A review whose commit_id the daemon read from GitHub (intake.PullRequestReview.CommitFromRead:
+//     its read of GitHub's list of pr's reviews, or a read-back of a delivered review whose
+//     commit_id GitHub no longer agrees with) that the review App did not submit decides nothing,
+//     at every head the record can come to hold. GitHub's own commit_id for a review moves to the
+//     pull request's current head (dispatch://INFRA-1557), so such a person's approval would stand
+//     for code it never read, and no head the record reaches makes GitHub's answer evidence of the
+//     code it read. The same person's review whose delivered commit_id GitHub confirms decides as a
+//     webhook's always has, on that commit_id.
 //   - A review the review App submitted, listed or by webhook, decides only when the head its
 //     Legion footer names (intake.PullRequestReview.LegionHead) is pr's current head, compared
 //     exactly, so its refusal stands at the head the record holds now and no further. The footer
@@ -1046,8 +1047,8 @@ func (e *Engine) RefusesRound(review intake.PullRequestReview, pr record.PullReq
 //     that its approval ends the round only once the reviewer has completed it (reviewRound).
 func (e *Engine) refusesRound(review intake.PullRequestReview, pr record.PullRequest) RoundRefusal {
 	if !e.byReviewApp(review.Author) {
-		if review.ReadFromList {
-			return RoundRefusal{Reason: "a person's review read from the list", Lasts: RefusedAtEveryHead}
+		if review.CommitFromRead {
+			return RoundRefusal{Reason: "a person's review on the commit_id GitHub holds now, not the one its event carried", Lasts: RefusedAtEveryHead}
 		}
 		return RoundRefusal{}
 	}
@@ -1168,7 +1169,7 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 		if refusal := e.RefusesRound(fact, *pr, reviewerSession); refusal.Reason != "" {
 			args := []any{"issue", issue.Key, "pull_request", pr.Number, "author", fact.Author, "state", state,
 				"footer_session", fact.LegionSession(), "reviewer_session", reviewerSession, "reviewer_claim", string(reviewerClaim),
-				"footer_head", fact.LegionHead(), "head", pr.HeadSHA, "read_from_list", fact.ReadFromList,
+				"footer_head", fact.LegionHead(), "head", pr.HeadSHA, "commit_from_read", fact.CommitFromRead,
 				"body_truncated", fact.BodyTruncated}
 			switch {
 			case refusal.Lasts == RefusedWhileNoSession:

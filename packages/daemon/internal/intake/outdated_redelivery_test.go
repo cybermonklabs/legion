@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
+	"github.com/sjawhar/legion/daemon/internal/ghanswer/ghanswertest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -196,7 +197,7 @@ func runOutdatedPrepared(t *testing.T, prepare func(context.Context, intake.Disp
 		Project: outdatedProject, Repositories: []ghrepo.Repository{ghrepo.MustParse(drainRepo)},
 		AckWait: testwait.Remaining(t), NakDelay: time.Second, Logger: log, ReadDispatchEvent: read, PrepareRepository: prepare,
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the outdated rows' consumers"),
-	})
+	}.WithGitHub(ghanswertest.NoReads(t, "the outdated rows' consumers")))
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}

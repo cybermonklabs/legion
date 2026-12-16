@@ -129,25 +129,26 @@ func DeleteExpiredKeptFacts(ctx context.Context, tx pgx.Tx, project string, befo
 	return tag.RowsAffected(), nil
 }
 
-// KeptReviews is every review project kept for pull request number under any of names, read before
-// the transaction that records the pull request so its reads of GitHub are made outside that
-// transaction (intake's resolveKeptReviews). Another project's kept review of the same pull request
-// is none of them: no recording of project takes it (TakeKeptPullRequestFacts).
-func KeptReviews(ctx context.Context, tx pgx.Tx, project string, names []string, number int) ([]KeptPullRequestFact, error) {
+// KeptToReadBack is every review and checks settlement project kept for pull request number under
+// any of names, read before the transaction that records the pull request so their reads of
+// GitHub are made outside that transaction (intake's resolveKeptReviews). Another project's kept
+// fact of the same pull request is none of them: no recording of project takes it
+// (TakeKeptPullRequestFacts).
+func KeptToReadBack(ctx context.Context, tx pgx.Tx, project string, names []string, number int) ([]KeptPullRequestFact, error) {
 	rows, err := tx.Query(ctx, `select `+keptFactColumns+`
-		from kept_pull_request_facts where project = $3 and kind = 'review' and number = $2 and lower(repo) = any(select lower(n) from unnest($1::text[]) n)
+		from kept_pull_request_facts where project = $3 and kind in ('review', 'checks') and number = $2 and lower(repo) = any(select lower(n) from unnest($1::text[]) n)
 		order by id`, names, number, project)
 	if err != nil {
-		return nil, fmt.Errorf("read the kept reviews of #%d of %v: %w", number, names, err)
+		return nil, fmt.Errorf("read the kept reviews and checks of #%d of %v: %w", number, names, err)
 	}
 	kept, err := pgx.CollectRows(rows, scanKeptPullRequestFact)
 	if err != nil {
-		return nil, fmt.Errorf("read the kept reviews of #%d of %v: %w", number, names, err)
+		return nil, fmt.Errorf("read the kept reviews and checks of #%d of %v: %w", number, names, err)
 	}
 	return kept, nil
 }
 
-// scanKeptPullRequestFact is a kept row as TakeKeptPullRequestFacts and KeptReviews read it, the
+// scanKeptPullRequestFact is a kept row as TakeKeptPullRequestFacts and KeptToReadBack read it, the
 // columns keptFactColumns names, in its order.
 func scanKeptPullRequestFact(row pgx.CollectableRow) (KeptPullRequestFact, error) {
 	var f KeptPullRequestFact

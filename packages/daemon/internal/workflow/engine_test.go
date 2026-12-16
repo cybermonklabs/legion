@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
+	"github.com/sjawhar/legion/daemon/internal/ghanswer/ghanswertest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -262,7 +263,7 @@ func TestCapturedArtifactVersionAndApprovalFlowThroughConsume(t *testing.T) {
 	}
 
 	js := testJetStream(t)
-	stop := startConsume(t, js, pool, engine, nil)
+	stop := startConsume(t, js, pool, engine, nil, ghanswertest.NoReads(t, "the workflow's consumers"))
 	defer stop()
 	publishCaptured(t, js, "notifications.dispatch.issue.CAPTURE-4.artifact.version", "../intake/testdata/dispatch/artifact-version.json")
 	testwait.Eventually(t, "captured version closes gate", func() bool {
@@ -299,7 +300,17 @@ func TestCapturedApprovedReviewFlowsThroughConsumeToAccepting(t *testing.T) {
 		return review.Repo == "sjawhar/legion" && review.Author == "reviewer", nil
 	}
 	js := testJetStream(t)
-	stop := startConsume(t, js, pool, testEngine(config.DesignGateRootIssues, nil), writers)
+	// GitHub holds the captured review as its webhook carries it, and the consumer reads it back
+	// before the permission read.
+	captured, err := os.ReadFile("../intake/testdata/github/review.json")
+	if err != nil {
+		t.Fatalf("read the captured review: %v", err)
+	}
+	var github ghanswertest.GitHub
+	if err := github.HoldDelivered(captured); err != nil {
+		t.Fatalf("hold the captured review: %v", err)
+	}
+	stop := startConsume(t, js, pool, testEngine(config.DesignGateRootIssues, nil), writers, &github)
 	defer stop()
 	publishCaptured(t, js, "notifications.github.sjawhar.legion.pr.42.review", "../intake/testdata/github/review.json")
 	testwait.Eventually(t, "captured approval reaches accepting", func() bool {
@@ -917,14 +928,15 @@ func testJetStream(t *testing.T) jetstream.JetStream {
 
 // startConsume runs the consumers on js, applying through engine, with permission as the
 // consumer's ReviewPermission (nil reads none), reading each Dispatch fact back from the captured
-// events (capturedDispatchEvent).
-func startConsume(t *testing.T, js jetstream.JetStream, pool *pgxpool.Pool, engine *Engine, permission func(context.Context, intake.PullRequestReview) (bool, error)) func() {
+// events (capturedDispatchEvent) and each GitHub fact back from github.
+func startConsume(t *testing.T, js jetstream.JetStream, pool *pgxpool.Pool, engine *Engine, permission func(context.Context, intake.PullRequestReview) (bool, error),
+	github intake.GitHubReader) func() {
 	t.Helper()
 	consumers, err := intake.OpenConsumers(t.Context(), js, pool, intake.ConsumerSpec{
 		Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion")}, AckWait: time.Second, NakDelay: time.Millisecond,
 		Logger: slog.Default(), ReviewPermission: permission, ReadDispatchEvent: capturedDispatchEvent,
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the workflow's consumers"),
-	})
+	}.WithGitHub(github))
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}

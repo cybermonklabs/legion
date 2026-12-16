@@ -1447,17 +1447,19 @@ type PullRequestReview struct {
 	AuthorCanWrite bool
 	// BodyTruncated is whether Envoy's normalizer capped the review's body before the daemon saw
 	// it (`body_truncated: "true"`), which can cut a long review's trailing Legion footer off
-	// (LegionSession). ConsumerSpec.ReviewBody restores the full body from GitHub for a truncated
-	// review-App review before the fact is applied, and clears this.
+	// (LegionSession). The read-back replaces the body with GitHub's whole one before the fact is
+	// applied (ReadReviewBack), and clears this.
 	BodyTruncated bool
 	Body          string
-	// ReadFromList is whether the daemon's own read of GitHub's list of the pull request's
-	// reviews produced this fact (daemon's reviewToApply) rather than the review's webhook, which
-	// the decoder never sets it from. The list answers with GitHub's current commit_id for every
-	// review it holds (LegionHead), where the webhook's envelope carries the commit_id the event
-	// was delivered with, so the workflow lets a person's listed review decide no round while the
-	// same person's webhook review decides as it always has (workflow's refusesRound).
-	ReadFromList bool
+	// CommitFromRead is whether CommitID is GitHub's current commit_id for the review, read by the
+	// daemon - its read of GitHub's list of the pull request's reviews (daemon's reviewToApply), or
+	// a read-back whose commit_id differs from the delivery's (ReadReviewBack) - rather than the
+	// commit_id the event was delivered with and GitHub agrees with, which the decoder never sets
+	// it from. GitHub moves a review's commit_id to the pull request's current head (LegionHead), so
+	// the workflow lets a person's review carrying this decide no round, while the same person's
+	// review whose delivered commit_id GitHub confirms decides as a webhook's always has
+	// (workflow's refusesRound).
+	CommitFromRead bool
 }
 
 func (PullRequestReview) namedIssue() (string, bool) { return "", false }
@@ -4130,7 +4132,7 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 	if local, ok := pool.(inFlightWrites); ok {
 		writes = local.InFlight()
 	}
-	resolution := keptResolution{resolver: resolver, reviews: map[int64]PullRequestReview{}}
+	resolution := newKeptResolution(resolver)
 	var recorders []PullRequestLink
 	for _, pr := range recordedPullRequests(fact) {
 		recorders = append(recorders, pr.link)

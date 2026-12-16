@@ -47,10 +47,19 @@ const (
 	callerMergeStateReads = "merge_state_reads"
 	// callerOutbox is every row the outbox runs (outbox.Run).
 	callerOutbox = "outbox"
-	// callerReviewBody is the read of a review body Envoy capped (reviewBody).
-	callerReviewBody = "review_body"
 	// callerReviewPermission is the read of a review author's permission (readPermission).
 	callerReviewPermission = "review_permission"
+	// callerMergeReadBack is the read-back of the pull request a merge delivery names
+	// (githubReader.PullRequest).
+	callerMergeReadBack = "merge_readback"
+	// callerReviewReadBack is the read-back of the review a delivery names (githubReader.Review).
+	callerReviewReadBack = "review_readback"
+	// callerChecksReadBack is the read-back of the check runs and commit statuses of the commit a
+	// checks settlement names (githubReader.Checks).
+	callerChecksReadBack = "checks_readback"
+	// callerWatchedRunReadBack is the read-back of the run attempt a failed watched run's delivery
+	// names (githubReader.WorkflowRun).
+	callerWatchedRunReadBack = "watched_run_readback"
 	// callerDefaultBranch is the read of a repository's name and default branch
 	// (defaultBranches.fetch).
 	callerDefaultBranch = "default_branch"

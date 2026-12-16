@@ -167,14 +167,25 @@ func (e *Engine) GiveUpGoneReview(ctx context.Context, tx pgx.Tx, id int64, last
 }
 
 // ResolveKeptReview is intake's ReviewResolver: a review kept while its pull request was not
-// recorded, with the reads its webhook would have taken had the pull request been recorded made
+// recorded, read back from GitHub as its webhook would have been had the pull request been recorded,
 // now, before the transaction that records the pull request applies it (Config.ResolveReview). With
 // no reader configured the review is answered as it was kept.
-func (e *Engine) ResolveKeptReview(ctx context.Context, review intake.PullRequestReview) (intake.PullRequestReview, error) {
+func (e *Engine) ResolveKeptReview(ctx context.Context, review intake.PullRequestReview) (intake.GitHubAnswer[intake.PullRequestReview], error) {
 	if e.cfg.ResolveReview == nil {
-		return review, nil
+		return intake.GitHubAnswer[intake.PullRequestReview]{Fact: review, Applies: true}, nil
 	}
 	return e.cfg.ResolveReview(ctx, review)
+}
+
+// ResolveKeptChecks is intake's ReviewResolver: a checks settlement kept while its pull request was
+// not recorded, read back from GitHub now, before the transaction that records the pull request
+// applies it (Config.ResolveChecks). With no reader configured the settlement is answered as it
+// was kept.
+func (e *Engine) ResolveKeptChecks(ctx context.Context, checks intake.PullRequestChecks) (intake.GitHubAnswer[intake.PullRequestChecks], error) {
+	if e.cfg.ResolveChecks == nil {
+		return intake.GitHubAnswer[intake.PullRequestChecks]{Fact: checks, Applies: true}, nil
+	}
+	return e.cfg.ResolveChecks(ctx, checks)
 }
 
 // KeptFact is intake's Keeper: a close or a merge of a pull request the record holds no row of,

@@ -3,7 +3,9 @@ package intake
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -213,6 +215,32 @@ func watchedRunAlert(ctx context.Context, spec ConsumerSpec, run WatchedRun) (al
 		return alertline.Alert{}, false
 	}
 	return run.alert(spec.Project, ""), true
+}
+
+// alertWatchedRun reads failed, a failed run of a watched workflow a delivery names, back from
+// GitHub within AckWait (readWatchedRunBack) and delivers the alert of the run as GitHub answers
+// it (watchedRunAlert). A run GitHub contradicts alerts nothing, and its line is all that is left
+// of it. A read that fails, and a delivery that fails but for a route with no topic
+// (alertline.ErrNoTopic), ask for a nak; anything else for the acknowledgement every run takes.
+func alertWatchedRun(work context.Context, spec ConsumerSpec, failed WatchedRun, log messageLog) messageOutcome {
+	read, cancel := context.WithTimeout(work, spec.AckWait)
+	answer, err := readWatchedRunBack(read, spec.ReadGitHubWorkflowRun, failed)
+	cancel()
+	if err != nil {
+		return nakOutcome("read the failed watched run back from GitHub", "nak the failed watched run GitHub did not answer for", err)
+	}
+	if answer.Contradiction != "" {
+		log(slog.LevelWarn, GitHubContradictionLine, "event_id", failed.EventID, "applies", answer.Applies, "contradiction", answer.Contradiction)
+	}
+	if !answer.Applies {
+		return ackOutcome()
+	}
+	if alert, alerts := watchedRunAlert(work, spec, answer.Fact); alerts {
+		if err := spec.Alerts.Deliver(work, alert); err != nil && !errors.Is(err, alertline.ErrNoTopic) {
+			return nakOutcome("deliver the alert of a failed watched run", "nak the failed watched run whose alert was not delivered", err)
+		}
+	}
+	return ackOutcome()
 }
 
 // cutRunes is text cut to at most limit runes.

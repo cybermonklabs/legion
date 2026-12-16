@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
+	"github.com/sjawhar/legion/daemon/internal/ghanswer/ghanswertest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -207,7 +208,7 @@ func (f *dispatchFeed) spec(logs *lockedBuffer) ConsumerSpec {
 	return ConsumerSpec{Project: "ACME", Repositories: capturedRepositories, NakDelay: time.Second,
 		Logger: slog.New(slog.NewJSONHandler(logs, nil)), Now: func() time.Time { return readBackNow },
 		ReadDispatchEvent: f.read, ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(nil, "the read-back rig"),
-		PrepareRepository: f.prepareRepository, PrepareArtifact: f.prepareArtifact}
+		PrepareRepository: f.prepareRepository, PrepareArtifact: f.prepareArtifact}.WithGitHub(ghanswertest.NoReads(nil, "the read-back rig"))
 }
 
 // factsHandler is a handler that keeps each fact it is handed, in order: each its ReadFact reads

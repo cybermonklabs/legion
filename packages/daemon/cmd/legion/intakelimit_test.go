@@ -14,7 +14,7 @@ import (
 // derivation or to the wording fails this row and is read by a person before it ships.
 const derivedIntakeHandlerLimitLine = "intake: one fact's handling is cut after 800s: " +
 	"worker_rpc_timeout_seconds (200) bounds each read a review makes — whether its pull request is recorded, " +
-	"its truncated body and its author's repository permission — and one window more is left for the part nothing bounds, " +
+	"the review read back from GitHub and its author's repository permission — and one window more is left for the part nothing bounds, " +
 	"the fact's transaction and its wait on the apply lock\n"
 
 // Two configurations that differ in one line, `worker_rpc_timeout_seconds`, run through the same

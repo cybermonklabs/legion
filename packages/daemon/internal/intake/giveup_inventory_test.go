@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
+	"github.com/sjawhar/legion/daemon/internal/ghanswer/ghanswertest"
 )
 
 // inventoryEnvelope is one message of the inventory: the consumer that hears its subject, the
@@ -123,9 +124,18 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 	}
 
 	logs := &lockedBuffer{}
+	// GitHub confirms each GitHub envelope, so its fact reaches the failing handler.
+	holds := &ghanswertest.GitHub{}
+	for _, envelope := range envelopes {
+		if envelope.consumer == github {
+			if err := holds.HoldDelivered(envelope.data); err != nil {
+				t.Fatalf("hold %s: %v", envelope.fact, err)
+			}
+		}
+	}
 	spec, err := normalizedSpec(ConsumerSpec{Project: "CAPTURE", Repositories: capturedRepositories, NakDelay: time.Second,
 		Logger: slog.New(slog.NewTextHandler(logs, nil)), ReadDispatchEvent: feed.read,
-		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the give-up inventory")})
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the give-up inventory")}.WithGitHub(holds))
 	if err != nil {
 		t.Fatalf("normalizedSpec: %v", err)
 	}

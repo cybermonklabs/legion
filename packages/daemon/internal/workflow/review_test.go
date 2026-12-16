@@ -2007,7 +2007,7 @@ func TestAReviewThatWaitedForTheReviewersSessionIsJudgedByTheSessionRecordedThen
 
 			seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
 			logs.Reset()
-			review.ReadFromList = true
+			review.CommitFromRead = true
 			apply("the read of the pull request's reviews", review)
 			if got := issuePhase(t, pool); got != tc.want {
 				t.Fatalf("once the reviewer's session is recorded the issue is in %s, want %s", got, tc.want)
@@ -2207,10 +2207,10 @@ func TestARequestForChangesNamingAnOlderHeadLeavesTheRoundStuck(t *testing.T) {
 }
 
 // The footer rule binds the review App's own reviews. A person's review still decides by the
-// commit_id its webhook carried, with no footer to read; the same person's review read from
-// GitHub's list of the pull request's reviews decides nothing, since the list answers with
-// GitHub's own commit_id for every review it holds and that id moves with the pull request
-// (intake.PullRequestReview.ReadFromList, dispatch://INFRA-1557). That refusal stands at every
+// commit_id its webhook carried, with no footer to read; the same person's review on the
+// commit_id the daemon read from GitHub decides nothing, since GitHub answers its own commit_id
+// for every review it holds and that id moves with the pull request
+// (intake.PullRequestReview.CommitFromRead, dispatch://INFRA-1557). That refusal stands at every
 // head the record can come to hold (RefusedAtEveryHead), so the reviewer's row keeps
 // nothing of it: the row carries a refusal a later head could have spared the round, and the
 // stuck notice of a round only a listed review was refused in carries its base reason alone. The
@@ -2219,12 +2219,12 @@ func TestARequestForChangesNamingAnOlderHeadLeavesTheRoundStuck(t *testing.T) {
 func TestAPersonsReviewDecidesByWebhookAndNotFromTheList(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name         string
-		readFromList bool
-		want         phase.Phase
+		name           string
+		commitFromRead bool
+		want           phase.Phase
 	}{
 		{name: "by its webhook", want: phase.Accepting},
-		{name: "read from the list", readFromList: true, want: phase.Reviewing},
+		{name: "on the commit_id GitHub holds now", commitFromRead: true, want: phase.Reviewing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -2232,20 +2232,20 @@ func TestAPersonsReviewDecidesByWebhookAndNotFromTheList(t *testing.T) {
 			var logs bytes.Buffer
 			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil))))
 			apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "approved", CommitID: headOne,
-				Author: "a-writer", AuthorCanWrite: true, ReadFromList: tc.readFromList, Body: "ship it",
+				Author: "a-writer", AuthorCanWrite: true, CommitFromRead: tc.commitFromRead, Body: "ship it",
 				SubmittedAt: time.Date(2026, 9, 22, 23, 59, 0, 0, time.UTC)})
 			apply("complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim,
 				Summary: "reviewed", Commit: headOne, HandoffRecord: "review-1", HandoffVersion: 1})
 			if got := issuePhase(t, pool); got != tc.want {
 				t.Fatalf("after the writer's approval and the reviewer's completion the issue is in %s, want %s", got, tc.want)
 			}
-			if !tc.readFromList {
+			if !tc.commitFromRead {
 				return
 			}
 			if got := reviewerDecision(t, pool); got != nil {
 				t.Fatalf("the reviewer's decision = %+v, want nothing recorded: the refusal stands at every head", got)
 			}
-			if got := logs.String(); !strings.Contains(got, "a review decides nothing: a person's review read from the list") ||
+			if got := logs.String(); !strings.Contains(got, "a review decides nothing: a person's review on the commit_id GitHub holds now, not the one its event carried") ||
 				!strings.Contains(got, "author=a-writer") {
 				t.Fatalf("logs = %s, want the refusal naming the author", got)
 			}

@@ -6,6 +6,6 @@
   "dedupe_key": "github.task315-review",
   "issued_at": 1790124795392,
   "payload_summary": "review approved on sjawhar/legion#42 by reviewer: Captured review",
-  "payload": "{\"action\":\"submitted\",\"author\":\"reviewer\",\"body\":\"Captured review\",\"commit_id\":\"head-captured\",\"head_sha\":\"head-captured\",\"kind\":\"review\",\"number\":\"42\",\"parent_kind\":\"pr\",\"repo\":\"sjawhar/legion\",\"state\":\"approved\",\"title\":\"Captured GitHub event\",\"url\":\"https://github.com/sjawhar/legion/pull/42#review\"}",
+  "payload": "{\"action\":\"submitted\",\"author\":\"reviewer\",\"body\":\"Captured review\",\"commit_id\":\"head-captured\",\"head_sha\":\"head-captured\",\"kind\":\"review\",\"number\":\"42\",\"parent_kind\":\"pr\",\"repo\":\"sjawhar/legion\",\"review_id\":\"7001\",\"state\":\"approved\",\"submitted_at\":\"2026-09-23T00:00:00Z\",\"title\":\"Captured GitHub event\",\"url\":\"https://github.com/sjawhar/legion/pull/42#review\"}",
   "trace_id": "task315-review"
 }
