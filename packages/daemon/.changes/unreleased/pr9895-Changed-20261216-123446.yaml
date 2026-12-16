@@ -6,4 +6,4 @@ body: >-
   they change only when the tar-build image's digest does.
 time: 2026-12-16T12:34:46Z
 custom:
-    Issue: worker-tar-build-image
+    Issue: pr9895
