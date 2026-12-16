@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  The no-pull-request route's refusal and its documentation say that a carried check which the record version removes from the issue's Verification document needs no result: the read that version asks for resolves it. The route's step to run each carried failed check on that record version could not be followed for a check the version removed.
+  A version of an issue's Verification document that no person approved no longer resolves a check reason its open next change carries, so it no longer ends that change or stops its tasks. The reason resolves at the read after a person approves the version that removes or rewords the check, which is the term the close already waits on. The no-pull-request route's refusal and its documentation say that such a check needs no result and that a person approves its removal.
 time: 2026-12-15T09:28:09Z
 custom:
   Issue: INFRA-6369

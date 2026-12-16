@@ -550,13 +550,16 @@ const (
 // verifying and holds the newest merge for each check), so with none it answers changeUnread. A
 // read begun before the change started is of the generation the change replaced
 // (changeReadOfOtherRun), so even a change whose every reason was withdrawn still waits for a read
-// of its own. A check's reason is resolved by that check passing in that read (waitsInRead: a check
-// with no result or an unknown answer has not passed, so it resolves nothing), a reported defect or
-// a request by a withdrawal that ended it, and a production reason by a fresh production assessment
-// at the retained merge and every check its production look runs passing in that read, with at
-// least one such check (productionChecksPass). A results read is not a production assessment. A
-// reason a read leaves unresolved answers changeReasonUnresolved. The other terms of the close are
-// not asked: the open change, the superseded check and the check not yet opened hold nothing here.
+// of its own. A check's reason is resolved by that check passing in that read or no longer being
+// listed in it (waitsInRead: a check with no result or an unknown answer has not passed, so it
+// resolves nothing), unless a person-approved version holds the check that the current version
+// removed or reworded (awaitsApproval: a version no person approved changes no check, R22 and R37).
+// A reported defect or a request is resolved by a withdrawal that ended it, and a production
+// reason by a fresh production assessment at the retained merge and every check its production
+// look runs passing in that read, with at least one such check (productionChecksPass). A results
+// read is not a production assessment. A reason a read leaves unresolved answers
+// changeReasonUnresolved. The other terms of the close are not asked: the open change, the
+// superseded check and the check not yet opened hold nothing here.
 func changeUnresolved(issue record.Issue, view closeView) changeCause {
 	if view.wait.Unread {
 		return changeUnread
@@ -576,7 +579,7 @@ func changeUnresolved(issue record.Issue, view closeView) changeCause {
 				return changeReasonUnresolved
 			}
 		case record.DefectKindCheck:
-			if waitsInRead(view, defect.Check) {
+			if waitsInRead(view, defect.Check) || awaitsApproval(view, defect.Check) {
 				return changeReasonUnresolved
 			}
 		default:
@@ -587,6 +590,15 @@ func changeUnresolved(issue record.Issue, view closeView) changeCause {
 		return changeReasonUnresolved
 	}
 	return changeResolved
+}
+
+// awaitsApproval says whether the newest version of the Verification document a person approved
+// holds check and the current version removed or reworded it (record.UnapprovedChecks), the term
+// that also holds the close. Such a version changes no check until a person approves it, so its
+// read resolves no reason that check carries. A read with no person-approved version has no
+// approved set to weaken, as the close reads it.
+func awaitsApproval(view closeView, check string) bool {
+	return view.answer != nil && slices.Contains(record.UnapprovedChecks(view.answer.Approval), check)
 }
 
 // productionRecovered reads only the newest assessment bound to this carried failure.

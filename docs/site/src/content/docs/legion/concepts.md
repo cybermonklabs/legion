@@ -1096,8 +1096,10 @@ It resolves the reasons for the change through independent results, not through 
    Each result must name a commit that counts under those rules.
    A comment alone never counts.
    Where the changed record is a version of the issue's Verification document that removes a carried check, there is no check to run for that reason.
-   That version asks for a read of the checks, and a carried check the read no longer lists resolves at that read, with no result recorded.
-   Where a person approved an earlier version that holds the removed check, the close then waits in `verifying` until a person approves the version that removes it.
+   Removing a check is a weaker check, so a person approves that version; a parent cannot authorize it, on a child either.
+   The approval asks for a read of the checks, and at that read the removed check holds the change no longer, with no result recorded.
+   Until then the version changes nothing: the change stays open and its tasks run.
+   A version arriving asks for that read too where the issue's newest read holds an answer; otherwise the failed read's own retry reads it.
 4. The checker inspects conflicting results at that counting commit.
    If the run disproves an earlier result for the changed record, it sends evidence to an authorized retractor.
    This is the original recording session, the current Dispatch claimant of the issue where that result was recorded, or a person.
