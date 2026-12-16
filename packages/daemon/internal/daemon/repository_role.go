@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -118,16 +119,26 @@ const roleFileRecheckWait = 3 * time.Second
 // roleBranchHead is what the daemon holds of the commit a branch a launch read stands at, from the
 // branch's first read on: commit is the commit the branch stands at as a read of its head or a push
 // that followed one last named it, "" for none, and at is when that was; newest is the commit the
-// newest push applied to the branch left it at, "" before any (record.NoCommit for a deletion),
-// from the commit that push moved it from, and heard when it came. Since a read of the head is
-// learned only where it names newest, or roleFileHeadTrust after heard (trusts), neither a read
-// GitHub answers from before a push nor one a push came during teaches the daemon a commit.
+// newest push applied to the branch left it at, "" before any (record.NoCommit for a deletion), and
+// heard when it came; past holds the commits the roleBranchPushMemory latest pushes heard moved the
+// branch from, oldest first, so a push redelivered after later ones, which moved the branch to one
+// of them, is never taken as the newest. Since a read of the head is learned only where it names
+// newest, or roleFileHeadTrust after heard (trusts), neither a read GitHub answers from before a
+// push nor one a push came during teaches the daemon a commit.
 type roleBranchHead struct {
-	commit       string
-	at           time.Time
-	newest, from string
-	heard        time.Time
+	commit string
+	at     time.Time
+	newest string
+	heard  time.Time
+	past   []string
 }
+
+// roleBranchPushMemory is how many pushes' starting commits a branch keeps (roleBranchHead.past).
+// Dispatch's redelivery sweep runs every two minutes and gives up after five attempts, so a push it
+// redelivers comes about ten minutes late at most, and a default branch takes far fewer pushes than
+// this in ten minutes. A push redelivered behind more than this many costs each launch two reads of
+// the head and a wait until the next push or an hour, never an older file.
+const roleBranchPushMemory = 16
 
 // trusts is whether GitHub's answer commit for the branch's head, at now, names the commit the
 // branch stands at: a push has come since the branch's first read, and commit is the commit the
@@ -144,7 +155,7 @@ func (h roleBranchHead) trusts(commit string, now time.Time) bool {
 // at that commit and each blob it read, by its sha: a later read at the same commit takes those
 // files rather than asking GitHub again, and a read at another commit takes each blob of a sha it
 // holds; and whether GitHub's 404 for the file said neither that the commit holds no such file nor
-// that GitHub knows no such commit (unsure), an answer readFile keeps no copy of.
+// that GitHub knows no such commit (unsure), an answer no copy ever holds (keep).
 type roleFile struct {
 	text   string
 	role   prompts.RepositoryRole
@@ -180,8 +191,9 @@ func roleBranchKey(repo, branch string) string {
 // branch on from the commit the daemon holds names the commit it stands at, and the same push
 // delivered again changes nothing; any other push, a deletion of the branch among them, leaves the
 // daemon holding none. Each push is the newest the branch heard, but one that did not move the
-// branch on from the commit the daemon holds and moved it to the commit the newest moved it from:
-// that push's predecessor, delivered after it.
+// branch on from the commit the daemon holds and moved it to the commit the newest push left it at
+// or to a commit one of the roleBranchPushMemory latest pushes moved it from: the same push
+// delivered again, or one delivered after later pushes, as Dispatch's redelivery sweep brings one.
 func (r *repositoryRoles) pushed(repo, branch, before, after string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -198,8 +210,14 @@ func (r *repositoryRoles) pushed(repo, branch, before, after string) {
 	default:
 		head.commit = ""
 	}
-	if follows || after != head.from || after == record.NoCommit {
-		head.newest, head.from, head.heard = after, before, r.now()
+	if follows || after == record.NoCommit || (after != head.newest && !slices.Contains(head.past, after)) {
+		head.newest, head.heard = after, r.now()
+	}
+	if before != record.NoCommit && !slices.Contains(head.past, before) {
+		head.past = append(head.past, before)
+		if len(head.past) > roleBranchPushMemory {
+			head.past = head.past[1:]
+		}
 	}
 	r.heads[key] = head
 }
@@ -270,7 +288,7 @@ func (r *repositoryRoles) read(ctx context.Context, repo ghrepo.Repository, bran
 
 // readFile is read's answer with the commit it was read at: the copy kept from an earlier read
 // where the daemon holds the commit branch stands at and the copy was read at it, else GitHub's,
-// logged and kept but where it is unsure, or that copy where GitHub's read fails (fallBack).
+// logged and kept (keep), or that copy where GitHub's read fails (fallBack).
 func (r *repositoryRoles) readFile(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (roleFile, error) {
 	key := roleFileKey(repo, role)
 	head := r.knownHead(repo, branch)
@@ -282,9 +300,7 @@ func (r *repositoryRoles) readFile(ctx context.Context, repo ghrepo.Repository, 
 	file, err := r.fetch(ctx, repo, branch, head, role)
 	switch {
 	case err == nil:
-		if !file.unsure {
-			r.keep(key, file)
-		}
+		r.keep(key, file)
 		if head == "" {
 			r.learnHead(repo, branch, file.commit)
 		}
@@ -625,8 +641,13 @@ func (r *repositoryRoles) fetchSkills(ctx context.Context, github githubrest.Cli
 	return files, read, nil
 }
 
-// keep keeps file as the last good copy under key.
+// keep keeps file as the last good copy under key, the one store of a copy, a worker's role file's
+// and the controller's answer alike, but where file is unsure (roleFile.unsure): that answer leaves
+// the copy kept before it, and so the next launch reads GitHub again.
 func (r *repositoryRoles) keep(key string, file roleFile) {
+	if file.unsure {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.kept[key] = file
