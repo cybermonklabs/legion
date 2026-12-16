@@ -152,14 +152,13 @@ func TestAnUploadOverAnOpenAnchorKeepsTheSizeItsTaskHolds(t *testing.T) {
 	}
 }
 
-// In a build that creates size, a write refuses the `m` form only in text the writer brings. A task
-// that holds 90 minutes, a number in the live tree (a version-16 document's stored "90m" reads as
-// one, and a page's Yjs update brings one), reads back as size="90", so an upload of that text
-// that changes only another paragraph is taken; an upload of old text that spells the same 90
-// minutes as size="90m" is refused.
+// This build creates size (block schema 19), so a write refuses the `m` form only in text the
+// writer brings. A task that holds 90 minutes, a number in the live tree (a version-16 document's
+// stored "90m" reads as one, and a page's Yjs update brings one), reads back as size="90", so an
+// upload of that text that changes only another paragraph is taken; an upload of old text that
+// spells the same 90 minutes as size="90m" is refused.
 func TestABuildThatCreatesSizeRefusesTheMFormOnlyInTheTextAWriteBrings(t *testing.T) {
-	// Not parallel: it makes the process create what the manifest stages (CreateStagedForTest).
-	testcleanup.Add(t, pmdoc.CreateStagedForTest())
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	seedServiceText(t, service, artifactID, ":::plan_task{#a}\nDraft the plan.\n:::\n\nNotes.\n")
 	setLiveAttribute(t, service, artifactID, "a", "size", float64(90))

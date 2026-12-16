@@ -2744,7 +2744,9 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A write that changes a size a task holds is refused naming the task, its type and the count it holds, which the write may give again, as `90` (in markdown, `90` or `90m`), or remove; one that gives a size to a task that holds none is refused as an element that build cannot write yet.
   The document's room takes a browser's Yjs update unchecked, though: a page built at `6cece6d2` sets and changes sizes until it reloads, and such a build stores each such size in that stored form too.
   This build reads `size` from version 16 and creates it from 19, the version that creates `check`'s `branches`, which this build serves: it writes the plain integer and refuses the unit form in a write.
+  That is a change to what the renderer writes, so this build stands at renderer version 12 (`pmdoc.RendererVersion`): a text read renders again a version a build of 16 to 18 stored at renderer version 10 with `size="90m"`, and answers `size="90"`, which a write built on the read gives again.
   This build, too, serves only once every Legion daemon that reads plans from this Dispatch runs a release that holds the daemon pull request's numeric attribute decode (cybermonklabs/legion#9125) or a later one: this build gives a stored `size="90m"` as the JSON number 90 on every read that lists a block's attributes, and an older daemon decodes the value as a string, so that number fails its plan read; the same holds for a build that creates `size` (block schema version 19).
+  A build of 19 also deploys only once the release that serves block schema 18 is deployed, so the fleet rolls from 18 to 19, and its way back is to a build of 18: only a build of 18 serves beside it, and a build before 18 refuses a document it wrote (a build of 16 answers a version read of a plain-integer `size` with `409 DOC_SCHEMA`, and a build of 17 or earlier one that holds `branches` with `409 DOC_NEWER_CONTENT`).
   An omitted `size` stays absent; an empty list records no extra skills or documents.
   During the roll from 15 to 16, every document editor is read-only: while one process registers 16/16 and another 15/12, no page meets the fleet's bounds (Stored documents: the document socket, below), so every page of every document is read-only on every process until the last process of 15 stops, and writable again once every process runs 16.
   A later roll between builds of 16 adds no such freeze.
@@ -8433,8 +8435,9 @@ The [reference reads](../../internal/dispatch/api/references.go) check that the 
   The repository name cannot end in `.git`, regardless of letter case.
   The error names the block and, if present, the invalid name.
   This build serves block schema version 19, and `branches` is created from version 19, its `creatable_since`, so a write may add or change `branches` in any document, and the rule above judges each list it adds or changes.
+  A markdown round trip with `new_document: true` applies the same rules as a new document upload, so this build answers a text holding a list the rule refuses with `400 INVALID_CHECK_BRANCHES`.
   A build of 18 lets a write add or change `branches` only in a document that already holds it: there a new document holding `branches`, an issue's spec at its create among them, a rebuild's supplied markdown holding it, an upload of a version that adds `branches` to a document that does not already hold it, an edit that adds it, and a markdown round trip with `new_document: true` holding it are refused earlier as `400 INVALID_MARKDOWN`, an element that build cannot create yet.
-  A round trip without it is answered as the most permissive replacement, one over a document that already holds what the text holds, which relaxes the branch check.
+  A round trip without `new_document` is answered as the most permissive replacement, one over a document that already holds what the text holds, which relaxes the branch check.
 
 - `409 ANSWERED_ASK_KEPT`
 

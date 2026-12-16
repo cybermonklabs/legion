@@ -1,23 +1,25 @@
 //go:build e2e
 
-// The live proof's driver of a plan task's size, its estimate as a whole number of minutes, at the
-// size pull request's head: Dispatch reads it from block schema version 16 and creates it only from
-// 19, the plan document writes it as a base-10 integer (size="90"), and each API read of a typed
-// block's attributes gives it as a JSON number. Until 19, a size that a version-16 build of the
-// release before stored as its total minutes followed by one `m` (size="90m") reads as that count,
-// a write keeps it in that form, and no write sets or changes a size, but for a browser's Yjs
-// update, which the room takes unchecked and the settlement writes in that form. Legion takes a
-// later version of a plan that changes only a running task's size without restarting that task.
+// The live proof's driver of a plan task's size, its estimate as a whole number of minutes:
+// Dispatch reads it from block schema version 16 and creates it only from 19, the plan document
+// writes it as a base-10 integer (size="90"), and each API read of a typed block's attributes gives
+// it as a JSON number. Before 19, a size that a version-16 build of the release before stored as
+// its total minutes followed by one `m` (size="90m") reads as that count, a write keeps it in that
+// form, and no write sets or changes a size, but for a browser's Yjs update, which the room takes
+// unchecked and the settlement writes in that form. Legion takes a later version of a plan that
+// changes only a running task's size without restarting that task.
 // scripts/e2e/plan-task-size.sh builds this driver with `-tags e2e` and owns the nats-server it
 // runs against; it starts no database, and the PostgreSQL is the server LEGION_TEST_PG_DSN names.
 //
 // Dispatch is three real executables the caller builds, run in turn over one disposable database:
 // the version-16 build of the release before (6cece6d2631c, sizeV16Env), which stores plans holding
-// a size in its unit form; the ordinary build of this source, at its own manifest version, whose
-// migrations run forward over what that build stored; and the candidate writer, the same source
-// with only its embedded manifest's version raised to size's creatable_since, before which this
-// driver raises the disposable store's block types to that version. Once the ordinary build boots,
-// every read and write goes through this source's builds. The daemon's plan read of a version
+// a size in its unit form; the reader, which this driver calls the ordinary build, this source with
+// only its embedded manifest's version set to the one below size's creatable_since, an overlay
+// model of the release before, whose migrations run forward over what that build stored and which
+// installs the store's schema at its own version; and the writer, which this driver calls the
+// candidate writer, this source as it is, which serves size's creatable_since, before which this
+// driver raises the disposable store's block types to that version. Once the reader boots, every
+// read and write goes through this source's builds. The daemon's plan read of a version
 // (dispatch.HTTPClient.PlanDocument, versionBlockAnswer) reads each stored size too. The daemon is
 // the whole daemon, booted at the candidate writer over the owner-steps rig (ownerStepsRig), whose
 // claimant holds an implementer working; nothing completes or stops that task. What is stood in for

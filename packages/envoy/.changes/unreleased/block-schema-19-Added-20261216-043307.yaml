@@ -13,9 +13,15 @@ body: |-
   20; it runs after `20261211221433_graph_supertags_check_branches` and
   `20261212000635_graph_supertags_plan_task_size_creatable_19`, preserving
   `ask.waits_on_person: true`. It uses literal bounded writes, the runner's lock and statement
-  timeouts and CI's migration lint. Roll back the image alone: a build of 18 installs the store's
-  schema at its own version and creates neither `branches` nor `size`.
-  This build serves only once every Legion daemon that reads plans from this Dispatch runs a
+  timeouts and CI's migration lint. Roll back the image alone, to a build of 18: it installs the
+  store's schema at its own version and creates neither `branches` nor `size`.
+  Dispatch's renderer version moves from 10 to 12: a text read renders again a version a build of
+  16 to 18 stored with `size="90m"`, and answers `size="90"`, which a write built on the read
+  gives again.
+  Deploy this release only once the release that serves block schema 18 is deployed, so the
+  fleet rolls from 18 to 19: a build before 18 refuses a document a build of 19 wrote (a build of
+  16 answers a version read of a plain-integer `size` with `409 DOC_SCHEMA`).
+  This build also serves only once every Legion daemon that reads plans from this Dispatch runs a
   release that holds the numeric attribute decode of cybermonklabs/legion#9125 or a later one.
 time: 2026-12-16T04:33:07Z
 custom:

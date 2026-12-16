@@ -422,6 +422,23 @@ func TestCheckBranchesSchemaServesNamesAndRefusesInvalidValues(t *testing.T) {
 	}
 }
 
+// This build creates check's branches (block schema 19), so a markdown round trip asked for a new
+// document's refusals holds each list of branches to the rule a new document's upload holds it to
+// (docs' SeedRendering, refuseCheckBranches): it takes a valid list and answers 400
+// INVALID_CHECK_BRANCHES for one the rule refuses, where a build of 18 refuses both as an element
+// it cannot create yet (400 INVALID_MARKDOWN).
+func TestANewDocumentRoundTripHoldsCheckBranchesToTheirRule(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	const valid = ":::check{#part branches=\"legion/ACME-1-p1\"}\nCheck the part.\n:::\n"
+	if taken := roundTripOf(t, handler, "markdown", valid, true); taken.Code != http.StatusOK {
+		t.Fatalf("the new-document round trip of a check naming valid branches: status=%d body=%s, want 200", taken.Code, taken.Body.String())
+	}
+	refused := roundTripOf(t, handler, "markdown", ":::check{#part branches=\"release/../broken\"}\nCheck the part.\n:::\n", true)
+	expectRefusal(t, "the new-document round trip of a check naming an invalid branch", refused, http.StatusBadRequest,
+		"INVALID_CHECK_BRANCHES", `invalid Git branch name "release/../broken"`)
+}
+
 func TestAnIssueWhoseChecksNameNoBranchComparesEachCheckWithEachOpenHead(t *testing.T) {
 	t.Parallel()
 	rig := newHeadRuleRig(t)

@@ -794,20 +794,21 @@ func TestAVersionReadListsTaskSizeSkillsAndDocs(t *testing.T) {
 	}
 }
 
-// A plan a build of block schema version 16 of the release before stored, at renderer version 9,
+// A plan a build of block schema version 16 to 18 stored, at that build's renderer version, 10,
 // holds its task's size as the total minutes followed by one `m` (size="90m"), any whole count
 // (pmdoc's parseStoredTypedAttributeValue). Each read of that version lists the size as the JSON
 // number of the count it spells, a count outside 1 to contracts.MinutesAttributeMax among them: GET
 // /api/v1/artifacts/{id}/versions/{n}?blocks=true and /api/v2's version read with include=blocks.
-// This build creates size, so the document's text read writes a size the document holds as the
-// plain integer the plan document spells (size="90"), whether it serves the stored text or renders
-// the document; a build before the raise writes it back in the stored form (pmdoc's
-// TestAStoredPlanTaskSizeIsKeptButNeverSetBeforeTheRaise).
+// This build creates size and stands at another renderer version (pmdoc.RendererVersion), so the
+// document's text read does not serve that stored text: it writes the size the document holds as
+// the plain integer the plan document spells (size="90"). A build before the raise writes it back
+// in the stored form (pmdoc's TestAStoredPlanTaskSizeIsKeptButNeverSetBeforeTheRaise).
 func TestAStoredUnitFormSizeReadsAsTheCountItSpells(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	issue := createArtifactIssue(t, handler)
-	stamp := pmdoc.RendererVersion
+	// The renderer version the shipped builds of block schema 16 to 18 stamp.
+	stamp := 10
 	for _, count := range []string{"90", "0", "12000"} {
 		plan := createIssueDocument(t, handler, issue.Key, "plan-"+count+".md", sizedPlanText("90"))
 		written := versionText(t, database, plan.ID, 1)
