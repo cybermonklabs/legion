@@ -48,12 +48,26 @@ func headFailed(s State, at core.Time, hf HeadFailed) (State, []Effect) {
 	st.forgetRunningAgent(t.ID)
 	if implements(t) {
 		target, _ := returnPlace(t, 0)
+		again := target == t.At
 		back := t
 		back.At, back.State, back.Wait, back.Pass, back.PassedHead, back.LastReturn = target, TaskRunning, "", t.Pass+1, "", returned
+		if again {
+			back.Reruns++
+		} else {
+			back.Reruns = 0
+		}
 		back, tells := countRound(st.s, back, ownPull(t), t.At)
 		st.s.Tasks = putTask(st.s.Tasks, ti, back)
+		owed := len(st.effects)
 		st.enter(back, true, Handoff{}, why, Notice{})
+		fresh, rerunTold := rerunTells(st.s, back, again)
+		if fresh {
+			st.freshStart(owed, t.ID)
+		}
 		for _, e := range tells {
+			st.emit(e)
+		}
+		for _, e := range rerunTold {
 			st.emit(e)
 		}
 		st.endOpenRuns(t.ID, t.At, target)

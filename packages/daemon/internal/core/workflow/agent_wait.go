@@ -106,7 +106,7 @@ func (st *stepping) waitAgent(t Task, step LineStep, start Owe, since core.Time)
 	st.mootAgentTask(t.ID, core.EntrySuperseded)
 	claim := start.Claim
 	o := Owe{Claim: claim, Role: step.Role, Task: t.ID, Place: t.At, Phase: step.Phase,
-		MovedBack: start.MovedBack, Report: start.Report, Reason: start.Reason, Failed: start.Failed}
+		MovedBack: start.MovedBack, Report: start.Report, Reason: start.Reason, Failed: start.Failed, Fresh: start.Fresh}
 	a := agentOfStep(step, claim)
 	identity := AgentWaitIdentity{Generation: st.s.Generation, Since: since, Agent: a.planned, ClaimAgent: a.claim}
 	id := st.emit(Effect{Kind: EffectAwaitAgent, Owe: o, AgentWait: identity})
@@ -127,6 +127,18 @@ func (st *stepping) setAgentWaitFailure(episode core.EffectID, failed FailedInpu
 		if w.Episode == episode {
 			st.s.AgentWaiters = slices.Clone(st.s.AgentWaiters)
 			st.s.AgentWaiters[i].Start.Failed = failed
+			return
+		}
+	}
+}
+
+// setAgentWaitFresh makes the start the agent wait of episode holds begin a new session of its
+// claim (design row 4 of INFRA-3570), so the owe_task its agent's freedom makes is fresh too.
+func (st *stepping) setAgentWaitFresh(episode core.EffectID) {
+	for i, w := range st.s.AgentWaiters {
+		if w.Episode == episode {
+			st.s.AgentWaiters = slices.Clone(st.s.AgentWaiters)
+			st.s.AgentWaiters[i].Start.Fresh = true
 			return
 		}
 	}
@@ -255,7 +267,11 @@ func agentAvailable(s State, at core.Time, generation int64, point *WorkPoint) (
 			continue
 		}
 		t = st.s.Tasks[ti]
+		owed := len(st.effects)
 		st.enterReady(t, step, w.Claim, w.Start.MovedBack, w.Start.Report, w.Start.Reason, Notice{}, true, w.Start.Failed)
+		if w.Start.Fresh {
+			st.freshStart(owed, t.ID)
+		}
 	}
 	return st.s, st.effects
 }

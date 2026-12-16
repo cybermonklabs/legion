@@ -65,13 +65,14 @@ func failsAt1(key, role, claim, summary string) Report {
 }
 
 // againAt1 is start once role's failure at 200, under key, ran task b's step 1 again: its entry 2
-// given, moved back, owed by effect owed, the return counted, last the last effect.
+// given, moved back, owed by effect owed, the return counted, its run again counted (design row 4
+// of INFRA-3570), last the last effect.
 func againAt1(start State, key, role, claim string, owed, last core.EffectID) State {
 	return with(start, func(s *State) {
 		s.Applied = []Applied{{Key: key}}
 		s.Rows = []Row{{Task: "b", Place: 1, Role: role, Claim: claim}}
 		s.MovedAt = 200
-		s.Tasks[0].Pass, s.Tasks[0].Rounds = 1, 1
+		s.Tasks[0].Pass, s.Tasks[0].Rounds, s.Tasks[0].Reruns = 1, 1, 1
 		s.Runs = append(s.Runs, Run{Task: "b", Place: 1, Role: role, Claim: claim, Entry: 2, MovedBack: true, Given: true})
 		s.Owed = append(s.Owed, Owed{Effect: owed, Claim: claim, Task: "b", Place: 1, Role: role, Entry: 2})
 		s.LastEffect = last
@@ -278,7 +279,7 @@ func noDeadEndSequences() []sequence {
 				s.Applied = []Applied{{Key: "reviewer", Report: reviewBody}}
 				s.Rows = []Row{{Task: "a", Place: 1, Role: Reviewer, Claim: cReviewer}}
 				s.MovedAt = 200
-				s.Tasks[0].Pass, s.Tasks[0].Rounds = 1, 1
+				s.Tasks[0].Pass, s.Tasks[0].Rounds, s.Tasks[0].Reruns = 1, 1, 1
 				s.Runs = append(s.Runs, Run{Task: "a", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 2, MovedBack: true, Given: true})
 				s.Owed = []Owed{{Effect: 1, Claim: cReviewer, Task: "a", Place: 1, Role: Reviewer, Entry: 2}}
 				s.LastEffect = 4
@@ -300,7 +301,7 @@ func noDeadEndSequences() []sequence {
 				s.Rows = []Row{{Task: "c", Place: 1, Role: Tester, Claim: cTester}}
 				s.MovedAt = 200
 				s.Tasks[0].State, s.Tasks[1].State = TaskDone, TaskDone
-				s.Tasks[2].Pass, s.Tasks[2].Rounds = 1, 1
+				s.Tasks[2].Pass, s.Tasks[2].Rounds, s.Tasks[2].Reruns = 1, 1, 1
 				s.Runs = append(s.Runs, Run{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 2, MovedBack: true, Given: true})
 				s.Owed = []Owed{{Effect: 1, Claim: cTester, Task: "c", Place: 1, Role: Tester, Entry: 2}}
 				s.LastEffect = 4

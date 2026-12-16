@@ -299,13 +299,16 @@ func endingOf(s State, t Task, stands Phase, row Row, entry Run) (Notice, StepRe
 // worked says: passed, unless the caller named another Result (failed, for a failure no return can
 // take back, defectOf). On an attesting plan a pass the merge's gate holds moves and tells nothing,
 // and ends its run where the task was not already waiting for attestation (passAttested, the
-// engine's waitAttestation).
+// engine's waitAttestation). The task's count of runs again is 0 after it, whether the task moves
+// to its next place, is done, or waits for attestation (design row 4 of INFRA-3570).
 func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRecord) {
 	if worked.Result == "" {
 		worked.Result = ResultPassed
 	}
 	waited := st.s.Tasks[ti].Wait == WaitAttestation
-	if st.passAttested(ti) {
+	held := st.passAttested(ti)
+	st.resetReruns(ti)
+	if held {
 		if !waited {
 			st.emit(Effect{Kind: EffectEndStep, Step: worked})
 		}
@@ -363,14 +366,28 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 	t.Wait = ""
 	worked.Result, worked.ReturnedTo = ResultFailed, target
 	from := t.At
+	again := target == from
 	t.At, t.Pass = target, t.Pass+1
+	if again {
+		t.Reruns++
+	} else {
+		t.Reruns = 0
+	}
 	var tells []Effect
 	if round || counts {
 		t, tells = countRound(st.s, t, st.s.PullRequest, from)
 	}
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	owed := len(st.effects)
 	st.enter(t, true, carried, reason, ended)
+	fresh, rerunTold := rerunTells(st.s, t, again)
+	if fresh {
+		st.freshStart(owed, t.ID)
+	}
 	for _, e := range tells {
+		st.emit(e)
+	}
+	for _, e := range rerunTold {
 		st.emit(e)
 	}
 	st.emit(Effect{Kind: EffectEndStep, Step: worked})
@@ -395,6 +412,62 @@ func returnPlace(t Task, returnTo int64) (int64, bool) {
 func failedFix(t Task) bool {
 	step, _ := stepAt(t, t.At)
 	return step.Implements
+}
+
+// resetReruns starts over the count of the runs again in a row of the step the task at index ti
+// stands at (design row 4 of INFRA-3570): a pass of the step sets it to 0.
+func (st *stepping) resetReruns(ti int) {
+	if t := st.s.Tasks[ti]; t.Reruns != 0 {
+		t.Reruns = 0
+		st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	}
+}
+
+// rerunTells says whether the run again of t's step begins a new session of its claim, and what it
+// tells (design row 4 of INFRA-3570): where the step ran again, the deployment's RerunFreshAfter H
+// is above 0 and t.Reruns reaches H, the start is fresh and the owner is told (rerun-fresh); where
+// it reaches twice H, the controller is told (rerun-controller, addressed to no one). Where the
+// owner works the step the controller is told at H instead, with the fresh agent's words, and
+// nothing more at twice H.
+func rerunTells(s State, t Task, again bool) (bool, []Effect) {
+	h := s.RerunFreshAfter
+	if !again || h <= 0 {
+		return false, nil
+	}
+	step, _ := stepAt(t, t.At)
+	notice := func(to, kind, why string) []Effect {
+		return []Effect{{Kind: EffectNotice, Notice: Notice{To: to, Kind: kind, Task: t.ID, Place: t.At, Role: step.Role, Why: why}}}
+	}
+	switch {
+	case t.Reruns == h && step.Owner:
+		return true, notice("", NoticeRerunController, rerunFreshWords(s.Issue, t.ID, t.At, step.Role, t.Reruns))
+	case t.Reruns == h:
+		return true, notice(s.Owner, NoticeRerunFresh, rerunFreshWords(s.Issue, t.ID, t.At, step.Role, t.Reruns))
+	case t.Reruns == 2*h && !step.Owner:
+		return false, notice("", NoticeRerunController, rerunControllerWords(s.Issue, t.ID, t.At, step.Role, t.Reruns))
+	}
+	return false, nil
+}
+
+// freshStart marks the last start of task id among the effects from owed on (owe_task, await_agent
+// or await_children) as one that begins a new session, and with it the stored start of the agent
+// wait or of the wait on open children that holds it, so the start the runner later makes from
+// either is fresh too (design row 4 of INFRA-3570).
+func (st *stepping) freshStart(owed int, id string) {
+	for i := len(st.effects) - 1; i >= owed; i-- {
+		e := &st.effects[i]
+		if e.Owe.Task != id || e.Kind != EffectOweTask && e.Kind != EffectAwaitAgent && e.Kind != EffectAwaitChildren {
+			continue
+		}
+		e.Owe.Fresh = true
+		if e.Kind == EffectAwaitAgent {
+			st.setAgentWaitFresh(e.ID)
+		}
+		if e.Kind == EffectAwaitChildren {
+			st.setChildrenWaitFresh(id)
+		}
+		return
+	}
 }
 
 // recordDefect records d once (LEGION, 22:33Z): while a defect of the same Task, Place and Why waits

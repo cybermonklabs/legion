@@ -191,6 +191,15 @@ func (st *stepping) awaitChildren(ti int, t Task, movedBack bool, carried Handof
 		Why: awaitingChildrenWords(s.Issue, t, cause, s.OpenChildren)}})
 }
 
+// setChildrenWaitFresh makes the start the wait on open children holds for task begin a new
+// session of its claim (design row 4 of INFRA-3570). The core never resumes that start; the runner
+// does, once the children close, and reads this.
+func (st *stepping) setChildrenWaitFresh(task string) {
+	if st.s.ChildrenWait.Owner == task {
+		st.s.ChildrenWait.Fresh = true
+	}
+}
+
 // childrenReturnPlace is the place the return out of the wait takes the start held at t's place
 // where its pull request has not merged: a held testing, reviewing, step or accepting after the
 // implementer's step comes back as the first step after it, whose round reads the children's
