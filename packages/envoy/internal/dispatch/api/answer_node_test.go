@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -103,7 +102,7 @@ func TestEveryWriterOfAnAnswerWritesItOnTheNode(t *testing.T) {
 		// and no answer.
 		fault := formFaults[0]
 		tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentSocket: true, settle: 20 * time.Millisecond})
-		documents := tree.deps.Docs.(*docs.Service)
+		documents := documentServiceIn(t, tree.deps.Docs)
 		issue := createFormIssue(t, tree.handler, tree.root, "A request the reopen leaves resolved", fault.document(fault.clean))
 		request := requireFormRequestOpened(t, requestFormApproval(t, tree.handler, issue.PrimaryArtifactID, nil)).Ask.ID
 		peer := connectBrowserPeer(t, documents, issue.PrimaryArtifactID)

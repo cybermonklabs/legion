@@ -435,6 +435,12 @@
 // live-write pauses do for a write. The before-token point pauses before the step reads the
 // document's count of deletes again, and the after-token-read point once it has read it.
 //
+// PUT /api/v1/artifacts/{id}/_test/write-pauses/{point}, and its GET and DELETE, arm, await and
+// release a pause of the document's next write of caller content on this process (an upload, an
+// edit batch, a rebuild from markdown, a decision block's reword). The after-read point pauses
+// once the write has read its request and before its transaction takes a lock, so a delete and a
+// restore can commit before the write is judged by its count of deletes.
+//
 // PUT /api/v1/artifacts/_test/safe-delete sets every switch of the safe delete on this process,
 // which the document service holds too. A switch the body leaves out turns its check back on.
 //

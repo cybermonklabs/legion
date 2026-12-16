@@ -13,9 +13,10 @@ var _ = declareRoute(routeDecl{
 		"batch returns 409 EDIT_LOST_TO_CONCURRENT_CHANGE and writes nothing. If Dispatch detects the loss " +
 		"after commit when it publishes the edit, the batch returns 200 with the lost operation indexes in " +
 		"lost_ops.",
-	Handler:    (*server).editArtifact,
-	Successor:  deletedFor(http.MethodPost, "/artifacts/{id}/edits"),
-	WriteClass: scopeProject,
+	Handler:       (*server).editArtifact,
+	Successor:     deletedFor(http.MethodPost, "/artifacts/{id}/edits"),
+	WriteClass:    scopeProject,
+	WritesContent: true,
 	Shape: routeShape{
 		Status: http.StatusOK, Response: editArtifactResponse{}, Request: editArtifactInput{},
 		// A project document has no issue state to report (artifacts.go, the withRawAdvice arm).

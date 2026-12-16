@@ -112,6 +112,7 @@ go_library(
         "typed_sources.go",
         "upload_rebuild.go",
         "websocket.go",
+        "write_pauses.go",
         "write_queue.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/docs",

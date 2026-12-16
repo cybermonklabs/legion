@@ -30,13 +30,18 @@ type documentTestHooks interface {
 	ArmSocketPause(artifactID string, point docs.SocketPausePoint) error
 	AwaitSocketParked(ctx context.Context, artifactID string, point docs.SocketPausePoint) error
 	ReleaseSocketPause(artifactID string, point docs.SocketPausePoint) (bool, error)
+	ArmWritePause(artifactID string, point docs.WritePausePoint) error
+	AwaitWriteParked(ctx context.Context, artifactID string, point docs.WritePausePoint) error
+	ReleaseWritePause(artifactID string, point docs.WritePausePoint) (bool, error)
+	PauseWrite(ctx context.Context, artifactID string, point docs.WritePausePoint)
 	ReadTaskProgressWorker() (docs.TaskProgressWorkerState, error)
 	PauseTaskProgressWorker(ctx context.Context) (docs.TaskProgressWorkerState, error)
 	ResumeTaskProgressWorker() (docs.TaskProgressWorkerState, error)
 }
 
 // pauseParkedWait is how long a GET of a pause (.../_test/live-write-pauses/{point},
-// .../_test/socket-pauses/{point}) waits for a caller to park when the request names no ?wait.
+// .../_test/socket-pauses/{point}, .../_test/write-pauses/{point}) waits for a caller to park when
+// the request names no ?wait.
 const pauseParkedWait = 10 * time.Second
 
 // pauseWait is how long a GET of a pause waits for a caller to park: ?wait, a positive Go
@@ -77,9 +82,13 @@ func writeDocumentTestHookError(w http.ResponseWriter, r *http.Request, err erro
 		writeError(w, r, apicode.PausePointInput, err.Error()+`; want "after-first-append" or "after-commit"`)
 	case errors.Is(err, docs.ErrSocketPausePoint):
 		writeError(w, r, apicode.PausePointInput, err.Error()+`; want "before-token" or "after-token-read"`)
-	case errors.Is(err, docs.ErrLiveWritePauseArmed), errors.Is(err, docs.ErrSocketPauseArmed), errors.Is(err, docs.ErrTaskProgressPauseArmed):
+	case errors.Is(err, docs.ErrWritePausePoint):
+		writeError(w, r, apicode.PausePointInput, err.Error()+`; want "after-read"`)
+	case errors.Is(err, docs.ErrLiveWritePauseArmed), errors.Is(err, docs.ErrSocketPauseArmed), errors.Is(err, docs.ErrWritePauseArmed),
+		errors.Is(err, docs.ErrTaskProgressPauseArmed):
 		writeError(w, r, apicode.PauseArmed, err.Error())
-	case errors.Is(err, docs.ErrLiveWritePauseNotArmed), errors.Is(err, docs.ErrSocketPauseNotArmed), errors.Is(err, docs.ErrTaskProgressPauseNotArmed):
+	case errors.Is(err, docs.ErrLiveWritePauseNotArmed), errors.Is(err, docs.ErrSocketPauseNotArmed), errors.Is(err, docs.ErrWritePauseNotArmed),
+		errors.Is(err, docs.ErrTaskProgressPauseNotArmed):
 		writeError(w, r, apicode.PauseNotArmed, err.Error())
 	default:
 		writeError(w, r, apicode.TestHookFailed, err.Error())

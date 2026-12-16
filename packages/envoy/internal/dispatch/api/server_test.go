@@ -84,7 +84,11 @@ const apiTestParallelism = 8
 // binary made for itself (Open's, the server's, stays on the server). The contract rows' broker
 // databases are each a test's own (brokerstoretest.URL), dropped in that test's cleanup, so no
 // broker harness wraps the run. Once the tests end it removes the counted test binary that the
-// walks of the list of terms share (removeCountedWalkBuild).
+// walks of the list of terms share (removeCountedWalkBuild), fails the run where a route the
+// table does not declare WritesContent wrote caller content in it (undeclaredContentWrites): every
+// request of the run is a valid request to its route, and the recorder counts them all. It then
+// prints, without failing, each undeclared mutating route no request of the run reached
+// (unreachedUndeclaredWrites), so a route the run never held to its declaration shows.
 func TestMain(m *testing.M) {
 	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
@@ -92,6 +96,21 @@ func TestMain(m *testing.M) {
 	}
 	code := storetest.Main(m)
 	removeCountedWalkBuild()
+	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
+		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",
+			strings.Join(undeclared, "\n\t"))
+		code = max(code, 1)
+	}
+	unreached, undeclared, reached := unreachedUndeclaredWrites()
+	if undeclared == 0 {
+		fmt.Println("UNKNOWN: the route table holds no mutating route left undeclared WritesContent, so no route was looked for among the requests of this run")
+	} else {
+		fmt.Printf("%d of the %d mutating routes not declared WritesContent (test hooks left out) were reached by no request of this run, which reached %d routes:\n",
+			len(unreached), undeclared, reached)
+		for _, route := range unreached {
+			fmt.Printf("\t%s\n", route)
+		}
+	}
 	os.Exit(code)
 }
 
@@ -147,6 +166,10 @@ type testServerOptions struct {
 	// empty is the deployment that names none, whose form gate covers no document.
 	specRoots string
 	testHooks bool
+	// documentTestHooks builds the document service with its own test hooks (docs.Deps.TestHooks),
+	// such as the pause of a write of caller content. Off by default: a test of the router's test
+	// hooks over a document service built without them reads 404 TEST_HOOKS_OFF.
+	documentTestHooks bool
 	// searchItemsWorkerRuns is Deps.SearchItemsWorkerRuns: true builds a server whose searches do
 	// not drain search_items_queue first, as production's, for a test that holds a search to the
 	// reads alone. False, the default, drains it, so a search reads every write the test made.
@@ -591,7 +614,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
 		Origins: origins, Logger: options.documentLogger, DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
-		SafeDeleteHooks: safeDeleteHooks,
+		SafeDeleteHooks: safeDeleteHooks, TestHooks: options.documentTestHooks,
 	})
 	// The shutdown runs through the shared wait, on a context that ends where that wait gives up:
 	// Shutdown's drain budget runs on the service's clock, which a test that passed a fake
@@ -697,7 +720,14 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		deps.MergeBot = nil
 	}
 	mux := http.NewServeMux()
-	served := register(mux, lifetime, deps)
+	// The routes write through a recorder of every write of caller content, noted by the route it
+	// came in on (contentWriteRecorder), which the package's run holds to the routes declared
+	// WritesContent; deps keeps the service itself for a test that reaches it directly. Each request
+	// is counted by the route it reaches (routeCounting), which TestMain reads for the undeclared
+	// mutating routes no request reached.
+	registered := deps
+	registered.Docs = contentWriteRecorder{Service: documentService}
+	served := register(routeCounting{mux}, lifetime, registered)
 	maps.Copy(served.liveKinds, options.liveKinds)
 	served.duplicateBound = options.duplicateBound
 	served.referencesBound = cmp.Or(options.referencesBound, testReferencesClosureBound)

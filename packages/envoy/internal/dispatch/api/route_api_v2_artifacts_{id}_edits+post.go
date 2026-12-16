@@ -36,7 +36,8 @@ var _ = declareRow(func(s *server) routeRow {
 			},
 		},
 		Scope: scopeProject, ProjectOf: projectPathArtifact,
-		IDs: v2DocumentIDs(),
+		WritesContent: true,
+		IDs:           v2DocumentIDs(),
 		Refusals: documentRefusals(
 			undeclaredKeyRefusal, documentMissingRefusal, issueClosedRefusal, documentDeletedRefusal, artifactNotDocumentRefusal,
 			documentPreconditionRefusal, quoteAmbiguousRefusal, editLostRefusal, targetMissingRefusal, earlierPageRefusedRefusal,

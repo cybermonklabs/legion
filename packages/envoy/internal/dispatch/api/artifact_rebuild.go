@@ -13,7 +13,8 @@ import (
 // rebuildArtifactInput is the body of POST /api/v1/artifacts/{id}/rebuild and of POST
 // /api/v2/artifacts/{id}/rebuilds (rebuildArtifactV2).
 type rebuildArtifactInput struct {
-	Markdown *string `json:"markdown"`
+	Markdown    *string `json:"markdown"`
+	DeleteCount *int64  `json:"delete_count" minimum:"0" description:"The document's count of deletes (the delete_count its text read answers) the supplied markdown was made at; absent is 0. Supplied markdown made at another count is refused 409 and stores nothing. A rebuild from the latest saved version stores no caller's text and is not judged by it."`
 }
 
 // rebuildArtifact discards only a history ygo cannot load and replaces it with one seed update
@@ -62,6 +63,7 @@ func (s *server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 		writeError(w, r, apicode.NotDocument, "artifact is not a document")
 		return
 	}
+	s.pauseContentWrite(r.Context(), artifact.ID)
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -70,7 +72,7 @@ func (s *server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	report, written, err := s.deps.Docs.RebuildDocument(documentCtx, artifact.ID, input.Markdown, actor, nil)
+	report, written, err := s.deps.Docs.RebuildDocument(documentCtx, artifact.ID, input.Markdown, actor, documentPrecondition(nil, input.DeleteCount))
 	if errors.Is(err, docs.ErrDocumentLive) {
 		writeError(w, r, apicode.DocumentLive, err.Error())
 		return

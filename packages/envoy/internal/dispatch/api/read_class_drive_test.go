@@ -379,6 +379,8 @@ var readRowDrives = map[string]rowDrive{
 		fromMemory: documentHookRead, status: http.StatusNotFound},
 	"GET /api/v1/artifacts/{id}/_test/socket-pauses/{point}": {target: "/api/v1/artifacts/$spec/_test/socket-pauses/before-token?wait=100ms",
 		fromMemory: documentHookRead, status: http.StatusNotFound},
+	"GET /api/v1/artifacts/{id}/_test/write-pauses/{point}": {target: "/api/v1/artifacts/$spec/_test/write-pauses/after-read?wait=100ms",
+		fromMemory: documentHookRead, status: http.StatusNotFound},
 	"GET /api/v1/messages/_test/queued": {target: "/api/v1/messages/_test/queued", fromMemory: testHookRead},
 	"GET /api/v1/github/_test/authority": {
 		target:    "/api/v1/github/_test/authority?kind=generation&repository=acme/widgets",

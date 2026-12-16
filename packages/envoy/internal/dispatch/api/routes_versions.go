@@ -450,6 +450,13 @@ type routeRow struct {
 	// Scope is the write class of a mutating route (writeScope), which the project check decides
 	// a caller by; every route whose method is not GET names one.
 	Scope writeScope
+	// WritesContent is a route whose write stores content its caller sent into a document: an
+	// upload, an edit batch, a rebuild from markdown, a decision block's reword. Its body names
+	// delete_count, the document's count of deletes the caller made the content at, which the
+	// storing transaction holds to the document's (model.EditPrecondition.DeleteCount).
+	// TestEveryContentWriteRouteTakesTheDeleteCount holds each such route to the field, and
+	// TestOnlyDeclaredRoutesWriteContent holds the declaration to what the route's handler writes.
+	WritesContent bool
 	// ProjectOf is the object of the path whose project a scopeProject write belongs to, which
 	// every scopeProject row names (undecidableWrites).
 	ProjectOf projectPath
@@ -610,8 +617,8 @@ func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) ap
 	row := routeRow{
 		Method: declaration.Method, Pattern: declaration.Pattern, Auth: declaration.Auth,
 		Description: declaration.Description, Handler: s.bound(declaration.Handler),
-		Scope: declaration.WriteClass, OAuthScopes: declaration.OAuthScopes, Shape: declaration.Shape,
-		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
+		Scope: declaration.WriteClass, WritesContent: declaration.WritesContent, OAuthScopes: declaration.OAuthScopes,
+		Shape: declaration.Shape, IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
 	}
 	name := row.Method + " " + row.Pattern
 	row.ProjectOf = projectPathOf(row.Pattern)

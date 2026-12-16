@@ -1245,6 +1245,7 @@ func formUploadInput(body jsonArtifactUpload, file *uploadFile) (artifactUploadI
 		name:         name,
 		content:      file.Content,
 		precondition: body.Precondition,
+		deleteCount:  body.DeleteCount,
 		contentType:  uploadContentType(file.ContentType, name),
 		summary:      strings.TrimSpace(body.Summary),
 		supplied:     body.Actor,

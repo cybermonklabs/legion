@@ -254,6 +254,10 @@ type routeDecl struct {
 	// mount.
 	WriteClass writeScope
 
+	// WritesContent is a route whose write stores content its caller sent into a document, as a
+	// routeRow's WritesContent says; v1Route copies it there.
+	WritesContent bool
+
 	// ID is what the {id} and {block_id} of a route whose pattern carries one name: the kind
 	// whose prefix is resolved into it and the 404 that route answers for an id of that kind it
 	// does not hold, or the reason it resolves none (idRoute). It is stated per route and not

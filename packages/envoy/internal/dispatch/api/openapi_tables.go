@@ -380,6 +380,11 @@ var openAPIMultipartSchema = map[string]any{
 			"description": "the base this upload replaces as one JSON object, as the JSON body's " +
 				"`precondition` field",
 		},
+		"delete_count": map[string]any{
+			"type": "integer", "minimum": 0,
+			"description": "the document's count of deletes the file was made at, as the JSON body's " +
+				"`delete_count` field",
+		},
 		contracts.DispatchUploadSourceField: map[string]any{
 			"type": "string",
 			"description": "Only POST /api/v1/agents/{session_id}/artifacts uses this field for access log attribution. " +
