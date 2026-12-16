@@ -12,7 +12,7 @@ import {
   type UserTurnReservations,
 } from "@legion/pi-shared/accept-user-turn"
 import { handledAttemptKey, parseAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
-import { rememberBounded } from "../bounded-set"
+import { rememberBoundedEntry } from "../bounded-set"
 import {
   acceptLanded,
   answerBtw,
@@ -93,13 +93,23 @@ export function codexCommandRefusal(): CommandRefusalReply {
 export const CODEX_ADMISSION_REFUSAL =
   "This Send did not reach the agent: the plugin's UserPromptSubmit hook is missing, disabled, untrusted, or its configuration could not be verified. Enable and trust the plugin's UserPromptSubmit hook in /hooks, then send it again."
 
-export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTurnRouter {
+/** The Codex router, which also hears each end of the session's turns. */
+export interface CodexUserTurnRouter extends UserTurnRouter {
+  /** A turn of the session ended (`turn-ended` in its transcript). A Send this server handed Codex
+   *  before then, whose row Codex did not write, Codex holds no more: its admission hook stopped
+   *  it, or its hook-taken text never reached the turn. A recovery pass asks Dispatch about it
+   *  again and may queue it once more, which the admission claim admits once. */
+  turnEnded(): void
+}
+
+export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexUserTurnRouter {
   const { log, state, warn } = options
   /** The attempts this server queued to Codex: a queue can be repeated after a restart, but need
    *  not be flooded within this server's lifetime. The handoff reads it as its action on the
    *  attempt, and so does a recovery pass's step, which asks Dispatch nothing of such a Send
-   *  until Codex writes it. Bounded as `UserTurnState.queuedAtHost`'s record is. */
-  const submitted = new Set<string>()
+   *  until Codex writes it. Each is true once Codex has the Send (its queue stored it, or the hook
+   *  took it), and false while the call runs. Bounded as `UserTurnState.queuedAtHost`'s record is. */
+  const submitted = new Map<string, boolean>()
   let recovering: Promise<void> | undefined
 
   /** Whether Codex wrote the Send the attempt `key` names: the write this session's state
@@ -111,8 +121,9 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
     return attempt !== undefined && options.wasWritten?.(attempt.messageId) === true
   }
   /** Whether Codex holds the Send the attempt `key` names, not yet written: this server queued it
-   *  (`submitted`), or the hook's admission record names a live Codex taking it into a turn. A
-   *  `hostQueued` record alone is no such hold: after a restart, the Codex it names may be gone. */
+   *  (`submitted`) and no turn ended without its row since, or the hook's admission record names a
+   *  live Codex taking it into a turn. A `hostQueued` record alone is no such hold: after a
+   *  restart, the Codex it names may be gone. */
   const codexHolds = (key: string): boolean => {
     if (submitted.has(key)) return true
     const attempt = parseAttemptKey(key)
@@ -269,7 +280,8 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
    *  session that accepted it, which the queue or the hook records once Codex has the Send. Its
    *  caller holds the attempt's owner when starting the call, immediately after the saved-fact
    *  checks (`handoff`). Codex holds the Send (`submitted`) from the call's start, so no refusal
-   *  answers it while the call runs; a call that fails leaves it to the next frame or pass. A
+   *  answers it while the call runs; a call that fails leaves it to the next frame or pass, and
+   *  once the call returns the next turn to end takes it in or drops it (`turnEnded`). A
    *  recovery pass awaits it inside its owned step. A frame returns the promise inside an object
    *  and waits after releasing the owner, so a native write's confirmation can take the owner
    *  before the call completes. */
@@ -281,7 +293,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
   ): Promise<void> => {
     const { delivery, turn } = accepted
     const key = handledAttemptKey(delivery.id, delivery.attempt)
-    rememberBounded(submitted, key, HANDLED_ATTEMPTS_MAX)
+    rememberBoundedEntry(submitted, key, false, HANDLED_ATTEMPTS_MAX)
     try {
       await options.deliver({
         content: turn.body,
@@ -293,6 +305,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
       submitted.delete(key)
       throw error
     }
+    if (submitted.has(key)) submitted.set(key, true)
     await state.queuedAtHost(key)
     check()
   }
@@ -320,10 +333,10 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
       // is answered with Codex's refusal instead.
       commandRunning: () => false,
       // A Send this server queued to Codex and Codex has not written is Codex's to write, and its
-      // row's receipt (`expect`) confirms it, so no pass asks Dispatch about it meanwhile. A
-      // written Send whose receipt has not posted is recovered, and a restarted server, which
-      // queued nothing, still recovers a Send a live Codex claimed, so that its pass expects the
-      // Send's row.
+      // row's receipt (`expect`) confirms it, so no pass asks Dispatch about it meanwhile, until a
+      // turn ends without its row (`turnEnded`). A written Send whose receipt has not posted is
+      // recovered, and a restarted server, which queued nothing, still recovers a Send a live
+      // Codex claimed, so that its pass expects the Send's row.
       hostHolds: (key) => submitted.has(key) && !hostWrote(key),
       recovery: {
         kind: "handoff",
@@ -500,6 +513,11 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
     },
     observe() {
       // Codex reports no mod events: the live view tags a person's row from the transcript.
+    },
+    turnEnded() {
+      for (const [key, had] of submitted) {
+        if (had && !hostWrote(key)) submitted.delete(key)
+      }
     },
   }
 }

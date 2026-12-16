@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  The Claude Code bridge now sends a settled line on the receipts connection for a person's Send
+  it answers taken because a sync of the transcript already covered the Send's row, as it does
+  for one it answered take_unrecorded. The taken answer waits until the journal holds the owed
+  mark that makes the line owed, also to a later bridge. Before, such a Send got no settled line,
+  so claude-envoy, which posts the write receipt beside the Send's own row or at that line, left
+  the receipt pending while Claude Code's mod link was down, and once the session was gone the
+  card read not delivered though the Send ran.
+time: 2026-12-16T05:26:11Z
+custom:
+  Issue: pr7226

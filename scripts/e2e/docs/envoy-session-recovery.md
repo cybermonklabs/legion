@@ -17,8 +17,10 @@ For both Claude and Pi, five more windows hold actual HTTP requests at a loopbac
 - `accept-never`: SIGTERM while accept is in flight, commit that accept only after process death, never resume that session, and require Dispatch's unconfirmed outcome and the live-view not-delivered/late-resume notice.
   Then send the same synthetic text as a new stored message to a genuinely new session, and require one native row.
 
-- `accept-dropped`: hold the actual accept, SIGTERM, then answer the held accept 503 without forwarding it, so Dispatch never receives it, and require that the attempt holds no acceptance.
-  Resume the same session at once, and require one native user row, no card, a written receipt, a drained consumer and the live-view row with no failure notice.
+- `accept-dropped`: first resume the session the host's own scenarios ran on, whose process they leave ended: on Claude, the session of the held-model-step reproduction and `/rename`; on Pi, the session of the unknown-slash prompt and `/whoami`.
+  Every other window starts a new session.
+  Then hold the actual accept, SIGTERM, answer the held accept 503 without forwarding it, so Dispatch never receives it, and require that the attempt holds no acceptance.
+  Resume the same session again at once, and require one native user row, no card, a written receipt, a drained consumer and the live-view row with no failure notice.
   The resumed process may call `/recover` for the attempt at most twice before its ordinary accept settles, once from its recovery pass and once from the redelivered frame, and never after: the count must not change in the five heartbeats after the receipt is written.
   Dispatch refuses an accept of an attempt more than a minute old (`ACCEPT_STALE`), so a first forwarded accept refused that way fails the run, naming the delay since the Send: the proof needs a prompt resume.
 
@@ -252,7 +254,7 @@ The five cases that end the app server add each process the fixture ended and Di
 Codex recovery `scenario-complete` records include the session, the message, both processes' identities, the message's reply POSTs (requests, dropped, forwarded statuses and the resumed process's count), the recovery passes and Dispatch's stored attempt;
 `recovery-slash` adds the time from the kill to the unconfirmed outcome, the stored reply and the deadline screenshot, and `recovery-untrusted` adds the notice text and screenshot.
 Each case's `codex-<case>/` directory keeps its processes' records (`take.jsonl`, `resume.jsonl`), stderr and user-turn state.
-The `accept-dropped` `scenario-complete` record includes the resumed process's `/recover` count, the stopped process's, the message's accept rows and the milliseconds from the Send to the first forwarded accept.
+The `accept-dropped` `scenario-complete` record includes the session, the resumed process's `/recover` count, the stopped process's, the message's accept rows and the milliseconds from the Send to the first forwarded accept.
 The evidence directory also keeps stack/build/process logs, model-step markers and screenshots.
 `stack-ready` reports Dispatch, listener, config path, initial sessions and the loopback Chromium CDP address.
 Keep the automated proof's tab in front.

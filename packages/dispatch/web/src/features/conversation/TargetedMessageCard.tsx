@@ -111,7 +111,7 @@ function deliveryHeadline(
       asking: false,
     };
   }
-  const [notice] = attemptLines(outcome, delivery?.heldReason);
+  const [notice] = attemptLines(outcome, delivery);
   if (notice !== undefined) return { parts: [notice], asking: false };
   if (outcome === "refused" && delivery !== undefined) {
     const cause = failedText(delivery);
@@ -175,12 +175,10 @@ export function DeliveryStatus({
 }): ReactNode {
   const delivery = deliveries.at(-1);
   const headline = deliveryHeadline(answeredBy, delivery, targetName, retryRow);
-  // The lines after the headline's own (`attemptLines`): a not-yet-known reply's words and a held
-  // line, which a session's answer leaves out.
+  // The lines after the headline's own (`attemptLines`), such as a not-yet-known reply's words or a
+  // held line, which a session's answer leaves out.
   const details =
-    answeredBy === undefined
-      ? attemptLines(attemptOutcome(delivery), delivery?.heldReason).slice(1)
-      : [];
+    answeredBy === undefined ? attemptLines(attemptOutcome(delivery), delivery).slice(1) : [];
   return (
     <>
       <p className={`mt-2 text-sm font-semibold ${textPrimaryOnSurface}`}>

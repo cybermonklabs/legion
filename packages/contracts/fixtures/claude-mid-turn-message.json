@@ -1,0 +1,65 @@
+{
+  "description": "The wrapper Claude Code hands a line typed while a turn runs in, and the person's words claude-envoy reads out of it (claudeMidTurnMessage in packages/claude-envoy/src/claude-rows.ts), or null where a text is not that wrapper. The daemon's Claude Code bridge copies that reading by hand into Go (midTurnMessage in packages/daemon/internal/claudebridge/native_writes.go) to find the input a restored transcript took mid-turn. A test on each side reads this file, claude-envoy's tests/claude-rows.test.ts and TestMidTurnMessageReadsTheContractsFixture in the bridge, so a change to either reading changes these rows and the other copy with it. The first row is the attachment Claude Code 2.1.310 wrote, recorded in packages/daemon/internal/claudebridge/testdata/fold-attachment.jsonl.",
+  "cases": [
+    {
+      "name": "the wrapper Claude Code 2.1.310 wrote gives the person's words",
+      "text": "<system-reminder>\nThe user sent a new message while you were working:\nFOLD_plain_False_1_e650a603\n\nThis is how Claude Code surfaces messages the user sends mid-turn — within the running turn, often alongside the next tool result, rather than as a separate conversation turn. Address the message above as you continue this turn.\n</system-reminder>",
+      "words": "FOLD_plain_False_1_e650a603"
+    },
+    {
+      "name": "words over several lines keep their own blank lines and indents",
+      "text": "<system-reminder>\nThe user sent a new message while you were working:\nfirst line\n\n  second line, indented\nthird\n\nThis is how Claude Code surfaces messages the user sends mid-turn — within the running turn, often alongside the next tool result, rather than as a separate conversation turn. Address the message above as you continue this turn.\n</system-reminder>",
+      "words": "first line\n\n  second line, indented\nthird"
+    },
+    {
+      "name": "a person who quotes the note's first words keeps them",
+      "text": "<system-reminder>\nThe user sent a new message while you were working:\nI read: This is how Claude Code surfaces messages the user sends mid-turn, and wondered\n\nThis is how Claude Code surfaces messages the user sends mid-turn — within the running turn, often alongside the next tool result, rather than as a separate conversation turn. Address the message above as you continue this turn.\n</system-reminder>",
+      "words": "I read: This is how Claude Code surfaces messages the user sends mid-turn, and wondered"
+    },
+    {
+      "name": "a wrapper that holds no words gives none",
+      "text": "<system-reminder>\nThe user sent a new message while you were working:\n\nThis is how Claude Code surfaces messages the user sends mid-turn — within the running turn, often alongside the next tool result, rather than as a separate conversation turn. Address the message above as you continue this turn.\n</system-reminder>",
+      "words": ""
+    },
+    {
+      "name": "space around the wrapper is no part of it",
+      "text": "\n  <system-reminder>\nThe user sent a new message while you were working:\nhello\n\nThis is how Claude Code surfaces messages the user sends mid-turn — within the running turn, often alongside the next tool result, rather than as a separate conversation turn. Address the message above as you continue this turn.\n</system-reminder>  \n",
+      "words": "hello"
+    },
+    {
+      "name": "a byte order mark before the wrapper is no part of it, as JavaScript's trim reads one",
+      "text": "\ufeff<system-reminder>\nThe user sent a new message while you were working:\nhello\n\nThis is how Claude Code surfaces messages the user sends mid-turn — within the running turn, often alongside the next tool result, rather than as a separate conversation turn. Address the message above as you continue this turn.\n</system-reminder>",
+      "words": "hello"
+    },
+    {
+      "name": "the words lose a byte order mark at their ends and keep U+0085, as JavaScript's trim reads them",
+      "text": "<system-reminder>\nThe user sent a new message while you were working:\n\u0085hello\ufeff\n\nThis is how Claude Code surfaces messages the user sends mid-turn — within the running turn, often alongside the next tool result, rather than as a separate conversation turn. Address the message above as you continue this turn.\n</system-reminder>",
+      "words": "\u0085hello"
+    },
+    {
+      "name": "a system reminder of another kind is not the wrapper",
+      "text": "<system-reminder>\nAnother Claude session sent a message while you were working:\nping\n</system-reminder>",
+      "words": null
+    },
+    {
+      "name": "a reminder that holds anything before the announcement is not the wrapper",
+      "text": "<system-reminder>\nNote. The user sent a new message while you were working:\nhello\n\nThis is how Claude Code surfaces messages the user sends mid-turn — within the running turn, often alongside the next tool result, rather than as a separate conversation turn. Address the message above as you continue this turn.\n</system-reminder>",
+      "words": null
+    },
+    {
+      "name": "a reminder without the note is not the wrapper",
+      "text": "<system-reminder>\nThe user sent a new message while you were working:\nhello\n</system-reminder>",
+      "words": null
+    },
+    {
+      "name": "a wrapper left open is not the wrapper",
+      "text": "<system-reminder>\nThe user sent a new message while you were working:\nhello\n\nThis is how Claude Code surfaces messages the user sends mid-turn — within the running turn, often alongside the next tool result, rather than as a separate conversation turn. Address the message above as you continue this turn.",
+      "words": null
+    },
+    {
+      "name": "the announcement and the note outside a reminder are not the wrapper",
+      "text": "The user sent a new message while you were working:\nhello\n\nThis is how Claude Code surfaces messages the user sends mid-turn — within the running turn, often alongside the next tool result, rather than as a separate conversation turn. Address the message above as you continue this turn.",
+      "words": null
+    }
+  ]
+}

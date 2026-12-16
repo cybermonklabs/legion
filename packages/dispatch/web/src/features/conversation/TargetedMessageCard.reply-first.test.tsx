@@ -244,21 +244,83 @@ test("an attempt awaiting its take reads the waiting line alone; behind the unde
   }
 });
 
-test("a gone session's undecided input keeps today's late-resume words beside its held line", () => {
-  const held = row({
+/** The card of an accepted Send whose attempt carries `overrides`, once its session is gone (left
+ *  the live list, as a session that stopped, was suspended or is only unlisted does) or once
+ *  Dispatch's gone deadline expired the attempt. */
+function endedCard(end: "gone" | "expired", overrides: Partial<MessageDelivery>) {
+  const attempt = row({
     withdrawn_at: undefined,
-    write_receipt: "pending",
-    held_reason: "undecided_input",
+    write_receipt: end === "expired" ? "unconfirmed" : "pending",
+    write_receipt_expired_at: end === "expired" ? "2026-10-12T02:00:00Z" : undefined,
+    state: end === "expired" ? "failed" : "sent",
+    error: end === "expired" ? "The session ended without confirming a transcript write." : null,
+    ...overrides,
   });
-  const view = render(card(deliveryAttempts([held], "planner", "session:planner", [])));
-  try {
-    expect(screen.getByText(/It may still arrive if the session resumes/)).toBeInTheDocument();
-    expect(screen.getByText(UNDECIDED_INPUT)).toBeInTheDocument();
-    expect(screen.queryByText(NOT_YET_KNOWN)).not.toBeInTheDocument();
-  } finally {
-    view.unmount();
-  }
-});
+  return card(
+    end === "gone"
+      ? deliveryAttempts([attempt], "planner", "session:planner", [{ session_id: "reviewer" }])
+      : deliveryAttempts([attempt], "planner", "session:planner")
+  );
+}
+
+// The undecided input keeps its held line alone, in the waiting line's place, once its session is
+// gone or Dispatch's expiry passes: never the late-resume words, and no Retry. Control: a Send held
+// behind the undecided input was never handed over, so it reads the late-resume words beside its
+// held line.
+for (const end of ["gone", "expired"] as const) {
+  test(`a ${end} session's undecided input reads its held line alone, not the late-resume words`, () => {
+    const view = render(endedCard(end, { held_reason: "undecided_input" }));
+    try {
+      expect(screen.getByText(UNDECIDED_INPUT)).toBeInTheDocument();
+      expect(
+        screen.queryByText(/It may still arrive if the session resumes/)
+      ).not.toBeInTheDocument();
+      expect(screen.queryByText(WAITING)).not.toBeInTheDocument();
+      expect(screen.queryByText(/^Failed:/)).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+      view.rerender(endedCard(end, { held_reason: "behind_undecided" }));
+      expect(screen.getByText(/It may still arrive if the session resumes/)).toBeInTheDocument();
+      expect(
+        screen.getByText("Held: waiting behind an earlier message the session has not confirmed")
+      ).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
+// A Send awaiting its take was handed to the session too, so once its session is gone or
+// Dispatch's expiry passes it may already have arrived: it reads the undecided input's held line in
+// the waiting line's place, and with a cannot-tell reply that line above the reply's words, never
+// the late-resume words, and no Retry. Live, it reads the waiting line alone (the row above).
+for (const end of ["gone", "expired"] as const) {
+  test(`a ${end} session's Send awaiting its take reads the undecided input's held line, not the waiting line`, () => {
+    const view = render(endedCard(end, { held_reason: "awaiting_take" }));
+    try {
+      expect(screen.getByText(UNDECIDED_INPUT)).toBeInTheDocument();
+      expect(screen.queryByText(WAITING)).not.toBeInTheDocument();
+      expect(
+        screen.queryByText(/It may still arrive if the session resumes/)
+      ).not.toBeInTheDocument();
+      expect(screen.queryByText(/^Failed:/)).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+      view.rerender(
+        endedCard(end, { held_reason: "awaiting_take", reply_reason: "transcript_unread" })
+      );
+      const held = screen.getByText(UNDECIDED_INPUT);
+      const reply = screen.getByText(NOT_YET_KNOWN);
+      expect(held.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(screen.queryByText(WAITING)).not.toBeInTheDocument();
+      expect(
+        screen.queryByText(/It may still arrive if the session resumes/)
+      ).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    } finally {
+      view.unmount();
+    }
+  });
+}
 
 /** An accepted attempt whose session's reply said whether it arrived cannot be told
  *  (`reply_reason`), as Dispatch keeps it: its state, receipt and hold as they stood. */
@@ -311,8 +373,37 @@ test("a cannot-tell reply with no hold reads not yet known from its code alone; 
   }
 });
 
+// An attempt never accepted as a turn never waited on a transcript write, so a cannot-tell reply to
+// it heads the card in the waiting line's place, while the session lives and once it is gone. The
+// other mode stays offered, with no same-mode Retry and no "Failed:".
+for (const end of ["live", "gone"] as const) {
+  test(`a ${end} session's cannot-tell reply to a never-accepted attempt heads its card, with no waiting line`, () => {
+    const unaccepted = codedReply({
+      accepted_as: null,
+      accepted_at: null,
+      write_receipt: undefined,
+      held_reason: null,
+      held_at: null,
+    });
+    const listed = end === "live" ? "planner" : "reviewer";
+    const view = render(
+      card(deliveryAttempts([unaccepted], "planner", "session:planner", [{ session_id: listed }]))
+    );
+    try {
+      expect(screen.getByText(NOT_YET_KNOWN)).toHaveClass("font-semibold");
+      expect(screen.queryByText(WAITING)).not.toBeInTheDocument();
+      expect(screen.queryByText(/^Held:|^Failed:|^Sent to/)).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Use BTW instead" })).toBeInTheDocument();
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
 // Dispatch's own gone-deadline expiry fails the attempt and keeps the reply's code and hold; the
-// reply ranks above it. Control: the same expiry without the code reads the late-resume words.
+// reply ranks above it. Control: the same expiry with neither the code nor the hold reads the
+// late-resume words.
 test("a cannot-tell reply ranks above Dispatch's own expiry and a gone session; without it the expiry shows", () => {
   const expired = codedReply({
     write_receipt: "unconfirmed",
@@ -332,7 +423,7 @@ test("a cannot-tell reply ranks above Dispatch's own expiry and a gone session; 
     view.rerender(
       card(
         deliveryAttempts(
-          [{ ...expired, reply_reason: undefined }],
+          [{ ...expired, reply_reason: undefined, held_reason: null, held_at: null }],
           "planner",
           "session:planner",
           []

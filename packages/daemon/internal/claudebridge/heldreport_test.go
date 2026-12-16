@@ -61,7 +61,7 @@ func newTestHeldReporter(t *testing.T, server *httptest.Server, logged io.Writer
 		DispatchURL: server.URL + "/", SessionID: "bridge-session", HTTP: server.Client(),
 		Log: log.New(logged, "", 0), Clock: clock,
 	})
-	t.Cleanup(reporter.Close)
+	t.Cleanup(func() { reporter.Close(heldBoundPassed()) })
 	reports, ok := reporter.(*heldReports)
 	if !ok || reports == nil {
 		t.Fatalf("NewHeldReporter made %T for a configuration that names Dispatch, want a reporter that sends", reporter)
@@ -233,32 +233,88 @@ func (c heldClock) After(d time.Duration) <-chan time.Time {
 	return fires
 }
 
-// A Dispatch that takes reports and never answers holds no call: each report is given up at its
-// bound on the bridge's clock, and each kind of failure is logged once, naming the bound.
-func TestHeldReportsADispatchNeverAnswersEndAtTheirBoundAndLogOnce(t *testing.T) {
+// heldTimer is one timer a reporter asked heldTimers for: its length, and the channel it fires on
+// once the row fires it.
+type heldTimer struct {
+	length time.Duration
+	fires  chan<- time.Time
+}
+
+// heldTimers is a reporter's clock that hands the row each timer the reporter asks for, with its
+// length, and fires none of them itself.
+type heldTimers chan heldTimer
+
+func (c heldTimers) After(d time.Duration) <-chan time.Time {
+	fires := make(chan time.Time, 1)
+	c <- heldTimer{length: d, fires: fires}
+	return fires
+}
+
+// next is the next timer of length the reporter asks for. Looking for another length, it passes
+// over each call's bound (heldReportTimeout) unfired: every call asks for one from a goroutine of
+// its own, so the bound comes at no fixed place among the other timers.
+func (c heldTimers) next(t *testing.T, length time.Duration) heldTimer {
+	t.Helper()
+	for {
+		timer := testwait.Receive(t, fmt.Sprintf("a timer of %s on the reporter's clock", length), (<-chan heldTimer)(c))
+		switch timer.length {
+		case length:
+			return timer
+		case heldReportTimeout:
+		default:
+			t.Fatalf("the reporter asked for a timer of %s, want %s", timer.length, length)
+		}
+	}
+}
+
+// heldBoundPassed is a bound for Close that has passed already: Close gives the session's count
+// no time.
+func heldBoundPassed() <-chan time.Time {
+	passed := make(chan time.Time)
+	close(passed)
+	return passed
+}
+
+// A Dispatch that takes reports and never answers holds no call: each report's call is given up
+// at its bound on the bridge's clock, and the report is made again once readBackoff has passed
+// for its failures in a row, 1 s and then 2 s. Each kind of failure is logged once, naming the
+// bound.
+func TestHeldReportsADispatchNeverAnswersAreMadeAgainAndLoggedOnce(t *testing.T) {
 	t.Parallel()
 	server, requests := heldDispatch(t, func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
-	clock := heldClock{bounds: make(chan chan time.Time, 8)}
+	timers := make(heldTimers, 64)
 	logged := &heldLog{}
-	r := newTestHeldReporter(t, server, logged, clock)
-	for round := range 2 {
-		returned := make(chan struct{})
-		go func() {
-			r.Attempt(HeldAttempt{MessageID: "a", Attempt: 1}, HeldRecordUnsaved)
-			r.Session(1, HeldRecordUnsaved)
-			close(returned)
-		}()
-		testwait.Receive(t, "both calls to return while Dispatch answers nothing", returned)
-		testwait.Receive(t, "a report Dispatch holds", requests)
-		testwait.Receive(t, "the other report Dispatch holds", requests)
+	r := newTestHeldReporter(t, server, logged, timers)
+	r.Attempt(HeldAttempt{MessageID: "a", Attempt: 1}, HeldRecordUnsaved)
+	r.Session(1, HeldRecordUnsaved)
+	for round, wait := range []time.Duration{time.Second, 2 * time.Second} {
+		routes := map[string]bool{}
 		for range 2 {
-			testwait.Receive(t, "a report's bound", clock.bounds) <- time.Unix(0, 0)
+			routes[testwait.Receive(t, "a report Dispatch holds", requests).path] = true
 		}
-		untilHeldIdle(t, r)
+		if len(routes) != 2 {
+			t.Fatalf("round %d sent %v, want the attempt's report and the session's", round, routes)
+		}
+		var waits []heldTimer
+		for len(waits) < 2 {
+			switch timer := testwait.Receive(t, "a timer of the reporter's", (<-chan heldTimer)(timers)); timer.length {
+			case heldReportTimeout:
+				timer.fires <- time.Unix(0, 0)
+			case wait:
+				waits = append(waits, timer)
+			default:
+				t.Fatalf("round %d asked for a timer of %s, want a call's bound or the wait of %s before a report is made again", round, timer.length, wait)
+			}
+		}
+		requireNoRequest(t, requests, "a report cut at its bound is made again only once its wait has passed")
 		if lines := strings.Count(logged.String(), "\n"); lines != 2 {
 			t.Fatalf("after round %d the reporter logged %d lines, want one for each route's timeout:\n%s", round, lines, logged)
 		}
+		for _, timer := range waits {
+			timer.fires <- time.Unix(0, 0)
+		}
 	}
+	testwait.Receive(t, "a report made again a second time", requests)
 	for _, want := range []string{"attempt 1 of message a", "held count", heldReportTimeout.String()} {
 		if !strings.Contains(logged.String(), want) {
 			t.Errorf("the log does not say %q:\n%s", want, logged)
@@ -266,33 +322,111 @@ func TestHeldReportsADispatchNeverAnswersEndAtTheirBoundAndLogOnce(t *testing.T)
 	}
 }
 
-// A refusal — an older Dispatch's 404 for a route it lacks, a 400 for a field it does not know,
-// an outage — is logged once for each status and code and dropped: nothing is sent again.
-func TestHeldRefusalsAreDroppedAndLoggedOncePerKind(t *testing.T) {
+// A refusal for a cause that can pass (an outage's 503, a 429, or an older Dispatch's 404 for a
+// route it lacks or 400 for a reason it does not know yet, which it takes once upgraded) leaves
+// the report to be made again on the reporter's clock (readBackoff), 1 s after its first refusal
+// in a row and 2 s after its second, until Dispatch takes it, and it is never sent again once it
+// has: a hold Dispatch once refused is not lost. A refusal by which the report can never be taken
+// is Dispatch's last word on it, and the report may drop: a 403, as for another session's attempt
+// or a credential that proves no session, its answer however long, and MESSAGE_NOT_FOUND. Such a
+// report is sent once and never again, and no wait is asked for. Each refusal's status and code is
+// logged once, and the line says whether the report is sent again.
+func TestHeldRefusalsAreMadeAgainUnlessFinalAndLoggedOncePerKind(t *testing.T) {
 	t.Parallel()
-	var status atomic.Int32
+	for _, row := range []struct {
+		name   string
+		status int
+		code   string
+		again  bool
+	}{
+		{name: "an outage", status: http.StatusServiceUnavailable, code: "UNAVAILABLE", again: true},
+		{name: "too many requests", status: http.StatusTooManyRequests, code: "RATE_LIMITED", again: true},
+		{name: "a route an older Dispatch lacks", status: http.StatusNotFound, code: "NOT_FOUND", again: true},
+		{name: "a reason an older Dispatch does not know", status: http.StatusBadRequest, code: "HELD_INPUT", again: true},
+		{name: "another session's attempt", status: http.StatusForbidden, code: "HELD_FORBIDDEN"},
+		{name: "a credential that proves no session", status: http.StatusForbidden, code: "HELD_NOT_PROVEN"},
+		{name: "no such message", status: http.StatusNotFound, code: "MESSAGE_NOT_FOUND"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var refusals atomic.Int32
+			refusals.Store(2)
+			server, requests := heldDispatch(t, func(w http.ResponseWriter, r *http.Request) {
+				if refusals.Add(-1) < 0 {
+					return
+				}
+				why := "refused"
+				if row.status == http.StatusForbidden {
+					why = strings.Repeat("this session may not report it; ", 1000)
+				}
+				w.WriteHeader(row.status)
+				_, _ = fmt.Fprintf(w, `{"code":%q,"error":%q}`, row.code, why)
+			})
+			timers, logged := make(heldTimers, 64), &heldLog{}
+			r := newTestHeldReporter(t, server, logged, timers)
+			a := HeldAttempt{MessageID: "a", Attempt: 1}
+			if row.again {
+				r.Attempt(a, HeldRecordUnsaved)
+				for _, wait := range []time.Duration{time.Second, 2 * time.Second} {
+					requireHeldBody(t, testwait.Receive(t, "the hold Dispatch refuses", requests), heldSavedBody)
+					again := timers.next(t, wait)
+					requireNoRequest(t, requests, "a refused report is made again only once its wait has passed")
+					again.fires <- time.Unix(0, 0)
+				}
+				requireHeldBody(t, testwait.Receive(t, "the hold Dispatch takes", requests), heldSavedBody)
+			} else {
+				for range 2 {
+					r.Attempt(a, HeldRecordUnsaved)
+					requireHeldBody(t, testwait.Receive(t, "the hold Dispatch refuses for good", requests), heldSavedBody)
+					untilHeldIdle(t, r)
+				}
+				for len(timers) > 0 {
+					if timer := <-timers; timer.length != heldReportTimeout {
+						t.Fatalf("the reporter asked for a timer of %s after a refusal for good, want none but each call's bound", timer.length)
+					}
+				}
+			}
+			untilHeldIdle(t, r)
+			requireNoRequest(t, requests, "a report Dispatch took or refused for good is not sent again")
+			text := logged.String()
+			if lines := strings.Count(text, "\n"); lines != 1 {
+				t.Errorf("logged %d lines, want one for the refusal's status and code:\n%s", lines, text)
+			}
+			for _, want := range []string{fmt.Sprintf(": %d ", row.status), row.code} {
+				if !strings.Contains(text, want) {
+					t.Errorf("the log does not say %q:\n%s", want, text)
+				}
+			}
+			if says := strings.Contains(text, "it is sent again"); says != row.again {
+				t.Errorf("the log says the report is sent again: %t, want %t:\n%s", says, row.again, text)
+			}
+		})
+	}
+}
+
+// A report waiting to be made again gives way to a newer state of its attempt asked for
+// meanwhile: the newer state is what goes once the wait has passed, and the stale one is never
+// sent again.
+func TestHeldReportWaitingToBeMadeAgainGivesWayToANewerState(t *testing.T) {
+	t.Parallel()
+	var failed atomic.Bool
 	server, requests := heldDispatch(t, func(w http.ResponseWriter, r *http.Request) {
-		code := int(status.Load())
-		w.WriteHeader(code)
-		_, _ = fmt.Fprintf(w, `{"code":"CODE_%d","error":"refused with %d"}`, code, code)
-	})
-	logged := &heldLog{}
-	r := newTestHeldReporter(t, server, logged, nil)
-	for _, code := range []int{404, 404, 400, 400, 503, 503} {
-		status.Store(int32(code))
-		r.Attempt(HeldAttempt{MessageID: "a", Attempt: 1}, HeldRecordUnsaved)
-		testwait.Receive(t, "the report Dispatch refuses", requests)
-		untilHeldIdle(t, r)
-		requireNoRequest(t, requests, "a refused report is dropped")
-	}
-	if lines := strings.Count(logged.String(), "\n"); lines != 3 {
-		t.Errorf("logged %d lines, want one for each refusal's status and code:\n%s", lines, logged)
-	}
-	for _, want := range []string{"404", "CODE_404", "400", "CODE_400", "503", "refused with 503"} {
-		if !strings.Contains(logged.String(), want) {
-			t.Errorf("the log does not say %q:\n%s", want, logged)
+		if failed.CompareAndSwap(false, true) {
+			w.WriteHeader(http.StatusBadGateway)
 		}
-	}
+	})
+	timers := make(heldTimers, 64)
+	r := newTestHeldReporter(t, server, io.Discard, timers)
+	a := HeldAttempt{MessageID: "a", Attempt: 1}
+	r.Attempt(a, HeldRecordUnsaved)
+	requireHeldBody(t, testwait.Receive(t, "the hold Dispatch fails", requests), heldSavedBody)
+	again := timers.next(t, time.Second)
+	r.Attempt(a, HeldNone)
+	requireNoRequest(t, requests, "the newer state waits out the wait of the report it replaces")
+	again.fires <- time.Unix(0, 0)
+	requireHeldBody(t, testwait.Receive(t, "the newer state", requests), heldClearBody)
+	untilHeldIdle(t, r)
+	requireNoRequest(t, requests, "the hold the clear replaced is never sent again")
 }
 
 // Close ends the report in flight, drops what is queued and sends nothing for any later call,
@@ -308,8 +442,8 @@ func TestHeldCloseEndsTheReportInFlightAndDropsTheQueue(t *testing.T) {
 	r.Attempt(HeldAttempt{MessageID: "a", Attempt: 1}, HeldNone)
 	closed := make(chan struct{})
 	go func() {
-		r.Close()
-		r.Close()
+		r.Close(make(chan time.Time))
+		r.Close(make(chan time.Time))
 		close(closed)
 	}()
 	testwait.Receive(t, "Close to end the report Dispatch holds and return", closed)
@@ -324,7 +458,7 @@ func TestHeldCloseEndsTheReportInFlightAndDropsTheQueue(t *testing.T) {
 }
 
 // Close sends the session's count the bridge asked for last, queued behind one in flight, before
-// it ends: the bridge reports the count 0 as it exits, and Close is its last call.
+// it ends: the bridge reports the count 0 as Claude Code ends, and Close is its last call.
 func TestHeldCloseSendsTheSessionsLastCount(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int32
@@ -340,7 +474,7 @@ func TestHeldCloseSendsTheSessionsLastCount(t *testing.T) {
 	r.Session(0, HeldNone)
 	closed := make(chan struct{})
 	go func() {
-		r.Close()
+		r.Close(make(chan time.Time))
 		close(closed)
 	}()
 	close(release)
@@ -353,32 +487,24 @@ func TestHeldCloseSendsTheSessionsLastCount(t *testing.T) {
 	}
 }
 
-// A Dispatch that never answers the session's last count holds Close only until a bound of its
-// own, 3 s on the reporter's clock and shorter than a report's, so a hung Dispatch adds little to
-// the bridge's shutdown; nothing is logged of it.
+// A Dispatch that never answers the session's last count holds Close only until the bound the
+// bridge gives it, so a hung Dispatch keeps the bridge's exit inside the time the bridge has left;
+// nothing is logged of it.
 func TestHeldCloseWaitsForTheSessionsCountOnlyUntilItsBound(t *testing.T) {
 	t.Parallel()
 	server, requests := heldDispatch(t, func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
-	clock := heldClock{bounds: make(chan chan time.Time, 8), asked: make(chan time.Duration, 8)}
 	logged := &heldLog{}
-	r := newTestHeldReporter(t, server, logged, clock)
+	r := newTestHeldReporter(t, server, logged, heldClock{bounds: make(chan chan time.Time, 8)})
 	r.Session(0, HeldNone)
 	testwait.Receive(t, "the count Dispatch holds", requests)
-	testwait.Receive(t, "the count's own bound", clock.bounds)
-	testwait.Receive(t, "the length of the count's own bound", clock.asked)
+	bound := make(chan time.Time, 1)
 	closed := make(chan struct{})
 	go func() {
-		r.Close()
+		r.Close(bound)
 		close(closed)
 	}()
-	if got := testwait.Receive(t, "the length of Close's bound", clock.asked); got != 3*time.Second {
-		t.Errorf("Close waits %s for the session's last count, want 3s", got)
-	}
-	bound := testwait.Receive(t, "Close's bound", clock.bounds)
-	select {
-	case <-closed:
+	if testwait.Holds(300*time.Millisecond, testwait.Poll, func() bool { return isClosed(closed) }) {
 		t.Fatal("Close returned before its bound while Dispatch held the session's count")
-	default:
 	}
 	bound <- time.Unix(0, 0)
 	testwait.Receive(t, "Close to return at its bound", closed)
@@ -386,6 +512,62 @@ func TestHeldCloseWaitsForTheSessionsCountOnlyUntilItsBound(t *testing.T) {
 	if logged.String() != "" {
 		t.Errorf("Close logged:\n%s", logged)
 	}
+}
+
+// isClosed is whether ch is closed.
+func isClosed(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
+}
+
+// Close ends an attempt's report waiting to be made again at once: nothing of it is sent after.
+func TestHeldCloseEndsAReportWaitingToBeMadeAgain(t *testing.T) {
+	t.Parallel()
+	server, requests := heldDispatch(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+	timers := make(heldTimers, 64)
+	r := newTestHeldReporter(t, server, io.Discard, timers)
+	r.Attempt(HeldAttempt{MessageID: "a", Attempt: 1}, HeldRecordUnsaved)
+	testwait.Receive(t, "the hold Dispatch fails", requests)
+	timers.next(t, time.Second)
+	closed := make(chan struct{})
+	go func() {
+		r.Close(make(chan time.Time))
+		close(closed)
+	}()
+	testwait.Receive(t, "Close to end the report's wait and return", closed)
+	requireNoRequest(t, requests, "a closed reporter sends nothing")
+}
+
+// The session's count waiting to be made again when Close comes, the newest the bridge asked
+// for, goes at once, without waiting out its wait: an earlier failure does not hold back the
+// bridge's count of 0 at its exit.
+func TestHeldCloseSendsTheSessionsCountWaitingToBeMadeAgainAtOnce(t *testing.T) {
+	t.Parallel()
+	var failed atomic.Bool
+	server, requests := heldDispatch(t, func(w http.ResponseWriter, r *http.Request) {
+		if failed.CompareAndSwap(false, true) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	})
+	timers := make(heldTimers, 64)
+	r := newTestHeldReporter(t, server, io.Discard, timers)
+	r.Session(2, HeldRecordUnsaved)
+	testwait.Receive(t, "the count Dispatch fails", requests)
+	timers.next(t, time.Second)
+	r.Session(0, HeldNone)
+	closed := make(chan struct{})
+	go func() {
+		r.Close(make(chan time.Time))
+		close(closed)
+	}()
+	requireHeldBody(t, testwait.Receive(t, "the count of 0 at Close", requests), `{"actor":{"id":"bridge-session","kind":"session"},"count":0}`)
+	testwait.Receive(t, "Close to return once Dispatch took the count", closed)
 }
 
 // heldAttemptOf mirrors packages/claude-envoy/src/inbox-uuid.ts. Each derived row's uuid and
@@ -551,6 +733,78 @@ func TestHeldMessageClearOfAHoldThisReporterDidNotSendClearsTheOneHeldAttempt(t 
 	}
 }
 
+// A line that names its message alone is held once Dispatch's record of the message can be read:
+// a read Dispatch fails with a 5xx, does not answer within its call's bound, or refuses for a
+// query key an older Dispatch does not know yet, is made again once readBackoff has passed on
+// the reporter's clock, and the hold goes to the one attempt the read that lands finds. A read
+// Dispatch refuses as of no such message, or answers with more than the bridge reads of a
+// thread, is its last word: nothing is read again, and nothing is held.
+func TestHeldMessageWhoseReadFailsIsReadAgain(t *testing.T) {
+	t.Parallel()
+	const thread = `{"id":"m","deliveries":[{"message_id":"m","attempt":4,"session_id":"bridge-session","state":"sent","accepted_at":"2026-12-14T00:00:00Z"}],"replies":[]}`
+	for _, row := range []struct {
+		name    string
+		first   func(w http.ResponseWriter, r *http.Request)
+		unbound bool
+		again   bool
+	}{
+		{name: "a 503", first: func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, `{"code":"UNAVAILABLE"}`, http.StatusServiceUnavailable)
+		}, again: true},
+		{name: "no answer within the call's bound", first: func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }, unbound: true, again: true},
+		{name: "a query key an older Dispatch does not know", first: func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, `{"code":"QUERY_KEY_UNKNOWN"}`, http.StatusBadRequest)
+		}, again: true},
+		{name: "no such message", first: func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, `{"code":"MESSAGE_NOT_FOUND"}`, http.StatusNotFound)
+		}},
+		{name: "a thread longer than the bridge reads", first: func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, `{"id":"m","body":"`+strings.Repeat("w", heldThreadBytes)+`","deliveries":[],"replies":[]}`)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var reads atomic.Int32
+			server, requests := heldDispatch(t, func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method != http.MethodGet:
+				case reads.Add(1) == 1:
+					row.first(w, r)
+				default:
+					_, _ = io.WriteString(w, thread)
+				}
+			})
+			timers := make(heldTimers, 64)
+			r := newTestHeldReporter(t, server, io.Discard, timers)
+			r.Message("m", HeldRecordUnsaved)
+			if read := testwait.Receive(t, "the first read of the message", requests); read.method != http.MethodGet || read.path != "/api/v2/messages/m" {
+				t.Fatalf("the first request is %s %s, want the read of the message", read.method, read.path)
+			}
+			if row.unbound {
+				timers.next(t, heldReportTimeout).fires <- time.Unix(0, 0)
+			}
+			if !row.again {
+				untilHeldIdle(t, r)
+				requireNoRequest(t, requests, "a read that is Dispatch's last word is not made again, and holds nothing")
+				return
+			}
+			again := timers.next(t, time.Second)
+			requireNoRequest(t, requests, "a failed read is made again only once its wait has passed")
+			again.fires <- time.Unix(0, 0)
+			if read := testwait.Receive(t, "the read made again", requests); read.method != http.MethodGet || read.path != "/api/v2/messages/m" {
+				t.Fatalf("the request after the wait is %s %s, want the read of the message again", read.method, read.path)
+			}
+			held := testwait.Receive(t, "the hold of the attempt the read found", requests)
+			if held.path != "/api/v2/messages/m/deliveries/4/held-reports" {
+				t.Fatalf("the hold went to %s, want attempt 4's route", held.path)
+			}
+			requireHeldBody(t, held, heldSavedBody)
+			untilHeldIdle(t, r)
+			requireNoRequest(t, requests, "the hold is sent once")
+		})
+	}
+}
+
 // Dispatch answers a held report with the attempt and the message's stored body, which can be
 // long: a report it took is not logged as a failure, however long its answer.
 func TestHeldReportDispatchTookWithALongAnswerLogsNothing(t *testing.T) {
@@ -614,7 +868,7 @@ func TestHeldReporterOfAPaneWithoutDispatchIsANoOp(t *testing.T) {
 		if reports, _ := r.(*heldReports); reports != nil {
 			untilHeldIdle(t, reports)
 		}
-		r.Close()
+		r.Close(heldBoundPassed())
 	}
 	requireNoRequest(t, requests, "an unconfigured reporter sends nothing")
 }

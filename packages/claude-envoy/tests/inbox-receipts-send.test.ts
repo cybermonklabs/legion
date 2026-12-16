@@ -176,7 +176,7 @@ async function bridge(
     const socket = await until("the receipts connection", () => receipts.at(-1))
     const line = { ...fields, id: about?.id ?? "evt-saved", uuid: about?.uuid ?? "uuid-saved" }
     owed.push(line)
-    socket.write(`${JSON.stringify(line)}\n`)
+    if (socket.writable) socket.write(`${JSON.stringify(line)}\n`)
   }
   return {
     lines,
@@ -462,6 +462,77 @@ test("a receipt-capable bridge's take of a person's Send records the take but no
       ["accept", MESSAGE, 1],
       ["written", MESSAGE, 1],
     ])
+  } finally {
+    await session.close()
+  }
+})
+
+// The bridge sends a settled line of every take of a person's Send's line, also one it answers
+// taken because a sync already covered the Send's row, and that line proves the write: the Send is
+// watched from its taken answer for it, and its write receipt posts once at that line where the
+// mod has no link to the session and so reports no row of it.
+test("a person's Send a receipt-capable bridge answers taken gets one write receipt at the bridge's settled line, though no event of its row ever comes", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "ok")
+  const session = await pane(directory)
+  try {
+    session.nats.emitRelay(SESSION, { ...personSend(MESSAGE, 1), seq: 1, reply: "_INBOX.send" })
+    await until("the Send's frame settling", () =>
+      session.nats.repliesOn("_INBOX.send").includes("done"),
+    )
+    await actOnAttempt(KEY, () => undefined)
+    expect(session.dispatchCalls).toEqual([["accept", MESSAGE, 1]])
+
+    await inbox.settle()
+    await until("the write receipt", () =>
+      session.dispatchCalls.some(([write]) => write === "written"),
+    )
+    await until("the watch's end saved", async () => (await session.savedHolds()) === undefined)
+    await actOnAttempt(KEY, () => undefined)
+    expect(session.dispatchCalls).toEqual([
+      ["accept", MESSAGE, 1],
+      ["written", MESSAGE, 1],
+    ])
+    expect((await readUserTurnState(userTurnStateFile(directory, SESSION))).receipt_states).toEqual(
+      [[KEY, "confirmed"]],
+    )
+    await session.router().recover()
+    expect(session.dispatchCalls).toEqual([
+      ["accept", MESSAGE, 1],
+      ["written", MESSAGE, 1],
+    ])
+    expect(session.replies).toEqual([])
+  } finally {
+    await session.close()
+  }
+})
+
+test("a person's Send a receipt-capable bridge answers taken whose row's event comes gets one write receipt at that row, and none more at the bridge's settled line", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "ok")
+  const session = await pane(directory)
+  try {
+    session.nats.emitRelay(SESSION, { ...personSend(MESSAGE, 1), seq: 1, reply: "_INBOX.send" })
+    await until("the Send's frame settling", () =>
+      session.nats.repliesOn("_INBOX.send").includes("done"),
+    )
+    const uuid = inbox.send()?.uuid
+    if (uuid === undefined) throw new Error("the bridge has no line of the Send")
+    session.router().observe(liveRow(uuid))
+    await until("the write receipt", () =>
+      session.dispatchCalls.some(([write]) => write === "written"),
+    )
+
+    await inbox.settle()
+    await until("the settled line acknowledged", () =>
+      inbox.lines.some((line) => line.kind === "ack" && line.of === "settled"),
+    )
+    await actOnAttempt(KEY, () => undefined)
+    expect(session.dispatchCalls).toEqual([
+      ["accept", MESSAGE, 1],
+      ["written", MESSAGE, 1],
+    ])
+    expect(session.replies).toEqual([])
   } finally {
     await session.close()
   }

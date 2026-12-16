@@ -339,7 +339,7 @@ async function rowDrawnTagged(live: Running): Promise<void> {
   expect(frames.map((frame) => frame.message.dispatchMessageId)).toEqual(frames.map(() => MESSAGE))
 }
 
-test("a marked Send's line keeps a receipts connection open until its answer, and the row Claude Code writes after the bridge's announcement is tagged with the Send's message at the live view's first frame, and confirms the write once", async () => {
+test("a marked Send's line keeps a receipts connection open until its answer and the settled line of its take, and the row Claude Code writes after the bridge's announcement is tagged with the Send's message at the live view's first frame, and confirms the write once", async () => {
   const directory = scratch()
   const answer = Promise.withResolvers<void>()
   const inbox = await bridge(join(directory, "inbox.sock"), "ok", {
@@ -361,6 +361,10 @@ test("a marked Send's line keeps a receipts connection open until its answer, an
 
     answer.resolve()
     expect(await session.frame()).toBe("done")
+    await actOnAttempt(KEY, () => undefined)
+    expect(session.written()).toEqual([["written", MESSAGE, 1]])
+    await inbox.settle(ROW)
+    await until("the settled line's acknowledgement", () => inbox.acks("settled")[0])
     await actOnAttempt(KEY, () => undefined)
     expect(session.written()).toEqual([["written", MESSAGE, 1]])
     await receiptsClosed(inbox)

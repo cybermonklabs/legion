@@ -93,18 +93,14 @@ func (c *inboxClient) readReceipts(kind string, ids []string) (map[string]receip
 }
 
 // takenOnceSynced reads the answer to the marked person's Send id on inbox as claude-envoy takes
-// it: taken, where a sync covered its row by its take, or take_unrecorded and then its settled
-// line, which goes out once a sync covers the row (holdUnsynced), on a receipts connection of its
-// own, which acknowledges it; it returns once that ack is durable, so no later receipts connection
-// gets the line.
+// it: taken, where a sync covered its row by its take, or take_unrecorded, and either way then its
+// settled line, which goes out once a sync covers the row (settleSynced, holdUnsynced), on a
+// receipts connection of its own, which acknowledges it; it returns once that ack is durable, so
+// no later receipts connection gets the line.
 func (r *rig) takenOnceSynced(inbox *inboxClient, id string) {
 	r.t.Helper()
-	got := inbox.answer()
-	if got == (InboxAnswer{ID: id, OK: true}) {
-		return
-	}
-	if got.ID != id || got.OK || got.Code != codeTakeUnrecorded {
-		r.t.Fatalf("%s got %+v, want taken, or %s and then its settled line; the bridge logged:\n%s", id, got, codeTakeUnrecorded, r.log)
+	if got := inbox.answer(); got != (InboxAnswer{ID: id, OK: true}) && (got.ID != id || got.OK || got.Code != codeTakeUnrecorded) {
+		r.t.Fatalf("%s got %+v, want taken or %s, and then its settled line; the bridge logged:\n%s", id, got, codeTakeUnrecorded, r.log)
 	}
 	r.acknowledgedOnce(JournalAckSettled, id)
 }
@@ -960,4 +956,56 @@ func TestASendTakenBeforeARestartGetsASettledLineAgainAfterItsTakeUnrecordedAnsw
 	}, "-p", "--resume", sessionID)
 	t.Cleanup(func() { freeHeldSyncs(files) })
 	unrecordedThenSettled(second, release)
+}
+
+// A marked person's Send whose row a sync already covers when its take is answered is answered
+// taken, and its settled line follows on a receipts connection all the same, as for a Send held
+// for that sync: its client posts the write receipt at that line or beside the Send's own row, and
+// Claude Code reports that row only over the client's mod link, which may be down. The answer
+// waits for the owed mark that makes the journal owe the line, so a later bridge owes it too, and
+// the client's ack retires it. An unmarked line taken so gets its taken answer alone, with no owed
+// mark. The control, the head before, answers the marked Send taken at once and sends no settled
+// line.
+func TestASendTakenOnARowASyncCoversGetsItsSettledLine(t *testing.T) {
+	start := JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}
+	take := JournalRecord{Kind: JournalTake, ID: "send", UUID: dispatchUUID, Evidence: JournalEvidenceEcho}
+	for _, marked := range []bool{true, false} {
+		t.Run(fmt.Sprintf("marked %t", marked), func(t *testing.T) {
+			seed, _ := earlierHandover(t, []JournalRecord{start}, []JournalRecord{take}, func(h *JournalRecord) { h.ReceiptRequired = marked })
+			files := &journalFiles{}
+			r := restartRig(t, files, nil, readAhead, seed, func(config string) {
+				writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), nativeRow(dispatchUUID))
+			}, "-p", "--resume", sessionID)
+			rowFoundOnceSynced(t, r, true)
+			line := map[string]any{"id": "send", "uuid": dispatchUUID, "message": "dispatch-send", "content": sendScript}
+			inbox := r.dialInbox()
+			if marked {
+				line["take_receipts"] = true
+				files.holdSyncs(t)
+				inbox.writeLine(line)
+				if got, answered := inbox.answerWithin(300 * time.Millisecond); answered {
+					t.Fatalf("the Send got %+v while every journal sync was held, before any owed mark that owes its settled line was durable; the bridge logged:\n%s", got, r.log)
+				}
+				freeHeldSyncs(files)
+			} else {
+				inbox.writeLine(line)
+			}
+			if got := inbox.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
+				t.Fatalf("the Send got %+v, want taken; the bridge logged:\n%s", got, r.log)
+			}
+			mark := r.journalHolds(JournalOwed, dispatchUUID)
+			switch {
+			case marked && (mark == nil || mark.DispatchMessageID != "dispatch-send" || !mark.ReceiptRequired):
+				t.Fatalf("the journal holds the owed mark %+v, want one that owes the Send's settled line", mark)
+			case marked:
+				r.acknowledgedOnce(JournalAckSettled, "send")
+			case mark != nil:
+				t.Fatalf("the unmarked line's take recorded %s: %+v", JournalOwed, mark)
+			}
+			r.receiptsReading("after the answer").noAnswer()
+			if n := r.writes(dispatchUUID); n != 0 {
+				t.Fatalf("Claude Code read %d frames of the Send, want none:\n%s", n, r.recorded())
+			}
+		})
+	}
 }

@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test"
-import { mkdirSync, readdirSync } from "node:fs"
+import { mkdirSync, readdirSync, utimesSync, writeFileSync } from "node:fs"
 import * as fsPromises from "node:fs/promises"
 import { join } from "node:path"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import shippedHooks from "../codex/hooks/hooks.json" with { type: "json" }
 import { type CodexDelivery, createCodexDelivery } from "../src/codex/codex-delivery"
 import * as codexInbox from "../src/codex/codex-inbox"
 import {
@@ -50,6 +51,37 @@ async function untilWaiting(directory: string): Promise<void> {
     if (performance.now() > deadline) throw new Error(`no line waited in ${directory} within 10 s`)
     await Bun.sleep(5)
   }
+}
+
+/** How long Codex lets the shipped `PostToolUse` hook run before it kills it. */
+const TOOL_HOOK_TIMEOUT_MS = (shippedHooks.hooks.PostToolUse[0]?.hooks[0]?.timeout ?? 0) * 1_000
+
+/** Runs a hook process that moves the oldest marked line into `checking/`, as the shipped hook does
+ *  before it decides the line's admission, and is killed there, as Codex kills a hook at its
+ *  timeout. */
+async function hookKilledMidTake(directory: string): Promise<string> {
+  const script = join(root, `killed-hook-${count++}.ts`)
+  writeFileSync(
+    script,
+    `import { takeInbox } from ${JSON.stringify(join(import.meta.dir, "../src/codex/codex-inbox.ts"))}
+await takeInbox(${JSON.stringify(directory)}, "hook", undefined, () => {
+  process.kill(process.pid, "SIGKILL")
+  return "take"
+})
+`,
+  )
+  const child = Bun.spawn([process.execPath, script], { stdout: "ignore", stderr: "ignore" })
+  await child.exited
+  expect(child.signalCode).toBe("SIGKILL")
+  const [name] = readdirSync(join(directory, "checking"))
+  if (name === undefined) throw new Error("the killed hook left no line in checking/")
+  return name
+}
+
+/** Dates the line `name` in `directory`'s `checking/` as moved there `ago` ms before now. */
+function movedToCheckingAgo(directory: string, name: string, ago: number): void {
+  const then = new Date(Date.now() - ago)
+  utimesSync(join(directory, "checking", name), then, then)
 }
 
 describe("the Codex inbox", () => {
@@ -118,6 +150,7 @@ describe("createCodexDelivery", () => {
     failQueue = false,
     pollMs = 10,
     synchronize?: () => Promise<() => boolean>,
+    nativeRow: (sessionId: string, messageId: string) => Promise<boolean> = async () => false,
   ) {
     const queued: string[] = []
     const taken: CodexInboxItem[] = []
@@ -125,6 +158,7 @@ describe("createCodexDelivery", () => {
       inboxDirectory: () => directory,
       sessionId: () => "session/1",
       pollMs,
+      nativeRow,
       ...(synchronize === undefined ? {} : { synchronize }),
       queue: async ({ content }) => {
         if (failQueue) throw new Error("codex queue exited 1")
@@ -212,6 +246,70 @@ describe("createCodexDelivery", () => {
     await written
     expect(queued).toEqual(["late"])
     expect(taken).toEqual([])
+    delivery.stop()
+  })
+
+  test("a Send a hook was killed with before it decided is taken by the next hook once the hook's timeout passed, and delivered once", async () => {
+    const directory = inbox()
+    const { delivery, queued, taken } = harness(directory)
+    delivery.turnStarted()
+    let done = false
+    const written = delivery.deliver({ content: "send", dispatchMessageId: "m1" }).then(() => {
+      done = true
+    })
+    await untilWaiting(directory)
+    const name = await hookKilledMidTake(directory)
+    // Until Codex's timeout for the hook has passed, a hook may still be deciding it. A session that
+    // has not ended answers `sessionResumed` with one sweep, and its turn keeps running.
+    movedToCheckingAgo(directory, name, TOOL_HOOK_TIMEOUT_MS - 1_000)
+    await delivery.sessionResumed()
+    expect(readdirSync(join(directory, "checking"))).toEqual([name])
+    expect(done).toBe(false)
+    movedToCheckingAgo(directory, name, 60 * 60_000)
+    await untilWaiting(directory)
+    const hook = await takeInbox(directory, "hook", undefined, () => "take")
+    expect(hook.map(({ item }) => item.content)).toEqual(["send"])
+    await written
+    expect(taken).toEqual([{ content: "send", dispatchMessageId: "m1" }])
+    await delivery.turnEnded()
+    expect(queued).toEqual([])
+    delivery.stop()
+  })
+
+  test("a Send a hook was killed with before it decided goes to codex queue once, after its turn ended", async () => {
+    const directory = inbox()
+    const { delivery, queued, taken } = harness(directory)
+    delivery.turnStarted()
+    const written = delivery.deliver({ content: "send", dispatchMessageId: "m1" })
+    await untilWaiting(directory)
+    const name = await hookKilledMidTake(directory)
+    await delivery.turnEnded()
+    movedToCheckingAgo(directory, name, 60 * 60_000)
+    await written
+    expect(queued).toEqual(["[[dispatch-message:m1]]\nsend"])
+    expect(taken).toEqual([])
+    expect(await takeInbox(directory, "hook")).toEqual([])
+    delivery.stop()
+  })
+
+  test("a Send a hook was killed with before it decided, and whose native row is written, settles as the hook's, with no queue", async () => {
+    const directory = inbox()
+    const rows: string[] = []
+    const { delivery, queued, taken } = harness(directory, false, 10, undefined, async (...row) => {
+      rows.push(row.join(" "))
+      return true
+    })
+    delivery.turnStarted()
+    const written = delivery.deliver({ content: "send", dispatchMessageId: "m1" })
+    await untilWaiting(directory)
+    const name = await hookKilledMidTake(directory)
+    movedToCheckingAgo(directory, name, 60 * 60_000)
+    await written
+    expect(rows).toEqual(["session/1 m1"])
+    expect(taken).toEqual([{ content: "send", dispatchMessageId: "m1" }])
+    await delivery.turnEnded()
+    expect(queued).toEqual([])
+    expect(await takeInbox(directory, "hook")).toEqual([])
     delivery.stop()
   })
 
@@ -411,6 +509,7 @@ describe("createCodexDelivery", () => {
         queued.push(`${session}:${content}`)
       },
       sessionId: () => session,
+      nativeRow: async () => false,
       warn: () => undefined,
     })
     delivery.turnStarted()
@@ -435,6 +534,7 @@ describe("createCodexDelivery", () => {
         queued.push(content)
       },
       sessionId: () => "session/1",
+      nativeRow: async () => false,
       warn: (text) => warnings.push(text),
     })
     delivery.turnStarted()

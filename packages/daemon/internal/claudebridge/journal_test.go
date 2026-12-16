@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"os"
 	"path/filepath"
@@ -165,33 +166,57 @@ func TestJournalSettledThousandShrinkAndOwedSurvives(t *testing.T) {
 
 // A held record of a line saved behind undecided input stays while its attempt is unsettled and
 // its message withdrawn by no record, and a rewrite drops it once a withdrawn record names its
-// message, keeping the withdrawn record, or once its attempt is settled. A held record without its
-// exact frame or its message is refused.
+// message, keeping the withdrawn record, or once its attempt is settled. A marked one, the only
+// record of its attempt that carries receipt_required, stays past its withdrawal while the refused
+// line it owes waits for its ack, so the plugin still gets that line, and goes once that ack is
+// durable. A held record without its exact frame or its message is refused.
 func TestJournalHeldRecordRetiresOnceWithdrawnOrSettled(t *testing.T) {
 	t.Parallel()
 	held := func(id string) JournalRecord {
 		return JournalRecord{Kind: JournalHeld, ID: id, UUID: "attempt-" + id, DispatchMessageID: "message-" + id, Line: []byte("stdin " + id + "\n")}
 	}
+	withdrawn := func(id string) JournalRecord {
+		return JournalRecord{Kind: JournalWithdrawn, ID: id, UUID: "attempt-" + id, DispatchMessageID: "message-" + id, Reason: "withdrawn by a stop of turn t"}
+	}
+	marked := held("marked")
+	marked.ReceiptRequired = true
+	refused := JournalRecord{Kind: JournalRefused, ID: "marked", UUID: "attempt-marked", Count: 1, Reason: "withdrawn by a stop of turn t"}
 	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), Holds: func(a JournalAttempt) (bool, error) { return a.ID == "taken", nil }}
 	j := journalOpen(t, opts)
-	journalAppend(t, j, held("waiting"), held("withdrawn"), held("taken"),
-		JournalRecord{Kind: JournalWithdrawn, ID: "withdrawn", UUID: "attempt-withdrawn", DispatchMessageID: "message-withdrawn", Reason: "withdrawn by a stop of turn t"})
+	journalAppend(t, j, held("waiting"), held("withdrawn"), held("taken"), marked, journalRow(JournalUndecided, "marked"),
+		withdrawn("withdrawn"), withdrawn("marked"), refused)
 	for _, bad := range []JournalRecord{{Kind: JournalHeld, ID: "x", UUID: "attempt-x", DispatchMessageID: "message-x"}, {Kind: JournalHeld, ID: "x", UUID: "attempt-x", Line: []byte("stdin x\n")}} {
 		if err := j.Append(bad); err == nil {
 			t.Fatalf("a held record was taken without its frame or message: %+v", bad)
 		}
 	}
-	if err := j.Rewrite(opts.Holds); err != nil {
-		t.Fatal(err)
-	}
-	var kept []string
-	for _, r := range journalRead(t, opts.Path) {
-		if r.Kind != JournalCheckpoint {
-			kept = append(kept, string(r.Kind)+" "+r.ID)
+	kept := func() []string {
+		t.Helper()
+		if err := j.Rewrite(opts.Holds); err != nil {
+			t.Fatal(err)
 		}
+		var kept []string
+		for _, r := range journalRead(t, opts.Path) {
+			if r.Kind != JournalCheckpoint {
+				kept = append(kept, string(r.Kind)+" "+r.ID)
+			}
+		}
+		return kept
 	}
-	if want := []string{"held waiting", "withdrawn withdrawn"}; !slices.Equal(kept, want) {
-		t.Fatalf("the rewrite kept %q, want %q", kept, want)
+	got := kept()
+	owed := []JournalReceipt{{Attempt: JournalAttempt{ID: "marked", UUID: "attempt-marked"}, Of: JournalAckRefused, Count: 1, Reason: "withdrawn by a stop of turn t"}}
+	if receipts := j.Receipts(); !reflect.DeepEqual(receipts, owed) {
+		t.Fatalf("receipts after the rewrite = %+v, want the withdrawn marked line's refused line %+v", receipts, owed)
+	}
+	if want := []string{"held waiting", "held marked", "undecided marked", "withdrawn withdrawn", "withdrawn marked", "refused marked"}; !slices.Equal(got, want) {
+		t.Fatalf("the rewrite kept %q, want %q", got, want)
+	}
+	journalAppend(t, j, JournalRecord{Kind: JournalAck, ID: "marked", UUID: "attempt-marked", Of: JournalAckRefused, Count: 1})
+	if got, want := kept(), []string{"held waiting", "withdrawn withdrawn", "withdrawn marked"}; !slices.Equal(got, want) {
+		t.Fatalf("the rewrite after the refused line's ack kept %q, want %q", got, want)
+	}
+	if got := j.Receipts(); len(got) != 0 {
+		t.Fatalf("receipts after the ack = %+v, want none", got)
 	}
 }
 
@@ -410,6 +435,61 @@ func TestJournalLocalSyncErrorDoesNotReachSink(t *testing.T) {
 	journalAppend(t, j, journalFrame("next"))
 	if got := j.Records(); len(got) != 1 || got[0].Seq != 1 || got[0].ID != "next" {
 		t.Fatalf("records after a failed local write = %+v", got)
+	}
+}
+
+// A rewrite of the journal's own that renamed its file over the journal but whose directory sync
+// failed leaves the rename able to vanish at a power loss, and with it every record appended to
+// the renamed file, which with no store nothing else holds. The journal logs that failure once,
+// and refuses each later append, writing nothing, until the sync of the directory it tries first
+// succeeds.
+func TestJournalAFailedDirectorySyncAfterARewriteRefusesAppendsUntilOneSucceeds(t *testing.T) {
+	t.Parallel()
+	failing := errors.New("directory sync failed")
+	var mu sync.Mutex
+	var fail error
+	succeeded := 0
+	setFail := func(err error) {
+		mu.Lock()
+		defer mu.Unlock()
+		fail, succeeded = err, 0
+	}
+	var logged bytes.Buffer
+	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), rewriteEvery: 2, Log: log.New(&logged, "", 0),
+		Holds: func(a JournalAttempt) (bool, error) { return a.ID == "settled", nil },
+		syncDir: func(dir string) error {
+			mu.Lock()
+			defer mu.Unlock()
+			if fail != nil {
+				return fail
+			}
+			succeeded++
+			return syncJournalDir(dir)
+		}}
+	j := journalOpen(t, opts)
+	setFail(failing)
+	journalAppend(t, j, journalFrame("settled"), JournalRecord{Kind: JournalTake, ID: "settled", UUID: "attempt-settled", Evidence: JournalEvidenceRow, RowFound: true})
+	for _, id := range []string{"refused-1", "refused-2"} {
+		if err := j.Append(journalFrame(id)); !errors.Is(err, ErrJournalNotWritten) || !errors.Is(err, failing) {
+			t.Fatalf("an append after a rewrite whose directory sync failed returned %v, want ErrJournalNotWritten with the sync's error", err)
+		}
+	}
+	if got := journalKinds(journalRead(t, opts.Path)); !slices.Equal(got, []JournalKind{JournalCheckpoint}) {
+		t.Fatalf("the file holds %v, want the rewrite's checkpoint alone", got)
+	}
+	if n := strings.Count(logged.String(), failing.Error()); n != 1 {
+		t.Fatalf("the journal logged the failed directory sync %d times, want once: %q", n, logged.String())
+	}
+	setFail(nil)
+	journalAppend(t, j, journalFrame("after"))
+	mu.Lock()
+	synced := succeeded
+	mu.Unlock()
+	if synced != 1 {
+		t.Fatalf("the append after the failure synced the directory %d times, want once before it wrote", synced)
+	}
+	if got := j.Records(); len(got) != 1 || got[0].ID != "after" || got[0].Seq != 4 {
+		t.Fatalf("records once the directory synced = %+v, want the later append alone at seq 4", got)
 	}
 }
 

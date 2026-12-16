@@ -235,7 +235,10 @@ export function deliveryOutcome(
  *  older protocol's acceptance precedence. The session's reply that whether it has the message
  *  cannot be told (`replyReason`) reads not yet known: below every decided outcome above it, and
  *  above the hold, a gone session, the older acceptance and Dispatch's own expiry, whose words
- *  would say more than is known. */
+ *  would say more than is known. A held attempt reads pending, and once its session is gone or
+ *  Dispatch's expiry passes, unconfirmed, unless the session was handed it and has not decided
+ *  it (`undecided_input`, `awaiting_take`): that one still reads pending, since it may already
+ *  have arrived. */
 export type AttemptOutcome =
   | "none"
   | "withdrawn"
@@ -282,6 +285,8 @@ export function attemptOutcome(
   if (latest.writeReceipt === "written") return "written";
   if (latest.replyReason === "transcript_unread") return "not-yet-known";
   if (latest.heldReason != null) {
+    if (latest.heldReason === "undecided_input" || latest.heldReason === "awaiting_take")
+      return "pending";
     return latest.sessionGone === true || latest.writeReceiptExpiredAt != null
       ? "unconfirmed"
       : "pending";
@@ -326,24 +331,37 @@ export function nativeWriteNotice(outcome: AttemptOutcome): string | undefined {
 export const notYetKnownText =
   "Claude Code cannot tell whether this message reached the session. It may already have arrived, so it was not sent again. If you send it again, it may run twice.";
 
+/** The undecided input's held line, which stands in the waiting line's place. */
+const undecidedInputText =
+  "Held: the session has not confirmed whether this message arrived. Sending it again may run it twice.";
+
 /** The lines an attempt reads as on the card and the live row, the first in the waiting line's
- *  place: the undecided input's held line where the attempt is the undecided input and its session
- *  has not left, else `nativeWriteNotice`; then a not-yet-known reply's words, and the held line
- *  of any other hold while the attempt waits or its session left. Empty for an outcome the surface
- *  words itself. */
+ *  place. A Send the session was handed and has not decided reads the undecided input's held line
+ *  there: the undecided input itself, and a Send awaiting its take once its session is gone or
+ *  Dispatch's expiry has passed, since that one may already have arrived too. Any other attempt
+ *  reads `nativeWriteNotice` there. Then come a not-yet-known reply's words, which head the lines
+ *  of an attempt never accepted as a turn, since it never waited on a transcript write, and the
+ *  held line of any other hold while the attempt waits or its session left. Empty for an outcome
+ *  the surface words itself. */
 export function attemptLines(
   outcome: AttemptOutcome,
-  heldReason: MessageDelivery["held_reason"] | undefined
+  attempt:
+    | Pick<DeliveryOutcome, "acceptedAs" | "heldReason" | "sessionGone" | "writeReceiptExpiredAt">
+    | undefined
 ): string[] {
-  const held = heldNotice(heldReason ?? null);
-  const undecided = heldReason === "undecided_input";
+  const reason = attempt?.heldReason ?? null;
+  const undecided =
+    reason === "undecided_input" ||
+    (reason === "awaiting_take" &&
+      (attempt?.sessionGone === true || attempt?.writeReceiptExpiredAt != null));
+  const held = heldNotice(reason);
   if (outcome === "not-yet-known") {
-    if (undecided && held !== undefined) return [held, notYetKnownText];
-    return held === undefined
-      ? [waitingText, notYetKnownText]
-      : [waitingText, notYetKnownText, held];
+    if (undecided) return [undecidedInputText, notYetKnownText];
+    const lines =
+      attempt?.acceptedAs === "user_turn" ? [waitingText, notYetKnownText] : [notYetKnownText];
+    return held === undefined ? lines : [...lines, held];
   }
-  if (outcome === "pending" && undecided && held !== undefined) return [held];
+  if (outcome === "pending" && undecided) return [undecidedInputText];
   const notice = nativeWriteNotice(outcome);
   if (notice === undefined) return [];
   return (outcome === "pending" || outcome === "unconfirmed") && held !== undefined
@@ -356,8 +374,7 @@ export function heldNotice(reason: MessageDelivery["held_reason"]): string | und
     return "Held: the session's record of this message cannot be saved yet";
   if (reason === "behind_undecided")
     return "Held: waiting behind an earlier message the session has not confirmed";
-  if (reason === "undecided_input")
-    return "Held: the session has not confirmed whether this message arrived. Sending it again may run it twice.";
+  if (reason === "undecided_input") return undecidedInputText;
   return undefined;
 }
 

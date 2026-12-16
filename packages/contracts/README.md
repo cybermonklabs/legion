@@ -78,7 +78,7 @@ The same routes are served under `/api/v2`.
 Only the attempt's recipient session or the session named in the path may write its report; another session gets `403 HELD_FORBIDDEN` without a change.
 Where the message's issue or the session's projects require proven sessions, a credential that does not prove that session gets `403 HELD_NOT_PROVEN`, even when the body claims `proven: true`.
 Elsewhere, the pane's existing credential may name its own session without proving it, as it does on an accept.
-An attempt hold needs `record_unsaved`, `behind_undecided`, `undecided_input` or `awaiting_take`: `undecided_input` for the input its session has not confirmed itself, apart from the Sends that wait behind it, and `awaiting_take` for a Send that waited behind an input whose take is now durable and waits behind its running turn, which shows only the waiting line.
+An attempt hold needs `record_unsaved`, `behind_undecided`, `undecided_input` or `awaiting_take`: `undecided_input` for the input its session has not confirmed itself, apart from the Sends that wait behind it, and `awaiting_take` for a Send that waited behind an input whose take is now durable and waits behind its running turn, which shows only the waiting line while its session lives.
 Any supplied nonempty reason outside those four words is refused even with `held: false`.
 A session's own reasons are `record_unsaved`, `behind_undecided` and `undecided_input`, never `awaiting_take`, and also `output_unsaved` when unsealed output cannot yet be durably recorded, and `output_and_messages` when such output and held deliveries are held at once.
 These two reasons take precedence over the session's delivery-hold reasons, but never replace an attempt's own status.
@@ -99,7 +99,8 @@ A session report that changes its count or reason appends `session_held.updated`
 The live view replays these fields on reload and shows `Output held: the session record cannot be saved yet` separately from each attempt's delivery explanation, followed by `N messages held.` under `output_and_messages`.
 A live attempt held `undecided_input` reads its held line alone, in place of the waiting line.
 Clearing the session count or changing its reason never hides an unresolved attempt hold.
-A gone or expired attempt keeps its held explanation beside the late-resume warning, not Delivered or Retry.
+Once its session is gone or its receipt expired, an attempt held `undecided_input` or `awaiting_take`, which the session was handed, reads the undecided input's held line alone, in place of the waiting line, and any other held attempt keeps its held explanation beside the late-resume warning.
+None reads Delivered or offers Retry.
 Older clients report nothing and keep their existing behavior.
 Deploy Dispatch before the reporting bridge; an older server's refusal is a failed report, not a failed delivery.
 

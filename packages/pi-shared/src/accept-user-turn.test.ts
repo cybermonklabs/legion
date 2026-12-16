@@ -4,7 +4,11 @@
  * leaves as the card it was.
  */
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { IDEMPOTENCY_ANSWER_NOT_KEPT, IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts";
+import {
+  DELIVERY_DUPLICATE_WINDOW_MS,
+  IDEMPOTENCY_ANSWER_NOT_KEPT,
+  IDEMPOTENCY_KEY_COMMITTED,
+} from "@legion/contracts";
 import { type DispatchDelivery, renderInbound } from "@legion/envoy-client/delivery";
 import {
   type DispatchClient,
@@ -1824,26 +1828,21 @@ test("a queued recovery reads the required running-command predicate only under 
   expect([...reservations.reserved]).toEqual([key]);
 });
 
-/** When Dispatch stored MESSAGE, as its thread shows it. */
+/** When Dispatch stored MESSAGE and opened its attempt 1, as its thread shows it. */
 const CREATED_AT = "2026-12-15T12:11:10.405741Z";
-
-/** When Dispatch opened MESSAGE's attempt 1, as its thread's delivery row shows it: later than the
- *  message, as the attempt of a retry is. */
-const OPENED_AT = "2026-12-15T13:00:00.000Z";
-
-/** R3's bound, an hour, counted here apart from the code. */
-const HOUR_MS = 3_600_000;
 
 /** Dispatch as a frame of an attempt this session already handled finds it after a release that
  *  asked for no write receipts accepted the attempt (`legacy`), after this release accepted it
- *  (`receipt`), or with no acceptance at all (`none`). Its thread of the message shows `attempt`
- *  and `replies`. `order` hears each request: the host's own list. */
+ *  (`receipt`), or with no acceptance at all (`none`). Its thread of the message, stored and its
+ *  attempt opened at `createdAt`, shows `attempt` and `replies`. `order` hears each request: the
+ *  host's own list. */
 function handledDispatch(
   order: string[],
   input: {
     readonly acceptance: "legacy" | "receipt" | "none";
     readonly attempt?: Record<string, unknown>;
     readonly replies?: readonly object[];
+    readonly createdAt?: string;
   }
 ): () => Promise<DispatchClient> {
   const replyId = input.attempt?.["reply_id"] ?? null;
@@ -1878,13 +1877,13 @@ function handledDispatch(
         return {
           message: {
             id,
-            created_at: CREATED_AT,
+            created_at: input.createdAt ?? CREATED_AT,
             deliveries: [
               {
                 attempt: 1,
                 state: "sent",
                 reply_id: null,
-                created_at: OPENED_AT,
+                created_at: input.createdAt ?? CREATED_AT,
                 ...input.attempt,
               },
             ],
@@ -1907,15 +1906,6 @@ const movedReply = {
  *  attempt (`HandledSendRecovery.handledBeforeReceipts`). */
 const handledBeforeReceipts = (key: string): boolean => key === `${MESSAGE}#1`;
 
-/** A host process that started five minutes after Dispatch opened MESSAGE's attempt 1, inside
- *  R3's bound, which refuses no Send (`HandledSendRecovery.refuse`). */
-const startedSoon = {
-  processStartedAt: Date.parse(OPENED_AT) + 5 * 60_000,
-  refuse: async (): Promise<void> => {
-    throw new Error("a Send inside R3's bound was refused");
-  },
-};
-
 // An earlier release, beside a bridge that kept no journal, records each attempt handled before
 // it accepts, and posts the moved-Send reply for a frame its closing relay never handed over: the
 // frame that comes back to the restarted session is of a Send that never reached the host. It is
@@ -1936,7 +1926,6 @@ test("a handled attempt an earlier release accepted and answered only with this 
       }),
       handledSends: {
         handledBeforeReceipts,
-        ...startedSoon,
         unwritten: async (...args) => {
           unwritten.push(args);
           return !written;
@@ -1970,7 +1959,6 @@ test("a handled attempt an earlier release accepted that Dispatch holds no answe
       dispatch: handledDispatch(session.order, { acceptance: "legacy" }),
       handledSends: {
         handledBeforeReceipts,
-        ...startedSoon,
         unwritten: async (...args) => {
           unwritten.push(args);
           return !written;
@@ -2015,7 +2003,7 @@ test("a handled attempt answered by anything but this session's moved-Send reply
         attempt: row.attempt,
         replies: row.replies ?? [],
       }),
-      handledSends: { handledBeforeReceipts, ...startedSoon, unwritten: async () => true },
+      handledSends: { handledBeforeReceipts, unwritten: async () => true },
     });
 
     expect(accepted).toBeUndefined();
@@ -2033,7 +2021,7 @@ test("a handled attempt Dispatch holds no legacy acceptance of keeps its card an
       rendered: renderInbound(personSends("frame words"), SESSION, DIRECT),
       ...session,
       dispatch: handledDispatch(session.order, { acceptance }),
-      handledSends: { handledBeforeReceipts, ...startedSoon, unwritten: async () => true },
+      handledSends: { handledBeforeReceipts, unwritten: async () => true },
     });
 
     expect(accepted).toBeUndefined();
@@ -2060,7 +2048,6 @@ test("a handled attempt no release before write receipts handled keeps its card 
         asked.push(key);
         return false;
       },
-      ...startedSoon,
       unwritten: async () => true,
     },
   });
@@ -2070,95 +2057,27 @@ test("a handled attempt no release before write receipts handled keeps its card 
   expect(session.order).toEqual(["warn:handled"]);
 });
 
-// R3's bound is an hour after the attempt: past it Dispatch may have shown the person that the
-// Send did not reach the agent, and they may have sent it again. A Send with no answer whose
-// attempt Dispatch opened more than that before this host process started gets the host's
-// cannot-tell reply and is never run. The bound counts from the attempt's own time: the message
-// is older than the bound in every row here.
-test("a handled attempt Dispatch holds no answer of, opened more than an hour before this host started, gets the cannot-tell reply and never becomes the turn", async () => {
-  for (const [startedAfter, turned] of [
-    [HOUR_MS, true],
-    [HOUR_MS + 1, false],
-  ] as const) {
-    const refused: DispatchDelivery[] = [];
+// Envoy's stream keeps a frame for its duplicate window (`DELIVERY_DUPLICATE_WINDOW_MS`), and the
+// host holds the Send to no bound of its own: a frame of an attempt Dispatch opened a minute short
+// of that window before this host process started, long past the listener's gone horizon,
+// becomes the person's turn, moved-Send reply or no answer alike, with nothing else asked.
+test("a handled attempt answered only with this session's moved-Send reply, or not at all, becomes the turn however long before this host started Dispatch opened it", async () => {
+  const createdAt = new Date(
+    performance.timeOrigin - DELIVERY_DUPLICATE_WINDOW_MS + 60_000
+  ).toISOString();
+  for (const answer of [
+    { attempt: { reply_id: movedReply.id }, replies: [movedReply] },
+    { attempt: {}, replies: [] },
+  ]) {
     const session = host({ handledAlready: [`${MESSAGE}#1`] });
     const accepted = await acceptUserTurn({
       rendered: renderInbound(personSends("frame words"), SESSION, DIRECT),
       ...session,
-      dispatch: handledDispatch(session.order, { acceptance: "legacy" }),
-      handledSends: {
-        handledBeforeReceipts,
-        processStartedAt: Date.parse(OPENED_AT) + startedAfter,
-        refuse: async (delivery) => {
-          refused.push(delivery);
-        },
-        unwritten: async () => true,
-      },
-    });
-
-    expect(session.order).toEqual([`recover:${MESSAGE}#1`, `thread:${MESSAGE}`]);
-    if (turned) {
-      expect(accepted).toMatchObject({ receipt: "legacy", turn: { body: "stored words" } });
-      expect(refused).toEqual([]);
-    } else {
-      expect(accepted).toBe("taken");
-      expect(refused.map(({ id, attempt }) => ({ id, attempt }))).toEqual([
-        { id: MESSAGE, attempt: 1 },
-      ]);
-    }
-  }
-});
-
-// The moved-Send reply told the person the message can reach the agent if this session resumes,
-// so the Send becomes the person's turn when it does, however long ago Dispatch opened its
-// attempt: the reply stays true, and nothing is refused.
-test("a handled attempt answered only with this session's moved-Send reply becomes the turn however long before this host started Dispatch opened it", async () => {
-  for (const startedAfter of [HOUR_MS + 1, 30 * 24 * HOUR_MS]) {
-    const refused: DispatchDelivery[] = [];
-    const session = host({ handledAlready: [`${MESSAGE}#1`] });
-    const accepted = await acceptUserTurn({
-      rendered: renderInbound(personSends("frame words"), SESSION, DIRECT),
-      ...session,
-      dispatch: handledDispatch(session.order, {
-        acceptance: "legacy",
-        attempt: { reply_id: movedReply.id },
-        replies: [movedReply],
-      }),
-      handledSends: {
-        handledBeforeReceipts,
-        processStartedAt: Date.parse(OPENED_AT) + startedAfter,
-        refuse: async (delivery) => {
-          refused.push(delivery);
-        },
-        unwritten: async () => true,
-      },
+      dispatch: handledDispatch(session.order, { acceptance: "legacy", createdAt, ...answer }),
+      handledSends: { handledBeforeReceipts, unwritten: async () => true },
     });
 
     expect(accepted).toMatchObject({ receipt: "legacy", turn: { body: "stored words" } });
-    expect(refused).toEqual([]);
     expect(session.order).toEqual([`recover:${MESSAGE}#1`, `thread:${MESSAGE}`]);
   }
-});
-
-// A cannot-tell reply that cannot be posted or recorded leaves the frame for the listener to send
-// again: it becomes neither a card nor the person's turn.
-test("a handled attempt past R3's bound whose cannot-tell reply fails is left unresolved", async () => {
-  const session = host({ handledAlready: [`${MESSAGE}#1`] });
-  const failure = new Error("the cannot-tell reply was refused");
-  const accepting = acceptUserTurn({
-    rendered: renderInbound(personSends("frame words"), SESSION, DIRECT),
-    ...session,
-    dispatch: handledDispatch(session.order, { acceptance: "legacy" }),
-    handledSends: {
-      handledBeforeReceipts,
-      processStartedAt: Date.parse(OPENED_AT) + HOUR_MS + 1,
-      refuse: async () => {
-        throw failure;
-      },
-      unwritten: async () => true,
-    },
-  });
-
-  await expect(accepting).rejects.toBeInstanceOf(UserTurnAcceptanceUnresolvedError);
-  expect(session.order).toEqual([`recover:${MESSAGE}#1`, `thread:${MESSAGE}`, "warn:failed"]);
 });
