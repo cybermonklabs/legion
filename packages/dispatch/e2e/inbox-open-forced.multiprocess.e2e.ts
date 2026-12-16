@@ -621,10 +621,18 @@ function instrument({
         const inserted = document.createElement("div");
         inserted.style.height = "300px";
         const scrollBefore = scroller.scrollTop;
+        // How far down the column's content the paragraph after B stands: the block, with no
+        // margin of its own, also parts the margins B and that paragraph shared, so it pushes
+        // what follows it down by more than its own height.
+        const next = b.nextElementSibling;
+        const down = () =>
+          next === null ? Number.NaN : next.getBoundingClientRect().top + scroller.scrollTop;
+        const from = down();
         b.after(inserted);
         note("inserted", {
           height: inserted.offsetHeight,
           overflowAnchor: getComputedStyle(scroller).overflowAnchor,
+          pushed: down() - from,
           scrollBefore,
         });
         afterPaint(() => {
@@ -1103,15 +1111,18 @@ function forcedProblems(
       problems.push("found the column's scroll anchoring off, so the browser made no scroll");
     }
     if (
+      !(Number(inserted?.pushed) >= Number(inserted?.height)) ||
       !(
         Math.abs(
           Number(placed("anchored")?.scrollTop) -
             Number(inserted?.scrollBefore) -
-            Number(inserted?.height)
+            Number(inserted?.pushed)
         ) <= 1
       )
     ) {
-      problems.push("did not see anchoring scroll the column down by the block put above the view");
+      problems.push(
+        "did not see anchoring scroll the column down by as far as the block put above the view pushed what follows it"
+      );
     }
     const scrolledUp = Number(removed?.scrollBefore) - Number(shown?.scrollTop);
     if (

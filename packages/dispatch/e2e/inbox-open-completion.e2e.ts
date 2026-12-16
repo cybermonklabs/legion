@@ -949,7 +949,6 @@ test("a long reply with no stored tree at the column's top, formatted after its 
   const thread = await seedThread(issue, "The root above a long reply.", [
     { body: long },
     { body: "The reply under the long one, which its formatting moves up." },
-    { body: "The last reply of the thread." },
   ]);
   const other = await seedThread(issue, "Another thread.", [{ body: "Its reply." }]);
   await readAll(thread.root);
@@ -966,6 +965,10 @@ test("a long reply with no stored tree at the column's top, formatted after its 
   const from = await aim(page, target);
   await selectRow(page, target.row);
   const pane = inboxPane(page);
+  await expect(
+    pane.locator(turnOf(formatted)),
+    "cannot decide: the thread did not draw the long reply, as it folds a read reply older than its two newest"
+  ).toBeAttached();
   await expect(
     pane.locator(`${body}[data-markdown-pending]`),
     "cannot decide: the long reply never stood as its raw text, waiting for its parse"
@@ -1018,7 +1021,6 @@ test("a Mermaid block at the column's top in a thread standing alone, drawn afte
   const thread = await seedThread(issue, "The root above a diagram.", [
     { body: ["```mermaid", "graph LR", ...chain, "```"].join("\n"), by: "other" },
     { body: "The reply under the diagram, which its drawing moves up." },
-    { body: "The last reply of the thread." },
   ]);
   const other = await seedThread(issue, "Another thread.", [{ body: "Its reply." }]);
   await readAll(thread.root);
@@ -1035,6 +1037,10 @@ test("a Mermaid block at the column's top in a thread standing alone, drawn afte
   const from = await aim(page, target);
   await selectRow(page, target.row);
   const pane = inboxPane(page);
+  await expect(
+    pane.locator(turnOf(drawn)),
+    "cannot decide: the thread did not draw the diagram's reply, as it folds a read reply older than its two newest"
+  ).toBeAttached();
   await expect(
     pane.locator(`${turnOf(drawn)} [data-agent-name][data-inbox-open-naming]`),
     "cannot decide: the diagram's byline never stood unsettled, holding the open"
