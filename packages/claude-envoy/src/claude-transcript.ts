@@ -460,12 +460,20 @@ function nativeAppend(
   } else if (type === "attachment") {
     const attachment = data["attachment"]
     if (!isObject(attachment) || attachment["type"] !== "queued_command") return undefined
-    // The native rendered entry wraps a queued user message in Claude Code's reminder.
-    const rendered = data["rendered"]
-    const first: unknown = Array.isArray(rendered) ? rendered[0] : undefined
-    content = isObject(first) ? contentOf(first["content"]) : []
-    const text = content[0]?.["text"]
-    if (typeof text !== "string" || claudeMidTurnMessage(text) === undefined) return undefined
+    const legion = data["legion"]
+    if (isObject(legion) && legion["repair"] === "lost_row") {
+      // A fold the Legion bridge wrote back after a lost write carries no rendered entry of
+      // Claude Code's: the message is the fold's own content, which its label marks as Legion's.
+      content = contentOf(attachment["prompt"])
+      if (content.length === 0) return undefined
+    } else {
+      // The native rendered entry wraps a queued user message in Claude Code's reminder.
+      const rendered = data["rendered"]
+      const first: unknown = Array.isArray(rendered) ? rendered[0] : undefined
+      content = isObject(first) ? contentOf(first["content"]) : []
+      const text = content[0]?.["text"]
+      if (typeof text !== "string" || claudeMidTurnMessage(text) === undefined) return undefined
+    }
     door = "delivery"
   } else {
     return undefined

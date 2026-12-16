@@ -289,6 +289,58 @@ test("an answer the Legion bridge wrote back shows once by its display identity,
   expect(answersOf(page?.frames ?? [])).toEqual(shown)
 })
 
+// A Send folded into a running turn is a queued_command attachment whose shown words Claude Code
+// renders into the row. The Legion bridge writes such a row back after a lost write with the fold's
+// own content as its prompt and no rendered entry, labelled as Legion's. The view shows the
+// person's words once, after reload and in history.
+test("a fold the Legion bridge wrote back shows its words once, after reload and in history", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  const path = join(project, `${SESSION}.jsonl`)
+  await mkdir(project, { recursive: true })
+  const rows = [
+    user("question", null, "the question"),
+    assistant("answer", "question", "msg_1", 0, text("the first step")),
+    native("fold", "answer", {
+      attachment: {
+        commandMode: "prompt",
+        prompt: [text("words typed mid-turn")],
+        source_uuid: "line",
+        type: "queued_command",
+      },
+      legion: { parent: "observed", repair: "lost_row", row: "fold" },
+      type: "attachment",
+    }),
+    assistant("after", "fold", "msg_2", 0, text("the next step")),
+  ]
+  await writeFile(path, `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`)
+  const people = (frames: readonly AgentStreamFrame[]) =>
+    frames.flatMap((frame) =>
+      frame.kind === "message" && frame.message.role === "user" ? [frame.message] : [],
+    )
+  const shown = people((await restoredView(configDir)).replay(SESSION).frames)
+  expect(shown.map(({ id, parts }) => ({ id, parts }))).toEqual([
+    { id: "u:question", parts: [text("the question")] },
+    { id: "u:fold", parts: [text("words typed mid-turn")] },
+  ])
+  expect(people((await restoredView(configDir)).replay(SESSION).frames)).toEqual(shown)
+
+  let parent = "after"
+  const later = Array.from({ length: AGENT_STREAM_LIMITS.historyMessages + 1 }, (_, index) => {
+    const row = user(`later-${index}`, parent, `later ${index}`)
+    parent = row.uuid
+    return JSON.stringify(row)
+  })
+  await appendFile(path, `${later.join("\n")}\n`)
+  const reloaded = await restoredView(configDir)
+  const tail = reloaded.replay(SESSION)
+  expect(people(tail.frames).some(({ id }) => id === "u:fold")).toBe(false)
+  if (typeof tail.earlier !== "string") throw new Error("Expected a cursor to earlier turns")
+  const page = await reloaded.history(SESSION, tail.earlier)
+  const fold = shown.filter(({ id }) => id === "u:fold")
+  expect(people(page?.frames ?? []).filter(({ id }) => id === "u:fold")).toEqual(fold)
+})
+
 test.each([
   ["no", undefined],
   ["an empty", ""],
