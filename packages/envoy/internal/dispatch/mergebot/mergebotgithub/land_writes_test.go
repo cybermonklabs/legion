@@ -71,18 +71,23 @@ func landClientForApp(t *testing.T, slug string, handle http.HandlerFunc, option
 	return c
 }
 
-// EventRuns lists ci.yaml's runs of one event at the exact commit: a staging's push runs, with the
-// branch each ran on, and never a run of another event or another commit.
+// EventRuns lists ci.yaml's runs of one event at the exact commit that the bot's App started: a
+// staging's push runs, with the branch each ran on, and never a run of another event, another
+// commit or another actor, such as a person's push of the same commit to the same branch.
 func TestEventRunsListsTheEventsRunsAtTheExactCommit(t *testing.T) {
 	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/repos/acme/widgets/actions/workflows/ci.yaml/runs" || r.URL.Query().Get("event") != mergebot.StagingRunEvent || r.URL.Query().Get("head_sha") != head {
 			t.Errorf("read %s", r.URL)
 		}
-		_, _ = fmt.Fprintf(w, `{"total_count":3,"workflow_runs":[{"id":701,"head_sha":%q,"head_branch":"automation/merge-bot/x/1","event":"push","status":"completed","conclusion":"success","run_attempt":1},{"id":702,"head_sha":%q,"head_branch":"automation/merge-bot/x/1","event":"workflow_dispatch","status":"completed","run_attempt":1},{"id":703,"head_sha":%q,"head_branch":"automation/merge-bot/x/1","event":"push","status":"completed","run_attempt":1}]}`, head, head, other)
+		_, _ = fmt.Fprintf(w, `{"total_count":4,"workflow_runs":[`+
+			`{"id":701,"head_sha":%[1]q,"head_branch":"automation/merge-bot/x/1","event":"push","status":"completed","conclusion":"success","run_attempt":1,"actor":{"login":"merge-bot-tests[bot]"}},`+
+			`{"id":702,"head_sha":%[1]q,"head_branch":"automation/merge-bot/x/1","event":"workflow_dispatch","status":"completed","run_attempt":1,"actor":{"login":"merge-bot-tests[bot]"}},`+
+			`{"id":703,"head_sha":%[2]q,"head_branch":"automation/merge-bot/x/1","event":"push","status":"completed","run_attempt":1,"actor":{"login":"merge-bot-tests[bot]"}},`+
+			`{"id":704,"head_sha":%[1]q,"head_branch":"automation/merge-bot/x/1","event":"push","status":"completed","conclusion":"success","run_attempt":1,"actor":{"login":"octocat"}}]}`, head, other)
 	})
 	runs, err := mergebotgithub.New(client).EventRuns(t.Context(), repo, head, mergebot.StagingRunEvent)
 	if err != nil || len(runs) != 1 || runs[0].ID != 701 || !runs[0].Completed || runs[0].Branch != "automation/merge-bot/x/1" || runs[0].Conclusion != "success" {
-		t.Fatalf("runs=%+v err=%v", runs, err)
+		t.Fatalf("runs=%+v err=%v; want run 701 alone, the App's push run", runs, err)
 	}
 }
 
@@ -90,7 +95,7 @@ func TestEventRunsKeepsTheOriginalAttemptAfterARerun(t *testing.T) {
 	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/acme/widgets/actions/workflows/ci.yaml/runs":
-			_, _ = fmt.Fprintf(w, `{"total_count":1,"workflow_runs":[{"id":701,"head_sha":%q,"event":"push","status":"in_progress","run_attempt":2}]}`, head)
+			_, _ = fmt.Fprintf(w, `{"total_count":1,"workflow_runs":[{"id":701,"head_sha":%q,"event":"push","status":"in_progress","run_attempt":2,"actor":{"login":"merge-bot-tests[bot]"}}]}`, head)
 		case "/repos/acme/widgets/actions/runs/701/attempts/1":
 			_, _ = fmt.Fprintf(w, `{"id":701,"head_sha":%q,"status":"completed","conclusion":"failure","run_attempt":1}`, head)
 		default:

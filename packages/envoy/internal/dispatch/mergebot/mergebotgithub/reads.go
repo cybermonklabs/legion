@@ -401,13 +401,18 @@ func (r Reads) CommitTree(ctx context.Context, repo, sha string) (string, error)
 	return r.client.CommitTree(ctx, token, owner, name, sha)
 }
 
-// EventRuns lists ci.yaml's runs of event at the exact commit, each as its first attempt: a
-// staging's push run (mergebot.StagingRunEvent), or a tree check's. The caller picks the run of
-// its own branch.
+// EventRuns lists ci.yaml's runs of event at the exact commit that the bot's App started, each as
+// its first attempt: a staging's push run (mergebot.StagingRunEvent), or a tree check's. A run
+// another account's push started at the same commit is none of the bot's, whatever its branch.
+// The caller picks the run of its own branch.
 func (r Reads) EventRuns(ctx context.Context, repo, sha, event string) ([]mergebot.StagingRun, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
 		return nil, err
+	}
+	_, slug, err := r.client.AppIdentity(ctx)
+	if err != nil || slug == "" {
+		return nil, fmt.Errorf("cannot identify the App whose %s runs are the bot's: %w", event, err)
 	}
 	runs, err := delivery.ListRunsAt(ctx, r.clock, r.client, owner, name, event, sha)
 	if err != nil {
@@ -415,7 +420,8 @@ func (r Reads) EventRuns(ctx context.Context, repo, sha, event string) ([]mergeb
 	}
 	var out []mergebot.StagingRun
 	for _, run := range runs {
-		if run.HeadSHA != sha || run.Event == nil || *run.Event != event {
+		// REST names an App's account by its slug with GitHub's "[bot]" suffix.
+		if run.HeadSHA != sha || run.Event == nil || *run.Event != event || !strings.EqualFold(run.Actor, slug+"[bot]") {
 			continue
 		}
 		if run.RunAttempt != nil && *run.RunAttempt > 1 {

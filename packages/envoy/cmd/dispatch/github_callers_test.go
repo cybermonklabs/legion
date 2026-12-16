@@ -844,7 +844,8 @@ func newCIResultsGitHub(reset func() int64) *ciResultsGitHub {
 	})
 	staging := "/repos/" + stagingRepo
 	stagingAttempt := map[string]any{"id": stagingRun, "run_attempt": 1, "head_sha": stagingSHA, "head_branch": stagingRef, "event": "push",
-		"path": ".github/workflows/ci.yaml", "status": "completed", "conclusion": "failure", "created_at": created, "run_started_at": created, "updated_at": created}
+		"path": ".github/workflows/ci.yaml", "status": "completed", "conclusion": "failure", "created_at": created, "run_started_at": created, "updated_at": created,
+		"actor": map[string]any{"login": "example-app[bot]"}}
 	g.mux.HandleFunc("GET "+staging+"/actions/workflows/ci.yaml/runs", func(w http.ResponseWriter, r *http.Request) {
 		listed := []any{}
 		if firstPage(r) {
