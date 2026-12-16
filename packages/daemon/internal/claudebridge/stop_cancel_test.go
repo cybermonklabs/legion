@@ -2229,16 +2229,17 @@ func TestARestartTakesAnAgentsMessageByTheRowItWentUnder(t *testing.T) {
 	}
 }
 
-// A line of a claude-envoy that marks no line rehand_uuid, 7.3.0 or 9.0.x, comes again from its
-// relay after a hook dropped it from Claude Code's queue for good. Such a client acknowledges no
-// rehand line and links no row by a line's uuid, so whatever the line is, it goes to Claude Code
-// again under a row id no client is told of, runs once under it, answered taken, and then the
-// 7.3.0 Send G behind it runs. That holds for a person's Send's line ({id, content, blocks,
-// message}, 9.0.x's here with a picture) or card, an agent's Dispatch message, a card past its
-// bound, whose Dispatch event is one line of JSON, a card whose envelope cannot be read, a phase
-// reminder, a relay's or a gap notice, and an agent's Envoy card. Each line ends in the cancel
-// script the fake plays. A head that holds a line of a person's Send until the next start leaves G
-// waiting behind it; one that announces the row waits for an ack that never comes.
+// A line of a claude-envoy that marks no line rehand_uuid, 7.3.0 or 9.0.x, that a hook dropped
+// from Claude Code's queue for good, goes to Claude Code again: a person's own line ({id, content,
+// blocks, message}, 9.0.x's here with a picture), which its client settled at its refusal, as the
+// bridge hands it over once more itself (offerAgain), and a card as its relay brings it again. Such
+// a client acknowledges no rehand line and links no row by a line's uuid, so whatever the line is,
+// it goes again under a row id no client is told of, runs once under it, taken, and then the 7.3.0
+// Send G behind it runs. That holds for a person's own line or card, an agent's Dispatch message,
+// a card past its bound, whose Dispatch event is one line of JSON, a card whose envelope cannot be
+// read, a phase reminder, a relay's or a gap notice, and an agent's Envoy card. Each line ends in
+// the cancel script the fake plays. A head that holds a line of a person's Send until the next
+// start leaves G waiting behind it; one that announces the row waits for an ack that never comes.
 func TestAnOlderPluginsLineAHookDroppedGoesAgainUnderARowNoClientIsToldOf(t *testing.T) {
 	const body = "cancelscript once,queued,started,init,removed:dropped_by_hook,completed,assistant,result:other:1"
 	const agentEvent, agentDispatchEvent, oneLineEvent = "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a", "6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b", "5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c"
@@ -2247,9 +2248,10 @@ func TestAnOlderPluginsLineAHookDroppedGoesAgainUnderARowNoClientIsToldOf(t *tes
 	for _, row := range []struct {
 		name, id string
 		line     map[string]any
+		own      bool
 	}{
-		{name: "a 7.3.0 line of a person's Send", id: "dispatch-f", line: releasedSendLine("dispatch-f", body)},
-		{name: "a 9.0.x line of a person's Send with a picture", id: "dispatch-f", line: map[string]any{"id": "dispatch-f", "message": "dispatch-f", "content": body, "blocks": picture}},
+		{name: "a 7.3.0 line of a person's Send", id: "dispatch-f", line: releasedSendLine("dispatch-f", body), own: true},
+		{name: "a 9.0.x line of a person's Send with a picture", id: "dispatch-f", line: map[string]any{"id": "dispatch-f", "message": "dispatch-f", "content": body, "blocks": picture}, own: true},
 		{name: "a card of a person's Send", id: releasedCardEvent, line: releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, body))},
 		{name: "a card of an agent's Dispatch message", id: agentDispatchEvent,
 			line: releasedCardLine(agentDispatchEvent, header+"  from: dispatch\n  at: \"2026-12-14T07:47:17Z\"\n  id: "+agentDispatchEvent+"\n  dispatch:\n    type: message.created\n    actor:\n      kind: session\n      id: 0b0b0b0b-0b0b-4b0b-8b0b-0b0b0b0b0b0b\n    payload:\n      id: "+releasedCardMessage+"\n      body: "+body)},
@@ -2270,13 +2272,18 @@ func TestAnOlderPluginsLineAHookDroppedGoesAgainUnderARowNoClientIsToldOf(t *tes
 			if got := inbox.lineFor("the answer of " + row.id); got.ID != row.id || got.OK {
 				t.Fatalf("%s got %+v, want not taken; the bridge logged:\n%s", row.id, got, r.log)
 			}
-			inbox.writeLine(row.line)
+			if !row.own {
+				inbox.writeLine(row.line)
+			}
 			again := unannouncedRow(t, r, row.id)
 			g := r.dialInbox()
 			g.writeLine(releasedSendLine("dispatch-g", "say G ran"))
-			if got := inbox.lineFor("the answer of " + row.id); got.ID != row.id || !got.OK {
-				t.Fatalf("%s got %+v, want taken once it ran under row %s; the bridge logged:\n%s", row.id, got, again, r.log)
+			if !row.own {
+				if got := inbox.lineFor("the answer of " + row.id); got.ID != row.id || !got.OK {
+					t.Fatalf("%s got %+v, want taken once it ran under row %s; the bridge logged:\n%s", row.id, got, again, r.log)
+				}
 			}
+			within(t, r, "the take of "+row.id, func() bool { return r.journalHolds(JournalTake, heldTag(row.id)) != nil })
 			if got := g.lineFor("G's answer"); got.ID != "dispatch-g" || !got.OK {
 				t.Fatalf("G got %+v, want taken after %s; the bridge logged:\n%s", got, row.id, r.log)
 			}
@@ -2287,7 +2294,8 @@ func TestAnOlderPluginsLineAHookDroppedGoesAgainUnderARowNoClientIsToldOf(t *tes
 }
 
 // A line of a claude-envoy that marks no line rehand_uuid, a hook dropped, goes to Claude Code
-// again under a row id no client is told of, Claude Code writes its row under that id, and the
+// again under a row id no client is told of, a person's own line as the bridge hands it over once
+// more and a card as its relay brings it again; Claude Code writes its row under that id, and the
 // bridge crashes before it reads anything that takes it: the journal's handover record names the
 // row, so the restart finds it and takes the line's attempt by it, answers the line, offered
 // again, taken, and hands nothing over a third time. A bridge whose restart reads the transcript
@@ -2297,8 +2305,9 @@ func TestARestartTakesAnOlderPluginsLineByTheRowItWentUnder(t *testing.T) {
 	for _, row := range []struct {
 		name, id string
 		line     func(content string) map[string]any
+		own      bool
 	}{
-		{name: "a 7.3.0 line of a person's Send", id: "dispatch-f", line: func(content string) map[string]any { return releasedSendLine("dispatch-f", content) }},
+		{name: "a 7.3.0 line of a person's Send", id: "dispatch-f", line: func(content string) map[string]any { return releasedSendLine("dispatch-f", content) }, own: true},
 		{name: "a card of a person's Send", id: releasedCardEvent, line: func(content string) map[string]any {
 			return releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, content))
 		}},
@@ -2313,7 +2322,9 @@ func TestARestartTakesAnOlderPluginsLineByTheRowItWentUnder(t *testing.T) {
 			if got := inbox.lineFor("the answer of " + row.id); got.ID != row.id || got.OK {
 				t.Fatalf("%s got %+v, want not taken; the bridge logged:\n%s", row.id, got, r.log)
 			}
-			inbox.writeLine(row.line(script))
+			if !row.own {
+				inbox.writeLine(row.line(script))
+			}
 			again := unannouncedRow(t, r, row.id)
 			within(t, r, "Claude Code to write the line's row under its row id", func() bool { return ownRows(t, rigTranscript(r), again) == 1 })
 			attempt := heldTag(row.id)
