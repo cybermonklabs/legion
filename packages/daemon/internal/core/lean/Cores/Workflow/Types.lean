@@ -469,10 +469,11 @@ structure WorkPoint where
   episode : Int64
   deriving DecidableEq, Repr, Inhabited
 
+/-- `workflow.PullRequestEvent`. It carries no `Own`: the core derives whether the pull request is the task's own from
+`State.PullRequest` (`ownPullRequest`, `Held.lean`). -/
 structure PullRequestEvent where
   task : String
   pullRequest : PullRequest
-  own : Bool
   tells : Bool
   deriving DecidableEq, Repr, Inhabited
 
