@@ -28,7 +28,7 @@ and every event:
   subject, a start open in the input state or held earlier in the step (`NamesStart`), only at an
   agent-available fact of the state's generation or at that start's work point.
 - (c) `moot_only_at_withdrawal`: a `Moot` comes only at a withdrawing event (a report, a pull request
-  event, an agent-available fact, a withdrawal of held starts, a held start's work point, an `AwaitAgent`,
+  event, an agent-available fact, a held start's work point, an `AwaitAgent`,
   a `Settle` or a `SettleStart`). A `Moot` of kind `step` names a task owed before the step or
   by an owe effect in it, by `Core.EntrySuperseded` where the step owes the task's place and role again or holds
   its start (`await_agent`), each only where the event enters that task at that place (`MergeEntered`) and that
@@ -40,8 +40,8 @@ and every event:
   event enters that task at that place; or by `Core.RunEnd` where a `Settle` or `SettleStart` ends its run, a
   `stopped` `end_step` of its task, role and entry above 0 (`RunEnded`; by the input rule
   `C5Frames.RunEntryNamesRun` they name that run alone). A `Moot` of kind `start` names an open start
-  (`NamesStart`) that the event withdraws (`StartWithdrawn`): a withdrawal of the start's generation by
-  its word, an agent-available fact of the state's generation that finds the start stale by that word
+  (`NamesStart`) that the event withdraws (`StartWithdrawn`), by its word: an agent-available fact of the state's
+  generation that finds the start stale by that word
   (`staleWait`, the rule `AgentWaitRules` shares with `Proofs.lean`), or a new entry of its task where the event
   enters it (`EnteredAgain`; `NoStop`: no step stops a task), by `RunEnd` where the start is of a prior generation.
 - (d) `work_point_closes_nothing`: a work point of any kind but a held start's (a step's delivery) changes
@@ -188,8 +188,7 @@ def StepMootOK (s : State) (e : Event) (effs : List Effect) (f : Effect) : Prop 
      f.moot.by_ = Core.RunEnd ∧ RunEnded e effs o)
 
 def StartWithdrawalWord (w : Core.Withdrawal) : Prop :=
-  w = Core.EntrySuperseded ∨ w = Core.RunEnd ∨
-  w = Core.TaskWithdrawn ∨ w = Core.NoLongerWanted ∨ w = Core.Backlog ∨ w = Core.ProjectPause
+  w = Core.EntrySuperseded ∨ w = Core.RunEnd ∨ w = Core.TaskWithdrawn ∨ w = Core.NoLongerWanted
 
 /-- The step enters task `task` again: it owes or holds a step of it, or takes its merge or enters its
 merge place after the pull request merged into the issue base, where the event enters it there. -/
@@ -204,15 +203,12 @@ def EnteredAgain (s : State) (e : Event) (effs : List Effect) (task : String) : 
 def TaskWithdrawnBy (s : State) (e : Event) (effs : List Effect) (task : String) (by_ : Core.Withdrawal) : Prop :=
   by_ = Core.EntrySuperseded ∧ EnteredAgain s e effs task
 
-/-- The step's event withdraws the held start `w` by `by_` (`doc.go`, "Rules of Step"): a withdrawal of
-`w`'s generation by its word; an agent-available fact of the state's generation that finds `w` stale by
-its word (`staleWait`, doc.go 339-340); or a stop or a new entry of `w`'s task, by its word, and by
-`RunEnd` where `w` is of a prior generation. -/
+/-- The step's event withdraws the held start `w` by `by_` (`doc.go`, "Rules of Step"): an agent-available fact of
+the state's generation that finds `w` stale by its word (`staleWait`, doc.go 339-340); or a stop or a new entry of
+`w`'s task, by its word, and by `RunEnd` where `w` is of a prior generation. -/
 def StartWithdrawn (s : State) (e : Event) (effs : List Effect) (w : AgentWaiter) (by_ : Core.Withdrawal) :
     Prop :=
-  e.kind = EventAgentWaitsWithdrawn ∧ w.generation = e.agentGeneration ∧ by_ = e.agentWithdrawal ∧
-      (by_ = Core.RunEnd ∨ by_ = Core.Backlog ∨ by_ = Core.ProjectPause) ∨
-    e.kind = EventAgentAvailable ∧ e.agentGeneration = s.generation ∧ by_ ≠ "" ∧ staleWait s w = by_ ∨
+  e.kind = EventAgentAvailable ∧ e.agentGeneration = s.generation ∧ by_ ≠ "" ∧ staleWait s w = by_ ∨
     ∃ word, TaskWithdrawnBy s e effs w.task word ∧
       (w.generation = s.generation ∧ by_ = word ∨ w.generation ≠ s.generation ∧ by_ = Core.RunEnd)
 
@@ -462,16 +458,14 @@ theorem TaskWithdrawnBy.mono {effs l : List Effect} {task : String} {by_ : Core.
 
 theorem StartWithdrawn.mono {effs l : List Effect} {w : AgentWaiter} {by_ : Core.Withdrawal}
     (hs : ∀ g ∈ effs, g ∈ l) (h : StartWithdrawn s e effs w by_) : StartWithdrawn s e l w by_ := by
-  rcases h with h | h | ⟨word, hw, hg⟩
+  rcases h with h | ⟨word, hw, hg⟩
   · exact Or.inl h
-  · exact Or.inr (Or.inl h)
-  · exact Or.inr (Or.inr ⟨word, hw.mono hs, hg⟩)
+  · exact Or.inr ⟨word, hw.mono hs, hg⟩
 
 theorem StartWithdrawn.word {effs : List Effect} {w : AgentWaiter} {by_ : Core.Withdrawal}
     (h : StartWithdrawn s e effs w by_) : StartWithdrawalWord by_ := by
   unfold StartWithdrawalWord
-  rcases h with ⟨-, -, -, h⟩ | ⟨-, -, h⟩ | ⟨word, hw, hg⟩
-  · rcases h with h | h | h <;> simp [h]
+  rcases h with ⟨-, -, h⟩ | ⟨word, hw, hg⟩
   · obtain ⟨hne, hb⟩ := h
     have hc : by_ = Core.RunEnd ∨ by_ = Core.TaskWithdrawn ∨
         by_ = Core.EntrySuperseded ∨ by_ = Core.NoLongerWanted ∨ by_ = "" := by
@@ -999,7 +993,7 @@ theorem taskMoot_ok {a : Stepping} {task : String} {by_ : Core.Withdrawal} {E F 
   · rw [hfm]
     simpa only [agentWaitSubject, startSubject, hi] using hn
   · rw [hfm]
-    refine Or.inr (Or.inr ⟨by_, by rw [hs.2.1, hwt]; exact hc, ?_⟩)
+    refine Or.inr ⟨by_, by rw [hs.2.1, hwt]; exact hc, ?_⟩
     simp only [hs.2.2.2.2, hg]
     by_cases hgen : w.generation = s.generation
     · exact Or.inl ⟨hgen, by simp [hgen]⟩
@@ -1383,7 +1377,7 @@ macro "reconcile_pass" : tactic => `(tactic| (
       have hsm := (StartMoots.refl b.1 (fun _ => True)).mootAgentWait b.2
         (invalidAgentWait b.1.s (b.1.s.agentWaiters.getD b.2 default)) trivial
       refine ⟨Ok.mootAgentWait hbo ⟨_, ⟨hep', Or.inl (hbw _ (waiter_mem hep')), rfl, by rw [hbo.issue]; rfl⟩,
-        Or.inr (Or.inl ⟨hrec'.1, hrec'.2, by rw [hinv, staleWait_eq]; exact ⟨hne, rfl⟩⟩)⟩,
+        Or.inl ⟨hrec'.1, hrec'.2, by rw [hinv, staleWait_eq]; exact ⟨hne, rfl⟩⟩⟩,
         fun x hx => hbw x (hsm.waiters x hx), hsm.tasks.trans hbt, ?_⟩
       simp only [mootAgentWait, emit_eq, removeAgentWait]
       exact hba
@@ -2081,10 +2075,9 @@ theorem TaskWithdrawnBy.strip {l l' : List Effect} (hm : l.map strip = l'.map st
 
 theorem StartWithdrawn.strip {l l' : List Effect} (hm : l.map strip = l'.map strip) {w : AgentWaiter}
     {by_ : Core.Withdrawal} (h : StartWithdrawn s e l w by_) : StartWithdrawn s e l' w by_ := by
-  rcases h with h | h | ⟨word, hw, hg⟩
+  rcases h with h | ⟨word, hw, hg⟩
   · exact Or.inl h
-  · exact Or.inr (Or.inl h)
-  · exact Or.inr (Or.inr ⟨word, hw.strip hm, hg⟩)
+  · exact Or.inr ⟨word, hw.strip hm, hg⟩
 
 theorem CloseOK.strip {l l' : List Effect} (hm : l.map strip = l'.map strip) {f : Effect} (h : CloseOK s e l f) :
     CloseOK s e l' f := by
@@ -2843,17 +2836,6 @@ theorem ok_initAt (t : Core.Time) (he : e.kind ≠ EventPullRequest) :
   ⟨rfl, rfl, rfl, good_nil, fun _ ho => Or.inl ho, C5Frames.lines_refl s, by simp [EventPull, he],
     waiters_init s [], rfl, ⟨rfl, rfl⟩⟩
 
-theorem withdrawn_word {by_ : Core.Withdrawal}
-    (h : ¬ (by_ != Core.RunEnd && by_ != Core.Backlog && by_ != Core.ProjectPause) = true) :
-    by_ = Core.RunEnd ∨ by_ = Core.Backlog ∨ by_ = Core.ProjectPause := by
-  by_cases h1 : by_ = Core.RunEnd
-  · exact Or.inl h1
-  by_cases h2 : by_ = Core.Backlog
-  · exact Or.inr (Or.inl h2)
-  by_cases h3 : by_ = Core.ProjectPause
-  · exact Or.inr (Or.inr h3)
-  exact absurd (by simp [bne_iff_ne, h1, h2, h3]) h
-
 theorem invalidAgentWait_congr {s1 s2 : State} (hg : s1.generation = s2.generation) (ht : s1.tasks = s2.tasks)
     (ho : s1.ownArchitect = s2.ownArchitect) (w : AgentWaiter) : invalidAgentWait s1 w = invalidAgentWait s2 w := by
   unfold invalidAgentWait claimOf
@@ -2936,26 +2918,6 @@ theorem Ok.mootAgentWait {st : Stepping} {i : Nat} {by_ : Core.Withdrawal} (h : 
   unfold StartMootOK
   rw [hf]
   exact ⟨rfl, w, hn.mono hE, hw.mono hE⟩
-
-/-- Each held start of the lifecycle's withdrawn generation is mooted by its word. -/
-theorem good_agentWaitsWithdrawn (he : e.kind = EventAgentWaitsWithdrawn) :
-    Good s e (agentWaitsWithdrawn s e.«at» e.agentGeneration e.agentWithdrawal).2 := by
-  have hpr : e.kind ≠ EventPullRequest := by rw [he]; decide
-  unfold agentWaitsWithdrawn
-  split
-  · exact good_nil
-  · rename_i hw
-    simp only [Id.run_bind]
-    refine (forIn_inv (fun b : Stepping × Nat => Ok s e s.applied b.1 ∧ ∀ w ∈ b.1.s.agentWaiters, w ∈ s.agentWaiters)
-      ⟨ok_initAt e.«at» hpr, fun _ h => h⟩ ?_).1.good
-    intro _ _ b ⟨hb, hbw⟩
-    split
-    · next hc =>
-      simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, beq_iff_eq] at hc
-      have hsm := (StartMoots.refl b.1 (fun _ => True)).mootAgentWait b.2 e.agentWithdrawal trivial
-      refine ⟨Ok.mootAgentWait hb ⟨_, ⟨hc.1, Or.inl (hbw _ (waiter_mem hc.1)), rfl, by rw [hb.issue]; rfl⟩,
-        Or.inl ⟨he, hc.2, rfl, withdrawn_word hw⟩⟩, fun x hx => hbw x (hsm.waiters x hx)⟩
-    · exact ⟨hb, hbw⟩
 
 theorem ok_startClose {st : Stepping} {f : Effect} (h : Ok s e A st) (hk : f.kind = EffectClose)
     (hc : StartCloseOK s e st.effects f) : Ok s e A (emit st f).2 := by
@@ -3596,25 +3558,22 @@ theorem step_good (s : State) (e : Event) : Good s e (step s e).2 := by
         · simp only [h1, h2, h3, h4, Bool.false_eq_true, ↓reduceIte]
           exact good_agentAvailable hp (fun _ hg => ⟨beq_iff_eq.mp h4, hg⟩)
             fun hg _ _ _ _ => Or.inl ⟨beq_iff_eq.mp h4, hg⟩
-        by_cases h5 : (e.kind == EventAgentWaitsWithdrawn) = true
-        · simp only [h1, h2, h3, h4, h5, Bool.false_eq_true, ↓reduceIte]
-          exact good_agentWaitsWithdrawn (beq_iff_eq.mp h5)
         by_cases h7 : (e.kind == EventAwaitAgent) = true
-        · simp only [h1, h2, h3, h4, h5, h7, Bool.false_eq_true, ↓reduceIte]
+        · simp only [h1, h2, h3, h4, h7, Bool.false_eq_true, ↓reduceIte]
           exact good_awaitAgent (beq_iff_eq.mp h7)
         by_cases h8 : (e.kind == EventSettle) = true
-        · simp only [h1, h2, h3, h4, h5, h7, h8, Bool.false_eq_true, ↓reduceIte]
+        · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
           exact good_settle (beq_iff_eq.mp h8)
         by_cases h9 : (e.kind == EventSettleStart) = true
-        · simp only [h1, h2, h3, h4, h5, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
+        · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
           exact good_settleStart (beq_iff_eq.mp h9)
         by_cases h6 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
-        · simp only [h1, h2, h3, h4, h5, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
+        · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
           simp only [Bool.and_eq_true, beq_iff_eq] at h6
           refine good_agentAvailable hp (fun hn => absurd hn (by simp)) fun _ _ _ _ hpt => ?_
           simp only [Option.any_some, Bool.or_eq_false_iff, bne_eq_false_iff_eq] at hpt
           exact Or.inr ⟨h6.1, h6.2, hpt.1, hpt.2⟩
-        · simp only [h1, h2, h3, h4, h5, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
+        · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
           exact good_nil
 
 /-! ## Keys -/
@@ -3721,8 +3680,8 @@ def CloseOnlyAtOutcome (stepFn : State → Event → State × List Effect) : Pro
 and any other work point withdraw nothing. -/
 def Withdrawing (e : Event) : Prop :=
   e.kind = EventReport ∨ e.kind = EventPullRequest ∨ e.kind = EventAgentAvailable ∨
-    e.kind = EventAgentWaitsWithdrawn ∨ e.kind = EventWorkPoint ∧ e.point.kind = "start" ∨
-    e.kind = EventAwaitAgent ∨ e.kind = EventSettle ∨ e.kind = EventSettleStart
+    e.kind = EventWorkPoint ∧ e.point.kind = "start" ∨ e.kind = EventAwaitAgent ∨ e.kind = EventSettle ∨
+    e.kind = EventSettleStart
 
 /--
 C5 (c) over a step function. A `Moot` occurs only at a `Withdrawing` event, never at a delivery, a
@@ -3788,12 +3747,11 @@ def AwaitAgentHeldChangesNothing (stepFn : State → Event → State × List Eff
 theorem step_settleStart_eq {s : State} {e : Event} (he : e.kind = EventSettleStart) :
     step s e = settleStart s e.«at» e.starting := by
   simp [step, he, EventSettleStart, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable,
-    EventAgentWaitsWithdrawn, EventAwaitAgent, EventSettle]
+    EventAwaitAgent, EventSettle]
 
 theorem step_awaitAgent_eq {s : State} {e : Event} (he : e.kind = EventAwaitAgent) :
     step s e = awaitAgent s e.«at» e.agentStart := by
-  simp [step, he, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable, EventAgentWaitsWithdrawn,
-    EventAwaitAgent]
+  simp [step, he, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable, EventAwaitAgent]
 
 /-- C5 at an `AwaitAgent`: at most one `Open`, a start's. -/
 theorem await_agent_opens_one_start : AwaitAgentOpensOneStart step := by
@@ -3962,7 +3920,7 @@ theorem workflow_moot_reason (s : State) (e : Event) (f : Effect)
     exact absurd hp (by decide)
 
 theorem step_rest {s : State} {e : Event} (h1 : e.kind ≠ EventReport) (h2 : e.kind ≠ EventDelivered)
-    (h3 : e.kind ≠ EventPullRequest) (h4 : e.kind ≠ EventAgentAvailable) (h5 : e.kind ≠ EventAgentWaitsWithdrawn)
+    (h3 : e.kind ≠ EventPullRequest) (h4 : e.kind ≠ EventAgentAvailable)
     (h7 : e.kind ≠ EventAwaitAgent) (h8 : e.kind ≠ EventSettle) (h9 : e.kind ≠ EventSettleStart)
     (h6 : ¬ (e.kind = EventWorkPoint ∧ e.point.kind = "start")) : step s e = (s, []) := by
   have h6' : (e.kind == EventWorkPoint && e.point.kind == "start") = false := by
@@ -3971,7 +3929,7 @@ theorem step_rest {s : State} {e : Event} (h1 : e.kind ≠ EventReport) (h2 : e.
     simp only [Bool.and_eq_true, beq_iff_eq] at h
     exact h6 h
   simp only [step, beq_eq_false_iff_ne.mpr h1, beq_eq_false_iff_ne.mpr h2, beq_eq_false_iff_ne.mpr h3,
-    beq_eq_false_iff_ne.mpr h4, beq_eq_false_iff_ne.mpr h5, beq_eq_false_iff_ne.mpr h7, beq_eq_false_iff_ne.mpr h8,
+    beq_eq_false_iff_ne.mpr h4, beq_eq_false_iff_ne.mpr h7, beq_eq_false_iff_ne.mpr h8,
     beq_eq_false_iff_ne.mpr h9, h6', Bool.false_eq_true, ↓reduceIte]
 
 /--
@@ -3979,8 +3937,8 @@ C5 (c): a `Moot` comes only at a `Withdrawing` event. A step obligation's moot n
 before the step or in it, by `entry superseded` where the step owes that task's place and role again or holds its
 start, asks it to rejoin, takes its merge, or enters a merge place after the pull request merged into its issue
 base; or by `run end` where a settle ends its run. A held start's
-moot names a start open in the input or held earlier in the step, withdrawn by its event: a withdrawal of its
-generation, an agent-available fact that finds it stale, or a new entry of its task.
+moot names a start open in the input or held earlier in the step, withdrawn by its event: an agent-available fact
+that finds it stale, or a new entry of its task.
 -/
 theorem moot_only_at_withdrawal : MootOnlyAtWithdrawal step := by
   intro s e f hf hk
@@ -3996,18 +3954,16 @@ theorem moot_only_at_withdrawal : MootOnlyAtWithdrawal step := by
   · exact Or.inr (Or.inl h3)
   by_cases h4 : e.kind = EventAgentAvailable
   · exact Or.inr (Or.inr (Or.inl h4))
-  by_cases h5 : e.kind = EventAgentWaitsWithdrawn
-  · exact Or.inr (Or.inr (Or.inr (Or.inl h5)))
   by_cases h6 : e.kind = EventWorkPoint ∧ e.point.kind = "start"
-  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h6))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inl h6)))
   by_cases h7 : e.kind = EventAwaitAgent
-  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h7)))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h7))))
   by_cases h8 : e.kind = EventSettle
-  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h8))))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h8)))))
   by_cases h9 : e.kind = EventSettleStart
-  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h9))))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h9)))))
   · exfalso
-    rw [step_rest h1 h2 h3 h4 h5 h7 h8 h9 h6] at hf
+    rw [step_rest h1 h2 h3 h4 h7 h8 h9 h6] at hf
     exact List.not_mem_nil hf
 
 /--
@@ -4017,7 +3973,7 @@ point of a held start closes only that start, `started`.
 theorem work_point_closes_nothing : WorkPointClosesNothing step := by
   intro s e hk
   refine ⟨fun hs => step_rest (by rw [hk]; decide) (by rw [hk]; decide) (by rw [hk]; decide)
-    (by rw [hk]; decide) (by rw [hk]; decide) (by rw [hk]; decide) (by rw [hk]; decide) (by rw [hk]; decide)
+    (by rw [hk]; decide) (by rw [hk]; decide) (by rw [hk]; decide) (by rw [hk]; decide)
     fun h => hs h.2, fun f hf hc => ?_⟩
   rcases (step_good s e).2.1 f hf hc with ⟨_, _, _, ⟨_, he, _⟩ | ⟨_, he, _⟩⟩ | ⟨hs, ho, w, hn, hat⟩
   · exact absurd (hk.symm.trans he) (by decide)
@@ -4030,7 +3986,7 @@ theorem work_point_closes_nothing : WorkPointClosesNothing step := by
 theorem restart_changes_nothing : RestartChangesNothing step := by
   intro s e hk
   exact step_rest (by rw [hk]; decide) (by rw [hk]; decide) (by rw [hk]; decide) (by rw [hk]; decide)
-    (by rw [hk]; decide) (by rw [hk]; decide) (by rw [hk]; decide) (by rw [hk]; decide)
+    (by rw [hk]; decide) (by rw [hk]; decide) (by rw [hk]; decide)
     fun h => absurd (hk.symm.trans h.1) (by decide)
 
 /-! ### A report refused unspent, sent again -/
@@ -4460,10 +4416,12 @@ theorem start_close_coverage :
         f.close.outcome == Core.Started) := by
   decide
 
-/-- A withdrawal of the generation's held starts moots task `a`'s start by its word. -/
+/-- An agent-available fact of the generation that finds a held start stale moots it by its word: task `a` gone from
+`waiting`, its start (episode 1) is mooted `task_withdrawn`. -/
 theorem start_moot_coverage :
-    (step waiting (NewAgentWaitsWithdrawn 300 3 Core.Backlog)).2.any
-      (fun f => f.kind == EffectMoot && f.moot.kind == "start" && f.moot.by_ == Core.Backlog) := by
+    (step { waiting with tasks := waiting.tasks.filter (·.id != "a") } (NewAgentAvailable 300 3)).2.any
+      (fun f => f.kind == EffectMoot && f.moot.kind == "start" && f.moot.episode == 1 &&
+        f.moot.by_ == Core.TaskWithdrawn) := by
   decide
 
 /-- C5 (d) as stated before the port: every work point changes nothing. -/
@@ -4592,8 +4550,6 @@ info: 'Workflow.restart_changes_nothing_coverage' depends on axioms: [propext, C
 #guard_msgs in #print axioms ok_moot_waitAgent
 /-- info: 'Workflow.good_agentAvailable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms good_agentAvailable
-/-- info: 'Workflow.good_agentWaitsWithdrawn' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms good_agentWaitsWithdrawn
 /-- info: 'Workflow.start_open_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms start_open_coverage
 /-- info: 'Workflow.start_close_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/

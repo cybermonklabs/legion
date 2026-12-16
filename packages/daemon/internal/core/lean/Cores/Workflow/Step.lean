@@ -631,17 +631,6 @@ where
     let st := settleAttestations st
     (st.s, st.effects)
 
-def agentWaitsWithdrawn (s : State) (at_ : Core.Time) (generation : Int64)
-    (by_ : Core.Withdrawal) : State × List Effect := Id.run do
-  if by_ != Core.RunEnd && by_ != Core.Backlog && by_ != Core.ProjectPause then return (s, [])
-  let mut st : Stepping := { s, effects := [], «at» := at_ }
-  let mut i := 0
-  for _ in s.agentWaiters do
-    let w := st.s.agentWaiters.getD i default
-    if w.episode != 0 && w.generation == generation then st := mootAgentWait st i by_
-    else i := i + 1
-  return (st.s, st.effects)
-
 def agentAvailable (s : State) (at_ : Core.Time) (generation : Int64)
     (point : Option WorkPoint) : State × List Effect := Id.run do
   if generation != s.generation then return (s, [])
@@ -826,7 +815,6 @@ def step (s : State) (e : Event) : State × List Effect :=
     (st.s, st.effects)
   else if e.kind == EventPullRequest then pullRequestEvent s e.«at» e.pullRequest
   else if e.kind == EventAgentAvailable then agentAvailable s e.«at» e.agentGeneration none
-  else if e.kind == EventAgentWaitsWithdrawn then agentWaitsWithdrawn s e.«at» e.agentGeneration e.agentWithdrawal
   else if e.kind == EventAwaitAgent then awaitAgent s e.«at» e.agentStart
   else if e.kind == EventSettle then settle s e.«at»
   else if e.kind == EventSettleStart then settleStart s e.«at» e.starting

@@ -3,36 +3,37 @@ import Cores.Workflow.C5
 /-!
 # StartMootUnwithdrawn: a held start mooted or started that no event withdraws or opens
 
-Three steps, each the copy's `step` with one change, and each refuted by C5's causal start rules:
+Three steps, each the copy's `step` with one change at an agent-available fact, and each refuted by C5's causal start
+rules:
 
-- `step`: a withdrawal of held starts moots the first held start whatever its generation. At a
-  withdrawal of generation 9 it moots task `a`'s start of generation 3 by `backlog`: a withdrawal word,
-  at a withdrawing event, but no withdrawal of that start. `refutes` shows `MootOnlyAtWithdrawal` does
+- `step`: an agent-available fact moots the first held start by run end, whatever its generation. At a fact of
+  generation 9 it moots task `a`'s start of generation 3: a withdrawal word, at a withdrawing event, but no withdrawal
+  of that start (the fact is of another generation and enters no task). `refutes` shows `MootOnlyAtWithdrawal` does
   not hold of it; the copy answers the same event with nothing (`unchanged`).
-- `stepEpisode`: a withdrawal of the right generation moots an episode no start holds (`refutes_episode`).
-- `stepClose`: an agent-available fact closes, `started`, an episode no start holds (`refutes_close`,
-  against `CloseOnlyAtOutcome`).
+- `stepEpisode`: an agent-available fact of the right generation moots an episode no start holds (`refutes_episode`).
+- `stepClose`: an agent-available fact closes, `started`, an episode no start holds (`refutes_close`, against
+  `CloseOnlyAtOutcome`).
 -/
 
 namespace Workflow.Faults.StartMootUnwithdrawn
 
 open C5Witness
 
-/-- The first held start's moot, by the event's word, whatever its generation. -/
+/-- The first held start's moot, by run end, whatever its generation. -/
 def step (s : State) (e : Event) : State × List Effect :=
-  if e.kind == EventAgentWaitsWithdrawn then
-    let st := mootAgentWait { s, effects := [], «at» := e.«at» } 0 e.agentWithdrawal
+  if e.kind == EventAgentAvailable then
+    let st := mootAgentWait { s, effects := [], «at» := e.«at» } 0 Core.RunEnd
     (st.s, st.effects)
   else Workflow.step s e
 
-/-- A start moot, by the event's word, of an episode no held start holds. -/
+/-- A start moot, by run end, of an episode no held start holds. -/
 def stepEpisode (s : State) (e : Event) : State × List Effect :=
-  if e.kind == EventAgentWaitsWithdrawn then
+  if e.kind == EventAgentAvailable then
     let w := s.agentWaiters.getD 0 default
     let st := (emit { s, effects := [], «at» := e.«at» } { (default : Effect) with
       kind := EffectMoot,
       moot := { kind := "start", subject := agentWaitSubject s.issue w, episode := w.episode + 100,
-                by_ := e.agentWithdrawal } }).2
+                by_ := Core.RunEnd } }).2
     (st.s, st.effects)
   else Workflow.step s e
 
@@ -47,9 +48,9 @@ def stepClose (s : State) (e : Event) : State × List Effect :=
     (st.s, st.effects)
   else Workflow.step s e
 
-def otherGeneration : Event := NewAgentWaitsWithdrawn 300 9 Core.Backlog
+def otherGeneration : Event := NewAgentAvailable 300 9
 
-def ownGeneration : Event := NewAgentWaitsWithdrawn 300 3 Core.Backlog
+def ownGeneration : Event := NewAgentAvailable 300 3
 
 theorem unchanged : (Workflow.step waiting otherGeneration).2 = [] := by
   decide
@@ -66,10 +67,8 @@ theorem refutes : ¬ MootOnlyAtWithdrawal step := by
   · have hk : ((step waiting otherGeneration).2.getD 0 default).moot.kind = ObligationStep :=
       congrArg Core.Moot.kind hm
     exact absurd hk (by decide)
-  · rcases hwd with ⟨-, hgen, -⟩ | ⟨hk, -⟩ | ⟨word, hc, -⟩
-    · rw [(waiting_starts w hw).1] at hgen
-      exact absurd hgen (by decide)
-    · exact absurd hk (by decide)
+  · rcases hwd with ⟨-, hgen, -⟩ | ⟨word, hc, -⟩
+    · exact absurd hgen (by decide)
     · rcases hc with ⟨-, ⟨g, hg, hk, -⟩ | ⟨g, hg, hk, -⟩ | ⟨hst, -⟩⟩
       · rcases hk with hk | hk
         · exact (by decide : ∀ g ∈ (step waiting otherGeneration).2, g.kind ≠ EffectOweTask) g hg hk

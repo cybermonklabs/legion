@@ -220,7 +220,7 @@ func (g *codecGen) agentWaitIdentity() workflow.AgentWaitIdentity {
 func (g *codecGen) event() workflow.Event {
 	return workflow.Event{Kind: workflow.EventKind(g.text()), At: core.Time(g.num()), Report: g.report(),
 		Effect: core.EffectID(g.num()), Point: g.workPoint(), PullRequest: g.pullRequestEvent(),
-		AgentGeneration: g.num(), AgentWithdrawal: core.Withdrawal(g.text())}
+		AgentGeneration: g.num()}
 }
 
 func (g *codecGen) workPoint() workflow.WorkPoint {

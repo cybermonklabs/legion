@@ -522,8 +522,7 @@ def SettleRunEndOwes (stepFn : State → Event → State × List Effect) : Prop 
         ∃ j h, i < j ∧ (stepFn s e).2[j]? = some h ∧ OwedBy [h] o
 
 theorem step_settle_eq {s : State} {e : Event} (he : e.kind = EventSettle) : step s e = settle s e.«at» := by
-  simp [step, he, EventSettle, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable,
-    EventAgentWaitsWithdrawn, EventAwaitAgent]
+  simp [step, he, EventSettle, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable, EventAwaitAgent]
 
 /-- C5 at a run's end over a whole `Settle`: the attestation pass and the join pass emit no run-end effect, so a
 `stopped` `end_step` is the run-end pass's (`endOverRuns_pass`), which leaves no task owed for its run; and the

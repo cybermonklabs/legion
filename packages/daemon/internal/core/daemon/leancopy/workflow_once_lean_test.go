@@ -19,7 +19,7 @@ var (
 		routeWitness+"workflow_effect_ids_coverage", routeWitness+"workflow_acts_once_coverage")
 	workflowWitnesses = leanlink.NewTheorems("../../lean", "Cores.Daemon.WorkflowWitnesses",
 		routeWitness+"one_run_each_kind", routeWitness+"await_agent_routed",
-		routeWitness+"agent_available_routed", routeWitness+"agent_waits_withdrawn_routed",
+		routeWitness+"agent_available_routed",
 		routeWitness+"settle_routed", routeWitness+"settle_run_end_routed", routeWitness+"settle_start_routed",
 		routeWitness+"merge_routed", routeWitness+"workflow_outage_new_item_coverage")
 	routeDropControllerFault = leanlink.NewTheorems("../../lean", "Cores.Daemon.Faults.RouteDropController",
@@ -56,9 +56,6 @@ func TestLean_await_agent_routed(t *testing.T) {
 }
 func TestLean_agent_available_routed(t *testing.T) {
 	workflowWitnesses.Check(t, routeWitness+"agent_available_routed")
-}
-func TestLean_agent_waits_withdrawn_routed(t *testing.T) {
-	workflowWitnesses.Check(t, routeWitness+"agent_waits_withdrawn_routed")
 }
 func TestLean_settle_routed(t *testing.T) {
 	workflowWitnesses.Check(t, routeWitness+"settle_routed")
