@@ -658,9 +658,28 @@ async function consumer(args: string[]) {
 
 const HELD_LINE = `document.querySelector('[data-testid="session-held"]')?.textContent ?? null`;
 
+// cardOf is the page expression that reads the live view's rows of the person's Send whose text
+// holds token: the user rows of AgentThread.tsx's UserMessage (agent-message-user, or
+// agent-message-other for another author's, or agent-send-held while the page itself holds the
+// row), each with its text, its delivery notice lines (agent-delivery-notice) and the names of
+// the controls in it. The session's answer quotes the token too, but it is no user row.
+function cardOf(token: string): string {
+  return `[...document.querySelectorAll('[data-testid="agent-message-user"],[data-testid="agent-message-other"],[data-testid="agent-send-held"]')]
+    .filter((row) => (row.textContent ?? "").includes(${JSON.stringify(token)}))
+    .map((row) => ({
+      testid: row.getAttribute("data-testid"),
+      messageId: row.getAttribute("data-message-id"),
+      text: row.innerText,
+      notices: [...row.querySelectorAll('[data-testid="agent-delivery-notice"]')].map((notice) => notice.textContent ?? ""),
+      controls: [...row.querySelectorAll('button,[role="button"],a')].map((control) => (control.getAttribute("aria-label") || control.textContent || "").trim()),
+    }))`;
+}
+
 // live opens the session's live view and logs the session line each time it changes, as
 // {kind: "line", text} with text null while the page shows none. It reads commands from --control,
-// one a line: `shoot <name>` takes <out>/<name>.png, `reload` reloads the page, `quit` ends it.
+// one a line: `token <token>` names the person's Send whose card each later shot reads,
+// `shoot <name>` takes <out>/<name>.png, writes the page's text to <out>/<name>.txt and logs the
+// session line and the Send's card as they are then, `reload` reloads the page, `quit` ends it.
 async function live(args: string[]) {
   const dispatch = flag(args, "--dispatch");
   const session = flag(args, "--session");
@@ -683,6 +702,7 @@ async function live(args: string[]) {
   await page.getByTestId("agent-thread").waitFor({ timeout: 60_000 });
   write({ kind: "ready", url });
   let shown: string | null | undefined;
+  let token = "";
   let offset = 0;
   for (;;) {
     try {
@@ -698,10 +718,17 @@ async function live(args: string[]) {
     offset += complete.length;
     for (const command of complete.split("\n").filter(Boolean)) {
       const [verb, name] = command.split(" ");
-      if (verb === "shoot" && name) {
+      if (verb === "token" && name) {
+        token = name;
+        write({ kind: "token", token });
+      } else if (verb === "shoot" && name) {
         const path = join(out, `${name}.png`);
         await page.screenshot({ path });
-        write({ kind: "shot", name, path, text: shown ?? null });
+        const pageText = (await page.evaluate("document.body.innerText")) as string;
+        writeFileSync(join(out, `${name}.txt`), pageText);
+        const text = (await page.evaluate(HELD_LINE)) as string | null;
+        const cards = token ? await page.evaluate(cardOf(token)) : null;
+        write({ kind: "shot", name, path, text, token: token || null, cards });
       } else if (verb === "reload") {
         write({ kind: "reload" });
         await page.reload({ waitUntil: "domcontentloaded" });
@@ -778,12 +805,28 @@ async function readReport(args: string[]) {
     : undefined;
   const waitStart = typeof send?.acceptedAt === "number" ? send.acceptedAt : undefined;
   const results: { name: string; verdict: "PASS" | "FAIL" | "NOT RUN"; observed: unknown }[] = [];
+  // The Design's session line for record_unsaved (the held texts' table, row "Session
+  // record_unsaved"), counting every held frame.
+  const designText = `${count} ${count === 1 ? "message" : "messages"} held: the session's record cannot be saved`;
+  type Card = {
+    testid: string;
+    messageId: string;
+    text: string;
+    notices: string[];
+    controls: string[];
+  };
+  const shots = live.filter((event) => event.kind === "shot") as {
+    at: number;
+    name: string;
+    text: string | null;
+    cards: Card[] | null;
+  }[];
+  const shot = (name: string) => shots.find((item) => item.name === name);
 
-  // (1) the session line within 30 s of the wait start.
-  let heldText: string | null = null;
+  // (1) the Design's session line at its first sight, within 30 s of the wait start.
   if (waitStart === undefined) {
     results.push({
-      name: "held line within 30 s of the wait start",
+      name: "the Design's held line at its first sight, within 30 s of the wait start",
       verdict: "NOT RUN",
       observed: "the Send was not stored",
     });
@@ -791,13 +834,20 @@ async function readReport(args: string[]) {
     const before = lines.filter((line) => line.at <= waitStart).at(-1);
     const first = before?.text ? before : lines.find((line) => line.at > waitStart && line.text);
     const elapsed = first ? Math.max(0, first.at - waitStart) : undefined;
-    heldText = first?.text ?? null;
     results.push({
-      name: "held line within 30 s of the wait start",
-      verdict: elapsed !== undefined && elapsed <= 30_000 ? "PASS" : "FAIL",
+      name: "the Design's held line at its first sight, within 30 s of the wait start",
+      verdict:
+        elapsed !== undefined && elapsed <= 30_000 && first?.text === designText ? "PASS" : "FAIL",
       observed: {
         seconds: elapsed === undefined ? null : seconds(elapsed),
-        text: heldText,
+        text: first?.text ?? null,
+        designText,
+        textsWithin30s: lines
+          .filter((line) => line.at > waitStart && line.at <= waitStart + 30_000)
+          .map((line) => ({
+            secondsAfterTheWaitStart: seconds(line.at - waitStart),
+            text: line.text,
+          })),
         shownBeforeTheWaitStart: before?.text
           ? {
               since: new Date(before.at).toISOString(),
@@ -805,33 +855,75 @@ async function readReport(args: string[]) {
             }
           : null,
         waitStart: new Date(waitStart).toISOString(),
+        textAtTheHeldScreenshot: shot("held")?.text ?? null,
       },
     });
   }
 
-  // (2) the same line after a reload.
+  // (2) the Design's session line after a reload.
   const reloaded = live.find((event) => event.kind === "reloaded") as { at: number } | undefined;
   if (!reloaded) {
     results.push({
-      name: "the same line after a reload",
+      name: "the Design's held line after a reload",
       verdict: "NOT RUN",
       observed: "no reload",
     });
   } else {
     const shown = lines.find((line) => line.at >= reloaded.at && line.text);
     results.push({
-      name: "the same line after a reload",
+      name: "the Design's held line after a reload",
       verdict:
-        shown && heldText !== null && shown.text === heldText && shown.at - reloaded.at <= 30_000
-          ? "PASS"
-          : "FAIL",
+        shown && shown.text === designText && shown.at - reloaded.at <= 30_000 ? "PASS" : "FAIL",
       observed: {
         text: shown?.text ?? null,
+        designText,
         secondsAfterReload: shown ? seconds(shown.at - reloaded.at) : null,
-        sameAsHeld: shown?.text === heldText,
+        textAtTheReloadedScreenshot: shot("reloaded")?.text ?? null,
       },
     });
   }
+
+  // (2b) the Design's session line after the bridge restart, before storage returns.
+  const beforeRestore = shot("before-restore");
+  results.push({
+    name: "the Design's held line after the bridge restart, before storage returns",
+    verdict: !beforeRestore ? "NOT RUN" : beforeRestore.text === designText ? "PASS" : "FAIL",
+    observed: beforeRestore
+      ? { text: beforeRestore.text, designText, at: new Date(beforeRestore.at).toISOString() }
+      : "no screenshot before the restore",
+  });
+
+  // (2c) the Send's own card shows no Retry and no "Delivered" while the frames are held.
+  const heldShots = ["held", "reloaded", "before-restore"].map((name) => ({
+    name,
+    taken: shot(name),
+  }));
+  const cardFindings = heldShots.map(({ name, taken }) => {
+    const cards = taken?.cards ?? [];
+    return {
+      shot: name,
+      taken: taken !== undefined,
+      cards: cards.length,
+      retryControls: cards.flatMap((card) =>
+        card.controls.filter((control) => /\bretry\b/i.test(control))
+      ),
+      delivered: cards.some((card) => /\bDelivered\b/.test(card.text)),
+      texts: cards.map((card) => card.text),
+      notices: cards.map((card) => card.notices),
+      controls: cards.map((card) => card.controls),
+    };
+  });
+  results.push({
+    name: "the Send's card shows no Retry and no Delivered while held",
+    verdict: cardFindings.every((finding) => finding.taken)
+      ? cardFindings.every(
+          (finding) => finding.cards > 0 && finding.retryControls.length === 0 && !finding.delivered
+        )
+        ? "PASS"
+        : "FAIL"
+      : "NOT RUN",
+    observed: cardFindings,
+  });
 
   // (3) the line clears once storage returns and the frames are handed over.
   const restored = marks.find((mark) => mark.name === "restore")?.at;
@@ -1062,21 +1154,31 @@ async function readReport(args: string[]) {
       deliveries = { unread: String(error) };
     }
   }
+  // The Send's card once the line cleared, or at the end of the wait for it: recorded, not judged.
+  const afterClear = shot("cleared") ?? shot("not-cleared");
+  const cardAfterClear = afterClear
+    ? {
+        shot: afterClear.name,
+        at: new Date(afterClear.at).toISOString(),
+        line: afterClear.text,
+        cards: afterClear.cards,
+      }
+    : null;
   const report = {
     run: existsSync(at("run.json")) ? JSON.parse(readFileSync(at("run.json"), "utf8")) : null,
     results,
+    cardAfterClear,
     plugins,
     claudes,
     claims,
     send: send ? { id: send.id, token: send.token, acceptedAt: send.acceptedAt, deliveries } : null,
     marks: marks.map((mark) => ({ ...mark, at: new Date(mark.at).toISOString() })),
-    screenshots: live
-      .filter((event) => event.kind === "shot")
-      .map((event) => ({
-        name: event.name,
-        text: event.text,
-        at: new Date(event.at as number).toISOString(),
-      })),
+    screenshots: shots.map((item) => ({
+      name: item.name,
+      at: new Date(item.at).toISOString(),
+      line: item.text,
+      cards: item.cards,
+    })),
   };
   writeFileSync(at("report.json"), `${JSON.stringify(report, null, 2)}\n`);
   const md = [
@@ -1086,12 +1188,17 @@ async function readReport(args: string[]) {
       (result) =>
         `| ${result.name} | ${result.verdict} | \`${JSON.stringify(result.observed).replaceAll("|", "\\|")}\` |`
     ),
+    "",
+    `The Send's card after the clear (recorded): \`${JSON.stringify(cardAfterClear)}\``,
   ].join("\n");
   writeFileSync(at("report.md"), `${md}\n`);
   for (const result of results)
     console.log(
       `${result.verdict} ${result.name}: ${JSON.stringify(result.observed).slice(0, 1500)}`
     );
+  console.log(
+    `RECORDED the Send's card after the clear: ${JSON.stringify(cardAfterClear).slice(0, 1500)}`
+  );
   process.exitCode = results.every((result) => result.verdict === "PASS") ? 0 : 1;
 }
 

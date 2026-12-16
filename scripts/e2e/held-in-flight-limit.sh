@@ -4,16 +4,20 @@
 # Code tmux pane under the real `legion start` daemon: the frames are held because the bridge's
 # journal cannot be opened, and the Send waits at the listener behind them.
 # What the run asserts (held-in-flight-limit.ts read):
-#   1. within 30 s of the Send's wait, Dispatch's live view shows the session line that says
-#      earlier messages are held (data-testid session-held);
-#   2. the same line shows after the page is reloaded;
-#   3. the line clears once storage returns and the frames are handed over;
-#   4. the Send arrives once (one transcript user row, one model request whose newest user text
+#   1. at its first sight, within 30 s of the Send's wait, Dispatch's live view shows the Design's
+#      session line exactly, "N messages held: the session's record cannot be saved" with N the
+#      frame count (data-testid session-held);
+#   2. the same text after the page is reloaded, and again after the bridge restart, before
+#      storage returns;
+#   3. the Send's own card shows no Retry control and no "Delivered" at each of those three;
+#   4. the line clears once storage returns and the frames are handed over;
+#   5. the Send arrives once (one transcript user row, one model request whose newest user text
 #      carries it) and after every frame;
-#   5. the session consumer's MaxAckPending, read back from JetStream at start and after each
+#   6. the session consumer's MaxAckPending, read back from JetStream at start and after each
 #      listener and plugin restart, is the listener's own (bus.SessionConsumerMaxAckPending);
-#   6. as many frames as that window holds are outstanding when the Send is published, and the
+#   7. as many frames as that window holds are outstanding when the Send is published, and the
 #      Send waits behind them.
+# The Send's card after the clear is recorded, not judged.
 #
 # The rig: natsd, one plain Envoy listener on a kept port (so it restarts on the same port),
 # Dispatch serving its web app, a Messages stand-in as every pane's model, the daemon under
@@ -548,6 +552,7 @@ begin send
 send_token=$(token_of S1)
 send_now S1 "$send_token" "Held-limit Send S1, sent behind the held frames: reply with $send_token."
 mark send-published "$(jq -r .id "$evidence/sends/S1.json")"
+printf 'token %s\n' "$send_token" >>"$work/live.control"
 consumer_read send-published
 helper consumer outstanding --nats "$nats_url" --session "$session" --label send-published --out "$evidence/outstanding.jsonl"
 
