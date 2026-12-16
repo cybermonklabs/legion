@@ -198,8 +198,10 @@ func TestTheFirstWatchedCallOnAConnectionWhoseWatchIsReadOnceItDroppedIsLostAtTh
 // its send when that refusal comes first, and the loss when that life ends first. The drain holds
 // nats.go's report of the drop (reportTaken), so the call takes the life the drop ended while it is
 // still current, as a call does in the drain's lag after a drop. The row's call stands in for the
-// send and answers nats.go's refusal of a send while it reconnects when the row lets it. Neither
-// answer waits for the reconnect, which the hold refuses until the row ends.
+// send and answers nats.go's refusal of a send while it reconnects when the row lets it. The row
+// lets the stand-in answer, or lets the drain end the life, only once the call's watch has been
+// read (watchRead), so in both cases the watch reads the connection reconnecting with that life
+// current. Neither answer waits for the reconnect, which the hold refuses until the row ends.
 //
 // The control for the life that ends first is a watch that follows nothing when it reads the
 // connection reconnecting while the life is current: the call is left to its own bound, and the
@@ -215,8 +217,22 @@ func TestACallMadeWhileItsConnectionIsDownAnswersItsRefusalOrTheLossWhicheverCom
 			hold := testnats.StartReplyHold(t, testnats.URL(t))
 			t.Cleanup(hold.Restore)
 			fake := clocktest.New(time.Now())
+			// armed hands the next watch read, the call's own, to the gate, which closes watched
+			// once the watch has been read.
+			var armed atomic.Bool
+			watched := make(chan struct{})
+			watchRead := sync.OnceFunc(func() { close(watched) })
 			client, err := ConnectOwningStream([]string{hold.URL()}, WithReplicas(1), WithReconnectWait(10*time.Millisecond),
-				WithClock(fake), WithKeepClock(fake), WithStreamSubjectsRefresh(time.Hour))
+				WithClock(fake), WithKeepClock(fake), WithStreamSubjectsRefresh(time.Hour), clientOption(func(o *connectOpts) {
+					o.watchRead = func(take func() connWatch) connWatch {
+						if !armed.CompareAndSwap(true, false) {
+							return take()
+						}
+						watch := take()
+						watchRead()
+						return watch
+					}
+				}))
 			if err != nil {
 				t.Fatalf("connect through the hold: %v", err)
 			}
@@ -237,6 +253,7 @@ func TestACallMadeWhileItsConnectionIsDownAnswersItsRefusalOrTheLossWhicheverCom
 			refuse := make(chan struct{})
 			started := make(chan struct{})
 			answers := make(chan error, 1)
+			armed.Store(true)
 			go func() {
 				_, err := watchedBy(namedRequests{conn: conn}, testwait.Context(t), client, func() (struct{}, error) {
 					close(started)
@@ -246,6 +263,7 @@ func TestACallMadeWhileItsConnectionIsDownAnswersItsRefusalOrTheLossWhicheverCom
 				answers <- err
 			}()
 			testwait.Receive(t, "the call to start", started)
+			testwait.Receive(t, "the call's watch to be read", watched)
 			var err2 error
 			if row.lifeFirst {
 				endLife()
