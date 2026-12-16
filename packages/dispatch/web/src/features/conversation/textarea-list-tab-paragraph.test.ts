@@ -188,6 +188,20 @@ for (const [text, from, to, outdent] of [
   });
 }
 
+// A footnote's definition holds a list as a quote holds one, and Tab over the items of that list
+// moves each that can move, as the editor's Tab does: the first stays, and the second goes in it.
+test("Tab over the items of a list in a footnote's definition moves them as the editor does", async () => {
+  const text = "[^1]: Note\n\n    - a\n    - b";
+  const [from, to] = [offsetOf(text, ["a", 0]), offsetOf(text, ["b", 1])];
+  const edit = listSelectionTabEdit(text, from, to, false);
+  expect(edit === undefined ? undefined : applyEdit(text, edit)).toBe(
+    "[^1]: Note\n\n    - a\n      - b"
+  );
+  expect(await editorTab(text, false, ["a", 0], ["b", 1])).toBe(
+    "[^1]: Note\n\n    * a\n      * b\n"
+  );
+});
+
 // The newline key on the empty last item of a sublist lifts it as Shift+Tab does, and the editor's
 // Enter there lifts it as the editor's Shift+Tab does: into its parent's list, with that list's
 // bullet, or its delimiter and the next number. The caret ends after the item's new marker.

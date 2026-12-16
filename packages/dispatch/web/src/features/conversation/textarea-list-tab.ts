@@ -244,9 +244,9 @@ interface SinkTarget {
   otherHead: ListMarker | undefined;
   /** Whether an item has been put in `other` since it became the target. */
   filled: boolean;
-  /** In a numbered list, whether the next item put in `other` joins a list there: the list `other`
-   *  ends with, read as the first item goes in `other` (`filled`), and true once an item has
-   *  opened a list there. Undefined in a bullet list, and before any item is put. */
+  /** In a numbered list, whether the next item put in `other` joins a list there: the numbered
+   *  list `other` ends with, read as the first item goes in `other` (`filled`), and true once an
+   *  item has opened a list there. Undefined in a bullet list, and before any item is put. */
   joins: boolean | undefined;
   /** The marker of the item the next item put in `other` comes right after in its sublist
    *  (`sinkToken`): the last item of the list `other` ends with, for the first, then the last
@@ -261,9 +261,9 @@ interface SinkTarget {
 /** Tab on `item`, a selected item of `list` that stands `depth` blocks deep and whose marker
  *  `head` reads: it moves into the sublist of `target.other` at that item's content column
  *  (`contentIndent`), one past the marker of an empty item that only blanks follow, and joins the
- *  list `other` ends with, or the one an item put before it opened, as the Proof editor joins it
- *  there (`sinkToken`). Where no list stands there, a numbered item opens one at 1. An item that
- *  comes right after a paragraph is written as the Proof editor writes it there
+ *  list of its kind `other` ends with, or the one an item put before it opened, as the Proof editor
+ *  joins it there (`sinkToken`). Where no list of its kind stands there, a numbered item opens one
+ *  at 1. An item that comes right after a paragraph is written as the Proof editor writes it there
  *  (`itemOpening`). An item that already stands at that column goes in with no change of its
  *  indent: only the items before it that the key put in `other`, or the blank lines it takes out,
  *  kept it out of `other`. The first item put in an empty `other` that holds nothing, after blank
@@ -294,7 +294,7 @@ function sinkItem(
     target.filled = true;
     target.paragraphEnd = endingParagraph(other);
     target.last = sublistEnd(text, other, quotes);
-    if (list.ordered) target.joins = target.last !== undefined;
+    if (list.ordered) target.joins = target.last !== undefined && /^\d/.test(target.last);
   }
   const token = sinkToken(head.token, target.last);
   const opening = itemOpening(text, item, head, target.paragraphEnd, quotes);
@@ -431,6 +431,8 @@ function selectionTabEdit(
       if (node.type === "blockquote") {
         visit(node.children, undefined, quotes + 1, depth + 1);
       }
+      // A footnote's definition holds its blocks as a quote does, with no `>` of its own.
+      if (node.type === "footnoteDefinition") visit(node.children, undefined, quotes, depth + 1);
       if (node.type !== "list") continue;
       const lifted: number[] = [];
       // What a touched item joins on Tab (`sinkItem`): no item before the list's first stays.

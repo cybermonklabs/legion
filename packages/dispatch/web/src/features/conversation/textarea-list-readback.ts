@@ -39,14 +39,15 @@ export interface MovedBlock {
 
 /** A block as a reading reads it (`outline`). `at` is where it starts in its text: an item at its
  *  marker, a quote at its first `>`, any other block where CommonMark starts it, which can be in
- *  its line's indent; `end` is where it ends there. `holds` is whether it is an item or a quote,
- *  the blocks that hold others, and `kind` its node's type. `reading` is what it reads as wherever
- *  it stands: an item's kind, numbered or not, a quote's, and any other block's kind and words.
- *  `holder` is the item or quote it stands right in, undefined at the top level, and `list`, for
- *  an item, where the list it stands in starts, which tells two lists in one holder apart;
- *  undefined for any other block. `wordsAt` is a paragraph's first content position, past a task
- *  box and opening mark delimiters; undefined for any other block. `words` is a paragraph's or a
- *  heading's words with every blank taken out (`plainWords`); undefined for any other block. */
+ *  its line's indent; `end` is where it ends there. `holds` is whether it is an item, a quote or a
+ *  footnote's definition, the blocks that hold others, and `kind` its node's type. `reading` is
+ *  what it reads as wherever it stands: an item's kind, numbered or not, a quote's or a
+ *  definition's, and any other block's kind and words. `holder` is the block that holds others it
+ *  stands right in, undefined at the top level, and `list`, for an item, where the list it stands
+ *  in starts, which tells two lists in one holder apart; undefined for any other block. `wordsAt`
+ *  is a paragraph's first content position, past a task box and opening mark delimiters;
+ *  undefined for any other block. `words` is a paragraph's or a heading's words with every blank
+ *  taken out (`plainWords`); undefined for any other block. */
 export interface ReadBlock {
   readonly at: number;
   readonly end: number;
@@ -98,10 +99,10 @@ function plainWords(nodes: readonly Inline[]): string {
 }
 
 /** Each block of `text` as `blocks`, a reading of the whole of `text`, reads it, the box's
- *  (`boxBlocks`) where none is given, in document order, so an item or a quote comes before the
- *  blocks it holds: every block but a list, whose items stand right in the item or quote that
- *  holds the list. A split moves and drops blanks between words, so `words` has none. Undefined
- *  where a block has no place in the source. */
+ *  (`boxBlocks`) where none is given, in document order, so an item, a quote or a footnote's
+ *  definition comes before the blocks it holds: every block but a list, whose items stand right in
+ *  the block that holds the list. A split moves and drops blanks between words, so `words` has
+ *  none. Undefined where a block has no place in the source. */
 export function outline(
   text: string,
   blocks: readonly Block[] = boxBlocks(text)
@@ -124,7 +125,11 @@ export function outline(
       const start = node.position?.start.offset;
       const end = node.position?.end.offset;
       if (start === undefined || end === undefined) return false;
-      if (node.type === "listItem" || node.type === "blockquote") {
+      if (
+        node.type === "listItem" ||
+        node.type === "blockquote" ||
+        node.type === "footnoteDefinition"
+      ) {
         const reading = node.type === "listItem" ? `listItem ${numbered}` : node.type;
         const block = {
           at: start,
@@ -144,7 +149,7 @@ export function outline(
         if (node.type === "paragraph") {
           let words = start;
           const head =
-            node === nodes[0] && holder !== undefined && holder.kind !== "blockquote"
+            node === nodes[0] && holder?.kind === "listItem"
               ? markerAt(text, holder.at)
               : undefined;
           if (head !== undefined && start === head.at + head.token.length + head.padding.length) {
@@ -176,8 +181,8 @@ export function outline(
   return visit(blocks, undefined, false) ? read : undefined;
 }
 
-/** The blocks of `blocks`, a reading of `text`, by their identity there: an item or a quote by
- *  where it starts (`holders`), any other block by the line it starts on (`leaves`), as
+/** The blocks of `blocks`, a reading of `text`, by their identity there: a block that holds others
+ *  by where it starts (`holders`), any other block by the line it starts on (`leaves`), as
  *  CommonMark starts no two such blocks on one line, and the quotes among them (`quotes`). */
 export function identities(text: string, blocks: readonly ReadBlock[]) {
   const holders = new Map<number, ReadBlock>();

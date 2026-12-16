@@ -4,8 +4,8 @@ import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { moveTheBox } from "../doc/readers-place";
 import { diffRange } from "./block-spans";
-import { listNewlineEdit } from "./textarea-list-newline";
 import type { SourceEdit } from "./textarea-list-edits";
+import { listNewlineEdit } from "./textarea-list-newline";
 import { listSelectionTabEdit } from "./textarea-list-tab";
 import { listTypingEdit } from "./textarea-list-typing";
 

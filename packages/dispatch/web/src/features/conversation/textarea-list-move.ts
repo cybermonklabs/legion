@@ -381,12 +381,17 @@ export function sublistEnd(text: string, other: Item, quotes: number): string | 
 }
 
 /** The marker an item marked `token` takes where Tab puts it in a sublist, as the Proof editor
- *  writes it there. Right after an item marked `last`, it joins that item's list: it keeps `token`
- *  where that is a bullet of the same character or a number with the same delimiter, and takes the
- *  marker after `last`'s otherwise (`nextMarker`). With no item before it, it opens the list, a
- *  numbered one at 1, the one number whose list can interrupt a paragraph. */
+ *  writes it there. Right after an item marked `last` of its own kind, numbered or bullets, it
+ *  joins that item's list, as the editor joins a list of its kind whatever its bullet or
+ *  delimiter: it keeps `token` where that is a bullet of the same character or a number with the
+ *  same delimiter, and takes the marker after `last`'s otherwise (`nextMarker`). After an item of
+ *  the other kind, or none, it opens a list of its own, a numbered one at 1, the one number whose
+ *  list can interrupt a paragraph. */
 export function sinkToken(token: string, last: string | undefined): string {
-  if (last === undefined) return /^\d/.test(token) ? `1${token.at(-1)}` : token;
+  const numbered = /^\d/.test(token);
+  if (last === undefined || /^\d/.test(last) !== numbered) {
+    return numbered ? `1${token.at(-1)}` : token;
+  }
   return last.at(-1) === token.at(-1) ? token : (nextMarker(last) ?? last);
 }
 
