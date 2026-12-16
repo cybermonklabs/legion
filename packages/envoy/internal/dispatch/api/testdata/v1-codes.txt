@@ -316,6 +316,7 @@ DELETE_CONTENDED 409 # #3512, the author of a comment or an issue message can co
 DEPLOY_COMMIT_UNKNOWN 400 # #5416, a deploy names a commit its repository holds
 DEPLOY_INPUT 400 # #5416, record a program's deployed build
 DEPLOY_NOT_NEWEST 409 # #5416, a deploy older than the program's current one is refused
+DOCUMENT_DELETED_SINCE_READ 409 # a write of a document's content made at a count of deletes other than the document's writes nothing
 DOCUMENT_RETIRED 409 # #4173, a retired document takes no new text
 EARLIER_PAGE_REFUSED 409 # a page of a build before the document-delete capability writes no text to a document deleted since
 FILES_UNREADABLE 503 # #4184, a CI run's token writes its project's results and nothing else
@@ -385,7 +386,8 @@ STEP_OTHER_ISSUE 409 # #4400, record each phase of an issue as a step
 STEP_WRITER 403 # #4400, record each phase of an issue as a step
 SUPERTAG_NOT_HELD 409 # #4193, a node of a type the store holds no supertag row of
 TEST_MODEL_REFUSED 400 # a request names a test model only on a server with its test hooks
-TRANSACTION_TIMEOUT 503 # a document's delete or restore whose transaction runs past the bound of one server transaction writes nothing
+TRANSACTION_OUTCOME_UNKNOWN 503 # a document's delete or restore whose bound ends during its commit may stand, and a read shows whether it does
+TRANSACTION_TIMEOUT 503 # a document's delete or restore whose transaction is stopped at the bound of one server transaction before its commit writes nothing
 VERSION_NOT_FOUND 404 # #4179, refuse an approval request that breaks the form of The Spec
 VISIBILITY_NOT_ADMITTED 400 # #4193, author-only visibility on a kind that does not admit it
 VISIBILITY_WIDER_THAN_PARENT 400 # #4193, a wider-visibility node under or on an author-only parent

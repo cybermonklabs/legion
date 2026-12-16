@@ -781,6 +781,12 @@ const DispatchWebCapabilitiesHeader = "Dispatch-Web-Capabilities"
 const WebCapabilitiesParam = "web_capabilities"
 const WebCapabilityDocumentDelete = "document-delete"
 
+// ArtifactRemovedMarkedField is the member of an artifact.removed event's payload that is true
+// when the delete marked a written document deleted and kept its rows; the removal of an untouched
+// document, which keeps no row, writes none. Generated from ARTIFACT_REMOVED_MARKED_FIELD in
+// packages/contracts so the event's writer and its readers name it once.
+const ArtifactRemovedMarkedField = "marked"
+
 // DispatchTimingHeader opts a dashboard request in to browser timing. DispatchTimingIDHeader
 // returns the fresh ID the request's access-log line names as request_id.
 const DispatchTimingHeader = "Dispatch-Timing"

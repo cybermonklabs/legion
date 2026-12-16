@@ -50,6 +50,12 @@ var (
 	// so its text can predate it. Nothing is written, and the page keeps what it sent. The page
 	// reads EarlierPageRefusedMessage.
 	ErrEarlierPageRefused = errors.New("an earlier page's text was refused: the document has been deleted since")
+	// ErrDocumentDeletedSinceRead refuses a write of caller content made at a count of deletes
+	// other than the document's, from any caller but an earlier page (ErrEarlierPageRefused): the
+	// document has been deleted since the caller read the text it wrote against, and maybe
+	// restored, so the write can carry what the delete took away. Nothing is written, and the
+	// caller keeps what it sent. The caller reads DocumentDeletedSinceReadMessage.
+	ErrDocumentDeletedSinceRead = errors.New("the write was refused: the document has been deleted since its text was read")
 	// errRoomReloading refuses a transaction the writer slot of a room a close has reserved
 	// because its stored history was replaced under it (reserveRoomCloseLocked, openLiveWrite):
 	// the caller's retry meets the reloaded room.
@@ -60,6 +66,10 @@ var (
 // write of text, or its document socket, is refused for a document deleted since
 // (ErrEarlierPageRefused).
 const EarlierPageRefusedMessage = "This page was built before a document could be deleted and restored, and this document has been deleted since: nothing was written. Reload the page; what you typed stays in this browser."
+
+// DocumentDeletedSinceReadMessage is what a caller reads, beside DOCUMENT_DELETED_SINCE_READ, when
+// its write is refused for a document deleted since it read the text (ErrDocumentDeletedSinceRead).
+const DocumentDeletedSinceReadMessage = "This document has been deleted since the text this change was made on was read, and may have been restored: nothing was written. Read the document again and make the change on what it holds now."
 
 const maxSettleFailures = 3
 
