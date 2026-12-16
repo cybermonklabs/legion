@@ -130,7 +130,7 @@ func migrationStatementsDigest(text string) string {
 }
 
 // An old release's store holds no migration added after the release, so the upgrade gives the
-// record seeded on it what a deployment's upgrade gives an old row. LEGION-208 stands as the
+// record seeded on it what a deployment's upgrade gives an old row. The seeded issue stands as the
 // release before the task attestations left it at its owner's acceptance: the default plan's one
 // task running at step 5, acceptance:owner, with the row of run_retros that release's start of the
 // run wrote. A migration the test plants after every embedded one, as a later commit would add it,
