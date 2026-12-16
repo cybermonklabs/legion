@@ -92,6 +92,10 @@ type connWatch struct {
 	// watch wakes on before the watch reads the connection again (lost, bound), for the same
 	// reason. Only the one goroutine that waits on the watch reads or replaces it.
 	changed <-chan struct{}
+	// epoch is the connection's loss epoch a generic watched call took before it started
+	// (captureOf), for a watch that read the connection down (watchedBy): closed once nats.go has
+	// given up a socket of the connection since. nil for every other watch, and never closed.
+	epoch <-chan struct{}
 }
 
 // watchConnection reads the client's connection for a request about to go out on it, and that
@@ -196,9 +200,9 @@ func (w *connWatch) lostAtEvent(done <-chan struct{}) bool {
 // subscription's NextMsgWithContext, a JetStream request handed a context (RequestOnConnection) -
 // waits on it to end at the loss rather than at ctx's deadline, and so does a wait that must read
 // no state of nats.go's itself (boundedBeside, the wait of BoundedOn and BoundedOnConnection),
-// since the loss is read here: at the end of the life, or at a connection event that found the
-// request lost (lostAtEvent). After each event it wakes on it takes the next channel before it
-// reads the connection, as lost does, so an event between the two is seen.
+// since the loss is read here: at the end of the life or of the epoch, or at a connection event
+// that found the request lost (lostAtEvent). After each event it wakes on it takes the next channel
+// before it reads the connection, as lost does, so an event between the two is seen.
 func (w connWatch) bound(ctx context.Context) (context.Context, context.CancelFunc) {
 	bounded, cancel := context.WithCancelCause(ctx)
 	go func() {
@@ -207,6 +211,10 @@ func (w connWatch) bound(ctx context.Context) (context.Context, context.CancelFu
 			case <-bounded.Done():
 				return
 			case <-w.life:
+				w.client.lifeEndGateForTest()
+				cancel(ErrRequestLostWithConnection)
+				return
+			case <-w.epoch:
 				w.client.lifeEndGateForTest()
 				cancel(ErrRequestLostWithConnection)
 				return

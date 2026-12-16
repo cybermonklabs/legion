@@ -20,10 +20,21 @@ var errSevered = errors.New("bus: the connection was severed")
 // weak reference to the socket of each net.Conn it hands nats.go, so that sever can end the
 // connection without nats.go's connection lock (Client.Sever). It keeps every socket it handed out
 // that something still holds, not only the last: nats.go dials from its reconnect goroutine, and
-// natscred's probe dials through this same dialer, since it copies the connection's CustomDialer.
+// natscred's probe dials through this dialer's probe view (ForProbe), whose sockets it keeps too.
 // The references are weak because nats.go does not close every socket it drops: a reconnect whose
 // handshake fails leaves its socket to the garbage collector, whose finalizer closes it, and a
 // strong reference here would keep that socket, and its descriptor, for the life of the process.
+//
+// It is also the loss epoch of the connection, which a generic watched call reads (captureOf,
+// watchedBy): a channel that the next close nats.go makes of a socket of the connection closes,
+// and which that close replaces with a fresh one (severableConn.notify). nats.go v1.55.0 closes a
+// connection's socket when it gives that socket up: at a drop of an established connection
+// (processOpErr), in the same hold of its connection lock as its RECONNECTING report; at a
+// ForceReconnect; at a write that broke part way (natsWriter.flush); and at a close. A reconnect
+// attempt whose handshake fails closes no socket and reports RECONNECTING again (doReconnect,
+// nats.go:3581-3588); the garbage collector's later close of that socket is no close of the
+// wrapper here. So the epoch a call loaded before it started is closed once nats.go has given up a
+// socket of the connection since the load, and a failed reconnect attempt does not close it.
 type severableDialer struct {
 	dial func(ctx context.Context, network, address string) (net.Conn, error)
 	// severing is the context of every dial, and sever cancels it, so a dial in progress -- one a
@@ -41,11 +52,33 @@ type severableDialer struct {
 	marks     uint64
 	unwritten int
 	marking   bool
+
+	// epoch is the channel the next counted close of a socket of the connection closes
+	// (severableConn.notify). epochMu is held only across a close's swap of it; a call loads it
+	// without the lock (captureOf).
+	epoch   atomic.Pointer[chan struct{}]
+	epochMu sync.Mutex
 }
 
 func newSeverableDialer(dial func(ctx context.Context, network, address string) (net.Conn, error)) *severableDialer {
 	severing, cancel := context.WithCancel(context.Background())
-	return &severableDialer{dial: dial, severing: severing, cancel: cancel}
+	d := &severableDialer{dial: dial, severing: severing, cancel: cancel}
+	epoch := make(chan struct{})
+	d.epoch.Store(&epoch)
+	return d
+}
+
+// captureOf is conn's loss epoch for a call about to start on it: the channel that the next
+// counted close of a socket of conn closes (severableDialer). It is one atomic load and takes no
+// lock of nats.go's or the client's, so the caller takes it on its own goroutine before the call.
+// A connection the bus did not dial has none, and answers nil. CustomDialer is set before the
+// connection is made and never written after (noteSeverable reads it the same way).
+func captureOf(conn *nats.Conn) <-chan struct{} {
+	dialer, ok := conn.Opts.CustomDialer.(*severableDialer)
+	if !ok {
+		return nil
+	}
+	return *dialer.epoch.Load()
 }
 
 // socketSlot is the context key under which a dial records the TCP socket it made, for a dialer
@@ -53,8 +86,31 @@ func newSeverableDialer(dial func(ctx context.Context, network, address string) 
 type socketSlot struct{}
 
 // Dial dials address and keeps the socket of the net.Conn it returns, unless the connection has
-// been severed, which it answers errSevered. It drops the references whose sockets are gone.
+// been severed, which it answers errSevered. It drops the references whose sockets are gone. The
+// socket's closes move the dialer's epoch (severableConn.notify).
 func (d *severableDialer) Dial(network, address string) (net.Conn, error) {
+	return d.dialKept(network, address, true)
+}
+
+// ForProbe is the dialer natscred's credential probe dials through: it dials as Dial does, and
+// Sever resets its sockets too, but their closes move no epoch, so the probe's own connection,
+// which it opens and closes beside the client's, ends no call of the client's (captureOf).
+func (d *severableDialer) ForProbe() nats.CustomDialer {
+	return probeDialer{dialer: d}
+}
+
+// probeDialer is severableDialer.ForProbe's dialer.
+type probeDialer struct {
+	dialer *severableDialer
+}
+
+func (p probeDialer) Dial(network, address string) (net.Conn, error) {
+	return p.dialer.dialKept(network, address, false)
+}
+
+// dialKept is Dial, with counted saying whether the closes of the socket it hands out move the
+// dialer's epoch.
+func (d *severableDialer) dialKept(network, address string, counted bool) (net.Conn, error) {
 	var socket net.Conn
 	conn, err := d.dial(context.WithValue(d.severing, socketSlot{}, &socket), network, address)
 	if err != nil {
@@ -64,6 +120,9 @@ func (d *severableDialer) Dial(network, address string) (net.Conn, error) {
 		socket = conn
 	}
 	kept := &severableConn{Conn: conn, socket: socket}
+	if counted {
+		kept.counted = d
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	kept.marked = d.marking
@@ -168,6 +227,11 @@ func (d *severableDialer) marked() bool {
 type severableConn struct {
 	net.Conn
 	socket net.Conn
+	// counted is the dialer whose epoch this socket's closes move (notify), nil for a socket of
+	// the credential probe (ForProbe). installed is the epoch the socket's last counted close
+	// installed, nil until its first; it is read and written under counted.epochMu alone.
+	counted   *severableDialer
+	installed *chan struct{}
 
 	mu          sync.Mutex
 	writeFailed bool
@@ -208,7 +272,10 @@ func (c *severableConn) setMarked(marked bool) {
 	c.marked = marked
 }
 
+// Close moves its dialer's epoch (notify), then closes the socket: a reset when its write failed
+// or while it is marked, a normal close otherwise.
 func (c *severableConn) Close() error {
+	c.notify()
 	c.mu.Lock()
 	resetting := c.writeFailed || c.marked
 	c.mu.Unlock()
@@ -216,6 +283,33 @@ func (c *severableConn) Close() error {
 		reset(c.socket)
 	}
 	return c.Conn.Close()
+}
+
+// notify moves the dialer's epoch at a close of this socket: it closes the epoch calls loaded
+// (captureOf) and installs a fresh one, which the socket records. It moves the epoch at the
+// socket's first close, and at a later close only while the epoch the socket's previous close
+// installed is still the current one. nats.go closes one socket twice when a write of it breaks
+// part way: it closes the socket and keeps it as its connection's socket, reporting nothing
+// (natsWriter.flush, nats.go:2392-2394), so it takes later sends into a buffer nothing will write,
+// and then closes it again as its read loop gives the connection up (processOpErr). A call that
+// loaded the epoch the first close installed is lost at the second. A later close of a socket
+// after another socket's close has moved the epoch moves nothing: the calls that loaded the epoch
+// since are not this socket's.
+func (c *severableConn) notify() {
+	d := c.counted
+	if d == nil {
+		return
+	}
+	d.epochMu.Lock()
+	defer d.epochMu.Unlock()
+	current := d.epoch.Load()
+	if c.installed != nil && current != c.installed {
+		return
+	}
+	fresh := make(chan struct{})
+	d.epoch.Store(&fresh)
+	c.installed = &fresh
+	close(*current)
 }
 
 // socketReadFails and socketWriteShort are test seams of every socket the bus dials, nil outside
