@@ -235,14 +235,19 @@ const legacyReviewerRunsMigration = 20261210084214
 // stands above the step runs.
 const signOffTimeMigration = 20261215135105
 
+// noRoundCountMigration is the version of the migration that drops the round counts of phases and
+// plan_tasks (20261216115619_no_round_count.up.sql), columns the step runs copy, which stands above
+// the sign-off moment.
+const noRoundCountMigration = 20261216115619
+
 // rollBackStepRecords runs the way back the roll forward's migration carries in its header
-// (migrations.WayBack), as an operator runs it with the daemon stopped. The sign-off moment's,
-// the legacy reviewer runs' and the step runs' ways back run first, newest first, folding
+// (migrations.WayBack), as an operator runs it with the daemon stopped. The round counts', the
+// sign-off moment's, the legacy reviewer runs' and the step runs' ways back run first, newest first, folding
 // step_starts to its latest run of each place in the shape the earlier release reads
 // (docs/rollbacks/20261207052831_step_runs.md).
 func rollBackStepRecords(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	for _, version := range []int{signOffTimeMigration, legacyReviewerRunsMigration, stepRunsMigration, migrations.StepRecordsRollForward} {
+	for _, version := range []int{noRoundCountMigration, signOffTimeMigration, legacyReviewerRunsMigration, stepRunsMigration, migrations.StepRecordsRollForward} {
 		block, err := migrations.WayBack(version)
 		if err != nil {
 			t.Fatalf("read the way back of migration %d: %v", version, err)
@@ -252,9 +257,9 @@ func rollBackStepRecords(t *testing.T, pool *pgxpool.Pool) {
 }
 
 // rollForwardStepRecords is the newer image's boot over the store the earlier release left: its
-// Migrate, which applies the four migrations the ways back re-armed, the roll forward, the step
-// runs, the legacy reviewer runs and the sign-off moment, in that order, and those alone, and the
-// boot that follows it (rebooted).
+// Migrate, which applies the five migrations the ways back re-armed, the roll forward, the step
+// runs, the legacy reviewer runs, the sign-off moment and the round counts' drop, in that order,
+// and those alone, and the boot that follows it (rebooted).
 func rollForwardStepRecords(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	st, err := store.Open(t.Context(), pool.Config().ConnString())
@@ -262,8 +267,8 @@ func rollForwardStepRecords(t *testing.T, pool *pgxpool.Pool) {
 		t.Fatalf("open the store: %v", err)
 	}
 	defer st.Close()
-	if applied, err := st.Migrate(t.Context()); err != nil || applied != 4 {
-		t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the four the ways back re-armed", applied, err)
+	if applied, err := st.Migrate(t.Context()); err != nil || applied != 5 {
+		t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the five the ways back re-armed", applied, err)
 	}
 	rebooted(t, pool)
 }
