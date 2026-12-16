@@ -488,13 +488,14 @@ func TestEachInsertPassesTheSearchCount(t *testing.T) {
 const parallelIndexSettings = "set local debug_parallel_query = on; set local enable_seqscan = off; " +
 	"set local enable_bitmapscan = off; set local enable_indexonlyscan = off"
 
-// workerPool is held by each test whose statements PostgreSQL runs with parallel workers, from its
-// first statement to its end: those tests take turns. Every client of the server draws its workers
-// from one pool of max_worker_processes, 8 on the test servers, less the slot the logical
-// replication launcher holds: 7. The six tests and subtests that hold it plan 1, 2, 2, 2, 1 and 1
-// workers for their statements, 9 when all of them run at once, and PostgreSQL launches no worker
-// for a statement that asks while no background worker slot is free, so that test's assertion of a
-// launched worker would fail though nothing it tests is wrong. One at a time, they ask for at most 2.
+// workerPool is held by each test whose statements PostgreSQL runs with parallel workers, from
+// before its first transaction to its end: those tests take turns. Every client of the server
+// draws its workers from one pool of max_worker_processes, 8 on the test servers, less the slot
+// the logical replication launcher holds: 7. The six tests and subtests that hold it plan 1, 2, 2,
+// 2, 1 and 1 workers for their statements, 9 when all of them run at once, and PostgreSQL launches
+// no worker for a statement that asks while no background worker slot is free, so that test's
+// assertion of a launched worker would fail though nothing it tests is wrong. One at a time, they
+// ask for at most 2.
 var workerPool sync.Mutex
 
 // holdTheWorkerPool holds workerPool until t ends.

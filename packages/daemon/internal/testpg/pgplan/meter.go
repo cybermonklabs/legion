@@ -39,7 +39,7 @@
 // autovacuum, but VACUUM and ANALYZE move none of the counters the Meter reads
 // (TestVacuumAndAnalyzeMoveNoCounterTheMeterReads). The lock also keeps maintenance off the
 // relation during the samples (otherBackends). Only the measured statement plans under the
-// transaction's planner settings: every other statement the Meter sends, its counters and its
+// transaction's planner settings: every statement measureOn sends, its counters and its
 // read of the relation's indexes among them, runs with max_parallel_workers_per_gather = 0, so a
 // test's parallel settings take workers from the server's pool for the measured statement alone.
 //
