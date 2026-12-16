@@ -57,11 +57,14 @@ const (
 	// wait for a fact, so it keeps a bound where the shared wait's give-up would let the read pass
 	// that ack wait. A read that has every message it waits for ends before the window does.
 	forcedWindow = SessionConsumerAckWait - forcedAckMargin
-	// forcedLed bounds a read's wait for its first pull to start, which waits for the consumer to
-	// be ready for a pull (awaitPullReady), before the window begins (delivered). It is no part of
-	// the ack wait above: a consumer nothing has pulled holds no message pending, and
-	// TestForcedOrderARegistrationAnsweredBeforeItsConsumerIsLedIsReadOnceItIs keeps its consumer
-	// unled for a whole window and a second, so this wait must outlast that.
+	// forcedStoredSecond is how early a pending timestamp the file store wrote back can be: it
+	// stores each in whole seconds, rounded down, so a message can come again a second before its
+	// ack wait has passed on the moment the server stamped (deliveredAfter).
+	forcedStoredSecond = time.Second
+	// forcedLed bounds the wait a pull of forcedPull's makes for its consumer to be ready
+	// (awaitPullReady) where its caller gives a context with no deadline, which is a context of a
+	// row under -timeout 0. A read makes its own context and waits to the shared wait's give-up
+	// (deliveredAfter).
 	forcedLed = 60 * time.Second
 )
 
@@ -242,25 +245,55 @@ func (r *forcedRig) publish(t *testing.T, subject string, n int) []uint64 {
 
 // delivered reads what a pull of the consumer delivers, acking each, until it has every one of
 // until or forcedWindow passes from the read's start, and answers the stream sequences, sorted and
-// once each. pull starts a pull. A pull that ends early because a connection event lost its request
-// (ErrSessionPullReconnected: a connection the restart replaced), because its next request was sent
-// while the connection reconnected (ErrReconnecting), or because no server answered that request
-// (ErrSessionConsumerNotFound: after a 409 leadership change the pull asks again at once, which can
-// reach the client's server before the new leader's pull subscription does) is started again, once
-// the consumer can be pulled on its connection again (forcedPull); a consumer that is really gone
-// starts no pull, and the comparison of what arrived reports its loss. A pull that ends any other
-// way fails t with its error, so that loss is reported where it happened. The window begins once
-// the first pull has started, and that start waits to the shared wait's give-up
-// (testwait.Context): a row proves that its window begins at the first pull, not that the consumer
-// is led within a span, and the holds these rows force can keep a loaded runner minutes.
+// once each. It is deliveredAfter for a row that leaves no message pending before its read, which
+// passes no moment to measure the ack wait from.
 func delivered(t *testing.T, until []uint64, pull func(context.Context) (*SessionPull, error)) []uint64 {
+	t.Helper()
+	return deliveredAfter(t, time.Time{}, until, pull)
+}
+
+// deliveredAfter is delivered for a row whose setup left messages pending on a consumer, pending
+// since a delivery at or after pending (heldSession.pulledAt). pull starts a pull. A pull that
+// ends early because a connection event lost its request (ErrSessionPullReconnected: a connection
+// the restart replaced), because its next request was sent while the connection reconnected
+// (ErrReconnecting), or because no server answered that request (ErrSessionConsumerNotFound:
+// after a 409 leadership change the pull asks again at once, which can reach the client's server
+// before the new leader's pull subscription does) is started again, once the consumer can be
+// pulled on its connection again (forcedPull); a consumer that is really gone starts no pull, and
+// the comparison of what arrived reports its loss. A pull that ends any other way fails t with
+// its error, so that loss is reported where it happened.
+//
+// The window begins once the first pull has started, and that start waits to the shared wait's
+// give-up (testwait.Context): a row proves that its window begins at the first pull, not that the
+// consumer is led within a span, and the holds these rows force can keep a loaded runner minutes.
+//
+// The read must still end before the server delivers a pending message again, or it takes the
+// message the loss took and the row passes on the defect it exists to fail. Under that defect the
+// replacement consumer loads the predecessor's pending list with the predecessor's timestamps
+// (nats-server v2.15.1 consumer.go:3441-3462), and checkPending (:6116) sends such a message
+// again once its ack wait has passed on that timestamp, whether or not anything pulled the
+// replacement. Every one of those timestamps is at or after pending, since the server stamps a
+// delivery only once the pull request has reached it, and a timestamp the file store wrote back
+// is at most forcedStoredSecond early, the second it rounds down to. So the read ends by
+// pending plus SessionConsumerAckWait less forcedStoredSecond, and a read that cannot have its
+// whole window before then judges nothing: the row fails as unknown, naming the setup, rather
+// than reading a redelivery as the delivery.
+func deliveredAfter(t *testing.T, pending time.Time, until []uint64, pull func(context.Context) (*SessionPull, error)) []uint64 {
 	t.Helper()
 	p, err := pull(testwait.Context(t))
 	if err != nil {
 		t.Logf("the first pull did not start before the shared wait's give-up: %v", err)
 		p = nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), forcedWindow)
+	window := forcedWindow
+	if !pending.IsZero() {
+		left := time.Until(pending.Add(SessionConsumerAckWait - forcedStoredSecond))
+		if left < window {
+			t.Fatalf("UNKNOWN: %s (nats-server %s): the setup outlasted the ack wait: %s of the consumers' %s is left since the predecessor's delivery, less than the %s window this read needs, so a message the server sends again would read as one this consumer delivered and the row can judge nothing",
+				t.Name(), natsserver.VERSION, left.Round(time.Millisecond), SessionConsumerAckWait, forcedWindow)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), window)
 	defer cancel()
 	var seqs []uint64
 	complete := func() bool {
@@ -563,6 +596,9 @@ type heldSession struct {
 	start     SessionConsumerStart
 	name      string
 	held      forcedorder.Held
+	// pulledAt is read right before the pull that takes the session's messages, so it is at or
+	// before every pending timestamp the server then stamps (deliveredAfter).
+	pulledAt time.Time
 }
 
 // heldSession makes id's consumer through the build under test, has it deliver every one of its
@@ -587,6 +623,7 @@ func (r *forcedRig) heldSession(t *testing.T, id string) *heldSession {
 		t.Fatalf("register %s: %v", id, err)
 	}
 	s.start, s.name = start, forcedName(start, id)
+	s.pulledAt = time.Now()
 	pull, err := forcedPull(t, ctx, r.consumers, start, id)
 	if err != nil {
 		t.Fatalf("pull %s: %v", s.name, err)
@@ -682,7 +719,7 @@ func TestForcedOrderARelayRestartInTheCreateErrorOrderDeliversEveryRequestedMess
 		restarted := r.restartUnder(t, testnats.WritePreRename, s)
 		r.restart(t)
 		want := s.seqs[forcedAcked+1:]
-		got := delivered(t, want, func(ctx context.Context) (*SessionPull, error) {
+		got := deliveredAfter(t, s.pulledAt, want, func(ctx context.Context) (*SessionPull, error) {
 			return forcedPull(t, ctx, r.consumers, restarted, s.id)
 		})
 		requireDelivered(t, got, want, "the restarted consumer")
@@ -716,7 +753,7 @@ func TestForcedOrderARelayRestartUnderAHeldWriteDeliversEveryRequestedMessage(t 
 		r.ReleaseAndLand(t, s.held)
 		r.restart(t)
 		want := s.seqs[forcedAcked+1:]
-		got := delivered(t, want, func(ctx context.Context) (*SessionPull, error) {
+		got := deliveredAfter(t, s.pulledAt, want, func(ctx context.Context) (*SessionPull, error) {
 			return forcedPull(t, ctx, r.consumers, restarted, s.id)
 		})
 		requireDelivered(t, got, want, "the restarted consumer")
@@ -737,7 +774,7 @@ func TestForcedOrderARelayRestartWhoseReplacementLoadsAfterTheHeldWriteDeliversE
 		restarted := r.restartUnder(t, testnats.StoreCreate, s)
 		r.restart(t)
 		want := s.seqs[forcedAcked+1:]
-		got := delivered(t, want, func(ctx context.Context) (*SessionPull, error) {
+		got := deliveredAfter(t, s.pulledAt, want, func(ctx context.Context) (*SessionPull, error) {
 			return forcedPull(t, ctx, r.consumers, restarted, s.id)
 		})
 		requireDelivered(t, got, want, "the restarted consumer")
@@ -778,7 +815,7 @@ func TestForcedOrderARegistrationAfterADeleteUnderAHeldWriteDeliversEveryRequest
 		r.ReleaseAndLand(t, s.held)
 		r.restart(t)
 		want := s.seqs[forcedAcked+1:]
-		got := delivered(t, want, func(ctx context.Context) (*SessionPull, error) { return forcedPull(t, ctx, r.consumers, again, s.id) })
+		got := deliveredAfter(t, s.pulledAt, want, func(ctx context.Context) (*SessionPull, error) { return forcedPull(t, ctx, r.consumers, again, s.id) })
 		requireDelivered(t, got, want, "the consumer registered after the delete")
 	})
 }
@@ -814,7 +851,7 @@ func TestForcedOrderARegistrationAfterAnOutsideRemovalUnderAHeldWriteDeliversEve
 				want = append(want, seq)
 			}
 		}
-		got := delivered(t, want, func(ctx context.Context) (*SessionPull, error) { return forcedPull(t, ctx, r.consumers, again, s.id) })
+		got := deliveredAfter(t, s.pulledAt, want, func(ctx context.Context) (*SessionPull, error) { return forcedPull(t, ctx, r.consumers, again, s.id) })
 		requireDelivered(t, got, want, "the consumer registered after the removal")
 	})
 }
@@ -906,7 +943,7 @@ func TestForcedOrderAReplacementOfAReplacementUnderAHeldWriteDeliversEveryReques
 		r.ReleaseAndLand(t, s.held)
 		r.restart(t)
 		want := s.seqs[forcedAcked+1:]
-		got := delivered(t, want, func(ctx context.Context) (*SessionPull, error) { return forcedPull(t, ctx, r.consumers, c, s.id) })
+		got := deliveredAfter(t, s.pulledAt, want, func(ctx context.Context) (*SessionPull, error) { return forcedPull(t, ctx, r.consumers, c, s.id) })
 		requireDelivered(t, got, want, "the third consumer")
 	})
 }
