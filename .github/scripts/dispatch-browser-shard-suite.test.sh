@@ -118,7 +118,7 @@ case "$1" in
           fi
           ;;
         'fs.mkdir '*)
-          if [ "$MODE" = signal-preparation ] || [ "$MODE" = preparation-timeout ]; then
+          if [ "$MODE" = signal-preparation ] || [ "$MODE" = signal-group ] || [ "$MODE" = preparation-timeout ]; then
             echo "$$" > "$CONTROL/preparation.pid"
             "$REAL_TIMEOUT" 300 sleep 300 & nested=$!
             echo "$nested" > "$CONTROL/nested.pid"
@@ -218,23 +218,40 @@ case "$MODE" in
   suite-failure | failed-growth | sampler-stubborn-failure | store-delayed-failure | store-stubborn-failure) exit 42 ;;
 esac
 STANDIN
-  # The target's own `wait`, `sleep` and `source`, through BASH_ENV, in the shell that runs the
-  # target's body: the wrapper's pid itself, which every script the wrapper execs runs as, or the
-  # body process the target's top level starts (DISPATCH_BROWSER_SHARD_BODY, its parent the
-  # wrapper). Its `&` jobs inherit them, and inside them `$$` is that shell. As the body starts its
-  # readiness wait (`wait -n -p ready_ended`), `wait` records the bound's pid, before a fast
-  # readiness can have the bound stopped, and marks that the body waits; the builtin then waits as
-  # it would. The bound, `sleep 180` as a `&` job, ends at the test's word in preparation-timeout
-  # rather than after 180 real seconds; the target's owned processes stay real. In signal-startup,
-  # the command substitution that records the store's start (`proc_start`) prints its answer, closes
-  # its output and holds until the test has sent its signal, so the body waits for that process in
-  # bash's own wait, where bash 5.2 drops a SIGINT sent to the shell alone; it marks the hold once
-  # the body sleeps on it (state S in /proc/PID/stat, after the comm `(bash)`).
+  # The target's own `wait`, `sleep`, `kill`, `mv`, `source`, `trap` and `exit`, through BASH_ENV,
+  # in the target's shells: the wrapper's pid itself, which every script the wrapper execs runs as
+  # and which is the target's top level, and the body process that top level starts
+  # (DISPATCH_BROWSER_SHARD_BODY, its parent the wrapper), whose pid it records. Their `&` jobs
+  # inherit them, and inside them `$$` is that shell.
+  # - As the body starts its readiness wait (`wait -n -p ready_ended`), `wait` records the bound's
+  #   pid, before a fast readiness can have the bound stopped, and marks that the body waits.
+  # - The bound, `sleep 180` as a `&` job, ends at the test's word in preparation-timeout rather
+  #   than after 180 real seconds; the target's owned processes stay real.
+  # - The top level's `kill -TERM` of its body marks that it has forwarded a signal.
+  # - signal-startup: the `mv` that publishes the store's pid holds the body in a command
+  #   substitution whose output is closed, where bash 5.2 drops a SIGINT sent to the shell alone. It
+  #   marks the hold once the body sleeps on it (state S in /proc/PID/stat, after the comm
+  #   `(bash)`), and lets go once the signal has reached the body: once the top level has forwarded
+  #   it, or, in a target with no top level, once the test has sent it.
+  # - signal-early: the body waits, before its traps, until a signal ends it, and the top level's
+  #   `kill` then reads a line (`eval :`) once the body is gone, as which bash forgets a job a signal
+  #   ended (parse.y, notify_and_cleanup).
+  # - signal-group, signal-finish: finish's `trap - EXIT`, before it ignores the stop signals, marks
+  #   that the cleanup has begun and waits until the test has sent the body a TERM.
+  # - signal-exit: the body's last `exit` expands a command substitution that sends the body TERM,
+  #   so the TERM is pending as the EXIT trap starts and no command ends between them.
+  # - signal-bound-gap: once the store and the sampler have started, a DEBUG trap sends the body
+  #   TERM as it reaches `ready_bound=$!`, between the bound's `&` and its pid's variable
+  #   (execute_cmd.c runs DEBUG before the command).
+  # - comsub-audit: a DEBUG trap logs each command of the body's own shell that holds a command
+  #   substitution while its signal traps are set, which is where bash runs a pending trap inside
+  #   that substitution's parse (eval.c, parse_command), as `start_of`'s note in the script says.
   cat > "$dir/wrapper-sleep.sh" <<'STANDIN'
-seam_wrapper=
+seam_wrapper= seam_body=
 [ ! -f "$CONTROL/wrapper.pid" ] || read -r seam_wrapper < "$CONTROL/wrapper.pid"
-if [ -n "$seam_wrapper" ] && { [ "$BASHPID" = "$seam_wrapper" ] ||
-  { [ -n "${DISPATCH_BROWSER_SHARD_BODY-}" ] && [ "$PPID" = "$seam_wrapper" ]; }; }; then
+[ -z "${DISPATCH_BROWSER_SHARD_BODY-}" ] || [ "$PPID" != "$seam_wrapper" ] || seam_body=1
+if [ -n "$seam_wrapper" ] && { [ "$BASHPID" = "$seam_wrapper" ] || [ -n "$seam_body" ]; }; then
+  [ -z "$seam_body" ] || echo "$BASHPID" > "$CONTROL/body.pid"
   wait() {
     if [ "${1-}" = -n ] && [ "${2-}" = -p ] && [ "${3-}" = ready_ended ]; then
       printf '%s\n' "$ready_bound" > "$CONTROL/bound.pid"
@@ -253,32 +270,82 @@ if [ -n "$seam_wrapper" ] && { [ "$BASHPID" = "$seam_wrapper" ] ||
     fi
     command sleep "$@"
   }
-  # The top level's `kill -TERM` of its body marks, once sent, that the signal has been forwarded.
   kill() {
     builtin kill "$@" || return
-    [ "$BASHPID" != "$seam_wrapper" ] || [ "${1-}" != -TERM ] || : > "$CONTROL/signal.forwarded"
+    [ "$BASHPID" = "$seam_wrapper" ] && [ "${1-}" = -TERM ] || return 0
+    : > "$CONTROL/signal.forwarded"
+    if [ "$MODE" = signal-early ]; then
+      until [ ! -e "/proc/$2" ]; do command sleep 0.01; done
+      eval :
+    fi
   }
-  source() {
-    builtin source "$@" || return
-    [ "$MODE:${1##*/}" = signal-startup:process-tree.sh ] || return 0
-    eval "$(declare -f proc_start | sed '1s/^proc_start /proc_start_real /')"
-    proc_start() {
-      proc_start_real "$@"
-      [ "$1" = "${store-}" ] && [ ! -e "$CONTROL/startup.held" ] || return 0
-      local body= state= release=signal.sent
+  mv() {
+    command mv "$@" || return
+    [ "$MODE" = signal-startup ] && [ ! -e "$CONTROL/startup.held" ] || return 0
+    local release=signal.forwarded state=
+    [ "$BASHPID" != "$seam_wrapper" ] || release=signal.sent
+    : "$(
       exec >&-
-      read -r _ _ _ body _ < "/proc/$BASHPID/stat"
       until [ "$state" = S ]; do
         command sleep 0.01
-        read -r _ _ state _ < "/proc/$body/stat" || break
+        read -r _ _ state _ < "/proc/$$/stat" || break
       done
       : > "$CONTROL/startup.held"
-      # Under a top level that forwards signals, hold until it has sent the body TERM; a target
-      # with no such top level is the shell the test signals itself.
-      [ "$body" = "$seam_wrapper" ] || release=signal.forwarded
       until [ -f "$CONTROL/$release" ]; do command sleep 0.01; done
-    }
+    )"
   }
+  source() {
+    if [ "$MODE" = signal-early ] && [ -n "$seam_body" ]; then
+      : > "$CONTROL/early.held"
+      while :; do command sleep 1; done
+    fi
+    builtin source "$@"
+  }
+  trap() {
+    if [ "$*" = '- EXIT' ]; then
+      seam_traps=
+      if [ "$MODE" = signal-group ] || [ "$MODE" = signal-finish ]; then
+        : > "$CONTROL/finish.held"
+        until [ -f "$CONTROL/second.sent" ]; do command sleep 0.01; done
+      fi
+    elif [ "$#" -ge 2 ] && [ -n "$1" ] && [ "$1" != - ] && [ "${!#}" = TERM ]; then
+      seam_traps=1
+    fi
+    builtin trap "$@"
+  }
+  exit() {
+    [ "$#" -gt 0 ] || set -- "$?"
+    if [ "$MODE" = signal-exit ] && [ -n "$seam_body" ] && [ ! -e "$CONTROL/exit.sent" ]; then
+      : > "$CONTROL/exit.sent"
+      builtin exit "$(builtin kill -TERM "$$"; printf '%s' "$1")"
+    fi
+    builtin exit "$@"
+  }
+  if [ -n "$seam_body" ]; then
+    case "$MODE" in
+      signal-bound-gap)
+        seam_gap() {
+          [ "$BASH_COMMAND" = 'ready_bound=$!' ] || return 0
+          builtin trap - DEBUG
+          until [ -f "$CONTROL/store.ready" ] && [ -f "$CONTROL/sampler.pid" ]; do command sleep 0.01; done
+          echo "$!" > "$CONTROL/bound.pid"
+          builtin kill -TERM "$$"
+        }
+        builtin trap seam_gap DEBUG
+        ;;
+      comsub-audit)
+        seam_traps=
+        seam_audit() {
+          [ -n "$seam_traps" ] && [ "$BASHPID" = "$$" ] || return 0
+          [ -e "$CONTROL/audit.seen" ] || : > "$CONTROL/audit.seen"
+          [[ $BASH_COMMAND =~ \$\([^\(] ]] || return 0
+          printf '%s\n' "$BASH_COMMAND" >> "$CONTROL/comsub.log"
+        }
+        set -T
+        builtin trap seam_audit DEBUG
+        ;;
+    esac
+  fi
 fi
 STANDIN
   chmod +x "$dir/bin/"* "$dir/repo/.github/scripts/"*.sh \
@@ -473,30 +540,63 @@ for phase in browser preparation; do
   done
 done
 
-echo 'case: TERM to the target, its readiness bound and its store at once stops it, keeping diagnostics'
+echo 'case: a group TERM, and a second TERM as cleanup starts, stop the target once, keeping diagnostics'
 dir=$(fixture preparation-group-TERM)
-start_suite "$dir" signal-preparation full
+start_suite "$dir" signal-group full
 await_file "$dir/control/preparation.ready"
 await_file "$dir/control/wrapper.waiting"
-# As a TERM to the wrapper's process group would, the bound and the store end as the wrapper's wait
-# is cut short. The group itself is not signalled: the outer watchdog leads it, and a TERM to the
-# watchdog arms its kill 5 s on.
-kill -TERM "$(cat "$dir/control/wrapper.pid")" "$(cat "$dir/control/bound.pid")" "$(cat "$dir/control/store.pid")"
+await_file "$dir/control/body.pid"
+# As a TERM to the wrapper's process group would, the body, the bound and the store get it at once
+# besides the top level. The group itself is not signalled: the outer watchdog leads it, and a TERM
+# to the watchdog arms its kill 5 s on. The body's cleanup then waits at its start
+# (wrapper-sleep.sh) until a second TERM has reached it, which it must ignore.
+kill -TERM "$(cat "$dir/control/wrapper.pid")" "$(cat "$dir/control/body.pid")" \
+  "$(cat "$dir/control/bound.pid")" "$(cat "$dir/control/store.pid")"
+await_file "$dir/control/finish.held"
+# A body that a second TERM has already ended is gone; its checks below then fail.
+kill -TERM "$(cat "$dir/control/body.pid")" 2>/dev/null || :
+: > "$dir/control/second.sent"
 : > "$dir/control/signal.sent"
 finish_suite "$dir"
 check 'keeps the signal status without the watchdog' "$(is "$status" 143)"
 check 'stops in-flight preparation' "$(stopped "$dir/control/preparation.pid")"
 check 'stops the nested timeout descendant' "$(stopped "$dir/control/nested.pid")"
-check 'stops its sampler' "$(stopped "$dir/control/sampler.pid")"
-check 'keeps signal diagnostics in test outputs' "$([ -s "$dir/outputs/dispatch-e2e-record/weed.log" ] && echo true || echo false)"
+check 'stops its sampler after the second TERM' "$(stopped "$dir/control/sampler.pid")"
+check 'stops its readiness bound' "$(stopped "$dir/control/bound.pid")"
+check 'stops its owned store' "$(stopped "$dir/control/store.pid")"
+check 'keeps its record after the second TERM' "$([ -s "$dir/outputs/dispatch-e2e-record/weed.log" ] && echo true || echo false)"
+
+echo 'case: TERM to the body as its cleanup starts leaves that cleanup to run to its end'
+dir=$(fixture finish-TERM)
+start_suite "$dir" signal-finish pull-request
+await_file "$dir/control/finish.held"
+# The rows have ended and the body's cleanup waits at its start, before it ignores the stop
+# signals (wrapper-sleep.sh). A TERM there must change nothing.
+kill -TERM "$(cat "$dir/control/body.pid")" 2>/dev/null || :
+: > "$dir/control/second.sent"
+finish_suite "$dir"
+check 'keeps the suite status' "$(is "$status" 0)"
+check 'stops its owned store' "$(stopped "$dir/control/store.pid")"
+check 'keeps its record' "$([ -s "$dir/outputs/dispatch-e2e-record/weed.log" ] && echo true || echo false)"
+
+echo 'case: TERM pending as the body'"'"'s EXIT trap starts runs the cleanup once'
+dir=$(fixture exit-TERM)
+# The body's last `exit` sends the body TERM from the substitution it expands (wrapper-sleep.sh),
+# so bash runs the TERM trap as it parses the EXIT trap, before that trap's first command.
+start_suite "$dir" signal-exit pull-request
+finish_suite "$dir"
+check 'sends the TERM from the body'"'"'s last exit' "$([ -e "$dir/control/exit.sent" ] && echo true || echo false)"
+check 'keeps the signal status' "$(is "$status" 143)"
+check 'stops its owned store' "$(stopped "$dir/control/store.pid")"
+check 'keeps its record' "$([ -s "$dir/outputs/dispatch-e2e-record/weed.log" ] && echo true || echo false)"
 
 echo 'case: INT while the target waits for a short command at start-up stops it, keeping diagnostics'
 dir=$(fixture startup-INT)
 start_suite "$dir" signal-startup full
 await_file "$dir/control/startup.held"
-await_file "$dir/control/store.pid"
+await_file "$dir/control/store.ready"
 await_file "$dir/control/sampler.pid"
-# The target's shell waits for the command substitution that reads its store's start
+# The target's shell waits for a command substitution as it publishes the store's pid
 # (wrapper-sleep.sh), a window where bash 5.2 drops a SIGINT sent to that shell alone.
 kill -INT "$(cat "$dir/control/wrapper.pid")"
 : > "$dir/control/signal.sent"
@@ -507,6 +607,37 @@ check 'starts no readiness after the signal' \
 check 'stops its store' "$(stopped "$dir/control/store.pid")"
 check 'stops its sampler' "$(stopped "$dir/control/sampler.pid")"
 check 'keeps signal diagnostics in test outputs' "$([ -s "$dir/outputs/dispatch-e2e-record/weed.log" ] && echo true || echo false)"
+
+echo 'case: the body expands no command substitution while its signal traps are set'
+dir=$(fixture comsub-audit)
+start_suite "$dir" comsub-audit pull-request
+finish_suite "$dir"
+check 'succeeds' "$(is "$status" 0)"
+# bash runs a trap pending as it parses a command substitution's text, where the trap's own text
+# can fail to parse and its signal is lost; the log names each such command (wrapper-sleep.sh).
+check 'watches the body while its traps are set' "$([ -e "$dir/control/audit.seen" ] && echo true || echo false)"
+check 'expands none from its traps to its cleanup' \
+  "$([ ! -e "$dir/control/comsub.log" ] && echo true || { cat "$dir/control/comsub.log" >&2; echo false; })"
+
+echo 'case: TERM between the bound'"'"'s launch and its pid'"'"'s variable leaves no bound running'
+dir=$(fixture bound-gap)
+start_suite "$dir" signal-bound-gap full
+finish_suite "$dir"
+check 'keeps the signal status without the watchdog' "$(is "$status" 143)"
+check 'stops the bound it launched' "$(stopped "$dir/control/bound.pid")"
+check 'stops its owned store' "$(stopped "$dir/control/store.pid")"
+check 'stops its sampler' "$(stopped "$dir/control/sampler.pid")"
+
+echo 'case: TERM to a body that has set no trap yet ends the target with that status'
+dir=$(fixture early-TERM)
+start_suite "$dir" signal-early full
+await_file "$dir/control/early.held"
+# The body is killed by the TERM; the top level then reads a line, as which bash forgets that body,
+# and its wait names no pid (wrapper-sleep.sh). It must stop waiting, not wait for the watchdog.
+kill -TERM "$(cat "$dir/control/wrapper.pid")"
+finish_suite "$dir"
+check 'keeps the signal status without the watchdog' "$(is "$status" 143)"
+check 'starts no store' "$([ ! -e "$dir/control/store.pid" ] && echo true || echo false)"
 
 echo 'case: the cleanup signals and reaps only a child of the shell that runs it'
 dir=$(fixture end-child)
@@ -535,6 +666,8 @@ for phase in browser preparation sampler; do
   await_file "$dir/control/store.ready"
   [ "$phase" != sampler ] || await_file "$dir/control/browser.ready"
   [ "$phase" = sampler ] || await_file "$dir/control/sampler.pid"
+  # The body has started the bound once it waits for readiness.
+  [ "$phase" != preparation ] || await_file "$dir/control/wrapper.waiting"
   check 'has not established its owned group' \
     "$(! kill -0 -- "-$(cat "$dir/control/launch.pid")" 2>/dev/null && echo true || echo false)"
   kill -TERM "$(cat "$dir/control/wrapper.pid")"

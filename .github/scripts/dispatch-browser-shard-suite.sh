@@ -40,15 +40,18 @@ if ((BASH_VERSINFO[0] < 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] < 1))); 
 fi
 
 # The target's body runs as a bash process of its own that this top level only waits for, and the
-# signal traps that decide the target's status are here. While bash 5.2 waits for a foreground
-# command it holds a SIGINT sent to the shell alone, to act on once the command ends, and drops it
-# when the command is a command substitution, for which it keeps no job, or when the signal lands
-# after it has recorded the command's end (jobs.c: wait_sigint_handler, waitchld); a trap run while
-# bash parses a command substitution's text again can also fail to parse (eval.c, parse_command)
-# and end the shell with 2. The body runs many such commands, and this top level runs only `wait`
-# and builtins, which act on every signal (wait.def). A signal here sends the body TERM, which
-# bash never holds for a command, and once the body has cleaned up the target ends with that
-# signal's status, whatever the body's own was. The body starts as a `&` job, so it ignores INT,
+# signal traps that decide the target's status are here. This top level runs only `wait` and
+# builtins, and a trapped signal, or one pending when it starts, ends its `wait` at once
+# (wait.def). A shell that runs foreground commands does not act on every signal: while bash 5.2
+# waits for a command it holds a SIGINT sent to the shell alone, and drops it when the command is a
+# command substitution, for which it keeps no job, or when it lands after bash has recorded the
+# command's end (jobs.c: wait_sigint_handler, waitchld); and any trapped signal pending while bash
+# parses a command substitution's text again, as it does at each expansion, runs its trap there,
+# where the trap's own text can fail to parse, and the signal is lost (eval.c, parse_command). A
+# signal here sends the body TERM, which bash acts on once the body's current command ends; the
+# body expands no command substitution while its traps are set, but in the 180 s deadline's stop,
+# after which it ends anyway. Once the body has cleaned up, the target ends with the signal's
+# status, whatever the body's own was. The body starts as a `&` job, so it starts with INT ignored,
 # as the readiness and sampler jobs do; a terminal's INT reaches this top level.
 if [ -z "${DISPATCH_BROWSER_SHARD_BODY:-}" ]; then
   signal_status=
@@ -68,9 +71,11 @@ if [ -z "${DISPATCH_BROWSER_SHARD_BODY:-}" ]; then
   while :; do
     wait -n -p body_ended "$body" && body_status=0 || body_status=$?
     [ -z "${body_ended-}" ] || break
-    # A signal cut the wait short, and its trap has sent the body TERM. bash can also lose the
-    # body's exit to that signal (waitchld reaps it, then leaves at CHECK_WAIT_INTR before it
-    # records the status), so stop once the kernel no longer names this shell the body's parent.
+    # A signal cut the wait short, and its trap has sent the body TERM. A body that a signal ended
+    # before its own traps were set is a job bash forgets once it has reported its end, which it
+    # does as it reads the next line of a trap's text (parse.y, notify_and_cleanup), and `wait -n`
+    # then answers "no such job" and names none; so stop once the kernel no longer names this shell
+    # the body's parent.
     stat=
     { IFS= read -r -d '' stat <"/proc/$body/stat"; } 2>/dev/null || :
     read -r _ parent _ <<<"${stat##*) }"
@@ -151,6 +156,20 @@ end_child() {
   wait "$2" 2>/dev/null
 }
 
+# start_of PID NAME sets NAME to PID's start (proc_start's answer, field 22 of /proc/PID/stat), or
+# to nothing for a process that is gone or a zombie. It reads in this shell, with no command
+# substitution, so the body's signal traps never run inside a substitution's parse.
+start_of() {
+  local stat=
+  local -a fields=()
+  printf -v "$2" '%s' ''
+  { IFS= read -r -d '' stat <"/proc/$1/stat"; } 2>/dev/null || :
+  [ -n "$stat" ] || return 0
+  read -r -a fields <<<"${stat##*) }"
+  [ "${fields[0]}" != Z ] || return 0
+  printf -v "$2" '%s' "${fields[19]}"
+}
+
 # A signal can arrive before setsid creates the owned group. In that case signal its
 # direct child, too, and track both identities until the grace period ends before reaping.
 stop_owned_group() {
@@ -176,8 +195,12 @@ stop_browser() {
 
 # Check the same live store after every suite outcome, then stop it before collecting its
 # complete log. An earlier failure keeps its status even when a cleanup also fails.
+# finish [STATUS] runs once: from the EXIT trap with the exit status, or from on_signal with the
+# signal's status, and marks that it has begun before anything else.
+finishing=
 finish() {
-  local status=$? cleanup_status=0 check_status=0
+  local status=${1:-$?} cleanup_status=0 check_status=0 job
+  finishing=1
   trap - EXIT
   trap '' HUP INT TERM
   set +e
@@ -214,6 +237,10 @@ finish() {
     # line "graceful stop cluster http server" is where such a stop waits.
     end_child KILL "$store"
   fi
+  # Once every named child is stopped, a job whose pid never reached its variable, a signal having
+  # come between its `&` and the `$!` after it, is killed too; `jobs -p` in a command substitution
+  # lists this shell's jobs, and a stopped and reaped child is no longer this shell's.
+  for job in $(jobs -p); do end_child KILL "$job"; done
   "$scripts/dispatch-browser-shard-record.sh" || cleanup_status=$?
   if [ -f "$RUNNER_TEMP/playwright-log.txt" ]; then
     cp "$RUNNER_TEMP/playwright-log.txt" "$RUNNER_TEMP/dispatch-e2e-record/" || cleanup_status=$?
@@ -235,14 +262,21 @@ finish() {
   [ "$status" -ne 0 ] || status=$cleanup_status
   exit "$status"
 }
+# on_signal STATUS runs the cleanup for a stop signal, or, once the cleanup has begun, leaves it to
+# finish. It never exits by itself: bash runs a pending trap before it parses each command,
+# including the first command of a trap string (eval.c, parse_command), so a handler whose `exit`
+# ran inside the EXIT trap would end that trap before its first command, and bash runs no EXIT trap
+# again (trap.c, run_exit_trap). A signal that reaches this body as it exits therefore runs the
+# cleanup here, and one that reaches it during the cleanup changes nothing. The top level sends
+# TERM, and a signal to the whole group reaches this body as well, so each can come twice. The body
+# starts with INT ignored (a `&` job), so only HUP and TERM can reach it.
+on_signal() {
+  trap '' HUP INT TERM
+  [ -n "$finishing" ] || finish "$1"
+}
 trap finish EXIT
-# The top level sends TERM; HUP and INT matter only when this body is signalled with its group.
-# Each ignores the stop signals before it exits: a group's signal reaches the body twice, once
-# itself and once through the top level, and a second one that came between finish's start and its
-# own ignore would end the EXIT trap, which bash does not run again (trap.c, run_exit_trap).
-trap 'trap "" HUP INT TERM; exit 129' HUP
-trap 'trap "" HUP INT TERM; exit 130' INT
-trap 'trap "" HUP INT TERM; exit 143' TERM
+trap 'on_signal 129' HUP
+trap 'on_signal 143' TERM
 mkdir -p "$RUNNER_TEMP/leg-report/rows" "$RUNNER_TEMP/dispatch-e2e-record" "$outputs"
 setsid "$scripts/dispatch-browser-samples.sh" sample "$RUNNER_TEMP/dispatch-e2e-record" &
 sampler=$!
@@ -327,22 +361,16 @@ store=$!
 # A live proof reads this one owned process, never a scan for a matching command.
 # The archived copy is diagnostic only: cached output must never be used to signal a PID.
 # weed.pid holds one line: "PID START_TICKS", or "PID gone" if the store already exited.
-store_start=$(proc_start "$store")
+start_of "$store" store_start
 printf '%s %s\n' "$store" "${store_start:-gone}" > "$RUNNER_TEMP/weed.pid.tmp"
 mv -f "$RUNNER_TEMP/weed.pid.tmp" "$RUNNER_TEMP/weed.pid"
 ready_status=0
 # Readiness runs in a session of its own: stopping its tree at the deadline freezes and kills
 # only that session's processes, never a member of this wrapper's own process group.
 #
-# Readiness or a 180 s bound process, whichever ends first, in `wait -n -p`: a trapped signal, or
-# a trap pending when it starts, ends that wait at once (wait.def). The `$(proc_start …)` and
-# `sleep 0.1` poll that stood here made bash wait for its own commands, and bash 5.2 holds a SIGINT
-# that reaches the shell alone during a command, to act on once the command ends. It drops one
-# that arrives while it waits for a command substitution's process whose output has closed, since
-# it keeps no job for one, or after it has recorded the command's end (jobs.c: wait_sigint_handler,
-# waitchld); the target then waited for readiness until a watchdog ended it. A trap run while bash
-# parsed the substitution's text again, as it does at each expansion, could also fail to parse
-# (eval.c's parse_command runs pending traps) and end the target with 2.
+# Readiness or a 180 s bound process, whichever ends first, in `wait -n -p`: a trapped signal, or a
+# trap pending when it starts, ends that wait at once (wait.def), and with the bound a process of
+# its own no clock is read in a loop of foreground commands.
 #
 # The launch and the wait are one compound command, which bash reads whole before it runs any of
 # it: as it reads each next line of a script it forgets a background job that a signal has ended

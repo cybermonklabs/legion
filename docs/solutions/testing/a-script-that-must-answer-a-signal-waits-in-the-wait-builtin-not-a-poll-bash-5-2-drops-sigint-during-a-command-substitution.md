@@ -42,13 +42,23 @@ Four bash 5.2 behaviours, each read in its source and each shown by a run:
    when the command's job ends (`set_job_status_and_cleanup`). A command substitution has no job
    (`waitchld`: `if (job == NO_JOB) continue;`), so a SIGINT that lands after the substitution's
    output has closed, while bash waits for its process, is dropped. A SIGINT that lands just after
-   bash has recorded a command's end is dropped too. TERM and HUP take the ordinary trap path and are
-   kept. Demo: a shell with `trap 'echo trapped; exit 130' INT` running `: "$(exec >&-; sleep 1)"`
-   ignores `kill -INT` 5 of 5 times; with `$(sleep 1)`, `sleep 1` or `wait` it runs the trap.
-2. **A pending trap can run while bash parses a command substitution's text again.** Each expansion
-   of `"$(…)"` re-parses it (`extract_command_subst` -> `xparse_dolparen`, which sets the parser to
-   look for `)`), and `parse_command` (eval.c) runs pending traps first. The trap's own text then
-   fails to parse ("unexpected EOF while looking for matching …"), and a non-interactive shell exits 2.
+   bash has recorded a command's end is dropped too. TERM and HUP are held the same way, and their
+   trap runs once the command ends. Demo: a shell with `trap 'echo trapped; exit 130' INT` running
+   `: "$(exec >&-; sleep 1)"` ignores `kill -INT` 5 of 5 times; with `$(sleep 1)`, `sleep 1` or
+   `wait` it runs the trap.
+2. **Bash runs any pending trap before it parses each command** (`parse_command`, eval.c, which
+   `parse_and_execute` calls in builtins/evalstring.c). Two places this bites:
+   - Each expansion of `"$(…)"` re-parses its text (`extract_command_subst` -> `xparse_dolparen`,
+     with the parser looking for `)`). A trap run there fails to parse its own text ("unexpected EOF
+     while looking for matching …"): the shell goes on as if no signal came, or ends with a status
+     that is not the signal's (2 for a script). This holds for TERM as for INT: a probe looping over
+     `x="$(printf a)"` lost 1 TERM in 200.
+   - A trap string is parsed the same way, so a signal pending as the EXIT trap starts runs its
+     handler before the EXIT trap's first command. A handler that calls `exit` there ends the EXIT
+     trap, and bash runs no EXIT trap again (trap.c, run_exit_trap): the cleanup never runs. No
+     first command can prevent it: with `exit "$(kill -TERM $$; echo 0)"` as the last line, an
+     EXIT trap of `trap '' HUP INT TERM; finish` skipped `finish` 5 of 5, and one that began with an
+     `echo` never printed it.
 3. **Reading the next line of a script forgets a background job that a signal ended** (jobs.c
    `notify_of_job_status`, then `cleanup_dead_jobs`). A later `wait -n -p v "$a" "$b"` prints
    "no such job" for it and waits for the other alone. A normal exit is kept.
@@ -62,11 +72,19 @@ Four bash 5.2 behaviours, each read in its source and each shown by a run:
 
 - Close every window, not only the long wait: run the script's body as a bash process of its own
   that the top level only waits for (`wait -n -p` in a loop), with the traps that decide the status
-  on the top level. A signal there sends the body TERM, which bash never holds for a command, and
-  the top level ends with that signal's status once the body has cleaned up. The top level stops
-  waiting once the kernel no longer names it the body's parent, so a lost body exit cannot hold it.
-  A start-up command substitution the body runs was the next window: held open across a SIGINT,
-  the previous form of the script dropped it, started readiness and ended 0.
+  on the top level. A signal there sends the body TERM, which the body acts on once its current
+  command ends, and the top level ends with that signal's status once the body has cleaned up. The
+  body expands no command substitution while its traps are set (it reads `/proc/PID/stat` in the
+  shell), so behaviour 2 cannot lose that TERM. The top level stops waiting once the kernel no
+  longer names it the body's parent: a body that a signal killed before its traps were set is a job
+  bash forgets as it reads a line of the trap's text (behaviour 3), and `wait -n` then names none.
+- Let the signal handlers run the one cleanup themselves and never exit on their own:
+  `on_signal() { trap '' HUP INT TERM; [ -n "$finishing" ] || finish "$1"; }`, with `finish`
+  taking `local status=${1:-$?}`, setting `finishing=1` next and ending with `exit "$status"`.
+  A signal that reaches the body as it exits (behaviour 2) or before its cleanup runs the cleanup
+  in the handler; one that reaches it once the cleanup has begun, a group signal's second copy
+  among them, changes nothing. Its cleanup also stops each job `jobs -p` still lists, for a child
+  a signal kept from its variable between `&` and `$!`.
 - Wait for the event and for the deadline in `wait -n -p`, with the deadline a process of its own
   (`sleep 180 &`). A trapped signal ends the `wait` builtin at once, and a trap already pending when
   it starts ends it too (bash's wait.def, `first_pending_trap`). Refuse bash older than 5.1, which
@@ -88,3 +106,7 @@ Four bash 5.2 behaviours, each read in its source and each shown by a run:
   script failed that INT case 20 of 20 runs, the readiness fix 0 of 20.
 - Any bash script that traps INT and then runs foreground commands can drop a SIGINT sent to it
   alone during one of them. Keep such commands out of the shell whose traps decide the outcome.
+- The same seam holds the body's cleanup at its start (finish's `trap - EXIT`) while the test sends
+  it TERM, and makes the body's last `exit` expand a substitution that sends the body TERM, so the
+  TERM is pending as the EXIT trap starts. Handlers that call `exit` skip the cleanup in both;
+  `on_signal` runs it once.
