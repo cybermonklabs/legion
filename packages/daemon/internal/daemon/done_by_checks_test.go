@@ -1290,8 +1290,8 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 				stopTheTask(r.stepRecordsRig)
 				planner.endTurn()
 				r.awaitIssue(r.key, "the owner's stop of the repair", inPhase(phase.Planning))
-				testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the stopped planner to be suspended", func() bool {
-					return r.d.claim(planner.token).State == "suspended"
+				testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the stopped planner's session to end", func() bool {
+					return r.d.claim(planner.token).State == "queued"
 				})
 				owner.standsStopped(r.key, phase.Planning)
 			} else {

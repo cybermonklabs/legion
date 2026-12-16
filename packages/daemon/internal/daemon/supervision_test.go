@@ -733,11 +733,10 @@ func TestRunReadoptsEveryClaimWithALiveLocatorOnRestart(t *testing.T) {
 }
 
 // A launch the previous daemon began and never finished has no process to re-adopt; boot launches
-// it again rather than leave a claim that waits on a process nothing knows. The previous daemon
-// left one of two rows: launching with no locator, its process (if one opened at all) never
-// recorded; or queued at the generation it had, a launch it released at boot (supervise's
-// ReleaseUncertainLaunch writes the release) and stopped before the relaunch wrote its next
-// generation (LEGION-650).
+// it again rather than leave a claim that waits on a process nothing knows: the row is launching
+// with no locator, its process (if one opened at all) never recorded. A claim the previous daemon
+// left queued is no unfinished launch: the boot's start of every queued owner of an open step
+// starts it where its step wants it.
 func TestRunLaunchesAgainALaunchThePreviousDaemonDidNotFinish(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -745,7 +744,6 @@ func TestRunLaunchesAgainALaunchThePreviousDaemonDidNotFinish(t *testing.T) {
 		state supervise.ClaimState
 	}{
 		{name: "stored launching with no process recorded", state: supervise.StateLaunching},
-		{name: "stored queued at its generation, released and never relaunched", state: supervise.StateQueued},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := testConfig(t)

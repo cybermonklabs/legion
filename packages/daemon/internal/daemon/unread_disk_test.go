@@ -131,7 +131,7 @@ func keptOverPasses(t *testing.T, rig *idleRig, publisher *outboxPublisher, pass
 	if len(notices) != 1 {
 		t.Fatalf("%s notices to the architect of %s = %d, want one for the kept pod", record.WorkspaceKeptNotice, rig.issue.Tree, len(notices))
 	}
-	for _, want := range append([]string{"planner=failed", "implementer=suspended"}, found...) {
+	for _, want := range append([]string{"planner=failed", "implementer=queued"}, found...) {
 		if !strings.Contains(notices[0].Reason, want) {
 			t.Fatalf("the notice says %q, want it to name %q", notices[0].Reason, want)
 		}

@@ -731,10 +731,11 @@ func TestTheRoundWaitsOnNoAnswerOfAClaimWhoseLaunchWaitsOnItsPod(t *testing.T) {
 	answeredIt := registeredIn(waitingOn(t, claim.RoleImplementer, podUpdatePod, round, true), inPod)
 	signalled := podUpdateStart
 	answeredIt.UpdateSignalledAt = &signalled
-	// released is a claim the daemon suspended, with its session, before its pod was released.
+	// released is a claim whose session the daemon ended before its pod was released: queued after a
+	// launch, its session kept, no process (supervise's Claim.PassedOverByRound).
 	released := func(set supervise.RegisteredPods) supervise.Claim {
 		return registeredIn(supervise.Claim{Token: mustClaimToken(t, podUpdateIssue, claim.RoleImplementer), Issue: podUpdateIssue,
-			Role: claim.RoleImplementer, State: supervise.StateQueued,
+			Role: claim.RoleImplementer, State: supervise.StateQueued, Generation: 1,
 			Session: "ses_implementer", UpdateRound: round}, set)
 	}
 	queued := func(set supervise.RegisteredPods) supervise.Claim {

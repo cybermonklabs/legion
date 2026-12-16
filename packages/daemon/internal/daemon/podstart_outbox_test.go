@@ -291,8 +291,10 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 			t.Fatalf("the pause's stop: %v", err)
 		}
 		pair.wantStopped(t, rt, logs, supervise.StateQueued)
-		if got := p.stops(held.ID, claim.RoleTester); len(got) != 1 || got[0] != (pauseStopRecord{end: store.PauseStopStopped, owed: true}) {
-			t.Fatalf("the tester's stops = %+v, want one stopped and owed the launch it waited for", got)
+		// No stored stop decides the resume (it starts what the desired state wants), so the record
+		// says the stop ended and owes no launch of its own.
+		if got := p.stops(held.ID, claim.RoleTester); len(got) != 1 || got[0].end != store.PauseStopStopped {
+			t.Fatalf("the tester's stops = %+v, want one stopped", got)
 		}
 	})
 

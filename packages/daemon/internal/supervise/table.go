@@ -3480,8 +3480,11 @@ func noTurn(m *Machine, ctx context.Context, _ Event) error {
 // launch is of the claim's own start, judged as the end of that launch's wait instead
 // (RequestSpawn.Unfinished, launchAfter). A queued claim can hold a session its session was ended
 // over, which the launch resumes, and a spawn for another step's agent leaves behind once the
-// claim is admitted, as every start does (revive). A claim recording a session it does not hold is
-// refused the spawn that would resume it (resumeRefusal), before anything of the claim changes.
+// claim is admitted, as every start does (revive). A claim whose session the daemon ended (one
+// that launched before) recording a session it does not hold is refused the spawn that would resume
+// it (resumeRefusal), before anything of the claim changes. A claim never launched is not asked:
+// its launch runs into the hold's refusal at start, which charges the launch to its budget and
+// names the refusal as its start failure (acceptance of #4220).
 func spawn(m *Machine, ctx context.Context, ev Event) error {
 	spawn, start := ev.(RequestSpawn), m.claim.Start
 	if !spawn.Unfinished {
@@ -3490,8 +3493,10 @@ func spawn(m *Machine, ctx context.Context, ev Event) error {
 			return err
 		}
 	}
-	if err := m.resumeRefusal(ctx, "spawn", start); err != nil {
-		return err
+	if m.claim.Launched() {
+		if err := m.resumeRefusal(ctx, "spawn", start); err != nil {
+			return err
+		}
 	}
 	return m.revive(ctx, "spawn", exemptWake(ev), spawn.Place, start, "", m.takingReadmission(spawn.Readmission))
 }
