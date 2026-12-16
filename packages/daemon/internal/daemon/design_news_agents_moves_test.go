@@ -100,7 +100,7 @@ func (r *newsReconcileRig) runStep(task string, position int, role claim.Role, t
 				return err
 			}
 			if attempt > 0 {
-				if err := r.records.EndJoin(r.ctx, tx, reconcileRoot, 1, task, nil, false); err != nil {
+				if err := r.records.EndJoin(r.ctx, tx, reconcileRoot, 1, task, record.JoinEnd{}); err != nil {
 					return err
 				}
 			}

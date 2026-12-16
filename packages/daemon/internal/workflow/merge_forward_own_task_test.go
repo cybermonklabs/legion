@@ -124,7 +124,7 @@ func aWaitsOnB(t *testing.T, pool *pgxpool.Pool, root record.Issue, aSteps []str
 		if _, err := records.StartTask(ctx, tx, b, stepPlace(1), stepClock); err != nil {
 			return err
 		}
-		if err := records.EndJoin(ctx, tx, root.Key, root.Generation, "b", nil, false); err != nil {
+		if err := records.EndJoin(ctx, tx, root.Key, root.Generation, "b", record.JoinEnd{}); err != nil {
 			return err
 		}
 		if at == 1 {

@@ -14,50 +14,90 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// The store's one write of a start (record.Store.StartTask) and of the end of a join
-// (record.Store.EndJoin) are the whole of what the engine writes on a task's row when it starts the
-// task and ends its join, so recordtest.PutPlan, which takes each task where a test says through
-// those writes, leaves the rows the engine leaves. The plan holds a, b and c, c needing a. The engine
-// starts the ready tasks: a on the issue's branch, b on a branch of its own with its step waiting for
-// its join, and c waiting for a. The helper puts the same plan in a store of its own, each task named
-// only where the engine's row stands (b with its wait and what its start kept), and every column of
-// every task's row is the same. Then b's join ends, through the engine's fact and through the
-// helper's default end of a join in a third store, and every column is the same again.
+// The store's one write of a start (record.Store.StartTask), of the end of a join
+// (record.Store.EndJoin) and of a step's pass (record.Store.PassStep, with record.DoneState) are the
+// whole of what the engine writes on a task's row when it starts the task, ends its join and passes
+// its step, so recordtest.PutPlan, which takes each task where a test says through those writes,
+// leaves the rows the engine leaves, in a run that takes task attestations and in one that takes
+// none. The plan holds a, b and c, c needing a. The engine starts the ready tasks: a on the issue's
+// branch, b on a branch of its own with its step waiting for its join, and c waiting for a. The
+// helper puts the same plan in a store of its own, each task named only where the engine's row
+// stands (b with its wait and what its start kept), and every column of every task's row is the
+// same. Then b's join ends through the engine's fact, naming the head it left, and b's one step
+// passes on its pull request; after each, the helper puts the plan again in a store of its own, b
+// named with the heads the engine's row holds, and every column is the same again.
 //
-// The fault it catches is a write of a task's row the engine makes on a start or the end of a join
-// and the helper does not (its control: a column the engine's start writes beside StartTask, or
-// EndJoin leaving the start the wait kept, under which a row differs).
+// The fault it catches is a write of a task's row the engine makes on a start, a join's end or a
+// pass, in either mode, that the helper does not (its control: a column the engine's start writes
+// beside StartTask, EndJoin leaving the start the wait kept, or the joined head written outside
+// EndJoin, under which a row differs).
 func TestTheRowsTheHelperPutsAreTheRowsTheEngineLeaves(t *testing.T) {
 	t.Parallel()
-	engine := returnEngine()
-	pool := migratedPool(t)
-	root := stepRoot(t, pool, phase.Implementing)
-	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
-	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskWaiting},
-		planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskWaiting},
-		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a"}, state: record.TaskWaiting})
-	onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-		stored, err := engine.store.Plan(ctx, tx, issue.Key, issue.Generation)
-		if err != nil {
-			return err
-		}
-		return engine.startReady(ctx, tx, issue, stored, "", "")
-	})
-	started := runPlanOf(t, pool, root)
-	if b, _ := started.TaskOf("b"); b.StepWait != record.StepWaitJoin {
-		t.Fatalf("after the engine's start, b stands as %+v, want its step waiting for its join", b)
-	}
-	helperPutsTheRowsOf(t, pool, root, started, true)
+	for _, attestations := range []bool{false, true} {
+		t.Run(map[bool]string{false: "a run that takes no task attestations", true: "a run that takes task attestations"}[attestations], func(t *testing.T) {
+			t.Parallel()
+			engine := returnEngine()
+			pool := modePool(t, attestations)
+			root := stepRoot(t, pool, phase.Implementing)
+			markRun(t, pool, root)
+			seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
+			seedTasks(t, pool, root.Key, root.Generation,
+				planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskWaiting},
+				planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskWaiting},
+				planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a"}, state: record.TaskWaiting})
+			onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+				stored, err := engine.store.Plan(ctx, tx, issue.Key, issue.Generation)
+				if err != nil {
+					return err
+				}
+				return engine.startReady(ctx, tx, issue, stored, "", "")
+			})
+			started := runPlanOf(t, pool, root)
+			if started.TaskAttestations != attestations {
+				t.Fatalf("the run takes task attestations: %t, want %t", started.TaskAttestations, attestations)
+			}
+			if b, _ := started.TaskOf("b"); b.StepWait != record.StepWaitJoin {
+				t.Fatalf("after the engine's start, b stands as %+v, want its step waiting for its join", b)
+			}
+			helperPutsTheRowsOf(t, pool, root, started, attestations, true)
 
-	b, _ := started.TaskOf("b")
-	applyFactsRaw(t, pool, engine)("task-joined-b", intake.TaskJoined{Issue: root.Key, Generation: root.Generation, Task: "b",
-		Branch: b.BranchOf(root.Key), Attempt: b.JoinAttempt})
-	joined := runPlanOf(t, pool, root)
-	if b, _ := joined.TaskOf("b"); b.StepWait != record.StepWaitNone {
-		t.Fatalf("after the end of b's join, b stands as %+v, want its step waiting for nothing", b)
+			b, _ := started.TaskOf("b")
+			applyFactsRaw(t, pool, engine)("task-joined-b", intake.TaskJoined{Issue: root.Key, Generation: root.Generation, Task: "b",
+				Branch: b.BranchOf(root.Key), Attempt: b.JoinAttempt, Head: "joined-head-b", Inputs: map[string]string{}, SourceHeads: map[string]string{}})
+			joined := runPlanOf(t, pool, root)
+			if b, _ := joined.TaskOf("b"); b.StepWait != record.StepWaitNone {
+				t.Fatalf("after the end of b's join, b stands as %+v, want its step waiting for nothing", b)
+			}
+			helperPutsTheRowsOf(t, pool, root, joined, attestations, false)
+
+			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 45, Branch: b.BranchOf(root.Key),
+				HeadSHA: "head-b", Failing: []string{}})
+			taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
+			passed := runPlanOf(t, pool, root)
+			if b, _ := passed.TaskOf("b"); b.State == record.TaskRunning || attestations != (b.PassedHead != "") {
+				t.Fatalf("after b's pass, b stands as %+v, want it past its step with a passed head only where the run takes task attestations", b)
+			}
+			helperPutsTheRowsOf(t, pool, root, passed, attestations, false)
+		})
 	}
-	helperPutsTheRowsOf(t, pool, root, joined, false)
+}
+
+// modePool is a store whose runs take task attestations where attestations says so.
+func modePool(t *testing.T, attestations bool) *pgxpool.Pool {
+	t.Helper()
+	if attestations {
+		return attestationPool(t)
+	}
+	return migratedPool(t)
+}
+
+// markRun writes root's run as one its first phase starts, which takes pool's default for whether it
+// takes task attestations (record.Store.MarkRunStarted).
+func markRun(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
+	t.Helper()
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().MarkRunStarted(t.Context(), tx, root.Key, root.Generation, root.Tree, stepClock, true)
+	})
 }
 
 // runPlanOf is the plan of root's run in pool.
@@ -73,18 +113,21 @@ func runPlanOf(t *testing.T, pool *pgxpool.Pool, root record.Issue) *record.Stor
 }
 
 // helperPutsTheRowsOf puts engine's plan, as the engine left it in enginePool, in a store of its own
-// through recordtest.PutPlan, each task named only where engine's row stands and, where waits says
-// the steps that wait keep their waits, with each wait and what its start kept, and fails t where
-// any column of a task's row differs from the engine's.
-func helperPutsTheRowsOf(t *testing.T, enginePool *pgxpool.Pool, root record.Issue, engine *record.StoredPlan, waits bool) {
+// through recordtest.PutPlan, its run taking task attestations where attestations says, each task
+// named only where engine's row stands, with the heads its row holds and, where waits says the steps
+// that wait keep their waits, with each wait and what its start kept, and fails t where any column of
+// a task's row differs from the engine's.
+func helperPutsTheRowsOf(t *testing.T, enginePool *pgxpool.Pool, root record.Issue, engine *record.StoredPlan, attestations, waits bool) {
 	t.Helper()
-	pool := migratedPool(t)
+	pool := modePool(t, attestations)
 	stepRoot(t, pool, phase.Implementing)
+	markRun(t, pool, root)
 	var tasks []record.PlanTask
 	var steps []record.PlanStep
 	for _, row := range engine.Tasks {
 		task := record.PlanTask{Issue: row.Issue, Generation: row.Generation, Task: row.Task, PlanVersion: row.PlanVersion, BlockText: row.BlockText,
-			Needs: row.Needs, Merges: row.Merges, StepsByDefault: row.StepsByDefault, State: row.State, Place: row.Place}
+			Needs: row.Needs, Merges: row.Merges, StepsByDefault: row.StepsByDefault, State: row.State, Place: row.Place,
+			PassedHead: row.PassedHead, JoinedHead: row.JoinedHead, JoinedInputs: row.JoinedInputs}
 		if waits && row.StepWait != record.StepWaitNone {
 			task.StepWait, task.StepWaitSince, task.WaitedStart = row.StepWait, row.StepWaitSince, row.WaitedStart
 		}

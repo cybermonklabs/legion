@@ -115,7 +115,7 @@ func startTask(t *testing.T, tx pgx.Tx, issue string, generation uint64, task st
 	attempt, err := records.StartTask(ctx, tx, id, atFirstStep, planGivenAt)
 	must(t, err)
 	if attempt > 0 {
-		must(t, records.EndJoin(ctx, tx, issue, generation, task, nil, false))
+		must(t, records.EndJoin(ctx, tx, issue, generation, task, JoinEnd{}))
 	}
 	if done {
 		must(t, records.MoveTask(ctx, tx, id, atFirstStep, TaskDone))

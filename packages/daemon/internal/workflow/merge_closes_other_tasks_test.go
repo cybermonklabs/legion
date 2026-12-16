@@ -60,7 +60,7 @@ func mergesAfterTwo(t *testing.T) (*pgxpool.Pool, func(string, intake.Fact) inta
 			if _, err := records.StartTask(ctx, tx, id, stepPlace(1), stepClock); err != nil {
 				return err
 			}
-			if err := records.EndJoin(ctx, tx, root.Key, root.Generation, task, nil, false); err != nil {
+			if err := records.EndJoin(ctx, tx, root.Key, root.Generation, task, record.JoinEnd{}); err != nil {
 				return err
 			}
 			at, state := stepPlace(1), record.TaskDone

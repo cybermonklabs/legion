@@ -99,6 +99,7 @@ func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoin
 			"place", placeWords(before.walk.Place), "attempt", fact.Attempt)
 		return intake.Result{}, nil
 	}
+	end := record.JoinEnd{Conflicts: fact.Conflicts, Unmerged: fact.Unmerged}
 	if stored.TaskAttestations {
 		current, ready := stored.JoinInputs(fact.Task)
 		// The join runs again with a new attempt (requeueJoin) for either of two reasons. An input
@@ -115,11 +116,9 @@ func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoin
 				return intake.Result{}, nil
 			}
 		}
-		if err := e.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, fact.Task, fact.Head, fact.Inputs); err != nil {
-			return intake.Result{}, err
-		}
+		end.Head, end.Inputs = fact.Head, fact.Inputs
 	}
-	if err := e.store.EndJoin(ctx, tx, issue.Key, issue.Generation, fact.Task, fact.Conflicts, fact.Unmerged); err != nil {
+	if err := e.store.EndJoin(ctx, tx, issue.Key, issue.Generation, fact.Task, end); err != nil {
 		return intake.Result{}, err
 	}
 	// The task is read again on the issue as it stands now, so that its running steps hold the

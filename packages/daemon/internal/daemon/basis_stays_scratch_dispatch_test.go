@@ -832,7 +832,7 @@ func recordTaskAt(ctx context.Context, tx pgx.Tx, records record.Store, issue re
 			return err
 		}
 		if attempt > 0 {
-			if err := records.EndJoin(ctx, tx, issue.Key, issue.Generation, task.Task, nil, false); err != nil {
+			if err := records.EndJoin(ctx, tx, issue.Key, issue.Generation, task.Task, record.JoinEnd{}); err != nil {
 				return err
 			}
 		}

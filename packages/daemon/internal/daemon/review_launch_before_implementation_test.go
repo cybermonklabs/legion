@@ -247,7 +247,7 @@ func TestAReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) 
 					return err
 				}
 				if attempt > 0 {
-					if err := records.EndJoin(ctx, tx, key, 1, "default", nil, false); err != nil {
+					if err := records.EndJoin(ctx, tx, key, 1, "default", record.JoinEnd{}); err != nil {
 						return err
 					}
 				}

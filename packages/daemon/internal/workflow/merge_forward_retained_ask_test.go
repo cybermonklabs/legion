@@ -225,7 +225,7 @@ func TestARetainedMergeForwardAskKeepsTheHoldAndCompletionFenceInAgreement(t *te
 						return err
 					}
 					if joins > 0 {
-						if err := records.EndJoin(t.Context(), tx, root.Key, root.Generation, task, nil, false); err != nil {
+						if err := records.EndJoin(t.Context(), tx, root.Key, root.Generation, task, record.JoinEnd{}); err != nil {
 							return err
 						}
 					}

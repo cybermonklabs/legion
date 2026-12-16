@@ -302,7 +302,7 @@ func mergingTaskOfTwo(t *testing.T, pool *pgxpool.Pool) {
 		if _, err := records.StartTask(ctx, tx, a, stepPlace(1), stepClock); err != nil {
 			return err
 		}
-		if err := records.EndJoin(ctx, tx, "LEGION-208", 1, "a", nil, false); err != nil {
+		if err := records.EndJoin(ctx, tx, "LEGION-208", 1, "a", record.JoinEnd{}); err != nil {
 			return err
 		}
 		return records.MoveTask(ctx, tx, a, record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning)

@@ -133,7 +133,7 @@ func TestTheClaimedRecordKeepsClaimIssueRowsAndPlanInOneSnapshot(t *testing.T) {
 			return err
 		}
 		if attempt > 0 {
-			if err := records.EndJoin(ctx, tx, key, 1, "b", nil, false); err != nil {
+			if err := records.EndJoin(ctx, tx, key, 1, "b", record.JoinEnd{}); err != nil {
 				return err
 			}
 		}

@@ -88,7 +88,7 @@ func startsAt(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, t
 			return err
 		}
 		if joins > 0 {
-			if err := records.EndJoin(ctx, tx, key, generation, task, nil, false); err != nil {
+			if err := records.EndJoin(ctx, tx, key, generation, task, record.JoinEnd{}); err != nil {
 				return err
 			}
 		}

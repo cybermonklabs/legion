@@ -148,13 +148,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 			if head == "" && pr != nil {
 				head = pr.HeadSHA
 			}
-			if implemented || !s.plan.Implements(w.Task) {
-				if err := e.store.SetPassedHead(ctx, tx, issue.Key, issue.Generation, w.Task, head); err != nil {
-					return err
-				}
-			}
-			task, _ := s.plan.TaskOf(w.Task)
-			if err := e.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, w.Task, head, task.JoinedInputs); err != nil {
+			if err := e.store.PassStep(ctx, tx, issue.Key, issue.Generation, w.Task, head, implemented); err != nil {
 				return err
 			}
 			if s.plan, err = e.store.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {
@@ -407,8 +401,8 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 	if to == phase.Done || to == phase.Verifying {
 		state = record.TaskDone
 	}
-	if w.TaskAttestations && !w.Merges && to == phase.Done {
-		state = record.TaskPassed
+	if to == phase.Done {
+		state = record.DoneState(w.TaskAttestations, w.Merges)
 	}
 	from := s.at()
 	said := moveReason(trigger, from, to, w.endingRole(from), reason)

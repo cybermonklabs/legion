@@ -355,3 +355,61 @@ func TestPutPlanStartsEachTaskAsTheDaemonDoes(t *testing.T) {
 		})
 	}
 }
+
+// A run that takes task attestations writes a task's heads at the end of its join (Store.EndJoin)
+// and at a step's pass (Store.PassStep), and its move to done leaves a task that does not merge
+// passed (DoneState); a run that takes none writes no head and leaves every such task done. So
+// recordtest.PutPlan writes, in a run that takes them, b passed at its last step with its pass's
+// head as both its passed head and its joined head, and refuses, naming the field: a passed head
+// or a joined head in a run that takes none, a passed task there, a passed task that merges in a
+// run that takes them, and there a task past the end of its join that names no head the join left.
+func TestPutPlanWritesHeadsAndPassedTasksOnlyAsTheRunsModeDoes(t *testing.T) {
+	ctx := context.Background()
+	records := NewStore()
+	attested := func(tx pgx.Tx) {
+		must(t, records.MarkRunStarted(ctx, tx, planIssue, 1, planIssue, planGivenAt, true))
+	}
+	inTx(t, migratedStore(t), func(tx pgx.Tx) {
+		attested(tx)
+		v, tasks, steps := startPlan(1)
+		tasks[1].State, tasks[1].Place, tasks[1].PassedHead = TaskPassed, TaskPlace{Kind: PlaceStep, Position: 2}, "head-b"
+		must(t, recordtest.PutPlan(ctx, tx, records, v, tasks, steps))
+		if got := taskOf(t, tx, planIssue, 1, "b"); got.State != TaskPassed || got.PassedHead != "head-b" || got.JoinedHead != "head-b" {
+			t.Fatalf("task b stands as %+v, want it passed with head-b as its passed head and its joined head", got)
+		}
+	})
+	for _, tc := range []struct {
+		name     string
+		attested bool
+		set      func(tasks []PlanTask)
+		why      string
+	}{
+		{"a passed head in a run that takes no task attestations", false, func(tasks []PlanTask) {
+			tasks[1].State, tasks[1].Place, tasks[1].PassedHead = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 2}, "head-b"
+		}, "(PassedHead)"},
+		{"a joined head in a run that takes no task attestations", false, func(tasks []PlanTask) {
+			tasks[1].State, tasks[1].Place, tasks[1].JoinedHead = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 1}, "head-b"
+		}, "(JoinedHead)"},
+		{"a passed task in a run that takes no task attestations", false, func(tasks []PlanTask) {
+			tasks[1].State, tasks[1].Place = TaskPassed, TaskPlace{Kind: PlaceStep, Position: 2}
+		}, "(State)"},
+		{"a passed task that merges", true, func(tasks []PlanTask) {
+			tasks[0].State, tasks[0].Place, tasks[0].PassedHead = TaskPassed, TaskPlace{Kind: PlaceStep, Position: 2}, "head-a"
+		}, "(State)"},
+		{"a task past its join's end with no head the join left", true, func(tasks []PlanTask) {
+			tasks[1].State, tasks[1].Place = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 1}
+		}, "(JoinedHead)"},
+	} {
+		inTx(t, migratedStore(t), func(tx pgx.Tx) {
+			if tc.attested {
+				attested(tx)
+			}
+			v, tasks, steps := startPlan(1)
+			tc.set(tasks)
+			err := recordtest.PutPlan(ctx, tx, records, v, tasks, steps)
+			if err == nil || !strings.Contains(err.Error(), tc.why) {
+				t.Fatalf("PutPlan of %s = %v, want it refused naming %s", tc.name, err, tc.why)
+			}
+		})
+	}
+}

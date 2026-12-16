@@ -23,10 +23,16 @@ var givenFields = []string{"ID", "Issue", "Generation", "Task", "PlanVersion", "
 //   - a task at a place starts at its first step through the store's one write of a start
 //     (record.Store.StartTask: its branch, its move and, where it joins its needs, its step's wait
 //     for the join), and that join ends (record.Store.EndJoin, with the conflicts and the unmerged
-//     branch the task names), unless the task's step waits for its join (record.StepWaitJoin);
-//     it then moves to its place, its counts are written (PutReturnCounts), and it is held, stopped
-//     or moved to passed, done or left where it stands;
+//     branch the task names and, in a run that takes task attestations, the joined head and inputs
+//     it names, which such a run's join end always writes), unless the task's step waits for its
+//     join (record.StepWaitJoin); it then moves to its place, a pass of its steps is written where
+//     it names a passed head (record.Store.PassStep, which also writes its joined head), its counts
+//     are written (PutReturnCounts), and it is held, stopped or moved to passed, done or left where
+//     it stands;
 //   - a task at no act that is stopped, done or left is stopped or moved there.
+//
+// A task is passed only where the move to done leaves it so (record.DoneState), and it names heads
+// only in a run that takes task attestations, which alone writes them.
 //
 // The start refuses a task whose need has not finished its own steps, as the daemon's start does, so
 // tasks puts each need before the task that needs it. Each field of where a task stands that tasks
@@ -61,6 +67,19 @@ func putTask(ctx context.Context, tx pgx.Tx, records record.Store, at time.Time,
 		return got, err
 	}
 	id := got.ID
+	stored, err := records.Plan(ctx, tx, want.Issue, want.Generation)
+	if err != nil {
+		return got, err
+	}
+	merging, _ := stored.MergingTask()
+	switch {
+	case want.State == record.TaskPassed && record.DoneState(stored.TaskAttestations, want.Task == merging) != record.TaskPassed:
+		return got, fmt.Errorf("the daemon's move to done leaves the task done, not passed, outside a run that takes task attestations or for the task that merges (State)")
+	case !stored.TaskAttestations && want.PassedHead != "":
+		return got, fmt.Errorf("a run that takes no task attestations writes no passed head (PassedHead)")
+	case !stored.TaskAttestations && want.JoinedHead != "":
+		return got, fmt.Errorf("a run that takes no task attestations writes no joined head (JoinedHead)")
+	}
 	switch {
 	case want.Place.Started():
 		if !got.Place.Started() {
@@ -77,8 +96,15 @@ func putTask(ctx context.Context, tx pgx.Tx, records record.Store, at time.Time,
 				return got, fmt.Errorf("the daemon's start that waits for its join keeps what it would have told (WaitedStart)")
 			case attempt > 0 && want.StepWait == record.StepWaitJoin:
 				err = records.KeepWaitedStart(ctx, tx, want.Issue, want.Generation, want.Task, want.WaitedStart)
+			case attempt > 0 && stored.TaskAttestations && want.JoinedHead == "" && want.PassedHead == "":
+				return got, fmt.Errorf("the end of a join in a run that takes task attestations writes the head the join left (JoinedHead)")
 			case attempt > 0:
-				err = records.EndJoin(ctx, tx, want.Issue, want.Generation, want.Task, want.JoinConflicts, want.JoinUnmerged)
+				head := want.JoinedHead
+				if head == "" {
+					head = want.PassedHead
+				}
+				err = records.EndJoin(ctx, tx, want.Issue, want.Generation, want.Task, record.JoinEnd{Conflicts: want.JoinConflicts,
+					Unmerged: want.JoinUnmerged, Head: head, Inputs: want.JoinedInputs})
 			}
 			if err != nil {
 				return got, err
@@ -93,6 +119,11 @@ func putTask(ctx context.Context, tx pgx.Tx, records record.Store, at time.Time,
 		}
 		if got.Place != want.Place || got.State != moved {
 			if err := records.MoveTask(ctx, tx, id, want.Place, moved); err != nil {
+				return got, err
+			}
+		}
+		if want.PassedHead != "" {
+			if err := records.PassStep(ctx, tx, want.Issue, want.Generation, want.Task, want.PassedHead, true); err != nil {
 				return got, err
 			}
 		}
