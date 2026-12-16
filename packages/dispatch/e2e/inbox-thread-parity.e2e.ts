@@ -1575,14 +1575,130 @@ test("R4: a reopen in one document keeps the composer's draft, focus, caret and 
   };
   const marksAfterFirstOpen = readMarks.map(markedReply);
 
-  // The read mark still works once the thread stands in its block: the reader's wheel brings the
-  // newest message three quarters into view, and after the dwell, not before, the page sends one
-  // mark, through the row's newest reply.
+  /** The column's scroll and the share of each of turns `ids` of thread A inside the column. */
+  const shownShares = (ids: readonly string[]) =>
+    page.evaluate(
+      ({ ids, thread }) => {
+        const scroller = document.querySelector("[data-inbox-pane-scroller]");
+        const column = scroller?.getBoundingClientRect();
+        if (scroller == null || column === undefined) throw new Error("the column is not drawn");
+        return {
+          scrollTop: scroller.scrollTop,
+          shares: ids.map((id) => {
+            const turn = document
+              .querySelector(`${thread} [data-inbox-thread-turn="${id}"]`)
+              ?.getBoundingClientRect();
+            if (turn === undefined || turn.height <= 0) return 0;
+            const shown = Math.min(turn.bottom, column.bottom) - Math.max(turn.top, column.top);
+            return Math.round((Math.max(0, shown) / turn.height) * 1000) / 1000;
+          }),
+        };
+      },
+      { ids, thread: threadA }
+    );
+
+  // The read mark still works once the thread stands in its block. First the reader's wheel
+  // brings A's first unread reply wholly into view while the newest message stands less than three
+  // quarters in view, and the page marks nothing: on the same content the base marks no more than
+  // the candidate (`r4-marks.json`). Then the wheel brings the newest message three quarters into
+  // view, and after the dwell, not before, the page sends one mark, through the row's newest reply.
   const expectNewestMarked = async () => {
     expect(
       readMarks,
       "cannot decide: the page marked the thread read through its newest reply before the reader scrolled to it"
     ).not.toContain(newestShownAt);
+    const readThroughNow = Math.max(4, ...readMarks.map(markedReply));
+    expect(
+      readThroughNow,
+      "cannot decide: the reader's read state leaves no unread reply before the newest message"
+    ).toBeLessThan(replies.length - 1);
+    const firstUnreadTurn = replies[readThroughNow].id;
+    const placing = await page.evaluate(
+      ({ first, newest, thread }) => {
+        const scroller = document.querySelector("[data-inbox-pane-scroller]");
+        const column = scroller?.getBoundingClientRect();
+        const box = (id: string) =>
+          document
+            .querySelector(`${thread} [data-inbox-thread-turn="${id}"]`)
+            ?.getBoundingClientRect();
+        const unread = box(first);
+        const latest = box(newest);
+        if (
+          scroller == null ||
+          column === undefined ||
+          unread === undefined ||
+          latest === undefined
+        ) {
+          throw new Error("the column, A's first unread reply or its newest message is not drawn");
+        }
+        const at = (rect: DOMRect) => ({
+          bottom: rect.bottom - column.top + scroller.scrollTop,
+          top: rect.top - column.top + scroller.scrollTop,
+        });
+        const reply = at(unread);
+        const message = at(latest);
+        const height = column.height;
+        // The lowest scroll that holds the reply wholly inside the column shows the least of the
+        // newest message, which stands below it.
+        const target = Math.min(
+          scroller.scrollHeight - scroller.clientHeight,
+          Math.max(0, Math.ceil(reply.bottom - height + 2))
+        );
+        const shown = Math.min(message.bottom, target + height) - Math.max(message.top, target);
+        return {
+          column: height,
+          fits: target <= reply.top && target + height >= reply.bottom,
+          from: scroller.scrollTop,
+          newest: message.bottom - message.top,
+          newestShare: Math.max(0, shown) / (message.bottom - message.top),
+          reply: reply.bottom - reply.top,
+          target,
+        };
+      },
+      { first: firstUnreadTurn, newest: newestTurn, thread: threadA }
+    );
+    expect(
+      placing.fits && placing.newestShare < 0.75,
+      `cannot decide: no one scroll holds reply ${readThroughNow + 1} (${placing.reply} px) wholly in the column (${placing.column} px) with the newest message (${placing.newest} px) under three quarters in view (${placing.newestShare} at that scroll)`
+    ).toBe(true);
+    const marksBefore = [...readMarks];
+    await pane.locator("[data-inbox-pane-scroller]").first().hover();
+    await page.mouse.wheel(0, placing.target - placing.from);
+    await expect
+      .poll(async () => Math.abs((await shownShares([])).scrollTop - placing.target) <= 1, {
+        message: `the reader's wheel brings the column to scroll ${placing.target}, which holds the reply`,
+      })
+      .toBe(true);
+    const frame = await settledValue(
+      "the read marks, the column and the two turns' shares after the wheel to the unread reply",
+      async () => ({
+        ...(await shownShares([firstUnreadTurn, newestTurn])),
+        marks: [...readMarks],
+      }),
+      { intervals: [2 * DWELL_MS], timeout: 15_000 }
+    );
+    const evidence = {
+      build: PARITY_BUILD,
+      firstUnread: readThroughNow + 1,
+      marksAfter: frame.marks,
+      marksBefore,
+      scrollTop: frame.scrollTop,
+      shares: { firstUnread: frame.shares[0], newest: frame.shares[1] },
+    };
+    const marksPath = info.outputPath("r4-marks.json");
+    await writeFile(marksPath, JSON.stringify(evidence, null, 2));
+    await info.attach("r4-marks.json", { contentType: "application/json", path: marksPath });
+    expect(
+      evidence.shares,
+      "cannot decide: the column did not hold the unread reply wholly with the newest message under three quarters"
+    ).toEqual({ firstUnread: 1, newest: expect.any(Number) });
+    expect(frame.shares[1], "cannot decide: the newest message's share in that frame").toBeLessThan(
+      0.75
+    );
+    expect(
+      frame.marks.slice(marksBefore.length),
+      `the read marks the page sent while reply ${readThroughNow + 1} stood wholly in view and the newest message did not stand three quarters in view`
+    ).toEqual([]);
     const before = readMarks.length;
     const below = await page.evaluate(
       ({ id, thread }) => {
