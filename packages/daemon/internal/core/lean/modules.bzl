@@ -514,8 +514,10 @@ MODULES = {
         "Cores.Workflow.Faults.SettleStartRetro",
         "Cores.Workflow.Faults.SilentAnswers",
         "Cores.Workflow.Faults.StaleDropsStarts",
+        "Cores.Workflow.Faults.StartAlwaysWaits",
         "Cores.Workflow.Faults.StartMootUnwithdrawn",
         "Cores.Workflow.Faults.StartPointClosesOther",
+        "Cores.Workflow.Faults.StartWhileBusy",
         "Cores.Workflow.Faults.WorkPointCloses",
         "Cores.Workflow.GateRules",
         "Cores.Workflow.Link",
@@ -531,6 +533,8 @@ MODULES = {
         "Cores.Workflow.SettleDetermined",
         "Cores.Workflow.SettlePasses",
         "Cores.Workflow.SettleRules",
+        "Cores.Workflow.StartHandedOff",
+        "Cores.Workflow.StartOneDecider",
         "Cores.Workflow.Step",
         "Cores.Workflow.Types",
         "Cores.Workflow.Witnesses.DoneInputs",
@@ -561,6 +565,7 @@ MODULES = {
         "Cores.Workflow.Rows.InputsOf",
     ],
     "Cores.Workflow.C5Answers": [
+        "Cores.Workflow.AwaitAgentRepeat",
         "Cores.Workflow.C5",
         "Cores.Workflow.ProofsAttest",
     ],
@@ -744,11 +749,19 @@ MODULES = {
     "Cores.Workflow.Faults.StaleDropsStarts": [
         "Cores.Workflow.C5Answers",
     ],
+    "Cores.Workflow.Faults.StartAlwaysWaits": [
+        "Cores.Workflow.C5Answers",
+        "Cores.Workflow.StartHandedOff",
+    ],
     "Cores.Workflow.Faults.StartMootUnwithdrawn": [
         "Cores.Workflow.C5",
     ],
     "Cores.Workflow.Faults.StartPointClosesOther": [
         "Cores.Workflow.C5",
+    ],
+    "Cores.Workflow.Faults.StartWhileBusy": [
+        "Cores.Workflow.C5Answers",
+        "Cores.Workflow.StartHandedOff",
     ],
     "Cores.Workflow.Faults.WorkPointCloses": [
         "Cores.Workflow.C5",
@@ -873,6 +886,12 @@ MODULES = {
     "Cores.Workflow.SettleRules": [
         "Cores.Workflow.AgentWaitRules",
         "Cores.Workflow.ProofsSettle",
+    ],
+    "Cores.Workflow.StartHandedOff": [
+        "Cores.Workflow.AwaitAgentRepeat",
+    ],
+    "Cores.Workflow.StartOneDecider": [
+        "Cores.Workflow.StartHandedOff",
     ],
     "Cores.Workflow.Step": [
         "Cores.Workflow.Merger",
@@ -1024,6 +1043,10 @@ ENTRIES = {
             "Cores.Acceptance.Workflow.StuckForgetsHeldStart",
             "Cores.Acceptance.Workflow.Transport",
             "Cores.Workflow",
+            "Cores.Workflow.Faults.StartAlwaysWaits",
+            "Cores.Workflow.Faults.StartWhileBusy",
+            "Cores.Workflow.StartHandedOff",
+            "Cores.Workflow.StartOneDecider",
             "Cores.Workflow.Witnesses.WorkStandsGap",
         ],
     },

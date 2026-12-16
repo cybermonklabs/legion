@@ -373,13 +373,15 @@ instance : Wire Owe where
     pure (⟨claim, role, task, place, phase, entry, movedBack, report, reason, failed, resent, fromAgentWait⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 instance : Wire AgentOccupant where
-  put x rest := Wire.put x.task <| Wire.put x.agent <| Wire.put x.claimAgent <| Wire.put x.childrenHeld rest
+  put x rest := Wire.put x.task <| Wire.put x.place <| Wire.put x.agent <| Wire.put x.claimAgent <|
+    Wire.put x.childrenHeld rest
   get bs := do
     let (task, bs) ← Wire.get (α := String) bs
+    let (place, bs) ← Wire.get (α := Int64) bs
     let (agent, bs) ← Wire.get (α := String) bs
     let (claimAgent, bs) ← Wire.get (α := String) bs
     let (childrenHeld, bs) ← Wire.get (α := Bool) bs
-    pure (⟨task, agent, claimAgent, childrenHeld⟩, bs)
+    pure (⟨task, place, agent, claimAgent, childrenHeld⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire AgentWaiter where
@@ -944,8 +946,8 @@ instance : Mark Owe where
     Mark.mark (p + 7) x.movedBack, Mark.mark (p + 8) x.report, Mark.mark (p + 9) x.reason,
     Mark.mark (p + 10) x.failed, Mark.mark (p + 11) x.resent, Mark.mark (p + 12) x.fromAgentWait⟩
 instance : Mark AgentOccupant where
-  mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.agent,
-    Mark.mark (p + 3) x.claimAgent, Mark.mark (p + 4) x.childrenHeld⟩
+  mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.place, Mark.mark (p + 3) x.agent,
+    Mark.mark (p + 4) x.claimAgent, Mark.mark (p + 5) x.childrenHeld⟩
 
 instance : Mark OpenRun where
   mark p x := ⟨Mark.mark (p + 1) x.generation, Mark.mark (p + 2) x.task, Mark.mark (p + 3) x.place,

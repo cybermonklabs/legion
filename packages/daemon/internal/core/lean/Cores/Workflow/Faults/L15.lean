@@ -220,9 +220,13 @@ theorem refuses_without_owe :
       [EffectOweEntry, EffectOpen, EffectRefuse] := by
   decide +kernel
 
-/-- Off the report, the faulted step is the copy: an `AwaitAgent` holds its start under both. -/
+/-- Off the report, the faulted step is the copy: a hand-off whose agent is busy holds its start under both, and a
+free one owes it under both. -/
 theorem other_events_kept :
-    (step (C5Witness.at_ 2) (NewAwaitAgent 300 C5Witness.implStart)).2.map (·.kind) = [EffectAwaitAgent, EffectOpen] := by
+    (step C5Witness.busyAt2 (NewAwaitAgent 300 C5Witness.implStart)).2.map (·.kind) =
+      [EffectAwaitAgent, EffectOpen] ∧
+    (step (C5Witness.at_ 2) (NewAwaitAgent 300 C5Witness.implStart)).2.map (·.kind) =
+      [EffectOweTask, EffectOpen] := by
   decide +kernel
 
 /-- info: 'Workflow.Faults.L15.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/

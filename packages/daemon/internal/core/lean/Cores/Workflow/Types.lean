@@ -314,8 +314,13 @@ structure Owe where
   fromAgentWait : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
+/-- `workflow.AgentOccupant`: a task of the record's running-step snapshot, the place of the step it runs, and the
+agents that step holds. The place is read where a start asks under which agent its own open run works
+(`startIdentity`, `Step.lean`): a run admitted before the upgrade that moved a cross-role step onto its own role's
+claim keeps the agent-named claim it was stored with. -/
 structure AgentOccupant where
   task : String
+  place : Int64
   agent : String
   claimAgent : String
   childrenHeld : Bool

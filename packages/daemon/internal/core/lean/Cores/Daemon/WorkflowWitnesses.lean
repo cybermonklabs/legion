@@ -80,7 +80,7 @@ theorem one_run_each_kind :
 /-! ## The core's other events through the routed step -/
 
 /-- Task `a` at place 2, handed its implementer start while its agent is busy. -/
-def awaitHeld : WorkflowState := ⟨Table.empty, [C5Witness.at_ 2]⟩
+def awaitHeld : WorkflowState := ⟨Table.empty, [C5Witness.busyAt2]⟩
 def awaitAgent : WorkflowEvent := workflowCoreEvent "L-7" (NewAwaitAgent 300 C5Witness.implStart)
 
 /-- An `await_agent` holds the start: the core answers it and the start's Open, the step passes on
