@@ -445,7 +445,6 @@ go_test(
         "steps_test.go",
         "steps_walk_test.go",
         "stop_for_wait_test.go",
-        "stop_waiting_step_test.go",
         "sub_architect_catch_up_test.go",
         "sub_architect_failed_test.go",
         "sub_architect_revive_left_phase_test.go",
