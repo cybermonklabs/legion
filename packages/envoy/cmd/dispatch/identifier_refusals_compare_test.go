@@ -304,6 +304,10 @@ type identifierEffectSnapshot struct {
 	// row the snapshot reads names, where the snapshot reads no rows of the owner's table, read by the
 	// owner's key after the rows (identifierReadOwnerSeqs).
 	OwnerSeqs map[string]int64 `json:"-"`
+	// DocRows is the rows a document compaction writes, read after Unlisted
+	// (readIdentifierDocRows), by which the table guard names a compaction that wrote between two
+	// snapshots (identifierCompactionLandings); nil where none were read.
+	DocRows *identifierDocRows `json:"-"`
 }
 
 type identifierSnapshotTable struct {

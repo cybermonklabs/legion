@@ -76,8 +76,9 @@ type identifierTableFingerprint struct {
 // defaultSnapshotTables and of extraTables, the case's compared set, the render stamp witness of
 // each artifact_versions row it reads (RenderStamps), the last_seq of each owner its events rows
 // name whose table it reads no rows of (identifierReadOwnerSeqs), the fingerprint of every other
-// table of schema public, which identifierTableGuard holds unchanged between two snapshots, and,
-// after those, each project's meaning vector partition (readProjectPartitions).
+// table of schema public, which identifierTableGuard holds unchanged between two snapshots, the rows
+// a document compaction writes (readIdentifierDocRows), by which it names one, and, after those,
+// each project's meaning vector partition (readProjectPartitions).
 func captureEffectTables(ctx context.Context, pool *pgxpool.Pool, extraTables []string) (identifierEffectSnapshot, error) {
 	tableSet := map[string]struct{}{}
 	for _, tbl := range defaultSnapshotTables {
@@ -215,6 +216,9 @@ func captureEffectTables(ctx context.Context, pool *pgxpool.Pool, extraTables []
 		return identifierEffectSnapshot{}, err
 	}
 	snap.Unlisted = unlisted
+	if snap.DocRows, err = readIdentifierDocRows(ctx, pool); err != nil {
+		return identifierEffectSnapshot{}, err
+	}
 	if snap.Partitions, err = readProjectPartitions(ctx, pool); err != nil {
 		return identifierEffectSnapshot{}, err
 	}
@@ -360,15 +364,20 @@ func readUnlistedTableFingerprints(ctx context.Context, pool *pgxpool.Pool, comp
 
 // identifierTableChange is a table outside a pair of snapshots' compared set that changed between
 // them, with its fingerprint in each, nil where the table was absent, and for a table of
-// identifierJudgedTables the writes its rule refused (identifierJudgedViolations).
+// identifierJudgedTables the writes its rule refused (identifierJudgedViolations). Landed names each
+// document compaction that wrote the table between them (identifierCompactionLandings); such a
+// change of a compared table, or one the snapshots hold no fingerprint of, has no fingerprint.
 type identifierTableChange struct {
 	Table         string
 	Before, After *identifierTableFingerprint
 	Violations    []string
+	Landed        []string
 }
 
 func (c identifierTableChange) detail() string {
 	switch {
+	case len(c.Landed) > 0:
+		return "a document compaction landed between its two snapshots: " + strings.Join(c.Landed, "; ")
 	case c.Before == nil:
 		return "a table outside the case's compared set was created between its two snapshots"
 	case c.After == nil:
@@ -380,6 +389,9 @@ func (c identifierTableChange) detail() string {
 }
 
 func (c identifierTableChange) message() string {
+	if c.Before == nil && c.After == nil {
+		return fmt.Sprintf("table %s: %s", c.Table, c.detail())
+	}
 	rows := func(fingerprint *identifierTableFingerprint) string {
 		if fingerprint == nil {
 			return "absent"
@@ -387,6 +399,126 @@ func (c identifierTableChange) message() string {
 		return fmt.Sprint(fingerprint.Rows)
 	}
 	return fmt.Sprintf("table %s outside the compared set changed: %s (rows before=%s after=%s)", c.Table, c.detail(), rows(c.Before), rows(c.After))
+}
+
+// identifierDocRows is how a snapshot holds the rows a document compaction writes: by artifact,
+// the xmin of each doc_updates row by its version, and each artifact doc_compaction_owed names.
+type identifierDocRows struct {
+	Updates map[string]map[int64]string
+	Owed    map[string]bool
+}
+
+// readIdentifierDocRows reads identifierDocRows from pool in one statement, so both tables hold the
+// database as of one moment; nil where the database has no doc_updates table.
+func readIdentifierDocRows(ctx context.Context, pool *pgxpool.Pool) (*identifierDocRows, error) {
+	var hasUpdates, hasOwed bool
+	if err := pool.QueryRow(ctx, `SELECT to_regclass('public.doc_updates') IS NOT NULL, to_regclass('public.doc_compaction_owed') IS NOT NULL`).Scan(&hasUpdates, &hasOwed); err != nil {
+		return nil, fmt.Errorf("find the document tables: %w", err)
+	}
+	if !hasUpdates {
+		return nil, nil
+	}
+	query := `SELECT artifact_id::text, version, xmin::text FROM doc_updates`
+	if hasOwed {
+		query += ` UNION ALL SELECT artifact_id::text, NULL::bigint, NULL::text FROM doc_compaction_owed`
+	}
+	rows, err := pool.Query(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("read the document rows a compaction writes: %w", err)
+	}
+	defer rows.Close()
+	out := &identifierDocRows{Updates: map[string]map[int64]string{}, Owed: map[string]bool{}}
+	for rows.Next() {
+		var artifact string
+		var version *int64
+		var xmin *string
+		if err := rows.Scan(&artifact, &version, &xmin); err != nil {
+			return nil, fmt.Errorf("scan a document row a compaction writes: %w", err)
+		}
+		if version == nil {
+			out.Owed[artifact] = true
+			continue
+		}
+		if out.Updates[artifact] == nil {
+			out.Updates[artifact] = map[int64]string{}
+		}
+		out.Updates[artifact][*version] = *xmin
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the document rows a compaction writes: %w", err)
+	}
+	return out, nil
+}
+
+// identifierCompactionLanding is one document compaction's write between two snapshots: the table
+// it wrote and a line naming it.
+type identifierCompactionLanding struct{ Table, Line string }
+
+// identifierCompactionLandings is each document compaction that wrote between before and after, by
+// the writes only a compaction makes, the same at W 6cece6d2, B b8d58194 and H: a fold
+// (writeCompaction, compaction.go:290-297), which rewrites one row of a document in place, its xmin
+// changed, and deletes every row below it; and doc_compaction_owed letting go of a document one of
+// whose rows stands in both snapshots (writeCompaction at compaction.go:303, the sweep's
+// forgetCompactionCandidate at compaction_sweep.go:144). An append only adds rows; a rebuild, a
+// document's delete and an artifact's removal take every row and the entry with them (RebuildTx and
+// PgVersioned.Delete in persistence.go, api's artifactRemovalClears at W); a prune deletes only rows
+// above the head it keeps (persistence.go finishPruneStatement). None of those is named.
+func identifierCompactionLandings(before, after *identifierDocRows) []identifierCompactionLanding {
+	if before == nil || after == nil {
+		return nil
+	}
+	var out []identifierCompactionLanding
+	for _, artifact := range slices.Sorted(maps.Keys(before.Updates)) {
+		old, next := before.Updates[artifact], after.Updates[artifact]
+		var deleted []int64
+		for version := range old {
+			if _, stands := next[version]; !stands {
+				deleted = append(deleted, version)
+			}
+		}
+		if len(deleted) == 0 {
+			continue
+		}
+		below := slices.Max(deleted)
+		for _, version := range slices.Sorted(maps.Keys(next)) {
+			if xmin, had := old[version]; had && version > below && xmin != next[version] {
+				out = append(out, identifierCompactionLanding{Table: "doc_updates", Line: fmt.Sprintf("artifact %s folded %d rows below version %d into it", artifact, len(deleted), version)})
+				break
+			}
+		}
+	}
+	for _, artifact := range slices.Sorted(maps.Keys(before.Owed)) {
+		if after.Owed[artifact] {
+			continue
+		}
+		for version := range before.Updates[artifact] {
+			if _, stands := after.Updates[artifact][version]; stands {
+				out = append(out, identifierCompactionLanding{Table: "doc_compaction_owed", Line: fmt.Sprintf("doc_compaction_owed let go of artifact %s, whose rows still stand", artifact)})
+				break
+			}
+		}
+	}
+	return out
+}
+
+// identifierCompactionChanges puts each compaction landing on the change of the table it wrote,
+// and adds a change for each table it wrote that changes holds none of: one the snapshots compare,
+// or hold no fingerprint of.
+func identifierCompactionChanges(changes []identifierTableChange, landings []identifierCompactionLanding) []identifierTableChange {
+	byTable := map[string][]string{}
+	for _, landing := range landings {
+		byTable[landing.Table] = append(byTable[landing.Table], landing.Line)
+	}
+	for i := range changes {
+		if lines, ok := byTable[changes[i].Table]; ok {
+			changes[i].Landed = lines
+			delete(byTable, changes[i].Table)
+		}
+	}
+	for _, table := range slices.Sorted(maps.Keys(byTable)) {
+		changes = append(changes, identifierTableChange{Table: table, Landed: byTable[table]})
+	}
+	return changes
 }
 
 // identifierUnlistedTableChanges is each table outside before's and after's compared set whose
@@ -2493,13 +2625,15 @@ func identifierProcessLogsOwed(before, after map[string]map[string]map[string]an
 }
 
 // identifierTableGuard is the table guard of one pair of snapshots: a line naming each table
-// outside their compared set that changed between them (identifierUnlistedTableChanges). Every
-// assertion that diffs two snapshots reports these lines (identifierSnapshotTableDiffs), so a
-// write in the window, by the request or by any background work, fails the case and names the
-// table. With the difference inventory on, each finding is also recorded as an unexplained
-// difference of the case whose test runs on this goroutine (recordTableGuard).
+// outside their compared set that changed between them (identifierUnlistedTableChanges), and each
+// document compaction that wrote between them, whether or not they compare the table it wrote
+// (identifierCompactionLandings). Every assertion that diffs two snapshots reports these lines
+// (identifierSnapshotTableDiffs), so a write in the window, by the request or by any background
+// work, fails the case and names the table. With the difference inventory on, each finding is also
+// recorded as an unexplained difference of the case whose test runs on this goroutine
+// (recordTableGuard).
 func identifierTableGuard(before, after identifierEffectSnapshot) []string {
-	changes := identifierUnlistedTableChanges(before, after)
+	changes := identifierCompactionChanges(identifierUnlistedTableChanges(before, after), identifierCompactionLandings(before.DocRows, after.DocRows))
 	if len(changes) == 0 {
 		return nil
 	}
@@ -3004,17 +3138,18 @@ func TestIdentifierSnapshotKeysLegionReadsByTheirColumns(t *testing.T) {
 	}
 }
 
-// The compaction schedule of Dispatch's documents (internal/dispatch/docs: compactMinRows,
-// compactMaxTailAge and compactTail, the same in W's build), by which a settle reads when a
-// document falls due a compaction.
+// The compaction schedule of Dispatch's documents, by which a settle reads when a document falls
+// due a compaction: compactMinRows (internal/dispatch/docs/compaction_queue.go:22),
+// compactMaxTailAge (:27) and compactTail (compaction.go:23). compaction.go, compaction_queue.go and
+// compaction_sweep.go are the same at W 6cece6d2, B b8d58194 and H.
 const (
 	identifierCompactMinRows    = 16
 	identifierCompactMaxTailAge = 15 * time.Minute
 	identifierCompactTail       = 2 * time.Minute
 	// identifierCompactionGrace is how long past its due moment a document's compaction may still
 	// wait on the compaction queue's worker, which retries a compaction that did not finish at a
-	// backoff growing to a minute (docs' defaultCompactionTiming); a settle fails one still owed
-	// past it (identifierCompactionWait).
+	// backoff growing to a minute (docs' defaultCompactionTiming, compaction_queue.go:46); a settle
+	// fails one still owed past it (identifierCompactionWait).
 	identifierCompactionGrace = time.Minute
 )
 
@@ -3034,44 +3169,99 @@ func identifierCompactionDueIn(ages []time.Duration) (dueIn time.Duration, ok bo
 	return dueIn, true
 }
 
-// identifierCompactionOwed reports whether a settle with lead starts waiting for the compaction of
-// a document due in dueIn. A compaction rewrites the document's doc_updates rows, outside every
-// case's compared set, so one inside a capture window fails its case (identifierTableGuard): the
-// settle waits out one due within the lead, and one due less than identifierCompactionGrace ago,
-// which may still be on the queue's worker. One past due by more when the settle first reads it is
-// taken for one the queue does not hold, as no process has noted the document since its rows were
-// written, and is not waited for; one the settle already waits for stays owed until it lands
+// identifierCompactionDoc is what a settle reads of one document with rows after its first, at or
+// below its head, on the database's clock (compactionsDue): how long until docs' due rule makes it
+// due (identifierCompactionDueIn); whether the stack's serving Dispatch process wrote one of those
+// rows since it registered, how long ago it wrote the oldest of them and when it wrote the newest;
+// and whether that process has logged since then that a compaction found the rows do not fold
+// (identifierUnfoldableRooms).
+type identifierCompactionDoc struct {
+	DueIn        time.Duration
+	Written      bool
+	FirstWritten time.Duration
+	LastWritten  time.Time
+	Unfoldable   bool
+}
+
+// identifierCompactionCompactsIn is how long until the serving process's compaction queue compacts
+// doc, by docs' rule at W 6cece6d2, B b8d58194 and H; ok is false where it never will, and only the
+// hourly sweep can (compaction_sweep.go:3-6). The queue holds only a room its own process noted:
+// each append it commits whose head is past 1 notes the room (noteStoredUpdates,
+// compaction_queue.go:69-74; room_appends.go:197 at B and H, :166 at W; ledger.go:1450 and :1455 at
+// B and H, :1282 and :1287 at W; service.go:2351 at B and H, :2300 at W). A restart or a Shutdown
+// drops every room (compaction_queue.go:449-455), so a row an earlier process wrote, before the
+// serving one registered, notes nothing for it. A Quiesce drops them too (:469-489), but only the
+// test hook artifacts.quiesce calls it (api/test_hooks_fanout.go:487-488 at B and H, :488-489 at
+// W), which no case calls. The queue checks a noted room first identifierCompactTail after the note
+// (firstCheck, compaction_queue.go:46 and :308) and again as it comes due (:426), so it compacts
+// the room once both have passed. A room whose rows do not fold leaves the queue
+// (compactUnfoldable, compaction.go:159, ends the step at compaction_queue.go:194-195 and :214-215,
+// and settle drops it at :410) until a later append notes it again. A load notes the room too
+// (persistence.go:204 at B and H, :197 at W), which no table records, so a room only a load noted
+// is not counted, and its compaction inside a window fails the window by name
+// (identifierCompactionLandings).
+func identifierCompactionCompactsIn(doc identifierCompactionDoc) (in time.Duration, ok bool) {
+	if !doc.Written || doc.Unfoldable {
+		return 0, false
+	}
+	return max(doc.DueIn, identifierCompactTail-doc.FirstWritten), true
+}
+
+// identifierCompactionOwed reports whether a settle with lead starts waiting for doc's compaction:
+// one the serving process compacts within the lead (identifierCompactionCompactsIn). A compaction
+// rewrites the document's doc_updates rows, so one inside a window fails its case
+// (identifierCompactionLandings). One overdue by more than identifierCompactionGrace when the
+// settle first reads it is owed too, and fails the settle at once by its own bound
 // (identifierCompactionWait).
-func identifierCompactionOwed(dueIn, lead time.Duration) bool {
-	return dueIn <= lead && dueIn > -identifierCompactionGrace
+func identifierCompactionOwed(doc identifierCompactionDoc, lead time.Duration) bool {
+	in, ok := identifierCompactionCompactsIn(doc)
+	return ok && in <= lead
 }
 
 // TestIdentifierCompactionSettleWaitsOutADueCompaction holds the settle's compaction decision to
-// docs' due rule, with a 20s lead: a document whose oldest row after its first reaches the tail
-// age, or whose identifierCompactMinRows-th oldest leaves the tail, within the lead is waited out,
-// and so is one due less than the grace ago; one due later, one due longer ago and one with no
-// row after its first are not.
+// docs' due rule and its queue's, with a 20s lead. Of documents the serving process wrote, one whose
+// oldest row after its first reaches the tail age, or whose identifierCompactMinRows-th oldest
+// leaves the tail, within the lead is owed, and so is one overdue by any amount; one due later and
+// one with no row after its first are not. One whose rows an earlier process wrote, which only the
+// sweep compacts, is not owed however overdue, nor is one the serving process found does not fold.
+// Where the serving process wrote its first row after older ones, the queue's first check, the tail
+// after that write, is when it compacts.
 func TestIdentifierCompactionSettleWaitsOutADueCompaction(t *testing.T) {
 	t.Parallel()
 	const lead = 20 * time.Second
 	rows := func(n int, age time.Duration) []time.Duration { return slices.Repeat([]time.Duration{age}, n) }
+	written := func(ages []time.Duration, first time.Duration) identifierCompactionDoc {
+		dueIn, _ := identifierCompactionDueIn(ages)
+		return identifierCompactionDoc{DueIn: dueIn, Written: true, FirstWritten: first}
+	}
+	byEarlier := func(ages []time.Duration) identifierCompactionDoc {
+		dueIn, _ := identifierCompactionDueIn(ages)
+		return identifierCompactionDoc{DueIn: dueIn}
+	}
+	unfoldable := written(rows(1, 20*time.Minute), 20*time.Minute)
+	unfoldable.Unfoldable = true
 	for _, c := range []struct {
 		name string
-		ages []time.Duration
+		doc  identifierCompactionDoc
 		owed bool
 	}{
-		{"a row 14m50s old", rows(1, 14*time.Minute+50*time.Second), true},
-		{"a row 10m old", rows(1, 10*time.Minute), false},
-		{"16 rows 1m50s old", rows(16, time.Minute+50*time.Second), true},
-		{"15 rows 1m50s old", rows(15, time.Minute+50*time.Second), false},
-		{"a row due 30s ago", rows(1, 15*time.Minute+30*time.Second), true},
-		{"a row due 5m ago", rows(1, 20*time.Minute), false},
-		{"no row after the first", nil, false},
+		{"a row 14m50s old", written(rows(1, 14*time.Minute+50*time.Second), 14*time.Minute+50*time.Second), true},
+		{"a row 10m old", written(rows(1, 10*time.Minute), 10*time.Minute), false},
+		{"16 rows 1m50s old", written(rows(16, time.Minute+50*time.Second), time.Minute+50*time.Second), true},
+		{"15 rows 1m50s old", written(rows(15, time.Minute+50*time.Second), time.Minute+50*time.Second), false},
+		{"a row due 30s ago", written(rows(1, 15*time.Minute+30*time.Second), 15*time.Minute+30*time.Second), true},
+		{"a row due 5m ago", written(rows(1, 20*time.Minute), 20*time.Minute), true},
+		{"an earlier process's row due 30s ago", byEarlier(rows(1, 15*time.Minute+30*time.Second)), false},
+		{"an earlier process's row due 5m ago", byEarlier(rows(1, 20*time.Minute)), false},
+		{"rows that do not fold, due 5m ago", unfoldable, false},
+		{"an earlier process's row due 5m ago and a row written 1m50s ago", written([]time.Duration{20 * time.Minute, time.Minute + 50*time.Second}, time.Minute+50*time.Second), true},
+		{"an earlier process's row due 5m ago and a row written 30s ago", written([]time.Duration{20 * time.Minute, 30 * time.Second}, 30*time.Second), false},
+		{"no row after the first", identifierCompactionDoc{}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			dueIn, ok := identifierCompactionDueIn(c.ages)
-			if owed := ok && identifierCompactionOwed(dueIn, lead); owed != c.owed {
-				t.Errorf("owed=%v (due in %s), want %v", owed, dueIn, c.owed)
+			if owed := identifierCompactionOwed(c.doc, lead); owed != c.owed {
+				in, ok := identifierCompactionCompactsIn(c.doc)
+				t.Errorf("owed=%v (compacts in %s, compacted by the serving process %v), want %v", owed, in, ok, c.owed)
 			}
 		})
 	}
