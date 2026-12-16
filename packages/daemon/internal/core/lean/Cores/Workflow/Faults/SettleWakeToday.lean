@@ -12,6 +12,9 @@ import Cores.Workflow.Rows.SettleWake
 - `effectsGate` reads the steps after the apply, but skips only the claims this apply's effects owe. A later
   settlement that raises nothing, while the implementer's start is still owed in the core's state, starts that
   claim a second time (`refutes_effects_gate`).
+- `heldGate` also skips each claim a start held for its agent names (`State.agentWaiters`). Tasks `a` and `b`
+  share the implementer; `a` runs its step, its pod released, and `b`'s start is held behind it. A green
+  settlement of `a`'s pull request then wakes nobody, so `a`'s worker never hears its CI (`refutes_held_gate`).
 - The copy's `head_failed` names no check: its one start's reason, "a CI check failed at head a1 of task a of
   LEG-7", holds no list of failing checks, so `CarriesRule` fails (`copy_fails_carrying`).
 -/
@@ -100,6 +103,50 @@ theorem refutes_effects_gate : ¬ Clauses effectsGate := by
 
 /-- info: 'Workflow.Faults.SettleWakeToday.refutes_effects_gate' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes_effects_gate
+
+/-- The rule's gate, also skipping each claim a start held for its agent names. -/
+def heldGate : WakeFn := fun r core =>
+  wakeOver r r.queued (fun c => (owedBy core ++ core.1.agentWaiters.map (·.claim)).contains c)
+    (readAfter r core.1).1 (readAfter r core.1).2
+
+/-- Tasks `a` and `b` share the implementer: `a` runs its implementation step at head `a1`, its pod released;
+`b` is due at its own. -/
+def bothDue : State :=
+  Fixtures.issue
+    [{ (Fixtures.task "a" [Fixtures.implementer, Fixtures.tester] 1) with pullState := PullRequestOpen, pullHead := "a1" },
+     Fixtures.task "b" [Fixtures.implementer, Fixtures.tester] 1]
+    [Fixtures.run "a" 1 Implementer 1]
+
+/-- The engine's start of `b` finds the agent busy with `a`, and hands it to the core (`await_agent`). -/
+def held : State :=
+  (step bothDue (NewAwaitAgent 250
+    { (default : Owe) with claim := implClaim, role := Implementer, task := "b", place := 1, phase := Implementing })).1
+
+/-- Reachable: `b`'s start is held, owing nothing in `State.owed`, and no agent-available fact releases it while
+`a` runs; a green settlement of `a` changes nothing in the core; today's wake and the rule's wake bring `a`'s
+implementer back, and the gate that skips held starts wakes nobody. -/
+theorem held_gate_skips_running :
+    held.agentWaiters.map (·.claim) = [implClaim] ∧ held.owed = [] ∧ agentWaitReady held 0 = false ∧
+      coreOf held 300 (passedAt [implStep]) = (held, []) ∧
+      readAfter (passedAt [implStep]) held = readBefore (passedAt [implStep]) ∧
+      todayWake (passedAt [implStep]) (held, []) =
+        [{ claim := implClaim, role := Implementer, task := "a", checks := [] }] ∧
+      (compose ruleWake held 300 (passedAt [implStep])).wakes =
+        [{ claim := implClaim, role := Implementer, task := "a", checks := [] }] ∧
+      (compose heldGate held 300 (passedAt [implStep])).wakes = [] := by
+  decide
+
+/-- info: 'Workflow.Faults.SettleWakeToday.held_gate_skips_running' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms held_gate_skips_running
+
+theorem refutes_held_gate : ¬ Clauses heldGate := by
+  intro h
+  obtain ⟨-, -, -, hcore, hsame, -, -, -⟩ := held_gate_skips_running
+  have h1 := h.2.1 held 300 (passedAt [implStep]) hcore hsame
+  exact absurd h1 (by decide)
+
+/-- info: 'Workflow.Faults.SettleWakeToday.refutes_held_gate' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms refutes_held_gate
 
 /-- Reachable: the core's one start of the implementer's claim holds no list of failing checks. -/
 theorem start_names_no_check :
