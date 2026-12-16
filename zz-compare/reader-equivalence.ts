@@ -28,9 +28,11 @@
 // fails, and so does a throw while the reads are counted; a count that changes otherwise is
 // listed as `varying`.
 //
-// `--control raw` reads one chain text, `CONTROL_WITNESS`, with the checkout's `micromarkBlocks` in
-// place of its `boxBlocks`, a reading that leaves out the box's empty item, against both
-// references' `boxBlocks`, and nothing else: it must find that the text reads otherwise.
+// `--control raw` reads two chain texts, `CONTROL_WITNESSES`, with the checkout's `micromarkBlocks`
+// in place of its `boxBlocks`, a reading that leaves out the box's empty item, against both
+// references' `boxBlocks`, and nothing else: it must find that each reads otherwise. The second
+// holds a footnote definition, so it is read through the definitions-off copy below, which must
+// still find a reading changed outside the definition.
 // `--control line12` reads each text of `LINE12_PINS` with the sequential reference's reader
 // (e8f39140), which predates table v36 line 12, against its line-12 pin: it must find that every
 // one reads otherwise. The current reference already reads four of them as line 12 does: the
@@ -46,14 +48,24 @@
 // <texts.jsonl>` writes that file from the checkout's reader, one `{id, text}` per line, and
 // refuses where the model's reader disagrees.
 //
+// Neither reference reads a footnote definition: both parse without GFM's footnotes, so a
+// definition's label line is words to them, where the checkout's reader holds the definition as a
+// container of blocks (ruling 9). That reading is the one known difference the run names: a text
+// in which the checkout's own parse holds a definition is read with `definitionsOff`, a copy of
+// the checkout's reader, staged beside it with every module it imports by a relative path, whose
+// parse leaves GFM's footnote extension out (`DEFINITIONS_OFF`), and compared with the references
+// as every other text is. So everything else such a text holds is read exactly, and only the
+// definitions themselves go unjudged; each set's report counts those texts (`definitions`).
+//
 // Exit 0: every text reads the same and no family grows. Exit 1: some text reads otherwise, the
 // first printed and written with both readings, or some family grows, or the checkout's reader
 // throws while counted. Exit 2: the run could not judge, for a bad argument, a reference that is
-// not the pinned one or that throws, a failed import, a set that is empty or not wholly compared,
-// a missing line-12 pin file, or a family with no whole-text read counted.
+// not the pinned one or that throws, a failed import, a checkout reader that cannot be staged
+// without footnotes, a set that is empty or not wholly compared, a missing line-12 pin file, or a
+// family with no whole-text read counted.
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import type { spyOn } from "bun:test";
 import { generateTexts } from "./cases.ts";
 import { boxMarkerLines } from "./named.ts";
@@ -61,6 +73,23 @@ import { boxMarkerLines } from "./named.ts";
 const SOURCE = "packages/dispatch/web/src/features/conversation/textarea-list-box-reading.ts";
 const REFERENCE_SOURCE = "packages/dispatch/web/src/features/conversation/textarea-list-source.ts";
 const LINE12_PINS = join(import.meta.dir, "reader-equivalence-line12.json");
+
+/** The import of the parser's options in the checkout's reader, which the definitions-off copy
+ *  takes from `definitions-off.ts` instead. */
+const EXTENSIONS_IMPORT = 'import { TEXTAREA_BLOCK_EXTENSIONS } from "@legion/proof-editor/textarea-block-reading";';
+
+/** `definitions-off.ts`: the checkout's own options without GFM's footnote extension, its syntax
+ *  and its tree builder, and how many of each it left out. */
+const DEFINITIONS_OFF = `import { TEXTAREA_BLOCK_EXTENSIONS as BOX } from "@legion/proof-editor/textarea-block-reading";
+const footnote = (each: any) =>
+  each?.document?.[91]?.name === "gfmFootnoteDefinition" || each?.enter?.gfmFootnoteDefinition !== undefined;
+export const left = [BOX.extensions ?? [], BOX.mdastExtensions ?? []].map((list) => list.filter(footnote).length);
+export const TEXTAREA_BLOCK_EXTENSIONS = {
+  ...BOX,
+  extensions: BOX.extensions?.filter((each) => !footnote(each)),
+  mdastExtensions: BOX.mdastExtensions?.filter((each) => !footnote(each)),
+};
+`;
 
 const REFERENCES = {
   sequential: {
@@ -173,6 +202,46 @@ async function load(path: string, micromark: "micromarkBlocks" | "readerBlocks")
   }
   const { boxBlocks, isEmptyItemChain, sourceLine } = module as unknown as Reader;
   return { boxBlocks, isEmptyItemChain, micromarkBlocks: module[micromark] as Reader["micromarkBlocks"], sourceLine };
+}
+
+/** The checkout's reader at `headPath` without GFM's footnotes, from a copy in `dir` of it and of
+ *  every module it imports by a relative path, transitively, the one that imports the parser's
+ *  options (`EXTENSIONS_IMPORT`) taking them from `definitions-off.ts` (`DEFINITIONS_OFF`). */
+async function definitionsOff(headPath: string, dir: string): Promise<Reader> {
+  const from = dirname(headPath);
+  const staged = new Map<string, string>();
+  const visit = (name: string) => {
+    if (staged.has(name)) return;
+    const path = join(from, name);
+    if (!existsSync(path)) throw new SetupError(`the checkout's reader imports ./${name}, which is not at ${path}`);
+    const source = readFileSync(path, "utf8");
+    staged.set(name, source);
+    for (const [, imported] of source.matchAll(/from "\.\/([^"/]+)"/g)) visit(imported.endsWith(".ts") ? imported : `${imported}.ts`);
+  };
+  visit(basename(headPath));
+  const holders = [...staged].filter(([, source]) => source.includes(EXTENSIONS_IMPORT));
+  if (holders.length !== 1 || holders[0][1].split(EXTENSIONS_IMPORT).length !== 2) {
+    throw new SetupError(`the parser's options are not imported exactly once by the checkout's reader (${EXTENSIONS_IMPORT})`);
+  }
+  mkdirSync(dir);
+  for (const [name, source] of staged) {
+    writeFileSync(join(dir, name), source.replace(EXTENSIONS_IMPORT, 'import { TEXTAREA_BLOCK_EXTENSIONS } from "./definitions-off";'));
+  }
+  writeFileSync(join(dir, "definitions-off.ts"), DEFINITIONS_OFF);
+  const reader = await load(join(dir, basename(headPath)), "micromarkBlocks");
+  const { left } = (await import(join(dir, "definitions-off.ts"))) as { left: readonly number[] };
+  if (left.join() !== "1,1") {
+    throw new SetupError(`the checkout's parse holds ${left.join(" and ")} footnote syntaxes and tree builders, not one of each, to leave out`);
+  }
+  return reader;
+}
+
+/** Whether `blocks`, a parse's tree, holds a footnote definition at any depth. */
+function holdsDefinition(blocks: readonly unknown[]): boolean {
+  return blocks.some((block) => {
+    const node = block as { readonly type?: string; readonly children?: readonly unknown[] };
+    return node.type === "footnoteDefinition" || holdsDefinition(node.children ?? []);
+  });
 }
 
 interface EditorChoice {
@@ -310,8 +379,12 @@ const KNOWN: readonly Text[] = [
 ];
 
 /** A line of markers alone under an item's words, which the box reads as an empty item and
- *  Dispatch's readers as a setext underline, so `micromarkBlocks` and `boxBlocks` differ on it. */
-const CONTROL_WITNESS: Text = { id: "chain-witness", text: "- Alpha\n  - " };
+ *  Dispatch's readers as a setext underline, so `micromarkBlocks` and `boxBlocks` differ on it;
+ *  the second also holds a footnote definition after the list, so it is read without footnotes. */
+const CONTROL_WITNESSES: readonly Text[] = [
+  { id: "chain-witness", text: "- Alpha\n  - " },
+  { id: "chain-witness-beside-definition", text: "- Alpha\n  - \n\n[^1]: - note" },
+];
 
 function lineStarts(text: string): number[] {
   const starts = [0];
@@ -444,6 +517,8 @@ interface Mismatch {
 
 interface Run {
   readonly readers: Record<ReaderName, Reader>;
+  /** The checkout's reader without GFM's footnotes, for a text its own parse reads a definition in. */
+  readonly definitionsOff: Reader;
   readonly raw: boolean;
   /** The line-12 pins by text, and the ids of those a set read. */
   readonly line12: ReadonlyMap<string, Line12Pin>;
@@ -481,6 +556,8 @@ interface CorpusResult {
   readonly chainLines: Record<ReaderName, number>;
   lines: number;
   textsWithChains: number;
+  /** The texts the checkout's parse reads a footnote definition in, read with `definitionsOff`. */
+  definitions: number;
   headThrows: number;
   referencesDisagree: number;
   readonly referenceDisagreements: (Text & { readonly editor: EditorChoice })[];
@@ -512,6 +589,7 @@ function compareCorpus(run: Run, name: string, source: string, texts: readonly T
     chainLines: { current: 0, head: 0, sequential: 0 },
     compared: { current: 0, line12: 0, sequential: 0 },
     distinct: new Set(texts.map(({ text }) => text)).size,
+    definitions: 0,
     headThrows: 0,
     lines: 0,
     mismatches: { current: 0, line12: 0, sequential: 0 },
@@ -530,6 +608,7 @@ function compareCorpus(run: Run, name: string, source: string, texts: readonly T
     readonly starts: readonly number[];
     readonly references: Record<ReferenceName, Reading>;
     readonly head: Facts;
+    readonly definitions: boolean;
   }>();
   for (const [index, { id, text, editor }] of texts.entries()) {
     const pin = run.line12.get(text);
@@ -568,10 +647,13 @@ function compareCorpus(run: Run, name: string, source: string, texts: readonly T
         }
         references[reference] = read;
       }
-      reading = { starts, references, head: factsOf(run.readers.head, text, starts, run.raw) };
+      const definitions = holdsDefinition(run.readers.head.micromarkBlocks(text));
+      const head = factsOf(definitions ? run.definitionsOff : run.readers.head, text, starts, run.raw);
+      reading = { definitions, head, references, starts };
       readings.set(text, reading);
     }
-    const { starts, references, head } = reading;
+    const { definitions, head, references, starts } = reading;
+    if (definitions) result.definitions++;
     for (const reference of REFERENCE_NAMES) {
       result.chainLines[reference] += references[reference].chains.length;
     }
@@ -700,6 +782,7 @@ async function main(args: Args) {
   // that alone.
   const copies = mkdtempSync(join(dirname(headPath), ".reader-equivalence-"));
   let readers: Record<ReaderName, Reader>;
+  let withoutDefinitions: Reader;
   try {
     for (const name of REFERENCE_NAMES) copyFileSync(args[name], join(copies, `${name}.ts`));
     readers = {
@@ -707,6 +790,7 @@ async function main(args: Args) {
       head: await load(headPath, "micromarkBlocks"),
       sequential: await load(join(copies, "sequential.ts"), "readerBlocks"),
     };
+    withoutDefinitions = await definitionsOff(headPath, join(copies, "definitions-off"));
   } finally {
     rmSync(copies, { force: true, recursive: true });
   }
@@ -716,6 +800,7 @@ async function main(args: Args) {
   // The line12 control reads the pinned texts with the reference that predates line 12 on each.
   const controlReaders = args.control === "line12" ? { ...readers, head: readers.sequential } : readers;
   const run: Run = {
+    definitionsOff: withoutDefinitions,
     firstDifference: undefined,
     line12: new Map(line12Pins.texts.map((pin) => [pin.text, pin])),
     mismatches: [],
@@ -730,10 +815,13 @@ async function main(args: Args) {
       compareCorpus(
         run,
         "control-raw-witness",
-        "one chain text, read by the checkout's micromarkBlocks in place of its boxBlocks; not the audit or generated set",
-        [CONTROL_WITNESS]
+        "two chain texts, the second beside a footnote definition, read by the checkout's micromarkBlocks in place of its boxBlocks; not the audit or generated set",
+        CONTROL_WITNESSES
       ),
     ];
+    if (corpora[0].definitions !== 1) {
+      throw new SetupError(`the raw control read ${corpora[0].definitions} of its witnesses without footnotes, not the one beside a definition`);
+    }
   } else if (args.control === "line12") {
     corpora = [
       compareCorpus(
@@ -771,6 +859,8 @@ async function main(args: Args) {
   }
   const failures = args.control === "line12"
     ? corpora[0].mismatches.line12 === line12Pins.texts.length ? ["reading"] : []
+    : run.raw
+    ? corpora[0].mismatches.sequential === CONTROL_WITNESSES.length && corpora[0].mismatches.current === CONTROL_WITNESSES.length ? ["reading"] : []
     : [
       ...(corpora.some(({ mismatches }) => mismatches.sequential + mismatches.current + mismatches.line12 > 0) ? ["reading"] : []),
       ...(measured !== null && measured.growing.length > 0 ? ["growth"] : []),
@@ -851,7 +941,7 @@ try {
   for (const corpus of report.corpora) {
     const { chainLines, compared, mismatches } = corpus;
     console.log(
-      `CORPUS ${corpus.name} texts=${corpus.texts} distinct=${corpus.distinct} compared.sequential=${compared.sequential} compared.current=${compared.current} compared.line12=${compared.line12} lines=${corpus.lines} textsWithChains=${corpus.textsWithChains} chainLines=${chainLines.head}/${chainLines.sequential}/${chainLines.current} headThrows=${corpus.headThrows} referencesDisagree=${corpus.referencesDisagree} mismatches.sequential=${mismatches.sequential} mismatches.current=${mismatches.current} mismatches.line12=${mismatches.line12} seconds=${corpus.seconds}`
+      `CORPUS ${corpus.name} texts=${corpus.texts} distinct=${corpus.distinct} compared.sequential=${compared.sequential} compared.current=${compared.current} compared.line12=${compared.line12} lines=${corpus.lines} textsWithChains=${corpus.textsWithChains} chainLines=${chainLines.head}/${chainLines.sequential}/${chainLines.current} headThrows=${corpus.headThrows} referencesDisagree=${corpus.referencesDisagree} definitions=${corpus.definitions} mismatches.sequential=${mismatches.sequential} mismatches.current=${mismatches.current} mismatches.line12=${mismatches.line12} seconds=${corpus.seconds}`
     );
     for (const each of corpus.referenceDisagreements) {
       console.log(`EDITOR_CHOICE ${corpus.name} ${each.id} reference=${each.editor.reference} reading=${JSON.stringify(each.editor.reading)} text=${JSON.stringify(each.text)}`);
