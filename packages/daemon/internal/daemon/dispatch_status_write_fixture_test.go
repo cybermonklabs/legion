@@ -4,12 +4,16 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // keepEvent retains an event under the caller's lock. Status requests and explicitly retained
@@ -112,6 +116,8 @@ func (b *liveDispatch) holdStatusReply(key, status string) (<-chan liveDispatchE
 // takeStatusWrite takes the actual status request. A marked write always retains its event and
 // UUID; other writes retain history only for an issue trackStatusWrites opted in. That mode also
 // checks the request's real sequence fence and returns the whole written issue, as Dispatch does.
+// Every write it takes moves the issue past its event, kept or not, as Dispatch appends one for
+// every write it takes, so the issue's next read answers a newer sequence (lastSeq).
 func (b *liveDispatch) takeStatusWrite(key string, marked bool, req *http.Request, w http.ResponseWriter) {
 	var write struct {
 		Status           string         `json:"status"`
@@ -140,9 +146,7 @@ func (b *liveDispatch) takeStatusWrite(key string, marked bool, req *http.Reques
 	var event liveDispatchEvent
 	changed := issue.status != write.Status
 	issue.status = write.Status
-	if retain {
-		issue.listedSeq = max(issue.listedSeq, 1) + 1
-	}
+	issue.listedSeq = b.lastSeq(key) + 1
 	b.issues[key] = issue
 	if marked {
 		b.retainedWrites[key] = true
@@ -218,4 +222,112 @@ func TestLiveDispatchIssueReadSeesRetainedStatusChangeSequence(t *testing.T) {
 	if shown.LastSeq != 4 {
 		t.Fatalf("the retained non-status update's issue read has sequence %d, want 4", shown.LastSeq)
 	}
+}
+
+// Dispatch appends an event for each status write it takes and each message posted on an issue,
+// the daemon's own included, and answers the issue at its newest event; the board does the same,
+// whether or not it keeps the event. The daemon fences each status write on the sequence it read
+// and records the write at that reading (intake.WriteOwnStatus), and the fence it posts on a write
+// that has not settled (intake.FenceOwnWrite) clears that write's reading only because the post
+// moves the sequence.
+func TestTheLiveBoardMovesAnIssuePastEachStatusWriteAndMessage(t *testing.T) {
+	t.Parallel()
+	board := newLiveDispatch(t, "ABC")
+	board.show("ABC-1", "todo")
+	client := dispatch.New(board.url, nil)
+	read := func(after string, want int64) dispatch.Issue {
+		t.Helper()
+		shown, err := client.IssueRow(t.Context(), "ABC-1")
+		if err != nil {
+			t.Fatalf("read ABC-1 after %s: %v", after, err)
+		}
+		if shown.LastSeq != want {
+			t.Fatalf("the read of ABC-1 after %s answers sequence %d, want %d", after, shown.LastSeq, want)
+		}
+		return shown
+	}
+	shown := read("nothing", 1)
+	if _, err := client.SetStatusAt(t.Context(), shown, "in_progress"); err != nil {
+		t.Fatalf("write ABC-1's status: %v", err)
+	}
+	read("the status write", 2)
+	if err := client.PostMessage(t.Context(), "ABC-1", "a message", ""); err != nil {
+		t.Fatalf("post a message on ABC-1: %v", err)
+	}
+	read("the message", 3)
+}
+
+// The outbox's status writes of one issue each go fenced on the sequence the board answers, and
+// each records its row at that reading (the outbox's ownWrite). The board moves the issue past each
+// write and each message, as Dispatch does, so neither the daemon's own earlier write nor a write
+// that never landed holds the next one for good. On a board whose sequence stood at 1, the second
+// write found the first's row at its reading, fenced it, read sequence 1 again, and gave up after
+// three reads: the retro-after-close proof's status writes and sign-offs failed so.
+func TestTheDaemonsStatusWritesOfOneIssueEachLandOnTheLiveBoard(t *testing.T) {
+	t.Parallel()
+	setUp := func(t *testing.T, issue string) (*liveDispatch, *outbox) {
+		t.Helper()
+		board := newLiveDispatch(t, "LEGION")
+		board.show(issue, "todo")
+		pool := isolatedOutboxPool(t)
+		records := record.NewStore()
+		seedPlanningRoot(t, pool, records, issue)
+		return board, &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: dispatch.New(board.url, nil),
+			now: time.Now, log: quietLogger()}
+	}
+	write := func(t *testing.T, runner *outbox, issue, status, observed string) {
+		t.Helper()
+		enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, issue, record.OrdinaryStatusWrite(status, observed, ""), time.Now()))
+		if err := runner.RunOnce(t.Context()); err != nil {
+			t.Fatalf("run the status write of %s to %s: %v", issue, status, err)
+		}
+	}
+	messages := func(board *liveDispatch, issue string) []string {
+		var bodies []string
+		for _, posted := range board.writes() {
+			if posted.Issue == issue && posted.Body != "" {
+				bodies = append(bodies, posted.Body)
+			}
+		}
+		return bodies
+	}
+	landed := func(t *testing.T, board *liveDispatch, pool *store.Pool, issue string, statuses ...string) {
+		t.Helper()
+		if got := board.statusWritesOf(issue); !slices.Equal(got, statuses) {
+			t.Fatalf("the board took the status writes %q of %s, want %q", got, issue, statuses)
+		}
+		if rows := statusRowsOf(t, pool, issue); rows != 0 {
+			t.Fatalf("the outbox still holds %d status rows of %s, want every one finished", rows, issue)
+		}
+	}
+
+	t.Run("one after another", func(t *testing.T) {
+		t.Parallel()
+		const issue = "LEGION-1"
+		board, runner := setUp(t, issue)
+		write(t, runner, issue, "in_progress", "todo")
+		write(t, runner, issue, "testing", "in_progress")
+		landed(t, board, runner.pool, issue, "in_progress", "testing")
+		if got := messages(board, issue); len(got) != 0 {
+			t.Fatalf("the daemon posted %q on %s, want no message: neither write held the other", got, issue)
+		}
+		if got, want := ownWriteRowsIn(t, runner.pool, issue), []string{`(1,in_progress,"","")`, `(2,testing,"","")`}; !slices.Equal(got, want) {
+			t.Fatalf("the rows of the daemon's writes = %q, want each at the sequence it read, %q", got, want)
+		}
+	})
+	t.Run("past a write that never landed", func(t *testing.T) {
+		t.Parallel()
+		const issue = "LEGION-2"
+		board, runner := setUp(t, issue)
+		unlanded := record.OwnWriteAsker{Issue: issue, ReadingSeq: 1, Status: "todo", Requester: claim.RoleController, Operation: "legion:set_status:" + issue + ":unlanded"}
+		recordOwnWriteIn(t, runner.pool, unlanded)
+		write(t, runner, issue, "in_progress", "todo")
+		landed(t, board, runner.pool, issue, "in_progress")
+		if got, want := messages(board, issue), []string{unlanded.Fence()}; !slices.Equal(got, want) {
+			t.Fatalf("the daemon posted %q on %s, want the unlanded write's fence once, %q", got, issue, want)
+		}
+		if got, want := ownWriteRowsIn(t, runner.pool, issue), []string{`(1,todo,controller,"")`, `(2,in_progress,"","")`}; !slices.Equal(got, want) {
+			t.Fatalf("the rows of the writes = %q, want the unlanded one's and the daemon's own past its fence, %q", got, want)
+		}
+	})
 }

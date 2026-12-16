@@ -34,8 +34,9 @@ const liveRepo = "acme/widgets"
 // Dispatch chain to the top) and the read of its children for a close (dispatch.Client's
 // IssueChildren) with no child, and Dispatch's /api/v1 detail of an issue, and 404s an issue it
 // does not hold, records every status and message the daemon posted, so a step can read back what
-// the daemon told Dispatch and tell a write that
-// never came from one it cannot see, serves the handoff records a step seeds (handoff), which a
+// the daemon told Dispatch and tell a write that never came from one it cannot see, and moves the
+// issue past each of them, as Dispatch appends an event for each (lastSeq), serves the handoff
+// records a step seeds (handoff), which a
 // phase completion names and the daemon reads back, serves the event log a test seeds of an issue
 // (logEvents) to the daemon's read of it after a cursor, recording each such read (issueLogReads),
 // and takes the record of each step the daemon
@@ -258,11 +259,12 @@ func (s *shownApprovals) serve(w http.ResponseWriter, req *http.Request) bool {
 // whether it is handed to Legion, which its labels say, its priorities, nil for an issue the
 // test gave none, the sequence the listing reports for its event log, 0 where the listing reports
 // the sequence every other read of the issue reports (issueBody): retainIssueUpdate sets it to the
-// event it retains, trackStatusWrites sets it, retainCue and a retained status write
-// (takeStatusWrite) advance it, and place and every other status write leave it; its board rank
-// and event sequence, "" and 0 for an issue the test gave none (sequence), which the board
-// answers as rank U at sequence 1; and the keys its blocked_by links name, nil for an issue the
-// test linked to none (block), whose answer then carries no such key.
+// event it retains, trackStatusWrites sets it, retainCue advances it, and every status write the
+// board takes (takeStatusWrite) and every message posted on the issue (record) move it past the
+// issue's newest event (lastSeq), as Dispatch appends an event for each, while place leaves it;
+// its board rank and event sequence, "" and 0 for an issue the test gave none (sequence), which
+// the board answers as rank U at sequence 1; and the keys its blocked_by links name, nil for an
+// issue the test linked to none (block), whose answer then carries no such key.
 type liveDispatchIssue struct {
 	status, parent string
 	handed         bool
@@ -911,8 +913,8 @@ func (b *liveDispatch) showVerificationVersion(document string, number int, req 
 
 // issueBody is one issue as Dispatch answers it, the listing's row, the row read and the detail
 // read alike, with its three priority keys only where the test gave it priorities (prioritize),
-// and its primary document where it has one. Its last_seq is the newest of its board sequence,
-// its retained event and its fed sequence, as Dispatch answers an issue at its newest event.
+// and its primary document where it has one. Its last_seq is its newest event's (lastSeq), as
+// Dispatch answers an issue at its newest event.
 // Only an issue whose status writes the board retains carries empty external_links.
 // The caller holds the lock.
 func (b *liveDispatch) issueBody(key string) map[string]any {
@@ -921,14 +923,10 @@ func (b *liveDispatch) issueBody(key string) map[string]any {
 	if issue.parent != "" {
 		parent = issue.parent
 	}
-	rank, lastSeq := issue.boardRank()
-	lastSeq = max(lastSeq, issue.listedSeq)
-	if seq, fed := b.fed[key]; fed {
-		lastSeq = max(lastSeq, seq)
-	}
+	rank, _ := issue.boardRank()
 	body := map[string]any{
 		"key": key, "project": b.project, "title": key, "status": issue.status, "parent": parent, "rank": rank,
-		"labels": liveDispatchLabels(issue.handed), "last_seq": lastSeq, "resolved_repo": liveRepo,
+		"labels": liveDispatchLabels(issue.handed), "last_seq": b.lastSeq(key), "resolved_repo": liveRepo,
 	}
 	if b.retainedWrites[key] {
 		body["external_links"] = []any{}
@@ -943,6 +941,18 @@ func (b *liveDispatch) issueBody(key string) map[string]any {
 		body["primary_artifact_id"] = issue.primary
 	}
 	return body
+}
+
+// lastSeq is the sequence of key's newest event as the board answers it: the newest of its board
+// sequence, its listed sequence and its fed sequence. The caller holds the lock.
+func (b *liveDispatch) lastSeq(key string) int64 {
+	issue := b.issues[key]
+	_, seq := issue.boardRank()
+	seq = max(seq, issue.listedSeq)
+	if fed, ok := b.fed[key]; ok {
+		seq = max(seq, fed)
+	}
+	return seq
 }
 
 // boardRank is the issue's board rank and sequence as the board answers them: U at sequence 1
@@ -1200,9 +1210,25 @@ func (b *liveDispatch) decode(req *http.Request, w http.ResponseWriter) string {
 	return write.Body
 }
 
+// record takes a message the daemon posted on write.Issue: the board keeps it among the daemon's
+// writes (writes) and, where it holds the issue, moves the issue past the message's event, as
+// Dispatch appends a comment.created at the issue's next sequence. The fence the daemon posts on a
+// status write that has not settled (intake.FenceOwnWrite) clears that write's reading only so.
+// Where the board serves the issue's event log (retainIssueUpdate, serveEvents), the message's own
+// event is kept in it too: a reader of that log, such as the settling of the daemon's own writes
+// (intake.SettleOwnWrites), judges a write by the events past its reading, and a sequence that
+// moved with no event of it would leave that reader nothing to read.
 func (b *liveDispatch) record(write liveDispatchWrite, w http.ResponseWriter) {
 	b.mu.Lock()
 	b.posted = append(b.posted, write)
+	if issue, held := b.issues[write.Issue]; held {
+		issue.listedSeq = b.lastSeq(write.Issue) + 1
+		b.issues[write.Issue] = issue
+		if len(b.retained[write.Issue]) > 0 {
+			b.keepEvent(write.Issue, issue.listedSeq, "comment.created",
+				map[string]string{"kind": "session", "id": dispatch.DaemonSession(write.Issue)}, map[string]any{"body": write.Body})
+		}
+	}
 	b.mu.Unlock()
 	_, _ = io.WriteString(w, `{}`)
 }
