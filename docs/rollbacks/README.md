@@ -1,6 +1,6 @@
 # Rollback files
 
-Each store migration carries its own way back, the last paragraph of its file's header, and [The ways back a rollback runs](../kubernetes.md#the-ways-back-a-rollback-runs) says how an operator prints and runs the ways back a rollback needs.
+Each store migration carries its own way back, the last paragraph of its file's header, and [The ways back a rollback runs](../kubernetes/the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs) says how an operator prints and runs the ways back a rollback needs.
 A file here holds only instructions that no migration file holds: a step that is not SQL, such as one to take before the rollback or a key to take out of `legion.yaml`, or instructions to run a non-migration SQL procedure from its executable artifact in `packages/daemon/internal/store`.
 It copies no way back and lists no migration.
 

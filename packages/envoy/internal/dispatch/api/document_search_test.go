@@ -176,13 +176,7 @@ func newDocumentSearchFixture(t *testing.T) documentSearchFixture {
 	}
 
 	processAllPending(t, database, embedder)
-	// These writes reach search_items through search_items_queue, which this test server runs no
-	// worker to drain, so the queue is drained before the analyze and the analyze sees every row
-	// (growWithTheData says what a plan read otherwise).
-	drainSearchItems(t, ctx, database)
-	if _, err := database.Pool.Exec(ctx, "analyze"); err != nil {
-		t.Fatalf("analyze the fixture: %v", err)
-	}
+	drainThenAnalyze(t, ctx, database, "analyze")
 	return documentSearchFixture{
 		handler: handler, database: database, embedder: embedder,
 		project: "DOCS", issueKey: issue.Key, spec: issue.PrimaryArtifactID, notes: notes.ID, atlas: atlas.ID,

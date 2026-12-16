@@ -203,6 +203,31 @@ class Expressions(unittest.TestCase):
 
 
 class RealCiWorkflowBehaviors(unittest.TestCase):
+    def test_run_name_titles_a_merge_bot_a_keyed_and_a_plain_dispatch(self):
+        # The merge bot finds its staging run by the exact title `merge-bot check <intent>`
+        # (packages/envoy/internal/dispatch/mergebot/mergebotgithub/reads.go), and `legion gh`
+        # finds a keyed dispatch's run by the request_id its title holds (recoverDispatch in
+        # packages/daemon/cmd/legion/gh_relay_dispatch.go). The two are either/or: a merge-bot
+        # dispatch's title carries no request_id suffix, even where one is sent.
+        intent, request = "019404f0-0000-7000-8000-000000000001", "0123456789abcdef"
+        ref = "refs/heads/automation/merge-bot/example/1"
+        def title(inputs):
+            return interpolate(CI_DOC["run-name"], Evaluator(make_context(CI_DOC, "workflow_dispatch", ref=ref, inputs=inputs)))
+        for name, inputs, want in (
+            ("a merge-bot dispatch", {"merge-bot-staging": "true", "merge-bot-intent": intent}, "merge-bot check " + intent),
+            ("a merge-bot dispatch that carries a request_id too",
+             {"merge-bot-staging": "true", "merge-bot-intent": intent, "request_id": request}, "merge-bot check " + intent),
+            ("a keyed agent dispatch", {"request_id": request}, "CI · " + request),
+            ("a plain dispatch", {}, ""),
+        ):
+            with self.subTest(name):
+                self.assertEqual(want, title(inputs))
+        # recoverDispatch binds a run whose title holds the attempt's id, and ghDeclaresRequestID
+        # keys a workflow only where request_id is a string input its run-name carries.
+        self.assertIn(request, title({"request_id": request}))
+        self.assertIn("inputs.request_id", CI_DOC["run-name"])
+        self.assertEqual("string", CI_DOC.get("on", CI_DOC.get(True))["workflow_dispatch"]["inputs"]["request_id"]["type"])
+
     def test_ci_concurrency_by_event_and_broken_copy_controls(self):
         self.assertEqual(eval_concurrency(CI_DOC, "pull_request", pr_number=42), ("ci-42", True))
         self.assertEqual(eval_concurrency(CI_DOC, "merge_group", sha=OLD_SHA), (f"ci-{OLD_SHA}", False))

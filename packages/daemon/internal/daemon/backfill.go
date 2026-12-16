@@ -262,7 +262,7 @@ func fillOf(ctx context.Context, issue record.Issue, repo ghrepo.Repository, pul
 // the issue in between is prepared against a record that holds no repository, so its
 // preparation reads nothing, stamps no repository and owes no follow (correctionMoves). Applied
 // before the fill commits, the event cannot commit: the observation it writes refuses a record
-// with no repository (record.Store.PutIssue), so the event is delivered again and prepared again.
+// with no repository (record.Store.PutStanding), so the event is delivered again and prepared again.
 // Applied after the fill commits, it carries no read of GitHub to correct the record from, so its
 // correction writes nothing, and, as for every fact no preparation stamped against a record's
 // repository, the engine asks for a follow of the issue at that apply's commit

@@ -86,6 +86,10 @@ const (
 	ciWrites = "$KV." + bus.CIStateBucket + "."
 	// ciStreamRead is the subject of a read of the CI bucket's stream (STREAM.INFO).
 	ciStreamRead = "$JS.API.STREAM.INFO.KV_" + bus.CIStateBucket
+	// ciLeaderRead is the subject of a read of a key of the CI bucket from its stream's leader
+	// (STREAM.MSG.GET, bus.KeyValue.GetFromLeader), which names the key in its body, not its
+	// subject.
+	ciLeaderRead = "$JS.API.STREAM.MSG.GET.KV_" + bus.CIStateBucket
 )
 
 // ciGet is the subject of a direct get of key of the CI bucket.
@@ -205,7 +209,7 @@ func TestEveryCIBucketCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 		{"Writer.CarriesHead", func(t *testing.T, r *ciLossRig) {
 			recorded(t, r.store)
 			w := dispatchWriter(t, r.conn)
-			requireLost(t, "a record read whose reply the drop lost", r.lose(t, ciGet(h.key()), func() error {
+			requireLost(t, "a record read from the stream's leader whose reply the drop lost", r.lose(t, ciLeaderRead, func() error {
 				_, err := w.CarriesHead(h.owner, h.repo, h.number, h.sha)
 				return err
 			}))

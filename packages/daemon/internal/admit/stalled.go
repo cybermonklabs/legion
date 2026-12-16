@@ -163,10 +163,11 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 	if a.stalledTreeNotice <= 0 {
 		return nil
 	}
-	// A nonempty unread line gets one notice period from the daemon's stored
-	// wait start. If there is no stored wait yet, this pass starts one. A line that takes the
-	// order before the reader release, since Dispatch serves no delivery-rank route, moves.
-	if !facts.RankCurrent && !facts.RankFallback && len(line) > 0 {
+	// A line whose entries no decision ranks while a read is due gets one notice period from the
+	// daemon's stored wait start. If there is no stored wait yet, this pass starts one. A line the
+	// last decision ranks part of moves (record.LineFacts.RankRanked), and so does one that takes
+	// the order before the reader release, since Dispatch serves no delivery-rank route.
+	if !facts.RankCurrent && !facts.RankFallback && facts.RankRanked == 0 && len(line) > 0 {
 		unread := facts.RankState.Unread
 		if unread == nil || unread.Since.IsZero() || facts.Now.Sub(unread.Since) <= a.stalledTreeNotice {
 			return nil
@@ -337,11 +338,12 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 		return err
 	}
 	// The step a stop ended is no running step, and the notice names its role all the same, read
-	// from the plan rows of each member its stopped task holds (record.Store.StoppedStep).
+	// from the plan rows of each member its stopped task holds (record.Store.StoppedStep, for no
+	// named task: the first stopped task's step while a stop holds the member).
 	stoppedSteps := map[string]claim.Role{}
 	for _, root := range unsent {
 		for _, member := range members[root.Key] {
-			step, ok, err := a.store.StoppedStep(ctx, tx, member)
+			step, ok, err := a.store.StoppedStep(ctx, tx, member, "")
 			if err != nil {
 				return err
 			}
@@ -468,7 +470,7 @@ func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record
 	silent := make(map[claim.Token]struct{}, len(workers))
 	for _, worker := range workers {
 		gate := facts.Gates[worker.issue.Tree]
-		if workflow.SilentPhaseWorker(worker.issue, worker.root, gate, worker.role, runs[worker.token], a.workerSilence, now) {
+		if workflow.SilentPhaseWorker(worker.issue, worker.root, gate, worker.role, worker.step.Phase, runs[worker.token], a.workerSilence, now) {
 			silent[worker.token] = struct{}{}
 		}
 	}
@@ -866,10 +868,11 @@ func (h lineHolds) waitsOnWorkOutsideItsTree(issue record.Issue) bool {
 //     its row back to wait on another issue (releaseSlotsForWaits),
 //     which runs on this pass before the measure, so the two terms above can both fail on a
 //     project whose line is about to move; without this term such a project read as a deadlock
-//     on the very pass that promotes one of its issues. A line whose every entry waits on
-//     another issue, needs a row while the cap is full, or has no current rank decision
-//     cannot move through this term, but a line Dispatch serves no delivery-rank route for,
-//     which takes the order before the reader release (record.LineFacts.RankFallback).
+//     on the very pass that promotes one of its issues. An entry that waits on another issue,
+//     needs a row while the cap is full, or that no decision ranks while a fresh rank read is
+//     due cannot move through this term. An entry the last decision ranks can, current or not,
+//     and so can every entry of a line Dispatch serves no delivery-rank route for, which takes the
+//     order before the reader release (record.LineFacts.RankFallback).
 //
 // The slot term is over every issue of the project, and never over the trees the pass is about
 // to tell. An issue of a tree nobody is telling — a tree inside the bound, a tree already
@@ -900,10 +903,11 @@ func (a *Admission) lineCanMove(issues []record.Issue, facts record.LineFacts, h
 		// the slot back, so the project's line can move.
 		return true
 	}
-	if !facts.RankCurrent && !facts.RankFallback {
-		return false
-	}
 	for _, entry := range holds.line {
+		if !facts.RankCurrent && !facts.RankFallback && entry.Band == "" {
+			// An entry no decision ranks waits for the fresh read (record.RankLine).
+			continue
+		}
 		if len(blockers.LineWaitsOn(rows, entry)) == 0 && a.capLets(entry, held, facts, gate) {
 			// An entry the promotion of this very pass starts: the line moves.
 			return true

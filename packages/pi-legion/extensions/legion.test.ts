@@ -2124,8 +2124,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       readonly activity?: (init: RequestInit | undefined) => Response | Promise<Response>;
       /** What `ctx.getAsyncJobSnapshot()` answers this pane. */
       readonly asyncJobs?: () => AsyncJobSnapshot | null;
-      /** The host's live idle answer (`ctx.isIdle()`); absent leaves the context without it. */
-      readonly idle?: () => boolean;
       /** Which extension handles a session event first: the manifest's `envoy.ts` unless given. */
       readonly order?: "envoy.ts" | "legion.ts";
       /** The session manager's `ensureOnDisk`: a publish that succeeds at once, unless given. */
@@ -2180,12 +2178,19 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         workspace,
         branch: options.branch,
         asyncJobs: options.asyncJobs,
-        idle: options.idle,
         order: options.order,
         ensureOnDisk: options.ensureOnDisk,
         extraRoutes: (url, _body, init) => {
           if (url.pathname === "/legion/v1/issues/REPO-43/record") {
-            return Response.json(state.issues["REPO-43"]);
+            // A read for the claim, the one handoff_complete makes, carries the daemon's
+            // completion metadata for that claim: REPO-43's implementer, the one role here that
+            // completes, runs the retro REPO-43 stands in, and its claim serves no retro of no
+            // phase.
+            const claimed =
+              url.searchParams.has("claim") && (options.role ?? "implementer") === "implementer"
+                ? { completionPhase: "retro", completionRetroReport: false }
+                : {};
+            return Response.json({ ...state.issues["REPO-43"], ...claimed });
           }
           if (url.pathname === "/legion/v1/claims/owed") return owed(init);
           if (url.pathname === "/legion/v1/grants") {
@@ -2888,7 +2893,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
     // The host starts a run before that run's messages (`agent_start`,
     // `packages/agent/src/agent-loop.ts:720-722, 787-798`). The start clears the end it saved for
-    // the run it continues (`AgentSession`, `agent-session.ts:7002-7008`), so the hidden
+    // the run it continues (`AgentSession`, `agent-session.ts:6981-6987`), so the hidden
     // run's end is its own and its pass reports it. Red when the hidden run's terminal end is taken
     // for a dropped continuation, or for a turn closed with no pass: that end then sends a third
     // report.
@@ -2946,7 +2951,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     // turn, which no prompt ran and which the daemon judges from its turn-outcome report
     // (dispatch://INFRA-4508). A refusal that can clear fails nothing, so the reminders keep their
     // pace. At six such turns in a row the daemon sends the `provider-errors` notice once
-    // (`providerErrorRunReached` in the daemon's `workflow.go` says to whom).
+    // (`providerErrorRunReached` in the daemon's `workflow_supervision.go` says to whom).
     test("a turn the provider refused earns no continuation and no record, and is woken by one timer", async () => {
       const worker = await bootStalling({});
       await worker.arrives(assignment);
@@ -3272,30 +3277,53 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(recorded(resumed)).toEqual([{ state: "active", count: 3, reported: false }]);
     });
 
-    // Oh My Pi hands the extensions `message_start` and `message_end` of a displayed custom message
-    // sent while no turn runs and with no `triggerTurn`, and no turn follows it
-    // (`AgentSession.sendCustomMessage` of omp/18.18.6): the recreated-workspace notice a resumed
-    // worker saves at its boot is one. Such a message starts no turn, so the boot's resume reminder
-    // stays armed and the pane reports its wake: a worker the daemon gives no task in a pod that
-    // replaced its own is woken by that reminder alone.
-    test("a message saved while no turn runs leaves the resume reminder armed", async () => {
-      process.env.LEGION_WORKSPACE_RECREATED = "true";
-      const resumed = await bootStalling({ idle: () => true });
-      const notice = resumed.sentMessages.find(
-        (message) => "customType" in message && message.customType === "legion-workspace-recreated"
-      );
-      if (notice === undefined)
-        throw new Error("the resumed worker saved no recreated-workspace notice");
+    test.each(["legion-workspace-recreated", "other-context-note"])(
+      "an idle context-only %s message preserves the owed resume reminder",
+      async (customType) => {
+        const resumed = await bootStalling({
+          branch: branchAt({ state: "active", count: 2, reported: false }),
+        });
+        expect(resumed.timers.map((timer) => timer.delayMs)).toEqual([
+          DEFAULT_STALL_LIMITS.resumeMs,
+        ]);
+        const message = {
+          role: "custom",
+          customType,
+          content: "Context for the next run.",
+          display: true,
+          timestamp: Date.now(),
+        };
 
-      await resumed.arrives({ message: { role: "custom", ...notice } });
-      await ticks(resumed);
+        await resumed.arrives({ message });
+        await hook(resumed.handlers, "message_end")(
+          { message: structuredClone(message) },
+          resumed.context
+        );
+        await fires(resumed);
 
-      expect(activityReports(resumed).at(-1)).toMatchObject({
-        activity: { phase: { nextReminderAt: expect.any(String) } },
-      });
-      await fires(resumed);
-      expect(steered(resumed)).toEqual([steeredReminder(STALL_REMINDER)]);
-    });
+        expect(steered(resumed)).toHaveLength(1);
+        expect(steered(resumed)[0]?.options).toEqual({ deliverAs: "steer", triggerTurn: true });
+        expect(recorded(resumed)).toEqual([{ state: "active", count: 3, reported: false }]);
+        expect(turnOutcomes(resumed)).toEqual([]);
+        expect(
+          daemonRequests(resumed.requests).filter(
+            (request) => request.path === "/legion/v1/claims/owed"
+          )
+        ).toEqual([
+          {
+            path: "/legion/v1/claims/owed",
+            body: {
+              claimToken: resumed.claimToken,
+              sessionId: "ses_stall",
+              secret: resumed.registration.secret,
+            },
+          },
+        ]);
+
+        await fires(resumed);
+        expect(steered(resumed)).toHaveLength(1);
+      }
+    );
 
     // What the worker said before the relaunch rides the record with the count, so the architect
     // notice a resume reminder earns can still quote it: the process that heard it is gone.
@@ -3321,11 +3349,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         branch: branchAt({ state: "active", count: 2, reported: false }),
       });
 
-      // Whatever started the turn — the daemon re-sending the task it interrupted, the worker's
-      // own first reply — every timer armed before it is stale.
-      await resumed.arrives({
-        message: { role: "assistant", content: [{ type: "text", text: "Picking it up." }] },
-      });
+      await resumed.starts();
+      await hook(resumed.handlers, "turn_start")({}, resumed.context);
       await fires(resumed);
 
       expect(steered(resumed)).toEqual([]);
@@ -3741,6 +3766,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(result).toEqual({ content: [{ type: "text", text: "{}" }], details: {} });
       expect(hasUpdateAnswered("ses_stall")).toBe(true);
       expect(daemonRequests(worker.requests.slice(before)).map((call) => call.path)).toEqual([
+        "/legion/v1/issues/REPO-43/record",
         "/legion/v1/claims/ready-for-update",
       ]);
       expect(recorded(worker).at(-1)).toEqual({ state: "waiting", count: 0, reported: false });
@@ -4155,7 +4181,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         content: [
           {
             type: "text",
-            text: "handoff_complete is not available to a root architect session, which runs no phase",
+            text: "handoff_complete is not available to a root architect session, which runs no phase, but for the report of the retro it does as the owner of a task that merges with no implementation step, which carries plan_rating and plan_reason",
           },
         ],
       });

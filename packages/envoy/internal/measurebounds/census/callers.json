@@ -241,14 +241,14 @@
   },
   {
     "Package": "internal/bus",
-    "Function": "Client.StreamExists",
+    "Function": "Client.streamReadWatch",
     "Helper": "bus.namedRequests",
     "Calls": 1,
     "RecoversIn": "cmd/dispatch checkStreamAtStart and streamPresence.follow; presence stays unknown, and follow reads again after the reconnect",
     "Kind": "read",
     "OnLoss": "answers-loss",
     "Holds": "none",
-    "Test": "cmd/dispatch.TestAStreamReadLostWithItsConnectionLeavesPresenceUnknownAndIsReadAgain",
+    "Test": "internal/bus.TestAStreamReadLostWithItsConnectionAnswersTheLossWhileItsConnectionIsDown",
     "Source": "main"
   },
   {

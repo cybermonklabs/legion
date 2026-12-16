@@ -79,12 +79,22 @@ func Merge(ctx context.Context, github githubrest.Client, repo ghrepo.Repository
 }
 
 // Head is the commit branch of repo stands at, read through github, the repository's REST API, for
-// a merge to send as its head (Merge). A branch GitHub does not have is an error naming it, and so
-// is every other answer than 2xx, which wraps GitHub's *githubrest.Answer.
+// a merge to send as its head (Merge). A branch GitHub does not have is an error naming it, which
+// NoBranch tells, not an empty commit, and so is every other answer than 2xx, which wraps GitHub's
+// *githubrest.Answer.
 func Head(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, branch string) (string, error) {
 	commit, found, err := refCommit(ctx, github, repo, branch)
 	if err == nil && !found {
-		err = fmt.Errorf("read refs/heads/%s of %s: GitHub has no such branch", branch, repo)
+		err = fmt.Errorf("read refs/heads/%s of %s: %w", branch, repo, errNoRef)
 	}
 	return commit, err
+}
+
+// errNoRef is Head's answer for a branch GitHub does not have: errNoCommit, told apart from an
+// answer of a branch that names no commit.
+var errNoRef = fmt.Errorf("%w", errNoCommit)
+
+// NoBranch says whether err is Head's answer for a branch GitHub does not have.
+func NoBranch(err error) bool {
+	return errors.Is(err, errNoRef)
 }

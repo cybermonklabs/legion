@@ -30,11 +30,11 @@ func TestTheEchoOfAPhaseStatusUnderACloseKeepsTheCommittedDone(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			seedIssue(t, pool, record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Project: "LEGION",
-				Title: "Root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1})
+			seedAt(t, pool, record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Project: "LEGION",
+				Title: "Root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Implementing)
 			seedTreeLifecycle(t, pool, "LEGION-1")
-			seedIssue(t, pool, record.Issue{Key: "LEGION-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Project: "LEGION",
-				Parent: record.ParentOf("LEGION-1"), Title: "Child", Phase: phase.Done, Generation: 1, Status: record.DoneStatus, DispatchStatus: "retro", Rank: "V", LastDispatchSeq: 1})
+			seedAt(t, pool, record.Issue{Key: "LEGION-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Project: "LEGION",
+				Parent: record.ParentOf("LEGION-1"), Title: "Child", Phase: phase.Done, Generation: 1, Status: record.DoneStatus, DispatchStatus: "retro", Rank: "V", LastDispatchSeq: 1}, phase.Done)
 			fact := intake.DispatchIssue{Key: "LEGION-2", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: tc.status, Title: "Child",
 				Parent: "LEGION-1", Rank: "V", DaemonActor: tc.daemon}
 			if tc.move {

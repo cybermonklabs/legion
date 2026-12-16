@@ -145,6 +145,7 @@ func TestAFactOfAPullRequestNamesTheIssueItsHandlersApplyItTo(t *testing.T) {
 		for _, fact := range []intake.Fact{
 			intake.PullRequestReview{Repo: "cybermonklabs/legion", Number: 42},
 			intake.PullRequestMergeStateUnread{Repo: "cybermonklabs/legion", Number: 42, HeadSHA: headOne},
+			intake.PullRequestDraft{Repo: "cybermonklabs/legion", Number: 42, HeadSHA: headOne},
 			intake.Push{Repo: "cybermonklabs/legion", Branch: "legion/LEGION-209"},
 		} {
 			if got := issueOf(t, pool, engine, fact); got != "LEGION-209" {
@@ -157,14 +158,15 @@ func TestAFactOfAPullRequestNamesTheIssueItsHandlersApplyItTo(t *testing.T) {
 		pool := migratedPool(t)
 		openTree(t, pool)
 		parent := "LEGION-208"
-		seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
-			Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "V", LastDispatchSeq: 1})
+		seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
+			Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "V", LastDispatchSeq: 1}, phase.Reviewing)
 		seedPR(t, pool, record.PullRequest{Issue: "LEGION-209", Repo: "acme/other", Number: 42, Branch: "legion/LEGION-209", HeadSHA: "head",
 			HeadUpdatedAt: time.Date(2026, 10, 16, 11, 0, 0, 0, time.UTC), Failing: []string{}, Generation: 1, State: record.PullRequestOpen})
 		engine := testEngine(config.DesignGateRootIssues, nil)
 		for _, fact := range []intake.Fact{
 			intake.PullRequestReview{Repo: "acme/other", Number: 42},
 			intake.PullRequestMergeStateUnread{Repo: "acme/other", Number: 42, HeadSHA: "head"},
+			intake.PullRequestDraft{Repo: "acme/other", Number: 42, HeadSHA: "head"},
 			intake.Push{Repo: "acme/other", Branch: "legion/LEGION-209"},
 		} {
 			if got := issueOf(t, pool, engine, fact); got != "" {
@@ -756,6 +758,8 @@ func TestAStartOfALateCountDropsAndReportsAnEarlierStaleCount(t *testing.T) {
 	engine.cfg.ReadTotals = func(context.Context, []claim.Token) (FactReads, FactPendingFinals) { return nil, nil }
 	stale := lateCountFixture()
 	stale.Spans, stale.Awaits = stale.Spans[:1], stale.Awaits[:1]
+	seedAt(t, pool, record.Issue{Key: stale.Issue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Tree: stale.Issue, Project: "LEGION", Title: "root", Generation: 1, Status: "in_progress", Rank: "U"}, phase.Planning)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		if err := record.NewStore().KeepLateCount(t.Context(), tx, stale); err != nil {
 			return err
@@ -763,15 +767,16 @@ func TestAStartOfALateCountDropsAndReportsAnEarlierStaleCount(t *testing.T) {
 		_, err := tx.Exec(t.Context(), `update step_late_counts set kept_at = now() - make_interval(secs => $1)`, record.LateCountKept.Seconds()+1)
 		return err
 	})
-	start := record.StepStart{
-		Agent: stale.Record.Agent,
-		StartTotals: &record.StartTotals{Generation: 2, Live: true,
-			Read: &record.LaunchRead{Totals: *totalsOf(modelA, calls(modelA, 1))}, FromZero: 3},
-	}
 	write := record.StepRecord{ID: "25f62afd-6a38-5b4e-b39c-d02c62e3eac4", Task: "default", Step: 2,
-		Kind: "step", Role: "planner", Agent: start.Agent, Generation: 1}
+		Kind: "step", Role: "planner", Agent: stale.Record.Agent, Generation: 1}
 	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.writeCounts(ctx, tx, stale.Issue, record.StepPlace{Task: "default", Kind: "step", Place: 2}, start, 3, &write)
+		run, ran, err := record.NewStore().RunOfClaim(ctx, tx, stale.Issue, 1, claim.Token(stale.Record.Agent))
+		if err != nil || !ran {
+			return fmt.Errorf("read the run of %s: ran %t, %v", stale.Record.Agent, ran, err)
+		}
+		run.StartTotals = &record.StartTotals{Generation: 2, Live: true,
+			Read: &record.LaunchRead{Totals: *totalsOf(modelA, calls(modelA, 1))}, FromZero: 3}
+		return engine.writeCounts(ctx, tx, run, 3, &write)
 	}); err != nil {
 		t.Fatalf("write the step end: %v", err)
 	}

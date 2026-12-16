@@ -34,10 +34,12 @@ var planCorpusGrowingTables = []string{
 // a version, a vector for each of them, and the events and keyword versions each post's history
 // reads at a cut. A statement's natural plan, priced as the planner prices production's tables, is
 // what is compared, since on the handful of rows of a fixture every plan
-// costs about the same. Autovacuum is off on its tables and the seed ends in one VACUUM ANALYZE,
-// so the statistics and the visibility map every read of the check plans against are the ones the
-// seed left, whatever else the test binary runs beside it: an autovacuum or auto-analyze landing
-// between two reads of one statement changed which plan the second took.
+// costs about the same. Autovacuum is off on its tables, as storetest.Open's template turns it off
+// on search_items, and the seed ends in one VACUUM ANALYZE once search_items holds the
+// corpus (drainThenAnalyze), so the statistics and the visibility map every read of the check
+// plans against are the ones the seed left, whatever else the test binary runs beside it: an
+// autovacuum or auto-analyze landing between two reads of one statement can change which plan the
+// second takes.
 func seedPlanCorpus(t *testing.T, f projectAccessFixture) {
 	t.Helper()
 	for _, table := range append([]string{"projects", "people"}, planCorpusGrowingTables...) {
@@ -114,7 +116,7 @@ func seedPlanCorpus(t *testing.T, f projectAccessFixture) {
 			select '%s', %s, %s, i.project_key, e.id, %d, e.created_at, %s, 'row', x.search from %s join events e on e.issue_key = %s and e.seq = %d
 			 where i.number between 2 and 601 on conflict do nothing`, row.kind, id, owner, row.seq, body, from, owner, row.seq))
 	}
-	seedExec(t, f.database, "vacuum and analyze the plan corpus", "vacuum analyze")
+	drainThenAnalyze(t, t.Context(), f.database, "vacuum analyze")
 }
 
 // planCorpusStatement is one statement the plan check reads, with the arguments its caller binds.

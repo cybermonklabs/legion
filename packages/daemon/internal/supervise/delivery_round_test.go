@@ -22,6 +22,7 @@ import (
 // and the workflow's round to the footer given for each pull request
 // (TestTheFooterTheDaemonGivesForEachPullRequestDecidesItsReview).
 func TestEachTaskOfTheReviewerIsSentEndingWithTheDaemonsSentences(t *testing.T) {
+	t.Parallel()
 	const (
 		reviewed = "5ab0c1d2e3f405162738495a6b7c8d9e0f1a2b3c"
 		launched = "16973163c4b8a90d2e5f1736a8b0c4d9e2f51637"

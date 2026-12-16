@@ -28,6 +28,7 @@ The driver is `TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive` in `p
 Before the driver starts this checkout's Envoy listener, it gives the run's NATS server every bucket a listener copies through `testbuild.ProvisionFixtureBuckets`, which runs this checkout's `fixturebuckets`.
 `role-profile-kind.sh` runs the same driver on the Sandbox runtime.
 Under `role-profile-kind.sh` it provisions that server at loopback, since `fixturebuckets` refuses any other address, while the pods reach the server at its bridge address.
+The script builds that command beside the listener, or takes it from `LIVE_RIG_PREBUILT`, and passes the directory through `LEGION_E2E_PREBUILT_ENVOY`, so the driver compiles neither command.
 
 The daemon boots five times through the function that `legion start` calls:
 
