@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  A document's delete (`DELETE /api/v1/artifacts/{id}`, `DELETE /api/v2/artifacts/{id}`) and its
+  restore (`POST /api/v1/artifacts/{id}/restores`, `POST /api/v2/artifacts/{id}/restores`) run
+  their transaction under the 5 s bound of one server transaction, from before the owner's lock.
+  One that waits past it behind another writer is rolled back and answers
+  `503 TRANSACTION_TIMEOUT`, with nothing written, rather than waiting until that writer lets go
+  while every later writer of the issue queues behind it.
+time: 2026-12-16T00:47:43.779883383Z
+custom:
+    Issue: INFRA-9179

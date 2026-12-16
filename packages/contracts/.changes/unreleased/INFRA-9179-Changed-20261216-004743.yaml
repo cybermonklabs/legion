@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The Dispatch OpenAPI documents (`schemas/dispatch-openapi/`, `schemas/dispatch-openapi-v2/`)
+  describe `503 TRANSACTION_TIMEOUT` on a document's delete (`DELETE /api/v1/artifacts/{id}`,
+  `DELETE /api/v2/artifacts/{id}`) and restore (`POST /api/v1/artifacts/{id}/restores`,
+  `POST /api/v2/artifacts/{id}/restores`): one that waits behind another writer past the 5 s bound
+  of one server transaction changes nothing. The `/api/v2` operations list the code among their
+  refusals.
+time: 2026-12-16T00:47:43.779883383Z
+custom:
+    Issue: INFRA-9179

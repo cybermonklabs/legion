@@ -426,6 +426,12 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		s.writeHandlerError(w, r, retiredDocumentRefusal(artifact, retired.Name, func() (int, error) { return retired.LatestVersion, nil }))
 		return
 	}
+	// A write whose transaction ran past its bound (boundedTransaction), whichever step the bound
+	// ended, the lock its shared preamble waits for among them.
+	if refusal := transactionTimeoutError(r, err); refusal != nil {
+		s.writeHandlerError(w, r, refusal)
+		return
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, r, apicode.NotFound, "not found")
 		return
