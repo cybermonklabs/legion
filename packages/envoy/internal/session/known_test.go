@@ -214,11 +214,9 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 // meets after that is of a write the test makes.
 func observedKnown(t *testing.T, now func() time.Time, extra ...KnownSessionsOption) (*KnownSessions, *holdingCache) {
 	t.Helper()
-	known := openKnownOn(t, setupNATS(t).Conn, now, extra...)
+	known := openKnownOn(t, setupHeldNATS(t).Conn, now, extra...)
 	previous := known.watch()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	previous.End(ctx)
+	previous.End(testwait.Context(t))
 	held := &holdingCache{Cache: knownCache{known}}
 	replacement := kvwatch.New("known session store", previous.KV(), held,
 		append([]kvwatch.Option{kvwatch.WithLogger(known.log)}, known.watchOptions...)...)
@@ -226,7 +224,7 @@ func observedKnown(t *testing.T, now func() time.Time, extra ...KnownSessionsOpt
 	known.watcher = replacement
 	known.openMu.Unlock()
 	replacement.Start()
-	if err := known.WaitForCacheReady(context.Background()); err != nil {
+	if err := known.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("the replaced watcher's first read did not complete: %v", err)
 	}
 	return known, held
