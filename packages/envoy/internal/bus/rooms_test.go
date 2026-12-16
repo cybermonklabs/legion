@@ -259,9 +259,10 @@ func TestARoomSubscriptionIsBoundAgainOnAReplacedConnection(t *testing.T) {
 		require.LessOrEqual(t, sub.PeakRetained().QueueBytes, bound.Bytes)
 		require.LessOrEqual(t, sub.Retained().ChannelMessages, bound.Messages)
 	}
-	testwait.Eventually(t, "room deliveries on the original connection", func() bool {
+	testwait.Until(t, "room deliveries on the original connection", func() (uint64, bool) {
 		checkBound()
-		return last.Load() >= 20
+		got := last.Load()
+		return got, got >= 20
 	})
 	old := client.Connection()
 	old.Close()
@@ -276,9 +277,10 @@ func TestARoomSubscriptionIsBoundAgainOnAReplacedConnection(t *testing.T) {
 	})
 	require.NoError(t, next.Flush())
 	after := published.Load()
-	testwait.Eventually(t, "room deliveries published after replacement", func() bool {
+	testwait.Until(t, "room deliveries published after replacement", func() (uint64, bool) {
 		checkBound()
-		return last.Load() > after
+		got := last.Load()
+		return got, got > after
 	})
 	cancel()
 	require.NoError(t, testwait.Receive(t, "the publisher to stop", publisherDone))
