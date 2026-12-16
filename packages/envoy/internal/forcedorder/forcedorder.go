@@ -170,7 +170,7 @@ func (s *Servers) RemoveFromOutside(t *testing.T, conn *natsgo.Conn, stream, nam
 
 // HoldTheMetaLeaderBeforeTheRemoval forces, on an R1 cluster, the order a removal from outside
 // meets before RemoveFromOutside waits: the delete of consumer is answered by the member that stores
-// it once that member has applied the removal (nats-server v2.15.1 processClusterDeleteConsumer),
+// it once that member has applied the removal (nats-server v2.15.4 processClusterDeleteConsumer),
 // and the meta leader, another member, applies it later. Until it does, no member answers a read of
 // the consumer (jsConsumerInfoRequest: the storing member holds no assignment of it any more, and
 // the meta leader holds the assignment of a group it is no member of), so a read the code sends once

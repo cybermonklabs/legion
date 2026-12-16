@@ -43,13 +43,17 @@ type Point string
 
 // The hold points: what the server is about to do when it reaches each one.
 const (
-	// WritePreIO is a consumer file store's state write (consumerFileStore.writeState) with the
+	// WritePreIO is a consumer file store's state write (consumerFileStore.writeState, and on
+	// nats-server v2.15.4 writeStateLocked, which every write of the store goes through) with the
 	// state encoded and the store's lock released, before the file is opened.
 	WritePreIO Point = "write.preIO"
 	// WritePreRename is that write with the new state complete in o.dat.tmp, before the rename
 	// puts it at o.dat. nats-server v2.10.29 writes o.dat in place and has no such point.
 	WritePreRename Point = "write.preRename"
 	// FlushEncoded is a consumer's flusher with the state it will write encoded, before the write.
+	// nats-server v2.15.4's flusher encodes and starts the write under the store's lock
+	// (writeStateLocked), so a hold here also holds every other update of that consumer's store;
+	// v2.10.29's flusher has let go of the lock here.
 	FlushEncoded Point = "flush.encoded"
 	// StoreCreate is a consumer's file store being made (fileStore.ConsumerStore), before it
 	// loads any state from disk.
