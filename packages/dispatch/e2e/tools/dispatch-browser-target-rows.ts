@@ -17,7 +17,7 @@
  * - In a record's outputs, what its target owes (the suite scripts write it,
  *   .github/scripts/dispatch-browser-shard-suite.sh and dispatch-browser-alone-suite.sh): a shard
  *   target `blob-report/report-<lane>-shard-<n>.zip`, `rows/<lane>-shard-<n>.txt` (its row count),
- *   `rows/<lane>-shard-<n>.seconds` (the seconds its Playwright run took) and its two row lists,
+ *   `rows/<lane>-shard-<n>.seconds` (the seconds its runner took, start to exit) and its two row lists,
  *   `rows/<lane>-shard-<n>.selection.jsonl` and `.ran.jsonl` (e2e/shard-reporter.ts); an alone
  *   target `blob-report/report-alone-<project>.zip` and `rows/alone-<project>.txt`.
  *
@@ -286,7 +286,7 @@ export function targetRowFaults(
       }
       if (Number(seconds) > GROUP_SECONDS) {
         slow.push(
-          `${shown(target)} ran ${seconds} s of tests, more than the ${GROUP_SECONDS} s a spec group ` +
+          `${shown(target)} took ${seconds} s, more than the ${GROUP_SECONDS} s a spec group ` +
             "may take: move specs from its list in packages/dispatch/browser-groups.bzl to a shorter group"
         );
       }

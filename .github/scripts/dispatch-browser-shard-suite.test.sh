@@ -339,7 +339,7 @@ for lane in full pull-request; do
   check 'keeps worker diagnostics' "$(is "$(cat "$dir/outputs/dispatch-e2e-record/workers/worker-0/dispatch.log")" 'worker diagnostic')"
   check 'keeps the blob' "$([ -s "$dir/outputs/leg-report/blob-report/report-$lane-shard-1.zip" ] && echo true || echo false)"
   check 'keeps the count' "$(is "$(cat "$dir/outputs/leg-report/rows/$lane-shard-1.txt")" 4)"
-  check 'keeps the whole seconds Playwright ran' \
+  check 'keeps the whole seconds the runner took' \
     "$(grep -qxE '[0-9]+' "$dir/outputs/leg-report/rows/$lane-shard-1.seconds" && echo true || echo false)"
   check 'keeps traces' "$(is "$(cat "$dir/outputs/test-results/trace.zip")" trace)"
   check 'removes only its private runtime' "$([ ! -d "$(cat "$dir/control/runtime")" ] && [ -d "$dir/temp" ] && echo true || echo false)"
@@ -354,6 +354,36 @@ for lane in full pull-request; do
   check 'runs four workers over the whole group' "$(contains "$(cat "$dir/control/browser.args")" '--shard=1/1 --workers 4')"
   check 'retains the volume and Raft settings' "$(contains "$(cat "$dir/control/store.args")" '-volume.max=0 -master.volumePreallocate -master.volumeSizeLimitMB=1024 -master.raftHashicorp -master.raftBootstrap')"
   check 'checks both readiness and completed-suite storage' "$(is "$(grep -c '^collection.list$' "$dir/control/store.commands")" 3)"
+  if [ "$lane" = full ]; then
+    # The nightly collector (dispatch-browser-shard-outputs.sh) over every file this run wrote,
+    # listed from its outputs rather than by name: a new output the collector does not take fails
+    # here, not first in a nightly leg.
+    collect="$dir/collect"
+    mkdir -p "$collect/restored"
+    echo //packages/dispatch:e2e_full_shard_1 > "$collect/targets.txt"
+    (cd "$dir/outputs" && find . -type f | sed 's#^\./##' | LC_ALL=C sort) > "$collect/files.txt"
+    jq -cRn --arg root "$dir/outputs" '[inputs] as $names |
+      {id: {testResult: {label: "//packages/dispatch:e2e_full_shard_1", run: 1, shard: 1, attempt: 1}},
+       testResult: {status: "PASSED", testActionOutput:
+         ($names | map({name: ("test.outputs/" + .), uri: ("file://" + $root + "/" + .)}))}}' \
+      < "$collect/files.txt" > "$collect/bep.json"
+    set +e
+    collected=$(RUNNER_TEMP="$collect/restored" "$script_dir/dispatch-browser-shard-outputs.sh" 1 full "$collect/bep.json" 2>&1)
+    collect_status=$?
+    set -e
+    [ "$collect_status" -eq 0 ] || printf '%s\n' "$collected" >&2
+    check "the nightly collector restores this run's outputs, all $(grep -c '^leg-report/' "$collect/files.txt") report files among them" \
+      "$(is "$collect_status" 0)"
+    check 'which hold the blob, the count, the seconds and both row lists' \
+      "$(is "$(grep -c '^leg-report/' "$collect/files.txt")" 5)"
+    restored_all=true
+    while IFS= read -r file; do
+      case "$file" in
+        leg-report/*) cmp -s "$dir/outputs/$file" "$collect/restored/$file" || restored_all=false ;;
+      esac
+    done < "$collect/files.txt"
+    check 'and each report file byte for byte' "$restored_all"
+  fi
 done
 
 # run_target <dir> <mode> <argument>...: the runner in target mode, as a group target runs it;

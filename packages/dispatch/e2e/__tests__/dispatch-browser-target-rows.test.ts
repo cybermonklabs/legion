@@ -252,7 +252,7 @@ test("a group whose run took more than its bound is named as slow, and one at th
     const { faults, slow } = targetRowFaults(expected, readRecords(dir));
     expect(faults).toEqual([]);
     expect(slow).toEqual([
-      `${full2} (lane full, shard 2) ran ${GROUP_SECONDS + 1} s of tests, more than the ` +
+      `${full2} (lane full, shard 2) took ${GROUP_SECONDS + 1} s, more than the ` +
         `${GROUP_SECONDS} s a spec group may take: move specs from its list in ` +
         "packages/dispatch/browser-groups.bzl to a shorter group",
     ]);

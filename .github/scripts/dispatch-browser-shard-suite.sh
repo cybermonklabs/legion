@@ -180,6 +180,13 @@ finish() {
   if [ -f "$RUNNER_TEMP/playwright-log.txt" ]; then
     cp "$RUNNER_TEMP/playwright-log.txt" "$RUNNER_TEMP/dispatch-e2e-record/" || cleanup_status=$?
   fi
+  # The seconds this group took, from the runner's start to here: its store's start and
+  # readiness, the browser run, the store's check and the record. ci-ok's row reader names a group
+  # by them when they pass the 600 s a group may take (e2e/tools/dispatch-browser-target-rows.ts):
+  # a group grows as specs join it, and its target passes all the same.
+  if [ -n "${leg:-}" ] && [ -d "$RUNNER_TEMP/leg-report/rows" ]; then
+    printf '%s\n' "$SECONDS" > "$RUNNER_TEMP/leg-report/rows/$leg.seconds" || cleanup_status=$?
+  fi
   if [ "$had_runner_temp" = 1 ]; then
     mv "$RUNNER_TEMP/leg-report" "$outputs/" || cleanup_status=$?
   else
@@ -368,7 +375,6 @@ empty_args=()
 if [ "$lane" = pull-request ]; then
   empty_args=(--pass-with-no-tests)
 fi
-suite_started=$SECONDS
 NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" \
   env --default-signal=INT,QUIT setsid bun x playwright test --config e2e/playwright.config.ts "${project_args[@]}" "${grep_args[@]}" "${empty_args[@]}" "${specs[@]}" "${shard_args[@]}" --workers 4 \
   --output "$RUNNER_TEMP/test-results" \
@@ -376,7 +382,6 @@ NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-t
 browser=$!
 status=0
 wait "$browser" || status=$?
-suite_seconds=$((SECONDS - suite_started))
 stop_browser
 # The sampler's readings end with the suite: its report below, and the uploaded samples a reader
 # takes the same numbers from again, hold no tick of the store's check, its shutdown or the record.
@@ -407,10 +412,6 @@ fi
 # the blob report, in a directory of its own so that `merge-reports` sees zips alone.
 sed -n 's/^Running \([0-9][0-9]*\) tests\? using .*/\1/p' "$work/playwright-log.txt" |
   tail -n 1 > "$report/rows/$leg.txt"
-# The seconds Playwright ran, which ci-ok's row reader names this group by when they pass the
-# 600 s a group may take (e2e/tools/dispatch-browser-target-rows.ts): a group grows as specs join
-# it, and its target passes all the same.
-printf '%s\n' "$suite_seconds" > "$report/rows/$leg.seconds"
 # A pull-request group whose specs hold no @pr row ran nothing, and says so: Playwright prints no
 # "Running" line then, and the reporter wrote both lists empty.
 if [ "$lane" = pull-request ] &&
