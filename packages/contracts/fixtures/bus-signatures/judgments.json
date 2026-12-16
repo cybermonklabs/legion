@@ -1,0 +1,1530 @@
+{
+  "about": "Each case is one message a reader judges: trust is the listener's answer shape, stored_at the message's store time (empty: none, judged as stored at now), now the reader's clock, and result and pass the verdict. Written by `go test ./bussig -run TestWriteVectors -update` in packages/envoy.",
+  "cases": [
+    {
+      "name": "verified",
+      "trust": {
+        "revision": "bd1920a4e1d3",
+        "lanes": {
+          "dispatch": {
+            "keys": [
+              "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          },
+          "github": {
+            "keys": [
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          }
+        }
+      },
+      "subject": "notifications.github.example-org.example-repo.pr.7",
+      "headers": {
+        "Legion-Key-Id": [
+          "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+        ],
+        "Legion-Signature": [
+          "Eek6npYjW1GaYKDmbyZidfVguajgNWVoWN2E9LY12ZYflOtNrelMKTvmG9jhQu12bvtQyfcI6nd0bMm2GGFzCw"
+        ],
+        "Legion-Signed-At": [
+          "1797728400000"
+        ],
+        "Nats-Msg-Id": [
+          "msg-verified"
+        ]
+      },
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiZ2l0aHViIiwidG9waWMiOiJub3RpZmljYXRpb25zLmdpdGh1Yi5leGFtcGxlLW9yZy5leGFtcGxlLXJlcG8ucHIuNyIsInBheWxvYWRfc3VtbWFyeSI6InB1bGwgcmVxdWVzdCA3IG1lcmdlZCJ9",
+      "stored_at": "2026-12-20T01:00:01Z",
+      "now": "2026-12-20T01:00:02Z",
+      "result": "verified",
+      "pass": true
+    },
+    {
+      "name": "verified-before-any-cutover",
+      "trust": {
+        "revision": "c87fad0fdf34",
+        "lanes": {
+          "dispatch": {
+            "keys": [
+              "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+            ]
+          },
+          "github": {
+            "keys": [
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ]
+          }
+        }
+      },
+      "subject": "notifications.github.example-org.example-repo.pr.7",
+      "headers": {
+        "Legion-Key-Id": [
+          "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+        ],
+        "Legion-Signature": [
+          "nBznBadAHI0SQAZ5rL9L55sJewzvg5hSpvwaiUaXhZKUneFQ9i3trNCDt2j08_f2o3kn-KSLUKaV3aYLPy95Dg"
+        ],
+        "Legion-Signed-At": [
+          "1797717600000"
+        ],
+        "Nats-Msg-Id": [
+          "msg-verified-before-any-cutover"
+        ]
+      },
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiZ2l0aHViIiwidG9waWMiOiJub3RpZmljYXRpb25zLmdpdGh1Yi5leGFtcGxlLW9yZy5leGFtcGxlLXJlcG8ucHIuNyIsInBheWxvYWRfc3VtbWFyeSI6InB1bGwgcmVxdWVzdCA3IG1lcmdlZCJ9",
+      "stored_at": "2026-12-19T22:00:01Z",
+      "now": "2026-12-19T23:00:00Z",
+      "result": "verified",
+      "pass": true
+    },
+    {
+      "name": "unsigned-with-no-cutover",
+      "trust": {
+        "revision": "c87fad0fdf34",
+        "lanes": {
+          "dispatch": {
+            "keys": [
+              "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+            ]
+          },
+          "github": {
+            "keys": [
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ]
+          }
+        }
+      },
+      "subject": "notifications.github.example-org.example-repo.pr.7",
+      "headers": {},
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiZ2l0aHViIiwidG9waWMiOiJub3RpZmljYXRpb25zLmdpdGh1Yi5leGFtcGxlLW9yZy5leGFtcGxlLXJlcG8ucHIuNyIsInBheWxvYWRfc3VtbWFyeSI6InB1bGwgcmVxdWVzdCA3IG1lcmdlZCJ9",
+      "stored_at": "2026-12-20T01:00:00Z",
+      "now": "2026-12-20T01:00:00Z",
+      "result": "unsigned",
+      "pass": true
+    },
+    {
+      "name": "unsigned-stored-before-the-cutover",
+      "trust": {
+        "revision": "bd1920a4e1d3",
+        "lanes": {
+          "dispatch": {
+            "keys": [
+              "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          },
+          "github": {
+            "keys": [
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          }
+        }
+      },
+      "subject": "notifications.github.example-org.example-repo.pr.7",
+      "headers": {},
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiZ2l0aHViIiwidG9waWMiOiJub3RpZmljYXRpb25zLmdpdGh1Yi5leGFtcGxlLW9yZy5leGFtcGxlLXJlcG8ucHIuNyIsInBheWxvYWRfc3VtbWFyeSI6InB1bGwgcmVxdWVzdCA3IG1lcmdlZCJ9",
+      "stored_at": "2026-12-19T23:59:59.999Z",
+      "now": "2026-12-20T01:00:00Z",
+      "result": "unsigned",
+      "pass": true
+    },
+    {
+      "name": "unsigned-stored-at-the-cutover",
+      "trust": {
+        "revision": "bd1920a4e1d3",
+        "lanes": {
+          "dispatch": {
+            "keys": [
+              "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          },
+          "github": {
+            "keys": [
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          }
+        }
+      },
+      "subject": "notifications.github.example-org.example-repo.pr.7",
+      "headers": {},
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiZ2l0aHViIiwidG9waWMiOiJub3RpZmljYXRpb25zLmdpdGh1Yi5leGFtcGxlLW9yZy5leGFtcGxlLXJlcG8ucHIuNyIsInBheWxvYWRfc3VtbWFyeSI6InB1bGwgcmVxdWVzdCA3IG1lcmdlZCJ9",
+      "stored_at": "2026-12-20T00:00:00Z",
+      "now": "2026-12-20T01:00:00Z",
+      "result": "refused_unsigned",
+      "pass": false
+    },
+    {
+      "name": "unsigned-stored-after-the-cutover",
+      "trust": {
+        "revision": "bd1920a4e1d3",
+        "lanes": {
+          "dispatch": {
+            "keys": [
+              "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          },
+          "github": {
+            "keys": [
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          }
+        }
+      },
+      "subject": "notifications.github.example-org.example-repo.pr.7",
+      "headers": {},
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiZ2l0aHViIiwidG9waWMiOiJub3RpZmljYXRpb25zLmdpdGh1Yi5leGFtcGxlLW9yZy5leGFtcGxlLXJlcG8ucHIuNyIsInBheWxvYWRfc3VtbWFyeSI6InB1bGwgcmVxdWVzdCA3IG1lcmdlZCJ9",
+      "stored_at": "2026-12-20T00:00:01Z",
+      "now": "2026-12-20T01:00:00Z",
+      "result": "refused_unsigned",
+      "pass": false
+    },
+    {
+      "name": "no-store-time-before-the-cutover",
+      "trust": {
+        "revision": "bd1920a4e1d3",
+        "lanes": {
+          "dispatch": {
+            "keys": [
+              "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          },
+          "github": {
+            "keys": [
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          }
+        }
+      },
+      "subject": "notifications.github.example-org.example-repo.pr.7",
+      "headers": {},
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiZ2l0aHViIiwidG9waWMiOiJub3RpZmljYXRpb25zLmdpdGh1Yi5leGFtcGxlLW9yZy5leGFtcGxlLXJlcG8ucHIuNyIsInBheWxvYWRfc3VtbWFyeSI6InB1bGwgcmVxdWVzdCA3IG1lcmdlZCJ9",
+      "stored_at": "",
+      "now": "2026-12-19T23:59:59Z",
+      "result": "unsigned",
+      "pass": true
+    },
+    {
+      "name": "no-store-time-after-the-cutover",
+      "trust": {
+        "revision": "bd1920a4e1d3",
+        "lanes": {
+          "dispatch": {
+            "keys": [
+              "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          },
+          "github": {
+            "keys": [
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          }
+        }
+      },
+      "subject": "notifications.github.example-org.example-repo.pr.7",
+      "headers": {},
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiZ2l0aHViIiwidG9waWMiOiJub3RpZmljYXRpb25zLmdpdGh1Yi5leGFtcGxlLW9yZy5leGFtcGxlLXJlcG8ucHIuNyIsInBheWxvYWRfc3VtbWFyeSI6InB1bGwgcmVxdWVzdCA3IG1lcmdlZCJ9",
+      "stored_at": "",
+      "now": "2026-12-20T00:00:01Z",
+      "result": "refused_unsigned",
+      "pass": false
+    },
+    {
+      "name": "plugin-window-last-millisecond",
+      "trust": {
+        "revision": "bd1920a4e1d3",
+        "lanes": {
+          "dispatch": {
+            "keys": [
+              "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          },
+          "github": {
+            "keys": [
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          }
+        }
+      },
+      "subject": "notifications.github.example-org.example-repo.pr.7",
+      "headers": {},
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiZ2l0aHViIiwidG9waWMiOiJub3RpZmljYXRpb25zLmdpdGh1Yi5leGFtcGxlLW9yZy5leGFtcGxlLXJlcG8ucHIuNyIsInBheWxvYWRfc3VtbWFyeSI6InB1bGwgcmVxdWVzdCA3IG1lcmdlZCJ9",
+      "stored_at": "2026-12-19T23:00:00Z",
+      "now": "2026-12-22T23:59:59.999Z",
+      "result": "unsigned",
+      "pass": true
+    },
+    {
+      "name": "plugin-window-ended",
+      "trust": {
+        "revision": "bd1920a4e1d3",
+        "lanes": {
+          "dispatch": {
+            "keys": [
+              "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          },
+          "github": {
+            "keys": [
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          }
+        }
+      },
+      "subject": "notifications.github.example-org.example-repo.pr.7",
+      "headers": {},
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiZ2l0aHViIiwidG9waWMiOiJub3RpZmljYXRpb25zLmdpdGh1Yi5leGFtcGxlLW9yZy5leGFtcGxlLXJlcG8ucHIuNyIsInBheWxvYWRfc3VtbWFyeSI6InB1bGwgcmVxdWVzdCA3IG1lcmdlZCJ9",
+      "stored_at": "2026-12-19T23:00:00Z",
+      "now": "2026-12-23T00:00:00Z",
+      "result": "refused_unsigned",
+      "pass": false
+    },
+    {
+      "name": "signed-with-no-key-held",
+      "trust": {
+        "revision": "634756308c53",
+        "lanes": {
+          "dispatch": {
+            "keys": []
+          },
+          "github": {
+            "keys": []
+          }
+        }
+      },
+      "subject": "notifications.github.example-org.example-repo.pr.7",
+      "headers": {
+        "Legion-Key-Id": [
+          "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+        ],
+        "Legion-Signature": [
+          "aILoX36S6Pf63bBRBuBDyg9exKh3Ud1vZJzgbTsWWmWFWOkIdWgv-Ju5DaXJ9hYZEEMpidfNfHko4e-yAjtqBA"
+        ],
+        "Legion-Signed-At": [
+          "1797728400000"
+        ],
+        "Nats-Msg-Id": [
+          "msg-signed-with-no-key-held"
+        ]
+      },
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiZ2l0aHViIiwidG9waWMiOiJub3RpZmljYXRpb25zLmdpdGh1Yi5leGFtcGxlLW9yZy5leGFtcGxlLXJlcG8ucHIuNyIsInBheWxvYWRfc3VtbWFyeSI6InB1bGwgcmVxdWVzdCA3IG1lcmdlZCJ9",
+      "stored_at": "2026-12-20T01:00:01Z",
+      "now": "2026-12-20T01:00:01Z",
+      "result": "unverifiable",
+      "pass": true
+    },
+    {
+      "name": "unknown-key-with-no-cutover",
+      "trust": {
+        "revision": "c87fad0fdf34",
+        "lanes": {
+          "dispatch": {
+            "keys": [
+              "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+            ]
+          },
+          "github": {
+            "keys": [
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ]
+          }
+        }
+      },
+      "subject": "notifications.github.example-org.example-repo.pr.7",
+      "headers": {
+        "Legion-Key-Id": [
+          "SHRFuhKfISSTLOtReJ5zAK6Ub3cERZvRyf90ueXA_UI"
+        ],
+        "Legion-Signature": [
+          "6OI4MTAObq8BnD5cChlaGfjNBIofloYbERZA8Clh22TBBuHyGha-h9D_2HuTP8zcmFymK9yXM8bu8biHUuDcAA"
+        ],
+        "Legion-Signed-At": [
+          "1797728400000"
+        ],
+        "Nats-Msg-Id": [
+          "msg-unknown-key-with-no-cutover"
+        ]
+      },
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiZ2l0aHViIiwidG9waWMiOiJub3RpZmljYXRpb25zLmdpdGh1Yi5leGFtcGxlLW9yZy5leGFtcGxlLXJlcG8ucHIuNyIsInBheWxvYWRfc3VtbWFyeSI6InB1bGwgcmVxdWVzdCA3IG1lcmdlZCJ9",
+      "stored_at": "2026-12-20T01:00:01Z",
+      "now": "2026-12-20T01:00:01Z",
+      "result": "bad_signature_passed",
+      "pass": true
+    },
+    {
+      "name": "unknown-key-after-the-cutover",
+      "trust": {
+        "revision": "bd1920a4e1d3",
+        "lanes": {
+          "dispatch": {
+            "keys": [
+              "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          },
+          "github": {
+            "keys": [
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          }
+        }
+      },
+      "subject": "notifications.github.example-org.example-repo.pr.7",
+      "headers": {
+        "Legion-Key-Id": [
+          "SHRFuhKfISSTLOtReJ5zAK6Ub3cERZvRyf90ueXA_UI"
+        ],
+        "Legion-Signature": [
+          "yKuV4sdt5vhCv087o8AYhe8uYQ-sVQ5lB0IuCn81hfYnvI56tOqR9EWySOBaMqHkOvgu3pZX-JnNXztNMmpsCQ"
+        ],
+        "Legion-Signed-At": [
+          "1797728400000"
+        ],
+        "Nats-Msg-Id": [
+          "msg-unknown-key-after-the-cutover"
+        ]
+      },
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiZ2l0aHViIiwidG9waWMiOiJub3RpZmljYXRpb25zLmdpdGh1Yi5leGFtcGxlLW9yZy5leGFtcGxlLXJlcG8ucHIuNyIsInBheWxvYWRfc3VtbWFyeSI6InB1bGwgcmVxdWVzdCA3IG1lcmdlZCJ9",
+      "stored_at": "2026-12-20T01:00:01Z",
+      "now": "2026-12-20T01:00:01Z",
+      "result": "refused_bad_signature",
+      "pass": false
+    },
+    {
+      "name": "changed-data-stored-before-the-cutover",
+      "trust": {
+        "revision": "bd1920a4e1d3",
+        "lanes": {
+          "dispatch": {
+            "keys": [
+              "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          },
+          "github": {
+            "keys": [
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          }
+        }
+      },
+      "subject": "notifications.github.example-org.example-repo.pr.7",
+      "headers": {
+        "Legion-Key-Id": [
+          "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+        ],
+        "Legion-Signature": [
+          "ABL41JNp8Gs6xeu292aQPwGadr6RMjYMAPIVrNRGz0BNp3OY0W_hOxxNxtpD3yg4stDBGlEc1d8ZFJ6dQPc8Aw"
+        ],
+        "Legion-Signed-At": [
+          "1797717600000"
+        ],
+        "Nats-Msg-Id": [
+          "msg-changed-data-stored-before-the-cutover"
+        ]
+      },
+      "data_base64": "eiJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiZ2l0aHViIiwidG9waWMiOiJub3RpZmljYXRpb25zLmdpdGh1Yi5leGFtcGxlLW9yZy5leGFtcGxlLXJlcG8ucHIuNyIsInBheWxvYWRfc3VtbWFyeSI6InB1bGwgcmVxdWVzdCA3IG1lcmdlZCJ9",
+      "stored_at": "2026-12-19T22:00:01Z",
+      "now": "2026-12-19T23:00:00Z",
+      "result": "bad_signature_passed",
+      "pass": true
+    },
+    {
+      "name": "changed-data-stored-after-the-cutover",
+      "trust": {
+        "revision": "bd1920a4e1d3",
+        "lanes": {
+          "dispatch": {
+            "keys": [
+              "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          },
+          "github": {
+            "keys": [
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          }
+        }
+      },
+      "subject": "notifications.github.example-org.example-repo.pr.7",
+      "headers": {
+        "Legion-Key-Id": [
+          "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+        ],
+        "Legion-Signature": [
+          "uE-_CJ89gAU55KzHDkL9NwGAnTD4qCXMewChdXF6WRASu5yuUWosQ6Klv1G0YvHuFjbhKyqd7RJLRCZXvi4xBQ"
+        ],
+        "Legion-Signed-At": [
+          "1797728400000"
+        ],
+        "Nats-Msg-Id": [
+          "msg-changed-data-stored-after-the-cutover"
+        ]
+      },
+      "data_base64": "eiJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiZ2l0aHViIiwidG9waWMiOiJub3RpZmljYXRpb25zLmdpdGh1Yi5leGFtcGxlLW9yZy5leGFtcGxlLXJlcG8ucHIuNyIsInBheWxvYWRfc3VtbWFyeSI6InB1bGwgcmVxdWVzdCA3IG1lcmdlZCJ9",
+      "stored_at": "2026-12-20T01:00:01Z",
+      "now": "2026-12-20T01:00:01Z",
+      "result": "refused_bad_signature",
+      "pass": false
+    },
+    {
+      "name": "stored-at-the-replay-bound",
+      "trust": {
+        "revision": "bd1920a4e1d3",
+        "lanes": {
+          "dispatch": {
+            "keys": [
+              "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          },
+          "github": {
+            "keys": [
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          }
+        }
+      },
+      "subject": "notifications.github.example-org.example-repo.pr.7",
+      "headers": {
+        "Legion-Key-Id": [
+          "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+        ],
+        "Legion-Signature": [
+          "dwikPVwFo1Q3s2kNQ2C0537llQtzM8TvsyzupwAe6L5MUioEsFrhlnQbVYZ1vxEucL6T7-yz6RDn5vzjOyCnBA"
+        ],
+        "Legion-Signed-At": [
+          "1797728400000"
+        ],
+        "Nats-Msg-Id": [
+          "msg-stored-at-the-replay-bound"
+        ]
+      },
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiZ2l0aHViIiwidG9waWMiOiJub3RpZmljYXRpb25zLmdpdGh1Yi5leGFtcGxlLW9yZy5leGFtcGxlLXJlcG8ucHIuNyIsInBheWxvYWRfc3VtbWFyeSI6InB1bGwgcmVxdWVzdCA3IG1lcmdlZCJ9",
+      "stored_at": "2026-12-20T01:05:00Z",
+      "now": "2026-12-20T01:05:00Z",
+      "result": "verified",
+      "pass": true
+    },
+    {
+      "name": "replay-stored-past-the-bound",
+      "trust": {
+        "revision": "bd1920a4e1d3",
+        "lanes": {
+          "dispatch": {
+            "keys": [
+              "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          },
+          "github": {
+            "keys": [
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          }
+        }
+      },
+      "subject": "notifications.github.example-org.example-repo.pr.7",
+      "headers": {
+        "Legion-Key-Id": [
+          "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+        ],
+        "Legion-Signature": [
+          "REv22JB1-zI7czwOMrJ7DD48q-aUa6DAH3GORzsug1uG6V-jzKFeF0wpZ_p_g4hOveQZ_1pfz-gmdj-QIPhVCA"
+        ],
+        "Legion-Signed-At": [
+          "1797728400000"
+        ],
+        "Nats-Msg-Id": [
+          "msg-replay-stored-past-the-bound"
+        ]
+      },
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiZ2l0aHViIiwidG9waWMiOiJub3RpZmljYXRpb25zLmdpdGh1Yi5leGFtcGxlLW9yZy5leGFtcGxlLXJlcG8ucHIuNyIsInBheWxvYWRfc3VtbWFyeSI6InB1bGwgcmVxdWVzdCA3IG1lcmdlZCJ9",
+      "stored_at": "2026-12-20T01:05:00.001Z",
+      "now": "2026-12-20T01:05:00.001Z",
+      "result": "refused_replay",
+      "pass": false
+    },
+    {
+      "name": "signed-past-the-bound-after-its-store",
+      "trust": {
+        "revision": "bd1920a4e1d3",
+        "lanes": {
+          "dispatch": {
+            "keys": [
+              "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          },
+          "github": {
+            "keys": [
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          }
+        }
+      },
+      "subject": "notifications.github.example-org.example-repo.pr.7",
+      "headers": {
+        "Legion-Key-Id": [
+          "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+        ],
+        "Legion-Signature": [
+          "d5QaVJn74PJhsgnwTtSBcg4FevOLfu-bJ8qfIk5ebAC2LvzZRvLI2DDqbtc3K7ORUVSPfB37l4v5Rrw8Ttl8AA"
+        ],
+        "Legion-Signed-At": [
+          "1797728700001"
+        ],
+        "Nats-Msg-Id": [
+          "msg-signed-past-the-bound-after-its-store"
+        ]
+      },
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiZ2l0aHViIiwidG9waWMiOiJub3RpZmljYXRpb25zLmdpdGh1Yi5leGFtcGxlLW9yZy5leGFtcGxlLXJlcG8ucHIuNyIsInBheWxvYWRfc3VtbWFyeSI6InB1bGwgcmVxdWVzdCA3IG1lcmdlZCJ9",
+      "stored_at": "2026-12-20T01:00:00Z",
+      "now": "2026-12-20T02:00:00Z",
+      "result": "refused_replay",
+      "pass": false
+    },
+    {
+      "name": "replay-stored-before-the-cutover",
+      "trust": {
+        "revision": "bd1920a4e1d3",
+        "lanes": {
+          "dispatch": {
+            "keys": [
+              "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          },
+          "github": {
+            "keys": [
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          }
+        }
+      },
+      "subject": "notifications.github.example-org.example-repo.pr.7",
+      "headers": {
+        "Legion-Key-Id": [
+          "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+        ],
+        "Legion-Signature": [
+          "O8a-Ygj4Z6o5WvSGi00jnlawArQAJZ9Ak1vYcho5R4iVRCNDPlfSGqlYcjF2GxUhasqHB2LK5_r91MeUSJGdDQ"
+        ],
+        "Legion-Signed-At": [
+          "1797714000000"
+        ],
+        "Nats-Msg-Id": [
+          "msg-replay-stored-before-the-cutover"
+        ]
+      },
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiZ2l0aHViIiwidG9waWMiOiJub3RpZmljYXRpb25zLmdpdGh1Yi5leGFtcGxlLW9yZy5leGFtcGxlLXJlcG8ucHIuNyIsInBheWxvYWRfc3VtbWFyeSI6InB1bGwgcmVxdWVzdCA3IG1lcmdlZCJ9",
+      "stored_at": "2026-12-19T22:00:00Z",
+      "now": "2026-12-19T23:00:00Z",
+      "result": "bad_signature_passed",
+      "pass": true
+    },
+    {
+      "name": "rotation-old-key",
+      "trust": {
+        "revision": "8750c5675163",
+        "lanes": {
+          "dispatch": {
+            "keys": []
+          },
+          "github": {
+            "keys": [
+              "SHRFuhKfISSTLOtReJ5zAK6Ub3cERZvRyf90ueXA_UI",
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          }
+        }
+      },
+      "subject": "notifications.github.example-org.example-repo.pr.7",
+      "headers": {
+        "Legion-Key-Id": [
+          "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+        ],
+        "Legion-Signature": [
+          "1t9WJbm_xHkWWsOlhynJ1Zqc1pblSXqp2dhtPAZ-kTVTOgcUu8XEorLs62RrOzQhDU4xiweey6fCY2Smd5t9AQ"
+        ],
+        "Legion-Signed-At": [
+          "1797728400000"
+        ],
+        "Nats-Msg-Id": [
+          "msg-rotation-old-key"
+        ]
+      },
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiZ2l0aHViIiwidG9waWMiOiJub3RpZmljYXRpb25zLmdpdGh1Yi5leGFtcGxlLW9yZy5leGFtcGxlLXJlcG8ucHIuNyIsInBheWxvYWRfc3VtbWFyeSI6InB1bGwgcmVxdWVzdCA3IG1lcmdlZCJ9",
+      "stored_at": "2026-12-20T01:00:01Z",
+      "now": "2026-12-20T01:00:01Z",
+      "result": "verified",
+      "pass": true
+    },
+    {
+      "name": "rotation-new-key",
+      "trust": {
+        "revision": "8750c5675163",
+        "lanes": {
+          "dispatch": {
+            "keys": []
+          },
+          "github": {
+            "keys": [
+              "SHRFuhKfISSTLOtReJ5zAK6Ub3cERZvRyf90ueXA_UI",
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          }
+        }
+      },
+      "subject": "notifications.github.example-org.example-repo.pr.7",
+      "headers": {
+        "Legion-Key-Id": [
+          "SHRFuhKfISSTLOtReJ5zAK6Ub3cERZvRyf90ueXA_UI"
+        ],
+        "Legion-Signature": [
+          "V3y5ffjDlwkw_K4EtbwSq6XAR24JuH-yhASt_NnmQqhk6F9ca_hmJ-8hpfMVTSoHKaGJv8EHsnlrywmXUKjfBA"
+        ],
+        "Legion-Signed-At": [
+          "1797728400000"
+        ],
+        "Nats-Msg-Id": [
+          "msg-rotation-new-key"
+        ]
+      },
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiZ2l0aHViIiwidG9waWMiOiJub3RpZmljYXRpb25zLmdpdGh1Yi5leGFtcGxlLW9yZy5leGFtcGxlLXJlcG8ucHIuNyIsInBheWxvYWRfc3VtbWFyeSI6InB1bGwgcmVxdWVzdCA3IG1lcmdlZCJ9",
+      "stored_at": "2026-12-20T01:00:01Z",
+      "now": "2026-12-20T01:00:01Z",
+      "result": "verified",
+      "pass": true
+    },
+    {
+      "name": "not-a-lane",
+      "trust": {
+        "revision": "bd1920a4e1d3",
+        "lanes": {
+          "dispatch": {
+            "keys": [
+              "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          },
+          "github": {
+            "keys": [
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          }
+        }
+      },
+      "subject": "notifications.slack.example.message",
+      "headers": {},
+      "data_base64": "eyJzb3VyY2UiOiJzbGFjayJ9",
+      "stored_at": "2026-12-20T01:00:00Z",
+      "now": "2026-12-20T01:00:00Z",
+      "result": "not_a_lane",
+      "pass": true
+    },
+    {
+      "name": "github-subject-whose-envelope-names-source-agent",
+      "trust": {
+        "revision": "bd1920a4e1d3",
+        "lanes": {
+          "dispatch": {
+            "keys": [
+              "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          },
+          "github": {
+            "keys": [
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          }
+        }
+      },
+      "subject": "notifications.github.example-org.example-repo.pr.7",
+      "headers": {},
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiYWdlbnQiLCJ0b3BpYyI6Im5vdGlmaWNhdGlvbnMuZ2l0aHViLmV4YW1wbGUtb3JnLmV4YW1wbGUtcmVwby5wci43IiwicGF5bG9hZF9zdW1tYXJ5IjoicHVsbCByZXF1ZXN0IDcgbWVyZ2VkIn0=",
+      "stored_at": "2026-12-20T01:00:00Z",
+      "now": "2026-12-20T01:00:00Z",
+      "result": "refused_unsigned",
+      "pass": false
+    },
+    {
+      "name": "dispatch-verified",
+      "trust": {
+        "revision": "bd1920a4e1d3",
+        "lanes": {
+          "dispatch": {
+            "keys": [
+              "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          },
+          "github": {
+            "keys": [
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          }
+        }
+      },
+      "subject": "notifications.dispatch.issue.INFRA.INFRA-1",
+      "headers": {
+        "Legion-Key-Id": [
+          "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+        ],
+        "Legion-Signature": [
+          "KxQA1Qvm8szL3JSx4_eAkTwlBmlQxns8mg7YNEnXro3sv3b-RPKfAnl1xNUW3Cir-i-7chDDj2kxtuHIdNwwDA"
+        ],
+        "Legion-Signed-At": [
+          "1797728400000"
+        ],
+        "Nats-Msg-Id": [
+          "msg-dispatch-verified"
+        ]
+      },
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiZGlzcGF0Y2giLCJ0b3BpYyI6Im5vdGlmaWNhdGlvbnMuZGlzcGF0Y2guaXNzdWUuSU5GUkEuSU5GUkEtMSIsInBheWxvYWRfc3VtbWFyeSI6InB1bGwgcmVxdWVzdCA3IG1lcmdlZCJ9",
+      "stored_at": "2026-12-20T01:00:01Z",
+      "now": "2026-12-20T01:00:01Z",
+      "result": "verified",
+      "pass": true
+    },
+    {
+      "name": "dispatch-unsigned-after-the-cutover",
+      "trust": {
+        "revision": "bd1920a4e1d3",
+        "lanes": {
+          "dispatch": {
+            "keys": [
+              "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          },
+          "github": {
+            "keys": [
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          }
+        }
+      },
+      "subject": "notifications.dispatch.issue.INFRA.INFRA-1",
+      "headers": {},
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiZGlzcGF0Y2giLCJ0b3BpYyI6Im5vdGlmaWNhdGlvbnMuZGlzcGF0Y2guaXNzdWUuSU5GUkEuSU5GUkEtMSIsInBheWxvYWRfc3VtbWFyeSI6InB1bGwgcmVxdWVzdCA3IG1lcmdlZCJ9",
+      "stored_at": "2026-12-20T01:00:00Z",
+      "now": "2026-12-20T01:00:00Z",
+      "result": "refused_unsigned",
+      "pass": false
+    },
+    {
+      "name": "dispatch-signed-by-the-github-key",
+      "trust": {
+        "revision": "bd1920a4e1d3",
+        "lanes": {
+          "dispatch": {
+            "keys": [
+              "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          },
+          "github": {
+            "keys": [
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          }
+        }
+      },
+      "subject": "notifications.dispatch.issue.INFRA.INFRA-1",
+      "headers": {
+        "Legion-Key-Id": [
+          "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+        ],
+        "Legion-Signature": [
+          "JCXWluxsc5bMfqpKNM2UjY0UvbcajLmdn-75AxrBfzhrExkXZjRotEUJ2YNo_jcCcF15WPUOarHn1zjlJmLIDQ"
+        ],
+        "Legion-Signed-At": [
+          "1797728400000"
+        ],
+        "Nats-Msg-Id": [
+          "msg-dispatch-signed-by-the-github-key"
+        ]
+      },
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiZGlzcGF0Y2giLCJ0b3BpYyI6Im5vdGlmaWNhdGlvbnMuZGlzcGF0Y2guaXNzdWUuSU5GUkEuSU5GUkEtMSIsInBheWxvYWRfc3VtbWFyeSI6InB1bGwgcmVxdWVzdCA3IG1lcmdlZCJ9",
+      "stored_at": "2026-12-20T01:00:01Z",
+      "now": "2026-12-20T01:00:01Z",
+      "result": "refused_bad_signature",
+      "pass": false
+    },
+    {
+      "name": "agent-subject-source-dispatch-unsigned",
+      "trust": {
+        "revision": "bd1920a4e1d3",
+        "lanes": {
+          "dispatch": {
+            "keys": [
+              "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          },
+          "github": {
+            "keys": [
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          }
+        }
+      },
+      "subject": "notifications.agent.INFRA.session-1",
+      "headers": {},
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiZGlzcGF0Y2giLCJ0b3BpYyI6Im5vdGlmaWNhdGlvbnMuYWdlbnQuSU5GUkEuc2Vzc2lvbi0xIiwicGF5bG9hZF9zdW1tYXJ5IjoicHVsbCByZXF1ZXN0IDcgbWVyZ2VkIn0=",
+      "stored_at": "2026-12-20T01:00:00Z",
+      "now": "2026-12-20T01:00:00Z",
+      "result": "refused_unsigned",
+      "pass": false
+    },
+    {
+      "name": "agent-subject-source-dispatch-signed",
+      "trust": {
+        "revision": "bd1920a4e1d3",
+        "lanes": {
+          "dispatch": {
+            "keys": [
+              "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          },
+          "github": {
+            "keys": [
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          }
+        }
+      },
+      "subject": "notifications.agent.INFRA.session-1",
+      "headers": {
+        "Legion-Key-Id": [
+          "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+        ],
+        "Legion-Signature": [
+          "xb77UoO-hIE4Wei6NMKpPMRZnPeqjjuyxG1VUj6eIIO5WJugbtKRC6cJToHZkyZjFmwTHf10Tn9cgsTqYbb2CQ"
+        ],
+        "Legion-Signed-At": [
+          "1797728400000"
+        ],
+        "Nats-Msg-Id": [
+          "msg-agent-subject-source-dispatch-signed"
+        ]
+      },
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiZGlzcGF0Y2giLCJ0b3BpYyI6Im5vdGlmaWNhdGlvbnMuYWdlbnQuSU5GUkEuc2Vzc2lvbi0xIiwicGF5bG9hZF9zdW1tYXJ5IjoicHVsbCByZXF1ZXN0IDcgbWVyZ2VkIn0=",
+      "stored_at": "2026-12-20T01:00:01Z",
+      "now": "2026-12-20T01:00:01Z",
+      "result": "verified",
+      "pass": true
+    },
+    {
+      "name": "agent-subject-source-github-stored-before-the-cutover",
+      "trust": {
+        "revision": "bd1920a4e1d3",
+        "lanes": {
+          "dispatch": {
+            "keys": [
+              "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          },
+          "github": {
+            "keys": [
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          }
+        }
+      },
+      "subject": "notifications.agent.INFRA.session-1",
+      "headers": {},
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiZ2l0aHViIiwidG9waWMiOiJub3RpZmljYXRpb25zLmFnZW50LklORlJBLnNlc3Npb24tMSIsInBheWxvYWRfc3VtbWFyeSI6InB1bGwgcmVxdWVzdCA3IG1lcmdlZCJ9",
+      "stored_at": "2026-12-19T23:59:59Z",
+      "now": "2026-12-20T00:00:01Z",
+      "result": "unsigned",
+      "pass": true
+    },
+    {
+      "name": "agent-subject-source-github-under-the-dispatch-purpose",
+      "trust": {
+        "revision": "bd1920a4e1d3",
+        "lanes": {
+          "dispatch": {
+            "keys": [
+              "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          },
+          "github": {
+            "keys": [
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          }
+        }
+      },
+      "subject": "notifications.agent.INFRA.session-1",
+      "headers": {
+        "Legion-Key-Id": [
+          "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+        ],
+        "Legion-Signature": [
+          "WMslNgjLFOfo3zvHV09KFVq3D2FkOURulsyGxx2bQn6k51AHKxc0BnvK37zMWFtrAH0b58DpTTT_DINMyr_dCA"
+        ],
+        "Legion-Signed-At": [
+          "1797728400000"
+        ],
+        "Nats-Msg-Id": [
+          "msg-agent-subject-source-github-under-the-dispatch-purpose"
+        ]
+      },
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiZ2l0aHViIiwidG9waWMiOiJub3RpZmljYXRpb25zLmFnZW50LklORlJBLnNlc3Npb24tMSIsInBheWxvYWRfc3VtbWFyeSI6InB1bGwgcmVxdWVzdCA3IG1lcmdlZCJ9",
+      "stored_at": "2026-12-20T01:00:01Z",
+      "now": "2026-12-20T01:00:01Z",
+      "result": "refused_bad_signature",
+      "pass": false
+    },
+    {
+      "name": "agent-subject-source-named-in-another-case-and-spaced",
+      "trust": {
+        "revision": "bd1920a4e1d3",
+        "lanes": {
+          "dispatch": {
+            "keys": [
+              "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          },
+          "github": {
+            "keys": [
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          }
+        }
+      },
+      "subject": "notifications.agent.INFRA.session-1",
+      "headers": {},
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwiU291cmNlIjoiIGRpc3BhdGNoICIsInRvcGljIjoibm90aWZpY2F0aW9ucy5hZ2VudC5JTkZSQS5zZXNzaW9uLTEifQ==",
+      "stored_at": "2026-12-20T01:00:00Z",
+      "now": "2026-12-20T01:00:00Z",
+      "result": "refused_unsigned",
+      "pass": false
+    },
+    {
+      "name": "legacy-agent-subject-source-dispatch-unsigned",
+      "trust": {
+        "revision": "bd1920a4e1d3",
+        "lanes": {
+          "dispatch": {
+            "keys": [
+              "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          },
+          "github": {
+            "keys": [
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          }
+        }
+      },
+      "subject": "notifications.agent.session-1",
+      "headers": {},
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiZGlzcGF0Y2giLCJ0b3BpYyI6Im5vdGlmaWNhdGlvbnMuYWdlbnQuc2Vzc2lvbi0xIiwicGF5bG9hZF9zdW1tYXJ5IjoicHVsbCByZXF1ZXN0IDcgbWVyZ2VkIn0=",
+      "stored_at": "2026-12-20T01:00:00Z",
+      "now": "2026-12-20T01:00:00Z",
+      "result": "refused_unsigned",
+      "pass": false
+    },
+    {
+      "name": "agent-subject-source-agent",
+      "trust": {
+        "revision": "bd1920a4e1d3",
+        "lanes": {
+          "dispatch": {
+            "keys": [
+              "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          },
+          "github": {
+            "keys": [
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          }
+        }
+      },
+      "subject": "notifications.agent.INFRA.session-1",
+      "headers": {},
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiYWdlbnQiLCJ0b3BpYyI6Im5vdGlmaWNhdGlvbnMuYWdlbnQuSU5GUkEuc2Vzc2lvbi0xIiwicGF5bG9hZF9zdW1tYXJ5IjoicHVsbCByZXF1ZXN0IDcgbWVyZ2VkIn0=",
+      "stored_at": "2026-12-20T01:00:00Z",
+      "now": "2026-12-20T01:00:00Z",
+      "result": "not_a_lane",
+      "pass": true
+    },
+    {
+      "name": "agent-subject-not-json",
+      "trust": {
+        "revision": "bd1920a4e1d3",
+        "lanes": {
+          "dispatch": {
+            "keys": [
+              "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          },
+          "github": {
+            "keys": [
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          }
+        }
+      },
+      "subject": "notifications.agent.INFRA.session-1",
+      "headers": {},
+      "data_base64": "c291cmNlOiBkaXNwYXRjaA==",
+      "stored_at": "2026-12-20T01:00:00Z",
+      "now": "2026-12-20T01:00:00Z",
+      "result": "not_a_lane",
+      "pass": true
+    },
+    {
+      "name": "role-subject-source-dispatch",
+      "trust": {
+        "revision": "bd1920a4e1d3",
+        "lanes": {
+          "dispatch": {
+            "keys": [
+              "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          },
+          "github": {
+            "keys": [
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          }
+        }
+      },
+      "subject": "notifications.role.INFRA.reviewer",
+      "headers": {},
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiZGlzcGF0Y2giLCJ0b3BpYyI6Im5vdGlmaWNhdGlvbnMucm9sZS5JTkZSQS5yZXZpZXdlciIsInBheWxvYWRfc3VtbWFyeSI6InB1bGwgcmVxdWVzdCA3IG1lcmdlZCJ9",
+      "stored_at": "2026-12-20T01:00:00Z",
+      "now": "2026-12-20T01:00:00Z",
+      "result": "not_a_lane",
+      "pass": true
+    },
+    {
+      "name": "agent-subject-source-repeated-with-a-null",
+      "trust": {
+        "revision": "bd1920a4e1d3",
+        "lanes": {
+          "dispatch": {
+            "keys": [
+              "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          },
+          "github": {
+            "keys": [
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          }
+        }
+      },
+      "subject": "notifications.agent.INFRA.session-1",
+      "headers": {},
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiZGlzcGF0Y2giLCJzb3VyY2UiOm51bGx9",
+      "stored_at": "2026-12-20T01:00:00Z",
+      "now": "2026-12-20T01:00:00Z",
+      "result": "refused_unsigned",
+      "pass": false
+    },
+    {
+      "name": "agent-subject-source-repeated-with-another-producer",
+      "trust": {
+        "revision": "1f7232656c57",
+        "lanes": {
+          "dispatch": {
+            "keys": [
+              "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          },
+          "github": {
+            "keys": [
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ]
+          }
+        }
+      },
+      "subject": "notifications.agent.INFRA.session-1",
+      "headers": {},
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiZGlzcGF0Y2giLCJTb3VyY2UiOiJnaXRodWIifQ==",
+      "stored_at": "2026-12-20T01:00:00Z",
+      "now": "2026-12-20T01:00:00Z",
+      "result": "refused_unsigned",
+      "pass": false
+    },
+    {
+      "name": "agent-subject-source-after-a-member-nested-past-gos-depth",
+      "trust": {
+        "revision": "bd1920a4e1d3",
+        "lanes": {
+          "dispatch": {
+            "keys": [
+              "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          },
+          "github": {
+            "keys": [
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          }
+        }
+      },
+      "subject": "notifications.agent.INFRA.session-1",
+      "headers": {},
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwieCI6W1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tdXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXSwic291cmNlIjoiZGlzcGF0Y2gifQ==",
+      "stored_at": "2026-12-20T01:00:00Z",
+      "now": "2026-12-20T01:00:00Z",
+      "result": "refused_unsigned",
+      "pass": false
+    },
+    {
+      "name": "agent-subject-agent-message-nested-past-gos-depth",
+      "trust": {
+        "revision": "bd1920a4e1d3",
+        "lanes": {
+          "dispatch": {
+            "keys": [
+              "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          },
+          "github": {
+            "keys": [
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          }
+        }
+      },
+      "subject": "notifications.agent.INFRA.session-1",
+      "headers": {},
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwieCI6W1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tbW1tdXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXV1dXSwic291cmNlIjoiYWdlbnQifQ==",
+      "stored_at": "2026-12-20T01:00:00Z",
+      "now": "2026-12-20T01:00:00Z",
+      "result": "not_a_lane",
+      "pass": true
+    },
+    {
+      "name": "agent-subject-object-cut-short",
+      "trust": {
+        "revision": "bd1920a4e1d3",
+        "lanes": {
+          "dispatch": {
+            "keys": [
+              "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          },
+          "github": {
+            "keys": [
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          }
+        }
+      },
+      "subject": "notifications.agent.INFRA.session-1",
+      "headers": {},
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiYWdlbnQiLCJ0b3BpYyI6",
+      "stored_at": "2026-12-20T01:00:00Z",
+      "now": "2026-12-20T01:00:00Z",
+      "result": "refused_unsigned",
+      "pass": false
+    },
+    {
+      "name": "agent-subject-source-escaped",
+      "trust": {
+        "revision": "bd1920a4e1d3",
+        "lanes": {
+          "dispatch": {
+            "keys": [
+              "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          },
+          "github": {
+            "keys": [
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          }
+        }
+      },
+      "subject": "notifications.agent.INFRA.session-1",
+      "headers": {},
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwiXHUwMDczb3VyY2UiOiJkaXNcdTAwNzBhdGNoIn0=",
+      "stored_at": "2026-12-20T01:00:00Z",
+      "now": "2026-12-20T01:00:00Z",
+      "result": "refused_unsigned",
+      "pass": false
+    },
+    {
+      "name": "agent-subject-source-after-a-byte-order-mark",
+      "trust": {
+        "revision": "bd1920a4e1d3",
+        "lanes": {
+          "dispatch": {
+            "keys": [
+              "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          },
+          "github": {
+            "keys": [
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          }
+        }
+      },
+      "subject": "notifications.agent.INFRA.session-1",
+      "headers": {},
+      "data_base64": "77u/eyJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiZGlzcGF0Y2giLCJ0b3BpYyI6Im5vdGlmaWNhdGlvbnMuYWdlbnQuSU5GUkEuc2Vzc2lvbi0xIiwicGF5bG9hZF9zdW1tYXJ5IjoicHVsbCByZXF1ZXN0IDcgbWVyZ2VkIn0=",
+      "stored_at": "2026-12-20T01:00:00Z",
+      "now": "2026-12-20T01:00:00Z",
+      "result": "refused_unsigned",
+      "pass": false
+    },
+    {
+      "name": "agent-subject-agent-message-after-a-byte-order-mark",
+      "trust": {
+        "revision": "bd1920a4e1d3",
+        "lanes": {
+          "dispatch": {
+            "keys": [
+              "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          },
+          "github": {
+            "keys": [
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          }
+        }
+      },
+      "subject": "notifications.agent.INFRA.session-1",
+      "headers": {},
+      "data_base64": "77u/eyJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiYWdlbnQiLCJ0b3BpYyI6Im5vdGlmaWNhdGlvbnMuYWdlbnQuSU5GUkEuc2Vzc2lvbi0xIiwicGF5bG9hZF9zdW1tYXJ5IjoicHVsbCByZXF1ZXN0IDcgbWVyZ2VkIn0=",
+      "stored_at": "2026-12-20T01:00:00Z",
+      "now": "2026-12-20T01:00:00Z",
+      "result": "not_a_lane",
+      "pass": true
+    },
+    {
+      "name": "stored-half-a-millisecond-past-the-replay-bound",
+      "trust": {
+        "revision": "bd1920a4e1d3",
+        "lanes": {
+          "dispatch": {
+            "keys": [
+              "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          },
+          "github": {
+            "keys": [
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          }
+        }
+      },
+      "subject": "notifications.github.example-org.example-repo.pr.7",
+      "headers": {
+        "Legion-Key-Id": [
+          "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+        ],
+        "Legion-Signature": [
+          "KYgDMKODr-nOy5-0mph8FNuFnmxnwhAciPvP3gwU6IcbmfkDLgghGMAWxzBePL29BStof5Jb4D07aO8NTAWKBQ"
+        ],
+        "Legion-Signed-At": [
+          "1797728400000"
+        ],
+        "Nats-Msg-Id": [
+          "msg-stored-half-a-millisecond-past-the-replay-bound"
+        ]
+      },
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiZ2l0aHViIiwidG9waWMiOiJub3RpZmljYXRpb25zLmdpdGh1Yi5leGFtcGxlLW9yZy5leGFtcGxlLXJlcG8ucHIuNyIsInBheWxvYWRfc3VtbWFyeSI6InB1bGwgcmVxdWVzdCA3IG1lcmdlZCJ9",
+      "stored_at": "2026-12-20T01:05:00.0005Z",
+      "now": "2026-12-20T01:05:00.001Z",
+      "result": "verified",
+      "pass": true
+    },
+    {
+      "name": "signed-as-long-ago-as-the-stream-holds",
+      "trust": {
+        "revision": "bd1920a4e1d3",
+        "lanes": {
+          "dispatch": {
+            "keys": [
+              "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          },
+          "github": {
+            "keys": [
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          }
+        }
+      },
+      "subject": "notifications.github.example-org.example-repo.pr.7",
+      "headers": {
+        "Legion-Key-Id": [
+          "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+        ],
+        "Legion-Signature": [
+          "nDrEcmGxLJN9gMTvP1AfdtBXxk7JybR2y9v6fZqePHHlIm5LPwvf30J0X_l4Q7kC-9gj7IM9FtUNeih7BfrkBg"
+        ],
+        "Legion-Signed-At": [
+          "1797724800000"
+        ],
+        "Nats-Msg-Id": [
+          "msg-signed-as-long-ago-as-the-stream-holds"
+        ]
+      },
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiZ2l0aHViIiwidG9waWMiOiJub3RpZmljYXRpb25zLmdpdGh1Yi5leGFtcGxlLW9yZy5leGFtcGxlLXJlcG8ucHIuNyIsInBheWxvYWRfc3VtbWFyeSI6InB1bGwgcmVxdWVzdCA3IG1lcmdlZCJ9",
+      "stored_at": "2026-12-20T00:00:01Z",
+      "now": "2026-12-23T00:05:00Z",
+      "result": "verified",
+      "pass": true
+    },
+    {
+      "name": "signed-longer-ago-than-the-stream-holds",
+      "trust": {
+        "revision": "bd1920a4e1d3",
+        "lanes": {
+          "dispatch": {
+            "keys": [
+              "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          },
+          "github": {
+            "keys": [
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          }
+        }
+      },
+      "subject": "notifications.github.example-org.example-repo.pr.7",
+      "headers": {
+        "Legion-Key-Id": [
+          "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+        ],
+        "Legion-Signature": [
+          "geM3kwECUhS4a6BHu2TMYMQUruOKrcq76zbYcs3zCr1vQryi3D5LdlfZTJDBgVu-OFKiYmEirrB3nfWUE4MFDg"
+        ],
+        "Legion-Signed-At": [
+          "1797724800000"
+        ],
+        "Nats-Msg-Id": [
+          "msg-signed-longer-ago-than-the-stream-holds"
+        ]
+      },
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiZ2l0aHViIiwidG9waWMiOiJub3RpZmljYXRpb25zLmdpdGh1Yi5leGFtcGxlLW9yZy5leGFtcGxlLXJlcG8ucHIuNyIsInBheWxvYWRfc3VtbWFyeSI6InB1bGwgcmVxdWVzdCA3IG1lcmdlZCJ9",
+      "stored_at": "2026-12-20T00:00:01Z",
+      "now": "2026-12-23T00:05:00.001Z",
+      "result": "refused_replay",
+      "pass": false
+    },
+    {
+      "name": "old-signature-claiming-a-store-before-the-cutover",
+      "trust": {
+        "revision": "bd1920a4e1d3",
+        "lanes": {
+          "dispatch": {
+            "keys": [
+              "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          },
+          "github": {
+            "keys": [
+              "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+            ],
+            "signed_from": "2026-12-20T00:00:00Z"
+          }
+        }
+      },
+      "subject": "notifications.github.example-org.example-repo.pr.7",
+      "headers": {
+        "Legion-Key-Id": [
+          "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+        ],
+        "Legion-Signature": [
+          "TFL6P_22Cjnk4XOCEtsSEOaWeqZw1x1AjAdeLV3lOrXOPF8o9i9SGMpWwg19wIB0lvJcWi77vGlPVNh3dubNAQ"
+        ],
+        "Legion-Signed-At": [
+          "1797721200000"
+        ],
+        "Nats-Msg-Id": [
+          "msg-old-signature-claiming-a-store-before-the-cutover"
+        ]
+      },
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiZ2l0aHViIiwidG9waWMiOiJub3RpZmljYXRpb25zLmdpdGh1Yi5leGFtcGxlLW9yZy5leGFtcGxlLXJlcG8ucHIuNyIsInBheWxvYWRfc3VtbWFyeSI6InB1bGwgcmVxdWVzdCA3IG1lcmdlZCJ9",
+      "stored_at": "2026-12-19T23:00:01Z",
+      "now": "2026-12-22T23:05:00.001Z",
+      "result": "bad_signature_passed",
+      "pass": true
+    }
+  ]
+}

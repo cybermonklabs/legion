@@ -1,0 +1,17 @@
+{
+  "revision": "91567a4bae23",
+  "lanes": {
+    "dispatch": {
+      "keys": [
+        "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+      ]
+    },
+    "github": {
+      "keys": [
+        "SHRFuhKfISSTLOtReJ5zAK6Ub3cERZvRyf90ueXA_UI",
+        "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+      ],
+      "signed_from": "2026-12-20T00:00:00Z"
+    }
+  }
+}

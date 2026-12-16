@@ -1,0 +1,311 @@
+{
+  "about": "Ed25519 bus signatures (packages/envoy/bussig, and its TypeScript twin in packages/envoy-client): each case's seed is a test seed, the SHA-256 of a fixed text, and signs nothing outside these files. headers are the message's headers after the signature was added, data_base64 its payload in standard base64, and signing_text the exact text the signature covers. Written by `go test ./bussig -run TestWriteVectors -update` in packages/envoy.",
+  "cases": [
+    {
+      "name": "github-envelope",
+      "seed": "0O-WRUVHgXgfDsflLbi7m6FU7v7VlaZDrOd1LqEIjp4",
+      "key_id": "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0",
+      "purpose": "github-envelope-v1",
+      "subject": "notifications.github.example-org.example-repo.pr.7",
+      "msg_id": "evt-1:notifications.github.example-org.example-repo.pr.7",
+      "fields": [],
+      "signed_at_ms": 1797728400000,
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiZ2l0aHViIiwidG9waWMiOiJub3RpZmljYXRpb25zLmdpdGh1Yi5leGFtcGxlLW9yZy5leGFtcGxlLXJlcG8ucHIuNyIsInBheWxvYWRfc3VtbWFyeSI6InB1bGwgcmVxdWVzdCA3IG1lcmdlZCJ9",
+      "signing_text": "github-envelope-v1\nkey-id r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0\nsubject notifications.github.example-org.example-repo.pr.7\nmsg-id evt-1:notifications.github.example-org.example-repo.pr.7\nsigned-at 1797728400000\nbody-sha256 0d23f42da0d9b86790fdcb1923fc0ffdaf0bab8a106786d0a4dc33fdacc7a974\n",
+      "headers": {
+        "Legion-Key-Id": [
+          "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+        ],
+        "Legion-Signature": [
+          "fZDEImmt-LgqgJ53f8bgCEr60JRjz-kd6do78qM6R9D8J1oTqrqHWSfDG5jeTbLlSxWq1XAqlYBuqIS6NLv8Dw"
+        ],
+        "Legion-Signed-At": [
+          "1797728400000"
+        ],
+        "Nats-Msg-Id": [
+          "evt-1:notifications.github.example-org.example-repo.pr.7"
+        ]
+      }
+    },
+    {
+      "name": "github-envelope-second-key",
+      "seed": "kJnehDLxUNy1BsvIzj_tcmM187TZr0qh6yF8Gdjj3zc",
+      "key_id": "SHRFuhKfISSTLOtReJ5zAK6Ub3cERZvRyf90ueXA_UI",
+      "purpose": "github-envelope-v1",
+      "subject": "notifications.github.example-org.example-repo.pr.7",
+      "msg_id": "evt-1:notifications.github.example-org.example-repo.pr.7",
+      "fields": [],
+      "signed_at_ms": 1797728400000,
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiZ2l0aHViIiwidG9waWMiOiJub3RpZmljYXRpb25zLmdpdGh1Yi5leGFtcGxlLW9yZy5leGFtcGxlLXJlcG8ucHIuNyIsInBheWxvYWRfc3VtbWFyeSI6InB1bGwgcmVxdWVzdCA3IG1lcmdlZCJ9",
+      "signing_text": "github-envelope-v1\nkey-id SHRFuhKfISSTLOtReJ5zAK6Ub3cERZvRyf90ueXA_UI\nsubject notifications.github.example-org.example-repo.pr.7\nmsg-id evt-1:notifications.github.example-org.example-repo.pr.7\nsigned-at 1797728400000\nbody-sha256 0d23f42da0d9b86790fdcb1923fc0ffdaf0bab8a106786d0a4dc33fdacc7a974\n",
+      "headers": {
+        "Legion-Key-Id": [
+          "SHRFuhKfISSTLOtReJ5zAK6Ub3cERZvRyf90ueXA_UI"
+        ],
+        "Legion-Signature": [
+          "O5tb64JiGGCPvqHa5dbVR_8j3-MrnkXAWfHFR9HwJGrFJJWPcz1Ww4AtEBUAL4aft81aJQtdQBwEti2DKkuOCA"
+        ],
+        "Legion-Signed-At": [
+          "1797728400000"
+        ],
+        "Nats-Msg-Id": [
+          "evt-1:notifications.github.example-org.example-repo.pr.7"
+        ]
+      }
+    },
+    {
+      "name": "dispatch-event",
+      "seed": "CjEW-5vHIxL2KhyuEqEc2MSDuIxjDytv0Wf9d_6xqwM",
+      "key_id": "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww",
+      "purpose": "dispatch-event-v1",
+      "subject": "notifications.dispatch.issue.INFRA.INFRA-1",
+      "msg_id": "dispatch-42",
+      "fields": [],
+      "signed_at_ms": 1797728400000,
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiZGlzcGF0Y2giLCJ0b3BpYyI6Im5vdGlmaWNhdGlvbnMuZGlzcGF0Y2guaXNzdWUuSU5GUkEuSU5GUkEtMSIsInBheWxvYWRfc3VtbWFyeSI6InB1bGwgcmVxdWVzdCA3IG1lcmdlZCJ9",
+      "signing_text": "dispatch-event-v1\nkey-id jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww\nsubject notifications.dispatch.issue.INFRA.INFRA-1\nmsg-id dispatch-42\nsigned-at 1797728400000\nbody-sha256 10656f4952d188b72a49e960bf59547e3fbdac8e90a7511c8f7d21f24f16b6da\n",
+      "headers": {
+        "Legion-Key-Id": [
+          "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+        ],
+        "Legion-Signature": [
+          "Stf4S2EtObmWpOZnE1Nk41fdOA-PcZKIeM5SRWqjz1H4rv_im0knpMCr4uKUKc7daXkXQAymsGV-h4bE83csBA"
+        ],
+        "Legion-Signed-At": [
+          "1797728400000"
+        ],
+        "Nats-Msg-Id": [
+          "dispatch-42"
+        ]
+      }
+    },
+    {
+      "name": "dispatch-event-on-an-agent-subject",
+      "seed": "CjEW-5vHIxL2KhyuEqEc2MSDuIxjDytv0Wf9d_6xqwM",
+      "key_id": "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww",
+      "purpose": "dispatch-event-v1",
+      "subject": "notifications.agent.INFRA.session-1",
+      "msg_id": "dispatch-43",
+      "fields": [],
+      "signed_at_ms": 1797728400000,
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiZGlzcGF0Y2giLCJ0b3BpYyI6Im5vdGlmaWNhdGlvbnMuYWdlbnQuSU5GUkEuc2Vzc2lvbi0xIiwicGF5bG9hZF9zdW1tYXJ5IjoicHVsbCByZXF1ZXN0IDcgbWVyZ2VkIn0=",
+      "signing_text": "dispatch-event-v1\nkey-id jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww\nsubject notifications.agent.INFRA.session-1\nmsg-id dispatch-43\nsigned-at 1797728400000\nbody-sha256 eed380a86efb20b7aa11d532299f053a888f78a63b8e2cd5ca29aca827efb46f\n",
+      "headers": {
+        "Legion-Key-Id": [
+          "jygR1Sdwvdrvi1PIORRZS7MfbXs_hIKFg3FqnHcP5ww"
+        ],
+        "Legion-Signature": [
+          "DIKT1UlNzC4DS5DHlqJh5e9s_RlucdPYtmCRCZkGQa3ko35FjJ746s_flvhkyeCMKIbydFCvvLtiybyx8h20Ag"
+        ],
+        "Legion-Signed-At": [
+          "1797728400000"
+        ],
+        "Nats-Msg-Id": [
+          "dispatch-43"
+        ]
+      }
+    },
+    {
+      "name": "github-delivery-with-fields",
+      "seed": "0O-WRUVHgXgfDsflLbi7m6FU7v7VlaZDrOd1LqEIjp4",
+      "key_id": "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0",
+      "purpose": "github-delivery-v1",
+      "subject": "github.delivery.example-org.example-repo.pull_request",
+      "msg_id": "msg.6G31M8G-P-VvsRaPza1JXzqjnAQjWVzWIaExT6Vim3I",
+      "fields": [
+        [
+          "Github-Delivery",
+          "3f1b5c4e-8d2a-11ef-9a6b-0242ac120002"
+        ],
+        [
+          "Github-Event",
+          "pull_request"
+        ],
+        [
+          "Github-Installation-Id",
+          ""
+        ],
+        [
+          "Github-Body-Object",
+          ""
+        ],
+        [
+          "Github-Body-Sha256",
+          "2c938435cbc2f6e638584a093758f88f45f14ea414357c7ce1d9fbc9a0193972"
+        ]
+      ],
+      "signed_at_ms": 1797728400000,
+      "data_base64": "eyJhY3Rpb24iOiJjbG9zZWQiLCJudW1iZXIiOjd9",
+      "signing_text": "github-delivery-v1\nkey-id r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0\nsubject github.delivery.example-org.example-repo.pull_request\nmsg-id msg.6G31M8G-P-VvsRaPza1JXzqjnAQjWVzWIaExT6Vim3I\nGithub-Delivery 3f1b5c4e-8d2a-11ef-9a6b-0242ac120002\nGithub-Event pull_request\nGithub-Installation-Id \nGithub-Body-Object \nGithub-Body-Sha256 2c938435cbc2f6e638584a093758f88f45f14ea414357c7ce1d9fbc9a0193972\nsigned-at 1797728400000\nbody-sha256 2c938435cbc2f6e638584a093758f88f45f14ea414357c7ce1d9fbc9a0193972\n",
+      "headers": {
+        "Github-Body-Object": [
+          ""
+        ],
+        "Github-Body-Sha256": [
+          "2c938435cbc2f6e638584a093758f88f45f14ea414357c7ce1d9fbc9a0193972"
+        ],
+        "Github-Delivery": [
+          "3f1b5c4e-8d2a-11ef-9a6b-0242ac120002"
+        ],
+        "Github-Event": [
+          "pull_request"
+        ],
+        "Github-Installation-Id": [
+          ""
+        ],
+        "Legion-Key-Id": [
+          "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+        ],
+        "Legion-Signature": [
+          "gbF83dw-4QGRHNq7B3AXVtzIKNkCrSDL6BInyq73aaiDlKotT4dMnVBH0t4HloZJxeD6T1OJfWqf3WGHKU0JAg"
+        ],
+        "Legion-Signed-At": [
+          "1797728400000"
+        ],
+        "Legion-Signed-Fields": [
+          "Github-Delivery,Github-Event,Github-Installation-Id,Github-Body-Object,Github-Body-Sha256"
+        ],
+        "Nats-Msg-Id": [
+          "msg.6G31M8G-P-VvsRaPza1JXzqjnAQjWVzWIaExT6Vim3I"
+        ]
+      }
+    },
+    {
+      "name": "github-change-with-fields",
+      "seed": "Nx-FMzWhCck808ma5TtMjGjanMkTOQ8dJhkGglLVm7E",
+      "key_id": "Oy0xV7edSNnXBPmIENPGfLTqgvNwh_2xPlgwF1GBmLg",
+      "purpose": "github-change-v1",
+      "subject": "github.change.pullrequest.example-org.example-repo",
+      "msg_id": "e1.17",
+      "fields": [
+        [
+          "Legion-Change-Epoch",
+          "e1"
+        ],
+        [
+          "Legion-Change-Seq",
+          "17"
+        ]
+      ],
+      "signed_at_ms": 1797728400000,
+      "data_base64": "eyJraW5kIjoicHVsbHJlcXVlc3QiLCJ2ZXJzaW9uIjoiMjAyNi0xMi0yMFQwMTowMDowMFoifQ==",
+      "signing_text": "github-change-v1\nkey-id Oy0xV7edSNnXBPmIENPGfLTqgvNwh_2xPlgwF1GBmLg\nsubject github.change.pullrequest.example-org.example-repo\nmsg-id e1.17\nLegion-Change-Epoch e1\nLegion-Change-Seq 17\nsigned-at 1797728400000\nbody-sha256 cbdb52a9c418bb03ce0c7c8da8be82469705d317a44e14af65e126b8ff0425ce\n",
+      "headers": {
+        "Legion-Change-Epoch": [
+          "e1"
+        ],
+        "Legion-Change-Seq": [
+          "17"
+        ],
+        "Legion-Key-Id": [
+          "Oy0xV7edSNnXBPmIENPGfLTqgvNwh_2xPlgwF1GBmLg"
+        ],
+        "Legion-Signature": [
+          "5pXmnNUyAU4IgXJnrML4Sw06kS-KsAEUPdrhQYFiLf1rWi10eucFk3y77hUWGoZScUBAPfyio2Sr0ZzVYPBSDw"
+        ],
+        "Legion-Signed-At": [
+          "1797728400000"
+        ],
+        "Legion-Signed-Fields": [
+          "Legion-Change-Epoch,Legion-Change-Seq"
+        ],
+        "Nats-Msg-Id": [
+          "e1.17"
+        ]
+      }
+    },
+    {
+      "name": "no-message-id",
+      "seed": "0O-WRUVHgXgfDsflLbi7m6FU7v7VlaZDrOd1LqEIjp4",
+      "key_id": "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0",
+      "purpose": "github-envelope-v1",
+      "subject": "notifications.github.example-org.example-repo.pr.7",
+      "msg_id": "",
+      "fields": [],
+      "signed_at_ms": 1797728400000,
+      "data_base64": "eyJldmVudF9pZCI6ImV2dC0xIiwic291cmNlIjoiZ2l0aHViIiwidG9waWMiOiJub3RpZmljYXRpb25zLmdpdGh1Yi5leGFtcGxlLW9yZy5leGFtcGxlLXJlcG8ucHIuNyIsInBheWxvYWRfc3VtbWFyeSI6InB1bGwgcmVxdWVzdCA3IG1lcmdlZCJ9",
+      "signing_text": "github-envelope-v1\nkey-id r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0\nsubject notifications.github.example-org.example-repo.pr.7\nmsg-id \nsigned-at 1797728400000\nbody-sha256 0d23f42da0d9b86790fdcb1923fc0ffdaf0bab8a106786d0a4dc33fdacc7a974\n",
+      "headers": {
+        "Legion-Key-Id": [
+          "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+        ],
+        "Legion-Signature": [
+          "N7MBdsbieJEPD_dzehZNTAB_UiDidd9l67zDI-rSIFpoMYqZhEGwgKTBV8hrf-uLAT97SyTvVw6BOPNNCn-6Aw"
+        ],
+        "Legion-Signed-At": [
+          "1797728400000"
+        ]
+      }
+    },
+    {
+      "name": "empty-body",
+      "seed": "0O-WRUVHgXgfDsflLbi7m6FU7v7VlaZDrOd1LqEIjp4",
+      "key_id": "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0",
+      "purpose": "github-envelope-v1",
+      "subject": "notifications.github.example-org.example-repo.pr.7",
+      "msg_id": "evt-2:notifications.github.example-org.example-repo.pr.7",
+      "fields": [],
+      "signed_at_ms": 1797728400000,
+      "data_base64": "",
+      "signing_text": "github-envelope-v1\nkey-id r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0\nsubject notifications.github.example-org.example-repo.pr.7\nmsg-id evt-2:notifications.github.example-org.example-repo.pr.7\nsigned-at 1797728400000\nbody-sha256 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n",
+      "headers": {
+        "Legion-Key-Id": [
+          "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0"
+        ],
+        "Legion-Signature": [
+          "gEj_3eZhHoP8PBTTFSmwMcH5a8YP-gZ3wVOL8vgc8KKOEUT3mzCL7AxN7CFXs7N0kA_jFCm3AA8cw3ECVMQpDw"
+        ],
+        "Legion-Signed-At": [
+          "1797728400000"
+        ],
+        "Nats-Msg-Id": [
+          "evt-2:notifications.github.example-org.example-repo.pr.7"
+        ]
+      }
+    }
+  ],
+  "message_ids": [
+    {
+      "seed": "0O-WRUVHgXgfDsflLbi7m6FU7v7VlaZDrOd1LqEIjp4",
+      "subject": "github.delivery.example-org.example-repo.pull_request",
+      "id": "3f1b5c4e-8d2a-11ef-9a6b-0242ac120002",
+      "message_id": "msg.6G31M8G-P-VvsRaPza1JXzqjnAQjWVzWIaExT6Vim3I"
+    },
+    {
+      "seed": "kJnehDLxUNy1BsvIzj_tcmM187TZr0qh6yF8Gdjj3zc",
+      "subject": "github.delivery.example-org.example-repo.pull_request",
+      "id": "3f1b5c4e-8d2a-11ef-9a6b-0242ac120002",
+      "message_id": "msg.QWWH8rJUMhuvuL2xd3Lt0bur3ePf-03xhRN3PCMnEK0"
+    }
+  ],
+  "held_copy_ids": [
+    {
+      "seed": "0O-WRUVHgXgfDsflLbi7m6FU7v7VlaZDrOd1LqEIjp4",
+      "subject": "notifications.github.example-org.example-repo.pr.7",
+      "msg_id": "evt-1:notifications.github.example-org.example-repo.pr.7",
+      "held_seq": 1,
+      "held_copy_id": "held.GD4CXoSAL4OyXtWhADkH4pQAmqpdzG5lAM9I7PY5_6w"
+    },
+    {
+      "seed": "0O-WRUVHgXgfDsflLbi7m6FU7v7VlaZDrOd1LqEIjp4",
+      "subject": "notifications.github.example-org.example-repo.pr.7",
+      "msg_id": "evt-1:notifications.github.example-org.example-repo.pr.7",
+      "held_seq": 2,
+      "held_copy_id": "held.A_HN5xRgIi1tIWZv2xIQJBszaRBjw5LWb5qeGtvQuig"
+    },
+    {
+      "seed": "kJnehDLxUNy1BsvIzj_tcmM187TZr0qh6yF8Gdjj3zc",
+      "subject": "notifications.github.example-org.example-repo.pr.7",
+      "msg_id": "evt-1:notifications.github.example-org.example-repo.pr.7",
+      "held_seq": 1,
+      "held_copy_id": "held.ngKQDcanGwrDL3SKv7f_r348M2hEhr9FjyICKkShm98"
+    },
+    {
+      "seed": "kJnehDLxUNy1BsvIzj_tcmM187TZr0qh6yF8Gdjj3zc",
+      "subject": "notifications.github.example-org.example-repo.pr.7",
+      "msg_id": "evt-1:notifications.github.example-org.example-repo.pr.7",
+      "held_seq": 2,
+      "held_copy_id": "held.9PsCehGGb6u4OUkUwmyKh0nQFq2j31B3O82HklYl7Yw"
+    }
+  ]
+}

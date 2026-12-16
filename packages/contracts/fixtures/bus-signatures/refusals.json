@@ -1,0 +1,362 @@
+{
+  "about": "Each case changes one thing of the vector named base and names the refusal the verifier gives. The verifier trusts keys when the change names them, and the base vector's key otherwise; requires names signed fields the reader requires. Written by `go test ./bussig -run TestWriteVectors -update` in packages/envoy.",
+  "cases": [
+    {
+      "name": "no-signature",
+      "base": "github-envelope",
+      "change": {
+        "remove_header": "Legion-Signature"
+      },
+      "code": "missing_header"
+    },
+    {
+      "name": "no-key-id",
+      "base": "github-envelope",
+      "change": {
+        "remove_header": "Legion-Key-Id"
+      },
+      "code": "missing_header"
+    },
+    {
+      "name": "no-signing-time",
+      "base": "github-envelope",
+      "change": {
+        "remove_header": "Legion-Signed-At"
+      },
+      "code": "missing_header"
+    },
+    {
+      "name": "repeated-signature",
+      "base": "github-envelope",
+      "change": {
+        "repeat_header": "Legion-Signature"
+      },
+      "code": "repeated_header"
+    },
+    {
+      "name": "repeated-message-id",
+      "base": "github-envelope",
+      "change": {
+        "repeat_header": "Nats-Msg-Id"
+      },
+      "code": "repeated_header"
+    },
+    {
+      "name": "repeated-signed-field",
+      "base": "github-delivery-with-fields",
+      "change": {
+        "repeat_header": "Github-Delivery"
+      },
+      "code": "repeated_header"
+    },
+    {
+      "name": "signature-in-standard-base64",
+      "base": "github-envelope",
+      "change": {
+        "set_header": {
+          "Legion-Signature": "fZDEImmt+LgqgJ53f8bgCEr60JRjz+kd6do78qM6R9D8J1oTqrqHWSfDG5jeTbLlSxWq1XAqlYBuqIS6NLv8Dw=="
+        }
+      },
+      "code": "malformed_header"
+    },
+    {
+      "name": "signature-with-noncanonical-final-bits",
+      "base": "github-envelope",
+      "change": {
+        "set_header": {
+          "Legion-Signature": "fZDEImmt-LgqgJ53f8bgCEr60JRjz-kd6do78qM6R9D8J1oTqrqHWSfDG5jeTbLlSxWq1XAqlYBuqIS6NLv8Dx"
+        }
+      },
+      "code": "malformed_header"
+    },
+    {
+      "name": "short-signature",
+      "base": "github-envelope",
+      "change": {
+        "set_header": {
+          "Legion-Signature": "fZDEImmt-LgqgJ53f8bgCEr60JRjz-kd6do78qM6R9D8J1oTqrqHWSfDG5jeTbLlSxWq1XAqlYBuqIS6NLv8"
+        }
+      },
+      "code": "malformed_header"
+    },
+    {
+      "name": "key-id-with-padding",
+      "base": "github-envelope",
+      "change": {
+        "set_header": {
+          "Legion-Key-Id": "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0="
+        }
+      },
+      "code": "malformed_header"
+    },
+    {
+      "name": "key-id-with-noncanonical-final-bits",
+      "base": "github-envelope",
+      "change": {
+        "set_header": {
+          "Legion-Key-Id": "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn1"
+        }
+      },
+      "code": "malformed_header"
+    },
+    {
+      "name": "key-id-with-a-control-character",
+      "base": "github-envelope",
+      "change": {
+        "set_header": {
+          "Legion-Key-Id": "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0\t"
+        }
+      },
+      "code": "malformed_header"
+    },
+    {
+      "name": "signing-time-with-a-sign",
+      "base": "github-envelope",
+      "change": {
+        "set_header": {
+          "Legion-Signed-At": "+1797728400000"
+        }
+      },
+      "code": "malformed_header"
+    },
+    {
+      "name": "signing-time-with-a-leading-zero",
+      "base": "github-envelope",
+      "change": {
+        "set_header": {
+          "Legion-Signed-At": "01797728400000"
+        }
+      },
+      "code": "malformed_header"
+    },
+    {
+      "name": "signing-time-not-a-number",
+      "base": "github-envelope",
+      "change": {
+        "set_header": {
+          "Legion-Signed-At": "2026-12-20T01:00:00Z"
+        }
+      },
+      "code": "malformed_header"
+    },
+    {
+      "name": "signed-fields-with-an-empty-name",
+      "base": "github-delivery-with-fields",
+      "change": {
+        "set_header": {
+          "Legion-Signed-Fields": "Github-Delivery,,Github-Event"
+        }
+      },
+      "code": "malformed_header"
+    },
+    {
+      "name": "signed-fields-naming-one-header-twice",
+      "base": "github-delivery-with-fields",
+      "change": {
+        "set_header": {
+          "Legion-Signed-Fields": "Github-Delivery,github-delivery"
+        }
+      },
+      "code": "malformed_header"
+    },
+    {
+      "name": "signed-fields-naming-a-signature-header",
+      "base": "github-envelope",
+      "change": {
+        "set_header": {
+          "Legion-Signed-Fields": "Legion-Signed-At"
+        }
+      },
+      "code": "malformed_header"
+    },
+    {
+      "name": "key-not-trusted",
+      "base": "github-envelope",
+      "change": {
+        "keys": [
+          "SHRFuhKfISSTLOtReJ5zAK6Ub3cERZvRyf90ueXA_UI"
+        ]
+      },
+      "code": "unknown_key"
+    },
+    {
+      "name": "key-id-of-another-key",
+      "base": "github-envelope",
+      "change": {
+        "set_header": {
+          "Legion-Key-Id": "SHRFuhKfISSTLOtReJ5zAK6Ub3cERZvRyf90ueXA_UI"
+        },
+        "keys": [
+          "r8TT_CNMmbOLJRdeiekEnL9wisr3zM-OkCVKG1_xKn0",
+          "SHRFuhKfISSTLOtReJ5zAK6Ub3cERZvRyf90ueXA_UI"
+        ]
+      },
+      "code": "bad_signature"
+    },
+    {
+      "name": "signing-time-changed",
+      "base": "github-envelope",
+      "change": {
+        "set_header": {
+          "Legion-Signed-At": "1797728400001"
+        }
+      },
+      "code": "bad_signature"
+    },
+    {
+      "name": "message-id-changed",
+      "base": "github-envelope",
+      "change": {
+        "set_header": {
+          "Nats-Msg-Id": "evt-9:notifications.github.example-org.example-repo.pr.7"
+        }
+      },
+      "code": "bad_signature"
+    },
+    {
+      "name": "message-id-removed",
+      "base": "github-envelope",
+      "change": {
+        "remove_header": "Nats-Msg-Id"
+      },
+      "code": "bad_signature"
+    },
+    {
+      "name": "signed-field-changed",
+      "base": "github-delivery-with-fields",
+      "change": {
+        "set_header": {
+          "Github-Event": "push"
+        }
+      },
+      "code": "bad_signature"
+    },
+    {
+      "name": "signed-fields-reordered",
+      "base": "github-delivery-with-fields",
+      "change": {
+        "set_header": {
+          "Legion-Signed-Fields": "Github-Event,Github-Delivery,Github-Installation-Id,Github-Body-Object,Github-Body-Sha256"
+        }
+      },
+      "code": "bad_signature"
+    },
+    {
+      "name": "signed-field-dropped-from-the-list",
+      "base": "github-delivery-with-fields",
+      "change": {
+        "set_header": {
+          "Legion-Signed-Fields": "Github-Delivery,Github-Event,Github-Installation-Id,Github-Body-Object"
+        }
+      },
+      "code": "bad_signature"
+    },
+    {
+      "name": "signed-field-absent",
+      "base": "github-delivery-with-fields",
+      "change": {
+        "remove_header": "Github-Event"
+      },
+      "code": "missing_header"
+    },
+    {
+      "name": "signed-empty-field-absent",
+      "base": "github-delivery-with-fields",
+      "change": {
+        "remove_header": "Github-Installation-Id"
+      },
+      "code": "missing_header"
+    },
+    {
+      "name": "signed-field-list-recased",
+      "base": "github-delivery-with-fields",
+      "change": {
+        "set_header": {
+          "Legion-Signed-Fields": "github-delivery,Github-Event,Github-Installation-Id,Github-Body-Object,Github-Body-Sha256",
+          "github-delivery": "3f1b5c4e-8d2a-11ef-9a6b-0242ac120002"
+        }
+      },
+      "code": "bad_signature"
+    },
+    {
+      "name": "signed-field-with-a-trailing-space",
+      "base": "github-delivery-with-fields",
+      "change": {
+        "set_header": {
+          "Github-Event": "pull_request "
+        }
+      },
+      "code": "malformed_header"
+    },
+    {
+      "name": "message-id-with-a-leading-space",
+      "base": "github-envelope",
+      "change": {
+        "set_header": {
+          "Nats-Msg-Id": " evt-1:notifications.github.example-org.example-repo.pr.7"
+        }
+      },
+      "code": "malformed_header"
+    },
+    {
+      "name": "signed-field-ending-in-a-no-break-space",
+      "base": "github-delivery-with-fields",
+      "change": {
+        "set_header": {
+          "Github-Event": "pull_request "
+        }
+      },
+      "code": "malformed_header"
+    },
+    {
+      "name": "required-field-not-signed",
+      "base": "github-delivery-with-fields",
+      "change": {
+        "requires": [
+          "Github-Hook-Id"
+        ]
+      },
+      "code": "missing_header"
+    },
+    {
+      "name": "another-subject",
+      "base": "github-envelope",
+      "change": {
+        "subject": "notifications.github.example-org.example-repo.pr.8"
+      },
+      "code": "bad_signature"
+    },
+    {
+      "name": "empty-subject",
+      "base": "github-envelope",
+      "change": {
+        "subject": ""
+      },
+      "code": "malformed_subject"
+    },
+    {
+      "name": "subject-with-a-space",
+      "base": "github-envelope",
+      "change": {
+        "subject": "notifications.github.example org"
+      },
+      "code": "malformed_subject"
+    },
+    {
+      "name": "one-data-byte-changed",
+      "base": "github-envelope",
+      "change": {
+        "data_byte": 0
+      },
+      "code": "bad_signature"
+    },
+    {
+      "name": "another-purpose",
+      "base": "github-envelope",
+      "change": {
+        "purpose": "dispatch-event-v1"
+      },
+      "code": "bad_signature"
+    }
+  ]
+}
