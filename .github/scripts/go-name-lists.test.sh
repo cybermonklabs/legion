@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Tests for go_name_lists.py over a scratch Go package and a stand-in Bazel that answers its query
-# from a fixture graph, in streamed_jsonproto format. Public shell, service and timed-service
+# Tests for go_name_lists.py over a scratch Go package and a stand-in Bazel that answers its one
+# query of every rule (//...) from a fixture graph, in streamed_jsonproto format. Public shell, service and timed-service
 # wrappers hold an inner Go test. Service wrappers also name a manual runner, directly or through
 # a manual service test. The check reads each inner under the public target's label.
 #
@@ -16,9 +16,14 @@
 # naming the !race file's test once its only plain part is a race build, the tagged wrapper
 # covering none of it; a wrapper whose args name its inner in no $(rootpath) fails by name; a
 # with_tools_test (daemon_tools_test) names its inner in its env and passes it every arg, so rule 1
-# reads its -test.run, and one whose env names no inner it holds fails by name; and a
-# failed query fails the check. go_build_tags.py lists the package's test files with the go on
-# PATH, as it does in CI.
+# reads its -test.run, and one whose env names no inner it holds fails by name; rule 1 fails naming
+# TestGhost, which a file writes at column 0 only in a block comment and in a raw string; a test
+# after a string that ends in an escaped backslash and a rune of an escaped quote is declared, so
+# the list that names it passes; a rig_binaries collector's test, a test outside //packages and
+# //tools and a rule whose class is no Go test class are no targets, and the rig's test is one
+# without its collector; with --rules naming a file of the graph, the check reads it and asks
+# Bazel nothing; and a failed query fails the check. go_build_tags.py lists the
+# package's test files with the go on PATH, as it does in CI.
 #
 # Run from anywhere: .github/scripts/go-name-lists.test.sh
 set -euo pipefail
@@ -71,7 +76,7 @@ chmod +x "$work/bazel"
 # rule <label> <rule class> <race> <tags> <data> [<arg>...]: one rule as bazel query
 # --output=streamed_jsonproto prints it; tags and data are comma-separated, and - is none (and,
 # for race, an attribute the rule does not have). RULE_ENV, where set, is its env's one entry,
-# KEY=VALUE.
+# KEY=VALUE; RULE_BINARIES, where set, its binaries, comma-separated.
 rule() {
   python3 - "$@" <<'PY'
 import json
@@ -90,6 +95,8 @@ if os.environ.get("RULE_ENV"):
 for name in ("test", "service"):
     if os.environ.get("RULE_" + name.upper()):
         attributes.append({"name": name, "stringValue": os.environ["RULE_" + name.upper()]})
+if os.environ.get("RULE_BINARIES"):
+    attributes.append({"name": "binaries", "stringListValue": os.environ["RULE_BINARIES"].split(",")})
 print(json.dumps({"type": "RULE", "rule": {"name": label, "ruleClass": kind, "attribute": attributes}}))
 PY
 }
@@ -149,6 +156,8 @@ graph() {
     rule "$pkg:daemon_tagged_service_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files"
     # An sh_test that holds no inner test is no Go target.
     rule "$pkg:steps_test" sh_test - - "//bazel/sh:harness.sh" steps.test.sh
+    # A case's extra rules, as rule() prints them.
+    printf '%s' "${extra:-}"
   } > "$1"
 }
 
@@ -163,11 +172,38 @@ run_check() {
 
 echo "case: the wrapped targets' lists pass, each wrapper read as its inner under its own label"
 defaults
+extra=
 run_check pass
 check "exits 0" "$(is "$status" 0)"
 check "says nothing" "$(is "$out" "")"
-check "asks one query, including service test wrappers" \
-  "$(is "$(cat "$work/pass.log")" 'kind("(go|sh|service|timed_service)_test rule", //packages/... + //tools/...) except labels(binaries, kind("^rig_binaries rule$", //packages/...))')"
+check "asks one query, of every rule" "$(is "$(cat "$work/pass.log")" '//...')"
+
+echo "case: a rig's test, a test outside //packages and //tools and no Go test class are no targets"
+defaults
+ghost=(go_test auto - "$pkg:all_files" -test.run '^(TestGhostTarget)$$')
+extra="$(RULE_BINARIES="$pkg:daemon_rig_test" rule "$pkg:daemon_rig" rig_binaries - - -)
+$(rule "$pkg:daemon_rig_test" "${ghost[@]}")
+$(rule //docs/research:ghost_test "${ghost[@]}")
+$(rule "$pkg:daemon_py_test" py_test - - "$pkg:all_files" -test.run '^(TestGhostTarget)$$')
+"
+run_check outside
+check "exits 0" "$(is "$status" 0)"
+check "says nothing" "$(is "$out" "")"
+extra="$(rule "$pkg:daemon_rig_test" "${ghost[@]}")
+"
+run_check rig_alone
+check "the rig's test without its collector is a target, which fails naming it" \
+  "$(contains "$out" "^$pkg:daemon_rig_test: its -test.run names TestGhostTarget")"
+extra=
+
+echo "case: with --rules naming a file of the graph, the check asks Bazel nothing"
+defaults
+graph "$work/shared.jsonl"
+status=0
+out=$(cd "$root" && BAZEL="$work/bazel" STUB_LOG="$work/shared.log" STUB_QUERY="$work/none.jsonl" \
+  PYTHONDONTWRITEBYTECODE=1 python3 .github/scripts/go_name_lists.py --rules "$work/shared.jsonl" 2>&1) || status=$?
+check "exits 0" "$(is "$status" 0)"
+check "asks no query" "$(is "$([ -e "$work/shared.log" ] && echo asked || echo none)" none)"
 
 echo "case: rule 2 fails naming a plugin-pack test the plugin-pack wrapper does not run"
 defaults
@@ -277,6 +313,46 @@ check "exits 1" "$(is "$status" 1)"
 check "names the public target" \
   "$(contains "$out" "^$pkg:daemon_tagged_service_test: its service wrapper arguments do not name the inner Go test")"
 
+echo "case: rule 1 reads no test out of a block comment or a raw string"
+# ghost_test.go writes `func TestGhost(t *testing.T) {}` at column 0 in a block comment and in a
+# raw string, and declares no test.
+cat > "$root/$dir/ghost_test.go" <<'GO'
+package daemon
+
+/*
+func TestGhost(t *testing.T) {}
+*/
+
+var ghost = `
+func TestGhost(t *testing.T) {}
+`
+GO
+defaults
+group1_run='^(TestA|TestGhost)$$'
+run_check ghost
+check "exits 1" "$(is "$status" 1)"
+check "names TestGhost under the wrapper's public label" \
+  "$(contains "$out" "^$pkg:daemon_group1_test: its -test.run names TestGhost, which no _test.go file of $dir")"
+
+echo "case: a string's escaped backslash and a rune's escaped quote end where Go ends them"
+# escape_test.go declares TestReal after a string that ends in an escaped backslash and a rune of
+# an escaped quote; a literal read past its end would take TestReal with it.
+cat > "$root/$dir/escape_test.go" <<'GO'
+package daemon
+
+import "testing"
+
+var backslash = "ends in a backslash\\"
+var quote = '\''
+
+func TestReal(t *testing.T) {}
+GO
+defaults
+group1_run='^(TestA|TestReal)$$'
+run_check escape
+check "exits 0" "$(is "$status" 0)"
+check "says nothing" "$(is "$out" "")"
+
 echo "case: a failed query fails the check"
 defaults
 graph "$work/failed.jsonl"
@@ -284,6 +360,6 @@ status=0
 out=$(cd "$root" && BAZEL="$work/bazel" STUB_LOG="$work/failed.log" STUB_QUERY="$work/failed.jsonl" STUB_FAIL="no such package" \
   PYTHONDONTWRITEBYTECODE=1 python3 .github/scripts/go_name_lists.py 2>&1) || status=$?
 check "exits 1" "$(is "$status" 1)"
-check "names the query and Bazel's error" "$(contains "$out" "^go_name_lists.py: bazel query kind(.* failed: ERROR: no such package")"
+check "names the query and Bazel's error" "$(contains "$out" "^go_name_lists.py: bazel query //... failed: ERROR: no such package")"
 
 summary "go_name_lists.py reads each wrapper as its inner and holds the name lists through it"

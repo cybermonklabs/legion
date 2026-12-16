@@ -29,8 +29,11 @@ stay green. This program holds the targets' lists, read from Bazel, to these rul
    `-test.skip`: where a BUILD file writes a skip and its part's run as two lists, a name renamed
    or dropped in one would run nowhere.
 
-The targets are read from the graph, in one query of every go_test, sh_test, service_test and
-timed_service_test of //packages/... and //tools/... (go_tests). A go_test tagged ci-inner is the
+The targets are every go_test, sh_test, service_test and timed_service_test of //packages/... and
+//tools/... (go_test_rules), read from the one answer every graph check reads
+(bazel_patterns.RuleGraph.load): under graph-checks.sh, whose --rules FILE names the file the
+checks share, it reads the answer the inventory already asked for, and asks Bazel only where no
+earlier check wrote one. Run by itself, it asks Bazel. A go_test tagged ci-inner is the
 inner test of a wrapper (bazel/go/defs.bzl, and packages/envoy/scripts/defs.bzl's two-build
 scenarios), which only the wrapper's public test runs, so it is no target here: the public test
 (a tools, tagged or deadline sh_test, or a service owner's service_test or timed_service_test) is,
@@ -48,7 +51,6 @@ Usage: go_name_lists.py   (run from the repository's root)
 BAZEL names the Bazel command to run (default: bazel). Prints each problem, and exits 1 on any.
 """
 
-import json
 import re
 import sys
 from pathlib import Path
@@ -76,32 +78,22 @@ GO_TOP_FUNC = re.compile(r"^func\b", re.M)
 GO_BRACE = re.compile(r"[{}]")
 RACE_ENABLED = re.compile(r"\braceEnabled\b")
 RACE_ENABLED_DECLARATION = re.compile(r"^const +raceEnabled\b|^\t*raceEnabled +=", re.M)
+# What go_code_only blanks, each from its opening character, read left to right: a line comment to
+# its newline; a block comment to its first `*/`; a string or rune literal to its closing quote,
+# where a backslash in a "..." or '...' literal escapes the character after it (a lone backslash at
+# the end of the text escapes nothing); and an unclosed one of each to the end of the text.
+GO_NOT_CODE = re.compile(r"""//[^\n]*|/\*.*?(?:\*/|\Z)|"(?:[^"\\]|\\.?)*(?:"|\Z)|'(?:[^'\\]|\\.?)*(?:'|\Z)|`[^`]*(?:`|\Z)""",
+                         re.S)
+NOT_NEWLINE = re.compile(r"[^\n]")
 
 problems: list[str] = []
 
 
 def go_code_only(text: str) -> str:
-    """`text` with every comment, string and rune literal blanked out and its newlines kept."""
-    out, i, n = [], 0, len(text)
-    while i < n:
-        if text.startswith("//", i):
-            end = text.find("\n", i)
-        elif text.startswith("/*", i):
-            end = text.find("*/", i + 2)
-            end = -1 if end < 0 else end + 2
-        elif text[i] in "\"'`":
-            quote, end = text[i], i + 1
-            while end < n and text[end] != quote:
-                end += 2 if quote != "`" and text[end] == "\\" else 1
-            end = min(end + 1, n)
-        else:
-            out.append(text[i])
-            i += 1
-            continue
-        end = n if end < 0 else end
-        out.append("".join(c if c == "\n" else " " for c in text[i:end]))
-        i = end
-    return "".join(out)
+    """`text` with every comment, string and rune literal (GO_NOT_CODE) blanked out and its
+    newlines kept, in one substitution in the regular expression engine: over the 231 M characters
+    of every .go file git tracks, a Python loop over each character took 35 s, this 7 s."""
+    return GO_NOT_CODE.sub(lambda found: NOT_NEWLINE.sub(" ", found.group()), text)
 
 
 def tests_of(code: str) -> list:
@@ -202,11 +194,29 @@ TEST_GROUPS = "**/test_groups.bzl"
 GROUP_NAME = re.compile(r'^\s*"((?:Test|Fuzz|Example)\w*)",\s*$')
 
 
-def bazel_query(text: str, output: str = "label") -> list:
+# The Go test targets CI runs: a rule of //packages/... or //tools/... whose class kind() reads as
+# GO_TEST_KIND, less the test executables of a rig_binaries collector of //packages/..., which the
+# skill-scenario rig runs with its own -test.run selection (ci-targets/targets.py).
+GO_TEST_KIND = re.compile(r"(go|sh|service|timed_service)_test rule")
+GO_TEST_ROOTS = ("//packages/", "//packages:", "//tools/", "//tools:")
+
+
+def go_test_rules(saved=None) -> dict:
+    """{label: rule as the query prints it} for each Go test target (GO_TEST_KIND), read from the
+    graph the other graph checks read (bazel_patterns.RuleGraph.load, from the file `saved` names
+    where graph-checks.sh shares one), not from a query of its own:
+    kind("(go|sh|service|timed_service)_test rule", //packages/... + //tools/...) except
+    labels(binaries, kind("^rig_binaries rule$", //packages/...))."""
     try:
-        return bazel_patterns.query(text, output=output)
+        graph = bazel_patterns.RuleGraph.load(saved)
     except bazel_patterns.QueryFailed as error:
         raise SystemExit(f"go_name_lists.py: {error}") from None
+    rig = {label for name, rule in graph.rules.items()
+           if rule.kind == "rig_binaries" and name.startswith(("//packages/", "//packages:"))
+           for label in graph.values(name, "binaries")}
+    return {name: {"name": name, "ruleClass": rule.kind, "attribute": list(rule.attrs.values())}
+            for name, rule in graph.rules.items()
+            if name.startswith(GO_TEST_ROOTS) and GO_TEST_KIND.search(f"{rule.kind} rule") and name not in rig}
 
 
 class GoTest(NamedTuple):
@@ -243,7 +253,7 @@ def env_of(attributes: dict) -> dict:
     return {entry.get("key"): entry.get("value", "") for entry in attributes.get("env", {}).get("stringDictValue", [])}
 
 
-def go_tests() -> dict:
+def go_tests(saved=None) -> dict:
     """Each Go test target CI runs, by its public label: label -> GoTest.
 
     A go_test not tagged ci-inner is itself. An sh_test holds its inner in data and names it in
@@ -253,16 +263,10 @@ def go_tests() -> dict:
     tests are not independent targets.
     """
     tests, inners, wrappers, services = {}, {}, [], []
-    internal, rules = set(), {}
-    # The rig's test executables (a rig_binaries collector's binaries) are no test CI runs: the
-    # skill-scenario rig runs them with its own -test.run selection (ci-targets/targets.py).
-    for line in bazel_query('kind("(go|sh|service|timed_service)_test rule", //packages/... + //tools/...) '
-                            'except labels(binaries, kind("^rig_binaries rule$", //packages/...))', "streamed_jsonproto"):
-        rule = json.loads(line).get("rule") or {}
-        label = rule.get("name", "")
+    internal, rules = set(), go_test_rules(saved)
+    for label, rule in rules.items():
         package = label[2:].partition(":")[0]
         attributes = attributes_of(rule)
-        rules[label] = rule
         if rule.get("ruleClass") == "go_test":
             test = GoTest(package, strings(attributes, "args"),
                           attributes.get("race", {}).get("stringValue") == "on", None)
@@ -365,20 +369,29 @@ def matched(pattern: str, names: set) -> set:
     return {name for name in names if re.search(pattern, name)}
 
 
+# An alternative of an anchored list that is a name alone: it can match no test but the one of that
+# name, so a set answers it, not a regular expression run over every test of the package.
+PLAIN_NAME = re.compile(r"\w+")
+
+
 def named(pattern: str, have: set) -> list:
     """(alternative, the tests of `have` it names) for each alternative of a `-test.run` or
     `-test.skip`: an anchored list names each test whole; another pattern (`^TestXidWindow`) is go
-    test's own unanchored match."""
+    test's own unanchored match. A name alone (PLAIN_NAME) is looked up in `have`: running its
+    regular expression over every test of the package was 32 M matches for the five packages
+    whose test_groups.bzl lists thousands of names, 12 s per pass over them."""
     listed = alternatives(pattern)
     if listed == [pattern]:
         return [(pattern, matched(pattern, have))]
-    return [(alternative, matched(f"^(?:{alternative})$", have)) for alternative in listed]
+    return [(alternative, {alternative} & have if PLAIN_NAME.fullmatch(alternative)
+             else matched(f"^(?:{alternative})$", have)) for alternative in listed]
 
 
 def main():
-    if len(sys.argv) != 1:
-        raise SystemExit("usage: go_name_lists.py")
-    rules = go_tests()
+    args = sys.argv[1:]
+    if args and not (len(args) == 2 and args[0] == "--rules"):
+        raise SystemExit("usage: go_name_lists.py [--rules FILE]")
+    rules = go_tests(args[1] if args else None)
     group_files = sorted(Path("packages").glob(TEST_GROUPS))
     needed = {
         test.package

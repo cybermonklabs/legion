@@ -137,12 +137,23 @@ Its cases: every executed or read file is read by a test target; each test that 
 No CI step names a `.bazelrc` configuration other than `ci`, so no case holds the tag configurations to a reader.
 A ceiling is a bound, not a measured time: a check past it is stopped and fails as incomplete, never given more time, and the command prints each check's seconds.
 
-The inventory's 360 seconds are three times its slowest run seen, rounded up to a minute.
-Most of its time is not its own work: its queries are the first in the job to load the packages of every test's dependencies, which the graph-input audit's `rdeps(tests(//...), ...)` queries would load if it did not.
-In the targets job of run 49568906214 its two queries that load them took 25 s and 37 s; the same inventory run again on that runner took 18 s in all.
-On 22 of the 23 targets jobs of this layout run from 2026-12-14 to 2026-12-15 it took 55 to 113 s, median 74 s, and on the 56 `test-arm64` leg jobs 22 to 99 s, median 40 s.
-The 23rd, job 152612172345, stopped it at its old 120 s on a runner slow throughout: its graph-input audit took 79 s there, against 43 s on other runners.
-At that runner's 1.8 times the median, the inventory takes about 136 s, and 118 s without the 9.6 s (times 1.8) that its exclusion loop no longer spends; three times 118 s, rounded up to a minute, is 360 s.
+The inventory, `graph_inputs.py` and `go_name_lists.py` read one answer of `bazel query //...`, every rule of the main repository with each rule's direct inputs and outputs and the attributes any of them reads (`RuleGraph`, `bazel/bazel_patterns.py`), and answer every graph question from it: the command hands each of them the same new file in its `--rules` option, the first check to read the graph asks Bazel and writes its answer there, and the others read that file; a check run by itself asks Bazel.
+No question asks Bazel for the dependencies or reverse dependencies of every test: Bazel answers one by loading the whole transitive closure of the tests first, which fetches every external repository they reach, every Go module and the Bun install, 385 repositories and 8.4 GB in a fresh output base.
+A path through another repository's target is no path to these checks, so a target that holds a lock input only that way fails, and none that misses one passes.
+The Go name lists blank the comments and strings of each test file in one regular-expression pass (`go_code_only`), not a Python loop over each character, which took five times as long; they look up each plain name of an anchored list in the package's tests, not run its regular expression over every test (`named`); and the tag-set cover of `.github/scripts/go_build_tags.py` lists every directory once per tag set it tries.
+Measured in a 6-core build pod, with no load and under twice its cores in busy loops (the merge train runs these checks on a shared dev box):
+
+| Run, in a fresh output base | Before (c88a0f6d) | After |
+|---|---|---|
+| The test inventory, alone | 239–336 s; stopped at 360 s in one of four runs | 12 s |
+| The test inventory, loaded | 866 s run alone; stopped at 360 s inside graph-checks.sh | 33 s |
+| graph-checks.sh, alone | 629 s | 233 s |
+| graph-checks.sh, loaded | failed: the inventory stopped at 360 s, the audit at 600 s | 622 s, passed |
+| The output base | 8.8 GB, 385 external repositories | 959 MB, 74 |
+
+A planted fault for each program (a test file in no target, `bun.lock` out of `//:bun_install_inputs`, a `ci-inner` test neither manual nor held, `.bazelversion` out of `//:bazel_pins`, a group name no test declares) fails both commits with the same error lines; a missing lock input took the inventory 599 s to report before, 8 s after.
+
+The 360 seconds stay a wall-clock bound: a check that hangs is stopped there (SIGTERM, then SIGKILL 10 s later) and fails as incomplete. The loaded runs measured above stay far below it; heavier contention than they had could still reach it.
 
 ## The comparison base
 

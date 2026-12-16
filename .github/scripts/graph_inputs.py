@@ -32,11 +32,13 @@ Each case prints one PASS or FAIL line, and one ::error:: line for each problem 
   tree-aggregates-complete       bazel/tree_aggregates.py's nested() gives each row of NESTED, and
                                  bazel/tree-aggregates.sh --check passes: each tree aggregate lists
                                  the packages under its directory.
-Each graph question is one query (rdeps or deps of a whole list at once); only where a target
-misses a file does one more query name which.
+Every graph question is read from one query of every rule of the main repository
+(bazel_patterns.RuleGraph), asked once: none asks Bazel for the tests' dependencies, whose
+external repositories it would fetch and load first.
 """
 
 import argparse
+import functools
 import json
 import os
 import re
@@ -47,11 +49,10 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.path[:0] = ["bazel"]
-from bazel_patterns import QueryFailed, path_of, query  # noqa: E402
+from bazel_patterns import QueryFailed, RuleGraph, path_of  # noqa: E402
 from tree_aggregates import nested  # noqa: E402
 
 BUN_RUNNER = "//bazel/bun:runner.sh"
-BUN_TARGETS = f'attr(srcs, "{re.escape(BUN_RUNNER)}", tests(//...))'
 F1 = Path("bazel/testdata/f1")
 TEST_FILE = re.compile(r"(\.test\.(sh|ts|tsx)|_test\.(go|py))$|(^|/)test_[^/]*\.py$")
 # The tests that read a directory whole, which steps of deleted jobs read before the cut, and the
@@ -75,24 +76,43 @@ NESTED = [
 
 problems = []
 tracked = set(subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines())
+# The file --rules names, where graph-checks.sh shares one answer of the query among its checks.
+rules_file = None
 
 
-def ask(text):
-    """The labels bazel query prints for text, or None where it fails, which is a problem."""
+@functools.cache
+def asked():
+    """The one query of every rule of the main repository: its RuleGraph, or None and why Bazel
+    gave no answer."""
     try:
-        return query(text)
+        return RuleGraph.load(rules_file), None
     except QueryFailed as error:
-        problems.append(f"bazel query {text[:200]} fails: {error.reason}")
-        return None
+        return None, error.reason
+
+
+def graph():
+    """The main repository's rules, asked of Bazel the first time; None where the query fails,
+    which is a problem of each case that reads it."""
+    rules, reason = asked()
+    if rules is None:
+        problems.append(f"bazel query {RuleGraph.QUERY} fails: {reason}")
+    return rules
+
+
+@functools.cache
+def read_by_tests(rules):
+    """Every label some test holds, directly or through others."""
+    return rules.deps(rules.tests())
 
 
 def label_of(path):
     """The label of a tracked file: its name under the nearest directory with a BUILD file."""
     parts = path.split("/")
-    for cut in range(len(parts) - 1, -1, -1):
+    for cut in range(len(parts) - 1, 0, -1):
         package = "/".join(parts[:cut])
-        if cut == 0 or any(Path(package, name).is_file() for name in ("BUILD.bazel", "BUILD")):
+        if any(Path(package, name).is_file() for name in ("BUILD.bazel", "BUILD")):
             return f"//{package}:{'/'.join(parts[cut:])}"
+    return f"//:{path}"
 
 
 def ignored_patterns():
@@ -105,24 +125,14 @@ def is_ignored(path, patterns):
     return any(pattern.match(path) for pattern in patterns)
 
 
-def held_by(paths, universe, what):
-    """Each path is an input of every target of universe: one query asks it of every path at
-    once; only where some target misses one does a query a path say which."""
-    matched = []
+def held_by(rules, paths, universe, what):
+    """Each path is an input of every target of universe."""
     for path in paths:
-        if path in tracked:
-            matched.append(path)
-        else:
+        if path not in tracked:
             problems.append(f"{path}: git tracks no such file, so {what} cannot hold it")
-    if not matched:
-        return
-    # Quoted: a file's name may hold a character the query language does not read bare (%).
-    every = " intersect ".join(f'rdeps($u, "{label_of(path)}")' for path in matched)
-    if ask(f"let u = {universe} in $u except ({every})") in ([], None):
-        return
-    for path in matched:
+            continue
         label = label_of(path)
-        for target in ask(f'({universe}) except rdeps({universe}, "{label}")') or []:
+        for target in sorted(set(universe) - rules.reaching(label)):
             problems.append(f"{target}: {label} is no input of it, and {what} must hold it")
 
 
@@ -155,22 +165,27 @@ def every_step_file_declared(execution):
         return
     files = [path for path in named if path in tracked and not TEST_FILE.search(path) and not is_ignored(path, patterns)]
     labels = {label_of(path): path for path in files}
-    quoted = " ".join(f'"{label}"' for label in labels)
-    unread = ask(f"let f = set({quoted}) in $f except rdeps(tests(//...), $f)")
-    for label in unread or []:
-        path = labels.get(label, path_of(label))
-        problems.append(f"{path}: a run of ci.yaml executes or reads it (ExecutedByCI), and no test target reads it: "
-                        "put it in the data of the harness that checks it, or of the retained job's "
-                        "//.github/ci/jobs:<job>_steps")
+    rules = graph()
+    if rules is None:
+        return
+    read = read_by_tests(rules)
+    for label in sorted(labels):
+        if label not in read:
+            problems.append(f"{labels[label]}: a run of ci.yaml executes or reads it (ExecutedByCI), and no test target "
+                            "reads it: put it in the data of the harness that checks it, or of the retained job's "
+                            "//.github/ci/jobs:<job>_steps")
 
 
 def step_directories_declared():
     _entries, patterns = ignored_patterns()
+    rules = graph()
+    if rules is None:
+        return
     for target, directories in STEP_DIRECTORIES.items():
-        sources = ask(f'kind("source file", deps({target}))')
-        if sources is None:
+        if target not in rules.rules:
+            problems.append(f"{target}: no such rule in the graph, so this check cannot say which files it holds")
             continue
-        held = {path_of(label) for label in sources}
+        held = {path_of(label) for label in rules.sources(rules.deps([target]))}
         for directory in directories:
             under = sorted(path for path in tracked if path.startswith(directory) and not is_ignored(path, patterns))
             if not under:
@@ -217,19 +232,22 @@ def shell_pins_read(execution):
 
 
 def pin_inputs(execution):
-    bun = ask(BUN_TARGETS)
-    if bun == []:
-        problems.append(f"no test target runs {BUN_RUNNER}, so no Bun test target exists")
-    elif bun is not None:
-        held_by([".bun-version"], BUN_TARGETS, "every Bun test target")
-    held_by([".bazelversion"], "tests(//...)", "every test target")
-    pins = {label_of(pin): pin for pin in shell_pins_read(execution)}
-    if pins:
-        quoted = " ".join(f'"{label}"' for label in pins)
-        for label in ask(f"let p = set({quoted}) in $p except rdeps(tests(//...), $p)") or []:
-            problems.append(f"{pins.get(label, path_of(label))}: a file a run of ci.yaml executes reads this pin, and no "
-                            "test target holds it, so a change to it starts no test: put it in the data of the "
-                            "target that runs that step's work")
+    rules = graph()
+    if rules is not None:
+        tests = rules.tests()
+        bun = [name for name in tests if rules.listed(name, "srcs", re.escape(BUN_RUNNER))]
+        if bun:
+            held_by(rules, [".bun-version"], bun, "every Bun test target")
+        else:
+            problems.append(f"no test target runs {BUN_RUNNER}, so no Bun test target exists")
+        held_by(rules, [".bazelversion"], tests, "every test target")
+        pins = {label_of(pin): pin for pin in shell_pins_read(execution)}
+        read = read_by_tests(rules)
+        for label in sorted(pins):
+            if label not in read:
+                problems.append(f"{pins[label]}: a file a run of ci.yaml executes reads this pin, and no test target "
+                                "holds it, so a change to it starts no test: put it in the data of the target that "
+                                "runs that step's work")
     f1("go-work-go-line.txt")
 
 
@@ -251,7 +269,11 @@ def tree_aggregates_complete():
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
     parser.add_argument("--execution", required=True, help="the JSON bazel run //tools/bazelci/cmd/ci-executed printed")
+    parser.add_argument("--rules", help="a file that holds, or is to hold, the answer of the query of every rule, "
+                        "which graph-checks.sh shares among its checks")
     args = parser.parse_args(argv)
+    global rules_file
+    rules_file = args.rules
     try:
         execution = json.loads(Path(args.execution).read_text())
     except (OSError, ValueError) as error:
