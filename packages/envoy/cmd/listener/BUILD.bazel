@@ -668,6 +668,7 @@ go_test(
         "//packages/envoy/infra/gcp:clusteredhub_listener.go",  # keep
         "//packages/envoy/infra/gcp:testdata/clustered-hub-listener-pod.golden",  # keep
         "//packages/envoy/infra/gcp:testdata/dispatch-listener-pod.golden",  # keep
+        "//packages/envoy/scripts:files_fixtures_github_recorded_any",  # keep
         # TestTheListenerStartEndsAtTheCredentialBound walks every Go file of packages/envoy for
         # the callers of bus.WithCredentialWait.
         "//packages/envoy:tree",  # keep
