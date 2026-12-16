@@ -101,8 +101,8 @@ test("the repository guides keep the layout", () => {
   expect(stdout).toBe("");
   expect(stderr).toBe("");
   expect(exitCode).toBe(0);
-  // One run of the checker over every guide outlasts Bun's 5 s default on a loaded runner, and Bun
-  // then kills the child, whose exitCode reads null (run 49750294848: killed at 5.5 s).
+  // One run of the checker over every guide can outlast Bun's 5 s default on a loaded runner, and
+  // Bun then kills the child, whose exitCode reads null.
 }, 60_000);
 
 test("the rollback files keep the layout", () => {
