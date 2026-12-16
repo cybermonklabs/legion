@@ -16,19 +16,20 @@
 // packages/envoy/internal/dispatch/api/check_states.go says why): its settler stores each change
 // of a state in check_states, naming no event (event_seq 0), and deletes the marks of
 // check_states_owed it settled, but appends no check.state_changed in either form, and a `test`
-// handoff stores no check_states_serial. So each case reads the state the settler stored and finds
-// no check.state_changed envelope. A release may append the event again once its rollback target
-// knows the type; then the cases that read the event's envelope and the handoff's serial come back
-// in place of these.
+// handoff waits for no check state and stores no check_states_serial. So each case reads the state
+// the settler stored and finds no check.state_changed envelope. A release may append the event
+// again once its rollback target knows the type; then the cases that read the event's envelope and
+// the handoff's serial, and the handoff's wait for the states its tester's results changed, come
+// back in place of these.
 //
 // The issue is ACME-1, whose Verification document holds the two `before_merge` checks k1 and k2,
 // and whose one pull request, acme/app#70 on the branch legion/ACME-1, is at the head H1 and moves
 // to the head H2.
 //
 // "No envelope" is none in a window that ends at the envelope of a later event of ACME-1: a
-// comment the driver posts once it has read the state stored (the sentinel), or the
-// handoff.recorded of the test handoff the case writes. A build that appends the event commits it
-// in the transaction that stores the state, so its id is below that later event's, and the outbox
+// comment the driver posts once it has read the state stored (the sentinel), in a case that writes
+// a test handoff too, since the handoff waits for no state. A build that appends the event commits
+// it in the transaction that stores the state, so its id is below that later event's, and the outbox
 // sends an issue's events to the issue's topic family one at a time in id order (planChains' chain
 // of ownerTopicKey, and sendChains, in packages/envoy/internal/dispatch/outbox/batch.go): its state
 // envelope comes first whatever the timing. The later envelope has 30 s to come, and a window it
@@ -52,18 +53,17 @@
 //     two passes: k2 at H2 stored no for no_result, and no envelope, so the fail of test-handoff
 //     counts alone there;
 //   - test-handoff: a fail of k2 at H2, then at once `dispatch handoff-write --phase test`: it exits
-//     0 with one new test handoff; k2 at H2 is stored no for fail when it returns, since the
-//     handoff waited for the fail's settle; no envelope came before the handoff's handoff.recorded;
-//     and its check_states_serial is unset: the stored column null, and GET /api/v1/handoffs/{id}
-//     without that member;
+//     0 within 20 s with one new test handoff, whose check_states_serial is unset: the stored
+//     column null, and GET /api/v1/handoffs/{id} without that member; then k2 at H2 stored no for
+//     fail, and no envelope;
 //   - test-handoff-unsettled: the settler's lease of ACME-1 held on a connection of the driver's
 //     own (duty.Exclusive's two-key lock, the namespace "LOOP" and hashtext('check-states:ACME-1')),
-//     a pass of k1 at H2, then `dispatch handoff-write --phase test`: it exits 1 naming
-//     CHECK_STATES_UNSETTLED once the server's 30 s wait ends, the issue holds no new test handoff,
-//     k1 at H2 is stored as it was before the pass, and ACME-1 still owes the pass's mark; with the
-//     lease let go, a second `dispatch handoff-write --phase test` at once exits 0 with one new test
-//     handoff, k1 at H2 is stored yes from the tester when it returns, no envelope came before the
-//     handoff's handoff.recorded, and its check_states_serial is unset as in test-handoff.
+//     a pass of k1 at H2, then `dispatch handoff-write --phase test`: it exits 0 within 20 s with
+//     one new test handoff whose check_states_serial is unset as in test-handoff, while k1 at H2 is
+//     still stored as it was before the pass and ACME-1 still owes the pass's mark: a test handoff
+//     waits for no check state. With the lease let go, k1 at H2 stored yes from the tester, and no
+//     envelope. A build whose test handoff waits for its issue's due marks fails it: there the
+//     handoff exits 1 naming CHECK_STATES_UNSETTLED once its 30 s wait ends.
 // Every state a case reads stored names no event (event_seq 0), which the case asserts after its
 // window. A no-envelope, event_seq or serial assertion that fails does not stop its case: the case
 // goes on through the retractions that leave the issue as the next case needs it, and its FAIL
@@ -130,6 +130,11 @@ const settleWaitMs = 30_000;
 /** How long the envelope that ends a window may take to come: the outbox publishes an event
  *  within its tick of the event's commit. */
 const envelopeWaitMs = 30_000;
+/** How soon `dispatch handoff-write --phase test` exits after it starts: a test handoff waits for
+ *  no check state, so it answers within the 20 s the command waits on a write that answers nothing
+ *  before it asks again under the write's key (DISPATCH_WRITE_RETRY.silenceMs in
+ *  packages/envoy-client/src/dispatch-http.ts), as the server of legion-envoy-v37.0.0 answers it. */
+const handoffAtOnceMs = 20_000;
 /** How long the setup waits for the delivery intake to bind its durable after the server answers. */
 const intakeBindWaitMs = 60_000;
 const pollMs = 100;
@@ -287,9 +292,12 @@ async function recordResult(
 const handoffBody = `${JSON.stringify({ summary: "The check states publish proof's test handoff." })}\n`;
 const handoffArgv = ["handoff-write", "--issue", issue, "--phase", "test", "--body-file", "-"];
 
-/** Writes the test handoff with `dispatch handoff-write`, its body on stdin. */
-function writeTestHandoff(): Promise<DispatchRun> {
-  return runDispatch(handoffArgv, handoffBody);
+/** Writes the test handoff with `dispatch handoff-write`, its body on stdin, and answers the run
+ *  and how long it took, in milliseconds. */
+async function writeTestHandoff(): Promise<{ run: DispatchRun; tookMs: number }> {
+  const started = performance.now();
+  const run = await runDispatch(handoffArgv, handoffBody);
+  return { run, tookMs: performance.now() - started };
 }
 
 /** ACME-1's test handoffs, newest first, as GET /api/v1/issues/{key}/handoffs lists them. */
@@ -420,22 +428,6 @@ async function sentinel(what: string): Promise<Seen> {
   return end;
 }
 
-/** The handoff.recorded envelope of the handoff `id`, read after the first `after`, which ends
- *  the window of a case that writes a test handoff. */
-async function recordedEnvelope(after: number, id: string): Promise<Seen> {
-  const end = await awaitSeen(() =>
-    seen
-      .slice(after)
-      .find((event) => event.type === "handoff.recorded" && event.payload.handoff_id === id)
-  );
-  if (end === undefined) {
-    throw new Error(
-      `no handoff.recorded envelope of the handoff ${id} came within ${envelopeWaitMs / 1_000} s, so the window has no end and shows nothing`
-    );
-  }
-  return end;
-}
-
 /** Fails the case, going on (failLater), where a check.state_changed envelope of ACME-1 came after
  *  the first `after`, by the time `end`, the envelope of a later event, came: the window a build
  *  that appends the event always fills (the header says why). */
@@ -548,53 +540,28 @@ async function awaitHeadStored(head: string, what: string): Promise<void> {
   await awaitStates(head, ["k1", "k2"], accepts, "both stored", what);
 }
 
-/** What a test handoff case checks once a run of `dispatch handoff-write --phase test` returned
- *  after the session recorded `verdict` of `check` at H2 (checkHandoffAfterResult). */
-interface HandoffAfterResult {
-  /** What the run answered. */
-  readonly run: DispatchRun;
-  /** Whether the run is the case's second, as what the case prints names it. */
-  readonly second: boolean;
-  readonly check: string;
-  readonly verdict: "pass" | "fail";
-  /** How `check` at H2 is stored when the run returns, in storedKey's words. */
-  readonly want: string;
-  /** ACME-1's test handoffs before the case wrote any (testHandoffs). */
-  readonly before: readonly { id: string }[];
-  /** How many events the bus had carried before the result, where the case's window starts. */
-  readonly after: number;
-}
-
-/** The checks of a test handoff written after a result: the run exited 0; `check` at H2 is stored
- *  as `want` when it returned, read at once, since the handoff waited for the result's settle;
- *  ACME-1 holds exactly one new test handoff; no check.state_changed envelope came before that
- *  handoff's handoff.recorded; the handoff's check states serial is unset; and the state names no
- *  event. */
-async function checkHandoffAfterResult(handoff: HandoffAfterResult): Promise<void> {
-  const { after, before, check, run, verdict, want } = handoff;
-  const ordinal = handoff.second ? "second " : "";
-  const named = handoff.second ? "the second " : "";
+/** The checks of a test handoff the session wrote after a result, whose settle it does not wait
+ *  for: the run exited 0 within handoffAtOnceMs, ACME-1 holds exactly one new test handoff, and
+ *  that handoff's check states serial is unset. A build whose test handoff waits for its issue's
+ *  due marks exits 1 naming CHECK_STATES_UNSETTLED where they do not settle within its wait. */
+async function checkTestHandoff(
+  written: { run: DispatchRun; tookMs: number },
+  before: readonly { id: string }[]
+): Promise<void> {
+  const { run, tookMs } = written;
+  const took = `${Math.round(tookMs)} ms`;
   if (run.code !== 0) {
     throw new Error(
-      `${named}${commandText(handoffArgv)} exited ${run.code}, want 0: ${printed(run)}`
+      `${commandText(handoffArgv)} exited ${run.code} after ${took}, want 0 at once: a test handoff waits for no check state: ${printed(run)}`
     );
   }
-  note(`${named}dispatch handoff-write --phase test: ${run.stdout.trim()}`);
-  const stored = await storedState(check, H2);
-  note(`stored when the ${ordinal}handoff-write returned: ${storedText(check, H2, stored)}`);
-  if (stored === undefined || storedKey(stored) !== want) {
+  note(`dispatch handoff-write --phase test exited 0 after ${took}: ${run.stdout.trim()}`);
+  if (tookMs >= handoffAtOnceMs) {
     throw new Error(
-      `${check} at H2 is stored as ${storedKey(stored)} when the ${ordinal}handoff-write returned, want ${want}: the test handoff did not wait for the ${verdict}'s settle`
+      `${commandText(handoffArgv)} exited 0 after ${took}, want within ${handoffAtOnceMs / 1_000} s: a test handoff waits for no check state`
     );
   }
-  const written = await newTestHandoff(before);
-  checkNoStateEnvelope(
-    after,
-    await recordedEnvelope(after, written.id),
-    `the ${verdict} of ${check} at H2`
-  );
-  await checkNoSerial(written.id);
-  checkNamesNoEvent(check, H2, stored);
+  await checkNoSerial((await newTestHandoff(before)).id);
 }
 
 let opened = false;
@@ -855,15 +822,14 @@ await runCase("test-handoff", async () => {
   const before = await testHandoffs();
   const after = seen.length;
   await recordResult("k2", "fail", H2);
-  await checkHandoffAfterResult({
+  await checkTestHandoff(await writeTestHandoff(), before);
+  await storedWithNoEnvelope(
     after,
-    before,
-    check: "k2",
-    run: await writeTestHandoff(),
-    second: false,
-    verdict: "fail",
-    want: wanted("no", "fail", []),
-  });
+    "k2",
+    H2,
+    wanted("no", "fail", []),
+    "the fail of k2 at H2 and the test handoff"
+  );
 });
 
 await runCase("test-handoff-unsettled", async () => {
@@ -875,54 +841,30 @@ await runCase("test-handoff-unsettled", async () => {
   const lease = await holdSettlerLease();
   try {
     await recordResult("k1", "pass", H2);
-    const started = performance.now();
-    const first = await writeTestHandoff();
-    const elapsed = performance.now() - started;
-    note(
-      `the first dispatch handoff-write --phase test exited ${first.code} after ${Math.round(elapsed / 1_000)} s`
-    );
-    if (elapsed < 30_000) {
-      throw new Error(
-        `the handoff answered after ${elapsed} ms, before the production 30-second fence elapsed`
-      );
-    }
-    const said = `${first.stdout}\n${first.stderr}`;
-    if (first.code !== 1 || !said.includes("CHECK_STATES_UNSETTLED")) {
-      throw new Error(
-        `${commandText(handoffArgv)} exited ${first.code}, want 1 naming CHECK_STATES_UNSETTLED: ${printed(first)}`
-      );
-    }
-    const between = await testHandoffs();
-    if (between.length !== before.length) {
-      throw new Error(
-        `${issue} holds ${between.length - before.length} new test handoff(s) after the refusal, want none`
-      );
-    }
+    await checkTestHandoff(await writeTestHandoff(), before);
     const held = await storedState("k1", H2);
     const owed = await owedMarks();
     note(
-      `while the lease was held: ${storedText("k1", H2, held)}; ${issue} owes ${owed} check states mark(s)`
+      `once the test handoff was recorded, the lease still held: ${storedText("k1", H2, held)}; ${issue} owes ${owed} check states mark(s)`
     );
     if (storedKey(held) !== storedKey(prior) || owed === 0) {
       throw new Error(
-        `while the settler's lease was held, k1 at H2 is stored as ${storedKey(held)} and ${issue} owes ${owed} mark(s), want ${storedKey(prior)} as before the pass and the pass's mark owed, so the hold kept nothing from settling`
+        `once the test handoff was recorded, with the settler's lease still held, k1 at H2 is stored as ${storedKey(held)} and ${issue} owes ${owed} mark(s), want ${storedKey(prior)} as before the pass and the pass's mark owed: the handoff shows nothing of a state it did not wait for`
       );
     }
     note(
-      `${issue} holds no new test handoff, k1 at H2 is stored as before the pass, and its mark is owed`
+      `${issue} holds the test handoff while k1 at H2 is stored as before the pass and its mark is owed`
     );
   } finally {
     await lease.release();
   }
-  await checkHandoffAfterResult({
+  await storedWithNoEnvelope(
     after,
-    before,
-    check: "k1",
-    run: await writeTestHandoff(),
-    second: true,
-    verdict: "pass",
-    want: wanted("yes", "", ["tester"]),
-  });
+    "k1",
+    H2,
+    wanted("yes", "", ["tester"]),
+    "the pass of k1 at H2, once the lease was let go"
+  );
 });
 
 // --- summary -------------------------------------------------------------------------------------

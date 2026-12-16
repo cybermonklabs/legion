@@ -2,15 +2,15 @@
 
 - `check-states-publish.sh`
 
-  Dispatch stores each change of the state of a `before_merge` check at an open head of a pull request and at a head an open pull request left, and publishes no `check.state_changed` event, and a `test` handoff waits until those states are stored and stores no check states serial, driven through the real `envoy-dispatch` and the real `dispatch` command against a loopback PostgreSQL the caller names, a NATS of the run's own and the e2e harness's fake GitHub, reading the stored states off the database and the events off the bus:
+  Dispatch stores each change of the state of a `before_merge` check at an open head of a pull request and at a head an open pull request left, and publishes no `check.state_changed` event, and a `test` handoff waits for no check state and stores no check states serial, driven through the real `envoy-dispatch` and the real `dispatch` command against a loopback PostgreSQL the caller names, a NATS of the run's own and the e2e harness's fake GitHub, reading the stored states off the database and the events off the bus:
   a fail at a new head stores its state;
   a pass at the head a push left stores its state there;
   the same pass again settles and changes nothing;
-  a `test` handoff returns once the state its tester's fail caused is stored, and its serial is unset;
-  and a `test` handoff whose states cannot settle is refused `CHECK_STATES_UNSETTLED` after the server's 30 s wait and records nothing.
+  a `test` handoff after a fail answers within 20 s, its serial unset, and the fail's state is then stored;
+  and a `test` handoff whose states cannot settle is recorded within 20 s, its serial unset, while the state stays as it was and its mark is owed.
   No `check.state_changed` envelope comes for any of them.
   This release withholds the event, because its rollback target does not know the type (the header of `packages/envoy/internal/dispatch/api/check_states.go`).
-  A release may append the event again once its rollback target knows the type; then the cases that read the event's envelope and the handoff's serial come back in place of these.
+  A release may append the event again once its rollback target knows the type; then the cases that read the event's envelope and the handoff's serial, and the handoff's wait for the states its tester's results changed, come back in place of these.
   Run against a build that appends the event (`DISPATCH_BIN`), every case fails on its no-envelope assertion, which is the proof's negative control
 
 ```sh
@@ -20,7 +20,7 @@ DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 ```
 
 Runs on any Linux host with `go`, `bun`, `curl`, `psql`, `openssl` and `python3` (for [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy) and [`lib/held-port.py`](./lib/held-port.md#libheld-portpy)) — no Docker.
-It proves the check states settler (`packages/envoy/internal/dispatch/api/check_states.go`) and the wait of a `test` handoff (`api/check_states_fence.go`, `recordHandoff` in `api/handoffs.go`) on the wire:
+It proves the check states settler (`packages/envoy/internal/dispatch/api/check_states.go`) and a `test` handoff (`recordHandoff` in `api/handoffs.go`) on the wire:
 the real `envoy-dispatch` computes the state of each `before_merge` check of an issue at each head of its pull request, stores each change of a state in `check_states` with no event named (`event_seq` 0), deletes the marks of `check_states_owed` it settled, and appends no `check.state_changed` event, which the run looks for on its own NATS, where the Legion daemon would read it.
 
 Each item below names an input and its default, then what it means.
@@ -51,7 +51,7 @@ Dispatch makes no stream and no listener makes a bucket it copies, so the run's 
 The two fakes, whose `FAKE_ENVOY_PORT` and `FAKE_GITHUB_PORT` the sweep above drops, bind port 0 on 127.0.0.1 themselves and log the port they got, which the script reads back with `report_port`.
 The server serves on a socket the script holds from the kernel's pick until the server serves on it, handed over as `DISPATCH_LISTEN_FD` (`start_held`).
 The App key is what makes the delivery intake run at all, and every GitHub call the server makes goes to the fake.
-No setting and no test hook touches the settler: it runs on the schedule a deployment runs, and a `test` handoff waits the 30 s a deployment waits.
+No setting and no test hook touches the settler: it runs on the schedule a deployment runs, and a `test` handoff answers as a deployment's does, waiting for no state.
 
 The driver, `check-states-publish.ts`, acts as one session with the agent token (each write naming the session as `actor`) and as the person `alice` through `GET /auth/_dev/signin`.
 It records every result with this checkout's `dispatch result` and writes every handoff with its `dispatch handoff-write`, each run as a process with a home of its own.
@@ -66,7 +66,7 @@ So each case runs alone, and a case that runs after another finds the pull reque
 A state is "stored" when the row of `check_states` of the check at the head holds it, with the pull requests the row of `check_state_sets` at that head names, read once `ACME-1` owes no mark of `check_states_owed`, within 30 s of the write.
 A case asserts after its window that every state it reads stored names no event (`event_seq` 0).
 
-"No envelope" is none in a window that ends at the envelope of a later event of `ACME-1`: a comment the driver posts once it has read the state stored (the sentinel), or the `handoff.recorded` of the test handoff the case writes.
+"No envelope" is none in a window that ends at the envelope of a later event of `ACME-1`: a comment the driver posts once it has read the state stored (the sentinel), in a case that writes a test handoff too, since the handoff waits for no state.
 A build that appends the event commits it in the transaction that stores the state, so its id is below that later event's.
 The outbox sends an issue's events to the issue's topic family one at a time in id order (`planChains`' chain of `ownerTopicKey`, and `sendChains`, in `packages/envoy/internal/dispatch/outbox/batch.go`), so the state envelope of such a build comes before the later envelope, whatever the timing.
 The later envelope has 30 s to come; a window it does not end within them fails the case, since such a window shows nothing.
@@ -92,15 +92,15 @@ Each item below names a case and how it is driven, then what must hold for it to
 
 - `test-handoff` — a fail of `k2` at H2, then at once `dispatch handoff-write --issue ACME-1 --phase test --body-file -`
 
-  the command exits 0, and the issue holds exactly one new `test` handoff; `k2` at H2 is stored `no` for `fail` when the command returns, read at once, since the handoff waited for the fail's settle;
-  no envelope came before that handoff's `handoff.recorded` envelope;
-  and its `check_states_serial` is unset: the stored column is null, and `GET /api/v1/handoffs/{id}`, read with the agent token, has no `check_states_serial` member
+  the command exits 0 within 20 s (the time the command waits on a silent write before it asks again), and the issue holds exactly one new `test` handoff, whose `check_states_serial` is unset: the stored column is null, and `GET /api/v1/handoffs/{id}`, read with the agent token, has no `check_states_serial` member;
+  then `k2` at H2 stored `no` for `fail`, and no envelope
 
 - `test-handoff-unsettled` — the settler's lease of `ACME-1` held on a `psql` session of the driver's own, as another process's settle would hold it: `select pg_advisory_lock(1280266064, hashtext('check-states:ACME-1'))`, the waiting form of the two-key lock `duty.Exclusive` tries (`internal/dispatch/duty/exclusive.go`, the namespace `LOOP`, and the lease name `check-states:<issue>` of `api/check_states.go`), so a settle running at that moment ends first; the driver reads that its session holds the lock from `pg_locks`, by the session's `application_name`.
-  Then a pass of `k1` at H2 and `dispatch handoff-write --issue ACME-1 --phase test --body-file -`; then the lease let go, and at once a second `dispatch handoff-write` of the same kind
+  Then a pass of `k1` at H2 and `dispatch handoff-write --issue ACME-1 --phase test --body-file -`; then the lease let go
 
-  the first command exits 1 naming `CHECK_STATES_UNSETTLED`, after the server's 30 s wait and the command's own asks under its key (a 20 s silence, then an ask every 3 s up to 55 s); `GET /api/v1/issues/ACME-1/handoffs` lists no new `test` handoff, `k1` at H2 is stored as it was before the pass, and `ACME-1` still owes the pass's mark.
-  The second command exits 0, the issue holds exactly one new `test` handoff, `k1` at H2 is stored `yes` from the tester when it returns, no envelope came before that handoff's `handoff.recorded` envelope, and its `check_states_serial` is unset as in `test-handoff`
+  the command exits 0 within 20 s, and the issue holds exactly one new `test` handoff, its `check_states_serial` unset as in `test-handoff`, while `k1` at H2 is stored as it was before the pass and `ACME-1` still owes the pass's mark: the handoff waited for no state.
+  With the lease let go, `k1` at H2 stored `yes` from the tester, and no envelope.
+  A build whose test handoff waits for its issue's due marks, such as `b32e402c`, fails the case: its command exits 1 naming `CHECK_STATES_UNSETTLED` once the server's 30 s wait ends
 
 Every case prints `== <case>`, what it read, and `ok <case> (<n>s)` or `FAIL <case>: <why>`; every chosen case runs, a summary follows, and any FAIL, or any `check.state_changed` envelope the run read, exits 1.
 The work directory, under `TMPDIR`, holds the binaries, the server's port file and the logs of natsd, the two fakes and the server:
@@ -108,7 +108,7 @@ removed when the run passes, kept (without the binaries) and printed when it fai
 Every process the run started is stopped on any exit.
 
 **Negative control.**
-Built from a commit whose server appends `check.state_changed`, such as `0ba29150f1a6`, the same run fails every case on its no-envelope assertion: the state envelope comes before the sentinel's or the handoff's, and the handoff's serial is set behind it:
+Built from a commit whose server appends `check.state_changed`, such as `0ba29150f1a6`, the same run fails every case on its no-envelope assertion: the state envelope comes before the sentinel's:
 
 ```sh
 git -C <checkout> worktree add --detach "$TMPDIR/<appending tree>" 0ba29150f1a6
