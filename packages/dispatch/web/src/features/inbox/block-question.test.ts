@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mathCreatable } from "@legion/proof-editor/display";
+import { mathCreatable } from "@legion/proof-editor/creatable";
 
 import type { BlockSchema, DisplayTree } from "../../api/types";
 import { compiledBlockSchema } from "../doc/schema";

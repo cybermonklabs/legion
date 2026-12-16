@@ -85,6 +85,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     An attribute with no default introduced below version 6 keeps its unset key.
     The markdown a block writes leaves out an attribute that holds `null` (`markdownAttrs`).
     The commands offer, insert, retype into and write only the typed blocks, attributes and enum values the editor may create (`creatable`, `creatableValue`).
+    `creatable` is defined in `src/creatable.ts` beside `mathCreatable`, a module with no run-time import that a page can load without the editor, and `src/block-schema.ts` imports and re-exports it.
     `src/lib.ts`'s `installCreationGate` makes a markdown parse through `parserCtx` (a text/plain paste, a suggestion's accept) and an editable editor's `setMarkdown` throw for content holding a node, mark, typed block, attribute or enum value the editor may not create yet (`assertCreatable`), and puts `creatableDomParser` in `schema.cached`, so an HTML paste or drop reads no such node or mark, and `parsedDomAttrs` reads no typed block's section holding such an attribute or value.
     A read-only editor's `setMarkdown`, the collab sync and the headless engine still read all of them.
 

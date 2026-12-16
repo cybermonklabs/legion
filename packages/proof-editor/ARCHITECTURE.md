@@ -32,7 +32,7 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
 
 - The typed-block grammar's types come from `@legion/contracts`, whose `schemas/block-schema.schema.json` the server shares; the editor declares none of its own.
 
-- Every build reads the math nodes, and a build creates them only where the block manifest it was built with says they are created (`src/math.ts`), not the manifest of the server that answers it, so a release's two builds read each other's documents.
+- Every build reads the math nodes, and a build creates them only where the block manifest it was built with says they are created (`src/creatable.ts`), not the manifest of the server that answers it, so a release's two builds read each other's documents.
 
 - A document that holds a formula is written as Go's writer writes it: the same decimal references at mark and cell edges, the same attention references and markers for strong, emphasis and strikethrough, and the first of the same candidate writings, tried in the same order, that reads back under both readers.
 

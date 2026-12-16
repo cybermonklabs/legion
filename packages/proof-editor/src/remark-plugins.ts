@@ -122,7 +122,7 @@ type WithoutSchema<T> = T extends unknown ? Omit<T, "getSchema"> : never;
 /**
  * The policy of one write: the option of each syntax extension of the list that takes one.
  * `math` says whether the dollar grammar reads new math, which it does only where the block
- * schema lets the editor create it (`mathCreatable` of ./math.ts); the writer writes a stored
+ * schema lets the editor create it (`mathCreatable` of ./creatable.ts); the writer writes a stored
  * formula either way, and where the grammar reads, it escapes a dollar of text, so the text reads
  * back as text (`remarkMath`).
  */

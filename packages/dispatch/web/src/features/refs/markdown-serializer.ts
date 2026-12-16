@@ -1,8 +1,8 @@
+import { mathCreatable } from "@legion/proof-editor/creatable";
 import {
   DISPLAY_HIGHLIGHT_MARK,
   DOMSerializer,
   documentFromJSON,
-  mathCreatable,
   type RenderSpecWithAttrs,
   Schema,
 } from "@legion/proof-editor/display";

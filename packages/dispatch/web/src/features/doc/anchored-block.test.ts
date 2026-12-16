@@ -5,7 +5,7 @@ import {
   type NodeViewConstructor,
   SchemaBlockView,
 } from "@legion/proof-editor";
-import { mathCreatable } from "@legion/proof-editor/display";
+import { mathCreatable } from "@legion/proof-editor/creatable";
 import {
   type EditorView,
   type NodeView,
