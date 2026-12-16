@@ -1,0 +1,33 @@
+-- pgmigrate:non-transactional
+-- 20261216121238_session_projects_session_c.up.sql
+--
+-- `session_projects_session_c` on `session_projects ((session_id collate "C")) include
+-- (project_key)`: each pair's session in byte order, with its project in the entry.
+--
+-- Why. A held read of the event log, an issue's feed or a document's feed asks, for an open viewer
+-- of a deployment that holds a private project, which of the sessions its page names that viewer
+-- does not see (access.HiddenSessions, its statement for an open viewer). That statement reads the
+-- named sessions' pairs in one range over their ids, and a page of the event log names 600.
+-- Through session_projects_pair the range compares the ids under the database's collation, which
+-- costs more per comparison than bytes do: over 600 sorted ids it took 0.34 ms, against 0.22 ms
+-- through this index (run measure-e2csess3-2). With every session of the page placed, the held page
+-- took 1.56 ms at its seventh execution through session_projects_pair, above its bound of 1.48, and
+-- 1.38 ms through this index (cmd/dispatch-seed at --scale 1, run measure-e2csess3-3). The project
+-- in the entry lets the range read the index alone. The database's collation is deterministic, so
+-- the two collations hold the same ids equal, and the statement answers the same sessions
+-- (access.TestHiddenSessionsAreWhatSessionClauseFails).
+--
+-- session_projects_pair stays: the session rule function (session_clause_visible) and every
+-- other read of a session's pairs name the session under the database's collation, which this
+-- index cannot serve. A release before this one names neither index, so this changes none of its
+-- answers or plans; each insert of a pair, by the events trigger, a project record's trigger or the
+-- fill, writes one more index entry.
+--
+-- It is built `concurrently`, outside the runner's transaction, as 20261216074806 is:
+-- session_projects is written at the commit of every event a proven session appends in a project
+-- (events_session_projects_inserted), and a plain build holds SHARE on it for one read of the
+-- table, which blocks each such commit until it ends. The build holds SHARE UPDATE EXCLUSIVE,
+-- which no read or write of session_projects waits on. A failed build leaves an INVALID index of
+-- this name on session_projects, which the runner drops with DROP INDEX CONCURRENTLY and builds
+-- again on its next attempt or boot.
+create index concurrently if not exists session_projects_session_c on session_projects ((session_id collate "C")) include (project_key);

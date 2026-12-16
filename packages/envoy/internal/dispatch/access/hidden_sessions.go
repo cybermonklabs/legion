@@ -83,18 +83,30 @@ func HiddenSessions(viewer model.Viewer) (statement string, ok bool) {
 // fill has written its marker, then when it has a pair in a project the viewer does not see, or no
 // pair at all and no listener record naming only projects the viewer sees.
 //
-// The named sessions' pairs are read once, in one range of session_projects_pair over the ids the
-// list names, and folded by session (`bool_or`, since session_projects has no unique key), so the
-// statement reads no pair of a session the list does not name and probes no index once per session.
-// Reading them twice, once for an unseen pair and once for any pair, costs that range twice:
-// 2.355 ms against 0.593 for one at the seventh execution of a page naming 600 placed sessions.
-// The caller sends the ids sorted (api's sortedNames): the array's order is the order the index is
-// walked in, and 600 ids in the order a page names them cost 1.115 ms against 0.338 sorted.
+// The named sessions' pairs are read once, in one range of session_projects_session_c (migration
+// 20261216121238) over the ids the list names, and folded by session (`bool_or`, since
+// session_projects has no unique key), so the statement reads no pair of a session the list does
+// not name and probes no index once per session. Reading them twice, once for an unseen pair and
+// once for any pair, cost that range twice: 2.355 ms against 0.593 for one at the seventh
+// execution of a page naming 600 placed sessions.
+//
+// The range compares the ids in byte order (`collate "C"`), the index's, which costs less per
+// comparison than the database's collation: over 600 ids, 0.22 ms against 0.34 through
+// session_projects_pair. The database's collation is deterministic, so both hold the same ids
+// equal. The caller sends the ids sorted in byte order (api's sortedNames), the order the index is
+// walked in: in the order a page names them, 600 ids cost 1.115 ms against 0.338 sorted.
+//
+// The list is read as a value Postgres reads once (`(select $1::text[])`), so a fresh plan does not
+// price each of its ids against the column's statistics: with the ids as constants, planning the
+// statement for 600 of them took 0.86 ms of its 1.27 at a page's first execution, the cell over its
+// bound. The planner then counts the list the same for any list, and
+// TestHiddenSessionsOfAnOpenViewerReadTheCIndexAlone holds the statement to reading
+// session_projects_session_c alone under a custom plan and a generic one.
 var hiddenSessionsOfOpenViewer = fragment("HiddenSessions, an open viewer", fmt.Sprintf(`select named.id
 	from unnest($1::text[]) as named (id)
 	left join (
 		select acted.session_id, bool_or(not (($2::jsonb->'sees') ? acted.project_key)) as unseen
-		from public.session_projects acted where acted.session_id = any($1::text[])
+		from public.session_projects acted where (acted.session_id collate "C") = any((select $1::text[])::text[])
 		group by acted.session_id) pairs on pairs.session_id = named.id
 	where named.id is distinct from $2::jsonb->>'session' and (not exists (select from public.session_projects_filled)
 		or coalesce(pairs.unseen, not coalesce((%s) <@ ($2::jsonb->'sees'), false)))`, hiddenSessionListener))

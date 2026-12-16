@@ -489,10 +489,10 @@ func queueHiddenNames(batch *pgx.Batch, sql string, names []string, seen []byte,
 	})
 }
 
-// sortedNames is the names a statement of hiddenNameStatements reads, in its order: sorted, so a
-// read keyed on them walks its index forward once (access.HiddenSessions' statement for an open
-// viewer says what that order costs), and in no order a map's iteration left them in, which would
-// make one page's plan unlike the next's.
+// sortedNames is the names a statement of hiddenNameStatements reads, in its order: sorted in byte
+// order, the order of session_projects_session_c, so a read keyed on them walks its index forward
+// once (access.HiddenSessions' statement for an open viewer says what that order costs), and in no
+// order a map's iteration left them in, which would make one page's plan unlike the next's.
 func sortedNames(names map[string]bool) []string {
 	return slices.Sorted(maps.Keys(names))
 }

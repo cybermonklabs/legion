@@ -2,12 +2,15 @@ package access
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 // hiddenSessionsControls are HiddenSessionsStatement with one clause broken each: the old text,
@@ -195,4 +198,93 @@ func TestHiddenSessionsAreWhatSessionClauseFails(t *testing.T) {
 	if want := 2 * len(states) * len(planModes) * len(viewers) * len(sessions); compared != want {
 		t.Fatalf("compared %d verdicts, want %d", compared, want)
 	}
+}
+
+// TestHiddenSessionsOfAnOpenViewerReadTheCIndexAlone: the statement HiddenSessions chooses for an
+// open viewer of a deployment that holds a private project reads the named sessions' pairs through
+// session_projects_session_c (migration 20261216121238), keyed on its session
+// (explaintest.IndexKeys.RequireIndexKeyed), and reads session_projects through no other index and
+// under no other condition, under a plan made for its values and under the generic plan, at the
+// planner's own settings: over a page's 600 sessions, sorted in byte order as the caller sends them,
+// among 10,000 placed sessions of two pairs each, the table vacuumed and analyzed.
+// TestHiddenSessionsAreWhatSessionClauseFails holds what it answers; this holds how it reads.
+//
+// Control (explaintest.RequireControlFails): the same statement with the range's `collate "C"`
+// taken out compares the ids under the database's collation, which session_projects_session_c
+// cannot serve, and its generic plan must fail the check.
+func TestHiddenSessionsOfAnOpenViewerReadTheCIndexAlone(t *testing.T) {
+	ctx := context.Background()
+	database := seedAccess(t)
+	for _, statement := range []string{
+		`insert into session_projects (session_id, project_key)
+			select 'ses_page_' || lpad(n::text, 5, '0'), project from generate_series(1, 10000) n, unnest(array['PUB', 'PRIV']) project`,
+		`insert into session_projects_filled default values`,
+		`vacuum (analyze) session_projects`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("seed the pairs (%s): %v", statement, err)
+		}
+	}
+	viewer := model.Viewer{Person: alice, Open: true, Sees: []string{"PUB"}, AnyPrivate: true}
+	statement, reads := HiddenSessions(viewer)
+	if !reads || statement != hiddenSessionsOfOpenViewer {
+		t.Fatalf("HiddenSessions chose another statement (reads %t) for an open viewer of a deployment that holds a private project", reads)
+	}
+	names := make([]string, 600)
+	for index := range names {
+		names[index] = fmt.Sprintf("ses_page_%05d", 1+index*16)
+	}
+	if !slices.IsSorted(names) {
+		t.Fatal("the page's sessions are not in byte order, as the caller sends them")
+	}
+	argument := VisibilityArgument(viewer)
+	literal := func(text string) string { return "'" + strings.ReplaceAll(text, "'", "''") + "'" }
+	literals := []string{literal("{"+strings.Join(names, ",")+"}") + "::text[]", literal(string(argument)) + "::jsonb"}
+	conn, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection: %v", err)
+	}
+	defer conn.Release()
+	generic := func(statement string) json.RawMessage {
+		return explaintest.GenericPlan(t, ctx, conn, "open_viewer_sessions", statement, []string{"text[]", "jsonb"}, literals)
+	}
+	var others []string
+	if err := database.Pool.QueryRow(ctx, `select coalesce(array_agg(indexrelid::regclass::text), '{}') from pg_index
+		where indrelid = 'session_projects'::regclass and indexrelid <> 'session_projects_session_c'::regclass`).Scan(&others); err != nil {
+		t.Fatalf("read session_projects' other indexes: %v", err)
+	}
+	if len(others) == 0 {
+		t.Fatal("session_projects holds no index but session_projects_session_c, so no read of another could be seen")
+	}
+	keys := explaintest.NewIndexKeys(database.Pool)
+	readsTheCIndexAlone := func(t testing.TB, subject string, plan json.RawMessage) {
+		t.Helper()
+		keys.RequireIndexKeyed(t, plan, "session_projects_session_c", subject, explaintest.CondRequired)
+		if unkeyed := explaintest.ScansWithoutIndexCondOf(t, plan, "session_projects"); len(unkeyed) != 0 {
+			t.Errorf("%s reads session_projects by %v, under no index condition:\n%s", subject, unkeyed, explaintest.Outline(t, plan))
+		}
+		for _, scan := range explaintest.IndexScans(t, plan) {
+			if slices.Contains(others, scan.Index) {
+				t.Errorf("%s reads session_projects by %s, not through session_projects_session_c:\n%s", subject, scan, explaintest.Outline(t, plan))
+			}
+		}
+	}
+	for _, read := range []struct {
+		subject string
+		plan    json.RawMessage
+	}{
+		{"the plan made for its values", explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, statement, nil, names, argument)},
+		{"the generic plan", generic(statement)},
+	} {
+		explaintest.LogPlan(t, read.subject, read.plan)
+		readsTheCIndexAlone(t, read.subject, read.plan)
+	}
+	const keyed = `(acted.session_id collate "C")`
+	if strings.Count(statement, keyed) != 1 {
+		t.Fatalf("the statement holds %q %d times, want once", keyed, strings.Count(statement, keyed))
+	}
+	control := generic(strings.Replace(statement, keyed, `acted.session_id`, 1))
+	explaintest.RequireControlFails(t, "the generic plan of the range under the database's collation", "the control",
+		"a read of session_projects_session_c from one of another index", control,
+		func(t testing.TB) { readsTheCIndexAlone(t, "the control's generic plan", control) })
 }
