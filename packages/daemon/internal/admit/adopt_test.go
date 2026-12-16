@@ -326,7 +326,7 @@ func TestAnOrphanStaysItsOwnTreeWhenItsOldRootIsReadmitted(t *testing.T) {
 			putIssue(t, pool, unstarted)
 			applyMirrored(t, pool, admission, "orphan", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets",
 				Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Rank: "B",
-				HandedOver: handed, Blockers: []string{blocker}}, admission.engine)
+				HandedOver: handed, PersonActor: "a-person", Blockers: []string{blocker}}, admission.engine)
 		}},
 		{name: "an unlinked closed child a person set back to todo", leave: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 			parent := old
@@ -341,7 +341,7 @@ func TestAnOrphanStaysItsOwnTreeWhenItsOldRootIsReadmitted(t *testing.T) {
 			confirmNeverMerged(t, pool, child)
 			applyMirrored(t, pool, admission, "person-reopens", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets",
 				Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Rank: "B",
-				HandedOver: handed, Blockers: []string{blocker}}, admission.engine)
+				HandedOver: handed, PersonActor: "a-person", Blockers: []string{blocker}}, admission.engine)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

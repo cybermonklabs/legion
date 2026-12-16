@@ -78,7 +78,7 @@ func TestAnEarlierSettlementOfACarriedPullRequestsHeadChangesNothing(t *testing.
 	}
 
 	apply(t, pool, admission, "orphan", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
-		Title: child, Rank: "B", HandedOver: true}, engine)
+		Title: child, Rank: "B", HandedOver: true, PersonActor: "a-person"}, engine)
 	if got := issue(t, pool, child); got.Tree != child || got.Generation != 2 || got.Phase != phase.Implementing {
 		t.Fatalf("orphaned child = tree %s, generation %d, phase %s; want its own tree at generation 2, still implementing", got.Tree, got.Generation, got.Phase)
 	}

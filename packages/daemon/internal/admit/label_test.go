@@ -438,7 +438,7 @@ func TestALabelOnAChildShownUnderItsParentAdmitsNothingWhateverItsTree(t *testin
 			if tc.unlinked {
 				shownParent = ""
 			}
-			apply(t, pool, admission, "labeled", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo", Title: "child", Parent: shownParent, Rank: "B", HandedOver: handed}, engine)
+			apply(t, pool, admission, "labeled", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo", Title: "child", Parent: shownParent, Rank: "B", HandedOver: handed, PersonActor: "a-person"}, engine)
 			got := issue(t, pool, child)
 			switch {
 			case tc.unlinked:

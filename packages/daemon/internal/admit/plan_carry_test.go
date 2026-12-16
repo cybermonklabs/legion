@@ -81,7 +81,7 @@ func TestACarriedRootsNewRunWritesItsPlan(t *testing.T) {
 			}
 
 			apply(t, pool, admission, "orphan", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-				Status: "todo", Title: root, Rank: "A", HandedOver: true}, admission.engine)
+				Status: "todo", Title: root, Rank: "A", HandedOver: true, PersonActor: "a-person"}, admission.engine)
 
 			if stands := issue(t, pool, root); stands.Tree != root || stands.Generation != 2 || stands.Phase != phase.Accepting {
 				t.Fatalf("the carried root after its carry = %#v, want a tree of its own at generation 2 in accepting: the case's premise", stands)

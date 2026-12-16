@@ -85,7 +85,7 @@ func TestAReadmittedOrphanCarriesEachTasksPullRequest(t *testing.T) {
 	})
 	// A person takes the child out from under its closed root and hands it to Legion in todo.
 	apply(t, pool, admission, "orphan", intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: 2, Type: "issue.updated",
-		Status: "todo", Title: child, Rank: "B", HandedOver: true}, engine)
+		Status: "todo", Title: child, Rank: "B", HandedOver: true, PersonActor: "a-person"}, engine)
 	if got := issue(t, pool, child); got.Tree != child || got.Generation != 2 {
 		t.Fatalf("orphan = %s generation %d, want its own tree at generation 2", got.Tree, got.Generation)
 	}

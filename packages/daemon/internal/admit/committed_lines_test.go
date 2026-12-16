@@ -102,7 +102,7 @@ func committedLines() []committedLine {
 					Project: testProject, Title: "LEGION-77", Tree: gone, Parent: &gone, Phase: phase.Admitted, Generation: 1,
 					Status: "backlog", Rank: "B", LastDispatchSeq: 1})
 				return "dispatch", intake.DispatchIssue{Key: "LEGION-77", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-					Status: "todo", Title: "LEGION-77", Rank: "B", HandedOver: handed}, []intake.Handler{engineStub{}, admission}
+					Status: "todo", Title: "LEGION-77", Rank: "B", HandedOver: handed, PersonActor: "a-person"}, []intake.Handler{engineStub{}, admission}
 			},
 			wrote: func(t *testing.T, pool *pgxpool.Pool) bool {
 				return issue(t, pool, "LEGION-77").Tree == "LEGION-77"

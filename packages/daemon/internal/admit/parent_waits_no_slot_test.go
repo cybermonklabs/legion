@@ -1385,7 +1385,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 
 		// A person takes the child out from under its closed root and hands it to Legion in todo.
 		apply(t, pool, admission, "orphan", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-			Status: "todo", Title: child, Rank: "B", HandedOver: true}, admission.engine)
+			Status: "todo", Title: child, Rank: "B", HandedOver: true, PersonActor: "a-person"}, admission.engine)
 
 		got := issue(t, pool, child)
 		if got.Tree != child || got.Generation != 2 || got.Phase != phase.AwaitingChildren || got.ChildrenWait == nil ||

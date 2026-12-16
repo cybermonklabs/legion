@@ -292,7 +292,9 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 			pwApplied(t, pool, admission, "outbox", workflow.CloseTreeEventID(pathsRoot, 1), intake.CloseTree{Issue: pathsRoot, Generation: 1})
 			// A person takes the member from under its closed root and hands it to Legion: only a
 			// member Dispatch shows with no parent is admitted as a root of its own.
-			pwApplied(t, pool, admission, "dispatch", "carry-orphan", status(work, "todo", 2))
+			unlinked := status(work, "todo", 2)
+			unlinked.PersonActor = "a-person"
+			pwApplied(t, pool, admission, "dispatch", "carry-orphan", unlinked)
 			assertCarriedOrphan(t, pool, phase.Retro, nil)
 			binding.Tree, binding.Generation = work, 2
 			assertLiveApproval(t, pool, work, binding)

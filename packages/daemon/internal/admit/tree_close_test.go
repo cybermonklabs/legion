@@ -93,7 +93,7 @@ func TestAChildDispatchShowsWithNoParentIsAdmittedAsARoot(t *testing.T) {
 			if tc.closed {
 				apply(t, pool, admission, "root-closed", intake.DispatchIssue{Key: finishedRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.closed", Status: "done", Title: finishedRoot, Rank: "A", HandedOver: true}, engine)
 			}
-			apply(t, pool, admission, "planning-unlinked", intake.DispatchIssue{Key: planning, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo", Title: planning, Rank: "B", HandedOver: true}, engine)
+			apply(t, pool, admission, "planning-unlinked", intake.DispatchIssue{Key: planning, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo", Title: planning, Rank: "B", HandedOver: true, PersonActor: "a-person"}, engine)
 			got := issue(t, pool, planning)
 			if got.Tree != planning || got.Generation != 2 || got.Phase != phase.Planning || got.Parent != nil {
 				t.Fatalf("the unlinked %s = tree %s at generation %d in %s, parent %v; want a root of its own at generation 2, still in planning, with no parent",

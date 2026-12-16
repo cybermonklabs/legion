@@ -207,7 +207,7 @@ func TestAnUnlinkedChildCarriesItsPhaseGateAndPullRequest(t *testing.T) {
 				}
 			})
 
-			apply(t, pool, admission, "unlinked", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Rank: "B", HandedOver: true}, engine)
+			apply(t, pool, admission, "unlinked", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Rank: "B", HandedOver: true, PersonActor: "a-person"}, engine)
 			got := issue(t, pool, child)
 			if got.Tree != child || got.Generation != 2 || got.Phase != tc.resumes || got.Status != "in_progress" {
 				t.Fatalf("the unlinked child = %#v, want own tree, generation 2, phase %s, in_progress", got, tc.resumes)
@@ -458,7 +458,7 @@ func TestAnUnlinkedChildsLegacyReviewHistoryKeepsItsProvenTask(t *testing.T) {
 				}
 			})
 			apply(t, pool, admission, "unlinked", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2,
-				Type: "issue.updated", Status: "todo", Title: child, Rank: "B", HandedOver: true}, engine)
+				Type: "issue.updated", Status: "todo", Title: child, Rank: "B", HandedOver: true, PersonActor: "a-person"}, engine)
 			if got := issue(t, pool, child); got.Generation != 2 || got.Tree != child {
 				t.Fatalf("the legacy alias prevented carry: %+v", got)
 			}
@@ -511,7 +511,7 @@ func TestAnUnlinkedChildWithNoGateToCarryIsNotMarkedCarried(t *testing.T) {
 		}
 	})
 
-	apply(t, pool, admission, "unlinked", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Rank: "B", HandedOver: true}, engine)
+	apply(t, pool, admission, "unlinked", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Rank: "B", HandedOver: true, PersonActor: "a-person"}, engine)
 	got := issue(t, pool, child)
 	if got.Tree != child || got.Generation != 2 || got.Phase != phase.Merging {
 		t.Fatalf("the unlinked child = %#v, want its own tree at generation 2, still merging", got)
@@ -571,7 +571,7 @@ func TestACarriedRootsCatchUpSaysHandedOverAndWhetherItCarriedAGate(t *testing.T
 				}
 			})
 
-			apply(t, pool, admission, "unlinked", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Rank: "B", HandedOver: true}, engine)
+			apply(t, pool, admission, "unlinked", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Rank: "B", HandedOver: true, PersonActor: "a-person"}, engine)
 			if _, err := applyRankedFact(t, ctx, pool, "supervise", "supervise:architect-of-"+child+":1:ready",
 				intake.ClaimReady{Issue: child, Role: claim.RoleArchitect, Launch: 1}, engine, admission); err != nil {
 				t.Fatalf("apply the architect's ready: %v", err)
@@ -621,7 +621,7 @@ func TestACarriedRootResumesFromTheApprovedHeadAndTheHold(t *testing.T) {
 				}
 			})
 
-			apply(t, pool, admission, "unlinked", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Rank: "B", HandedOver: true}, engine)
+			apply(t, pool, admission, "unlinked", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Rank: "B", HandedOver: true, PersonActor: "a-person"}, engine)
 			var mergerTasks []string
 			var held []record.Notice
 			for _, effect := range effects(t, pool) {
@@ -740,7 +740,7 @@ func TestAStrandedMidRunChildHandedToLegionByAPersonCarriesItsState(t *testing.T
 	})
 
 	apply(t, pool, admission, "person-unlinks-and-hands-over", intake.DispatchIssue{Key: child.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "todo", Title: child.Title, Rank: child.Rank, HandedOver: handed}, engine)
+		Status: "todo", Title: child.Title, Rank: child.Rank, HandedOver: handed, PersonActor: "a-person"}, engine)
 
 	got := issue(t, pool, child.Key)
 	if got.Tree != child.Key || got.Generation != 2 || got.Phase != phase.Retro {
@@ -765,7 +765,7 @@ func TestAStrandedMidRunChildHandedToLegionByAPersonCarriesItsState(t *testing.T
 	}
 
 	apply(t, pool, admission, "person-unlinks-and-hands-over-unstarted", intake.DispatchIssue{Key: unstarted.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "todo", Title: unstarted.Title, Rank: unstarted.Rank, HandedOver: handed}, engine)
+		Status: "todo", Title: unstarted.Title, Rank: unstarted.Rank, HandedOver: handed, PersonActor: "a-person"}, engine)
 	fresh := issue(t, pool, unstarted.Key)
 	if fresh.Tree != unstarted.Key || fresh.Generation != 2 || fresh.Phase != phase.Admitted {
 		t.Fatalf("unstarted orphan = %#v, want its own admitted root at generation 2", fresh)
@@ -882,7 +882,7 @@ func TestAnUnlinkedChildThatFinishedIsAdmittedFresh(t *testing.T) {
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil)
 	seedFinishedChildUnderDoneRoot(t, pool, "LEGION-208", "LEGION-209")
 
-	apply(t, pool, admission, "unlinked", intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: "LEGION-209", Rank: "B", HandedOver: true}, engine)
+	apply(t, pool, admission, "unlinked", intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: "LEGION-209", Rank: "B", HandedOver: true, PersonActor: "a-person"}, engine)
 	got := issue(t, pool, "LEGION-209")
 	if got.Tree != "LEGION-209" || got.Generation != 2 || got.Phase != phase.Admitted {
 		t.Fatalf("the unlinked finished child = %#v, want its own admitted root at generation 2", got)
