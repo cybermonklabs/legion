@@ -41,15 +41,15 @@ CI by being a Bazel test target, and by nothing else.
    `test-arm64`, `test-x86_64` or `test-browser`.
 4. The tags that change where or when it runs:
    - `slow`: left out of pull requests, and run on merge groups, the daily run and dispatches.
-     A test carries it only when the times table, `.github/ci/test-times.json`, measures its
-     uncached time (its row's `uncached_seconds`) above 600 s. The `targets` job's step "Check
-     test placement tags" (`targets.py slow`) refuses the tag on a test whose row is 600 s or
-     less, or that has no row. The placement is not tied to a fix issue or an issue's state.
+     A test carries it only when it runs longer than 600 s uncached, as measured, for example, by
+     its row's `uncached_seconds` in the times table, `.github/ci/test-times.json`. No step holds
+     the tag to the table, and the table places no test. The placement is not tied to a fix issue
+     or an issue's state.
    - `merge-group-placement`: left out of pull requests, and run on merge groups, the daily run and
      dispatches, whatever its measured time: work that ran only in the merge group before the
      graph chose CI's work and keeps that place, such as the full browser shards, the
-     dispatch-two-builds tests and the worker image's build. A test carries it or `slow`, never
-     both.
+     dispatch-two-builds tests and the worker image's build. A test that carries it needs no
+     `slow`.
    - `native-envoy-go`: left out of every run, because the retained native `envoy-go-legs` or
      `envoy-go-race-docs` job runs every test of the target; the change that moves that job's
      tests to Bazel takes the tag off with the job.

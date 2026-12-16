@@ -104,9 +104,9 @@ A tiny pull request starts 12 jobs: `targets`, `pr-title`, one leg a class, five
 ## Slow tests and placements
 
 The graph's `slow` tag keeps a test out of pull requests; merge groups and the daily run still request it.
-A suite leaves pull requests only when it runs longer than ten minutes, so the tag rests on a measurement: `targets.py slow`, a step of `targets`, refuses by name a test tagged `slow` whose `.github/ci/test-times.json` row is 600 seconds or less uncached, or that has no row.
-The table never places a test: the selector reads the tags alone, and the check only holds the tag to the table.
-The check also refuses a target tagged both `slow` and `merge-group-placement`.
+A suite leaves pull requests only when it runs longer than ten minutes (developing-ci's bar); its author tags it `slow` from a measurement, such as its `uncached_seconds` row in `.github/ci/test-times.json`.
+The table never places a test and no step holds the tag to it: the selector reads the tags alone.
+`merge-group-placement` already keeps a test off pull requests, so a test that carries it needs no `slow`.
 
 The `merge-group-placement` tag keeps the full browser shards, the two-build work, the worker image build, and the real-cluster sandbox rigs that need a head-built image on the merge group and daily run rather than on pull requests.
 The pull-request and references browser shards are selected by graph reach on ready pull requests and included in the scheduled full run, but excluded from groups, trains and manual-main full dispatches.

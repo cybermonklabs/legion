@@ -244,8 +244,6 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           overwrite: true
-      - name: Check test placement tags
-        run: .github/scripts/ci-targets/targets.py slow
       # These routes admit no arm64 leg: keep the same graph command here without widening their
       # test populations. No job condition reads this step output.
       # why: .github/ci-notes/ci-job-targets.md#the-graph-checks

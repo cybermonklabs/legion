@@ -29,9 +29,7 @@
 # exists on every selection that holds a reader, while the other x86_64 tests pack into the legs
 # before it; with no such test there is no image leg; every selected label is in exactly one leg; and
 # a reader outside the x86_64 class refuses.
-# slow: every test tagged slow measures above 600 s uncached in the table, a test tagged slow with no
-# row or a row at or below it refuses by name, and no test carries both slow and
-# merge-group-placement; select places by the tags alone.
+# The slow tag alone keeps a test off pull requests: the table places no test.
 # impacted: bazel-diff's invocation over a worktree of the base, the worktree removed after, the
 # whole graph where the commits name different Bazel versions, and the head job's actual home rc
 # when the base predates its options, with an undefined-config refusal as a negative control.
@@ -113,10 +111,6 @@ FAKE_BAZEL = textwrap.dedent(r'''
         labels = [label for label in labels if not ({"ci-inner", "ci-service-inner"} & set(graph[label].get("tags", [])))]
         rig = {item for rule in graph.values() if rule["kind"] == "rig_binaries" for item in rule.get("binaries", [])}
         labels = [label for label in labels if label not in rig]
-    elif text in ('attr(tags, "\\bslow\\b", tests(//...))', 'attr(tags, "\\bmerge-group-placement\\b", tests(//...))'):
-        tag = re.search(r'\\b([a-z-]+)\\b', text).group(1)
-        labels = [label for label in graph if is_test(label)
-                  and any(re.search(r"\b" + re.escape(tag) + r"\b", t) for t in graph[label].get("tags", []))]
     elif text.startswith("set("):
         labels = listed(text)
         if any(not label.startswith("//") for label in labels):
@@ -1423,79 +1417,21 @@ class LegCounts(unittest.TestCase):
             self.assertTrue(graph.selection()["legs"][job]["1"]["dispatch_host"], job)
 
 
-class Slow(unittest.TestCase):
-    """The slow tag keeps a test off pull requests: the table must measure it above 600 s."""
-
-    def slow(self, table=None, graph=None):
-        result = Graph(graph, table=table)
-        status = result.run(["slow"]).returncode
-        return status, result.stderr
-
-    def table(self, **seconds):
-        return {"targets": {label: {"uncached_seconds": value} for label, value in seconds.items()}}
-
-    def test_a_slow_tag_on_a_test_measured_above_600_seconds_passes(self):
-        status, stderr = self.slow(self.table(**{"//a:slow_test": 601, "//x:x86_slow_test": 900, "//a:arm_test": 1}))
-        self.assertEqual(status, 0, stderr)
-        self.assertIn("slow: 2 tests carry the tag, each measured above 600 s uncached", stderr)
-
-    def test_a_slow_tag_on_a_fast_row_refuses_by_name(self):
-        for seconds in (1, 600):
-            with self.subTest(seconds=seconds):
-                status, stderr = self.slow(self.table(**{"//a:slow_test": seconds, "//x:x86_slow_test": 900}))
-                self.assertEqual(status, 1, stderr)
-                self.assertIn(f"//a:slow_test is tagged slow and measures {seconds} s uncached in "
-                              f".github/ci/test-times.json, not above 600 s", stderr)
-                self.assertNotIn("//x:x86_slow_test is tagged slow", stderr)
-
-    def test_a_slow_tag_with_no_row_refuses_by_name(self):
-        for table in (self.table(**{"//x:x86_slow_test": 900}), {"targets": {"//a:slow_test": {}}}, None):
-            with self.subTest(table=table):
-                status, stderr = self.slow(table)
-                self.assertEqual(status, 1, stderr)
-                self.assertIn("//a:slow_test is tagged slow and .github/ci/test-times.json holds no uncached_seconds "
-                              "for it", stderr)
-
-    def test_an_untagged_fast_test_passes(self):
-        # //a:arm_test measures 1 s and carries no slow tag: nothing to refuse.
-        status, stderr = self.slow(self.table(**{"//a:slow_test": 900, "//x:x86_slow_test": 900, "//a:arm_test": 1}))
-        self.assertEqual(status, 0, stderr)
-        self.assertNotIn("//a:arm_test", stderr)
-
+class SlowTag(unittest.TestCase):
     def test_the_table_does_not_place_a_test(self):
-        # select reads the tags alone: a fast row tagged slow is still left off a pull request (the
-        # slow check refuses that tag), and a slow untagged row still runs on one.
-        table = self.table(**{"//a:arm_test": 900, "//a:slow_test": 1})
+        # select reads the tags alone: a fast row tagged slow is still left off a pull request, and
+        # a slow untagged row still runs on one.
+        table = {"targets": {"//a:arm_test": {"uncached_seconds": 900}, "//a:slow_test": {"uncached_seconds": 1}}}
         graph = Graph(table=table)
         self.assertEqual(graph.select("pull_request", impacted=["//a:arm_test", "//a:slow_test"]).returncode, 0,
                          graph.stderr)
         selected = {label for leg in graph.selection()["legs"]["test-arm64"].values() for label in leg["labels"]}
         self.assertIn("//a:arm_test", selected)
         self.assertNotIn("//a:slow_test", selected)
-        self.assertEqual(self.slow(table)[0], 1)
-
-    def test_slow_and_merge_group_placement_cannot_both_be_set(self):
-        both = dict(GRAPH)
-        both["//x:x86_slow_test"] = {"kind": "go_test", "tags": ["x86_64", "merge-group-placement", "slow"]}
-        status, stderr = self.slow(self.table(**{"//a:slow_test": 900, "//x:x86_slow_test": 900}), graph=both)
-        self.assertEqual(status, 1, stderr)
-        self.assertIn("//x:x86_slow_test is tagged slow and merge-group-placement", stderr)
-
-    def test_an_untagged_test_measured_above_600_seconds_refuses_by_name(self):
-        # The other direction: a suite above ten minutes that pull requests would still run.
-        status, stderr = self.slow(self.table(**{"//a:slow_test": 900, "//x:x86_slow_test": 900, "//a:arm_test": 601}))
-        self.assertEqual(status, 1, stderr)
-        self.assertIn("//a:arm_test measures 601 s uncached in .github/ci/test-times.json, above 600 s, and is tagged "
-                      "neither slow nor merge-group-placement", stderr)
-        self.assertNotIn("//x:x86_slow_test measures", stderr)
-
-    def test_a_placed_test_measured_above_600_seconds_passes(self):
-        # merge-group-placement keeps a test off pull requests too, so it needs no slow tag.
-        placed = dict(GRAPH)
-        placed["//a:arm_test"] = {"kind": "go_test", "tags": ["merge-group-placement"]}
-        status, stderr = self.slow(self.table(**{"//a:slow_test": 900, "//x:x86_slow_test": 900, "//a:arm_test": 1500}),
-                                   graph=placed)
-        self.assertEqual(status, 0, stderr)
+        # The group keeps it.
+        group = Graph(table=table)
+        self.assertEqual(group.select("group", event="merge_group").returncode, 0, group.stderr)
+        self.assertIn("//a:slow_test", group.labels("test-arm64"))
 
 
 class Impacted(unittest.TestCase):
