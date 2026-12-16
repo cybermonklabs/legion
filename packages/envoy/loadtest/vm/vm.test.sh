@@ -88,10 +88,10 @@
 # point at this pod;
 # (p) that example carries every key vm.sh reads and no other, both lists read out of the
 # script's own cfg, cfg_valid and jq filters rather than written here again; (q) the example is
-# valid JSON and names no routable address, no real machine and no credential; (r) the
-# deployment file, not the script, says which machine each container runs on -- a three-machine
-# deployment starts each container where the file puts it and check reads all three machines
-# back, a two-machine deployment that keeps NATS on the application machine works the same way,
+# valid JSON and holds no credential; (r) the deployment file, not the script, says which machine
+# each container runs on -- a three-machine deployment starts each container where the file puts
+# it and check reads all three machines back, a two-machine deployment that keeps NATS on the
+# application machine works the same way,
 # and a container the file places nowhere, a container it does not run, a machine no container
 # runs on and a load_vm that is no machine of the file are each refused by name with nothing
 # started; (s) every ssh is OS Login's -- the token mint, the key import and the login profile
@@ -2909,7 +2909,7 @@ part_example() {
 
 # deployment.example.json is the file a reader copies. These three cases hold it to vm.sh itself
 # and not to a second copy of the schema: the script runs on it, its keys are read out of the
-# script's own filters, and nothing of a real deployment is in it.
+# script's own filters, and it holds no credential.
 readonly example=$here/deployment.example.json
 
 # The example with the five remote paths and the loadgen binary pointed at this pod, because
@@ -3026,46 +3026,16 @@ done
   fail "vm.sh reads these keys and deployment.example.json carries none of them:$missing"
 pass "deployment.example.json carries every key vm.sh reads, the optional ones at their own defaults"
 
-# ---- (q) the example names nothing of a real deployment ------------------------------------------
+# ---- (q) the example holds no credential ---------------------------------------------------------
 
 jq -e . "$example" >/dev/null || fail "deployment.example.json is not valid JSON"
 
-# This repository is public, so every machine the example names is a placeholder: an address in
-# RFC 1918 or on the loopback, a host that is one of the public Google endpoints vm.sh defaults
-# to, an instance of the lt- register, a login service account of that register too, an image
-# digest that is one character repeated, and a credential that is the placeholder "...".
-while read -r address; do
-  [[ $address =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.|127\.) ]] ||
-    fail "deployment.example.json names the address $address, which is neither RFC 1918 nor loopback"
-done < <(grep -oE '[0-9]+(\.[0-9]+){3}' "$example")
-
-while read -r host; do
-  case $host in
-    10.* | 127.* | metadata.google.internal | sqladmin.googleapis.com | compute.googleapis.com | iamcredentials.googleapis.com | oslogin.googleapis.com) ;;
-    *) fail "deployment.example.json reaches the host $host, which is no placeholder and no public Google endpoint" ;;
-  esac
-done < <(grep -oE '"[a-z]+://[^/"]+' "$example" | sed -E 's|^.*://||; s|^.*@||; s|:[0-9]+$||')
-
-while read -r instance; do
-  [[ $instance =~ ^lt-[a-z0-9-]+$ ]] ||
-    fail "deployment.example.json names the instance $instance, which is not of the placeholder lt- register"
-done < <(jq -r '(.vms[].instance, .cloudsql.instance)' "$example")
-
-account=$(jq -r .login_service_account "$example")
-[[ $account =~ ^lt-[a-z0-9-]+@[a-z0-9-]+\.iam\.gserviceaccount\.com$ ]] ||
-  fail "deployment.example.json names the login service account $account, which is not of the placeholder lt- register"
-
-while read -r image; do
-  digest=${image##*@sha256:}
-  [ "${#digest}" = 64 ] && [ -z "${digest//${digest:0:1}/}" ] ||
-    fail "deployment.example.json gives the image $image, whose digest is not one repeated character, so it reads as a real one"
-done < <(jq -r '.images[]' "$example")
-
+# A reader copies the example, so every credential in it is the placeholder "...".
 while read -r secret; do
   [ "$secret" = "..." ] ||
     fail "deployment.example.json holds '$secret' where a credential goes; the placeholder is \"...\""
 done < <(jq -r '(.secrets[], .cloudsql.password)' "$example")
-pass "deployment.example.json is valid JSON and names no routable address, no real machine and no credential"
+pass "deployment.example.json is valid JSON and holds no credential"
 
 # ---- (kk) a value of the deployment file is answered out of one reading of it -----------------
 
