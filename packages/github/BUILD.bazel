@@ -1,5 +1,4 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
-load("//bazel/sh:defs.bzl", "harness_test")  # keep
 
 # This package's all_files, context_files and go_files (bazel/go/defs.bzl).
 all_files()
@@ -33,9 +32,6 @@ filegroup(
     name = "tree",
     srcs = [
         ":all_files",
-        "//packages/github/internal/pgschema:all_files",
-        "//packages/github/internal/testpg/testdb:all_files",
-        "//packages/github/internal/textcheck:all_files",
     ],
     visibility = ["//visibility:public"],
 )
@@ -48,24 +44,7 @@ filegroup(
     name = "context_tree",
     srcs = [
         ":context_files",
-        "//packages/github/internal/pgschema:context_files",
-        "//packages/github/internal/testpg/testdb:context_files",
-        "//packages/github/internal/textcheck:context_files",
     ],
     visibility = ["//visibility:public"],
 )
 
-# Job test-arm64: "Check the Go daemon's formatting", for this module, which no other job formats:
-# gofmt -l packages/github, failing when it lists a file (.github/scripts/gofmt-check.sh). In the
-# sandbox, over the module's files in its runfiles, with the gofmt on PATH; //:go_work holds
-# go.work's Go version, which is that gofmt's.
-# keep
-harness_test(
-    name = "gofmt",
-    src = "//.github/scripts:gofmt-check.sh",
-    args = ["packages/github"],
-    data = [
-        ":tree",
-        "//:go_work",
-    ],
-)

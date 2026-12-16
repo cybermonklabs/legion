@@ -10,10 +10,6 @@ The Go module `github.com/sjawhar/legion/github` holds the services that keep Le
 
 - The daemon and Dispatch reach these services only over their APIs and the change feed, never by importing their packages.
 
-- Each component owns one schema of the database `github_facts` and applies its own migrations at its boot (`internal/pgschema`); no component reads or writes another's schema, and the gateway reads facts only through the facts API.
-
-- The database is this module's own, on a Postgres instance of its own: a restore of Dispatch's database does not roll GitHub facts back, and the store's load is not Dispatch's.
-
 ## Invariants
 
 - A message on `github.delivery.>`, `github.change.>` or a GitHub envelope topic carries its writer's Ed25519 signature, and a reader acts only on one that verifies.
@@ -32,8 +28,6 @@ The Go module `github.com/sjawhar/legion/github` holds the services that keep Le
 - The root `go.work` binds this module with the others, so Bazel resolves one version of each dependency across them; CI runs its tests through Bazel.
 
 - Its commands ship in the Envoy image, which `.github/workflows/release-envoy-listener.yaml` releases, so a change worth a changelog line writes its fragment under `packages/envoy/.changes/unreleased/`.
-
-- A test that needs Postgres takes a database of its own from `internal/testpg/testdb`, and its Bazel target declares `services = ["postgres"]`.
 
 ## Component notes
 
