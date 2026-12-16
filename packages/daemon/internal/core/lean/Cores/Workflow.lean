@@ -83,6 +83,9 @@ import Cores.Workflow.Faults.ReviewReturnWholeSol
 import Cores.Workflow.Faults.ReviewReturnRefused2
 import Cores.Workflow.Faults.ReviewReturnExactRefused
 import Cores.Workflow.RunningNeeds
+import Cores.Workflow.Faults.RunStaysOpen
+import Cores.Workflow.Faults.EndsNoRejoin
+import Cores.Workflow.Faults.ReturnedEnds
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

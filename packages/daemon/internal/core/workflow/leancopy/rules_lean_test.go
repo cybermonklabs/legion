@@ -1055,3 +1055,101 @@ var r3gWorkflowGateRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.Ga
 func TestLean_GateRules_mergeAttested_reads(t *testing.T) {
 	r3gWorkflowGateRules.Check(t, "Workflow.SettleAttest.mergeAttested_reads")
 }
+
+var runningNeeds = leanlink.NewTheorems("../../lean", "Cores.Workflow.RunningNeeds",
+	"Workflow.RunningNeeds.stale_run_ends",
+	"Workflow.RunningNeeds.held_until_in",
+	"Workflow.RunningNeeds.gained_rejoins",
+	"Workflow.RunningNeeds.returned_unchanged",
+	"Workflow.RunningNeeds.table_stale",
+	"Workflow.RunningNeeds.table_in",
+	"Workflow.RunningNeeds.table_returned",
+	"Workflow.RunningNeeds.table_passed",
+	"Workflow.RunningNeeds.table_held")
+
+func TestLean_RunningNeeds_stale_run_ends(t *testing.T) {
+	runningNeeds.Check(t, "Workflow.RunningNeeds.stale_run_ends")
+}
+
+func TestLean_RunningNeeds_held_until_in(t *testing.T) {
+	runningNeeds.Check(t, "Workflow.RunningNeeds.held_until_in")
+}
+
+func TestLean_RunningNeeds_gained_rejoins(t *testing.T) {
+	runningNeeds.Check(t, "Workflow.RunningNeeds.gained_rejoins")
+}
+
+func TestLean_RunningNeeds_returned_unchanged(t *testing.T) {
+	runningNeeds.Check(t, "Workflow.RunningNeeds.returned_unchanged")
+}
+
+func TestLean_RunningNeeds_table_stale(t *testing.T) {
+	runningNeeds.Check(t, "Workflow.RunningNeeds.table_stale")
+}
+
+func TestLean_RunningNeeds_table_in(t *testing.T) {
+	runningNeeds.Check(t, "Workflow.RunningNeeds.table_in")
+}
+
+func TestLean_RunningNeeds_table_returned(t *testing.T) {
+	runningNeeds.Check(t, "Workflow.RunningNeeds.table_returned")
+}
+
+func TestLean_RunningNeeds_table_passed(t *testing.T) {
+	runningNeeds.Check(t, "Workflow.RunningNeeds.table_passed")
+}
+
+func TestLean_RunningNeeds_table_held(t *testing.T) {
+	runningNeeds.Check(t, "Workflow.RunningNeeds.table_held")
+}
+
+var faultsRunStaysOpen = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RunStaysOpen",
+	"Workflow.Faults.RunStaysOpen.differs",
+	"Workflow.Faults.RunStaysOpen.refutes",
+	"Workflow.Faults.RunStaysOpen.copy_meets")
+
+func TestLean_Faults_RunStaysOpen_differs(t *testing.T) {
+	faultsRunStaysOpen.Check(t, "Workflow.Faults.RunStaysOpen.differs")
+}
+
+func TestLean_Faults_RunStaysOpen_refutes(t *testing.T) {
+	faultsRunStaysOpen.Check(t, "Workflow.Faults.RunStaysOpen.refutes")
+}
+
+func TestLean_Faults_RunStaysOpen_copy_meets(t *testing.T) {
+	faultsRunStaysOpen.Check(t, "Workflow.Faults.RunStaysOpen.copy_meets")
+}
+
+var faultsEndsNoRejoin = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.EndsNoRejoin",
+	"Workflow.Faults.EndsNoRejoin.differs",
+	"Workflow.Faults.EndsNoRejoin.refutes",
+	"Workflow.Faults.EndsNoRejoin.copy_meets")
+
+func TestLean_Faults_EndsNoRejoin_differs(t *testing.T) {
+	faultsEndsNoRejoin.Check(t, "Workflow.Faults.EndsNoRejoin.differs")
+}
+
+func TestLean_Faults_EndsNoRejoin_refutes(t *testing.T) {
+	faultsEndsNoRejoin.Check(t, "Workflow.Faults.EndsNoRejoin.refutes")
+}
+
+func TestLean_Faults_EndsNoRejoin_copy_meets(t *testing.T) {
+	faultsEndsNoRejoin.Check(t, "Workflow.Faults.EndsNoRejoin.copy_meets")
+}
+
+var faultsReturnedEnds = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ReturnedEnds",
+	"Workflow.Faults.ReturnedEnds.differs",
+	"Workflow.Faults.ReturnedEnds.refutes",
+	"Workflow.Faults.ReturnedEnds.copy_meets")
+
+func TestLean_Faults_ReturnedEnds_differs(t *testing.T) {
+	faultsReturnedEnds.Check(t, "Workflow.Faults.ReturnedEnds.differs")
+}
+
+func TestLean_Faults_ReturnedEnds_refutes(t *testing.T) {
+	faultsReturnedEnds.Check(t, "Workflow.Faults.ReturnedEnds.refutes")
+}
+
+func TestLean_Faults_ReturnedEnds_copy_meets(t *testing.T) {
+	faultsReturnedEnds.Check(t, "Workflow.Faults.ReturnedEnds.copy_meets")
+}

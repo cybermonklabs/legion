@@ -4427,6 +4427,28 @@
       "name": "Workflow.Faults.ResetAllocator.reset_allocator_reuses_an_effect_id",
       "module": "Cores.Workflow.Faults.ResetAllocator",
       "test": "TestLean_Faults_ResetAllocator_reset_allocator_reuses_an_effect_id"
+    },
+    { "name": "Workflow.RunningNeeds.stale_run_ends", "module": "Cores.Workflow.RunningNeeds", "test": "TestLean_RunningNeeds_stale_run_ends" },
+    { "name": "Workflow.RunningNeeds.held_until_in", "module": "Cores.Workflow.RunningNeeds", "test": "TestLean_RunningNeeds_held_until_in" },
+    { "name": "Workflow.RunningNeeds.gained_rejoins", "module": "Cores.Workflow.RunningNeeds", "test": "TestLean_RunningNeeds_gained_rejoins" },
+    { "name": "Workflow.RunningNeeds.returned_unchanged", "module": "Cores.Workflow.RunningNeeds", "test": "TestLean_RunningNeeds_returned_unchanged" },
+    { "name": "Workflow.RunningNeeds.table_stale", "module": "Cores.Workflow.RunningNeeds", "test": "TestLean_RunningNeeds_table_stale" },
+    { "name": "Workflow.RunningNeeds.table_in", "module": "Cores.Workflow.RunningNeeds", "test": "TestLean_RunningNeeds_table_in" },
+    { "name": "Workflow.RunningNeeds.table_returned", "module": "Cores.Workflow.RunningNeeds", "test": "TestLean_RunningNeeds_table_returned" },
+    { "name": "Workflow.RunningNeeds.table_passed", "module": "Cores.Workflow.RunningNeeds", "test": "TestLean_RunningNeeds_table_passed" },
+    { "name": "Workflow.RunningNeeds.table_held", "module": "Cores.Workflow.RunningNeeds", "test": "TestLean_RunningNeeds_table_held" },
+    { "name": "Workflow.Faults.RunStaysOpen.differs", "module": "Cores.Workflow.Faults.RunStaysOpen", "test": "TestLean_Faults_RunStaysOpen_differs" },
+    { "name": "Workflow.Faults.RunStaysOpen.refutes", "module": "Cores.Workflow.Faults.RunStaysOpen", "test": "TestLean_Faults_RunStaysOpen_refutes" },
+    { "name": "Workflow.Faults.RunStaysOpen.copy_meets", "module": "Cores.Workflow.Faults.RunStaysOpen", "test": "TestLean_Faults_RunStaysOpen_copy_meets" },
+    { "name": "Workflow.Faults.EndsNoRejoin.differs", "module": "Cores.Workflow.Faults.EndsNoRejoin", "test": "TestLean_Faults_EndsNoRejoin_differs" },
+    { "name": "Workflow.Faults.EndsNoRejoin.refutes", "module": "Cores.Workflow.Faults.EndsNoRejoin", "test": "TestLean_Faults_EndsNoRejoin_refutes" },
+    { "name": "Workflow.Faults.EndsNoRejoin.copy_meets", "module": "Cores.Workflow.Faults.EndsNoRejoin", "test": "TestLean_Faults_EndsNoRejoin_copy_meets" },
+    { "name": "Workflow.Faults.ReturnedEnds.differs", "module": "Cores.Workflow.Faults.ReturnedEnds", "test": "TestLean_Faults_ReturnedEnds_differs" },
+    { "name": "Workflow.Faults.ReturnedEnds.refutes", "module": "Cores.Workflow.Faults.ReturnedEnds", "test": "TestLean_Faults_ReturnedEnds_refutes" },
+    {
+      "name": "Workflow.Faults.ReturnedEnds.copy_meets",
+      "module": "Cores.Workflow.Faults.ReturnedEnds",
+      "test": "TestLean_Faults_ReturnedEnds_copy_meets"
     }
   ],
   "faults": [
@@ -5746,6 +5768,36 @@
       "test": "TestLean_Faults_ReviewModelSol_ignoreNonFix_refused",
       "valid": "Workflow.Rows.ReturnRule.return_rule",
       "valid_test": "TestLean_Rows_ReturnRule_return_rule"
+    },
+    {
+      "id": "running-needs-run-stays-open",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.RunStaysOpen",
+      "refutes": "Workflow.RunningNeeds.stale_run_ends",
+      "witness": "Workflow.Faults.RunStaysOpen.refutes",
+      "test": "TestLean_Faults_RunStaysOpen_refutes",
+      "valid": "Workflow.Faults.RunStaysOpen.copy_meets",
+      "valid_test": "TestLean_Faults_RunStaysOpen_copy_meets"
+    },
+    {
+      "id": "running-needs-ends-no-rejoin",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.EndsNoRejoin",
+      "refutes": "Workflow.RunningNeeds.gained_rejoins",
+      "witness": "Workflow.Faults.EndsNoRejoin.refutes",
+      "test": "TestLean_Faults_EndsNoRejoin_refutes",
+      "valid": "Workflow.Faults.EndsNoRejoin.copy_meets",
+      "valid_test": "TestLean_Faults_EndsNoRejoin_copy_meets"
+    },
+    {
+      "id": "running-needs-returned-ends",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ReturnedEnds",
+      "refutes": "Workflow.RunningNeeds.returned_unchanged",
+      "witness": "Workflow.Faults.ReturnedEnds.refutes",
+      "test": "TestLean_Faults_ReturnedEnds_refutes",
+      "valid": "Workflow.Faults.ReturnedEnds.copy_meets",
+      "valid_test": "TestLean_Faults_ReturnedEnds_copy_meets"
     }
   ]
 }
