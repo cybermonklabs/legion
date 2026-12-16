@@ -297,6 +297,10 @@ func actRowObserveRead(t *testing.T, stack *identifierRoleStack, entry identifie
 		dirty.ExchangeHook = identifierExchangeHook{Key: dirty.UserAgent, Read: hook.Read}
 	}
 	stack.openWindow(t, stack.Role+" before read "+entry.ID)
+	// A read that lists the caller's tokens answers its own credential's last_used_at, which the read
+	// stamps once a minute has passed since the last stamp; a stamp falling due between the clean and
+	// the CR read, or their paired GETs, would differ between them and from the other stack.
+	famKeyedSettleTokenUse(t, stack.Role+" before read "+entry.ID, stack, famKeyedBuiltAuthorization(stack, clean), []string{"agent_tokens"})
 	before := captureEffectSnapshot(t, context.Background(), stack.Pool, nil, nil)
 	cleanAnswer, _, cleanWindow, _, cleanClocks := stack.sendBuiltWitnessed(t, clean)
 	dirtyAnswer, _, dirtyWindow, logs, dirtyClocks := stack.sendBuiltWitnessed(t, dirty)
