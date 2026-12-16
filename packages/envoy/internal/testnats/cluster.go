@@ -263,8 +263,9 @@ func (c *Cluster) URL() string { return strings.Join(c.URLs(), ",") }
 // every running member, and no stopped one, as an online peer, every running member is current
 // with it, has been heard by another running member's meta group since its own start (heard), and
 // holds every running member's JetStream statistics (statisticsHeld), while every running member
-// routes to every other running member over route connections that have each stood at least
-// routeSettle and stay the same while those records are read (routeSet). JetStream answers an
+// routes to every other running member over at least one pool connection, every route connection
+// has stood at least routeSettle, and the connections stay the same while those records are read
+// (routeSet). JetStream answers an
 // account info request on every running member, and every running member's routes hold the reply
 // wildcard that request made on every other running member (replyRoutesReady), each until the end
 // of a wait on a server's own fact (testDeadline). Every cluster start waits for it, and a test
@@ -272,13 +273,14 @@ func (c *Cluster) URL() string { return strings.Join(c.URLs(), ",") }
 // JetStream for anything that needs the meta group, a three-copy create, raise or restore
 // included.
 //
-// The settled routes keep a later three-copy create or raise placeable: a route connection that
+// The settled routes keep a later three-copy create or raise placeable: a pool connection that
 // registers as the only one between two members makes each store the other's record with no
 // JetStream statistics until the other's next STATSZ, up to 10 s later, and a meta leader holding
 // such a record refuses the create, "no suitable peers for placement, peer offline"
 // (statisticsHeld). Routes still forming when the records are read can register so after the wait
 // returns; routes that have stood routeSettle and did not change while the records were read are
-// done forming. A drop of every route between two members after the wait still clears the record.
+// done forming. A drop of every pool connection between two members after the wait still clears
+// the record.
 // The cost: each call waits until every route has stood routeSettle, so a call right after a member
 // restarts takes at least routeSettle.
 //
@@ -484,7 +486,7 @@ func (c *Cluster) settledMeta(read func(*natsserver.Server) ([]*natsserver.Route
 // AwaitReady trusts the members' records. nats-server v2.15.1 can drop both sides' connection of a
 // pair that solicited each other at once (handleDuplicateRoute, server/route.go:2534-2538) and
 // solicits it again after DEFAULT_ROUTE_RECONNECT, 1 s (server/const.go:153); if that was the only
-// connection between the two, the new one takes the count from 0 to 1 and clears each one's
+// pool connection between the two, the new one takes the count from 0 to 1 and clears each one's
 // record of the other (server/route.go:2371-2389). 2 s outlasts that reconnect.
 const routeSettle = 2 * time.Second
 
@@ -499,8 +501,11 @@ func memberRoutes(srv *natsserver.Server) ([]*natsserver.RouteInfo, error) {
 
 // routeSet is every running member's route connections read with read, each as member, route id
 // and peer, sorted and joined, or an error naming the first member whose routes are not settled:
-// it routes to every other running member, and each of its route connections started at least
-// routeSettle ago.
+// it routes to every other running member over at least one pool connection, and each of its route
+// connections started at least routeSettle ago. A connection pinned to an account (Routez's
+// Account, "$SYS" for the system account's) does not count toward a peer: it stays up while every
+// pool connection to that peer is down, and the pool's next registration, the first again, clears
+// each member's record of the other (server/route.go:2371-2389).
 func (c *Cluster) routeSet(read func(*natsserver.Server) ([]*natsserver.RouteInfo, error)) (string, error) {
 	var set []string
 	for i, server := range c.Servers {
@@ -517,12 +522,14 @@ func (c *Cluster) routeSet(read func(*natsserver.Server) ([]*natsserver.RouteInf
 			if age := time.Since(route.Start); age < routeSettle {
 				return "", fmt.Errorf("member %s's route %d to %s started %s ago", c.Name(i), route.Rid, route.RemoteName, age.Round(time.Millisecond))
 			}
-			peers[route.RemoteName] = true
+			if route.Account == "" {
+				peers[route.RemoteName] = true
+			}
 			set = append(set, fmt.Sprintf("%s/%d/%s", c.Name(i), route.Rid, route.RemoteName))
 		}
 		for j, other := range c.Servers {
 			if j != i && other.running() && !peers[c.Name(j)] {
-				return "", fmt.Errorf("member %s has no route to member %s", c.Name(i), c.Name(j))
+				return "", fmt.Errorf("member %s has no pool route to member %s", c.Name(i), c.Name(j))
 			}
 		}
 	}

@@ -13,10 +13,11 @@ import (
 
 // settledMeta, AwaitReady's condition, refuses a cluster whose routes are not settled, whatever
 // its meta group's state, and is nil once they are. Each row feeds it every member's routes from a
-// reader of the row's own over a ready cluster: a member with no route to one peer, one route that
-// started less than routeSettle ago, and a route set that changes between the read before metaReady
-// and the read after it, each refused naming that state; and every member routed to every peer
-// over routes that have stood a minute, nil.
+// reader of the row's own over a ready cluster: a member with no route to one peer, a member that
+// reaches one peer only over the system account's pinned route, one route that started less than
+// routeSettle ago, and a route set that changes between the read before metaReady and the read
+// after it, each refused naming that state; and every member routed to every peer over routes that
+// have stood a minute, nil.
 func TestAwaitReadysConditionRefusesRoutesThatAreNotSettled(t *testing.T) {
 	t.Parallel()
 	cluster := StartCluster(t, 3)
@@ -43,7 +44,13 @@ func TestAwaitReadysConditionRefusesRoutesThatAreNotSettled(t *testing.T) {
 				return routes(srv, settled, second), nil
 			}
 			return routes(srv, settled, ""), nil
-		}, "member " + first + " has no route to member " + second},
+		}, "member " + first + " has no pool route to member " + second},
+		{"a member that reaches a peer only over the system account's pinned route", func(srv *natsserver.Server) ([]*natsserver.RouteInfo, error) {
+			if srv.Name() == first {
+				return append(routes(srv, settled, second), &natsserver.RouteInfo{Rid: 2, RemoteName: second, Start: settled, Account: "$SYS"}), nil
+			}
+			return routes(srv, settled, ""), nil
+		}, "member " + first + " has no pool route to member " + second},
 		{"a route younger than routeSettle", func(srv *natsserver.Server) ([]*natsserver.RouteInfo, error) {
 			if srv.Name() == first {
 				return routes(srv, time.Now(), ""), nil
@@ -63,6 +70,14 @@ func TestAwaitReadysConditionRefusesRoutesThatAreNotSettled(t *testing.T) {
 		}, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			// settledMeta also asks the live meta group; a leader change under load must not fail
+			// a row with an error of its own, so each row starts once metaReady holds, and the
+			// changing row's count of reads starts again here.
+			until(t, boundOf(t), "metaReady to hold before the row", func() (error, bool) {
+				err := cluster.metaReady(peerRecords)
+				return err, err == nil
+			})
+			reads.Store(0)
 			err := cluster.settledMeta(row.read)
 			switch {
 			case row.want == "" && err != nil:
@@ -76,9 +91,10 @@ func TestAwaitReadysConditionRefusesRoutesThatAreNotSettled(t *testing.T) {
 
 // AwaitReady after a member's restart returns only once every route to and from that member has
 // stood routeSettle. The row restarts a member and waits until metaReady alone holds; it judges
-// the restart only when some route of the member is then younger than routeSettle, so a wait
-// without the settled routes would return at once with that route young. A restart whose meta
-// group took longer than routeSettle proves nothing either way, and the row restarts again.
+// the restart only when the member's youngest route is then younger than routeSettle/2, so a wait
+// without the settled routes, returning about at once, leaves that route at least routeSettle/2
+// short. A restart whose meta group took longer proves nothing either way, and the row restarts
+// again.
 func TestAwaitReadyAfterARestartReturnsOnceTheMembersRoutesHaveSettled(t *testing.T) {
 	t.Parallel()
 	cluster := StartCluster(t, 3)
@@ -113,7 +129,7 @@ func TestAwaitReadyAfterARestartReturnsOnceTheMembersRoutesHaveSettled(t *testin
 		})
 		young := false
 		for _, r := range memberRoutesOf() {
-			young = young || time.Since(r.route.Start) < routeSettle
+			young = young || time.Since(r.route.Start) < routeSettle/2
 		}
 		if !young {
 			continue
@@ -127,9 +143,9 @@ func TestAwaitReadyAfterARestartReturnsOnceTheMembersRoutesHaveSettled(t *testin
 		}
 		return
 	}
-	t.Fatalf("in each of %d restarts of member %s, metaReady held only once its routes had stood %s, so no restart tested the settled routes", restartAttempts, member, routeSettle)
+	t.Fatalf("in each of %d restarts of member %s, metaReady held only once its routes had stood %s, so no restart tested the settled routes", restartAttempts, member, routeSettle/2)
 }
 
 // restartAttempts bounds the restarts the row above makes before one whose meta group is ready
-// while a route of the restarted member is younger than routeSettle.
+// while a route of the restarted member is younger than routeSettle/2.
 const restartAttempts = 5

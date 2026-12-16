@@ -14,7 +14,7 @@ import (
 )
 
 // A member's record can lose its JetStream statistics after AwaitReady has returned: a route's
-// registration that is the only connection to its remote stores the remote's record with none
+// registration that is the only pool connection to its remote stores the remote's record with none
 // (server/route.go:2371-2389, v2.15.1), and only that member's next STATSZ, which comes up to 10 s
 // later, puts them back. The meta leader then refuses a three-copy create, "no suitable peers for
 // placement, peer offline". AwaitReady waits until every running member holds every running

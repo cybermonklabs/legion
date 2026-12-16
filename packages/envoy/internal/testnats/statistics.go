@@ -16,8 +16,8 @@ import (
 // its own included, or holds it offline, or nil when none does, reading each running member's
 // records with read: nats-server's own (peerRecords) for AwaitReady. metaReady requires it, so when
 // AwaitReady returns, whichever member leads the meta group can place a stream's copies on every
-// running member; AwaitReady's settled routes keep that so for a later create or raise, except
-// after a drop of every route between two members.
+// running member; AwaitReady's settled routes keep that so for a later create, raise or restore,
+// except after a drop of every pool connection between two members.
 //
 // nats-server v2.15.1's meta leader places a stream's copies, and places one on a member only
 // while it holds that member's JetStream configuration and statistics: a member without them it
