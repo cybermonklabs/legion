@@ -1079,7 +1079,15 @@ func (r *podUpdateRig) retriesInto(refusals *launchRefusals, role claim.Role, po
 // refuses for the pod refuseLaunches names for it: the claim waits on that pod with no process.
 func (r *podUpdateRig) resumedRefused(role claim.Role) {
 	r.t.Helper()
-	if err := r.machineOf(role).Handle(r.ctx, supervise.RequestSpawn{Claim: r.tokens[role], Exempt: true}); !errors.Is(err, runtime.ErrAwaitingPodRound) {
+	m := r.machineOf(role)
+	// A launch the previous daemon did not finish is restored uncertain, and the boot releases it
+	// before it starts the claim again (supervision.releaseUnfinishedClaim).
+	if r.claimOf(role).State == supervise.StateLaunchUncertain {
+		if _, err := m.ReleaseUncertainLaunch(r.ctx); err != nil {
+			r.t.Fatalf("release the %s's uncertain launch: %v", role, err)
+		}
+	}
+	if err := m.Handle(r.ctx, supervise.RequestSpawn{Claim: r.tokens[role], Exempt: true}); !errors.Is(err, runtime.ErrAwaitingPodRound) {
 		r.t.Fatalf("the resume of the %s answered %v, want its launch refused for the pod's round", role, err)
 	}
 	if c := r.claimOf(role); c.Locator != nil || c.AwaitsPod == nil {

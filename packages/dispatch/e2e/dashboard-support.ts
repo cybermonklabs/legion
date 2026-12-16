@@ -69,7 +69,6 @@ export const ROLE_WORDS: Readonly<Record<string, string>> = {
   ready: "idle",
   registered: "idle",
   shim_connected: "starting",
-  suspended: "paused",
   working: "in a turn",
 };
 

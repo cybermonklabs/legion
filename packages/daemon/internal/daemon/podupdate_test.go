@@ -2800,12 +2800,12 @@ func TestPodUpdateNamesOnlyTheRoundsOwnMembersAsHavingLostWork(t *testing.T) {
 	}
 }
 
-// A worker suspended in the middle of a turn in the pod that replaced its round's own, and then
-// answering that round. The suspension lets the process go and clears the claim's locator
-// (letGo), which is where the claim's part in the round used to thaw: read from the locator, the
-// claim stopped counting as one that had left, and this answer was taken for the round. It names
-// work the dead pod's disk held, which no process of this claim has seen, so it is refused.
-func TestPodUpdateRefusesALateAnswerFromAClaimSuspendedAfterItLeftTheRound(t *testing.T) {
+// A worker whose session the daemon ended in the pod that replaced its round's own, and which then
+// answers that round. The end lets the process go and clears the claim's locator (letGo), which is
+// where the claim's part in the round used to thaw: read from the locator, the claim stopped
+// counting as one that had left, and this answer was taken for the round. It names work the dead
+// pod's disk held, which no process of this claim has seen, so it is refused.
+func TestPodUpdateRefusesALateAnswerFromAClaimEndedAfterItLeftTheRound(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
 	rig.drifts(podUpdateDrift)
@@ -2816,21 +2816,22 @@ func TestPodUpdateRefusesALateAnswerFromAClaimSuspendedAfterItLeftTheRound(t *te
 	// The pod goes, and the implementer comes back in the pod that replaced it, having answered
 	// nothing.
 	rig.displacedInto(claim.RoleImplementer, podUpdateReplacementPod)
-	// The worker is in a turn of its own in that new pod when it is suspended, so the suspension
-	// waits for the turn and takes the process when the turn ends.
+	// The worker is in a turn of its own in that new pod when its session is ended, so the end is
+	// answered that the claim is in a turn, and the outbox asks it again once the turn is over.
 	token := rig.tokens[claim.RoleImplementer]
 	rig.handle(claim.RoleImplementer, supervise.StreamTurnStart{Claim: token})
 	held, _ := rig.sup.Machine(token)
-	// A suspension asked for during a turn answers ErrSuspendHeld: it is a wait, and the end of
-	// the turn is what runs it (holdSuspension).
 	if err := held.Handle(rig.ctx, supervise.RequestEnd{Claim: token}); !errors.Is(err, supervise.ErrInTurn) {
-		t.Fatalf("the suspension during the turn returned %v, want it held for that turn", err)
+		t.Fatalf("the end during the turn returned %v, want it answered that the claim is in a turn", err)
 	}
 	rig.handle(claim.RoleImplementer, supervise.StreamTurnEnd{Claim: token})
-	suspended := rig.awaitClaim(claim.RoleImplementer, "the suspension to take its process",
+	if err := held.Handle(rig.ctx, supervise.RequestEnd{Claim: token}); err != nil {
+		t.Fatalf("the end asked again after the turn returned %v, want the session ended", err)
+	}
+	suspended := rig.awaitClaim(claim.RoleImplementer, "the end to take its process",
 		func(c supervise.Claim) bool { return c.State == supervise.StateQueued && c.Locator == nil })
 	if suspended.UpdateLeftRound != podUpdateRound || suspended.UpdateSignalledAt != nil {
-		t.Fatalf("the suspended claim left %q with answered=%t, want the round it left standing unanswered",
+		t.Fatalf("the ended claim left %q with answered=%t, want the round it left standing unanswered",
 			suspended.UpdateLeftRound, suspended.UpdateSignalledAt != nil)
 	}
 
@@ -2844,7 +2845,7 @@ func TestPodUpdateRefusesALateAnswerFromAClaimSuspendedAfterItLeftTheRound(t *te
 	})
 
 	if !errors.Is(err, supervise.ErrLeftPodRound) {
-		t.Fatalf("the late answer from the suspended claim returned %v, want the refusal of a claim that left the round", err)
+		t.Fatalf("the late answer from the ended claim returned %v, want the refusal of a claim that left the round", err)
 	}
 	if c := rig.claimOf(claim.RoleImplementer); c.UpdateSignalledAt != nil || c.UpdateHead != "" {
 		t.Fatalf("the claim after the refused answer = answered %v head %q, want nothing of that answer recorded",
