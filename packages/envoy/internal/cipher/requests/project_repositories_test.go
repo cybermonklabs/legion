@@ -29,7 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // taskProfile is GITHUB_TASK, a profile of TASK_APP on acme in the project form.
@@ -71,7 +71,7 @@ func newTaskFixtureServing(t *testing.T, tier, file string, named ...string) *ta
 	t.Cleanup(service.Close)
 	stand := proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{Installations: map[string]int64{"acme": 1001}})
 	service.AnswerWith(stand.Answer)
-	_, pemText := githubapptest.Key(t)
+	_, pemText := githubtest.Key(t)
 	appValue, err := json.Marshal(map[string]string{"app_id": "123456", "private_key": pemText})
 	if err != nil {
 		t.Fatalf("encode the github-app secret: %v", err)

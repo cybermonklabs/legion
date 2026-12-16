@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
@@ -58,7 +58,7 @@ func TestTheBrokerBinaryHoldsAProjectProfileToItsProjectsRepositories(t *testing
 	}
 	t.Cleanup(github.Close)
 	github.AnswerWith(proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{Installations: map[string]int64{"acme": 7}}).Answer)
-	_, pemText := githubapptest.Key(t)
+	_, pemText := githubtest.Key(t)
 	appValue, err := json.Marshal(map[string]string{"app_id": "123456", "private_key": pemText})
 	if err != nil {
 		t.Fatal(err)
