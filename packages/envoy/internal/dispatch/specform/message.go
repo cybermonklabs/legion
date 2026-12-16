@@ -90,8 +90,9 @@ func UnreadListFinding(document string, version int, issue, cause string) Findin
 // Withheld is the finding as a reader is told it who may not read the other document it names
 // (Issue). Its own text stays, so the reader learns which of its texts breaks the form, and the
 // words that name that document are replaced by words that name none, which say that a document
-// the reader may not read is the cause: the detail of a second definition, and the place and the
-// detail of an approved version Dispatch cannot read. A finding of no other document is itself.
+// the reader may not read is the cause: the detail of a second definition, and the node, the place
+// and the detail of an approved version Dispatch cannot read, whose node is that document's name
+// (UnreadListFinding). A finding of no other document is itself.
 func (f Finding) Withheld() Finding {
 	if f.Issue == "" {
 		return f
@@ -101,7 +102,8 @@ func (f Finding) Withheld() Finding {
 		f.Detail = "an approved document under the root that you may not read already defines this term. " +
 			"Use another term, or ask a person who may read that document to change the definition there"
 	case ruleUnreadable:
-		f.Where = "an approved version that you may not read"
+		f.Node = "that you may not read"
+		f.Where = "an approved version under the root"
 		f.Detail = "Dispatch cannot read an approved version of a document under the root that you may not read, " +
 			"so it cannot compare its terms with the definitions of this request. " +
 			"Ask a person who may read that document to write a new version of it"

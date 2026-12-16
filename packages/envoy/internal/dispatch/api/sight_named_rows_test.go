@@ -477,6 +477,73 @@ func TestARestoredRequestsReasonNamesNoHiddenIssue(t *testing.T) {
 	}
 }
 
+// TestAHiddenUnreadVersionIsNamedNowhere: HIDDEN's issue is a spec root whose approved terms.md
+// Dispatch cannot read (storeUnreadableVersion), and two SEEN specs under it each define a term,
+// so the judgment of each refuses its definition with a finding of that terms.md (rule unreadable,
+// specform.UnreadListFinding), whose node is that document's name. A member on HIDDEN's list is
+// told terms.md and HIDDEN-1, which shows each answer below could show a leak; a full member who
+// does not see HIDDEN is told neither, in the spec form read, in the 409 of an approval request,
+// or in the stored reason of a request a reopen leaves resolved (specform.Finding.Withheld), and
+// each is still told that a document it may not read is the cause.
+func TestAHiddenUnreadVersionIsNamedNowhere(t *testing.T) {
+	t.Parallel()
+	root := sightHidden + "-1"
+	var terms model.Artifact
+	f := sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{testHooks: true, specRoots: root}), func(f *sightFixture) {
+		// Before HIDDEN turns private, while every agent may write it.
+		terms = uploadFormDocument(t, f.rig.handler, f.hidden.issue, "terms.md", termsMd(termLine("gale", "A strong wind.")))
+		approveFormDocument(t, f.rig.handler, terms.ID)
+	})
+	if f.hidden.issue != root {
+		t.Fatalf("HIDDEN's issue is %s, and the server's spec root is %s", f.hidden.issue, root)
+	}
+	handler := f.rig.handler
+	file := func(title, term string) model.Issue {
+		issue := createdIssue(t, "file SEEN's issue that defines "+term, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+			map[string]any{"project": sightSeen, "title": title, "parent": root, "force": true,
+				"spec": specWithTerms(termLine(term, "A word of SEEN's own."))}, "alice"))
+		awaitSettled(t, f.rig.database, issue.PrimaryArtifactID)
+		return issue
+	}
+	// The first spec's request opens while terms.md reads, so its reopen is judged below.
+	restored := file("Defines breeze", "breeze")
+	ask := requireFormRequestOpened(t, requestFormApproval(t, handler, restored.PrimaryArtifactID, nil)).Ask.ID
+	storeUnreadableVersion(t, f.rig.database, terms.ID, 1)
+	requested := file("Defines squall", "squall")
+	const cause = "that you may not read"
+	for _, asked := range []struct {
+		login string
+		sees  bool
+	}{{sightControl, true}, {sightOutsider, false}} {
+		read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+requested.PrimaryArtifactID+"/spec-form", nil, asked.login)
+		refused := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+requested.PrimaryArtifactID+"/approval-requests", map[string]any{}, asked.login)
+		for _, answer := range []struct {
+			what     string
+			code     int
+			response *httptest.ResponseRecorder
+		}{{"the spec form read", http.StatusOK, read}, {"the approval request", http.StatusConflict, refused}} {
+			body := answer.response.Body.String()
+			names := strings.Contains(body, "terms.md") && strings.Contains(body, sightHidden)
+			if answer.response.Code != answer.code || names != asked.sees ||
+				(!asked.sees && (strings.Contains(body, "terms.md") || strings.Contains(body, sightHidden) || !strings.Contains(body, cause))) {
+				t.Errorf("%s of %s as %s: %d %s; want %d naming terms.md and %s %t, and otherwise a document %s",
+					answer.what, requested.PrimaryArtifactID, asked.login, answer.response.Code, body, answer.code, sightHidden, asked.sees, cause)
+			}
+		}
+	}
+	closeIssue(t, handler, restored.Key)
+	if reopened := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+restored.Key, map[string]string{"status": "todo"}, "alice"); reopened.Code != http.StatusOK {
+		t.Fatalf("reopen %s: status=%d body=%s", restored.Key, reopened.Code, reopened.Body.String())
+	}
+	got := readBlockAsk(t, handler, ask)
+	if got.State != "resolved" || got.Resolution == nil || !strings.Contains(got.Resolution.Reason, "Dispatch did not open this approval request again") {
+		t.Fatalf("request %s after the reopen = %s %#v, want resolved by the form, so its reason below could have shown a leak", ask, got.State, got.Resolution)
+	}
+	if reason := got.Resolution.Reason; strings.Contains(reason, "terms.md") || strings.Contains(reason, sightHidden) || !strings.Contains(reason, cause) {
+		t.Errorf("request %s's stored reason names terms.md or HIDDEN, or not that a document its reader may not read is the cause:\n%s", ask, reason)
+	}
+}
+
 // TestTheIssueWalkStopsBelowAHiddenIssue holds seenDescendants, the walk the coverage read holds
 // its descendants with, to what the caller sees: under SEEN's issue stand a SEEN child,
 // a HIDDEN child and a SEEN grandchild of that HIDDEN child. A viewer that sees both projects is
