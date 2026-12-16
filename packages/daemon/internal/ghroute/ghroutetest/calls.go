@@ -49,8 +49,8 @@ var readLeafSpellings = [][]string{
 }
 
 // GuardedLeafSpellings are calls of listed leaves that write nothing, typed outside their leaf's
-// grammar and so guarded whole: a value after `=` or joined to its short option, an empty value
-// and one beginning with `-`, short options run together, `--` before an argument, a boolean
+// grammar and so counted as no read: a value after `=` or joined to its short option, an empty
+// value and one beginning with `-`, short options run together, `--` before an argument, a boolean
 // given a value, --web=false among them, which opens no browser, and --web, which no grammar
 // names, in each spelling: --web and -w alone, -w last in a short cluster (`-cw`), each given a
 // value, a value that is no boolean among them, and --web after a --web=false.

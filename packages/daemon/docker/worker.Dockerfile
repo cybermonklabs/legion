@@ -230,9 +230,10 @@ ARG BAZEL_SHA256=bc4b5efbaf8b1d85913fb0e6873e40e4d9b33244d30cbbbbcd1b7835d940f8f
 # reads that list again. The runtime stage exports it as
 # LEGION_LEAK_CHECK_TAG, which
 # is where the launcher and each role's shim read it. Go holds the same tag once more:
-# ReadsProvenCheckTag in packages/daemon/internal/ghroute/reads.go, the check `legion gh`'s list
-# of reads was proven against, and TestGhReadsAreProvenAgainstThePinnedCheck holds the two equal,
-# so a bump moves both, by the steps that constant's comment gives.
+# ReadsProvenCheckTag in packages/daemon/internal/ghroute/reads.go, the check whose two reads
+# `legion gh` answers by their exact words were proven against, and
+# TestGhReadsAreProvenAgainstThePinnedCheck holds the two equal, so a bump moves both, by the steps
+# that constant's comment gives.
 ARG LEAK_CHECK_TAG=leak-check-v49
 # go.work's `go` line: the Go stage builds in workspace mode, and the golang image's GOTOOLCHAIN=local
 # fails the build if go.work moves past this. The toolchain stage ships the same release to the workers

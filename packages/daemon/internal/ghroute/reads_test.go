@@ -65,14 +65,14 @@ func TestGhGraphQLQueryRead(t *testing.T) {
 	}
 }
 
-// The read rule is proven against the check the worker image pins: the tag ReadsProvenCheckTag
-// names is worker.Dockerfile's `ARG LEAK_CHECK_TAG`, ReadsProvenCheckSHA256 is the sha256 of a
-// public_leak_check.py, and it is the sha256 of the public_leak_check.py the tests' port of the
-// check was written against (ghroutetest.PinnedCheckPortSHA256). A bump of the pin fails here
-// until the tag, the sha256 and that port all move.
+// The shared check's two reads that `legion gh` answers by their exact words are proven against
+// the check the worker image pins: the tag ReadsProvenCheckTag names is worker.Dockerfile's
+// `ARG LEAK_CHECK_TAG`, and ReadsProvenCheckSHA256 is the sha256 of a public_leak_check.py. A bump
+// of the pin fails here until the tag and the sha256 move, after the visibility read's and the
+// parent lookup's argv are read against the new check.
 func TestGhReadsAreProvenAgainstThePinnedCheck(t *testing.T) {
 	t.Parallel()
-	const prove = "follow the steps in ReadsProvenCheckTag's comment (reads.go): read the definitions it lists and every definition they reach in the new check, port each change to what they read as a read into ghroutetest.PinnedCheckReads and the new sha256 into ghroutetest.PinnedCheckPortSHA256, move leakguard.ParentLookupArgs, leakguard.VisibilityReadArgs and the variables cmd/legion asks of those two calls with any change of the check's fork_parent and vis_of, read the time each gives one try of its gh call against cmd/legion's visibilityAnswerBound, move docs/deployment.md's lines that spell the lookup out with any change of its words, its variables or that time, run INFRA-3562's xcheck4069 harness (xcheck4069.tar.gz) against the check with 0 mismatching rows, then name its tag and the sha256 of its public_leak_check.py in ReadsProvenCheckTag and ReadsProvenCheckSHA256"
+	const prove = "follow the steps in ReadsProvenCheckTag's comment (reads.go): move leakguard.ParentLookupArgs, leakguard.VisibilityReadArgs and the variables cmd/legion asks of those two calls with any change of the check's fork_parent and vis_of, read the time each gives one try of its gh call against cmd/legion's visibilityAnswerBound, move docs/deployment.md's lines that spell the lookup out with any change of its words, its variables or that time, then name its tag and the sha256 of its public_leak_check.py in ReadsProvenCheckTag and ReadsProvenCheckSHA256"
 	dockerfile, err := os.ReadFile(filepath.Join("..", "..", "docker", "worker.Dockerfile"))
 	if err != nil {
 		t.Fatal(err)
@@ -82,13 +82,10 @@ func TestGhReadsAreProvenAgainstThePinnedCheck(t *testing.T) {
 		t.Fatal("worker.Dockerfile holds no ARG LEAK_CHECK_TAG=<tag> line")
 	}
 	if string(pinned[1]) != ReadsProvenCheckTag {
-		t.Errorf("the worker image pins %s, and the read rule was proven against %s: for %s, %s", pinned[1], ReadsProvenCheckTag, pinned[1], prove)
+		t.Errorf("the worker image pins %s, and the shared check's two reads were proven against %s: for %s, %s", pinned[1], ReadsProvenCheckTag, pinned[1], prove)
 	}
 	if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(ReadsProvenCheckSHA256) {
 		t.Errorf("ReadsProvenCheckSHA256 is %q, want 64 lowercase hex digits", ReadsProvenCheckSHA256)
-	}
-	if ghroutetest.PinnedCheckPortSHA256 != ReadsProvenCheckSHA256 {
-		t.Errorf("ReadsProvenCheckSHA256 names the public_leak_check.py whose sha256 is %s, and ghroutetest.PinnedCheckReads ports the one whose sha256 is %s: for %s, %s", ReadsProvenCheckSHA256, ghroutetest.PinnedCheckPortSHA256, ReadsProvenCheckTag, prove)
 	}
 }
 
