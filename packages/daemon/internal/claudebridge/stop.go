@@ -976,10 +976,11 @@ func (b *bridge) settleOrWait(p *turnStop) {
 // stopped at its bound while a read decided what it withdraws (answerWhileReading). A stop whose
 // interrupt was never sent records what its press records only once it stopped the turn
 // (recordUnpressed), so that nothing it would take decides that it took. The taking deliveries the
-// stop does not withdraw were never taken: the read p waited for took out those the loaded
-// snapshot records (takeWritten). Where a withdrawal of p waits for its record
-// (pendingWithdrawal), p answers once that record is durable, or at its bound without it
-// (recordBound; settleAtBound where the bound has passed already).
+// stop does not withdraw are those the read p waited for did not find, since it took out those the
+// loaded snapshot records (takeWritten): each is undecided unless Claude Code dropped it for good
+// (unfound). Where a withdrawal of p waits for its record (pendingWithdrawal), p answers once that
+// record is durable, or at its bound without it (recordBound; settleAtBound where the bound has
+// passed already).
 func (b *bridge) settleStop(p *turnStop) {
 	b.stopResulted(p)
 	stopped := p.answer != nil && p.answer.Outcome == "stopped" || b.stopsTurn(p)
@@ -989,9 +990,7 @@ func (b *bridge) settleStop(p *turnStop) {
 		}
 		b.withdrawForStop(p, false)
 	}
-	for _, d := range p.taking {
-		b.unstopped(d)
-	}
+	b.unfound(p.taking)
 	p.taking = nil
 	switch {
 	case !stopped:
@@ -1016,8 +1015,32 @@ func (b *bridge) settleAtBound(p *turnStop) {
 	}
 }
 
-// unstopped answers d, a delivery whose step a stop ended without its echo and that the stop does
-// not withdraw, and each line that waits on it, not taken.
+// unfound answers ds, the deliveries whose step a stop ended without their echo, that the stop does
+// not withdraw and that the read it waited for did not find (takeWritten), and each line that waits
+// on them. One Claude Code dropped for good (gone), and one with no native UUID, whose row no read
+// can find, is not taken (unstopped). Any other is undecided: a read that finds no row may have
+// passed a write still to come, and absence decides an undecided frame only in a restart's recovery.
+func (b *bridge) unfound(ds []delivery) {
+	frames := make(map[string][]delivery)
+	var order []string
+	for _, d := range ds {
+		if d.uuid == "" || b.gone(d) {
+			b.unstopped(d)
+			continue
+		}
+		if _, ok := frames[d.uuid]; !ok {
+			order = append(order, d.uuid)
+		}
+		frames[d.uuid] = append(frames[d.uuid], d)
+	}
+	for _, uuid := range order {
+		b.undecide(uuid, "the read of the native transcript after the step a stop ended found no row of it, which decides nothing while Claude Code runs", frames[uuid]...)
+	}
+}
+
+// unstopped answers d, a delivery a stop does not withdraw that Claude Code dropped unrun
+// (withdrawCancelled, unfound) or that has no native UUID (unfound), and each line that waits on
+// it, not taken.
 func (b *bridge) unstopped(d delivery) {
 	answer := func(w delivery) {
 		b.retireHeld(w)

@@ -9,9 +9,11 @@ import (
 
 // The evidence rule for a frame the bridge wrote with a native UUID. Its bound starts at its
 // hand-over whether or not this Claude Code has reported a command_lifecycle state of any input
-// (lifecycleSeen). Until it has, a frame whose step ends without its echo before that bound is
-// decided by the read of the transcript after the step instead (answerUnechoed), within the bound
-// that step's end starts (boundReads); a frame the bound left undecided first is this rule's.
+// (lifecycleSeen). Until it has, a frame whose step ends without its echo before that bound waits
+// for the read of the transcript after the step instead (answerUnechoed), within the bound that
+// step's end starts (boundReads): that read takes it where it finds its row, answers it not taken
+// where Claude Code dropped it for good (gone), and leaves it undecided otherwise; a frame the bound
+// left undecided first is this rule's.
 //
 // A frame is taken by its echo, its own row in the transcript, or a result that names it alone
 // with num_turns of 1 or more; where Claude Code writes lifecycle rows, as its version says or as it
@@ -461,16 +463,17 @@ func (b *bridge) decideNotTaken(uuid, drop, why string) {
 	b.startQueued()
 }
 
-// undecide answers every delivery of uuid the bridge holds undecided: owned, never written to this
-// Claude Code again, and decided by later evidence.
-func (b *bridge) undecide(uuid, why string) {
+// undecide answers every delivery of uuid the bridge holds undecided, and each of taken, the
+// deliveries of uuid its caller took out of the bridge's lists already: owned, never written to
+// this Claude Code again, and decided by later evidence.
+func (b *bridge) undecide(uuid, why string, taken ...delivery) {
 	h := b.handed[uuid]
 	if h == nil || h.undecided {
 		return
 	}
 	h.undecided, h.stepEnded, h.bound = true, true, nil
 	h.readAtStepEnd = slices.ContainsFunc(b.taking, func(d delivery) bool { return d.uuid == uuid })
-	for _, d := range b.takeEach(uuid) {
+	for _, d := range append(taken, b.takeEach(uuid)...) {
 		b.log.Printf("Envoy delivery %s is undecided: %s", d.id, why)
 		b.holdUndecided(d)
 	}
