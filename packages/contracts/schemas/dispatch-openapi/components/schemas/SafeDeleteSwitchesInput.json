@@ -13,7 +13,7 @@
       "type": "boolean"
     },
     "fail_next_append": {
-      "type": "boolean"
+      "type": "string"
     },
     "generation_check_off": {
       "type": "boolean"
