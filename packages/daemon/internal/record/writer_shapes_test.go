@@ -400,6 +400,7 @@ func TestPutPlanWritesHeadsAndPassedTasksOnlyAsTheRunsModeDoes(t *testing.T) {
 			tasks[2].State, tasks[2].Place, tasks[2].PassedHead = TaskPassed, TaskPlace{Kind: PlaceStep, Position: 2}, "head-c"
 		}, "(State)"},
 		{"a task past its join's end with no head the join left", true, func(tasks []PlanTask) {
+			tasks[0].State, tasks[0].Place = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 1}
 			tasks[1].State, tasks[1].Place = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 1}
 		}, "(JoinedHead)"},
 	} {
