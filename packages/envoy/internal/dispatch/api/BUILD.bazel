@@ -1601,6 +1601,7 @@ go_test(
         "priority_speed_test.go",
         "priority_test.go",
         "private_project_cascade_test.go",
+        "private_project_document_credentials_test.go",
         "private_project_document_reads_trace_test.go",
         "private_project_document_removal_test.go",
         "private_project_document_socket_test.go",
