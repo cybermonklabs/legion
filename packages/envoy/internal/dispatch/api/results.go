@@ -1178,9 +1178,10 @@ func lineWordsThrough(s string, budget int) string {
 // lineCut is joined cut at a word boundary to checkResultReadingRunes (text.HeadWords), with `…`
 // at a cut unless a mark already ends what it keeps. Where the budget's only blank follows a
 // leading mark, whose word boundary would lose the word after it, the cut falls at the limit itself
-// (text.HeadRunes). A cut keeps a prefix of a word, and a prefix holds a credential only where the
-// whole word does, so a cut text needs no second judging. lineCut is empty when only a mark or
-// nothing remains, so a caller never prints a bare ellipsis.
+// (text.HeadRunes). A cut at the limit keeps the start of a word, and where that start begins a
+// credential (redact.CredentialAtEnd) the word is left out, so the cut prints no key's first
+// characters, also of a word whose whole holds no credential the table finds. lineCut is empty when
+// only a mark or nothing remains, so a caller never prints a bare ellipsis.
 func lineCut(joined string) string {
 	head, cut := text.HeadWords(joined, checkResultReadingRunes)
 	if !cut {
@@ -1191,6 +1192,17 @@ func lineCut(joined string) string {
 	}
 	if head == lineMark {
 		head = text.HeadRunes(joined, checkResultReadingRunes)
+	}
+	// Both cuts read joined as runes, a byte that is no UTF-8 as one, so head's rune count is where
+	// it ends in joined, whose words are parted by single blanks.
+	if kept, runes := utf8.RuneCountInString(head), []rune(joined); kept < len(runes) && runes[kept] != ' ' {
+		word := strings.LastIndexByte(head, ' ') + 1
+		if redact.CredentialAtEnd(head[word:]) != nil {
+			head = strings.TrimSuffix(head[:word], " ")
+		}
+	}
+	if head == "" || head == lineMark {
+		return ""
 	}
 	if strings.HasSuffix(head, lineMark) {
 		return head

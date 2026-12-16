@@ -604,9 +604,11 @@ const unsettledText = "unsettled is true when the markdown answered equals no st
 // resultLineText is what the result record and its dry run, under /api/v1 and /api/v2, say of the
 // reading the line they answer carries (lineText).
 var resultLineText = fmt.Sprintf("The line carries the reading's words as written, joined by single spaces, "+
-	"but for each word that holds a credential of a known shape (a GitHub, AWS, Google, Slack or Dispatch "+
-	"token, or a PEM private key), and marks each run of such words with one … in its place. It cuts what "+
-	"is left at a word boundary to %d runes with … at the cut.", checkResultReadingRunes)
+	"but for each word that holds a credential of a known shape (a GitHub, AWS, Google, Slack, Anthropic or "+
+	"Dispatch token, a PEM private key, a password in a URL, a credential query parameter such as "+
+	"access_token= or X-Goog-Signature=, or a JWT), and marks each run of such words with one … in its place. "+
+	"It cuts what is left at a word boundary to %d runes with … at the cut, and leaves out a word the cut "+
+	"ends inside whose start begins such a credential.", checkResultReadingRunes)
 
 // goingCatalogueDescription is the description GET /api/v1/going/catalogue serves. It names no
 // count of the tool specs: the description is committed in the OpenAPI documents, where a count

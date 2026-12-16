@@ -2908,9 +2908,11 @@ export const dispatchToolSpecs = [
       "recorded before. A record prints the pull-request body line it implies. Write that line " +
       "into the pull-request body unchanged: it is the one grammar every writer uses. It carries " +
       "the reading's words as written on one line, but leaves out each word that holds a " +
-      "credential of a known shape (a GitHub, AWS, Google, Slack or Dispatch token, or a PEM " +
-      "private key), with one `…` in place of each run of them, and cuts the rest at a word " +
-      "boundary to 80 characters with `…` at the cut. The record keeps the whole reading. " +
+      "credential of a known shape (a GitHub, AWS, Google, Slack, Anthropic or Dispatch token, a " +
+      "PEM private key, a password in a URL, a credential query parameter such as access_token= " +
+      "or X-Goog-Signature=, or a JWT), with one `…` in place of each run of them, and cuts the " +
+      "rest at a word boundary to 80 characters with `…` at the cut, leaving out a word the cut " +
+      "ends inside whose start begins such a credential. The record keeps the whole reading. " +
       "--dry-run prints the line the record would print, and records nothing. " +
       "Dispatch records the role that your session holds on the issue. The Legion daemon gives " +
       "each of its sessions that role. A session that holds no role records its result with no " +

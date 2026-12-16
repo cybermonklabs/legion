@@ -19,8 +19,9 @@ import (
 // as written, in the record's line and in its dry run's: issue keys of projects this Dispatch
 // holds, a dispatch:// address, a URL, a host below `.internal`, a Tailscale MagicDNS host, this
 // Dispatch's own host, a mention, a reference and markup. A credential of a known shape is the one
-// word it leaves out. The controls are what the line still does to a reading: it joins a
-// reading's lines into one, and cuts a long reading at a word boundary, with `…` at the cut.
+// word it leaves out, each probe of credentialProbes among them. The controls are what the line
+// still does to a reading: it joins a reading's lines into one, and cuts a long reading at a word
+// boundary, with `…` at the cut.
 func TestAResultLineKeepsEveryWordOfTheReading(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -33,7 +34,7 @@ func TestAResultLineKeepsEveryWordOfTheReading(t *testing.T) {
 	agent := shapedCredential("ds", "p_", strings.Repeat("NotASecret", 5)[:43])
 	github := shapedCredential("gh", "p_", strings.Repeat("NotASecret", 4)[:36])
 	aws := shapedCredential("AK", "IA", "NOTASECRET000000")
-	for _, row := range []struct{ name, observed, want string }{
+	rows := append([]struct{ name, reading, want string }{
 		{
 			"credentials drop, and a host, a key and an address beside them stay",
 			"db.prod.internal took " + agent + ", INFRA-4192 took " + github + " and dispatch://INFRA-4192 took " + aws,
@@ -48,9 +49,10 @@ func TestAResultLineKeepsEveryWordOfTheReading(t *testing.T) {
 		{"a mention, a reference and markup", "Pinged @alice on #123 about Vec<u8> and ENVOY_TOKEN.", "Pinged @alice on #123 about Vec<u8> and ENVOY_TOKEN."},
 		{"control: a reading of two lines reads as one", "first line\nsecond line", "first line second line"},
 		{"control: a long reading is cut at a word boundary", long, "The rig drove the command against a local Dispatch and the refusal named the…"},
-	} {
+	}, credentialProbes()...)
+	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			body := resultBody("k1", "pass", headCommit, map[string]any{"observed": row.observed})
+			body := resultBody("k1", "pass", headCommit, map[string]any{"observed": row.reading})
 			body["actor"] = map[string]any{"kind": "session", "id": "ses-implementer"}
 			want := "- Check k1 (before_merge): pass at " + headCommit + ", recorded by implementer. " + row.want
 			dry := bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/results/dry-run", body)
@@ -525,18 +527,34 @@ func TestBothLineKindsCarryTheTextWholeButForTheCut(t *testing.T) {
 // random-looking part spells NotASecret.
 func shapedCredential(parts ...string) string { return strings.Join(parts, "") }
 
+// credentialProbes are readings that each quote a credential of a shape the line leaves out
+// beside words it keeps, with the text the line keeps of each: a password in a URL, a password in a
+// connection string assigned to a name, a bearer JWT, an Anthropic key assigned to a name in a word
+// of 79 runes, and a signed query.
+func credentialProbes() []struct{ name, reading, want string } {
+	return []struct{ name, reading, want string }{
+		{"a password in a clone URL", "cloned " + shapedCredential("https://deploy:", "hunter2", "@db.example/x") + " then ran", "cloned … then ran"},
+		{"a password in a connection string", shapedCredential("DATABASE_URL=postgres://dispatch:", "s3cr3tPassw0rd", "@10.0.0.5:5432/dispatch") + " failed", "… failed"},
+		{"a bearer JWT", "bearer " + shapedCredential("eyJ", "hbGciOiJIUzI1NiJ9.", "eyJ", "zdWIiOiJOb3RBU2VjcmV0In0.", "Not_A-SecretSig") + " then ran", "bearer … then ran"},
+		{"an Anthropic key in a word of 79 runes", "set " + shapedCredential("ANTHROPIC_API_KEY=", "sk-", "ant-api03-", strings.Repeat("NotASecret", 5)[:48]) + " then ran", "set … then ran"},
+		{"a signed query", "fetched " + shapedCredential("https://storage.example/o?X-Goog-", "Signature=", "NotASecret") + " ok", "fetched … ok"},
+	}
+}
+
 // Both line kinds leave out each word that holds a credential of a known shape (redact.Credentials),
 // with one `…` in place of each run of such words: a Dispatch agent token, a GitHub token and an AWS
-// access key id, and every word of a PEM private key, which spans several words. A host, an issue
-// key and a dispatch:// address in the same text stay. The control is a word one character short
-// of a GitHub token's shape, which stays.
+// access key id, every word of a PEM private key, which spans several words, and each probe of
+// credentialProbes. A host, an issue key and a dispatch:// address in the same text stay. A word the
+// cut ends inside, whose kept start begins a credential (redact.CredentialAtEnd), is left out too,
+// so the cut prints no start of a key; a reading of which only left-out words remain says so. The
+// control is a word one character short of a GitHub token's shape, which stays.
 func TestBothLineKindsDropEachCredential(t *testing.T) {
 	t.Parallel()
 	agent := shapedCredential("ds", "p_", strings.Repeat("NotASecret", 5)[:43])
 	github := shapedCredential("gh", "p_", strings.Repeat("NotASecret", 4)[:36])
 	aws := shapedCredential("AK", "IA", "NOTASECRET000000")
 	pem := shapedCredential("-----BEGIN ", "RSA PRIVATE KEY----- NotASecret -----END RSA PRIVATE KEY-----")
-	for _, row := range []struct{ name, reading, want string }{
+	rows := append([]struct{ name, reading, want string }{
 		{
 			"a Dispatch token, a GitHub token and an AWS key beside a host, a key and an address",
 			"db.prod.internal took " + agent + ", INFRA-4192 took " + github + " and dispatch://INFRA-4192 took " + aws,
@@ -544,8 +562,10 @@ func TestBothLineKindsDropEachCredential(t *testing.T) {
 		},
 		{"consecutive credentials leave one mark", "Set " + agent + " " + github + " " + aws + " then.", "Set … then."},
 		{"every word of a PEM private key", "key " + pem + " done", "key … done"},
+		{"a word cut at the limit that begins a credential", strings.Repeat("/", 70) + shapedCredential("gh", "p_", "NotASecret"), ""},
 		{"control: a word one character short of a GitHub token stays", "Saw " + github[:len(github)-1] + " once.", "Saw " + github[:len(github)-1] + " once."},
-	} {
+	}, credentialProbes()...)
+	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			check := resolvedCheck{checkBlockRef: checkBlockRef{BlockID: "k1"}}
 			check.Attributes.When = "before_merge"
@@ -553,11 +573,15 @@ func TestBothLineKindsDropEachCredential(t *testing.T) {
 				Role: "implementer", Verdict: "pass", CommitSHA: headCommit, Observed: row.reading,
 			}
 			recordedWant := "- Check k1 (before_merge): pass at " + headCommit + ", recorded by implementer. " + row.want
+			ciWant := "- Check k1 (before_merge): pass at " + headCommit + ", from CI run checks. " + row.want
+			if row.want == "" {
+				recordedWant += "The reading holds only words this line leaves out."
+				ciWant = strings.TrimSuffix(ciWant, " ")
+			}
 			if recorded := checkResultLine(check, result); recorded != recordedWant {
 				t.Errorf("recorded line = %q, want %q", recorded, recordedWant)
 			}
 			ciCheck := displaymodel.CheckBlock{BlockID: "k1", When: "before_merge", Text: row.reading}
-			ciWant := "- Check k1 (before_merge): pass at " + headCommit + ", from CI run checks. " + row.want
 			if ci := ciVerdictLine(ciCheck, "checks", "pass", headCommit); ci != ciWant {
 				t.Errorf("CI line = %q, want %q", ci, ciWant)
 			}

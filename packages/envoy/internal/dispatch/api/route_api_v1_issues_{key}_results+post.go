@@ -88,11 +88,13 @@ var _ = declareRoute(routeDecl{
 		"The pull request line starts - Check <id> (<when>): <verdict> at <commit>, recorded by <role>. For " +
 		"an empty stored role it says recorded with no role of the issue.\n\n" +
 		fmt.Sprintf("The line carries the observation's words as written, joined by single spaces so it stays one "+
-			"line, but for each word that holds a credential of a known shape: a GitHub, AWS, Google, Slack or "+
-			"Dispatch token, or every word of a PEM private key. Each run of such words leaves one … in its place. "+
+			"line, but for each word that holds a credential of a known shape: a GitHub, AWS, Google, Slack, "+
+			"Anthropic or Dispatch token, a password in a URL, a credential query parameter, a JWT, or every word "+
+			"of a PEM private key. Each run of such words leaves one … in its place. "+
 			"Dispatch reads only enough words to pass the %[1]d-rune budget, cuts what it kept at the last space "+
 			"within the first %[1]d runes, or at the limit itself where those runes hold no space, and ends a cut "+
-			"text with an ellipsis unless a mark already ends it. The stored observation keeps the complete text. ",
+			"text with an ellipsis unless a mark already ends it. A word the cut ends inside is left out where its "+
+			"start begins a credential of one of those shapes. The stored observation keeps the complete text. ",
 			checkResultReadingRunes) +
 		"If there is no observation it says The role recorded no reading, and if only left-out words remain it " +
 		"says The reading holds only words this line leaves out. Dispatch does not store the line. It builds it " +
