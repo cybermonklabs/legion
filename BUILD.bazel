@@ -1235,7 +1235,7 @@ filegroup(
 )
 
 # The workspace files go list reads for textcheck_go_list_test and the worker
-# image's build, which copies them.
+# image's build, which copies them, and the go.work Envoy's text checks read the modules from.
 # keep
 exports_files(
     [
@@ -1245,6 +1245,7 @@ exports_files(
     visibility = [
         "//packages/daemon:__pkg__",
         "//packages/daemon/internal/textcheck:__pkg__",
+        "//packages/envoy/internal/textcheck:__pkg__",
     ],
 )
 

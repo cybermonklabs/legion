@@ -4,6 +4,7 @@ go_library(
     name = "ci-test-results_lib",
     srcs = [
         "adapter.go",
+        "layout.go",
         "main.go",
         "manifest.go",
         "measurement.go",
@@ -53,7 +54,8 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":ci-test-results_lib"],
-    # The reader converts each test.log with `go tool test2json`.
+    # The reader converts each test.log with `go tool test2json`, and reads a commit's go.work and
+    # go.mod files with `go work edit -json` and `go mod edit -json`.
     tools = ["go"],  # keep
     deps = [
         "//packages/envoy/testexec",

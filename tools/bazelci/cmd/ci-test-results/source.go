@@ -21,6 +21,7 @@ type sourceRepo struct {
 	live    bool
 	fetched map[string]bool
 	commits map[string]commitInfo
+	layouts map[string]moduleLayout
 }
 
 type commitInfo struct {
@@ -255,6 +256,20 @@ func (r *sourceRepo) targetAttributes(ctx context.Context, sha, directory string
 
 // fileAt reads the file at a path of the commit's tree.
 func (r *sourceRepo) fileAt(ctx context.Context, sha, file string) ([]byte, error) {
+	if path.Dir(file) == "." {
+		// entries lists a directory's entries, and the tree's root is no directory it can name.
+		if err := r.have(ctx, sha); err != nil {
+			return nil, err
+		}
+		if !validMember(file) {
+			return nil, fmt.Errorf("invalid source file %q", file)
+		}
+		out, err := r.git(ctx, "--git-dir="+r.dir, "cat-file", "blob", sha+":"+file)
+		if err != nil {
+			return nil, fmt.Errorf("commit %s has no file %s: %w", sha, file, err)
+		}
+		return out, nil
+	}
 	entries, err := r.entries(ctx, sha, path.Dir(file))
 	if err != nil {
 		return nil, err

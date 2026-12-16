@@ -13,7 +13,7 @@ out of the package that brings testcontainers in (internal/cipher/ciphertest/pod
 precedent, split from the cipher rig so requestseed would not link storetest's testpg), or drop
 the import.
 
-What it checks, per Go module (packages/envoy and packages/daemon unless others are named):
+What it checks, per Go module (every module the root go.work uses, unless others are named):
 
   * every main package of `go list ./...`, and every main package in a testdata directory of the
     module, which `./...` does not list but a test can build and start (the daemon's
@@ -37,9 +37,11 @@ check. Every self-starting test binary it finds is printed, so the set is read, 
 For each binary that links testcontainers it prints an error naming the binary, why it is
 checked (a command, or the file and line that starts it), and the shortest import chain from it
 to the first testcontainers package, so a reader knows which import to move. It exits 1 then,
-and also when a module has no main package at all, since a module that offers nothing to check
-has not passed, and when a go command fails, since a closure go could not list is unknown. It
-exits 0 when every binary it found is clean, and 2 on a usage error.
+and also when a go command fails, since a closure go could not list is unknown, and when it saw no
+binary to check: in a module it was named, which offers nothing to check and so has not passed, or
+in the whole workspace. A module of the workspace with no command and no test binary that starts
+itself is printed as such, since this rule has nothing there to read. It exits 0 when every binary
+it found is clean, and 2 on a usage error.
 
 Usage: testcontainers_links.py [MODULE_DIR ...], each directory as your shell reads it.
 Go modules are downloaded as `go list` needs them, so it runs where the module cache can fill.
@@ -47,6 +49,7 @@ CI runs it in ci.yaml's ci-filters job; its tests (testcontainers_links.test.sh)
 test job.
 """
 
+import json
 import os
 import re
 import subprocess
@@ -57,7 +60,6 @@ from pathlib import Path
 
 import go_build_tags
 REPO = Path(__file__).resolve().parents[2]
-DEFAULT_MODULES = [REPO / "packages" / "envoy", REPO / "packages" / "daemon"]
 FORBIDDEN = "github.com/testcontainers/"
 SELF_START = re.compile(r"\bos\.Args\[0\]|\bos\.Executable\(|\btestenv\.Executable\(")
 BARE_TAG = re.compile(r"^[A-Za-z0-9_.]+$")
@@ -238,7 +240,7 @@ def shown(chain: list) -> str:
     return " -> ".join(steps)
 
 
-def check_module(module: Path) -> Report:
+def check_module(module: Path, named: bool) -> Report:
     report = Report()
     packages = go_build_tags.decode_stream(go(module, "list", f"-json={PACKAGE_FIELDS}", "./..."))
     mains = [p["ImportPath"] for p in packages if p.get("Name") == "main"]
@@ -252,10 +254,10 @@ def check_module(module: Path) -> Report:
                 raise Refusal(f"go list cannot load {p['ImportPath']}, a testdata directory of the module: {error}")
             if p.get("Name") == "main":
                 mains.append(p["ImportPath"])
-    if not mains:
+    if not mains and named:
         raise Refusal("the module holds no main package, so this check saw no binary there: nothing was checked")
 
-    edges = graph(module, *mains)
+    edges = graph(module, *mains) if mains else {}
     for main in mains:
         report.binaries.append(Binary(main, edges, f"the command {main}", "a command pays the init at every start"))
 
@@ -277,13 +279,28 @@ def check_module(module: Path) -> Report:
     return report
 
 
+def workspace_modules() -> list:
+    """Every module the root go.work uses, as go reads the file."""
+    work = json.loads(go(REPO, "work", "edit", "-json", str(REPO / "go.work")))
+    modules = [(REPO / use["DiskPath"]).resolve() for use in work.get("Use") or []]
+    if not modules:
+        raise Refusal("the root go.work uses no module, so this check has nothing to read")
+    return modules
+
+
 def main(argv: list) -> int:
     if any(arg.startswith("-") for arg in argv):
         print("testcontainers_links.py: takes Go module directories and no option; usage: "
               "testcontainers_links.py [MODULE_DIR ...]", file=sys.stderr)
         return 2
-    modules = [Path(arg).resolve() for arg in argv] or DEFAULT_MODULES
+    named = bool(argv)
+    try:
+        modules = [Path(arg).resolve() for arg in argv] or workspace_modules()
+    except Refusal as refusal:
+        print(f"::error::{refusal}")
+        return 1
     refused = linked = False
+    binaries = 0
     for module in modules:
         name = os.path.relpath(module)
         if not (module / "go.mod").is_file():
@@ -291,11 +308,15 @@ def main(argv: list) -> int:
             refused = True
             continue
         try:
-            report = check_module(module)
+            report = check_module(module, named)
         except Refusal as refusal:
             print(f"::error::{name}: {refusal}")
             refused = True
             continue
+        if not report.binaries:
+            print(f"{name}: no command and no test binary that starts itself, so this rule has nothing there to read")
+            continue
+        binaries += len(report.binaries)
         print(f"{name}: {len(report.self_starts)} test binaries start themselves:")
         for start in report.self_starts:
             build = f" (built with -tags {start.tags})" if start.tags else ""
@@ -307,6 +328,10 @@ def main(argv: list) -> int:
         print(f"{name}: {len(report.binaries) - len(report.offenders)} of {len(report.binaries)} binaries link no "
               f"testcontainers-go ({commands} commands, {len(report.self_starts)} self-starting test binaries)")
         linked = linked or bool(report.offenders)
+    if not refused and binaries == 0:
+        print("::error::the modules hold no command and no test binary that starts itself, so this check saw no "
+              "binary: nothing was checked")
+        refused = True
     if linked:
         print("testcontainers-go's package init reads every process on the machine at each start of a binary "
               "that links it, so a command, or a test binary that starts itself, must not link it. Move what the "

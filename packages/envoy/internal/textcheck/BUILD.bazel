@@ -23,6 +23,7 @@ go_test(
         "test_executables_test.go",
         "test_support_test.go",
         "without_jit_test.go",
+        "workspace_test.go",
     ],
     # The tests that run the host's go (go list ./... and go list -deps ./cmd/cipher from
     # packages/envoy, and go list over fixture modules) are textcheck_go_list_test's, and the
@@ -32,13 +33,18 @@ go_test(
         "-test.skip",
         "^(TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut|TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram|TestTheAgentSecretsClientEnvironmentReadsAreListed|TestTheTestSupportRulesFindEachBreak)$$",
     ],  # keep
+    # The lock-wait and refusal-code checks walk every module the root go.work uses, which they read
+    # from it: go.work and each of those modules' trees.
     data = [
+        "//:go.work",  # keep
         "//packages/daemon:tree",  # keep
         "//packages/daemon/internal/prompts:files_all_any_md",  # keep
         "//packages/envoy:tree",  # keep
         "//packages/envoy/cmd/dispatch:files_all_any_go_but_all_any_test_go_all_testdata_all",  # keep
         "//packages/envoy/infra:tree",  # keep
+        "//packages/github:tree",  # keep
         "//skills:tree",  # keep
+        "//tools:tree",  # keep
     ],
     deadline = 900,  # keep
     embed = [":textcheck"],

@@ -2,14 +2,14 @@
 
 | Kind of issue | Invoke |
 | --- | --- |
-| A change to Go (`packages/daemon`, `packages/envoy`, `tools/`) or to TypeScript (a package or `scripts/`) | `skill://test-driven-development` |
+| A change to Go (a module the root `go.work` uses) or to TypeScript (a package or `scripts/`) | `skill://test-driven-development` |
 | A change to a role prompt, a skill or a task agent | `skill://writing-skills` |
 | A test that fails, a flaky test or a CI job that fails | `skill://systematic-debugging` |
 | A change to a launch, a pod or the daemon's run | `skill://legion-fast-feedback`, and prove it with its live proof of `scripts/e2e/` |
 
 - **Your own checks before each push** are targeted:
 
-  - `go -C packages/daemon test ./internal/<package> -run '^TestName$'`, and the same in `packages/envoy`.
+  - `go -C <module> test ./internal/<package> -run '^TestName$'` in each Go module that you touched.
 
   - `go -C packages/daemon vet -tags e2e ./internal/<package>/` for each daemon package that you touched.
 
@@ -17,7 +17,7 @@
 
   - `bun test scripts/<file>` for a script.
 
-  - `gofmt -l packages/daemon packages/envoy`, and `bunx biome check --diagnostic-level=warn --max-diagnostics=none <package>/`.
+  - `gofmt -l <module>` for each Go module that you touched, and `bunx biome check --diagnostic-level=warn --max-diagnostics=none <package>/`.
 
   - `bun scripts/semantic-line-breaks.ts <file>` for each guide and `ARCHITECTURE.md` that you changed.
 

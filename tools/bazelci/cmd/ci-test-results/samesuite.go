@@ -156,6 +156,24 @@ type sameSuiteMove struct {
 // at the report's own commit read for rule attributes that would override them. A native report
 // keeps its declared command and the step of its bound job log that printed it.
 func readSameSuiteReports(ctx context.Context, m *proofManifest, files *sourceFiles, reports []preparedReport, src *sourceRepo) ([]sameSuiteReport, error) {
+	// A move's from package is read against the base commit's module layout, its to package
+	// against the head's.
+	baseLayout, err := src.layout(ctx, m.BaseSHA)
+	if err != nil {
+		return nil, err
+	}
+	headLayout, err := src.layout(ctx, m.HeadSHA)
+	if err != nil {
+		return nil, err
+	}
+	for _, mv := range m.Moves {
+		if _, err := baseLayout.packageDirectory(mv.From); err != nil {
+			return nil, fmt.Errorf("move %+v: %w", mv, err)
+		}
+		if _, err := headLayout.packageDirectory(mv.To); err != nil {
+			return nil, fmt.Errorf("move %+v: %w", mv, err)
+		}
+	}
 	var out []sameSuiteReport
 	checked := make(map[[2]string]bool)
 	for _, p := range reports {

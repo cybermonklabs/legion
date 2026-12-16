@@ -294,6 +294,7 @@ record_sources() {
 import hashlib
 import json
 import pathlib
+import subprocess
 import sys
 
 name, tree, adapter, root, evidence, daemon = sys.argv[1:7]
@@ -304,8 +305,16 @@ for source in sorted((tree / "packages/daemon").rglob("*.go")):
         files[str(source.relative_to(tree))] = hashlib.sha256(source.read_bytes()).hexdigest()
 drivers = {filename: hashlib.sha256((tree / daemon / filename).read_bytes()).hexdigest() for filename in sys.argv[7:]}
 drivers["preflight"] = hashlib.sha256((root / "scripts/e2e/lib/broker-boot-recovery-preflight.go.txt").read_bytes()).hexdigest()
+# The workspace files and the go.mod and go.sum of each module the tree's go.work uses: every
+# module's requirements feed the version selection the daemon builds with.
+workspace = ["go.work", "go.work.sum"]
+if (tree / "go.work").is_file():
+    work = subprocess.run(["go", "work", "edit", "-json", str(tree / "go.work")], check=True, capture_output=True, text=True)
+    for use in json.loads(work.stdout).get("Use") or []:
+        directory = pathlib.PurePosixPath(use["DiskPath"])
+        workspace += [str(directory / "go.mod"), str(directory / "go.sum")]
 metadata = {}
-for filename in ("go.work", "go.work.sum", "packages/daemon/go.mod", "packages/daemon/go.sum", "packages/envoy/go.mod", "packages/envoy/go.sum"):
+for filename in workspace:
     source = tree / filename
     if source.is_file():
         metadata[filename] = hashlib.sha256(source.read_bytes()).hexdigest()

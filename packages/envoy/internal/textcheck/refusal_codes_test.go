@@ -27,27 +27,26 @@ var refusalCodes = []string{
 	contracts.PlanOtherIssueCode,
 }
 
-// refusalCodeRoots are the Go modules that answer or read the codes, from this directory: the
-// envoy module, with packages/envoy/infra beneath it, and the Legion daemon's.
-var refusalCodeRoots = []string{"../..", "../../../daemon"}
-
 // generatedContracts is the one Go file that holds the codes as values, from this directory.
 const generatedContracts = "../contracts/generated.go"
 
-// No Go file of those modules holds one of the codes as a value but the generated one: a copy of
-// its own drifts from the code Dispatch answers, and the daemon then retries for ever a write that
-// Dispatch refuses for good, or a stand-in answers a code no Dispatch sends. Name the generated
-// constant instead (contracts.* in the envoy module, steprecord.* in the daemon's).
+// No Go file of a module the root go.work uses holds one of the codes as a value but the generated
+// one: a copy of its own drifts from the code Dispatch answers, and the daemon then retries for ever
+// a write that Dispatch refuses for good, or a stand-in answers a code no Dispatch sends. Name the
+// generated constant instead (contracts.* in the envoy module, steprecord.* in the daemon's).
 func TestTheStepAndPlanRefusalCodesAreWrittenOnlyWhereContractsGeneratesThem(t *testing.T) {
 	t.Parallel()
 	var offences []string
-	for _, root := range refusalCodeRoots {
+	for _, root := range workspaceModules(t) {
 		found, read := refusalCodeCopies(t, root, generatedContracts, refusalCodes)
 		if read == 0 {
 			t.Fatalf("read no Go file under %s: the check cannot see that module", root)
 		}
 		offences = append(offences, found...)
 	}
+	// A module inside another's directory (packages/envoy/infra) is walked with the outer one too.
+	slices.Sort(offences)
+	offences = slices.Compact(offences)
 	if len(offences) > 0 {
 		t.Fatalf("%d Go string literals hold a refusal code that packages/contracts generates:\n\t%s\n"+
 			"name the generated constant instead: contracts.* in packages/envoy, steprecord.* in packages/daemon",

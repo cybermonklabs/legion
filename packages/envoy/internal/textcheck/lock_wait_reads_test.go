@@ -14,11 +14,6 @@ import (
 	"testing"
 )
 
-// lockWaitRoots are the Go modules whose tests read a lock wait, from this directory: Envoy's,
-// Envoy's infra and the Legion daemon's. Each is walked alone and each directory holding a go.mod
-// of its own is passed over, so each root must yield Go files of its own module.
-var lockWaitRoots = []string{"../..", "../../infra", "../../../daemon"}
-
 // lockWaitHelper is the one Go file that spells the lock-wait predicate, from this directory.
 const lockWaitHelper = "../../lockwaittest/lockwaittest.go"
 
@@ -43,8 +38,10 @@ var (
 	lockWaitPredicate = regexp.MustCompile(`(?i)select\s+pid\s+from\s+pg_locks\s+where\s+not\s+granted(?:\s+and\s+locktype\s*=\s*'\w+')?(?:\s*\)|\s*;?\s*$)`)
 )
 
-// No Go file of the three modules reads a lock wait other than through lockwaittest.Waiting or
-// WaitingOn. lockwaittest's package documentation says why the wait event is the wrong read and
+// No Go file of a module the root go.work uses reads a lock wait other than through
+// lockwaittest.Waiting or WaitingOn. Each module is walked alone, and each directory holding a
+// go.mod of its own is passed over, so each yields Go files of its own module.
+// lockwaittest's package documentation says why the wait event is the wrong read and
 // what was measured. The check reads every Go string literal, not comments, and names:
 //
 //   - lockwaittest's predicate written out anywhere but in lockwaittest: the select of the backends
@@ -81,7 +78,7 @@ var (
 // reads no Go file, fails the check, which would otherwise pass having read nothing.
 func TestEveryTestReadsALockWaitThroughLockwaittest(t *testing.T) {
 	t.Parallel()
-	offences, err := lockWaitReads(lockWaitRoots, lockWaitHelper)
+	offences, err := lockWaitReads(workspaceModules(t), lockWaitHelper)
 	if err != nil {
 		t.Fatal(err)
 	}

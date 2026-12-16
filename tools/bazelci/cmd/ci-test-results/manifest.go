@@ -301,11 +301,6 @@ func (m *proofManifest) validate() error {
 			if mv.Test == "" || strings.ContainsAny(mv.Test, "\r\n") || mv.From == "" || mv.To == "" || mv.From == mv.To || moves[mv] {
 				return fmt.Errorf("move %+v needs a test name and two distinct packages, once each", mv)
 			}
-			for _, pkg := range []string{mv.From, mv.To} {
-				if _, err := packageDirectory(pkg); err != nil {
-					return err
-				}
-			}
 			moves[mv] = true
 		}
 	case "runs-recorded-v1":

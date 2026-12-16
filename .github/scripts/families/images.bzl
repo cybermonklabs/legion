@@ -328,8 +328,9 @@ def images_targets():
     )
 
     # Job test-arm64: no command or self-starting test binary links testcontainers-go, by go list
-    # over the envoy and daemon modules of the checkout (the script finds the repository from its
-    # own path), with the module cache go fills as it needs, so it runs in the checkout. Not
+    # over every module the checkout's go.work uses (the script finds the repository from its own
+    # path), with the module cache go fills as it needs, so it runs in the checkout. Its data are
+    # those modules' trees (//packages/envoy:tree holds packages/envoy/infra). Not
     # testcontainers_links_test, which is its harness's target.
     harness_test(
         name = "testcontainers_links",
@@ -340,6 +341,8 @@ def images_targets():
             "//:go_work",
             "//packages/daemon:tree",
             "//packages/envoy:tree",
+            "//packages/github:tree",
+            "//tools:tree",
         ],
         tags = [
             "no-sandbox",

@@ -357,8 +357,8 @@ Use the actual result id and output URI; the example target is not a target sele
 The shared `bep.ReadFile` parser must find a complete invocation, a `TargetConfigured` event of the result's label of kind `go_test rule` or `sh_test rule`, its completed target and the full result id.
 An `sh_test rule` result is a Go test only as a wrapped `go_test`'s public test (`bazel/go/defs.bzl`), which runs its inner test `<label>_inner` under the public label.
 The BEP names no inner, and a shell harness is an `sh_test` too, so an `sh_test` result is read only with `format: "test-log"`, and its converted log must hold at least one test's result of the declared package; a log that is no Go test output is refused, naming the report and the label.
-For BEP reports, the declared full import path must match the target's package in the provider's known `packages/daemon`, `packages/envoy`, `packages/envoy/infra` or `tools` module layout.
-Other historical or moved module layouts need their own explicit source binding rather than a guessed `test2json -p` value.
+For BEP reports, the declared full import path must match the target's package in the module layout of the commit the report ran on: the modules that commit's `go.work` uses, each named by the module path its own `go.mod` declares, the innermost module first.
+A target outside every such module is refused, so a module layout of another commit needs a report bound to that commit rather than a guessed `test2json -p` value.
 The converted report must have exactly one package terminal result.
 `test2json -p` labels its events with that declared package; the log text alone does not prove which package's binary wrote it.
 The target-label and source bindings establish the package association, and an `sh_test` must also show an individual test result: a shell log that merely prints `PASS` is not accepted.

@@ -314,32 +314,8 @@ func inspectEvents(name, pkg string, timed bool) (events int, terminal string, t
 	return
 }
 
-// goModules is the provider's known workspace module layout, most specific directory first.
-var goModules = []struct{ directory, importPath string }{
-	{"packages/daemon", "github.com/sjawhar/legion/daemon"},
-	{"packages/envoy/infra", "github.com/sjawhar/envoy/infra"},
-	{"packages/envoy", "github.com/sjawhar/envoy"},
-	{"tools", "github.com/sjawhar/legion/tools"},
-}
-
 // envoyPrefix is the module prefix kept.py strips: an Envoy package is named relative to it.
 const envoyPrefix = "github.com/sjawhar/envoy/"
-
-func packageForLabel(label string) (string, error) {
-	directory, err := labelDirectory(label)
-	if err != nil {
-		return "", err
-	}
-	for _, module := range goModules {
-		if directory == module.directory {
-			return module.importPath, nil
-		}
-		if suffix, ok := strings.CutPrefix(directory, module.directory+"/"); ok {
-			return module.importPath + "/" + suffix, nil
-		}
-	}
-	return "", fmt.Errorf("target %s is outside the provider's known workspace module layout", label)
-}
 
 func labelDirectory(label string) (string, error) {
 	target, ok := strings.CutPrefix(label, "//")
@@ -351,29 +327,6 @@ func labelDirectory(label string) (string, error) {
 		return "", fmt.Errorf("Go target has no explicit rule name")
 	}
 	return directory, nil
-}
-
-// packageDirectory is the repository directory of a comparator package name: an Envoy package
-// relative to envoyPrefix, any other package by its full import path in goModules.
-func packageDirectory(pkg string) (string, error) {
-	if !strings.HasPrefix(pkg, "github.com/") {
-		pkg = envoyPrefix + pkg
-	}
-	for _, module := range goModules {
-		directory := ""
-		if pkg == module.importPath {
-			directory = module.directory
-		} else if suffix, ok := strings.CutPrefix(pkg, module.importPath+"/"); ok {
-			directory = module.directory + "/" + suffix
-		}
-		if directory != "" {
-			if !validMember(directory) {
-				return "", fmt.Errorf("package %s has no valid repository directory", pkg)
-			}
-			return directory, nil
-		}
-	}
-	return "", fmt.Errorf("package %s is outside the provider's known workspace module layout", pkg)
 }
 
 // raceAPILeg says the source is the BEP artifact of a leg of ci.yaml's test-arm64 job, the legs
@@ -450,7 +403,11 @@ func prepareReports(ctx context.Context, m *proofManifest, files *sourceFiles, s
 		var stream *bep.Stream
 		var wrapped bool
 		if b := r.BEP; b != nil {
-			expectedPackage, err := packageForLabel(b.Result.Label)
+			layout, err := src.layout(ctx, s.HeadSHA)
+			if err != nil {
+				return nil, fmt.Errorf("report %s: %w", r.Name, err)
+			}
+			expectedPackage, err := layout.packageForLabel(b.Result.Label)
 			if err != nil {
 				return nil, err
 			}
@@ -631,13 +588,19 @@ func keptPopulation(ctx context.Context, m *proofManifest, reports []preparedRep
 	if o := m.Binding.OriginalBaseSHA; o != "" && o != m.BaseSHA {
 		commits = append(commits, o)
 	}
+	// The head's layout names a changed package's directory: the package exists there, with its
+	// head report, and the base commits are read for a test target in that directory.
+	layout, err := src.layout(ctx, m.HeadSHA)
+	if err != nil {
+		return nil, nil, err
+	}
 	for _, pkg := range m.Options.Packages {
 		if !populations["head"][pkg] {
 			return nil, nil, fmt.Errorf("UNKNOWN %s head: no executed head report", pkg)
 		}
 		absent := !populations["base"][pkg]
 		if absent {
-			directory, err := packageDirectory(pkg)
+			directory, err := layout.packageDirectory(pkg)
 			if err != nil {
 				return nil, nil, fmt.Errorf("UNKNOWN %s base: no executed base report: %w", pkg, err)
 			}
