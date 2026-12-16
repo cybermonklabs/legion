@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -53,9 +55,10 @@ func interruptRow(frameRow string) string {
 // "stopped_turn" or "lost_row"; Row the row's part, "frame" or "interrupt" of a stopped turn, or
 // what the line Claude Code showed of a lost row shows (observedAssistant and its kin); Parent,
 // for a lost row, where its parentUuid comes from: "tool_use", the answer that holds the call a
-// tool result answers, as Claude Code links one, or "observed", the row Claude Code showed before
-// it, which is no claim of the native parent; and DisplayID, for an answer whose line names no
-// message id, the stable identity a reader shows it by in place of one.
+// tool result answers, as Claude Code links one, or "observed", the newest row that chains from the
+// row Claude Code showed before it through rows it never shows (chainEnd), which is no claim of the
+// native parent; and DisplayID, for an answer whose line names no message id, the stable identity
+// a reader shows it by in place of one.
 type repairLabel struct {
 	Repair    string `json:"repair"`
 	Row       string `json:"row"`
@@ -241,12 +244,14 @@ func parseRepairRow(line []byte) (repairRow, bool) {
 }
 
 // transcriptFileRows is one main transcript file as the repair reads it: its rows with a uuid, in
-// file order, and whether it ends a line, so a write starts on a line of its own.
+// file order; whether it ends a line, so a write starts on a line of its own; and unread, for each
+// complete line that is neither blank nor a row, the count of rows before it.
 type transcriptFileRows struct {
 	path     string
 	rows     []repairRow
 	lineEnds bool
 	size     int64
+	unread   []int
 }
 
 // leaf is the uuid of the file's last chain row, "" where it has none.
@@ -257,6 +262,45 @@ func (f transcriptFileRows) leaf() string {
 		}
 	}
 	return ""
+}
+
+// chainEnd is the newest row of f that chains from row from through rows Claude Code never showed
+// on its stdout: from from it follows the one chain row of f that names each row as its parent, and
+// stops at a row no chain row names. Claude Code writes rows it never shows, an attachment of a
+// turn's end or a local system row among them, and continues the conversation from the newest, so
+// a row written after from rests there and forks nothing. It is "", with why, where a row on the
+// way is named by more than one row (the conversation forks there), the row naming it is one
+// Claude Code showed (shown), or a complete line of f after from cannot be read. The stopped-turn
+// repair's parent, the file's last chain row, is always its own chain end.
+func (f transcriptFileRows) chainEnd(from string, shown func(string) bool) (string, string) {
+	at := slices.IndexFunc(f.rows, func(r repairRow) bool { return r.UUID == from })
+	if at < 0 {
+		return "", fmt.Sprintf("%s holds no row %s", f.path, from)
+	}
+	if slices.ContainsFunc(f.unread, func(before int) bool { return before > at }) {
+		return "", fmt.Sprintf("a line of %s after row %s cannot be read", f.path, from)
+	}
+	end, visited := from, map[string]bool{from: true}
+	for {
+		var next []string
+		for _, r := range f.rows {
+			if r.chained() && r.parent() == end {
+				next = append(next, r.UUID)
+			}
+		}
+		switch {
+		case len(next) == 0:
+			return end, ""
+		case len(next) > 1:
+			return "", fmt.Sprintf("the conversation forks at row %s of %s: rows %s name it as their parent", end, f.path, strings.Join(next, ", "))
+		case shown(next[0]):
+			return "", fmt.Sprintf("row %s of %s, which rests on row %s, is one Claude Code showed on its stdout", next[0], f.path, end)
+		case visited[next[0]]:
+			return "", fmt.Sprintf("the rows of %s after row %s name each other as parents in a cycle", f.path, from)
+		}
+		end = next[0]
+		visited[end] = true
+	}
 }
 
 // row is the file's row of uuid written as kind, Claude Code's own where kind is "".
@@ -300,8 +344,12 @@ func readTranscriptFileRows(path string, file *os.File) (transcriptFileRows, err
 			line = data[:end+1]
 		}
 		data = data[len(line):]
-		if r, ok := parseRepairRow(line); ok && r.UUID != "" {
+		r, ok := parseRepairRow(line)
+		switch {
+		case ok && r.UUID != "":
 			f.rows = append(f.rows, r)
+		case !ok && line[len(line)-1] == '\n' && len(bytes.TrimSpace(line)) > 0:
+			f.unread = append(f.unread, len(f.rows))
 		}
 	}
 	return f, nil
