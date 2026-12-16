@@ -367,7 +367,6 @@ GROUPS = [
         "TestCatchUpAwaitingRecoversSuccessiveReviewsAtOneVersion",
         "TestCleanSessionStopDeletesARegistrationWrittenBeforeTheProbesMoment",
         "TestCleanSessionStopEndsAtItsOwnBudgetWhenTheListenerNeverAnswers",
-        "TestDaemonPermissionsOnRealServers",
         "TestDesignGatesPublishSaysWhetherEachRowHoldsItsTree",
         "TestEachClaimAReleaseLeavesIsReadInTheRecordWithItsReason",
         "TestEachDoorShortensAClaimsSessionWithAHandoffAndSendsTheOwedTaskOnce",
@@ -600,7 +599,6 @@ GROUPS = [
         "TestThePodlessLateRoundNoticeStatesTheRestatedTerms",
         "TestThePortsHandedToADaemonCannotBeTakenBeforeItBinds",
         "TestTheProjectsRecordsWriteNoOutboxRowOfAnotherProjectsIssue",
-        "TestThePromptReferenceProbeOnTheRealOhMyPi",
         "TestThePruneTakesAGhDirectoryWithoutFollowingALinkInIt",
         "TestTheQuietPeriodBeforeAnIssueWithNoLiveClaimIsReleased",
         "TestTheReadAppliesNoPushWhenTheActivityCannotBeFollowed",
@@ -3041,12 +3039,23 @@ GROUPS = [
     ],
 ]
 
-# The three plugin-pack tests (daemon_plugin_pack_test), which no group holds and the race
-# legs skip (daemon_test's -test.skip).
+# The plugin-pack tests (daemon_plugin_pack_test), which no group holds and the race legs skip
+# (daemon_test's -test.skip). They run the real Oh My Pi, and two of them
+# (TestTheRealPluginsOnTheRealOhMyPi, TestThePromptReferenceProbeOnTheRealOhMyPi) pack the plugins
+# in the checkout (testcheckout), which the sandbox the other parts run in mounts read-only.
 PLUGIN_PACK = [
     "TestTheAgentModelCheckOnTheRealOhMyPi",
     "TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName",
+    "TestThePromptReferenceProbeOnTheRealOhMyPi",
     "TestTheRealPluginsOnTheRealOhMyPi",
+]
+
+# The real-server grant rows (daemon_nats_grant_servers_test), which no group holds and the race
+# legs skip (daemon_test's -test.skip): they start nats-server containers of the two hub releases
+# through the image helper, which reaches the host's Docker socket, so they run outside the sandbox
+# with no service, while every other part takes the target's nats_jetstream service.
+NATS_GRANT_SERVERS = [
+    "TestDaemonPermissionsOnRealServers",
 ]
 
 # The kept-decision property test (daemon_kept_property_test), which no group holds and the race
