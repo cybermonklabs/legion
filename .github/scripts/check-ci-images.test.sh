@@ -131,7 +131,7 @@ fixture() {
     "$root/packages/envoy/internal/tests3" "$root/packages/envoy-client/test" \
     "$root/scripts/e2e/lib" "$root/packages/dispatch/e2e" \
     "$root/packages/pi-legion/scripts/skill-scenarios" "$root/packages/envoy/deploy/scripts" \
-    "$root/tools/quality/internal/tools"
+    "$root/tools/quality/internal/tools" "$root/bazel/oci"
   ln -s "$check_script" "$root/.github/scripts/check-ci-images.sh"
   ln -s "$script_dir/workflow_paths.py" "$root/.github/scripts/workflow_paths.py"
   ln -s "$script_dir/ci_images.py" "$root/.github/scripts/ci_images.py"
@@ -308,6 +308,12 @@ YAML
 default_image=$REGISTRY@$NATS
 nginx_image=\$default_image
 docker pull -q "\$nginx_image" >/dev/null
+YAML
+  # The oci_archive builder's image: bazel/oci/defs.bzl's BUILDKIT_IMAGE line.
+  cat > "$root/bazel/oci/defs.bzl" <<YAML
+"""The oci_archive rules."""
+
+BUILDKIT_IMAGE = "$REGISTRY@$NATS"
 YAML
   echo "$root"
 }
@@ -874,6 +880,29 @@ run_check tree "$root"
 check "a container on a digest outside the file fails" "$(is "$status" 1)"
 check "names the container it read" \
   "$(contains "$out" "this job's container image names a digest no row of .github/ci-images.yaml holds")"
+
+echo "case: rules 5 and 6 — the oci_archive builder's image, bazel/oci/defs.bzl's BUILDKIT_IMAGE"
+# build-oci-archive makes every builder from this constant with --driver-opt image=, so it is
+# held to a row like a workflow's driver-opts image=.
+root=$(fixture oci-builder-digest-unknown)
+sed -i "s|$NATS|$UNKNOWN|" "$root/bazel/oci/defs.bzl"
+run_check tree "$root"
+check "a builder image whose digest no row pins fails" "$(is "$status" 1)"
+check "names it as a buildx driver's image" \
+  "$(contains "$out" "this buildx driver's image names a digest no row of .github/ci-images.yaml holds")"
+check "and the file and the line" "$(contains "$out" "bazel/oci/defs.bzl:3:")"
+
+root=$(fixture oci-builder-tag)
+sed -i "s|@$NATS|:buildkit-buildx-stable-1|" "$root/bazel/oci/defs.bzl"
+run_check tree "$root"
+check "a builder image named by a tag fails" "$(is "$status" 1)"
+check "naming the tag" "$(contains "$out" "bazel/oci/defs.bzl:3: this buildx driver's image is $REGISTRY:buildkit-buildx-stable-1, which names tag")"
+
+root=$(fixture oci-builder-gone)
+sed -i 's|^BUILDKIT_IMAGE = |BUILDKIT = |' "$root/bazel/oci/defs.bzl"
+run_check tree "$root"
+check "a defs.bzl without the constant fails, not passes over" "$(is "$status" 1)"
+check "naming the line it lacks" "$(contains "$out" 'bazel/oci/defs.bzl:1: this file gives the image of every builder an oci_archive action makes, and holds 0 line(s)')"
 
 echo "case: rule 7 — a reference on a golang row at another version than ARG GO_VERSION"
 # A bump's first commit lands the next Go's row beside the pinned one, and rule 3 admits it. A

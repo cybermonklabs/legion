@@ -141,7 +141,9 @@
 #   * a job's `services:` or `container:` image, read from the parsed YAML, never grepped.
 #     Only a service may use the exact `${{ matrix.<name>.<flag> && '<image>' || '' }}` form:
 #     the nonempty image is a literal, checked just like an unconditional image;
-#   * a buildx `driver-opts` `image=` value;
+#   * a buildx `driver-opts` `image=` value, and bazel/oci/defs.bzl's `BUILDKIT_IMAGE = "<ref>"`,
+#     the image of the builder every oci_archive action makes (`--driver-opt image=`). That file
+#     must hold exactly one such line: one it no longer holds is refused, not passed over;
 #   * each line of `with.images` on a step that calls `./.github/actions/pull-test-images`,
 #     unless the entire input is an expression whose source IMAGE_FROM records;
 #   * a `FROM` argument, continuations joined, with each `ARG`'s default substituted into it.
@@ -402,7 +404,13 @@ REACH = (
     # runs with docker.
     "tools/quality/internal/tools/shellcheck.go",
     "tools/quality/internal/tools/sqruff.go",
+    # The BuildKit image of every builder an oci_archive action makes: its BUILDKIT_IMAGE line.
+    "bazel/oci/defs.bzl",
 )
+
+# The file and the line that give the oci_archive builder's image.
+OCI_DEFS = Path("bazel/oci/defs.bzl")
+BUILDKIT_IMAGE_LINE = re.compile(r'^BUILDKIT_IMAGE = "([^"]*)"\s*$')
 
 # Each key is (file, variable name or expression). Its value gives the image's
 # source and why this check does not need to read the image here.
@@ -1458,6 +1466,25 @@ def scan_workflow(path: Path, lines: list[str]) -> None:
                 scan_shell(path, script, key_line(step, "run"), lines)
 
 
+def scan_oci_defs(path: Path, lines: list[str]) -> None:
+    """Rules 4, 5 and 6 over bazel/oci/defs.bzl: the one BUILDKIT_IMAGE line, the image
+    build-oci-archive makes each builder from, is read as a buildx driver's image."""
+    found = [
+        (number, match[1])
+        for number, text in enumerate(lines, start=1)
+        if (match := BUILDKIT_IMAGE_LINE.fullmatch(text))
+    ]
+    if len(found) != 1:
+        problems.append(
+            f"{path}:1: this file gives the image of every builder an oci_archive action makes, "
+            f'and holds {len(found)} line(s) of the form BUILDKIT_IMAGE = "<ref>"; give it one, '
+            f"naming {REGISTRY}@<digest> of the moby/buildkit row of {CI_IMAGES}."
+        )
+        return
+    number, value = found[0]
+    note(path, number, value, "this buildx driver's image")
+
+
 for path in reach:
     text = read_text(path)
     if text is None:
@@ -1468,6 +1495,8 @@ for path in reach:
         scan_workflow(path, lines)
     elif path.name == "Dockerfile" or path.name.endswith(".Dockerfile"):
         scan_dockerfile(path, lines)
+    elif path == OCI_DEFS:
+        scan_oci_defs(path, lines)
     elif path.suffix in {".go", ".ts"}:
         scan_source(path, lines)
     elif path.suffix == ".sh":

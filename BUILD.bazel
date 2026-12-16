@@ -16,7 +16,7 @@ load("//bazel/sh:defs.bzl", "step_test")
 # the srcs of its target: rules_go compiles such a file only where its tag is set, by .bazelrc's
 # --config=<tag> for each tag a bazel test runs under and --config=race for race and !race;
 # .bazelrc names the tags a go vet target or the host go sets instead.
-# gazelle:build_tags basebuild,cipher_no_aws,cipher_no_gcp,cipher_no_memory,cipher_no_onepassword,e2e,farm,gcplive,memory,modellive,moto,multiprocess,natslive,odatrace,onepasswordlive,pulumilive,race,serverchange,smoke,taskprogressroll,twobuild
+# gazelle:build_tags basebuild,cipher_no_aws,cipher_no_gcp,cipher_no_memory,cipher_no_onepassword,docker,e2e,farm,gcplive,memory,modellive,moto,multiprocess,natslive,odatrace,onepasswordlive,pulumilive,race,serverchange,smoke,taskprogressroll,twobuild
 #
 # A testdata directory holds fixtures, Go sources among them: leaving its Go files out keeps the
 # directory in its test's data and makes no package of it.
@@ -658,6 +658,7 @@ filegroup(
         "//bazel/deb:all_files",
         "//bazel/go:all_files",
         "//bazel/go/testdata/wrapped:all_files",
+        "//bazel/oci:all_files",
         "//bazel/patches:all_files",
         "//bazel/postgres:all_files",
         "//bazel/seaweedfs:all_files",
@@ -1260,6 +1261,11 @@ filegroup(
         "//tools/moves/internal/tsbridge:all_files",
         "//tools/moves/internal/vcs:all_files",
         "//tools/moves/registry:all_files",
+        "//tools/oci/cmd/build-oci-archive:all_files",
+        "//tools/oci/cmd/oci-context:all_files",
+        "//tools/oci/internal/ocilayout:all_files",
+        "//tools/oci/internal/ocitest:all_files",
+        "//tools/oci/internal/process:all_files",
         "//tools/quality/cmd/quality:all_files",
         "//tools/quality/internal/busy:all_files",
         "//tools/quality/internal/census:all_files",
