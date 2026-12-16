@@ -37,7 +37,8 @@ type MeaningVectorGraph struct {
 // order the xids were taken in. A VACUUM must be able to see past both
 // (CleanMeaningVectorPartition). RepairsPending is whether a repair that
 // the transaction of one of those rows queued, or one queued before migration 20261215200438 with
-// no queued_xid, has not yet swept the owner's copies (swept_at).
+// no queued_xid, has not yet swept the owner's copies (swept_at). DirtySince is when the oldest of
+// those rows was written, zero where there is none.
 type MeaningVectorIndex struct {
 	Project        string
 	Table          string
@@ -49,6 +50,7 @@ type MeaningVectorIndex struct {
 	DirtyThrough   uint64
 	SnapshotXmax   uint64
 	RepairsPending bool
+	DirtySince     time.Time
 }
 
 // meaningVectorResidentSQL is true of the partition c and its graph x where a prewarm pass recorded
@@ -62,10 +64,11 @@ const meaningVectorResidentSQL = `exists (select from public.meaning_vectors_res
 
 // meaningVectorIndexesSQL lists, smallest first, each named partition of a project that exists
 // whose `<partition>_hnsw` index is valid, ready and live, with its files, whether a pass recorded
-// it, its project's dirty rows, the newest of their xids, and whether a repair that a dirty row's
-// transaction queued is still unswept. A repair queued before migration 20261215200438 has no
-// queued_xid, so no transaction names it: every dirty partition waits on it until it is swept. $1
-// null lists every project; a list names the projects to read.
+// it, its project's dirty rows, the newest of their xids, whether a repair that a dirty row's
+// transaction queued is still unswept, and when the oldest dirty row was written. A repair queued
+// before migration 20261215200438 has no queued_xid, so no transaction names it: every dirty
+// partition waits on it until it is swept. $1 null lists every project; a list names the projects
+// to read.
 const meaningVectorIndexesSQL = `select p.key, c.relname::text, x.relname::text,
        c.oid::bigint, pg_relation_filenode(c.oid)::bigint, x.oid::bigint, pg_relation_filenode(x.oid)::bigint,
        pg_relation_size(c.oid) + coalesce(pg_total_relation_size(c.reltoastrelid), 0) + pg_relation_size(x.oid),
@@ -73,7 +76,7 @@ const meaningVectorIndexesSQL = `select p.key, c.relname::text, x.relname::text,
        coalesce(d.ids, '{}'), coalesce(d.through, '0'), coalesce(d.ids is not null and exists (
          select from public.meaning_vectors_owner_repairs q
           where (q.queued_xid = any(d.xids) or q.queued_xid is null) and q.swept_at is null), false),
-       pg_snapshot_xmax(pg_current_snapshot())::text
+       pg_snapshot_xmax(pg_current_snapshot())::text, d.since
   from pg_inherits h
   join pg_class c on c.oid = h.inhrelid
   join pg_namespace n on n.oid = c.relnamespace and n.nspname = 'public'
@@ -81,7 +84,7 @@ const meaningVectorIndexesSQL = `select p.key, c.relname::text, x.relname::text,
   join pg_class x on x.relnamespace = c.relnamespace and x.relname = c.relname || '_hnsw'
   join pg_index i on i.indexrelid = x.oid and i.indrelid = c.oid
   left join lateral (select array_agg(d.id order by d.id) as ids, array_agg(d.xid) as xids,
-                            max(d.xid::text::numeric)::text as through
+                            max(d.xid::text::numeric)::text as through, min(d.marked_at) as since
                        from public.meaning_vectors_dirty d where d.project_key = p.key) d on true
  where h.inhparent = 'public.meaning_vectors'::regclass
    and ` + searchIndexReadable + `
@@ -103,10 +106,14 @@ func ReadMeaningVectorIndexes(ctx context.Context, q Queryer, projects []string)
 		var partition, partitionFile, graph, graphFile int64
 		var recorded bool
 		var through, xmax string
+		var since *time.Time
 		err := row.Scan(&index.Project, &index.Table, &index.Index, &partition, &partitionFile, &graph, &graphFile, &index.Bytes,
-			&recorded, &index.Dirty, &through, &index.RepairsPending, &xmax)
+			&recorded, &index.Dirty, &through, &index.RepairsPending, &xmax, &since)
 		if err != nil {
 			return index, err
+		}
+		if since != nil {
+			index.DirtySince = *since
 		}
 		index.Graph = MeaningVectorGraph{PartitionOID: uint32(partition), PartitionFilenode: uint32(partitionFile), OID: uint32(graph), Filenode: uint32(graphFile)}
 		index.Resident = recorded && len(index.Dirty) == 0

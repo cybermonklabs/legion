@@ -13,6 +13,11 @@ import (
 // MeaningVectorOwnerRepairBatch bounds each maintenance pass.
 const MeaningVectorOwnerRepairBatch = 100
 
+// meaningVectorOwnerRepairWindows is how many of an owner's windows one repair call copies at most
+// (meaning_vectors_repair_owner_batch): 100 inserts into INFRA's graph took 1.75 to 1.82 s on a
+// dedicated bed, under meaningVectorOwnerRepairStatementBound.
+const meaningVectorOwnerRepairWindows = 100
+
 // meaningVectorOwnerRepairStatementBound is the statement bound of each repair step
 // (meaningVectorOwnerRepairBounds).
 const meaningVectorOwnerRepairStatementBound = 5 * time.Second
@@ -133,13 +138,16 @@ func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, skipped []int6
 	if err != nil {
 		return false, 0, fmt.Errorf("claim meaning vector owner repair: %w", err)
 	}
-	// A call copies at most 100 of the owner's windows (migration 20261215200438); the row stays
-	// queued until the owner's partition holds them all (meaning_vectors_owner_copied), so a large
-	// owner's repair goes on in later transactions, each within the statement bound. The call also
-	// deletes every copy of the owner that no longer belongs where it stands, so the row is swept
-	// after its first call: a partition the owner left waits for that call alone (swept_at), not for
-	// the copies into the owner's new partition.
-	if _, err := tx.Exec(ctx, `select public.meaning_vectors_repair_owner($1, $2)`, kind, owner); err != nil {
+	// A call copies at most meaningVectorOwnerRepairWindows of the owner's windows
+	// (meaning_vectors_repair_owner_batch, migration 20261215200438); the row stays queued until the
+	// owner's partition holds them all (meaning_vectors_owner_copied), so a large owner's repair goes
+	// on in later transactions, each within the statement bound. The call also deletes every copy of
+	// the owner that no longer belongs where it stands, so the row is swept after its first call: a
+	// partition the owner left waits for that call alone (swept_at), not for the copies into the
+	// owner's new partition. A call that leaves windows to copy also moves the row behind the queue
+	// (seen_at), so the next claim takes the repairs queued after it before its next batch: one large
+	// owner does not take every pass's budget until it is done.
+	if _, err := tx.Exec(ctx, `select public.meaning_vectors_repair_owner_batch($1, $2, $3)`, kind, owner, meaningVectorOwnerRepairWindows); err != nil {
 		if isLockNotAvailable(err) {
 			return false, id, nil
 		}
@@ -149,7 +157,7 @@ func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, skipped []int6
 	if err := tx.QueryRow(ctx, `select public.meaning_vectors_owner_copied($1, $2)`, kind, owner).Scan(&finished); err != nil {
 		return skipFailedMeaningVectorRepair(ctx, id, kind, owner, overdue, err)
 	}
-	step := `update public.meaning_vectors_owner_repairs set swept_at = clock_timestamp() where id = $1 and swept_at is null`
+	step := `update public.meaning_vectors_owner_repairs set swept_at = coalesce(swept_at, clock_timestamp()), seen_at = clock_timestamp() where id = $1`
 	if finished {
 		step = `delete from public.meaning_vectors_owner_repairs where id = $1`
 	}

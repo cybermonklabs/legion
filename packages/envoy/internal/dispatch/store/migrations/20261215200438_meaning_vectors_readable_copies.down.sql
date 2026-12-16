@@ -93,5 +93,6 @@ begin
          (excluded.model, excluded.embedding, excluded.owner_id, excluded.author_kind);
 end;
 $$;
+drop function public.meaning_vectors_repair_owner_batch(text, text, integer);
 alter table public.meaning_vectors_owner_repairs drop column queued_xid, drop column swept_at;
 drop table public.meaning_vectors_dirty;

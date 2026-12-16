@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // TestAWriteThatHidesAnOwnerMarksItsPartitionDirty holds every write that hides an owner from the
@@ -241,7 +243,7 @@ func TestADirtyPartitionWaitsOnlyForTheRepairsOfItsOwnWrites(t *testing.T) {
 	}
 }
 
-// TestTheMigrationMarksEveryPartitionDirty holds migration 20261215200438 to marking every named
+// TestTheMigrationMarksEveryPartitionDirty holds migration 20261216122529 to marking every named
 // partition dirty: a database at 20261215174226 built LABL's graph, then a comment was soft-deleted
 // and its copy deleted, as the repair of the release before did, leaving a dead graph entry no
 // dirty row covers. After the migration LABL is dirty, and a clean VACUUMs the dead entry away. The
@@ -288,7 +290,7 @@ func TestTheMigrationMarksEveryPartitionDirty(t *testing.T) {
 			migrations := slices.Clone(shippedMigrations(t))
 			if control {
 				for i, migration := range migrations {
-					if migration.Version == 20261215200438 {
+					if migration.Version == 20261216122529 {
 						at := strings.Index(migration.SQL, marking)
 						if at < 0 {
 							t.Fatalf("migration %s holds no %q", migration.Name, marking)
@@ -318,6 +320,94 @@ func TestTheMigrationMarksEveryPartitionDirty(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestTheStaleCopyDeleteHoldsNoLockAWriterWaitsFor holds the migration that deletes the copies an
+// earlier write left unreadable, a statement over every row of meaning_vectors that takes minutes
+// at the store README's size, to a transaction holding no lock a read or write of the owner tables
+// waits for: applied to a database at the version before it, in a transaction left open, it holds
+// nothing on issues, artifacts, comments, messages, asks or artifact_deletions but ACCESS SHARE,
+// and nothing on any table past ROW EXCLUSIVE. The control applies 20261215200438, which creates
+// the hiding triggers, the same way: it holds SHARE ROW EXCLUSIVE on all six, which every write to
+// them waits for, so a delete run inside it held those writes for as long as it ran.
+func TestTheStaleCopyDeleteHoldsNoLockAWriterWaitsFor(t *testing.T) {
+	t.Parallel()
+	const marker = "-- The copies an earlier write left unreadable"
+	owners := []string{"artifact_deletions", "artifacts", "asks", "comments", "issues", "messages"}
+	migrations := shippedMigrations(t)
+	var deleting []int
+	for i, migration := range migrations {
+		if strings.Contains(migration.SQL, marker) {
+			deleting = append(deleting, i)
+		}
+	}
+	if len(deleting) != 1 || deleting[0] == 0 {
+		t.Fatalf("migrations %v hold %q; want one, after another", deleting, marker)
+	}
+	// locks applies migration to a database at the version before it, in a transaction left open,
+	// and answers the modes its backend then holds on each table of the public schema.
+	locks := func(t *testing.T, at int) map[string][]string {
+		t.Helper()
+		db := openMigratedTestStore(t, migrations[at-1].Version)
+		ctx := context.Background()
+		tx, err := db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if _, err := tx.Exec(ctx, migrations[at].SQL); err != nil {
+			t.Fatalf("apply %s: %v", migrations[at].Name, err)
+		}
+		rows, err := tx.Query(ctx, `select c.relname::text, l.mode from pg_locks l join pg_class c on c.oid = l.relation
+			where l.pid = pg_backend_pid() and l.locktype = 'relation' and c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p')
+			order by 1, 2`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held := map[string][]string{}
+		for rows.Next() {
+			var table, mode string
+			if err := rows.Scan(&table, &mode); err != nil {
+				t.Fatal(err)
+			}
+			held[table] = append(held[table], mode)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return held
+	}
+	t.Run("the stale copies' migration", func(t *testing.T) {
+		t.Parallel()
+		held := locks(t, deleting[0])
+		if len(held) == 0 {
+			t.Fatalf("%s held no lock on any table, so this reads nothing", migrations[deleting[0]].Name)
+		}
+		for table, modes := range held {
+			allowed := []string{"AccessShareLock", "RowShareLock", "RowExclusiveLock"}
+			if slices.Contains(owners, table) {
+				allowed = []string{"AccessShareLock"}
+			}
+			for _, mode := range modes {
+				if !slices.Contains(allowed, mode) {
+					t.Errorf("%s holds %s on %s while its delete runs", migrations[deleting[0]].Name, mode, table)
+				}
+			}
+		}
+	})
+	t.Run("control: 20261215200438", func(t *testing.T) {
+		t.Parallel()
+		at := slices.IndexFunc(migrations, func(migration pgmigrate.Migration) bool { return migration.Version == 20261215200438 })
+		if at <= 0 {
+			t.Fatal("no migration 20261215200438 after another")
+		}
+		held := locks(t, at)
+		for _, table := range owners {
+			if !slices.Contains(held[table], "ShareRowExclusiveLock") {
+				t.Errorf("control: 20261215200438 holds %v on %s, want SHARE ROW EXCLUSIVE", held[table], table)
+			}
+		}
+	})
 }
 
 // TestAMovedArtifactThatIsNoDocumentQueuesItsCommentsAndAsksRepairs holds the move of an artifact

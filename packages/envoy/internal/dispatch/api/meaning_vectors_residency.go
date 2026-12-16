@@ -77,6 +77,12 @@ const (
 	// for minutes: the owner repair waits for every transaction older than its move, and vacuum
 	// keeps every row version a snapshot may still read.
 	meaningVectorRowsBatch = 2000
+
+	// meaningVectorHeldWarnAfter is how long after its oldest dirty row a partition still held
+	// (store.MeaningVectorCleanHeld) is warned of, the owner repair's stall bound
+	// (store.warnStalledMeaningVectorRepair). Before it a held partition is the expected state of
+	// a pass that runs while transactions are in flight, logged at INFO, as a busy one is.
+	meaningVectorHeldWarnAfter = 10 * time.Minute
 )
 
 // Log lines of the prewarm, which an operator greps for.
@@ -89,6 +95,7 @@ const (
 	meaningVectorPrewarmStaleLine       = "dispatch: a prewarmed meaning vector partition changed or the server restarted while it was read; a later pass reads it again"
 	meaningVectorCleanBusyLine          = "dispatch: a dirty meaning vector partition was not vacuumed: another process is vacuuming it; a later pass tries again"
 	meaningVectorCleanHeldLine          = "dispatch: a dirty meaning vector partition is not clean yet: a transaction in flight when its dirty rows were read, or a snapshot that can still see the copies they cover, is open, so VACUUM's removable cutoff is not past them; a later pass tries again"
+	meaningVectorCleanHeldLongLine      = "dispatch: a dirty meaning vector partition is still not clean 10 minutes after its oldest dirty row: VACUUM's removable cutoff has not passed its dirty rows, so a long transaction or snapshot is likely open; its project's documents and comments are ranked without the graph until a pass cleans it"
 	meaningVectorCleanUnreadLine        = "dispatch: a dirty meaning vector partition's VACUUM report showed no removable cutoff for it, dead rows left on pages it could not lock, or the wraparound failsafe; a later pass tries again"
 )
 
@@ -193,10 +200,14 @@ func (r *MeaningVectorResidency) Prewarm(ctx context.Context, database *store.St
 					slog.Warn(meaningVectorPrewarmFailedLine, "partition", index.Table, "error", err)
 				case err != nil:
 				case clean.Outcome == store.MeaningVectorCleanBusy:
-					slog.Warn(meaningVectorCleanBusyLine, "partition", index.Table)
+					slog.Info(meaningVectorCleanBusyLine, "partition", index.Table)
 				case clean.Outcome == store.MeaningVectorCleanHeld:
-					slog.Warn(meaningVectorCleanHeldLine, "partition", index.Table, "removable_cutoff", clean.Cutoff,
-						"dirty_through", index.DirtyThrough, "snapshot_xmax", index.SnapshotXmax)
+					line, log := meaningVectorCleanHeldLine, slog.Info
+					if time.Since(index.DirtySince) > meaningVectorHeldWarnAfter {
+						line, log = meaningVectorCleanHeldLongLine, slog.Warn
+					}
+					log(line, "partition", index.Table, "removable_cutoff", clean.Cutoff,
+						"dirty_through", index.DirtyThrough, "snapshot_xmax", index.SnapshotXmax, "dirty_since", index.DirtySince)
 				default:
 					slog.Warn(meaningVectorCleanUnreadLine, "partition", index.Table)
 				}

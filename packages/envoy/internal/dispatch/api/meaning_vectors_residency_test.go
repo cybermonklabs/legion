@@ -330,3 +330,74 @@ func TestAPassWaitsOnAHeldHorizonOnceAndStillReachesTheColdPartitionAfterIt(t *t
 		t.Fatalf("control: once the other login's transaction ended the next pass holds %v warm, want %v", got, want)
 	}
 }
+
+// TestABusyOrBrieflyHeldPartitionIsLoggedAtInfoAndALongHeldOneWarned holds a pass's lines for a
+// dirty partition it leaves unclean to their levels. A partition another process is cleaning
+// (store.MeaningVectorCleanBusy), and one held (store.MeaningVectorCleanHeld) by another login's
+// transaction that took its xid before the pass read the dirty rows, while the oldest dirty row is
+// younger than meaningVectorHeldWarnAfter, are logged at INFO: both are what a pass meets while
+// transactions are in flight, about once a minute for each partition and process. Held with its
+// oldest dirty row 11 minutes old, the partition is warned of (meaningVectorCleanHeldLongLine). The
+// control: once that transaction ends, the next pass cleans the partition and holds it warm.
+func TestABusyOrBrieflyHeldPartitionIsLoggedAtInfoAndALongHeldOneWarned(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault).
+	w := newVectorArmWorld(t, "VLOG")
+	graphs(t, w.database)
+	ctx := context.Background()
+	seedExec(t, w.database, "mark VLOG dirty, waiting on no repair",
+		`delete from meaning_vectors_owner_repairs; delete from meaning_vectors_dirty; insert into meaning_vectors_dirty (project_key) values ('VLOG')`)
+	read, err := store.ReadMeaningVectorIndexes(ctx, w.database.Pool, []string{"VLOG"})
+	if err != nil || len(read) != 1 || len(read[0].Dirty) != 1 || read[0].RepairsPending {
+		t.Fatalf("VLOG's graph reads %+v (error %v); want one dirty row and no repair pending", read, err)
+	}
+	logs := captureLogs(t)
+	// pass runs one pass and answers the level of the line it logged that names line, or "".
+	pass := func(line string) string {
+		t.Helper()
+		from := len(logs.String())
+		w.residency.Prewarm(ctx, w.database, time.Minute)
+		for _, logged := range strings.Split(logs.String()[from:], "\n") {
+			if strings.Contains(logged, line) {
+				_, level, _ := strings.Cut(logged, "level=")
+				level, _, _ = strings.Cut(level, " ")
+				return level
+			}
+		}
+		return ""
+	}
+	other, err := w.database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Release()
+	// 8556 is store.meaningVectorCleanLock, the first key of the lock a process holds on a partition
+	// it cleans; were it another, the pass would clean VLOG here and log no busy line.
+	if _, err := other.Exec(ctx, `select pg_advisory_lock(8556, $1::oid::int)`, int64(read[0].Graph.PartitionOID)); err != nil {
+		t.Fatal(err)
+	}
+	if level := pass(meaningVectorCleanBusyLine); level != "INFO" {
+		t.Errorf("with VLOG's clean lock held elsewhere the pass logged the busy line at %q, want INFO", level)
+	}
+	if _, err := other.Exec(ctx, `select pg_advisory_unlock(8556, $1::oid::int)`, int64(read[0].Graph.PartitionOID)); err != nil {
+		t.Fatal(err)
+	}
+	inFlight := otherLoginSnapshot(t, w.database)
+	defer inFlight.Rollback(ctx)
+	if _, err := inFlight.Exec(ctx, `select pg_current_xact_id()`); err != nil {
+		t.Fatalf("take the other login's xid: %v", err)
+	}
+	if level := pass(meaningVectorCleanHeldLine); level != "INFO" {
+		t.Errorf("with VLOG held and its dirty row new the pass logged the held line at %q, want INFO", level)
+	}
+	seedExec(t, w.database, "write VLOG's dirty row 11 minutes ago", `update meaning_vectors_dirty set marked_at = marked_at - interval '11 minutes' where project_key = 'VLOG'`)
+	if level := pass(meaningVectorCleanHeldLongLine); level != "WARN" {
+		t.Errorf("with VLOG held and its dirty row 11 minutes old the pass logged the long-held line at %q, want WARN", level)
+	}
+	if err := inFlight.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	w.residency.Prewarm(ctx, w.database, time.Minute)
+	if warm := w.residency.Warm(); !slices.Equal(warm, []string{"VLOG"}) {
+		t.Fatalf("control: once the other login's transaction ended the next pass holds %v warm, want VLOG", warm)
+	}
+}

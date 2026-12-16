@@ -43,7 +43,7 @@ func TestMeaningVectorRepairDoesNotOverwriteNewWindow(t *testing.T) {
 				t.Fatal(err)
 			}
 			var definition string
-			if err := db.Pool.QueryRow(ctx, `select pg_get_functiondef('public.meaning_vectors_repair_owner(text,text)'::regprocedure)`).Scan(&definition); err != nil {
+			if err := db.Pool.QueryRow(ctx, `select pg_get_functiondef('public.meaning_vectors_repair_owner_batch(text,text,integer)'::regprocedure)`).Scan(&definition); err != nil {
 				t.Fatal(err)
 			}
 			const marker = "  select * into v_metadata from public.meaning_vectors_owner(p_kind, v_probe);"
