@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The person's message has one legacy UUID, dispatchUUID, which a client that predates attempt
@@ -1189,6 +1190,54 @@ func TestAnOrdinaryRestartTakesNoRowByItsWords(t *testing.T) {
 			handedOverOnce(t, rolledForward(r, clean, "", nil), upgradeSend(t, countX1Message, words, at.Add(-time.Second)))
 		})
 	}
+}
+
+// The journal records how far a start's first read of the transcript went before any frame of
+// that start is handed over. Here that record is written but its sync waits when a person's Send
+// arrives, text of the Send's words is then typed into the pane, and the bridge crashes. Claude
+// Code never read the Send, and the next start, whose journal holds the record, matches no row of
+// this run by its words: it hands the Send over once. A bridge that journals the handover before
+// the read's record writes the Send to Claude Code first, and a crash after that write leaves
+// the next start taking this run's rows for those of a run that kept no journal.
+func TestNoFrameIsHandedOverBeforeItsStartsReadIsRecorded(t *testing.T) {
+	const words = "Upgrade row case R: a Send behind the record of the read."
+	const typed = "2e3f4a5b-6c7d-4e8f-9a0b-1c2d3e4f5a6b"
+	files := &journalFiles{}
+	files.holdEverySync(t)
+	r := restartRig(t, files, nil, readAhead, nil, func(config string) {
+		writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), "")
+	}, "-p", "--resume", sessionID)
+	journalStarts(t, files)
+	issued := time.Now()
+	send := upgradeSend(t, countX1Message, words, issued)
+	uuid := send["uuid"].(string)
+	inbox := r.dialInbox()
+	inbox.writeLine(send)
+	heldSyncWith(t, files, "the sync of the read's record", func() bool {
+		return slices.ContainsFunc(r.journal(), func(record JournalRecord) bool { return record.Kind == JournalTranscriptRead })
+	})
+	if r.journalHolds(JournalHandover, uuid) != nil {
+		t.Fatalf("the journal holds the Send's handover before the read's record is durable: %v", journalKinds(r.journal()))
+	}
+	appendRows(r, mintedRow(t, typed, "", issued.Add(time.Second), textBlock(words)))
+	if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return r.writes(uuid) != 0 }) {
+		t.Fatalf("Claude Code read the Send before the read's record was durable:\n%s\nthe journal holds %v", r.recorded(), journalKinds(r.journal()))
+	}
+	journal, err := os.ReadFile(claudelaunch.JournalPath(filepath.Dir(r.record), sessionID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	transcript, err := os.ReadFile(rigTranscript(r))
+	if err != nil {
+		t.Fatal(err)
+	}
+	freeHeldSyncs(files)
+	r.end()
+	next := startRigWith(t, readAhead, nil, func(cfg *Config) {
+		cfg.journalFile = (&journalFiles{}).open
+		withJournal(t, journal, string(transcript))(envValue(cfg.Env, "CLAUDE_CONFIG_DIR"))
+	}, "-p", "--resume", sessionID)
+	handedOverOnce(t, next, send)
 }
 
 // A bridge that kept no journal left row R of S's words, and S's frame is still in Envoy's stream,

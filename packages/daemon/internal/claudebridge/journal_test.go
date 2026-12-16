@@ -1685,6 +1685,7 @@ type journalFiles struct {
 	held       chan journalHeld
 	parked     []journalHeld
 	hold       bool
+	holdReads  bool
 	failSync   error
 	failSyncOf string
 	failedOf   bool
@@ -1747,6 +1748,14 @@ func (fs *journalFiles) holdSyncs(t *testing.T) {
 	})
 }
 
+// holdEverySync is holdSyncs holding the sync of a batch of transcript_read records too.
+func (fs *journalFiles) holdEverySync(t *testing.T) {
+	fs.holdSyncs(t)
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	fs.holdReads = true
+}
+
 func (f *journalTestFile) WriteAt(p []byte, off int64) (int, error) {
 	f.owner.mu.Lock()
 	defer f.owner.mu.Unlock()
@@ -1769,7 +1778,7 @@ func (f *journalTestFile) Sync() error {
 	fs := f.owner
 	fs.mu.Lock()
 	var h journalHeld
-	if fs.hold && !f.readRecordAlone() {
+	if fs.hold && (fs.holdReads || !f.readRecordAlone()) {
 		h = journalHeld{release: make(chan struct{}), once: &sync.Once{}}
 		fs.parked = append(fs.parked, h)
 	}
