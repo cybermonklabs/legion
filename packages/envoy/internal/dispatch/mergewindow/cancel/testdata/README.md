@@ -16,7 +16,7 @@ The same reads answered the run listing with `status=in_progress` (`d516425e6866
 
 What the answers' headers held, which the fake writes back:
 
-- A listing of more than one page carries `Link: <https://api.github.com/repositories/{repository id}/actions/workflows/ci.yaml/runs?event=merge_group&per_page=10&exclude_pull_requests=true&page=2>; rel="next", <…&page=250>; rel="last"`: GitHub names the repository by its id, a path the cancel client's repository-scoped reads refuse, so the worker reads the next page's number and asks its own path for it.
+- A listing of more than one page carries `Link: <https://api.github.com/repositories/{repository id}/actions/workflows/ci.yaml/runs?event=merge_group&per_page=10&exclude_pull_requests=true&page=2>; rel="next", <…&page=250>; rel="last"`: GitHub names the repository by its id, a path the cancel client's repository-scoped reads refuse, so `CancelClient.ReadListPages` uses the shared paginator to check the link and ask the original path and filters for its next page number.
 - Every answer carries `X-RateLimit-Limit: 15000`, `X-RateLimit-Remaining`, `X-RateLimit-Used`, `X-RateLimit-Reset` and `X-RateLimit-Resource: core`.
 
 Both captured compares answered `status: behind` with `ahead_by: 0`: `main` was behind the group's head, which `main` did not contain.

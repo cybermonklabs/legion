@@ -386,18 +386,18 @@ ARG TAR_DEBIAN_SHA256=bf4a58f9465c635b2534ce5a1c28ac81c3e0fa41c214778abe8f83a779
 # pasted over.
 ARG UBUNTU_SNAPSHOT=20261213T000000Z
 # musl's release archive, read only for the COPYRIGHT that the notices stage ships for the musl
-# linked statically into tar and for jj's musl build. The version is the upstream part of Alpine's
-# musl-dev version in the tar stage. If Alpine serves another upstream version, the stage fails
-# and prints both versions. The SHA-256 of musl-<MUSL_VERSION>.tar.gz from
-# https://musl.libc.org/releases/ is taken only after its detached signature,
-# musl-<MUSL_VERSION>.tar.gz.asc, verifies against musl's release key
+# linked statically into tar and for jj's musl build. The version is the upstream part of the
+# musl-dev version in the tar-build image the tar stage starts from. If that image carries another
+# upstream version, the stage fails and prints both versions. The SHA-256 of
+# musl-<MUSL_VERSION>.tar.gz from https://musl.libc.org/releases/ is taken only after its
+# detached signature, musl-<MUSL_VERSION>.tar.gz.asc, verifies against musl's release key
 # 836489290BB6B70F99FFDA0556BCDB593020450F (uid "musl libc <musl@libc.org>", published at
 # https://musl.libc.org/musl.pub). A bump repeats that signature check and moves both lines in one
 # commit. The tar stage fetches the archive from musl.libc.org. When that fails, it fetches it from
 # Alpine's distfiles: first the edge folder, then the folder of the stage's own Alpine branch, the
 # first two fields of /etc/alpine-release. The edge folder drops a musl version once edge's musl
-# moves on, while the branch's own folder keeps the version the stage's apk installs. The stage
-# checks the archive against MUSL_SHA256 whichever host served it.
+# moves on, while the branch's own folder keeps the version the tar-build image installed. The
+# stage checks the archive against MUSL_SHA256 whichever host served it.
 ARG MUSL_VERSION=1.2.6
 ARG MUSL_SHA256=d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a
 # The CodeGraph CLI is pinned here, and the dev box follows it: the worker image is the source of its
@@ -1194,16 +1194,18 @@ RUN git init \
 # available", and no caller in this repository passes it), message catalogues (--disable-nls;
 # trixie-slim holds no tar catalogue either), and name lookups through an NSS module other than
 # files (the image's nsswitch.conf names files alone for passwd and group). ACLs and xattrs stay.
-# As root, the stage installs Alpine's toolchain. The packages carry no version pin, as the go-base
-# stage's git carries none (DL3018): Alpine's repository serves only its branch's current version,
-# the base image's digest is the pin, and the next RUN prints `apk info -v`, the versions this build
-# ran with. lzip and zstd are there so that the suite's compress tests of those two programs run,
-# and acl and attr (setfacl, setfattr) so that its ACL and user-xattr tests do. The same RUN makes
-# the user 1000, who runs the rest of the stage, since GNU tar's suite refuses root, as debian/rules
-# says, and /out, which that user owns. The next RUN writes to /out/licenses the licence texts of
-# the two libraries the binary links statically, each named with the version apk prints, for the
-# notices stage: libacl's COPYING.LGPL from Alpine's acl-doc, and musl's COPYRIGHT from musl's own
-# release of that version, since Alpine's musl ships none.
+# The stage starts from the tar-build image (.github/tar-build/tar-build.Dockerfile, a `built:` row
+# of .github/ci-images.yaml), which holds Alpine's toolchain, so this stage installs no package.
+# The packages carry no version pin, as the go-base stage's git carries none (DL3018): Alpine's
+# repository serves only its branch's current version, the tar-build image's digest is the pin,
+# and the second RUN prints `apk info -v`, the versions this build ran with. lzip and zstd are
+# there so that the suite's compress tests of those two programs run, and acl and attr (setfacl,
+# setfattr) so that its ACL and user-xattr tests do. As root, the first RUN makes the user 1000,
+# who runs the rest of the stage, since GNU tar's suite refuses root, as debian/rules says, and
+# /out, which that user owns. The second RUN writes to /out/licenses the licence texts of the two
+# libraries the binary links statically, each named with the version apk prints, for the notices
+# stage: libacl's COPYING.LGPL from Alpine's acl-doc, and musl's COPYRIGHT from musl's own release
+# of that version, since Alpine's musl ships none.
 # Every curl attempt gives up after 15 seconds on a host that accepts no connection or finishes no
 # TLS handshake, and after 60 on one that stalls. As every curl fetch of this file does, each makes
 # one more attempt (--retry 1 --retry-all-errors), a second after the first, or after the wait a
@@ -1244,15 +1246,10 @@ RUN git init \
 # worker-image.yaml's cache uses mode=min, which exports only the final image's layers, so any
 # CI step that needs this stage's /out and reruns (the tar-control RUN, the runtime stage's tar
 # gate or its COPY of /out/tar) rebuilds this whole stage, its test suite included.
-# ghcr.io/cybermonklabs/legion/ci, the copy of alpine:3.24.4 (.github/ci-images.yaml)
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS tar
-# hadolint ignore=DL3018
-RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
-    sh /tmp/retry-fetch.sh apk add --no-cache \
-      acl acl-dev acl-doc acl-static attr autoconf automake binutils bison build-base \
-      ca-certificates coreutils curl diffutils file findutils fortify-headers gettext-dev linux-headers \
-      lzip patch xz zstd \
-    && adduser -D -u 1000 builder \
+# ghcr.io/cybermonklabs/legion/ci, the tar-build image (.github/tar-build/tar-build.Dockerfile,
+# built on alpine:3.24.4 with this stage's Alpine packages; .github/ci-images.yaml)
+FROM ghcr.io/cybermonklabs/legion/ci@sha256:4766722817b3ff0481853feed2bfd20d4275cfd114313013105d6e54b26d7700 AS tar
+RUN adduser -D -u 1000 builder \
     && install -d -m 0755 -o 1000 -g 1000 /out /out/licenses /src
 ARG MUSL_VERSION
 ARG MUSL_SHA256
@@ -1540,8 +1537,8 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576
 # replacement. trixie's package is tmux 3.5a-3 (read 2026-11-18); the toolchain step prints its
 # version.
 # gcc and libc6-dev: the C compiler and the libc headers and startup files Go's cgo builds with. Go
-# refuses -race without cgo, so these are what lets a role run the race detector — the
-# `go test -race …` of CI's envoy-go-race lane — as `CGO_ENABLED=1 go test -race …`, with no CC or
+# refuses -race without cgo, so these are what lets a role run the race detector — what CI runs for
+# the Go test targets marked `race = "on"` — as `CGO_ENABLED=1 go test -race …`, with no CC or
 # linker override; gcc joins go in the toolchain row. libc6-dev is named rather than left to gcc
 # because it is only a Recommends of gcc-14, and Recommends stay out here as everywhere. cgo stays off
 # by default all the same (the final stage's `ENV CGO_ENABLED=0` and the toolchain stage's go.env line

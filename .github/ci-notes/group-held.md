@@ -12,17 +12,7 @@ replaced by a newer group of the same pull request, or removed (a failing check,
 person's dequeue). A run of a group replaced or removed tests a tree that will not land. What its
 tests finish is still worth keeping: every leg writes each result it computes to the remote cache
 (R6), and the group the queue builds next, which holds most of the same pull requests, reads them.
-
-A merged group's run is never stopped, the approved rule of the cancel act this replaced: it tested
-the tree that landed, and its ci-ok is what the queue merged it on. With main's `HEADGREEN` grouping
-a later group's pass merges every group ahead of it, so a group can merge, and lose its branch,
-while its own run still runs. After two reads find the branch gone, one REST compare of the run's
-head with the base's tip (GitHub's compare, with the job's token under `contents: read`) counts
-the group merged when it answers `identical` or `ahead`: the base is the head, or holds it. A
-merged group's legs then run to their end and its ci-ok judges. The base is the queue branch's
-`<base>`, and `main` for the train.
-
-So such a run starts no new test work and keeps what it is doing:
+So a run of a group replaced or removed starts no new test work and keeps what it is doing:
 
 - `targets` checks first, and a group the queue no longer holds gets no selection, so no leg of it
   starts. `pr-title` checks before its text check and `private-names` before its scan.
@@ -36,6 +26,19 @@ So such a run starts no new test work and keeps what it is doing:
   finishing one keeps nothing; the check before the test stops every leg that has not started it.
 - ci-ok withholds the verdict ([below](#the-withheld-verdict)).
 
+A merged group's run is never stopped, the approved rule of the cancel act this replaced: it tested
+the tree that landed. With main's `HEADGREEN` grouping a later group's pass merges every group ahead
+of it, so a group can merge, and lose its branch, while its own run still runs; the queue merged
+it on that later group's verdict, and its own run's verdict lands on a commit already on main.
+After two reads find the branch gone, the check reads the base's history from git: a clone of the
+base's commits alone (`--filter=tree:0`, no trees and no files) into a private directory, whose
+remote it then removes, so that no later read fetches an object the clone lacks. The clone holds
+every commit the base reaches, so a head it lacks is not on the base, and a head it holds is
+merged when `git merge-base --is-ancestor` finds it an ancestor of the base's tip, or the tip. A
+merged group's legs then run to their end and its ci-ok judges. The base is the queue branch's
+`<base>`, and `main` for the train. Each read is git's, of the public repository, with no token;
+on 2026-12-16 the clone of main's 7,155 commits took 3.2 s and 7.8 MB.
+
 A stopped job ends at the step that found the group gone, with an `::error::` naming the branch's
 two reads: its later steps skip, and its `always()` and post steps run. The merge bot's dispatch
 and a named replacement dispatch on a `gh-readonly-queue/` branch, and the train (a dispatch of a
@@ -43,14 +46,15 @@ and a named replacement dispatch on a `gh-readonly-queue/` branch, and the train
 
 The check reads the branch twice, 10 seconds apart, and finds the group gone only when both reads
 were made, both list the remote's `HEAD`, and both show the branch absent or at another commit,
-and the compare was made and shows the base does not hold the head. A branch the queue deletes and
-makes again within seconds is not read as gone.
+and the read of the base's history was made and shows the base does not hold the head. A branch
+the queue deletes and makes again within seconds is not read as gone.
 
 This changes an approved rule of the cancel act it replaced: there, a read GitHub still refused
 ended the job red, UNKNOWN. Now only ci-ok does that ([below](#the-withheld-verdict)). A test job
-whose read or compare saw nothing warns, naming it, and goes on: failing a group the queue still
-holds would fail its check and take it out of the queue, while a job that goes on costs runner
-minutes alone, and ci-ok still posts no verdict it cannot show the queue holds.
+whose read of the branch or of the base's history saw nothing warns, naming it, and goes on:
+failing a group the queue still holds would fail its check and take it out of the queue, while a
+job that goes on costs runner minutes alone, and ci-ok still posts no verdict it cannot show the
+queue holds.
 
 An accepted exception: a group whose branch the queue never deletes runs to its end, though a newer
 group of the same pull request replaced it, because the check reads the branch and no other group.
@@ -94,9 +98,9 @@ ci-ok needs every other job, so when it starts every leg has ended. Right before
 `always()`, it runs `group-held.sh --withhold`. For a group the queue no longer holds, the step
 force-cancels the run: ci-ok's check run concludes `cancelled`, with no verdict, and the run
 concludes `cancelled`, as a let-go group's run did before. It holds `actions: write` for that call.
-A verdict needs a read that shows the branch at the run's head, or a compare that shows the base
-holds it (the group merged): a read or a compare that saw nothing is made again, up to four times
-10 seconds apart, and if none sees, ci-ok fails UNKNOWN and posts no pass.
+A verdict needs a read that shows the branch at the run's head, or a read of the base's history
+that shows the base holds it (the group merged): a read that saw nothing is made again, up to four
+times 10 seconds apart, and if none sees, ci-ok fails UNKNOWN and posts no pass.
 
 A job that starts always gets a check run, and a job's own exit can only end it `success` or
 `failure`; a skipped required check counts as passing, so a skipped ci-ok is no withheld verdict. A

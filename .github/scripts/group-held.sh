@@ -19,21 +19,23 @@
 #
 # A group that merged is held too: its run tested the tree that landed, and its ci-ok is what the
 # queue merged it on (with HEADGREEN grouping, a later group's pass merges every group ahead of it,
-# so a group can merge while its own run still runs). After a confirmed change, one compare of this
-# run's head with the base branch's tip (GitHub's REST compare, through curl with GH_TOKEN, which
-# needs contents: read) counts the group merged when it answers identical or ahead: the base is the
-# head, or holds it. The base is the queue branch's <base>, and main for the train. A compare that
-# fails, or answers no status, saw nothing.
+# so a group can merge while its own run still runs). After a confirmed change, it reads the base
+# branch's history from git: a clone of the base's commits alone (--filter=tree:0, no trees and no
+# files) into a private directory, whose remote it then removes, so that no later read fetches an
+# object the clone lacks. The clone holds every commit the base reaches, so a head it lacks is not
+# on the base; a head it holds is merged when `git merge-base --is-ancestor` finds it an ancestor of
+# the base's tip, or the tip. The base is the queue branch's <base>, and main for the train. A clone
+# that fails, or an answer git cannot give, saw nothing.
 #
 # Without an argument (the step of targets, of pr-title, of private-names and of each test leg),
 # gone prints an ::error:: and exits 1, which ends the job at that step: its later steps skip, and
-# its always() and post steps (the remote cache drain among them) run. A read or a compare that saw
-# nothing lets the job go on, with a ::warning:: naming it: stopping a group the queue still holds
-# would fail its check and take it out of the queue.
+# its always() and post steps (the remote cache drain among them) run. A read that saw nothing,
+# of the branch or of the base's history, lets the job go on, with a ::warning:: naming it:
+# stopping a group the queue still holds would fail its check and take it out of the queue.
 #
 # With --withhold (ci-ok's step, right before it judges), a verdict needs a read that shows the
-# branch at this run's head, or a compare that shows the base holds it: a read or a compare that saw
-# nothing is made again, up to GROUP_HELD_VERDICT_READS times (4 when unset)
+# branch at this run's head, or the base's history holding it: a read that saw nothing is made
+# again, up to GROUP_HELD_VERDICT_READS times (4 when unset)
 # GROUP_HELD_PAUSE_SECONDS apart, and one that never sees exits 1 UNKNOWN, so ci-ok fails and posts
 # no pass. Gone force-cancels this run (GITHUB_RUN_ID, with GH_TOKEN, which
 # needs actions: write) and waits, up to GROUP_HELD_WAIT_SECONDS (300 when unset), for GitHub to
@@ -43,8 +45,9 @@
 # still posts no pass. The judge step after it reads no branch, so a group the queue lets go in the
 # seconds between the two steps still gets its verdict, on a head no group of the queue holds.
 #
-# Inputs: GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_SHA, GITHUB_SERVER_URL, GITHUB_API_URL and
-# GITHUB_REPOSITORY, as the runner sets them, GH_TOKEN, and GITHUB_RUN_ID for --withhold.
+# Inputs: GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_SHA, GITHUB_SERVER_URL and GITHUB_REPOSITORY, as
+# the runner sets them, and GITHUB_RUN_ID and GH_TOKEN for --withhold. Every read is git's, of the
+# public repository, with no token.
 # Its harness is //.github/scripts:group_held_test.
 #
 # Usage: .github/scripts/group-held.sh [--withhold]
@@ -112,26 +115,31 @@ read_branch() {
 # shown <read>: a read's answer as words.
 shown() { if [ "$1" = absent ]; then echo "absent"; else echo "at $1"; fi; }
 
-# contains: one compare of this run's head with the base's tip. Prints yes (identical or ahead: the
-# base is the head, or holds it) or no (behind or diverged); returns 1, with a ::warning::, for a
-# compare that failed or answered no status.
+# contains: whether the base's history holds this run's head, read from git (see the header).
+# Prints yes or no; returns 1, with a ::warning::, for a clone that failed or an answer git could
+# not give.
 contains() {
-  local out status=0 answer
-  local -a auth=()
-  [ -z "${GH_TOKEN:-}" ] || auth=(-H "Authorization: Bearer $GH_TOKEN")
-  out=$(curl -fsS --max-time 30 "${auth[@]}" -H "Accept: application/vnd.github+json" \
-    "${GITHUB_API_URL:-https://api.github.com}/repos/$GITHUB_REPOSITORY/compare/$head...$base?per_page=1" 2>&1) ||
-    status=$?
+  local dir out status=0
+  dir=$(mktemp -d)
+  out=$(cd / && timeout 120 git clone -q --bare --filter=tree:0 --single-branch --branch "$base" --no-tags \
+    "$remote" "$dir/history.git" 2>&1 && git -C "$dir/history.git" remote remove origin 2>&1) || status=$?
   if [ "$status" != 0 ]; then
-    echo "::warning::group-held: the compare of $head with $base failed (exit $status): $(tail -n 1 <<<"$out")" >&2
+    rm -rf "$dir"
+    echo "::warning::group-held: the read of $base's history from $remote failed (exit $status): $(tail -n 1 <<<"$out")" >&2
     return 1
   fi
-  answer=$(jq -r '.status // empty' <<<"$out" 2>/dev/null) || answer=
-  case $answer in
-    identical | ahead) echo yes ;;
-    behind | diverged) echo no ;;
+  if ! git -C "$dir/history.git" cat-file -e "$head" 2>/dev/null; then
+    rm -rf "$dir"
+    echo no
+    return 0
+  fi
+  git -C "$dir/history.git" merge-base --is-ancestor "$head" "refs/heads/$base" || status=$?
+  rm -rf "$dir"
+  case $status in
+    0) echo yes ;;
+    1) echo no ;;
     *)
-      echo "::warning::group-held: UNKNOWN: the compare of $head with $base answered no status, so it saw nothing" >&2
+      echo "::warning::group-held: UNKNOWN: git merge-base --is-ancestor of $head and $base exited $status, so it saw nothing" >&2
       return 1
       ;;
   esac
@@ -168,9 +176,9 @@ fi
 [ "$second" != "$head" ] || held "$branch is at this run's head $head again at the second read"
 
 if [ "$withhold" = true ]; then
-  merged=$(observed "the compare of $head with $base" contains)
+  merged=$(observed "the read of $base's history" contains)
 else
-  merged=$(contains) || held "the compare of $head with $base saw nothing"
+  merged=$(contains) || held "the read of $base's history saw nothing"
 fi
 [ "$merged" != yes ] || held "$branch is gone and $base holds this run's head $head: the group merged"
 

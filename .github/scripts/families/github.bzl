@@ -1,5 +1,5 @@
-"""GitHub reads and posts: gh-read.sh, the pull request payloads, the merge queue's conflict and
-cancel decisions, the check-run posts and the harness pool's quality report.
+"""GitHub reads and posts: gh-read.sh, the pull request payloads, the merge queue's cancel
+decisions, the check-run posts and the harness pool's quality report.
 
 Each is a target of //.github/scripts: its BUILD.bazel calls github_targets()."""
 
@@ -103,23 +103,6 @@ def github_targets():
             "gh-read.sh",
             "merge-group-entries.sh",
             "test-lib.sh",
-        ],
-    )
-
-    # Job test-arm64: the priority pull request conflict check (a fixture git origin; a stand-in
-    # gh). On a merge group the check runs merge-group-entries.sh for the group's pull requests,
-    # which runs edited-migrations-base.sh, which fetches through fetch-depth-if-shallow.sh.
-    harness_test(
-        name = "priority_conflicts_test",
-        src = "priority-conflicts.test.sh",
-        data = [
-            "edited-migrations-base.sh",
-            "fetch-depth-if-shallow.sh",
-            "gh-read.sh",
-            "merge-group-entries.sh",
-            "priority-conflicts.sh",
-            "test-lib.sh",
-            "testdata/gh-read/graphql-not-found-remaining-zero.stderr",
         ],
     )
 
