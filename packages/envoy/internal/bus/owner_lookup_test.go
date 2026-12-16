@@ -1,6 +1,8 @@
 package bus
 
 import (
+	"fmt"
+	"strings"
 	"sync"
 	"testing"
 
@@ -8,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	shared "github.com/sjawhar/envoy/testwait"
 )
 
 // The lookup of the client that owns a connection (clientOwning) waits for no client's own lock
@@ -74,14 +77,82 @@ func TestTheOwnerOfAReplacedConnectionIsTheClientThatDialledIt(t *testing.T) {
 		t.Fatalf("control: clientOwning of the client's first connection = %p, want the client %p", owner, client)
 	}
 	first.Close()
-	replacement := testwait.Until(t, "the client to dial a connection in place of the one the row closed", func() (*nats.Conn, bool) {
-		conn := client.Connection()
-		return conn, conn != first && conn != nil && conn.IsConnected()
-	})
+	replacement := awaitConnectionAfter(t, "the client to dial a connection in place of the one the row closed",
+		first, connectedReplacement, client.Connection)
 	if owner := clientOwning(replacement); owner != client {
 		t.Errorf("clientOwning of the connection the client dialled in place of a closed one = %p, want the client %p", owner, client)
 	}
 	if owner := clientOwning(first); owner != nil {
 		t.Errorf("clientOwning of the connection the client replaced = %p, want no client", owner)
+	}
+}
+
+// connReading is what a wait for the connection a client holds reads: the connection itself, which
+// the wait returns, and the facts the wait turns on, read as the reading is taken. Each wait here
+// reads this rather than the *nats.Conn alone, because a reading that is the connection is printed
+// field by field when the wait gives up (testwait.Describe prints a pointer to a struct at the top
+// of a reading as & and the struct), and nats.go writes those fields from its own goroutines: that
+// print read the connection's status-listener map while (*nats.Conn).RemoveStatusListener wrote it,
+// which the race detector reported and which failed two tests of this package in
+// cybermonklabs/legion run 49690496515 (job 153075802873). Below the top of a reading the
+// connection is printed as its address, which nothing writes.
+type connReading struct {
+	Conn      *nats.Conn
+	Connected bool
+}
+
+// connectedReplacement and anyReplacement are the two shapes of replacement a wait below waits
+// for: one the client has connected, and one it merely holds.
+const (
+	connectedReplacement = true
+	anyReplacement       = false
+)
+
+// awaitConnectionAfter waits for read to report a connection other than replaced, connected too
+// where connected is connectedReplacement, and returns it. what names the wait, as every testwait
+// wait names what it waited for.
+func awaitConnectionAfter(t *testing.T, what string, replaced *nats.Conn, connected bool, read func() *nats.Conn) *nats.Conn {
+	t.Helper()
+	return testwait.Until(t, what, func() (connReading, bool) {
+		conn := read()
+		reading := connReading{Conn: conn, Connected: conn != nil && conn.IsConnected()}
+		return reading, conn != nil && conn != replaced && (!connected || reading.Connected)
+	}).Conn
+}
+
+// A give-up of a wait for a replacement connection prints the connection as an address and reads
+// no field of it, while nats.go adds and removes status listeners on that connection from
+// goroutines of its own: the describer's walk of such a connection's own fields is the data race
+// above. The row describes the reading of a live client's connection while another goroutine
+// registers and removes status listeners on it, as bus's own connection watch does (lifeOf), and
+// requires the text to name the connection by address alone.
+func TestAConnectionReadingPrintsItsConnectionAsAnAddress(t *testing.T) {
+	t.Parallel()
+	client := sharedServerClient(t)
+	conn := client.Connection()
+	listeners := make(chan struct{})
+	var churn sync.WaitGroup
+	churn.Add(1)
+	go func() {
+		defer churn.Done()
+		for {
+			select {
+			case <-listeners:
+				return
+			default:
+			}
+			conn.RemoveStatusListener(conn.StatusChanged(nats.RECONNECTING, nats.DISCONNECTED))
+		}
+	}()
+	t.Cleanup(func() {
+		close(listeners)
+		churn.Wait()
+	})
+	address := fmt.Sprintf("%p", conn)
+	for range 200 {
+		text := shared.Describe(connReading{Conn: conn, Connected: conn.IsConnected()})
+		if want := "{Conn:" + address + " Connected:"; !strings.HasPrefix(text, want) {
+			t.Fatalf("the reading of a client's connection prints as %q; want it to begin %q, the connection by its address", text, want)
+		}
 	}
 }

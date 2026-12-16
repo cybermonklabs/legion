@@ -158,10 +158,8 @@ func TestWithReconnectWaitSetsEachConnectionsReconnectWait(t *testing.T) {
 				t.Fatalf("the client's first connection waits %s between reconnect attempts, want %s", got, row.want)
 			}
 			first.Close()
-			replacement := testwait.Until(t, "the client to dial a connection in place of the one the row closed", func() (*nats.Conn, bool) {
-				conn := client.Connection()
-				return conn, conn != first && conn != nil && conn.IsConnected()
-			})
+			replacement := awaitConnectionAfter(t, "the client to dial a connection in place of the one the row closed",
+				first, connectedReplacement, client.Connection)
 			if got := replacement.Opts.ReconnectWait; got != row.want {
 				t.Fatalf("the client's replacement connection waits %s between reconnect attempts, want %s", got, row.want)
 			}

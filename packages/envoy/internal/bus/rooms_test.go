@@ -269,10 +269,9 @@ func TestARoomSubscriptionIsBoundAgainOnAReplacedConnection(t *testing.T) {
 	require.NoError(t, stopped.Close())
 	checkBound()
 	close(replace)
-	next := testwait.Until(t, "a replacement room connection", func() (*nats.Conn, bool) {
+	next := awaitConnectionAfter(t, "a replacement room connection", old, anyReplacement, func() *nats.Conn {
 		checkBound()
-		conn := client.Connection()
-		return conn, conn != nil && conn != old
+		return client.Connection()
 	})
 	require.NoError(t, next.Flush())
 	after := published.Load()

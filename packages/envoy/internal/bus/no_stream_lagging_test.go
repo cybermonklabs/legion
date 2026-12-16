@@ -3,7 +3,9 @@ package bus
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -194,11 +196,29 @@ func TestAPutNoStreamTookOnAThreeMemberClusterIsSentAgainOnceItsStreamIsRecreate
 	if err := adminJS.DeleteStream(stream); err != nil {
 		t.Fatalf("setup failed: delete initial bucket stream %s: %v", stream, err)
 	}
+	// The lookups of that wait go through a JetStream context that bounds each of its requests
+	// (Cluster.JetStream, ten seconds a send), not through adminJS, whose requests wait as long as
+	// the rest of the test binary's deadline (testnats.MaxWait). One lookup the cluster never
+	// answered held this wait inside a single read for 28 m 19 s, past Eventually's own minute, and
+	// took the rest of the binary's 30 minutes with it, so 60 later tests of the package failed
+	// with no wait of their own left (cybermonklabs/legion run 49690496515, job 153075802873).
+	// Eventually's give-up carries no reading, so the last one is logged where the test failed.
+	goneReads := c.JetStream(t)
+	lastGone := "nothing was read"
+	defer func() {
+		if t.Failed() {
+			t.Logf("stream_read_trace delete_wait last_read=%s", lastGone)
+		}
+	}()
 	testwait.Eventually(t, "all cluster members to drop interest and report stream gone after deletion", func() bool {
-		if len(c.WithoutInterest("$KV."+bucket+".a")) != len(c.Servers) {
+		without := c.WithoutInterest("$KV." + bucket + ".a")
+		if len(without) != len(c.Servers) {
+			lastGone = fmt.Sprintf("%d of %d members still routed the bucket's subjects; %s had dropped it",
+				len(c.Servers)-len(without), len(c.Servers), strings.Join(without, ", "))
 			return false
 		}
-		_, err := adminJS.StreamInfo(stream)
+		_, err := goneReads.StreamInfo(stream)
+		lastGone = fmt.Sprintf("every member had dropped the bucket's subjects, and the cluster answered the stream's lookup %v", err)
 		return errors.Is(err, nats.ErrStreamNotFound)
 	})
 

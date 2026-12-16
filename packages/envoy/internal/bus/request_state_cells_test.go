@@ -237,10 +237,8 @@ func (c *stateCell) ownStop(t *testing.T) {
 func (c *stateCell) closeAnswerInTheRequestsOwnRun(t *testing.T) {
 	old := c.rig.at
 	c.rig.client.Sever()
-	replacement := testwait.Until(t, "the client to install the connection that replaced the one it severed", func() (*nats.Conn, bool) {
-		conn := c.rig.client.ConnectedConn()
-		return conn, conn != nil && conn != old.conn
-	})
+	replacement := awaitConnectionAfter(t, "the client to install the connection that replaced the one it severed",
+		old.conn, anyReplacement, c.rig.client.ConnectedConn)
 	reconnects := replacement.Stats().Reconnects
 	got := testwait.Receive(t, "the answer of the request on a handle of the replaced connection", c.ask(c.own, old))
 	if callsAKeyValue(c.form) {
