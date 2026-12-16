@@ -497,11 +497,14 @@
 //     then nothing is attested, and nothing more refused, where the step reads no input and does
 //     not implement, or where r is a late review; else ATTESTATION_WAITING (T's step waits),
 //     ATTESTATION_INPUT_RUNNING (an input has not passed at a recorded head),
-//     ATTESTATION_STALE_READ (r.Read is of another task, place, entry, attempt, head or inputs) and
+//     ATTESTATION_STALE_READ (r.Read is of another task, place, entry, attempt, head or inputs),
 //     ATTESTATION_OLD_HEAD (r.Commit is not an input's head, is not T's join holding it, and no read
-//     proves it). Else the evidence is one attestation of each input at r's entry and T's join
-//     attempt, from the input's passed head to r.Commit: fail where failed names it, read where
-//     r.Role is the reviewer and does not fail, else pass.
+//     proves it) and FAILED_INPUTS_ON_MAIN (every input the failure of a task that implements
+//     nothing fails, once its evidence is kept, is on main by its own pull request: PullState
+//     merged, whoever merged it, so no return can take that work back and the failure is main's).
+//     Else the evidence is one attestation of each input at r's entry and T's join attempt, from
+//     the input's passed head to r.Commit: fail where failed names it, read where r.Role is the
+//     reviewer and does not fail, else pass.
 //  15. reported ends with a handoff record its writer is r.Role: no r.Body, refuse 400
 //     HANDOFF_REPORT_REQUIRED; otherwise r.Body, refuse 400 HANDOFF_REPORT_UNEXPECTED. Unspent.
 //  16. r ends the retro (current at retro) with no Rating while MustRate: refuse 400
@@ -573,13 +576,17 @@
 // decision of 2026-12-16).
 // To return the inputs: T waits for attestation, and for each input its evidence of the step's
 // entry failed, the tasks that need that input are told its failed head (tell, marked in Told under
-// "attestation-input-told" so it is told once), and an input that stands passed is moved to its last
-// implementing place, running, its Pass raised, and that place entered moved back, with no
-// phase-finished notice and its owe_task carrying why it
-// failed. A failure that failed no input, or every one of whose failed inputs is done, returns the
-// inputs not at all and waits for nothing: no return takes an input's work back, so it goes back as
-// any failed step does (To return), which enters the place ReturnTo names or runs T's own step
-// again, since no step of a task that attests its inputs implements (Main's rulings of 2026-12-16).
+// "attestation-input-told" so it is told once), and an input whose steps passed (passed,
+// verifying or done) and whose own pull request did not merge is moved to its last implementing
+// place, running, its Pass raised, and that place entered moved back, with no phase-finished
+// notice and its owe_task carrying why it failed: a failed attestation is revoked on the
+// implementation task it attested (the owner's rule, INFRA-3570), and a done input is done again
+// only once its attestation is complete again. An input on main by its own pull request stays
+// where it is; a failure every one of whose failed inputs is such an input is refused before it is
+// taken (14c). A failure that failed no input
+// returns the inputs not at all and waits for nothing: it goes back as any failed step does (To
+// return), which enters the place ReturnTo names or runs T's own step again, since no step of a
+// task that attests its inputs implements (Main's ruling of 2026-12-16).
 // A move on and a return each end the run of the step T left; so do a pass the
 // merge's gate holds and a return of the inputs, where T did not already wait for attestation (the
 // engine's waitAttestation). end_step names the run (Task, Place, Role, row's Claim, entry's Entry,

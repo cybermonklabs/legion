@@ -2355,7 +2355,7 @@ theorem Ok.markAgentWait {q : Stepping} {from_ : Nat} {id : String} {why : Faile
 theorem Ok.returnInputStep {p : Stepping} {t : Task} {row : Row} {carried : Handoff} {id : String}
     (h : Ok s e A p) (hrep : C5Frames.DistinctTasks s → (e.kind = EventReport ∧ Taken s e.report) ∧ s.attests = true) :
     Ok s e A (returnInputStep p t row carried id) := by
-  by_cases hc : ((p.s.tasks.getD (taskIndex p.s.tasks id).1 default).state != TaskPassed ||
+  by_cases hc : ((!revocable (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)) ||
       lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default) == 0) = true
   · rw [returnInputStep_skipped p t row carried id hc]
     exact h
@@ -2396,15 +2396,12 @@ theorem Ok.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Ok s e A
     simp only [failedFor] at hf
     simp only [hf, ↓reduceIte]
     exact h
-  by_cases hd : allDone st.s.tasks (failedFor st ti) = true
-  · rw [returnAttested_of_allDone c hd]
-    exact h
   have hg' := Bool.of_not_eq_true hg
   simp only [Bool.or_eq_false_iff, Bool.not_eq_false', beq_eq_false_iff_ne, ne_eq, List.length_eq_zero_iff] at hg'
   obtain ⟨⟨ha, himp⟩, hins⟩ := hg'
   have hf' : failedFor st ti ≠ [] := by
     intro hn; rw [hn] at hf; exact hf rfl
-  rw [returnAttested_input_trace st ti c ha himp hins hf' (Bool.of_not_eq_true hd)]
+  rw [returnAttested_input_trace st ti c ha himp hins hf']
   rw [returnInputTrace_loop]
   refine forIn_inv (Ok s e A) ?_ fun _ _ p hp =>
     Ok.returnInputStep hp fun hd => ⟨⟨(hin hd).1, (hin hd).2.1⟩, (hin hd).2.2 ▸ ha⟩
@@ -2426,9 +2423,7 @@ theorem returnAttested_false {st : Stepping} {ti : Nat} {c : Handoff}
   · intro _; rfl
   · split
     · intro _; rfl
-    · split
-      · intro _; rfl
-      · intro h; simp at h
+    · intro h; simp at h
 
 theorem Ok.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
     {n : Notice} {w : StepRecord} (h : Ok s e A st) (hrt : ReturnsTo s e st ti rt) :

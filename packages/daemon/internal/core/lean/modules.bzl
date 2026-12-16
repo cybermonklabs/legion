@@ -490,6 +490,7 @@ MODULES = {
         "Cores.Workflow.Faults.LateReviewAnyTask",
         "Cores.Workflow.Faults.MootAnyBy",
         "Cores.Workflow.Faults.MootUnentered",
+        "Cores.Workflow.Faults.OnMainRefusalSpends",
         "Cores.Workflow.Faults.OpenOnResend",
         "Cores.Workflow.Faults.OpenTwice",
         "Cores.Workflow.Faults.OweAgain",
@@ -507,6 +508,8 @@ MODULES = {
         "Cores.Workflow.Faults.ReviewReturnRefused2",
         "Cores.Workflow.Faults.ReviewReturnSol",
         "Cores.Workflow.Faults.ReviewReturnWholeSol",
+        "Cores.Workflow.Faults.RevokeLoop",
+        "Cores.Workflow.Faults.RevokeOnMain",
         "Cores.Workflow.Faults.RoundStuckOpened",
         "Cores.Workflow.Faults.RunEndLeavesOwed",
         "Cores.Workflow.Faults.RunEndOwnEnds",
@@ -527,6 +530,7 @@ MODULES = {
         "Cores.Workflow.PullRequestMergeWitness",
         "Cores.Workflow.PullRequestRules",
         "Cores.Workflow.ReportRuleSettle",
+        "Cores.Workflow.RevokeRules",
         "Cores.Workflow.Rows.EnterExact",
         "Cores.Workflow.Rows.OpenSpec",
         "Cores.Workflow.Rows.ReturnRule",
@@ -541,6 +545,7 @@ MODULES = {
         "Cores.Workflow.Witnesses.NoFailedInputs",
         "Cores.Workflow.Witnesses.Restated",
         "Cores.Workflow.Witnesses.ReturnSettle",
+        "Cores.Workflow.Witnesses.RevokeInputs",
         "Cores.Workflow.Witnesses.StationaryMove",
         "Cores.Workflow.Words",
     ],
@@ -646,7 +651,7 @@ MODULES = {
         "Cores.Workflow.C5Answers",
     ],
     "Cores.Workflow.Faults.DoneInputsWait": [
-        "Cores.Workflow.SettleAttest",
+        "Cores.Workflow.RevokeRules",
         "Cores.Workflow.Witnesses.DoneInputs",
     ],
     "Cores.Workflow.Faults.EmptyFailedStays": [
@@ -671,6 +676,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.MootUnentered": [
         "Cores.Workflow.C5",
+    ],
+    "Cores.Workflow.Faults.OnMainRefusalSpends": [
+        "Cores.Workflow.Witnesses.RevokeInputs",
     ],
     "Cores.Workflow.Faults.OpenOnResend": [
         "Cores.Workflow.C5",
@@ -727,6 +735,12 @@ MODULES = {
     "Cores.Workflow.Faults.ReviewReturnWholeSol": [
         "Cores.Workflow.Faults.ReviewReturnSol",
         "Cores.Workflow.Rows.ReturnWhole",
+    ],
+    "Cores.Workflow.Faults.RevokeLoop": [
+        "Cores.Workflow.Witnesses.RevokeInputs",
+    ],
+    "Cores.Workflow.Faults.RevokeOnMain": [
+        "Cores.Workflow.Witnesses.RevokeInputs",
     ],
     "Cores.Workflow.Faults.RoundStuckOpened": [
         "Cores.Workflow.Proofs",
@@ -821,6 +835,9 @@ MODULES = {
     "Cores.Workflow.Review": [
         "Cores.Workflow.Attest",
         "Cores.Workflow.Held",
+    ],
+    "Cores.Workflow.RevokeRules": [
+        "Cores.Workflow.SettleAttest",
     ],
     "Cores.Workflow.RoundRules": [
         "Cores.Workflow.Review",
@@ -919,6 +936,10 @@ MODULES = {
     ],
     "Cores.Workflow.Witnesses.ReturnSettle": [
         "Cores.Workflow.C5",
+    ],
+    "Cores.Workflow.Witnesses.RevokeInputs": [
+        "Cores.Workflow.RevokeRules",
+        "Cores.Workflow.Witnesses.DoneInputs",
     ],
     "Cores.Workflow.Witnesses.StationaryMove": [
         "Cores.Workflow.SettlePasses",

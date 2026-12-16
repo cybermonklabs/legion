@@ -5,7 +5,7 @@ import Cores.Workflow.Witnesses.DoneInputs
 
 LEGION's decision of 2026-12-16 11:25Z: a failure of a task that implements nothing, at a step that attests inputs,
 where no failed input of the run's entry and join attempt is on record (clause 24, `EmptyFailedAttest`), claims nothing
-in `returnAttested` and falls to `returnPlace`, as a failure of done inputs does: the step the report names, else the
+in `returnAttested` and falls to `returnPlace`: the step the report names, else the
 first implementation step before the failing one, else the failing step itself, which runs again. The task implements
 nothing, so no step of its line implements and `returnTarget` finds none (`no_implementation_before`); the two places
 its failure can go are its own step and the step its report names.
