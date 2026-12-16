@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/testnats/callout_test.go (main 767e1c7b)
++++ b/packages/envoy/internal/testnats/callout_test.go (main 767e1c7b, forced window)
+@@ -94,6 +94,7 @@ func TestTheCalloutClusterSendsUnknownClientsToTheServiceFromEveryMember(t *test
+ 	// nats-server v2.15.1 can leave a replicated stream create unanswered.
+ 	// This fixture can resend an unanswered identical create (CreateStreamOn).
+ 	// A refusal must fail the test immediately.
++	testnats.ClearStatisticsEverywhere(t, cluster, cluster.Name((cluster.MetaLeader()+1)%3)) // FORCED WINDOW (overlay only)
+ 	testnats.CreateStreamOn(t, static, natsgo.StreamConfig{Name: "THREE", Subjects: []string{"example.three"}, Replicas: 3})
+ 	info := testnats.AwaitSettledStream(t, js, "THREE")
+ 	require.Equal(t, 3, testnats.Copies(info.Cluster))

@@ -1,0 +1,6 @@
+callout-forced-head --- PASS:  TestTheCalloutClusterSendsUnknownClientsToTheServiceFromEveryMember: 20
+callout-forced-main --- FAIL:  TestTheCalloutClusterSendsUnknownClientsToTheServiceFromEveryMember: 20
+callout-forced-main refusal line x20: callout_test.go:98: create stream THREE: nats: no suitable peers for placement, peer offline
+window-head --- PASS:  TestAThreeCopyCreateAfterAMembersStatisticsWentMissingIsPlacedOnlyOnceAwaitReadyHasSeenThemBack/with_the_check: 20
+window-head --- PASS:  TestAThreeCopyCreateAfterAMembersStatisticsWentMissingIsPlacedOnlyOnceAwaitReadyHasSeenThemBack/without_the_check: 20
+window-head --- PASS:  TestAThreeCopyCreateAfterAMembersStatisticsWentMissingIsPlacedOnlyOnceAwaitReadyHasSeenThemBack: 20

@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/testnats/callout_test.go (this change)
++++ b/packages/envoy/internal/testnats/callout_test.go (this change, forced window)
+@@ -95,6 +95,7 @@ func TestTheCalloutClusterSendsUnknownClientsToTheServiceFromEveryMember(t *test
+ 	// meta leader then refuses a three-copy create with "no suitable peers for placement, peer
+ 	// offline" (TestAThreeCopyCreateAfterAMembersStatisticsWentMissingIsPlacedOnlyOnceAwaitReadyHasSeenThemBack).
+ 	// So the cluster is waited for again right before the create.
++	testnats.ClearStatisticsEverywhere(t, cluster, cluster.Name((cluster.MetaLeader()+1)%3)) // FORCED WINDOW (overlay only)
+ 	cluster.AwaitReady(t)
+ 	// nats-server v2.15.1 can leave a replicated stream create unanswered.
+ 	// This fixture can resend an unanswered identical create (CreateStreamOn).
