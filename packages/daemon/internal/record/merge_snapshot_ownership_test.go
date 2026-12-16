@@ -108,17 +108,13 @@ func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
 						if tc.noMergeTask {
 							needs = nil
 						}
-						putPlan(t, tx, PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor,
+						seedPlan(t, tx, PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor,
 							Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}, []PlanTask{
-							{Issue: issue.Key, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskWaiting},
+							{Issue: issue.Key, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskDone, Place: atFirstStep},
+							{Issue: issue.Key, Generation: issue.Generation, Task: "c", PlanVersion: 1, BlockText: "Test the widget.", State: TaskDone, Place: atFirstStep},
 							{Issue: issue.Key, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Ship the widget.", Needs: needs,
-								Merges: true, State: TaskWaiting},
-							{Issue: issue.Key, Generation: issue.Generation, Task: "c", PlanVersion: 1, BlockText: "Test the widget.", State: TaskWaiting},
-						}, nil)
-						for _, task := range []string{"a", "b", "c"} {
-							_, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, task).ID)
-							must(t, err)
-						}
+								Merges: true, State: TaskRunning, Place: atFirstStep},
+						}, implementerSteps(issue.Key, issue.Generation, "a", "b", "c"))
 					}
 					if tc.before.Merged() {
 						written, err := records.PutMergeSnapshot(ctx, tx, issue.Key, tc.before)
@@ -193,15 +189,15 @@ func TestMergeSnapshotOwnershipUsesEachClearedIssuesGeneration(t *testing.T) {
 		must(t, recordtest.WriteIssue(ctx, tx, records, root))
 		for i, child := range children {
 			must(t, recordtest.WriteIssue(ctx, tx, records, child))
-			putPlan(t, tx, PlanVersion{Issue: child.Key, Generation: child.Generation, Version: 1, ArtifactID: planAuthor,
-				Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}, []PlanTask{
-				{Issue: child.Key, Generation: child.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskWaiting},
+			tasks := []PlanTask{
+				{Issue: child.Key, Generation: child.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskDone, Place: atFirstStep},
 				{Issue: child.Key, Generation: child.Generation, Task: "b", PlanVersion: 1, BlockText: "Ship the widget.",
-					Needs: []string{"a"}, Merges: true, State: TaskWaiting},
-			}, nil)
+					Needs: []string{"a"}, Merges: true, State: TaskRunning, Place: atFirstStep},
+			}
+			seedPlan(t, tx, PlanVersion{Issue: child.Key, Generation: child.Generation, Version: 1, ArtifactID: planAuthor,
+				Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}, tasks, implementerSteps(child.Key, child.Generation, "a", "b"))
 			for position, task := range []string{"a", "b"} {
-				branch, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, child.Key, child.Generation, task).ID)
-				must(t, err)
+				branch := tasks[position].Branch
 				if position != i {
 					continue
 				}

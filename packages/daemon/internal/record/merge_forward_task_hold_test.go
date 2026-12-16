@@ -45,12 +45,17 @@ func askedTaskPullRequests(t *testing.T, tx pgx.Tx, bMerges bool) (PullRequest, 
 		merging = 1
 	}
 	tasks[merging].Needs = []string{tasks[1-merging].Task}
-	putPlan(t, tx, v, tasks, nil)
+	putPlan(t, tx, v, tasks, implementerSteps(issue.Key, issue.Generation, "a", "b"))
+	// The task that merges starts once the task it needs has started and is done.
+	for _, i := range []int{1 - merging, merging} {
+		if taskOf(t, tx, issue.Key, issue.Generation, tasks[i].Task).State == TaskWaiting {
+			startTask(t, tx, issue.Key, issue.Generation, tasks[i].Task, i != merging)
+		}
+	}
 	var pulls [2]PullRequest
 	for i, task := range tasks {
-		id := taskOf(t, tx, issue.Key, issue.Generation, task.Task).ID
-		branch, err := records.AssignTaskBranch(ctx, tx, id)
-		must(t, err)
+		row := taskOf(t, tx, issue.Key, issue.Generation, task.Task)
+		id, branch := row.ID, row.Branch
 		pr := PullRequest{Issue: issue.Key, Repo: issue.Repo, Branch: branch, Base: issue.DefaultBranch,
 			State: PullRequestOpen, Number: 42 + 3*i, HeadSHA: "head-" + task.Task,
 			MergeForward: &MergeForward{Head: "head-" + task.Task, Base: "main", Phase: phase.Step,

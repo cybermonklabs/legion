@@ -1157,9 +1157,11 @@ func TestTheLatestRunPullRequestReadsDistinguishNoRunFromNoPullRequest(t *testin
 	inTx(t, st, func(tx pgx.Tx) {
 		issue := issueFixture(planIssue)
 		must(t, writeIssue(ctx, tx, records, issue))
-		task := runTask(t, tx, issue.Key, issue.Generation, "a")
-		branch, err := records.AssignTaskBranch(ctx, tx, task)
-		must(t, err)
+		putPlan(t, tx, PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
+			GivenBy: planOwner, GivenAt: planGivenAt}, []PlanTask{{Issue: issue.Key, Generation: issue.Generation, Task: "a", PlanVersion: 1,
+			BlockText: "Build the widget.", State: TaskWaiting}}, implementerSteps(issue.Key, issue.Generation, "a"))
+		task := taskOf(t, tx, issue.Key, issue.Generation, "a").ID
+		branch := startTask(t, tx, issue.Key, issue.Generation, "a", false)
 		place := TaskPlace{Kind: PlaceStep, Position: 1}
 		check := func(why string, tx pgx.Tx, task TaskID, place TaskPlace, wantRun bool, wantNumber int) {
 			t.Helper()

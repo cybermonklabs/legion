@@ -105,6 +105,24 @@ func readPlan(t *testing.T, tx pgx.Tx, issue string, generation uint64) *StoredP
 	return plan
 }
 
+// startTask starts task of the plan of issue at generation at its first step through the store's
+// one write of a start (StartTask), ends the join its step waits for there (EndJoin), moves it done
+// at that step where done says so, and answers the branch its start gave it.
+func startTask(t *testing.T, tx pgx.Tx, issue string, generation uint64, task string, done bool) string {
+	t.Helper()
+	ctx, records := context.Background(), NewStore()
+	id := taskOf(t, tx, issue, generation, task).ID
+	attempt, err := records.StartTask(ctx, tx, id, atFirstStep, planGivenAt)
+	must(t, err)
+	if attempt > 0 {
+		must(t, records.EndJoin(ctx, tx, issue, generation, task, nil, false))
+	}
+	if done {
+		must(t, records.MoveTask(ctx, tx, id, atFirstStep, TaskDone))
+	}
+	return taskOf(t, tx, issue, generation, task).Branch
+}
+
 // settledHeadsAt is the clock the settled heads of the fixtures were read at.
 var settledHeadsAt = time.Date(2026, 11, 20, 9, 30, 0, 0, time.UTC)
 

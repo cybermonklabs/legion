@@ -111,20 +111,14 @@ func TestRunReferencesKeepTheirRun(t *testing.T) {
 		var steps []record.PlanStep
 		for _, id := range []string{"a", "b"} {
 			tasks = append(tasks, record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: id, PlanVersion: 1, BlockText: "Build " + id + ".",
-				State: record.TaskWaiting})
+				State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
 			steps = append(steps, record.PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: id, Position: 1, Role: implementer,
 				Type: record.BuiltinDeployment.Roles[implementer].Type})
 		}
-		putPlan(t, tx, record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor,
+		seedPlan(t, tx, record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor,
 			Source: record.PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}, tasks, steps)
-		a, err := recordtest.TaskOf(ctx, tx, records, issue.Key, issue.Generation, "a")
-		must(t, err)
-		b, err := recordtest.TaskOf(ctx, tx, records, issue.Key, issue.Generation, "b")
-		must(t, err)
-		branchA, err := records.AssignTaskBranch(ctx, tx, a)
-		must(t, err)
-		branchB, err := records.AssignTaskBranch(ctx, tx, b)
-		must(t, err)
+		a, b := tasks[0].ID, tasks[1].ID
+		branchA, branchB := tasks[0].Branch, tasks[1].Branch
 		if branchA == branchB {
 			t.Fatalf("tasks a and b were both given %s, want a branch each", branchA)
 		}
