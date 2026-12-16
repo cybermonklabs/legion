@@ -63,7 +63,23 @@ func TestAQuestionMapTagStandsOnlyForTheSightItWasSealedFor(t *testing.T) {
 	seedMember(t, database, srv.served.deps, listed, "restricted", "QMS")
 
 	memberTag, _ := requireFreshTag(t, srv, listed, "artifact", specID, "the member's first read")
-	require304(t, srv, listed, "artifact", specID, memberTag, "the member's tag while its kind stands")
+	// A notification of the seeds above (seedMember writes people and project_access) can reach
+	// this process between that read and the one below, dropping the viewer it remembered, which
+	// the next read resolves again: one statement more than the revision tables' (the window
+	// questionMapSightAAD documents). So the read is repeated until it costs that one statement,
+	// and the arm fails where it never does; its control, which binds no sight, answers 304 with
+	// the resolve every time and so fails on the last try.
+	for attempt := range 50 {
+		res, stmts := srv.poll(t, listed, "artifact", specID, memberTag)
+		if res.Code != http.StatusNotModified {
+			t.Fatalf("the member's tag while its kind stands: %d %s, want 304", res.Code, res.Body.String())
+		}
+		if len(stmts) == 1 || attempt == 49 {
+			require304(t, srv, listed, "artifact", specID, memberTag, "the member's tag while its kind stands")
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 
 	fullTag, _ := requireFreshTag(t, srv, "alice", "artifact", specID, "a full member's first read")
 	t.Run("a full member's tag binds no sight and its 304 reads one statement", func(t *testing.T) {
