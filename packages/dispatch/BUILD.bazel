@@ -511,8 +511,11 @@ filegroup(
 # harness's own tests and their fixtures (e2e/__tests__), the recordings and the screenshots: no
 # harness module imports one, so a change to one of them reaches no group's closure. An import of a
 # file outside this list fails the action. A file a module opens by path is in the group's reads
-# (e2e/browser-reads.bzl). allow_empty: the package has no file of some of these extensions (.cts
-# today), and each pattern of a glob that allows no empty answer must match one.
+# (e2e/browser-reads.bzl). The row-time table, e2e/shard-weights.json, is a read of the split groups
+# alone (the closures below), and no module imports it, so it is left out here, and a new table
+# selects those groups alone.
+# allow_empty: the package has no file of some of these extensions (.cts today), and each pattern of
+# a glob that allows no empty answer must match one.
 filegroup(
     name = "e2e_closure_srcs",
     srcs = glob(
@@ -538,6 +541,7 @@ filegroup(
             "e2e/**/*.spec.ts",
             "e2e/__tests__/**",
             "e2e/playwright-report/**",
+            "e2e/shard-weights.json",
             "e2e/test-results/**",
             "web/dist/**",
         ],
