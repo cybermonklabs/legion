@@ -50,10 +50,10 @@ func holdsSegments(pattern, part string) bool {
 // that do not exist (readsDocumentProjectOf, hiddenDocumentError). routeLayers wraps it around the
 // route's handler alone, inside every other layer, so each of those - the body's decoder, the gates,
 // the keyed layer and the upload's spool - answers such a request as it answers one for a document
-// no row holds, and the handler never runs for it. A block written short among the document's
-// blocks is resolved further out, by the prefix layer, which reads no block of such a document
-// (resolveIDPrefixes). Whether a route names a document is decided once, at mount, and every other
-// route is returned unchanged and pays nothing.
+// no row holds, and the handler never runs for it, but on a route of bodyCheckedFirst. A block
+// written short among the document's blocks is resolved further out, by the prefix layer, which
+// reads no block of such a document (resolveIDPrefixes). Whether a route names a document is
+// decided once, at mount, and every other route is returned unchanged and pays nothing.
 func (s *server) withinSeenDocument(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	of := documentPathOf(route)
 	resolve, named := s.resolverOf(of)
@@ -61,11 +61,47 @@ func (s *server) withinSeenDocument(route apiRoute, handler http.HandlerFunc) ht
 		return handler
 	}
 	refuse := s.hiddenDocumentAnswer(route, of)
+	if bodyCheckedFirst[route.Method+" "+route.Pattern] {
+		missing := hiddenDocumentError(route, of)
+		refuse = func(w http.ResponseWriter, r *http.Request) {
+			handler(w, r.WithContext(context.WithValue(r.Context(), hiddenDocumentKey{}, missing(r))))
+		}
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r, ok := s.readsDocumentProjectOf(w, r, resolve, refuse); ok {
 			handler(w, r)
 		}
 	}
+}
+
+// bodyCheckedFirst are the routes whose handler refuses a body it cannot take before it reads the
+// document its path names, all of them /api/v1 writes, so a request for a missing document with
+// such a body is refused for its body. For a caller that does not read the document's project,
+// withinSeenDocument runs their handler with the request marked (hiddenDocumentRefusal): the body
+// is refused as for a missing document, and each handler's read of the document answers, before it
+// reads anything, what that read answers a missing document: the mark's refusal
+// (loadArtifactOfPath, storeArtifact), or the pre-mortem's own (convertPremortemRoute).
+var bodyCheckedFirst = map[string]bool{
+	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep":           true,
+	"POST /api/v1/artifacts/{id}/versions":                         true,
+	"POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert": true,
+	"POST /api/v1/issues/{key}/artifacts/{slug}/versions":          true,
+	"PUT /api/v1/me/documents/{id}/read":                           true,
+	"POST /api/v1/projects/{key}/artifacts":                        true,
+	"POST /api/v1/projects/{key}/artifacts/{slug}/versions":        true,
+}
+
+// hiddenDocumentKey marks a request of bodyCheckedFirst whose caller does not read the project of
+// the documents its path names. Its value is the refusal the route gives documents that do not
+// exist (hiddenDocumentError).
+type hiddenDocumentKey struct{}
+
+// hiddenDocumentRefusal is the refusal a handler of bodyCheckedFirst answers in place of the
+// documents r's path names, where its caller does not read their project (hiddenDocumentKey), and
+// nil for every other request.
+func hiddenDocumentRefusal(r *http.Request) error {
+	refusal, _ := r.Context().Value(hiddenDocumentKey{}).(error)
+	return refusal
 }
 
 // hiddenDocumentError is the answer route gives the documents of a project its caller does not
