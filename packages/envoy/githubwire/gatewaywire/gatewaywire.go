@@ -58,6 +58,7 @@ const (
 	RefusalReadOnlyGrant        = "GATEWAY_READ_ONLY_GRANT"         // 403: a write from a grant whose permissions are all read
 	RefusalAppRoute             = "GATEWAY_APP_ROUTE"               // 403
 	RefusalPathRefused          = "GATEWAY_PATH_REFUSED"            // 400
+	RefusalMethodNotServed      = "GATEWAY_METHOD_NOT_SERVED"       // 405: the gateway serves GET and HEAD alone
 	RefusalUnknownInstallation  = "GATEWAY_UNKNOWN_INSTALLATION"    // 404
 	RefusalHeld                 = "GATEWAY_HELD"                    // 429, with Retry-After: GitHub's secondary limit holds the installation past the call's deadline
 	RefusalUpstreamUnreachable  = "GATEWAY_UPSTREAM_UNREACHABLE"    // 502
