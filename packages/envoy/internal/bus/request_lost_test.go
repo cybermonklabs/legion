@@ -1327,7 +1327,7 @@ func TestAConfirmedRequestWhoseFlushFollowsTheDropAnswersTheLossAtTheDrop(t *tes
 		t.Run(form.name, func(t *testing.T) {
 			t.Parallel()
 			uri := testnats.URL(t)
-			owner, err := ConnectOwningStream([]string{uri})
+			owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
 			if err != nil {
 				t.Fatalf("connect the stream's owner: %v", err)
 			}
@@ -1335,7 +1335,7 @@ func TestAConfirmedRequestWhoseFlushFollowsTheDropAnswersTheLossAtTheDrop(t *tes
 			form.setUp(t, owner)
 			hold := testnats.StartReplyHold(t, uri)
 			gate := &pausedFlushClock{Clock: clock.Real(), entered: make(chan struct{}), release: make(chan struct{})}
-			client, err := Connect([]string{hold.URL()}, WithWindowClock(gate), WithStreamSubjectsRefresh(time.Hour))
+			client, err := Connect([]string{hold.URL()}, answered(t, WithWindowClock(gate), WithStreamSubjectsRefresh(time.Hour))...)
 			if err != nil {
 				t.Fatalf("connect through the hold: %v", err)
 			}
@@ -1343,6 +1343,7 @@ func TestAConfirmedRequestWhoseFlushFollowsTheDropAnswersTheLossAtTheDrop(t *tes
 			t.Cleanup(gate.unblock)
 			conn := client.Connection()
 			held := hold.Hold(form.prefix)
+			// No shared wait: the request's own window is the row's subject (flushAfterDropWindow): an answer before it is one the loss gave.
 			ctx, cancel := context.WithTimeout(form.marked(context.Background()), flushAfterDropWindow)
 			defer cancel()
 			gate.armed.Store(true)
@@ -1384,7 +1385,7 @@ func TestAConfirmedRequestWhoseAnswerIsInItsInboxAtTheDropAnswersIt(t *testing.T
 		t.Run(form.name, func(t *testing.T) {
 			t.Parallel()
 			uri := testnats.URL(t)
-			owner, err := ConnectOwningStream([]string{uri})
+			owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
 			if err != nil {
 				t.Fatalf("connect the stream's owner: %v", err)
 			}
@@ -1392,7 +1393,7 @@ func TestAConfirmedRequestWhoseAnswerIsInItsInboxAtTheDropAnswersIt(t *testing.T
 			form.setUp(t, owner)
 			hold := testnats.StartReplyHold(t, uri)
 			gate := &pausedFlushClock{Clock: clock.Real(), entered: make(chan struct{}), release: make(chan struct{})}
-			client, err := Connect([]string{hold.URL()}, WithWindowClock(gate), WithStreamSubjectsRefresh(time.Hour))
+			client, err := Connect([]string{hold.URL()}, answered(t, WithWindowClock(gate), WithStreamSubjectsRefresh(time.Hour))...)
 			if err != nil {
 				t.Fatalf("connect through the hold: %v", err)
 			}
@@ -1405,6 +1406,7 @@ func TestAConfirmedRequestWhoseAnswerIsInItsInboxAtTheDropAnswersIt(t *testing.T
 			}
 			flushConn(t, "the client's subscription to its inboxes", conn)
 			reconnects := conn.Stats().Reconnects
+			// No shared wait: the request's own window is the row's subject (flushAfterDropWindow): an answer before it is the inbox's.
 			ctx, cancel := context.WithTimeout(context.Background(), flushAfterDropWindow)
 			defer cancel()
 			gate.armed.Store(true)
@@ -1638,14 +1640,14 @@ func TestAConfirmedRequestWhoseConnectionIsLostBeforeItsPublishSendsNothingUnder
 		t.Run(form.name, func(t *testing.T) {
 			t.Parallel()
 			uri := testnats.URL(t)
-			owner, err := ConnectOwningStream([]string{uri})
+			owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
 			if err != nil {
 				t.Fatalf("connect the stream's owner: %v", err)
 			}
 			t.Cleanup(owner.Close)
 			served := form.setUp(t, owner)
 			hold := testnats.StartReplyHold(t, uri)
-			client, err := Connect([]string{hold.URL()}, WithStreamSubjectsRefresh(time.Hour))
+			client, err := Connect([]string{hold.URL()}, answered(t, WithStreamSubjectsRefresh(time.Hour))...)
 			if err != nil {
 				t.Fatalf("connect through the hold: %v", err)
 			}
@@ -1670,6 +1672,7 @@ func TestAConfirmedRequestWhoseConnectionIsLostBeforeItsPublishSendsNothingUnder
 			client.beforeConfirmedPublish.Store(&begins)
 			t.Cleanup(func() { client.beforeConfirmedPublish.Store(nil) })
 			reconnects := conn.Stats().Reconnects
+			// No shared wait: the request's own window is the row's subject (flushAfterDropWindow): a still-down row waits it out on its defect.
 			ctx, cancel := context.WithTimeout(form.marked(context.Background()), flushAfterDropWindow)
 			defer cancel()
 			answers := make(chan error, 1)
