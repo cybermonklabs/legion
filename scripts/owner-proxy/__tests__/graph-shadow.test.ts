@@ -650,6 +650,17 @@ test("malformed project rows make the wake unreadable instead of hiding known is
   expect(wakes().at(-1)?.ok).toBe(false);
 });
 
+test("a project row with no default_repo key is a project with no repository, never unreadable", async () => {
+  const h = harness({ answers: { [A]: [() => ({ text: fenced(CLOSE) })], [B]: [() => ({ text: fenced(CLOSE) })] } });
+  const get = h.deps.dispatchGet;
+  h.deps.dispatchGet = async (path) =>
+    path === "/api/v1/projects"
+      ? { status: 200, body: [{ key: "REC" }, { key: "ACME", default_repo: "acme/app" }] }
+      : get(path);
+  expect(await main(["wake", "--config", "c.yaml", "--state", state], h.deps)).toBe(0);
+  expect(wakes().at(-1)?.ok).toBe(true);
+});
+
 test("the report does not count an obsolete verdict while its changed record is in progress", async () => {
   const h = harness({
     owner: [openItem(A, "2026-11-01")],

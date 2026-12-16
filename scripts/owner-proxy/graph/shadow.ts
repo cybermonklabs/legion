@@ -504,7 +504,8 @@ async function judgeWake(
       rows.some(
         (row) =>
           !/^[A-Z][A-Z0-9]*$/.test(stringField(row, "key")) ||
-          (field(row, "default_repo") !== null && typeof field(row, "default_repo") !== "string")
+          ((field(row, "default_repo") ?? null) !== null &&
+            typeof field(row, "default_repo") !== "string")
       )
     ) {
       throw new Unreadable("/api/v1/projects answered an unreadable project");
