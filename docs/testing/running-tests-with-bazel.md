@@ -40,6 +40,7 @@ The macros wrap an opted-in target in a `rules_itest` `service_test`.
 They wait for its health checks before the test starts and stop its servers when the target ends.
 
 For a Go target, the service wrapper runs `<name>_run`, which runs the Go test `<name>_inner`; both inner targets are manual, and the Go test also carries `ci-inner`.
+A `go_test_part` whose test binary is its base's (the same sources, dependencies, race mode, tags, link-time values, compiler flags and platform, and at least the data and env of its base's inner) runs its base's `<base>_inner` and declares none of its own, so the package compiles once for each build however many parts run it.
 A deadline makes the public target a timed wrapper around `<name>_service`, bounding service startup, the test and cleanup.
 Tools and checks compose with services; `services` defaults to empty.
 A `go_test_part` inherits its base's services unless it selects its own.
