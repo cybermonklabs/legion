@@ -533,9 +533,10 @@ type RouteConn struct {
 // SettledRoutes is the route connections of members, each member's from routes, as member, route
 // id and peer, sorted and joined, or an error naming the first member, in members' order, whose
 // routes are not settled: it routes to every other member over at least one pool connection, and
-// each of its route connections started at least routeSettle ago. A test compares two of its
-// answers, read before and after a read of the members' records, to see that nothing registered
-// in between. A connection pinned to an account (Account, "$SYS" for the system account's) does not
+// each of its route connections started at least routeSettle ago. A caller compares two of its
+// answers, read around the step that needs the settled routes, to see that nothing registered in
+// between: AwaitReady reads around the members' records, and a real hub's start around a placement
+// probe. A connection pinned to an account (Account, "$SYS" for the system account's) does not
 // count toward a peer: it stays up while every pool connection to that peer is down, and the
 // pool's next registration, the first again, clears each member's record of the other
 // (server/route.go:2371-2389).

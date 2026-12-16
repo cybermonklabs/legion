@@ -426,7 +426,7 @@ func (h *hub) awaitCluster(t *testing.T) {
 		return ""
 	}
 	testwait.Until(t, "settled routes, on which the meta leader places a three-copy stream", func() (string, bool) {
-		before, err := h.settledRoutes(h.routez)
+		before, err := h.settledRoutes()
 		if err != nil {
 			return err.Error(), false
 		}
@@ -436,7 +436,7 @@ func (h *hub) awaitCluster(t *testing.T) {
 		if refused := request(jsAPI+"STREAM.DELETE."+placement, nil); refused != "" {
 			return "delete the placement probe's stream: " + refused, false
 		}
-		after, err := h.settledRoutes(h.routez)
+		after, err := h.settledRoutes()
 		if err != nil || after != before {
 			return fmt.Sprintf("routes changed during the probe: %s, then %s (%v)", before, after, err), false
 		}
@@ -464,16 +464,17 @@ func (h *hub) routez(i int) ([]testnats.RouteConn, error) {
 	return routes, nil
 }
 
-// settledRoutes is testnats.SettledRoutes over every member's route connections, member i's named
-// n<i+1> and read with read: each member routes to both of its peers over a pool connection, and
-// each of its route connections has stood the settle time testnats' AwaitReady waits for. A pool
-// connection that registers as the only one to a peer resets the peer's record on its member.
-func (h *hub) settledRoutes(read func(int) ([]testnats.RouteConn, error)) (string, error) {
+// settledRoutes is testnats.SettledRoutes over every member's route connections from its /routez
+// (routez), member i's named n<i+1>: each member routes to both of its peers over a pool
+// connection, and each of its route connections has stood the settle time testnats' AwaitReady
+// waits for. A pool connection that registers as the only one to a peer resets the peer's record
+// on its member.
+func (h *hub) settledRoutes() (string, error) {
 	members := make([]string, len(h.monitors))
 	routes := map[string][]testnats.RouteConn{}
 	for i := range h.monitors {
 		members[i] = fmt.Sprintf("n%d", i+1)
-		conns, err := read(i)
+		conns, err := h.routez(i)
 		if err != nil {
 			return "", fmt.Errorf("read member %s's routes: %w", members[i], err)
 		}
