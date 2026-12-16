@@ -709,13 +709,8 @@ func lasting(err error) bool {
 // but its own close, which is a loss as a drop is, and its connectionLost names no client, so
 // Reconnected reports false for it and its caller answers the loss as it is.
 func (c *Client) lostOrClosed(cause error, unsent bool) error {
-	if c == nil || !c.stopped() {
-		return &connectionLost{client: c, unsent: unsent, cause: cause}
-	}
-	if errors.Is(cause, nats.ErrConnectionClosed) {
-		return cause
-	}
-	return fmt.Errorf("%w: %w", errStopped, nats.ErrConnectionClosed)
+	// Mutant stop-as-loss: the owner's stop is a loss as any close of a running client's is.
+	return &connectionLost{client: c, unsent: unsent, cause: cause}
 }
 
 // closedIfStopped is err, the answer of a wait for a connection, as nats.ErrConnectionClosed too
