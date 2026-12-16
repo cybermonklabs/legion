@@ -161,11 +161,12 @@ const refusedLine = "legion intake: the database refuses a state message for goo
 // holds its project's owed whole read (cursor.readFor), at INFO, once each time it goes back: once
 // a ReadRetryAfter for each project that owes a read, and more often only where the message comes
 // back before the read is due. It names the read the message calls for (reason, "" for none), how
-// many times this durable has delivered the message (delivery, which a take-over starts again at
-// 1), and which of the hold's hand-backs this is as the cursor counts them (handBack, which a
-// take-over keeps; stateMaxHolds). It is logged only for a hand-back HandBackAfter admits
-// (delivery.HeldMessage.HandBackAfter), and such a delivery logs no line of reportEvery and no
-// refusedLine; a whole read it made logs its own line before it (finishWhole).
+// many times this durable has delivered the message (delivery, which a take-over that creates the
+// durable again starts again at 1), and which of the hold's hand-backs this is as the cursor counts
+// them (handBack, which every take-over keeps; stateMaxHolds). It is logged only for a hand-back
+// HandBackAfter admits (delivery.HeldMessage.HandBackAfter), once that hand-back is made, so the
+// message's next delivery can log its own line first. Such a delivery logs no line of reportEvery
+// and no refusedLine; a whole read it made logs its own line before it (finishWhole).
 const heldLine = "legion intake: a state message goes back to the stream until its project's owed whole read is due"
 
 // writeReleasedLine is the log line of a message whose hold of its project's owed whole read a

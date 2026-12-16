@@ -1,7 +1,7 @@
 //go:build e2e
 
-// The live proof of a reviewer's first message waiting for its recorded pull request (INFRA-8837,
-// Verification v4 c-reviewer-waits), run by scripts/e2e/first-message-reviewer-wait.sh. The rig is
+// The live proof of a reviewer's first message waiting for its recorded pull request (the
+// Verification check c-reviewer-waits), run by scripts/e2e/first-message-reviewer-wait.sh. The rig is
 // first_message_live_test.go's: real daemon, this checkout's listener, scratch Dispatch and Oh My
 // Pi panes. The reviewer's issue has no recorded pull request when the message is sent: the daemon
 // creates the claim at once, names the wait on it and starts no process.
@@ -131,7 +131,7 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 		// retires its claims at once, the waiting reviewer's among them: it is released, retired
 		// with no process. (A child that leaves, or a root that lingers, has its waiting reviewer
 		// suspended at the next try instead: TestReviewerWaitingForPullRequestStopsWhenIssueLeaves.)
-		// A launch #7658's refusal failed would end failed, which this refuses.
+		// A launch refused for want of a recorded pull request would end failed, which this refuses.
 		r.await("the second reviewer's claim retired", 2*time.Minute, func() bool {
 			view, found := r.heldClaim(reviewer2)
 			return found && view.State == string(supervise.StateRetired)

@@ -30,7 +30,7 @@ func TestAStoppedTaskCannotTakeAFirstMessage(t *testing.T) {
 		r.awaitReady(r.token(issue, claim.RoleImplementer))
 	}
 	if err := store.Transact(testwait.Context(t), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.StopTask(ctx, tx, stopped, 1, "p", "stopped before the wake")
+		return r.records.StopTask(ctx, tx, storedTaskID(t, tx, r.records, stopped, 1, "p"), "stopped before the wake")
 	}); err != nil {
 		t.Fatal(err)
 	}

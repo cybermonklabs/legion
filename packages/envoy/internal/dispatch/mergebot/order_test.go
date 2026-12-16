@@ -95,7 +95,7 @@ func TestMergeBotOrderLeavesOutWhatTheWindowHolds(t *testing.T) {
 	if want := []int{32}; !slices.Equal(botMembers(g), want) {
 		t.Fatalf("the group applies %v, want %v: the window holds #31", botMembers(g), want)
 	}
-	want := []mergebot.LeftOut{{Number: 31, Rank: in.Snapshot.PullRequests[0].Rank, Reason: mergebot.LeftOutHeld}}
+	want := []mergebot.LeftOut{{Number: 31, Head: in.Snapshot.PullRequests[0].Head, Rank: in.Snapshot.PullRequests[0].Rank, Reason: mergebot.LeftOutHeld}}
 	if !leftOutEqual(g.LeftOut, want) {
 		t.Fatalf("the group leaves out\n%v\nwant\n%v", leftOutText(g.LeftOut), leftOutText(want))
 	}
@@ -148,7 +148,7 @@ func TestMergeBotOrderTakesALayerOnlyAfterTheLayerBelowIt(t *testing.T) {
 		if want := []int{40}; !slices.Equal(botMembers(g), want) {
 			t.Fatalf("the group applies %v, want %v", botMembers(g), want)
 		}
-		want := []mergebot.LeftOut{{Number: 31, Rank: top.Rank, Reason: mergebot.LeftOutWaitsForLayer, Behind: 30}}
+		want := []mergebot.LeftOut{{Number: 31, Head: top.Head, Rank: top.Rank, Reason: mergebot.LeftOutWaitsForLayer, Behind: 30}}
 		if !leftOutEqual(g.LeftOut, want) {
 			t.Fatalf("the group leaves out\n%v\nwant\n%v", leftOutText(g.LeftOut), leftOutText(want))
 		}
@@ -163,8 +163,8 @@ func TestMergeBotOrderTakesALayerOnlyAfterTheLayerBelowIt(t *testing.T) {
 			t.Fatalf("the group applies %v, want %v: the top has no bottom to stand on", botMembers(g), want)
 		}
 		want := []mergebot.LeftOut{
-			{Number: 30, Rank: bottom.Rank, Reason: mergebot.LeftOutCIOKNotPassed},
-			{Number: 31, Rank: top.Rank, Reason: mergebot.LeftOutWaitsForLayer, Behind: 30},
+			{Number: 30, Head: bottom.Head, Rank: bottom.Rank, Reason: mergebot.LeftOutCIOKNotPassed},
+			{Number: 31, Head: top.Head, Rank: top.Rank, Reason: mergebot.LeftOutWaitsForLayer, Behind: 30},
 		}
 		if !leftOutEqual(g.LeftOut, want) {
 			t.Fatalf("the group leaves out\n%v\nwant\n%v", leftOutText(g.LeftOut), leftOutText(want))
@@ -191,7 +191,7 @@ func TestMergeBotOrderTakesALayerOnlyAfterTheLayerBelowIt(t *testing.T) {
 		if want := []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 30}; !slices.Equal(botMembers(g), want) {
 			t.Fatalf("the group applies %v, want %v", botMembers(g), want)
 		}
-		want := []mergebot.LeftOut{{Number: 31, Rank: top.Rank, Reason: mergebot.LeftOutBeyondSize}}
+		want := []mergebot.LeftOut{{Number: 31, Head: top.Head, Rank: top.Rank, Reason: mergebot.LeftOutBeyondSize}}
 		if !leftOutEqual(g.LeftOut, want) {
 			t.Fatalf("the group leaves out\n%v\nwant\n%v", leftOutText(g.LeftOut), leftOutText(want))
 		}
@@ -205,7 +205,7 @@ func TestMergeBotOrderTakesALayerOnlyAfterTheLayerBelowIt(t *testing.T) {
 		if want := []int{40}; !slices.Equal(botMembers(g), want) {
 			t.Fatalf("the group applies %v, want %v", botMembers(g), want)
 		}
-		want := []mergebot.LeftOut{{Number: 31, Rank: top.Rank, Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactStack}}
+		want := []mergebot.LeftOut{{Number: 31, Head: top.Head, Rank: top.Rank, Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactStack}}
 		if !leftOutEqual(g.LeftOut, want) {
 			t.Fatalf("the group leaves out\n%v\nwant\n%v", leftOutText(g.LeftOut), leftOutText(want))
 		}

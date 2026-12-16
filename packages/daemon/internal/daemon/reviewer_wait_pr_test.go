@@ -33,7 +33,7 @@ const (
 	reviewWaitMerge = "3333333333333333333333333333333333333333"
 )
 
-// reviewerWaitRig wires sup's launches of LEGION-208's reviewer as the daemon wires them: the spec
+// reviewerWaitRig wires sup's launches of the fixture issue's reviewer as the daemon wires them: the spec
 // reads the commits the reviewer reviews from the pull request pool's record holds
 // (specs.reviewCommits), the head the record holds fences its work (workflowRuntime.reviewHead),
 // and the record's queued first-message start says whether a launch with no recorded pull request
@@ -68,7 +68,7 @@ func reviewerWaitRig(t *testing.T, sup *supervisor, pool *store.Pool) *heldClock
 	return clock
 }
 
-// recordReviewPullRequest records acme/widgets#86 at reviewWaitHead as LEGION-208's open pull
+// recordReviewPullRequest records acme/widgets#86 at reviewWaitHead as the fixture issue's open pull
 // request in pool.
 func recordReviewPullRequest(t *testing.T, pool *store.Pool) {
 	t.Helper()
@@ -80,7 +80,7 @@ func recordReviewPullRequest(t *testing.T, pool *store.Pool) {
 	}
 }
 
-// queueReviewerStart queues request, a supervise start of LEGION-208's reviewer, in pool's outbox
+// queueReviewerStart queues request, a supervise start of the fixture issue's reviewer, in pool's outbox
 // as the workflow queues one, and answers the row's id: the id the outbox hands the claim before it
 // runs the start (supervise.Machine.StartedBy).
 func queueReviewerStart(t *testing.T, pool *store.Pool, request record.SuperviseRequest) int64 {
@@ -97,7 +97,7 @@ func queueReviewerStart(t *testing.T, pool *store.Pool, request record.Supervise
 	return id
 }
 
-// reviewerFirstMessage is the first-message start of LEGION-208's reviewer at generation, as the
+// reviewerFirstMessage is the first-message start of the fixture issue's reviewer at generation, as the
 // workflow queues it for a message to a role with no claim (workflow's firstMessageWake): taskless,
 // of the role message's wake, marked FirstMessage.
 func reviewerFirstMessage(t *testing.T, generation uint64) record.SuperviseRequest {
@@ -106,17 +106,17 @@ func reviewerFirstMessage(t *testing.T, generation uint64) record.SuperviseReque
 		WakeKind: pods.WakeRoleMessage, WakeDetail: string(mustClaimToken(t, "LEGION-208", claim.RoleReviewer)), FirstMessage: true}
 }
 
-// reviewerStep is the start of LEGION-208's reviewer for its own step: the reviewing phase's
+// reviewerStep is the start of the fixture issue's reviewer for its own step: the reviewing phase's
 // first entry at generation, with its task.
 func reviewerStep(generation uint64) record.SuperviseRequest {
 	return record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleReviewer, Generation: generation,
 		Phase: phase.Reviewing, Entry: 1, Task: "Review the change."}
 }
 
-// waitingReviewer gives LEGION-208's reviewer its claim from its first message, as the outbox runs
+// waitingReviewer gives the fixture issue's reviewer its claim from its first message, as the outbox runs
 // the first-message start (internal/daemon's outbox): the start queued at generation 1, the claim
 // created and told of the start's row, then spawned for the start's work. The launch waits for the
-// issue's pull request: no recorded pull request is the rig's start (R1 of dispatch://INFRA-8837).
+// issue's pull request: no recorded pull request is the rig's start.
 func waitingReviewer(t *testing.T, sup *supervisor, pool *store.Pool) (*supervise.Machine, claim.Token) {
 	t.Helper()
 	ctx := context.Background()
@@ -138,7 +138,7 @@ func waitingReviewer(t *testing.T, sup *supervisor, pool *store.Pool) (*supervis
 }
 
 // failsAsOnMain holds that machine's reviewer launch ended as main ends a reviewer launch whose
-// issue records no pull request (#7658): every try refused and charged, the claim failed once its
+// issue records no pull request: every try refused and charged, the claim failed once its
 // launch budget ran out, its failure naming the refusal, and no process started. A failed claim is
 // what the workflow tells the tree's architect of (a worker-died notice). launched is what the
 // launch's own decision answered, nil for a launch a timer ran.
@@ -160,12 +160,12 @@ func failsAsOnMain(t *testing.T, sup *supervisor, machine *supervise.Machine, la
 	}
 }
 
-// noReviewPullRequest holds that pool's record answers no pull request for LEGION-208's reviewer
-// (record.Postgres.PullRequest, which the launch reads): the precondition of a refusal.
+// noReviewPullRequest holds that pool's record answers no pull request for the fixture issue's reviewer
+// (record.Postgres.MergePullRequestRow, which the launch reads): the precondition of a refusal.
 func noReviewPullRequest(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	if err := store.TransactWith(context.Background(), pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		pr, err := record.NewStore().PullRequest(ctx, tx, "LEGION-208")
+		pr, err := record.NewStore().MergePullRequestRow(ctx, tx, "LEGION-208")
 		if err == nil && pr != nil {
 			err = fmt.Errorf("the record holds #%d on %s, %s", pr.Number, pr.Branch, pr.State)
 		}
@@ -331,8 +331,8 @@ func TestAWaitingReviewerTakesNoPacedWake(t *testing.T) {
 	}
 }
 
-// TestAFirstMessageReviewersWaitEndsAtTheBound holds the bound of the one wait R1 asks for
-// (dispatch://INFRA-8837/comment/2ff81cad-ef53-4fe5-b2a9-c8807245236b): a reviewer that got its
+// TestAFirstMessageReviewersWaitEndsAtTheBound holds the bound of the one wait a first message's
+// reviewer takes: a reviewer that got its
 // claim from its first message waits for its issue's pull request only while its message can still
 // arrive, firstMessageKeepBound after the first-message start was queued
 // (workflowRuntime.firstMessageKeepEnds, supervise's firstMessageWaits). A minute inside the bound
@@ -360,7 +360,7 @@ func TestAFirstMessageReviewersWaitEndsAtTheBound(t *testing.T) {
 	failsAsOnMain(t, sup, machine, nil)
 }
 
-// nextChangeWithoutPullRequest records LEGION-208 as a next change leaves it (workflow's
+// nextChangeWithoutPullRequest records the fixture issue as a next change leaves it (workflow's
 // StartNextChange): its pull request acme/widgets#86 merged at generation 1, the change's clear
 // deleted that merged row and kept the merge only as the issue's snapshot
 // (record.Postgres.ClearChangeGeneration), and the issue stands at generation 2 in at, so no pull
@@ -385,12 +385,12 @@ func nextChangeWithoutPullRequest(t *testing.T, pool *store.Pool, at phase.Phase
 }
 
 // TestAReviewerWokenInAProductionCheckGenerationFailsAsOnMain is the production-check generation
-// after the merge. A next change that changed nothing in the repository left LEGION-208 verifying
+// after the merge. A next change that changed nothing in the repository left the fixture issue verifying
 // at generation 2, its production check open on the merge its snapshot keeps, which the tester
 // checks (a check's role is the implementer or the tester), and no pull request recorded on its
 // branch (nextChangeWithoutPullRequest). The architect's message wakes the reviewer, which holds a
 // claim, released, from generation 1 (the wake's rule resume, internal/daemon's wake.go): a launch
-// no first message's start raised. The reviewer reviews only recorded commits (#7658), so its launch
+// no first message's start raised. The reviewer reviews only recorded commits, so its launch
 // is refused and charged, and the claim fails once its launch budget runs out, as on main.
 func TestAReviewerWokenInAProductionCheckGenerationFailsAsOnMain(t *testing.T) {
 	t.Parallel()
@@ -412,8 +412,8 @@ func TestAReviewerWokenInAProductionCheckGenerationFailsAsOnMain(t *testing.T) {
 }
 
 // TestAReviewerOfAnIssueWithOnlyLinkedPullRequestsFailsAsOnMain is the issue with only linked pull
-// requests. LEGION-208 links acme/gadgets#7, a pull request on a branch of its own, and records none
-// on legion/LEGION-208, the one branch the launch reads (record.Postgres.PullRequest). Its
+// requests. The fixture issue links acme/gadgets#7, a pull request on a branch of its own, and records none
+// on its own issue branch, the one branch the launch reads (record.Postgres.MergePullRequestRow). Its
 // reviewer's step starts the reviewer, so its launch is refused and charged, and the claim fails
 // once its launch budget runs out, as on main.
 func TestAReviewerOfAnIssueWithOnlyLinkedPullRequestsFailsAsOnMain(t *testing.T) {
@@ -455,8 +455,8 @@ func TestAReviewerOfAnIssueWithOnlyLinkedPullRequestsFailsAsOnMain(t *testing.T)
 	failsAsOnMain(t, sup, machine, launched)
 }
 
-// TestARetriedReviewerOfANextChangeFailsAsOnMain is INFRA-7917's case: a next change whose pull
-// request rows ClearChangeGeneration deleted. A reason found after LEGION-208's merge started its
+// TestARetriedReviewerOfANextChangeFailsAsOnMain is the case of a next change whose pull
+// request rows ClearChangeGeneration deleted. A reason found after the fixture issue's merge started its
 // next change, which works at generation 2 with no pull request recorded on its branch
 // (nextChangeWithoutPullRequest). The reviewer's claim failed when the record held none, and the
 // controller retries it (`resume_agent`, an asked retry, which gives the whole launch budget back):
@@ -485,9 +485,9 @@ func TestARetriedReviewerOfANextChangeFailsAsOnMain(t *testing.T) {
 }
 
 // TestAClaimedReviewerWhoseStepHasComeFailsAsOnMain is the claimed reviewer whose own step has
-// come. LEGION-208's reviewer holds a claim, released, and its step's start resumes it for the
+// come. The fixture issue's reviewer holds a claim, released, and its step's start resumes it for the
 // reviewing phase while no pull request is recorded. A launch for the reviewer's step is no
-// first message's (R1 of dispatch://INFRA-8837 asks for a wait before the step alone), so it is
+// first message's (only a launch before the step waits), so it is
 // refused and charged, and the claim fails once its launch budget runs out, as on main.
 func TestAClaimedReviewerWhoseStepHasComeFailsAsOnMain(t *testing.T) {
 	t.Parallel()

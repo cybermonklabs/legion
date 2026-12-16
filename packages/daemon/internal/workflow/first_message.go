@@ -13,7 +13,7 @@ import (
 )
 
 // FirstMessageWorker is the role and the agent of the step of a live task of issue that token runs
-// on (stepRunsOn), and whether there is one. It finds one only for a token of this daemon's project
+// on (record.StepRunClaim), and whether there is one. It finds one only for a token of this daemon's project
 // that is a claim of issue (claim.Token.Project, claim.Token.Issue), an issue of that project that
 // stands in the workflow under a root that does not linger, and a token that every step running on
 // it names with the same role and agent; a task stopped, left or done runs no step. The workflow
@@ -37,7 +37,7 @@ func (e *Engine) FirstMessageWorker(ctx context.Context, tx pgx.Tx, issue record
 	if !pods.InWorkflowNotLingering(issue.Standing(), root.Standing(), record.OutOfWorkflow) {
 		return "", "", false, nil
 	}
-	_, walks, err := readWalks(ctx, e.store, tx, issue)
+	walks, err := readWalks(ctx, e.store, tx, issue)
 	if err != nil {
 		return "", "", false, err
 	}
@@ -50,7 +50,7 @@ func (e *Engine) FirstMessageWorker(ctx context.Context, tx pgx.Tx, issue record
 		}
 		for _, step := range walk.Steps {
 			candidate := claim.Role(step.Role)
-			worker, err := stepRunsOn(issue, candidate, step, walk.Stored)
+			worker, err := record.StepRunClaim(issue.Project, issue.Key, candidate, step, walk.Stored)
 			if err != nil {
 				return "", "", false, err
 			}
@@ -104,7 +104,11 @@ func (e *Engine) firstMessageWake(ctx context.Context, tx pgx.Tx, token claim.To
 	if err != nil {
 		return err
 	}
-	named, err := claimNamed(*issue, role, token)
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return err
+	}
+	named, err := record.SuperviseClaimNamed(project, issue.Key, role, token)
 	if err != nil {
 		return err
 	}

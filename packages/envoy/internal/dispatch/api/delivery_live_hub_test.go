@@ -980,7 +980,7 @@ func applyLiveDelta(t *testing.T, kind string, held json.RawMessage, delta Deliv
 	return raw
 }
 
-// truncateChanges empties the delivery change log and restarts its numbering, as e2e/seed.ts:150's
+// truncateChanges empties the delivery change log and restarts its numbering, as e2e/reset.ts's
 // reset does.
 func truncateChanges(t *testing.T, database *store.Store) {
 	t.Helper()
@@ -1925,7 +1925,7 @@ func TestAResetEventLogIsCaughtAndEveryViewRecomputed(t *testing.T) {
 	// the reset is left for a move after it to answer.
 	rig.settlePastQuiet(t)
 
-	// The event log restarts at id 1, as e2e/seed.ts:20 and :150 reset it; then a title the view
+	// The event log restarts at id 1, as e2e/reset.ts resets it; then a title the view
 	// names changes, its event (id 1) below the relay's cursor.
 	firstReset := rig.mark()
 	if _, err := rig.database.Pool.Exec(t.Context(), `truncate events restart identity cascade`); err != nil {

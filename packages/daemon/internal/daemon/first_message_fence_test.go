@@ -36,7 +36,7 @@ func TestAFirstMessageStartRechecksTheTaskAndRole(t *testing.T) {
 			}
 			if err := store.Transact(context.Background(), rig.runner.pool, func(ctx context.Context, tx pgx.Tx) error {
 				if tc.stop {
-					return rig.runner.records.StopTask(ctx, tx, rig.issue.Key, 1, "p", "the owner stopped it")
+					return rig.runner.records.StopTask(ctx, tx, storedTaskID(t, tx, rig.runner.records, rig.issue.Key, 1, "p"), "the owner stopped it")
 				}
 				_, err := tx.Exec(ctx, `delete from plan_steps where issue = $1 and generation = 1 and task = 'p' and role = 'reviewer'`, rig.issue.Key)
 				return err

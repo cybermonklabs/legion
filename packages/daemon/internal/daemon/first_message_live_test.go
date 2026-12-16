@@ -68,7 +68,7 @@ func TestFirstMessageStartsFutureRolesLive(t *testing.T) {
 		assertOneFirstMessageProcess(t, r, tester)
 	})
 	r.step("a-real-dispatch-mention-starts-the-future-reviewer", func() {
-		// A reviewer reviews only a recorded pull request, and waits for one (INFRA-8837 R1);
+		// A reviewer reviews only a recorded pull request, and waits for one;
 		// TestAReviewerFirstMessageWaitsForItsPullRequest proves the wait.
 		recordFirstMessagePullRequest(t, r, issue, firstMessageLiveRepository)
 		r.front.blockRole(reviewer)
@@ -83,7 +83,7 @@ func TestFirstMessageStartsFutureRolesLive(t *testing.T) {
 }
 
 // firstMessagePullRequest is the number of the pull request a first-message proof records for its
-// issue, so that its reviewer, which reviews only recorded commits (INFRA-8837 R1), can start.
+// issue, so that its reviewer, which reviews only recorded commits, can start.
 const firstMessagePullRequest = 86
 
 // firstMessageRepository is the repository a first-message proof's issue is on, as its GitHub
@@ -179,6 +179,9 @@ func recordFirstMessagePullRequest(t *testing.T, r *rig, issue string, repo firs
 	}
 }
 
+// seedFirstMessagePlan replaces the plan the seed of issue wrote with task p, an implementer, a
+// tester and a reviewer step, as putTwoStepPlan replaces an agent-start rig's: it ends the issue's
+// open runs, keeping their history, writes the plan, and seeds p at the issue's standing.
 func seedFirstMessagePlan(t *testing.T, r *rig, issue string, owner claim.Token) {
 	t.Helper()
 	now := time.Now().UTC()
@@ -191,10 +194,32 @@ func seedFirstMessagePlan(t *testing.T, r *rig, issue string, owner claim.Token)
 	version := record.PlanVersion{Issue: issue, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
 		Source: record.PlanSourceOwner, GivenBy: owner, GivenAt: now}
 	tasks := []record.PlanTask{{Issue: issue, Generation: 1, Task: "p", PlanVersion: 1,
-		BlockText: "Prove the first message.", State: record.TaskRunning,
-		Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}}}
+		BlockText: "Prove the first message.", State: record.TaskWaiting}}
 	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutPlan(ctx, tx, version, tasks, steps)
+		held, err := r.records.Issue(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		if held == nil {
+			return fmt.Errorf("the store holds no issue %s to give a plan", issue)
+		}
+		runs, err := r.records.OpenRuns(ctx, tx, []string{issue})
+		if err != nil {
+			return err
+		}
+		for _, run := range runs {
+			if _, _, err := r.records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+				return err
+			}
+		}
+		if err := r.records.DeletePlan(ctx, tx, issue, held.Generation); err != nil {
+			return err
+		}
+		if err := r.records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+			return err
+		}
+		_, err = seedIssueAt(ctx, tx, r.records, *held, held.Phase)
+		return err
 	}); err != nil {
 		t.Fatalf("store the task's steps: %v", err)
 	}

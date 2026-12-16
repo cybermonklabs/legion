@@ -97,6 +97,7 @@ github.com/sjawhar/envoy/internal/dispatch/api TestAnIssuesLegionLiveViewOnTheCl
 github.com/sjawhar/envoy/internal/dispatch/api TestNearCopyRefusalReplay needs DISPATCH_NEARCOPY_CORPUS, a corpus scripts/near-copy-replay.sh writes
 github.com/sjawhar/envoy/internal/dispatch/api TestRelatedRecallOnDuplicates needs DISPATCH_RECALL_CORPUS, a corpus scripts/related-recall.sh writes
 github.com/sjawhar/envoy/internal/dispatch/api TestRelatedCheckLatencyOnRecallCorpus needs DISPATCH_RECALL_CORPUS and DISPATCH_RECALL_LATENCY_ISSUE
+github.com/sjawhar/envoy/internal/dispatch/store TestBM25CountsSyntheticWriteCost measures synthetic write and backfill cost only with DISPATCH_BM25_WRITE_MEASURE=1, which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestSearchLatencyOnCorpus needs DISPATCH_BENCH_DATABASE_URL, a restored corpus copy
 github.com/sjawhar/envoy/internal/dispatch/api TestAsOfCostOnACorpusCopy is a measurement on a copy of the production event log that DISPATCH_ASOF_CORPUS_URL names (as_of_cost_test.go says how to make one), which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestAsOfMeaningCostOnASyntheticCorpus is a measurement on a synthetic corpus at the counts of production in the database DISPATCH_ASOF_SYNTHETIC_URL names (as_of_meaning_cost_test.go says how to run it), which CI leaves unset
@@ -107,6 +108,7 @@ github.com/sjawhar/envoy/internal/dispatch/api TestStatementTimings is a measure
 github.com/sjawhar/envoy/internal/dispatch/api TestRelatedTermsRefreshTiming is a measurement on that same seeded database (benchtime.Open), run only with DISPATCH_BENCH_TIMING=1 on a quiet machine
 github.com/sjawhar/envoy/internal/dispatch/api TestSearchReadSplitScript writes the psql scripts of the search read split, run only with DISPATCH_SEARCH_SPLIT_OUT (scripts/README.md, the search split section)
 github.com/sjawhar/envoy/internal/dispatch/api TestSearchReadSplitReport reads the plans the psql run of that split wrote, run only with DISPATCH_SEARCH_SPLIT_IN
+github.com/sjawhar/envoy/internal/dispatch/api TestCaptureSearchTaskOriginBaseline writes the search task-origin baselines on the pinned main, run only with DISPATCH_SEARCH_ORIGINS_CAPTURE (testdata/search_task_origins/README.md)
 github.com/sjawhar/envoy/internal/dispatch/api TestCountedWorkOfOneWalkOfTheList is a subprocess helper, which the walks of the list of terms start in their counted test binary with DISPATCH_COUNTED_WALK set
 github.com/sjawhar/envoy/internal/dispatch/api TestTheLegionReadMatchesACapturedDaemonState needs LEGION_STATE_CAPTURE, a capture of GET /legion/v1/state from a Legion daemon, which CI does not have'
 

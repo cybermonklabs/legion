@@ -311,7 +311,7 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 // comment's own issue and project: the role itself, kept for its first holder, with the listener's
 // no-holder answer beside it - the form unheldRoleTarget gives a role whose project answers, so the
 // mention is published on the role's topic (publishForRole) and its kept copy's end settles it as
-// #6218's kept delivery does (INFRA-8837; dispatch://INFRA-8837/comment/14ccdacd-de90-4e0c-9b15-fc3b9bf3298f).
+// a role message's kept delivery does.
 // ok says it is that form. Every other resolution, a role of another issue or project among them,
 // is returned as it is, not ok, and its attempt records the listener's answer.
 func keptForIssueRole(target ResolvedMention, issueKey *string) (kept ResolvedMention, ok bool) {

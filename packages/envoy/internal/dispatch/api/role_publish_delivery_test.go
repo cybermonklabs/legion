@@ -113,8 +113,7 @@ func TestARoleMessageAndMentionTheListenerHandsToTheRolesStoppedAgentRecordThatA
 // stopped agent as recipient, or a live holder that claimed the role meanwhile, sent to that
 // session, the message's receipt naming no title where Dispatch's own read has none; its 404,
 // failed with the listener's no-holder answer. A role whose read leaves answering out keeps that
-// answer, and nothing is published, but for one case INFRA-6726's architect's decision excepts
-// (dispatch://INFRA-8837/comment/14ccdacd-de90-4e0c-9b15-fc3b9bf3298f): a comment's mention of a
+// answer, and nothing is published, but for one case: a comment's mention of a
 // Legion role of the comment's own issue and project is kept for the role's first holder
 // (keptForIssueRole) and published once, while the message to that role still keeps the answer.
 func TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedForTheRole(t *testing.T) {

@@ -21,6 +21,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -31,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -550,12 +552,12 @@ type scratchDispatchOptions struct {
 	// natsURL is the NATS server the server publishes its events on; empty runs it with NATS off.
 	natsURL string
 	// root is the checkout whose packages/envoy the server runs in and whose
-	// packages/dispatch/web/dist it serves; empty is four directories above the working directory,
-	// which is this checkout when go test runs the package in its own directory. root does not
-	// choose the binary: unless binary is set, testbuild.EnvoyBinary builds the checkout
-	// testbuild.RootEnv names, else the one holding the working directory.
+	// packages/dispatch/web/dist it serves; empty takes testbuild.RootEnv, then falls back to four
+	// directories above the working directory, this checkout when go test runs in its package.
+	// Without binary, testbuild.EnvoyBinary supplies it from Bazel runfiles, the named prebuilt
+	// directory, or the checkout testbuild.RootEnv names.
 	root string
-	// binary is the executable of an archived checkout, or empty to build for this process.
+	// binary is an archived executable; empty takes testbuild.EnvoyBinary's.
 	binary string
 	// log, when set, receives the server's output as well.
 	log io.Writer
@@ -617,13 +619,15 @@ func newScratchDispatch(t *testing.T, root, binary, database, home string) *scra
 
 // startScratchDispatchOn gives the server a scratch database of its own on the test DSN's
 // Postgres, as a URL with no pgxpool key (a child process reads it), and starts its Dispatch
-// binary. A server of this process's build (options.binary empty) gets a file copy of the database
-// that build's first boot migrated (scratchDispatchClone), so it serves without migrating. An
-// archived checkout's binary migrates a schema of another build, so its server gets an empty
-// database (testdb.PlainDatabase) and migrates it at its first start.
+// binary. With no options.binary, it takes a file copy of the database this process's build first
+// migrated (scratchDispatchClone), so it serves without migrating; an archived binary gets an
+// empty database (testdb.PlainDatabase) and migrates it at its first start.
 func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scratchDispatch {
 	t.Helper()
 	root := options.root
+	if root == "" {
+		root = os.Getenv(testbuild.RootEnv)
+	}
 	if root == "" {
 		root = filepath.Join("..", "..", "..", "..")
 	}
@@ -769,18 +773,27 @@ func (d *scratchDispatch) start() {
 	}
 }
 
-// scratchAppKey is the private key of a scratch server's App, made for the run, as the base64 of
-// its PEM (DISPATCH_APP_PEM_B64). The server signs every App call with it, and a GitHub stand-in
-// checks no signature.
+// scratchAppKey is the private key of a scratch server's App, made once for the run
+// (scratchAppKeyOnce), as the base64 of its PEM (DISPATCH_APP_PEM_B64). The server signs every App
+// call with it, and a GitHub stand-in checks no signature, so every scratch server of the run holds
+// the one key.
 func scratchAppKey(t *testing.T) string {
 	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	key, err := scratchAppKeyOnce()
 	if err != nil {
 		t.Fatalf("make the scratch Dispatch App's key: %v", err)
 	}
-	block := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
-	return base64.StdEncoding.EncodeToString(block)
+	return key
 }
+
+var scratchAppKeyOnce = sync.OnceValues(func() (string, error) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return "", err
+	}
+	block := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+	return base64.StdEncoding.EncodeToString(block), nil
+})
 
 // ownPort is a loopback port the kernel chooses, held until t ends by a TCP socket that each start
 // makes listen. The socket binds the port by number, because a socket bound by number keeps its

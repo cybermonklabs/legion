@@ -93,6 +93,12 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-search-two-builds.sh](docs/dispatch-search-two-builds.md)
 
+## [dispatch-doc-links.sh](docs/dispatch-doc-links.md)
+
+## [dispatch-task-form-rows.sh](docs/dispatch-task-form-rows.md)
+
+## [dispatch-witness-classes.sh](docs/dispatch-witness-classes.md)
+
 ## [whole-text-input-production.sh](docs/whole-text-input-production.md)
 
 ## [version-line-feeds-reads.sh](docs/version-line-feeds-reads.md)
@@ -106,6 +112,10 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [dispatch-github-verified.sh](docs/dispatch-github-verified.md)
 
 ## [verification-results.sh](docs/verification-results.md)
+
+## [check-states-publish.sh](docs/check-states-publish.md)
+
+## [check-states.sh](docs/check-states.md)
 
 ## [results-many-heads.sh](docs/results-many-heads.md)
 
@@ -140,6 +150,16 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [codegraph-text.sh](docs/codegraph-text.md)
 
 ## [late-completion.sh](docs/late-completion.md)
+
+The default runs same-tree panes; explicit server and plugin refs use the separate-process tmux proof.
+
+### [Two-tree build and launch helper](docs/lib/two-tree-completion.md)
+
+### [Required pairing receipts](docs/lib/two-tree-required-pairings.md)
+
+### [Release-owned fixture seed](docs/lib/two-tree-seed.md)
+
+## [completion-rollback.sh](docs/completion-rollback.md)
 
 ## [role-holders-real-sessions.sh](docs/role-holders-real-sessions.md)
 
@@ -239,6 +259,12 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [owner-steps.sh](docs/owner-steps.md)
 
+## [tasks.sh](docs/tasks.md)
+
+## [task-copies.sh](docs/task-copies.md)
+
+## [plan-task-size.sh](docs/plan-task-size.md)
+
 ## [look-names-its-check.sh](docs/look-names-its-check.md)
 
 ## [production-check-look-id.sh](docs/production-check-look-id.md)
@@ -290,6 +316,10 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [lib/prepush-strace/](docs/prepush-strace-helpers.md)
 
 ## [lib/built-from.sh](docs/lib/built-from.md)
+
+## [lib/dispatch-driver.sh](docs/lib/dispatch-driver.md)
+
+## [lib/witness-closure.ts](docs/lib/witness-closure.md)
 
 ## [lib/pack-plugin.sh](docs/lib/pack-plugin.md)
 

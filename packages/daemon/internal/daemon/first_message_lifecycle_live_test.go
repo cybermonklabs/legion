@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -52,11 +53,12 @@ func TestAClosedOrLingeringTreeCannotTakeAFirstMessage(t *testing.T) {
 				}
 				if state == "closed" {
 					issue.Status, issue.Phase = "done", phase.Done
-				} else {
-					until := time.Now().Add(time.Hour)
-					issue.LingerUntil = &until
+					_, err := seedIssueAt(ctx, tx, r.records, *issue, phase.Done)
+					return err
 				}
-				return r.records.PutIssue(ctx, tx, *issue)
+				until := time.Now().Add(time.Hour)
+				issue.LingerUntil = &until
+				return recordtest.WriteIssue(ctx, tx, r.records, *issue)
 			}); err != nil {
 				t.Fatal(err)
 			}

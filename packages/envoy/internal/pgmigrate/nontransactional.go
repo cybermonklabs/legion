@@ -180,7 +180,53 @@ func (l Locking) ExecNonTransactionalOutlivingCancel(ctx context.Context, conn *
 	return l.execNonTransactional(ctx, conn, migration, signIn, sent)
 }
 
-func (l Locking) execNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent func()) (err error) {
+// IndexBuild is a concurrent build of one non-unique index whose names its caller learns at run
+// time, such as the index of a table made for a new project. The runner writes the statement from
+// these parts, CREATE INDEX CONCURRENTLY IF NOT EXISTS Index ON Schema.Table Definition, so it
+// knows the index and the table without reading the text with libpg_query. The parser's first call
+// in a process compiles its WebAssembly module, and the process then holds that module, about
+// 60 MiB of heap, for the rest of its life.
+type IndexBuild struct {
+	// Name names the build in its errors and log lines, as a migration's file name does.
+	Name string
+	// Schema, Table and Index are unquoted names: the table's schema, the table, and the index,
+	// which Postgres makes in the table's schema. An empty Schema finds the table on the
+	// search_path that RESET gives (resetSettings).
+	Schema, Table, Index string
+	// Definition is the statement's text after the table: the access method, the indexed columns
+	// or expressions, the storage parameters and a predicate.
+	Definition string
+}
+
+// migration is build as the marked migration that holds its statement, and that statement as
+// concurrentIndex reads it.
+func (b IndexBuild) migration() (Migration, concurrentStatement) {
+	table := pgx.Identifier{b.Table}
+	if b.Schema != "" {
+		table = pgx.Identifier{b.Schema, b.Table}
+	}
+	sql := "create index concurrently if not exists " + pgx.Identifier{b.Index}.Sanitize() + " on " + table.Sanitize() + " " + b.Definition
+	statement := concurrentStatement{Build: indexStatement{Idxname: b.Index, Concurrent: true, IfNotExists: true}}
+	statement.Build.Relation.Relname, statement.Build.Relation.Schemaname = b.Table, b.Schema
+	return Migration{Name: b.Name, SQL: sql, NonTransactional: true}, statement
+}
+
+// ExecIndexBuildOutlivingCancel runs build as ExecNonTransactionalOutlivingCancel runs a marked
+// migration that builds one index: the same session settings, the same drop of the build's own
+// INVALID leftover, the same lock watch, and a statement that outlives ctx's end once it is sent.
+// It calls no parser (IndexBuild).
+func (l Locking) ExecIndexBuildOutlivingCancel(ctx context.Context, conn *pgx.Conn, build IndexBuild, signIn func(context.Context, *pgx.ConnConfig) error, sent func()) error {
+	migration, statement := build.migration()
+	if err := l.timeoutRefusal(); err != nil {
+		return fmt.Errorf("migration %s: %w", migration.Name, err)
+	}
+	if conn.PgConn().TxStatus() != 'I' {
+		return fmt.Errorf("migration %s must run outside a transaction", migration.Name)
+	}
+	return l.execConcurrent(ctx, conn, migration, statement, signIn, sent)
+}
+
+func (l Locking) execNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent func()) error {
 	if err := l.timeoutRefusal(); err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
@@ -194,6 +240,12 @@ func (l Locking) execNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 	if err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
+	return l.execConcurrent(ctx, conn, migration, statement, signIn, sent)
+}
+
+// execConcurrent runs migration's one statement, read as statement, on conn: the steps
+// ExecNonTransactional describes after its refusals.
+func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration Migration, statement concurrentStatement, signIn func(context.Context, *pgx.ConnConfig) error, sent func()) (err error) {
 	// The settings are set before the leftover check so the drop below is bounded by l's
 	// IndexBuildTimeout for every caller, whatever bound the caller's session carries (the
 	// server's default is none at all), and resolves the index's names as the build does.

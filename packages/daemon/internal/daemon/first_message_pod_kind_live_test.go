@@ -109,7 +109,7 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 	o := r.overrides()
 	tokens := &firstMessagePodTokens{workflowTokenRecorder: &workflowTokenRecorder{}}
 	o.workflowTokens = tokens
-	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source,
+	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source, _ appauth.RoleApps,
 		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
 		external := "tcp://" + podTCPForward(t, host, strings.TrimPrefix(address, "tcp://"))
 		rt, _, err := burstableLiveRuntime(ctx, r.cfg, rc, listener, leakAPI, slog.New(r.daemon), burstableLiveRepository,
@@ -177,7 +177,7 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 	firstMessagePodOneProcess(t, r, kubeconfig, kubecontext, tester, pod)
 	firstMessagePodSessionCount(t, r, 2)
 
-	// The reviewer reviews only a recorded pull request (INFRA-8837 R1).
+	// The reviewer reviews only a recorded pull request.
 	recordFirstMessagePullRequest(t, r, issue, firstMessagePodRepository)
 	comment := "FIRST-POD-DISPATCH-" + issue
 	postFirstMessageComment(t, r.scratch.base, issue, reviewer, comment)
@@ -205,9 +205,9 @@ func seedFirstMessagePod(t *testing.T, r *rig, issue string) {
 	ctx := context.Background()
 	r.board.show(issue, "in_progress")
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.PutIssue(ctx, tx, record.Issue{Key: issue, Repo: burstableLiveRepository.String(), DefaultBranch: "master", GitHubRepo: burstableLiveRepository.String(),
+		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{Key: issue, Repo: burstableLiveRepository.String(), DefaultBranch: "master", GitHubRepo: burstableLiveRepository.String(),
 			Tree: issue, Project: r.cfg.Project, Title: "First-message pod proof", Phase: phase.Implementing, Generation: 1,
-			Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1, HandedOver: true}); err != nil {
+			Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1, HandedOver: true}, phase.Implementing); err != nil {
 			return err
 		}
 		return r.admit(ctx, tx, issue)

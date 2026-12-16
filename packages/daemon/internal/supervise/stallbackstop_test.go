@@ -952,7 +952,9 @@ func TestTheBackstopReportsNoUnconfirmedStopOnceALaterStopWasMade(t *testing.T) 
 	}
 
 	h.wantState(StateFailed)
-	if asked := []error{rt.refusal, nil, nil}; !slices.Equal(rt.answers, asked) {
+	// The first stop is the one the replacement makes before its first start (stopsFirst); each
+	// refused start stops the process again.
+	if asked := []error{rt.refusal, nil, nil, nil}; !slices.Equal(rt.answers, asked) {
 		t.Fatalf("the runtime answered the stops of the process this replacement let go with %v, want %v: the case is one stop refused and the later ones made", rt.answers, asked)
 	}
 	want := StallBackstopStop{Step: swept, LastStep: last, Bound: backstopBound, End: EndFailed,
@@ -1008,14 +1010,15 @@ func TestTheBackstopReportsTheFailuresThisReplacementCharged(t *testing.T) {
 	}
 }
 
-// The daemon's own stop inside the start: the launch wrote itself, the runtime was asked, and
-// the context ended there. The process the launch let go was never stopped, and nothing stops
-// it before the next boot's orphan reconciliation, so the owner hears that rather than that it
-// was stopped (launchTries).
+// The daemon's own stop inside the replacement's stop of the stalled process, which comes before
+// its start (stopsFirst): the launch wrote itself, asked the runtime to stop the process it let
+// go, and the context ended there. The process the launch let go was never stopped, and nothing
+// stops it before the next boot's orphan reconciliation, so the owner hears that rather than that
+// it was stopped (launchTries).
 func TestTheBackstopReportsAnUnconfirmedStopWhenItsOwnStopCutTheLaunchShort(t *testing.T) {
 	h, stops := backstopReports(t)
 	last, swept := stalledSweep(h)
-	h.m.deps.Runtime = &cancelInsideResume{Runtime: h.rt, cancel: h.cancel}
+	h.m.deps.Runtime = &cancelInsideStop{Runtime: h.rt, cancel: h.cancel}
 
 	if err := h.handle(h.backstop(last)); !errors.Is(err, context.Canceled) {
 		t.Fatalf("the backstop whose launch the daemon's own stop cut short = %v, want the context's end", err)
@@ -1026,20 +1029,25 @@ func TestTheBackstopReportsAnUnconfirmedStopWhenItsOwnStopCutTheLaunchShort(t *t
 	}
 	want := StallBackstopStop{Step: swept, LastStep: last, Bound: backstopBound, End: EndRelaunchPending, StopUnconfirmed: true}
 	if len(*stops) != 1 || (*stops)[0] != want {
-		t.Fatalf("the backstop reported %+v, want the end it made with the stop never attempted, %+v", *stops, want)
+		t.Fatalf("the backstop reported %+v, want the end it made with its stop cut short before it was made, %+v", *stops, want)
 	}
 }
 
-// cancelInsideResume ends the daemon's own context where the runtime is asked to start the
-// replacement, which is the window launchTries answers by leaving the claim launching: the stop
-// of the process it let go is never made, and the next boot is what reaps it.
-type cancelInsideResume struct {
+// cancelInsideStop ends the daemon's own context where the runtime is asked to stop the process
+// the replacement let go, which is the window launchTries answers by leaving the claim launching:
+// the stop is never made, and the next boot is what reaps that process. The start the launch asks
+// for after it fails on that ended context, as a runtime's start does; the fake reads no context.
+type cancelInsideStop struct {
 	*fake.Runtime
 	cancel context.CancelFunc
 }
 
-func (r *cancelInsideResume) Resume(ctx context.Context, _ *runtime.Locator, _ runtime.SpawnSpec) (runtime.Locator, error) {
+func (r *cancelInsideStop) Suspend(ctx context.Context, _ runtime.Locator) error {
 	r.cancel()
+	return ctx.Err()
+}
+
+func (r *cancelInsideStop) Resume(ctx context.Context, _ *runtime.Locator, _ runtime.SpawnSpec) (runtime.Locator, error) {
 	return runtime.Locator{}, ctx.Err()
 }
 

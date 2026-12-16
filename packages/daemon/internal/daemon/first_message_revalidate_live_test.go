@@ -60,7 +60,7 @@ func TestAStoppedTaskCannotTakeAFirstMessageQueuedDuringPause(t *testing.T) {
 				t.Fatalf("paused first-message row %d is due", row.ID)
 			}
 		}
-		return r.records.StopTask(ctx, tx, stopped, 1, "p", "stopped during the proof")
+		return r.records.StopTask(ctx, tx, storedTaskID(t, tx, r.records, stopped, 1, "p"), "stopped during the proof")
 	}); err != nil {
 		t.Fatal(err)
 	}

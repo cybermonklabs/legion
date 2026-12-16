@@ -1,6 +1,7 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
-load(":test_groups.bzl", "GROUPS", "PLUGIN_PACK", "STEP_MODELS_CHAIN")  # keep
+load("//bazel/sh:defs.bzl", "deadline_test", "harness_test", "test_tags")  # keep
+load(":test_groups.bzl", "GROUPS", "KEPT_PROPERTY", "PLUGIN_PACK", "STEP_MODELS_CHAIN")  # keep
 
 go_library(
     name = "daemon",
@@ -14,6 +15,8 @@ go_library(
         "bootreads.go",
         "capabilities.go",
         "catch_up_pacing.go",
+        "check_states_catchup.go",
+        "claim_pod_replacement_hold.go",
         "claim_release.go",
         "claim_role.go",
         "conflict_confirm.go",
@@ -37,8 +40,10 @@ go_library(
         "instructions.go",
         "intakelimit.go",
         "issue_reads.go",
+        "kept_reviews.go",
         "kept_role_message.go",
         "kubernetes.go",
+        "late_count_boot.go",
         "launch_profile.go",
         "launch_rounds.go",
         "launchers.go",
@@ -57,14 +62,18 @@ go_library(
         "notice_exceptions.go",
         "notice_routing.go",
         "outbox.go",
+        "outbox_close_pull_requests.go",
         "outbox_close_read.go",
         "outbox_close_wait.go",
         "outbox_lanes.go",
         "outbox_merge_read.go",
         "outbox_next_change.go",
         "outbox_provisions.go",
+        "outbox_task_attestations.go",
         "outbox_task_branch.go",
+        "outbox_task_copy_remove.go",
         "owed_pass.go",
+        "own_write_catch_up.go",
         "owner_step_notice.go",
         "paneacts.go",
         "paneuserprobe.go",
@@ -72,6 +81,7 @@ go_library(
         "pause.go",
         "plan_role_prompt.go",
         "podkeep.go",
+        "podkeep_notice.go",
         "podreplace.go",
         "podupdate.go",
         "podupdate_limits.go",
@@ -90,9 +100,11 @@ go_library(
         "repositories.go",
         "repository_limits.go",
         "repository_role.go",
+        "repository_visibility.go",
         "review_body.go",
         "review_permission.go",
         "review_reads.go",
+        "reviewer_pod.go",
         "secrets.go",
         "session_conflicts.go",
         "sharedgate.go",
@@ -105,6 +117,7 @@ go_library(
         "supervisor.go",
         "task_text_send.go",
         "tools.go",
+        "wait.go",
         "wake.go",
         "wake_set.go",
         "watched_run_replaced.go",
@@ -207,6 +220,14 @@ go_library(
     ],
 )
 
+_ENVOY_BINARIES = [
+    "//packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain",
+    "//packages/envoy/cmd/dispatch:dispatch_test_plain",
+    "//packages/envoy/cmd/listener:listener_test_plain",
+    "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain",
+    "//packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain",
+]
+
 _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     ":commands_go_srcs",  # keep
     "//packages/contracts:files_all",  # keep
@@ -221,13 +242,13 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/daemon/internal/intake:testdata/github/pr-opened.json",  # keep
     "//packages/daemon/internal/runtime/sandbox:all_files",  # keep
     "//packages/daemon/internal/runtime/tmux:testdata/launch_spec_names.txt",  # keep
+    "//packages/daemon/internal/store:testdata/claims-statements.txt",  # keep
     "//packages/daemon/internal/stream:files_any_go_but_all_any_test_go",  # keep
     "//packages/daemon/internal/supervise:all_files",  # keep
     "//packages/daemon/internal/workflow:all_files",  # keep
-    "//packages/envoy:envoy_stack_go_srcs",  # keep
     "//packages/envoy/githubrate:all_files",  # keep
     "//packages/pi-shared:src/workspace-recreated.ts",  # keep
-]
+] + _ENVOY_BINARIES
 
 go_test(
     name = "daemon_test",
@@ -236,6 +257,7 @@ go_test(
         "addressing_owner_test.go",
         "admission_boot_bound_test.go",
         "admission_issues_live_test.go",
+        "admission_liveness_test.go",
         "admission_load_live_test.go",
         "admission_load_readers_test.go",
         "admission_load_rig_live_test.go",
@@ -277,6 +299,7 @@ go_test(
         "backfill_test.go",
         "backstop_claim_test.go",
         "backstop_running_steps_test.go",
+        "backstop_task_merge_forward_test.go",
         "basis_changes_delivery_test.go",
         "basis_gate_scratch_dispatch_test.go",
         "basis_opening_told_test.go",
@@ -333,6 +356,12 @@ go_test(
         "catch_up_settling_test.go",
         "catchup_duplicate_bus_test.go",
         "changes_request_delivery_test.go",
+        "check_states_catchup_test.go",
+        "check_states_live_ci_results_test.go",
+        "check_states_live_github_test.go",
+        "check_states_live_listener_test.go",
+        "check_states_live_reads_test.go",
+        "check_states_live_test.go",
         "check_wake_test.go",
         "checker_wait_fences_test.go",
         "checker_wait_holds_test.go",
@@ -349,6 +378,7 @@ go_test(
         "child_architect_revive_test.go",
         "claim_compaction_live_test.go",
         "claim_failure_fact_test.go",
+        "claim_pod_replacement_hold_test.go",
         "claim_write_refused_test.go",
         "claims_boot_reads_test.go",
         "claims_pod_paths_test.go",
@@ -375,6 +405,7 @@ go_test(
         "commit_outcome_test.go",
         "comparison_rows_test.go",
         "completion_record_snapshot_test.go",
+        "completion_rollback_live_test.go",
         "composed_workflows_capture_test.go",
         "composed_workflows_live_test.go",
         "confirmation_tell_failure_test.go",
@@ -408,9 +439,7 @@ go_test(
         "cutover_merger_repair_test.go",
         "cyber_policy_retry_test.go",
         "daemon_test.go",
-        "decision_senders_kept_loops_test.go",
-        "decision_senders_kept_rows_test.go",
-        "decision_senders_test.go",
+        "declared_wait_test.go",
         "defaultbranch_test.go",
         "delivery_rank_base_live_test.go",
         "delivery_rank_fallback_test.go",
@@ -445,6 +474,7 @@ go_test(
         "design_news_starts_test.go",
         "design_news_step_test.go",
         "design_news_summary_waiting_test.go",
+        "design_news_tasks_test.go",
         "design_news_test.go",
         "design_news_unreadable_history_test.go",
         "dispatch_board_test.go",
@@ -459,6 +489,7 @@ go_test(
         "done_by_checks_test.go",
         "earlier_consumer_boot_test.go",
         "earlierclone_entries_test.go",
+        "entry_run_test.go",
         "every_claim_walk_test.go",
         "experiments_test.go",
         "fence_drop_test.go",
@@ -529,6 +560,7 @@ go_test(
         "idle_release_backstop_test.go",
         "idle_release_cancel_test.go",
         "idle_release_check_wait_test.go",
+        "idle_release_claim_test.go",
         "idle_release_decline_test.go",
         "idle_release_delivery_test.go",
         "idle_release_first_task_of_run_test.go",
@@ -548,6 +580,7 @@ go_test(
         "idle_rig_test.go",
         "idle_workspace_worker_test.go",
         "imageprobe_test.go",
+        "implementer_task_test.go",
         "inflight_test.go",
         "instructions_test.go",
         "intake_notice_test.go",
@@ -560,6 +593,7 @@ go_test(
         "issue_pod_start_live_test.go",
         "issue_reads_test.go",
         "issue_row_read_test.go",
+        "join_in_flight_test.go",
         "kept_approval_news_agree_test.go",
         "kept_decision_faults_test.go",
         "kept_decision_handover_seeds_test.go",
@@ -569,8 +603,11 @@ go_test(
         "kept_decision_regression_seeds_test.go",
         "kept_notice_controller_test.go",
         "kept_relay_version_test.go",
+        "kept_review_gone_wake_test.go",
+        "kept_review_test.go",
         "kubernetes_test.go",
         "late_completion_live_test.go",
+        "late_count_fact_turn_test.go",
         "late_person_handover_prepare_test.go",
         "launch_profile_runs_test.go",
         "launch_spec_names_test.go",
@@ -588,6 +625,7 @@ go_test(
         "linked_pull_requests_test.go",
         "listener_credential_test.go",
         "live_agent_proof_test.go",
+        "live_final_wait_test.go",
         "live_issue_github_ref_test.go",
         "live_issue_proof_test.go",
         "live_proof_test.go",
@@ -618,6 +656,8 @@ go_test(
         "merge_wait_readable_live_test.go",
         "merged_before_run_test.go",
         "merged_heads_test.go",
+        "merged_new_work_rig_test.go",
+        "merged_new_work_test.go",
         "merger_gate_test.go",
         "merger_queued_conflict_github_live_test.go",
         "merger_queued_conflict_live_test.go",
@@ -637,6 +677,7 @@ go_test(
         "natsseed_test.go",
         "nested_acquire_test.go",
         "news_only_task_retry_test.go",
+        "next_change_diagnosis_test.go",
         "next_change_reasons_cases_live_test.go",
         "next_change_reasons_fixture_live_test.go",
         "next_change_reasons_gate_live_test.go",
@@ -659,12 +700,14 @@ go_test(
         "omphome_linux_test.go",
         "omphome_other_test.go",
         "open_issue_never_suspended_test.go",
+        "open_step_fixture_test.go",
         "outbox_bound_daemon_test.go",
         "outbox_branch_pod_wait_test.go",
         "outbox_check_backoff_test.go",
         "outbox_check_test.go",
         "outbox_claim_release_test.go",
         "outbox_clone_lock_test.go",
+        "outbox_close_pull_requests_test.go",
         "outbox_close_read_change_test.go",
         "outbox_close_read_retry_test.go",
         "outbox_close_read_test.go",
@@ -698,9 +741,15 @@ go_test(
         "outbox_start_left_test.go",
         "outbox_step_start_test.go",
         "outbox_suspended_start_test.go",
+        "outbox_task_attempt_test.go",
+        "outbox_task_attestations_test.go",
         "outbox_task_branch_conflicts_test.go",
         "outbox_task_branch_test.go",
+        "outbox_task_copy_test.go",
         "outbox_task_join_branch_test.go",
+        "outbox_task_join_holds_test.go",
+        "outbox_task_joined_test.go",
+        "outbox_task_pull_request_test.go",
         "outbox_test.go",
         "outbox_tree_cleanup_test.go",
         "outbox_worker_claim_test.go",
@@ -711,6 +760,10 @@ go_test(
         "outside_wake_test.go",
         "owed_pass_test.go",
         "owedwrite_test.go",
+        "own_write_causal_test.go",
+        "own_write_fence_order_test.go",
+        "own_write_key_outcome_test.go",
+        "own_write_scratch_dispatch_test.go",
         "owner_acceptance_test.go",
         "owner_notice_end_test.go",
         "owner_planted_role_test.go",
@@ -758,12 +811,14 @@ go_test(
         "pause_stop_test.go",
         "pause_test.go",
         "pause_unowned_release_test.go",
+        "paused_cancel_task_agent_test.go",
         "pending_seed_order_scratch_dispatch_test.go",
         "person_handover_prepare_test.go",
         "person_handover_scratch_dispatch_test.go",
         "phase_ended_test.go",
         "phase_ended_wait_test.go",
         "phase_entry_converge_live_test.go",
+        "phase_holds_join_test.go",
         "phase_resume_news_test.go",
         "plain_cause_test.go",
         "plan_any_order_test.go",
@@ -786,10 +841,14 @@ go_test(
         "plan_roles_live_test.go",
         "plan_roles_test.go",
         "plan_second_group_test.go",
+        "plan_task_size_helpers_test.go",
+        "plan_task_size_live_test.go",
+        "plan_task_size_page_test.go",
         "plugin_test.go",
         "pod_end_fact_test.go",
         "pod_lacks_role_test.go",
         "pod_wait_rig_test.go",
+        "podkeep_task_agent_test.go",
         "podstart_outbox_test.go",
         "podupdate_ask_test.go",
         "podupdate_awaited_pod_test.go",
@@ -841,6 +900,7 @@ go_test(
         "provisioning_lease_test.go",
         "pull_request_reads_test.go",
         "queued_root_entry_test.go",
+        "rank_gate_e2e_test.go",
         "rate_reading_boot_test.go",
         "rate_reading_test.go",
         "readback_bus_rig_test.go",
@@ -885,6 +945,8 @@ go_test(
         "repository_rename_test.go",
         "repository_role_test.go",
         "repository_scoped_checks_test.go",
+        "repository_visibility_integration_test.go",
+        "repository_visibility_test.go",
         "restart_spelling_test.go",
         "restore_normalize_test.go",
         "result_totals_test.go",
@@ -898,11 +960,14 @@ go_test(
         "retro_task_text_test.go",
         "review_body_test.go",
         "review_head_relaunch_live_test.go",
+        "review_launch_before_implementation_test.go",
+        "review_launch_idle_critic_test.go",
         "review_permission_test.go",
         "review_range_live_test.go",
         "review_reads_test.go",
         "review_round_delivery_test.go",
         "review_round_news_test.go",
+        "reviewer_assignment_test.go",
         "reviewer_head_test.go",
         "reviewer_pod_test.go",
         "reviewer_wait_pr_test.go",
@@ -961,6 +1026,7 @@ go_test(
         "sandbox_api_test.go",
         "scratch_dispatch_template_test.go",
         "secrets_test.go",
+        "seed_at_test.go",
         "servicetoken_test.go",
         "session_conflicts_test.go",
         "session_lost_prompt_test.go",
@@ -972,6 +1038,7 @@ go_test(
         "shared_clone_kind_test.go",
         "shared_clone_live_test.go",
         "shared_review_live_test.go",
+        "sign_off_after_return_test.go",
         "sign_off_backfill_test.go",
         "sign_off_wake_test.go",
         "silence_test.go",
@@ -1024,13 +1091,26 @@ go_test(
         "stop_commit_bound_test.go",
         "stop_retry_race_test.go",
         "stopped_worker_test.go",
+        "stored_join_rig_test.go",
         "stranded_test.go",
+        "stream_point_test.go",
         "sub_architect_catch_up_moved_test.go",
         "sub_architect_catch_up_test.go",
         "sub_architect_live_test.go",
         "supervision_test.go",
         "supervisor_test.go",
+        "task_copies_live_test.go",
         "task_text_send_test.go",
+        "tasks_attestation_test.go",
+        "tasks_joined_live_test.go",
+        "tasks_keyed_agents_test.go",
+        "tasks_live_test.go",
+        "tasks_one_role_test.go",
+        "tasks_one_task_release_test.go",
+        "tasks_release_rig_test.go",
+        "tasks_release_test.go",
+        "tasks_rig_test.go",
+        "tasks_test.go",
         "terminal_fact_behind_the_serializer_test.go",
         "tester_withdrawal_interleave_test.go",
         "testpg_disk_test.go",
@@ -1038,6 +1118,13 @@ go_test(
         "tools_test.go",
         "tree_run_starts_test.go",
         "two_repositories_close_test.go",
+        "two_tree_github_live_test.go",
+        "two_tree_live_test.go",
+        "two_tree_merger_live_test.go",
+        "two_tree_plugins_live_test.go",
+        "two_tree_profile_live_test.go",
+        "two_tree_seed_live_test.go",
+        "two_tree_workspace_live_test.go",
         "uncounted_runs_test.go",
         "unfinished_test.go",
         "unowned_release_records_test.go",
@@ -1045,14 +1132,24 @@ go_test(
         "unowned_release_rig_test.go",
         "unowned_release_test.go",
         "unread_disk_test.go",
+        "unrecorded_replay_booted_boot_test.go",
+        "unrecorded_replay_booted_checks_test.go",
+        "unrecorded_replay_booted_kept_test.go",
+        "unrecorded_replay_booted_matrix_test.go",
+        "unrecorded_replay_booted_named_test.go",
+        "unrecorded_replay_booted_serialize_test.go",
+        "unrecorded_replay_booted_test.go",
+        "unrecorded_replay_points_test.go",
+        "unrecorded_replay_runtime_test.go",
+        "unrecorded_replay_test.go",
         "upgrade_phase_entry_test.go",
         "upgrade_phase_entry_way_back_test.go",
         "volume_glue_test.go",
         "wake_catch_up_test.go",
         "wake_kept_live_test.go",
         "wake_live_rig_test.go",
-        "wake_resume_numbered_claim_test.go",
         "wake_report_test.go",
+        "wake_resume_numbered_claim_test.go",
         "wake_test.go",
         "wake_wave_refresh_test.go",
         "wake_wave_test.go",
@@ -1062,6 +1159,7 @@ go_test(
         "who_approved_bus_test.go",
         "who_approved_readers_test.go",
         "who_approved_register_test.go",
+        "workflow_claim_writers_test.go",
         "workflow_start_after_stop_test.go",
         "workflow_test.go",
         "workspace_dir_test.go",
@@ -1071,12 +1169,17 @@ go_test(
         "workspace_release_confirmation_test.go",
     ],
     # The race legs' last group, and every test no group names (test_groups.bzl); the plugin-pack
-    # job's tests are daemon_plugin_pack_test's.
+    # tests are daemon_plugin_pack_test's, and the kept-decision property test
+    # daemon_kept_property_test's. Its tests mostly wait on processes and clocks, so eight run at
+    # once on the four-CPU runner; the group parts keep the default, since their database-heavy
+    # tests ran slower at eight.
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + PLUGIN_PACK),
+        anchored(GROUPS[0] + GROUPS[1] + PLUGIN_PACK + KEPT_PROPERTY),
+        "-test.parallel=8",
     ],  # keep
     data = _DAEMON_TEST_DATA,  # keep
+    deadline = 1800,  # keep
     embed = [":daemon"],
     embedsrcs = [
         "testdata/claude-plugin-layout/control/A-resumed-older-before-pod.log.command.json",
@@ -1186,10 +1289,31 @@ go_test(
         "testdata/claude-plugin-layout/head/launches/D-deployment-head/pod.log",
         "testdata/claude-plugin-layout/head/launches/D-deployment-head/pod.log.command.json",
     ],
+    # testnats's private containers, not the job's NATS: that is core-only nats 2.15.1, shared by
+    # every test process of the leg, and testnats needs JetStream on 2.15.3 for one binary at a time.
+    # The test binaries the daemon's tests start come from Bazel (_ENVOY_BINARIES), named here.
+    # daemon_group1_test, daemon_group2_test and daemon_kept_property_test inherit this env.
+    env = {
+        "LEGION_TEST_BUILD_BAZEL": "1",
+        "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
+        "LEGION_TEST_BUILD_FIXTUREBUCKETS": "$(rlocationpath //packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain)",
+        "LEGION_TEST_BUILD_LISTENER": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_plain)",
+        "LEGION_TEST_BUILD_NATSD": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain)",
+        "LEGION_TEST_BUILD_OIDC_ISSUER": "$(rlocationpath //packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain)",
+        "LEGION_TEST_NATS_MONITOR_URL": "",
+        "LEGION_TEST_NATS_URL": "",
+    },  # keep
+    race = "on",  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # Exclusive, so Bazel runs it alone in its leg, as one race target per runner ran it before the
+    # build graph chose CI's work: its wall-clock bounds (the record route's 3 s request over 5,978
+    # issues, the boot's claims reads over 10,000 retired claims) fail when other targets load the
+    # machine and its Postgres. daemon_group1_test inherits the tag; daemon_group2_test names it.
     tags = [
+        "exclusive",
         "no-sandbox",
         "requires-network",
+        "slow",
         "x86_64",
     ],  # keep
     deps = [
@@ -1246,6 +1370,7 @@ go_test(
         "//packages/daemon/internal/promptrefs",
         "//packages/daemon/internal/prompts",
         "//packages/daemon/internal/record",
+        "//packages/daemon/internal/record/recordtest",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/repocache",
         "//packages/daemon/internal/reviewround",
@@ -1280,9 +1405,7 @@ go_test(
         "//packages/daemon/internal/testrank",
         "//packages/daemon/internal/testrollback",
         "//packages/daemon/internal/testtmp",
-        "//packages/daemon/internal/testtypes",
         "//packages/daemon/internal/testwait",
-        "//packages/daemon/internal/textcheck/claimwalk",
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/wakepace",
@@ -1317,6 +1440,9 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nkeys//:nkeys",
+        "@com_github_reearth_ygo//crdt",
+        "@com_github_reearth_ygo//encoding",
+        "@com_github_reearth_ygo//sync",
         "@in_gopkg_yaml_v3//:yaml_v3",
         "@io_k8s_api//authentication/v1:authentication",
         "@io_k8s_api//core/v1:core",
@@ -1331,6 +1457,7 @@ go_test(
         "@io_k8s_client_go//kubernetes/typed/core/v1:core",
         "@io_k8s_client_go//rest",
         "@org_golang_google_api//option",
+        "@org_golang_x_net//websocket",
     ] + select({
         "@rules_go//go/platform:android": [
             "@org_golang_x_sys//unix",
@@ -1342,9 +1469,25 @@ go_test(
     }),
 )
 
-# The race legs' first two groups of the package's tests (test_groups.bzl); daemon_test runs the rest.
-# Group 1 also loads the claims inventory from the checkout with host Go. Only this part holds
-# the module trees and workspace files that walk reads, alongside the shared test fixtures.
+# The skill-scenario rig runs this executable with its own -test.run selection.
+# The rig runs it directly, not under `bazel test`, so no inherited test env reaches it: env = {}.
+go_test_part(
+    name = "rig_binary",
+    of = "daemon_test",
+    args = [],
+    data = [],
+    # The rig calls the executable with test flags: the Go test binary, not the deadline wrapper.
+    deadline = 0,
+    env = {},
+    gotags = ["e2e"],
+    services = [],
+    tags = ["manual"],
+    visibility = ["//packages/daemon:__pkg__"],
+)
+
+# Group 1's TestDecisionSendersAskWhetherTheReviewIsStillThePersonsWord reads daemon
+# source and runs go list -deps -export through testtypes.CompiledDependencies.
+# Its declared inputs include the module trees and workspace files that go list reads.
 # keep
 go_test_part(
     name = "daemon_group1_test",
@@ -1358,6 +1501,8 @@ go_test_part(
         "//packages/daemon:tree",
         "//packages/envoy:tree",
     ],
+    deadline = 1800,
+    race = "on",
 )
 
 # keep
@@ -1367,6 +1512,39 @@ go_test_part(
     args = [
         "-test.run",
         anchored(GROUPS[1]),
+    ],
+    deadline = 1800,
+    race = "on",
+    # daemon_test's tags without slow: this part is at or under 600 s uncached in
+    # .github/ci/test-times.json, and slow is only for a test above 600 s.
+    tags = [
+        "exclusive",
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
+)
+
+# The kept-decision property test, apart from daemon_test's other tests: it alone reads
+# LEGION_KEPT_PROPERTY_RUNS (keptPropertyEnv), which a pull-request leg sets to 8 and a merge group
+# leaves empty, so only this target's key differs between the two. It runs in group 2's build and
+# with group 2's tags, as it did inside that group.
+# keep
+go_test_part(
+    name = "daemon_kept_property_test",
+    of = "daemon_test",
+    args = [
+        "-test.run",
+        anchored(KEPT_PROPERTY),
+    ],
+    deadline = 1800,
+    env_inherit = ["LEGION_KEPT_PROPERTY_RUNS"],
+    race = "on",
+    tags = [
+        "exclusive",
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
     ],
 )
 
@@ -1388,10 +1566,10 @@ _PLUGIN_PACK_DATA = glob(["testdata/**"]) + [
     "//skills:tree",
 ]
 
-# The plugin-pack job's tests (ci-job-plugin-pack.yaml, plugin-pack): the real Oh My Pi over the
-# packed plugins (`packedRelease` in promptreferences_omp_test.go, shared with the shipped-prompts
-# cases in agentmodels_omp_test.go). Kept off daemon_test so Bun/plugin/skill edits do not start
-# daemon-go's three 75-minute race legs.
+# The plugin-pack tests: the real Oh My Pi over the packed plugins (`packedRelease` in
+# promptreferences_omp_test.go, shared with the shipped-prompts cases in agentmodels_omp_test.go).
+# Kept off daemon_test, so a Bun, plugin or skill edit does not select daemon_test's long race
+# runs.
 # keep
 go_test_part(
     name = "daemon_plugin_pack_test",
@@ -1401,28 +1579,94 @@ go_test_part(
         anchored(PLUGIN_PACK),
     ],
     data = _PLUGIN_PACK_DATA,
+    deadline = 900,
+    # Not daemon_test's env: the test binaries it names are no data of this part.
+    env = {},
+    env_inherit = ["HOME"],
+    # daemon_test's tags without exclusive or slow: no wall-clock bound of a race leg runs here.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
 )
 
-# The step-models-chain job's live tests, which only --config=e2e compiles (`step_models_live_test.go`,
-# `late_completion_live_test.go` and `live_agent_proof_test.go`'s `installProofPlugins`). Kept off
-# daemon_test for the same reason.
+# The step-models chain's live tests, which only the e2e build tag compiles
+# (`step_models_live_test.go`, `late_completion_live_test.go` and `live_agent_proof_test.go`'s
+# `installProofPlugins`). The inner is the package's go_test compiled with the tag, and
+# everything it links with it (go_tagged_inner), taken from daemon_plugin_pack_test's inner: the
+# chain reads the plugin-pack files too, and holds no more of daemon_test's data than that, so a
+# change to that data alone does not select this run. Kept off daemon_test for the same reason as
+# the plugin-pack tests.
 # keep
-go_test_part(
+go_tagged_inner(
+    name = "daemon_step_models_chain_test_inner",
+    of = "daemon_plugin_pack_test",
+    tag = "e2e",
+)
+
+_STEP_MODELS_CHAIN_DEADLINE = 2400
+
+# The public test runs the inner through step-models-chain-run.sh, under the deadline: the runner
+# gives the chain an evidence directory of its own in the test's undeclared outputs, which the leg
+# keeps (LEGION_E2E_STEP_MODELS_EVIDENCE, with the daemon's log in it, LEGION_E2E_DAEMON_LOG), and
+# fails the target unless the chain wrote a nonempty passed.txt there, which it writes only where
+# it neither failed nor skipped. It carries every attribute of the run, daemon_test's tags among
+# them (no-sandbox and requires-network for the host go its tests run in the checkout, x86_64 for
+# the pinned Oh My Pi, built for linux-x64 alone), and the inner's data
+# (bazel/test-inventory.sh); GO_TEST_RUN_FROM_BAZEL=1 is what rules_go gives a go_test so that it
+# changes to its package's directory. The inner gets no -test.timeout: rules_go sets its Go
+# timeout from the TEST_TIMEOUT deadline.sh exports, the whole deadline, as bazel/go/defs.bzl
+# leaves a wrapper's inner.
+# keep
+deadline_test(
     name = "daemon_step_models_chain_test",
-    of = "daemon_test",
+    src = "step-models-chain-run.sh",
     args = [
+        "$(rootpath :daemon_step_models_chain_test_inner)",
         "-test.run",
         anchored(STEP_MODELS_CHAIN),
         "-test.v",
     ],
     data = _PLUGIN_PACK_DATA + [
+        ":all_files",
         ":commands_go_srcs",
+        ":daemon_step_models_chain_test_inner",
         "//:.bun-version",
+        "//:bazel_pins",
         "//packages/claude-envoy:tree",
+        "//packages/envoy/cmd/dispatch:dispatch_test_plain",
         "//scripts:e2e/step-models-check.sh",
         "//scripts/e2e/lib:dispatch-read.sh",
         "//scripts/e2e/lib:step-models-check.ts",
     ],
+    deadline = _STEP_MODELS_CHAIN_DEADLINE,
+    env = {
+        "GO_TEST_RUN_FROM_BAZEL": "1",
+        "LEGION_TEST_BUILD_BAZEL": "1",
+        "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
+    },
+    env_inherit = [
+        "HOME",
+        "LEGION_TEST_PG_DSN",
+        "TESTCONTAINERS_RYUK_DISABLED",
+    ],
+    tags = test_tags([
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ]),
+)
+
+# step-models-chain-run.sh over a stand-in inner test: a nonempty passed.txt passes, a missing or
+# empty one fails naming the file, an evidence directory the caller names does not count, an
+# inner that fails fails with its status and nothing checked, and evidence already in the outputs
+# fails before the inner runs.
+# keep
+harness_test(
+    name = "step_models_chain_run_test",
+    src = "step-models-chain-run.test.sh",
+    data = ["step-models-chain-run.sh"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.
@@ -1460,19 +1704,11 @@ go_srcs(
     deps = [":daemon_test"],
 )
 
-# Two of the commands the tests build with the host go, as their sources (bazel/go:srcs.bzl):
-# cmd/legion, with `go build`, and the Envoy module's cmd/dispatch, through testbuild.EnvoyBinary.
-# The other three, the Envoy module's cmd/listener, internal/testnats/cmd/natsd and
-# internal/testnats/cmd/fixturebuckets, which daemon_test's tests build through
-# testbuild.EnvoyBinary and testbuild.ProvisionFixtureBuckets, are
-# //packages/envoy:envoy_stack_go_srcs in its data, since natsd's target is visible inside that
-# module alone. No test runs a binary Bazel built, so a run of daemon_test or of a part of it
-# compiles none of them.
+# cmd/legion is built by tests that exercise the host Go workflow.
 # keep
 go_srcs(
     name = "commands_go_srcs",
     deps = [
         "//packages/daemon/cmd/legion",
-        "//packages/envoy/cmd/dispatch",
     ],
 )

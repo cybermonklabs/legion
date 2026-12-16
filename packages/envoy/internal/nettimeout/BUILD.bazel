@@ -11,4 +11,5 @@ go_test(
     name = "nettimeout_test",
     srcs = ["nettimeout_test.go"],
     embed = [":nettimeout"],
+    tags = ["native-envoy-go"],
 )

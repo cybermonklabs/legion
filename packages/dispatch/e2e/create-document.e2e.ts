@@ -14,7 +14,7 @@ import {
 import { documentEditor } from "./editor";
 import { barAction } from "./filters";
 import { watchWrites } from "./keyed-writes";
-import { resetDatabase } from "./seed";
+import { resetDatabase } from "./reset";
 import { navigateInApp } from "./sends";
 import { signIn } from "./users";
 

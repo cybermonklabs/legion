@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// firstMessageRow is the first-message start of LEGION-208's reviewer as the workflow queues it
+// firstMessageRow is the first-message start of the rig issue's reviewer as the workflow queues it
 // (workflow's firstMessageWake): taskless, of the role message's wake, marked FirstMessage, for the
 // reviewer's step of the rig's two-step plan (putTwoStepPlan).
 func firstMessageRow(t *testing.T, rig *agentStartRig, token claim.Token, at time.Time) record.OutboxRow {

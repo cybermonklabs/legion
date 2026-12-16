@@ -11,5 +11,6 @@ go_library(
 go_test(
     name = "busy_test",
     srcs = ["busy_test.go"],
+    deadline = 900,  # keep
     embed = [":busy"],
 )

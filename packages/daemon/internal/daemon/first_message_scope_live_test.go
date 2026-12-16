@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -35,12 +36,13 @@ func TestFirstMessageRejectsUnassignedAndUnknownLive(t *testing.T) {
 		t.Fatalf("other project's scratch issue = %q", foreignCreated.Key)
 	}
 	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutIssue(ctx, tx, record.Issue{
+		_, err := recordtest.SeedAt(ctx, tx, r.records, record.Issue{
 			Key: foreignCreated.Key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo,
 			Tree: foreignCreated.Key, Project: "FOREIGN", Title: "Other project's live issue",
 			Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 			Rank: "U", LastDispatchSeq: 1, HandedOver: true,
-		})
+		}, phase.Implementing)
+		return err
 	}); err != nil {
 		t.Fatalf("seed other project's issue: %v", err)
 	}
