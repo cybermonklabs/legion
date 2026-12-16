@@ -206,7 +206,7 @@ const (
 	JournalUnsynced JournalKind = "unsynced"
 	// JournalOutnumbered is a card or a person's Send the first-start rule refused, which was
 	// never written (decideRestored): ID, UUID, LegacyUUID, Row, a restored row of its words it was
-	// counted against, and Reason, the words of its transcript_read answer. Every later line or
+	// counted against, and Reason, the words of its transcript_unread answer. Every later line or
 	// card of its UUID, or of its legacy UUID, is answered transcript_unread with Reason and never
 	// handed over, and no card or Send takes Row. No record settles it, so every rewrite keeps it.
 	JournalOutnumbered JournalKind = "outnumbered"
