@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -21,20 +22,26 @@ import (
 // which needs x and comes before m in task id order, stands at its step, which waits for the agent
 // tester and never started, so it has no run; task m, `implementer tester`, stands at its tester's
 // step, which the agent tester runs, whose start wrote its run under the tester's claim; x,
-// `implementer`, is done; and z, `reviewer`, needs a and m and waits. The store writes the plan
-// directly, so each task stands where the case puts it.
+// `implementer`, is done; and z, `reviewer`, needs a and m and waits. Each task is taken where the
+// case puts it by the daemon's own writes (recordtest.PutPlan), x first, since a starts only once x
+// is done.
 func seedAWaitsForTheTester(t *testing.T, h *harness, key string) {
 	t.Helper()
 	ctx, records := context.Background(), record.NewStore()
 	v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
 		GivenBy: "owner", GivenAt: time.Date(2026, 11, 17, 6, 0, 0, 0, time.UTC)}
-	task := func(id string, needs ...string) record.PlanTask {
-		return record.PlanTask{Issue: key, Generation: 1, Task: id, PlanVersion: 1, BlockText: "Task " + id + ".", Needs: needs, State: record.TaskWaiting}
+	task := func(id string, state record.TaskState, place int, needs ...string) record.PlanTask {
+		row := record.PlanTask{Issue: key, Generation: 1, Task: id, PlanVersion: 1, BlockText: "Task " + id + ".", Needs: needs, State: state}
+		if place > 0 {
+			row.Place = record.TaskPlace{Kind: record.PlaceStep, Position: place}
+		}
+		return row
 	}
 	step := func(task string, position int, role claim.Role, kind plan.Type, agent claim.Agent) record.PlanStep {
 		return record.PlanStep{Issue: key, Generation: 1, Task: task, Position: position, Role: string(role), Type: kind, Agent: agent}
 	}
-	tasks := []record.PlanTask{task("a", "x"), task("m"), task("x"), task("z", "a", "m")}
+	tasks := []record.PlanTask{task("x", record.TaskDone, 1), task("m", record.TaskRunning, 2), task("a", record.TaskRunning, 1, "x"),
+		task("z", record.TaskWaiting, 0, "a", "m")}
 	steps := []record.PlanStep{
 		step("a", 1, claim.RoleTester, "testing", "tester"),
 		step("m", 1, claim.RoleImplementer, "implementation", "implementer"),
@@ -44,22 +51,8 @@ func seedAWaitsForTheTester(t *testing.T, h *harness, key string) {
 	}
 	since := time.Date(2026, 11, 17, 7, 0, 0, 0, time.UTC)
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+		if err := recordtest.PutPlan(ctx, tx, records, v, tasks, steps); err != nil {
 			return err
-		}
-		stored, err := records.Plan(ctx, tx, key, 1)
-		if err != nil {
-			return err
-		}
-		for _, at := range []struct {
-			task  string
-			place int
-			state record.TaskState
-		}{{"x", 1, record.TaskDone}, {"m", 2, record.TaskRunning}, {"a", 1, record.TaskRunning}} {
-			row, _ := stored.TaskOf(at.task)
-			if err := records.MoveTask(ctx, tx, row.ID, record.TaskPlace{Kind: record.PlaceStep, Position: at.place}, at.state); err != nil {
-				return err
-			}
 		}
 		return records.SetStepWait(ctx, tx, key, 1, "a", record.StepWaitAgent, &since)
 	}); err != nil {
