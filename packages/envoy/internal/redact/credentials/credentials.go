@@ -1,0 +1,214 @@
+// Package credentials finds the credentials in a text, for a writer that must leave them out of
+// what it publishes or records: the pull-request result line Dispatch writes and the command a
+// broker's release records.
+//
+// It runs gitleaks' default rule set, the gitleaks.toml of the release packages/envoy/go.mod
+// pins, and the rules of credentials.toml beside it, through the gitleaks engine itself, so no
+// shape lives in Go code here. The engine runs each rule's pattern alone over the text: no
+// pattern of one rule waits on another's, so the work grows with the text and the matches, not
+// with the matches times the text.
+package credentials
+
+import (
+	"context"
+	_ "embed"
+	"slices"
+	"strings"
+	"sync"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/spf13/viper"
+	"github.com/zricethezav/gitleaks/v8/config"
+	"github.com/zricethezav/gitleaks/v8/detect"
+	"github.com/zricethezav/gitleaks/v8/report"
+)
+
+// extraRules is credentials.toml, the rules the detector runs beside gitleaks' default set.
+//
+//go:embed credentials.toml
+var extraRules string
+
+// detector is the engine over gitleaks' default rules and extraRules, compiled at its first use.
+// Each scan answers its findings and keeps nothing (detect.Detector.DetectContext), so one serves
+// every caller at once.
+var detector = sync.OnceValue(func() *detect.Detector {
+	d, err := newDetector(extraRules)
+	if err != nil {
+		panic("credentials: the rules do not compile: " + err.Error())
+	}
+	return d
+})
+
+// newDetector compiles gitleaks' default rules and extra, rules in gitleaks' format, as one rule
+// file, through a viper of its own, never the process's. The engine's inline `gitleaks:allow`
+// escape is turned off, so a text cannot exempt one of its own credentials.
+func newDetector(extra string) (*detect.Detector, error) {
+	vp := viper.New()
+	vp.SetConfigType("toml")
+	if err := vp.ReadConfig(strings.NewReader(config.DefaultConfig + "\n" + extra)); err != nil {
+		return nil, err
+	}
+	var raw config.ViperConfig
+	if err := vp.Unmarshal(&raw); err != nil {
+		return nil, err
+	}
+	cfg, err := raw.Translate()
+	if err != nil {
+		return nil, err
+	}
+	d := detect.NewDetector(cfg)
+	d.IgnoreGitleaksAllow = true
+	return d, nil
+}
+
+// Spans is the byte span, [start, end), of each credential in text, in order, with spans that
+// overlap or touch joined into one, and nil where text holds none. A span is a finding's secret:
+// the part of the match its rule captures (a URL's userinfo, an assignment's value), or the whole
+// match where the rule captures nothing (a private key). A text that holds a line break is scanned
+// again with its line breaks taken out, so a token a terminal wrapped across lines is found too,
+// at a span that runs over the break.
+func Spans(text string) [][]int {
+	return spans(detector(), text)
+}
+
+// CutSpans is Spans of a text that was cut at its end, with the last word added: the bytes after
+// the text's last blank, which may be the start of a credential no rule finds until it is whole.
+func CutSpans(text string) [][]int {
+	found := Spans(text)
+	word := 0
+	if blank := strings.LastIndexFunc(text, unicode.IsSpace); blank >= 0 {
+		_, size := utf8.DecodeRuneInString(text[blank:])
+		word = blank + size
+	}
+	if word == len(text) {
+		return found
+	}
+	return merged(append(found, []int{word, len(text)}))
+}
+
+// spans is Spans run with d.
+func spans(d *detect.Detector, text string) [][]int {
+	found := secretSpans(d, text)
+	if joined, at := withoutLineBreaks(text); at != nil {
+		for _, span := range secretSpans(d, joined) {
+			found = append(found, []int{at[span[0]], at[span[1]-1] + 1})
+		}
+	}
+	return merged(found)
+}
+
+// withoutLineBreaks is text with every carriage return and line feed taken out, and the offset in
+// text of each byte it keeps; at is nil where text holds neither.
+func withoutLineBreaks(text string) (joined string, at []int) {
+	if !strings.ContainsAny(text, "\r\n") {
+		return text, nil
+	}
+	var b strings.Builder
+	b.Grow(len(text))
+	at = make([]int, 0, len(text))
+	for i := range len(text) {
+		if text[i] == '\r' || text[i] == '\n' {
+			continue
+		}
+		b.WriteByte(text[i])
+		at = append(at, i)
+	}
+	return b.String(), at
+}
+
+// secretSpans is the span of each finding of d in text, unjoined.
+func secretSpans(d *detect.Detector, text string) [][]int {
+	findings := d.DetectContext(context.Background(), detect.Fragment{Raw: text})
+	if len(findings) == 0 {
+		return nil
+	}
+	var lineStarts []int
+	for i := range len(text) {
+		if text[i] == '\n' {
+			lineStarts = append(lineStarts, i+1)
+		}
+	}
+	found := make([][]int, 0, len(findings))
+	for i := range findings {
+		found = append(found, secretSpan(d, text, lineStarts, &findings[i]))
+	}
+	return found
+}
+
+// secretSpan is where finding's secret stands in text, whose lines after its first start at
+// lineStarts.
+//
+// The engine says where a match starts as a line counted from 0 (StartLine) and a column counted
+// from the newline before that line, so a line's first byte is column 1 on the first line and
+// column 2 on every later one (StartColumn), and it trims the newlines a match begins with off the
+// match's text and not off its place. Where the match does not stand at the place that reading
+// gives, it is taken at the first place it stands on from the start of that line, or from the
+// start of the text. The engine decodes nothing here (MaxDecodeDepth is 0), so each match is text
+// of text's own and stands somewhere in it.
+//
+// The secret is the group of the match the rule's secretGroup names, or else its first group that
+// matched anything, as the engine picks it; or the whole match for a rule with no group. A secret
+// that is not the engine's (finding.Secret) leaves the whole match as the span, which hides more
+// and never less.
+func secretSpan(d *detect.Detector, text string, lineStarts []int, finding *report.Finding) []int {
+	line := min(max(finding.StartLine, 0), len(lineStarts))
+	start := 0
+	if line > 0 {
+		start = lineStarts[line-1]
+	}
+	at := start + finding.StartColumn - 1
+	if line > 0 {
+		at--
+	}
+	for at >= 0 && at < len(text) && text[at] == '\n' {
+		at++
+	}
+	if at < 0 || at > len(text) || !strings.HasPrefix(text[at:], finding.Match) {
+		if i := strings.Index(text[start:], finding.Match); i >= 0 {
+			at = start + i
+		} else {
+			at = strings.Index(text, finding.Match)
+		}
+	}
+	whole := []int{at, at + len(finding.Match)}
+	groups := d.Config.Rules[finding.RuleID].Regex.FindStringSubmatchIndex(finding.Match)
+	pick := -1
+	if rule := d.Config.Rules[finding.RuleID]; rule.SecretGroup > 0 {
+		pick = rule.SecretGroup
+	} else {
+		for g := 1; 2*g+1 < len(groups); g++ {
+			if groups[2*g+1] > groups[2*g] {
+				pick = g
+				break
+			}
+		}
+	}
+	if pick < 0 || 2*pick+1 >= len(groups) || groups[2*pick] < 0 {
+		return whole
+	}
+	secret := []int{at + groups[2*pick], at + groups[2*pick+1]}
+	if text[secret[0]:secret[1]] != finding.Secret {
+		return whole
+	}
+	return secret
+}
+
+// merged is spans in order of their starts, each run of spans that overlap or touch joined into
+// one, and nil for no span.
+func merged(spans [][]int) [][]int {
+	if len(spans) == 0 {
+		return nil
+	}
+	slices.SortFunc(spans, func(a, b []int) int { return a[0] - b[0] })
+	out := [][]int{spans[0]}
+	for _, span := range spans[1:] {
+		last := out[len(out)-1]
+		if span[0] <= last[1] {
+			last[1] = max(last[1], span[1])
+			continue
+		}
+		out = append(out, span)
+	}
+	return out
+}

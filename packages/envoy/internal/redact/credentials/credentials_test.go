@@ -1,0 +1,184 @@
+package credentials
+
+import (
+	"reflect"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/redact/credentials/credentialstest"
+)
+
+// wantSpans is the span of each of shape's secrets in its text, joined as Spans joins them.
+func wantSpans(shape credentialstest.Shape) [][]int {
+	var want [][]int
+	for _, secret := range shape.Secrets {
+		at := strings.Index(shape.Text, secret)
+		want = append(want, []int{at, at + len(secret)})
+	}
+	return merged(want)
+}
+
+// TestSpansFindsEachShapeAndNoNearMiss: each shape of credentialstest is found at the span of its
+// secrets, and its near miss is not found. Each row is reported, so a detector that misses several
+// shapes shows each.
+func TestSpansFindsEachShapeAndNoNearMiss(t *testing.T) {
+	t.Parallel()
+	for _, shape := range credentialstest.Shapes() {
+		t.Run(shape.Name, func(t *testing.T) {
+			if got, want := Spans(shape.Text), wantSpans(shape); !reflect.DeepEqual(got, want) {
+				t.Errorf("Spans = %v in %d bytes, want %v", got, len(shape.Text), want)
+			}
+			if shape.NearMiss == "" {
+				return
+			}
+			if got := Spans(shape.NearMiss); got != nil {
+				t.Errorf("Spans = %v in the near miss, want none", got)
+			}
+		})
+	}
+}
+
+// TestSpansFindsEachTokenOfARun: each of three Dispatch agent tokens a blank apart is found, so no
+// token's match takes the blank the next one starts after.
+func TestSpansFindsEachTokenOfARun(t *testing.T) {
+	t.Parallel()
+	token := credentialstest.SecretOf("a Dispatch agent token")
+	n := len(token)
+	want := [][]int{{0, n}, {n + 1, 2*n + 1}, {2*n + 2, 3*n + 2}}
+	if got := Spans(strings.Join([]string{token, token, token}, " ")); !reflect.DeepEqual(got, want) {
+		t.Errorf("Spans = %v, want %v", got, want)
+	}
+}
+
+// missed is the names of the shapes whose secrets d does not find at their spans.
+func missed(t *testing.T, extra string) []string {
+	t.Helper()
+	d, err := newDetector(extra)
+	if err != nil {
+		t.Fatalf("the rules do not compile: %v", err)
+	}
+	var names []string
+	for _, shape := range credentialstest.Shapes() {
+		if !reflect.DeepEqual(spans(d, shape.Text), wantSpans(shape)) {
+			names = append(names, shape.Name)
+		}
+	}
+	return names
+}
+
+// TestGitleaksDefaultRulesAloneFindTheseShapes: gitleaks' default rule set finds each shape it has
+// a rule for with no rule of credentials.toml beside it, the JWT and the Anthropic API key among
+// them, so neither needs a rule of that file. It misses the shapes each rule of the file is for,
+// which TestEachExtraRuleHasAShapeThatFailsWithoutIt holds rule by rule.
+func TestGitleaksDefaultRulesAloneFindTheseShapes(t *testing.T) {
+	t.Parallel()
+	want := []string{
+		"a Google OAuth client secret",
+		"a Tailscale auth key",
+		"a Google service account key's private_key_id",
+		"an Azure SAS signature",
+		"a password with marks in an ADO.NET connection string",
+		"a password in a URL",
+		"an api_key query parameter another parameter follows",
+		"a Go database DSN's user and password",
+		"a Basic Authorization header",
+		"a Cookie header",
+		"a token as a URL's user name",
+		"a GitHub token and a password as a URL's user and password",
+		"a Dispatch agent token",
+		"an Anthropic OAuth access token",
+		"a Google OAuth access token",
+		"a Bearer Authorization header",
+		"a signed URL's signature",
+		"a private key a cut ended before its END line",
+	}
+	if got := missed(t, ""); !reflect.DeepEqual(got, want) {
+		t.Errorf("gitleaks' default rules alone miss %q, want %q", got, want)
+	}
+}
+
+// ruleID is the id of a rule of credentials.toml as the file writes it.
+var ruleID = regexp.MustCompile(`(?m)^id = "([^"]+)"`)
+
+// TestEachExtraRuleHasAShapeThatFailsWithoutIt: for each rule of credentials.toml, the detector
+// without that rule misses a shape of credentialstest it finds with it, so no rule stays that a
+// shape does not need. The control runs the same check with a rule no shape holds added, and the
+// check must name that rule alone.
+func TestEachExtraRuleHasAShapeThatFailsWithoutIt(t *testing.T) {
+	t.Parallel()
+	const separator = "\n[[rules]]"
+	head, body, _ := strings.Cut(extraRules, separator)
+	rules := strings.Split(body, separator)
+	unneeded := func(rules []string) []string {
+		var ids []string
+		for i, rule := range rules {
+			without := slices.Delete(slices.Clone(rules), i, i+1)
+			if missed(t, head+separator+strings.Join(without, separator)) == nil {
+				ids = append(ids, ruleID.FindStringSubmatch(rule)[1])
+			}
+		}
+		return ids
+	}
+	if names := missed(t, extraRules); names != nil {
+		t.Fatalf("the whole rule set misses %q", names)
+	}
+	if ids := unneeded(rules); ids != nil {
+		t.Errorf("no shape fails without the rules %q", ids)
+	}
+	control := append(slices.Clone(rules), "\nid = \"no-shape\"\nregex = '''zz_[a-z]{30}'''\nkeywords = [\"zz_\"]\n")
+	if ids := unneeded(control); !reflect.DeepEqual(ids, []string{"no-shape"}) {
+		t.Errorf("the control: with a rule no shape holds added, the check names %q, want [no-shape]", ids)
+	}
+}
+
+// TestCutSpansAddsTheWordTheCutRanThrough: a text cut at its end loses its last word, the bytes
+// after its last blank, one of several bytes among them, beside every credential Spans finds; a
+// private key the cut ran through, which has no END line, is found from its BEGIN line on, by
+// Spans as well. The controls are a text that ends in a blank, which loses nothing, and Spans of
+// a cut word, which finds nothing in it.
+func TestCutSpansAddsTheWordTheCutRanThrough(t *testing.T) {
+	t.Parallel()
+	pem := ""
+	for _, shape := range credentialstest.Shapes() {
+		if shape.Name == "a PEM private key" {
+			pem = shape.Text
+		}
+	}
+	for _, row := range []struct {
+		name, text    string
+		spans, cutSet [][]int
+	}{
+		{"a word the cut ran through", "echo then ghp_abc", nil, [][]int{{10, 17}}},
+		{"a word after a blank of three bytes", "echo\u3000ghp_abc", nil, [][]int{{7, 14}}},
+		{"a private key the cut ran through", "key " + pem[:100], [][]int{{4, 104}}, [][]int{{4, 104}}},
+		{"control: a text that ends in a blank", "echo then ", nil, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := Spans(row.text); !reflect.DeepEqual(got, row.spans) {
+				t.Errorf("Spans = %v, want %v", got, row.spans)
+			}
+			if got := CutSpans(row.text); !reflect.DeepEqual(got, row.cutSet) {
+				t.Errorf("CutSpans = %v, want %v", got, row.cutSet)
+			}
+		})
+	}
+}
+
+// TestSpansReadsATokenWrappedOverACarriageReturnToo: a token a terminal wrapped over a carriage
+// return and a line feed is found as one over a line feed alone is, at a span from its start to
+// its end; the inline gitleaks:allow escape a text writes beside it exempts nothing.
+func TestSpansReadsATokenWrappedOverACarriageReturnToo(t *testing.T) {
+	t.Parallel()
+	var token string
+	for _, shape := range credentialstest.Shapes() {
+		if shape.Name == "a GitHub token" {
+			token = strings.TrimPrefix(shape.Text, "token ")
+		}
+	}
+	text := "token " + token[:20] + "\r\n" + token[20:] + " # gitleaks:allow"
+	if got, want := Spans(text), [][]int{{6, 6 + len(token) + 2}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("Spans = %v, want %v", got, want)
+	}
+}

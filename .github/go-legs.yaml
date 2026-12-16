@@ -274,6 +274,8 @@ packages/envoy:
       - internal/testcleanup
       - internal/stacktest
       - internal/redact
+      - internal/redact/credentials
+      - internal/redact/credentials/credentialstest
       - natsgrant
       - cmd/dispatch-grant
       - topology
