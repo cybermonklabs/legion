@@ -566,14 +566,20 @@ func (f SpecForm) specFormOf(ctx context.Context, q queryer, documents []model.A
 
 // refuseSpecForm judges documents (specFormOf) and answers the judgment, with a *specFormRefusal
 // of act when a text of a document in scope breaks the form. It has two call sites: the opening or
-// hand-back of an approval request, and an approval in a person's name (approvalDocuments).
+// hand-back of an approval request, and an approval in a person's name (approvalDocuments). The
+// refusal is held to what ctx's caller may read (heldTo) here, on tx: its answer is written while
+// the request's transaction stands open, so no read after this one could take another connection.
 func (f SpecForm) refuseSpecForm(ctx context.Context, tx pgx.Tx, documents []model.AskApprovalDocument, act specform.Act) (specFormResult, error) {
 	result, err := f.specFormOf(ctx, tx, documents, act)
 	if err != nil {
 		return specFormResult{}, err
 	}
 	if refusal := result.refusal(act); refusal != nil {
-		return result, refusal
+		held, err := refusal.heldTo(ctx, tx)
+		if err != nil {
+			return specFormResult{}, err
+		}
+		return result, held
 	}
 	return result, nil
 }
