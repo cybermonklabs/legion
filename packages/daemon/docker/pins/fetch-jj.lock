@@ -1,0 +1,3 @@
+# pins-lock-v1
+# template jj.tar.gz JJ_SHA256 https://github.com/${JJ_TOOL.repo}/releases/download/${JJ_TOOL.tag}/jj-${JJ_TOOL.tag}-x86_64-unknown-linux-musl.tar.gz
+jj.tar.gz sha256:2ebea8b4c827ce6c302e034baa7c5a6666d6ac7f3dcab8759f3e9cf5cd120a2f https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261209-063922/jj-v0.46.0-sami.20261209-063922-x86_64-unknown-linux-musl.tar.gz

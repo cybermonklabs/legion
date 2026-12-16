@@ -1,0 +1,3 @@
+# pins-lock-v1
+# template musl.tar.gz MUSL_SHA256 https://musl.libc.org/releases/musl-${MUSL_VERSION}.tar.gz https://distfiles.alpinelinux.org/distfiles/edge/musl-${MUSL_VERSION}.tar.gz https://distfiles.alpinelinux.org/distfiles/v3.24/musl-${MUSL_VERSION}.tar.gz
+musl.tar.gz sha256:d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a https://musl.libc.org/releases/musl-1.2.6.tar.gz https://distfiles.alpinelinux.org/distfiles/edge/musl-1.2.6.tar.gz https://distfiles.alpinelinux.org/distfiles/v3.24/musl-1.2.6.tar.gz

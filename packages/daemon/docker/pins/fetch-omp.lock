@@ -1,0 +1,4 @@
+# pins-lock-v1
+# pin OMP_PIN .omp-pin
+# template omp.tar.gz OMP_SHA256 https://github.com/${OMP_PIN.repo}/releases/download/${OMP_PIN.tag}/omp-${OMP_PIN.tag}-linux-x64.tar.gz
+omp.tar.gz sha256:d5a1ae420c25d8aad784141684cea8ef11833d7b15cedaa40643c5967707804c https://github.com/cybermonklabs/oh-my-pi/releases/download/v18.18.6-sami.20261215-002434/omp-v18.18.6-sami.20261215-002434-linux-x64.tar.gz

@@ -1,0 +1,3 @@
+# pins-lock-v1
+# template kubectl KUBECTL_SHA256 https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/linux/amd64/kubectl
+kubectl sha256:3cfeaf80be482b435b0aa214aff6e0b2c312ee23c0ff20810c75517b6004c6eb https://dl.k8s.io/release/v1.35.9/bin/linux/amd64/kubectl

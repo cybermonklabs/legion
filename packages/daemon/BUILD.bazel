@@ -178,6 +178,27 @@ harness_test(
     ],
 )
 
+# The pins gate (scripts/check-pins-locks.sh): each pins lock under docker/pins, which a
+# dockerfile_fetch of MODULE.bazel reads in place of the Dockerfile, expands to the URLs the
+# Dockerfile's ARGs and .omp-pin name now and holds the checksum its ARG pins, and MODULE.bazel's
+# dockerfile_fetch calls name exactly these locks. So a version bump that leaves its lock behind
+# fails here by the lock's name, with the relock command to run.
+# keep
+harness_test(
+    name = "worker_image_pins_test",
+    src = "//scripts:check-pins-locks.sh",
+    args = [
+        "--module",
+        "MODULE.bazel",
+        "packages/daemon/docker/worker.Dockerfile",
+    ] + ["packages/daemon/" + f for f in glob(["docker/pins/*.lock"])],
+    data = [
+        "docker/worker.Dockerfile",
+        "//:.omp-pin",
+        "//:MODULE.bazel",
+    ] + glob(["docker/pins/*.lock"]),
+)
+
 # Job test-arm64: `go vet -tags e2e ./...`, the host go's vet with its analyzers, in the checkout:
 # no compile-only build stands in for it, and no nogo, which would run in every Go compile of every
 # job. The host go reads this module, the envoy module it imports through go.work, the workspace

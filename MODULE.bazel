@@ -175,6 +175,8 @@ deb_package(
 # The worker image's input repositories: the rules of bazel/oci/inputs.bzl, each checking the
 # bytes it downloads, which packages/daemon/docker/contexts.bzl names for the image's build.
 
+dockerfile_fetch = use_repo_rule("//bazel/oci:inputs.bzl", "dockerfile_fetch")
+
 # -- bases (Part A Task 5: oci_layout_pull of each FROM digest)
 
 
@@ -185,6 +187,117 @@ deb_package(
 
 
 # -- pinned downloads (Part A Task 6: dockerfile_fetch of each ARG-pinned download)
+# Each lock is held to the Dockerfile's ARGs by //packages/daemon:worker_image_pins_test.
+
+dockerfile_fetch(
+    name = "worker_fetch_agent_browser",
+    lock = "//packages/daemon:docker/pins/fetch-agent-browser.lock",
+)
+
+dockerfile_fetch(
+    name = "worker_fetch_agent_browser_package",
+    lock = "//packages/daemon:docker/pins/fetch-agent-browser-package.lock",
+)
+
+dockerfile_fetch(
+    name = "worker_fetch_awscli",
+    lock = "//packages/daemon:docker/pins/fetch-awscli.lock",
+)
+
+dockerfile_fetch(
+    name = "worker_fetch_bazel",
+    lock = "//packages/daemon:docker/pins/fetch-bazel.lock",
+)
+
+dockerfile_fetch(
+    name = "worker_fetch_bazelisk",
+    lock = "//packages/daemon:docker/pins/fetch-bazelisk.lock",
+)
+
+dockerfile_fetch(
+    name = "worker_fetch_cpython",
+    lock = "//packages/daemon:docker/pins/fetch-cpython.lock",
+)
+
+dockerfile_fetch(
+    name = "worker_fetch_gcloud",
+    lock = "//packages/daemon:docker/pins/fetch-gcloud.lock",
+)
+
+dockerfile_fetch(
+    name = "worker_fetch_gcloud_components",
+    lock = "//packages/daemon:docker/pins/fetch-gcloud-components.lock",
+)
+
+dockerfile_fetch(
+    name = "worker_fetch_gh",
+    lock = "//packages/daemon:docker/pins/fetch-gh.lock",
+)
+
+dockerfile_fetch(
+    name = "worker_fetch_gh_stack",
+    lock = "//packages/daemon:docker/pins/fetch-gh-stack.lock",
+)
+
+dockerfile_fetch(
+    name = "worker_fetch_go",
+    lock = "//packages/daemon:docker/pins/fetch-go.lock",
+)
+
+dockerfile_fetch(
+    name = "worker_fetch_jj",
+    lock = "//packages/daemon:docker/pins/fetch-jj.lock",
+)
+
+dockerfile_fetch(
+    name = "worker_fetch_kubectl",
+    lock = "//packages/daemon:docker/pins/fetch-kubectl.lock",
+)
+
+dockerfile_fetch(
+    name = "worker_fetch_mise",
+    lock = "//packages/daemon:docker/pins/fetch-mise.lock",
+)
+
+dockerfile_fetch(
+    name = "worker_fetch_musl",
+    lock = "//packages/daemon:docker/pins/fetch-musl.lock",
+)
+
+dockerfile_fetch(
+    name = "worker_fetch_node",
+    lock = "//packages/daemon:docker/pins/fetch-node.lock",
+)
+
+dockerfile_fetch(
+    name = "worker_fetch_omp",
+    lock = "//packages/daemon:docker/pins/fetch-omp.lock",
+)
+
+dockerfile_fetch(
+    name = "worker_fetch_tar_debian",
+    lock = "//packages/daemon:docker/pins/fetch-tar-debian.lock",
+)
+
+dockerfile_fetch(
+    name = "worker_fetch_tar_orig",
+    lock = "//packages/daemon:docker/pins/fetch-tar-orig.lock",
+)
+
+dockerfile_fetch(
+    name = "worker_fetch_uv",
+    lock = "//packages/daemon:docker/pins/fetch-uv.lock",
+)
+
+dockerfile_fetch(
+    name = "worker_fetch_yq",
+    lock = "//packages/daemon:docker/pins/fetch-yq.lock",
+)
+
+dockerfile_fetch(
+    name = "worker_src_pg_textsearch",
+    lock = "//packages/daemon:docker/pins/src-pg-textsearch.lock",
+)
 
 
 # -- package installs (Part A Task 7: recorded_proxy of each bun, npm, corepack and Playwright install)

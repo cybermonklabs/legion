@@ -163,9 +163,41 @@ echo 'case: pin_expansion: a field a pin does not have fails'
 run_case pin_expansion worker.Dockerfile pins/unknown-field.lock
 check 'exits 1' "$(is "$status" 1)"
 # shellcheck disable=SC2016 # the ${...} is the lock's template text, matched literally
-check 'names the field and the fields a pin has' "$(has_line "$errors" \
-  'pins/unknown-field.lock:3: omp.tar.gz: ${OMP_PIN.commit} names no field of pin OMP_PIN; a pin has .repo, .version and .tag')"
+check 'names the field and the fields there are' "$(has_line "$errors" \
+  'pins/unknown-field.lock:3: omp.tar.gz: ${OMP_PIN.commit} names no field of pin OMP_PIN; a field is .repo, .version, .tag or .upstream')"
 check 'prints that one failure alone' "$(is "$(lines "$errors")" 1)"
+
+# shellcheck disable=SC2016 # the ${...} are the lock's template text, printed literally
+echo 'case: arg_fields: ${ARG.repo}, ${ARG.tag}, ${ARG.version} of an ARG pin, and ${ARG.upstream} of a Debian version'
+run_case arg_fields worker.Dockerfile pins/fetch-a.lock
+check 'exits 0' "$(is "$status" 0)"
+check 'prints the summary' "$(is "$output" 'pins locks: 1 locks, 3 files, each held to its ARG')"
+check 'prints no failure' "$(is "$errors" '')"
+run_case arg_fields --expand worker.Dockerfile pins/fetch-a.lock
+check '--expand exits 0' "$(is "$status" 0)"
+check '--expand prints the expanded URLs' "$(is "$output" "$(printf '%s\n' \
+  'jj.tar.gz JJ_SHA256 https://example.invalid/example/jj/releases/download/v0.46.0-x.1/jj-0.46.0-x.1.tar.gz' \
+  'gh.tar.gz GH_SHA256 https://example.invalid/cli/cli/releases/download/v2.98.0/gh_2.98.0.tar.gz' \
+  'orig.tar.xz TAR_SHA256 https://example.invalid/tar/1.35+dfsg-4ubuntu0.5/tar_1.35+dfsg.orig.tar.xz')")"
+
+echo 'case: arg_fields: a field of an ARG that has no such part, is no ARG, has no default, or is no field'
+run_case arg_fields worker.Dockerfile pins/bad-fields.lock
+check 'exits 1' "$(is "$status" 1)"
+# shellcheck disable=SC2016 # the ${...} are the lock's template text, matched literally
+check 'names an ARG with no @' "$(has_line "$errors" \
+  'pins/bad-fields.lock:2: a.tar: ${A_VERSION.repo}: ARG A_VERSION holds 1.2, not <name>@<version>')"
+# shellcheck disable=SC2016
+check 'names an ARG with no -' "$(has_line "$errors" \
+  'pins/bad-fields.lock:3: b.tar: ${A_VERSION.upstream}: ARG A_VERSION holds 1.2, not <upstream>-<revision>')"
+# shellcheck disable=SC2016
+check 'names a name that is neither ARG nor pin' "$(has_line "$errors" \
+  'pins/bad-fields.lock:4: c.tar: ${MISSING.tag} is neither an ARG of worker.Dockerfile nor a pin of this lock')"
+check 'names an ARG with no default' "$(has_line "$errors" \
+  'pins/bad-fields.lock:5: d.tar: ARG NO_DEFAULT has no default in worker.Dockerfile')"
+# shellcheck disable=SC2016
+check 'names a field no value has' "$(has_line "$errors" \
+  'pins/bad-fields.lock:6: e.tar: ${GH_TOOL.commit} names no field of ARG GH_TOOL; a field is .repo, .version, .tag or .upstream')"
+check 'prints those five failures alone, no stale URL for the unexpanded rows' "$(is "$(lines "$errors")" 5)"
 
 echo 'case: duplicate_row: a file named in two rows fails'
 run_case duplicate_row worker.Dockerfile pins/fetch-a.lock

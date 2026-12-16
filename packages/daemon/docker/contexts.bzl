@@ -27,6 +27,28 @@ WORKER_IMAGE_CONTEXTS = {
     # -- go modules (Part A Task 4)
 
     # -- pinned downloads (Part A Task 6)
+    "fetch-agent-browser": "@worker_fetch_agent_browser//:context",
+    "fetch-agent-browser-package": "@worker_fetch_agent_browser_package//:context",
+    "fetch-awscli": "@worker_fetch_awscli//:context",
+    "fetch-bazel": "@worker_fetch_bazel//:context",
+    "fetch-bazelisk": "@worker_fetch_bazelisk//:context",
+    "fetch-cpython": "@worker_fetch_cpython//:context",
+    "fetch-gcloud": "@worker_fetch_gcloud//:context",
+    "fetch-gcloud-components": "@worker_fetch_gcloud_components//:context",
+    "fetch-gh": "@worker_fetch_gh//:context",
+    "fetch-gh-stack": "@worker_fetch_gh_stack//:context",
+    "fetch-go": "@worker_fetch_go//:context",
+    "fetch-jj": "@worker_fetch_jj//:context",
+    "fetch-kubectl": "@worker_fetch_kubectl//:context",
+    "fetch-mise": "@worker_fetch_mise//:context",
+    "fetch-musl": "@worker_fetch_musl//:context",
+    "fetch-node": "@worker_fetch_node//:context",
+    "fetch-omp": "@worker_fetch_omp//:context",
+    "fetch-tar-debian": "@worker_fetch_tar_debian//:context",
+    "fetch-tar-orig": "@worker_fetch_tar_orig//:context",
+    "fetch-uv": "@worker_fetch_uv//:context",
+    "fetch-yq": "@worker_fetch_yq//:context",
+    "src-pg-textsearch": "@worker_src_pg_textsearch//:context",
 
     # -- package installs (Part A Task 7)
 

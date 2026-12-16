@@ -1,0 +1,3 @@
+# pins-lock-v1
+# template agent-browser AGENT_BROWSER_SHA256 https://github.com/vercel-labs/agent-browser/releases/download/v${AGENT_BROWSER_VERSION}/agent-browser-linux-x64
+agent-browser sha256:5eff2baaabb337ec728e4571ccfb228ad1fb6babce529fcaf7a6062fcdec6087 https://github.com/vercel-labs/agent-browser/releases/download/v0.45.0/agent-browser-linux-x64

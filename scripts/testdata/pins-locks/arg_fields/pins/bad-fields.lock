@@ -1,0 +1,11 @@
+# pins-lock-v1
+# template a.tar JJ_SHA256 https://example.invalid/${A_VERSION.repo}.tar
+# template b.tar JJ_SHA256 https://example.invalid/${A_VERSION.upstream}.tar
+# template c.tar JJ_SHA256 https://example.invalid/${MISSING.tag}.tar
+# template d.tar JJ_SHA256 https://example.invalid/${NO_DEFAULT.version}.tar
+# template e.tar JJ_SHA256 https://example.invalid/${GH_TOOL.commit}.tar
+a.tar sha256:2f8fe63a6224321de5d0a24cf30067d37a358706b1ed38b015282ab68dc69ae9 https://example.invalid/a.tar
+b.tar sha256:2f8fe63a6224321de5d0a24cf30067d37a358706b1ed38b015282ab68dc69ae9 https://example.invalid/b.tar
+c.tar sha256:2f8fe63a6224321de5d0a24cf30067d37a358706b1ed38b015282ab68dc69ae9 https://example.invalid/c.tar
+d.tar sha256:2f8fe63a6224321de5d0a24cf30067d37a358706b1ed38b015282ab68dc69ae9 https://example.invalid/d.tar
+e.tar sha256:2f8fe63a6224321de5d0a24cf30067d37a358706b1ed38b015282ab68dc69ae9 https://example.invalid/e.tar

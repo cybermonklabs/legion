@@ -1,0 +1,3 @@
+# pins-lock-v1
+# template package.tgz AGENT_BROWSER_PACKAGE_SHA512 https://registry.npmjs.org/agent-browser/-/agent-browser-${AGENT_BROWSER_VERSION}.tgz
+package.tgz sha256:81dc341752891b7e47c0c58226a9ecfe563066c5e69fed1628f1e01bc9b789c1,sha512:97376d6d1c13b612f2ff6172c58056a6223bae0e821a88e8563ca6d543f9f615b07536031923b5dd7c3342212f61a227bc3b2d1e6342e54056eeb5e9eaf31730 https://registry.npmjs.org/agent-browser/-/agent-browser-0.45.0.tgz

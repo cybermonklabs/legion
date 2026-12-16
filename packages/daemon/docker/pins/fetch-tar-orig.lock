@@ -1,0 +1,3 @@
+# pins-lock-v1
+# template orig.tar.xz TAR_ORIG_SHA256 https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/tar/${TAR_VERSION}/tar_${TAR_VERSION.upstream}.orig.tar.xz https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}/pool/main/t/tar/tar_${TAR_VERSION.upstream}.orig.tar.xz https://archive.ubuntu.com/ubuntu/pool/main/t/tar/tar_${TAR_VERSION.upstream}.orig.tar.xz
+orig.tar.xz sha256:9ae57e981c1e73c0eebc2b26c9b0c4497fe310ef1d516ea430efb5470b71f7a8 https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/tar/1.35+dfsg-4ubuntu0.5/tar_1.35+dfsg.orig.tar.xz https://snapshot.ubuntu.com/ubuntu/20261213T000000Z/pool/main/t/tar/tar_1.35+dfsg.orig.tar.xz https://archive.ubuntu.com/ubuntu/pool/main/t/tar/tar_1.35+dfsg.orig.tar.xz
