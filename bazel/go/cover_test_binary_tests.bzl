@@ -141,10 +141,11 @@ def _covermode_test_impl(ctx):
         imports = "imports" if ctx.attr.cover_imports else "noimports"
         asserts.true(env, imports in action.argv, "%s is an argument of %r" % (imports, action.argv[1:]))
         target = analysistest.target_under_test(env)
-        packages = target.label.name + ".packages"
-        asserts.true(env, packages in [f.basename for f in action.outputs.to_list()], "%s is an output" % packages)
+        outputs = [f.basename for f in action.outputs.to_list()]
         runfiles = [f.basename for f in target[DefaultInfo].default_runfiles.files.to_list()]
-        asserts.true(env, packages in runfiles, "%s is in the runfiles %r" % (packages, runfiles))
+        for listed in [target.label.name + ".packages", target.label.name + ".imports"]:
+            asserts.true(env, listed in outputs, "%s is an output of %r" % (listed, outputs))
+            asserts.true(env, listed in runfiles, "%s is in the runfiles %r" % (listed, runfiles))
     return analysistest.end(env)
 
 cover_test_binary_covermode_test = analysistest.make(

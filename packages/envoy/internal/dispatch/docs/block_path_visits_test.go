@@ -45,6 +45,11 @@ func TestBlockPathVisitsInProportionToItsPath(t *testing.T) {
 	if os.Getenv(blockPathProbeEnv) != "" {
 		t.Fatal("a counted child must not start another counted binary")
 	}
+	// A target that declares no counted binary fails before the database's skip, which would hide it.
+	binary, declared, err := countedtest.Declared(blockPathBinaryEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
 		t.Skip(storetest.DatabaseURLEnv + " is not set")
 	}
@@ -56,7 +61,9 @@ func TestBlockPathVisitsInProportionToItsPath(t *testing.T) {
 	// the runfiles', which hold the sources of the counted packages (pmdoc's go_files and this
 	// package's files). The visit-site parser reads the sources the counted binary was built from.
 	module := filepath.Join("..", "..", "..")
-	binary := blockPathBinary(t, module, dir)
+	if !declared {
+		binary = buildBlockPathBinary(t, module, dir)
+	}
 	sites := findBlockPathVisitSites(t, module)
 
 	if !t.Run("full scan control", func(t *testing.T) {
@@ -88,19 +95,12 @@ func TestBlockPathVisitsInProportionToItsPath(t *testing.T) {
 	}
 }
 
-// blockPathBinary is this package's tests with coverage counters in blockPathCountedPackages,
-// -covermode=atomic: under Bazel the binary the target declares (blockPathBinaryEnv), which a build
-// action made (bazel/go/cover_test_binary.bzl), and under go test one built here, into dir, from
-// the module's directory. Atomic is the only coverage mode that allows -race, which GOFLAGS can
-// pass to that build.
-func blockPathBinary(t *testing.T, module, dir string) string {
+// buildBlockPathBinary builds this package's tests with coverage counters in
+// blockPathCountedPackages into dir, from the module's directory, as go test does where no target
+// declares the binary (countedtest.Declared). Atomic is the only coverage mode that allows -race,
+// which GOFLAGS can pass to that build.
+func buildBlockPathBinary(t *testing.T, module, dir string) string {
 	t.Helper()
-	if binary, declared, err := countedtest.Declared(blockPathBinaryEnv); declared {
-		if err != nil {
-			t.Fatal(err)
-		}
-		return binary
-	}
 	binary := filepath.Join(dir, "counted.test")
 	build := exec.CommandContext(testwait.Context(t), "go", "test", "-c", "-o", binary,
 		"-covermode=atomic", "-coverpkg="+strings.Join(blockPathCountedPackages, ","), "./internal/dispatch/docs")

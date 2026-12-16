@@ -58,3 +58,32 @@ func TestTheListOfCountedPackagesNamesEachWithItsModule(t *testing.T) {
 		}
 	}
 }
+
+func TestABinaryThatMustCountItsImportsCountsExactlyThose(t *testing.T) {
+	t.Parallel()
+	imports := "example.com/m example.com/m\nexample.com/m/a example.com/m\nexample.com/n example.com/n\n"
+	for _, row := range []struct{ name, counted, refusal string }{
+		{"the imports, counted", imports, ""},
+		{"one import left uncounted", "example.com/m example.com/m\nexample.com/m/a example.com/m\n", "leaves uncounted [example.com/n]"},
+		{"a package counted that the package does not import", imports + "slices\n", "counts [slices], which the package does not import"},
+	} {
+		binary := filepath.Join(t.TempDir(), "counted")
+		if err := os.WriteFile(binary+".packages", []byte(row.counted), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(binary+".imports", []byte(imports), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		counted, err := CountedImports(binary)
+		if row.refusal == "" {
+			if err != nil || len(counted) != 3 || counted["example.com/m/a"] != "example.com/m" {
+				t.Errorf("%s: CountedImports = %v, %v, want the three imports with their modules", row.name, counted, err)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), row.refusal) {
+			t.Errorf("%s: CountedImports refused with %v, want a refusal naming %q", row.name, err, row.refusal)
+		}
+	}
+	if _, err := CountedImports(filepath.Join(t.TempDir(), "absent")); err == nil {
+		t.Errorf("CountedImports of a binary with no lists beside it answered no error")
+	}
+}

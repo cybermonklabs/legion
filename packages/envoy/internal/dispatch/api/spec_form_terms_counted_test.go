@@ -200,7 +200,8 @@ func countedWalkRun(t *testing.T, binary, walk string, n int, walking bool, want
 }
 
 // profileStatements is the statements a coverage profile counts, each block's statements times the
-// times it ran, and the packages whose blocks it names, each once and sorted.
+// times it ran, and the packages whose blocks it names, each once and sorted. It refuses a profile
+// of another mode than the counted build's atomic.
 func profileStatements(profile string) (uint64, []string, error) {
 	file, err := os.Open(profile)
 	if err != nil {
@@ -210,11 +211,11 @@ func profileStatements(profile string) (uint64, []string, error) {
 	var total uint64
 	var packages []string
 	lines := bufio.NewScanner(file)
+	if !lines.Scan() || lines.Text() != "mode: atomic" {
+		return 0, nil, fmt.Errorf("%s: the first line is %q, want mode: atomic, the counted build's mode", profile, lines.Text())
+	}
 	for lines.Scan() {
 		line := lines.Text()
-		if strings.HasPrefix(line, "mode:") {
-			continue
-		}
 		fields := strings.Fields(line)
 		if len(fields) != 3 || !strings.Contains(fields[0], ":") {
 			return 0, nil, fmt.Errorf("%s: a line of a block, its statements and its count wanted, got %q", profile, line)

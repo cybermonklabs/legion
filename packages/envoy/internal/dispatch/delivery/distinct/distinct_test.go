@@ -108,6 +108,9 @@ func TestAddingCostsAConstantNumberOfStepsAValue(t *testing.T) {
 	defer file.Close()
 	var ownBlocks, slicesBlocks, own, inSlices int
 	lines := bufio.NewScanner(file)
+	if !lines.Scan() || lines.Text() != "mode: atomic" {
+		t.Fatalf("UNKNOWN: the child's profile opens with %q, want mode: atomic: a profile of another mode does not count how often a block ran", lines.Text())
+	}
 	for lines.Scan() {
 		// file:start,end statements count
 		fields := strings.Fields(lines.Text())

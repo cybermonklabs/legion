@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -44,19 +45,56 @@ func declared(srcdir string, actions bool, env, path string) (string, bool, erro
 	return binary, true, nil
 }
 
-// Packages is what a declared binary counts, as go_cover_test_binary lists it beside the binary
-// (<binary>.packages): each package's import path, with its module, "" for the standard library.
-func Packages(binary string) (map[string]string, error) {
-	file, err := os.Open(binary + ".packages")
+// CountedImports is what a declared binary counts, each package's import path with its module ("" for
+// the standard library), for a test that must count exactly its package and every package outside
+// the standard library that it imports: go_cover_test_binary's <binary>.packages, refused unless it
+// names the same packages as <binary>.imports, which the build lists from the package's sources
+// whatever the target counts.
+func CountedImports(binary string) (map[string]string, error) {
+	counted, err := readList(binary + ".packages")
 	if err != nil {
-		return nil, fmt.Errorf("the list of the packages the counted test binary counts, which go_cover_test_binary writes beside it: %w", err)
+		return nil, err
+	}
+	imported, err := readList(binary + ".imports")
+	if err != nil {
+		return nil, err
+	}
+	return counted, sameSet(counted, imported)
+}
+
+func readList(path string) (map[string]string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("a list go_cover_test_binary writes beside the counted test binary: %w", err)
 	}
 	defer file.Close()
 	packages, err := readPackages(file)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", file.Name(), err)
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return packages, nil
+}
+
+func sameSet(counted, imported map[string]string) error {
+	var uncounted, unimported []string
+	for pkg := range imported {
+		if _, ok := counted[pkg]; !ok {
+			uncounted = append(uncounted, pkg)
+		}
+	}
+	for pkg := range counted {
+		if _, ok := imported[pkg]; !ok {
+			unimported = append(unimported, pkg)
+		}
+	}
+	if len(uncounted) == 0 && len(unimported) == 0 {
+		return nil
+	}
+	slices.Sort(uncounted)
+	slices.Sort(unimported)
+	return fmt.Errorf("the counted test binary counts %d packages, and its package and what it imports outside the standard library are %d: "+
+		"it leaves uncounted %v and counts %v, which the package does not import; its go_cover_test_binary counts exactly those with "+
+		"cover_imports and no coverpkg", len(counted), len(imported), uncounted, unimported)
 }
 
 func readPackages(r io.Reader) (map[string]string, error) {

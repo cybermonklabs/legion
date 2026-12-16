@@ -91,8 +91,7 @@ go_cover_test_binary(
     visibility = ["//bazel/go:__pkg__"],
 )
 
-# The same package in count mode, counting what it imports, for the analysis test of those two
-# attributes.
+# The target of cover_test_binary_covermode_test (bazel/go/BUILD.bazel).
 go_cover_test_binary(
     name = "counted_count",
     testonly = True,

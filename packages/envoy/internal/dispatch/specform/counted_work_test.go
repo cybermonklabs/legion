@@ -79,8 +79,8 @@ type countedJudgment struct {
 // packages.
 //
 // Under Bazel it is the binary the target declares (countedBinaryEnv, countedtest.Declared), which
-// a build action made (bazel/go/cover_test_binary.bzl) and whose packages it lists beside it, and
-// the test builds none.
+// a build action made (bazel/go/cover_test_binary.bzl), whose packages are exactly the ones its
+// build lists from this package's imports (countedtest.CountedImports), and the test builds none.
 //
 // Under go test it is built here, into t's temporary directory: `go test -c` with -covermode=atomic,
 // the one mode a GOFLAGS of -race, which reaches this build, allows. The build reads the environment
@@ -94,7 +94,7 @@ func countedBinary(t *testing.T) countedBuild {
 		if err != nil {
 			t.Fatal(err)
 		}
-		listed, err := countedtest.Packages(binary)
+		listed, err := countedtest.CountedImports(binary)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -225,8 +225,9 @@ func findingsAnswer(found []Finding) string {
 }
 
 // profileCounts is what a coverage profile counts: each block's statements times the times it ran,
-// summed, and the block that ran most often, with its count. It refuses a profile that counts a
-// package outside packages, or that names no block of ste: such a profile counts another set.
+// summed, and the block that ran most often, with its count. It refuses a profile of another mode
+// than the counted build's atomic, one that counts a package outside packages, and one that names no
+// block of ste: such a profile counts something else.
 func profileCounts(profile string, packages map[string]bool) (countedJudgment, error) {
 	file, err := os.Open(profile)
 	if err != nil {
@@ -236,11 +237,11 @@ func profileCounts(profile string, packages map[string]bool) (countedJudgment, e
 	var counted countedJudgment
 	ste := false
 	lines := bufio.NewScanner(file)
+	if !lines.Scan() || lines.Text() != "mode: atomic" {
+		return countedJudgment{}, fmt.Errorf("%s: the first line is %q, want mode: atomic, the counted build's mode", profile, lines.Text())
+	}
 	for lines.Scan() {
 		line := lines.Text()
-		if strings.HasPrefix(line, "mode:") {
-			continue
-		}
 		fields := strings.Fields(line)
 		if len(fields) != 3 || !strings.Contains(fields[0], ":") {
 			return countedJudgment{}, fmt.Errorf("%s: a line of a block, its statements and its count wanted, got %q", profile, line)

@@ -225,8 +225,8 @@ const countedBinaryEnv = "PMDOC_COUNTED_TEST_BINARY"
 // with its module.
 //
 // Under Bazel it is the binary the target declares (countedBinaryEnv, countedtest.Declared), which
-// a build action made (bazel/go/cover_test_binary.bzl) and whose packages it lists beside it, and
-// the test builds none.
+// a build action made (bazel/go/cover_test_binary.bzl), whose packages are exactly the ones its
+// build lists from this package's imports (countedtest.CountedImports), and the test builds none.
 //
 // Under go test it is built here, with the packages go list names. The command-line -race=false
 // overrides GOFLAGS, including when cgo is disabled.
@@ -236,7 +236,7 @@ func buildCounted(t *testing.T) error {
 		if err != nil {
 			return err
 		}
-		modules, err := countedtest.Packages(binary)
+		modules, err := countedtest.CountedImports(binary)
 		if err != nil {
 			return err
 		}

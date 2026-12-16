@@ -13,8 +13,10 @@ The packages it counts are coverpkg's, and with cover_imports also the package a
 outside the standard library that it imports, directly or through another, as `go list -deps`
 names them in the same action, so a dependency the package gains is counted with no edit here.
 Beside the binary, in its runfiles, `<name>.packages` lists each counted package, one a line, with
-its module after a space where it has one (none for the standard library): the set a test holds a
-profile to when it does not name that set itself.
+its module after a space where it has one (none for the standard library), and `<name>.imports`
+lists the same way the package and what it imports outside the standard library, whatever this
+target counts: a test that must count all of those holds the first list to the second, so a
+target that counts fewer is refused rather than trusted.
 
 The action's Go SDK, target configuration (GOOS, GOARCH, GOEXPERIMENT, GOAMD64 or GOARM,
 CGO_ENABLED, build tags and gc_goopts) and C toolchain come from rules_go's go_context, and it gives
@@ -84,13 +86,14 @@ root=$PWD
 go=$root/$1
 out=$root/$2
 packages=$root/$3
-package=$4
-coverpkg=$5
-gcflags=$6
-proxy=$root/$7
-covermode=$8
-imports=$9
-srcs=${10}
+imported=$root/$4
+package=$5
+coverpkg=$6
+gcflags=$7
+proxy=$root/$8
+covermode=$9
+with_imports=${10}
+srcs=${11}
 quoted_root=$(printf '%s' "$root" | sed 's/[][\\.*^$+?(){}|]/\\\\&/g')
 for name in CC CXX PATH CGO_CFLAGS CGO_CXXFLAGS CGO_LDFLAGS; do
   if [ -n "${!name+set}" ]; then
@@ -115,10 +118,10 @@ export GOROOT="${go%/bin/go}" GOMODCACHE="$work/modcache" GOCACHE="$work/cache" 
   HOME="$work/home" GOFLAGS=-modcacherw GOTOOLCHAIN=local GOPROXY="file://$proxy" GOSUMDB=off \\
   GONOSUMDB= GONOPROXY= GOPRIVATE= GOINSECURE= GOENV=off GOWORK=
 cd "$work/src/$package"
-if [ "$imports" = imports ]; then
-  imported=$("$go" list -deps ${GOTAGS:+-tags="$GOTAGS"} -f '{{if not .Standard}}{{.ImportPath}}{{end}}' . |
-    sed '/^$/d' | paste -sd, -)
-  coverpkg=${coverpkg:+$coverpkg,}$imported
+"$go" list -deps ${GOTAGS:+-tags="$GOTAGS"} -f '{{if not .Standard}}{{.ImportPath}}{{with .Module}} {{.Path}}{{end}}{{end}}' . |
+  sed '/^$/d' | LC_ALL=C sort -u >"$imported"
+if [ "$with_imports" = imports ]; then
+  coverpkg=${coverpkg:+$coverpkg,}$(cut -d' ' -f1 "$imported" | paste -sd, -)
 fi
 "$go" list ${GOTAGS:+-tags="$GOTAGS"} -f '{{.ImportPath}}{{with .Module}} {{.Path}}{{end}}' ${coverpkg//,/ } |
   LC_ALL=C sort -u >"$packages"
@@ -214,10 +217,12 @@ def _go_cover_test_binary_impl(ctx):
         fail("go_cover_test_binary %s: coverpkg is empty and cover_imports is off, so it would count nothing" % ctx.label)
     out = ctx.actions.declare_file(ctx.label.name)
     packages = ctx.actions.declare_file(ctx.label.name + ".packages")
+    imported = ctx.actions.declare_file(ctx.label.name + ".imports")
     args = ctx.actions.args()
     args.add(sdk.go)
     args.add(out)
     args.add(packages)
+    args.add(imported)
     args.add(ctx.label.package)
     args.add(",".join(ctx.attr.coverpkg))
     args.add(" ".join(go.mode.gc_goopts))
@@ -235,13 +240,13 @@ def _go_cover_test_binary_impl(ctx):
             ctx.files.srcs + [ctx.file._proxy, sdk.go, sdk.root_file],
             transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers, go.cc_toolchain_files],
         ),
-        outputs = [out, packages],
+        outputs = [out, packages, imported],
         env = env,
         mnemonic = "GoCoverTestBinary",
         progress_message = "Building the coverage test binary %{label}",
         resource_set = _build_resources,
     )
-    return [DefaultInfo(files = depset([out]), runfiles = ctx.runfiles([out, packages]))]
+    return [DefaultInfo(files = depset([out]), runfiles = ctx.runfiles([out, packages, imported]))]
 
 go_cover_test_binary = go_rule(
     implementation = _go_cover_test_binary_impl,
@@ -259,7 +264,8 @@ go_cover_test_binary = go_rule(
         ),
         "covermode": attr.string(
             default = "atomic",
-            values = ["set", "count", "atomic"],
+            # set records only whether a block ran, so a test of how much work a run did cannot read it.
+            values = ["count", "atomic"],
             doc = "go test's -covermode: what a block's counter holds, and the mode line of each profile the binary writes.",
         ),
         "_proxy": attr.label(
@@ -272,5 +278,5 @@ go_cover_test_binary = go_rule(
             doc = "The target configuration go_context reads: GOOS, GOARCH, tags, gc_goopts, pure.",
         ),
     },
-    doc = "The package's test binary with coverage counters in coverpkg (and cover_imports' packages), built by go test -c in a build action, and beside it <name>.packages.",
+    doc = "The package's test binary with coverage counters in coverpkg (and cover_imports' packages), built by go test -c in a build action, and beside it <name>.packages and <name>.imports.",
 )
