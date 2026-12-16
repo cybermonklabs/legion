@@ -295,7 +295,7 @@ jobs:
         working-directory: packages/contracts
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
-        run: bazel build --config=ci //packages/dispatch:e2e_data
+        run: bazel build --config=ci //packages/dispatch:e2e_harness_data
       # why: .github/ci-notes/dispatch-browser.md#chromium-install
       - name: Install Playwright Chromium
         timeout-minutes: 4

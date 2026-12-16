@@ -632,15 +632,16 @@ _CLOCK_BROWSER_SPECS = glob([
 ])
 
 # Every spec the parallel projects run: all but those the step targets below run (the wall-clock
-# files of the alone legs, the bus file, the two-process files, the visual file), the ask card's
-# pictures, which run only where their project is named, and the view-switch timings, which run
-# only on demand.
+# files of the alone legs, the bus file, the two-process files, the verified GitHub snippet file,
+# the visual file), the ask card's pictures, which run only where their project is named, and the
+# view-switch timings, which run only on demand.
 _ALL_BROWSER_SPECS = glob(
     ["e2e/**/*.e2e.ts"],
     exclude = _CLOCK_BROWSER_SPECS + [
         "e2e/**/*.multiprocess.e2e.ts",
         "e2e/answer-parties.bus.e2e.ts",
         "e2e/ask-card-pictures.e2e.ts",
+        "e2e/github-line-snippets.e2e.ts",
         "e2e/issue-page-view-ack.e2e.ts",
         "e2e/visual.e2e.ts",
     ],
@@ -1017,7 +1018,10 @@ step_test(
     ],
     data = _VERIFIED_GITHUB_BUILT_DATA + [
         _RUN_IDENTITY_DATA,
-        ":e2e_data",
+        "e2e/github-account-link.multiprocess.e2e.ts",
+        "e2e/github-line-snippets.e2e.ts",
+        "e2e/github-snippet-cache.multiprocess.e2e.ts",
+        ":e2e_harness_data",
     ],
     directory = "packages/dispatch",
     env_inherit = _CI_IDENTITY + [
