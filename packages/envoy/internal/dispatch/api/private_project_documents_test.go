@@ -270,6 +270,32 @@ func TestAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 	t.Logf("compared %d GET routes that name a document", compared)
 }
 
+// TestABlockPrefixOfAPrivateProjectsDocumentAnswersAsAMissingDocument: a block written as the
+// prefix of a block id (8 hex digits and more, which the prefix layer looks up among the document's
+// blocks) on a private project's document answers the unlisted person exactly as the same block
+// prefix on a document that does not exist, at each block read, so the prefix layer's lookup of
+// the document's blocks tells that person nothing of the document. The block's keep answers that
+// person 404 ARTIFACT_NOT_FOUND before it reads a body, where a missing document's keep with no
+// body is refused for the body first.
+func TestABlockPrefixOfAPrivateProjectsDocumentAnswersAsAMissingDocument(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateDocumentRig(t, testServerOptions{})
+	const blockPrefix = "0123abcd"
+	for _, pattern := range []string{"/api/v1/artifacts/{id}/blocks/" + blockPrefix, "/api/v2/artifacts/{id}/blocks/" + blockPrefix} {
+		hidden := dispatchRequest(t, rig.handler, http.MethodGet, rig.private.path(pattern), nil, unlistedPerson)
+		missing := dispatchRequest(t, rig.handler, http.MethodGet, missingPlace.path(pattern), nil, unlistedPerson)
+		want := strings.ReplaceAll(missing.Body.String(), missingDocument, rig.private.document)
+		if hidden.Code != missing.Code || hidden.Body.String() != want {
+			t.Errorf("GET %s: the private project's document answers %d %s, and a missing one %d %s, want one answer",
+				pattern, hidden.Code, strings.TrimSpace(hidden.Body.String()), missing.Code, strings.TrimSpace(missing.Body.String()))
+		}
+	}
+	keep := dispatchRequest(t, rig.handler, http.MethodPost, rig.private.path("/api/v1/artifacts/{id}/blocks/"+blockPrefix+"/keep"), nil, unlistedPerson)
+	if code, _ := refusalOf(t, keep); keep.Code != http.StatusNotFound || code != apicode.ArtifactNotFound.V1Name() {
+		t.Errorf("POST the keep of a block prefix of the private project's document answers %d %s, want 404 ARTIFACT_NOT_FOUND", keep.Code, keep.Body.String())
+	}
+}
+
 // TestAnAgentCredentialReadsAPrivateProjectsDocumentWhereItsListCoversIt: a document read by id,
 // its text and the v2 read with its text, and the read of the project's documents, answer each
 // credential as access.Resolve decides for its project. A broker token of the owner that lists the

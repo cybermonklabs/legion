@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"strings"
 
@@ -8,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
 // documentPathOf is the object whose project decides who reads the documents route's path names
@@ -38,8 +40,9 @@ func holdsSegments(pattern, part string) bool {
 // (documentPathOf): a caller that does not read their project now is answered as for documents
 // that do not exist (readsDocumentProjectOf, hiddenDocumentError). It runs inside the project and
 // session checks and outside the body's decoder, the keyed layer and the upload's spool, so such a
-// caller's request reads no body, claims no key and runs no handler. Whether a route names a
+// caller's request decodes no body, claims no key and runs no handler. Whether a route names a
 // document is decided once, at mount, and every other route is returned unchanged and pays nothing.
+// A request seenDocumentBeforeBlockPrefixes already held is not read again.
 func (s *server) withinSeenDocument(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	of := documentPathOf(route)
 	resolve, named := s.resolverOf(of)
@@ -48,8 +51,43 @@ func (s *server) withinSeenDocument(route apiRoute, handler http.HandlerFunc) ht
 	}
 	missing := hiddenDocumentError(route, of)
 	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Context().Value(documentCheckedKey{}) != nil {
+			handler(w, r)
+			return
+		}
 		if r, ok := s.readsDocumentProjectOf(w, r, resolve, missing); ok {
 			handler(w, r)
+		}
+	}
+}
+
+// documentCheckedKey marks a request whose document seenDocumentBeforeBlockPrefixes held.
+type documentCheckedKey struct{}
+
+// seenDocumentBeforeBlockPrefixes runs the document check ahead of the prefix layer on a route
+// that resolves a block written short among its document's blocks (idRoute.Blocks): that lookup
+// reads the document's blocks and answers a block prefix that names none, or several, before the
+// handler, which for a document whose project the caller does not read would answer what a
+// missing document does not. A document {id} written short is left to withinSeenDocument, which
+// judges the whole id the prefix layer resolves it to.
+func (s *server) seenDocumentBeforeBlockPrefixes(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
+	if route.IDs == nil || !route.IDs.Blocks {
+		return handler
+	}
+	of := documentPathOf(route)
+	resolve, named := s.resolverOf(of)
+	if !named {
+		return handler
+	}
+	missing := hiddenDocumentError(route, of)
+	return func(w http.ResponseWriter, r *http.Request) {
+		canonicalizeUUIDPath(r, "id")
+		if mentions.IsIDPrefix(r.PathValue("id")) {
+			handler(w, r)
+			return
+		}
+		if r, ok := s.readsDocumentProjectOf(w, r, resolve, missing); ok {
+			handler(w, r.WithContext(context.WithValue(r.Context(), documentCheckedKey{}, true)))
 		}
 	}
 }

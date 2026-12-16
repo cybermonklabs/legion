@@ -8311,7 +8311,7 @@ The [reference reads](../../internal/dispatch/api/references.go) check that the 
 
 - `404 ARTIFACT_NOT_FOUND`, `404 ISSUE_NOT_FOUND`, `404 PROJECT_NOT_FOUND`
 
-  A route whose path names a document (by its id, by its issue's or its project's slug, or as one of an issue's or a project's documents) answers a document of a project its caller cannot see as it answers a document, an issue or a project that does not exist, before it reads the request's body or runs its handler (`withinSeenDocument`, `internal/dispatch/api/document_project.go`).
+  A route whose path names a document (by its id, by its issue's or its project's slug, or as one of an issue's or a project's documents) answers a document of a project its caller cannot see as it answers a document, an issue or a project that does not exist, before it decodes the request's body or runs its handler (`withinSeenDocument`, `internal/dispatch/api/document_project.go`); on a route that reads a block by an id written short, before the prefix layer looks the block up (`seenDocumentBeforeBlockPrefixes`).
   Who can see a project is `access.Resolve`'s one rule: the project's owner and the people its access list names, every full member for a public project, and for an agent credential what its person sees and its list covers, so a personal token, whose list names no project, sees no private project.
   The document socket (`GET /ws/doc/{room}`) answers such a room `404` as it answers a room no document has.
   A file of an agent's conversation belongs to no project and is not held to this check.
