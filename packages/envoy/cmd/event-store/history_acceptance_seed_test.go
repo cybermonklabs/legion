@@ -134,14 +134,11 @@ func (f *historyFixture) loadStore() {
 			f.admin(endpoint, sql)
 		}
 		for _, file := range schemaFiles {
-			schema, err := os.ReadFile(file)
+			statements, err := readStatements(file)
 			if err != nil {
 				f.t.Fatal(err)
 			}
-			for _, sql := range strings.Split(string(schema), ";") {
-				if strings.TrimSpace(sql) == "" {
-					continue
-				}
+			for _, sql := range statements {
 				if _, err := f.as(endpoint, "ts_schema", "schema", sql); err != nil {
 					f.t.Fatalf("%s as ts_schema: %v", file, err)
 				}
