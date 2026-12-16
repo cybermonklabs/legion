@@ -11,6 +11,13 @@ def _require(value, message):
     if not value:
         fail("wrapper contract: " + message)
 
+def _make_variables_impl(ctx):
+    return [platform_common.TemplateVariableInfo({"WRAPPED_GC_FLAG": ctx.attr.flag})]
+
+# A provider of a make variable, as a go_test's toolchains attribute names one: the compiler flag
+# its gc_goopts expands.
+_make_variables = rule(implementation = _make_variables_impl, attrs = {"flag": attr.string(mandatory = True)})
+
 def _owner_external(name, external, why, network = False):
     """The service owner `name` runs in the sandbox under its tags less the sandbox exits, and is
     external exactly when `external` is: a sandbox exit says its tests read what no key holds. An
@@ -82,6 +89,7 @@ def wrapper_contract_tests():
         deadline = 480,
         cacheable = True,
     )
+
     # A part that is no test run of its own, as a rig's executable is: deadline = 0 drops the
     # deadline its base carries, so the part is the Go test binary itself, which a runner calls
     # with test flags, never deadline.sh, which would read the first flag as its deadline.
@@ -216,9 +224,18 @@ def wrapper_contract_tests():
         tagged = "service_fixture",
         deadline = 65,
     )
-    for name in ["service_pipeline_test", "service_part_test", "network_service_test", "cacheable_service_test", "tagged_service_test"]:
+
+    # Each service part builds its base's binary, so it runs its base's inner and declares none of
+    # its own; the base, and a tagged test, whose build differs, each run their own.
+    for name, inner_name in [
+        ("service_pipeline_test", "service_pipeline_test_inner"),
+        ("service_part_test", "service_pipeline_test_inner"),
+        ("network_service_test", "service_pipeline_test_inner"),
+        ("cacheable_service_test", "service_pipeline_test_inner"),
+        ("tagged_service_test", "tagged_service_test_inner"),
+    ]:
         public = native.existing_rule(name)
-        inner = native.existing_rule(name + "_inner")
+        inner = native.existing_rule(inner_name)
         service = native.existing_rule(name + "_service")
         _require(public["kind"] == "timed_service_test", name + " lost its outer deadline")
         _require("deadline:65" in public["tags"], name + " lost the deadline tag")
@@ -229,7 +246,8 @@ def wrapper_contract_tests():
         _require("ci-service-inner" in native.existing_rule(name + "_run")["tags"], name + " service runner enters CI selection")
         _require("ci-service-inner" not in public["tags"], name + " public test is excluded from CI selection")
         _require("manual" in service["tags"], name + " service owner is selectable")
-        _require(any([str(dep).endswith(":" + name + "_inner") for dep in public["data"]]), name + " lost its direct Go dependency")
+        _require(any([str(dep).endswith(":" + inner_name) for dep in public["data"]]), name + " lost its direct Go dependency")
+        _require(inner_name == name + "_inner" or not native.existing_rule(name + "_inner"), name + " compiles an inner of its own though it builds its base's binary")
     for name, external, why in [
         ("service_pipeline_test", True, "its no-sandbox says it reads what no key holds"),
         ("service_part_test", True, "a part takes its owner's external"),
@@ -241,24 +259,37 @@ def wrapper_contract_tests():
     ]:
         _owner_external(name, external, why, network = name == "job_service_test")
 
+    # The test's own args, which its public test passes last, -test.paniconexit0 first, as go test
+    # passes it; the inner keeps only that flag of them, so one inner serves each public test of its
+    # build. Each part here builds pipeline_test's binary and runs pipeline_test's inner.
+    own_args = {
+        "full_deadline_test": ["-test.paniconexit0", "-test.run", "^TestFullDeadline$$"],
+        "pipeline_test": ["-test.paniconexit0", "-test.run", "^TestTools$$"],
+        "part_test": ["-test.paniconexit0", "-test.run", "^TestNoTools$$"],
+        "part_tools_test": ["-test.paniconexit0", "-test.run", "^TestTools$$"],
+        "explicit_external_test": ["-test.paniconexit0", "-test.run", "^TestNoTools$$"],
+    }
     for name in ["full_deadline_test", "pipeline_test", "part_test", "part_tools_test", "explicit_external_test"]:
         deadline = "480" if name == "full_deadline_test" else "65"
         public = native.existing_rule(name)
-        inner = native.existing_rule(name + "_inner")
+        inner = native.existing_rule("pipeline_test_inner")
         _require(public["kind"] == "sh_test", name + " must have one public shell test")
         _require(inner["kind"] == "go_test", name + " must have one inner Go test")
         _require(sorted(inner["tags"]) == ["ci-inner", "manual"], name + " inner enters the selectable population")
         _require("ci-inner" not in public["tags"], name + " public label was excluded")
+        _require(name == "pipeline_test" or not native.existing_rule(name + "_inner"), name + " compiles an inner of its own though it builds pipeline_test's binary")
+        _require(":pipeline_test_inner" in [":" + str(dep).rpartition(":")[2] for dep in public["data"]], name + " does not hold pipeline_test's inner, which it runs")
         _require(str(public["srcs"][0]).endswith("//bazel/sh:deadline.sh"), name + " lost its outer deadline")
         _require(public["args"][0] == deadline, name + " lost its outer deadline")
         _require("deadline:" + deadline in public["tags"], name + " has the wrong deadline tag")
         _require(not [arg for arg in public["args"] if arg.startswith("-test.timeout")], name + " passes its inner a Go timeout of its own, which overrides what is left of the deadline as deadline.sh and wrapper.sh give it in TEST_TIMEOUT, got %r" % (public["args"],))
-        _require(list(public["args"][-len(inner["args"]):]) == list(inner["args"]), name + " must pass its inner its own args last, got %r" % (public["args"],))
-        _require(inner["args"][0] == "-test.paniconexit0", name + " inner must take -test.paniconexit0 first, as go test passes it, got %r" % (inner["args"],))
+        _require(list(public["args"][-len(own_args[name]):]) == own_args[name], name + " must pass its inner its own args last, got %r" % (public["args"],))
+        _require(list(inner["args"]) == ["-test.paniconexit0"], name + " inner must keep -test.paniconexit0 alone of its args, got %r" % (inner["args"],))
         _require(public["env"].get("WRAPPER_USER_ENV") == "kept", name + " lost the user's env")
         _require("WRAPPER_TEST_INHERITED" in public["env_inherit"], name + " lost env_inherit")
         _require(public["target_compatible_with"] == inner["target_compatible_with"], name + " lost its platform constraint")
-        _require(public["visibility"] == inner["visibility"], name + " inner lost visibility for source collectors")
+        if name == "pipeline_test":
+            _require(public["visibility"] == inner["visibility"], name + " inner lost visibility for source collectors")
         if name not in ["explicit_external_test", "pipeline_test"]:
             _require("external" not in public["tags"], name + " lost its cacheable opt-out")
         if name != "pipeline_test":
@@ -269,6 +300,201 @@ def wrapper_contract_tests():
         else:
             _require("LEGION_WRAPPED_TEST" not in public["env"], name + " inherited its parent's wrapper")
             _require("LEGION_TOOL_PATH" not in public["env"], name + " inherited its parent's tools")
+
+    # A part shares its base's inner only where it builds the same binary and holds every input of
+    # that inner: one built with other compiler flags, or one that holds less data than its base,
+    # compiles an inner of its own; a part that only runs other tests does not.
+    go_test(
+        name = "data_base_test",
+        srcs = ["pipeline_test.go"],
+        args = ["-test.run", "^TestNoTools$$"],
+        data = ["check.sh"],
+        env = {"WRAPPER_USER_ENV": "kept"},
+        deadline = 65,
+        cacheable = True,
+    )
+    go_test_part(
+        name = "same_build_part_test",
+        of = "data_base_test",
+        args = ["-test.run", "^TestNoTools$$"],
+        cacheable = True,
+    )
+    go_test_part(
+        name = "other_build_part_test",
+        of = "data_base_test",
+        args = ["-test.run", "^TestNoTools$$"],
+        gc_goopts = ["-l"],
+        cacheable = True,
+    )
+    go_test_part(
+        name = "less_data_part_test",
+        of = "data_base_test",
+        args = ["-test.run", "^TestNoTools$$"],
+        data = [],
+        cacheable = True,
+    )
+    _require(not native.existing_rule("same_build_part_test_inner"), "a part that builds its base's binary compiled an inner of its own")
+    _require(":data_base_test_inner" in [":" + str(dep).rpartition(":")[2] for dep in native.existing_rule("same_build_part_test")["data"]], "a part that builds its base's binary does not run its base's inner")
+    for name in ["other_build_part_test", "less_data_part_test"]:
+        _require(native.existing_rule(name + "_inner"), name + " runs its base's inner, which is not its binary or holds data it lacks")
+        _require(":data_base_test_inner" not in [":" + str(dep).rpartition(":")[2] for dep in native.existing_rule(name)["data"]], name + " holds its base's inner as well as its own")
+
+    # A base whose inner sets a build attribute a part does not inherit (gc_linkopts) builds
+    # another binary than a part written without it, which keeps its own.
+    go_test(
+        name = "linkopts_base_test",
+        srcs = ["pipeline_test.go"],
+        args = ["-test.run", "^TestNoTools$$"],
+        env = {"WRAPPER_USER_ENV": "kept"},
+        gc_linkopts = ["-s"],
+        deadline = 65,
+        cacheable = True,
+    )
+    go_test_part(
+        name = "linkopts_part_test",
+        of = "linkopts_base_test",
+        args = ["-test.run", "^TestNoTools$$"],
+        cacheable = True,
+    )
+    _require(native.existing_rule("linkopts_part_test_inner"), "a part runs its base's inner, which its base built with linker flags the part's build does not take")
+
+    # The same for a Bazel feature the base's inner sets, which reaches its C compile and link.
+    go_test(
+        name = "feature_base_test",
+        srcs = ["pipeline_test.go"],
+        args = ["-test.run", "^TestNoTools$$"],
+        env = {"WRAPPER_USER_ENV": "kept"},
+        features = ["-thin_lto"],
+        deadline = 65,
+        cacheable = True,
+    )
+    go_test_part(
+        name = "feature_part_test",
+        of = "feature_base_test",
+        args = ["-test.run", "^TestNoTools$$"],
+        cacheable = True,
+    )
+    _require(native.existing_rule("feature_part_test_inner"), "a part runs its base's inner, which its base built with a feature the part's build does not take")
+
+    # The same for a make variable the base's toolchains give its gc_goopts: a part that names
+    # another provider of that variable takes the same raw option and builds another binary.
+    _make_variables(name = "wrapped_make_variables", flag = "-l")
+    _make_variables(name = "other_make_variables", flag = "-N")
+    go_test(
+        name = "toolchains_base_test",
+        srcs = ["pipeline_test.go"],
+        args = ["-test.run", "^TestNoTools$$"],
+        env = {"WRAPPER_USER_ENV": "kept"},
+        gc_goopts = ["$(WRAPPED_GC_FLAG)"],
+        toolchains = [":wrapped_make_variables"],
+        deadline = 65,
+        cacheable = True,
+    )
+    go_test_part(
+        name = "toolchains_part_test",
+        of = "toolchains_base_test",
+        args = ["-test.run", "^TestNoTools$$"],
+        toolchains = [":other_make_variables"],
+        cacheable = True,
+    )
+    _require(native.existing_rule("toolchains_part_test_inner"), "a part runs its base's inner, which its base built with another provider of its make variables than the part's")
+
+    # A test whose inner the parts below hold, name or run as their check, though none runs it as
+    # its own test: its one test passes whatever its args (decoy_test.go).
+    go_test(
+        name = "decoy_test",
+        srcs = ["decoy_test.go"],
+        args = ["-test.run", "^TestDecoy$$"],
+        deadline = 65,
+        cacheable = True,
+    )
+
+    # A part of a part reads the inner its base's wrapper runs, not another inner the base's own
+    # data holds before it.
+    go_test_part(
+        name = "decoy_data_part_test",
+        of = "data_base_test",
+        args = ["-test.run", "^TestNoTools$$"],
+        data = [":decoy_test_inner", ":data_base_test_inner", "check.sh"],
+        cacheable = True,
+    )
+    go_test_part(
+        name = "decoy_grandpart_test",
+        of = "decoy_data_part_test",
+        args = ["-test.run", "^TestNoTools$$"],
+        cacheable = True,
+    )
+    _require(not native.existing_rule("decoy_grandpart_test_inner"), "a part of a part compiled an inner of its own though it builds its base's binary")
+    _require(":data_base_test_inner" in [":" + str(dep).rpartition(":")[2] for dep in native.existing_rule("decoy_grandpart_test")["data"]], "a part of a part does not run the inner its base's wrapper runs")
+    _require("$(rootpath :data_base_test_inner)" in native.existing_rule("decoy_grandpart_test")["args"], "a part of a part runs another inner than its base's wrapper names")
+
+    # A part of a checked service part, whose runner names wrapper.sh and whose service test's args
+    # name the inner, reads that inner too.
+    go_test_part(
+        name = "service_grandpart_test",
+        of = "service_part_test",
+        args = ["-test.run", "^TestServicesTools$$"],
+        tools = ["go"],
+        check = ":check",
+    )
+    _require(not native.existing_rule("service_grandpart_test_inner"), "a part of a checked service part compiled an inner of its own though it builds its base's binary")
+    _require(":service_pipeline_test_inner" in [":" + str(dep).rpartition(":")[2] for dep in native.existing_rule("service_grandpart_test")["data"]], "a part of a checked service part does not run the inner its base's service runs")
+
+    # A part of a tools part, whose base's user env names another inner ahead of the key the tools
+    # wrapper names its test in, reads the inner the wrapper runs.
+    go_test(
+        name = "env_decoy_base_test",
+        srcs = ["pipeline_test.go"],
+        args = ["-test.run", "^TestTools$$"],
+        data = [":decoy_test_inner"],
+        env = {"WRAPPER_USER_ENV": "kept", "AAA_DECOY": "$(rlocationpath :decoy_test_inner)"},
+        tools = ["go"],
+        cacheable = True,
+    )
+    go_test_part(
+        name = "env_decoy_part_test",
+        of = "env_decoy_base_test",
+        args = ["-test.run", "^TestTools$$"],
+        tools = ["go"],
+        cacheable = True,
+    )
+    go_test_part(
+        name = "env_decoy_grandpart_test",
+        of = "env_decoy_part_test",
+        args = ["-test.run", "^TestTools$$"],
+        tools = ["go"],
+        cacheable = True,
+    )
+    _require(not native.existing_rule("env_decoy_grandpart_test_inner"), "a part of a tools part compiled an inner of its own though it builds its base's binary")
+    _require(native.existing_rule("env_decoy_grandpart_test")["env"].get("LEGION_WRAPPED_TEST") == "$(rlocationpath :env_decoy_base_test_inner)", "a part of a tools part runs another inner than its base's wrapper names, got %r" % (native.existing_rule("env_decoy_grandpart_test")["env"].get("LEGION_WRAPPED_TEST"),))
+
+    # A part of a checked part, whose check is another Go test's inner named ahead of the inner in
+    # wrapper.sh's args, reads the inner, not the check.
+    go_test(
+        name = "check_decoy_base_test",
+        srcs = ["pipeline_test.go"],
+        args = ["-test.run", "^TestNoTools$$"],
+        env = {"WRAPPER_USER_ENV": "kept"},
+        check = ":decoy_test_inner",
+        deadline = 65,
+        cacheable = True,
+    )
+    go_test_part(
+        name = "check_decoy_part_test",
+        of = "check_decoy_base_test",
+        args = ["-test.run", "^TestNoTools$$"],
+        check = ":decoy_test_inner",
+        cacheable = True,
+    )
+    go_test_part(
+        name = "check_decoy_grandpart_test",
+        of = "check_decoy_part_test",
+        args = ["-test.run", "^TestNoTools$$"],
+        check = ":decoy_test_inner",
+        cacheable = True,
+    )
+    _require(not native.existing_rule("check_decoy_grandpart_test_inner"), "a part of a checked part compiled an inner of its own though it builds its base's binary")
+    _require("$(rootpath :check_decoy_base_test_inner)" in native.existing_rule("check_decoy_grandpart_test")["args"], "a part of a checked part runs another inner than its base's wrapper names, got %r" % (native.existing_rule("check_decoy_grandpart_test")["args"],))
     _require("external" in native.existing_rule("explicit_external_test")["tags"], "cacheable removed an explicit external tag")
     _require("external" in native.existing_rule("network_cacheable_test")["tags"], "cacheable removed requires-network protection")
     _require("external" in native.existing_rule("pipeline_test")["tags"], "undeclared inputs lost their external protection")

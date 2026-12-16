@@ -282,9 +282,6 @@ go_test(
     # daemon_group1_test and daemon_group2_test inherit it.
     env_inherit = ["LEGION_TEST_OMP"],  # keep
     race = "on",  # keep
-    # Its inner keeps no args, so the groups and the kept-decision property test (go_test_part's
-    # shared) run this one race binary with their own args, compiled and linked once.
-    shared_inner = True,  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     # Exclusive, so Bazel runs it alone in its leg, as one race target per runner ran it before the
     # build graph chose CI's work: its wall-clock bounds (the record route's 3 s request over 5,978
@@ -469,7 +466,8 @@ go_test_part(
 # Group 1's TestDecisionSendersAskWhetherTheReviewIsStillThePersonsWord reads daemon
 # source and runs go list -deps -export through testtypes.CompiledDependencies.
 # Its declared inputs include the module trees and workspace files that go list reads. Like every
-# group, it runs daemon_test's race binary (shared), with daemon_test's tags.
+# group, it runs daemon_test's race binary (bazel/go/defs.bzl shares a part's base binary when they
+# build the same), with daemon_test's tags.
 # keep
 go_test_part(
     name = "daemon_group1_test",
@@ -484,7 +482,7 @@ go_test_part(
         "//packages/envoy:tree",
     ],
     deadline = 1800,
-    shared = True,
+    race = "on",
 )
 
 # keep
@@ -496,7 +494,7 @@ go_test_part(
         anchored(GROUPS[1]),
     ],
     deadline = 1800,
-    shared = True,
+    race = "on",
     # daemon_test's tags without slow: this part is at or under 600 s uncached in
     # .github/ci/test-times.json, and slow is only for a test above 600 s.
     tags = [
@@ -509,7 +507,7 @@ go_test_part(
 
 # Groups 3 to 5, eight tests at a time as daemon_test runs them, from daemon_test's own tests
 # (test_groups.bzl, deal_test_groups.py, which deals the four eight-slot targets to equal shares of
-# the work), each running daemon_test's race binary (shared). daemon_test's tags without slow,
+# the work), each running daemon_test's race binary. daemon_test's tags without slow,
 # which only a test above 600 s uncached in .github/ci/test-times.json carries.
 # keep
 go_test_part(
@@ -521,7 +519,7 @@ go_test_part(
         "-test.parallel=8",
     ],
     deadline = 1800,
-    shared = True,
+    race = "on",
     tags = [
         "exclusive",
         "no-sandbox",
@@ -540,7 +538,7 @@ go_test_part(
         "-test.parallel=8",
     ],
     deadline = 1800,
-    shared = True,
+    race = "on",
     tags = [
         "exclusive",
         "no-sandbox",
@@ -559,7 +557,7 @@ go_test_part(
         "-test.parallel=8",
     ],
     deadline = 1800,
-    shared = True,
+    race = "on",
     tags = [
         "exclusive",
         "no-sandbox",
@@ -571,7 +569,7 @@ go_test_part(
 # The kept-decision property test, apart from daemon_test's other tests: it alone reads
 # LEGION_KEPT_PROPERTY_RUNS (keptPropertyEnv), which a pull-request leg sets to 8 and a merge group
 # leaves empty, so only this target's key differs between the two. It runs daemon_test's race
-# binary (shared) with group 2's tags, as it did inside that group.
+# binary with group 2's tags, as it did inside that group.
 # keep
 go_test_part(
     name = "daemon_kept_property_test",
@@ -582,7 +580,7 @@ go_test_part(
     ],
     deadline = 1800,
     env_inherit = ["LEGION_KEPT_PROPERTY_RUNS"],
-    shared = True,
+    race = "on",
     tags = [
         "exclusive",
         "no-sandbox",

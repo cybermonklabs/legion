@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "intake",
@@ -213,18 +213,6 @@ go_test(
         "@com_github_nats_io_nats_go//jetstream",
         "@org_golang_google_api//option",
         "@org_golang_x_sync//errgroup",
-    ],
-)
-
-# The check-states job's race unit (daemon-go/check-states-race): the decode test a check names
-# that job for, under one name at every head. intake_test runs it too.
-# keep
-go_test_part(
-    name = "intake_check_states_test",
-    of = "intake_test",
-    args = [
-        "-test.run",
-        anchored(["TestTheIntakeDecodesACheckStateChangedEvent"]),
     ],
 )
 

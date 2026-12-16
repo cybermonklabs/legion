@@ -127,10 +127,11 @@ The groups are `packages/daemon/internal/daemon/test_groups.bzl`, each group but
 `go_test_part` target (`bazel/go/defs.bzl`) with an anchored `-test.run` of its names, while the
 package's own `daemon_test` skips the earlier groups so it runs the last group and any test added
 later without a hand edit. Each is a test target of its own, so the partition can place each
-group in a leg of its own. Each group, and `daemon_kept_property_test`, is a shared part
-(`go_test_part`'s `shared`): a deadline wrapper of its own that runs `daemon_test`'s inner race
-binary with its own args, so the six race targets take one compile and link of the package where
-each built its own before (`daemon_test`'s `shared_inner` keeps the args off that inner).
+group in a leg of its own. Each group, and `daemon_kept_property_test`, builds `daemon_test`'s
+test binary, so `bazel/go/defs.bzl` gives it a wrapper of its own that runs `daemon_test`'s inner
+race binary with its own args: the six race targets take one compile and link of the package
+where each built its own before. Every inner keeps only `-test.paniconexit0` of its args, and a
+part shares only where its build equals its base's and it holds every input of the base's inner.
 
 Not one target with Bazel's `shard_count`, though rules_go deals a sharded test's cases across its
 shards itself: `.github/scripts/ci-targets/targets.py` packs labels onto legs (`leg_count`, `pack`),

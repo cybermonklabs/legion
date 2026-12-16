@@ -355,7 +355,7 @@ Declare both members and their actual lengths/hashes in `sources`.
 `data` must equal that `log` reference for `test-log` conversion.
 Use the actual result id and output URI; the example target is not a target selector.
 The shared `bep.ReadFile` parser must find a complete invocation, a `TargetConfigured` event of the result's label of kind `go_test rule` or `sh_test rule`, its completed target and the full result id.
-An `sh_test rule` result is a Go test only as a wrapped `go_test`'s public test (`bazel/go/defs.bzl`), which runs its inner test `<label>_inner` under the public label.
+An `sh_test rule` result is a Go test only as a wrapped `go_test`'s public test (`bazel/go/defs.bzl`), which runs an inner Go test under the public label: its own `<label>_inner`, or, for a `go_test_part` that builds its base's test binary, its base's.
 The BEP names no inner, and a shell harness is an `sh_test` too, so an `sh_test` result is read only with `format: "test-log"`, and its converted log must hold at least one test's result of the declared package; a log that is no Go test output is refused, naming the report and the label.
 For BEP reports, the declared full import path must match the target's package in the provider's known `packages/daemon`, `packages/envoy`, `packages/envoy/infra` or `tools` module layout.
 Other historical or moved module layouts need their own explicit source binding rather than a guessed `test2json -p` value.
