@@ -167,6 +167,9 @@ func (s *heldSend) wait(requestCtx context.Context) (result heldResult, answered
 			// The publish passed the gate as the bound ran out, and may have gone out.
 			publishing, spent = nil, nil
 		case <-requestCtx.Done():
+			if lostWithConnection(requestCtx) {
+				return s.leave(false)
+			}
 			return s.leave(s.gate.CompareAndSwap(gateOpen, gateShut))
 		}
 	}
