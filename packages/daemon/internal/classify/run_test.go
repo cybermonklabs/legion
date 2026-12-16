@@ -324,8 +324,9 @@ func sha(i int) string { return fmt.Sprintf("%040x", i) }
 // the run's front folds into its anchor as each push arrives, so the stored run stays as long as
 // the pushes lag, here three heads. A push lost for good keeps the run open at its head; the run is
 // cut to its newest maxRunSteps steps and stays that size, however many heads follow. Every second
-// push is the review App's; each settlement holds ten check runs and is delivered twice, and the
-// second delivery takes no step. Heads are 40-character SHAs.
+// push is the review App's; each settlement holds ten check runs and is delivered twice, the
+// second a later read of the same answer (a higher generation, the same snapshot), and the second
+// delivery takes no step. Heads are 40-character SHAs.
 // Whether its push comes before or after its head, each head records its move once, so the record
 // remembers the last maxMoves distinct moves.
 func TestAHeadRunStaysBounded(t *testing.T) {
@@ -361,7 +362,9 @@ func TestAHeadRunStaysBounded(t *testing.T) {
 				if pr.Run != nil {
 					steps = len(pr.Run.Steps)
 				}
-				if pr, _ = ApplyCheckSettlement(pr, settlement); pr.Run != nil && len(pr.Run.Steps) != steps {
+				again := settlement
+				again.Generation += 1000
+				if pr, _ = ApplyCheckSettlement(pr, again); pr.Run != nil && len(pr.Run.Steps) != steps {
 					t.Fatalf("after %d heads the redelivered settlement took a step: %d steps, want %d", i, len(pr.Run.Steps), steps)
 				}
 				if late := i - 3; !tc.pushFirst && late >= 1 && late != tc.lost {

@@ -466,7 +466,6 @@ type keptResolution struct {
 	gone         map[int64]goneReview
 }
 
-// newKeptResolution is resolver's resolution with nothing read yet.
 func newKeptResolution(resolver ReviewResolver) keptResolution {
 	return keptResolution{resolver: resolver, reviews: map[int64]PullRequestReview{}, checks: map[int64]PullRequestChecks{},
 		merges: map[int64]PullRequestMerged{}, contradicted: map[int64]string{}}
@@ -492,13 +491,17 @@ func reviewResolverOf(handlers []Handler) ReviewResolver {
 	return nil
 }
 
-// resolveKeptReviews reads, in a read-only transaction of its own, the reviews and checks
-// settlements kept for prs, the pull requests a fact can record, under each pull request's names,
-// and reads each back from GitHub with resolver, outside any transaction. No pull requests, and
-// handlers with no resolver, read nothing. A review whose permission read GitHub answered 410
-// (ReviewGone) is marked gone, for the recording to give up; any other read that fails answers a
-// KeptReviewHold naming the pull request it holds back.
-func resolveKeptReviews(ctx context.Context, pool store.TxPool, prs []PullRequestLink, resolver ReviewResolver) (keptResolution, error) {
+// resolveKeptReviews reads, in a read-only transaction of its own, the reviews, checks settlements
+// and merges kept for prs, the pull requests a fact can record, under each pull request's names,
+// and reads each back from GitHub with resolver, outside any transaction. A merge kept at or
+// before its pull request's recording point (points, recordingPoints) is read nothing of: the
+// replay drops it as older (replayRecorded), so its read would cost GitHub a read and could hold
+// the recording back for a fact that cannot apply. No pull requests, and handlers with no resolver,
+// read nothing. A review whose permission read GitHub answered 410 (ReviewGone) is marked gone, for
+// the recording to give up; any other read that fails answers a KeptReviewHold naming the pull
+// request it holds back.
+func resolveKeptReviews(ctx context.Context, pool store.TxPool, prs []PullRequestLink, points map[PullRequestLink]StreamPoint,
+	resolver ReviewResolver) (keptResolution, error) {
 	resolution := newKeptResolution(resolver)
 	if resolver == nil || len(prs) == 0 {
 		return resolution, nil
@@ -527,7 +530,17 @@ func resolveKeptReviews(ctx context.Context, pool store.TxPool, prs []PullReques
 	}
 	reading := context.WithValue(ctx, resolvingKeptReviewKey{}, true)
 	for _, of := range kept {
+		var recordedAt StreamPoint
+		for _, name := range of.names {
+			if at, ok := points[pointKey(name, of.pr.Number)]; ok {
+				recordedAt = at
+				break
+			}
+		}
 		for _, row := range of.rows {
+			if slices.Contains(stateKinds, row.Kind) && recordedAt.Known() && !recordedAt.Before(keptPoint(row)) {
+				continue
+			}
 			fact, err := decodeKept(row.Kind, row.Fact)
 			if err != nil {
 				return resolution, err
@@ -663,6 +676,14 @@ func keepOrJudge(ctx context.Context, tx pgx.Tx, source, eventID string, fact Fa
 		if _, unread := ctx.Value(unreadFactKey{}).(bool); unread && slices.Contains(readBackKinds, kind) {
 			return false, false, recordingWait("the fact's pull request was recorded after the consumer read it unrecorded; its next delivery reads it back from GitHub")
 		}
+		if checks, ok := fact.(PullRequestChecks); ok && checks.Unread {
+			if applies, err := settlementApplies(ctx, tx, names, number, checks.HeadSHA); err != nil || applies {
+				if err != nil {
+					return false, false, err
+				}
+				return false, false, recordingWait("the settlement's head became one a settlement applies to after the consumer looked; its next delivery reads it back from GitHub")
+			}
+		}
 		recordedAt := StreamPoint{Created: created, Seq: seq}
 		if slices.Contains(stateKinds, kind) && recordedAt.Known() && !recordedAt.Before(message.point) {
 			store.OnCommit(ctx, func() {
@@ -688,6 +709,19 @@ func keepOrJudge(ctx context.Context, tx pgx.Tx, source, eventID string, fact Fa
 			"source", source, "event_id", eventID, "kind", kind, "repo", repo, "number", number, "stream_seq", message.point.Seq)
 	})
 	return true, false, nil
+}
+
+// settlementApplies says whether pull request number, recorded under one of names, now stands at
+// head or holds a head run: where a settlement of head applies, as recordedPullRequest asked before
+// the fact's transaction.
+func settlementApplies(ctx context.Context, tx pgx.Tx, names []string, number int, head string) (bool, error) {
+	for _, name := range names {
+		recorded, runOpen, found, err := record.PullRequestHead(ctx, tx, name, number)
+		if err != nil || found {
+			return found && (recorded == head || runOpen), err
+		}
+	}
+	return false, nil
 }
 
 // Keeper is a handler that acts on a fact kept for a pull request the daemon does not record yet,
@@ -768,12 +802,13 @@ func NoteRecorded(ctx context.Context, tx pgx.Tx, names []string, number int) er
 // replayRecorded applies, after the handlers of the fact that recorded them, the kept facts of each
 // pull request rec recorded, in stream order and through the same handlers, each with its own
 // settlers: a state kind only where it is newer than the recording point, a settlement, a dequeue
-// and a review whatever their point, a review and a settlement as GitHub answered the recorder's
-// reads of them, and nothing of one GitHub contradicted, whose line is written once tx commits. A
-// kept review those reads found gone is given up first (giveUpGoneReviews). A kept review or
-// settlement those reads did not read was kept after them, and the attempt fails
-// (errKeptReviewUnresolved) for ApplyFact to run again. Every kept fact of the pull request is
-// deleted. A pull request recorded at no known point (a test that applies an opened with no
+// and a review whatever their point, a merge, a review and a settlement as GitHub answered the
+// recorder's reads of them, and nothing of one GitHub contradicted, whose processed mark, written
+// when it was kept, is forgotten so the real event of its id applies when it comes, and whose line
+// is written once tx commits. A kept review those reads found gone is given up first
+// (giveUpGoneReviews). A kept fact those reads did not read was kept after them, and the attempt
+// fails (errKeptReviewUnresolved) for ApplyFact to run again. Every kept fact of the pull request
+// is deleted. A pull request recorded at no known point (a test that applies an opened with no
 // position) applies every kept fact, so none is lost.
 func replayRecorded(ctx context.Context, tx pgx.Tx, rec *recording, handlers []Handler) error {
 	for _, pr := range rec.recorded {
@@ -801,6 +836,9 @@ func replayRecorded(ctx context.Context, tx pgx.Tx, rec *recording, handlers []H
 			}
 			if slices.Contains(readBackKinds, row.Kind) && rec.resolved.resolver != nil {
 				if contradiction, ok := rec.resolved.contradicted[row.ID]; ok {
+					if err := record.NewStore().ForgetProcessed(ctx, tx, row.Source, row.EventID); err != nil {
+						return err
+					}
 					contradicted++
 					logger := rec.resolved.resolver.Logger()
 					store.OnCommit(ctx, func() {

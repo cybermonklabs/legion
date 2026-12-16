@@ -1906,7 +1906,8 @@ const pullRequestColumns = `issue, ` + pullRequestPlan + `, ` + pullRequestLinke
 	generation, snapshot, statuses, pushes, head_moves, head_run, review_seen, review_seen_at, state,
 	checked_head, mergeability, merge_state, reviews_requested, head_checks, null_mergeable_reads, null_mergeable_since,
 	evidence_read_at, state_read_at,
-	conflicting_head, merge_sha, conflict_read, merge_forward, forward_read, conflict_notice, merged_at, merged_into_issue_base, merged_as_own, review_decision`
+	conflicting_head, merge_sha, conflict_read, merge_forward, forward_read, conflict_notice, merged_at, merged_into_issue_base, merged_as_own, review_decision,
+	head_recorded_at`
 
 // pullRequestPlan is the issue of a pull_requests row as one JSON object: its repository, as
 // GitHub spells it and as the record keeps it, its default branch, and the tasks of its plan at
@@ -2946,12 +2947,15 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		failing, cancelled, check_runs, generation, snapshot, statuses, pushes, head_moves,
 		head_run, review_seen, review_seen_at, state, checked_head, mergeability, merge_state, reviews_requested, head_checks,
 		null_mergeable_reads, null_mergeable_since, evidence_read_at, state_read_at, conflicting_head, merge_sha, conflict_read,
-		merge_forward, forward_read, conflict_notice, merged_at, merged_into_issue_base, merged_as_own, review_decision, fix_attempts, blocked_attempts, head_counted)
+		merge_forward, forward_read, conflict_notice, merged_at, merged_into_issue_base, merged_as_own, review_decision, fix_attempts, blocked_attempts, head_counted,
+		head_recorded_at)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26,
-		$27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, 0, 0, '')
+		$27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, 0, 0, '', clock_timestamp())
 		on conflict ((lower(repo)), number) do update set repo = excluded.repo, branch = excluded.branch,
 		base = excluded.base, base_moved = excluded.base_moved,
 		head_sha = excluded.head_sha, head_updated_at = excluded.head_updated_at,
+		head_recorded_at = case when pull_requests.head_sha is distinct from excluded.head_sha then excluded.head_recorded_at
+			else pull_requests.head_recorded_at end,
 		failing = excluded.failing, cancelled = excluded.cancelled, check_runs = excluded.check_runs,
 		generation = excluded.generation, snapshot = excluded.snapshot, statuses = excluded.statuses,
 		pushes = excluded.pushes, head_moves = excluded.head_moves, head_run = excluded.head_run,
@@ -4565,20 +4569,21 @@ func scanPullRequest(row scanner) (*pullRequestRow, error) {
 	var scanned pullRequestRow
 	pr := &scanned.PullRequest
 	var plan, failing, cancelled, checkRuns, statuses, pushes, moves, run, conflictRead, mergeForward, forwardRead, conflictNotice, reviewDecision []byte
-	var mergedAt, draftAt, draftChangedAt *time.Time
+	var mergedAt, draftAt, draftChangedAt, headRecordedAt *time.Time
 	if err := row.Scan(&pr.Issue, &plan, &pr.Linked, &pr.Repo, &pr.Number, &pr.Branch, &pr.Base, &pr.BaseMoved, &pr.HeadSHA,
 		&pr.HeadUpdatedAt, &pr.Draft, &draftAt, &draftChangedAt, &failing, &cancelled, &checkRuns, &pr.Generation, &pr.Snapshot, &statuses,
 		&pushes, &moves, &run, &pr.ReviewSeen.ID, &pr.ReviewSeen.SubmittedAt, &pr.State,
 		&pr.CheckedHead, &pr.Mergeability, &pr.MergeState, &pr.ReviewsRequested, &pr.HeadChecks, &pr.NullMergeableReads,
 		&pr.NullMergeableSince, &pr.EvidenceReadAt,
 		&pr.StateReadAt, &pr.ConflictingHead, &pr.MergeSHA,
-		&conflictRead, &mergeForward, &forwardRead, &conflictNotice, &mergedAt, &pr.MergedIntoIssueBase, &pr.MergedAsOwn, &reviewDecision); err != nil {
+		&conflictRead, &mergeForward, &forwardRead, &conflictNotice, &mergedAt, &pr.MergedIntoIssueBase, &pr.MergedAsOwn, &reviewDecision,
+		&headRecordedAt); err != nil {
 		return nil, err
 	}
 	if mergedAt != nil {
 		pr.MergedAt = *mergedAt
 	}
-	pr.DraftAt, pr.DraftChangedAt = utcOrZero(draftAt), utcOrZero(draftChangedAt)
+	pr.DraftAt, pr.DraftChangedAt, pr.HeadRecordedAt = utcOrZero(draftAt), utcOrZero(draftChangedAt), utcOrZero(headRecordedAt)
 	var of struct {
 		GitHubRepo    string `json:"githubRepo"`
 		Repo          string `json:"repo"`

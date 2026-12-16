@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -292,6 +293,42 @@ func TestAChecksSettlementOfAHeadTheRecordDoesNotStandAtIsAnUnreadNudge(t *testi
 	d := rig.deliverGitHub("notifications.github.sjawhar.legion.pr.42.checks", capturedGitHubEnvelope(t, "checks.json"), 1, 1)
 	requireAsked(t, d, 1, 0, 0)
 	rig.requireApplied(t, PullRequestChecks{Repo: "sjawhar/legion", Number: 42, HeadSHA: checksHead, Unread: true})
+}
+
+// A checks settlement found at another head before its transaction, whose pull request moves onto
+// that head before the transaction, is naked, and its next delivery reads it back from GitHub and
+// applies it: the transaction asks again (keepOrJudge's settlementApplies), so no settlement that
+// would apply is acknowledged as an unread nudge. Control: drop that recheck, and the nudge applies
+// and is acknowledged at the first delivery.
+func TestAnUnreadSettlementWhoseHeadArrivesBeforeItsTransactionIsDeliveredAgain(t *testing.T) {
+	t.Parallel()
+	const number = 4243
+	rig := newGitHubReadBack(t)
+	recordPullRequestAt(t, rig.raw, "LEGION-4243", number, "head-captured")
+	rig.github.SetChecks("sjawhar/legion", checksHead, ghanswer.Checks{Runs: []ghanswer.CheckRun{{Name: "unit", ID: 73, Status: "completed", Conclusion: "failure"}}})
+	restore := UseTestHooksFor(number, TestHooks{BeforeTransaction: func(ctx context.Context, _, _ string, _ Fact) error {
+		_, err := rig.raw.Exec(ctx, `update pull_requests set head_sha = $1 where number = $2`, checksHead, number)
+		return err
+	}})
+	defer restore()
+	subject := fmt.Sprintf("notifications.github.sjawhar.legion.pr.%d.checks", number)
+	envelope := editedEnvelope(t, capturedGitHubEnvelope(t, "checks.json"), func(event map[string]any) { event["number"] = strconv.Itoa(number) })
+	d := rig.deliverGitHub(subject, envelope, 1, 1)
+	requireAsked(t, d, 0, 0, 1)
+	if _, applied := rig.facts.handed(); len(applied) != 0 {
+		t.Errorf("the handler applied %+v, want nothing: the settlement's head became the recorded one before its transaction", applied)
+	}
+	if reads := rig.github.Reads(ghanswertest.ChecksRead); reads != 0 {
+		t.Errorf("GitHub was read %d times at the first delivery, want none: the pull request stood at another head when the consumer looked", reads)
+	}
+	rig.requireNotProcessed(t)
+
+	again := rig.deliverGitHub(subject, envelope, 1, 2)
+	requireAsked(t, again, 1, 0, 0)
+	_, applied := rig.facts.handed()
+	if len(applied) != 1 || applied[0].(PullRequestChecks).Unread || rig.github.Reads(ghanswertest.ChecksRead) != 1 {
+		t.Errorf("the redelivery applied %+v after %d reads, want GitHub's settlement read once and applied", applied, rig.github.Reads(ghanswertest.ChecksRead))
+	}
 }
 
 // A suite of GitHub Actions that has not completed holds its head unsettled, as one waiting for a

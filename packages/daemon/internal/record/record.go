@@ -2178,6 +2178,11 @@ type PullRequest struct {
 	// redelivery and changes nothing (classify.LateLifecycle). A close stores its updated_at here,
 	// not its closed_at.
 	HeadUpdatedAt time.Time
+	// HeadRecordedAt is when the store first wrote HeadSHA as the head, on the database's clock
+	// (Store.PutPullRequest), zero for a row written before the store kept it. Only the store
+	// sets it: a value the caller puts here is not written. A person's review GitHub submitted
+	// before it is no review of this head (workflow's refusesRound).
+	HeadRecordedAt time.Time
 	// Draft is GitHub's draft flag as the newest applied observation found it, written only by
 	// Store.SetPullRequestDraft; false also covers a row no observation has reached.
 	Draft bool

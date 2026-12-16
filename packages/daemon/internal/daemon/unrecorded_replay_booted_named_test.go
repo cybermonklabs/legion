@@ -175,13 +175,14 @@ func replayNamedSubtests(t *testing.T) {
 	// and the recorder is the opened fact from the stream. While the stand-in for GitHub answers the
 	// kept review's read with a 500, the opened records nothing at each delivery: the pull request's
 	// row stays absent and the review stays kept. Once the stand-in answers the read 404, GitHub
-	// holds no such review: the opened's next delivery records the pull request and applies nothing
-	// of the review, gives nothing up, so no notice reaches anyone, and writes one line naming the
-	// contradiction. A delivery GitHub does not confirm costs its read and nothing else.
+	// holds no such review: the opened's next delivery records the pull request, applies nothing of
+	// the review and forgets its mark, so the real event of its id would apply, gives nothing up, so
+	// no notice reaches anyone, and writes one line naming the contradiction. A delivery GitHub does
+	// not confirm costs its read and nothing else.
 	//
 	// Control: treat a 404 as any other failed read, and no recording commits: the opened is naked
 	// until it is given up and the pull request stays unrecorded. Apply the kept review as it was
-	// kept, and the review applies.
+	// kept, and the review applies; keep its mark (replayRecorded), and the mark stands.
 	t.Run("review-not-on-github", func(t *testing.T) {
 		r := rows["review-not-on-github"]
 		r.runs(t)
@@ -214,6 +215,9 @@ func replayNamedSubtests(t *testing.T) {
 		}
 		if lines := r.b.giveUpLines(review); len(lines) != 0 {
 			t.Fatalf("the daemon gave %s up: %v; want nothing given up for a review GitHub does not hold", review, lines)
+		}
+		if r.b.marked(t, "github", review) {
+			t.Fatalf("the mark of %s stands after GitHub contradicted it, want it forgotten so the real event of its id applies", review)
 		}
 		lines := r.b.logLines(intake.GitHubContradictionLine, review)
 		if len(lines) != 1 || lines[0]["applies"] != false || !strings.Contains(fmt.Sprint(lines[0]["contradiction"]), "GitHub holds no such review") {

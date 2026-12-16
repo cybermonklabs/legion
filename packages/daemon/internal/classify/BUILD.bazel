@@ -36,6 +36,7 @@ go_test(
         "run_test.go",
         "sender_fuzz_test.go",
         "sender_test.go",
+        "settlement_readback_test.go",
         "settlement_replay_test.go",
         "settlement_reset_property_test.go",
         "settlement_test.go",

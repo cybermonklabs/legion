@@ -182,11 +182,11 @@ func (r githubReader) Checks(ctx context.Context, repo, sha string) (ghanswer.Ch
 
 // WorkflowRun reads attempt of workflow run id of repo (GET /actions/runs/{id}/attempts/{attempt},
 // or GET /actions/runs/{id} for a delivery that names no attempt), with repo's default branch, the
-// branch a watched run must have run on (intake's readWatchedRunBack). The default branch is read
-// only for a run GitHub holds: the kept read (defaultBranches.Named), and GitHub's answer now
-// (defaultBranches.Fresh) where the kept one is not the run's branch or GitHub refused the token
-// it was read with, since a kept branch from before a rename would turn a real failure away and
-// its message is acknowledged.
+// branch a watched run must have run on (intake's readWatchedRunBack), as GitHub answers it now
+// (defaultBranches.Fresh), read again once with a fresh token where GitHub refused the first. It is
+// read only for a run GitHub holds, and never from a kept answer: a branch kept from before a change
+// of the default would turn a real failure away, or alert on a branch that is no longer the
+// default, and the run's message is acknowledged either way.
 func (r githubReader) WorkflowRun(ctx context.Context, repo string, id, attempt int) (ghanswer.WorkflowRun, bool, error) {
 	ctx = githubrate.WithCaller(ctx, callerWatchedRunReadBack)
 	repository, err := ghrepo.Parse("the delivery's repository", repo)
@@ -221,11 +221,9 @@ func (r githubReader) WorkflowRun(ctx context.Context, repo string, id, attempt 
 		return ghanswer.WorkflowRun{}, false, err
 	}
 	owner := r.w.repositories.serving(repository).Owner()
-	named, err := r.w.defaultBranches.Named(ctx, repository)
+	named, err := r.w.defaultBranches.Fresh(ctx, repository)
 	if githubAnswered(err, http.StatusUnauthorized) {
 		r.w.forget.Forget(appauth.Implement, owner)
-		named, err = r.w.defaultBranches.Fresh(ctx, repository)
-	} else if err == nil && named.DefaultBranch != run.HeadBranch {
 		named, err = r.w.defaultBranches.Fresh(ctx, repository)
 	}
 	if err != nil {

@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/ghanswer"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 )
@@ -325,6 +326,59 @@ func TestEachGitHubReadBackReadsItsRoutesAndAnswersGitHubsJSON(t *testing.T) {
 	}
 }
 
+// A watched run's default branch is GitHub's answer now, never one the runtime kept: a branch kept
+// from before a change of the default would turn a real failure on the new default away, or alert
+// on a branch that is no longer the default, and the alert's message is acknowledged either way, so
+// no later read recovers it. The runtime keeps trunk from an earlier read; the run ran on main,
+// which GitHub now names the default, at the first read or, where GitHub refuses the first read's
+// token, at the read made with a fresh one. Control: answer the kept branch (WorkflowRun reading
+// defaultBranches.Named), and the run reads as off its default branch.
+func TestAWatchedRunsDefaultBranchIsGitHubsAnswerNow(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		refuse    bool
+		wantReads int32
+		wantForgo []string
+	}{
+		{name: "GitHub answers the read", wantReads: 2},
+		{name: "GitHub refuses the first read's token", refuse: true, wantReads: 3, wantForgo: []string{"implement acme"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var reads atomic.Int32
+			routes := readBackRoutes()
+			routes["/repos/acme/widgets"] = func(w http.ResponseWriter, _ *http.Request) {
+				switch n := reads.Add(1); {
+				case n == 1:
+					_, _ = w.Write([]byte(`{"full_name":"acme/widgets","default_branch":"trunk"}`))
+				case n == 2 && tc.refuse:
+					http.Error(w, `{"message":"Bad credentials"}`, http.StatusUnauthorized)
+				default:
+					_, _ = w.Write([]byte(`{"full_name":"acme/widgets","default_branch":"main"}`))
+				}
+			}
+			github := newReadBackGitHub(t, routes)
+			w, tokens := readBackRuntime(github)
+			if kept, err := w.defaultBranches.Named(t.Context(), ghrepo.MustParse("acme/widgets")); err != nil || kept.DefaultBranch != "trunk" {
+				t.Fatalf("the earlier read kept %+v, %v; want trunk kept", kept, err)
+			}
+
+			run, found, err := w.githubReadBack().WorkflowRun(t.Context(), "acme/widgets", 555, 2)
+
+			if err != nil || !found || run.DefaultBranch != "main" || run.HeadBranch != "main" {
+				t.Fatalf("the run read back = %+v, found %v, %v; want it found on GitHub's default branch now, main", run, found, err)
+			}
+			if got := reads.Load(); got != tc.wantReads {
+				t.Errorf("the repository was read %d times, want %d", got, tc.wantReads)
+			}
+			if forgot := tokens.forgets(); !slices.Equal(forgot, tc.wantForgo) {
+				t.Errorf("leases dropped = %q, want %q", forgot, tc.wantForgo)
+			}
+		})
+	}
+}
+
 func TestAGitHubReadBackOfWhatGitHubDoesNotHoldIsNotFoundWithNoError(t *testing.T) {
 	t.Parallel()
 	for _, read := range readBackReads() {
@@ -484,7 +538,13 @@ func TestEachGitHubReadBackIsConditionalOnGitHubsLastAnswer(t *testing.T) {
 	t.Parallel()
 	var notModified atomic.Int32
 	routes := readBackRoutes()
+	// The repository read is the watched run's default branch, which WorkflowRun asks GitHub for
+	// afresh every time (defaultBranches.Fresh), so it is left out of the conditional rounds.
+	const repository = "/repos/acme/widgets"
 	for path, route := range routes {
+		if path == repository {
+			continue
+		}
 		routes[path] = func(w http.ResponseWriter, r *http.Request) {
 			if r.Header.Get("If-None-Match") == `"v1"` {
 				notModified.Add(1)
@@ -518,8 +578,8 @@ func TestEachGitHubReadBackIsConditionalOnGitHubsLastAnswer(t *testing.T) {
 	if !reflect.DeepEqual(first, second) || !reflect.DeepEqual(first, []any{readBackPullWant, readBackReviewWant, readBackChecksWant, readBackRunWant}) {
 		t.Fatalf("the reads answered by GitHub's 304 = %#v, want what the first reads answered, %#v", second, first)
 	}
-	if got := int(notModified.Load()); again == 0 || got != again {
-		t.Fatalf("GitHub answered %d of the second round's %d requests 304, want every one: a read-back whose GETs do not carry the runtime's etags spends the installation's limit on every unchanged answer", got, again)
+	if got := int(notModified.Load()); again <= 1 || got != again-1 {
+		t.Fatalf("GitHub answered %d of the second round's %d requests 304, want every one but the fresh read of %s: a read-back whose GETs do not carry the runtime's etags spends the installation's limit on every unchanged answer", got, again, repository)
 	}
 }
 

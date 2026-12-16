@@ -68,7 +68,7 @@ func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 	settled, applied := classify.ApplyCheckSettlement(*pr, candidate)
 	if !applied {
 		e.logUnappliedSettlement(ctx, fact, *pr, candidate)
-		if pr.Run != nil {
+		if pr.Run != nil || settled.Generation != pr.Generation {
 			*pr = settled
 			if err := e.store.PutPullRequest(ctx, tx, *pr); err != nil {
 				return intake.Result{}, err
@@ -79,8 +79,9 @@ func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 		// the others being a push onto the base branch, which is no news of the pull request
 		// either (base_push.go's basePush, record.Store.SetPullRequestBaseMoved), and the launch
 		// a merge forward's ask was last told (merge_forward.go's recordAskEnd), which changes
-		// the merge forward alone. It records the fence the daemon read and decides nothing — no
-		// run and no outcome changed — so it is the daemon learning what it already knew, which
+		// the merge forward alone. It records the fence the daemon read, or the later read of an
+		// unchanged answer (classify's settle), and decides nothing — no run and no outcome
+		// changed — so it is the daemon learning what it already knew, which
 		// is never a movement. Marking it would refresh a stopped tree's quiet time at every
 		// duplicate settlement the listener sends, and a tree that stopped with a settled head
 		// would never be found at all. The write is made with the store's own PutPullRequest and
@@ -1036,7 +1037,12 @@ func (e *Engine) RefusesRound(review intake.PullRequestReview, pr record.PullReq
 //     pull request's current head (dispatch://INFRA-1557), so such a person's approval would stand
 //     for code it never read, and no head the record reaches makes GitHub's answer evidence of the
 //     code it read. The same person's review whose delivered commit_id GitHub confirms decides as a
-//     webhook's always has, on that commit_id.
+//     webhook's always has, on that commit_id, save one GitHub submitted before the daemon recorded
+//     that commit as pr's head (record.PullRequest.HeadRecordedAt, the database's clock): a review
+//     submitted before the daemon knew the head is no review of it, whatever its commit_id says, so
+//     neither a forged delivery of an older review nor a forged synchronize back to an older
+//     reviewed commit makes one decide. A row recorded before that time was kept has none, and its
+//     reviews decide as before.
 //   - A review the review App submitted, listed or by webhook, decides only when the head its
 //     Legion footer names (intake.PullRequestReview.LegionHead) is pr's current head, compared
 //     exactly, so its refusal stands at the head the record holds now and no further. The footer
@@ -1049,6 +1055,9 @@ func (e *Engine) refusesRound(review intake.PullRequestReview, pr record.PullReq
 	if !e.byReviewApp(review.Author) {
 		if review.CommitFromRead {
 			return RoundRefusal{Reason: "a person's review on the commit_id GitHub holds now, not the one its event carried", Lasts: RefusedAtEveryHead}
+		}
+		if review.CommitID == pr.HeadSHA && !pr.HeadRecordedAt.IsZero() && review.SubmittedAt.Before(pr.HeadRecordedAt) {
+			return RoundRefusal{Reason: "a person's review GitHub submitted before the daemon recorded the head its commit_id names", Lasts: RefusedAtEveryHead}
 		}
 		return RoundRefusal{}
 	}

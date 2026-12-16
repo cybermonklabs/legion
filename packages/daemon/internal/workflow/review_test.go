@@ -2210,44 +2210,57 @@ func TestARequestForChangesNamingAnOlderHeadLeavesTheRoundStuck(t *testing.T) {
 // commit_id its webhook carried, with no footer to read; the same person's review on the
 // commit_id the daemon read from GitHub decides nothing, since GitHub answers its own commit_id
 // for every review it holds and that id moves with the pull request
-// (intake.PullRequestReview.CommitFromRead, dispatch://INFRA-1557). That refusal stands at every
-// head the record can come to hold (RefusedAtEveryHead), so the reviewer's row keeps
-// nothing of it: the row carries a refusal a later head could have spared the round, and the
-// stuck notice of a round only a listed review was refused in carries its base reason alone. The
+// (intake.PullRequestReview.CommitFromRead, dispatch://INFRA-1557), and neither does one GitHub
+// submitted before the daemon recorded the head its commit_id names
+// (record.PullRequest.HeadRecordedAt): an approval of an older commit presented for the current
+// head, its commit_id rewritten, was submitted before that head existed for the daemon. Each refusal
+// stands at every head the record can come to hold (RefusedAtEveryHead), so the reviewer's row
+// keeps nothing of it, and the stuck notice of a round only a listed review was refused in carries
+// its base reason alone. A review submitted at or after the head was recorded decides. The
 // reviewer completes after the review, since a person's approval ends the round only then
-// (reviewRound).
+// (reviewRound). Control: drop the time check (refusesRound), and the earlier rows reach accepting.
 func TestAPersonsReviewDecidesByWebhookAndNotFromTheList(t *testing.T) {
 	t.Parallel()
+	const beforeHead = "a person's review GitHub submitted before the daemon recorded the head its commit_id names"
 	for _, tc := range []struct {
 		name           string
 		commitFromRead bool
+		submitted      time.Duration
 		want           phase.Phase
+		refusal        string
 	}{
-		{name: "by its webhook", want: phase.Accepting},
-		{name: "on the commit_id GitHub holds now", commitFromRead: true, want: phase.Reviewing},
+		{name: "by its webhook, after the head was recorded", submitted: time.Second, want: phase.Accepting},
+		{name: "by its webhook, as the head was recorded", want: phase.Accepting},
+		{name: "on the commit_id GitHub holds now", commitFromRead: true, submitted: time.Second, want: phase.Reviewing,
+			refusal: "a person's review on the commit_id GitHub holds now, not the one its event carried"},
+		{name: "an approval of an older commit, its commit_id rewritten to the head", submitted: -time.Hour, want: phase.Reviewing, refusal: beforeHead},
+		{name: "submitted a second before the head was recorded", submitted: -time.Second, want: phase.Reviewing, refusal: beforeHead},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			seedReviewOf(t, pool, headOne, "green")
+			var at *time.Time
+			if err := pool.QueryRow(context.Background(), `select head_recorded_at from pull_requests where number = 42`).Scan(&at); err != nil || at == nil {
+				t.Fatalf("read when the head was recorded: %v, %v; want the store's time", at, err)
+			}
+			recorded := *at
 			var logs bytes.Buffer
 			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil))))
 			apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "approved", CommitID: headOne,
-				Author: "a-writer", AuthorCanWrite: true, CommitFromRead: tc.commitFromRead, Body: "ship it",
-				SubmittedAt: time.Date(2026, 9, 22, 23, 59, 0, 0, time.UTC)})
+				Author: "a-writer", AuthorCanWrite: true, CommitFromRead: tc.commitFromRead, Body: "ship it", SubmittedAt: recorded.Add(tc.submitted)})
 			apply("complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim,
 				Summary: "reviewed", Commit: headOne, HandoffRecord: "review-1", HandoffVersion: 1})
 			if got := issuePhase(t, pool); got != tc.want {
 				t.Fatalf("after the writer's approval and the reviewer's completion the issue is in %s, want %s", got, tc.want)
 			}
-			if !tc.commitFromRead {
+			if tc.refusal == "" {
 				return
 			}
 			if got := reviewerDecision(t, pool); got != nil {
 				t.Fatalf("the reviewer's decision = %+v, want nothing recorded: the refusal stands at every head", got)
 			}
-			if got := logs.String(); !strings.Contains(got, "a review decides nothing: a person's review on the commit_id GitHub holds now, not the one its event carried") ||
-				!strings.Contains(got, "author=a-writer") {
-				t.Fatalf("logs = %s, want the refusal naming the author", got)
+			if got := logs.String(); !strings.Contains(got, "a review decides nothing: "+tc.refusal) || !strings.Contains(got, "author=a-writer") {
+				t.Fatalf("logs = %s, want the refusal %q naming the author", got, tc.refusal)
 			}
 		})
 	}

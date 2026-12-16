@@ -4150,7 +4150,7 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 	}
 	if !joins {
 		var err error
-		if resolution, err = resolveKeptReviews(ctx, pool, recorders, resolver); err != nil {
+		if resolution, err = resolveKeptReviews(ctx, pool, recorders, recordingPoints(ctx, fact), resolver); err != nil {
 			return Result{}, err
 		}
 		if hooks != nil && hooks.AfterKeptReviewsResolved != nil && len(recorders) > 0 {

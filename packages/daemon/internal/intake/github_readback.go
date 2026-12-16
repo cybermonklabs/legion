@@ -72,7 +72,6 @@ type GitHubReader interface {
 	WorkflowRun(ctx context.Context, repo string, id, attempt int) (ghanswer.WorkflowRun, bool, error)
 }
 
-// WithGitHub is s with github's readers as its four GitHub readers.
 func (s ConsumerSpec) WithGitHub(github GitHubReader) ConsumerSpec {
 	s.ReadGitHubPullRequest, s.ReadGitHubReview, s.ReadGitHubChecks, s.ReadGitHubWorkflowRun = github.PullRequest, github.Review, github.Checks, github.WorkflowRun
 	return s
@@ -256,7 +255,6 @@ func readChecksAt(ctx context.Context, pool store.TxPool, read ReadChecksFunc, c
 	return answer, err
 }
 
-// databaseNow is the database's clock, read in a read-only transaction of its own.
 func databaseNow(ctx context.Context, pool store.TxPool) (time.Time, error) {
 	return store.ReadOnly(ctx, pool, "read the database's clock", func(ctx context.Context, tx pgx.Tx) (time.Time, error) {
 		var now time.Time

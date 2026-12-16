@@ -1,0 +1,14 @@
+-- When the daemon recorded each pull request's current head, on the database's clock. A person's
+-- review decides a round only when GitHub submitted it at or after this moment (workflow's
+-- refusesRound): a review submitted before the daemon knew the head is no review of it, whatever
+-- commit_id a delivery or GitHub gives it. A row recorded before this column has none until its
+-- head moves, and its reviews are judged as before.
+--
+-- Run the way back with every daemon sharing the database stopped. Removing the column removes only
+-- the time; the pull requests stay.
+--
+-- begin;
+-- alter table pull_requests drop column if exists head_recorded_at;
+-- delete from schema_version where version = 20261216021712;
+-- commit;
+alter table pull_requests add column head_recorded_at timestamptz;

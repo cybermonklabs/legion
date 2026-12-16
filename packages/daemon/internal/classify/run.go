@@ -167,8 +167,9 @@ func Reopen(pr record.PullRequest, head string) record.PullRequest {
 // (settle), and says whether the judgement changed. While a head run is open the settlement is a
 // step of it, recorded whether it stands or not, and the pull request then changed either way:
 // the judgement changed when the replay with it differs. A redelivery of one of the run's steps
-// that changes nothing is no new step (redundantSettlement), so the listener's redeliveries do not
-// use up the run's bound (maxRunSteps).
+// that changes nothing is no new step (redundantSettlement), so redeliveries and later reads of an
+// unchanged answer do not use up the run's bound (maxRunSteps); a later read raises the held
+// step's generation instead, so the run's replay keeps the newest read's order (settle says why).
 func ApplyCheckSettlement(pr record.PullRequest, candidate SettlementCandidate) (record.PullRequest, bool) {
 	if pr.Run == nil {
 		return settle(pr, candidate)
@@ -176,15 +177,24 @@ func ApplyCheckSettlement(pr record.PullRequest, candidate SettlementCandidate) 
 	step := record.Settlement{Head: candidate.Head, CheckRuns: clone(candidate.CheckRuns), Generation: candidate.Generation,
 		Snapshot: candidate.Snapshot, Failing: clone(candidate.Failing), Cancelled: clone(candidate.Cancelled),
 		Concluded: clone(candidate.Concluded), Statuses: clone(candidate.Statuses)}
-	if redundantSettlement(pr, step) {
-		return pr, false
+	if held, redundant := redundantSettlement(pr, step); redundant {
+		if step.Generation <= pr.Run.Steps[held].Settlement.Generation {
+			return pr, false
+		}
+		run := *pr.Run
+		run.Steps = clone(run.Steps)
+		raised := *run.Steps[held].Settlement
+		raised.Generation = step.Generation
+		run.Steps[held].Settlement = &raised
+		pr.Run = &run
+		return replayRun(pr), false
 	}
 	replayed := runStep(pr, record.RunStep{Settlement: &step})
 	return replayed, JudgementChanged(pr, replayed)
 }
 
-// redundantSettlement is whether settlement is the listener's redelivery of a step of pr's open
-// head run - a copy of it is one of the steps (sameSettlement) - that changes nothing of the pull
+// redundantSettlement is the index of the step of pr's open head run that settlement is a copy of
+// (sameSettlement), and whether settlement is a redelivery of it that changes nothing of the pull
 // request (settle). pr holds an open head run: ApplyCheckSettlement asks only then. Such a
 // redelivery would replay as nothing in every order of the pushes still to come: the CI part of a
 // replay reads no push - a head step moves the head to its own, whatever pushes it waits for
@@ -200,27 +210,27 @@ func ApplyCheckSettlement(pr record.PullRequest, candidate SettlementCandidate) 
 // (CompareAttemptSets), at a higher generation, so it is newer (ClassifySettlement) and puts its
 // generation and snapshot back, as it does with no run open. Dropping it because a copy came
 // before made the settlement that stands depend on whether the push came before its head.
-func redundantSettlement(pr record.PullRequest, settlement record.Settlement) bool {
-	for _, held := range pr.Run.Steps {
+func redundantSettlement(pr record.PullRequest, settlement record.Settlement) (int, bool) {
+	for i, held := range pr.Run.Steps {
 		if held.Settlement != nil && sameSettlement(*held.Settlement, settlement) {
 			_, changes := settle(pr, candidateOf(settlement))
-			return !changes
+			return i, !changes
 		}
 	}
-	return false
+	return -1, false
 }
 
 // sameSettlement is whether a and b are the same report of the same settlement: every field of
-// each, the commit statuses with the rest. Two settlements of one generation and snapshot can
-// differ in their statuses alone: a redelivery whose list the daemon could not read names none
-// (workflow's checks), and a record the bucket's TTL removed numbers its settlements afresh, so a
-// settlement of the record written again can carry a generation and snapshot an earlier one
-// carried, with a status created later. Each such pair is two steps, and the replay decides the
-// second by its statuses (ClassifySettlement): one that names no newer status replays as the
-// duplicate it is, and one that names a newer status as newer for its statuses alone
+// each but the generation, the commit statuses with the rest. The generation is when the read of
+// GitHub started (intake's readChecksAt), so two reads of one answer differ in it alone, and the
+// snapshot, a digest of that answer, already tells them apart where the answer changed. Two
+// settlements of one snapshot can differ in their statuses alone: a redelivery whose list the
+// daemon could not read names none (workflow's checks). Each such pair is two steps, and the replay
+// decides the second by its statuses (ClassifySettlement): one that names no newer status replays
+// as the duplicate it is, and one that names a newer status as newer for its statuses alone
 // (SettlementStatusesOnly).
 func sameSettlement(a, b record.Settlement) bool {
-	return a.Head == b.Head && a.Generation == b.Generation && a.Snapshot == b.Snapshot && sameItems(a.CheckRuns, b.CheckRuns) &&
+	return a.Head == b.Head && a.Snapshot == b.Snapshot && sameItems(a.CheckRuns, b.CheckRuns) &&
 		sameItems(a.Failing, b.Failing) && sameItems(a.Cancelled, b.Cancelled) && sameItems(a.Concluded, b.Concluded) &&
 		sameItems(a.Statuses, b.Statuses)
 }
@@ -236,6 +246,12 @@ func sameSettlement(a, b record.Settlement) bool {
 // shows the remembered fence again: it says what the head came to, which the reset fence does not
 // say, and what it says is no newer than that fence, so the fence is what stands, as it stands
 // when nothing reset it. A stale one changes nothing, as it changes nothing of a fence that stands.
+//
+// A later read of the answer that stands - the same check runs and snapshot at a higher generation
+// (SettlementDuplicate) - changes nothing and says so, but raises the kept generation to its own:
+// the generation is when a read of GitHub started, and a read that started earlier, saw another
+// answer and commits after this one (an operator's replay of a give-up runs beside the consumer)
+// must then be stale rather than newer than the answer read after it.
 func settle(pr record.PullRequest, candidate SettlementCandidate) (record.PullRequest, bool) {
 	stood, stands := SettlementFor(pr, candidate)
 	if !stands {
@@ -247,6 +263,9 @@ func settle(pr record.PullRequest, candidate SettlementCandidate) (record.PullRe
 	}
 	if stood.CheckedHead != pr.CheckedHead && ClassifySettlement(stood, candidate) != SettlementStale {
 		return stood, true
+	}
+	if candidate.Head == pr.CheckedHead && candidate.Generation > pr.Generation && ClassifySettlement(pr, candidate) == SettlementDuplicate {
+		pr.Generation = candidate.Generation
 	}
 	return pr, false
 }
