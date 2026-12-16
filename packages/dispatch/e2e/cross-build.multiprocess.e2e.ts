@@ -2524,29 +2524,32 @@ test(`saved edits (c-pages, the root's test): neither the restore nor the read-o
   }
 });
 
-// R-1 of the spec's residuals, counted rather than asserted: a page of a build before the kept
-// rows, admitted read-only, deletes a saved row of its own key whose updates change nothing in
-// the document. Production's tabs are such pages until each is reloaded, so the pass reports how
-// many rows that build's page pruned and fails on none of it; a count of 0 is no reading at all,
-// and the pass says so rather than passing.
-// SLOW(>=2s): a document typed into offline, restored and sent, and a page of B admitted
-// read-only over it.
-test(`residual R-1: a page of ${builds.b} admitted read-only prunes the rows of its own key that change nothing`, async ({
-  browser,
-}) => {
-  test.setTimeout(180_000);
-  if (noOlderSavedEdits !== undefined) console.log(noOlderSavedEdits);
-  test.skip(noOlderSavedEdits !== undefined, noOlderSavedEdits);
-  const [document] = await savedEditDocuments("Residual R-1", ["R-1 notes"]);
+/** One residual of the spec, counted rather than asserted: a page of a build before the kept rows
+ *  (B), its API this tree's server (A) as spec c-pages has it during the roll, over a document
+ *  whose text a page of A has sent, with copies of that text's rows seeded in B's own key. The
+ *  issue is `closed` or not, and the server grants B's document socket `scope`, read from its
+ *  authenticated answer (`documentAdmissions`) - not from the editor, since B draws a closed
+ *  issue's document uneditable whatever the admission. The pass counts how many seeded rows B's
+ *  page removed (`missingCount`), says so in the run, and fails on none of it: production's tabs
+ *  are such pages until each is reloaded. A count of 0 means the pass read nothing of the
+ *  residual, so it is no result rather than a pass. */
+async function residualPass(
+  browser: Browser,
+  residual: "R-1" | "R-2",
+  closed: boolean,
+  scope: "readonly" | "read-write",
+  removed: "pruned" | "dropped"
+): Promise<void> {
+  const [document] = await savedEditDocuments(`Residual ${residual}`, [`${residual} notes`]);
   if (document === undefined) throw new Error("one document");
   const issue = document.path.split("/")[2] ?? "";
   const stored = " Typed once and stored.";
   const context = await splitContext(browser, "a", "a");
-  let pruned = 0;
+  let counted = 0;
   let seeded = 0;
   try {
     // The text reaches the document: a tab types it offline, and a page of A restores and sends
-    // it. Copies of its rows in the older build's key then change nothing.
+    // it. Copies of its rows in the older build's key then hold text the document already holds.
     const tab = await typedOffline(context, document, stored);
     await tab.page.close();
     const sending = await context.newPage();
@@ -2560,36 +2563,42 @@ test(`residual R-1: a page of ${builds.b} admitted read-only prunes the rows of 
     await seedRows(sending, copies);
     await sending.close();
 
-    // A page of the older build, admitted read-only: the issue is closed.
-    await changeIssueStatus(issue, { status: "done" }, { process: "a" });
-    await pinContext(context, "b", "b");
+    // A page of the older build against this tree's server, admitted as the residual asks.
+    if (closed) await changeIssueStatus(issue, { status: "done" }, { process: "a" });
+    await pinContext(context, "b", "a");
     const older = await context.newPage();
     const admissions = documentAdmissions(older);
     await older.goto(document.path);
     await expect(documentEditor(older)).toContainText(stored.trim());
-    // Read-only, as R-1 asks: a writable admission would drop the same rows by its restore, which
-    // is R-2 and not this pass's. The scope is read from the server's answer on the document
-    // socket: that build draws a closed issue's document uneditable whatever the admission, so
-    // the editor says nothing of it.
     await expect
       .poll(() => [...new Set(admissions)], {
-        message: `${builds.b}'s page of the closed issue's document, admitted read-only`,
+        message: `${builds.b}'s page against ${builds.a}'s server, admitted ${scope}`,
       })
-      .toEqual(["readonly"]);
-    // A pruned row has nothing on the page to say it has gone: the count waits, bounded, for all
-    // of them, and reports how many went (`missingCount`).
-    pruned = await missingCount(older, document.id, copies);
+      .toEqual([scope]);
+    // A removed row has nothing on the page to say it has gone: the count waits, bounded, for all
+    // of them, and reports how many went.
+    counted = await missingCount(older, document.id, copies);
   } finally {
     await context.close();
   }
-  test.info().annotations.push({
-    description: `${pruned} of ${seeded} rows that change nothing were pruned by ${builds.b}'s read-only page`,
-    type: "residual R-1",
-  });
-  console.log(`residual R-1: ${pruned} of ${seeded} rows pruned`);
-  // Counted, never failed on: the pass reports what the older build does. A count of 0 means the
-  // pass read nothing - that page's read-only admission pruned none - so it is no result.
-  test.skip(pruned === 0, "no row was pruned: this pass read nothing of R-1");
+  const words = `${removed} ${counted} of ${seeded} rows, ${builds.b}'s page admitted ${scope}`;
+  test.info().annotations.push({ description: words, type: `residual ${residual}` });
+  // The run's log line for the count: NORESULT where the pass read nothing.
+  console.log(`residual ${residual}: ${counted === 0 ? "NORESULT, " : ""}${words}`);
+  test.skip(counted === 0, `no row was ${removed}: this pass read nothing of ${residual}`);
+}
+
+// R-1 of the spec's residuals: a page of the older build admitted read-only - the issue is closed -
+// deletes a saved row of its own key whose updates change nothing in the document.
+// SLOW(>=2s): a document typed into offline, restored and sent, and a page of B admitted
+// read-only over it.
+test(`residual R-1: a page of ${builds.b} admitted read-only by the server of ${builds.a} prunes the rows of its own key that change nothing`, async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  if (noOlderSavedEdits !== undefined) console.log(noOlderSavedEdits);
+  test.skip(noOlderSavedEdits !== undefined, noOlderSavedEdits);
+  await residualPass(browser, "R-1", true, "readonly", "pruned");
 });
 
 /** The scopes the server grants a page's document sockets from here on, in order (`readonly` or
@@ -2608,65 +2617,18 @@ function documentAdmissions(page: Page): string[] {
   return scopes;
 }
 
-// R-2 of the spec's residuals in the older build's tabs, counted rather than asserted: a page of
-// a build before the kept rows, admitted writable, restores the saved rows of its own key and
-// drops each whose text the document already holds. Production's tabs are such pages until each
-// is reloaded, so the pass reports how many rows that build's page dropped and fails on none of
-// it; a count of 0 is no reading at all, and the pass says so rather than passing.
+// R-2 of the spec's residuals in the older build's tabs: a page of the older build admitted
+// writable - the issue is open - restores the saved rows of its own key and drops each whose text
+// the document already holds.
 // SLOW(>=2s): a document typed into offline, restored and sent, and a page of B admitted
 // writable over it.
-test(`residual R-2: a page of ${builds.b} admitted writable drops the rows of its own key whose text the document already holds`, async ({
+test(`residual R-2: a page of ${builds.b} admitted writable by the server of ${builds.a} drops the rows of its own key whose text the document already holds`, async ({
   browser,
 }) => {
   test.setTimeout(180_000);
   if (noOlderSavedEdits !== undefined) console.log(noOlderSavedEdits);
   test.skip(noOlderSavedEdits !== undefined, noOlderSavedEdits);
-  const [document] = await savedEditDocuments("Residual R-2 older", ["R-2 older notes"]);
-  if (document === undefined) throw new Error("one document");
-  const stored = " Typed once and stored.";
-  const context = await splitContext(browser, "a", "a");
-  let dropped = 0;
-  let seeded = 0;
-  try {
-    // The text reaches the document: a tab types it offline, and a page of A restores and sends
-    // it. Copies of its rows in the older build's key then hold text the document already holds.
-    const tab = await typedOffline(context, document, stored);
-    await tab.page.close();
-    const sending = await context.newPage();
-    await sending.goto(document.path);
-    await expect(connectedDot(sending)).toHaveText("connected");
-    await expect
-      .poll(async () => (await getArtifactText(document.id, { process: "a" })).markdown)
-      .toContain(stored.trim());
-    const copies = olderBuildCopies(document.id, tab.rows, controlClients[0]);
-    seeded = copies.length;
-    await seedRows(sending, copies);
-    await sending.close();
-
-    // A page of the older build, admitted writable: the issue is open.
-    await pinContext(context, "b", "b");
-    const older = await context.newPage();
-    await older.goto(document.path);
-    await expect(documentEditor(older)).toContainText(stored.trim());
-    // Writable, as R-2 asks: a read-only admission would prune the same rows, which is R-1.
-    await expect(
-      documentEditor(older),
-      `${builds.b}'s page of the open issue's document, admitted writable`
-    ).toHaveAttribute("contenteditable", "true");
-    // A dropped row has nothing on the page to say it has gone: the count waits, bounded, for all
-    // of them, and reports how many went (`missingCount`).
-    dropped = await missingCount(older, document.id, copies);
-  } finally {
-    await context.close();
-  }
-  test.info().annotations.push({
-    description: `${dropped} of ${seeded} rows whose text the document already held were dropped by ${builds.b}'s writable page`,
-    type: "residual R-2",
-  });
-  console.log(`residual R-2 (${builds.b}): ${dropped} of ${seeded} rows dropped`);
-  // Counted, never failed on: the pass reports what the older build does. A count of 0 means the
-  // pass read nothing - that page's writable restore dropped none - so it is no result.
-  test.skip(dropped === 0, "no row was dropped: this pass read nothing of R-2");
+  await residualPass(browser, "R-2", false, "read-write", "dropped");
 });
 
 // SLOW(>=2s): a document typed into offline on a page of A that B serves, and that page reloaded
