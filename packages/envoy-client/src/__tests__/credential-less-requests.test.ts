@@ -17,6 +17,7 @@ import { afterEach, expect, mock, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { refusingOrigin } from "@legion/test-fixtures/refused-port";
 import { brokerCredential } from "../broker-credential";
 import { runDispatchCli } from "../dispatch-cli";
 import { NO_CREDENTIAL } from "../dispatch-envoy-credential-command";
@@ -117,23 +118,60 @@ test("a request that reaches no listener says nothing, and the session's next re
     (line) => lines.push(line),
     () => SESSION
   );
-  let baseUrl = "http://127.0.0.1:1";
-  const client = () =>
-    createEnvoyClient({
-      baseUrl,
-      retry: false,
-      fetch: globalThis.fetch,
-      credential: unmintable("the secrets broker did not answer"),
-      withoutCredential: notice,
-    });
-  await client()
+  const options = {
+    retry: false,
+    fetch: globalThis.fetch,
+    credential: unmintable("the secrets broker did not answer"),
+    withoutCredential: notice,
+  };
+  const refused = await createEnvoyClient({ ...options, baseUrl: refusingOrigin() })
     .getRole("implementer")
-    .catch(() => undefined);
+    .then(
+      () => undefined,
+      (error: unknown) => error
+    );
+  expect(refused).toBeInstanceOf(Error);
   expect(lines).toEqual([]);
-  baseUrl = listener.url;
-  await client().getRole("implementer");
+  await createEnvoyClient({ ...options, baseUrl: listener.url }).getRole("implementer");
   expect(lines).toHaveLength(1);
   expect(listener.authorizations).toEqual([""]);
+});
+
+// A host can move to another session while a request waits for its answer: the request is counted
+// to the session it was sent for, and the session the host moved to keeps its own line.
+test("a request answered after the host moved on is counted to the session it was sent for", async () => {
+  const lines: string[] = [];
+  const answer = Promise.withResolvers<void>();
+  const asked = Promise.withResolvers<void>();
+  let held = true;
+  let session = SESSION;
+  const client = createEnvoyClient({
+    baseUrl: "http://listener.test",
+    retry: false,
+    fetch: async () => {
+      if (held) {
+        held = false;
+        asked.resolve();
+        await answer.promise;
+      }
+      return Response.json({ role: "implementer", holder: "h", last_seen: 1, state: "live" });
+    },
+    credential: unmintable("the secrets broker did not answer"),
+    withoutCredential: withoutCredentialOncePerSession(
+      (line) => lines.push(line),
+      () => session
+    ),
+  });
+  const first = client.getRole("implementer");
+  await asked.promise;
+  session = "implementer-g2";
+  answer.resolve();
+  await first;
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toContain(`session ${SESSION} `);
+  await client.getRole("implementer");
+  expect(lines).toHaveLength(2);
+  expect(lines[1]).toContain("session implementer-g2 ");
 });
 
 // The control: nothing is said for a request that carries a credential, so a line in a log means
