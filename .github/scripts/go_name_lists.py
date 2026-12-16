@@ -73,7 +73,7 @@ import bazel_patterns  # noqa: E402
 import go_legs  # noqa: E402
 from bazel_patterns import flag_value  # noqa: E402
 from go_build_tags import compiled_files  # noqa: E402
-from shell_commands import commands_of  # noqa: E402
+import shell_commands  # noqa: E402
 
 # The build whose test files the rules read: linux/amd64, ubuntu-24.04's (the Go jobs on
 # ubuntu-24.04-arm compile linux/arm64).
@@ -216,28 +216,143 @@ def declared_by_package(packages: set) -> dict:
 TEST_GROUPS = "**/test_groups.bzl"
 GROUP_NAME = re.compile(r'^\s*"((?:Test|Fuzz|Example)\w*)",\s*$')
 
-# Rule 5: the rule of a counted test binary, and the line of a native leg step's `run:` that names
-# the counted tests of the packages its legs run, a single-quoted alternation alone on its line.
 COUNTED_BINARY = "go_cover_test_binary"
-COUNTED_SKIP = re.compile(r"^[ \t]*skip_counted='([^']*)'[ \t]*$", re.M)
 WORKFLOWS = Path(".github/workflows")
+# A skip rule 5 can read: an anchored alternation of whole test names (bazel/go/defs.bzl's anchored),
+# each name free of regex metacharacters (go_legs.TEST_NAME), so a name it takes is one it lists.
+ANCHORED = re.compile(r"\^\((.+)\)\$")
+# The words that open and close a compound command, around which an assignment is conditional.
+OPENS, CLOSES = {"if", "case", "for", "while", "until", "select", "{"}, {"fi", "esac", "done", "}"}
 
 
 class NativeStep(NamedTuple):
     """A workflow step that runs legs of a job through go_legs.py: its workflow, the module and job
-    go_legs.py reads, the skip its go test gets as the step writes it (None when it gives none), and
-    the names of its skip_counted (None when it sets none)."""
+    go_legs.py reads, the names of its skip_counted and the names its go test's skip takes, or why
+    rule 5 cannot read them."""
 
     workflow: str
     module: str
     job: str
-    skip: str | None
-    counted: tuple | None
+    counted: tuple
+    skipped: tuple
+    unread: str | None
+
+
+def raw_commands(run: str) -> list:
+    """Each simple command of a `run:` as (its words with their quotes kept, the unquoted `|`, `;`,
+    `&` or newline that ends it, how many compound commands it sits in). A quote runs across
+    newlines, a `#` at a word's start comments out the rest of its line, and a backslash-newline
+    outside single quotes joins two lines; a `${{ }}` expression is the word EXPR, as
+    shell_commands.commands_of reads it."""
+    text, commands, words, word, quote, depth = shell_commands.EXPRESSION.sub("EXPR", run), [], [], "", None, 0
+    i = 0
+    while i < len(text):
+        char = text[i]
+        if quote:
+            word += char
+            if char == "\\" and quote == '"':
+                word += text[i + 1:i + 2]
+                i += 1
+            elif char == quote:
+                quote = None
+        elif char == "\\":
+            if text[i + 1:i + 2] != "\n":
+                word += text[i:i + 2]
+            i += 1
+        elif char in "'\"":
+            quote, word = char, word + char
+        elif char == "#" and not word:
+            i = text.find("\n", i) - 1 if "\n" in text[i:] else len(text)
+        elif char in " \t" or char in "|;&\n":
+            if word:
+                words.append(word)
+            word = ""
+            if char not in " \t" and words:
+                if words[0] in CLOSES:
+                    depth -= 1
+                commands.append((words, char, depth))
+                if words[0] in OPENS:
+                    depth += 1
+                words = []
+        else:
+            word += char
+        i += 1
+    if word:
+        words.append(word)
+    if words:
+        commands.append((words, "\n", depth))
+    return commands
+
+
+def shell_word(raw: str, variables: dict) -> str:
+    """The value bash gives the raw word `raw`: single-quoted text as it stands, and double-quoted
+    text with each ${NAME} or $NAME put in (variables[NAME], "" for an unset one). It refuses what it
+    does not model, so a word it reads is one bash reads the same: an unquoted `$` or backslash, a
+    backslash, `$(` or backtick inside double quotes, and an unclosed quote."""
+    value, i = "", 0
+    while i < len(raw):
+        char = raw[i]
+        if char == "'":
+            end = raw.find("'", i + 1)
+            if end < 0:
+                raise ValueError(f"{raw!r} leaves a single quote open")
+            value, i = value + raw[i + 1:end], end + 1
+        elif char == '"':
+            end = raw.find('"', i + 1)
+            if end < 0:
+                raise ValueError(f"{raw!r} leaves a double quote open")
+            inner = raw[i + 1:end]
+            if "\\" in inner or "`" in inner or "$(" in inner:
+                raise ValueError(f"{raw!r} holds a backslash, a backtick or a $( inside double quotes")
+            value += re.sub(r"\$(?:\{(\w+)\}|(\w+))", lambda m: variables.get(m.group(1) or m.group(2), ""), inner)
+            i = end + 1
+        elif char in "$\\`":
+            raise ValueError(f"{raw!r} holds an unquoted {char}")
+        else:
+            value, i = value + char, i + 1
+    return value
+
+
+def native_step(path: Path, commands: list, at: int) -> NativeStep:
+    """The NativeStep of the go_legs.py command commands[at] of a step's `run:` (raw_commands). A
+    step that sets no skip_counted skips no counted test."""
+    words, end, _ = commands[at]
+    script = next(i for i, word in enumerate(words) if word.endswith("/go_legs.py"))
+    module, job = (words[script + 1:script + 3] + ["", ""])[:2]
+
+    def unread(why: str) -> NativeStep:
+        return NativeStep(path.as_posix(), module, job, (), (), why)
+
+    assigned = [words[0] for words, _, depth in commands
+                if len(words) == 1 and words[0].startswith("skip_counted=") and depth == 0]
+    if not assigned:
+        return NativeStep(path.as_posix(), module, job, (), (), None)
+    if len(assigned) > 1:
+        return unread(f"sets skip_counted {len(assigned)} times outside a compound command")
+    if end != "|" or at + 1 == len(commands):
+        return unread("pipes go_legs.py's packages to no command")
+    go_test = commands[at + 1][0]
+    flags = [i for i, word in enumerate(go_test) if word in ("-skip", "--skip") or word.startswith(("-skip=", "--skip="))]
+    if len(flags) != 1:
+        return unread(f"gives its go test {len(flags)} skip flags, not one")
+    flag = go_test[flags[0]]
+    raw = flag.partition("=")[2] if "=" in flag else (go_test[flags[0] + 1] if flags[0] + 1 < len(go_test) else "")
+    try:
+        counted = shell_word(assigned[0].removeprefix("skip_counted="), {})
+        skip = shell_word(raw, {"skip_counted": counted})
+    except ValueError as error:
+        return unread(f"has a word this rule cannot read as bash does: {error}")
+    anchored = ANCHORED.fullmatch(skip)
+    names, skipped = counted.split("|"), anchored.group(1).split("|") if anchored else []
+    if not all(go_legs.TEST_NAME.fullmatch(name) for name in names):
+        return unread(f"sets skip_counted to {counted!r}, which is not test names joined by |")
+    if not skipped or not all(go_legs.TEST_NAME.fullmatch(name) for name in skipped):
+        return unread(f"gives its go test the skip {skip!r}, which is not ^( test names joined by | )$")
+    return NativeStep(path.as_posix(), module, job, tuple(names), tuple(skipped), None)
 
 
 def native_steps() -> list:
-    """Each NativeStep of the workflows, once (a YAML alias repeats a job's steps). The go test is
-    the command after go_legs.py's, which pipes its packages to it."""
+    """Each NativeStep of the workflows, once (a YAML alias repeats a job's steps)."""
     found = set()
     for path in sorted(WORKFLOWS.glob("*.y*ml")):
         for job in (yaml.safe_load(path.read_text()) or {}).get("jobs", {}).values():
@@ -245,20 +360,10 @@ def native_steps() -> list:
                 run = step.get("run") if isinstance(step, dict) else None
                 if not isinstance(run, str) or "go_legs.py" not in run:
                     continue
-                assigned = COUNTED_SKIP.findall(run)
-                counted = tuple(name for name in assigned[0].split("|") if name) if len(assigned) == 1 else None
-                if len(assigned) > 1:
-                    problems.append(f"{path}: a step sets skip_counted {len(assigned)} times, so which names it skips "
-                                    "cannot be read: set it once")
-                commands = commands_of(run)
-                for at, words in enumerate(commands):
-                    script = next((i for i, word in enumerate(words) if word.endswith("/go_legs.py")), None)
-                    if script is None or len(words) < script + 3:
-                        continue
-                    after = commands[at + 1] if at + 1 < len(commands) else []
-                    skip = next((after[i + 1] for i in range(len(after) - 1) if after[i] in ("-skip", "--skip")), None)
-                    found.add(NativeStep(path.as_posix(), words[script + 1], words[script + 2], skip, counted))
-    return sorted(found, key=lambda step: (step.workflow, step.module, step.job, step.skip or ""))
+                commands = raw_commands(run)
+                found |= {native_step(path, commands, at) for at, (words, _, _) in enumerate(commands)
+                          if any(word.endswith("/go_legs.py") for word in words)}
+    return sorted(found, key=lambda step: (step.workflow, step.module, step.job, step.unread or ""))
 
 
 def native_jobs(package: str) -> set:
@@ -567,8 +672,12 @@ def main():
                         "no native leg")
     for step in steps:
         names = runs.get((step.module, step.job), {})
-        listed = set(step.counted or ())
         where = f"{step.workflow}: the go_legs.py step of job {step.job}"
+        if step.unread:
+            problems.append(f"{where} {step.unread}, so which tests it skips cannot be read: write skip_counted='A|B' "
+                            "once, and put ${skip_counted} in its go test's one skip, ^(...)$ of test names")
+            continue
+        listed = set(step.counted)
         for name in sorted(set(names) - listed):
             problems.append(f"{where} runs the package of {names[name]}, a counted part that runs {name}, and its "
                             "skip_counted does not name it: a plain go test of it in a GitHub Actions job fails "
@@ -577,21 +686,8 @@ def main():
             problems.append(f"{where} names {name} in its skip_counted, which no counted part of a package its legs "
                             "run runs by its -test.run, so the leg skips it and no target may run it: take it out of "
                             "skip_counted, or name it in its package's counted part")
-        if not listed:
-            continue
-        if step.skip is None:
-            problems.append(f"{where} sets skip_counted and gives its go test no -skip or --skip, so the leg runs "
-                            "each of them: put ${skip_counted} in its skip")
-            continue
-        effective = re.sub(r"\$\{(\w+)\}", lambda m: "|".join(step.counted) if m.group(1) == "skip_counted" else "",
-                           step.skip)
-        try:
-            unskipped = sorted(name for name in listed if not re.search(effective, name))
-        except re.error as error:
-            problems.append(f"{where}: its skip {step.skip!r} is no pattern once its variables are put in: {error}")
-            continue
-        for name in unskipped:
-            problems.append(f"{where}: its skip {step.skip!r}, with skip_counted put in, does not take {name}: put "
+        for name in sorted(listed - set(step.skipped)):
+            problems.append(f"{where}: its go test's skip does not take {name}, which its skip_counted names: put "
                             "${skip_counted} in the skip's alternation")
 
 

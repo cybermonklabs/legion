@@ -21,7 +21,10 @@
 # TestCountedA, which the step of the fixture workflow that runs job daemon-go's legs (the job
 # .github/go-legs.yaml places the package in) names in its skip_counted and puts in its go test's
 # skip: rule 5 fails naming a test the part adds that skip_counted lacks, a name skip_counted keeps
-# that the part dropped, a skip that leaves skip_counted out, and a counted part with no -test.run;
+# that the part dropped, a skip that leaves skip_counted out, a skip that holds ${skip_counted} in
+# single quotes or after a backslash (which bash leaves as it stands), two skip flags (of which go
+# test reads only the last), a skip_counted line inside a quoted string or an if (which sets no
+# skip_counted for the step), and a counted part with no -test.run;
 # and a failed query fails the check. go_build_tags.py lists the package's test files with the go
 # on PATH, as it does in CI.
 #
@@ -122,6 +125,7 @@ defaults() {
   counted_run='^(TestCountedA)$$'
   native_counted='TestCountedA'
   native_skip="-skip '^(TestOther|'\"\${skip_counted}\"')\$'"
+  native_before=
 }
 
 # graph <file>: the fixture graph.
@@ -169,7 +173,8 @@ graph() {
 }
 
 # workflow: the fixture workflow, whose one step runs job daemon-go's legs through go_legs.py, sets
-# skip_counted to $native_counted (none for -) and gives its go test $native_skip.
+# skip_counted to $native_counted (none for -), then holds the lines of $native_before, and gives
+# its go test $native_skip.
 workflow() {
   local counted=
   [ "$native_counted" = - ] || counted="          skip_counted='$native_counted'"
@@ -182,6 +187,7 @@ jobs:
       - run: |
           set -o pipefail
 $counted
+$native_before
           python3 ../../.github/scripts/go_legs.py packages/daemon daemon-go \${{ matrix.leg }} 1 | xargs -r go test -count=1 $native_skip
 YAML
 }
@@ -335,8 +341,43 @@ defaults
 native_skip="-skip '^(TestOther)\$'"
 run_check counted_unused
 check "exits 1" "$(is "$status" 1)"
-check "names the skip and the test it leaves" \
-  "$(contains "$out" "^.github/workflows/native.yaml: the go_legs.py step of job daemon-go: its skip '\\^(TestOther)\\$', with skip_counted put in, does not take TestCountedA")"
+check "names the test the skip leaves" \
+  "$(contains "$out" "^.github/workflows/native.yaml: the go_legs.py step of job daemon-go: its go test's skip does not take TestCountedA, which its skip_counted names")"
+
+echo "case: rule 5 refuses a skip that holds \${skip_counted} where bash leaves it as it stands"
+defaults
+native_skip="-skip '^(TestOther|\${skip_counted})\$'"
+run_check counted_single_quoted
+check "single-quoted: exits 1" "$(is "$status" 1)"
+check "single-quoted: names the skip bash gives go test, which is no list of test names" \
+  "$(contains "$out" "^.github/workflows/native.yaml: the go_legs.py step of job daemon-go gives its go test the skip '\\^(TestOther|\${skip_counted})\\$', which is not")"
+native_skip='-skip "^(TestOther|\${skip_counted})$"'
+run_check counted_escaped
+check "escaped: exits 1" "$(is "$status" 1)"
+check "escaped: names the word it cannot read as bash does" \
+  "$(contains "$out" "^.github/workflows/native.yaml: the go_legs.py step of job daemon-go has a word this rule cannot read as bash does")"
+
+echo "case: rule 5 refuses two skip flags, of which go test reads only the last"
+defaults
+native_skip="-skip '^(TestOther|'\"\${skip_counted}\"')\$' -skip '^(TestOther)\$'"
+run_check counted_two_skips
+check "exits 1" "$(is "$status" 1)"
+check "names the two flags" \
+  "$(contains "$out" "^.github/workflows/native.yaml: the go_legs.py step of job daemon-go gives its go test 2 skip flags, not one")"
+
+echo "case: rule 5 reads no skip_counted from a quoted string or an if"
+defaults
+native_counted=-
+native_before=$'          note="\n          skip_counted=\'TestCountedA\'\n          "'
+run_check counted_in_string
+check "in a string: exits 1" "$(is "$status" 1)"
+check "in a string: the step's skip_counted names nothing" \
+  "$(contains "$out" "^.github/workflows/native.yaml: the go_legs.py step of job daemon-go runs the package of $pkg:daemon_counted_test, a counted part that runs TestCountedA, and its skip_counted does not name it")"
+native_before=$'          if true; then\n          skip_counted=\'TestCountedA\'\n          fi'
+run_check counted_in_if
+check "in an if: exits 1" "$(is "$status" 1)"
+check "in an if: the step's skip_counted names nothing" \
+  "$(contains "$out" "^.github/workflows/native.yaml: the go_legs.py step of job daemon-go runs the package of $pkg:daemon_counted_test, a counted part that runs TestCountedA, and its skip_counted does not name it")"
 
 echo "case: rule 5 fails naming a counted part with no -test.run"
 defaults
