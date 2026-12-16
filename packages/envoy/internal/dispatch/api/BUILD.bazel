@@ -946,7 +946,6 @@ MODULE_SOURCE_GUARDS = [
 
 go_test(
     name = "api_test",
-    timeout = "eternal",  # keep
     srcs = [
         "a_new_issue_gets_its_default_assignee_test.go",
         "access_log_bench_test.go",
