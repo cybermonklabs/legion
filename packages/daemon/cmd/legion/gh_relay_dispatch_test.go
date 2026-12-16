@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
@@ -75,15 +76,18 @@ func ghRelayDispatchInputs(t *testing.T, request ghRelayCapturedRequest) map[str
 // run-name carries that id into its run's title. A dispatch of the same session, workflow, ref and
 // inputs whose earlier attempt has no answer lists the workflow's dispatched runs at the ref since
 // a minute before that attempt, and binds the lowest run whose title holds the id: it answers gh
-// with that run, as GitHub answers a dispatch, and sends nothing again. The control: a deliberate
-// second dispatch after an answered one goes through, with an id of its own.
+// with that run as GitHub answers the send the relay made, which asked for the run, so with the
+// run's workflow_run_id, run_url and html_url even where gh's own body, as a `gh api` dispatch
+// writes it, asked for none, and it sends nothing again. A relay that answered such a dispatch
+// with a 204 would leave the agent to find the run itself. The control: a deliberate second
+// dispatch after an answered one goes through, with an id of its own.
 func TestARetriedDispatchWhoseAnswerWasLostDispatchesOnce(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
 	ghRelayWorkflowAt(proxy, true)
-	ghRelaySetRequests(t, env, ghRelayRequest{Method: "POST", URI: ghRelayDispatchPath, Body: `{"ref":"main","inputs":{"script":"child-adoption"},"return_run_details":true}`})
+	ghRelaySetRequests(t, env, ghRelayRequest{Method: "POST", URI: ghRelayDispatchPath, Body: `{"ref":"main","inputs":{"script":"child-adoption"}}`})
 	proxy.relayReplies("api.github.com", "POST", ghRelayDispatchPath, ghRelayReply{Close: true},
-		ghRelayReply{Status: 200, Body: `{"workflow_run_id":907,"run_url":"https://api.github.com/repos/acme/widgets/actions/runs/907","html_url":"https://github.com/acme/widgets/actions/runs/907"}`})
+		ghRelayReply{Status: 200, Details: true, Body: `{"workflow_run_id":907,"run_url":"https://api.github.com/repos/acme/widgets/actions/runs/907","html_url":"https://github.com/acme/widgets/actions/runs/907"}`})
 	args := []string{"api", "--method", "POST", ghRelayDispatchPath[1:]}
 
 	if run := ghRelayRun(t, env, args...); run.code == 0 {
@@ -132,6 +136,138 @@ func TestARetriedDispatchWhoseAnswerWasLostDispatchesOnce(t *testing.T) {
 	second := ghRelayPosts(proxy.relayTake(), "POST", ghRelayDispatchPath)
 	if len(second) != 1 || ghRelayDispatchInputs(t, second[0])["request_id"] == id {
 		t.Fatalf("the deliberate second dispatch sent %d dispatches, want one, with a request_id of its own", len(second))
+	}
+}
+
+// A dispatch whose answer was lost may have started its run, so the relay never sends it again. A
+// run of the same dispatch whose earlier attempt has no answer looks for the run by the attempt's
+// key until that send is 3 minutes old. Where no run's title holds the key, or GitHub refuses the
+// read of its run list, it answers gh that the outcome is unknown, with the key and where to look
+// for a run whose title holds it, and it dispatches nothing. That answer settles the attempt, so
+// the agent's next identical dispatch, made knowing the outcome is unknown, goes out at once under
+// an id of its own and lists nothing. A relay that dispatched again where its look found no run
+// would start the workflow twice wherever GitHub's list lagged past the look.
+func TestADispatchWhoseLostAnswerNoRunAnswersIsAnsweredUnknownAndNotSentAgain(t *testing.T) {
+	t.Parallel()
+	for name, list := range map[string]ghRelayReply{
+		"no run holds the key": {Status: 200, Body: `{"total_count":1,"workflow_runs":[{"id":900,"display_title":"E2E proofs · 0123456789abcdef",` +
+			`"url":"https://api.github.com/repos/acme/widgets/actions/runs/900","html_url":"https://github.com/acme/widgets/actions/runs/900"}]}`},
+		"GitHub refuses the run list": {Status: 403, Body: `{"message":"Resource not accessible by integration"}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env, proxy := ghRelayRig(t)
+			ghRelayWorkflowAt(proxy, true)
+			ghRelaySetRequests(t, env, ghRelayRequest{Method: "POST", URI: ghRelayDispatchPath, Body: `{"ref":"main","inputs":{"script":"child-adoption"},"return_run_details":true}`})
+			proxy.relayReplies("api.github.com", "POST", ghRelayDispatchPath, ghRelayReply{Close: true},
+				ghRelayReply{Status: 200, Details: true, Body: `{"workflow_run_id":917,"run_url":"https://api.github.com/repos/acme/widgets/actions/runs/917","html_url":"https://github.com/acme/widgets/actions/runs/917"}`})
+			args := []string{"api", "--method", "POST", ghRelayDispatchPath[1:]}
+
+			if run := ghRelayRun(t, env, args...); run.code == 0 {
+				t.Fatalf("the dispatch whose answer was lost exited 0: stdout %q", run.stdout)
+			}
+			sent := ghRelayPosts(proxy.relayTake(), "POST", ghRelayDispatchPath)
+			if len(sent) != 1 {
+				t.Fatalf("the first run dispatched %d times, want once", len(sent))
+			}
+			id := ghRelayDispatchInputs(t, sent[0])["request_id"]
+
+			// The lost send is past the bound of the look, so the run again looks once.
+			ghRelayAgeJournal(t, env, ghKeyedLag+5*time.Second)
+			proxy.relayReplies("api.github.com", "GET", "/repos/acme/widgets/actions/workflows/4242/runs?*", list)
+			rerun := ghRelayRun(t, env, args...)
+
+			seen := proxy.relayTake()
+			if posts := ghRelayPosts(seen, "POST", ghRelayDispatchPath); len(posts) != 0 {
+				t.Fatalf("the run again dispatched %d times and = exit %d, stdout %q; want no dispatch: the lost send may have started the run",
+					len(posts), rerun.code, rerun.stdout)
+			}
+			if lists := ghRelayPosts(seen, "GET", "/repos/acme/widgets/actions/workflows/4242/runs"); len(lists) != 1 {
+				t.Fatalf("the run again listed the workflow's runs %d times, want once", len(lists))
+			}
+			said := rerun.stdout + rerun.stderr
+			for _, want := range []string{"outcome is unknown", "a run may have started", id, "gh run list --workflow <w> --event workflow_dispatch"} {
+				if rerun.code == 0 || id == "" || !strings.Contains(said, want) {
+					t.Fatalf("the run again = exit %d, stdout %q, stderr %q; want a failure that says %q, with the key %q", rerun.code, rerun.stdout, rerun.stderr, want, id)
+				}
+			}
+			if attempt := ghRelayJournalAttempt(t, env); !attempt.Answered {
+				t.Fatalf("the attempt after the unknown answer = %+v, want it answered: gh was told the outcome is unknown", attempt)
+			}
+
+			next := ghRelayRun(t, env, args...)
+
+			seen = proxy.relayTake()
+			posts := ghRelayPosts(seen, "POST", ghRelayDispatchPath)
+			lists := ghRelayPosts(seen, "GET", "/repos/acme/widgets/actions/workflows/4242/runs")
+			if len(posts) != 1 || len(lists) != 0 || next.code != 0 || !strings.Contains(next.stdout, `"workflow_run_id":917`) {
+				t.Fatalf("the next identical dispatch sent %d dispatches, listed %d times and = exit %d, stdout %q; want one dispatch, no list and run 917",
+					len(posts), len(lists), next.code, next.stdout)
+			}
+			if again := ghRelayDispatchInputs(t, posts[0])["request_id"]; again == "" || again == id {
+				t.Fatalf("the next identical dispatch's request_id = %q, want an id of its own, not the unknown attempt's %s", again, id)
+			}
+		})
+	}
+}
+
+// GitHub answers a dispatch with the run it started where the dispatch asks for it
+// (return_run_details), as gh's own `gh workflow run` does and a `gh api` dispatch need not. So
+// the relay asks for it on every keyed dispatch, and gh gets the run GitHub returned, its
+// workflow_run_id, run_url and html_url, with no read of the workflow's runs. A relay that sent the
+// body as the agent wrote it would hand gh GitHub's 204, and leave the agent to find its run in a
+// list that lags.
+func TestADispatchGitHubAnswersIsAnsweredWithTheRunGitHubReturned(t *testing.T) {
+	t.Parallel()
+	env, proxy := ghRelayRig(t)
+	ghRelayWorkflowAt(proxy, true)
+	ghRelaySetRequests(t, env, ghRelayRequest{Method: "POST", URI: ghRelayDispatchPath, Body: `{"ref":"main","inputs":{"script":"child-adoption"}}`})
+	const run = `{"workflow_run_id":916,"run_url":"https://api.github.com/repos/acme/widgets/actions/runs/916","html_url":"https://github.com/acme/widgets/actions/runs/916"}`
+	proxy.relayReplies("api.github.com", "POST", ghRelayDispatchPath, ghRelayReply{Status: 200, Details: true, Body: run})
+
+	dispatched := ghRelayRun(t, env, "api", "--method", "POST", ghRelayDispatchPath[1:])
+
+	seen := proxy.relayTake()
+	posts := ghRelayPosts(seen, "POST", ghRelayDispatchPath)
+	if lists := ghRelayPosts(seen, "GET", "/repos/acme/widgets/actions/workflows/4242/runs"); len(posts) != 1 || len(lists) != 0 {
+		t.Fatalf("the dispatch sent %d dispatches and listed the workflow's runs %d times, want one dispatch and no list", len(posts), len(lists))
+	}
+	if dispatched.code != 0 || strings.TrimSpace(dispatched.stdout) != run {
+		t.Fatalf("the dispatch = exit %d, stdout %q, stderr %q; want exit 0 and the run GitHub returned, %s", dispatched.code, dispatched.stdout, dispatched.stderr, run)
+	}
+	if inputs := ghRelayDispatchInputs(t, posts[0]); len(inputs) != 2 || inputs["script"] != "child-adoption" || inputs["request_id"] == "" {
+		t.Fatalf("the dispatch's inputs = %v, want its own input and the attempt's request_id", inputs)
+	}
+	if attempt := ghRelayJournalAttempt(t, env); !attempt.Answered {
+		t.Fatalf("the attempt = %+v, want it answered: GitHub returned its run", attempt)
+	}
+}
+
+// GitHub's API version 2026-03-10 removed return_run_details and answers every dispatch with its
+// run, so the relay asks for it only in an earlier version: a dispatch gh sends in that version
+// goes with the agent's own fields and the key alone. A relay that added a parameter the version
+// removed could have GitHub refuse the dispatch for a field the agent never wrote.
+func TestADispatchInAPIVersion20260310AsksForNoRunDetails(t *testing.T) {
+	t.Parallel()
+	env, proxy := ghRelayRig(t)
+	ghRelayWorkflowAt(proxy, true)
+	ghRelaySetRequests(t, env, ghRelayRequest{Method: "POST", URI: ghRelayDispatchPath, Body: `{"ref":"main","inputs":{"script":"child-adoption"}}`,
+		Headers: http.Header{"X-Github-Api-Version": {"2026-03-10"}}})
+	const run = `{"workflow_run_id":918,"run_url":"https://api.github.com/repos/acme/widgets/actions/runs/918","html_url":"https://github.com/acme/widgets/actions/runs/918"}`
+	proxy.relayReplies("api.github.com", "POST", ghRelayDispatchPath, ghRelayReply{Status: 200, Body: run})
+
+	dispatched := ghRelayRun(t, env, "api", "--method", "POST", ghRelayDispatchPath[1:])
+
+	posts := ghRelayPosts(proxy.relayTake(), "POST", ghRelayDispatchPath)
+	if len(posts) != 1 || dispatched.code != 0 || strings.TrimSpace(dispatched.stdout) != run {
+		t.Fatalf("the dispatch sent %d dispatches and = exit %d, stdout %q; want one dispatch and the run GitHub returned, %s", len(posts), dispatched.code, dispatched.stdout, run)
+	}
+	var sent map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(posts[0].body), &sent); err != nil {
+		t.Fatalf("the dispatch's body %q: %v", posts[0].body, err)
+	}
+	if _, asked := sent["return_run_details"]; asked || ghRelayDispatchInputs(t, posts[0])["request_id"] == "" {
+		t.Fatalf("the dispatch's body = %s, want the agent's fields and the attempt's request_id, with no return_run_details", posts[0].body)
 	}
 }
 
@@ -240,9 +376,10 @@ func TestTwoIdenticalDispatchesAtOnceStartTwoRuns(t *testing.T) {
 }
 
 // GitHub's run list lags a dispatch it has taken, so a run of a dispatch again whose run the
-// first list does not name waits and lists again before it dispatches. A run that dispatched on
-// the first list that named no run would start the workflow twice.
-func TestARetriedDispatchLooksAgainBeforeItDispatches(t *testing.T) {
+// first list does not name waits and lists again before it answers. A run that answered on the
+// first list that named no run would tell the agent the outcome is unknown of a run GitHub had
+// started.
+func TestARetriedDispatchLooksAgainBeforeItAnswers(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
 	ghRelayWorkflowAt(proxy, true)
@@ -503,7 +640,8 @@ func TestAnUnkeyedResendWhoseAnswerIsLostFailsItsCallAndHoldsNothing(t *testing.
 // request_id: the workflow may declare it already, and the 422 be the agent's own. The workflow
 // still takes the key, so the next identical dispatch is keyed: it takes an id of its own and goes
 // out at once. A relay that left the refused attempt open would have that dispatch look for a run
-// of that id, which no send made, for up to 3 minutes before it went out.
+// of that id, which no send made, for up to 3 minutes, and then answer that its outcome is unknown
+// rather than dispatch.
 func TestAnUnkeyedResendAfterAFailedReadHoldsNoKeyedDispatch(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)

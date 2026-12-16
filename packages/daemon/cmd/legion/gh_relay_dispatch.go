@@ -27,11 +27,16 @@ var ghWorkflowDispatches = regexp.MustCompile(`^(/repos/[^/]+/[^/]+)/actions/wor
 const ghRunsPage = 20
 
 // ghDispatch is a keyed workflow dispatch: the repository's REST path, the workflow's id or file
-// name, the ref, and whether gh asked for the run's details in the answer (return_run_details).
+// name, and the ref.
 type ghDispatch struct {
 	repo, workflow, ref string
-	details             bool
 }
+
+// ghRunDetailsVersion is the REST API version, and the one GitHub takes for a request that names
+// none, in which a workflow dispatch answers with the run it started only where its body asks for
+// it (`"return_run_details": true`), and with 204 where it does not. Version 2026-03-10 removed
+// the parameter and answers every dispatch with its run.
+const ghRunDetailsVersion = "2022-11-28"
 
 // ghWorkflowRead is a read of a workflow's file at a ref: when, and whether its workflow_dispatch
 // declares the input request_id.
@@ -44,8 +49,10 @@ type ghWorkflowRead struct {
 // the request's path, a JSON object with the ref and the inputs, and keys the write by the
 // repository, the workflow, the ref and the inputs, where the workflow declares the input
 // request_id at the ref (declares) and the inputs name none themselves. It answers what makes the
-// body to send, with request_id the attempt's id, or nil: a dispatch it does not key is sent as it
-// is, since GitHub refuses one that carries an input its workflow does not declare.
+// body to send, with request_id the attempt's id and, where the request's API version is
+// ghRunDetailsVersion, return_run_details, so GitHub answers the send with the run it started
+// whatever gh asked; or nil: a dispatch it does not key is sent as it is, since GitHub refuses one
+// that carries an input its workflow does not declare.
 func (k *ghKeyedWrite) readDispatch(r *ghRelay, request *http.Request, body []byte) func() []byte {
 	var document map[string]json.RawMessage
 	var ref string
@@ -61,7 +68,8 @@ func (k *ghKeyedWrite) readDispatch(r *ghRelay, request *http.Request, body []by
 	}
 	dispatch := k.dispatch
 	dispatch.ref = ref
-	_ = json.Unmarshal(document["return_run_details"], &dispatch.details)
+	version := request.Header.Get("X-GitHub-Api-Version")
+	asks := version == "" || version == ghRunDetailsVersion
 	canonical, err := json.Marshal(inputs)
 	if err != nil {
 		return nil
@@ -83,6 +91,9 @@ func (k *ghKeyedWrite) readDispatch(r *ghRelay, request *http.Request, body []by
 		}
 		if document["inputs"], err = json.Marshal(inputs); err != nil {
 			return nil
+		}
+		if asks {
+			document["return_run_details"] = json.RawMessage("true")
 		}
 		keyed, err := json.Marshal(document)
 		if err != nil {
@@ -254,6 +265,21 @@ func ghUnknownDispatch(refusal []byte, status int, what string, shown bool) *htt
 		ContentLength: int64(len(body)), Body: io.NopCloser(bytes.NewReader(body))}
 }
 
+// ghUnfoundDispatchText is gh's message for a dispatch whose earlier send's answer was lost and
+// whose run no look found (recover): that send's key, which its run's title would hold, twice.
+const ghUnfoundDispatchText = "legion gh: GitHub's answer to an earlier send of this dispatch was lost, and the relay found no run of the workflow " +
+	"at the ref whose title holds that send's key, %s. Its outcome is unknown: a run may have started, and the relay sent nothing again. " +
+	"Check gh run list --workflow <w> --event workflow_dispatch, with <w> the workflow you dispatched, for a run whose title holds %s " +
+	"before you dispatch it again: the same dispatch made now is sent as a new one."
+
+// ghUnfoundDispatch is gh's answer, a JSON message, to a dispatch whose earlier send's answer was
+// lost and whose run no look found (recover), id that send's key. It names the workflow by its
+// place, as legion gh prints no value a person gave it (ghroute.Shown).
+func ghUnfoundDispatch(id string) []byte {
+	body, _ := json.Marshal(map[string]string{"message": fmt.Sprintf(ghUnfoundDispatchText, id, id)})
+	return body
+}
+
 // ghDeclaresRequestID says whether workflow, a workflow file, takes a keyed dispatch: it declares
 // the input request_id under `on.workflow_dispatch.inputs` as a string, its type left out or
 // string, and its top-level run-name carries `inputs.request_id` into the run's title, where a run
@@ -299,8 +325,8 @@ func ghYAMLMember(mapping *yaml.Node, name string) *yaml.Node {
 // dispatched runs at the ref created since the attempt's send less the clock margin, a page of
 // ghRunsPage at a time, and takes the lowest run whose title holds the attempt's id, the
 // workflow's run-name putting it there. look waits and looks again. It answers the status and body
-// GitHub answers a dispatch with: 200 with the run's id and URLs where gh asked for them, else
-// 204; or status 0 where no run holds the id.
+// GitHub answers a dispatch with that asked for its run (readDispatch): 200 with the run's
+// workflow_run_id, run_url and html_url; or status 0 where no run holds the id.
 func (k *ghKeyedWrite) recoverDispatch(r *ghRelay, upstream *http.Request) (int, []byte, error) {
 	branch := strings.TrimPrefix(strings.TrimPrefix(k.dispatch.ref, "refs/heads/"), "refs/tags/")
 	created := ">=" + k.floor().UTC().Format(time.RFC3339)
@@ -333,11 +359,8 @@ func (k *ghKeyedWrite) recoverDispatch(r *ghRelay, upstream *http.Request) (int,
 			break
 		}
 	}
-	switch {
-	case found == nil:
+	if found == nil {
 		return 0, nil, nil
-	case !k.dispatch.details:
-		return http.StatusNoContent, nil, nil
 	}
 	answer, err := json.Marshal(struct {
 		ID      int64  `json:"workflow_run_id"`
