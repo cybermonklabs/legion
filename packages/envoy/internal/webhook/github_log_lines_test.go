@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -741,7 +742,7 @@ func TestGitHubDeliveryDigestMatchesPayloadBeyondInstallation(t *testing.T) {
 			logged := captureLog(t)
 			handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
 			body := githubFixture(t, tc.fixture)
-			deliver := func(delivery, target string, installation int) (string, []string) {
+			deliver := func(delivery, target string, installation int) (string, []string, map[string]string) {
 				t.Helper()
 				logged.Reset()
 				postDelivery(t, handler, tc.event, delivery, withInstallation(t, body, installation), appDelivery(target))
@@ -751,6 +752,7 @@ func TestGitHubDeliveryDigestMatchesPayloadBeyondInstallation(t *testing.T) {
 				}
 				var digest string
 				var tuple []string
+				var members map[string]string
 				for _, field := range logFields(lines[0]) {
 					if value, ok := strings.CutPrefix(field, "payload_digest="); ok {
 						var err error
@@ -758,6 +760,9 @@ func TestGitHubDeliveryDigestMatchesPayloadBeyondInstallation(t *testing.T) {
 						if err != nil {
 							t.Fatal(err)
 						}
+					}
+					if value, ok := strings.CutPrefix(field, "member_digests="); ok {
+						members = memberDigests(t, value)
 					}
 					for _, key := range []string{"event=", "action=", "repository=", "object_id=", "change_key="} {
 						if strings.HasPrefix(field, key) {
@@ -769,23 +774,36 @@ func TestGitHubDeliveryDigestMatchesPayloadBeyondInstallation(t *testing.T) {
 				if err != nil || len(decoded) != sha256.Size || strings.ToLower(digest) != digest || len(tuple) != 5 {
 					t.Fatalf("invalid digest or tuple: %q %q", digest, tuple)
 				}
-				return digest, tuple
+				want := slices.DeleteFunc(slices.Sorted(maps.Keys(body)), func(name string) bool { return name == "installation" })
+				if got := slices.Sorted(maps.Keys(members)); len(got) == 0 || !slices.Equal(got, want) {
+					t.Fatalf("member digests name %q, want every top-level member but installation %q", got, want)
+				}
+				return digest, tuple, members
 			}
-			first, tuple := deliver("one", "101", 1001)
-			copyDigest, copyTuple := deliver("copy", "202", 2002)
-			if copyDigest != first || !slices.Equal(tuple, copyTuple) {
-				t.Fatalf("App copies differ: %s %q vs %s %q", first, tuple, copyDigest, copyTuple)
+			first, tuple, firstMembers := deliver("one", "101", 1001)
+			copyDigest, copyTuple, copyMembers := deliver("copy", "202", 2002)
+			if copyDigest != first || !slices.Equal(tuple, copyTuple) || !maps.Equal(firstMembers, copyMembers) {
+				t.Fatalf("App copies differ: %s %q %q vs %s %q %q", first, tuple, firstMembers, copyDigest, copyTuple, copyMembers)
 			}
 			setIdentityTestField(body, tc.path, tc.first)
-			changed, _ := deliver("two", "202", 2002)
+			changed, _, changedMembers := deliver("two", "202", 2002)
 			setIdentityTestField(body, tc.path, tc.second)
-			changedAgain, _ := deliver("three", "202", 2002)
+			changedAgain, _, _ := deliver("three", "202", 2002)
 			if first == changed || first == changedAgain || changed == changedAgain {
 				t.Fatalf("distinct changes share a digest: %s %s %s", first, changed, changedAgain)
 			}
+			var differ []string
+			for name := range firstMembers {
+				if firstMembers[name] != changedMembers[name] {
+					differ = append(differ, name)
+				}
+			}
+			if len(firstMembers) != len(changedMembers) || !slices.Equal(differ, tc.path[:1]) {
+				t.Fatalf("a change of %q changed the members %q (%q to %q), want only %q", tc.path, differ, firstMembers, changedMembers, tc.path[0])
+			}
 			if tc.event == "pull_request" {
 				setIdentityTestField(body, []string{"pull_request", "title"}, "a different edit")
-				edited, _ := deliver("four", "202", 2002)
+				edited, _, _ := deliver("four", "202", 2002)
 				if edited == changedAgain {
 					t.Fatal("a different edit with the same timestamp had the same digest")
 				}
