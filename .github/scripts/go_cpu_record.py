@@ -1821,8 +1821,9 @@ def finish(command: str, entries: list[dict], failed: list[str], *, legs: bool =
 def coverage_command(args: argparse.Namespace) -> int:
     module = module_of(Path(args.root))
     entries = go_jobs(args.run)
-    # A graph run's test legs keep their Go results' events in their own artifacts.
-    graph = ran_legs(jobs_by_name(args.run))
+    # A graph run's test legs keep their Go results' events in their own artifacts, and its
+    # manifest says which legs owe them, whether or not any leg got as far as its upload step.
+    graph = graph_run(jobs_by_name(args.run))
     summary, legs = [], []
     failed = []
     with tempfile.TemporaryDirectory(prefix="go_cpu_record.") as scratch:
@@ -2686,6 +2687,18 @@ def ran_legs(jobs: dict[str, dict]) -> bool:
     """Whether the run's jobs ran a test leg of the build graph that kept its evidence."""
     return any(step.get("name") == LEG_EVIDENCE_STEP and step.get("conclusion") not in (None, "skipped")
                for job in jobs.values() for step in job.get("steps") or ())
+
+
+# The job that selects a graph run's tests and writes its manifest (ci-targets' selection.json).
+TARGETS_JOB = "targets"
+
+
+def graph_run(jobs: dict[str, dict]) -> bool:
+    """Whether the run tested on the build graph: it holds the targets job, whatever became of it
+    and of the legs it started, or a job of it ran LEG_EVIDENCE_STEP. A run whose every leg was
+    cancelled before that step is still a graph run, whose manifest says which legs owe evidence,
+    so it is judged UNKNOWN by them rather than on its native jobs alone."""
+    return TARGETS_JOB in jobs or ran_legs(jobs)
 
 
 def graph_reports(run: int, harnesses: set[str], scratch: Path) -> tuple[list[KeptLog], str | None]:

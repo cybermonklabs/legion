@@ -2826,6 +2826,23 @@ read_with "$graph_variant" coverage --run 94001 --root "$module"
 check "a manifest from before started is read through the jobs that kept an artifact, and says so" \
   "$(is "$status:$(contains "$err" "run 94001's selection predates the .started. key")" 0:true)"
 
+echo "case G5: a graph run whose every leg was cancelled before its upload step is judged by its manifest"
+# Its targets job ran and wrote the manifest; its legs, cancelled, kept no artifact and never ran
+# the step that keeps one, so no job's steps say the run tested on the graph: the targets job does.
+graph_variant="$work/graph-go-legs-cancelled"
+cp -R "$graph_go" "$graph_variant"
+rm -r -- "$graph_variant"/artifacts/bazel-bep-*
+jq -cn '{total_count: 3, jobs: ([{id: 94100, name: "targets", status: "completed", conclusion: "success",
+    run_attempt: 1, started_at: "2026-12-15T04:55:00Z", completed_at: "2026-12-15T05:00:00Z", steps: []}]
+  + [range(1; 3) as $leg | {id: (94100 + $leg), name: "test-arm64 (\($leg))", status: "completed",
+    conclusion: "cancelled", run_attempt: 1, started_at: "2026-12-15T05:00:00Z", completed_at: "2026-12-15T05:01:00Z",
+    steps: [{name: "Keep this leg\u0027s evidence", conclusion: "skipped"}]}])}' \
+  > "$graph_variant/jobs-94001-all-p1.json"
+read_with "$graph_variant" coverage --run 94001 --root "$module"
+cancelled_why="the run's selection says its route started this leg, and the run holds no artifact"
+check "coverage exits 1 naming each started leg as partial, not judging the run on its native jobs" \
+  "$(is "$status:$(contains "$err" "bazel-bep-test-arm64-1: UNKNOWN: $cancelled_why bazel-bep-test-arm64-1"):$(contains "$err" "bazel-bep-test-arm64-2: UNKNOWN: $cancelled_why bazel-bep-test-arm64-2"):$(contains "$err" 'holds none of the Go jobs')" 1:true:true:false)"
+
 echo "case Bars1: every requested package ran and ended before time is judged"
 bars_captured="$work/bars-captured"
 mkdir -p "$bars_captured/artifacts/go-test-events-$leg2_job" "$bars_captured/artifacts/go-test-events-$leg5_job"
