@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/normalize"
 )
 
 // errGitHubAuthorityNotApplied is a GitHub authority event whose durable application failed: its
@@ -24,7 +25,7 @@ var errGitHubAuthorityNotApplied = errors.New("the authority a GitHub event ends
 var gitHubAuthorityActor = model.Actor{Kind: "system", ID: "github-events"}
 
 // applyGitHubAuthority applies envelope, a verified GitHub authority event that the listener
-// published (contracts.DecodeGitHubAuthorityEvent). repo is the payload's repo, the current full
+// published (normalize.DecodeGitHubAuthorityEvent). repo is the payload's repo, the current full
 // name of a repository event's repository, and empty for every other kind.
 //
 // One transaction holds the whole application: the delivery's record (claimEffect, effect
@@ -50,7 +51,7 @@ var gitHubAuthorityActor = model.Actor{Kind: "system", ID: "github-events"}
 // and acknowledges: the same payload delivered again cannot be read either. So is an event with
 // no delivery id, since no record could hold its application once.
 func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *contracts.Envelope, repo string) error {
-	event, ok, err := contracts.DecodeGitHubAuthorityEvent(*envelope)
+	event, ok, err := normalize.DecodeGitHubAuthorityEvent(*envelope)
 	if err != nil {
 		return fmt.Errorf("%w: %w", errMalformedPayload, err)
 	}
@@ -62,11 +63,11 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *contracts.
 	}
 	change := store.GitHubAuthorityChange{RepositoryIDs: event.RepositoryIDs, EveryRepository: event.EveryRepository}
 	switch event.Kind {
-	case contracts.GitHubAuthorityKindRepository:
+	case normalize.GitHubAuthorityKindRepository:
 		if repo != "" {
 			change.Repositories = []string{strings.ToLower(repo)}
 		}
-	case contracts.GitHubAuthorityKindAuthorization:
+	case normalize.GitHubAuthorityKindAuthorization:
 		if event.Action == "revoked" {
 			change.GitHubUserID = event.GitHubUserID
 		}

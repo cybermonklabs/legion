@@ -20,9 +20,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"gopkg.in/yaml.v3"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
@@ -30,10 +31,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
-	"gopkg.in/yaml.v3"
 )
 
 var mergeBotRuntimeControl = flag.String("control", "", "plant one merge-bot runtime fault (see assertions.json)")
@@ -277,7 +278,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 			checks = append(checks, "private-names")
 		}
 		for i, check := range checks {
-			if err := ci.Record(t.Context(), contracts.CIObservation{Owner: runtimeOwner, Repo: runtimeName, Number: strconv.Itoa(p.Number), SHA: p.Head, CheckName: check, CheckRunID: uint64(p.Number*10 + i), Status: "completed", Conclusion: "success", ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)}); err != nil {
+			if err := ci.Record(t.Context(), normalize.CIObservation{Owner: runtimeOwner, Repo: runtimeName, Number: strconv.Itoa(p.Number), SHA: p.Head, CheckName: check, CheckRunID: uint64(p.Number*10 + i), Status: "completed", Conclusion: "success", ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -520,7 +521,7 @@ func (h *mergeBotRuntime) publish(event string, body map[string]any) {
 	if err := json.Unmarshal(runtimeJSON(h.t, body), &decoded); err != nil {
 		h.t.Fatal(err)
 	}
-	envelopes := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: event, Delivery: id, EventID: id, TraceID: id, Body: decoded}, "@legion")
+	envelopes := normalize.GithubEnvelopes(normalize.GithubEnvelopeInput{Event: event, Delivery: id, EventID: id, TraceID: id, Body: decoded}, "@legion")
 	if len(envelopes) == 0 {
 		h.t.Fatalf("no envelopes for %s", event)
 	}

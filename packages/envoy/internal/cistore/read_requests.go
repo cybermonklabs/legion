@@ -14,8 +14,8 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/normalize"
 )
 
 // Read requests: the listener asking Dispatch to read a held head from GitHub.
@@ -109,7 +109,7 @@ type readRequest struct {
 // wrote before Dispatch read it, is the same read, and writing it again would only move its
 // revision. The create is sent under ctx (bus.KeyValue.CreateWithin), as every write kvCall leaves
 // running when ctx ends is.
-func (s *Store) requestRead(ctx context.Context, head contracts.CIHead) (bool, error) {
+func (s *Store) requestRead(ctx context.Context, head normalize.CIHead) (bool, error) {
 	buf, err := json.Marshal(readRequest{Kind: readKeyPrefix, Owner: head.Owner, Repo: head.Repo, Number: head.Number, SHA: head.SHA})
 	if err != nil {
 		return false, err
@@ -129,14 +129,14 @@ func (s *Store) requestRead(ctx context.Context, head contracts.CIHead) (bool, e
 // value that does not name the head of its own key asks for no read. The watch's stop, once it has
 // delivered every request, ends at the loss of its connection (bus.KeyWatcher.Stop), so a listing
 // whose consumer delete the loss cut off answers at the loss and not at that delete's 5 s.
-func (w *Writer) ReadRequests(ctx context.Context) ([]contracts.CIReadRequest, error) {
+func (w *Writer) ReadRequests(ctx context.Context) ([]normalize.CIReadRequest, error) {
 	ctx, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
 	watcher, err := w.store.kv().WatchKeys(ctx, readRequestKeys, jetstream.IgnoreDeletes())
 	if err != nil {
 		return nil, err
 	}
-	var requests []contracts.CIReadRequest
+	var requests []normalize.CIReadRequest
 	for entry := range watcher.Updates() {
 		if entry == nil {
 			_ = watcher.Stop()
@@ -148,8 +148,8 @@ func (w *Writer) ReadRequests(ctx context.Context) ([]contracts.CIReadRequest, e
 			entry.Key() != readKey(request.Owner, request.Repo, request.Number, request.SHA) {
 			continue
 		}
-		requests = append(requests, contracts.CIReadRequest{
-			Head:     contracts.CIHead{Owner: request.Owner, Repo: request.Repo, Number: request.Number, SHA: request.SHA},
+		requests = append(requests, normalize.CIReadRequest{
+			Head:     normalize.CIHead{Owner: request.Owner, Repo: request.Repo, Number: request.Number, SHA: request.SHA},
 			Revision: entry.Revision(),
 			Created:  entry.Created(),
 		})
@@ -161,7 +161,7 @@ func (w *Writer) ReadRequests(ctx context.Context) ([]contracts.CIReadRequest, e
 // caller read and answered. A request written since is a newer one, which the delete leaves for
 // the next read, and a request already gone is no error. The delete is sent under ctx
 // (bus.KeyValue.DeleteWithin).
-func (w *Writer) DoneReading(ctx context.Context, head contracts.CIHead, revision uint64) error {
+func (w *Writer) DoneReading(ctx context.Context, head normalize.CIHead, revision uint64) error {
 	kv := w.store.kv()
 	key := readKey(head.Owner, head.Repo, head.Number, head.SHA)
 	_, err := kvCall(ctx, w.store.logger, w.store.nextRewatch(), func() (struct{}, error) {
@@ -185,7 +185,7 @@ type readAsk struct {
 // owedRead is one read request a pass owes: the key and the head of the record it is owed for.
 type owedRead struct {
 	key  string
-	head contracts.CIHead
+	head normalize.CIHead
 	asks int
 }
 

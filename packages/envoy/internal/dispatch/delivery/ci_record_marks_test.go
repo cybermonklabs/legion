@@ -20,11 +20,11 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -114,7 +114,7 @@ func (r *recordWatchRig) openBucket() {
 // does (cistore.Store.Record).
 func (r *recordWatchRig) record(number int, sha, name string, id uint64, status, conclusion string) {
 	r.t.Helper()
-	if err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(number),
+	if err := r.listener.Record(r.ctx, normalize.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(number),
 		SHA: sha, CheckName: name, CheckRunID: id, URL: fmt.Sprintf("https://github.com/acme/tools/runs/%d", id),
 		Status: status, Conclusion: conclusion, ObservedAt: time.Now().UTC().Format(time.RFC3339)}); err != nil {
 		r.t.Fatalf("record run %d of acme/tools#%d at %.7s: %v", id, number, sha, err)
@@ -126,7 +126,7 @@ func (r *recordWatchRig) record(number int, sha, name string, id uint64, status,
 func (r *recordWatchRig) overflow(number int, sha string) {
 	r.t.Helper()
 	for i := range 200 {
-		err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(number), SHA: sha,
+		err := r.listener.Record(r.ctx, normalize.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(number), SHA: sha,
 			CheckName: fmt.Sprintf("%s%04d", strings.Repeat("<", 2044), i), CheckRunID: uint64(1000 + i),
 			Status: "completed", Conclusion: "success", ObservedAt: "2026-12-01T09:00:00Z"})
 		if errors.Is(err, bus.ErrTooLarge) {
@@ -385,7 +385,7 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			head := contracts.CIHead{Owner: "acme", Repo: "tools", Number: strconv.Itoa(watchedPull), SHA: watchH1}
+			head := normalize.CIHead{Owner: "acme", Repo: "tools", Number: strconv.Itoa(watchedPull), SHA: watchH1}
 			if changed, err := writer.MarkVerified(r.ctx, head, 1, info.Created.UnixNano()); err != nil || !changed {
 				t.Fatalf("mark the record verified: changed %t, %v", changed, err)
 			}
@@ -405,7 +405,7 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 			r.put(watchedPull, watchH3, stopped)
 		})
 		r.row("a write of a pull request no issue holds", false, func() {
-			if err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: "other", Repo: "repo", Number: strconv.Itoa(unheldPull),
+			if err := r.listener.Record(r.ctx, normalize.CIObservation{Owner: "other", Repo: "repo", Number: strconv.Itoa(unheldPull),
 				SHA: watchH1, CheckName: "job-a", CheckRunID: 801, Status: "in_progress", ObservedAt: "2026-12-01T09:00:00Z"}); err != nil {
 				t.Fatalf("record a run of other/repo#80: %v", err)
 			}
@@ -483,10 +483,10 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var runs []contracts.CIObservation
+			var runs []normalize.CIObservation
 			longName := strings.Repeat("<", 2044)
 			for i := range 60 {
-				runs = append(runs, contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(watchedPull), SHA: watchH1,
+				runs = append(runs, normalize.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(watchedPull), SHA: watchH1,
 					CheckName: fmt.Sprintf("%s%04d", longName, i), CheckRunID: uint64(1000 + i), Status: "completed", Conclusion: "success"})
 			}
 			if _, err := writer.RecordRuns(r.ctx, runs); !errors.Is(err, bus.ErrTooLarge) {

@@ -1,4 +1,4 @@
-package contracts_test
+package normalize_test
 
 import (
 	"bytes"
@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
@@ -29,12 +30,12 @@ type object = map[string]any
 // noCI is the CI store of a test whose events record no CI observation.
 type noCI struct{ t *testing.T }
 
-func (c noCI) Record(context.Context, contracts.CIObservation) error {
+func (c noCI) Record(context.Context, normalize.CIObservation) error {
 	c.t.Error("a pull request, review, push or workflow run recorded a CI observation")
 	return nil
 }
 
-func (c noCI) RecordSuite(context.Context, contracts.CIObservation) error {
+func (c noCI) RecordSuite(context.Context, normalize.CIObservation) error {
 	c.t.Error("a pull request, review, push or workflow run recorded a CI suite")
 	return nil
 }
@@ -54,7 +55,7 @@ func TestTheLargestEnvelopeOfEachKindTheDaemonReadsIsStored(t *testing.T) {
 	owner, repo := strings.Repeat("o", 39), strings.Repeat("r", 100)
 	repository := object{"name": repo, "full_name": owner + "/" + repo, "owner": object{"login": owner}}
 	for _, filler := range []struct{ name, rune string }{{"4-byte runes", "𝔸"}, {"<", "<"}} {
-		over := strings.Repeat(filler.rune, contracts.MaxEnvelopeTextRunes+500)
+		over := strings.Repeat(filler.rune, normalize.MaxEnvelopeTextRunes+500)
 		for _, tc := range []struct {
 			event  string
 			body   object
@@ -143,8 +144,8 @@ func TestTheLargestEnvelopeOfEachKindTheDaemonReadsIsStored(t *testing.T) {
 				// Every text the test made too long reaches the envelope at its bound, so the envelope
 				// stored is the largest the normalizer makes.
 				for _, field := range tc.capped {
-					if runes := utf8.RuneCountInString(payload[field]); runes < contracts.MaxEnvelopeTextRunes {
-						t.Errorf("payload %s is %d runes, want it at the %d-rune bound", field, runes, contracts.MaxEnvelopeTextRunes)
+					if runes := utf8.RuneCountInString(payload[field]); runes < normalize.MaxEnvelopeTextRunes {
+						t.Errorf("payload %s is %d runes, want it at the %d-rune bound", field, runes, normalize.MaxEnvelopeTextRunes)
 					}
 				}
 				t.Logf("the stored %s is %d bytes on a %d-byte subject", tc.event, len(stored.Data), len(stored.Subject))

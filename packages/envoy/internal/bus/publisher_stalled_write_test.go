@@ -11,8 +11,8 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -245,7 +245,7 @@ func TestAStoredPublishKeepsItsBoundWhileAConnectionEventWaitsForAStalledWrite(t
 
 	// Dispatch's queue for an unknown session sends this kind of envelope through the stored
 	// path. The connection read must not inherit the callback's unbounded wait for Stats.
-	item := contracts.AgentSendEnvelope("ses_stalled", "msg-1:send", contracts.Message{Text: "queue this"})
+	item := normalize.AgentSendEnvelope("ses_stalled", "msg-1:send", normalize.Message{Text: "queue this"})
 	published := make(chan error, 1)
 	go func() {
 		_, err := client.PublishReportingDuplicateWithin(context.Background(), item)

@@ -14,8 +14,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -27,7 +27,7 @@ const (
 )
 
 // windowRun is a finished run of recordRunsHead named merge-window, posted by app.
-func windowRun(id uint64, conclusion, observedAt, app string) contracts.CIObservation {
+func windowRun(id uint64, conclusion, observedAt, app string) normalize.CIObservation {
 	run := recordRunsCheck("merge-window", id, "completed", conclusion, observedAt)
 	run.AppID = app
 	return run
@@ -43,8 +43,8 @@ type windowHead struct {
 	z       *summarizer
 	pub     *recPub
 	fake    *clocktest.Fake
-	ciOK    contracts.CIObservation
-	window  contracts.CIObservation
+	ciOK    normalize.CIObservation
+	window  normalize.CIObservation
 	claimed State
 	request uint64
 }
@@ -65,7 +65,7 @@ func claimWindowHead(t *testing.T, listenerApp string) *windowHead {
 		ciOK:   recordRunsCheck("ci-ok", 1, "completed", "success", "2026-11-22T00:05:00Z"),
 		window: windowRun(2, "failure", "2026-11-22T00:06:00Z", windowApp),
 	}
-	for _, run := range []contracts.CIObservation{h.ciOK, h.window} {
+	for _, run := range []normalize.CIObservation{h.ciOK, h.window} {
 		if err := h.s.Record(context.Background(), run); err != nil {
 			t.Fatalf("record %s: %v", run.CheckName, err)
 		}
@@ -91,7 +91,7 @@ func (h *windowHead) pass() {
 
 // observe records run through the listener's store, as its webhook does, and waits until the
 // store's cache holds the record with it.
-func (h *windowHead) observe(t *testing.T, run contracts.CIObservation) {
+func (h *windowHead) observe(t *testing.T, run normalize.CIObservation) {
 	t.Helper()
 	if err := h.s.Record(context.Background(), run); err != nil {
 		t.Fatalf("record %s run %d: %v", run.CheckName, run.CheckRunID, err)
@@ -103,7 +103,7 @@ func (h *windowHead) observe(t *testing.T, run contracts.CIObservation) {
 // (Writer.RecordRuns) and then the request's revision as the record's VerifiedRev, and waits until
 // the store's cache holds the answer. It fails t where the runs changed the record, which here
 // holds every run GitHub has.
-func (h *windowHead) answer(t *testing.T, request uint64, runs ...contracts.CIObservation) {
+func (h *windowHead) answer(t *testing.T, request uint64, runs ...normalize.CIObservation) {
 	t.Helper()
 	changed, err := h.writer.RecordRuns(context.Background(), runs)
 	if err != nil {
@@ -278,7 +278,7 @@ func TestARunNamingItsAppAgainLeavesTheClaimInPlace(t *testing.T) {
 
 	read := recordRunsCheck("ci-ok", 1, "completed", "success", "2026-11-22T00:05:00Z")
 	read.AppID = "15368"
-	if changed, err := writer.RecordRuns(context.Background(), []contracts.CIObservation{read}); err != nil || !changed {
+	if changed, err := writer.RecordRuns(context.Background(), []normalize.CIObservation{read}); err != nil || !changed {
 		t.Fatalf("Dispatch's read naming the run's App = changed %v, %v; want the App written", changed, err)
 	}
 	if st, _ := recordRunsStored(t, s); st.Checks["ci-ok"].AppID != read.AppID || st.Generation != claimed.Generation || st.Claim == nil || st.Claim.Generation != claimed.Generation {
@@ -355,7 +355,7 @@ func TestAHeldRunKeepsItsMark(t *testing.T) {
 		if st, _ := recordRunsStored(t, h.s); st.Checks["merge-window"].MergeWindow {
 			t.Fatalf("a listener given no merge window App marked the window's run: %+v", st.Checks["merge-window"])
 		}
-		changed, err := h.writer.RecordRuns(context.Background(), []contracts.CIObservation{h.ciOK, h.window})
+		changed, err := h.writer.RecordRuns(context.Background(), []normalize.CIObservation{h.ciOK, h.window})
 		if err != nil {
 			t.Fatalf("Dispatch's read of the runs the record holds: %v", err)
 		}
@@ -387,7 +387,7 @@ func TestAHeldRunKeepsItsMark(t *testing.T) {
 				renewed, retaken.Generation, retaken.Claim, retaken.Hash(), h.claimed.Generation, h.claimed.Hash(), h.request)
 		}
 
-		if changed, err := h.writer.RecordRuns(context.Background(), []contracts.CIObservation{h.ciOK, h.window}); err != nil || !changed {
+		if changed, err := h.writer.RecordRuns(context.Background(), []normalize.CIObservation{h.ciOK, h.window}); err != nil || !changed {
 			t.Fatalf("Dispatch's read naming the window run's App = changed %v, %v; want the App written", changed, err)
 		}
 		h.requireClaimStands(t, retaken, renewed, "Dispatch's read of the run that lost its mark")
@@ -408,7 +408,7 @@ func TestAHeldRunKeepsItsMark(t *testing.T) {
 func TestAWindowRunFirstReadByDispatchRemainsOrdinary(t *testing.T) {
 	h := claimWindowHead(t, windowApp)
 	newer := windowRun(3, "success", "2026-11-22T00:08:00Z", windowApp)
-	if changed, err := h.writer.RecordRuns(context.Background(), []contracts.CIObservation{h.ciOK, newer}); err != nil || !changed {
+	if changed, err := h.writer.RecordRuns(context.Background(), []normalize.CIObservation{h.ciOK, newer}); err != nil || !changed {
 		t.Fatalf("Dispatch's read of an unseen window run = changed %v, %v; want the run written", changed, err)
 	}
 	waitHeadCached(t, func(st State) bool { return st.Checks["merge-window"].CheckRunID == 3 }, h.s)
@@ -559,7 +559,7 @@ func TestNoRequestResettlementRefusesUnreadyRecords(t *testing.T) {
 			t.Fatalf("ClaimSettlement = ok=%v verify=%v err=%v; want a no-request resettlement claim", ok, claimed.Claim != nil && claimed.Claim.Verify, err)
 		}
 
-		runs := make([]contracts.CIObservation, 0, 200)
+		runs := make([]normalize.CIObservation, 0, 200)
 		for i := range 200 {
 			name := fmt.Sprintf("%s%04d", strings.Repeat("<", 2044), i)
 			runs = append(runs, recordRunsCheck(name, uint64(1000+i), "completed", "success", "2026-11-22T00:09:00Z"))

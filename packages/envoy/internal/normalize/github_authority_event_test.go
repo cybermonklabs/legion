@@ -1,4 +1,4 @@
-package contracts
+package normalize
 
 import (
 	"encoding/json"
@@ -6,10 +6,12 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // authorityEnvelopes is the envelopes the listener publishes for body, a delivery of event.
-func authorityEnvelopes(t *testing.T, event string, body map[string]any) []Envelope {
+func authorityEnvelopes(t *testing.T, event string, body map[string]any) []contracts.Envelope {
 	t.Helper()
 	return GithubEnvelopes(GithubEnvelopeInput{Body: body, Delivery: "00000000-3130-4000-8000-00000000aaaa", Event: event, EventID: "e", TraceID: "t"}, "@legion")
 }
@@ -58,10 +60,10 @@ func TestGitHubAuthorityEventNormalizerPublishesEachActionThatEndsAuthority(t *t
 			if len(envelopes) != 1 {
 				t.Fatalf("published %d envelopes, want one", len(envelopes))
 			}
-			if want := GithubSubject("unknown", "unknown", tc.event); tc.event != "repository" && envelopes[0].Topic != want {
+			if want := contracts.GithubSubject("unknown", "unknown", tc.event); tc.event != "repository" && envelopes[0].Topic != want {
 				t.Errorf("topic %q, want %q: the delivery names no repository", envelopes[0].Topic, want)
 			}
-			if want := GithubSubject("Codertocat", "Hello-World", "repository"); tc.event == "repository" && envelopes[0].Topic != want {
+			if want := contracts.GithubSubject("Codertocat", "Hello-World", "repository"); tc.event == "repository" && envelopes[0].Topic != want {
 				t.Errorf("topic %q, want %q", envelopes[0].Topic, want)
 			}
 			if envelopes[0].PayloadSummary == "" || !strings.HasPrefix(envelopes[0].PayloadSummary, tc.event+" "+tc.action) {
@@ -149,20 +151,20 @@ func TestGitHubAuthorityEventInstallationListPastTheFieldBoundNamesEveryReposito
 // does not hold what the kind needs, and an unknown field a newer listener adds changes nothing.
 func TestGitHubAuthorityEventDecoderReadsOnlyItsKindsAndRefusesTheirMalformedPayloads(t *testing.T) {
 	t.Parallel()
-	envelope := func(source string, payload map[string]any) Envelope {
+	envelope := func(source string, payload map[string]any) contracts.Envelope {
 		raw, err := json.Marshal(payload)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return Envelope{Source: source, SourceEventID: "delivery", Payload: string(raw)}
+		return contracts.Envelope{Source: source, SourceEventID: "delivery", Payload: string(raw)}
 	}
 	for _, tc := range []struct {
 		name string
-		item Envelope
+		item contracts.Envelope
 	}{
 		{"another source", envelope("agent", map[string]any{"kind": "repository", "action": "privatized", "repository_id": "1"})},
-		{"a payload that is no object", Envelope{Source: "github", Payload: `["repository"]`}},
-		{"an empty payload", Envelope{Source: "github"}},
+		{"a payload that is no object", contracts.Envelope{Source: "github", Payload: `["repository"]`}},
+		{"an empty payload", contracts.Envelope{Source: "github"}},
 		{"no kind", envelope("github", map[string]any{"action": "privatized", "repository_id": "1"})},
 		{"a kind that is no string", envelope("github", map[string]any{"kind": 7, "action": "privatized"})},
 		{"a pull request", envelope("github", map[string]any{"kind": "pr", "action": "opened", "repo": "acme/widgets"})},

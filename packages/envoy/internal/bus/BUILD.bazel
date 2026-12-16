@@ -347,6 +347,7 @@ go_test(
         "//packages/envoy/internal/kvwatch/kvwatchtest",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/normalize",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/shapetest",
         "//packages/envoy/internal/testnats",

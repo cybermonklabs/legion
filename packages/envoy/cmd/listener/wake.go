@@ -551,7 +551,7 @@ func logStoredWake(logger *logging.Logger, report wakeReport, key string, projec
 // agentWakeID is the message id and the dedupe key of the agent wake report of sessionID for the
 // message whose dedupe key is dedupeKey: legion.wake.agent.<session>.<dedupe key>. The copy the send
 // route stores, each repeat of its send under the same idempotency key and the copy Dispatch queues
-// for a send the route answered 404 all carry that dedupe key (contracts.AgentSendEnvelope), so the
+// for a send the route answered 404 all carry that dedupe key (normalize.AgentSendEnvelope), so the
 // send route (reportAgentWake), at each of its exits, and the durable of every listener that
 // decides the message (storeAgentWake) name its report the same way. It is never the message's own
 // stream message id (bus.ForwardMsgID): the wake subjects and the agent subjects are one stream

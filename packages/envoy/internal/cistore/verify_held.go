@@ -7,8 +7,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/normalize"
 )
 
 // MarkHeld writes revision, read in the stream stream (VerifyRequests), as the VerifyHeldRev of
@@ -28,7 +28,7 @@ import (
 // outside the batched observation writes and their bounds (write): a hold never drops a record's
 // statuses or marks it Overflowed. It moves no Generation, LastEventAt or snapshot, and answers
 // whether it changed the record.
-func (w *Writer) MarkHeld(ctx context.Context, head contracts.CIHead, revision uint64, stream int64) (bool, error) {
+func (w *Writer) MarkHeld(ctx context.Context, head normalize.CIHead, revision uint64, stream int64) (bool, error) {
 	kv := w.store.kv()
 	if _, err := w.checkStream(ctx, kv, stream); err != nil {
 		return false, err
@@ -50,7 +50,7 @@ func (w *Writer) MarkHeld(ctx context.Context, head contracts.CIHead, revision u
 // waitStream is the identity of the stream the bucket is held in (streamIdentity), read within
 // ctx and RecordWait on the store's clock, for a wait to count Dispatch's holds of its request by
 // (verifyWait.stream). A read that fails logs a WARN and answers zero, a stream no hold is of.
-func (z *summarizer) waitStream(ctx context.Context, logger *logging.Logger, head contracts.CIHead) int64 {
+func (z *summarizer) waitStream(ctx context.Context, logger *logging.Logger, head normalize.CIHead) int64 {
 	read, cancel := z.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
 	stream, err := streamIdentity(read, z.store.kv())

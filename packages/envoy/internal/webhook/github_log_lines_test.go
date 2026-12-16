@@ -19,10 +19,10 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -844,7 +844,7 @@ type failNthCIRecorder struct {
 	calls, failAt int
 }
 
-func (r *failNthCIRecorder) Record(_ context.Context, _ contracts.CIObservation) error {
+func (r *failNthCIRecorder) Record(_ context.Context, _ normalize.CIObservation) error {
 	r.calls++
 	if r.calls == r.failAt {
 		return fmt.Errorf("store unavailable")
@@ -852,7 +852,7 @@ func (r *failNthCIRecorder) Record(_ context.Context, _ contracts.CIObservation)
 	return nil
 }
 
-func (r *failNthCIRecorder) RecordSuite(ctx context.Context, o contracts.CIObservation) error {
+func (r *failNthCIRecorder) RecordSuite(ctx context.Context, o normalize.CIObservation) error {
 	return r.Record(ctx, o)
 }
 

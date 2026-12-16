@@ -10,11 +10,11 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/normalize"
 )
 
 // unreadHead is one open pull request's head the pass takes up, as pull_request_heads stores it:
@@ -950,7 +950,7 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	var clearRefused bool
 	if first.Stopped {
 		// The stop is cleared under the key it was read under, which pull's may no longer be.
-		stopped := contracts.CIHead{Owner: owner, Repo: name, Number: number, SHA: head.sha}
+		stopped := normalize.CIHead{Owner: owner, Repo: name, Number: number, SHA: head.sha}
 		var at *stop
 		if clearRefused, at = r.reactivateHead(ctx, writer, stopped, first, pull, c); at != nil {
 			return at
@@ -1192,7 +1192,7 @@ func (r *Reconciler) markDueWithoutBucket(ctx context.Context, c *counts) {
 // waits for no unrecorded retry, and the next pass reads it again. Any other clear error keeps
 // the existing wait.
 // No clear answers a verify request: the listener must claim, ask and pass ClaimStillHeld again.
-func (r *Reconciler) reactivateHead(ctx context.Context, writer Writer, head contracts.CIHead, carriage headCarriage, pull pullHead, c *counts) (refused bool, at *stop) {
+func (r *Reconciler) reactivateHead(ctx context.Context, writer Writer, head normalize.CIHead, carriage headCarriage, pull pullHead, c *counts) (refused bool, at *stop) {
 	evidence, at, err := r.readNamedPull(ctx, pull, c)
 	if at != nil {
 		return false, at

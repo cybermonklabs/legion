@@ -43,6 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -111,8 +112,8 @@ func ciRecordSHA(number int) string {
 // route does.
 func (r *ciRecordRig) webhook(owner, repo string, number int, sha, name string, id uint64, status, conclusion, observedAt string) {
 	r.t.Helper()
-	if err := r.store.Record(testnats.Context(r.t), contracts.CIObservation{Owner: owner, Repo: repo, Number: strconv.Itoa(number),
-		SHA: sha, CheckName: contracts.CheckNameKey(name), CheckRunID: id, URL: fmt.Sprintf("https://github.com/%s/%s/runs/%d", owner, repo, id),
+	if err := r.store.Record(testnats.Context(r.t), normalize.CIObservation{Owner: owner, Repo: repo, Number: strconv.Itoa(number),
+		SHA: sha, CheckName: normalize.CheckNameKey(name), CheckRunID: id, URL: fmt.Sprintf("https://github.com/%s/%s/runs/%d", owner, repo, id),
 		Status: status, Conclusion: conclusion, ObservedAt: observedAt}); err != nil {
 		r.t.Fatalf("record %s/%s#%d's run %d: %v", owner, repo, number, id, err)
 	}
@@ -123,7 +124,7 @@ func (r *ciRecordRig) webhook(owner, repo string, number int, sha, name string, 
 func (r *ciRecordRig) overflow(owner, repo string, number int, sha string) {
 	r.t.Helper()
 	for i := range 200 {
-		err := r.store.Record(testnats.Context(r.t), contracts.CIObservation{Owner: owner, Repo: repo, Number: strconv.Itoa(number), SHA: sha,
+		err := r.store.Record(testnats.Context(r.t), normalize.CIObservation{Owner: owner, Repo: repo, Number: strconv.Itoa(number), SHA: sha,
 			CheckName: fmt.Sprintf("%s%04d", strings.Repeat("<", 2044), i), CheckRunID: uint64(1000 + i),
 			Status: "completed", Conclusion: "success", ObservedAt: "2026-12-01T09:00:00Z"})
 		if errors.Is(err, bus.ErrTooLarge) {
@@ -400,7 +401,7 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 	}
 	long := fixtureCheckRuns(t)
 	failedName, passedName := long[130]["name"].(string), long[131]["name"].(string)
-	if !strings.HasPrefix(passedName, failedName[:2048]) || contracts.CheckNameKey(failedName) == failedName {
+	if !strings.HasPrefix(passedName, failedName[:2048]) || normalize.CheckNameKey(failedName) == failedName {
 		t.Fatalf("the fixture's runs 130 and 131 are not two names past 2,048 runes that share their first 2,048")
 	}
 	rows = append(rows,
@@ -410,7 +411,7 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 				for _, id := range []uint64{130, 131} {
 					object := long[id]
 					object["head_sha"] = sha
-					observation, ok := contracts.GithubCIObservation("check_run", object, owner, repo, "50")
+					observation, ok := normalize.GithubCIObservation("check_run", object, owner, repo, "50")
 					if !ok {
 						t.Fatalf("the fixture's run %d maps to no observation", id)
 					}
@@ -1345,8 +1346,8 @@ func (r *ciRecordRig) unmarked(owner, repo string, number int, sha, name string,
 	if status == "completed" {
 		observed = ciRunCompletedAt
 	}
-	if _, err := r.writer().RecordRuns(testnats.Context(r.t), []contracts.CIObservation{{Owner: owner, Repo: repo,
-		Number: strconv.Itoa(number), SHA: sha, CheckName: contracts.CheckNameKey(name), CheckRunID: id,
+	if _, err := r.writer().RecordRuns(testnats.Context(r.t), []normalize.CIObservation{{Owner: owner, Repo: repo,
+		Number: strconv.Itoa(number), SHA: sha, CheckName: normalize.CheckNameKey(name), CheckRunID: id,
 		Status: status, Conclusion: conclusion, ObservedAt: observed}}); err != nil {
 		r.t.Fatalf("write the unmarked record of %s/%s#%d: %v", owner, repo, number, err)
 	}
@@ -1356,7 +1357,7 @@ func (r *ciRecordRig) unmarked(owner, repo string, number int, sha, name string,
 // writer does (cistore.Writer.RecordStatus): a record of statuses alone, no webhook's.
 func (r *ciRecordRig) status(owner, repo string, number int, sha, context, state string) {
 	r.t.Helper()
-	if _, err := r.writer().RecordStatus(testnats.Context(r.t), contracts.StatusObservation{Owner: owner, Repo: repo,
+	if _, err := r.writer().RecordStatus(testnats.Context(r.t), normalize.StatusObservation{Owner: owner, Repo: repo,
 		Number: strconv.Itoa(number), SHA: sha, Context: context, State: state, CreatedAt: ciRunCompletedAt,
 		URL: "https://example.test/status"}); err != nil {
 		r.t.Fatalf("write the status of %s/%s#%d: %v", owner, repo, number, err)
@@ -1921,10 +1922,10 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		if !overflowed.SettledEmitted {
 			t.Fatalf("the record of #70 is not settled before its overflow: %+v", overflowed)
 		}
-		var runs []contracts.CIObservation
+		var runs []normalize.CIObservation
 		longName := strings.Repeat("<", 2044)
 		for i := range 60 {
-			runs = append(runs, contracts.CIObservation{Owner: ciSettlementOwner, Repo: ciSettlementName,
+			runs = append(runs, normalize.CIObservation{Owner: ciSettlementOwner, Repo: ciSettlementName,
 				Number: "70", SHA: settledH6, CheckName: fmt.Sprintf("%s%04d", longName, i),
 				CheckRunID: uint64(1000 + i), Status: "completed", Conclusion: "success", ObservedAt: ciRunCompletedAt})
 		}
@@ -2698,7 +2699,7 @@ func TestAnUnsuccessfulVerificationAtACurrentHeadPublishesTheRecordState(t *test
 		rig.record(70, eachHeadH1, checkStatesJob, 902, "completed", "failure")
 		passes.awaitRecord(t, fake, rig.ci, 70, eachHeadH1)
 		writer := rig.ci.writer()
-		request := testwait.Until(t, "the listener's first verify request for the rerun", func() (contracts.CIVerifyRequest, bool) {
+		request := testwait.Until(t, "the listener's first verify request for the rerun", func() (normalize.CIVerifyRequest, bool) {
 			fake.Advance(20 * time.Millisecond)
 			requests, err := writer.VerifyRequests(testwait.Context(t))
 			if err != nil {
@@ -2707,7 +2708,7 @@ func TestAnUnsuccessfulVerificationAtACurrentHeadPublishesTheRecordState(t *test
 			if len(requests) == 1 {
 				return requests[0], true
 			}
-			return contracts.CIVerifyRequest{}, false
+			return normalize.CIVerifyRequest{}, false
 		})
 		verifyRead(t, reconciler, standIn, eachHeadH1, reads)
 		rig.awaitRecordProcessed(t, 70, eachHeadH1)
@@ -2925,7 +2926,7 @@ type gatedRecordWriter struct {
 	gate *gatedWriter
 }
 
-func (w *gatedRecordWriter) RecordRuns(ctx context.Context, observations []contracts.CIObservation) (bool, error) {
+func (w *gatedRecordWriter) RecordRuns(ctx context.Context, observations []normalize.CIObservation) (bool, error) {
 	w.gate.once.Do(func() {
 		close(w.gate.entered)
 		<-w.gate.release
@@ -3016,7 +3017,7 @@ func (r *ciSettlementRig) oldWebhook(t *testing.T, number int, sha string, id ui
 		t.Fatalf("open a listener with an old webhook clock: %v", err)
 	}
 	testcleanup.Add(t, listener.StopWatch)
-	if err := listener.Record(testwait.Context(t), contracts.CIObservation{
+	if err := listener.Record(testwait.Context(t), normalize.CIObservation{
 		Owner: ciSettlementOwner, Repo: ciSettlementName, Number: strconv.Itoa(number), SHA: sha,
 		CheckName: checkStatesJob, CheckRunID: id, Status: status, Conclusion: conclusion, ObservedAt: ciRunCompletedAt,
 	}); err != nil {

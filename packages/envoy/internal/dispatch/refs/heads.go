@@ -3,9 +3,9 @@ package refs
 import (
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
+	"github.com/sjawhar/envoy/internal/normalize"
 )
 
 // The heads of stored text that Dispatch sends a reader to draw with its references: a first
@@ -15,7 +15,7 @@ import (
 // working link to another issue. heads_test.go holds every other cut of Dispatch text to the
 // reason it is none of these.
 
-// firstLineRunes bounds a first line, its ellipsis included: the bound contracts.OneLineSummary
+// firstLineRunes bounds a first line, its ellipsis included: the bound normalize.OneLineSummary
 // cuts a line to.
 const firstLineRunes = 160
 
@@ -26,8 +26,8 @@ const excerptRunes = 240
 const BlockExcerptRunes = 480
 
 // FirstLine is the line a person reads to tell one text from another: its first line that holds
-// more than whitespace (contracts.FirstNonEmptyLine), cut to firstLineRunes runes with `…` as
-// contracts.OneLineSummary cuts it, but where no reference crosses the cut; origins are the
+// more than whitespace (normalize.FirstNonEmptyLine), cut to firstLineRunes runes with `…` as
+// normalize.OneLineSummary cuts it, but where no reference crosses the cut; origins are the
 // server's, whose dashboard URLs are references. It is an Inbox row's subject and its reply's
 // first line, a person page row's title, and an id prefix candidate's first line.
 //
@@ -53,7 +53,7 @@ func FirstLine(body string, origins text.Origins) (line string, piece bool) {
 // own design gives its first line more room: a person's page shows 240 (api/person_nodes.go).
 func FirstLineWithin(body string, origins text.Origins, runes int) (line string, piece bool) {
 	rest, mark := text.WithoutLeadingMark(body)
-	line = contracts.FirstNonEmptyLine(rest)
+	line = normalize.FirstNonEmptyLine(rest)
 	if !strings.HasPrefix(rest, line) {
 		return mentions.HeadRefsOfPiece(line, runes, "…", origins), true
 	}
@@ -65,7 +65,7 @@ func FirstLineWithin(body string, origins text.Origins, runes int) (line string,
 // piece, its first byte included, so a U+FEFF it starts with is its first character
 // (mentions.HeadRefsOfPiece), as BlockExcerpt reads the same text.
 func firstLineOfPiece(piece string, origins text.Origins) string {
-	return mentions.HeadRefsOfPiece(contracts.FirstNonEmptyLine(piece), firstLineRunes, "…", origins)
+	return mentions.HeadRefsOfPiece(normalize.FirstNonEmptyLine(piece), firstLineRunes, "…", origins)
 }
 
 // itemExcerpt is the head of an item's text shown beside an edge (Edges): its first excerptRunes

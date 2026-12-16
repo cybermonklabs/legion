@@ -75,7 +75,7 @@ const dequeueRetry = 20 * time.Millisecond
 // the NATS server testnats names (LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL, in a pod
 // with no Docker). The event enters as an Envoy envelope of GitHub's pull_request action
 // `dequeued` on notifications.github.acme.widgets.pr.<number>. Its payload differs from the one
-// the listener writes (packages/envoy/internal/contracts/normalize.go) in two ways: it has no
+// the listener writes (packages/envoy/internal/normalize/normalize.go) in two ways: it has no
 // `state`, `draft`, `stack_read` or `reason`, none of which the daemon's decode of a pull request
 // reads (intake's pullRequestFact), and it holds `before`, `merge_commit_sha` and `merged_by` as
 // empty strings, which the listener drops. GitHub is dequeueGitHub, which answers

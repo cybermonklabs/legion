@@ -7,7 +7,9 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -36,7 +38,7 @@ func TestARetryOfAGitHubDeliveryTheFullClusterStreamRefusedIsStoredOnceTheStream
 		if err := json.Unmarshal([]byte(push), &body); err != nil {
 			t.Fatal(err)
 		}
-		items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
+		items := normalize.GithubEnvelopes(normalize.GithubEnvelopeInput{
 			Event: "push", Delivery: id, Body: body, EventID: "event-" + id, TraceID: "trace-" + id,
 		}, "@legion")
 		if len(items) != 1 {

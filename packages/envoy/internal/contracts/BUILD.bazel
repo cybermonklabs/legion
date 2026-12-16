@@ -7,10 +7,7 @@ go_library(
         "dispatch_frame.go",
         "dispatch_frame_generated.go",
         "generated.go",
-        "github_authority_event.go",
         "listenerwire.go",
-        "message_envelope.go",
-        "normalize.go",
         "plan_rating.go",
         "step_answers.go",
         "step_place.go",
@@ -18,54 +15,32 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/internal/contracts",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = [
-        "//packages/envoy/internal/id",
-        "//packages/envoy/listenerwire",
-    ],
+    deps = ["//packages/envoy/listenerwire"],
 )
 
 go_test(
     name = "contracts_test",
     srcs = [
         "approval_frame_test.go",
-        "ci_observations_test.go",
         "dedupe_test.go",
         "dispatch_frame_test.go",
-        "envelope_size_test.go",
-        "export_test.go",
         "generated_test.go",
-        "github_authority_event_test.go",
-        "github_snippet_event_compatibility_test.go",
-        "golden_test.go",
-        "message_envelope_test.go",
-        "normalize_test.go",
         "parallel_rule_test.go",
         "plan_rating_test.go",
         "push_subject_test.go",
         "step_answers_test.go",
         "subject_project_test.go",
-        "verdict_app_test.go",
     ],
-    data = glob(["testdata/**"]) + [
-        "//packages/contracts:files_fixtures_github_envelopes_all",  # keep
-        "//packages/contracts:files_fixtures_github_envelopes_any",  # keep
+    data = [
         "//packages/contracts:fixtures/approval-readers/events.json",  # keep
         "//packages/contracts:fixtures/daemon-api/plan-rating-cases.json",  # keep
         "//packages/contracts:fixtures/dedupe-keys.json",  # keep
         "//packages/contracts:fixtures/dispatch-frame-verdicts.json",  # keep
         "//packages/contracts:fixtures/subject-project.json",  # keep
-        "//packages/envoy/scripts:files_fixtures_github_any",  # keep
     ],
     embed = [":contracts"],
     tags = ["native-envoy-go"],
-    deps = [
-        "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/logtest",
-        "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testwait",
-        "//packages/envoy/internal/webhook",
-        "//packages/envoy/testparallel",
-    ],
+    deps = ["//packages/envoy/testparallel"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

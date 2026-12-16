@@ -74,6 +74,7 @@ linters:
           allow:
             - github.com/sjawhar/envoy/internal/dispatch/ # Dispatch: its own packages
             - github.com/sjawhar/envoy/internal/contracts$ # the contracts kit, dispatch://INFRA-6472: shared generated contracts, until dispatch://INFRA-7099 and dispatch://INFRA-7100 publish Envoy's wire
+            - github.com/sjawhar/envoy/internal/normalize$ # the envelopes the listener makes from GitHub and Slack webhooks, and the CI and verdict rules over them, which Dispatch's delivery and CI readers decode with the listener's own code
             - github.com/sjawhar/envoy/internal/cipher/ # Cipher, dispatch://INFRA-6724: not Envoy's
             - github.com/sjawhar/envoy/internal/ciphertoken$ # Cipher, dispatch://INFRA-6724: not Envoy's
             - github.com/sjawhar/envoy/internal/buildversion$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
@@ -447,7 +448,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/mergewindow/**.go'
             - '**/packages/envoy/internal/dispatch/mergebot/**.go'
             - '**/packages/envoy/internal/dispatch/prclose/**.go'
-            - '**/packages/envoy/internal/contracts/github_authority_event.go'
+            - '**/packages/envoy/internal/normalize/github_authority_event.go'
             - '!$test'
           deny:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/sessionanswers$
@@ -2273,7 +2274,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/mergewindow/**.go'
             - '**/packages/envoy/internal/dispatch/mergebot/**.go'
             - '**/packages/envoy/internal/dispatch/prclose/**.go'
-            - '**/packages/envoy/internal/contracts/github_authority_event.go'
+            - '**/packages/envoy/internal/normalize/github_authority_event.go'
             - '**/packages/envoy/internal/dispatch/texttrees/**.go'
             - '**/packages/envoy/internal/dispatch/texttreefill/**.go'
             - '**/packages/envoy/internal/dispatch/specform/**.go'
@@ -2429,7 +2430,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/mergewindow/**.go'
             - '**/packages/envoy/internal/dispatch/mergebot/**.go'
             - '**/packages/envoy/internal/dispatch/prclose/**.go'
-            - '**/packages/envoy/internal/contracts/github_authority_event.go'
+            - '**/packages/envoy/internal/normalize/github_authority_event.go'
             - '**/packages/envoy/internal/dispatch/texttrees/**.go'
             - '**/packages/envoy/internal/dispatch/texttreefill/**.go'
             - '**/packages/envoy/internal/dispatch/specform/**.go'

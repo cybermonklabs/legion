@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -21,7 +22,7 @@ import (
 // through this listener's delivery: the session is gone, the Legion agent registry names it, and
 // its project answers. The envelope is the one Dispatch publishes, built by the two
 // calls its queuedEnvelope makes (dispatchenvoy.SendInput.EnvelopeMessage, then
-// contracts.AgentSendEnvelope) from the input its listenerSendInput builds for a direct message,
+// normalize.AgentSendEnvelope) from the input its listenerSendInput builds for a direct message,
 // and it is published as Dispatch's NATS client publishes it (bus.Client's publish of an
 // envelope on its own topic). Its first delivery waits once for the agent wait, here aloneWindow
 // (ENVOY_UNPLACEABLE_RETRY_WINDOW), sent back with no line logged, and its next delivery, which
@@ -63,7 +64,7 @@ func TestDispatchsQueuedCopyForAStoppedLegionAgentIsHandedToItsDaemonAtTheGiveUp
 	// message's id and its mode, the frame is the attempt's, and a direct message invites a reply.
 	const messageID, mode = "0193f2c1-7a7d-7c4e-9c1a-5b1d2e3f4a5b", "steer"
 	frame := json.RawMessage(`{"delivery":{"message_id":"` + messageID + `","attempt":1,"mode":"` + mode + `"},"body":"Did the migration land?"}`)
-	item := contracts.AgentSendEnvelope(target, messageID+":"+mode, dispatchenvoy.SendInput{
+	item := normalize.AgentSendEnvelope(target, messageID+":"+mode, dispatchenvoy.SendInput{
 		TargetSession:  target,
 		Message:        "Did the migration land?",
 		Payload:        frame,

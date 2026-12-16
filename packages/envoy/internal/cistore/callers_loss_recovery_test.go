@@ -10,9 +10,9 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -297,7 +297,7 @@ func TestEveryCIBucketCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read the bucket's stream: %v", err)
 			}
-			request := contracts.CIVerifyRequest{Head: State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head(), Revision: 1, Episode: 1, Stream: stream, ClaimID: "claim-loss"}
+			request := normalize.CIVerifyRequest{Head: State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head(), Revision: 1, Episode: 1, Stream: stream, ClaimID: "claim-loss"}
 			requireLost(t, "a retirement whose stop the drop lost", r.lose(t, ciWrites+h.key(), func() error {
 				_, _, err := w.RetireVerify(r.ctx, request)
 				return err

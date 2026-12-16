@@ -10,13 +10,13 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/normalize"
 )
 
 // ciHeadOf is the head of pull in the harness's repository as a verify request names it: the
 // owner and name GitHub gives the repository.
-func ciHeadOf(pull fakePull) contracts.CIHead {
-	return contracts.CIHead{Owner: gitHubOwner, Repo: gitHubName, Number: strconv.FormatInt(pull.number, 10), SHA: pull.sha}
+func ciHeadOf(pull fakePull) normalize.CIHead {
+	return normalize.CIHead{Owner: gitHubOwner, Repo: gitHubName, Number: strconv.FormatInt(pull.number, 10), SHA: pull.sha}
 }
 
 // askVerify gives each head one finished check run on GitHub and writes a verify request of each
@@ -120,11 +120,11 @@ func TestVerifyAnswersOpenHeadsFirst(t *testing.T) {
 // request, after its GitHub read.
 type answerHook struct {
 	Writer
-	head   contracts.CIHead
+	head   normalize.CIHead
 	during func()
 }
 
-func (w answerHook) MarkVerified(ctx context.Context, head contracts.CIHead, revision uint64, stream int64) (bool, error) {
+func (w answerHook) MarkVerified(ctx context.Context, head normalize.CIHead, revision uint64, stream int64) (bool, error) {
 	if head == w.head {
 		w.during()
 	}

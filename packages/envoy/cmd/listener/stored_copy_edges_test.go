@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -48,7 +49,7 @@ func (r *standInReader) NextStoredMessage(ctx context.Context, _ string, _ uint6
 func TestARepeatWhoseCopyReadDoesNotAnswerAnswers503(t *testing.T) {
 	t.Parallel()
 	const seq = 7
-	item := contracts.MessageEnvelope(contracts.Message{SourceSession: "ses_slow_read", Text: "read slowly"},
+	item := normalize.MessageEnvelope(normalize.Message{SourceSession: "ses_slow_read", Text: "read slowly"},
 		"notifications.team.slow-read", bus.PublishDedupePrefix+uuid.NewString())
 	sender := requestSender{source: item.Source, session: item.SourceSession}
 	duplicateVerdict := func(context.Context, contracts.Envelope) (bus.StoredAck, error) {

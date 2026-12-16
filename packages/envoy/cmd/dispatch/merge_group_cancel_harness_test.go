@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -160,7 +161,7 @@ func (e groupCancelEvent) envelope(t *testing.T) contracts.Envelope {
 	if e.reason != "" {
 		body["reason"] = e.reason
 	}
-	envelopes := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
+	envelopes := normalize.GithubEnvelopes(normalize.GithubEnvelopeInput{
 		Event: "merge_group", Delivery: e.delivery, EventID: "event-" + e.delivery, TraceID: "trace-" + e.delivery, Body: body,
 	}, "@legion")
 	if topic := contracts.GithubSubject(groupCancelOwner, groupCancelName, "merge_group"); len(envelopes) != 1 || envelopes[0].Topic != topic {

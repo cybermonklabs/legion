@@ -10,8 +10,9 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/contracts"
+
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -62,7 +63,7 @@ func TestAFieldPreservingWriterSettlesEachVerifiedClaimOnOneAnswer(t *testing.T)
 				_, revision := recordRunsStored(t, s)
 				waitRecordFieldsRevision(t, s, revision)
 			}
-			runs := []contracts.CIObservation{
+			runs := []normalize.CIObservation{
 				recordRunsCheck("build", 1, "completed", "success", "2026-11-22T00:05:00Z"),
 				recordRunsCheck("test", 2, "completed", "success", "2026-11-22T00:05:00Z"),
 			}
@@ -86,7 +87,7 @@ func TestAFieldPreservingWriterSettlesEachVerifiedClaimOnOneAnswer(t *testing.T)
 			pass := func() {
 				z.pass(t.Context(), pub, logging.New("test"), fake.Now().UnixMilli())
 			}
-			captureRequest := func() (State, contracts.CIVerifyRequest) {
+			captureRequest := func() (State, normalize.CIVerifyRequest) {
 				t.Helper()
 				request := asked(t, z)
 				claimed, _ := recordRunsStored(t, s)
@@ -112,7 +113,7 @@ func TestAFieldPreservingWriterSettlesEachVerifiedClaimOnOneAnswer(t *testing.T)
 					wire.Generation != claimed.Generation || wire.Owner != h.owner || wire.Repo != h.repo || wire.Number != h.number || wire.SHA != h.sha {
 					t.Fatalf("request at %d names %+v, want claim %+v of %s", entry.Revision(), wire, claimed.Claim, verifyRecordKey)
 				}
-				listed := testwait.Until(t, "Dispatch to list the current claim's request", func() ([]contracts.CIVerifyRequest, bool) {
+				listed := testwait.Until(t, "Dispatch to list the current claim's request", func() ([]normalize.CIVerifyRequest, bool) {
 					listed, err := writer.VerifyRequests(t.Context())
 					if err != nil {
 						t.Fatalf("list the claim's request: %v", err)
@@ -124,7 +125,7 @@ func TestAFieldPreservingWriterSettlesEachVerifiedClaimOnOneAnswer(t *testing.T)
 				}
 				return claimed, listed[0]
 			}
-			finish := func(claimed State, request contracts.CIVerifyRequest, settlements int, asks int64) State {
+			finish := func(claimed State, request normalize.CIVerifyRequest, settlements int, asks int64) State {
 				t.Helper()
 				if changed, err := writer.RecordRuns(t.Context(), runs); err != nil || changed {
 					t.Fatalf("Dispatch reads the unchanged runs: changed %v, %v", changed, err)
@@ -383,7 +384,7 @@ func TestARunsAppAloneMovesNeitherSettlementNorQuietPeriod(t *testing.T) {
 	before, revision := recordRunsStored(t, s)
 	fake.Advance(time.Minute)
 	run.AppID = "15368"
-	if changed, err := writer.RecordRuns(t.Context(), []contracts.CIObservation{run}); err != nil || !changed {
+	if changed, err := writer.RecordRuns(t.Context(), []normalize.CIObservation{run}); err != nil || !changed {
 		t.Fatalf("restore the App: changed %v, %v", changed, err)
 	}
 	after, written := recordRunsStored(t, s)
@@ -443,7 +444,7 @@ func TestOnlyRearmingChangesClearTheSettledHash(t *testing.T) {
 				case "a runs App alone":
 					run.AppID = "15368"
 				}
-				if changed, err := writer.RecordRuns(t.Context(), []contracts.CIObservation{run}); err != nil || !changed {
+				if changed, err := writer.RecordRuns(t.Context(), []normalize.CIObservation{run}); err != nil || !changed {
 					t.Fatalf("record the run: changed %v, %v", changed, err)
 				}
 			case "a suite in a new state", "a suite newer in the same state", "a suite listing alone":
@@ -514,7 +515,7 @@ func TestACoalescedReturnToTheSameSnapshotClearsTheSettledHash(t *testing.T) {
 			entered, release := kv.holdNextWrite()
 			batch := newCalls(t, s, kv, h.key(), 3, func(i int) error {
 				if i == 0 {
-					_, err := s.recordRuns(t.Context(), []contracts.CIObservation{run})
+					_, err := s.recordRuns(t.Context(), []normalize.CIObservation{run})
 					return err
 				}
 				conclusion := []string{"failure", "success"}[i-1]

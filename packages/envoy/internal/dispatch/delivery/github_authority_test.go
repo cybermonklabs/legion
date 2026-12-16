@@ -10,11 +10,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/normalize"
 )
 
 func authorityTestEnvelope(t *testing.T, delivery, action string) *contracts.Envelope {
 	t.Helper()
-	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: "repository", Delivery: delivery,
+	items := normalize.GithubEnvelopes(normalize.GithubEnvelopeInput{Event: "repository", Delivery: delivery,
 		EventID: "event-" + delivery, TraceID: "trace-" + delivery, Body: map[string]any{
 			"action": action, "repository": map[string]any{"id": int64(3130), "full_name": "acme/widgets"},
 		}}, "@legion")

@@ -13,9 +13,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -303,7 +303,7 @@ type bucketRig struct {
 	pub    *recPub
 	logs   *logtest.Buffer
 	logger *logging.Logger
-	stale  contracts.CIVerifyRequest
+	stale  normalize.CIVerifyRequest
 }
 
 func newBucketRig(t *testing.T) *bucketRig {

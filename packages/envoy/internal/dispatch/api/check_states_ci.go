@@ -11,12 +11,12 @@ import (
 	"github.com/sjawhar/envoy/cicase"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/normalize"
 )
 
 // check_states_ci.go is the check states settler's one read of CI evidence (checkStatesCIAt): the
@@ -79,7 +79,7 @@ type prExpiry struct {
 // rules of such a check and holds no recorded result); every other check is an ordinary one,
 // whatever its `ci_check` says, and has no entry. Its run is the one its `ci_check` names, trimmed
 // (docs.CheckAttributesOfBlock), looked up in the record under the key the listener writes that
-// name under (contracts.CheckNameKey).
+// name under (normalize.CheckNameKey).
 //
 // It reads each pull request's record of head once (delivery.CIRecords.Head), in head's own
 // repository, and writes nothing. The records of every pull request at the commit are folded into
@@ -183,7 +183,7 @@ func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head check
 	answers := make(map[string]checkStateCI, len(proved))
 	for _, p := range proved {
 		var run *ciRun
-		if check, held := record.Checks[contracts.CheckNameKey(p.name)]; held {
+		if check, held := record.Checks[normalize.CheckNameKey(p.name)]; held {
 			run = &ciRun{id: int64(check.CheckRunID), name: p.name, status: check.Status, conclusion: check.Conclusion, htmlURL: check.URL}
 			if run.status == ciRunCompleted {
 				run.completedAt, _ = time.Parse(time.RFC3339, check.ObservedAt)

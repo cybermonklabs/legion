@@ -37,7 +37,7 @@ import (
 //     routes share and which is the only GitHub client a part of the server's API, the check
 //     states settler among them, can reach; and the CI reconcile pass's own, ciReconciler). Each
 //     mint answers a token of its own, and a token is the CI reconcile pass's once the stand-in
-//     has seen it list the runs of the CI-results workflows (contracts.CIResultsPath and
+//     has seen it list the runs of the CI-results workflows (normalize.CIResultsPath and
 //     CIResultsPushPath), which that pass alone lists, after its heads, in every pass
 //     (cireconcile's readCIResultsRuns). The rig waits for that listing before any case drives a
 //     head (awaitReconcileToken), so every read of a head the pass makes carries a token the

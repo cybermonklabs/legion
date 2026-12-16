@@ -263,6 +263,7 @@ packages/envoy:
       - natsversion                             # 1 s
       - internal/oidc/oidctest
       - internal/contracts
+      - internal/normalize
       - internal/dispatch/openapifiles
       - internal/dispatch/toolspec
       - internal/testtmp

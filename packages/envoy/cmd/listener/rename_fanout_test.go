@@ -27,6 +27,7 @@ import (
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -73,7 +74,7 @@ func TestRenameFansOutUnderTheFormerName(t *testing.T) {
 	frames := rig.drive(t, true)
 
 	// D5: each event's own topic is on the stream BEFORE its copy, read in stream order. For the
-	// mention delivery all six are here in their exact order: contracts.GithubEnvelopes gives the
+	// mention delivery all six are here in their exact order: normalize.GithubEnvelopes gives the
 	// most specific mention first, then the repository-wide mention, then the comment's own topic,
 	// and the publisher puts each copy straight after the envelope it copies.
 	assertRenameSubjects(t, rig.listener, "the stream", renameStoredSubjects(frames), []string{

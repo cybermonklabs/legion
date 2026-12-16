@@ -39,7 +39,7 @@ class MixCounterTest(unittest.TestCase):
             count_mix([], [], '2026-01-01T00:00:00Z', '2026-01-02T00:00:00Z', ['notifications.github.>'], ['q1', 'q2'])
 
     def test_every_listener_subject_kind(self):
-        # One subject of each form packages/envoy/internal/contracts/normalize.go's githubTopic and
+        # One subject of each form packages/envoy/internal/normalize/normalize.go's githubTopic and
         # GithubEnvelopes publish, and the kind the rig publishes it as.
         want = {
             'notifications.github.o.r_x.workflow.ci_yml.completed': 'workflow',

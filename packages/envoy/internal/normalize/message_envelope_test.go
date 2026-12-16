@@ -1,9 +1,12 @@
-package contracts
+package normalize
 
 import (
 	"encoding/json"
+	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // The copy Dispatch queues itself for a session no store of the listener's holds and the send the
@@ -18,7 +21,7 @@ func TestAgentSendEnvelopeIsTheSessionsSendUnderItsKey(t *testing.T) {
 		Text:         "Please look at the failing check",
 		Payload:      &frame,
 		Urgency:      "high",
-		ExpectsReply: ExpectsReplyRequired,
+		ExpectsReply: contracts.ExpectsReplyRequired,
 	}
 	first := AgentSendEnvelope("ses_a", "msg-1:send", send)
 	again := AgentSendEnvelope("ses_a", "msg-1:send", send)
@@ -35,14 +38,14 @@ func TestAgentSendEnvelopeIsTheSessionsSendUnderItsKey(t *testing.T) {
 	if again.EventID == first.EventID || again.SourceEventID == first.SourceEventID || again.TraceID == first.TraceID {
 		t.Errorf("a second build of one delivery reuses an id of the first (event %q, source event %q, trace %q)", again.EventID, again.SourceEventID, again.TraceID)
 	}
-	if !DedupeKeyNamesTheUpstreamEvent(first) {
+	if !contracts.DedupeKeyNamesTheUpstreamEvent(first) {
 		t.Errorf("the stream would not take dedupe key %q from %q as naming its event, so it would store both copies", first.DedupeKey, first.Source)
 	}
 	if err := first.Validate(); err != nil {
 		t.Errorf("Validate() = %v, want the envelope accepted", err)
 	}
 	if first.Source != "dispatch" || first.PayloadSummary != send.Text || first.Payload != frame ||
-		first.Urgency != "high" || first.ExpectsReply != ExpectsReplyRequired {
+		first.Urgency != "high" || first.ExpectsReply != contracts.ExpectsReplyRequired {
 		t.Errorf("envelope = source %q, summary %q, payload %q, urgency %q, expects_reply %q; want what the sender gave",
 			first.Source, first.PayloadSummary, first.Payload, first.Urgency, first.ExpectsReply)
 	}
@@ -55,10 +58,10 @@ func TestAgentSendEnvelopeMintsAKeyForASendThatNamesNone(t *testing.T) {
 	t.Parallel()
 	first := AgentSendEnvelope("ses_a", "", Message{Text: "hi"})
 	second := AgentSendEnvelope("ses_a", "", Message{Text: "hi"})
-	if !strings.HasPrefix(first.DedupeKey, "agent.ses_a.") || !mintedDedupeKey.MatchString(first.DedupeKey) {
+	if !strings.HasPrefix(first.DedupeKey, "agent.ses_a.") || !regexp.MustCompile(contracts.MintedDedupeKeyPattern).MatchString(first.DedupeKey) {
 		t.Errorf("dedupe key = %q, want agent.ses_a. and a minted key", first.DedupeKey)
 	}
-	if !DedupeKeyNamesTheUpstreamEvent(first) {
+	if !contracts.DedupeKeyNamesTheUpstreamEvent(first) {
 		t.Errorf("the stream would not take minted dedupe key %q as naming its event", first.DedupeKey)
 	}
 	if first.DedupeKey == second.DedupeKey {
@@ -82,7 +85,7 @@ func TestMessageEnvelopeLeavesOutWhatTheSenderDidNotName(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal the envelope: %v", err)
 	}
-	if err := ValidateWire(raw); err != nil {
+	if err := contracts.ValidateWire(raw); err != nil {
 		t.Errorf("ValidateWire(%s) = %v, want it accepted", raw, err)
 	}
 	var fields map[string]json.RawMessage

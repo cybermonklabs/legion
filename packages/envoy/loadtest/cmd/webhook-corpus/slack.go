@@ -14,7 +14,7 @@ var slackBodies = map[string]string{
 	"mention": "event_callback.json",
 }
 
-// internal/contracts/normalize.go holds this rule as the unexported slackKind.
+// internal/normalize/normalize.go holds this rule as the unexported slackKind.
 // The generator keeps a local copy for its ordered JSON representation, pinned to the listener
 // source at da67df11d1d53b299ca696c978749a0efdb5b539.
 func slackKind(doc any) string {
