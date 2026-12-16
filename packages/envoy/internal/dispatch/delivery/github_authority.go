@@ -30,7 +30,7 @@ var errGitHubAuthorityNotApplied = errors.New("the authority a GitHub event ends
 //
 // It appends no github_repository.invalidated, the event that would tell each open page to drop
 // its snippet copies of the repositories the event names: this release withholds it, as it
-// withholds #6573's document delete and restore, because its rollback target,
+// withholds the marked document delete and restore, because its rollback target,
 // legion-envoy-v37.0.0, knows no such type. A page of that build answered such an event live
 // offers its reload banner, and one stored before a rollback stays in the log its pages read. A
 // page of this build keeps its snippet copy of such a repository until it reloads; each process

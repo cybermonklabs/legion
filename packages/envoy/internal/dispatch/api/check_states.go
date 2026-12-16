@@ -30,7 +30,7 @@ import (
 // was at it.
 //
 // This release appends no check.state_changed event for a change, in either form (publish): it
-// withholds the event, as it withholds #6573's document delete and restore, because its rollback
+// withholds the event, as it withholds the marked document delete and restore, because its rollback
 // target, legion-envoy-v37.0.0, knows no such type. A page of that build answered one live offers
 // its reload banner, and its Activity tab fails on one stored before a rollback. A release may
 // append the event again once its rollback target knows the type, as this release's pages do.
