@@ -22,6 +22,7 @@ import (
 	"github.com/spf13/viper"
 	"github.com/zricethezav/gitleaks/v8/config"
 	"github.com/zricethezav/gitleaks/v8/detect"
+	"github.com/zricethezav/gitleaks/v8/regexp"
 	"github.com/zricethezav/gitleaks/v8/report"
 )
 
@@ -51,7 +52,12 @@ var detector = sync.OnceValue(func() *detect.Detector {
 // words, curl-auth-user's `[^:]+:(?:…|pwd|test|token|x+)` has no anchor after the word,
 // generic-api-key's stopwords match anywhere in a secret and its `^[a-zA-Z_.-]+$` takes a secret of
 // letters alone for a name. So each lets through real secrets, and a writer that leaves credentials
-// out loses nothing when it hides a placeholder too.
+// out loses nothing when it hides a placeholder too. For the same reason generic-api-key has no
+// entropy gate: its 3.5 skips a short assigned secret, every one of ten characters, since ten
+// characters cannot reach it. Its key name and assignment still bound what it reads.
+//
+// generic-api-key gets one allowlist back, dnsName: a value that is a lowercase DNS name is a host,
+// not a credential, and a result line names hosts after a label such as `auth host:` or `api_base=`.
 func newDetector(extra string) (*detect.Detector, error) {
 	vp := viper.New()
 	vp.SetConfigType("toml")
@@ -69,12 +75,29 @@ func newDetector(extra string) (*detect.Detector, error) {
 	cfg.Allowlists = nil
 	for id, rule := range cfg.Rules {
 		rule.Allowlists = nil
+		if id == "generic-api-key" {
+			rule.Entropy = 0
+		}
 		cfg.Rules[id] = rule
 	}
+	host := &config.Allowlist{
+		Description: "a lowercase DNS name, which is a host and no credential",
+		Regexes:     []*regexp.Regexp{regexp.MustCompile(dnsName)},
+	}
+	if err := host.Validate(); err != nil {
+		return nil, err
+	}
+	generic := cfg.Rules["generic-api-key"]
+	generic.Allowlists = []*config.Allowlist{host}
+	cfg.Rules["generic-api-key"] = generic
 	d := detect.NewDetector(cfg)
 	d.IgnoreGitleaksAllow = true
 	return d, nil
 }
+
+// dnsName is a lowercase DNS name of two labels or more: labels of letters, digits and inner
+// hyphens, and a top-level label of 2 to 24 letters.
+const dnsName = `^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,24}$`
 
 // ScanBytes is the most of a text Spans reads: its first 4 KiB. That holds the 80 runes a
 // pull-request result line prints and the credentials it leaves out around them, an RSA private
