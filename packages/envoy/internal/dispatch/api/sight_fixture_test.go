@@ -111,11 +111,15 @@ func sightFixtureOn(t *testing.T, rig *brokerTokenRig, seed func(*sightFixture))
 
 // value is the value of the fixture that a route's wildcard names, of HIDDEN's or of SEEN's: the
 // value a seed set for that route's wildcard at of's values (valuesAt, keyed "<method> <pattern>
-// {<wildcard>}"), the project's key where the path names a project, the issue's key for every
-// other {key}, for an {id} the row of the kind the path names or the route's ID resolves, and
-// HIDDEN's session for a {session_id} of HIDDEN's.
+// {<wildcard>}"), the value a read's own file holds for it (readsPathValue), the project's key
+// where the path names a project, the issue's key for every other {key}, for an {id} the row of
+// the kind the path names or the route's ID resolves, and HIDDEN's session for a {session_id} of
+// HIDDEN's.
 func (f *sightFixture) value(route apiRoute, wildcard string, of projectFixture) string {
 	if set, held := f.valuesAt(of)[route.Method+" "+route.Pattern+" {"+wildcard+"}"]; held {
+		return set
+	}
+	if set, held := f.readsPathValue(route, wildcard, of); held {
 		return set
 	}
 	switch wildcard {
