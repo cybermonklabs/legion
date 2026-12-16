@@ -167,6 +167,7 @@ func TestARoomLossIsSignalledAtEachConnectionEvent(t *testing.T) {
 			if data == "1" {
 				select {
 				case <-handlerRelease:
+				// No shared wait: t.Context() only releases the held handler at the row's end.
 				case <-t.Context().Done():
 				}
 			}
@@ -176,6 +177,7 @@ func TestARoomLossIsSignalledAtEachConnectionEvent(t *testing.T) {
 			if data == "3" {
 				select {
 				case <-dropRelease:
+				// No shared wait: t.Context() only releases the held drop handler at the row's end.
 				case <-t.Context().Done():
 				}
 			}

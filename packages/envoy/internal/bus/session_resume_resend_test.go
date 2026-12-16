@@ -24,7 +24,7 @@ func newestMsgID(t *testing.T, subject string) string {
 	t.Helper()
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream on the server: %v", err)
 	}
@@ -52,21 +52,22 @@ func newestMsgID(t *testing.T, subject string) string {
 func TestAResumeRecordWhoseConnectionClosedUnderItIsSentAgainAndStoredOnce(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
 	var stage atomic.Pointer[func(resend bool)]
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, withBeforeStoredSend(func(resend bool) {
+	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t, withBeforeStoredSend(func(resend bool) {
 		if run := stage.Load(); run != nil {
 			(*run)(resend)
 		}
-	}))
+	}))...)
 	if err != nil {
 		t.Fatalf("connect session consumers: %v", err)
 	}
 	t.Cleanup(consumers.Close)
+	// No shared wait: the parent of the row's own deadline (ownWait), 5 s inside the shared give-up.
 	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
 	defer cancel()
 	const session = "ses_resume_closed"
@@ -199,23 +200,24 @@ func TestAResumeRecordWhoseReplacementClosedAgainAnswersTheLossAtOnceAndDeletesN
 func replacementDownRow(t *testing.T, session string, closeAgain bool) {
 	t.Helper()
 	uri := testnats.URL(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
 	hold := testnats.StartReplyHold(t, uri)
 	var stage atomic.Pointer[func(resend bool)]
-	consumers, err := ConnectSessionConsumers([]string{hold.URL()}, 0, nil, withBeforeStoredSend(func(resend bool) {
+	consumers, err := ConnectSessionConsumers([]string{hold.URL()}, 0, nil, answered(t, withBeforeStoredSend(func(resend bool) {
 		if run := stage.Load(); run != nil {
 			(*run)(resend)
 		}
-	}))
+	}))...)
 	if err != nil {
 		t.Fatalf("connect session consumers through the hold: %v", err)
 	}
 	t.Cleanup(consumers.Close)
 	t.Cleanup(hold.Restore)
+	// No shared wait: the row's own deadline (ownWait), which the first delete must answer within.
 	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
 	defer cancel()
 	agent := contracts.LegacyAgentSubject(session)
@@ -339,17 +341,18 @@ func replacementDownRow(t *testing.T, session string, closeAgain bool) {
 func TestAResumeRecordWhoseAckTheDropLostAnswersTheLossOnTheSessionConsumersClient(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
 	hold := testnats.StartReplyHold(t, uri)
-	consumers, err := ConnectSessionConsumers([]string{hold.URL()}, 0, nil)
+	consumers, err := ConnectSessionConsumers([]string{hold.URL()}, 0, nil, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect session consumers through the hold: %v", err)
 	}
 	t.Cleanup(consumers.Close)
+	// No shared wait: the parent of the row's own deadline (ownWait), 5 s inside the shared give-up.
 	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
 	defer cancel()
 	const session = "ses_resume_lost"

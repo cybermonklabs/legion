@@ -1418,13 +1418,13 @@ func closedConnectionIsReplacedOnce(t *testing.T, through func(uri string) []bus
 	}
 
 	logs := captureBusLogs()
-	options := bus.Answered(t, bus.WithReplicas(1), bus.WithName(name), bus.WithLogger(logs.logger))
+	options := []bus.ConnectOption{bus.WithReplicas(1), bus.WithName(name), bus.WithLogger(logs.logger)}
 	if through != nil {
 		options = append(options, through(uri)...)
 	} else {
 		options = append(options, bus.WithEnvironment(lookupOf(nil)))
 	}
-	client, err := bus.ConnectOwningStream([]string{uri}, options...)
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, options...)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

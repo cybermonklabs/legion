@@ -1,7 +1,6 @@
 package bus
 
 import (
-	"context"
 	"errors"
 	"strconv"
 	"strings"
@@ -72,7 +71,7 @@ func awaitDeployedCapture(t *testing.T, client *Client, topic string, captures b
 func TestNothingIsSentForATopicThisBuildStoresWhileTheDeployedStreamLacksIt(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	client, err := ConnectOwningStream([]string{uri}, WithStreamSubjectsRefresh(100*time.Millisecond))
+	client, err := ConnectOwningStream([]string{uri}, answered(t, WithStreamSubjectsRefresh(100*time.Millisecond))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -109,34 +108,37 @@ func TestNothingIsSentForATopicThisBuildStoresWhileTheDeployedStreamLacksIt(t *t
 			TraceID:        "trace-" + id,
 		}
 	}
+	// Each publish that takes a context takes the shared wait's, the end of its wait for a fresh
+	// read of the deployed subjects (undeployedOnFreshRead); publishBound still bounds its send.
+	ctx := testwait.Context(t)
 	publishes := []struct {
 		name    string
 		publish func(contracts.Envelope) error
 	}{
 		{"Publish", client.Publish},
-		{"PublishWithin", func(item contracts.Envelope) error { return client.PublishWithin(context.Background(), item) }},
+		{"PublishWithin", func(item contracts.Envelope) error { return client.PublishWithin(ctx, item) }},
 		{"PublishReportingDuplicate", func(item contracts.Envelope) error {
 			_, err := client.PublishReportingDuplicate(item)
 			return err
 		}},
 		{"PublishReportingDuplicateWithin", func(item contracts.Envelope) error {
-			_, err := client.PublishReportingDuplicateWithin(context.Background(), item)
+			_, err := client.PublishReportingDuplicateWithin(ctx, item)
 			return err
 		}},
 		{"PublishAckWithin", func(item contracts.Envelope) error {
-			_, err := client.PublishAckWithin(context.Background(), item)
+			_, err := client.PublishAckWithin(ctx, item)
 			return err
 		}},
 		{"PublishRetained", func(item contracts.Envelope) error {
-			_, err := client.PublishRetained(context.Background(), item.Topic, []byte(`{}`), item.DedupeKey)
+			_, err := client.PublishRetained(ctx, item.Topic, []byte(`{}`), item.DedupeKey)
 			return err
 		}},
 		{"PublishStoredAck", func(item contracts.Envelope) error {
-			_, err := client.PublishStoredAck(context.Background(), item.Topic, item, item.DedupeKey)
+			_, err := client.PublishStoredAck(ctx, item.Topic, item, item.DedupeKey)
 			return err
 		}},
 		{"PublishStoredAs", func(item contracts.Envelope) error {
-			return client.PublishStoredAs(context.Background(), item.Topic, item, item.DedupeKey)
+			return client.PublishStoredAs(ctx, item.Topic, item, item.DedupeKey)
 		}},
 	}
 	// Step 1: every publish function refuses every topic this build stores.
@@ -175,7 +177,7 @@ func TestNothingIsSentForATopicThisBuildStoresWhileTheDeployedStreamLacksIt(t *t
 
 	// Step 3, the control: a topic that still takes core NATS reaches the same subscriber.
 	for _, topic := range []string{"notifications.lxspec.probe.all", contracts.RoleTopicPrefix + "reviewer"} {
-		if _, err := client.PublishAckWithin(context.Background(), envelope(topic, "control-"+topic)); err != nil {
+		if _, err := client.PublishAckWithin(ctx, envelope(topic, "control-"+topic)); err != nil {
 			t.Fatalf("the control publish of %s: %v", topic, err)
 		}
 		msg, err := received.NextMsgWithContext(testwait.Context(t))
@@ -207,16 +209,16 @@ func TestNothingIsSentForATopicThisBuildStoresWhileTheDeployedStreamLacksIt(t *t
 			t.Fatalf("the stream holds %d messages on %s after the restore, want 1", got, topic)
 		}
 	}
-	if _, err := client.PublishAckWithin(context.Background(), envelope(agentTopic, "restored")); err != nil {
+	if _, err := client.PublishAckWithin(ctx, envelope(agentTopic, "restored")); err != nil {
 		t.Fatalf("publish of %s after the restore: %v", agentTopic, err)
 	}
 	storedOnce(agentTopic)
-	if _, err := client.PublishRetained(context.Background(), handoffTopic, []byte(`{}`), "handoff.restored"); err != nil {
+	if _, err := client.PublishRetained(ctx, handoffTopic, []byte(`{}`), "handoff.restored"); err != nil {
 		t.Fatalf("PublishRetained of %s after the restore: %v", handoffTopic, err)
 	}
 	storedOnce(handoffTopic)
 	kept := envelope(contracts.RoleTopicPrefix+"reviewer", "kept-restored")
-	if _, err := client.PublishStoredAck(context.Background(), keptLane, kept, KeptMsgID(kept.DedupeKey, "reviewer")); err != nil {
+	if _, err := client.PublishStoredAck(ctx, keptLane, kept, KeptMsgID(kept.DedupeKey, "reviewer")); err != nil {
 		t.Fatalf("PublishStoredAck of %s after the restore: %v", keptLane, err)
 	}
 	storedOnce(keptLane)

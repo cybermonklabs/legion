@@ -401,6 +401,7 @@ type nextAnswer struct {
 // other answer fails the test.
 func nextUntilCancelled(t *testing.T, pull *SessionPull, during func(answered <-chan nextAnswer)) (SessionMessage, bool) {
 	t.Helper()
+	// No shared wait: the parent of the cancel that alone must end the Next.
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	answered := make(chan nextAnswer, 1)
@@ -1358,7 +1359,7 @@ func TestAPullRequestsAgainAfterABatchAndAnExpiry(t *testing.T) {
 func TestAPullOnAHeldPullClockDoesNotCallItselfStalled(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
@@ -1366,7 +1367,7 @@ func TestAPullOnAHeldPullClockDoesNotCallItselfStalled(t *testing.T) {
 	held := clocktest.New(time.Now())
 	connect := func(options ...ConnectOption) *SessionConsumers {
 		t.Helper()
-		consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, options...)
+		consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t, options...)...)
 		if err != nil {
 			t.Fatalf("connect session consumers: %v", err)
 		}
@@ -2008,12 +2009,12 @@ func TestAHandOverOnAClosedConnectionReportsTheDrainAndTheNaksThatFailed(t *test
 func TestAReleaseOnALinkThatStopsAnsweringEndsAtTheDrainsOwnBound(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil)
+	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect session consumers: %v", err)
 	}
@@ -2041,6 +2042,7 @@ func TestAReleaseOnALinkThatStopsAnsweringEndsAtTheDrainsOwnBound(t *testing.T) 
 	answered := make(chan answer, 1)
 	started := time.Now()
 	go func() {
+		// No shared wait: the row gives Release no caller deadline; that case is its subject.
 		returned, err := pull.Release(t.Context())
 		answered <- answer{returned, err}
 	}()
@@ -2189,6 +2191,7 @@ func TestADetachCancelledBeforeTheServerConfirmedIsConfirmedByTheNextCaller(t *t
 func TestADetachCancelledAfterTheServerConfirmedIsFinishedByTheNextCaller(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
+	// No shared wait: the first Detach has no deadline on purpose, so its own flush bound applies.
 	first, cancelFirst := context.WithCancelCause(context.Background())
 	t.Cleanup(func() { cancelFirst(nil) })
 	flushes := &detachFlushes{}
@@ -2351,6 +2354,7 @@ func TestEnsureWithoutTheCreateGrantIsErrConsumerNotGranted(t *testing.T) {
 	// its deadline, so a call that waited out a request timeout for an answer the refused request
 	// never gets would still be waiting when the shared wait gives up, which fails the row naming
 	// the call.
+	// No shared wait: the day is the row's own bound, set past the shared give-up on purpose.
 	day, cancel := context.WithTimeout(context.Background(), 24*time.Hour)
 	defer cancel()
 	testwait.Returns(t, "Ensure without the create grant to return the server's refusal", func() {

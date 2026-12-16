@@ -186,9 +186,10 @@ func TestALegacyDeleteNoStreamTookIsSentAgainAndKeepsHistory(t *testing.T) {
 	kv, fault := legacyNoStreamHandle(base, "Delete")
 	writeErr := kv.Delete(key, nats.LastRevision(current))
 	_, readErr := base.Legacy().Get(key)
-	marker, markerErr := js.GetLastMsg("KV_"+base.Bucket(), "$KV."+base.Bucket()+"."+key, nats.Context(t.Context()))
-	oldMessage, oldErr := js.GetMsg("KV_"+base.Bucket(), older, nats.Context(t.Context()))
-	currentMessage, currentErr := js.GetMsg("KV_"+base.Bucket(), current, nats.Context(t.Context()))
+	read := nats.Context(testnats.Context(t))
+	marker, markerErr := js.GetLastMsg("KV_"+base.Bucket(), "$KV."+base.Bucket()+"."+key, read)
+	oldMessage, oldErr := js.GetMsg("KV_"+base.Bucket(), older, read)
+	currentMessage, currentErr := js.GetMsg("KV_"+base.Bucket(), current, read)
 	if writeErr != nil || fault.sends != 2 || !errors.Is(readErr, nats.ErrKeyNotFound) ||
 		markerErr != nil || marker == nil || marker.Sequence != current+1 || marker.Header.Get("KV-Operation") != "DEL" || len(marker.Data) != 0 ||
 		oldErr != nil || oldMessage == nil || string(oldMessage.Data) != "older" ||
@@ -211,9 +212,10 @@ func TestALegacyPurgeNoStreamTookIsSentAgainAndRemovesHistory(t *testing.T) {
 	kv, fault := legacyNoStreamHandle(base, "Purge")
 	writeErr := kv.Purge(key, nats.LastRevision(current))
 	_, readErr := base.Legacy().Get(key)
-	marker, markerErr := js.GetLastMsg("KV_"+base.Bucket(), "$KV."+base.Bucket()+"."+key, nats.Context(t.Context()))
-	_, oldErr := js.GetMsg("KV_"+base.Bucket(), older, nats.Context(t.Context()))
-	_, currentErr := js.GetMsg("KV_"+base.Bucket(), current, nats.Context(t.Context()))
+	read := nats.Context(testnats.Context(t))
+	marker, markerErr := js.GetLastMsg("KV_"+base.Bucket(), "$KV."+base.Bucket()+"."+key, read)
+	_, oldErr := js.GetMsg("KV_"+base.Bucket(), older, read)
+	_, currentErr := js.GetMsg("KV_"+base.Bucket(), current, read)
 	if writeErr != nil || fault.sends != 2 || !errors.Is(readErr, nats.ErrKeyNotFound) ||
 		markerErr != nil || marker == nil || marker.Sequence != current+1 || marker.Header.Get("KV-Operation") != "PURGE" || marker.Header.Get("Nats-Rollup") != "sub" || len(marker.Data) != 0 ||
 		!errors.Is(oldErr, nats.ErrMsgNotFound) || !errors.Is(currentErr, nats.ErrMsgNotFound) {
@@ -241,7 +243,7 @@ func legacyNoStreamStaleDeleteOption(t *testing.T, base KeyValue, js nats.JetStr
 		conflict = kv.Purge(key, nats.LastRevision(older))
 	}
 	entry, readErr := base.Legacy().Get(key)
-	oldMessage, oldErr := js.GetMsg("KV_"+base.Bucket(), older, nats.Context(t.Context()))
+	oldMessage, oldErr := js.GetMsg("KV_"+base.Bucket(), older, nats.Context(testnats.Context(t)))
 	if !IsCASConflict(conflict) || fault.sends != 2 ||
 		!legacyNoStreamEntry(entry, readErr, base.Bucket(), key, "fenced current", current) ||
 		oldErr != nil || oldMessage == nil || string(oldMessage.Data) != "fenced older" {

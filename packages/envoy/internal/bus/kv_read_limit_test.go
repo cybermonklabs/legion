@@ -44,15 +44,20 @@ func clockedJetStream(t *testing.T, url string, fake *clocktest.Fake) (*nats.Con
 	return client.Conn, js
 }
 
-// setUpJetStream is a connection to url that no client owns, with no credential but what url
-// carries, so a start on it arms its read limits and its hang guard on the wall clock, and a
-// JetStream context on it whose requests wait until the test's own waits give up (untilGiveUp): the
-// row creates its bucket through it and needs that create answered, so no such wait may end first
-// on a loaded machine. The connection closes when the test ends.
+// setUpJetStream is the connection of a client of url (serverClient) that keeps the wall clock,
+// with no credential but what url carries, so a start on it arms its read limits and its hang
+// guard on the wall clock, and a JetStream context on it whose requests wait until the test's own
+// waits give up (untilGiveUp): the row creates its bucket through it and needs that create
+// answered, so no such wait may end first on a loaded machine. The start's hang guard is the time
+// left to the test's give-up (answered), which EnsureKeyValue takes from the client that owns its
+// connection: on a connection no client owns it would take the bus's own 36 s (startHangGuard), a
+// margin a loaded runner can pass while a fresh cluster elects. It returns once JetStream answers
+// an account info on the connection (testnats.AwaitJetStream), the readiness testnats.Connect
+// waits for. The client closes when the test ends.
 func setUpJetStream(t *testing.T, url string) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
-	conn := testnats.Connect(t, url)
-	t.Cleanup(conn.Close)
+	conn := serverClient(t, url, WithEnvironment(testnats.SeedOnly(""))).Conn
+	testnats.AwaitJetStream(t, conn)
 	js, err := conn.JetStream(nats.MaxWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the set-up JetStream on %s: %v", url, err)
@@ -134,12 +139,14 @@ func TestAStartWhoseReadOfTheLeaderIsLostAnswersWithinTheReadLimit(t *testing.T)
 	cluster := testnats.StartCluster(t, 3)
 	config := &nats.KeyValueConfig{Bucket: "envoy_held_read_test", Storage: nats.FileStorage, Replicas: 3}
 	setUp, setUpJS := setUpJetStream(t, cluster.Servers[0].URL())
-	if _, err := EnsureKeyValue(t.Context(), setUp, setUpJS, config); err != nil {
+	if _, err := EnsureKeyValue(testwait.Context(t), setUp, setUpJS, config); err != nil {
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
 	conn, js := clockedJetStream(t, cluster.Servers[0].URL(), fake)
+	// No shared wait: t.Context() only releases the held read at the row's end, bounding no request.
 	held := &heldReplyJetStream{JetStreamContext: js, held: make(chan struct{}, 1), released: t.Context().Done()}
-	opened := runCall(func() (KeyValue, error) { return EnsureKeyValue(t.Context(), conn, held, config) })
+	ctx := testwait.Context(t)
+	opened := runCall(func() (KeyValue, error) { return EnsureKeyValue(ctx, conn, held, config) })
 	testwait.Receive(t, "the start's read of the leader that the server never answers", held.held)
 	// Nothing has moved the start's clock, so the lost read began at start.
 	endsOnlyAt(t, fake, start.Add(firstReadLimit), "the lost read's limit", opened.done)
@@ -216,15 +223,17 @@ func TestAServerThatAnswersEveryReadLateIsStillWaitedFor(t *testing.T) {
 	fake := clocktest.New(start)
 	conn, js := clockedJetStream(t, testnats.URL(t), fake)
 	config := &nats.KeyValueConfig{Bucket: "envoy_slow_reads_test", Storage: nats.MemoryStorage}
-	if _, err := EnsureKeyValue(t.Context(), conn, js, config); err != nil {
+	if _, err := EnsureKeyValue(testwait.Context(t), conn, js, config); err != nil {
 		t.Fatalf("create the bucket: %v", err)
 	}
 	t.Cleanup(func() { _ = js.DeleteKeyValue(config.Bucket) })
+	// No shared wait: t.Context() only ends a lookup still waiting at the row's end, bounding no request.
 	slow := &slowReadsJetStream{JetStreamContext: js, clock: fake, began: make(chan time.Time, 8), done: t.Context().Done()}
 	if readDelay <= firstReadLimit || readDelay >= RequestTimeout {
 		t.Fatalf("readDelay %s must lie between the first read limit %s and RequestTimeout %s for this row to hold anything", readDelay, firstReadLimit, RequestTimeout)
 	}
-	opened := runCall(func() (KeyValue, error) { return EnsureKeyValue(t.Context(), conn, slow, config) })
+	ctx := testwait.Context(t)
+	opened := runCall(func() (KeyValue, error) { return EnsureKeyValue(ctx, conn, slow, config) })
 	driveSlowReads(t, fake, slow.began, opened.ended, start, readDelay, 1)
 	if _, err := opened.await(t, "the start to open the bucket once a lookup was answered"); err != nil {
 		t.Fatalf("a start whose every lookup is answered %s late = %v, want it to open the bucket", readDelay, err)
@@ -280,13 +289,15 @@ func TestARaiseWhoseAnswerAndNextReadAreLostStillLands(t *testing.T) {
 	// The bucket is created on a connection of its own, whose start's limits read the wall clock
 	// (setUpJetStream).
 	setUp, setUpJS := setUpJetStream(t, cluster.Servers[0].URL())
-	if _, err := EnsureKeyValue(t.Context(), setUp, setUpJS, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
+	if _, err := EnsureKeyValue(testwait.Context(t), setUp, setUpJS, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
 		t.Fatalf("create the one-copy bucket: %v", err)
 	}
 	conn, js := clockedJetStream(t, cluster.Servers[0].URL(), fake)
+	// No shared wait: t.Context() only releases the held read at the row's end, bounding no request.
 	lost := &lostUpdateJetStream{JetStreamContext: js, held: make(chan struct{}, 1), released: t.Context().Done()}
+	ctx := testwait.Context(t)
 	raised := runCall(func() (KeyValue, error) {
-		return EnsureKeyValue(t.Context(), conn, lost, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
+		return EnsureKeyValue(ctx, conn, lost, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
 	})
 	testwait.Receive(t, "the first read after the raise, which the server never answers", lost.held)
 	moveTo(t, fake, start.Add(firstReadLimit), "the lost read's limit")
@@ -365,9 +376,11 @@ func TestAnAnsweredReadSetsTheReadLimitBack(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
 	fake := clocktest.New(start)
+	// No shared wait: t.Context() only ends a held "lost" read at the row's end, bounding no request.
 	reads := &scriptedReads{script: []string{"lost", "lost", "leaderless", "lost"}, clock: fake, began: make(chan time.Time, 8), done: t.Context().Done()}
+	ctx := startReads(testwait.Context(t), fake)
 	waited := runCall(func() (struct{}, error) {
-		return struct{}{}, awaitStreamLeader(startReads(t.Context(), fake), slog.Default(), reads, afterOpen, "KV_envoy_limit_back_test")
+		return struct{}{}, awaitStreamLeader(ctx, slog.Default(), reads, afterOpen, "KV_envoy_limit_back_test")
 	})
 	readAt(t, fake, reads.began, waited.ended, start, firstReadLimit, "the first read, which is lost")
 	first := start.Add(firstReadLimit)
@@ -403,7 +416,7 @@ func TestAStreamNotFoundIsReadAgainOnlyAfterACreate(t *testing.T) {
 		t.Run(row.step.String(), func(t *testing.T) {
 			t.Parallel()
 			reads := &scriptedReads{script: []string{"missing"}}
-			err := awaitStreamLeader(t.Context(), slog.Default(), reads, row.step, "KV_envoy_missing_test")
+			err := awaitStreamLeader(testwait.Context(t), slog.Default(), reads, row.step, "KV_envoy_missing_test")
 			switch {
 			case row.readAgain && (err != nil || reads.reads.Load() != 2):
 				t.Fatalf("after %s: the wait = %v after %d reads, want nil after 2: the member had not applied the create", row.step, err, reads.reads.Load())
@@ -458,9 +471,11 @@ func TestAServerThatAnswersEveryReadLateKeepsALimitAboveItsDelay(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
 	fake := clocktest.New(start)
+	// No shared wait: t.Context() only ends a read still waiting at the row's end, bounding no request.
 	reads := &slowReads{delay: 3 * time.Second, leaderFrom: start.Add(6 * time.Second), clock: fake, began: make(chan time.Time, 8), done: t.Context().Done()}
+	ctx := startReads(testwait.Context(t), fake)
 	waited := runCall(func() (struct{}, error) {
-		return struct{}{}, awaitStreamLeader(startReads(t.Context(), fake), slog.Default(), reads, afterOpen, "KV_envoy_slow_reads_test")
+		return struct{}{}, awaitStreamLeader(ctx, slog.Default(), reads, afterOpen, "KV_envoy_slow_reads_test")
 	})
 	answeredAt := driveSlowReads(t, fake, reads.began, waited.ended, start, reads.delay, 2)
 	if _, err := waited.await(t, "the wait to end once a read found the leader"); err != nil {
@@ -481,8 +496,9 @@ func TestTheStepsOfOneStartShareOneRunOfReads(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
 	fake := clocktest.New(start)
+	// No shared wait: t.Context() only ends a read still waiting at the row's end, bounding no request.
 	reads := &slowReads{delay: 3 * time.Second, clock: fake, began: make(chan time.Time, 8), done: t.Context().Done()}
-	ctx := startReads(t.Context(), fake)
+	ctx := startReads(testwait.Context(t), fake)
 	steps := runCall(func() (struct{}, error) {
 		if _, err := readAgain(ctx, slog.Default(), "KV_envoy_shared_run_test STREAM.INFO", readLimitOf(ctx), func() (*nats.StreamInfo, error) {
 			return reads.StreamInfo("KV_envoy_shared_run_test")

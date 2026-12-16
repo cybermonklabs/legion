@@ -1,7 +1,6 @@
 package bus
 
 import (
-	"context"
 	"fmt"
 	"testing"
 
@@ -16,7 +15,7 @@ func TestADrainWhoseConnectionClosesAfterItsFlushReportsUnreadMessages(t *testin
 	owner, consumers := sessionConsumersOnStream(t)
 	const session = "ses_close_during_drain"
 	agent := contracts.LegacyAgentSubject(session)
-	if _, err := consumers.Ensure(context.Background(), session, []string{agent}, 0); err != nil {
+	if _, err := consumers.Ensure(testwait.Context(t), session, []string{agent}, 0); err != nil {
 		t.Fatalf("ensure: %v", err)
 	}
 	conn := consumers.client.Connection()

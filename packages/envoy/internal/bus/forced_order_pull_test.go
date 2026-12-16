@@ -43,7 +43,7 @@ func TestForcedOrderAPullWaitsForItsConsumersExactPullSubscription(t *testing.T)
 		Topology: forcedorder.Topologies[1], Servers: cluster.Servers, Cluster: cluster, URL: cluster.URL(), Hooks: testnats.Hook(t),
 	})
 	r.makeSelection(t)
-	js, err := r.conn.JetStream()
+	js, err := r.conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}

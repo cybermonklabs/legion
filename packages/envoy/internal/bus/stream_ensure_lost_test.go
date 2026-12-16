@@ -34,7 +34,7 @@ func TestAStreamEnsureWhoseReadTheDropLostFinishesOnceTheConnectionIsBack(t *tes
 	uri := testnats.URL(t)
 	relay := testnats.StartUnansweredRelayOn(t, uri, streamInfoSubject)
 	// The keeper also puts the stream's age back; a period past the row keeps that to the ensure.
-	client, err := ConnectOwningStream([]string{relay.URL()}, WithKeepInterval(time.Hour))
+	client, err := ConnectOwningStream([]string{relay.URL()}, answered(t, WithKeepInterval(time.Hour))...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner through the relay: %v", err)
 	}
@@ -60,7 +60,7 @@ func TestAStreamEnsureWhoseReadTheDropLostFinishesOnceTheConnectionIsBack(t *tes
 
 	admin := testnats.Connect(t, uri)
 	t.Cleanup(admin.Close)
-	adminJS, err := admin.JetStream()
+	adminJS, err := admin.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the admin's JetStream context: %v", err)
 	}

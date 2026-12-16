@@ -44,7 +44,7 @@ func TestAConnectThatFailsEveryTryWaitsAfterItsLastAsBefore(t *testing.T) {
 			return err
 		}},
 		{"Connect", func(t *testing.T, url string, fake *clocktest.Fake) error {
-			client, err := Connect([]string{url}, WithName(t.Name()), WithEnvironment(lookupOf(nil)), WithDialClock(fake))
+			client, err := Connect([]string{url}, answered(t, WithName(t.Name()), WithEnvironment(lookupOf(nil)), WithDialClock(fake))...)
 			if err == nil {
 				client.Close()
 			}

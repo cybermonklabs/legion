@@ -49,6 +49,7 @@ func TestAJetStreamSendWhileNATSReconnectsFailsByName(t *testing.T) {
 	// reads. The ensure before the stop is waited for under the shared wait's context, and made again
 	// when it sent nothing because the session consumers' client read its connection down
 	// (madeAgainOnceBack).
+	// No shared wait: the rows' sends take no bound on purpose, so each must fail at once by itself.
 	ctx := context.Background()
 	agent := contracts.LegacyAgentSubject(session)
 	ensured := testwait.Context(t)
@@ -172,9 +173,11 @@ func TestABucketCallWhoseContextEndedWhileNATSReconnectsFailsByName(t *testing.T
 		want string
 	}{
 		{what: "a deadline that has passed", ctx: func() (context.Context, context.CancelFunc) {
+			// No shared wait: the parent of a deadline already passed, the ended ctx the row is about.
 			return context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 		}, err: context.DeadlineExceeded, want: "bus: NATS is reconnecting: context deadline exceeded"},
 		{what: "a cancel", ctx: func() (context.Context, context.CancelFunc) {
+			// No shared wait: the parent of a cancel made at once, the ended ctx the row is about.
 			ctx, cancel := context.WithCancel(context.Background())
 			cancel()
 			return ctx, cancel

@@ -115,6 +115,7 @@ func TestAKeyValueCallEndsAtTheDrop(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			client, proxy, kv := kvPlaceClient(t, nil)
 			arrived := jetStreamPlaceArrivals(t, row.subject)
+			// No shared wait: the row's own bound, jetStreamPlaceWait, each call's own at the base.
 			ctx, cancel := context.WithTimeout(context.Background(), jetStreamPlaceWait)
 			defer cancel()
 			proxy.FreezeServerReplies()
@@ -234,7 +235,7 @@ func TestBoundedOnAnswersAsBeforeUnderANestedWatch(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			hold := testnats.StartReplyHold(t, testnats.URL(t))
-			client, err := ConnectOwningStream([]string{hold.URL()}, append([]ConnectOption{WithReplicas(1)}, row.options...)...)
+			client, err := ConnectOwningStream([]string{hold.URL()}, answered(t, append([]ConnectOption{WithReplicas(1)}, row.options...)...)...)
 			if err != nil {
 				t.Fatalf("connect through the hold: %v", err)
 			}

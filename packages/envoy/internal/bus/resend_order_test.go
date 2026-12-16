@@ -35,6 +35,7 @@ import (
 func TestARequestTheDropEndedIsSentAgainOnlyOnceItsConnectionIsBack(t *testing.T) {
 	t.Parallel()
 	rig := newStateRig(t, testnats.URL(t))
+	// No shared wait: the parent of the row's own deadline (ownWait), 5 s inside the shared give-up.
 	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
 	defer cancel()
 	held := rig.hold.Hold(stateSubject)
@@ -131,12 +132,12 @@ func TestAPullTheDropEndedIsSentAgainOnlyOnceItsConnectionIsBack(t *testing.T) {
 	sends := testnats.StartUnansweredRelayOn(t, url, next)
 	proxy := testnats.StartProxy(t, sends.URL())
 	hold := testnats.StartReplyHold(t, proxy.URL())
-	owner, err := ConnectOwningStream([]string{url}, WithReplicas(1))
+	owner, err := ConnectOwningStream([]string{url}, answered(t, WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
-	consumers, err := ConnectSessionConsumers([]string{hold.URL()}, 0, nil)
+	consumers, err := ConnectSessionConsumers([]string{hold.URL()}, 0, nil, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the session consumers through the relays: %v", err)
 	}
@@ -146,6 +147,7 @@ func TestAPullTheDropEndedIsSentAgainOnlyOnceItsConnectionIsBack(t *testing.T) {
 	t.Cleanup(hold.Restore)
 	waits := newNextWaits()
 	consumers.pullClock = waits
+	// No shared wait: the parent of the row's own deadline (ownWait), 5 s inside the shared give-up.
 	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
 	defer cancel()
 	if _, err := consumers.Ensure(ctx, sessionID, []string{contracts.AgentSubject(contracts.NoProject, sessionID)}, 0); err != nil {
@@ -158,7 +160,7 @@ func TestAPullTheDropEndedIsSentAgainOnlyOnceItsConnectionIsBack(t *testing.T) {
 	t.Cleanup(pull.Stop)
 	ended := make(chan error, 1)
 	go func() {
-		_, err := pull.Next(context.Background())
+		_, err := pull.Next(ctx)
 		ended <- err
 	}()
 	testwait.Until(t, "Next to wait for the server", func() (string, bool) {

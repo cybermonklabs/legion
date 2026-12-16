@@ -91,7 +91,7 @@ func skipOnARefusedServer(t *testing.T) {
 		return
 	}
 	_, uri := testnats.Start(t)
-	_, err := ConnectSessionConsumers([]string{uri}, 0, nil)
+	_, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t)...)
 	if err == nil || !strings.Contains(err.Error(), refusal.Error()) {
 		t.Fatalf("nats-server %s is refused by natsversion (%v), but the session consumers connected: %v", natsserver.VERSION, refusal, err)
 	}
@@ -130,7 +130,7 @@ func startForcedRigOn(t *testing.T, servers *forcedorder.Servers, ownerOptions .
 	for _, srv := range r.Servers.Servers {
 		r.urls = append(r.urls, srv.URL())
 	}
-	owner, err := ConnectOwningStream(r.urls, append([]ConnectOption{WithReplicas(servers.Topology.Replicas)}, ownerOptions...)...)
+	owner, err := ConnectOwningStream(r.urls, answered(t, append([]ConnectOption{WithReplicas(servers.Topology.Replicas)}, ownerOptions...)...)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
@@ -299,6 +299,7 @@ func deliveredAfter(t *testing.T, pending time.Time, until []uint64, pull func(c
 				t.Name(), natsserver.VERSION, time.Until(cutoff).Round(time.Millisecond), SessionConsumerAckWait, forcedWindow)
 		}
 	}
+	// No shared wait: the read's own window (forcedWindow) is part of what the rows prove.
 	ctx, cancel := context.WithDeadline(context.Background(), end)
 	defer cancel()
 	var seqs []uint64
@@ -455,6 +456,8 @@ func (r *forcedRig) sameNameControl(t *testing.T) {
 	if end, bounded := testwait.GiveUpAt(t); bounded {
 		fetchEnd = end
 	}
+	// The acks of the fetched messages set the measurement up too, so each waits to the give-up.
+	ackCtx := testnats.Context(t)
 	fetchAck := func(n int) {
 		// The fetch sets the control's measurement up; it is no part of what the control proves,
 		// so it waits to the shared wait's give-up rather than a span of its own.
@@ -473,7 +476,7 @@ func (r *forcedRig) sameNameControl(t *testing.T) {
 			t.Fatalf("control: fetch %d of %s delivered %d", n, name, len(msgs))
 		}
 		for _, msg := range msgs {
-			if err := msg.DoubleAck(context.Background()); err != nil {
+			if err := msg.DoubleAck(ackCtx); err != nil {
 				t.Fatalf("control: ack: %v", err)
 			}
 		}
@@ -587,6 +590,7 @@ func (r *forcedRig) controlConsumer(t *testing.T, name string) jetstream.Consume
 // the server leaves unanswered reports nothing at the end of that bound, and the read goes on
 // fetching rather than waiting out the rest of the window with its fetches stopped.
 func drained(js natsgo.JetStreamContext, name string, last uint64, clustered bool, reads *testnats.ReadLimit, deadline time.Time) bool {
+	// No shared wait: deadline is the caller's read window (forcedWindow), part of what the rows prove.
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
 	info, err := testnats.ReadWithin(ctx, reads, func(ctx context.Context) (*natsgo.ConsumerInfo, error) {
