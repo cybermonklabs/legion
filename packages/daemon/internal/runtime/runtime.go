@@ -841,6 +841,16 @@ type PodWorkspaceReader interface {
 	PodWorkspaceWork(ctx context.Context, issue string, mergedHeads []string) (WorkspaceWork, error)
 }
 
+// PodWorkspaceSaver has a launcher of issue's pod push each working copy of issue's workspace that
+// holds work origin does not hold to origin under the issue's saved refs, once no role's process
+// runs there: the save a move to backlog makes after it cut every turn, before the pod goes. The
+// launcher pushes to pushURL, origin's URL as the daemon names it, with token, minted for that one
+// save, from a repository of its own that runs nothing the clone's configuration names. The answer
+// names each ref pushed and the pod saved from; every error is a save that failed.
+type PodWorkspaceSaver interface {
+	SavePodWorkspace(ctx context.Context, issue, pushURL, token string, mergedHeads []string) (SavedWork, error)
+}
+
 // WorkspaceSaver has the shim of token's process, a live claim of issue, push each working copy
 // of issue's workspace that holds work origin does not hold to origin under the issue's saved refs
 // (workspace.SaveWork), with that role's git credential, leaving out mergedHeads as

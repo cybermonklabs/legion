@@ -96,6 +96,9 @@ type launcherSession struct {
 	// own connection (shimwire.LauncherHello.ReadsWorkspace). A launcher built before it closes
 	// its connection on that frame, so the daemon asks only one that said so (podLaunchers).
 	readsWorkspace bool
+	// savesWorkspace is whether this launcher's hello said it saves the issue workspace itself
+	// (shimwire.LauncherHello.SavesWorkspace): the daemon asks a launcher's save of no other.
+	savesWorkspace bool
 	// credentialWait is whether the hello said this launcher can wait for projected gh files.
 	credentialWait bool
 
@@ -128,7 +131,7 @@ func (d *launchers) accept(token claim.Token, issue string, keptSince time.Time,
 	s := &launcherSession{owner: d, token: token, issue: issue, keptSince: keptSince, id: hello.LauncherID, podUID: hello.PodUID,
 		ready: make(chan struct{}), waiters: map[string]chan shimwire.Frame{},
 		leakCheckTag: hello.LeakCheckTag, leakCheckInstalled: hello.LeakCheckInstalled, resumesBySession: hello.ResumesBySession,
-		readsWorkspace: hello.ReadsWorkspace, credentialWait: hello.CredentialWait}
+		readsWorkspace: hello.ReadsWorkspace, savesWorkspace: hello.SavesWorkspace, credentialWait: hello.CredentialWait}
 	d.mu.Lock()
 	old := d.sessions[token]
 	d.sessions[token] = s
@@ -310,6 +313,34 @@ func (d *launchers) podLaunchers(issue, podUID string) (reader *launcherSession,
 	return reader, silent
 }
 
+// podSaver is the first connected, ready launcher session of issue's pod podUID, in token order,
+// whose hello said it saves a workspace; nil where there is none.
+func (d *launchers) podSaver(issue, podUID string) *launcherSession {
+	d.mu.Lock()
+	candidates := make([]*launcherSession, 0, len(d.sessions))
+	for _, session := range d.sessions {
+		if session.issue == issue && session.podUID == podUID && session.savesWorkspace {
+			candidates = append(candidates, session)
+		}
+	}
+	d.mu.Unlock()
+	slices.SortFunc(candidates, func(a, b *launcherSession) int { return strings.Compare(string(a.token), string(b.token)) })
+	for _, session := range candidates {
+		session.mu.Lock()
+		closed := session.closed
+		session.mu.Unlock()
+		if closed {
+			continue
+		}
+		select {
+		case <-session.ready:
+			return session
+		default:
+		}
+	}
+	return nil
+}
+
 var _ runtime.PodWorkspaceReader = (*Runtime)(nil)
 
 // PodWorkspaceWork has the launcher of issue's pod read whether the issue workspace holds work that
@@ -346,6 +377,62 @@ func (r *Runtime) launcherWorkspaceWork(ctx context.Context, issue, pod string, 
 		return runtime.WorkspaceWork{PodUID: pod}, noLauncherRead(issue, pod, silent, nil, nil)
 	}
 	return r.launcherRead(ctx, issue, pod, session, mergedHeads)
+}
+
+var _ runtime.PodWorkspaceSaver = (*Runtime)(nil)
+
+// SavePodWorkspace has a launcher of issue's pod push the issue workspace's unsaved work to origin
+// at pushURL with token, once no role's process runs there (runtime.PodWorkspaceSaver). The pod is
+// the one the runtime holds for the issue now (IssuePod), and the launcher one of it whose hello
+// said it saves (launcherWorkspaceSave). Every error is a save that failed, never a save of nothing.
+func (r *Runtime) SavePodWorkspace(ctx context.Context, issue, pushURL, token string, mergedHeads []string) (runtime.SavedWork, error) {
+	pod, read := r.IssuePod(issue)
+	switch {
+	case !read:
+		return runtime.SavedWork{}, fmt.Errorf("save %s's workspace: the runtime cannot say which pod holds it", issue)
+	case pod == "":
+		return runtime.SavedWork{}, fmt.Errorf("save %s's workspace: the runtime holds no pod of the issue", issue)
+	}
+	return r.launcherWorkspaceSave(ctx, issue, pod, pushURL, token, mergedHeads)
+}
+
+// launcherWorkspaceSave sends the save of issue's workspace in pod to the first connected, ready
+// launcher of pod, in token order, whose hello said it saves (launcherSession.savesWorkspace), and
+// answers the refs it pushed, naming pod. A pod with no such launcher answers no saver, an error;
+// so do a frame the wire refuses, a connection that closes before the answer, a launcher that
+// refuses and an answer that does not affirm the save. The save is bounded as the read is:
+// Options.SlowCommandTimeout and one API call's time for the frame each way.
+func (r *Runtime) launcherWorkspaceSave(ctx context.Context, issue, pod, pushURL, token string, mergedHeads []string) (runtime.SavedWork, error) {
+	none := runtime.SavedWork{PodUID: pod}
+	session := r.launchers.podSaver(issue, pod)
+	if session == nil {
+		return none, fmt.Errorf("save %s's workspace: no launcher of pod %s saves a workspace", issue, pod)
+	}
+	id := rand.Text()
+	frame := shimwire.WorkspaceWork{ID: id, Issue: issue, TimeoutMs: int(r.slowCommandTimeout.Milliseconds()), MergedHeads: mergedHeads,
+		Save: true, PushURL: pushURL, Token: token}
+	if err := frame.Validate(); err != nil {
+		return none, fmt.Errorf("save %s's workspace: %w", issue, err)
+	}
+	bounded, cancel := context.WithTimeout(ctx, r.slowCommandTimeout+apiTimeout)
+	defer cancel()
+	answer, _, err := r.launchers.requestSession(bounded, session, frame, id)
+	if err != nil {
+		return none, fmt.Errorf("save %s's workspace through launcher %s of pod %s: %w", issue, session.token, pod, err)
+	}
+	result, ok := answer.(shimwire.WorkspaceWorkResult)
+	if !ok {
+		return none, fmt.Errorf("save %s's workspace through launcher %s: answered by a %s frame", issue, session.token, answer.FrameType())
+	}
+	saved, refused, err := runtime.SavedWorkOf(result)
+	switch {
+	case err != nil:
+		return none, fmt.Errorf("save %s's workspace through launcher %s: %w", issue, session.token, err)
+	case refused != "":
+		return none, fmt.Errorf("save %s's workspace through launcher %s: the launcher refused: %s", issue, session.token, refused)
+	}
+	saved.PodUID = pod
+	return saved, nil
 }
 
 // noLauncherRead is the answer for issue's pod pod where no launcher of the pod reads a workspace

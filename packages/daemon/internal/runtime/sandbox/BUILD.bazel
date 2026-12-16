@@ -139,6 +139,7 @@ go_test(
         "launch_took_test.go",
         "launcher_rebind_test.go",
         "launcher_reconnect_test.go",
+        "launcher_save_test.go",
         "launcher_state_test.go",
         "launcher_test.go",
         "launcher_wait_test.go",
