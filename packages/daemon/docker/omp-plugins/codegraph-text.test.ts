@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { beforeAll, describe, expect, test } from "bun:test";
 import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -2104,9 +2105,15 @@ describe("worker checkpoint warm-up lease", () => {
       const db = join(dir, "codegraph.db");
       const lease = join(dir, "legion-warm.lock");
       const log = join(dir, "flush.jsonl");
-      const create =
-        'const { DatabaseSync } = require("node:sqlite"); const c = new DatabaseSync(process.argv[1]); c.exec("PRAGMA journal_mode=WAL; CREATE TABLE t (x); INSERT INTO t VALUES (1)"); c.close();';
-      expect(spawnSync(node, ["-e", create, db]).status).toBe(0);
+      // The database the flush script opens, made here rather than by a second Node process, and
+      // with synchronous=OFF: the commit and the checkpoint on close then wait for no fsync. On the
+      // build cluster that Node process took 0.6 s at the median and up to 4.4 s, while the flush
+      // script's own process took at most 0.7 s; only the flush script is under test.
+      const created = new Database(db);
+      created.exec(
+        "PRAGMA journal_mode=WAL; PRAGMA synchronous=OFF; CREATE TABLE t (x); INSERT INTO t VALUES (1)"
+      );
+      created.close();
       const st = statSync(db, { bigint: true });
       const anchor = 'const passive = con.prepare("PRAGMA wal_checkpoint(PASSIVE)").get();';
       expect(WAL_FLUSH_SCRIPT).toContain(anchor);
