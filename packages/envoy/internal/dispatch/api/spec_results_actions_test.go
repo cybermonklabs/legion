@@ -586,6 +586,49 @@ func TestActionsTokenWritesTheResultOfItsCheckRun(t *testing.T) {
 	}
 }
 
+// TestActionsTokenWritesOneResultForEachCheckOfARunAttempt: a job's result is one row for each
+// check, check run, run and attempt. The job's retry of a write whose answer it lost, the same
+// verdict, answers 200 with the stored row and writes nothing, whatever observed it sends, since
+// the row already records that run's verdict. A write of another verdict for the same check, check
+// run, run and attempt answers 409 RESULT_ALREADY_RECORDED and writes nothing, naming both
+// verdicts. Another attempt of the run, a re-run, writes a row of its own.
+func TestActionsTokenWritesOneResultForEachCheckOfARunAttempt(t *testing.T) {
+	t.Parallel()
+	rig := newActionsResultsRig(t)
+	token := rig.actionsToken(t, actionsProbeOwnClaims, workflowRefs(actionsCIWorkflowPath))
+	first := stored201(t, rig.postBearer(t, actionsProject, token, actionsPassOf(actionsGoChecksCheck, actionsPullHead)))
+
+	retried := actionsPassOf(actionsGoChecksCheck, actionsPullHead)
+	retried["observed"] = "ok  \texample.com/m/p\t0.02s"
+	again := rig.postBearer(t, actionsProject, token, retried)
+	if again.Code != http.StatusOK {
+		t.Fatalf("the same verdict again: status=%d body=%s, want 200", again.Code, again.Body.String())
+	}
+	if stored := decodeBody[model.SpecCheckResult](t, again); stored.ID != first.ID || stored.Attestation.Predicate.Observed != first.Attestation.Predicate.Observed {
+		t.Fatalf("the same verdict again answered %+v, want the stored row %+v", stored, first)
+	}
+	rig.holds(t, 1)
+
+	failed := actionsPassOf(actionsGoChecksCheck, actionsPullHead)
+	failed["verdict"] = "fail"
+	conflict := rig.postBearer(t, actionsProject, token, failed)
+	refusal := decodeBody[refusalAnswer](t, conflict)
+	if conflict.Code != http.StatusConflict || refusal.Code != "RESULT_ALREADY_RECORDED" {
+		t.Fatalf("another verdict for the same attempt: status=%d body=%s, want 409 RESULT_ALREADY_RECORDED", conflict.Code, conflict.Body.String())
+	}
+	if !strings.Contains(refusal.Error, `records the verdict "pass"`) || !strings.Contains(refusal.Error, `this write's "fail"`) {
+		t.Fatalf("the refusal %q does not name the stored verdict pass and this write's fail", refusal.Error)
+	}
+	rig.holds(t, 1)
+
+	rerun := rig.actionsToken(t, actionsProbeOwnClaims, workflowRefs(actionsCIWorkflowPath), func(claims map[string]any) { claims["run_attempt"] = "2" })
+	second := stored201(t, rig.postBearer(t, actionsProject, rerun, failed))
+	if second.ID == first.ID || second.Attestation.Predicate.Run.Attempt != 2 || second.Attestation.Predicate.Verdict != "fail" {
+		t.Fatalf("attempt 2's write answered %+v, want a row of its own with its fail", second)
+	}
+	rig.holds(t, 2)
+}
+
 // TestActionsTokenReadsTheDefaultBranchOnceAWindow: the route keeps the default branch it read for
 // a window (specresults.Reads.DefaultBranch), so two results of a pull request's run written in
 // one window read the repository of GitHub once. Where the window changed between the test's

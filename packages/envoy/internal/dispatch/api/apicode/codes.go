@@ -881,6 +881,9 @@ var (
 	CheckNotInFiles = v1Only("CHECK_NOT_IN_FILES", http.StatusConflict)
 	// CheckNotThisJobs refuses a check whose test part names another job than the run's.
 	CheckNotThisJobs = v1Only("CHECK_NOT_THIS_JOBS", http.StatusConflict)
+	// ResultAlreadyRecorded refuses a result of another verdict than the one stored for the same
+	// check, run, attempt and check run: one job's run of a check has one outcome.
+	ResultAlreadyRecorded = v1Only("RESULT_ALREADY_RECORDED", http.StatusConflict)
 	// WorkflowNotShown refuses a check run whose job only the workflow file the run's job ran says,
 	// where GitHub refuses Dispatch that file for good, with its 403 or 404.
 	WorkflowNotShown = v1Only("WORKFLOW_NOT_SHOWN", http.StatusConflict)

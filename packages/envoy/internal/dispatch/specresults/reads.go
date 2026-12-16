@@ -174,7 +174,9 @@ func RecordRead(ctx context.Context, q store.Queryer, read RunRead, rows []Row) 
 	results = make([]model.SpecCheckResult, 0, len(rows))
 	for _, row := range rows {
 		row.Recorder = readRecorder(read.RunKey, row.Run)
-		result, err := Insert(ctx, q, row)
+		// A job of the run may have written this check of the attempt's check run already; the read
+		// keeps that row (Insert's key) and answers it.
+		result, _, err := Insert(ctx, q, row)
 		if err != nil {
 			return nil, false, err
 		}

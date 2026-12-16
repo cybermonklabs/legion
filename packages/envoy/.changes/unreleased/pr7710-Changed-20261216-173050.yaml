@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  A result of a check of the spec files is one row for each check, run, attempt and check run of a
+  project (migration `20261216170841_spec_check_results_one_per_run_check`). A write to
+  `POST /api/v1/projects/{key}/results` of a check whose run, attempt and check run already hold a
+  row writes nothing: it answers `200` with the stored row where its verdict is the stored one, a
+  job's retry of a write whose answer it lost, and `409 RESULT_ALREADY_RECORDED`, naming both
+  verdicts, where it is another. Another attempt of the run is another row.
+time: 2026-12-16T17:30:50Z
+custom:
+    Issue: pr7710

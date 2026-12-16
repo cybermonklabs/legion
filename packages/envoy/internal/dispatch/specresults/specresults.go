@@ -701,9 +701,13 @@ type Row struct {
 
 // Insert is the one writer of spec_check_results: it appends row with the in-toto statement of
 // it, whose recorded_at is the row's own (the transaction's now(), written in UTC with a Z so
-// every reader decodes one instant the same way), and answers the row as the read answers it.
+// every reader decodes one instant the same way), and answers the row as the read answers it, and
+// true. A row is one for each project, check, run, attempt and check run
+// (spec_check_results_run_check): where one of row's is stored already, a write the job retried
+// after it lost the answer, or another write of that check of that attempt, it writes nothing and
+// answers the stored row, and false, and the caller tells the two apart by the stored verdict.
 // Nothing updates or deletes a row.
-func Insert(ctx context.Context, q store.Queryer, row Row) (model.SpecCheckResult, error) {
+func Insert(ctx context.Context, q store.Queryer, row Row) (model.SpecCheckResult, bool, error) {
 	run := row.Run
 	statement := model.SpecCheckAttestation{
 		Type: inTotoStatementType,
@@ -724,29 +728,42 @@ func Insert(ctx context.Context, q store.Queryer, row Row) (model.SpecCheckResul
 	}
 	encoded, err := json.Marshal(statement)
 	if err != nil {
-		return model.SpecCheckResult{}, fmt.Errorf("encode a spec check result: %w", err)
+		return model.SpecCheckResult{}, false, fmt.Errorf("encode a spec check result: %w", err)
 	}
 	var (
 		result model.SpecCheckResult
 		stored []byte
 	)
-	if err := q.QueryRow(ctx, `
+	err = q.QueryRow(ctx, `
 		insert into spec_check_results (project_key, repository, check_id, commit_sha, procedure_digest, job, leg,
 			check_run_id, run_id, attempt, verdict, attestation, session)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
 			jsonb_set($12::jsonb, '{predicate,recorded_at}',
 				to_jsonb(to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'))), $13)
+		on conflict (project_key, check_id, run_id, attempt, check_run_id) do nothing
 		returning id::text, seq, attestation`,
 		row.Project, run.Repository, row.Check, run.SHA, row.ProcedureDigest, row.Job, row.Leg,
 		run.CheckRun, run.ID, run.Attempt, row.Verdict, encoded, row.Recorder.Session,
-	).Scan(&result.ID, &result.Seq, &stored); err != nil {
-		return model.SpecCheckResult{}, fmt.Errorf("insert a spec check result: %w", err)
+	).Scan(&result.ID, &result.Seq, &stored)
+	created := true
+	if errors.Is(err, pgx.ErrNoRows) {
+		// The insert met the key and waited for the row that holds it to commit, so this statement,
+		// a new one, reads that row.
+		created = false
+		err = q.QueryRow(ctx, `
+			select id::text, seq, attestation from spec_check_results
+			where project_key = $1 and check_id = $2 and run_id = $3 and attempt = $4 and check_run_id = $5`,
+			row.Project, row.Check, run.ID, run.Attempt, run.CheckRun,
+		).Scan(&result.ID, &result.Seq, &stored)
+	}
+	if err != nil {
+		return model.SpecCheckResult{}, false, fmt.Errorf("insert a spec check result: %w", err)
 	}
 	if err := json.Unmarshal(stored, &result.Attestation); err != nil {
-		return model.SpecCheckResult{}, fmt.Errorf("decode a stored spec check result: %w", err)
+		return model.SpecCheckResult{}, false, fmt.Errorf("decode a stored spec check result: %w", err)
 	}
 	result.Kind = model.SpecCheckResultKindRun
-	return result, nil
+	return result, created, nil
 }
 
 // IsProjectsDefaultRepository answers whether repository, the repository GitHub names a run by,

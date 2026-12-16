@@ -462,7 +462,10 @@ func (s *server) checkAt(ctx context.Context, reader *specresults.Repository, re
 }
 
 // insertSpecCheckResult writes row, a result the route judged, in a transaction of its own, and
-// answers 201 with the stored row (specresults.Insert).
+// answers 201 with the stored row (specresults.Insert). Where a row of the same check, run, attempt
+// and check run is stored already, it writes nothing: a stored row of the same verdict, the job's
+// retry of a write whose answer it lost, answers 200 with that row, and one of another verdict
+// answers 409 RESULT_ALREADY_RECORDED, since one job's run of one check has one outcome.
 func (s *server) insertSpecCheckResult(w http.ResponseWriter, r *http.Request, row specresults.Row) {
 	ctx := r.Context()
 	tx, err := s.begin(ctx)
@@ -471,16 +474,26 @@ func (s *server) insertSpecCheckResult(w http.ResponseWriter, r *http.Request, r
 		return
 	}
 	defer tx.Rollback(ctx)
-	result, err := specresults.Insert(ctx, tx, row)
+	result, created, err := specresults.Insert(ctx, tx, row)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
+		return
+	}
+	if !created && result.Attestation.Predicate.Verdict != row.Verdict {
+		writeError(w, r, apicode.ResultAlreadyRecorded, fmt.Sprintf(
+			"result %s records the verdict %q of check %s for check run %d of run %d attempt %d, and this write's %q is another: one job's run of a check has one outcome",
+			result.ID, result.Attestation.Predicate.Verdict, row.Check, row.Run.CheckRun, row.Run.ID, row.Run.Attempt, row.Verdict))
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("commit a spec check result: %w", err))
 		return
 	}
-	WriteJSON(w, http.StatusCreated, result)
+	status := http.StatusCreated
+	if !created {
+		status = http.StatusOK
+	}
+	WriteJSON(w, status, result)
 }
 
 // validSpecCheckResultInput refuses a body that names a member other than the four, or whose

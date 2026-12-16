@@ -1493,7 +1493,7 @@ func TestTheReadIsInRecordOrderNewestFirst(t *testing.T) {
 				Principal: "workflow-results:" + specResultsRepository + "/" + workflow,
 			},
 		}
-		stored, err := specresults.Insert(ctx, tx, row)
+		stored, _, err := specresults.Insert(ctx, tx, row)
 		if err != nil {
 			t.Fatalf("insert in one transaction: %v", err)
 		}
