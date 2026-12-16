@@ -922,6 +922,33 @@ test("a task's deleted branch uses its own merged pull request, not the issue's 
   expect(legacy.bookmark).toBe(`legion/${ISSUE}`);
 });
 
+test("a session the record names no task of is told to push from its own copy of the issue's branch", async () => {
+  const workspace = "/state/workspaces/acme/widgets/legion-208";
+  const own = `${workspace}.agent.implementer`;
+  const pane = { LEGION_ISSUE: ISSUE, LEGION_WORKSPACE: workspace, LEGION_AGENT: "implementer" };
+  const step = stepCopy(pane, { phase: "implementing" }, "LEGION-208-implementer");
+  const jj: JjRunner = async (args, cwd) => {
+    expect(cwd).toBe(own);
+    const revision = args[args.indexOf("-r") + 1];
+    if (revision === "@-") return STANDING;
+    if (revision === `${REMOTE} & ${STANDING}::`) return "";
+    throw new Error(`unexpected jj ${args.join(" ")}`);
+  };
+  const { latestHandoff } = recordingDispatch(PUSHED_RECORD);
+  const report = findHandoffReport({
+    phase: "implementing",
+    completionPhase: "implementing",
+    role: "implementer",
+    env: pane,
+    step,
+    latestHandoff,
+    jj,
+  });
+  await expect(report).rejects.toThrow(
+    `push it with \`jj -R '${own}' bookmark set legion/${ISSUE} -r @- && jj -R '${own}' git push --bookmark legion/${ISSUE}\``
+  );
+});
+
 test("a task beyond its deleted branch's merged head is told to preserve and move its own working copy", async () => {
   const workspace = "/state/workspaces/acme/widgets/legion-208";
   const pane = { LEGION_ISSUE: ISSUE, LEGION_WORKSPACE: workspace };

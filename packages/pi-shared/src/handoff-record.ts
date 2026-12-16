@@ -532,19 +532,18 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
   // In implementing, the implementer's round is the commit its working copy stands on, `@-`: its
   // step's branch at origin must carry that commit, at the branch's tip or behind it, and the
   // record must name it. A record that names no readable head is refused before the workspace is
-  // read, since the record is what has to change.
-  const named = input.step?.workspace ?? "";
+  // read, since the record is what has to change. The remedies name the copy the reads run in, the
+  // session's own copy of its step's branch, and leave the pane's cwd only where that copy is the
+  // issue's workspace, as for a pane told no agent.
+  const workspace = stepWorkspace(env, input.step, FOR_HANDOFF);
   const copyArg =
     // biome-ignore lint/complexity/useLiteralKeys: claude-envoy disallows dot access on ProcessEnv.
-    named === "" || named === env["LEGION_WORKSPACE"]
-      ? ""
-      : ` -R '${named.replaceAll("'", "'\\''")}'`;
+    workspace === env["LEGION_WORKSPACE"] ? "" : ` -R '${workspace.replaceAll("'", "'\\''")}'`;
   if (head === undefined) {
     throw new Error(
       `the newest ${handoff.word} handoff of ${issue} (version ${record.version}) names no head: write the handoff again with \`head\` set to the 40-character lower-case commit you pushed as \`@-\`, as \`jj${copyArg || ' -R "$LEGION_WORKSPACE"'} log -r @- --no-graph -T commit_id\` prints it once the push succeeded (\`dispatch handoff-write --issue ${issue} --phase ${handoff.word} --body-file <file>\`), then complete again`
     );
   }
-  const workspace = stepWorkspace(env, input.step, FOR_HANDOFF);
   const stands = await jj(STANDING, workspace);
   // The branch's tip at origin when `@-` is on it, and nothing when it is not. A round that forgot
   // its push and wrote its record against the branch's tip at origin is refused here, and told of
