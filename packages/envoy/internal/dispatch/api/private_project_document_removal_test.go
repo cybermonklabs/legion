@@ -78,9 +78,10 @@ func tableRoute(t *testing.T, name string) apiRoute {
 // document at both versions, its restore at both versions and the read of its text by its id answer
 // each credential that does not read the private project - the unlisted person at a browser and by
 // a personal token, a request with no credential (deniedCallers), an agent's broker token that
-// names another project, the deployment's shared session token naming a session and naming no
-// writer, and the unlisted person's person-scoped broker token with its session parameter or its
-// body's actor naming a session it did not prove (credentialCallers) - for each of the project's
+// names another project, the unlisted person's broker token that names the private project, the
+// deployment's shared session token naming a session and naming no writer, and the unlisted
+// person's person-scoped broker token with its session parameter or its body's actor naming a
+// session it did not prove (credentialCallers) - for each of the project's
 // documents exactly as for an id no document has: the status, every byte of the body and every
 // header, Content-Type and Vary among them, once the missing id, its short spelling and the
 // Idempotency-Key are read as the hidden ones (answerDifferences). Each request names the document
