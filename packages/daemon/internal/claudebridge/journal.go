@@ -47,7 +47,10 @@ package claudebridge
 // found. Nor does a decided take without row_found, which a restart recorded with the turn
 // incomplete, with only a descendant of the take found, or before a sync covered its row: its
 // handover and output records stay until a read finds and a sync covers that row, or for the next
-// restart to judge. An owed record settles nothing. The recovery_row and recovery_repaired records
+// restart to judge. An owed record settles nothing. An observed_row record stays until a read
+// finds, and a sync covers, the row it names, or a row the repair wrote for it, and while a
+// repair_owed record names it with no repair_done record after it; a repair_owed record goes with
+// the repair_done record that follows it. The recovery_row and recovery_repaired records
 // of a delivery go with it, so the record a start's repair writes from stays until a read finds,
 // and a sync covers, the delivery's row, the one that repair wrote among them.
 // A withdrawn record stays, and so does an outnumbered one (JournalWordsMatched); a restored_rows
@@ -125,7 +128,8 @@ const (
 	// JournalOutput is output of a turn that holds hand-overs: Handovers, MessageID and
 	// ToolUseIDs, appended before the line is forwarded.
 	JournalOutput JournalKind = "output"
-	// JournalSealed is a sealed turn: Handovers.
+	// JournalSealed is a sealed turn: Handovers, and Reason "exit" where Claude Code's drained exit
+	// sealed it rather than a result.
 	JournalSealed JournalKind = "sealed"
 	// JournalFailedWrite marks the hand-overs of a turn during which an append failed: Handovers.
 	JournalFailedWrite JournalKind = "failed_write"
@@ -274,6 +278,25 @@ const (
 	// frame's row and the interrupt row the repair wrote into the transcript, labelled as Legion's;
 	// and Size, the transcript file's size once its sync succeeded and a read of it held both rows.
 	JournalRecoveryRepaired JournalKind = "recovery_repaired"
+	// JournalObservedRow is a row of the conversation that Claude Code showed on its stdout during
+	// a turn that holds hand-overs, the Legion-owned record a repair writes a lost row from:
+	// Handovers, the turn's frames; RowUUID, the uuid the line carries, Claude Code's own for an
+	// answer or a tool result, the delivery's for an echo, and the source uuid of a fold, ""
+	// where the line carries none; Row, the uuid of the conversation row Claude Code showed before
+	// it, or for its first row the transcript's last row as Claude Code started, "" where it held
+	// none, which is no native parent but the source of the parent a repair gives the row; Line,
+	// the exact line; Reason, what the line shows (observedAssistant, observedToolResult,
+	// observedEcho, observedFold). It is appended before the line is acted on.
+	JournalObservedRow JournalKind = "observed_row"
+	// JournalRepairOwed is the repair a start owes before Claude Code starts: Rows, the RowUUID of
+	// each observed row a read of the transcript found missing, in the order Claude Code showed
+	// them, and Path, the main transcript file the repair writes them into. It is appended before
+	// that write.
+	JournalRepairOwed JournalKind = "repair_owed"
+	// JournalRepairDone is such a repair made durable: Path; Rows, the uuid of each row the repair
+	// wrote into it, in order; and Size, the file's size once its sync succeeded and a read of it
+	// held every one of them after its parent.
+	JournalRepairDone JournalKind = "repair_done"
 )
 
 const (
@@ -364,15 +387,16 @@ type JournalRecord struct {
 	Launch            string           `json:"launch,omitempty"`
 	Tails             []JournalTail    `json:"tails,omitempty"`
 	Gaps              []JournalGap     `json:"gaps,omitempty"`
+	Path              string           `json:"path,omitempty"`
 }
 
 // attempts are the deliveries the record belongs to.
 func (r JournalRecord) attempts() []JournalAttempt {
 	switch r.Kind {
-	case JournalOutput, JournalSealed, JournalFailedWrite:
+	case JournalOutput, JournalSealed, JournalFailedWrite, JournalObservedRow:
 		return r.Handovers
 	case JournalCheckpoint, JournalResponse, JournalCaptureStart, JournalSyncFailed, JournalTranscriptRead, JournalRestoredRows,
-		JournalRunStart, JournalRunEnd, JournalRunGap:
+		JournalRunStart, JournalRunEnd, JournalRunGap, JournalRepairOwed, JournalRepairDone:
 		return nil
 	}
 	return []JournalAttempt{{ID: r.ID, UUID: r.UUID}}
@@ -410,6 +434,19 @@ func checkJournalRecord(r JournalRecord) error {
 			return fmt.Errorf("a %s record needs its launch", r.Kind)
 		case slices.ContainsFunc(r.Gaps, func(g JournalGap) bool { return len(g.UpTo) == 0 }):
 			return errors.New("a run_start record's gap needs the tails it ends at")
+		}
+		return nil
+	case JournalObservedRow:
+		switch {
+		case len(r.Line) == 0 || r.Reason == "":
+			return errors.New("an observed_row record needs its line and what the line shows")
+		case slices.ContainsFunc(r.Handovers, func(a JournalAttempt) bool { return a.ID == "" || a.UUID == "" }) || len(r.Handovers) == 0:
+			return errors.New("an observed_row record needs each hand-over of its turn, with its delivery id and attempt uuid")
+		}
+		return nil
+	case JournalRepairOwed, JournalRepairDone:
+		if len(r.Rows) == 0 || r.Path == "" {
+			return fmt.Errorf("a %s record needs its rows and its transcript file", r.Kind)
 		}
 		return nil
 	case JournalOutput, JournalSealed, JournalFailedWrite:
@@ -852,6 +889,9 @@ func receiptsOwed(entries []journalEntry) (owed map[JournalReceipt]JournalRecord
 // restoredSkew (restoredRowsLive); and the newest run_start record, with the run_end and run_gap
 // records of its launch. That start carries every gap no start decided (launchGaps), so no older
 // one is needed.
+// An observed_row record stays until holds answers that a read found, and a sync covered, the row
+// its RowUUID names, and while an open repair_owed record names that row (openRepairs); one that
+// names no row goes with its turn's deliveries.
 func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, error) {
 	if holds == nil {
 		return entries, nil
@@ -893,6 +933,19 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 		}
 		over := held || decided[a] || message[a] != "" && withdrawn[message[a]]
 		settled[a] = over && !waiting[a]
+	}
+	owing, closed := openRepairs(entries)
+	rowHeld := make(map[string]bool)
+	for _, entry := range entries {
+		r := entry.record
+		if _, asked := rowHeld[r.RowUUID]; r.Kind != JournalObservedRow || r.RowUUID == "" || asked {
+			continue
+		}
+		held, err := holds(JournalAttempt{UUID: r.RowUUID})
+		if err != nil {
+			return entries, err
+		}
+		rowHeld[r.RowUUID] = held
 	}
 	captures := make(map[string]bool)
 	newestCapture := -1
@@ -947,6 +1000,15 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 			if a := (JournalAttempt{ID: r.ID, UUID: r.UUID}); waiting[a] || !withdrawn[r.DispatchMessageID] && !settled[a] {
 				kept = append(kept, entry)
 			}
+		case JournalObservedRow:
+			unsettled := slices.ContainsFunc(r.attempts(), func(a JournalAttempt) bool { return !settled[a] })
+			if owing[r.RowUUID] || r.RowUUID != "" && !rowHeld[r.RowUUID] || r.RowUUID == "" && unsettled {
+				kept = append(kept, entry)
+			}
+		case JournalRepairOwed, JournalRepairDone:
+			if !closed[i] {
+				kept = append(kept, entry)
+			}
 		case JournalWithdrawn, JournalReleased, JournalWordsMatched:
 			kept = append(kept, entry)
 		case JournalRestoredRows:
@@ -975,6 +1037,35 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 		}
 	}
 	return kept, nil
+}
+
+// openRepairs reads the repairs entries hold: owing, the RowUUID each repair_owed record names
+// that no later repair_done record of its file follows, and closed, by its index, each
+// repair_owed record such a repair_done record follows and each repair_done record, which a
+// rewrite drops together.
+func openRepairs(entries []journalEntry) (owing map[string]bool, closed map[int]bool) {
+	owing, closed = make(map[string]bool), make(map[int]bool)
+	done := make(map[string]int)
+	for i, entry := range entries {
+		if r := entry.record; r.Kind == JournalRepairDone {
+			done[r.Path] = i
+			closed[i] = true
+		}
+	}
+	for i, entry := range entries {
+		r := entry.record
+		if r.Kind != JournalRepairOwed {
+			continue
+		}
+		if last, ok := done[r.Path]; ok && last > i {
+			closed[i] = true
+			continue
+		}
+		for _, row := range r.Rows {
+			owing[row] = true
+		}
+	}
+	return owing, closed
 }
 
 // restoredRowsLive is whether r, a restored_rows record, may still be needed: a frame Envoy's stream
