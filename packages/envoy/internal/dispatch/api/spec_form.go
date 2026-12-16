@@ -466,7 +466,7 @@ func (r *specFormRefusal) heldToAskReaders(ctx context.Context, q queryer, askID
 	if project != nil {
 		reader.Sees = []string{*project}
 	}
-	return r.heldFrom(context.WithValue(ctx, viewerKey{}, reader), q, askReaders)
+	return r.heldFrom(context.WithValue(ctx, viewerKey{}, reader), q, "you")
 }
 
 // notes is the line of each version in unread.
