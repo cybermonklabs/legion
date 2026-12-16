@@ -1151,12 +1151,12 @@ func (m *sessionRelays) start(sessionID string, previous <-chan struct{}) {
 // When two losses of the same connection come in a row and the second ends within relayRetryFirst
 // of its restart taking the session's lock (relayRun.lockedAt) with no frame sent since
 // (relayRun.sentFrame), the relay waits out the retry backoff once the connection is back instead,
-// doubling from relayRetryFirst to relayRetryMax, so repeated quick losses do not spin: a probe's
-// false "down" on a box loaded past the bus's ConnLockWait, or a link that flaps faster than a
-// restart, loses every restart at once though the connection reads back. The time a restart waited
-// in line for its turn or the session's lock is no part of how quickly it was lost. The main and
-// session-consumer connections reconnect apart (relayRun.connLostOnMain), so a loss of one after
-// the other came back starts no such wait.
+// doubling from relayRetryFirst to relayRetryMax, so repeated quick losses do not spin: a link that
+// flaps faster than a restart, or a slow read of the connection's status while the bus is unsure
+// of what nats.go last reported (a dropped status report), loses every restart at once though the
+// connection reads back. The time a restart waited in line for its turn or the session's lock is
+// no part of how quickly it was lost. The main and session-consumer connections reconnect apart
+// (relayRun.connLostOnMain), so a loss of one after the other came back starts no such wait.
 //
 // A run that returns holding a pull that itself ended, lost with its connection or failed, with
 // its frames (relayRun.lost), hands them over when it lost its session, as a run that loses its
