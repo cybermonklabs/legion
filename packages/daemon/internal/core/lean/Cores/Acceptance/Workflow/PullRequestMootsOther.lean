@@ -66,20 +66,19 @@ theorem planted : broken s0 e0 = ({ s0 with owed := [] }, [moot, join]) := by
 theorem broken_kind {s : State} {e : Event} (h : ¬ e.kind = EventPullRequest) : broken s e = step s e :=
   broken_other fun h' => h (by rw [h'.2]; rfl)
 
-/-- The moot is no `MootOK` at the planted input: no owe, held start or merge of `a` answers for it, a pull request
-event rejoins nothing, and no head failed. -/
+/-- The moot is no `MootOK` at the planted input: no owe, held start or merge of `a` answers for it, and a pull request
+event rejoins nothing. -/
 theorem moot_refused : ¬ MootOK s0 e0 [moot, join] moot := by
   have hno : ∀ g ∈ [moot, join], ¬ ((g.kind = EffectOweTask ∨ g.kind = EffectAwaitAgent) ∨ g.kind = EffectTakeMerge) := by
     decide
   rintro (⟨o, -, -, hc⟩ | ⟨hk, -⟩)
-  · rcases hc with ⟨-, ⟨g, hg, ⟨hk, -⟩ | ⟨-, -, ⟨⟨hk, -⟩ | hk, -⟩⟩⟩ | ⟨⟨⟨g, hg, hk, -⟩, -⟩, -⟩ | ⟨⟨hb, -⟩, -⟩ |
-      ⟨hk, -⟩⟩ | ⟨h1, -⟩
+  · rcases hc with ⟨-, ⟨g, hg, ⟨hk, -⟩ | ⟨-, -, ⟨⟨hk, -⟩ | hk, -⟩⟩⟩ | ⟨⟨⟨g, hg, hk, -⟩, -⟩, -⟩ | ⟨⟨hb, -⟩, -⟩⟩ |
+      ⟨h1, -⟩
     · exact hno g hg (Or.inl hk)
     · exact absurd hk (by decide)
     · exact absurd hk (by decide)
     · exact hno g hg (Or.inr hk)
     · exact absurd hb (by decide +kernel)
-    · exact absurd hk (by decide)
     · exact absurd h1 (by decide)
   · exact absurd hk (by decide)
 

@@ -1,7 +1,6 @@
 import Cores.Workflow.C5Answers
 import Cores.Workflow.C5Settle
 import Cores.Workflow.C5Queue
-import Cores.Workflow.Rows.EnterExact
 
 /-!
 # C5 for a held start: it leaves `AgentWaiters` only where the step ends it
@@ -20,28 +19,19 @@ among its effects): the input a return of attested work failed, which the step r
 held (its `Failed`, doc.go's `await_agent`; `setAgentWaitFailure`, `Step.lean`). A start that leaves, a start whose
 task, place, role, claim, agents, episode, since or payload the step rewrites, and a start whose failed input it
 rewrites without holding that start, must be ended. The statement implies the reading by episode (no held start of the
-output carries the episode). It assumes the runner's id contract (`HeldStartsKept`'s note): every held start's episode
-is at or below the input's `LastEffect` (`Rows.IdsBelow`), and the ids the step mints do not wrap past the largest
-Int64. Without either, a return that runs a task again with a fresh agent marks fresh another task's held start of
-the episode it mints (`held_starts_need_ids_below`, `held_starts_need_no_wrap`).
+output carries the episode).
 
-The proof is a frame, `KeepsStarts a b`: `b` keeps `a`'s issue and every effect of `a` (up to the failed input and the
-fresh mark an owe may carry, `strip`), ends every held start of `a` it no longer holds as it was up to a return's marks
-(`HeldAsF`: its failed input and fresh mark may change where an `await_agent` among the effects holds its episode),
-and numbers the effects it adds after `a`'s, one after another from its allocator (`IdChain`). The functions of the copy
-that write `AgentWaiters` keep it by their own lemmas: `removeAgentWait` after the emit of its end
-(`KeepsStarts.endAt`, as `mootAgentWait` and `agentAvailable`'s start do), `mootAgentTask` (by `mootAgentTask_spec`),
-`waitAgent` (which adds), and `setAgentWaitFailure` and `setAgentWaitFresh` (which write in place the start of an
-`await_agent` among the effects, `KeepsStarts.setAt`; through `markAgentWait` and the return's trace,
-`returnAttested_input_trace`, and through the episode `oweFreshFrom` finds, `oweFreshFrom_waited`). `keeps_step`
-carries the frame through every other function by the head of each term of its body, as `adds_step`
-(`C5Settle.lean`) carries `AddsOwes`. Under the id contract the step's effects are numbered above `LastEffect`
-without wrapping (`idChain_above`), so no `await_agent` of the step holds an episode of the input, and a held start
-held as it was up to a return's marks is held as it was (`held_of_heldF`).
+The proof is a frame, `KeepsStarts a b`: `b` keeps `a`'s issue and every effect of `a` (up to the failed input an owe
+may carry, `strip`), and ends every held start of `a` it no longer holds as it was. The functions of the copy that
+write `AgentWaiters` keep it by their own lemmas: `removeAgentWait` after the emit of its end (`KeepsStarts.endAt`, as
+`mootAgentWait` and `agentAvailable`'s start do), `mootAgentTask` (by `mootAgentTask_spec`), `waitAgent` (which adds)
+and `setAgentWaitFailure` (which writes in place, the start of an `await_agent` among the effects; through
+`markAgentWait` and the return's trace, `returnAttested_input_trace`). `keeps_step` carries the frame through every
+other function by the head of each term of its body, as `adds_step` (`C5Settle.lean`) carries `AddsOwes`.
 
 `Cores/Acceptance/Workflow/AwaitAcceptForgetsClosed.lean` and `AwaitMoveForgetsClosed.lean` refute the statement
 with the worker's three planted steps, and `AwaitAcceptForgetsClosed.refutes_rewrite` with a step that keeps the held
-start's episode but rewrites the start; each planted input keeps the id contract.
+start's episode but rewrites the start.
 
 The same frame carries the queue's order (`WaitersKeepOrder`, `C5Queue.lean`, `doc.go:108-109`): `KeepsStarts a b`
 also says that `b` holds its held starts in order by (Since, Task, Episode) where `a` holds them so. A removal keeps
@@ -69,28 +59,9 @@ def HeldAs (effs : List Effect) (x w : AgentWaiter) : Prop :=
 
 /-- C5 for a held start (R7, `doc.go:308-312` and `109-110`): at every event, a core-owned held start of the input
 (episode above 0) that the output no longer holds as it was (`HeldAs`) is ended by the step: its `Moot`, or its
-`Close` `started`, as a start, of its subject and episode, is among the step's effects.
-
-The statement assumes the runner's id contract, under which the `await_agent` a return mints (the input's
-`LastEffect` + 1) names exactly the new waiter, so the start a return marks fresh or failed is never a held start of
-the input:
-
-* every held start's episode is at or below the input's `LastEffect` (`Rows.IdsBelow`, `Rows/EnterExact.lean:166`);
-* the ids the step mints do not wrap past the largest Int64: `LastEffect` plus the number of the step's effects stays
-  below 2^63.
-
-The runner keeps the contract: `mintedInOrder` (`packages/daemon/internal/corerun/apply.go:389-392,448-465` at
-`b833e401`) refuses a step whose effect ids do not rise from the id the subject minted before it, or whose next
-state's last minted id is below one it emitted, and `TestAReloadsMintedIsNeverBelowTheHighestCommittedId`
-(`packages/daemon/internal/corerun/workflowcore/minted_test.go:10-34`) checks that a reload's minted id is never below
-an id the store keeps. The bound differs from `Rows.IdsRoom` (`Rows/Rerun.lean:63`): `IdsRoom` bounds the input
-(`LastEffect` plus one id per owed task and one per held start), while this bound covers the ids the step mints, and a
-return can mint more effects than that, such as the round cap's tells. Without either half the copy marks another
-task's held start fresh and the rule fails (`held_starts_need_ids_below`, `held_starts_need_no_wrap`). -/
+`Close` `started`, as a start, of its subject and episode, is among the step's effects. -/
 def HeldStartsKept (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (e : Event), Rows.IdsBelow { s, effects := [], «at» := e.«at» } →
-    s.lastEffect.toInt + (stepFn s e).2.length < 2 ^ 63 →
-    ∀ w ∈ s.agentWaiters, w.episode ≠ 0 →
+  ∀ (s : State) (e : Event), ∀ w ∈ s.agentWaiters, w.episode ≠ 0 →
     (∀ x ∈ (stepFn s e).1.agentWaiters, ¬ HeldAs (stepFn s e).2 x w) →
       ∃ f ∈ (stepFn s e).2, EndsStart f s.issue w
 
@@ -122,130 +93,6 @@ theorem HeldAs.mono {effs effs' : List Effect} {x w : AgentWaiter}
     have hi' : g'.id = g.id := by have hc := congrArg Effect.id hs; exact hc
     exact Or.inr ⟨h, g', hg', hk'.trans hk, hi'.trans hi⟩
 
-/-- `x` is the held start `w` as it was, up to the marks a return writes into its start: `w` itself, or `w` with its
-start's failed input and fresh mark changed where `effs` hold a start of `w`'s episode (an `await_agent` of that id).
-The proof's frame: under the id contract no effect of the step holds an episode of its input, so the second case does
-not arise for a held start of the input (`held_of_heldF`). -/
-def HeldAsF (effs : List Effect) (x w : AgentWaiter) : Prop :=
-  x = w ∨ x = { w with start.failed := x.start.failed, start.fresh := x.start.fresh } ∧
-    ∃ g ∈ effs, g.kind = EffectAwaitAgent ∧ g.id = w.episode
-
-theorem HeldAsF.refl (effs : List Effect) (w : AgentWaiter) : HeldAsF effs w w := Or.inl rfl
-
-theorem HeldAsF.keys {effs : List Effect} {x w : AgentWaiter} (h : HeldAsF effs x w) :
-    x.task = w.task ∧ x.place = w.place ∧ x.role = w.role ∧ x.episode = w.episode := by
-  rcases h with h | ⟨h, -⟩ <;> rw [h] <;> exact ⟨rfl, rfl, rfl, rfl⟩
-
-theorem HeldAsF.trans {effs : List Effect} {y x w : AgentWaiter} (h1 : HeldAsF effs y x) (h2 : HeldAsF effs x w) :
-    HeldAsF effs y w := by
-  rcases h2 with h2 | ⟨h2, g, hg, hk, hi⟩
-  · subst h2
-    exact h1
-  · rcases h1 with h1 | ⟨h1, -⟩
-    · subst h1
-      exact Or.inr ⟨h2, g, hg, hk, hi⟩
-    · rw [h2] at h1
-      exact Or.inr ⟨h1, g, hg, hk, hi⟩
-
-theorem HeldAsF.mono {effs effs' : List Effect} {x w : AgentWaiter}
-    (hm : ∀ f ∈ effs, ∃ g ∈ effs', strip g = strip f) (h : HeldAsF effs x w) : HeldAsF effs' x w := by
-  rcases h with h | ⟨h, g, hg, hk, hi⟩
-  · exact Or.inl h
-  · obtain ⟨g', hg', hs⟩ := hm g hg
-    have hk' : g'.kind = g.kind := by have hc := congrArg Effect.kind hs; exact hc
-    have hi' : g'.id = g.id := by have hc := congrArg Effect.id hs; exact hc
-    exact Or.inr ⟨h, g', hg', hk'.trans hk, hi'.trans hi⟩
-
-/-- Where no `await_agent` of `effs` holds `w`'s episode, a held start as it was up to a return's marks is `w`. -/
-theorem HeldAsF.eq {effs : List Effect} {x w : AgentWaiter} (h : HeldAsF effs x w)
-    (hn : ∀ g ∈ effs, g.kind = EffectAwaitAgent → g.id ≠ w.episode) : x = w := by
-  rcases h with h | ⟨-, g, hg, hk, hi⟩
-  · exact h
-  · exact absurd hi (hn g hg hk)
-
-/-! ### The ids a step mints -/
-
-/-- `effs` are numbered one after another from `L + 1`, and `L'` is the last number given. -/
-def idChain : Core.EffectID → List Effect → Core.EffectID → Bool
-  | L, [], L' => L' == L
-  | L, f :: fs, L' => f.id == L + 1 && idChain (L + 1) fs L'
-
-/-- The stepping's effects are numbered from `L + 1` on, and its allocator holds the last number given. -/
-def IdChain (L : Core.EffectID) (st : Stepping) : Prop := idChain L st.effects st.s.lastEffect = true
-
-theorem idChain_append : ∀ (L : Core.EffectID) (a : List Effect) (L1 : Core.EffectID) (b : List Effect)
-    (L2 : Core.EffectID), idChain L a L1 = true → idChain L1 b L2 = true → idChain L (a ++ b) L2 = true
-  | L, [], L1, b, L2, h1, h2 => by
-    simp only [idChain, beq_iff_eq] at h1
-    subst h1
-    exact h2
-  | L, f :: fs, L1, b, L2, h1, h2 => by
-    simp only [idChain, List.cons_append, Bool.and_eq_true, beq_iff_eq] at h1 ⊢
-    exact ⟨h1.1, idChain_append (L + 1) fs L1 b L2 h1.2 h2⟩
-
-theorem idChain_ids : ∀ (L : Core.EffectID) (a b : List Effect) (L' : Core.EffectID), a.map (·.id) = b.map (·.id) →
-    idChain L a L' = idChain L b L'
-  | L, [], [], L', _ => rfl
-  | L, f :: fs, g :: gs, L', h => by
-    simp only [List.map_cons, List.cons.injEq] at h
-    simp only [idChain, h.1, idChain_ids (L + 1) fs gs L' h.2]
-  | _, [], _ :: _, _, h => by simp at h
-  | _, _ :: _, [], _, h => by simp at h
-
-theorem idChain_emitted (mk : Owed → Effect) : ∀ (L : Core.EffectID) (l : List Owed),
-    idChain L (emitted mk L l) (lastAfter L l) = true
-  | L, [] => by simp [emitted, lastAfter, idChain]
-  | L, o :: os => by
-    simp only [emitted, lastAfter, idChain, beq_self_eq_true, Bool.true_and]
-    exact idChain_emitted mk (L + 1) os
-
-theorem ofNat_succ_add (L : Core.EffectID) (n : Nat) : L + 1 + Int64.ofNat n = L + Int64.ofNat (n + 1) := by
-  rw [Int64.ofNat_add, Int64.add_assoc, Int64.add_comm 1]
-  rfl
-
-theorem idChain_withdrawals {issue : String} {gen : Int64} {task : String} {by_ : Core.Withdrawal} :
-    ∀ (L : Core.EffectID) (l : List AgentWaiter),
-      idChain L (startWithdrawals issue gen task by_ L l)
-        (L + Int64.ofNat (startWithdrawals issue gen task by_ L l).length) = true
-  | L, [] => by simp [startWithdrawals, idChain]
-  | L, w :: ws => by
-    unfold startWithdrawals
-    split
-    · have ih := idChain_withdrawals (issue := issue) (gen := gen) (task := task) (by_ := by_) (L + 1) ws
-      simp only [List.length_cons, idChain, beq_self_eq_true, Bool.true_and]
-      rw [← ofNat_succ_add]
-      exact ih
-    · exact idChain_withdrawals L ws
-
-theorem IdChain.emit {L : Core.EffectID} {x : Stepping} {f : Effect} (h : IdChain L x) : IdChain L (emit x f).2 := by
-  unfold IdChain at h ⊢
-  rw [emit_eq]
-  exact idChain_append _ _ _ _ _ h (by simp [idChain])
-
-theorem toInt_succ (a : Int64) (h : a.toInt + 1 < 2 ^ 63) : (a + 1).toInt = a.toInt + 1 := by
-  have h1 := Int64.le_toInt a
-  rw [Int64.toInt_add]
-  have h2 : (1 : Int64).toInt = 1 := rfl
-  rw [h2]
-  unfold Int.bmod
-  dsimp only
-  split <;> omega
-
-/-- Ids numbered from `L + 1` that do not wrap past the largest Int64 are each above `L`. -/
-theorem idChain_above : ∀ (L : Core.EffectID) (effs : List Effect) (L' : Core.EffectID),
-    idChain L effs L' = true → L.toInt + effs.length < 2 ^ 63 → ∀ g ∈ effs, L.toInt < g.id.toInt
-  | _, [], _, _, _, g, hg => absurd hg List.not_mem_nil
-  | L, f :: fs, L', h, hb, g, hg => by
-    simp only [idChain, Bool.and_eq_true, beq_iff_eq] at h
-    simp only [List.length_cons] at hb
-    have hL : (L + 1).toInt = L.toInt + 1 := toInt_succ L (by omega)
-    rcases List.mem_cons.mp hg with rfl | hg
-    · rw [h.1, hL]
-      omega
-    · have := idChain_above (L + 1) fs L' h.2 (by rw [hL]; omega) g hg
-      rw [hL] at this
-      omega
-
 theorem EndsStart.congr {f : Effect} {issue : String} {x w : AgentWaiter}
     (hk : x.task = w.task ∧ x.place = w.place ∧ x.role = w.role ∧ x.episode = w.episode)
     (h : EndsStart f issue x) : EndsStart f issue w := by
@@ -274,42 +121,24 @@ theorem StartEnded.congr {effs : List Effect} {issue : String} {x w : AgentWaite
   obtain ⟨f, hf, hr⟩ := h
   exact ⟨f, hf, hr.congr hk⟩
 
-/-- `b` keeps `a`'s issue and every effect of `a`, up to the failed input and fresh mark an owe may carry (`strip`),
-ends every core-owned held start of `a` that it no longer holds as it was up to a return's marks (`HeldAsF`), holds its
-held starts in the queue's order where `a` holds them so, and numbers the effects it adds after `a`'s. -/
+/-- `b` keeps `a`'s issue and every effect of `a`, up to the failed input an owe may carry (`strip`), ends every
+core-owned held start of `a` that it no longer holds as it was, and holds its held starts in the queue's order where
+`a` holds them so. -/
 def KeepsStarts (a b : Stepping) : Prop :=
   b.s.issue = a.s.issue ∧ (∀ f ∈ a.effects, ∃ g ∈ b.effects, strip g = strip f) ∧
-  (∀ w ∈ a.s.agentWaiters, w.episode ≠ 0 → (∀ x ∈ b.s.agentWaiters, ¬ HeldAsF b.effects x w) →
+  (∀ w ∈ a.s.agentWaiters, w.episode ≠ 0 → (∀ x ∈ b.s.agentWaiters, ¬ HeldAs b.effects x w) →
     StartEnded b.effects a.s.issue w) ∧
-  (WaitersOrdered a.s.agentWaiters → WaitersOrdered b.s.agentWaiters) ∧
-  (∀ L, IdChain L a → IdChain L b)
-
-/-- Effects numbered after `x`'s, which `y` holds after `x`'s with its allocator at the last number given, keep the
-numbering. -/
-theorem IdChain.extend {L : Core.EffectID} {x y : Stepping} {l : List Effect} (h : IdChain L x)
-    (he : y.effects = x.effects ++ l) (hl : idChain x.s.lastEffect l y.s.lastEffect = true) : IdChain L y := by
-  unfold IdChain at h ⊢
-  rw [he]
-  exact idChain_append _ _ _ _ _ h hl
-
-/-- Effects kept up to `strip` keep their ids, so their numbering. -/
-theorem idChain_strip {a b : List Effect} (h : a.map strip = b.map strip) (L L' : Core.EffectID) :
-    idChain L a L' = idChain L b L' := by
-  apply idChain_ids
-  have hc := congrArg (List.map Effect.id) h
-  simp only [List.map_map] at hc
-  exact hc
+  (WaitersOrdered a.s.agentWaiters → WaitersOrdered b.s.agentWaiters)
 
 theorem KeepsStarts.refl (a : Stepping) : KeepsStarts a a :=
-  ⟨rfl, fun f hf => ⟨f, hf, rfl⟩, fun w hw _ hmiss => (hmiss w hw (HeldAsF.refl _ w)).elim, id, fun _ h => h⟩
+  ⟨rfl, fun f hf => ⟨f, hf, rfl⟩, fun w hw _ hmiss => (hmiss w hw (HeldAs.refl _ w)).elim, id⟩
 
 theorem KeepsStarts.trans {a b c : Stepping} (h1 : KeepsStarts a b) (h2 : KeepsStarts b c) : KeepsStarts a c := by
-  refine ⟨h2.1.trans h1.1, fun f hf => ?_, fun w hw hep hmiss => ?_, fun ho => h2.2.2.2.1 (h1.2.2.2.1 ho),
-    fun L hL => h2.2.2.2.2 L (h1.2.2.2.2 L hL)⟩
+  refine ⟨h2.1.trans h1.1, fun f hf => ?_, fun w hw hep hmiss => ?_, fun ho => h2.2.2.2 (h1.2.2.2 ho)⟩
   · obtain ⟨g, hg, hs⟩ := h1.2.1 f hf
     obtain ⟨g', hg', hs'⟩ := h2.2.1 g hg
     exact ⟨g', hg', hs'.trans hs⟩
-  by_cases hb : ∃ x ∈ b.s.agentWaiters, HeldAsF b.effects x w
+  by_cases hb : ∃ x ∈ b.s.agentWaiters, HeldAs b.effects x w
   · obtain ⟨x, hx, hxw⟩ := hb
     have hk := hxw.keys
     have hc := h2.2.2.1 x hx (by rw [hk.2.2.2]; exact hep) fun y hy hyx => hmiss y hy (hyx.trans (hxw.mono h2.2.1))
@@ -317,52 +146,43 @@ theorem KeepsStarts.trans {a b c : Stepping} (h1 : KeepsStarts a b) (h2 : KeepsS
     exact hc.congr hk
   · exact (h1.2.2.1 w hw hep fun y hy hyw => hb ⟨y, hy, hyw⟩).mono h2.2.1
 
-/-- A stepping that keeps the issue, every held start and every effect of `x`, the queue's order and the numbering
-of the effects. -/
+/-- A stepping that keeps the issue, every held start and every effect of `x`, and the queue's order. -/
 theorem KeepsStarts.of_sub {x y : Stepping} (hi : y.s.issue = x.s.issue)
     (hw : ∀ w ∈ x.s.agentWaiters, w ∈ y.s.agentWaiters) (he : ∀ f ∈ x.effects, f ∈ y.effects)
-    (ho : WaitersOrdered x.s.agentWaiters → WaitersOrdered y.s.agentWaiters)
-    (hc : ∀ L, IdChain L x → IdChain L y) : KeepsStarts x y :=
-  ⟨hi, fun f hf => ⟨f, he f hf, rfl⟩, fun w hww _ hmiss => (hmiss w (hw w hww) (HeldAsF.refl _ w)).elim, ho, hc⟩
+    (ho : WaitersOrdered x.s.agentWaiters → WaitersOrdered y.s.agentWaiters) : KeepsStarts x y :=
+  ⟨hi, fun f hf => ⟨f, he f hf, rfl⟩, fun w hww _ hmiss => (hmiss w (hw w hww) (HeldAs.refl _ w)).elim, ho⟩
 
 theorem KeepsStarts.of_eq {x y : Stepping} (hi : y.s.issue = x.s.issue) (hw : y.s.agentWaiters = x.s.agentWaiters)
-    (he : ∃ l, y.effects = x.effects ++ l ∧ idChain x.s.lastEffect l y.s.lastEffect = true) : KeepsStarts x y := by
-  obtain ⟨l, hl, hc⟩ := he
+    (he : ∃ l, y.effects = x.effects ++ l) : KeepsStarts x y := by
+  obtain ⟨l, hl⟩ := he
   exact KeepsStarts.of_sub hi (fun w h => by rw [hw]; exact h) (fun f hf => by rw [hl]; exact List.mem_append_left _ hf)
-    (fun h => by rw [hw]; exact h) (fun _ h => h.extend hl hc)
+    (fun h => by rw [hw]; exact h)
 
 /-! ### The functions that keep `AgentWaiters` -/
 
 theorem KeepsStarts.emit {a x : Stepping} {f : Effect} (h : KeepsStarts a x) : KeepsStarts a (emit x f).2 :=
-  h.trans (KeepsStarts.of_eq (by rw [emit_eq]) (by rw [emit_eq])
-    ⟨[{ f with id := x.s.lastEffect + 1 }], by rw [emit_eq], by simp [emit_eq, idChain]⟩)
+  h.trans (KeepsStarts.of_eq (by rw [emit_eq]) (by rw [emit_eq]) ⟨_, by rw [emit_eq]⟩)
 
-/-- A record update that keeps the issue, the held starts, the effects and the allocator. -/
+/-- A record update that keeps the issue, the held starts and the effects. -/
 theorem KeepsStarts.mk {a x : Stepping} {S : State} {E : List Effect} {t : Core.Time} (h : KeepsStarts a x)
-    (he : E = x.effects) (hw : S.agentWaiters = x.s.agentWaiters) (hi : S.issue = x.s.issue)
-    (hl : S.lastEffect = x.s.lastEffect := by rfl) :
+    (he : E = x.effects) (hw : S.agentWaiters = x.s.agentWaiters) (hi : S.issue = x.s.issue) :
     KeepsStarts a { s := S, effects := E, «at» := t } :=
-  h.trans (KeepsStarts.of_eq hi hw ⟨[], by rw [he, List.append_nil], by simp [idChain, hl]⟩)
+  h.trans (KeepsStarts.of_eq hi hw ⟨[], by rw [he, List.append_nil]⟩)
 
 theorem KeepsStarts.spend {a x : Stepping} {r : Report} (h : KeepsStarts a x) : KeepsStarts a (spend x r) :=
   KeepsStarts.mk h rfl rfl rfl
 
 theorem KeepsStarts.owe {a x : Stepping} {k : EffectKind} {o : Owe} (h : KeepsStarts a x) :
     KeepsStarts a (owe x k o) :=
-  h.trans (KeepsStarts.of_eq (by rw [owe_eq]) (by rw [owe_eq])
-    ⟨owedEffects x.s k (x.s.lastEffect + 1) o, by rw [owe_eq], by rw [owe_eq]; simp [owedEffects, idChain]⟩)
+  h.trans (KeepsStarts.of_eq (by rw [owe_eq]) (by rw [owe_eq]) ⟨_, by rw [owe_eq]⟩)
 
 theorem KeepsStarts.mootOwed {a x : Stepping} {m : Owed → Bool} {by_ : Core.Withdrawal} (h : KeepsStarts a x) :
     KeepsStarts a (mootOwed x m by_) :=
-  h.trans (KeepsStarts.of_eq (by rw [mootOwed_eq]) (by rw [mootOwed_eq])
-    ⟨emitted (mootOf x.s.issue by_) x.s.lastEffect (x.s.owed.filter m), by rw [mootOwed_eq],
-      by rw [mootOwed_eq]; exact idChain_emitted _ _ _⟩)
+  h.trans (KeepsStarts.of_eq (by rw [mootOwed_eq]) (by rw [mootOwed_eq]) ⟨_, by rw [mootOwed_eq]⟩)
 
 theorem KeepsStarts.closeOwed {a x : Stepping} {m : Owed → Bool} {outcome : Core.Outcome} (h : KeepsStarts a x) :
     KeepsStarts a (closeOwed x m outcome) :=
-  h.trans (KeepsStarts.of_eq (by rw [closeOwed_eq]) (by rw [closeOwed_eq])
-    ⟨emitted (closeOf x.s.issue outcome) x.s.lastEffect (x.s.owed.filter m), by rw [closeOwed_eq],
-      by rw [closeOwed_eq]; exact idChain_emitted _ _ _⟩)
+  h.trans (KeepsStarts.of_eq (by rw [closeOwed_eq]) (by rw [closeOwed_eq]) ⟨_, by rw [closeOwed_eq]⟩)
 
 theorem KeepsStarts.tellEnded {a x : Stepping} {n : Notice} (h : KeepsStarts a x) : KeepsStarts a (tellEnded x n) := by
   unfold Workflow.tellEnded
@@ -388,43 +208,12 @@ theorem KeepsStarts.rememberHeldRetroAgent {a x : Stepping} {task : String} (h :
   rw [hra]
   exact KeepsStarts.mk h rfl rfl rfl
 
-/-- The reset of a task's count of runs again (design row 4) writes only that task's `reruns`. -/
-theorem KeepsStarts.resetReruns {a x : Stepping} {ti : Nat} (h : KeepsStarts a x) :
-    KeepsStarts a (resetReruns x ti) :=
-  KeepsStarts.mk h rfl rfl rfl
-
-/-- A defect is recorded once (`recordDefect`): an emit, and the defect joins the open defects. -/
-theorem KeepsStarts.recordDefect {a x : Stepping} {d : Defect} (h : KeepsStarts a x) :
-    KeepsStarts a (recordDefect x d) := by
-  unfold Workflow.recordDefect
-  split
-  · exact h
-  · exact KeepsStarts.mk (KeepsStarts.emit h) rfl rfl rfl
-
-/-- The mark that the start the wait on open children holds begins a new session writes only that wait. -/
-theorem KeepsStarts.setChildrenWaitFresh {a x : Stepping} {task : String} (h : KeepsStarts a x) :
-    KeepsStarts a (setChildrenWaitFresh x task) := by
-  unfold Workflow.setChildrenWaitFresh
-  split
-  · exact KeepsStarts.mk h rfl rfl rfl
-  · exact h
-
-/-- A rewrite of the effects that keeps each of them up to `strip`. -/
-theorem KeepsStarts.of_strip {a x : Stepping} {l : List Effect} (h : KeepsStarts a x)
-    (hm : x.effects.map strip = l.map strip) : KeepsStarts a { x with effects := l } :=
-  h.trans ⟨rfl, fun _ hf => mem_strip hm hf, fun w hw _ hmiss => (hmiss w hw (HeldAsF.refl _ w)).elim,
-    fun ho => ho, fun L hL => (idChain_strip hm L _).symm.trans hL⟩
-
 /-- The return's rewrite of an emitted owe's failed input keeps every effect up to `strip`. -/
 theorem KeepsStarts.oweFailedFrom {a x : Stepping} {«from» : Nat} {id : String} {why : FailedInput}
-    (h : KeepsStarts a x) : KeepsStarts a { x with effects := oweFailedFrom x.effects «from» id why } :=
-  KeepsStarts.of_strip h (oweFailedFrom_strip x.effects «from» id why).symm
-
-/-- The mark that the last start of a task begins a new session (`oweFreshFrom`, design row 4) keeps every effect up
-to `strip`. -/
-theorem KeepsStarts.oweFreshFrom {a x : Stepping} {«from» : Nat} {id : String} (h : KeepsStarts a x) :
-    KeepsStarts a { x with effects := (oweFreshFrom x.effects «from» id).1 } :=
-  KeepsStarts.of_strip h (oweFreshFrom_strip x.effects «from» id).symm
+    (h : KeepsStarts a x) : KeepsStarts a { x with effects := oweFailedFrom x.effects «from» id why } := by
+  have hm := (oweFailedFrom_strip x.effects «from» id why).symm
+  exact h.trans ⟨rfl, fun f hf => mem_strip hm hf, fun w hw _ hmiss => (hmiss w hw (HeldAs.refl _ w)).elim,
+    fun ho => ho⟩
 
 /-! ### The functions that write `AgentWaiters` -/
 
@@ -447,11 +236,11 @@ theorem mem_removeAt {l : List AgentWaiter} {w : AgentWaiter} (i : Nat) (hw : w 
 theorem KeepsStarts.endAt {a x : Stepping} {f : Effect} {i : Nat} (h : KeepsStarts a x)
     (hf : EndsStart f x.s.issue (x.s.agentWaiters.getD i default)) :
     KeepsStarts a (removeAgentWait (Workflow.emit x f).2 i) := by
-  refine h.trans ⟨rfl, fun g hg => ⟨g, ?_, rfl⟩, fun w hw hep hmiss => ?_, fun ho => ?_, fun _ hL => IdChain.emit hL⟩
+  refine h.trans ⟨rfl, fun g hg => ⟨g, ?_, rfl⟩, fun w hw hep hmiss => ?_, fun ho => ?_⟩
   · simp only [removeAgentWait, emit_eq]
     exact List.mem_append_left _ hg
   · rcases mem_removeAt i hw with hk | hk
-    · exact (hmiss w (by simpa only [removeAgentWait, emit_eq] using hk) (HeldAsF.refl _ w)).elim
+    · exact (hmiss w (by simpa only [removeAgentWait, emit_eq] using hk) (HeldAs.refl _ w)).elim
     · refine ⟨{ f with id := x.s.lastEffect + 1 }, ?_, ?_⟩
       · simp only [removeAgentWait, emit_eq]
         exact List.mem_append_right _ (List.mem_singleton_self _)
@@ -485,7 +274,7 @@ theorem startWithdrawals_ends {issue : String} {gen : Int64} {task : String} {by
 theorem KeepsStarts.mootAgentTask {a x : Stepping} {task : String} {by_ : Core.Withdrawal} (h : KeepsStarts a x) :
     KeepsStarts a (mootAgentTask x task by_) := by
   have hspec := mootAgentTask_spec x task by_
-  refine h.trans ⟨by rw [hspec], fun g hg => ⟨g, ?_, rfl⟩, fun w hw hep hmiss => ?_, fun ho => ?_, fun L hL => ?_⟩
+  refine h.trans ⟨by rw [hspec], fun g hg => ⟨g, ?_, rfl⟩, fun w hw hep hmiss => ?_, fun ho => ?_⟩
   · rw [hspec]
     exact List.mem_append_left _ hg
   · rw [hspec] at hmiss ⊢
@@ -493,11 +282,9 @@ theorem KeepsStarts.mootAgentTask {a x : Stepping} {task : String} {by_ : Core.W
     · obtain ⟨f, hf, hr⟩ := startWithdrawals_ends (issue := x.s.issue) (gen := x.s.generation) (by_ := by_)
         (last := x.s.lastEffect) hw ht hep
       exact ⟨f, List.mem_append_right _ hf, hr⟩
-    · exact (hmiss w (List.mem_filter.mpr ⟨hw, by simpa using ht⟩) (HeldAsF.refl _ w)).elim
+    · exact (hmiss w (List.mem_filter.mpr ⟨hw, by simpa using ht⟩) (HeldAs.refl _ w)).elim
   · rw [hspec]
     exact List.Pairwise.filter _ ho
-  · rw [hspec]
-    exact hL.extend rfl (idChain_withdrawals _ _)
 
 /-- `waitAgent` withdraws the task's own held starts, which `mootAgentTask` ends, and adds one, keeping the rest. -/
 theorem KeepsStarts.waitAgent {a x : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time}
@@ -508,7 +295,7 @@ theorem KeepsStarts.waitAgent {a x : Stepping} {t : Task} {step : LineStep} {sta
   have hw : mid.s.agentWaiters = x.s.agentWaiters.filter (·.task != t.id) := by rw [hspec]
   unfold Workflow.waitAgent
   simp only [Id.run_bind, Id.run_pure, hmid, emit_eq]
-  refine KeepsStarts.of_sub rfl (fun y hy => ?_) (fun f hf => ?_) (fun ho => put_waitersOrdered ho _) (fun L hL => ?_)
+  refine KeepsStarts.of_sub rfl (fun y hy => ?_) (fun f hf => ?_) (fun ho => put_waitersOrdered ho _)
   · dsimp only
     refine mem_put_of_mem hy fun hcmp => ?_
     have hyt := waiterOrder_task hcmp
@@ -517,7 +304,6 @@ theorem KeepsStarts.waitAgent {a x : Stepping} {t : Task} {step : LineStep} {sta
   · dsimp only
     simp only [List.mem_append]
     exact Or.inl (Or.inl hf)
-  · exact hL.extend (List.append_assoc _ _ _) (by simp [idChain])
 
 /-- A loop that may leave early, read at its place in the list: it leaves early with a value `Q` holds of, or runs
 to its end with one `P` holds of at the list's length. -/
@@ -593,67 +379,6 @@ theorem setAgentWaitFailure_effects (st : Stepping) (episode : Core.EffectID) (f
     (setAgentWaitFailure st episode failed).effects = st.effects := by
   rcases setAgentWaitFailure_spec st episode failed with h | ⟨_, _, _, _, h⟩ <;> rw [h]
 
-/-- `setAgentWaitFresh` writes, in place, the first held start of the episode it names. -/
-theorem setAgentWaitFresh_spec (st : Stepping) (episode : Core.EffectID) :
-    setAgentWaitFresh st episode = st ∨
-      ∃ j w, st.s.agentWaiters[j]? = some w ∧ w.episode = episode ∧
-        setAgentWaitFresh st episode =
-          { st with s.agentWaiters := st.s.agentWaiters.set j { w with start.fresh := true } } := by
-  unfold setAgentWaitFresh
-  simp only [Id.run_bind]
-  generalize hr : (forIn st.s.agentWaiters ((none : Option Stepping), 0) _ : Id (Option Stepping × Nat)) = r
-  have key : (∀ q, r.1 = some q → ∃ j w, st.s.agentWaiters[j]? = some w ∧ w.episode = episode ∧
-      q = { st with s.agentWaiters := st.s.agentWaiters.set j { w with start.fresh := true } }) ∨
-      (r.1 = none ∧ r.2 = st.s.agentWaiters.length) := by
-    rw [← hr]
-    refine forIn_pos_early st.s.agentWaiters ((none : Option Stepping), 0) _
-      (fun (n : Nat) (b : Option Stepping × Nat) => b.1 = none ∧ b.2 = n)
-      (fun (b : Option Stepping × Nat) => ∀ q, b.1 = some q → ∃ j w, st.s.agentWaiters[j]? = some w ∧
-        w.episode = episode ∧
-        q = { st with s.agentWaiters := st.s.agentWaiters.set j { w with start.fresh := true } })
-      ⟨rfl, rfl⟩ ?_
-    intro n hn b ⟨hb1, hb2⟩
-    have hg : st.s.agentWaiters.getD n default = st.s.agentWaiters[n] := by
-      rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hn, Option.getD_some]
-    by_cases he : ((st.s.agentWaiters.getD n default).episode == episode) = true
-    · refine Or.inr ⟨_, ite_eq_left he, fun q hq => ?_⟩
-      obtain rfl := Option.some.inj hq
-      refine ⟨n, st.s.agentWaiters.getD n default, by rw [hg, List.getElem?_eq_getElem hn],
-        beq_iff_eq.mp he, ?_⟩
-      rw [hb2]
-    · exact Or.inl ⟨_, ite_eq_right he, rfl, by rw [hb2]⟩
-  rcases key with hq | hp
-  · split
-    · rename_i q hq'
-      obtain ⟨j, w, h1, h2, h3⟩ := hq q hq'
-      exact Or.inr ⟨j, w, h1, h2, h3⟩
-    · exact Or.inl rfl
-  · split
-    · rename_i q hq'
-      have hc : (none : Option Stepping) = some q := hp.1.symm.trans hq'
-      cases hc
-    · exact Or.inl rfl
-
-/-- A held start written in place that changes only its start's failed input and fresh mark, where an `await_agent`
-among the effects holds its episode: every other held start stays, and the written one is held as it was up to a
-return's marks. -/
-theorem KeepsStarts.setAt {x : Stepping} {j : Nat} {w v : AgentWaiter} (hj : x.s.agentWaiters[j]? = some w)
-    (hv : v = { w with start.failed := v.start.failed, start.fresh := v.start.fresh })
-    (hg : ∃ g ∈ x.effects, g.kind = EffectAwaitAgent ∧ g.id = w.episode) :
-    KeepsStarts x { x with s.agentWaiters := x.s.agentWaiters.set j v } := by
-  refine ⟨rfl, fun f hf => ⟨f, hf, rfl⟩, fun y hy _ hmiss => ?_, fun ho => ho.set_keys hj ?_, fun _ hL => hL⟩
-  · obtain ⟨k, hk⟩ := List.mem_iff_getElem?.mp hy
-    by_cases hkj : k = j
-    · subst hkj
-      have hyw : w = y := Option.some.inj (hj.symm.trans hk)
-      subst hyw
-      obtain ⟨hlt, -⟩ := List.getElem?_eq_some_iff.mp hj
-      exact (hmiss v (List.mem_iff_getElem?.mpr ⟨k, List.getElem?_set_self hlt⟩) (Or.inr ⟨hv, hg⟩)).elim
-    · exact (hmiss y (List.mem_iff_getElem?.mpr ⟨k, by rw [List.getElem?_set_ne (Ne.symm hkj), hk]⟩)
-        (HeldAsF.refl _ y)).elim
-  · rw [hv]
-    exact ⟨rfl, rfl, rfl⟩
-
 /-- `setAgentWaitFailure` writes the failed input of the held start of `episode`, which an `await_agent` among the
 effects holds, keeping every other held start. -/
 theorem KeepsStarts.setAgentWaitFailure {a x : Stepping} {episode : Core.EffectID} {failed : FailedInput}
@@ -664,21 +389,19 @@ theorem KeepsStarts.setAgentWaitFailure {a x : Stepping} {episode : Core.EffectI
   · rw [he]
     exact KeepsStarts.refl x
   · rw [he]
-    obtain ⟨g, hgm, hgk, hgi⟩ := hg
-    exact KeepsStarts.setAt hj rfl ⟨g, hgm, hgk, hgi.trans hwe.symm⟩
-
-/-- `setAgentWaitFresh` marks fresh the start of the held start of `episode`, which an `await_agent` among the
-effects holds, keeping every other held start. -/
-theorem KeepsStarts.setAgentWaitFresh {a x : Stepping} {episode : Core.EffectID} (h : KeepsStarts a x)
-    (hg : ∃ g ∈ x.effects, g.kind = EffectAwaitAgent ∧ g.id = episode) :
-    KeepsStarts a (setAgentWaitFresh x episode) := by
-  refine h.trans ?_
-  rcases setAgentWaitFresh_spec x episode with he | ⟨j, w, hj, hwe, he⟩
-  · rw [he]
-    exact KeepsStarts.refl x
-  · rw [he]
-    obtain ⟨g, hgm, hgk, hgi⟩ := hg
-    exact KeepsStarts.setAt hj rfl ⟨g, hgm, hgk, hgi.trans hwe.symm⟩
+    refine ⟨rfl, fun f hf => ⟨f, hf, rfl⟩, fun y hy _ hmiss => ?_, fun ho => ho.set_keys hj ⟨rfl, rfl, rfl⟩⟩
+    obtain ⟨k, hk⟩ := List.mem_iff_getElem?.mp hy
+    by_cases hkj : k = j
+    · subst hkj
+      have hyw : w = y := Option.some.inj (hj.symm.trans hk)
+      subst hyw
+      obtain ⟨hlt, -⟩ := List.getElem?_eq_some_iff.mp hj
+      obtain ⟨g, hgm, hgk, hgi⟩ := hg
+      exact (hmiss { w with start.failed := failed }
+        (List.mem_iff_getElem?.mpr ⟨k, List.getElem?_set_self hlt⟩)
+        (Or.inr ⟨rfl, g, hgm, hgk, hgi.trans hwe.symm⟩)).elim
+    · exact (hmiss y (List.mem_iff_getElem?.mpr ⟨k, by rw [List.getElem?_set_ne (Ne.symm hkj), hk]⟩)
+        (HeldAs.refl _ y)).elim
 
 /-- The return's search for the start it owed writes only that start's failed input, the start of an `await_agent`
 among the effects it searches. -/
@@ -698,31 +421,6 @@ theorem KeepsStarts.markAgentWait {a q : Stepping} {from_ : Nat} {id : String} {
       · exact (setAgentWaitFailure_effects r e.id why).trans hre
     · exact ⟨hr, hre⟩
   · exact ⟨hr, hre⟩
-
-/-- Where `oweFreshFrom` names the episode of an agent wait, the start it marks fresh is an `await_agent` of that id,
-among the effects it returns. -/
-theorem oweFreshFrom_waited {effs : List Effect} {«from» : Nat} {id : String} {ep : Core.EffectID}
-    (h : (oweFreshFrom effs «from» id).2.1 = some ep) :
-    ∃ g ∈ (oweFreshFrom effs «from» id).1, g.kind = EffectAwaitAgent ∧ g.id = ep := by
-  revert h
-  unfold oweFreshFrom
-  simp only [Id.run_bind]
-  split
-  · intro h
-    cases h
-  · rename_i at_ _
-    intro h
-    dsimp only [id_pure, id_run] at h ⊢
-    split at h
-    · rename_i hk
-      cases h
-      have hlt : at_ < effs.length := by
-        rcases Nat.lt_or_ge at_ effs.length with hlt | hge
-        · exact hlt
-        · rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none hge, Option.getD_none] at hk
-          exact absurd hk (by decide)
-      exact ⟨_, List.mem_iff_getElem?.mpr ⟨at_, List.getElem?_set_self hlt⟩, beq_iff_eq.mp hk, rfl⟩
-    · cases h
 
 /-! ### Through the copy's `do` blocks: the steps `adds_step` takes for `AddsOwes` (`C5Settle.lean`) -/
 
@@ -883,11 +581,9 @@ theorem optKeeps_none {a : Stepping} : OptKeeps a none := by
 set_option hygiene false in
 open Lean Elab Tactic Meta in
 /-- One step of `KeepsStarts`, `KeepsP`, `KeepsStep`, `KeepsStepM`, `OptKeeps` or `OptKeepsStep` by the head of the
-term the goal names: `adds_step`'s dispatch, with the lemma `KeepsStarts.f` for each function `f` of the copy, the
-writes a body names directly: a held start removed after the emit of its end (`KeepsStarts.endAt`), and the return's
-rewrites of an emitted owe (`KeepsStarts.oweFailedFrom`, `KeepsStarts.oweFreshFrom`), and the mark fresh of the held
-start of the episode `oweFreshFrom` found (`KeepsStarts.setAgentWaitFresh`, from `oweFreshFrom_waited` and the
-hypothesis the split of its `some` left). -/
+term the goal names: `adds_step`'s dispatch, with the lemma `KeepsStarts.f` for each function `f` of the copy, and
+the two writes of `AgentWaiters` a body names directly: a held start removed after the emit of its end
+(`KeepsStarts.endAt`), and the return's rewrite of an emitted owe (`KeepsStarts.oweFailedFrom`). -/
 elab "keeps_step" : tactic => withMainContext do
   let tgt := (← instantiateMVars (← getMainTarget)).consumeMData
   if tgt.isForall then
@@ -973,18 +669,11 @@ elab "keeps_step" : tactic => withMainContext do
           let lemma := mkIdent (Name.str `Workflow.KeepsStarts c'.componentsRev.head!.toString)
           `(tactic| (show KeepsP _ _; apply $lemma))
         | none => throwError "keeps_step: no step for {x}"
-      else if c == ``Workflow.Stepping.mk then do
-        let eff := (x.getArg! 1).consumeMData
-        let fresh := match eff with
-          | .proj ``Prod 0 z => z
-          | _ => if eff.isAppOfArity ``Prod.fst 3 then eff.appArg! else eff
-        if eff.isAppOf ``Workflow.oweFailedFrom then `(tactic| apply KeepsStarts.oweFailedFrom)
-        else if fresh.isAppOf ``Workflow.oweFreshFrom then `(tactic| apply KeepsStarts.oweFreshFrom)
-        else if eff.isAppOf ``List.nil then
+      else if c == ``Workflow.Stepping.mk then
+        if (x.getArg! 1).isAppOf ``Workflow.oweFailedFrom then `(tactic| apply KeepsStarts.oweFailedFrom)
+        else if (x.getArg! 1).isAppOf ``List.nil then
           `(tactic| first | exact KeepsStarts.mk (KeepsStarts.refl _) rfl rfl rfl | refine KeepsStarts.mk ?_ rfl rfl rfl)
         else `(tactic| refine KeepsStarts.mk ?_ rfl rfl rfl)
-      else if c == ``Workflow.setAgentWaitFresh then
-        `(tactic| refine KeepsStarts.setAgentWaitFresh ?_ (oweFreshFrom_waited (by assumption)))
       else if c == ``Workflow.removeAgentWait then
         `(tactic| refine KeepsStarts.endAt ?_
           (by first | exact Or.inr ⟨rfl, rfl, rfl, rfl, rfl⟩ | exact Or.inl ⟨rfl, rfl, rfl, rfl⟩))
@@ -1144,65 +833,21 @@ theorem KeepsStarts.rejectedAttestation {a x : Stepping} {t : Task} {row : Row} 
   ok_unfold [Workflow.rejectedAttestation]
   repeat' keeps_step
 
-/-- One failed input's return: its entry, the rewrite of its owe's failed input, the search for its start, then its
-round's tells. -/
-theorem KeepsStarts.returnInputStep {a p : Stepping} {t : Task} {row : Row} {carried : Handoff} {round : Bool}
-    {id : String} (h : KeepsStarts a p) : KeepsStarts a (returnInputStep p t row carried round id) := by
+/-- One failed input's return: its entry, the rewrite of its owe's failed input, then the search for its start. -/
+theorem KeepsStarts.returnInputStep {a p : Stepping} {t : Task} {row : Row} {carried : Handoff}
+    {id : String} (h : KeepsStarts a p) : KeepsStarts a (returnInputStep p t row carried id) := by
   unfold Workflow.returnInputStep
   dsimp only
   split
   · exact h
-  · refine forIn_inv (KeepsStarts a) ?_ fun _ _ q hq => KeepsStarts.emit hq
-    exact KeepsStarts.markAgentWait (KeepsStarts.oweFailedFrom (KeepsStarts.enter (KeepsStarts.mk h rfl rfl rfl)))
-
-/-- One input's return by `returnInput` (`Rows.returnInput_eq`): its entry, the rewrite of its owe's failed input, the
-search that writes the failed input only into the start an `await_agent` of that entry holds, then its round's
-tells. -/
-theorem KeepsStarts.returnInput {a x : Stepping} {id : String} {place : Int64} {why : FailedInput} {counts : Bool}
-    {c : Handoff} {reason : String} (h : KeepsStarts a x) :
-    KeepsStarts a (returnInput x id place why counts c reason) := by
-  have key : ∀ (u : Task) (tells : List Effect), KeepsStarts a (Rows.inputTail x id u tells why c reason) := by
-    intro u tells
-    have he : Rows.inputTail x id u tells why c reason =
-        Id.run (forIn tells (Workflow.markAgentWait
-          { (Workflow.enter ({ x with s.tasks := putTask x.s.tasks (taskIndex x.s.tasks id).1 u }) u true c reason
-              default) with
-            effects := Workflow.oweFailedFrom (Workflow.enter
-              ({ x with s.tasks := putTask x.s.tasks (taskIndex x.s.tasks id).1 u }) u true c reason default).effects
-              x.effects.length id why }
-          x.effects.length id why) fun e q => pure (ForInStep.yield (Workflow.emit q e).2)) := by
-      unfold Rows.inputTail
-      simp only [Id.run_bind, Workflow.markAgentWait, Workflow.markStep]
-      rfl
-    rw [he]
-    exact forIn_inv (KeepsStarts a)
-      (KeepsStarts.markAgentWait (KeepsStarts.oweFailedFrom (KeepsStarts.enter (KeepsStarts.mk h rfl rfl rfl))))
-      fun _ _ q hq => KeepsStarts.emit hq
-  rw [Rows.returnInput_eq]
-  exact key _ _
-
-theorem KeepsStarts.returnInputs {a x : Stepping} {ids : List String} {base : FailedInput} {round : Bool}
-    {c : Handoff} {reason : String} (h : KeepsStarts a x) :
-    KeepsStarts a (returnInputs x ids base round c reason) := by
-  unfold Workflow.returnInputs
-  refine forIn_inv (KeepsStarts a) h fun _ _ q hq => ?_
-  dsimp only [Id.run, pure, bind]
-  split
-  · exact hq
-  · exact KeepsStarts.returnInput hq
-
-/-- Each open run of a task ends failed (`endOpenRuns`): its `end_step`s, and the open runs lose the task's. -/
-theorem KeepsStarts.endOpenRuns {a x : Stepping} {id : String} {place target : Int64} (h : KeepsStarts a x) :
-    KeepsStarts a (endOpenRuns x id place target) := by
-  ok_unfold [Workflow.endOpenRuns]
-  repeat' keeps_step
+  · exact KeepsStarts.markAgentWait (KeepsStarts.oweFailedFrom (KeepsStarts.enter (KeepsStarts.mk h rfl rfl rfl)))
 
 /-- The return of attested work, through its trace (`returnAttested_input_trace`, `ProofsReturn.lean`): each failed
 input's return is `returnInputStep`, whose search writes the failed input only into the start an `await_agent` of its
 own entry holds. -/
-theorem KeepsStarts.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} {round : Bool} (h : KeepsStarts a x) :
-    KeepsP a (returnAttested x ti c round) := by
-  show KeepsStarts a (Workflow.returnAttested x ti c round).2
+theorem KeepsStarts.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h : KeepsStarts a x) :
+    KeepsP a (returnAttested x ti c) := by
+  show KeepsStarts a (Workflow.returnAttested x ti c).2
   by_cases hg : (!x.s.attests || implements (x.s.tasks.getD ti default) ||
       (attestedInputs x.s (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).length == 0) = true
   · unfold Workflow.returnAttested
@@ -1221,14 +866,14 @@ theorem KeepsStarts.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} {ro
     intro hn
     rw [hn] at hf
     exact hf rfl
-  rw [returnAttested_input_trace x ti c round ha himp hins hf', returnInputTrace_loop]
+  rw [returnAttested_input_trace x ti c ha himp hins hf', returnInputTrace_loop]
   refine forIn_inv (KeepsStarts a) ?_ fun _ _ p hp => KeepsStarts.returnInputStep hp
   unfold failedTells
   exact forIn_inv (KeepsStarts a) (KeepsStarts.waitAttestation h) fun _ _ p hp => KeepsStarts.tellInputHead hp
 
 theorem KeepsStarts.returnWork {a x : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
-    {round : Bool} {n : Notice} {w : StepRecord} (h : KeepsStarts a x) :
-    KeepsStarts a (returnWork x ti rt c reason round n w) := by
+    {n : Notice} {w : StepRecord} (h : KeepsStarts a x) :
+    KeepsStarts a (returnWork x ti rt c reason n w) := by
   ok_unfold [Workflow.returnWork]
   repeat' keeps_step
 
@@ -1240,43 +885,33 @@ theorem KeepsStarts.settleRound {a x : Stepping} {ti : Nat} {row : Row} {before 
 
 /-! ## The events -/
 
-/-- The held starts of `s` that `out` no longer holds as they were, up to a return's marks (`HeldAsF`), are ended
-among its effects, `out` holds its held starts in the queue's order where `s` holds them so, and its effects are
-numbered from `s`'s last id on, with its allocator at the last number given. -/
+/-- The held starts of `s` that `out` no longer holds as they were are ended among its effects, and `out` holds its
+held starts in the queue's order where `s` holds them so. -/
 def KeptBy (s : State) (out : State × List Effect) : Prop :=
-  (∀ w ∈ s.agentWaiters, w.episode ≠ 0 → (∀ x ∈ out.1.agentWaiters, ¬ HeldAsF out.2 x w) →
+  (∀ w ∈ s.agentWaiters, w.episode ≠ 0 → (∀ x ∈ out.1.agentWaiters, ¬ HeldAs out.2 x w) →
     ∃ f ∈ out.2, EndsStart f s.issue w) ∧
-  (WaitersOrdered s.agentWaiters → WaitersOrdered out.1.agentWaiters) ∧
-  idChain s.lastEffect out.2 out.1.lastEffect = true
+  (WaitersOrdered s.agentWaiters → WaitersOrdered out.1.agentWaiters)
 
-theorem keptBy_same {s S : State} (hw : S.agentWaiters = s.agentWaiters) (hl : S.lastEffect = s.lastEffect := by rfl) :
-    KeptBy s (S, []) :=
-  ⟨fun w hw' _ hmiss => (hmiss w (by rw [hw]; exact hw') (HeldAsF.refl _ w)).elim, fun ho => by rw [hw]; exact ho,
-    by simp [idChain, hl]⟩
+theorem keptBy_same {s S : State} (hw : S.agentWaiters = s.agentWaiters) : KeptBy s (S, []) :=
+  ⟨fun w hw' _ hmiss => (hmiss w (by rw [hw]; exact hw') (HeldAs.refl _ w)).elim, fun ho => by rw [hw]; exact ho⟩
 
 theorem keptBy_of {s : State} {a X : Stepping} (h : KeepsStarts a X) (hw : a.s.agentWaiters = s.agentWaiters)
-    (hi : a.s.issue = s.issue := by rfl) (hl : a.s.lastEffect = s.lastEffect := by rfl)
-    (he : a.effects = [] := by rfl) : KeptBy s (X.s, X.effects) := by
-  refine ⟨fun w hw' hep hmiss => ?_, fun ho => h.2.2.2.1 (by rw [hw]; exact ho), h.2.2.2.2 s.lastEffect ?_⟩
-  · have hc := h.2.2.1 w (by rw [hw]; exact hw') hep hmiss
-    rw [hi] at hc
-    exact hc
-  · unfold IdChain
-    rw [he, hl]
-    simp [idChain]
+    (hi : a.s.issue = s.issue := by rfl) : KeptBy s (X.s, X.effects) := by
+  refine ⟨fun w hw' hep hmiss => ?_, fun ho => h.2.2.2 (by rw [hw]; exact ho)⟩
+  have hc := h.2.2.1 w (by rw [hw]; exact hw') hep hmiss
+  rw [hi] at hc
+  exact hc
 
 theorem keptBy_refuse {s : State} {a X : Stepping} {status : Int64} {code w : String} (h : KeepsStarts a X)
-    (hw : a.s.agentWaiters = s.agentWaiters) (hi : a.s.issue = s.issue := by rfl)
-    (hl : a.s.lastEffect = s.lastEffect := by rfl) (he : a.effects = [] := by rfl) :
+    (hw : a.s.agentWaiters = s.agentWaiters) (hi : a.s.issue = s.issue := by rfl) :
     KeptBy s (refuse X status code w) :=
   keptBy_of (KeepsStarts.emit (f := { (default : Effect) with kind := EffectRefuse, refuse := { status, code, words := w } })
-    h) hw hi hl he
+    h) hw hi
 
 theorem keptBy_refuseSpent {s : State} {a X : Stepping} {r : Report} {code w : String} (h : KeepsStarts a X)
-    (hw : a.s.agentWaiters = s.agentWaiters) (hi : a.s.issue = s.issue := by rfl)
-    (hl : a.s.lastEffect = s.lastEffect := by rfl) (he : a.effects = [] := by rfl) :
+    (hw : a.s.agentWaiters = s.agentWaiters) (hi : a.s.issue = s.issue := by rfl) :
     KeptBy s (refuseSpent X r code w) :=
-  keptBy_refuse (KeepsStarts.spend h) hw hi hl he
+  keptBy_refuse (KeepsStarts.spend h) hw hi
 
 theorem pre_keepsStarts {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : C5Reach.Pre s t r st) :
     KeepsStarts { s, effects := [], «at» := t } st := by
@@ -1298,7 +933,7 @@ theorem reachAt_keepsStarts {s : State} {t : Core.Time} {r : Report} {st : Stepp
   induction h with
   | pre hp => exact pre_keepsStarts hp
   | moveOn c n w hp => exact KeepsStarts.moveOn (pre_keepsStarts hp)
-  | returnWork c reason round n w hp => exact KeepsStarts.returnWork (pre_keepsStarts hp)
+  | returnWork c reason n w hp => exact KeepsStarts.returnWork (pre_keepsStarts hp)
   | settleRound row before at' c n w hp => exact KeepsStarts.settleRound (pre_keepsStarts hp)
   | plain f _ _ ih => exact KeepsStarts.emit ih
   | ite _ _ iha ihb => exact keeps_ite iha ihb
@@ -1399,32 +1034,6 @@ theorem keptBy_awaitAgent (s : State) (t : Core.Time) (start : Owe) : KeptBy s (
     | (refine keptBy_of (a := { s, effects := [], «at» := t }) ?_ rfl
        repeat' keeps_step)
 
-/-- A `head_failed` at the head of the task's last return (`repeatHeadFailed`) writes only the task's last return
-and tells the claims of the work under way. -/
-theorem keptBy_repeatHeadFailed (s : State) (t : Core.Time) (ti : Nat) (T : Task) (hf : HeadFailed) :
-    KeptBy s (repeatHeadFailed s t ti T hf) := by
-  unfold repeatHeadFailed
-  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, ite_app, ite_app2, Id.run_pure,
-    Id.run_bind]
-  split
-  · exact keptBy_same rfl
-  · refine keptBy_of (a := { s := { s with tasks := putTask s.tasks ti ?T }, effects := [], «at» := t }) ?_ rfl
-    case T => exact { T with lastReturn := { T.lastReturn with
-      failing := T.lastReturn.failing ++ hf.failing.filter (fun c => !T.lastReturn.failing.contains c) } }
-    repeat' keeps_step
-
-set_option maxHeartbeats 1000000 in
-theorem keptBy_headFailed (s : State) (t : Core.Time) (hf : HeadFailed) : KeptBy s (headFailed s t hf) := by
-  unfold headFailed
-  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, ite_app, ite_app2, Id.run_pure,
-    Id.run_bind]
-  repeat' split
-  all_goals first
-    | exact keptBy_repeatHeadFailed _ _ _ _ _
-    | exact keptBy_same rfl
-    | (refine keptBy_of (a := { s, effects := [], «at» := t }) ?_ rfl
-       repeat' keeps_step)
-
 /-- Every step of the copy keeps its input's held starts, or ends them. -/
 theorem step_keptBy (s : State) (e : Event) : KeptBy s (step s e) := by
   unfold step
@@ -1458,50 +1067,25 @@ theorem step_keptBy (s : State) (e : Event) : KeptBy s (step s e) := by
   by_cases h6 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
   · simp only [h1, h2, h3, h4, h5, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
     exact keptBy_agentAvailable _ _ _ _
-  by_cases h10 : (e.kind == EventHeadFailed) = true
-  · simp only [h1, h2, h3, h4, h5, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
-    exact keptBy_headFailed _ _ _
-  · simp only [h1, h2, h3, h4, h5, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
+  · simp only [h1, h2, h3, h4, h5, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
     exact keptBy_same rfl
 
-/-- Under the id contract no `await_agent` of the step holds the episode of a held start of its input: the step's
-effects are numbered from the input's `LastEffect` + 1 on (`KeptBy`), without wrapping, and every held start's episode
-is at or below `LastEffect`. So a held start the output holds as it was up to a return's marks (`HeldAsF`) is the
-held start itself. -/
-theorem held_of_heldF {s : State} {out : State × List Effect} {t : Core.Time} {x w : AgentWaiter}
-    (hk : KeptBy s out) (hids : Rows.IdsBelow { s, effects := [], «at» := t })
-    (hroom : s.lastEffect.toInt + out.2.length < 2 ^ 63) (hw : w ∈ s.agentWaiters) (h : HeldAsF out.2 x w) :
-    HeldAs out.2 x w := by
-  have hxe : x = w := h.eq fun g hg _ hgi => by
-    have hlt := idChain_above s.lastEffect _ _ hk.2.2 hroom g hg
-    have hle : w.episode.toInt ≤ s.lastEffect.toInt := Int64.le_iff_toInt_le.mp (hids w hw)
-    rw [hgi] at hlt
-    omega
-  rw [hxe]
-  exact HeldAs.refl _ w
-
-/-- C5 for a held start: under the runner's id contract, the copy leaves no core-owned held start without its
-`Close` or its `Moot`. -/
-theorem held_starts_kept : HeldStartsKept step := fun s e hids hroom w hw hep hmiss =>
-  (step_keptBy s e).1 w hw hep fun x hx hxw => hmiss x hx (held_of_heldF (step_keptBy s e) hids hroom hw hxw)
+/-- C5 for a held start: the copy leaves no core-owned held start without its `Close` or its `Moot`. -/
+theorem held_starts_kept : HeldStartsKept step := fun s e => (step_keptBy s e).1
 
 /-- The queue's order (`doc.go:108-109`): every step of the copy leaves held starts it is given in order by (Since,
 Task, Episode) in that order. -/
-theorem waiters_keep_order : WaitersKeepOrder step := fun s e => (step_keptBy s e).2.1
+theorem waiters_keep_order : WaitersKeepOrder step := fun s e => (step_keptBy s e).2
 
-/-- A step that, at one input that keeps the id contract, leaves the copy's state with `AgentWaiters` emptied and
-emits the copy's effects, none of which ends a held start of the input, breaks the rule: the shape of the acceptance
-worker's planted W-D4 steps. -/
+/-- A step that, at one input, leaves the copy's state with `AgentWaiters` emptied and emits the copy's effects, none
+of which ends a held start of the input, breaks the rule: the shape of the acceptance worker's planted W-D4 steps. -/
 theorem not_heldStartsKept_of_empties {stepFn : State → Event → State × List Effect} {s : State} {e : Event}
     (hb : stepFn s e = ({ (step s e).1 with agentWaiters := [] }, (step s e).2))
-    (hlost : ∃ w ∈ s.agentWaiters, w.episode ≠ 0 ∧ ∀ g ∈ (step s e).2, ¬ EndsStart g s.issue w)
-    (hids : Rows.IdsBelow { s, effects := [], «at» := e.«at» })
-    (hroom : s.lastEffect.toInt + (step s e).2.length < 2 ^ 63) :
+    (hlost : ∃ w ∈ s.agentWaiters, w.episode ≠ 0 ∧ ∀ g ∈ (step s e).2, ¬ EndsStart g s.issue w) :
     ¬ HeldStartsKept stepFn := by
   intro h
   obtain ⟨w, hw, hep, hno⟩ := hlost
-  obtain ⟨f, hf, hr⟩ := h s e hids (by rw [hb]; exact hroom) w hw hep
-    (by rw [hb]; intro x hx; exact absurd hx List.not_mem_nil)
+  obtain ⟨f, hf, hr⟩ := h s e w hw hep (by rw [hb]; intro x hx; exact absurd hx List.not_mem_nil)
   rw [hb] at hf
   exact hno f hf hr
 
@@ -1528,86 +1112,7 @@ def heldC : Event := NewAwaitAgent 250 { implStart with task := "c" }
 /-- `legacyC` after `heldC`: `c`'s start held at the legacy wait's Since, before `a`'s. -/
 def queued : State := (step legacyC heldC).1
 
-/-- An implementation step whose agent is `x`. -/
-def rerunStep : LineStep :=
-  { (default : LineStep) with
-    phase := Implementing, role := Implementer, claim := "i", implements := true, agent := "x" }
-
-/-- Task `a` implements at its own first step, at its pull request's head `h1`. -/
-def rerunA : Task :=
-  { (default : Task) with id := "a", line := [rerunStep], «at» := 1, state := TaskRunning, pullHead := "h1" }
-
-/-- Task `c`, running the same step. -/
-def rerunC : Task := { (default : Task) with id := "c", line := [rerunStep], «at» := 1, state := TaskRunning }
-
-/-- Task `c`'s held start of episode `ep`, for agent `x`, of generation 3, since 0. -/
-def waiterC (ep : Core.EffectID) : AgentWaiter :=
-  { (default : AgentWaiter) with
-    generation := 3, task := "c", place := 1, role := Implementer, claim := "i", agent := "x", episode := ep,
-    since := 0 }
-
-/-- `a` and `c` at their first step, `c`'s start held at episode `ep`, `LastEffect` at `last`, and `rerunFreshAfter`
-at 1, so `a`'s first run again starts a fresh agent. -/
-def heldRerun (ep last : Core.EffectID) : State :=
-  { (default : State) with
-    issue := "L-7", tree := "L-1", generation := 3, owner := "L-1/architect", rerunFreshAfter := 1, lastEffect := last,
-    tasks := [rerunA, rerunC], agentWaiters := [waiterC ep] }
-
-/-- `c`'s start held at episode 1, above `LastEffect` 0. -/
-def heldAbove : State := heldRerun 1 0
-
-/-- `c`'s start held at the smallest Int64, at or below `LastEffect`, the largest. -/
-def heldWrap : State := heldRerun Int64.minValue Int64.maxValue
-
-/-- A CI check failed at `a`'s current head. -/
-def failsA : Event := NewHeadFailed 300 { task := "a", head := "h1", kind := HeadFailedCI }
-
 end C5Witness
-
-open C5Witness in
-/-- `IdsBelow` is needed. In `heldAbove`, `c`'s held start has episode 1, above `LastEffect` 0, while the ids the step
-mints do not wrap. At `failsA` the copy returns `a` to its own step, the run again reaches `rerunFreshAfter`, and `a`
-waits for agent `x`, which `c`'s start holds: the step mints the `await_agent` 1 (`LastEffect` + 1) for `a`, and the
-mark fresh lands on the first held start of episode 1, `c`'s, while `a`'s new start stays not fresh. The rule without
-`IdsBelow` fails there: `c`'s start is no longer held as it was, and nothing ends it. -/
-theorem held_starts_need_ids_below :
-    ¬ Rows.IdsBelow { s := heldAbove, effects := [], «at» := failsA.«at» } ∧
-    heldAbove.lastEffect.toInt + (step heldAbove failsA).2.length < 2 ^ 63 ∧
-    (step heldAbove failsA).1.agentWaiters.map (fun w => (w.task, w.episode, w.start.fresh)) =
-      [("c", 1, true), ("a", 1, false)] ∧
-    ¬ ∀ (s : State) (e : Event), s.lastEffect.toInt + (step s e).2.length < 2 ^ 63 →
-      ∀ w ∈ s.agentWaiters, w.episode ≠ 0 → (∀ x ∈ (step s e).1.agentWaiters, ¬ HeldAs (step s e).2 x w) →
-        ∃ f ∈ (step s e).2, EndsStart f s.issue w := by
-  have hc : (∀ x ∈ (step heldAbove failsA).1.agentWaiters, ¬ HeldAs (step heldAbove failsA).2 x (waiterC 1)) ∧
-      ¬ ∃ f ∈ (step heldAbove failsA).2, EndsStart f heldAbove.issue (waiterC 1) := by
-    unfold HeldAs EndsStart
-    decide +kernel
-  refine ⟨by unfold Rows.IdsBelow; decide +kernel, by decide +kernel, by decide +kernel, fun h => hc.2 ?_⟩
-  exact h heldAbove failsA (by decide +kernel) (waiterC 1) (by decide +kernel) (by decide +kernel) hc.1
-
-open C5Witness in
-/-- The bound that the step's ids do not wrap is needed. In `heldWrap`, `c`'s held start has the smallest Int64 as its
-episode, at or below `LastEffect`, the largest, so `IdsBelow` holds. At `failsA` the copy acts as in
-`held_starts_need_ids_below`: the `await_agent` it mints for `a`, `LastEffect` + 1, wraps to the smallest Int64, `c`'s
-episode, and the mark fresh lands on `c`'s start. The rule without the bound fails there. -/
-theorem held_starts_need_no_wrap :
-    Rows.IdsBelow { s := heldWrap, effects := [], «at» := failsA.«at» } ∧
-    ¬ heldWrap.lastEffect.toInt + (step heldWrap failsA).2.length < 2 ^ 63 ∧
-    (step heldWrap failsA).1.agentWaiters.map (fun w => (w.task, w.episode, w.start.fresh)) =
-      [("c", Int64.minValue, true), ("a", Int64.minValue, false)] ∧
-    ¬ ∀ (s : State) (e : Event), Rows.IdsBelow { s, effects := [], «at» := e.«at» } →
-      ∀ w ∈ s.agentWaiters, w.episode ≠ 0 → (∀ x ∈ (step s e).1.agentWaiters, ¬ HeldAs (step s e).2 x w) →
-        ∃ f ∈ (step s e).2, EndsStart f s.issue w := by
-  have hc : (∀ x ∈ (step heldWrap failsA).1.agentWaiters,
-        ¬ HeldAs (step heldWrap failsA).2 x (waiterC Int64.minValue)) ∧
-      ¬ ∃ f ∈ (step heldWrap failsA).2, EndsStart f heldWrap.issue (waiterC Int64.minValue) := by
-    unfold HeldAs EndsStart
-    decide +kernel
-  have hids : Rows.IdsBelow { s := heldWrap, effects := [], «at» := failsA.«at» } := by
-    unfold Rows.IdsBelow
-    decide +kernel
-  refine ⟨hids, by decide +kernel, by decide +kernel, fun h => hc.2 ?_⟩
-  exact h heldWrap failsA hids (waiterC Int64.minValue) (by decide +kernel) (by decide +kernel) hc.1
 
 open C5Witness in
 /-- The statement's case occurs on a reachable state: `heldImpl` holds one start, episode 1; at `agentFree` its agent
@@ -1642,9 +1147,5 @@ theorem waiters_keep_order_coverage :
 #guard_msgs in #print axioms waiters_keep_order
 /-- info: 'Workflow.waiters_keep_order_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms waiters_keep_order_coverage
-/-- info: 'Workflow.held_starts_need_ids_below' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms held_starts_need_ids_below
-/-- info: 'Workflow.held_starts_need_no_wrap' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms held_starts_need_no_wrap
 
 end Workflow

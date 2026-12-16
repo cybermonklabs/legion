@@ -732,14 +732,6 @@ theorem free_resting :
   settled_pair (fun A => A.s.resting) (b := true) (extra := []) (by decide +kernel) (by decide +kernel)
     (by decide +kernel)
 
-/-- RoundCap: doc.go:121, the engine's review round cap. -/
-theorem free_roundCap :
-    OldSettled soloCase soloOut ∧ OldSettled soloCase (soloWith fun s => { s with roundCap := 1 }) ∧
-      soloOut.s.roundCap ≠ (soloWith fun s => { s with roundCap := 1 }).s.roundCap ∧
-      ¬ AttestationsSettled soloCase (soloWith fun s => { s with roundCap := 1 }) :=
-  settled_pair (fun A => A.s.roundCap) (b := true) (extra := []) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel)
-
 /-- Linked: doc.go:122-125; only a reviewer's start drops their decisions (doc.go:623). -/
 theorem free_linked :
     OldSettled soloCase soloOut ∧ OldSettled soloCase (soloWith fun s => { s with linked := [default] }) ∧
@@ -1195,10 +1187,6 @@ info: 'Workflow.SettleDetermined.free_beneath' depends on axioms: [propext, Clas
 info: 'Workflow.SettleDetermined.free_resting' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms free_resting
-/--
-info: 'Workflow.SettleDetermined.free_roundCap' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_roundCap
 /--
 info: 'Workflow.SettleDetermined.free_linked' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/

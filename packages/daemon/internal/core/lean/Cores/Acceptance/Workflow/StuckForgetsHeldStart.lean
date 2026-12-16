@@ -52,7 +52,7 @@ theorem rejected_c5 : ¬ Transport.AllC5 broken := by
   intro h
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, hkept, -, -⟩ := h
   exact not_heldStartsKept_of_empties (s := busyHeld) (e := e0) (by simp only [broken, and_self, ↓reduceIte])
-    (by unfold EndsStart; decide +kernel) (by unfold Rows.IdsBelow; decide +kernel) (by decide +kernel) hkept
+    (by unfold EndsStart; decide +kernel) hkept
 
 /-- `b` done, so `a`'s reviewer is free. -/
 def freeB (s : State) : State := { s with tasks := s.tasks.set 1 { s.tasks.getD 1 default with state := TaskDone } }
