@@ -3,8 +3,7 @@
 This composite action writes a CI job's results of the checks of `.dispatch/spec` to Dispatch.
 It is the one action that does so.
 It writes one result for each check whose `test.job` is the job that the job's check run maps to (`checkrunjob.JobOf`, R5 of the spec), with the job's own GitHub Actions OIDC token.
-Each Go test job of `ci.yaml` runs it near its end, except `formal-models-legs` (`.github/workflows/ci-job-formal-models.yaml`), which uploads the Go test events of its model report and has no results step: the spec gives the model jobs and their checks to another issue.
-`envoy-go-race-forced-order` and `daemon-go-legs` report the events their forced-order targets write (`packages/envoy/scripts/forced-order.sh`), since each of those targets inherits `RUNNER_TEMP` (`env_inherit` in `packages/envoy/scripts/BUILD.bazel`) and the script keeps its `go test -json` events under it.
+The jobs of `ci.yaml` that run their Go tests natively, `envoy-go` (`.github/workflows/ci-job-envoy-go.yaml`) and `envoy-go-race-docs` (`.github/workflows/ci-job-envoy-go-race-docs.yaml`), run it as their last step.
 
 This file uses semantic line breaks: one sentence per line, and a long sentence may break after a clause.
 A blank line separates list items.
@@ -87,8 +86,8 @@ So a run whose caller passes no `DISPATCH_RESULTS` fails the step only in a job 
 
 - `report`: the job's `go test -json` files, one or more paths or glob patterns, one a line.
   The action expands each pattern with bash's `nullglob`, in sorted order, and passes each regular file that a pattern matches to `ci-report` as its own `--report`.
-  A Go test job passes two patterns, `${{ runner.temp }}/go-test-events/*.jsonl` and `${{ runner.temp }}/go-test-reused/*.jsonl`, one a line.
-  The subdirectories `cpu/`, `pg/` and `bazel/` of `go-test-events/` hold no test events, and the patterns do not reach them.
+  The native Go test jobs pass `${{ runner.temp }}/go-test-events/*.jsonl`.
+  The subdirectories `cpu/` and `pg/` of `go-test-events/` hold no test events, and the pattern does not reach them.
   A pattern that matches no file adds no report, and the action warns only when no pattern matches any file.
 
 - `outcomes`: one line for each check, `<check id>=<step outcome>`, in place of `report`.
@@ -98,15 +97,10 @@ The action takes `report` or `outcomes`, exactly one.
 
 ## How a job calls it
 
-The step runs after the job's test steps, as the step just before its `Report ci-ok when this job decides a merge-group run` step, which stays the job's last step.
-`.github/actions/bazel-test` converts each Go test result's `test.log` to `go test -json` events on every leg that runs tests, whether or not the job keeps a CPU record.
-A Go test result is a `go_test`'s, or an `sh_test`'s tagged `wraps-go-test`: the `with_tools_test` that `bazel/go/defs.bzl` makes of a Go test that names tools, such as `internal/dispatch/api`'s `api_test`, whose wrapped Go test binary writes that `sh_test`'s own `test.log`.
-A result Bazel executed in this job goes to `$RUNNER_TEMP/go-test-events/`, the execution stream that the job's upload, the CPU record and the coverage list read.
-A result Bazel reused from its cache goes to `$RUNNER_TEMP/go-test-reused/`, which only this step reads, since a build tool's reuse of an unchanged run counts as a run of its test at the commit.
-Each result goes to only one directory, so no run is in both streams.
-Native Go test steps also write their events to `$RUNNER_TEMP/go-test-events/`.
-The results step reads both.
-Where the job uploads the execution stream, the results step runs after the upload:
+The step runs after the job's test steps, as the job's last step.
+The job names its `go test -json` files in `report`, and the action reads each file a pattern matches and no other.
+Which files hold the job's results is the concern of the steps that write them, the job's producers of `go test -json` events: where a producer keeps the results a build tool reused from its cache apart from those it executed, the job names both in `report`, since such a reuse counts as a run of its test at the commit.
+The native Go test steps write their events to `$RUNNER_TEMP/go-test-events/`, and the results step runs after the job's upload of that directory:
 
 ```yaml
       - name: Report the results of this job's spec checks
@@ -116,9 +110,7 @@ Where the job uploads the execution stream, the results step runs after the uplo
         uses: ./.github/actions/dispatch-results
         with:
           config: ${{ secrets.dispatch_results }}
-          report: |
-            ${{ runner.temp }}/go-test-events/*.jsonl
-            ${{ runner.temp }}/go-test-reused/*.jsonl
+          report: ${{ runner.temp }}/go-test-events/*.jsonl
 ```
 
 - `if: ${{ !cancelled() }}`, in the expression braces, since YAML reads a bare leading `!` as a tag.
@@ -130,10 +122,10 @@ Where the job uploads the execution stream, the results step runs after the uplo
   A job that reaches its own `timeout-minutes` fails whatever `continue-on-error` says, so without the step's bound a stalled step would fail the job.
 
 - The called workflow declares `on.workflow_call.secrets.dispatch_results`, with `required: false`.
-  The calling job of `.github/workflows/ci.yaml` passes `secrets: { dispatch_results: ${{ secrets.DISPATCH_RESULTS }} }`, never `secrets: inherit`, and grants `id-token: write` beside `checks: write`, which covers the read of the check run.
+  The calling job of `.github/workflows/ci.yaml` passes `secrets: { dispatch_results: ${{ secrets.DISPATCH_RESULTS }} }`, never `secrets: inherit`, and grants `id-token: write` beside `checks: read`, which covers the read of the check run.
 
 - The job checks out this repository and installs a Go at least as new as the `go` line of `packages/envoy/go.mod` before the step, since the action builds `spec-check` and `ci-report` with `.github/scripts/build-envoy-command.sh`, in `packages/envoy` alone, with the job's module and build caches and `GOTOOLCHAIN=local`.
-  A job that installs the Go of another module, as the daemon, infra and plugin-pack jobs do, meets this while that module's `go` line is no older; an older Go fails the build by name.
+  A job that installs the Go of another module meets this while that module's `go` line is no older; an older Go fails the build by name.
   The action installs Bun itself, and only when a check names the job.
 
 ## The step's time bound
@@ -155,7 +147,7 @@ Each further check that names the job adds 105 s, so the step of a job that two 
 `TestTheResultsActionWritesTheChecksOfItsCheckRunsJob` (`packages/envoy/internal/dispatch/api`) holds each step to at least 5 minutes, and the step of a job that checks name to the minutes those checks take, counting each check that a program runs, whose runner is `go` or `models`.
 A job that no check names stops in the first step, within its first minute.
 A step that reaches its bound ends as failed, and `continue-on-error` keeps its job going.
-Each calling job's `timeout-minutes` holds its slowest whole run in runs 48768618271, 48751106000, 48100652686, 48093092750, 48090141828, 48025534996, 49077581312, 49229496302, 48952209070, 49283526911 and 49256431579, and 5 minutes more; text-checks has the least room, 572 s of its 900 s at most.
+Each calling job's `timeout-minutes` holds its slowest whole run in runs 48768618271, 48751106000, 48100652686, 48093092750, 48090141828, 48025534996, 49077581312, 49229496302, 48952209070, 49283526911 and 49256431579, and 5 minutes more.
 Some jobs' limits are the sum of their steps' own bounds, with no room for this one: there the step's bound holds only while the other steps end well within theirs, as they did in every run read.
 
 ## Run go test without -v
@@ -165,6 +157,6 @@ A check of `.dispatch/spec` names only a job whose go test lines pass no `-v` an
 Under `-v`, the test binary runs with `-test.v=true`, and Go's own converter turns a line a test prints, such as `--- PASS: <name>`, into a `pass` event of that test.
 So no reporter can tell that pass from a real one.
 The doc of `packages/envoy/internal/dispatch/specgraph/gotest.go#ReadGoTestJSON` says the same, as the reader's stated limit.
-A Bazel run is the same: rules_go's wrapper gives the test binary `-test.v=test2json` and then the configuration's test arguments, so a `--test_arg=-test.v` wins.
-`TestTheResultsActionWritesTheChecksOfItsCheckRunsJob` (`packages/envoy/internal/dispatch/api`) refuses a check that a program runs, whose runner is `go` or `models`, whose job has no step of this action, whose `run:` lines pass go test a `-v` or a `-test.v`, or one of whose Bazel configurations in `.github/ci/configurations.json` passes `-test.v` as a test argument.
+A `bazel test` line is the same: rules_go's wrapper gives the test binary `-test.v=test2json` and then the line's test arguments, so a `--test_arg=-test.v` wins.
+`TestTheResultsActionWritesTheChecksOfItsCheckRunsJob` (`packages/envoy/internal/dispatch/api`) refuses a check that a program runs, whose runner is `go` or `models`, whose job has no step of this action, or whose job's `run:` lines pass go test a `-v` or a `-test.v`, or pass a test binary one through `--test_arg`.
 It does not read a flag that a script or `xargs` adds to a go test.

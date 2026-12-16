@@ -1,8 +1,9 @@
 package api
 
 import (
-	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -18,12 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
 )
 
-// resultsActionSpecDir is the repository's .dispatch/spec, and resultsActionConfigurations its
-// .github/ci/configurations.json, from this package's directory.
-var (
-	resultsActionSpecDir        = filepath.Join("..", "..", "..", "..", "..", ".dispatch", "spec")
-	resultsActionConfigurations = filepath.Join("..", "..", "..", "..", "..", ".github", "ci", "configurations.json")
-)
+// resultsActionSpecDir is the repository's .dispatch/spec, from this package's directory.
+var resultsActionSpecDir = filepath.Join("..", "..", "..", "..", "..", ".dispatch", "spec")
 
 // Each job of ci.yaml that reaches a step of the action in the file it calls passes that file
 // DISPATCH_RESULTS as dispatch_results (R5), which the file declares and the step reads as its
@@ -32,15 +29,15 @@ var (
 // secret but the remote cache's, or a secret to a file it reaches no step of the action in.
 // R4: each step of the action in a called file runs with if: ${{ !cancelled() }}, so a failed
 // test still has its results written, and continue-on-error: true, so a failed write fails no
-// job, and it is the step just before its job's ci-ok report step, which stays last (rule 16 of
-// .github/scripts/check-workflow-files.sh), or its job's last step where the job has none.
+// job, and it is its job's last step, so it reads the events of every test step of the job.
 // Each such step has a timeout-minutes of its own, at least a one-check job's minutes
 // (resultsActionStepMinutes), and a job that checks name more of them (resultsActionCheckJobs): a
 // job that reaches its own limit fails whatever continue-on-error says, so only the step's limit
 // keeps a stalled step from failing its job (the action's README.md derives the value).
 //
 // Each check of .dispatch/spec that a program runs, whose runner is go or models, names as its
-// job one that writes its result (resultsActionCheckJobs).
+// job one that writes its result (resultsActionCheckJobs). Where .dispatch/spec holds no such
+// check, that part holds nothing, and it is skipped, naming why.
 func resultsActionCallerWorkflows(t *testing.T) {
 	type workflowFile struct {
 		On struct {
@@ -105,7 +102,7 @@ func resultsActionCallerWorkflows(t *testing.T) {
 		}
 		return rest
 	}
-	const resultsStep, ciOkStep = "./.github/actions/dispatch-results", "./.github/actions/ci-ok-report"
+	const resultsStep = "./.github/actions/dispatch-results"
 	// place holds each step of the action in the called file to R4's if:, continue-on-error,
 	// place and timeout-minutes, once for each file (placed) whichever jobs of ci.yaml call it.
 	placed := map[string]bool{}
@@ -116,10 +113,7 @@ func resultsActionCallerWorkflows(t *testing.T) {
 		placed[called] = true
 		for _, id := range slices.Sorted(maps.Keys(file.Jobs)) {
 			steps := file.Jobs[id].Steps
-			want := len(steps) - 1
-			if ciOk := slices.IndexFunc(steps, func(step resultsActionWorkflowStep) bool { return step.Uses == ciOkStep }); ciOk >= 0 {
-				want = ciOk - 1
-			}
+			last := len(steps) - 1
 			for i, step := range steps {
 				if step.Uses != resultsStep {
 					continue
@@ -133,8 +127,8 @@ func resultsActionCallerWorkflows(t *testing.T) {
 				if minutes, ok := step.TimeoutMinutes.(int); !ok || minutes < resultsActionStepMinutes(0) {
 					t.Errorf("%s's job %s runs its step of the action with timeout-minutes: %v, want at least %d, the whole minutes .github/actions/dispatch-results/README.md derives: a job that reaches its own limit fails whatever continue-on-error says, so a stalled step without a limit of its own fails its job", called, id, step.TimeoutMinutes, resultsActionStepMinutes(0))
 				}
-				if i != want {
-					t.Errorf("%s's job %s runs the action as its step %d of %d, want the step just before its ci-ok report step, or its last where it has none (step %d)", called, id, i+1, len(steps), want+1)
+				if i != last {
+					t.Errorf("%s's job %s runs the action as its step %d of %d, want its last step", called, id, i+1, len(steps))
 				}
 			}
 		}
@@ -215,55 +209,48 @@ func resultsActionCallerWorkflows(t *testing.T) {
 		t.Errorf("no job of ci.yaml calls a file with a step of the action")
 	}
 
-	var catalog struct {
-		Configurations []resultsActionConfiguration `json:"configurations"`
-	}
-	text, err := os.ReadFile(resultsActionConfigurations)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(text, &catalog); err != nil {
-		t.Fatalf("%s: %v", resultsActionConfigurations, err)
-	}
-	entries, err := os.ReadDir(resultsActionSpecDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	files := map[string][]byte{}
-	for _, entry := range entries {
-		path := filepath.Join(resultsActionSpecDir, entry.Name())
-		if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() || !strings.HasSuffix(entry.Name(), specgraph.FileSuffix) {
-			continue
-		}
-		if files[entry.Name()], err = os.ReadFile(path); err != nil {
+	t.Run("each check of .dispatch/spec that a program runs names a job whose step of the action writes its result", func(t *testing.T) {
+		// git keeps no empty directory, so a tree with no spec file has no .dispatch/spec.
+		entries, err := os.ReadDir(resultsActionSpecDir)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			t.Fatal(err)
 		}
-	}
-	tree, problems := specgraph.Judge(files, specgraph.Options{})
-	if len(problems) > 0 {
-		t.Fatalf("specgraph refuses the spec files of %s: %+v", resultsActionSpecDir, problems)
-	}
-	// noJob says why no called job is the job name: no job of ci.yaml of the name before its
-	// first " / " calls a file, or what JobOf reads it as, as a check run's name of that file.
-	noJob := func(name string) string {
-		ciName, _, _ := strings.Cut(name, checkrunjob.CalledJobSeparator)
-		file, ok := callers[ciName]
-		if !ok {
-			return fmt.Sprintf("and no job of ci.yaml named %q calls a workflow file", ciName)
+		files := map[string][]byte{}
+		for _, entry := range entries {
+			path := filepath.Join(resultsActionSpecDir, entry.Name())
+			if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() || !strings.HasSuffix(entry.Name(), specgraph.FileSuffix) {
+				continue
+			}
+			if files[entry.Name()], err = os.ReadFile(path); err != nil {
+				t.Fatal(err)
+			}
 		}
-		mapped, err := checkrunjob.JobOf(name, file.jobs)
-		if err != nil {
-			return fmt.Sprintf("and checkrunjob.JobOf maps the check runs of no job of %s to it: read as a check run's name, it is refused (%v)", file.file, err)
+		tree, problems := specgraph.Judge(files, specgraph.Options{})
+		if len(problems) > 0 {
+			t.Fatalf("specgraph refuses the spec files of %s: %+v", resultsActionSpecDir, problems)
 		}
-		return fmt.Sprintf("and checkrunjob.JobOf maps the check runs of no job of %s to it: read as a check run's name, it maps to %q", file.file, mapped)
-	}
-	held, refusals := resultsActionCheckJobs(tree.Checks, named, catalog.Configurations, noJob)
-	for _, refusal := range refusals {
-		t.Error(refusal)
-	}
-	if held == 0 {
-		t.Errorf("read no check that a program runs in %s (%d spec files), so no check's job was held to the action", resultsActionSpecDir, len(files))
-	}
+		// noJob says why no called job is the job name: no job of ci.yaml of the name before its
+		// first " / " calls a file, or what JobOf reads it as, as a check run's name of that file.
+		noJob := func(name string) string {
+			ciName, _, _ := strings.Cut(name, checkrunjob.CalledJobSeparator)
+			file, ok := callers[ciName]
+			if !ok {
+				return fmt.Sprintf("and no job of ci.yaml named %q calls a workflow file", ciName)
+			}
+			mapped, err := checkrunjob.JobOf(name, file.jobs)
+			if err != nil {
+				return fmt.Sprintf("and checkrunjob.JobOf maps the check runs of no job of %s to it: read as a check run's name, it is refused (%v)", file.file, err)
+			}
+			return fmt.Sprintf("and checkrunjob.JobOf maps the check runs of no job of %s to it: read as a check run's name, it maps to %q", file.file, mapped)
+		}
+		held, refusals := resultsActionCheckJobs(tree.Checks, named, noJob)
+		for _, refusal := range refusals {
+			t.Error(refusal)
+		}
+		if held == 0 {
+			t.Skipf("%s holds no check that a program runs whose runner is go or models (%d spec files), so no check's job is held to a step of the action", resultsActionSpecDir, len(files))
+		}
+	})
 }
 
 // resultsActionWorkflowStep is one step of a job of a workflow file, as the caller check reads it.
@@ -286,38 +273,17 @@ type resultsActionCalledJob struct {
 	steps        []resultsActionWorkflowStep
 }
 
-// resultsActionPatternSet is one pattern set of a configuration, by the job of ci.yaml it is from.
-type resultsActionPatternSet struct {
-	From string `json:"from"`
-}
-
-// resultsActionConfiguration is one configuration of .github/ci/configurations.json, as the
-// caller check reads it.
-type resultsActionConfiguration struct {
-	Name      string   `json:"name"`
-	Execution string   `json:"execution"`
-	Flags     []string `json:"flags"`
-	Executor  struct {
-		Workflow string `json:"workflow"`
-		Job      string `json:"job"`
-	} `json:"executor"`
-	PatternSets []resultsActionPatternSet `json:"pattern_sets"`
-}
-
 // resultsActionCheckJobs holds each check of checks that a program runs, whose runner is go or
 // models (ci-report writes both), to a job that writes its result, and answers how many such
 // checks it read and why each one is not held. checkrunjob.JobOf maps the check runs of one job of
 // a file that ci.yaml calls to the check's job name (named), and that job has a step of the
 // action, whose timeout-minutes is at least the minutes the job's checks take
-// (resultsActionStepMinutes). Its run: lines pass go test no -v and no -test.v, and none of its
-// Bazel configurations (those of configurations whose executor is that job of that file, with a
-// pattern set from ci.yaml's job) passes a -test.v test argument. Under either, the test binary
-// runs with -test.v=true, which wins over the -test.v=test2json that -json or rules_go's wrapper
-// passes first, and Go's converter reads a line a test prints, such as `--- PASS: <name>`, as a
-// pass of that test. A go test whose flags a script or xargs adds is not read. noJob says why a
-// job name maps to no called job.
-func resultsActionCheckJobs(checks []specgraph.Check, named map[string][]resultsActionCalledJob, configurations []resultsActionConfiguration, noJob func(string) string) (held int, problems []string) {
-	const bazelTestStep = "./.github/actions/bazel-test"
+// (resultsActionStepMinutes). Its run: lines pass go test no -v and no -test.v: under either, the
+// test binary runs with -test.v=true, which wins over the -test.v=test2json that -json passes
+// first, and Go's converter reads a line a test prints, such as `--- PASS: <name>`, as a pass of
+// that test. A go test whose flags a script or xargs adds is not read. noJob says why a job name
+// maps to no called job.
+func resultsActionCheckJobs(checks []specgraph.Check, named map[string][]resultsActionCalledJob, noJob func(string) string) (held int, problems []string) {
 	// counts is how many checks name each called job that has a step of the action, by its file
 	// and id, and steps that job, for the minutes its step takes.
 	type jobOf struct{ file, id string }
@@ -341,9 +307,7 @@ func resultsActionCheckJobs(checks []specgraph.Check, named map[string][]results
 			}
 			counts[jobOf{job.file, job.id}]++
 			steps[jobOf{job.file, job.id}] = job
-			bazel := false
 			for _, step := range job.steps {
-				bazel = bazel || step.Uses == bazelTestStep
 				label := step.Name
 				if label == "" {
 					label, _, _ = strings.Cut(strings.TrimSpace(step.Run), "\n")
@@ -351,24 +315,6 @@ func resultsActionCheckJobs(checks []specgraph.Check, named map[string][]results
 				for _, flag := range resultsActionRunFlags(step.Run) {
 					problems = append(problems, fmt.Sprintf("%s, whose step %q runs a Go test with %s: the test binary then runs with -test.v=true, which wins over -test.v=test2json, and a line a test prints, such as --- PASS: <name>, reads as a pass of that test; remove the flag from the step, or name a job whose go test lines pass no -v and no -test.v", where, label, flag))
 				}
-			}
-			configured := 0
-			fromCaller := func(set resultsActionPatternSet) bool {
-				source, _, _ := strings.Cut(set.From, "/")
-				return source == job.ci
-			}
-			for _, configuration := range configurations {
-				if configuration.Execution != "bazel" || configuration.Executor.Workflow != ".github/workflows/"+job.file ||
-					configuration.Executor.Job != job.id || !slices.ContainsFunc(configuration.PatternSets, fromCaller) {
-					continue
-				}
-				configured++
-				for _, flag := range resultsActionVerbose(configuration.Flags, true) {
-					problems = append(problems, fmt.Sprintf("%s, whose Bazel configuration %s in .github/ci/configurations.json passes %s: rules_go's wrapper gives the test -test.v=test2json and then the test arguments, so this -test.v wins, test.log loses its frame marks, and a line a test prints, such as --- PASS: <name>, converts to a pass of that test; remove the flag from the configuration, or name a job none of whose configurations passes one", where, configuration.Name, flag))
-				}
-			}
-			if bazel && configured == 0 {
-				problems = append(problems, fmt.Sprintf("%s, which runs %s, and no Bazel configuration of .github/ci/configurations.json has that job of that file as its executor with a pattern set from ci.yaml's job %s, so whether its Go tests run with -test.v is unknown", where, bazelTestStep, job.ci))
 			}
 		}
 	}
@@ -471,15 +417,21 @@ func resultsActionRunFlags(script string) []string {
 
 // TestTheResultsActionHoldsEachCheckToAJobThatWritesIt is resultsActionCheckJobs on checks and
 // jobs of its own: a check that a program runs, whose runner is go or models, is held to a job
-// with a step of the action, and that step's timeout-minutes to the minutes the job's checks
-// take (resultsActionStepMinutes).
+// with a step of the action, whose go test lines pass no -v and no -test.v, and that step's
+// timeout-minutes to the minutes the job's checks take (resultsActionStepMinutes). No check holds
+// nothing and refuses nothing.
 func TestTheResultsActionHoldsEachCheckToAJobThatWritesIt(t *testing.T) {
 	t.Parallel()
 	check := func(id, runner string) specgraph.Check {
 		return specgraph.Check{ID: id, Procedure: specgraph.ProcedureProgram, Test: &specgraph.Test{Runner: runner, Job: "ci-x / x"}}
 	}
-	job := func(reports bool, minutes int) map[string][]resultsActionCalledJob {
+	// job is the job ci-x / x: with reports, a step of the action that takes minutes, after a step
+	// of the run: run where run is not empty.
+	job := func(reports bool, minutes int, run string) map[string][]resultsActionCalledJob {
 		var steps []resultsActionWorkflowStep
+		if run != "" {
+			steps = append(steps, resultsActionWorkflowStep{Name: "Unit test", Run: run})
+		}
 		if reports {
 			steps = append(steps, resultsActionWorkflowStep{Uses: "./.github/actions/dispatch-results", TimeoutMinutes: minutes})
 		}
@@ -492,16 +444,20 @@ func TestTheResultsActionHoldsEachCheckToAJobThatWritesIt(t *testing.T) {
 		named  map[string][]resultsActionCalledJob
 		want   string
 	}{
-		{"one go check of a job whose step takes 5 minutes", []specgraph.Check{check("a", "go")}, job(true, 5), ""},
-		{"two go checks of a job whose step takes 5 minutes", []specgraph.Check{check("a", "go"), check("b", "go")}, job(true, 5), "timeout-minutes: 5, and 2 checks name the job"},
-		{"two go checks of a job whose step takes 7 minutes", []specgraph.Check{check("a", "go"), check("b", "go")}, job(true, 7), ""},
-		{"a go check and a models check of a job whose step takes 5 minutes", []specgraph.Check{check("a", "go"), check("b", "models")}, job(true, 5), "timeout-minutes: 5, and 2 checks name the job"},
-		{"a models check of a job with no step of the action", []specgraph.Check{check("a", "models")}, job(false, 0), "which has no step of the action"},
-		{"a models check of a job whose step takes 5 minutes", []specgraph.Check{check("a", "models")}, job(true, 5), ""},
+		{"no check", nil, job(true, 5, ""), ""},
+		{"one go check of a job whose step takes 5 minutes", []specgraph.Check{check("a", "go")}, job(true, 5, ""), ""},
+		{"two go checks of a job whose step takes 5 minutes", []specgraph.Check{check("a", "go"), check("b", "go")}, job(true, 5, ""), "timeout-minutes: 5, and 2 checks name the job"},
+		{"two go checks of a job whose step takes 7 minutes", []specgraph.Check{check("a", "go"), check("b", "go")}, job(true, 7, ""), ""},
+		{"a go check and a models check of a job whose step takes 5 minutes", []specgraph.Check{check("a", "go"), check("b", "models")}, job(true, 5, ""), "timeout-minutes: 5, and 2 checks name the job"},
+		{"a models check of a job with no step of the action", []specgraph.Check{check("a", "models")}, job(false, 0, ""), "which has no step of the action"},
+		{"a models check of a job whose step takes 5 minutes", []specgraph.Check{check("a", "models")}, job(true, 5, ""), ""},
+		{"a go check of a job whose go test passes no -v", []specgraph.Check{check("a", "go")}, job(true, 5, "go test -json -count=1 ./..."), ""},
+		{"a go check of a job whose go test passes -v", []specgraph.Check{check("a", "go")}, job(true, 5, "go test -json -v -count=1 ./..."), `whose step "Unit test" runs a Go test with -v`},
+		{"a go check of a job whose go test passes -test.v=true", []specgraph.Check{check("a", "go")}, job(true, 5, "set -o pipefail\ngo test -json -test.v=true ./... | tee events.jsonl"), `whose step "Unit test" runs a Go test with -test.v=true`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			held, problems := resultsActionCheckJobs(row.checks, row.named, nil, noJob)
+			held, problems := resultsActionCheckJobs(row.checks, row.named, noJob)
 			if held != len(row.checks) {
 				t.Errorf("held %d checks, want %d", held, len(row.checks))
 			}

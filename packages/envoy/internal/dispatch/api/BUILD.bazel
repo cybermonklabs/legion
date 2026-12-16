@@ -947,8 +947,8 @@ MODULE_SOURCE_GUARDS = [
 ]
 
 # The test of .github/actions/dispatch-results (dispatch_results_action_test.go), which reads the
-# workflow files and the two action files it runs: in api_results_action_test, which alone holds
-# them, so an edit of a workflow or of either action reaches that part and not api_test.
+# workflow files and the action file it runs: in api_results_action_test, which alone holds them,
+# so an edit of a workflow or of the action reaches that part and not api_test.
 RESULTS_ACTION = ["TestTheResultsActionWritesTheChecksOfItsCheckRunsJob"]
 
 go_test(
@@ -1242,7 +1242,6 @@ go_test(
         "dispatch_results_action_fixtures_test.go",
         "dispatch_results_action_runner_test.go",
         "dispatch_results_action_stops_test.go",
-        "dispatch_results_action_streams_test.go",
         "dispatch_results_action_test.go",
         "dispatch_results_action_writes_test.go",
         "display_trees_test.go",

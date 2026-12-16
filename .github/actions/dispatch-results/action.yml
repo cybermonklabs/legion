@@ -80,12 +80,15 @@ inputs:
     description: >-
       The job's `go test -json` files: one or more paths or glob patterns, one a line, each read
       from the checkout when relative, and each file that a pattern matches passed to ci-report as
-      its own report. The action takes `report` or `outcomes`, exactly one. A check of
-      .dispatch/spec names only a job whose go test lines pass no -v and no -test.v but the
-      -test.v=test2json that -json passes itself: under -v, Go's converter turns a line a test
-      prints, such as `--- PASS: <name>`, into a pass event of that test, and no reporter can tell
-      it from a real one. packages/envoy's TestTheResultsActionWritesTheChecksOfItsCheckRunsJob
-      refuses a check whose job's go test lines or Bazel configurations pass one.
+      its own report. The job names every file that holds its results, and the action reads no
+      other: where a step that writes the job's events keeps the results a build tool reused from
+      its cache apart from those it executed, the job names both. The action takes `report` or
+      `outcomes`, exactly one. A check of .dispatch/spec names only a job whose go test lines pass
+      no -v and no -test.v but the -test.v=test2json that -json passes itself: under -v, Go's
+      converter turns a line a test prints, such as `--- PASS: <name>`, into a pass event of that
+      test, and no reporter can tell it from a real one. packages/envoy's
+      TestTheResultsActionWritesTheChecksOfItsCheckRunsJob refuses a check whose job's go test
+      lines pass one.
     default: ''
   outcomes:
     description: >-

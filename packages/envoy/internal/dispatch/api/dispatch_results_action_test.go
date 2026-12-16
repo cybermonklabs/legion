@@ -14,15 +14,13 @@
 package api
 
 //ci:reads .github/actions/dispatch-results/action.yml resultsActionPath joins ../../../../../.github/actions/dispatch-results/action.yml, which TestTheResultsActionWritesTheChecksOfItsCheckRunsJob reads and whose run: steps it runs
-//ci:reads .github/actions/bazel-test/action.yml resultsActionBazelTestPath joins ../../../../../.github/actions/bazel-test/action.yml, whose step Keep each Go test target's test2json events TestTheResultsActionWritesTheChecksOfItsCheckRunsJob runs
 //ci:reads .github/scripts/build-envoy-command.sh the action's steps run it as $GITHUB_ACTION_PATH/../../scripts/build-envoy-command.sh, with GITHUB_ACTION_PATH the directory of resultsActionPath, to build spec-check and ci-report for TestTheResultsActionWritesTheChecksOfItsCheckRunsJob
 //ci:reads packages/envoy/internal/dispatch/specreport/testdata/report.jsonl resultsActionReport, the go test -json report TestTheResultsActionWritesTheChecksOfItsCheckRunsJob gives the action as its input report
 //ci:reads packages/envoy-client/bin/dispatch.ts resultsActionFakeBun runs `bun ../../../../envoy-client/bin/dispatch.ts`, this tree's dispatch command, for TestTheResultsActionWritesTheChecksOfItsCheckRunsJob
 //ci:reads-set envoy_client_dep packages/envoy-client/bin/dispatch.ts, which TestTheResultsActionWritesTheChecksOfItsCheckRunsJob runs under Bun, imports src/dispatch-cli.ts
 //ci:reads .github/workflows/ci.yaml resultsActionWorkflows reads it under ../../../../../.github/workflows, the file whose jobs' secrets TestTheResultsActionWritesTheChecksOfItsCheckRunsJob holds
-//ci:reads .github/workflows/ci-job-*.yaml resultsActionWorkflows reads each under ../../../../../.github/workflows, the called files whose steps that call the action TestTheResultsActionWritesTheChecksOfItsCheckRunsJob holds to their secret, their if:, their continue-on-error, their timeout-minutes and their place before the ci-ok report step, and whose jobs it maps each go check's job to
+//ci:reads .github/workflows/ci-job-*.yaml resultsActionWorkflows reads each under ../../../../../.github/workflows, the called files whose steps that call the action TestTheResultsActionWritesTheChecksOfItsCheckRunsJob holds to their secret, their if:, their continue-on-error, their timeout-minutes and their place as their job's last step, and whose jobs it maps each go check's job to
 //ci:reads .dispatch/spec/*.yaml resultsActionSpecDir joins ../../../../../.dispatch/spec, whose checks with the runner go TestTheResultsActionWritesTheChecksOfItsCheckRunsJob holds to a job that has a step of the action and passes no -v
-//ci:reads .github/ci/configurations.json resultsActionConfigurations joins ../../../../../.github/ci/configurations.json, whose Bazel configurations of each go check's job TestTheResultsActionWritesTheChecksOfItsCheckRunsJob holds to passing no -test.v
 //ci:builds packages/envoy ./cmd/spec-check ./cmd/ci-report TestTheResultsActionWritesTheChecksOfItsCheckRunsJob builds both commands, whose binaries the action's steps run
 
 import (
@@ -54,10 +52,7 @@ type resultsActionSuite struct {
 // GitHub's default audience, maps it with spec-check through checkrunjob.JobOf, and writes through
 // Dispatch's real results route, with a token of the config's audience, one
 // result for each check whose job is envoy-go / envoy-go, with the verdict R4 gives, from a go
-// test -json report, from the files a pattern matches and from outcomes; a Go test target Bazel
-// reused gives its verdict through the events bazel-test keeps outside the execution stream, and a
-// with-tools wrapper of a Go test, an sh_test tagged wraps-go-test, gives its verdict as a Go test
-// target does, where an sh_test without that tag gives none;
+// test -json report, from the files a pattern matches and from outcomes;
 // from envoy-go (alone) it writes that job's check and none of envoy-go / envoy-go; on a
 // pull_request_review run of large-pr-lanes.yaml, from the leg approval / envoy-go / envoy-go
 // (leg 3), it writes each check of
@@ -75,10 +70,10 @@ type resultsActionSuite struct {
 // DISPATCH_RESULTS reaches each job of ci.yaml that calls the action from ci.yaml's job that calls
 // its file, and no other secret but the remote cache's does; each step of the action in those
 // files runs unless the run was cancelled, never fails its job, has a timeout-minutes of its own
-// that covers the writes of the job's checks, and is the step just before its job's ci-ok report
-// step, or its job's last; and each check of the repository's .dispatch/spec that a program runs,
-// whose runner is go or models, names a job that carries that step and passes its Go tests no -v
-// or -test.v, in its run: lines or its Bazel configurations.
+// that covers the writes of the job's checks, and is its job's last step; and each check of the
+// repository's .dispatch/spec that a program runs, whose runner is go or models, names a job that
+// carries that step and passes its Go tests no -v or -test.v in its run: lines, a part skipped,
+// naming why, where .dispatch/spec holds no such check.
 func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 	t.Parallel()
 	text, err := os.ReadFile(resultsActionPath)
@@ -117,7 +112,7 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 		t.Fatalf("step report is %+v, want a run: under the if: %s", report, resultsActionJoin)
 	}
 
-	t.Run("the secret DISPATCH_RESULTS reaches each step of the action from ci.yaml's jobs, and each step runs unless cancelled, continues on error and comes before ci-ok", resultsActionCallerWorkflows)
+	t.Run("the secret DISPATCH_RESULTS reaches each step of the action from ci.yaml's jobs, and each step runs unless cancelled, continues on error and is its job's last", resultsActionCallerWorkflows)
 
 	bun, err := exec.LookPath("bun")
 	if err != nil {
@@ -170,9 +165,6 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 	t.Run("a run of another workflow file writes nothing and never reaches the join", s.stopsARunOfAnotherWorkflowFile)
 	t.Run("a job the runner gives no token, as a fork's pull request, writes nothing and never reaches the join", s.stopsAJobWithNoToken)
 	t.Run("each file a report pattern matches is a report of the job", s.writesEachFileAPatternMatches)
-	t.Run("the step that keeps each Go test target's events runs on a test leg", resultsActionKeepStepRunsOnATestLeg)
-	t.Run("a Go test target Bazel reused reports its verdict outside the execution stream", s.writesAReusedTargetsVerdict)
-	t.Run("a Go test target with tools reports its verdicts as a Go test target does, and an sh_test that wraps none reports nothing", s.writesAWrappedTargetsVerdicts)
 	t.Run("a report pattern that matches no file warns, and writes and joins nothing", s.warnsOfAPatternThatMatchesNoFile)
 	t.Run("a config that lacks what the run needs fails once a check names the job, naming the field, and writes and joins nothing", s.failsAConfigThatLacksWhatTheRunNeeds)
 	t.Run("a write the route refuses is an error annotation that names the check and the answer, after every write", s.annotatesEachRefusedWrite)

@@ -22,9 +22,6 @@ import (
 // resultsActionPath is the action, from this package's directory.
 var resultsActionPath = filepath.Join("..", "..", "..", "..", "..", ".github", "actions", "dispatch-results", "action.yml")
 
-// resultsActionBazelTestPath is the Bazel action, from this package's directory.
-var resultsActionBazelTestPath = filepath.Join("..", "..", "..", "..", "..", ".github", "actions", "bazel-test", "action.yml")
-
 // resultsActionWorkflows is the repository's .github/workflows, from this package's directory.
 var resultsActionWorkflows = filepath.Join("..", "..", "..", "..", "..", ".github", "workflows")
 

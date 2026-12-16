@@ -50,8 +50,8 @@
 # go.work and go.work.sum, may gain the checksums the build needs; the repository's own files are
 # never written. scripts/forced-order.test.sh holds it to these refusals.
 # The log shows Go's verbose output, from the events of go test -json. The script keeps those
-# events in $RUNNER_TEMP/go-test-events/forced-order-*.jsonl, where the results action reads them
-# as the job's report, or in its temporary directory, removed on exit.
+# events in $RUNNER_TEMP/go-test-events/forced-order-*.jsonl where RUNNER_TEMP is set, or in its
+# temporary directory, removed on exit.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"

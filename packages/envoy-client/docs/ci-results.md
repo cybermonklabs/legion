@@ -3,8 +3,7 @@
 These calls, `dispatch result --project`, and `dispatch results` with `--project` or `--issue`,
 are part of the `dispatch` command, which the package's [README](../README.md)
 ("The `dispatch` command") describes.
-The Go test jobs of `ci.yaml` report through `.github/actions/dispatch-results`, which makes `dispatch result --project` for each check that names the job ("A job's own GitHub Actions token", below).
-The action's README lists the jobs with no results step.
+The jobs of `ci.yaml` that run their Go tests natively, `envoy-go` and `envoy-go-race-docs`, report through `.github/actions/dispatch-results`, which makes `dispatch result --project` for each check that names the job ("A job's own GitHub Actions token", below).
 
 `dispatch result --project <KEY> --check <id> --verdict pass|fail|could_not_run --commit <sha>`
 is a CI job's record of its result of a check of the spec files, and the one call that is no
@@ -144,7 +143,7 @@ print by the rule in JSON's escapes (`printableJson`).
 Dispatch reads a CI-results run itself, with its own GitHub App, once the run completes: a push
 run of `ci-results-push.yaml`, whose one job calls main's `ci-results.yaml`, or a scheduled run
 of `ci-results.yaml` at `main`, of a project's default repository.
-No workflow of this repository makes such a run: its Go test jobs report through
+No workflow of this repository makes such a run: the jobs that report run
 `.github/actions/dispatch-results` ("A job's own GitHub Actions token", below).
 Dispatch takes each job's test report from the run's
 artifact `spec-report--<job id>--<attempt>`, a zip of the one file `report.jsonl`, the job's
@@ -169,8 +168,8 @@ what Dispatch answers of each read it recorded.
 
 ## A job's own GitHub Actions token
 
-`.github/actions/dispatch-results`, a step at the end of a job, just before its ci-ok report
-step, asks GitHub for the job's own OIDC token, for the audience Dispatch's results route takes
+`.github/actions/dispatch-results`, the last step of a job, asks GitHub for the job's own OIDC
+token, for the audience Dispatch's results route takes
 (Dispatch's resolved canonical URL or a `DISPATCH_SERVED_ORIGINS` entry, never a
 `DISPATCH_FORMER_ORIGINS` entry), and gives it to each
 `dispatch result --project` that `cmd/ci-report` runs as `DISPATCH_RESULTS_TOKEN`. The command
