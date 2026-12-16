@@ -280,11 +280,7 @@ func priorityPageViewer(from priorityPageFrom) string {
 // tuple asserts the relation and through no child of a project it does not see, as the held
 // `advances` filter walks (issueAdvancesFilterTermsJoining). priority_members holds each member
 // through every issue above it, those the viewer does not see among them, and no column of it says
-// through which, so only the walk leaves out a member reached through such an issue alone. The walk
-// steps into no child that states the priority itself: that child's own seed walks the same subtree
-// from nearer, inside the same depth bound, so each issue is walked once, from the nearest issue
-// above it that states the priority, rather than once for every such issue above it, which a run
-// of nested statements would multiply before any page or count cut it.
+// through which, so only the walk leaves out a member reached through such an issue alone.
 func priorityPageSeenTerms(viewer string) string {
 	return `priority_seen_seed as (
 		select newest.from_id as key
@@ -298,7 +294,6 @@ func priorityPageSeenTerms(viewer string) string {
 		select c.key, a.depth + 1
 		from priority_seen_spread a join issues c on c.parent_key = a.key
 		where a.depth < ` + parentDepthCapSQL + ` and ` + access.ProjectClause("c.project_key", viewer) + `
-			and not exists (select 1 from priority_seen_seed seeded where seeded.key = c.key)
 	), priority_seen as materialized (
 		select distinct key from priority_seen_spread
 	), `
