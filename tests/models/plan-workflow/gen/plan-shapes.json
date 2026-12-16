@@ -1,0 +1,127 @@
+{
+  "ci_shape_1232": {
+    "p662": {
+      "tasks": [
+        {
+          "parent": -1,
+          "sub": false,
+          "subAgent": -1,
+          "needs": [1, 2],
+          "merges": false,
+          "attests": [],
+          "hasAttests": false,
+          "added": false
+        },
+        {
+          "parent": -1,
+          "sub": false,
+          "subAgent": -1,
+          "needs": [],
+          "merges": false,
+          "attests": [],
+          "hasAttests": false,
+          "added": false
+        },
+        {
+          "parent": -1,
+          "sub": false,
+          "subAgent": -1,
+          "needs": [],
+          "merges": false,
+          "attests": [],
+          "hasAttests": false,
+          "added": false
+        }
+      ],
+      "steps": [
+        { "task": 0, "role": "Impl", "agent": 1, "pos": 0 },
+        { "task": 0, "role": "Test", "agent": 2, "pos": 1 },
+        { "task": 1, "role": "Test", "agent": 3, "pos": 0 },
+        { "task": 1, "role": "Impl", "agent": 4, "pos": 1 },
+        { "task": 2, "role": "Test", "agent": 5, "pos": 0 }
+      ]
+    },
+    "p6031": {
+      "tasks": [
+        {
+          "parent": -1,
+          "sub": false,
+          "subAgent": -1,
+          "needs": [1, 2],
+          "merges": false,
+          "attests": [],
+          "hasAttests": false,
+          "added": false
+        },
+        {
+          "parent": -1,
+          "sub": false,
+          "subAgent": -1,
+          "needs": [],
+          "merges": false,
+          "attests": [],
+          "hasAttests": false,
+          "added": false
+        },
+        {
+          "parent": -1,
+          "sub": false,
+          "subAgent": -1,
+          "needs": [],
+          "merges": false,
+          "attests": [],
+          "hasAttests": false,
+          "added": false
+        }
+      ],
+      "steps": [
+        { "task": 0, "role": "Test", "agent": 1, "pos": 0 },
+        { "task": 1, "role": "Impl", "agent": 2, "pos": 0 },
+        { "task": 1, "role": "Test", "agent": 3, "pos": 1 },
+        { "task": 1, "role": "Impl", "agent": 4, "pos": 2 },
+        { "task": 2, "role": "Other", "agent": 0, "pos": 0 }
+      ]
+    },
+    "p6406": {
+      "tasks": [
+        {
+          "parent": -1,
+          "sub": false,
+          "subAgent": -1,
+          "needs": [1, 2],
+          "merges": false,
+          "attests": [],
+          "hasAttests": false,
+          "added": false
+        },
+        {
+          "parent": -1,
+          "sub": false,
+          "subAgent": -1,
+          "needs": [],
+          "merges": false,
+          "attests": [],
+          "hasAttests": false,
+          "added": false
+        },
+        {
+          "parent": -1,
+          "sub": false,
+          "subAgent": -1,
+          "needs": [],
+          "merges": false,
+          "attests": [],
+          "hasAttests": false,
+          "added": false
+        }
+      ],
+      "steps": [
+        { "task": 0, "role": "Test", "agent": 1, "pos": 0 },
+        { "task": 1, "role": "Impl", "agent": 2, "pos": 0 },
+        { "task": 2, "role": "Test", "agent": 3, "pos": 0 },
+        { "task": 2, "role": "Review", "agent": 4, "pos": 1 },
+        { "task": 2, "role": "Impl", "agent": 3, "pos": 2 }
+      ]
+    }
+  }
+}

@@ -1,0 +1,429 @@
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/tools:defs.bzl", "tool_command_test")
+
+# The plan-workflow Quint model's checks (README.md, "Checks"): each target is one check, one call of
+# .github/scripts/quint-check.sh from this directory, as its block in README.md gives it, run in a
+# copy of its data with the pinned Quint and, for TLC, the pinned JRE and Apalache (bazel/tools/defs.bzl's
+# quint and tlc tools), or one Bun command from the repository root. block-network: Quint fetches an
+# evaluator or Apalache it cannot find, and that read must fail here rather than pass; the Apalache
+# server a TLC check starts answers on the sandbox's own loopback. Every seed is fixed, so a pass of
+# the same files stands, and Bazel's test cache answers it. Each deadline is about three times the
+# check's time on this repository's machines (README.md, "Times"), and each is under 45 minutes, the
+# bar a check meets on a CI runner of 4 CPUs.
+
+_CHECK = "../../../.github/scripts/quint-check.sh"
+
+# The modules every check of the model reads: the plan form and the workflow it binds.
+_CORE = [
+    "plan_form.qnt",
+    "workflow.qnt",
+]
+
+_EXAMPLES = _CORE + ["examples.qnt"]
+
+# The disposition and composition fixtures, each with a main module gen/texts.ts writes for it,
+# fixture_<name>_approved.qnt.
+_FIXTURES = [
+    "disposition_cancel",
+    "disposition_invalid",
+    "disposition_check",
+    "composition_needs",
+    "composition_cycle",
+    "composition_missing",
+    "composition_handover",
+    "composition_subset",
+    "composition_views",
+    "composition_default_child",
+    "composition_readiness",
+    "composition_legacy",
+    "composition_interruption",
+    "composition_interruption_scope",
+    "composition_labelled_handover",
+]
+
+# The modules each main or test module imports, transitively.
+_CLOSURE = {
+    "corpus/INFRA-1232-normal.qnt": ["plan_form.qnt"],
+    "corpus_INFRA_3193_normal_approved.qnt": _CORE + ["corpus/INFRA-3193-normal.qnt"],
+    "corpus_INFRA_3585_normal_approved.qnt": _CORE + ["corpus/INFRA-3585-normal.qnt"],
+    "corpus_INFRA_4681_normal_approved.qnt": _CORE + ["corpus/INFRA-4681-normal.qnt"],
+    "deep.qnt": _EXAMPLES + ["corpus/INFRA-1232-normal.qnt"],
+    "family_1232_approved.qnt": _CORE + ["corpus/INFRA-1232-normal.qnt"],
+    "family_data.qnt": _CORE,
+    "faults_deep_test.qnt": _EXAMPLES,
+    "faults_test.qnt": _EXAMPLES + ["faults.qnt"],
+    "faults_v44_test.qnt": _EXAMPLES + ["v44_cases.qnt"],
+    "plan_workflow.qnt": _EXAMPLES + ["corpus/INFRA-1232-normal.qnt"],
+    "setup_groups_test.qnt": _EXAMPLES + [
+        "corpus/INFRA-1232-normal.qnt",
+        "setup_groups.qnt",
+    ],
+    "sim_deep.qnt": _EXAMPLES + glob(["corpus/*.qnt"]) + ["plans/sim12.qnt"],
+    "v44_continuation_test.qnt": _EXAMPLES + ["v44_cases.qnt"],
+    "v44_test.qnt": _EXAMPLES + [
+        "plans/sim12.qnt",
+        "v44_cases.qnt",
+    ],
+    "workflow_rules_test.qnt": _EXAMPLES + ["corpus/INFRA-57-normal.qnt"],
+    "workflow_test.qnt": _EXAMPLES + ["corpus/INFRA-1232-normal.qnt"],
+}
+
+# The files a check of each module reads: the module, its imports and the checker. A fixture's main
+# module imports what the examples do.
+_DATA = {
+    module: [module] + imports + ["//.github/scripts:quint-check.sh"]
+    for module, imports in _CLOSURE.items() + [
+        (
+            "fixture_%s_approved.qnt" % fixture,
+            _EXAMPLES,
+        )
+        for fixture in _FIXTURES
+    ]
+}
+
+# Every property the model exports, its 29 holds and the five it once had to violate, which every
+# hold names together (README.md, "Properties").
+_PROPERTIES = [
+    "attestedDone",
+    "lastStepPass",
+    "noOwnPass",
+    "oneStepPerAgent",
+    "startOrder",
+    "mergeOrder",
+    "doneStays",
+    "noLostWork",
+    "oneFixPerHead",
+    "fixAlone",
+    "closeOnlyWhenDone",
+    "restartable",
+    "completionOnFixtures",
+    "onlyAllowedStartsOnFixtures",
+    "oneRetroPerMergeOnFixtures",
+    "attestedMergeOnFixtures",
+    "measureDecreases",
+    "returnAccounting",
+    "verificationLifecycle",
+    "defectNotice",
+    "versionEditable",
+    "versionOwned",
+    "versionReferences",
+    "identity",
+    "composedWaits",
+    "handoverAndClaims",
+    "childWaitsAndReadiness",
+    "dispositionRetained",
+    "externalInterruption",
+    "attestedMerge",
+    "onlyAllowedStarts",
+    "oneRetroPerMerge",
+    "completion",
+    "noSilentStuck",
+]
+
+# The typecheck of every main module but the fixtures' own, which their targets below typecheck.
+[
+    tool_command_test(
+        name = module.removesuffix(".qnt").lower() + "_typechecks",
+        command = [
+            _CHECK,
+            "typecheck",
+            module,
+        ],
+        data = _DATA[module],
+        deadline = 600,
+        directory = "tests/models/plan-workflow",
+        tags = ["block-network"],
+        tools = ["quint"],
+    )
+    for module in [
+        "plan_workflow.qnt",
+        "deep.qnt",
+        "sim_deep.qnt",
+        "family_data.qnt",
+        "family_1232_approved.qnt",
+        "corpus_INFRA_4681_normal_approved.qnt",
+        "corpus_INFRA_3193_normal_approved.qnt",
+        "corpus_INFRA_3585_normal_approved.qnt",
+    ]
+]
+
+# Each test module's own tests in one `quint test` call, at seed 0x6542 and one sample: fixed-action
+# tests, which one sample runs whole. The corpus plan's module holds the test of its shape.
+[
+    tool_command_test(
+        name = name + "_tests_pass",
+        command = [
+            _CHECK,
+            "test",
+            module,
+            "--seed",
+            "0x6542",
+            "--samples",
+            "1",
+        ],
+        data = _DATA[module],
+        deadline = deadline,
+        directory = "tests/models/plan-workflow",
+        tags = ["block-network"],
+        tools = ["quint"],
+    )
+    for name, module, deadline in [
+        ("workflow", "workflow_test.qnt", 900),
+        ("workflow_rules", "workflow_rules_test.qnt", 900),
+        ("faults", "faults_test.qnt", 900),
+        ("faults_deep", "faults_deep_test.qnt", 900),
+        ("setup_groups", "setup_groups_test.qnt", 900),
+        ("v44", "v44_test.qnt", 900),
+        ("v44_continuation", "v44_continuation_test.qnt", 900),
+        ("faults_v44", "faults_v44_test.qnt", 900),
+        ("corpus_infra_1232_normal", "corpus/INFRA-1232-normal.qnt", 600),
+    ]
+]
+
+# All 34 properties together, in one simulator run of the fast sampler at seed 0x6542, 2,000 samples
+# of 30 steps: a sample of the model's runs, not an exhaustive check.
+tool_command_test(
+    name = "properties_hold_in_the_simulator",
+    command = [
+        _CHECK,
+        "hold",
+        "plan_workflow.qnt",
+        "--seed",
+        "0x6542",
+        "--samples",
+        "2000",
+        "--steps",
+        "30",
+    ] + _PROPERTIES,
+    data = _DATA["plan_workflow.qnt"],
+    deadline = 1200,
+    directory = "tests/models/plan-workflow",
+    tags = ["block-network"],
+    tools = ["quint"],
+)
+
+# Each witness as the run of its negation, which must find a violation: 2,000 samples of 30 steps at
+# seed 0x6542, or of 50 for didOwnDefectRecovery, whose runs take more than 30 steps to reach it; TLC
+# decides at a 2G heap and one worker where the simulator finds none (--tlc-fallback).
+[
+    tool_command_test(
+        name = "reaches_" + name,
+        command = [
+            _CHECK,
+            "violate",
+            "plan_workflow.qnt",
+            "--seed",
+            "0x6542",
+            "--samples",
+            "2000",
+            "--steps",
+            steps,
+            "--tlc-fallback",
+            "--heap",
+            "2G",
+            "--workers",
+            "1",
+            "not(%s)" % witness,
+        ],
+        data = _DATA["plan_workflow.qnt"],
+        deadline = 1200,
+        directory = "tests/models/plan-workflow",
+        tags = ["block-network"],
+        tools = [
+            "quint",
+            "tlc",
+        ],
+    )
+    for name, witness, steps in [
+        ("did_merge", "didMerge", "30"),
+        ("did_add_part", "didAddPart", "30"),
+        ("did_stop_no_return", "didStopNoReturn", "30"),
+        ("did_confirm", "didConfirm", "30"),
+        ("did_return_after_attestation", "didReturnAfterAttestation", "30"),
+        ("did_fix", "didFix", "30"),
+        ("did_sub_report", "didSubReport", "30"),
+        ("did_retro", "didRetro", "30"),
+        ("did_fix_no_commit", "didFixNoCommit", "30"),
+        ("did_close", "didClose", "30"),
+        ("did_agent_wait", "didAgentWait", "30"),
+        ("did_joined_return", "didJoinedReturn", "30"),
+        ("did_stale_pass", "didStalePass", "30"),
+        ("did_cancellation", "didCancellation", "30"),
+        ("did_qualified_need", "didQualifiedNeed", "30"),
+        ("did_stop_and_restart", "didStopAndRestart", "30"),
+        ("did_restarted_done", "didRestartedDone", "30"),
+        ("did_child_boundary", "didChildBoundary", "30"),
+        ("did_ready_before_verification", "didReadyBeforeVerification", "30"),
+        ("did_version", "didVersion", "30"),
+        ("did_next_change", "didNextChange", "30"),
+        ("did_canonical_part", "didCanonicalPart", "30"),
+        ("did_canonicalize", "didCanonicalize", "30"),
+        ("did_notice_failed", "didNoticeFailed", "30"),
+        ("did_merge_refused", "didMergeRefused", "30"),
+        ("did_substitute", "didSubstitute", "30"),
+        ("did_session_replacement", "didSessionReplacement", "30"),
+        ("did_take_head", "didTakeHead", "30"),
+        ("did_early_start", "didEarlyStart", "30"),
+        ("did_owner_only", "didOwnerOnly", "30"),
+        ("did_interruption_recovery", "didInterruptionRecovery", "30"),
+        ("did_defect", "didDefect", "30"),
+        ("did_handover", "didHandover", "30"),
+        ("did_canonical_admission", "didCanonicalAdmission", "30"),
+        ("did_late_defect", "didLateDefect", "30"),
+        ("did_disposition_refused", "didDispositionRefused", "30"),
+        ("did_transfer", "didTransfer", "30"),
+        ("did_own_defect_recovery", "didOwnDefectRecovery", "50"),
+        ("did_subset_claim", "didSubsetClaim", "30"),
+        ("did_composition_refused", "didCompositionRefused", "30"),
+        ("did_legacy_scoped", "didLegacyScoped", "30"),
+        ("did_manual_close", "didManualClose", "30"),
+        ("did_defect_notice", "didDefectNotice", "30"),
+    ]
+]
+
+# Each disposition and composition fixture alone, through the main module gen/texts.ts writes for it
+# (fixture_<name>_approved.qnt): its typecheck, and all 34 properties held on it at seed 0x6542, 2,000
+# samples of 30 steps. composition-interruption-scope and composition-missing hold in two runs of
+# 1,000 samples instead, at 0x6542 and at 0x6543, each a check of its own.
+
+_TWO_SEEDS = [
+    "composition_interruption_scope",
+    "composition_missing",
+]
+
+[
+    tool_command_test(
+        name = "fixture_%s_approved_typechecks" % fixture,
+        command = [
+            _CHECK,
+            "typecheck",
+            "fixture_%s_approved.qnt" % fixture,
+        ],
+        data = _DATA["fixture_%s_approved.qnt" % fixture],
+        deadline = 600,
+        directory = "tests/models/plan-workflow",
+        tags = ["block-network"],
+        tools = ["quint"],
+    )
+    for fixture in _FIXTURES
+]
+
+[
+    tool_command_test(
+        name = "properties_hold_on_fixture_" + fixture + suffix,
+        command = [
+            _CHECK,
+            "hold",
+            "fixture_%s_approved.qnt" % fixture,
+            "--seed",
+            seed,
+            "--samples",
+            samples,
+            "--steps",
+            "30",
+        ] + _PROPERTIES,
+        data = _DATA["fixture_%s_approved.qnt" % fixture],
+        deadline = 1200,
+        directory = "tests/models/plan-workflow",
+        tags = ["block-network"],
+        tools = ["quint"],
+    )
+    for fixture, suffix, seed, samples in [
+        (fixture, "", "0x6542", "2000")
+        for fixture in _FIXTURES
+        if fixture not in _TWO_SEEDS
+    ] + [
+        (
+            fixture,
+            "_at_seed_" + seed,
+            seed,
+            "1000",
+        )
+        for fixture in _TWO_SEEDS
+        for seed in [
+            "0x6542",
+            "0x6543",
+        ]
+    ]
+]
+
+# The generators' tests, from the repository root, under the shared deadline preload: they read the
+# model's modules, corpus, plans, README tables and recorded TLC output, every file of this package.
+bun_test(
+    name = "gen_tests_pass",
+    srcs = glob(["gen/**/*.test.ts"]),
+    bun_args = [
+        "--preload",
+        "@legion/test-fixtures/row-deadline",
+        "--timeout",
+        "60000",
+        "tests/models/plan-workflow/gen",
+    ],
+    data = glob(
+        ["**"],
+        exclude = ["BUILD.bazel"],
+    ) + ["//packages/test-fixtures:srcs"],
+    deadline = 900,
+    directory = "",
+    script = None,
+)
+
+# The generators' TypeScript, from the repository root, with this package's tsconfig.json: the tests
+# import the shared test fixtures.
+bun_script_test(
+    name = "gen_typechecks",
+    command = [
+        "bun",
+        "x",
+        "tsc",
+        "--noEmit",
+        "-p",
+        "tests/models/plan-workflow",
+    ],
+    data = glob(["gen/**"]) + [
+        "tsconfig.json",
+        "//packages/test-fixtures:srcs",
+    ],
+    deadline = 600,
+    directory = "",
+)
+
+# The deep parts (README.md, "Deep parts"), which the daily schedule of ci.yaml alone runs: tagged
+# merge-group-placement, which keeps a test off pull requests, and merge-group-excluded, which keeps
+# it off merge groups and manual full dispatches (.github/ci-notes/ci-job-targets.md#slow-tests-and-placements).
+# No merge waits for them. The parts that no leg of that run can hold, and why, are in README.md.
+
+# All 34 properties in one simulator run of the deep sampler, sim_deep.qnt: every example, all
+# fourteen corpus plans, the twenty sim12 plans and the named setups, at seed 0x6542, 2,000 samples
+# of 60 steps.
+tool_command_test(
+    name = "properties_hold_in_the_deep_simulator",
+    command = [
+        _CHECK,
+        "hold",
+        "sim_deep.qnt",
+        "--seed",
+        "0x6542",
+        "--samples",
+        "2000",
+        "--steps",
+        "60",
+    ] + _PROPERTIES,
+    data = _DATA["sim_deep.qnt"],
+    deadline = 4200,
+    directory = "tests/models/plan-workflow",
+    tags = [
+        "block-network",
+        "merge-group-excluded",
+        "merge-group-placement",
+    ],
+    tools = ["quint"],
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files),
+# and for the harnesses of .github/scripts that run the model's generators and read its modules.
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
