@@ -553,33 +553,41 @@ def main():
                             "binary, so the native legs leave them out and no target runs them")
     # A native leg's skip is one pattern over every package of its job and over the internal and
     # external test packages of each, in its plain build (envoy-go) or its race build
-    # (envoy-go-race-docs). So a counted name must be declared once, in its package, in a file the
-    # counted part's plain build compiles: any other declaration would be left out with it.
+    # (envoy-go-race-docs), on linux/arm64 with no other tag. So each package that counts a name
+    # must declare it once, in a file its plain build compiles, which its counted part then runs;
+    # any other declaration either build compiles would be left out with it.
     native = {"GOOS": NATIVE_GOOS, "GOARCH": NATIVE_GOARCH, "CGO_ENABLED": "1"}
     for module in sorted({module for module, _ in owners}):
         counted = {name for owner_module, name in owners if owner_module == module}
-        declaring: dict = {}
-        for relative in go_legs.go_packages(module.as_posix(), native):
-            package = module.as_posix() if relative == "." else (module / relative).as_posix()
-            for path in sorted(Path(package).glob("*_test.go")):
-                for name in counted & {name for _, name in tests_of(go_code_only(path.read_text(errors="replace")))}:
-                    declaring.setdefault(name, []).append((package, path))
-        dirs = sorted({path.parent for found in declaring.values() for _, path in found})
-        plain = compiled_files(module, NATIVE_GOOS, NATIVE_GOARCH, dirs, CGO_ENABLED="1") if dirs else set()
+        packages = [module.as_posix() if relative == "." else (module / relative).as_posix()
+                    for relative in go_legs.go_packages(module.as_posix(), native)]
+        dirs = [Path(package) for package in packages if any(Path(package).glob("*_test.go"))]
+        plain = compiled(module, NATIVE_GOOS, NATIVE_GOARCH, [], dirs, CGO_ENABLED="1") if dirs else set()
         race = compiled(module, NATIVE_GOOS, NATIVE_GOARCH, ["race"], dirs, CGO_ENABLED="1") if dirs else set()
-        for name, found in sorted(declaring.items()):
+        declaring: dict = {}
+        for package in packages:
+            for path in sorted(Path(package).glob("*_test.go")):
+                resolved = str(path.resolve())
+                if resolved not in plain and resolved not in race:
+                    continue
+                for name in counted & {name for _, name in tests_of(go_code_only(path.read_text(errors="replace")))}:
+                    declaring.setdefault((package, name), []).append(path)
+        for (package, name), paths in sorted(declaring.items()):
             listing = owners[(module, name)]
-            built = [(package, path) for package, path in found if str(path.resolve()) in plain | race]
-            for package, path in built:
-                if package not in listing:
-                    problems.append(f"//{package} declares {name}, which the {go_legs.COUNTED_FILE} of "
-                                    f"{', '.join(f'//{owner}' for owner in sorted(listing))} names, so a native leg "
-                                    "that runs both packages leaves this test out too: rename one")
-            own = [path for package, path in built if package in listing]
-            if len(own) > 1 or (own and str(own[0].resolve()) not in plain):
-                problems.append(f"{', '.join(str(path) for path in own)} declare {name}, which the counted part runs "
-                                "from the plain build of one file: a native leg leaves out every declaration of it, "
-                                "so declare it once, in a file the plain build compiles")
+            if package not in listing:
+                problems.append(f"//{package} declares {name}, which the {go_legs.COUNTED_FILE} of "
+                                f"{', '.join(f'//{owner}' for owner in sorted(listing))} names, so a native leg "
+                                "that runs both packages leaves this test out too: rename one")
+        for (owner_module, name), listing in sorted(owners.items()):
+            if owner_module != module:
+                continue
+            for package in sorted(listing):
+                paths = declaring.get((package, name), [])
+                if len(paths) != 1 or str(paths[0].resolve()) not in plain:
+                    found = ", ".join(str(path) for path in paths) or "none"
+                    problems.append(f"//{package} counts {name}, which its plain and race builds on linux/arm64 "
+                                    f"declare in {found}: declare it once, in a file the plain build compiles, so "
+                                    "its counted part runs every declaration the native legs leave out")
 
 
 if __name__ == "__main__":

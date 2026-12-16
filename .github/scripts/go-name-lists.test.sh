@@ -121,6 +121,7 @@ defaults() {
   counted_binary=yes
   counted_tags=-
   counted_second_run=
+  counted_other=
 }
 
 # graph <file>: the fixture graph.
@@ -167,6 +168,12 @@ graph() {
         -test.run "$counted_second_run"
     fi
     rule "$pkg:daemon_counted_test_binary" go_cover_test_binary - - -
+    if [ -n "$counted_other" ]; then
+      rule "//packages/daemon/internal/other:other_counted_test" go_test - - \
+        "//packages/daemon/internal/other:all_files,//packages/daemon/internal/other:other_counted_test_binary" \
+        -test.run '^(TestCountedA)$$'
+      rule "//packages/daemon/internal/other:other_counted_test_binary" go_cover_test_binary - - -
+    fi
     # An sh_test that holds no inner test is no Go target.
     rule "$pkg:steps_test" sh_test - - "//bazel/sh:harness.sh" steps.test.sh
   } > "$1"
@@ -380,7 +387,39 @@ run_check counted_own_race
 rm "$root/$dir/counted_race_test.go"
 check "a second declaration in the list's own package, race-only and external: exits 1" "$(is "$status" 1)"
 check "  and names both files" \
-  "$(contains "$out" "^$dir/counted_race_test.go, $dir/counted_test.go declare TestCountedA, which the counted part runs from the plain build of one file")"
+  "$(contains "$out" "^$pkg counts TestCountedA, which its plain and race builds on linux/arm64 declare in $dir/counted_race_test.go, $dir/counted_test.go")"
+
+echo "case: rule 5 holds each counting package to a declaration its plain linux/arm64 build compiles"
+defaults
+for constraint in custom amd64; do
+  printf '//go:build %s\n\npackage daemon\n\nimport "testing"\n\nfunc TestCountedA(t *testing.T) {}\n' "$constraint" \
+    > "$root/$dir/counted_test.go"
+  run_check "counted_own_$constraint"
+  check "the one declaration behind $constraint: exits 1" "$(is "$status" 1)"
+  check "  and says the plain build declares it nowhere" \
+    "$(contains "$out" "^$pkg counts TestCountedA, which its plain and race builds on linux/arm64 declare in none")"
+done
+printf '//go:build !smoke\n\npackage daemon\n\nimport "testing"\n\nfunc TestCountedA(t *testing.T) {}\n\nfunc TestCountedB(t *testing.T) {}\n' \
+  > "$root/$dir/counted_test.go"
+printf '//go:build smoke\n\npackage daemon\n\nimport "testing"\n\nfunc TestCountedA(t *testing.T) {}\n' > "$root/$dir/counted_smoke_test.go"
+run_check counted_own_smoke
+rm "$root/$dir/counted_smoke_test.go"
+check "a default declaration with a smoke alternative, of which the native builds compile one: exits 0" \
+  "$(is "$status" 0)"
+printf 'package daemon\n\nimport "testing"\n\nfunc TestCountedA(t *testing.T) {}\n\nfunc TestCountedB(t *testing.T) {}\n' \
+  > "$root/$dir/counted_test.go"
+
+echo "case: rule 5 lets two packages each count a test of the same name"
+defaults
+counted_other=yes
+other="$root/packages/daemon/internal/other"
+mkdir -p "$other"
+printf 'package other\n\nimport "testing"\n\nfunc TestCountedA(t *testing.T) {}\n' > "$other/other_test.go"
+printf '"""The counted tests."""\n\nCOUNTED = ["TestCountedA"]\n' > "$other/counted.bzl"
+run_check counted_two_owners
+rm -r "$other"
+check "exits 0" "$(is "$status" 0)"
+check "says nothing" "$(is "$out" "")"
 
 echo "case: rule 5 fails naming a package with a counted part and no counted.bzl"
 defaults
