@@ -1,10 +1,11 @@
 name: scratch bus envelope refusal
-run-name: "scratch: TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation repeated under CPU load (never merged)"
+run-name: "scratch: TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation repeated under load (never merged)"
 
 # A throwaway reproduction on branches named ci/bus-envelope-refusal-*, deleted after: it runs the one
 # test, built with -race, many times on ubuntu-24.04-arm (the runner of the test-arm64 leg it failed in),
-# with that runner's CPUs taken by busy loops at nice 0 and the test at a higher nice, so the test and
-# its in-process NATS server get a known small share of each CPU. Every leg applies
+# under one of three loads: busy loops at nice 0 on every CPU with the test at nice 19 (nice), a CPU
+# quota on a cgroup holding the test (quota, percent of one CPU), or a memory.high on that cgroup that
+# makes the kernel reclaim the test's pages as it runs (memory). Every leg applies
 # .github/scratch/bus-envelope-ack-timing.patch, which only logs, for each fitting publish, how long the
 # publish took and when the server's acknowledgement reached a second connection subscribed to the
 # account's inboxes.
@@ -17,17 +18,21 @@ permissions:
 
 jobs:
   repeat:
-    name: nice ${{ matrix.nice }} hogs ${{ matrix.hogs }} count ${{ matrix.count }} (${{ matrix.copy }})
+    name: ${{ matrix.mode }} ${{ matrix.level }} count ${{ matrix.count }} (${{ matrix.copy }})
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { nice: 0, hogs: false, count: 10, copy: 1 }
-          - { nice: 10, hogs: true, count: 5, copy: 1 }
-          - { nice: 15, hogs: true, count: 3, copy: 1 }
-          - { nice: 19, hogs: true, count: 2, copy: 1 }
+          - { mode: nice, level: 3, count: 4, copy: 1 }
+          - { mode: nice, level: 3, count: 4, copy: 2 }
+          - { mode: quota, level: 4, count: 6, copy: 1 }
+          - { mode: quota, level: 2, count: 4, copy: 1 }
+          - { mode: quota, level: 2, count: 4, copy: 2 }
+          - { mode: quota, level: 1, count: 2, copy: 1 }
+          - { mode: memory, level: 256M, count: 4, copy: 1 }
+          - { mode: memory, level: 128M, count: 4, copy: 1 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -54,30 +59,47 @@ jobs:
       - name: Run the test under load
         working-directory: packages/envoy/internal/bus
         env:
-          NICE: ${{ matrix.nice }}
-          HOGS: ${{ matrix.hogs }}
+          MODE: ${{ matrix.mode }}
+          LEVEL: ${{ matrix.level }}
           COUNT: ${{ matrix.count }}
         run: |
-          set -uo pipefail
+          # GitHub runs this under bash -e; a count of zero makes grep -c exit 1, so -e is off.
+          set +e -uo pipefail
           name=TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation
           log="$RUNNER_TEMP/run.log"
           echo "nproc $(nproc); $(grep -m1 MemTotal /proc/meminfo)"
+          swapon --show
+          cg=/sys/fs/cgroup/busflake
+          echo "+cpu +memory" | sudo tee /sys/fs/cgroup/cgroup.subtree_control >/dev/null
+          sudo mkdir -p "$cg"
           hogs=()
-          if [ "$HOGS" = true ]; then
-            for _ in $(seq "$(nproc)"); do
-              sh -c 'while :; do :; done' &
-              hogs+=("$!")
-            done
-          fi
+          prefix=()
+          case "$MODE" in
+            nice)
+              # LEVEL busy loops on each CPU at nice 0; the test at nice 19.
+              for _ in $(seq $(( $(nproc) * LEVEL ))); do
+                sh -c 'while :; do :; done' &
+                hogs+=("$!")
+              done
+              prefix=(nice -n 19)
+              ;;
+            quota) echo "$(( LEVEL * 1000 )) 100000" | sudo tee "$cg/cpu.max" ;;
+            memory) echo "$LEVEL" | sudo tee "$cg/memory.high" ;;
+          esac
+          echo $$ | sudo tee "$cg/cgroup.procs" >/dev/null
+          echo "this shell's cgroup: $(cat /proc/self/cgroup); cpu.max $(cat "$cg/cpu.max"); memory.high $(cat "$cg/memory.high")"
           start=$(date -u +%s)
-          nice -n "$NICE" "$RUNNER_TEMP/bus.test" -test.run "^${name}\$" -test.count="$COUNT" -test.timeout=100m -test.v >"$log" 2>&1
+          "${prefix[@]}" "$RUNNER_TEMP/bus.test" -test.run "^${name}\$" -test.count="$COUNT" -test.timeout=100m -test.v >"$log" 2>&1
           status=$?
           end=$(date -u +%s)
           if [ "${#hogs[@]}" -gt 0 ]; then kill "${hogs[@]}"; fi
+          echo "cpu.stat:"; cat "$cg/cpu.stat"
+          echo "memory.events:"; cat "$cg/memory.events"
+          grep -E '^(pgmajfault|pswpin|pswpout)' /proc/vmstat
           pass=$(grep -c "^--- PASS: $name " "$log")
           fail=$(grep -c "^--- FAIL: $name " "$log")
           {
-            echo "### nice $NICE, busy loops $HOGS, count $COUNT"
+            echo "### $MODE $LEVEL, count $COUNT"
             echo
             echo "exit $status after $((end - start)) s; iterations: PASS $pass, FAIL $fail"
             if [ $((pass + fail)) -ne "$COUNT" ]; then
@@ -94,6 +116,11 @@ jobs:
               /publish_physical_payload_test.go:[0-9]+: / && !/ack-timing/ { if (!have) { first = $0; have = 1 } }
               $0 ~ "^--- (PASS|FAIL): " name " " { if ($2 == "FAIL:") { sub(/^[ \t]+/, "", first); gsub(/[0-9]+/, "N", first); print first } have = 0 }
             ' "$log" | sort | uniq -c | sort -rn
+            echo '```'
+            echo
+            echo "Every failure message, digits as N:"
+            echo '```'
+            grep -E 'publish_physical_payload_test.go:[0-9]+: ' "$log" | grep -v ack-timing | sed -E 's/^[ \t]+//; s/[0-9]+/N/g' | sort | uniq -c | sort -rn
             echo '```'
             echo
             echo "Every fitting live publish (ack_ms -1: no acknowledgement seen within 2 min; core has none):"
@@ -115,7 +142,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: run-nice${{ matrix.nice }}-hogs${{ matrix.hogs }}-count${{ matrix.count }}-${{ matrix.copy }}
+          name: run-${{ matrix.mode }}-${{ matrix.level }}-count${{ matrix.count }}-${{ matrix.copy }}
           path: ${{ runner.temp }}/run.log
           if-no-files-found: error
           retention-days: 14
