@@ -8,7 +8,10 @@
 package api
 
 import (
+	"context"
 	"fmt"
+	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -16,8 +19,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const (
@@ -80,78 +86,140 @@ func (rig *privateItemRig) items(t *testing.T, place documentPlace) itemPlace {
 }
 
 // namesAnItem reports whether route's path names an issue, an ask, a comment or a message, and no
-// document: the documents of an issue are namesADocument's. The route that answers no 404 for an id
-// it does not hold (idRoute.NoNotFound) answers every id alike and is no route that names one.
+// document: the documents of an issue are namesADocument's (itemPathOf).
 func namesAnItem(route apiRoute) bool {
-	if namesADocument(route) || route.IDs != nil && route.IDs.NoNotFound {
-		return false
-	}
-	for _, part := range []string{"/issues/{key}", "/asks/{id}", "/comments/{id}", "/messages/{id}"} {
-		if holdsSegments(route.Pattern, part) {
-			return true
-		}
-	}
-	return false
+	return itemPathOf(route) != projectPathNone
 }
 
-// wellFormedQueries is the query a read takes to look its issue up at all: the handoff bodies are
-// read by their ids, and a read that names none is refused for its query, whatever issue it names.
-var wellFormedQueries = map[string]string{
-	"GET /api/v1/issues/{key}/handoffs/bodies": "?ids=" + missingDocument,
+// itemTargetWildcard is the wildcard of route's path that names the item the check holds it to: the
+// {key} of an issue and of every route under it, else the {id}.
+func itemTargetWildcard(route apiRoute) string {
+	if itemPathOf(route) == projectPathIssue {
+		return "key"
+	}
+	return "id"
 }
 
-// validatedEmptyLists are the /api/v1 lists that answer an issue no row holds with an empty list
-// under a validator their handler hashes over the issue's own counters, which an issue its caller
-// may not read is not answered from: such an issue's empty list carries no validator.
-var validatedEmptyLists = []string{"GET /api/v1/issues/{key}/comments", "GET /api/v1/issues/{key}/events"}
+// targetOf is the value place puts in route's target wildcard (itemTargetWildcard): the issue's key,
+// or the ask's, the comment's or the message's id.
+func (place itemPlace) targetOf(route apiRoute) string {
+	switch itemPathOf(route) {
+	case projectPathAsk:
+		return place.ask
+	case projectPathComment:
+		return place.comment
+	case projectPathMessage:
+		return place.message
+	}
+	return place.issue
+}
+
+// itemProbe is a request a route takes from a caller who may make it, where its probe body
+// (routeProbeBody), an empty object and a malformed body are ones its handler refuses before it
+// reads its item: so this one reaches that read. wildcards fill the path's other wildcards before
+// itemPlace.path fills the rest, query follows the path, body is the request's body, and prepare,
+// where it is not nil, makes the request one the handler takes from the unlisted person, whose
+// browser it is otherwise sent from: a credential, a header, a row the request needs.
+type itemProbe struct {
+	wildcards   map[string]string
+	query, body string
+	prepare     func(t *testing.T, rig *privateItemRig, request *http.Request)
+}
+
+// itemProbes are the probes of the routes whose probe body is one their handler refuses before it
+// reads its item, each kind of item's in a file of its own.
+func itemProbes() map[string]itemProbe {
+	probes := map[string]itemProbe{}
+	for _, kind := range []map[string]itemProbe{askProbes, commentProbes, messageProbes, issueProbes, issueStepProbes} {
+		maps.Copy(probes, kind)
+	}
+	return probes
+}
+
+// invalidItemQuery sets each query parameter the item reads take to a value none of them reads, so
+// a read that judges its query before it reads its item refuses this one there.
+const invalidItemQuery = "?limit=x&offset=x&cursor=x&since=x&before=x&after=x&from=x&to=x&state=x&sort=x&include_deleted=x&ids=x&depth=x&version=x&kind=x"
+
+// itemRequests are the requests sent to route: as it is, one its handler refuses for its input -
+// an invalid query to a read, and an empty object and a malformed body to a write - and the probe
+// it takes (itemProbes), where it has one.
+func itemRequests(route apiRoute, probes map[string]itemProbe) []itemProbe {
+	sent := []itemProbe{{}, {query: invalidItemQuery}}
+	if route.Method != http.MethodGet {
+		sent = []itemProbe{{}, {body: "{}"}, {body: "{"}}
+	}
+	if probe, named := probes[route.Method+" "+route.Pattern]; named {
+		sent = append(sent, probe)
+	}
+	return sent
+}
+
+// itemRequest is probe's request to route for place's item, from the unlisted person, under its own
+// Idempotency-Key.
+func (rig *privateItemRig) itemRequest(t *testing.T, route apiRoute, place itemPlace, probe itemProbe, key string) *http.Request {
+	t.Helper()
+	path := route.Pattern
+	for wildcard, value := range probe.wildcards {
+		path = strings.ReplaceAll(path, "{"+wildcard+"}", value)
+	}
+	request := probeAs(t, route, place.path(path)+probe.query, unlistedPerson)
+	if probe.body != "" {
+		request.Body, request.ContentLength = io.NopCloser(strings.NewReader(probe.body)), int64(len(probe.body))
+	}
+	request.Header.Set(contracts.IdempotencyKeyHeader, key)
+	if probe.prepare != nil {
+		probe.prepare(t, rig, request)
+	}
+	return request
+}
 
 // TestAPrivateProjectsItemAnswersAsAMissingOne: each route of the table whose path names an issue,
 // an ask, a comment or a message, test hooks out, answers the unlisted person's request for the
-// private project's item exactly as it answers one for an item that does not exist, status,
-// headers and body, once the missing item is read as the private one in the body and the headers:
-// every GET, and every write whose probe body (routeProbeBody) reaches the answer of a missing
-// item, which the keyed layer keeps and echoes for both alike. That the owner, the person the list
-// names and the unlisted person on the public project's item reach the handler is
-// TestEveryRouteThatNamesAnItemHoldsItToItsProject's.
+// private project's item exactly as it answers one for an item that does not exist - status, body
+// and every header (answerDifferences) - once the missing item is read as the private one. Each is
+// sent a request as it is, one it refuses for its input, and the probe it takes where it has one
+// (itemRequests), so each is compared at the refusal of what it cannot take and at its read of the
+// item, and the keyed layer keeps and echoes each answer for both alike. A missing item's answer
+// carries no ETag over a body that names the item (etagOverTarget). That the owner, the person the
+// list names and the unlisted person on the public project's item reach the handler with their own
+// item is TestEveryRouteThatNamesAnItemHoldsItToItsProject's.
 func TestAPrivateProjectsItemAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateItemRig(t, testServerOptions{})
+	probes := itemProbes()
+	routes := (&server{}).routes()
+	for name := range probes {
+		if !slices.ContainsFunc(routes, func(route apiRoute) bool { return route.Method+" "+route.Pattern == name && namesAnItem(route) }) {
+			t.Errorf("%s has a probe and is no route that names an item", name)
+		}
+	}
 	reads, writes := 0, 0
-	for index, route := range (&server{}).routes() {
+	for index, route := range routes {
 		if !namesAnItem(route) {
 			continue
 		}
 		name := route.Method + " " + route.Pattern
-		send := func(place itemPlace, nth string) *httptest.ResponseRecorder {
-			request := probeAs(t, route, place.path(route.Pattern)+wellFormedQueries[name], unlistedPerson)
-			request.Header.Set(contracts.IdempotencyKeyHeader, fmt.Sprintf("hidden-item-%d-%s", index, nth))
-			response := httptest.NewRecorder()
-			rig.handler.ServeHTTP(response, request)
-			return response
-		}
-		missing := send(missingItems, "missing")
-		if route.Method != http.MethodGet && missing.Code != http.StatusNotFound {
-			continue
-		}
-		hidden := send(rig.private, "hidden")
-		if route.Method == http.MethodGet {
-			reads++
-		} else {
-			writes++
-		}
-		replacer := strings.NewReplacer(missingIssue, rig.private.issue, missingAsk, rig.private.ask, missingComment, rig.private.comment,
-			missingMessage, rig.private.message, missingDocument, rig.private.document, fmt.Sprintf("hidden-item-%d-missing", index), fmt.Sprintf("hidden-item-%d-hidden", index))
-		if hidden.Code != missing.Code || hidden.Body.String() != replacer.Replace(missing.Body.String()) {
-			t.Errorf("%s: the private project's item answers %d %s, and a missing one %d %s, want one answer",
-				name, hidden.Code, strings.TrimSpace(hidden.Body.String()), missing.Code, strings.TrimSpace(missing.Body.String()))
-			continue
-		}
-		if slices.Contains(validatedEmptyLists, name) {
-			missing.Header().Del("ETag")
-		}
-		if diff := headerDifference(hidden.Header(), missing.Header(), replacer); diff != "" {
-			t.Errorf("%s: the private project's item and a missing one answer different headers: %s", name, diff)
-		}
+		t.Run(strings.ReplaceAll(name, "/", "."), func(t *testing.T) {
+			for nth, probe := range itemRequests(route, probes) {
+				send := func(place itemPlace, as string) *httptest.ResponseRecorder {
+					response := httptest.NewRecorder()
+					rig.handler.ServeHTTP(response, rig.itemRequest(t, route, place, probe, fmt.Sprintf("hidden-item-%d-%d-%s", index, nth, as)))
+					return response
+				}
+				missing, hidden := send(missingItems, "missing"), send(rig.private, "hidden")
+				if route.Method == http.MethodGet {
+					reads++
+				} else {
+					writes++
+				}
+				private := strings.NewReplacer(missingIssue, rig.private.issue, missingProject, rig.private.project, missingAsk, rig.private.ask,
+					missingComment, rig.private.comment, missingMessage, rig.private.message, missingDocument, rig.private.document,
+					fmt.Sprintf("hidden-item-%d-%d-missing", index, nth), fmt.Sprintf("hidden-item-%d-%d-hidden", index, nth))
+				for _, difference := range append(answerDifferences(hidden, missing, private), etagOverTarget(missing, private)...) {
+					t.Errorf("%s, request %d: the private project's item %s", name, nth, difference)
+				}
+			}
+		})
 	}
 	if reads == 0 || writes == 0 {
 		t.Fatalf("compared %d reads and %d writes that name an issue, an ask, a comment or a message, want some of each", reads, writes)
@@ -190,14 +258,16 @@ func headerDifference(got, want http.Header, replacer *strings.Replacer) string 
 }
 
 // itemCheckFaults walks every route of routes whose path names an item (namesAnItem) through the
-// chain serve builds for it, the route's handler replaced by a counter, and names each way the
-// chain lets an item of a project its caller does not read through: the unlisted person's request
-// for the private project's item runs the handler, or a request of the owner, of the listed
-// person, or of the unlisted person for the public project's item runs none and is answered a 404
-// or the 200 of a list that holds nothing, which is the check's answer. A GET those three make runs
-// its handler once. Each request carries a key of its own, so the keyed layer judges each alone. It
-// answers the routes it walked, each as "<method> <pattern>".
-func (rig *privateItemRig) itemCheckFaults(t *testing.T, routes []apiRoute, serve func(apiRoute) http.Handler) (faults, walked []string) {
+// chain serve builds for it, the route's handler replaced by a counter that records the value its
+// path names the item by (itemTargetWildcard), and names each way the chain lets an item of a
+// project its caller does not read through: the unlisted person's request for the private project's
+// item runs the handler other than once with a value no row can hold in place of the item's
+// (absentShaped), where a request for a missing item runs it; or a request of the owner, of the
+// listed person, or of the unlisted person for the public project's item runs it other than once
+// with its own value. A route that answers a stream is a fault too: serveAsAbsent holds the whole
+// answer. It answers the routes it walked, each as "<method> <pattern>", and the number whose
+// handler a missing item's request runs, which is the number a chain without the check faults.
+func (rig *privateItemRig) itemCheckFaults(t *testing.T, routes []apiRoute, serve func(apiRoute) http.Handler) (faults, walked []string, judged int) {
 	t.Helper()
 	for _, route := range routes {
 		if !namesAnItem(route) {
@@ -205,27 +275,23 @@ func (rig *privateItemRig) itemCheckFaults(t *testing.T, routes []apiRoute, serv
 		}
 		name := route.Method + " " + route.Pattern
 		walked = append(walked, name)
-		ran := 0
-		route.Handler = func(w http.ResponseWriter, _ *http.Request) {
+		if slices.Contains(route.Shape.OpaqueContentTypes, "text/event-stream") {
+			faults = append(faults, name+": names an item and answers a stream, which serveAsAbsent cannot hold")
+		}
+		wildcard := itemTargetWildcard(route)
+		ran, seen := 0, ""
+		route.Handler = func(w http.ResponseWriter, r *http.Request) {
 			ran++
+			seen = r.PathValue(wildcard)
 			w.WriteHeader(http.StatusNoContent)
 		}
 		mux := http.NewServeMux()
 		mux.Handle(name, serve(route))
-		routeNumber, sent := len(walked), 0
-		send := func(place itemPlace, login string) *httptest.ResponseRecorder {
-			ran, sent = 0, sent+1
-			request := probeAs(t, route, place.path(route.Pattern), login)
-			request.Header.Set(contracts.IdempotencyKeyHeader, fmt.Sprintf("item-walk-%d-%d", routeNumber, sent))
-			response := httptest.NewRecorder()
-			mux.ServeHTTP(response, request)
-			return response
+		send := func(place itemPlace, login string) {
+			ran, seen = 0, ""
+			mux.ServeHTTP(httptest.NewRecorder(), probeAs(t, route, place.path(route.Pattern), login))
 		}
-		if hidden := send(rig.private, unlistedPerson); ran != 0 {
-			faults = append(faults, fmt.Sprintf("%s: the unlisted person's request for the private project's item ran the handler %d times and answered %d %s, want no handler",
-				name, ran, hidden.Code, strings.TrimSpace(hidden.Body.String())))
-		}
-		for _, reader := range []struct {
+		readers := []struct {
 			who   string
 			place itemPlace
 			login string
@@ -233,31 +299,47 @@ func (rig *privateItemRig) itemCheckFaults(t *testing.T, routes []apiRoute, serv
 			{"the private project's owner", rig.private, brokerTestPerson},
 			{"the person its access list names", rig.private, listedPerson},
 			{"the unlisted person, for the public project's item,", rig.public, unlistedPerson},
-		} {
-			response := send(reader.place, reader.login)
-			switch {
-			case ran == 0 && (response.Code == http.StatusNotFound || response.Code == http.StatusOK):
-				faults = append(faults, name+": "+reader.who+" is refused "+strings.TrimSpace(response.Body.String()))
-			case route.Method == http.MethodGet && ran != 1:
-				faults = append(faults, fmt.Sprintf("%s: %s's read ran the handler %d times and answered %d %s, want once",
-					name, reader.who, ran, response.Code, strings.TrimSpace(response.Body.String())))
+		}
+		// A route whose layers refuse the owner's browser before the handler - a write only an agent
+		// makes - is refused so to every reader, and judged below by the missing item alone.
+		if send(rig.private, brokerTestPerson); ran == 0 {
+			readers = nil
+		}
+		for _, reader := range readers {
+			if send(reader.place, reader.login); ran != 1 || seen != reader.place.targetOf(route) {
+				faults = append(faults, fmt.Sprintf("%s: %s's request ran the handler %d times with %q, want once with its own %q",
+					name, reader.who, ran, seen, reader.place.targetOf(route)))
+			}
+		}
+		send(missingItems, unlistedPerson)
+		missingRan := ran
+		send(rig.private, unlistedPerson)
+		switch {
+		case missingRan == 0 && ran != 0:
+			faults = append(faults, fmt.Sprintf("%s: the unlisted person's request for the private project's item ran the handler %d times with %q, where a layer before it refuses a missing one",
+				name, ran, seen))
+		case missingRan != 0:
+			judged++
+			if ran != 1 || !absentShaped(wildcard, seen) {
+				faults = append(faults, fmt.Sprintf("%s: the unlisted person's request for the private project's item ran the handler %d times with %q, want once with a value no row can hold in place of %q",
+					name, ran, seen, rig.private.targetOf(route)))
 			}
 		}
 	}
-	return faults, walked
+	return faults, walked, judged
 }
 
 // TestEveryRouteThatNamesAnItemHoldsItToItsProject walks every route of the table, test hooks in,
 // whose path names an issue, an ask, a comment or a message (namesAnItem), through the chain
 // register builds for it (routeHandler) with its handler replaced by a counter (itemCheckFaults). A
 // route added under one of those paths is in the walk without any list naming it. The control
-// walks the same routes with the handler mounted bare, which lets every request through, and must
-// fault on each route.
+// walks the same routes with the handler mounted bare, which runs it with the private item's own
+// value, and must fault on each route whose handler a missing item's request runs.
 func TestEveryRouteThatNamesAnItemHoldsItToItsProject(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateItemRig(t, testServerOptions{testHooks: true})
 	table := readOnlyTable()
-	faults, walked := rig.itemCheckFaults(t, table, func(route apiRoute) http.Handler { return rig.served.routeHandler(route) })
+	faults, walked, judged := rig.itemCheckFaults(t, table, func(route apiRoute) http.Handler { return rig.served.routeHandler(route) })
 	for _, fault := range faults {
 		t.Error(fault)
 	}
@@ -265,26 +347,113 @@ func TestEveryRouteThatNamesAnItemHoldsItToItsProject(t *testing.T) {
 		"GET /api/v1/issues/{key}", "GET /api/v2/issues/{key}", "PATCH /api/v1/issues/{key}", "GET /api/v1/issues/{key}/comments",
 		"POST /api/v1/issues/{key}/comments", "GET /api/v2/issues/{key}/asks", "GET /api/v1/issues/{key}/messages/{id}",
 		"PUT /api/v1/me/issues/{key}/state", "GET /api/v1/asks/{id}", "GET /api/v2/asks/{id}", "POST /api/v1/asks/{id}/answer",
-		"PUT /api/v1/me/asks/{id}/snooze", "GET /api/v1/comments/{id}", "GET /api/v2/comments/{id}", "POST /api/v2/comments/{id}/replies",
-		"GET /api/v1/messages/{id}", "GET /api/v2/messages/{id}", "DELETE /api/v2/messages/{id}",
+		"PUT /api/v1/me/asks/{id}/snooze", "DELETE /api/v1/me/asks/{id}/snooze", "GET /api/v1/comments/{id}", "GET /api/v2/comments/{id}",
+		"POST /api/v2/comments/{id}/replies", "GET /api/v1/messages/{id}", "GET /api/v2/messages/{id}", "DELETE /api/v2/messages/{id}",
 	} {
 		if !slices.Contains(walked, named) {
 			t.Errorf("the walk did not take %s, which names an item", named)
 		}
 	}
-	t.Logf("walked %d routes that name an item", len(walked))
+	t.Logf("walked %d routes that name an item, %d of them to their handler", len(walked), judged)
 
-	t.Run("control: a chain without the check lets the unlisted person through on every route", func(t *testing.T) {
-		bare, bareWalked := rig.itemCheckFaults(t, table, func(route apiRoute) http.Handler { return route.Handler })
+	t.Run("control: a chain without the check runs every handler with the private item's own value", func(t *testing.T) {
+		bare, _, bareJudged := rig.itemCheckFaults(t, table, func(route apiRoute) http.Handler { return route.Handler })
 		hidden := 0
 		for _, fault := range bare {
-			if strings.Contains(fault, "the unlisted person's request for the private project's item ran the handler 1 times") {
+			if strings.Contains(fault, "want once with a value no row can hold") {
 				hidden++
 			}
 		}
-		if len(bareWalked) != len(walked) || hidden != len(walked) {
-			t.Fatalf("the bare walk took %d routes and faulted the unlisted person's request on %d, want all %d", len(bareWalked), hidden, len(walked))
+		if bareJudged == 0 || hidden != bareJudged {
+			t.Fatalf("the bare walk ran %d handlers for a missing item and faulted the private one on %d, want all and some", bareJudged, hidden)
 		}
+	})
+}
+
+// TestAHiddenItemsHandlerReadsNoRowOfIt: every route that names an item, test hooks in, runs its own
+// handler for the unlisted person's request for the private project's item - each request
+// itemRequests sends it - and no statement that handler sends names an ask, a comment, a message or
+// a document of the private project by its id, or the private project or one of its issues by key:
+// the handler runs for a target no row can hold (serveAsAbsent). The handler's statements are told
+// from the check's own, and from a probe's setup, by the context they are sent on, which the test
+// marks around the handler alone (handlerStatementsKey). The control serves GET /api/v1/asks/{id}
+// with the check left out, and the same request reads the private ask by its id.
+func TestAHiddenItemsHandlerReadsNoRowOfIt(t *testing.T) {
+	t.Parallel()
+	reads := &hiddenRowReads{}
+	rig := newPrivateItemRig(t, testServerOptions{testHooks: true, store: storetest.TracedStore(t, storetest.Open(t), reads)})
+	rows, err := rig.database.Pool.Query(context.Background(), `
+		select a.id::text from asks a left join issues i on i.key = a.issue_key left join artifacts d on d.id = a.artifact_id
+			where coalesce(i.project_key, d.project_key) = $1
+		union all select c.id::text from comments c left join issues i on i.key = c.issue_key left join artifacts d on d.id = c.artifact_id
+			where coalesce(i.project_key, d.project_key) = $1
+		union all select m.id::text from messages m join issues i on i.key = m.issue_key where i.project_key = $1
+		union all select id::text from artifacts where project_key = $1`, privateTestProject)
+	if err != nil {
+		t.Fatalf("read the private project's ids: %v", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the private project's ids: %v", err)
+	}
+	keys := []string{rig.private.issue, privateTestProject}
+	for _, id := range []string{rig.private.ask, rig.private.comment, rig.private.message} {
+		if !slices.Contains(ids, id) {
+			t.Fatalf("the private project's ids %v leave out %s", ids, id)
+		}
+	}
+	probes := itemProbes()
+	// hiddenReads runs route's requests through the chain serve builds, under t, so a probe's setup
+	// is undone when t ends, before the next route's.
+	hiddenReads := func(t *testing.T, route apiRoute, serve func(apiRoute) http.Handler) []string {
+		own := route.Handler
+		route.Handler = func(w http.ResponseWriter, r *http.Request) {
+			own(w, r.WithContext(context.WithValue(r.Context(), handlerStatementsKey{}, true)))
+		}
+		mux := http.NewServeMux()
+		name := route.Method + " " + route.Pattern
+		mux.Handle(name, serve(route))
+		var found []string
+		for nth, probe := range itemRequests(route, probes) {
+			request := rig.itemRequest(t, route, rig.private, probe, fmt.Sprintf("row-read-%d", documentProbes.Add(1)))
+			reads.take()
+			mux.ServeHTTP(httptest.NewRecorder(), request)
+			for _, statement := range reads.take() {
+				if value, named := namesHidden(statement, ids, keys); named {
+					found = append(found, fmt.Sprintf("%s, request %d: its handler read %s: %s", name, nth, value, strings.Join(strings.Fields(statement.sql), " ")))
+				}
+			}
+		}
+		return found
+	}
+	walked := 0
+	for _, route := range rig.served.routes() {
+		if !namesAnItem(route) {
+			continue
+		}
+		walked++
+		t.Run(strings.ReplaceAll(route.Method+" "+route.Pattern, "/", "."), func(t *testing.T) {
+			for _, read := range hiddenReads(t, route, func(route apiRoute) http.Handler { return rig.served.routeHandler(route) }) {
+				t.Error(read)
+			}
+		})
+	}
+	if walked == 0 {
+		t.Fatal("walked no route that names an item")
+	}
+	t.Logf("ran the handlers of %d routes that name an item for the hidden item", walked)
+
+	t.Run("control: with the check left out the handler reads the hidden ask", func(t *testing.T) {
+		for _, route := range rig.served.routes() {
+			if route.Method+" "+route.Pattern != "GET /api/v1/asks/{id}" {
+				continue
+			}
+			if found := hiddenReads(t, route, func(route apiRoute) http.Handler { return route.Handler }); len(found) == 0 {
+				t.Fatal("GET /api/v1/asks/{id} with the check left out read no row of the hidden ask")
+			}
+			return
+		}
+		t.Fatal("found no GET /api/v1/asks/{id}")
 	})
 }
 

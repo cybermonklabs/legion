@@ -2,16 +2,14 @@ package api
 
 import (
 	"context"
-	"fmt"
 	"net/http"
-	"strings"
+	"slices"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -42,100 +40,42 @@ func itemPathOf(route apiRoute) projectPath {
 }
 
 // withinSeenItem runs the project check of the issue, the ask, the comment or the message a
-// route's path names (itemPathOf): a caller that does not read the item's project now
-// (readsDocumentProjectOf) is answered what the route answers an item that does not exist
-// (hiddenItemAnswer), and its handler does not run. register puts it around the handler, where
-// the handler would look the item up, so such a request meets every layer that a request for an
-// item that does not exist meets, and the keyed layer keeps and echoes the one answer as it does
-// that one's. An item of no project, a direct message or an item of an agent's conversation file,
-// is the handler's to answer, by the rules it always had. The route that answers no 404 for an id
-// it does not hold (idRoute.NoNotFound) answers every id alike, and changes nothing but the
-// caller's own row, so it is left unwrapped.
+// route's path names (itemPathOf), as withinSeenDocument runs it for documents: a caller that does
+// not read the item's project now is served the route's own answer for an item that does not
+// exist, by running the handler for a target no row can hold and writing the caller's own value
+// back into the answer (readsDocumentProjectOf, serveAsAbsent). The handler checks its input in its
+// own order, so a malformed body, a bad query value or a credential it does not take is refused as
+// for a missing item, and it cannot read the hidden row. routeLayers wraps it around the route's
+// handler alone, so every other layer answers such a request as it answers one for an item no row
+// holds. An item of no project, a direct message or an item of an agent's conversation file, is
+// the handler's to answer, by the rules it always had. Whether a route names an item is decided
+// once, at mount, and every other route is returned unchanged and pays nothing. A route of an
+// issue whose {id} is an ask, a comment or a message of that issue (idRoute.Kind) runs for an id
+// no row holds as well, so its handler, which may read that item before it reads the issue, reads
+// neither.
 func (s *server) withinSeenItem(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	of := itemPathOf(route)
 	resolve, named := s.resolverOf(of)
-	if !named || route.IDs != nil && route.IDs.NoNotFound {
+	if !named {
 		return handler
 	}
-	hidden := hiddenItemAnswer(route, of)
+	absent := func(w http.ResponseWriter, r *http.Request) {
+		s.serveAsAbsent(w, r, absentTarget{wildcard: "id", kind: absentUUID}, handler)
+	}
+	if of == projectPathIssue {
+		inner := handler
+		if route.IDs != nil && slices.Contains([]string{"ask", "comment", "message"}, route.IDs.Kind) {
+			inner = absent
+		}
+		absent = func(w http.ResponseWriter, r *http.Request) {
+			s.serveAsAbsent(w, r, absentTarget{wildcard: "key", kind: absentIssueKey}, inner)
+		}
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r, ok := s.readsDocumentProjectOf(w, r, resolve, hidden); ok {
+		if r, ok := s.readsDocumentProjectOf(w, r, resolve, absent); ok {
 			handler(w, r)
 		}
 	}
-}
-
-// hiddenItemAnswer is what route answers an item it names that does not exist, which is the
-// answer of an item its caller may not read: the route's handlers answer a missing one in more
-// than one way, so it is chosen here, at mount, from the route's facts, and
-// TestAPrivateProjectsItemAnswersAsAMissingOne holds every route to it.
-//
-// A row of /api/v2, at either path it is served at (apiRoute.columns), answers a missing issue 404
-// ISSUE_NOT_FOUND naming it, and a missing ask, comment or message the 404 its IDs column names
-// with "no <kind> has the id <id>". A route file of /api/v1 answers the 404 NOT_FOUND "not found" a
-// row nobody holds gets (writeHandlerError), or, where its IDs column names an ask's, a comment's or
-// a message's own code, "<kind> not found". The routes of /api/v1 whose handlers answer otherwise
-// are named in hiddenIssueAnswersV1.
-func hiddenItemAnswer(route apiRoute, of projectPath) http.HandlerFunc {
-	if of == projectPathIssue {
-		if answer, named := hiddenIssueAnswersV1[route.Method+" "+route.Pattern]; named {
-			return answer
-		}
-		if strings.HasSuffix(route.Pattern, "/issues/{key}/map") {
-			return answerError(apicode.IssueNotFound, func(*http.Request) string { return "issue not found" })
-		}
-		if route.columns {
-			return answerError(apicode.IssueNotFound, func(r *http.Request) string { return "no issue " + r.PathValue("key") })
-		}
-		return answerError(apicode.NotFound, func(*http.Request) string { return "not found" })
-	}
-	code, kind := apicode.NotFound, map[projectPath]string{projectPathAsk: "ask", projectPathComment: "comment", projectPathMessage: "message"}[of]
-	if route.IDs != nil && !route.IDs.NotFound.IsZero() {
-		code = route.IDs.NotFound
-	}
-	switch {
-	case code == apicode.NotFound:
-		return answerError(code, func(*http.Request) string { return "not found" })
-	case route.columns:
-		return answerError(code, func(r *http.Request) string { return "no " + kind + " has the id " + r.PathValue("id") })
-	}
-	return answerError(code, func(*http.Request) string { return kind + " not found" })
-}
-
-// hiddenIssueAnswersV1 are the routes of /api/v1 whose handlers answer an issue that does not
-// exist other than with 404 NOT_FOUND "not found": a list of the issue's rows, which reads none,
-// the Decisions read, which reads none of its parts, and the routes whose handler words its own 404.
-var hiddenIssueAnswersV1 = map[string]http.HandlerFunc{
-	"GET /api/v1/issues/{key}/asks":     answerEmptyList,
-	"GET /api/v1/issues/{key}/comments": answerEmptyList,
-	"GET /api/v1/issues/{key}/events":   answerEmptyList,
-	"GET /api/v1/issues/{key}/handoffs": answerEmptyList,
-	"GET /api/v1/issues/{key}/messages": answerEmptyList,
-	"GET /api/v1/issues/{key}/decisions": func(w http.ResponseWriter, _ *http.Request) {
-		WriteJSON(w, http.StatusOK, issueDecisions{Entries: []decisionEntry{}, OpenQuestions: []issueAskRow{}, Decisions: []displaymodel.Decision{}})
-	},
-	"GET /api/v1/issues/{key}/constraints":  answerError(apicode.NotFound, func(*http.Request) string { return "issue not found" }),
-	"GET /api/v1/issues/{key}/coverage":     answerError(apicode.NotFound, func(*http.Request) string { return "issue not found" }),
-	"GET /api/v1/issues/{key}/proposed":     answerError(apicode.NotFound, func(*http.Request) string { return "issue not found" }),
-	"GET /api/v1/issues/{key}/results":      answerError(apicode.NotFound, func(*http.Request) string { return "issue not found" }),
-	"GET /api/v1/issues/{key}/role-holders": answerError(apicode.IssueNotFound, func(r *http.Request) string { return "no issue " + r.PathValue("key") }),
-	"GET /api/v1/issues/{key}/subscribers":  answerError(apicode.IssueNotFound, func(r *http.Request) string { return "no issue " + r.PathValue("key") }),
-	"GET /api/v1/issues/{key}/handoffs/{phase}/latest": answerError(apicode.HandoffNotFound, func(r *http.Request) string {
-		return "issue " + r.PathValue("key") + " has no " + r.PathValue("phase") + " handoff"
-	}),
-	"POST /api/v1/issues/{key}/nodes/{id}/settle": answerError(apicode.NotFound, func(r *http.Request) string {
-		return fmt.Sprintf("no node %q under %s", r.PathValue("id"), r.PathValue("key"))
-	}),
-}
-
-// answerError answers the refusal coded code with the message message makes of the request.
-func answerError(code apicode.Code, message func(*http.Request) string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) { writeError(w, r, code, message(r)) }
-}
-
-// answerEmptyList answers a list that holds nothing.
-func answerEmptyList(w http.ResponseWriter, _ *http.Request) {
-	WriteJSON(w, http.StatusOK, []struct{}{})
 }
 
 // itemProjectsBy are the statements documentsHiddenFrom reads the projects of items by, each by the

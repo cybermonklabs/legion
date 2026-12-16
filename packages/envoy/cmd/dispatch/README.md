@@ -8320,8 +8320,8 @@ The [reference reads](../../internal/dispatch/api/references.go) check that the 
 
 - `404 ISSUE_NOT_FOUND`, `404 NOT_FOUND`, `404 ASK_NOT_FOUND`, `404 COMMENT_NOT_FOUND`, `404 MESSAGE_NOT_FOUND`
 
-  A route whose path names an issue (`/issues/{key}` and every route under it, `/me/issues/{key}` among them), an ask, a comment or a message by its id answers one of a project its caller cannot see as it answers one that does not exist, before it decodes the request's body or runs its handler (`withinSeenItem`, `internal/dispatch/api/item_project.go`), by the rule the document routes keep.
-  A `/api/v1` read that answers a missing issue with an empty list answers such an issue with that empty list.
+  A route whose path names an issue (`/issues/{key}` and every route under it, `/me/issues/{key}` among them), an ask, a comment or a message by its id answers one of a project its caller cannot see exactly as it answers one that does not exist: status, body and headers (`withinSeenItem`, `internal/dispatch/api/item_project.go`), by the rule the document routes keep.
+  Its handler runs for a target no row can hold, so a request it cannot take — its body, its query or its credential — is refused for that as for a missing item, and the hidden row is not read.
   A direct message and an item of an agent's conversation file belong to no project and are not held to this check.
 
 - `400 ASSIGNEE_NOT_ALLOWED`

@@ -306,41 +306,21 @@ func (d *v2Request) stateOutside(allowed []string) (string, bool) {
 // kind is read alone, not the ask. An id no ask has, a kind that cannot be read, and a database
 // that cannot be reached refuse the request: it is refused for the ask it names or as an error of
 // the server, never let through to a key it cannot judge. An ask of a project the caller does not
-// read is refused as an id no ask has, as the handler's own check refuses it (withinSeenItem), so
-// the refusal tells nothing of its kind.
+// read is judged as an ask no row holds, by running the judgment for a target no row can hold
+// (serveAsAbsent), as withinSeenItem serves the handler, so the refusal tells nothing of its kind.
 func (s *server) gateApproveOnlyAskAnswer(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	if !route.ApproveApprovalAsks {
 		return next
 	}
-	return func(w http.ResponseWriter, r *http.Request) {
-		if _, keyed, _ := requestKeyHeader(r); !keyed || !approveOnlyRequest(r) {
-			next(w, r)
-			return
-		}
+	judge := func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
-		if route.Version != apiV2 && !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
-			return
-		}
-		// The route's own 404, as the handler answers it: on /api/v2 its ASK_NOT_FOUND, and on
-		// /api/v1 writeHandlerError's answer of pgx.ErrNoRows, as the handler's.
-		missing := func(w http.ResponseWriter, r *http.Request) {
-			if route.Version == apiV2 {
-				s.writeHandlerError(w, r, askNotFoundV2(id))
-				return
-			}
-			s.writeHandlerError(w, r, pgx.ErrNoRows)
-		}
 		kind, err := s.askKind(r.Context(), id)
 		switch {
-		case errors.Is(err, pgx.ErrNoRows):
-			missing(w, r)
+		case errors.Is(err, pgx.ErrNoRows) && route.Version == apiV2:
+			s.writeHandlerError(w, r, askNotFoundV2(id))
 			return
 		case err != nil:
 			s.writeHandlerError(w, r, err)
-			return
-		}
-		r, seen := s.readsDocumentProjectOf(w, r, s.projectOfAsk, missing)
-		if !seen {
 			return
 		}
 		if err := approveOnlyAnswerRefusal(true, kind); err != nil {
@@ -348,6 +328,21 @@ func (s *server) gateApproveOnlyAskAnswer(route apiRoute, next http.HandlerFunc)
 			return
 		}
 		next(w, r)
+	}
+	absent := func(w http.ResponseWriter, r *http.Request) {
+		s.serveAsAbsent(w, r, absentTarget{wildcard: "id", kind: absentUUID}, judge)
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		if _, keyed, _ := requestKeyHeader(r); !keyed || !approveOnlyRequest(r) {
+			next(w, r)
+			return
+		}
+		if route.Version != apiV2 && !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
+			return
+		}
+		if r, seen := s.readsDocumentProjectOf(w, r, s.projectOfAsk, absent); seen {
+			judge(w, r)
+		}
 	}
 }
 

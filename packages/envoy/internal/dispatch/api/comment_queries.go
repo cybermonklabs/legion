@@ -234,13 +234,20 @@ func (s *server) readCommentListBasis(ctx context.Context, owner owner) (comment
 // part, then the hash of them. Unlike the feed's, it names its owner, so two lists standing at
 // one count never share a validator. An issue's key alone does not name it, since a new issue
 // takes the key of one gone (answerCommentList), so its created_at is written beside the key as
-// eventFeedETag writes it. The watermark alone names no state of the list either, since a
-// database taken back under the server sets it back (commentListStamp), so the transaction that
-// raised it, the start of the database server and the storage are written beside it.
+// eventFeedETag writes it. An owner no row holds is named by no key: its list is the empty one
+// whatever key was spelled, and an owner its caller may not see is answered as one no row holds
+// under a key the caller did not spell (withinSeenItem), so the two must share one validator. The
+// watermark alone names no state of the list either, since a database taken back under the server
+// sets it back (commentListStamp), so the transaction that raised it, the start of the database
+// server and the storage are written beside it.
 func (s *server) commentListETag(owner owner, artifactFilter string, basis commentListBasis, trees bool, page *threadPage) string {
+	issue, artifact := deref(owner.IssueKey), deref(owner.ArtifactID)
+	if !basis.ownerHeld {
+		issue, artifact = "", ""
+	}
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "issue=%s\ncreated=%d\nartifact=%s\nfilter=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\n",
-		deref(owner.IssueKey), basis.createdAt.UnixMicro(), deref(owner.ArtifactID), artifactFilter, basis.watermark, basis.raisedBy, basis.epoch,
+		issue, basis.createdAt.UnixMicro(), artifact, artifactFilter, basis.watermark, basis.raisedBy, basis.epoch,
 		basis.storage, basis.lastSeq)
 	if page != nil {
 		before := ""
