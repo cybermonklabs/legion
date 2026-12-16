@@ -14,16 +14,16 @@
 -- fact that settles it is refused, retried and refused again, and its issue stands still. So this
 -- migration moves those rows first and then adds each check valid.
 --
--- A run of generation 0 is a run of the generation before the one its issue stands at: the daemon
--- reads it as over and ends it (workflow's runOver, a run of another generation than its issue's).
--- This migration gives each such run generation 1, the first an admission mints, and so the lowest
--- generation that is a run's own. Where the issue stands above generation 1, the run stays as it
--- is, open or ended, and the daemon's settle ends an open one as the run of another generation it
--- always was. Where the record holds no issue of that run, or holds it at generation 1 or 0, the
--- migration ends an open one itself, so that no run of this release's own generation reads as work
--- in flight that no agent holds. A row the move would write over -- the same issue, task, kind,
--- place and count of starts already standing at generation 1 -- is deleted instead: the row at
--- generation 1 is the one the record reads.
+-- For an issue standing above generation 1, a run of generation 0 is a run of an earlier generation:
+-- the daemon reads it as over and ends it (workflow's runOver, a run of another generation than its
+-- issue's). This migration gives each such run generation 1, the first an admission mints, and so
+-- the lowest generation that is a run's own; for that issue the run is still of an earlier
+-- generation, so it stays as it is, open or ended, and the daemon's settle ends an open one. Where
+-- the record holds the run's issue at generation 1 or 0, generation 1 is the issue's own or above
+-- it, and where it holds no issue of the run nothing reads it as over; there the migration ends an
+-- open run itself, so that no run reads as work in flight that no agent holds. A row the move would
+-- write over -- the same issue, task, kind, place and count of starts already standing at generation
+-- 1 -- is deleted instead: the row at generation 1 is the one the record reads.
 --
 -- Then step_starts' check becomes `check (generation >= 1)` and issue_plans, plan_tasks and
 -- plan_steps take `check (generation >= 0)`, each added NOT VALID and validated in the same
@@ -38,8 +38,9 @@
 -- second run, or a run after 20261207052831's way back has dropped step_starts.generation with its
 -- check, changes nothing. Last, it deletes the row schema_version records for this migration.
 -- What the way back costs is the generation of each run this migration moved: it reads 1, not 0,
--- and an open run of an issue the record no longer holds reads ended. The release before reads
--- both as it reads any run of an earlier generation, and a roll forward moves nothing again.
+-- and each open run the migration ended reads ended. The release before reads an ended run as no
+-- work, and reads a moved run of an issue standing above generation 1 as the run of an earlier
+-- generation, as before; a roll forward moves nothing again.
 --
 -- begin;
 -- do $$ begin

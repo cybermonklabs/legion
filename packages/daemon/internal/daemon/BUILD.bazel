@@ -503,6 +503,7 @@ go_test(
         "fresh_admission_start_task_test.go",
         "fresh_session_test.go",
         "gated_steps_test.go",
+        "generation_bounds_upgrade_test.go",
         "github_clients_rename_test.go",
         "github_envelopes_live_test.go",
         "github_fixture_tls_live_test.go",

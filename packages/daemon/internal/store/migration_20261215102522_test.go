@@ -167,14 +167,12 @@ func TestTheGenerationBoundsWayBackRestoresTheReleaseBeforeAndRunsTwice(t *testi
 // deleted: the row at generation 1 is the one the record reads. A plan at generation 0 is left
 // where it stands, which its check takes.
 //
-// Then each check is validated over every row, and the move's work shows in what the store takes
-// next: an update of a moved run, which is what the settle writes, is taken where the release
-// before's row would have been refused by a check added NOT VALID.
+// Then each of the four checks reads validated, by name, over every row.
 //
-// The faults it catch are a move that leaves a run of generation 0 standing, under which the
+// The faults it catches are a move that leaves a run of generation 0 standing, under which the
 // validate fails the upgrade; one that writes over the row standing at generation 1, under which
-// the move fails on the primary key; and one that leaves an issue's own generation open with no
-// agent.
+// the move fails on the primary key; one that leaves an open run at its issue's own generation, or
+// of no issue, with no agent; and a check left unvalidated or missing.
 func TestTheGenerationBoundsUpgradeMovesEachRunOffGenerationZero(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -218,15 +216,11 @@ func TestTheGenerationBoundsUpgradeMovesEachRunOffGenerationZero(t *testing.T) {
 	if got, want := rowsAsText(t, store, plan), []string{"LEGION-304 0 1"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the plan after the upgrade = %q, want %q: a plan given before its issue is recorded waits at generation 0", got, want)
 	}
-	const validated = `select bool_and(convalidated)::text from pg_constraint where connamespace = current_schema()::regnamespace
-		and conname in ('step_starts_generation_check', 'issue_plans_generation_check', 'plan_tasks_generation_check', 'plan_steps_generation_check')`
-	if got, want := rowsAsText(t, store, validated), []string{"true"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the four generation checks after the upgrade read validated = %q, want %q", got, want)
-	}
-	// What the settle writes on the run it ends. A check added NOT VALID over the row as the
-	// release before wrote it refuses this update.
-	if _, err := store.Pool().Exec(ctx, `update step_starts set run = 'ended'
-		where issue = 'LEGION-301' and task = 'a' and kind = 'step' and place = 1 and run = 'open'`); err != nil {
-		t.Fatalf("end the moved run of LEGION-301, as the settle does = %v, want it taken", err)
+	const validated = `select conname || ' ' || convalidated::text from pg_constraint where connamespace = current_schema()::regnamespace
+		and conname in ('step_starts_generation_check', 'issue_plans_generation_check', 'plan_tasks_generation_check', 'plan_steps_generation_check')
+		order by conname`
+	if got, want := rowsAsText(t, store, validated), []string{"issue_plans_generation_check true", "plan_steps_generation_check true",
+		"plan_tasks_generation_check true", "step_starts_generation_check true"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the generation checks after the upgrade = %q, want all four validated: %q", got, want)
 	}
 }

@@ -26,10 +26,10 @@ import (
 // among them (workflow's runOver), and the ended run is written with no refusal.
 //
 // The fault it catches is a generation bound added over the row as the release before wrote it: a
-// check of `generation >= 1` added NOT VALID leaves the run at generation 0, and PostgreSQL then
-// refuses the settle's write of it, so the fact is refused, retried and refused again and the
-// issue stands still. Under that fault this test fails with the check's refusal, SQLSTATE 23514,
-// in the error of the fact.
+// check of `generation >= 1` added NOT VALID leaves the run at generation 0, under which this test
+// fails at its read after the boot, which wants the run at generation 1. Were that read not there,
+// PostgreSQL would refuse the settle's write of the run, and the fact would be refused, retried and
+// refused again while the issue stood still.
 func TestTheGenerationBoundsUpgradeLetsTheSettleEndAStaleRun(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
