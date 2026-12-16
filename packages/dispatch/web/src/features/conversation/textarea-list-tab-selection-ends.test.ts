@@ -588,21 +588,21 @@ for (const stop of ["- [ ]  Three", "]  Three", "  Three"]) {
 // `2.` alone under A's words reads as an empty item of A in the box, though CommonMark reads it as
 // more of A's words, since a list that starts at 2 cannot interrupt a paragraph. A selection from
 // that line's start to B touches that empty item, the first of its list, which Tab leaves, and B,
-// which goes into A after it. The start goes to the empty item's one place, past the space the key
-// writes after its bare marker.
+// which goes into A after it. The start goes to the empty item's one place; the key writes no
+// space after its bare marker, since it does not move that line.
 test("a selection starting on a marker-only line under an item's words moves the items after it", () => {
   const text = "- Z\n- A\n  2.\n- B";
   const from = text.indexOf("2.") - 2;
   const edit = listSelectionTabEdit(text, from, text.length, false);
   if (edit === undefined) throw new Error("The key was not taken");
   const moved = applyEdit(text, edit);
-  expect(moved).toBe("- Z\n- A\n  2. \n  - B");
+  expect(moved).toBe("- Z\n- A\n  2.\n  - B");
   expect(markdownItems(moved)).toEqual([
     ["Z", null],
     ["A\n2.", null],
     ["B", "A\n2."],
   ]);
-  expect(edit.map(from)).toBe(moved.indexOf("2. ") + 3);
+  expect(edit.map(from)).toBe(moved.indexOf("2.") + 2);
 });
 
 // A later line of an item's words, lazy or indented, holds those words, as the editor's paragraph

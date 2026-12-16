@@ -317,7 +317,10 @@ function readPlan(text: string, edits: readonly SourceEdit[]) {
  *  words above. The paragraph those words end may then read longer by that line and the lines that
  *  go on lazily after it, or as a heading of the same words. Any other block such an item holds on
  *  its own lines goes right into the item that holds those words, as the same kind of block. Any
- *  other change the plan makes to Dispatch's reading of a block it moves is refused. */
+ *  other change the plan makes to Dispatch's reading of a block it moves is refused. A block
+ *  outside the move that Dispatch read as the box did before the key, in the same holder, must
+ *  read the same after it, in that holder, but for those losses; one Dispatch read otherwise
+ *  before is not compared. */
 function keepsDispatchReading(
   text: string,
   written: string,
@@ -348,31 +351,38 @@ function keepsDispatchReading(
   const onChain = (item: ReadBlock) =>
     item.kind === "listItem" && chainLine(lineStart(written, item.at));
   const readsItem = (item: ReadBlock) => is.holders.get(item.at)?.kind === "listItem";
-  const asWords = (image: ReadBlock): boolean => {
-    if (image.kind !== "listItem" || readsItem(image)) return false;
-    if (onChain(image)) return true;
-    const number = /^\d+/.exec(markerAt(written, image.at)?.token ?? "")?.[0];
-    if (number === undefined || Number(number) === 1) return false;
-    if (image.holder !== undefined && lost(image.holder)) {
-      const owner = joins(image.holder);
-      return owner !== undefined && joins(image) === owner;
-    }
+  const pastOne = (item: ReadBlock) => {
+    const number = /^\d+/.exec(markerAt(written, item.at)?.token ?? "")?.[0];
+    return number !== undefined && Number(number) !== 1;
+  };
+  // Whether the item before `item` in its list is an empty item on a chain line that Dispatch
+  // reads as words, so that Dispatch reads `item`, numbered past 1, as more of them.
+  const afterChain = (item: ReadBlock) => {
     const previous = after
       .filter(
         (block) =>
           block.kind === "listItem" &&
-          block.holder === image.holder &&
-          block.list === image.list &&
-          block.at < image.at
+          block.holder === item.holder &&
+          block.list === item.list &&
+          block.at < item.at
       )
       .at(-1);
     return (
-      into.has(image) &&
       previous !== undefined &&
       onChain(previous) &&
       !readsItem(previous) &&
       !after.some((block) => block.holder === previous)
     );
+  };
+  const asWords = (image: ReadBlock): boolean => {
+    if (image.kind !== "listItem" || readsItem(image)) return false;
+    if (onChain(image)) return true;
+    if (!pastOne(image)) return false;
+    if (image.holder !== undefined && lost(image.holder)) {
+      const owner = joins(image.holder);
+      return owner !== undefined && joins(image) === owner;
+    }
+    return into.has(image) && afterChain(image);
   };
   const lost = (image: ReadBlock): boolean =>
     asWords(image) ||
@@ -399,11 +409,15 @@ function keepsDispatchReading(
     });
   for (const block of before) {
     const image = images.get(block);
-    if (image === undefined || !moves(block) || lost(image)) continue;
+    if (image === undefined || lost(image)) continue;
     const read = block.holds
       ? was.holders.get(block.at)
       : was.leaves.get(lineStart(text, block.at));
     if (read === undefined) continue;
+    const outside = !moves(block);
+    if (outside && (read.reading !== block.reading || read.holder?.at !== block.holder?.at)) {
+      continue;
+    }
     const kept = image.holds
       ? is.holders.get(image.at)
       : is.leaves.get(lineStart(written, image.at));
@@ -432,7 +446,25 @@ function keepsDispatchReading(
         (kept.kind === "heading" && kept.words === read.words && /^[ \t>]*-[ \t]*$/.test(under)));
     // A block Dispatch now reads as the box does has lost nothing, whatever it read before.
     if (kept.reading !== reading && kept.reading !== image.reading && !joined) return false;
-    if (read.holder?.at === block.holder?.at && kept.holder?.at !== image.holder?.at) return false;
+    const holderImage = (block.holder && images.get(block.holder))?.at;
+    if (outside) {
+      if (kept.holder?.at !== holderImage) return false;
+      continue;
+    }
+    // An item numbered past 1 right after such an empty item is words to Dispatch before the key
+    // as after it: a block the plan puts in it reads, to Dispatch, in the holder it stood in, and
+    // that reading has not changed.
+    const holder = image.holder;
+    const stays =
+      holder !== undefined &&
+      holder.kind === "listItem" &&
+      !readsItem(holder) &&
+      pastOne(holder) &&
+      afterChain(holder) &&
+      kept.holder?.at === holderImage;
+    if (read.holder?.at === block.holder?.at && kept.holder?.at !== image.holder?.at && !stays) {
+      return false;
+    }
   }
   return true;
 }

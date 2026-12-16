@@ -38,7 +38,7 @@ import {
 } from "./textarea-list-place";
 import { type MovedBlock, readsBack } from "./textarea-list-readback";
 import { type Block, type Item, type List, lineEndAt, lineStart } from "./textarea-list-reading";
-import { endingParagraph, fits, itemLines } from "./textarea-list-tree";
+import { containingItems, endingParagraph, fits, itemLines } from "./textarea-list-tree";
 
 /**
  * Tab and Shift+Tab planning: the edit either key makes for the caret's item (`listTabEdit`) or
@@ -367,11 +367,11 @@ export function listSelectionTabEdit(
  *  place there: at their start, past the opening delimiters of the marks they open with
  *  (`afterOpeners`), so typing over the selection keeps the marker; any other end it keeps. An end
  *  at the one place of an empty item whose marker or task's box ends its line with nothing after
- *  it gets a space there and goes past it, as a caret there does (`needsSpaceAt`,
- *  `spaceAfterMarker`). A line that is no list item line, of a heading, a quote, a table or code
- *  inside an item, makes no item touched (`touchesItem`, `blockLines`), so a selection that holds
- *  only such lines is the browser's own. `tree` is the whole of `text` as the box reads it
- *  (`boxBlocks`), as for a caret (`listTabEdit`). */
+ *  it gets a space there and goes past it, as a caret there does, where the key moves that item
+ *  (`needsSpaceAt`, `spaceAfterMarker`). A line that is no list item line, of a heading, a quote, a
+ *  table or code inside an item, makes no item touched (`touchesItem`, `blockLines`), so a
+ *  selection that holds only such lines is the browser's own. `tree` is the whole of `text` as the
+ *  box reads it (`boxBlocks`), as for a caret (`listTabEdit`). */
 function selectionTabEdit(
   text: string,
   givenFrom: number,
@@ -383,16 +383,8 @@ function selectionTabEdit(
   const items = itemLines(tree);
   const from = toItemWords(text, givenFrom, items, tree);
   const to = toItemWords(text, givenTo, items, tree);
-  // Where the ends meet, `listTabEdit` writes the space for the caret they become.
-  const spacedEnds =
-    from === to
-      ? []
-      : [from, to].filter((end) => {
-          const head = itemLineHead(text, end, items);
-          return head !== undefined && needsSpaceAt(text, head, end);
-        });
-  const placed = (edit: ListTabEdit): ListTabEdit => {
-    const spaced = spacedEnds.reduce((moved, at) => spaceAfterMarker(text, moved, at), edit);
+  const placed = (edit: ListTabEdit, spaces: readonly number[]): ListTabEdit => {
+    const spaced = spaces.reduce((moved, at) => spaceAfterMarker(text, moved, at), edit);
     if (from === givenFrom && to === givenTo) return spaced;
     const fromPlace = from === givenFrom ? from : afterOpeners(text, wordsAt(tree, from), from);
     const toPlace = to === givenTo ? to : afterOpeners(text, wordsAt(tree, to), to);
@@ -404,7 +396,8 @@ function selectionTabEdit(
   };
   if (from === to) {
     const edit = listTabEdit(text, from, outdent, tree);
-    return edit === undefined || changesNothing(edit) ? edit : placed(edit);
+    // `listTabEdit` writes the space for the caret the ends become.
+    return edit === undefined || changesNothing(edit) ? edit : placed(edit, []);
   }
   const edits: SourceEdit[] = [];
   // Each block the moves put in another place, with where it then stands (`readsBack`).
@@ -506,5 +499,15 @@ function selectionTabEdit(
   // A sort keeps the order of edits at one offset: an indent put in before the marker it moves.
   edits.sort((a, b) => a.start - b.start);
   if (edits.length === 0 || !readsBack(text, edits, moved)) return still;
-  return placed(joinEdits(text, edits[0].start, edits[edits.length - 1].end, edits));
+  // An end gets its space only where its item moves, by itself or in an item that holds it: a
+  // line the key does not move keeps its bytes.
+  const movedAt = new Set(moved.map((block) => block.at));
+  const holders = containingItems(tree);
+  const moves = (at: number | undefined): boolean =>
+    at !== undefined && (movedAt.has(at) || moves(holders.get(at)));
+  const spaces = [from, to].filter((end) => {
+    const head = itemLineHead(text, end, items);
+    return head !== undefined && needsSpaceAt(text, head, end) && moves(head.at);
+  });
+  return placed(joinEdits(text, edits[0].start, edits[edits.length - 1].end, edits), spaces);
 }

@@ -531,6 +531,67 @@ for (const [before, after, placed] of [
   });
 }
 
+// An item numbered past 1 right after an empty item reads, to Dispatch, as more of the words
+// above, before the key as after it. An item Tab puts in its sublist reads, to Dispatch, in the
+// item that holds those words, and moves as it does where no blank line stands before it.
+for (const before of ["- A\n  1.\n  2. C\n\n  3. |", "- A\n  1.\n  2. C\n  3. |"]) {
+  test(`Tab puts an item in the sublist of an item Dispatch reads as words: ${JSON.stringify(before)}`, () => {
+    const caret = before.indexOf("3.") + "3.".length;
+    const edit = listTabEdit(before, caret, false);
+    if (edit === undefined) throw new Error("The key was not taken");
+    const after = before.replace("  3. |", "     1. |");
+    expect(applyEdit(before, edit)).toBe(after);
+    expect(edit.map(caret)).toBe(after.indexOf("|"));
+  });
+}
+
+// An empty item that opens a quote's first line under an item's words is no such item: Dispatch
+// reads its marker as the word `-` and would read an item Tab puts in it otherwise, so Tab on that
+// item changes nothing.
+for (const before of ["- a\n  - > - \n    > - b", "- a\n  -\n\n      code\n  - > - \n    > - b"]) {
+  test(`Tab keeps an item under an empty item that opens a quote's line: ${JSON.stringify(before)}`, () => {
+    const caret = before.indexOf("b");
+    const edit = listTabEdit(before, caret, false);
+    if (edit === undefined) throw new Error("The key was not taken");
+    expect(applyEdit(before, edit)).toBe(before);
+    expect(edit.map(caret)).toBe(caret);
+  });
+}
+
+// A block outside the move that Dispatch reads as the box does must read the same after the key.
+// Tab on the empty `*` puts it under Alpha's words, where Dispatch reads it as more of them; the
+// paragraph and the code after it, which Dispatch read in Zero, it would then read in Alpha, so
+// Tab changes nothing. Where Dispatch read a block otherwise than the box before the key, as A's
+// words that take in the `1.` and `2. C` lines, that block may read otherwise after it.
+for (const [before, caret, outdent, after] of [
+  [
+    "* [ ] Zero\n  * [ ] Alpha\n  *\n  [y]   ```\n    x\n    ```\n  ```\n\n\n\n* [x] ZedBravo\n",
+    "* [ ] Zero\n  * [ ] Alpha\n  *".length,
+    false,
+    "* [ ] Zero\n  * [ ] Alpha\n  *\n  [y]   ```\n    x\n    ```\n  ```\n\n\n\n* [x] ZedBravo\n",
+  ],
+  ["- A\n  1.\n  2. C", "- A\n  1.\n  2. ".length, true, "- A\n  1.\n- C"],
+] as const) {
+  test(`a key keeps Dispatch's reading of a block outside the move: ${JSON.stringify(before)}`, () => {
+    const edit = listTabEdit(before, caret, outdent);
+    if (edit === undefined) throw new Error("The key was not taken");
+    expect(applyEdit(before, edit)).toBe(after);
+    expect(edit.map(caret)).toBe(before === after ? caret : after.indexOf("C"));
+  });
+}
+
+// A selection end at an empty item's bare marker gets a space only where Tab moves that item: a
+// line the key does not move keeps its bytes.
+test("Tab over a selection from an empty item it does not move keeps that item's line", () => {
+  const before = "- a\n  - - \n    1. 1.\n  b\n- Last x";
+  const from = before.indexOf("1. 1.") + "1. 1.".length;
+  const edit = listSelectionTabEdit(before, from, before.length, false);
+  if (edit === undefined) throw new Error("The key was not taken");
+  const after = "- a\n  - - \n    1. 1.\n  b\n  - Last x";
+  expect(applyEdit(before, edit)).toBe(after);
+  expect([edit.map(from), edit.map(before.length)]).toEqual([from, after.length]);
+});
+
 /** The words of each paragraph right in the list item CommonMark reads whose own words are
  *  `words`, or undefined where no item has them. */
 function itemParagraphs(markdown: string, words: string): readonly string[] | undefined {
