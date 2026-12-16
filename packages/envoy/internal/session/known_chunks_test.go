@@ -338,8 +338,12 @@ func TestTheChunkMarkerPassLeavesARecordsOwnMarker(t *testing.T) {
 // bus.RequestTimeout's 10 s unless that client set bus.WithBucketReadTimeout, on that client's
 // clock, and on the wall clock where no client owns conn; so conn should be a held client's
 // (bustest.HeldClient), whose clock nothing moves before the test's give-up. A missing bucket's
-// create (bus.EnsureKeyValue) first opens a handle of its own, sent again until the created
-// bucket's stream answers (bus.awaitBucketApplied). An extra option can set other waits.
+// create (bus.EnsureKeyValue) first opens a handle of its own: a send of its STREAM.INFO that draws
+// no answer is sent again (bus.readAgain), each send under the same bucket-read bound, and the read
+// is made again while the member answering reports the bucket missing (bus.awaitBucketApplied),
+// the whole create under the client's start hang guard (bus.WithStartHangGuard, 36 s unless set; a
+// held client's is the time left to the give-up), both on that client's clock. An extra option can
+// set other waits.
 func openKnownOn(t *testing.T, conn *nats.Conn, now func() time.Time, extra ...KnownSessionsOption) *KnownSessions {
 	t.Helper()
 	options := append([]KnownSessionsOption{WithKnownSessionReplicas(1), WithKnownSessionClock(now),
@@ -359,7 +363,7 @@ func openKnownOn(t *testing.T, conn *nats.Conn, now func() time.Time, extra ...K
 // wait leaves the store with no watcher (known.watch() is nil), whose writes would then fail a
 // later step under that step's own text. The failure prints the whole WARN the store's open logged
 // (OpenKnownSessions', in logs, the store's logger), which carries the error with the rest of its
-// fields.
+// fields, or, when no line of logs carries that WARN's text, all of logs.
 func requireKnownBucket(t *testing.T, known *KnownSessions, logs *logtest.Buffer) {
 	t.Helper()
 	if known.watch() != nil {
@@ -367,7 +371,7 @@ func requireKnownBucket(t *testing.T, known *KnownSessions, logs *logtest.Buffer
 	}
 	warned := strings.TrimSpace(logs.Lines("the known-session bucket is not open"))
 	if warned == "" {
-		t.Fatal("the store's open did not open its bucket, and logged no error for it")
+		t.Fatalf("the store's open did not open its bucket, and logged no line saying the bucket is not open; the store's log:\n%s", logs.String())
 	}
 	t.Fatalf("the store's open did not open its bucket: %s", warned)
 }
@@ -546,10 +550,10 @@ func (c *knownClock) set(at time.Time) {
 }
 
 // stillNow is a store clock that does not move: it reads the instant it was made at every call. A
-// test whose stores need no clock that moves opens them on it (two such tests read the time
-// themselves, and only read it), so kvchunk.WriteBound, a minute from just before a chunked
-// write's first chunk is sent to its head, read off the store's clock, cannot end a write a loaded
-// machine paused.
+// store whose test needs no clock of its own to move opens on it (two of these tests move a clock of
+// their own for another store), so kvchunk.WriteBound, a minute from just before a chunked write's
+// first chunk is sent to its head, read off the store's clock, cannot end a write a loaded machine
+// paused.
 func stillNow() func() time.Time {
 	return (&knownClock{at: time.Now()}).Now
 }

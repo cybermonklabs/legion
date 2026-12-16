@@ -31,9 +31,10 @@ func heartbeatDay(t *testing.T, purge bool) (int, int) {
 	conn := bustest.Fixture(bustest.HeldClient(t, uri).Connection())
 	clock := &knownClock{at: time.Now()}
 	// The store's lines go to a buffer, not the test's log, so a day of 145 writes does not bury
-	// the run; a failure prints them, since the store says there what it could not do. A store
-	// whose bucket did not open has had its WARN printed by requireKnownBucket already, so the
-	// buffer is printed for every other failure, one at the open's cache wait included.
+	// the run; a failure prints them, since the store says there what it could not do. For a store
+	// whose bucket did not open, requireKnownBucket prints the store's WARN, or all of the buffer when
+	// no line carries that WARN's text, so the buffer is printed here for every other failure, one at
+	// the open's cache wait included.
 	logs := &logtest.Buffer{}
 	bucketWarned := false
 	t.Cleanup(func() {
