@@ -86,12 +86,30 @@ func (e windowEndedBeforePublish) Unwrap() []error {
 // this process, the same ambiguity a flush that runs out of the window has, and is answered the
 // same way. A cancel that lands after the second check goes unseen: the publish is made.
 func (c *Client) publishConfirmed(ctx context.Context, conn *nats.Conn, msg *nats.Msg, publish func(*nats.Msg) error) error {
+	return c.publishConfirmedWith(ctx, false, conn, msg, publish)
+}
+
+// errHeldStateUnread is publishConfirmedWith's answer for a caller that holds a lock across its
+// publish (held) whose read of the connection's state before the publish ran out its bound of
+// ConnLockWait while ctx still runs: nothing was published, and publishConfirmedOn answers the
+// loss, unsent.
+var errHeldStateUnread = errors.New("bus: the read of the connection's state before the publish did not answer within ConnLockWait")
+
+// publishConfirmedWith is publishConfirmed for a caller that holds a lock across its publish when
+// held is set (Client.lockHeld): the read of conn's state before the publish is given ConnLockWait
+// at most (readHeldWithin), and one that has not answered by then while ctx runs answers
+// errHeldStateUnread, with nothing published. The publish, its flush and the read after the flush
+// take nats.go's connection lock as they do for any caller.
+func (c *Client) publishConfirmedWith(ctx context.Context, held bool, conn *nats.Conn, msg *nats.Msg, publish func(*nats.Msg) error) error {
 	deadline, _ := ctx.Deadline()
 	if err := windowSpent(ctx, deadline); err != nil {
 		return windowEndedBeforePublish{fmt.Errorf("%w: %w", errWindowElapsed(msg.Subject), err)}
 	}
-	before, answered := observeWithin(ctx, conn)
+	before, answered := readHeldWithin(ctx, held, func() connState { return observe(conn) })
 	if !answered {
+		if held && ctx.Err() == nil {
+			return errHeldStateUnread
+		}
 		return windowEndedBeforePublish{reconnectWaitEnded(ctx)}
 	}
 	if err := windowSpent(ctx, deadline); err != nil {
@@ -140,14 +158,20 @@ func (c *Client) publishConfirmed(ctx context.Context, conn *nats.Conn, msg *nat
 // ended, a flush that failed with nats.ErrConnectionClosed, and a publish the loss kept from being
 // sent, answer ctx's error, with publishConfirmed's error kept in the chain: a request answers
 // ctx's error when ctx ends first, and a flush on nats.go's own FlushTimeout takes no ctx, so
-// nothing else carries that end. Every other answer is publishConfirmed's.
+// nothing else carries that end. For a caller that holds a lock across the request (lockHeld), the
+// read of the connection's state before the publish is given ConnLockWait (publishConfirmedWith),
+// and one that has not answered by then while requestCtx runs answers the loss, unsent, with
+// nothing published. Every other answer is publishConfirmed's.
 func (c *Client) publishConfirmedOn(ctx, requestCtx context.Context, watch connWatch, msg *nats.Msg) error {
 	if c != nil {
 		if begins := c.beforeConfirmedPublish.Load(); begins != nil {
 			(*begins)(requestCtx)
 		}
 	}
-	err := c.publishConfirmed(requestCtx, watch.conn, msg, watch.conn.PublishMsg)
+	err := c.publishConfirmedWith(requestCtx, c.lockHeld(requestCtx), watch.conn, msg, watch.conn.PublishMsg)
+	if errors.Is(err, errHeldStateUnread) {
+		return fmt.Errorf("bus: request to %q: %w", msg.Subject, c.lostOrClosed(nil, true))
+	}
 	var flush flushFailed
 	flushed := errors.As(err, &flush)
 	lost := flushed && lostWithConnection(requestCtx)

@@ -81,7 +81,7 @@ func keptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, role 
 }
 
 // handOverKeptRole discovers and walks the role's lanes under guard, the role's guard its caller
-// holds (drainKeptRole, handOverTakenRole). It still offers the default lane if discovery of the
+// holds (drainKeptRole, runTakenRoleDrain). It still offers the default lane if discovery of the
 // keep-time lanes fails, including when discovery reaches roleKeepDrainWindow before the handover's
 // own context ends. Its error is handOverKeptLanes', with discovery's failure in it while that
 // context has not ended.

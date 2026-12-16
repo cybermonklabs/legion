@@ -428,7 +428,7 @@ func (c *Client) request(ctx context.Context, msg *nats.Msg, gated bool) (*nats.
 		}
 		reply, err := c.requestConfirmedOn(ctx, watch, msg, gated)
 		if !sentNothingWhileDown(ctx, err) {
-			return reply, namedOn(ctx, watch.conn, err)
+			return reply, namedHeldOn(ctx, c.lockHeld(ctx), watch.conn, err)
 		}
 	}
 }
@@ -436,14 +436,16 @@ func (c *Client) request(ctx context.Context, msg *nats.Msg, gated bool) (*nats.
 // watchForSend waits within ctx for c's connection to take a request (connForRequest, which on a
 // client that answers the loss at once waits for nothing), watches it, and runs
 // beforeRequestSend. A wait on a stopped client answers nats.ErrConnectionClosed too
-// (closedIfStopped).
+// (closedIfStopped). A watch whose read of the connection did not answer answers as
+// unreadBeforeSend says: the loss, unsent, for a request whose caller holds a lock across it, which
+// gives that read ConnLockWait (watchConnectionWithin).
 func (c *Client) watchForSend(ctx context.Context) (connWatch, error) {
 	if err := c.connForRequest(ctx); err != nil {
 		return connWatch{}, closedIfStopped(err)
 	}
 	watch, read := c.watchConnectionWithin(ctx)
 	if !read {
-		return connWatch{}, reconnectWaitEnded(ctx)
+		return connWatch{}, c.unreadBeforeSend(ctx)
 	}
 	if c.beforeRequestSend != nil {
 		c.beforeRequestSend()
@@ -484,7 +486,12 @@ func RequestConfirmedOnConn(ctx context.Context, conn *nats.Conn, subject string
 // its send sends nothing and waits again (sentNothingWhileDown); a ctx that ends first answers
 // `bus: NATS is reconnecting: context deadline exceeded`. A request on a closed connection answers
 // the loss, unsent. Its errors are named as requestConfirmed's are (namedOn), and a ctx with no
-// deadline waits storedMessageWait.
+// deadline waits storedMessageWait. A request under a context its caller marks as made under a lock
+// (WithLockHeld) waits for nothing: a connection nats.go is reconnecting, or whose status read has
+// not answered within ConnLockWait, answers the loss at once, unsent (awaitConnectedFor), and each
+// read of its state on the way to the send is given ConnLockWait (readHeldWithin). Its subscribe,
+// publish and flush still take nats.go's connection lock on the caller's goroutine, as every send
+// does.
 //
 // Each request subscribes its own inbox, flushes its publish and unsubscribes the inbox, where
 // nats.Conn.RequestWithContext shares one subscription among a connection's requests: that
@@ -496,26 +503,29 @@ func RequestConfirmedMsgOnConn(ctx context.Context, conn *nats.Conn, msg *nats.M
 		ctx, cancel = context.WithTimeout(ctx, unowned.confirmedWait())
 		defer cancel()
 	}
+	held := unowned.lockHeld(ctx)
 	for {
-		if err := awaitConnected(ctx, conn); err != nil {
+		if err := awaitConnectedFor(ctx, conn); err != nil {
 			return nil, err
 		}
-		watch, read := readWithin(ctx, func() connWatch { return watchUnowned(conn) })
+		beforeHeldStateRead(conn)
+		watch, read := readHeldWithin(ctx, held, func() connWatch { return watchUnowned(conn) })
 		if !read {
-			return nil, reconnectWaitEnded(ctx)
+			return nil, unowned.unreadBeforeSend(ctx)
 		}
 		reply, err := unowned.requestConfirmedOn(ctx, watch, msg, false)
 		if sentNothingWhileDown(ctx, err) {
 			continue
 		}
-		return reply, namedOn(ctx, conn, err)
+		return reply, namedHeldOn(ctx, held, conn, err)
 	}
 }
 
 // watchUnowned is the watch of a request on conn, a connection no client owns
 // (RequestConfirmedOnConn): conn's life (lifeOf), taken before its reconnect count is read, as
 // watchConnection takes them, with no client and no client's connection events. Both reads wait
-// for nats.go's connection lock, so its caller makes them within ctx (readWithin).
+// for nats.go's connection lock, so its caller makes them within ctx, and within ConnLockWait for a
+// request whose caller holds a lock across it (readHeldWithin).
 func watchUnowned(conn *nats.Conn) connWatch {
 	watch := connWatch{conn: conn, life: lifeOf(conn).current()}
 	watch.reconnects = conn.Stats().Reconnects
@@ -525,21 +535,27 @@ func watchUnowned(conn *nats.Conn) connWatch {
 // requestConfirmedOn is request's request of msg on the connection watch follows, once that
 // connection can take it, with its publish's flush and its wait for the reply ended by that
 // connection's loss (connWatch.bound, publishConfirmedOn), and when gated is set it is refused
-// with ErrMarkerUnread, unsent, unless the marker gate (GateOnMarker) admits that connection. Its
-// error is left for request to name. A nil c is a connection no client owns
-// (RequestConfirmedOnConn), whose watch has no client either. A send nats.go refuses while the
-// connection is down is retried there within ctx (sentNothingWhileDown). Its reply subscription
-// ends with the wait (endReplies). The request unsubscribes on the caller's goroutine only for a
-// reply it took while the connection was still in the life the watch took before the subscribe
-// (connWatch.life). Once nats.go reports the connection lost, a reconnect's handshake can hold
-// nats.go's connection lock, which the unsubscribe waits for. So a reply taken then, also one that
-// was waiting in the inbox, ends the inbox off the caller's goroutine. A responder message already
-// queued in the inbox when the loss ends the wait is the server's answer, and the request answers
-// it rather than the loss (readyReply).
+// with ErrMarkerUnread, unsent, before its inbox is subscribed, unless the marker gate
+// (GateOnMarker) admits that connection (markerUnreadWithin). Its error is left for request to
+// name. A nil c is a connection no client owns (RequestConfirmedOnConn), whose watch has no client
+// either. A send nats.go refuses while the connection is down is retried there within ctx
+// (sentNothingWhileDown). Its reply subscription ends with the wait (endReplies). The request
+// unsubscribes on the caller's goroutine only for a reply it took while the connection was still in
+// the life the watch took before the subscribe (connWatch.life). Once nats.go reports the
+// connection lost, a reconnect's handshake can hold nats.go's connection lock, which the
+// unsubscribe waits for. So a reply taken then, also one that was waiting in the inbox, ends the
+// inbox off the caller's goroutine. A responder message already queued in the inbox when the loss
+// ends the wait is the server's answer, and the request answers it rather than the loss
+// (readyReply).
 func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *nats.Msg, gated bool) (*nats.Msg, error) {
 	conn, life := watch.conn, watch.life
 	if !lifeCurrent(life) {
 		return nil, c.unsentAtLoss(ctx, conn, msg.Subject)
+	}
+	if gated {
+		if err := c.markerUnreadWithin(ctx, conn); err != nil {
+			return nil, err
+		}
 	}
 	inbox := conn.NewInbox()
 	replies, err := conn.SubscribeSync(inbox)
@@ -548,11 +564,6 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 	}
 	replied := false
 	defer func() { endReplies(replies, replied && lifeCurrent(life)) }()
-	if gated {
-		if err := c.markerUnreadOn(conn); err != nil {
-			return nil, err
-		}
-	}
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
 	err = c.publishConfirmedOn(ctx, requestCtx, watch, &nats.Msg{Subject: msg.Subject, Reply: inbox, Header: msg.Header, Data: msg.Data})
@@ -587,6 +598,22 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 	}
 	replied = true
 	return reply, nil
+}
+
+// markerUnreadWithin is markerUnreadOn for a request on conn under ctx. The gate's read of conn's
+// status waits for nats.go's connection lock, so for a request whose caller holds a lock across it
+// (lockHeld) the read is given ConnLockWait (readHeldWithin), and one that has not answered by then
+// answers as unreadBeforeSend says: the loss, unsent, while ctx runs. Any other request reads it on
+// its own goroutine.
+func (c *Client) markerUnreadWithin(ctx context.Context, conn *nats.Conn) error {
+	if !c.lockHeld(ctx) {
+		return c.markerUnreadOn(conn)
+	}
+	err, read := readHeldWithin(ctx, true, func() error { return c.markerUnreadOn(conn) })
+	if !read {
+		return c.unreadBeforeSend(ctx)
+	}
+	return err
 }
 
 // readyReply returns a responder message nats.go can take from the inbox now, or nil when it

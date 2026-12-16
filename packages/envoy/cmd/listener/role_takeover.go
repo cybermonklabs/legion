@@ -420,16 +420,20 @@ func publishTakeover(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 	return nil
 }
 
-// runTakenRoleDrain is runKeptRoleDrain for a role the claim route has just granted: under the
-// role's guard and the handover's window, within ctx, which the listener's stop ends
-// (roleKeepGuards.run), it runs the passes of the role's takeover records (passRecords,
-// runTakeoverPasses) and always hands its kept lanes over (handOverKeptRole), each run of them one
-// handOverTakenRole. As drainKeptRole does, it holds the guard across no wait for the main client's
-// connection: a call of the run that meets the loss of that connection, or finds it down, lets the
-// guard go while the wait is made, and takes it again once the connection is back, within the same
-// window, with a cursor write the run left unsettled settled first (keptRoleGuard.awaitReconnect).
-// An edge listener does neither (cfg.edge): a pass writes the kept role lane and the takeover lane,
-// which its grant publishes neither of (natsgrant.Edge).
+// runTakenRoleDrain is runKeptRoleDrain for a role the claim route has just granted: within the
+// handover's window and ctx, which the listener's stop ends (roleKeepGuards.run), it runs the
+// passes of the role's takeover records (runTakenRolePasses) and then always hands its kept lanes
+// over under the role's guard (handOverKeptRole). The passes hold no guard: they are reads and
+// writes on the bus, and another handover of the role, or the sweep, takes the guard while they
+// run. The guard is taken only once they end, for the walk of the lanes, which reads each lane's
+// head again under it and claims each copy through the lane's drain cursor, so a copy another
+// handover ended while the passes ran is not handed over again. As drainKeptRole does, the walk
+// holds the guard across no wait for the main client's connection: a call of it that meets the
+// loss of that connection, or finds it down, lets the guard go while the wait is made, and takes it
+// again once the connection is back, within the same window, with a cursor write the walk left
+// unsettled settled first (keptRoleGuard.awaitReconnect). An edge listener does neither
+// (cfg.edge): a pass writes the kept role lane and the takeover lane, which its grant publishes
+// neither of (natsgrant.Edge).
 func runTakenRoleDrain(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) {
 	if cfg.edge != nil {
 		return
@@ -439,42 +443,44 @@ func runTakenRoleDrain(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 	}
 	ctx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepHandoverWindow)
 	defer cancel()
+	if err := runTakenRolePasses(ctx, cfg, role); err != nil {
+		reportKeptRoleDrain(cfg, role, err)
+		return
+	}
 	guard := &keptRoleGuard{take: func(ctx context.Context) (func(), bool) { return cfg.roleKeepDrains.hold(ctx, role) }}
 	if !guard.retake(ctx) {
 		return
 	}
 	defer guard.letGo()
-	reportKeptRoleDrain(cfg, role, handOverTakenRole(ctx, cfg, role, guard))
+	reportKeptRoleDrain(cfg, role, handOverKeptRole(ctx, cfg, role, cfg.now, guard))
 }
 
-// handOverTakenRole is runTakenRoleDrain's handover under guard, role's guard its caller holds: it
-// reads role's takeover records, runs their passes, and hands the role's kept lanes over
-// (handOverKeptRole). The reads and the passes are made under a context marked as made under the
-// guard (bus.WithLockHeld), as the handover's own calls are, so a call made while the main
-// client's connection is down sends nothing and answers the loss at once. A read or a pass that
-// answers the loss lets the guard go while the connection is waited for, and is made again, the
-// records read again, once it is back (keptRoleGuard.awaitReconnect); one whose wait did not find
-// the connection back ends the handover with the loss. A read of the records that fails otherwise
-// is logged at WARN, and the lanes are handed over with no pass run.
-func handOverTakenRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, guard *keptRoleGuard) error {
-	locked := bus.WithLockHeld(ctx)
+// runTakenRolePasses reads role's takeover records and runs their passes for runTakenRoleDrain,
+// holding no guard of the role's. A record's write lands only over the body its pass read
+// (writeTakeoverRecord), so a pass made from a record another pass wrote since this one read it,
+// on this listener or another, writes nothing over it; and every copy a pass stores carries a
+// dedupe key of the frame it copies (takenFrameDedupeKey), so two passes that copy one frame store
+// one copy. A read or a pass that answers the loss of the main client's connection waits for the
+// connection (bus.Reconnected) and is made again, the records read again, once it is back; one
+// whose wait did not find the connection back returns the loss. A read of the records that fails
+// otherwise is logged at WARN, and the lanes are handed over with no pass run.
+func runTakenRolePasses(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) error {
 	for {
-		records, err := passRecords(locked, cfg, role)
+		records, err := passRecords(ctx, cfg, role)
 		if lostConnection(err) == nil {
 			if err != nil {
 				cfg.logger.Warn("listener takeover copy could not read the role's takeover records",
 					slog.String("role", role),
 					slog.String("error", err.Error()))
 			}
-			if _, err = runTakeoverPasses(locked, cfg, records); err == nil {
-				break
+			if _, err = runTakeoverPasses(ctx, cfg, records); err == nil {
+				return nil
 			}
 		}
-		if !guard.awaitReconnect(ctx, cfg, err) {
+		if !bus.Reconnected(ctx, err) {
 			return err
 		}
 	}
-	return handOverKeptRole(ctx, cfg, role, cfg.now, guard)
 }
 
 // passRecords is the takeover records this listener runs passes of, for role or for every role
@@ -503,8 +509,8 @@ func passRecords(ctx context.Context, cfg listenerDeliveryHandlerConfig, role st
 // It reports whether any pass attempted to publish a copy to its record's role, even if the
 // publish or the later record write failed. A pass that answered the loss of the main client's
 // connection (bus.ErrRequestLostWithConnection) ends every pass and is returned, unlogged: its
-// caller holds the role's guard, lets it go and waits for the connection, and runs the passes
-// again once it is back (handOverTakenRole, sweptRoleHandover).
+// caller waits for the connection, with the role's guard let go where it holds one, and runs the
+// passes again once it is back (runTakenRolePasses, sweptRoleHandover).
 func runTakeoverPasses(ctx context.Context, cfg listenerDeliveryHandlerConfig, records []bus.StoredTakeoverRecord) (bool, error) {
 	var mayHaveCopied bool
 	for _, stored := range records {

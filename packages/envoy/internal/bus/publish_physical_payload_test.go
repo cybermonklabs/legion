@@ -277,14 +277,14 @@ func TestAnUnansweredEnvelopeLimitReadRefusesNothing(t *testing.T) {
 	defer cancel()
 	release := hold.HoldWriteLockUnfrozen(t, conn)
 	held := testnats.AnswersWithin(t, heldBound+heldMargin, "the payload check under a held lock", func() error {
-		return checkEnvelopePayload(past, conn, msg)
+		return checkEnvelopePayload(past, false, conn, msg)
 	})[0]
 	testnats.RequireLockHeld(t, conn)
 	release()
 	if held != nil {
 		t.Fatalf("payload check without an answered limit read = %v, want no refusal", held)
 	}
-	if err := checkEnvelopePayload(past, conn, msg); !errors.Is(err, ErrTooLarge) || !errors.Is(err, ErrRefused) {
+	if err := checkEnvelopePayload(past, false, conn, msg); !errors.Is(err, ErrTooLarge) || !errors.Is(err, ErrRefused) {
 		t.Fatalf("control: payload check once the lock is free = %v, want ErrTooLarge", err)
 	}
 }
