@@ -104,6 +104,17 @@ func (s *server) listArtifactEvents(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	viewer, holds, err := s.heldViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if holds {
+		if err := s.leaveOutHiddenNames(r.Context(), viewer, events); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	attachEventTrees(events, reader)
 	reader.resolve()

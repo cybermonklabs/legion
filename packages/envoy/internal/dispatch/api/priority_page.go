@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -209,9 +210,24 @@ const (
 //
 // The complete form keeps every member in priority_page and counts that term, with no second
 // membership scan and no synthetic empty-page row.
-func priorityPageQuery(source issueListingSource, from priorityPageFrom) string {
+//
+// held writes the statement for a caller that does not see every row, its viewer bound after the
+// other parameters (priorityPageViewer): it counts and lists the members of the projects the
+// caller sees alone, by the project priority_members stores of each (access.ProjectClause), which
+// the fill of its fields wrote before any page reads it (priorityPageSource), and of those the ones
+// that advance the priority through issues the caller sees alone (priorityPageSeenTerms); and each
+// row's count of its children counts the children of those projects alone (issueChildrenSeen). The
+// scan is still the index's, in its order, stopping one row past the page; the test reads the
+// project from the row each entry names, so this count reads the table too.
+func priorityPageQuery(source issueListingSource, from priorityPageFrom, held bool) string {
+	members, childrenSeen, seen := priorityPageMembers, "", ""
+	if held {
+		viewer := priorityPageViewer(from)
+		members += ` and ` + access.ProjectClause("m.project_key", viewer) + ` and m.issue_key in (select key from priority_seen)`
+		childrenSeen, seen = issueChildrenSeen(viewer), priorityPageSeenTerms(viewer)
+	}
 	if from == priorityPageAll {
-		return priorityPageAllQuery(source)
+		return priorityPageAllQuery(source, seen, members, childrenSeen)
 	}
 	cursor, offset, position := "", "\n\t\toffset $4", "p.place - $4"
 	if from == priorityPageAfter {
@@ -219,20 +235,20 @@ func priorityPageQuery(source issueListingSource, from priorityPageFrom) string 
 		  and (`+priorityPageOrder+`) > ($4::integer, $5::text, $6::timestamptz, $7::text)`, "", "p.place"
 	}
 	reads := listingReadsOf(source, listingPageSeed)
-	return `with recursive priority_page as materialized (
+	return `with recursive ` + seen + `priority_page as materialized (
 		select m.issue_key as key, row_number() over (order by ` + priorityPageOrder + `) as place
 		from priority_members m
-		where ` + priorityPageMembers + ` and ` + priorityPageLive + cursor + `
+		where ` + members + ` and ` + priorityPageLive + cursor + `
 		order by ` + priorityPageOrder + `
 		limit $3 + 1` + offset + `
 	), priority_page_count as materialized (
 		select count(*) as total
 		from priority_members m
-		where ` + priorityPageMembers + ` and ` + priorityPageLive + `
+		where ` + members + ` and ` + priorityPageLive + `
 	), listed as (
 		select p.key, p.place, true as in_page from priority_page p where ` + position + ` <= $3
 		union all
-		select (select m.issue_key from priority_members m where ` + priorityPageMembers + ` limit 1), 0, false
+		select (select m.issue_key from priority_members m where ` + members + ` limit 1), 0, false
 		where not exists (select 1 from priority_page) and (select c.total from priority_page_count c) > 0
 	), subjects as (
 		select key from listed
@@ -242,8 +258,45 @@ func priorityPageQuery(source issueListingSource, from priorityPageFrom) string 
 	       listed.in_page, listed.place,
 	       ` + issueSummaryColumnsWithMoved(issueAdvancesColumns, priorityPageMovedColumns, reads.values) + `
 	from listed join issues i on i.key = listed.key
-	` + issueSummaryJoins(true, reads.values, "") + `
+	` + issueSummaryJoins(true, reads.values, "", childrenSeen) + `
 `
+}
+
+// priorityPageViewer is the parameter a held statement of a listing of one priority's issues that
+// starts from binds the caller's viewer at: the one after those priorityPageStatement binds it.
+func priorityPageViewer(from priorityPageFrom) string {
+	switch from {
+	case priorityPageAll:
+		return "$3"
+	case priorityPageAfter:
+		return "$8"
+	}
+	return "$5"
+}
+
+// priorityPageSeenTerms are the terms a held statement of a listing of one priority's issues opens
+// with: `priority_seen`, the issues that advance the priority $1 through issues of projects the
+// viewer bound at viewer sees alone, walked down from each issue of such a project whose own newest
+// tuple asserts the relation and through no child of a project it does not see, as the held
+// `advances` filter walks (issueAdvancesFilterTermsJoining). priority_members holds each member
+// through every issue above it, those the viewer does not see among them, and no column of it says
+// through which, so only the walk leaves out a member reached through such an issue alone.
+func priorityPageSeenTerms(viewer string) string {
+	return `priority_seen_seed as (
+		select newest.from_id as key
+		from (
+			` + prioritystore.AdvancesTupleRead(`, t.asserted`, `and t.to_id = $1`) + `
+		) newest
+		where newest.asserted and ` + access.IssueProjectClause("newest.from_id", viewer) + `
+	), priority_seen_spread as (
+		select s.key, 0 as depth from priority_seen_seed s
+		union all
+		select c.key, a.depth + 1
+		from priority_seen_spread a join issues c on c.parent_key = a.key
+		where a.depth < ` + parentDepthCapSQL + ` and ` + access.ProjectClause("c.project_key", viewer) + `
+	), priority_seen as materialized (
+		select distinct key from priority_seen_spread
+	), `
 }
 
 // priorityPageMovedColumns are the two null move cells for indexed single-priority listings,
@@ -256,13 +309,15 @@ const priorityPageMovedColumns = `null::timestamptz, null::jsonb`
 // counts, reuses the target priority's own/inherited flags so advances aggregation touches only
 // other live priorities, joins all narrow per-key relations first, and joins the scanned issue
 // rows once at the end. Key joins compare in byte order so the generic plan keeps hash joins
-// rather than probing default-collation indexes per member.
-func priorityPageAllQuery(source issueListingSource) string {
+// rather than probing default-collation indexes per member. seen is the terms the statement opens
+// with, members the test of a member of priority_members aliased `m`, and childrenSeen what the
+// count of a row's children adds (priorityPageQuery's held).
+func priorityPageAllQuery(source issueListingSource, seen, members, childrenSeen string) string {
 	membersBase := `select m.issue_key as key, m.own, m.inherited,
 		       row_number() over (order by ` + priorityPageOrder + `) as place
 		from priority_members m
-		where ` + priorityPageMembers + ` and ` + priorityPageLive
-	const (
+		where ` + members + ` and ` + priorityPageLive
+	var (
 		issuesScan = `issues_scan as materialized (
 		select ` + issueListRowColumns + `
 		from issues i
@@ -288,7 +343,7 @@ func priorityPageAllQuery(source issueListingSource) string {
 			       count(*) filter (where c.status = 'done') as children_done,
 			       count(*) as children_total
 			from issues_scan c
-			where c.parent_key is not null
+			where c.parent_key is not null` + childrenSeen + `
 			group by 1
 		) progress on progress.parent_key = p.key collate "C"
 		left join (
@@ -322,7 +377,7 @@ func priorityPageAllQuery(source issueListingSource) string {
 		       end as adv_inherited`
 	)
 	if source == listingResolved {
-		return `with recursive priority_page as materialized (
+		return `with recursive ` + seen + `priority_page as materialized (
 		select p.key, p.own, p.inherited, p.place,
 		       spec.id as spec_id,
 		       r.priority, r.priority_source, r.repo, r.repo_too_deep, r.component_owner
@@ -374,7 +429,7 @@ func priorityPageAllQuery(source issueListingSource) string {
 `
 	}
 	reads := listingReadsOf(source, listingPageSeed)
-	return `with recursive priority_page as materialized (
+	return `with recursive ` + seen + `priority_page as materialized (
 		select p.key, p.own, p.inherited, p.place, spec.id as spec_id
 		from (` + membersBase + `) p
 		left join artifacts spec on spec.is_primary and spec.issue_key = p.key collate "C"
@@ -421,21 +476,25 @@ type priorityPageShapes struct {
 	unpaged, atOffset, after string
 }
 
-func priorityPageShapesOf(source issueListingSource) priorityPageShapes {
+func priorityPageShapesOf(source issueListingSource, held bool) priorityPageShapes {
 	return priorityPageShapes{
-		unpaged:  priorityPageQuery(source, priorityPageAll),
-		atOffset: priorityPageQuery(source, priorityPageAtOffset),
-		after:    priorityPageQuery(source, priorityPageAfter),
+		unpaged:  priorityPageQuery(source, priorityPageAll, held),
+		atOffset: priorityPageQuery(source, priorityPageAtOffset, held),
+		after:    priorityPageQuery(source, priorityPageAfter, held),
 	}
 }
 
 // priorityPageSources are the indexed listings of one priority's issues, complete or paged,
-// of each source priorityPageSource serves, and priorityPageTexts the package's.
+// of each source priorityPageSource serves, and priorityPageTexts the package's;
+// priorityPageTextsHeld are theirs for a caller that does not see every row.
 type priorityPageSources struct {
 	stored, resolved priorityPageShapes
 }
 
-var priorityPageTexts = priorityPageSources{stored: priorityPageShapesOf(listingStored), resolved: priorityPageShapesOf(listingResolved)}
+var (
+	priorityPageTexts     = priorityPageSources{stored: priorityPageShapesOf(listingStored, false), resolved: priorityPageShapesOf(listingResolved, false)}
+	priorityPageTextsHeld = priorityPageSources{stored: priorityPageShapesOf(listingStored, true), resolved: priorityPageShapesOf(listingResolved, true)}
+)
 
 func (sources priorityPageSources) of(source issueListingSource) priorityPageShapes {
 	if source == listingResolved {
@@ -445,37 +504,42 @@ func (sources priorityPageSources) of(source issueListingSource) priorityPageSha
 }
 
 // priorityPageStatement is the text and the arguments of a listing of one priority's issues,
-// open ones alone where open, read from source: the complete listing where page is nil.
-func priorityPageStatement(source issueListingSource, priority string, open bool, page *issuePage) (string, []any) {
-	texts := priorityPageTexts.of(source)
+// open ones alone where open, read from source: the complete listing where page is nil. Where sees
+// is not nil, the viewer of a caller that does not see every row, it is the held text, which binds
+// sees last (priorityPageViewer).
+func priorityPageStatement(source issueListingSource, priority string, open bool, page *issuePage, sees *model.Viewer) (string, []any) {
+	texts, viewer := priorityPageTexts.of(source), []any(nil)
+	if sees != nil {
+		texts, viewer = priorityPageTextsHeld.of(source), []any{access.VisibilityArgument(*sees)}
+	}
 	if page == nil {
-		return texts.unpaged, []any{priority, open}
+		return texts.unpaged, append([]any{priority, open}, viewer...)
 	}
 	arguments := []any{priority, open, page.limit}
 	if after := page.after; after != nil {
-		return texts.after, append(arguments, after.Status, after.Rank, after.CreatedAt, after.Key)
+		return texts.after, append(append(arguments, after.Status, after.Rank, after.CreatedAt, after.Key), viewer...)
 	}
-	return texts.atOffset, append(arguments, page.offset)
+	return texts.atOffset, append(append(arguments, page.offset), viewer...)
 }
 
 // readPriorityPage reads the complete listing or page of one priority's issues, finished as
-// every listing is (finishIssueListing). Both API versions use the same statement and scan,
-// and write their own envelope. A refusal is written here and answers ok false.
-func (s *server) readPriorityPage(w http.ResponseWriter, r *http.Request, source issueListingSource, priority string, open bool, page *issuePage) (issues []model.IssueSummary, total int, more, ok bool) {
-	text, arguments := priorityPageStatement(source, priority, open, page)
+// every listing is (finishIssueListing), for sees as there. Both API versions use the same
+// statement and scan, and write their own envelope. A refusal is written here and answers ok false.
+func (s *server) readPriorityPage(w http.ResponseWriter, r *http.Request, source issueListingSource, priority string, open bool, page *issuePage, sees *model.Viewer) (issues []model.IssueSummary, total int, more, ok bool) {
+	text, arguments := priorityPageStatement(source, priority, open, page, sees)
 	issues, total, more, err := s.scanPriorityPage(r.Context(), text, arguments, page)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, 0, false, false
 	}
-	issues, ok = s.finishIssueListing(w, r, issues, page != nil, "")
+	issues, ok = s.finishIssueListing(w, r, issues, page != nil, "", sees)
 	return issues, total, more, ok
 }
 
 // listPriorityPage answers the complete listing or page of one priority's issues in /api/v1's
 // shape, with next_after on a page where more rows follow.
-func (s *server) listPriorityPage(w http.ResponseWriter, r *http.Request, source issueListingSource, priority string, open bool, page *issuePage) {
-	issues, total, more, ok := s.readPriorityPage(w, r, source, priority, open, page)
+func (s *server) listPriorityPage(w http.ResponseWriter, r *http.Request, source issueListingSource, priority string, open bool, page *issuePage, sees *model.Viewer) {
+	issues, total, more, ok := s.readPriorityPage(w, r, source, priority, open, page, sees)
 	if !ok {
 		return
 	}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -97,6 +99,17 @@ const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.p
 // It goes out under an ETag over the cut and its own bytes, and is kept under no key
 // (writePastListAnswer). It leaves out what the records at the cut do not give
 // (eventPageAtTheCut).
+//
+// The gate answers an issue its caller does not see as missing (sightPath), and every event of
+// the feed is the issue's own. An event of a child the caller does not see is left out by the read
+// itself (eventListOptions.heldTo), so the limit counts only the events kept, and a kept page,
+// keyed by the projects its caller sees (listAnswerKeyFor), holds none either. A payload can still
+// name a row the caller does not see - a blocker or a parent of another project, or a session, a
+// role or a person - and the page leaves each such name out (leaveOutHiddenNames). Whom a caller
+// may see moves with no event of this issue (a session's pairs and listener record, a person's
+// member kind), so no validator of metadata can vouch for a page with those names left out: a
+// caller that does not see every row is answered by writeHeldFeedAnswer, which keeps the page with
+// every name it holds and leaves out on each request what that caller may not see then.
 func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
@@ -106,6 +119,14 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	viewer, holds, err := s.heldViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if holds {
+		options.heldTo = access.VisibilityArgument(viewer)
 	}
 	trees := wantsDisplayTrees(r)
 	cut, atCut := asof.CutFrom(r.Context())
@@ -117,7 +138,21 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		etag := s.eventFeedETag(lastSeq, createdAt, options, trees)
+		etag := s.eventFeedETag(lastSeq, createdAt, options, trees, eventFeedSight(r, holds))
+		if holds {
+			s.writeHeldFeedAnswer(w, r, viewer, listAnswerKeyFor(r, eventFeedRoute, r.PathValue("key"), etag), trees, held,
+				func() (any, []model.Event, error) {
+					events, err := s.readEvents(r.Context(), who, issueOwner(r.PathValue("key")), options)
+					if err != nil {
+						return nil, nil, err
+					}
+					reader := s.readDisplayTrees(r.Context(), trees)
+					attachEventTrees(events, reader)
+					reader.resolve()
+					return events, events, nil
+				}, decodeKeptEventList)
+			return
+		}
 		if answerNotModified(w, r, etag) {
 			return
 		}
@@ -135,6 +170,12 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	if err := eventPageAtTheCut(r.Context(), events); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if holds {
+		if _, err := s.leftOutHiddenNames(r.Context(), viewer, events, true); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	// One pass over the page: the reader takes each payload's texts as the shaping registers
 	// them, reads their stored trees in one query and fills what the table did not hold.
@@ -170,7 +211,10 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 // reaches again too (commentListETag). It is the same fact, read the same way, that tells the
 // event relay an event log that was reset under its cursor from one that merely went quiet
 // (events.EventLogWasReset).
-func (s *server) eventFeedETag(lastSeq int, createdAt time.Time, options eventListOptions, trees bool) string {
+//
+// sight is the caller's (eventFeedSight), written only where it is not empty, so the validator of
+// a caller that sees every row is the one it was before any row could hide.
+func (s *server) eventFeedETag(lastSeq int, createdAt time.Time, options eventListOptions, trees bool, sight string) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "created=%d\nlast_seq=%d\nafter=%d\nbefore=%d\nhas_before=%t\ndescending=%t\nlimit=%d\n",
 		createdAt.UnixMicro(), lastSeq, options.after, options.before, options.hasBefore, options.descending, options.limit)
@@ -180,7 +224,133 @@ func (s *server) eventFeedETag(lastSeq int, createdAt time.Time, options eventLi
 	for _, kind := range options.excludeTypes {
 		_, _ = fmt.Fprintf(hash, "exclude_type=%s\n", kind)
 	}
+	if sight != "" {
+		_, _ = fmt.Fprintf(hash, "sight=%s\n", sight)
+	}
 	return s.listETag(hash, trees)
+}
+
+// eventFeedSight is the sight an issue feed's validator names for the caller of r: empty where its
+// handler holds nothing (heldViewer), and otherwise the sight its kept entry is keyed by
+// (listAnswerSight). The names a payload leaves out depend on what the caller sees, so a
+// validator one sight was given never answers 304 to a caller of another, who may have lost a row
+// the answer it holds names.
+func eventFeedSight(r *http.Request, holds bool) string {
+	if !holds {
+		return ""
+	}
+	return listAnswerSight(r.Context())
+}
+
+// writeHeldFeedAnswer answers one page of an issue's feed at the present to a caller that does not
+// see every row (heldViewer), for listIssueEvents and listIssueEventsV2. The page is kept under key
+// with every name it holds (read builds it, decode reads it back), and each request leaves out of
+// it what viewer may not see as it stands then (leftOutHiddenNames): a page kept with those names
+// left out would go on naming a session, a role or a person the caller has lost since, until the
+// issue's next event. Its validator is the page's own (key's etag) closed with each name left out
+// (heldFeedETag), so a 304 answers only a caller that holds these bytes. A page that leaves out
+// nothing goes out as it was kept. The bytes go out plain, for compressAnswers to compress, and are
+// kept under no content coding, since a kept page is read back before it is written.
+func (s *server) writeHeldFeedAnswer(w http.ResponseWriter, r *http.Request, viewer model.Viewer, key listAnswerKey, trees, ownerHeld bool,
+	read func() (any, []model.Event, error), decode func(listAnswerBytes) (any, []model.Event, error)) {
+	key.gzip = false
+	var kept listAnswerBytes
+	reused := false
+	if s.listAnswers != nil {
+		kept, reused = s.listAnswers.Get(key)
+	}
+	var body any
+	var events []model.Event
+	var err error
+	if reused {
+		body, events, err = decode(kept)
+	} else {
+		body, events, err = read()
+		if err == nil && ownerHeld {
+			if kept, err = encodeListAnswer(body); err == nil {
+				s.listAnswers.keep(key, kept)
+			}
+		}
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	hidden, err := s.leftOutHiddenNames(r.Context(), viewer, events, true)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if answerNotModified(w, r, s.heldFeedETag(key.etag, hidden, trees)) {
+		return
+	}
+	encoded := kept
+	if encoded == nil || !hidden.empty() {
+		if encoded, err = encodeListAnswer(body); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	if reused {
+		s.listAnswers.writes.Add(1)
+	}
+	writeListAnswerBytes(w, false, encoded)
+}
+
+// heldFeedETag is the validator writeHeldFeedAnswer answers under: the kept page's own (page)
+// closed with each name the page leaves out for its caller, by kind, so it moves whenever what the
+// caller may see of the page's names does, which no event of the issue marks.
+func (s *server) heldFeedETag(page string, hidden rowNames, trees bool) string {
+	hash := sha256.New()
+	_, _ = fmt.Fprintf(hash, "page=%s\n", page)
+	for kind, names := range hidden {
+		for _, name := range slices.Sorted(maps.Keys(names)) {
+			_, _ = fmt.Fprintf(hash, "hidden=%d %q\n", kind, name)
+		}
+	}
+	return s.listETag(hash, trees)
+}
+
+// keptEvent is one event of a kept page of an issue's feed as it is read back: its payload is the
+// JSON the page was written with, where model.Event's own, an interface, would decode into a map
+// and be written again with its fields in another order.
+type keptEvent struct {
+	model.Event
+	Payload json.RawMessage `json:"payload"`
+}
+
+// eventsOfKept is the events items hold, each with the payload it was kept with, and nil for nil, as
+// the page was written.
+func eventsOfKept(items []keptEvent) []model.Event {
+	if items == nil {
+		return nil
+	}
+	events := make([]model.Event, len(items))
+	for index, item := range items {
+		events[index] = item.Event
+		events[index].Payload = item.Payload
+	}
+	return events
+}
+
+// decodeKeptEventList reads back a kept page of GET /api/v1/issues/{key}/events: a list of events.
+func decodeKeptEventList(kept listAnswerBytes) (any, []model.Event, error) {
+	var items []keptEvent
+	if err := json.Unmarshal(kept, &items); err != nil {
+		return nil, nil, fmt.Errorf("read the kept page of an issue's events: %w", err)
+	}
+	events := eventsOfKept(items)
+	return events, events, nil
+}
+
+// decodeKeptEventPage reads back a kept page of GET /api/v2/issues/{key}/events: a page of events.
+func decodeKeptEventPage(kept listAnswerBytes) (any, []model.Event, error) {
+	var read page[keptEvent]
+	if err := json.Unmarshal(kept, &read); err != nil {
+		return nil, nil, fmt.Errorf("read the kept page of an issue's events: %w", err)
+	}
+	events := eventsOfKept(read.Items)
+	return page[model.Event]{Items: events, Total: read.Total, Limit: read.Limit, Offset: read.Offset}, events, nil
 }
 
 // issueEventSequence is the newest event sequence of the issue key names and the created_at that
@@ -204,10 +374,11 @@ func (s *server) issueEventSequence(ctx context.Context, key string) (int, time.
 	return lastSeq, createdAt, true, nil
 }
 
-// listEventLog pages the whole event log by id, whatever owns each event: an issue, a document,
-// a project or nothing. It answers the events after ?after= (default 0) in ascending id order,
-// at most ?limit= of them. Any authenticated caller may read it, as the events view on a page's
-// live socket carries every event to them.
+// listEventLog pages the event log by id, whatever owns each event: an issue, a document, a
+// project or nothing. It answers the events after ?after= (default 0) in ascending id order, at
+// most ?limit= of them. A caller that does not see every row (heldViewer) is answered the events
+// it sees (readSeenEventLog, so limit counts only those), each with the names of the rows it does
+// not see left out of its payload (leaveOutHiddenNames).
 //
 // Ids are not commit order (events.Broker.Append), so a caller that pages by the id of the last
 // row it was answered would step over a lower id still open and never see it. The page is
@@ -234,6 +405,11 @@ func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	viewer, holds, err := s.heldViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	through, err := s.sinceHorizon(asof.WithoutCut(r.Context()))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -247,7 +423,12 @@ func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 		}
 		through = min(through, newest)
 	}
-	events, err := s.readEventsAfterID(r.Context(), who, after, through, limit)
+	var events []model.Event
+	if holds {
+		events, err = s.readSeenEventLog(r.Context(), who, viewer, eventLogPage{after: after, through: through, limit: limit})
+	} else {
+		events, err = s.readEventsAfterID(r.Context(), who, after, through, limit)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -255,6 +436,12 @@ func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 	if err := eventPageAtTheCut(r.Context(), events); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if holds {
+		if err := s.leaveOutHiddenNames(r.Context(), viewer, events); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	WriteJSON(w, http.StatusOK, events)
 }
@@ -313,19 +500,29 @@ type eventListOptions struct {
 	// excludeTypes are the event types the page leaves out, sorted with no repeat
 	// (parseEventExcludeTypes); nil leaves out none.
 	excludeTypes []string
+	// heldTo is the visibility argument of a caller that does not see every row (heldViewer),
+	// whose page leaves out each event of a child it does not see (hiddenChildEvent); nil for a
+	// caller that sees every row.
+	heldTo []byte
 }
 
-// excludeTypesCondition is the where-clause condition that leaves options.excludeTypes out of a
-// readEvents statement, and that statement's arguments with the type list appended, which the
-// condition names by its place. readEvents puts it before order by and limit, so a page counts
-// only the events it keeps. With no excluded type it adds neither, and the statement is the one
-// it was without the filter.
-func (options eventListOptions) excludeTypesCondition(arguments ...any) (string, []any) {
-	if len(options.excludeTypes) == 0 {
-		return "", arguments
+// excludeCondition is the where-clause condition that leaves options.excludeTypes out of a
+// readEvents statement, and for a held caller (heldTo) each event of a child it does not see, and
+// that statement's arguments with what the condition binds appended, each named by its place.
+// readEvents puts it before order by and limit, so a page counts only the events it keeps. With
+// no excluded type and no held caller it adds neither, and the statement is the one it was
+// without the filter.
+func (options eventListOptions) excludeCondition(arguments ...any) (string, []any) {
+	condition := ""
+	if len(options.excludeTypes) > 0 {
+		arguments = append(arguments, options.excludeTypes)
+		condition = fmt.Sprintf(" and not (e.type = any($%d))", len(arguments))
 	}
-	arguments = append(arguments, options.excludeTypes)
-	return fmt.Sprintf(" and not (e.type = any($%d))", len(arguments)), arguments
+	if options.heldTo != nil {
+		arguments = append(arguments, options.heldTo)
+		condition += " and not " + hiddenChildEvent("e", fmt.Sprintf("$%d", len(arguments)))
+	}
+	return condition, arguments
 }
 
 func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, options eventListOptions) ([]model.Event, error) {
@@ -339,7 +536,7 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 		return nil, errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
 	}
 	if len(options.ids) > 0 {
-		exclude, arguments := options.excludeTypesCondition(ownerValue, options.ids)
+		exclude, arguments := options.excludeCondition(ownerValue, options.ids)
 		return s.readEventRows(ctx, who, eventSelect+`
 			where `+predicate+` and e.id = any($2)`+exclude+`
 			order by e.seq asc
@@ -347,19 +544,19 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 	}
 	if options.descending {
 		if options.hasBefore {
-			exclude, arguments := options.excludeTypesCondition(ownerValue, options.before, options.limit)
+			exclude, arguments := options.excludeCondition(ownerValue, options.before, options.limit)
 			return s.readEventRows(ctx, who, eventSelect+`
 				where `+predicate+` and e.seq < $2`+exclude+`
 				order by e.seq desc limit $3
 			`, arguments...)
 		}
-		exclude, arguments := options.excludeTypesCondition(ownerValue, options.limit)
+		exclude, arguments := options.excludeCondition(ownerValue, options.limit)
 		return s.readEventRows(ctx, who, eventSelect+`
 			where `+predicate+exclude+`
 			order by e.seq desc limit $2
 		`, arguments...)
 	}
-	exclude, arguments := options.excludeTypesCondition(ownerValue, options.after, options.limit)
+	exclude, arguments := options.excludeCondition(ownerValue, options.after, options.limit)
 	return s.readEventRows(ctx, who, eventSelect+`
 		where `+predicate+` and e.seq > $2`+exclude+`
 		order by e.seq asc limit $3
@@ -472,9 +669,22 @@ func (s *server) eventFeedHead(ctx context.Context) (int64, error) {
 }
 
 func (s *server) readEventRows(ctx context.Context, who model.Actor, query string, arguments ...any) ([]model.Event, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, query, arguments...)
+	events, _, err := s.scanEventRows(ctx, query, false, arguments...)
 	if err != nil {
 		return nil, err
+	}
+	if err := s.attachEventFields(ctx, who, events); err != nil {
+		return nil, err
+	}
+	return events, nil
+}
+
+// scanEventRows reads the rows of query, eventSelect's columns and, where judged is set, a boolean
+// after them, which it answers in row order.
+func (s *server) scanEventRows(ctx context.Context, query string, judged bool, arguments ...any) ([]model.Event, []bool, error) {
+	rows, err := s.deps.Store.Pool.Query(ctx, query, arguments...)
+	if err != nil {
+		return nil, nil, err
 	}
 	defer rows.Close()
 	// The loop only copies each row out, and the actors are decoded once the rows are read: pgx
@@ -483,42 +693,45 @@ func (s *server) readEventRows(ctx context.Context, who model.Actor, query strin
 	// (store.requestTimer). A replay reads up to maxLiveReplay rows here.
 	events := []model.Event{}
 	actors := [][]byte{}
+	var judgments []bool
+	var event model.Event
+	var actor, payload []byte
+	var decided bool
+	destinations := []any{&event.ID, &event.IssueKey, &event.ArtifactID, &event.Project, &event.Seq, &event.Type, &actor, &event.Notify,
+		&event.CreatedAt, &payload}
+	if judged {
+		destinations = append(destinations, &decided)
+	}
 	for rows.Next() {
-		var event model.Event
-		var actor, payload []byte
-		if err := rows.Scan(
-			&event.ID,
-			&event.IssueKey,
-			&event.ArtifactID,
-			&event.Project,
-			&event.Seq,
-			&event.Type,
-			&actor,
-			&event.Notify,
-			&event.CreatedAt,
-			&payload,
-		); err != nil {
-			return nil, err
+		event, actor, payload = model.Event{}, nil, nil
+		if err := rows.Scan(destinations...); err != nil {
+			return nil, nil, err
 		}
 		event.Payload = json.RawMessage(payload)
 		events = append(events, event)
 		actors = append(actors, actor)
+		if judged {
+			judgments = append(judgments, decided)
+		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for index, actor := range actors {
 		if err := json.Unmarshal(actor, &events[index].Actor); err != nil {
-			return nil, fmt.Errorf("decode event actor: %w", err)
+			return nil, nil, fmt.Errorf("decode event actor: %w", err)
 		}
 	}
+	return events, judgments, nil
+}
+
+// attachEventFields adds to events what a read of the log adds from rows elsewhere: an ask's
+// fields (attachAskEventFields) and a post's marks (attachPostMarks).
+func (s *server) attachEventFields(ctx context.Context, who model.Actor, events []model.Event) error {
 	if err := s.attachAskEventFields(ctx, who, events); err != nil {
-		return nil, err
+		return err
 	}
-	if err := s.attachPostMarks(ctx, events); err != nil {
-		return nil, err
-	}
-	return events, nil
+	return s.attachPostMarks(ctx, events)
 }
 
 // askEventKinds are the kinds of event whose payload is an ask, to which a read adds the ask's

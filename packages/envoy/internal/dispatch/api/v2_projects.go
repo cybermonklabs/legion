@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
@@ -107,19 +108,44 @@ type projectV2 struct {
 // projectV2Query reads the projects GET /api/v2/projects pages through, by key, each with its open
 // asks counted as GET /api/v1/projects counts them (projectOpenAsksJoin), its default repository,
 // its proven-sessions and delivery-rank settings and its default assignee: every project, or
-// the one $1 names, $2 of them from $3.
-const projectV2Query = `
+// the one $1 names, $2 of them from $3. projectV2HeldQuery is it for a caller that does not see
+// every project, $4 its viewer: the projects it sees (access.ProjectClause).
+const projectV2Query = projectV2Rows + `
+		where $1::text is null or p.key = $1` + projectV2Page
+
+var projectV2HeldQuery = projectV2Rows + `
+		where ($1::text is null or p.key = $1) and ` + access.ProjectClause("p.key", "$4") + projectV2Page
+
+// projectV2Rows and projectV2Page are projectV2Query's rows and its order and page.
+const (
+	projectV2Rows = `
 		select p.key, p.name, coalesce(open_asks.total, 0), p.gated_steps, p.default_repo, p.proven_sessions,
 			p.created_at, p.default_assignee, ` + deliveryrank.SettingColumn + `
-		from projects p` + deliveryrank.SettingJoin + projectOpenAsksJoin + `
-		where $1::text is null or p.key = $1
+		from projects p` + deliveryrank.SettingJoin + projectOpenAsksJoin
+	projectV2Page = `
 		order by p.key
 		limit $2 offset $3`
+)
+
+// projectCountHeldQuery counts the projects a caller that does not see every project sees, $1 its
+// viewer (access.ProjectClause), as GET /api/v2/projects's total counts every project.
+var projectCountHeldQuery = `select count(*) from projects p where ` + access.ProjectClause("p.key", "$1")
 
 // readProjectsV2 is limit projects from offset, by key: every project, or the one key names where
-// it is not nil, each with its default assignee where withDefault says so.
-func (s *server) readProjectsV2(r *http.Request, key *string, limit, offset int, withDefault bool) ([]projectV2, error) {
-	rows, err := s.deps.Store.Pool.Query(r.Context(), projectV2Query, key, limit, offset)
+// it is not nil, each with its default assignee where withDefault says so. Where sees is not nil,
+// the viewer of a caller that does not see every project, they are of the projects it sees. Each
+// statement is named where it is sent, so the guard over a keyed write's bare statements
+// (TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks) reads both: PATCH
+// /api/v2/projects/{key} answers through this read.
+func (s *server) readProjectsV2(r *http.Request, key *string, limit, offset int, withDefault bool, sees *model.Viewer) ([]projectV2, error) {
+	arguments := []any{key, limit, offset}
+	var rows pgx.Rows
+	var err error
+	if sees == nil {
+		rows, err = s.deps.Store.Pool.Query(r.Context(), projectV2Query, arguments...)
+	} else {
+		rows, err = s.deps.Store.Pool.Query(r.Context(), projectV2HeldQuery, append(arguments, access.VisibilityArgument(*sees))...)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -148,13 +174,23 @@ func (s *server) listProjectsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	query := v2Query[projectListV2Query](r)
-	var total int
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), `select count(*) from projects`).Scan(&total); err != nil {
+	viewer, held, err := s.heldViewer(r)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	projects, err := s.readProjectsV2(r, nil, query.Limit, query.Offset, slices.Contains(query.Include, "default_assignee"))
+	var sees *model.Viewer
+	count, countArguments := `select count(*) from projects`, []any(nil)
+	if held {
+		sees, count, countArguments = &viewer, projectCountHeldQuery, []any{access.VisibilityArgument(viewer)}
+	}
+	query := v2Query[projectListV2Query](r)
+	var total int
+	if err := s.deps.Store.Pool.QueryRow(r.Context(), count, countArguments...).Scan(&total); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	projects, err := s.readProjectsV2(r, nil, query.Limit, query.Offset, slices.Contains(query.Include, "default_assignee"), sees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -318,7 +354,7 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.publish(r.Context(), events...)
-	patched, err := s.readProjectsV2(r, &key, 1, 0, body.DefaultAssignee != nil)
+	patched, err := s.readProjectsV2(r, &key, 1, 0, body.DefaultAssignee != nil, nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

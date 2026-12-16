@@ -28,7 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
-	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 )
 
 // The refusals of the objects a route of this file names in its path (dispatch://INFRA-4071/spec
@@ -114,7 +113,7 @@ type sessionAnswersV2 struct {
 }
 
 // listSessionAnswersV2 answers GET /api/v2/agents/{session_id}/answers: the items GET
-// /api/v1/agents/{session_id}/answers reads (sessionanswers.List), over [from, to), one page of
+// /api/v1/agents/{session_id}/answers reads (heldSessionAnswers), over [from, to), one page of
 // them, the page cut at max_chars as /api/v1 cuts its whole list (sessionAnswersWithin).
 func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
@@ -138,7 +137,12 @@ func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidQuery, "to must be after from")
 		return
 	}
-	items, err := sessionanswers.List(r.Context(), s.deps.Store.Pool, session, from, query.CommandOutcomes)
+	viewer, held, err := s.heldViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	items, err := s.heldSessionAnswers(r.Context(), viewer, held, session, from, query.CommandOutcomes)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -178,7 +182,16 @@ func (s *server) getBlockLinksV2(w http.ResponseWriter, r *http.Request) {
 	}
 	query := v2Query[blockLinksV2Query](r)
 	who := s.requestReader(r)
-	documents, err := s.blockLinkDocuments(r.Context(), who, [2]string{query.From, query.To}, apicode.ArtifactNotFound)
+	viewer, held, err := s.heldViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	var sees *model.Viewer
+	if held {
+		sees = &viewer
+	}
+	documents, err := s.blockLinkDocuments(r.Context(), who, sees, [2]string{query.From, query.To}, apicode.ArtifactNotFound)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

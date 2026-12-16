@@ -52,12 +52,12 @@ const (
 // carries. inboxRestoreReplyThreads is the same read over the dismissed rows (myRepliesDismissed),
 // whose dismissal is at or before that mark.
 //
-// Both are the mark-all's own read of the state they write over (inboxReplyMatchQuery,
-// api/inbox_read.go), which is what keeps this route and the list route from disagreeing about
-// which rows a state holds, and leaves one plan to tune for the three.
+// Both are the mark-all's own read of the state they write over, in both of its forms
+// (inboxReplyMatchOf, api/inbox_read.go), which is what keeps this route and the list route from
+// disagreeing about which rows a state holds, and leaves one plan to tune for the three.
 var (
-	inboxDismissReplyThreads = inboxReplyMatchQuery(myRepliesInbox, "replied_at")
-	inboxRestoreReplyThreads = inboxReplyMatchQuery(myRepliesDismissed, "dismissed_at")
+	inboxDismissReplyThreads = inboxReplyMatchOf(myRepliesInbox, "replied_at")
+	inboxRestoreReplyThreads = inboxReplyMatchOf(myRepliesDismissed, "dismissed_at")
 )
 
 // inboxDismissNamedThreads reads the Reply threads a request named by id ($2), the owners this
@@ -290,7 +290,7 @@ type inboxDismissPlan struct {
 	// The reads: the Reply and Agent rows a filtered request changes, and the Agent roots a
 	// request that named its rows changes. The Reply rows it named are read by
 	// inboxDismissNamedThreads, which narrows to no state and so is one statement for both.
-	replyThreads string
+	replyThreads inboxReplyMatch
 	agentThreads string
 	agentByID    string
 	// The writes themselves, over the rows those reads answered.

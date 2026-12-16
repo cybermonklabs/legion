@@ -1,11 +1,15 @@
 package api
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -59,7 +63,8 @@ func timedAnswersReads(latency *sessionanswers.Latency, handler http.HandlerFunc
 // the cut less 72 hours, and a since older than the cut less 7 days is refused. A since later
 // than the cut answers no items, since nothing after the cut exists at it, so an agent host's own
 // poll under a token that carries a cut is answered and not refused. If publication evidence is
-// missing for an event that names this session, the answer leaves out items and total together.
+// missing for an event that names this session, of an item the caller may read, the answer leaves
+// out items and total together.
 // Otherwise the answer leaves out the question of each item's ask whose wording at the cut no
 // record gives (sessionAnswersAtTheCut), after max_chars has cut the list.
 func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
@@ -93,9 +98,14 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidQuery, "command_outcomes must be true or false")
 		return
 	}
+	viewer, held, err := s.heldViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	items := []model.SessionAnswer{}
 	if !since.After(now) {
-		if items, err = sessionanswers.List(r.Context(), s.deps.Store.Pool, session, since, commandOutcomes); err != nil {
+		if items, err = s.heldSessionAnswers(r.Context(), viewer, held, session, since, commandOutcomes); err != nil {
 			if errors.Is(err, sessionanswers.ErrPublicationAtCutUnknown) {
 				leaveOut(r.Context(), "/items", "/total")
 				WriteJSON(w, http.StatusOK, model.SessionAnswersResponse{SessionID: session, Since: since})
@@ -115,6 +125,94 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 	}
 	WriteJSON(w, http.StatusOK, response)
 }
+
+// heldSessionAnswers is session's answers since since as viewer may read them, the whole window,
+// which both versions of the answers read hold before they count, page or cut it at max_chars.
+// A viewer that sees every row (held false) reads sessionanswers.List. Any other reads nothing of
+// a session it may not see (sessionAnswersSessionSeen), not even its list, whose publication
+// evidence at a cut could tell that session from one nobody holds; of a session it sees, it reads
+// sessionanswers.ListHeld less each item it may not read (sessionAnswersReadable).
+func (s *server) heldSessionAnswers(ctx context.Context, viewer model.Viewer, held bool, session string, since time.Time, commandOutcomes bool) ([]model.SessionAnswer, error) {
+	pool := s.deps.Store.Pool
+	if !held {
+		return sessionanswers.List(ctx, pool, session, since, commandOutcomes)
+	}
+	var seen bool
+	if err := pool.QueryRow(asof.WithoutCut(ctx), sessionAnswersSessionSeen, session, access.VisibilityArgument(viewer)).Scan(&seen); err != nil {
+		return nil, fmt.Errorf("read whether the caller sees session %q: %w", session, err)
+	}
+	if !seen {
+		return []model.SessionAnswer{}, nil
+	}
+	items, err := sessionanswers.ListHeld(ctx, pool, session, since, commandOutcomes, viewer)
+	if err != nil {
+		return nil, err
+	}
+	return sessionAnswersReadable(ctx, pool, viewer, items)
+}
+
+// sessionAnswersSessionSeen answers whether the viewer bound at $2 may see the session $1
+// (access.SessionClause), as it stands now whatever cut the read is at.
+var sessionAnswersSessionSeen = `select ` + access.SessionClause("$1::text", "$2")
+
+// sessionAnswersReadable is items less each one viewer may not read, as it stands now whatever cut
+// ctx reads at (sessionAnswersUnreadable).
+func sessionAnswersReadable(ctx context.Context, q queryer, viewer model.Viewer, items []model.SessionAnswer) ([]model.SessionAnswer, error) {
+	if len(items) == 0 {
+		return items, nil
+	}
+	var asks, comments, messages []string
+	for _, item := range items {
+		switch item.Kind {
+		case model.SessionAnswerKindAnswer, model.SessionAnswerKindDeclined:
+			asks = append(asks, item.ID)
+		case model.SessionAnswerKindComment:
+			comments = append(comments, item.ID)
+		case model.SessionAnswerKindMessage:
+			messages = append(messages, item.ID)
+		}
+	}
+	rows, err := q.Query(asof.WithoutCut(ctx), sessionAnswersUnreadable, asks, comments, messages, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, fmt.Errorf("read which answers the caller may not read: %w", err)
+	}
+	defer rows.Close()
+	unreadable := map[[2]string]bool{}
+	for rows.Next() {
+		var row [2]string
+		if err := rows.Scan(&row[0], &row[1]); err != nil {
+			return nil, fmt.Errorf("read which answers the caller may not read: %w", err)
+		}
+		unreadable[row] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read which answers the caller may not read: %w", err)
+	}
+	return slices.DeleteFunc(items, func(item model.SessionAnswer) bool {
+		row := "ask"
+		switch item.Kind {
+		case model.SessionAnswerKindComment:
+			row = "comment"
+		case model.SessionAnswerKindMessage:
+			row = "message"
+		}
+		return unreadable[[2]string{row, item.ID}]
+	}), nil
+}
+
+// sessionAnswersUnreadable is each row among the asks $1, the comments $2 and the messages $3,
+// each by its id as text as sessionanswers.List reads it, that the viewer bound at $4 may not
+// read: an ask, whose answer or decline an item carries, and a comment by its owner
+// (access.ItemOwnerClause), and a message by its issue or its conversation (access.MessageClause).
+var sessionAnswersUnreadable = `
+	select 'ask', a.id::text from asks a
+	where a.id::text = any($1::text[]) and not ` + access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$4") + `
+	union all
+	select 'comment', c.id::text from comments c
+	where c.id::text = any($2::text[]) and not ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$4") + `
+	union all
+	select 'message', m.id::text from messages m
+	where m.id::text = any($3::text[]) and not ` + access.MessageClause("m", "$4")
 
 // parseSessionAnswersSince reads the window's start: the request's one since, an RFC 3339 time no
 // older than sessionAnswersOldest before now and not after now, or sessionAnswersWindow before

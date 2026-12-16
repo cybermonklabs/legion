@@ -7,10 +7,12 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -69,7 +71,10 @@ import (
 // few columns of a thousand rows out of a table one login owns is a scan of the whole table, which
 // at INFRA-450's a14 seed is 101,540 rows read to mark 1,300. The owners are a term of their own
 // (`owned`), so the walk's `subjects` and the answer read them once.
-func inboxReplyMatchQuery(source, mark string) string {
+//
+// resolved is the priority each thread's issue resolves to over refs.IssuePriorityJoinOn, as the
+// caller is shown it (inboxReplyMatchOf).
+func inboxReplyMatchQuery(source, mark, resolved string) string {
 	return `
 	with recursive matched as materialized (
 		select u.thread_id, u.` + mark + `
@@ -96,15 +101,45 @@ func inboxReplyMatchQuery(source, mark string) string {
 	select o.thread_id::text, o.issue_key, o.artifact_id::text, o.version
 	from owned o
 	` + refs.IssuePriorityJoinOn("o.issue_key") + `
-	where $5::int[] is null or ` + refs.IssuePriorityResolved + ` = any($5::int[])
-	   or ($6::boolean and ` + refs.IssuePriorityResolved + ` is null)
+	where $5::int[] is null or ` + resolved + ` = any($5::int[])
+	   or ($6::boolean and ` + resolved + ` is null)
 	order by o.thread_id`
 }
 
-// inboxReadReplyThreads reads the Reply threads one request marks: the caller's unread rows
+// inboxReplyMatch is one read of the Reply threads a filtered request matches
+// (inboxReplyMatchQuery) in its two forms: all, which a caller that sees every row sends, and held,
+// which a caller that does not sends (readInboxReadThreads). held narrows by the priority the
+// caller sees each thread's issue resolve to (issuePrioritySeenBy), none where it comes from an
+// issue the caller does not see, which is the priority the Inbox shows the caller the row at
+// (myRepliesHidePriorities), so a narrowing to a priority reaches the rows shown under it and no
+// other. Its viewer is bound at inboxReplyMatchViewer, which inboxReplyRowsSeen appends.
+type inboxReplyMatch struct {
+	all, held string
+}
+
+// inboxReplyMatchOf is the read of source's rows by mark in both forms.
+func inboxReplyMatchOf(source, mark string) inboxReplyMatch {
+	return inboxReplyMatch{
+		all:  inboxReplyMatchQuery(source, mark, refs.IssuePriorityResolved),
+		held: inboxReplyMatchQuery(source, mark, inboxReplyMatchSeen),
+	}
+}
+
+// inboxReadReplies reads the Reply threads one request marks: the caller's unread rows
 // (myRepliesUnread, read through user_threads_unread) whose newest reply is at or before the read
-// mark.
-var inboxReadReplyThreads = inboxReplyMatchQuery(myRepliesUnread, "replied_at")
+// mark. inboxReadReplyThreads is its form for a caller that sees every row, by the name the plan
+// tests explain it under.
+var (
+	inboxReadReplies      = inboxReplyMatchOf(myRepliesUnread, "replied_at")
+	inboxReadReplyThreads = inboxReadReplies.all
+)
+
+// inboxReplyMatchViewer is the parameter inboxReplyRowsSeen binds the viewer at in a read
+// readInboxReadThreads makes: the one after its eight arguments. inboxReplyMatchSeen is the
+// priority a thread's issue resolves to for that viewer.
+const inboxReplyMatchViewer = "$9"
+
+var inboxReplyMatchSeen, _ = issuePrioritySeenBy(inboxReplyMatchViewer)
 
 // inboxAgentRootsQuery builds the Agent read both write routes make over one state's roots: each
 // root the request changes, its session - which one event names - the replies a write that
@@ -547,7 +582,7 @@ func (s *server) markInboxReadThreads(
 		return 0, nil, err
 	}
 	read, err := readInboxReadThreads(ctx, tx, actor, login,
-		inboxReadReplyThreads, inboxReadAgentThreads, readThrough, scope)
+		inboxReadReplies, inboxReadAgentThreads, readThrough, scope)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -620,14 +655,20 @@ func (s *server) commitInboxMarks(
 // read_through, the dismiss route with its plan's two and dismiss_through
 // (readInboxDismissThreads, api/inbox_dismiss.go) - which is why the two statements and the mark
 // are given to it rather than named in it. The mark is bound rather than read here, so it is
-// whatever the caller binds its own text as: the mark-all's string, the dismissal's *string.
+// whatever the caller binds its own text as: the mark-all's string, the dismissal's *string. A
+// caller that does not see every row reads the Reply threads by the read's held form
+// (inboxReplyMatch).
 func readInboxReadThreads(
 	ctx context.Context, tx pgx.Tx, actor model.Actor, login string,
-	replyThreads, agentThreads string, mark any, scope inboxReadScope,
+	replyThreads inboxReplyMatch, agentThreads string, mark any, scope inboxReadScope,
 ) (inboxReadThreads, error) {
 	read := newInboxReadThreads()
 	if scope.wantsReplyThreads() {
-		if err := readInboxReplyRows(ctx, tx, &read, replyThreads,
+		statement := replyThreads.all
+		if viewerHidesRows(ctx) {
+			statement = replyThreads.held
+		}
+		if err := readInboxReplyRows(ctx, tx, &read, statement,
 			login, scope.issue, scope.artifact, mark,
 			scope.priorities, scope.priorityNone, scope.projects, scope.types); err != nil {
 			return read, err
@@ -645,10 +686,13 @@ func readInboxReadThreads(
 // readInboxReplyRows reads the Reply threads one statement matches, the owners to lock for them
 // and the version of each row, each list sorted. Both write routes over these rows read through
 // it: their statements differ in the state they match and in the mark they narrow by
-// (inboxReplyMatchQuery), and every one of them answers the version (api/inbox_dismiss.go).
+// (inboxReplyMatchQuery), and every one of them answers the version (api/inbox_dismiss.go). A
+// caller that does not see every row reads only the threads it may (inboxReplyRowsSeen), so a
+// thread it may not read is one it holds no row of.
 func readInboxReplyRows(
 	ctx context.Context, tx pgx.Tx, read *inboxReadThreads, query string, args ...any,
 ) error {
+	query, args = inboxReplyRowsSeen(ctx, query, args)
 	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("read the inbox's threads: %w", err)
@@ -686,10 +730,12 @@ func readInboxReplyRows(
 // replies a write that marks the thread read writes by id, sorted as those writes take them, and
 // the newest session reply in the root's own thread, which every one of these statements answers
 // (inboxAgentRootsQuery). The roots are sorted too, for the dismissal that writes one row per
-// root (api/inbox_dismiss.go).
+// root (api/inbox_dismiss.go). A caller that does not see every row reads only the roots it may
+// (inboxAgentRowsSeen), so a root it may not read is one nobody holds.
 func readInboxAgentRows(
 	ctx context.Context, tx pgx.Tx, read *inboxReadThreads, query string, args []any,
 ) error {
+	query, args = inboxAgentRowsSeen(ctx, query, args)
 	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("read the inbox's agent threads: %w", err)
@@ -723,6 +769,44 @@ func readInboxAgentRows(
 		read.sessions = append(read.sessions, sessions[reply])
 	}
 	return nil
+}
+
+// inboxReplyRowsSeen is query, a read of the caller's Reply rows that binds their login at $1 and
+// answers readInboxReplyRows' four columns, and args, held to the viewer ctx carries where it does
+// not see every row (viewerHidesRows): a row is kept where the viewer sees its thread's project
+// (myRepliesSeenBy), with the viewer bound after args. Every such read answers the same columns,
+// so the hold wraps each one whole rather than spelling a held form of each.
+func inboxReplyRowsSeen(ctx context.Context, query string, args []any) (string, []any) {
+	if !viewerHidesRows(ctx) {
+		return query, args
+	}
+	viewer, _ := viewerFrom(ctx)
+	args = append(slices.Clip(args), access.VisibilityArgument(viewer))
+	return `
+	select held.thread_id, held.issue_key, held.artifact_id, held.version
+	from (` + query + `) held (thread_id, issue_key, artifact_id, version)
+	where exists (
+		select 1 from user_threads u
+		where u.login = $1 and u.thread_id = held.thread_id::uuid` + myRepliesSeenBy(len(args)) + `
+	)
+	order by held.thread_id::uuid`, args
+}
+
+// inboxAgentRowsSeen is query, a read of the caller's Agent roots that answers readInboxAgentRows'
+// four columns, and args, held to the viewer ctx carries where it does not see every row: a root
+// is kept where the viewer may read it and the thread under it (myAgentRootSeenBy), with the
+// viewer bound after args.
+func inboxAgentRowsSeen(ctx context.Context, query string, args []any) (string, []any) {
+	if !viewerHidesRows(ctx) {
+		return query, args
+	}
+	viewer, _ := viewerFrom(ctx)
+	args = append(slices.Clip(args), access.VisibilityArgument(viewer))
+	return `
+	select held.root_id, held.session_id, held.replies, held.newest
+	from (` + query + `) held (root_id, session_id, replies, newest)
+	where ` + myAgentRootSeenBy("held.root_id::uuid", "$"+strconv.Itoa(len(args))) + `
+	order by held.root_id::uuid`, args
 }
 
 // lockInboxReadOwners takes the owner of every thread this request marks, step 1 of the lock order

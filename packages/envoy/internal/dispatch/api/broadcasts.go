@@ -17,6 +17,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -196,6 +197,23 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		writeError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
 		return
 	}
+	// A viewer that does not see every row sends to no session it may not see: such a session is
+	// not looked up, and is excluded below exactly as a session the store holds no record of is
+	// (sendAgentMessage says why the two cannot be told apart).
+	viewer, held, err := s.heldViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	resolvable := requested
+	if held {
+		unseen, err := sendTargetsUnseen(r.Context(), s.deps.Store.Pool, viewer, requested)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		resolvable = withoutHidden(requested, unseen)
+	}
 	// Each selected session is judged against the session store by its own id, one read each.
 	// The listener's live list is one process's in-memory cache of the registry, so a session
 	// that is working while that cache refills is simply absent from it, and judging a whole
@@ -204,7 +222,7 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 	// A per-session read asks the store the question the exclusion claims to answer, and the
 	// selection is the sender's, not a set the list has to be scanned for, so there is nothing
 	// a single list read buys that is worth that.
-	sessions, err := s.resolveBroadcastSessions(r.Context(), requested)
+	sessions, err := s.resolveBroadcastSessions(r.Context(), resolvable)
 	if err != nil {
 		// Nothing is written when a read did not answer, or the budget ended before every
 		// selected session was read, not even the recipients whose reads answered:
@@ -319,17 +337,26 @@ type broadcastRecovery struct {
 }
 
 // replayBroadcast answers a repeat of a keyed broadcast whose broadcast committed: the broadcast as
-// GET /api/v1/broadcasts/{id} and GET /api/v2/broadcasts/{id} read it, every recipient's attempts
-// as they stand, with the send's own exclusions, under the send's own 201 - answered at once, as
-// the send was, while sendOwedBroadcastRecipients puts every recipient it still owes on its way
-// behind the answer.
+// GET /api/v1/broadcasts/{id} and GET /api/v2/broadcasts/{id} read it, held to the caller's viewer
+// as they hold it, every recipient's attempts as they stand, with the send's own exclusions, under
+// the send's own 201 - answered at once, as the send was, while sendOwedBroadcastRecipients puts
+// every recipient it still owes on its way behind the answer.
 func (s *server) replayBroadcast(w http.ResponseWriter, r *http.Request, point broadcastRecovery, _ []byte) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
 		return
 	}
+	viewer, held, err := s.heldViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	var sees *model.Viewer
+	if held {
+		sees = &viewer
+	}
 	ctx := r.Context()
-	read, err := s.readBroadcast(ctx, who, point.BroadcastID, wantsDisplayTrees(r))
+	read, err := s.readBroadcast(ctx, who, sees, point.BroadcastID, wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -680,7 +707,16 @@ func (s *server) listBroadcasts(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.actingPerson(w, r); !ok {
 		return
 	}
-	summaries, err := s.broadcastSummaries(r.Context(), wantsDisplayTrees(r), 50, 0)
+	viewer, held, err := s.heldViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	var sees *model.Viewer
+	if held {
+		sees = &viewer
+	}
+	summaries, err := s.broadcastSummaries(r.Context(), sees, wantsDisplayTrees(r), 50, 0)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -690,21 +726,14 @@ func (s *server) listBroadcasts(w http.ResponseWriter, r *http.Request) {
 
 // broadcastSummaries is one page of the broadcasts, newest first, limit of them from offset, each
 // with how many sessions it reached and how many of those answered: GET /api/v1/broadcasts reads
-// the newest 50, and GET /api/v2/broadcasts the page its query names.
-func (s *server) broadcastSummaries(ctx context.Context, trees bool, limit, offset int) ([]broadcastSummary, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select b.id::text, b.author, b.body, b.delivery, b.created_at,
-		       count(distinct m.id),
-		       -- Recipients who answered, not answered attempts: one recipient that answered a
-		       -- retry as well as the original attempt is one answer, never two.
-		       count(distinct m.id) filter (where d.reply_id is not null)
-		from broadcasts b
-		left join messages m on m.broadcast_id = b.id
-		left join message_deliveries d on d.message_id = m.id and d.reply_id is not null
-		group by b.id
-		order by b.created_at desc, b.id desc
-		limit $1 offset $2
-	`, limit, offset)
+// the newest 50, and GET /api/v2/broadcasts the page its query names. For a sees that is not nil
+// the page holds only the broadcasts that viewer may read (broadcastSummariesHeld).
+func (s *server) broadcastSummaries(ctx context.Context, sees *model.Viewer, trees bool, limit, offset int) ([]broadcastSummary, error) {
+	query, args := broadcastSummariesQuery, []any{limit, offset}
+	if sees != nil {
+		query, args = broadcastSummariesHeld, append(args, access.VisibilityArgument(*sees))
+	}
+	rows, err := s.deps.Store.Pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -738,6 +767,38 @@ func (s *server) broadcastSummaries(ctx context.Context, trees bool, limit, offs
 	return summaries, nil
 }
 
+// broadcastSummariesQuery is broadcastSummaries's statement, $1 and $2 the page's limit and
+// offset. broadcastSummariesHeld is the same for a viewer that does not see every row, bound at
+// $3: it pages only the broadcasts that viewer may read (access.BroadcastClause) and counts only
+// the recipients that answered in a conversation it may read (access.MessageClause over the
+// copy). BroadcastClause holds the sessions a broadcast reached, and what one of them wrote can
+// hold what that session read, which only the rule of its conversation holds; every reply under a
+// copy is written between the copy's parties (planMessageNode), so the copy's rule is each reply's
+// own. broadcastCountHeld counts the broadcasts for GET /api/v2/broadcasts's total.
+var (
+	broadcastSummariesQuery = broadcastSummariesOf("", "")
+	broadcastSummariesHeld  = broadcastSummariesOf(" and "+access.MessageClause("m", "$3"), "\n\t\twhere "+access.BroadcastClause("b.id", "$3"))
+	broadcastCountHeld      = `select count(*) from broadcasts b where ` + access.BroadcastClause("b.id", "$1")
+)
+
+// broadcastSummariesOf is the page's statement with answered, a condition on the replies it
+// counts, and visible, a condition on the broadcasts it pages, before it groups them.
+func broadcastSummariesOf(answered, visible string) string {
+	return `
+		select b.id::text, b.author, b.body, b.delivery, b.created_at,
+		       count(distinct m.id),
+		       -- Recipients who answered, not answered attempts: one recipient that answered a
+		       -- retry as well as the original attempt is one answer, never two.
+		       count(distinct m.id) filter (where d.reply_id is not null)
+		from broadcasts b
+		left join messages m on m.broadcast_id = b.id
+		left join message_deliveries d on d.message_id = m.id and d.reply_id is not null` + answered + visible + `
+		group by b.id
+		order by b.created_at desc, b.id desc
+		limit $1 offset $2
+	`
+}
+
 // GET /api/v1/broadcasts/{id} and GET /api/v2/broadcasts/{id}
 //
 // A broadcast's route resolves no id prefix, but the prefix layer canonicalizes its {id} all the
@@ -754,7 +815,16 @@ func (s *server) getBroadcast(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.BroadcastNotFound, "broadcast not found")
 		return
 	}
-	read, err := s.readBroadcast(r.Context(), who, id, wantsDisplayTrees(r))
+	viewer, held, err := s.heldViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	var sees *model.Viewer
+	if held {
+		sees = &viewer
+	}
+	read, err := s.readBroadcast(r.Context(), who, sees, id, wantsDisplayTrees(r))
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, r, apicode.BroadcastNotFound, "broadcast not found")
 		return
@@ -767,13 +837,19 @@ func (s *server) getBroadcast(w http.ResponseWriter, r *http.Request) {
 }
 
 // readBroadcast reads one broadcast with every recipient's state, as GET /api/v1/broadcasts/{id}
-// and GET /api/v2/broadcasts/{id} answer it to who (getBroadcast); an unknown id is pgx.ErrNoRows.
-func (s *server) readBroadcast(ctx context.Context, who model.Actor, id string, trees bool) (broadcastRead, error) {
+// and GET /api/v2/broadcasts/{id} answer it to who (getBroadcast); an unknown id is pgx.ErrNoRows,
+// and so, for a sees that is not nil, is a broadcast that viewer may not read (broadcastReadHeld),
+// whose replies it reads and names only where it may read them (loadBroadcastRecipients).
+func (s *server) readBroadcast(ctx context.Context, who model.Actor, sees *model.Viewer, id string, trees bool) (broadcastRead, error) {
 	var read broadcastRead
 	var author []byte
-	if err := s.deps.Store.Pool.QueryRow(ctx, `
+	query, args := `
 		select id::text, author, body, delivery, created_at from broadcasts where id = $1
-	`, id).Scan(&read.ID, &author, &read.Body, &read.Delivery, &read.CreatedAt); err != nil {
+	`, []any{id}
+	if sees != nil {
+		query, args = broadcastReadHeld, append(args, access.VisibilityArgument(*sees))
+	}
+	if err := s.deps.Store.Pool.QueryRow(ctx, query, args...).Scan(&read.ID, &author, &read.Body, &read.Delivery, &read.CreatedAt); err != nil {
 		return broadcastRead{}, err
 	}
 	if err := json.Unmarshal(author, &read.Author); err != nil {
@@ -784,7 +860,7 @@ func (s *server) readBroadcast(ctx context.Context, who model.Actor, id string, 
 	// rest of the request.
 	reader := s.readDisplayTrees(ctx, trees)
 	read.attachTrees(reader)
-	recipients, err := s.loadBroadcastRecipients(ctx, who, read.ID, reader)
+	recipients, err := s.loadBroadcastRecipients(ctx, who, sees, read.ID, reader)
 	if err != nil {
 		return broadcastRead{}, err
 	}
@@ -793,27 +869,41 @@ func (s *server) readBroadcast(ctx context.Context, who model.Actor, id string, 
 	return read, nil
 }
 
+// broadcastReadHeld is readBroadcast's read of the broadcast $1 for a viewer that does not see
+// every row, bound at $2: no row for a broadcast that viewer may not read (access.BroadcastClause).
+var broadcastReadHeld = `select b.id::text, b.author, b.body, b.delivery, b.created_at from broadcasts b where b.id = $1 and ` +
+	access.BroadcastClause("b.id", "$2")
+
 // loadBroadcastRecipients reads every message the broadcast sent in the sender's requested
-// order, each reply's block read for who. Messages created before positions existed, or by an
-// old server during a rolling deploy, have no position; their request order was never stored, so
-// they retain the created_at and id fallback order. created_at cannot order one current broadcast
-// because all of its rows share the one transaction's now().
-func (s *server) loadBroadcastRecipients(ctx context.Context, who model.Actor, broadcastID string, reader *displayTreeReader) ([]broadcastRecipient, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select `+messageColumns+`
-		from messages
-		where broadcast_id = $1
-		order by broadcast_position nulls last, created_at, id
-	`, broadcastID)
+// order, each reply's block read for who, and, where sees is not nil, the replies held to it
+// (loadMessageReplyChains) and what each recipient wrote on its copy's attempts left out where it
+// may not read the copy's conversation (broadcastRecipientsHeld, leaveOutSessionWords). Messages
+// created before positions existed, or by an old server during a rolling deploy, have no
+// position; their request order was never stored, so they retain the created_at and id fallback
+// order. created_at cannot order one current broadcast because all of its rows share the one
+// transaction's now().
+func (s *server) loadBroadcastRecipients(ctx context.Context, who model.Actor, sees *model.Viewer, broadcastID string, reader *displayTreeReader) ([]broadcastRecipient, error) {
+	query, args := broadcastRecipientsQuery, []any{broadcastID}
+	var held []any
+	var unread map[string]bool
+	readable := true
+	if sees != nil {
+		query, args = broadcastRecipientsHeld, append(args, access.VisibilityArgument(*sees))
+		held, unread = []any{&readable}, map[string]bool{}
+	}
+	rows, err := s.deps.Store.Pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	messages := []model.Message{}
 	for rows.Next() {
-		message, err := scanMessage(rows)
+		message, err := scanMessage(rows, held...)
 		if err != nil {
 			return nil, err
+		}
+		if !readable {
+			unread[message.ID] = true
 		}
 		messages = append(messages, message)
 	}
@@ -829,7 +919,7 @@ func (s *server) loadBroadcastRecipients(ctx context.Context, who model.Actor, b
 	if err != nil {
 		return nil, err
 	}
-	replies, err := s.loadMessageReplyChains(ctx, s.deps.Store.Pool, ids)
+	replies, err := s.loadMessageReplyChains(ctx, s.deps.Store.Pool, ids, sees)
 	if err != nil {
 		return nil, err
 	}
@@ -839,10 +929,41 @@ func (s *server) loadBroadcastRecipients(ctx context.Context, who model.Actor, b
 	recipients := make([]broadcastRecipient, len(messages))
 	for index, message := range messages {
 		message.Deliveries = deliveries[message.ID]
+		if unread[message.ID] {
+			leaveOutSessionWords(message.Deliveries)
+		}
 		recipients[index].SessionID = strings.TrimPrefix(messageTarget(message.Target), "session:")
 		recipients[index].Message.Message = message
 		recipients[index].Message.shape(reader)
 		recipients[index].Replies = shapedMessages(replies[message.ID], reader)
 	}
 	return recipients, nil
+}
+
+// broadcastRecipientsQuery is loadBroadcastRecipients's read of the copies of the broadcast $1.
+// broadcastRecipientsHeld is the same for a viewer that does not see every row, bound at $2, with
+// whether that viewer may read each copy's conversation (access.MessageClause).
+var (
+	broadcastRecipientsQuery = broadcastRecipientsOf("")
+	broadcastRecipientsHeld  = broadcastRecipientsOf(", " + access.MessageClause("messages", "$2"))
+)
+
+// broadcastRecipientsOf is the copies' read with readable, a column after the message's own.
+func broadcastRecipientsOf(readable string) string {
+	return `
+		select ` + messageColumns + readable + `
+		from messages
+		where broadcast_id = $1
+		order by broadcast_position nulls last, created_at, id
+	`
+}
+
+// leaveOutSessionWords clears what the recipient session wrote on each of a copy's deliveries, for
+// a viewer that may not read the copy's conversation: the reply that answered it, and the error,
+// which the session itself may have reported (answerMessageDelivery). Either can hold what that
+// session read.
+func leaveOutSessionWords(deliveries []model.MessageDelivery) {
+	for index := range deliveries {
+		deliveries[index].ReplyID, deliveries[index].Error = nil, nil
+	}
 }
