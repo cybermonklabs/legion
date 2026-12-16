@@ -1008,8 +1008,8 @@ func writeSpreadTable(t *testing.T, table *strings.Builder, seed spreadSeed) {
 }
 
 // Each problem pair and moved read is recorded beside the merge base, on its schema. Both
-// statements of a pair must return the same number of rows, above zero, so a pair that measures
-// another statement or an empty answer fails. Only a statement whose texts this change writes
+// statements of a pair must return the same number of rows, above zero, so a pair whose two
+// answers differ in size, or are empty, fails. Only a statement whose texts this change writes
 // (changedStatement) has a cost bar against that base: at this head, StepAgentClaims must read
 // fewer shared blocks. EveryClaimOfProjectTx also has serial rows without a bar, because this
 // change leaves its text alone.
