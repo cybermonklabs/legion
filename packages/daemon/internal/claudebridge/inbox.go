@@ -531,6 +531,20 @@ func legacyCardMessage(id, content string) (string, bool) {
 	return "", false
 }
 
+// legacySend is the Dispatch message of the person's Send that d is a frame of, where d is a line
+// of a client that names no uuid of its own and reads no receipts codes, claude-envoy 7.3.0's or
+// 9.0.x's: the Send's own line, which names its message, or that client's card of it, which names
+// it in its envelope alone (legacyCardMessage).
+func legacySend(d delivery) (string, bool) {
+	switch {
+	case d.receipts || !d.derived:
+		return "", false
+	case d.message != "":
+		return d.message, true
+	}
+	return legacyCardMessage(d.id, d.content)
+}
+
 // cardWords is what a card of a person's Send, of wire id id and content content, says of its
 // message where it says it all: the message (legacyCardMessage), the message's body, and the time
 // the envelope's at gives the message's event (cardAt). The body is the payload's field right

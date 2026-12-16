@@ -288,10 +288,12 @@ type bridge struct {
 	cardMessages map[string]string
 	withdrawals  chan cardReadEnd
 	// replies is each Send the opened journal holds withdrawn whose withdrawal Dispatch is being
-	// told of (replyWithdrawals), by Dispatch message, with how many tries in a row failed, and
-	// replied the end of each try and of each wait before one.
-	replies map[string]int
-	replied chan replyEnd
+	// told of (replyWithdrawals), and givingUp each Send of claude-envoy 7.3.0 or 9.0.x given up
+	// whose error reply it is being told of (replyGivenUp), by Dispatch message, with how many
+	// tries in a row failed; replied is the end of each try and of each wait before one.
+	replies  map[string]int
+	givingUp map[string]int
+	replied  chan replyEnd
 	// handed is the evidence of each frame with a native UUID the bridge wrote, until it is
 	// decided (evidence.go); lifecycleSeen is this Claude Code having reported a lifecycle state of
 	// one. pending is the deliveries whose step ended and whose read found no row, which wait for

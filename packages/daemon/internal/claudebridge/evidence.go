@@ -451,9 +451,12 @@ func (b *bridge) decideTaken(uuid, evidence string) {
 
 // decideNotTaken answers not taken every delivery of uuid the bridge holds, on evidence that
 // Claude Code refused it: why, and drop, the lasting drop that evidence shows (InboxAnswer.Drop).
+// The drop counts once toward the give-up of a Send of claude-envoy 7.3.0 or 9.0.x whose frame it
+// is (countDrop), however many of its lines wait on that frame.
 func (b *bridge) decideNotTaken(uuid, drop, why string) {
 	found := b.takeEach(uuid)
 	delete(b.handed, uuid)
+	b.countDrop(found, drop)
 	for _, d := range found {
 		b.log.Printf("Envoy delivery %s is not taken: %s", d.id, why)
 		b.answerNotTaken(d, drop)
@@ -510,12 +513,17 @@ func (b *bridge) readStepUndecided(reads uint64) {
 // reports it held as the undecided input itself (hold; a card's delivery excepted, whose frame's
 // own line holds it): a marked line is answered so, once the mark is durable or the journal fails
 // it. A line of a person's Send that names no UUID of its own and reads no receipts codes,
-// claude-envoy 7.3.0's, is refused plainly at once (refuseHeld), never left pending, since that
-// client writes none of its later deliveries while one waits: it stays owned, and later evidence
-// takes it, or hands it over once more where it decides Claude Code did not take it (offerAgain).
-// Any other unmarked line's request stays pending, owed the answer later evidence gives. The mark
-// is durable before any late settled or refused line of it (Journal.Receipts).
+// claude-envoy 7.3.0's or 9.0.x's, is refused plainly at once (refuseHeld), never left pending,
+// since that client writes none of its later deliveries while one waits: it stays owned, and later
+// evidence takes it, or hands it over once more where it decides Claude Code did not take it
+// (offerAgain). So is that client's card of a Send, held as a line of the message its envelope
+// names (legacySend), so its hold reaches Dispatch under that message. Any other unmarked line's
+// request stays pending, owed the answer later evidence gives. The mark is durable before any late
+// settled or refused line of it (Journal.Receipts).
 func (b *bridge) holdUndecided(d delivery) {
+	if message, ok := legacySend(d); ok {
+		d.message = message
+	}
 	answer := d
 	answered := false
 	undecided := func() {
@@ -555,8 +563,9 @@ func (b *bridge) holdUndecided(d delivery) {
 // whose answer was given already with a refused line, the attempt's next refusal, once it is
 // durable (Journal.Receipts); each names drop, the lasting drop Claude Code showed of its line,
 // where it showed one. A line the bridge owns (delivery.owned), whose client sends no other line of
-// it, is handed over once more (offerAgain). This retires d's local held count; Dispatch clears
-// the attempt only when it records the outcome. Output after its frame is not its own.
+// it, is handed over once more (offerAgain), until its Send is given up (givenUp). This retires
+// d's local held count; Dispatch clears the attempt only when it records the outcome. Output after
+// its frame is not its own.
 func (b *bridge) answerNotTaken(d delivery, drop string) {
 	b.retireHeld(d)
 	b.notTaken(d)
@@ -566,7 +575,7 @@ func (b *bridge) answerNotTaken(d delivery, drop string) {
 		return
 	}
 	if !d.receipts {
-		if d.owned {
+		if d.owned && !b.givenUp(d) {
 			b.offerAgain(d)
 		}
 		return
@@ -593,23 +602,16 @@ func (b *bridge) attemptOf(d delivery) *attemptState {
 
 // offerAgain queues d, the own line of a person's Send that evidence decided Claude Code did not
 // take, to be handed over once more: its client settled the line at its refusal and sends no
-// other, so only the bridge can still deliver it. Each such non-take counts toward its give-up as
-// a refused line does, and at the third the bridge gives it up.
+// other, so only the bridge can still deliver it. The non-take counted toward the Send's give-up
+// (countDrop).
 func (b *bridge) offerAgain(d delivery) {
-	s := b.attemptOf(d)
-	s.refused++
-	b.record(&journalOp{records: []JournalRecord{{Kind: JournalRefused, ID: d.id, UUID: d.uuid, Count: s.refused}},
-		durable: func() {}, unwritable: keepTrying})
-	switch {
-	case s.refused >= 3:
-		b.log.Printf("Envoy delivery %s is not taken a third time: it is given up", d.id)
-	case slices.ContainsFunc(b.queue, func(q delivery) bool { return q.uuid == d.uuid }):
-	default:
-		b.log.Printf("Envoy delivery %s, whose line the bridge answered already, is not taken: the bridge hands it over once more", d.id)
-		d.seq, d.readBound = b.arrivals, nil
-		b.arrivals++
-		b.queue = append(b.queue, d)
+	if slices.ContainsFunc(b.queue, func(q delivery) bool { return q.uuid == d.uuid }) {
+		return
 	}
+	b.log.Printf("Envoy delivery %s, whose line the bridge answered already, is not taken: the bridge hands it over once more", d.id)
+	d.seq, d.readBound = b.arrivals, nil
+	b.arrivals++
+	b.queue = append(b.queue, d)
 }
 
 // answerTaken answers d taken once its take record is durable. While the record cannot be

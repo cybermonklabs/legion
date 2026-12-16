@@ -594,7 +594,7 @@ func (b *bridge) restoreHeld() []delivery {
 func (b *bridge) recoverAttempt(a JournalAttempt, read recoveryRead, readErr error) {
 	s := b.attempts[a]
 	h := s.handover
-	d := delivery{id: a.ID, uuid: a.UUID, legacy: h.LegacyUUID, message: h.DispatchMessageID, receipts: h.ReceiptRequired}
+	d := recoveredDelivery(a, h)
 	forwarded, _ := b.journal.ResponseSince(h.CaptureID, h.Seq)
 	_, withdrawn := b.withdrawnSends[h.DispatchMessageID]
 	switch {
@@ -628,6 +628,14 @@ func (b *bridge) recoverAttempt(a JournalAttempt, read recoveryRead, readErr err
 			return
 		}
 		b.withdrawStopped(s, d)
+	// Its person was told it never ran: the give-up's error reply its client or the bridge posted.
+	// So C1 hands it over no more; where C1 does not hold, it is left undecided as any frame is.
+	case s.refused >= 3 || b.givenUp(d):
+		if why, _ := b.replayBar(s, read); why != "" {
+			b.leaveUndecided(s, d, why)
+			return
+		}
+		b.log.Printf("the restart hands attempt %s over no more: the journal holds it given up at its third refusal", a.UUID)
 	default:
 		if why, _ := b.replayBar(s, read); why != "" {
 			b.leaveUndecided(s, d, why)
@@ -636,6 +644,31 @@ func (b *bridge) recoverAttempt(a JournalAttempt, read recoveryRead, readErr err
 		b.log.Printf("the restart hands attempt %s over once more: its context is lost whole, and no model response reached Claude Code after its handover", a.UUID)
 		b.replay(s, d)
 	}
+}
+
+// recoveredDelivery is attempt a's delivery as h, its handover, names it. claude-envoy 7.3.0's
+// and 9.0.x's card of a person's Send names the Send in its envelope alone, so its handover names
+// no message: the message is read off the card's saved line (legacyCardMessage), and such a
+// client's frame keeps the uuid the bridge derived from its id (delivery.derived), so its hold, the
+// take that clears that hold and its drops (countDrop) reach the Send after a restart as before it.
+func recoveredDelivery(a JournalAttempt, h *JournalRecord) delivery {
+	d := delivery{id: a.ID, uuid: a.UUID, legacy: h.LegacyUUID, message: h.DispatchMessageID, receipts: h.ReceiptRequired}
+	if d.receipts || d.uuid != heldTag(d.id) {
+		return d
+	}
+	d.derived = true
+	if d.message != "" {
+		return d
+	}
+	var frame struct {
+		Message struct {
+			Content json.RawMessage `json:"content"`
+		} `json:"message"`
+	}
+	if json.Unmarshal(h.Line, &frame) == nil {
+		d.message, _ = legacyCardMessage(d.id, contentText(frame.Message.Content))
+	}
+	return d
 }
 
 // leaveUndecided leaves attempt s, d's, undecided and owned for why, with its mark recorded.
@@ -1414,11 +1447,12 @@ func sendAfter[T any](clock Clock, stop <-chan struct{}, wait time.Duration, ch 
 	}()
 }
 
-// replyEnd is the end of a reply to Dispatch of the withdrawal of message, or, with retry, of the
-// wait before it is made again.
+// replyEnd is the end of a reply to Dispatch of the withdrawal of message, or, with drop, of its
+// give-up at that drop (givenUpReplyEnded), or, with retry, of the wait before it is made again.
 type replyEnd struct {
 	message string
 	replied WithdrawalReplied
+	drop    string
 	retry   bool
 }
 
@@ -1461,6 +1495,10 @@ func (b *bridge) startReply(message string) {
 
 // replyEnded takes the end of a reply of a withdrawal, or of the wait before it is made again.
 func (b *bridge) replyEnded(end replyEnd) {
+	if end.drop != "" {
+		b.givenUpReplyEnded(end)
+		return
+	}
 	failed, replying := b.replies[end.message]
 	switch {
 	case !replying:

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A person's Send of claude-envoy 7.3.0 or 9.0.x that Claude Code drops for good at every offer, by a prompt_check result or a UserPromptSubmit hook's block or removal, is given up at its third drop, its line and the cards that client sends of it counted together: the Claude Code bridge hands nothing of it over again, also after a restart, and posts that drop's error reply ("Claude Code did not run this message: …. Send it again to run it.") as the session on the attempt it accepted, so the Send reads failed where it read delivered or held with no word. A Send no attempt of which was accepted posts nothing and keeps "Sent to …"; a Stop's cancel counts toward no give-up. A reply a crash or Dispatch kept from posting is posted again where Dispatch shows the attempt accepted and unsettled.
+  Such a client's card that comes again while the line the bridge wrote of it may still run is refused plainly at once, as that client's own line is, and reported held under the message its envelope names, so the person's card reads held rather than delivered, and that client's later deliveries no longer wait behind it. A restart reports and clears that hold under the same message, so the card's take clears it after a restart too.
+time: 2026-12-16T06:00:00Z
+custom:
+  Issue: pr7226

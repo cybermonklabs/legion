@@ -61,8 +61,9 @@ type HeldAttempt struct {
 // count of zero clears no attempt hold. After restart the bridge reports its journal's state.
 //
 // It is also the bridge's one reader of Dispatch's record of a Send's withdrawal (Withdrawal),
-// and its one writer of claude-envoy 7.3.0's reply for a Send it withdrew that Dispatch never
-// heard of (WithdrawalReply), with the same credential.
+// and its one writer, with the same credential, of the error replies claude-envoy 7.3.0 and 9.0.x
+// never post themselves: the reply for a Send the bridge withdrew that Dispatch never heard of
+// (WithdrawalReply), and the reply for a Send the bridge gave up (GivenUpReply).
 type HeldReporter interface {
 	// Attempt reports a's hold, or clears it with HeldNone.
 	Attempt(a HeldAttempt, reason HeldReason)
@@ -88,6 +89,10 @@ type HeldReporter interface {
 	// none where the record names none or several. It answers, once, on the channel it returns.
 	// It returns at once; the read and the post run apart, each within heldReportTimeout.
 	WithdrawalReply(message, reason string) <-chan WithdrawalReplied
+	// GivenUpReply is WithdrawalReply for a Send of claude-envoy 7.3.0 or 9.0.x the bridge gave
+	// up at its third lasting drop, drop (droppedByHook or droppedAtPromptCheck): it posts that
+	// drop's reply (givenUpReplies), which settles the attempt failed and ends its hold.
+	GivenUpReply(message, drop string) <-chan WithdrawalReplied
 	// Close ends every attempt's and message's report in flight, drops those queued and sends
 	// nothing after; the session's count in flight or queued, the newest the bridge asked for,
 	// it gives until heldCloseTimeout on the clock to be sent first. It returns once nothing of
@@ -104,9 +109,9 @@ type WithdrawalRead struct {
 	Err       error
 }
 
-// WithdrawalReplied is what WithdrawalReply did: Attempt is the attempt it posted the reply on,
-// 0 where Dispatch's record left none to post it on, and Err why the record could not be read or
-// Dispatch did not take the post, which says nothing of what Dispatch holds.
+// WithdrawalReplied is what WithdrawalReply or GivenUpReply did: Attempt is the attempt it posted
+// the reply on, 0 where Dispatch's record left none to post it on, and Err why the record could not
+// be read or Dispatch did not take the post, which says nothing of what Dispatch holds.
 type WithdrawalReplied struct {
 	Attempt int
 	Err     error
@@ -324,6 +329,16 @@ func (r *heldReports) Withdrawal(message, envelope string) <-chan WithdrawalRead
 }
 
 func (r *heldReports) WithdrawalReply(message, reason string) <-chan WithdrawalReplied {
+	return r.reply(message, withdrawalReply(reason), "the withdrawal")
+}
+
+func (r *heldReports) GivenUpReply(message, drop string) <-chan WithdrawalReplied {
+	return r.reply(message, givenUpReplies[drop], "the give-up")
+}
+
+// reply reads Dispatch's record of message and posts text, the error reply what names, apart
+// (postReply), and answers once on the channel it returns.
+func (r *heldReports) reply(message, text, what string) <-chan WithdrawalReplied {
 	answer := make(chan WithdrawalReplied, 1)
 	if r == nil {
 		answer <- WithdrawalReplied{Err: errNoHeldDispatch}
@@ -338,13 +353,13 @@ func (r *heldReports) WithdrawalReply(message, reason string) <-chan WithdrawalR
 	r.running++
 	go func() {
 		defer r.done()
-		answer <- r.replyWithdrawn(message, reason)
+		answer <- r.postReply(message, text, what)
 	}()
 	return answer
 }
 
-// replyWithdrawn is WithdrawalReply's read of message and its post.
-func (r *heldReports) replyWithdrawn(message, reason string) WithdrawalReplied {
+// postReply is reply's read of message and its post of text.
+func (r *heldReports) postReply(message, text, what string) WithdrawalReplied {
 	deliveries, _, err := r.readDeliveries(message, "reply")
 	if err != nil {
 		return WithdrawalReplied{Err: err}
@@ -361,18 +376,18 @@ func (r *heldReports) replyWithdrawn(message, reason string) WithdrawalReplied {
 	}
 	if len(open) != 1 {
 		r.logOnce("reply", fmt.Sprintf("open %d", min(len(open), 2)),
-			"message %s, which the bridge withdrew, has %d attempts this session accepted and nothing settled, so no reply of the withdrawal is posted", message, len(open))
+			"message %s has %d attempts this session accepted and nothing settled, so no reply of %s is posted", message, len(open), what)
 		return WithdrawalReplied{}
 	}
 	// The body is a struct of strings and an int, which always encodes.
-	body, _ := json.Marshal(heldReplyBody{Actor: r.actor(), Attempt: open[0].Attempt, Error: withdrawalReply(reason)})
+	body, _ := json.Marshal(heldReplyBody{Actor: r.actor(), Attempt: open[0].Attempt, Error: text})
 	status, answer, err := r.call(r.ctx, http.MethodPost, r.base+"/api/v1/messages/"+url.PathEscape(message)+"/reply", body, 0)
 	switch {
 	case err != nil:
-		r.logOnce("reply", failureKind(err), "could not post the withdrawal of message %s to Dispatch: %v", message, err)
+		r.logOnce("reply", failureKind(err), "could not post %s of message %s to Dispatch: %v", what, message, err)
 		return WithdrawalReplied{Err: err}
 	case status/100 != 2:
-		r.logOnce("reply", refusalKind(status, answer), "Dispatch refused the withdrawal of message %s: %d %s", message, status, strings.TrimSpace(string(answer)))
+		r.logOnce("reply", refusalKind(status, answer), "Dispatch refused %s of message %s: %d %s", what, message, status, strings.TrimSpace(string(answer)))
 		return WithdrawalReplied{Err: fmt.Errorf("Dispatch refused the reply to message %s: %d", message, status)}
 	}
 	return WithdrawalReplied{Attempt: open[0].Attempt}
@@ -589,6 +604,14 @@ const legacyWithdrawalRefusal = "Claude Code did not run this message: the Legio
 // withdrawalReply is that reply, for a Send the bridge withdrew for reason, word for word.
 func withdrawalReply(reason string) string {
 	return legacyWithdrawalRefusal + " (" + reason + "). Send it again to run it."
+}
+
+// givenUpReplies is the error reply of a Send of claude-envoy 7.3.0 or 9.0.x the bridge gave up at
+// its third lasting drop, by that drop, word for word the current claude-envoy's for a Send it
+// gives up (GIVEN_UP_REPLIES, src/user-turn-router.ts), which those releases never post.
+var givenUpReplies = map[string]string{
+	droppedByHook:        "Claude Code did not run this message: a hook in the session blocked it. Send it again to run it.",
+	droppedAtPromptCheck: "Claude Code did not run this message: it refused it before the turn began. Send it again to run it.",
 }
 
 // withdrawnHere is whether d is the attempt of this session whose Envoy envelope is envelope, and

@@ -178,7 +178,7 @@ func (b *bridge) reportRecovered() {
 		if s.handover == nil || !s.earlier {
 			continue
 		}
-		target, ok := heldTarget(delivery{id: a.ID, uuid: a.UUID, legacy: s.handover.LegacyUUID, message: s.handover.DispatchMessageID})
+		target, ok := heldTarget(recoveredDelivery(a, s.handover))
 		if !ok {
 			continue
 		}

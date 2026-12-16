@@ -791,7 +791,8 @@ func (b *bridge) journalOptions(path string) JournalOptions {
 // journalOpenEnded takes the end of the open: an open journal is the bridge's from now on, and a
 // failed one leaves the journal unwritable until an open that is tried again succeeds. The
 // transcript's rows take it before the restart reads the transcript (transcriptRows.opened).
-// Dispatch hears of each withdrawal the journal holds where it has not (replyWithdrawals).
+// Dispatch hears of each withdrawal and each give-up the journal holds where it has not
+// (replyWithdrawals, replyGivenUps).
 func (b *bridge) journalOpenEnded(o journalOpened) {
 	b.journalOpening = nil
 	if o.err != nil {
@@ -812,6 +813,7 @@ func (b *bridge) journalOpenEnded(o journalOpened) {
 	b.pumpJournal()
 	b.recoverJournal()
 	b.replyWithdrawals(records)
+	b.replyGivenUps(records)
 	b.startQueued()
 }
 

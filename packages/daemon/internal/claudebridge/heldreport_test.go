@@ -751,3 +751,59 @@ func TestHeldWithdrawalReplyPostsToTheOneOpenAttempt(t *testing.T) {
 		}
 	})
 }
+
+// GivenUpReply posts the error reply of a person's Send the bridge gave up at its third lasting
+// drop, by the drop, word for word the current claude-envoy's (GIVEN_UP_REPLIES in
+// packages/claude-envoy/src/user-turn-router.ts), as the bridge's session, to the reply route,
+// naming the one attempt this session accepted that nothing settled. A Send no attempt of this
+// session accepted keeps "Sent to …": nothing is posted for it, nor for an attempt something
+// settled already, the reply among them.
+func TestHeldGivenUpReplyPostsTheDropsReplyToTheOneOpenAttempt(t *testing.T) {
+	t.Parallel()
+	attempt := func(n int, fields string) string {
+		return fmt.Sprintf(`{"attempt":%d,"session_id":"bridge-session","envelope_id":"card",%s}`, n, fields)
+	}
+	accepted := `"accepted_at":"2026-12-14T00:00:00Z","accepted_as":"user_turn",`
+	open := attempt(2, accepted+`"state":"sent"`)
+	for _, row := range []struct {
+		name, drop, deliveries, reply string
+	}{
+		{name: "a hook's drop", drop: droppedByHook, deliveries: open,
+			reply: "Claude Code did not run this message: a hook in the session blocked it. Send it again to run it."},
+		{name: "a prompt_check result", drop: droppedAtPromptCheck, deliveries: open,
+			reply: "Claude Code did not run this message: it refused it before the turn began. Send it again to run it."},
+		{name: "never accepted", drop: droppedByHook, deliveries: attempt(2, `"state":"sent"`)},
+		{name: "its reply posted already", drop: droppedByHook, deliveries: attempt(2, accepted+`"state":"failed","error":"Claude Code did not run this message: a hook in the session blocked it. Send it again to run it."`)},
+		{name: "a stop withdrew it", drop: droppedByHook, deliveries: attempt(2, accepted+`"state":"sent","withdrawn_at":"2026-12-14T00:00:01Z"`)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			server, requests := heldDispatch(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					_, _ = fmt.Fprintf(w, `{"id":"message","deliveries":[%s],"replies":[]}`, row.deliveries)
+					return
+				}
+				_, _ = io.WriteString(w, `{"attempt":2,"state":"failed"}`)
+			})
+			r := newTestHeldReporter(t, server, io.Discard, nil)
+			got := testwait.Receive(t, "the reply's end", r.GivenUpReply("message", row.drop))
+			if got.Err != nil || got.Attempt != map[bool]int{true: 2}[row.reply != ""] {
+				t.Fatalf("GivenUpReply = %+v, want attempt 2 named only where posted", got)
+			}
+			if read := testwait.Receive(t, "the read", requests); read.method != http.MethodGet || read.path != "/api/v2/messages/message" {
+				t.Fatalf("the read was %s %s, want GET /api/v2/messages/message", read.method, read.path)
+			}
+			untilHeldIdle(t, r)
+			if row.reply == "" {
+				requireNoRequest(t, requests, "nothing is to post")
+				return
+			}
+			post := testwait.Receive(t, "the reply", requests)
+			if post.path != "/api/v1/messages/message/reply" {
+				t.Fatalf("the reply went to %s, want /api/v1/messages/message/reply", post.path)
+			}
+			requireHeldBody(t, post, `{"actor":{"id":"bridge-session","kind":"session"},"attempt":2,"error":"`+row.reply+`"}`)
+			requireNoRequest(t, requests, "the reply is posted once")
+		})
+	}
+}

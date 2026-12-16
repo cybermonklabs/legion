@@ -873,7 +873,8 @@ func TestAnOwnedSendClaudeCodeDidNotTakeIsHandedOverOnceMore(t *testing.T) {
 	withTestJournal(t, b)
 	owned := delivery{id: releasedCardMessage, uuid: releasedCardMessage, message: releasedCardMessage, content: "say it", derived: true, owned: true}
 	for refusals := 1; refusals <= 3; refusals++ {
-		b.answerNotTaken(owned, "")
+		b.undecided = append(b.undecided, owned)
+		b.decideNotTaken(owned.uuid, droppedByHook, "a hook dropped it")
 		settleJournal(t, b)
 		queued := slices.ContainsFunc(b.queue, func(q delivery) bool { return q.uuid == owned.uuid && q.owned && q.content == owned.content })
 		if queued != (refusals < 3) {
@@ -1527,6 +1528,55 @@ func TestAnOwnedLineClaudeCodeDidNotTakeIsHeldNotWrittenAgain(t *testing.T) {
 	}
 	if linesUnder(b, owned.uuid) != 1 || linesUnder(b, g.uuid) != 0 {
 		t.Fatalf("the bridge wrote the owned Send %d times, want once, and G %d times, want never", linesUnder(b, owned.uuid), linesUnder(b, g.uuid))
+	}
+}
+
+// A claude-envoy 7.3.0 card of a person's Send that comes again while the line the bridge wrote of
+// it may still run, since nothing showed that line leave Claude Code's queue, is held undecided as
+// that client's own line of a Send is: refused plainly at once, since that client writes none of
+// its later deliveries while one waits, kept by the bridge (owned), and reported held under the
+// message its envelope names (legacyCardMessage), so the person's card reads held, not delivered.
+// A copy the relay brings while it is held is refused plainly too. A head that reads no message
+// off the card reports no hold of it and leaves its request, and that client, waiting.
+func TestAnOlderCardHeldWhileItsLineMayRunIsReportedUnderItsMessage(t *testing.T) {
+	b, _ := identityWriter(t)
+	held := &fakeHeld{}
+	b.cfg.Held = held
+	b.native = map[string]struct{}{}
+	card := delivery{id: releasedCardEvent, uuid: heldTag(releasedCardEvent), derived: true, content: releasedCard(releasedCardEvent, releasedCardMessage, "words")}
+	b.wrote = map[string]struct{}{card.uuid: {}}
+	answer, copied := make(chan InboxAnswer, 1), make(chan InboxAnswer, 1)
+	first := card
+	first.answer = answer
+	b.queue = append(b.queue, first)
+	b.announceRehand()
+	for b.journalFlight != nil {
+		settleJournal(t, b)
+	}
+	if !slices.ContainsFunc(b.undecided, func(d delivery) bool { return d.uuid == card.uuid && d.owned && d.message == releasedCardMessage }) {
+		t.Fatalf("the card is not held undecided as its Send's own: undecided %+v", b.undecided)
+	}
+	hold := heldCall{method: "Message", message: releasedCardMessage, reason: HeldUndecidedInput}
+	if !slices.Contains(held.taken(), hold) {
+		t.Fatalf("the card's hold reached Dispatch as %s, want %+v", heldCallsString(held.taken()), hold)
+	}
+	again := card
+	again.answer = copied
+	if !b.answeredNatively(again, b.queue, false) {
+		t.Fatal("the card's copy is not answered from the held frame")
+	}
+	for name, ch := range map[string]chan InboxAnswer{"the card": answer, "its copy": copied} {
+		select {
+		case got := <-ch:
+			if got.OK || got.Error != errHeldLine.Error() {
+				t.Fatalf("%s got %+v, want refused plainly while held", name, got)
+			}
+		default:
+			t.Fatalf("%s has no answer, so its client writes none of its later deliveries", name)
+		}
+	}
+	if linesUnder(b, card.uuid) != 0 {
+		t.Fatalf("the bridge wrote the held card %d times, want never", linesUnder(b, card.uuid))
 	}
 }
 
