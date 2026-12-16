@@ -9,8 +9,9 @@ body: |-
   error reply without a command outcome is 400 INVALID_MESSAGE. A migration adds the nullable
   reply_reason column with a not-valid check, rewriting no row. The agent card and the live view
   add the reply's words, with no "Failed:"
-  headline and no Retry, under the undecided input's held line where it is held so and under
-  the waiting line otherwise, above a gone session and Dispatch's own expiry and below every
+  headline and no Retry, under the undecided input's held line where the attempt shows it, in
+  the waiting line's place for an attempt never accepted as a turn, and under the waiting line
+  otherwise, above a gone session and Dispatch's own expiry and below every
   decided outcome. The not-yet-known words and the undecided input's held line now say that
   sending the message again may run it twice.
 time: 2026-12-14T20:43:41Z

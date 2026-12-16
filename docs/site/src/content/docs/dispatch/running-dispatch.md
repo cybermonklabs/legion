@@ -997,7 +997,7 @@ When the session is gone, Dispatch marks the attempt `failed`, with `write_recei
 This is Dispatch's own outcome, not a refusal by the session.
 The person reads that the message was not delivered and may still arrive if the session resumes.
 They can send it again, and a resumed session can still take the original.
-A Send that a Claude Code session's bridge reported as handed over and not yet decided (held `undecided_input` or `awaiting_take`) keeps the line it showed while the session lived, since it may already have arrived.
+A Send that a Claude Code session's bridge reported as handed over and not yet decided (held `undecided_input` or `awaiting_take`) reads `Held: the session has not confirmed whether this message arrived. Sending it again may run it twice.` instead, since it may already have arrived.
 Later evidence from the session replaces the expiry:
 
 - A written receipt moves the attempt to `sent` and clears `write_receipt_expired_at`.

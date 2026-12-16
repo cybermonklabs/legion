@@ -4,7 +4,8 @@ body: |-
   is now durable, and waits behind that input's running turn. A migration widens the attempt's
   reason check, not valid, rewriting no row; no session is held for awaiting_take, and a session
   report naming it is 400 HELD_INPUT. The agent card and the live view show such an attempt's
-  waiting line alone, with no held line and no Retry.
+  waiting line alone, with no held line and no Retry, while its session lives, and the undecided
+  input's held line in its place once the session is gone or Dispatch's expiry passes.
 time: 2026-12-14T21:17:58Z
 custom:
   Issue: pr7226
