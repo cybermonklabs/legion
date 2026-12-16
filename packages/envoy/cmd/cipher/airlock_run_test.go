@@ -122,10 +122,10 @@ func newCipherStandIn(t *testing.T) *cipherStandIn {
 func (s *cipherStandIn) URL() string { return s.srv.URL }
 
 // readCapture is the file of testdata/broker-answers named file, as a real broker answered it,
-// with each placeholder marker the file holds (README.md, "How each file was sanitized") filled:
-// ${PLACEHOLDER_<n>} with capturePlaceholder(n), and ${RESULT_PLACEHOLDER} with
-// captureResultPlaceholder, so equal placeholders of an answer stay equal and different ones stay
-// different, as the broker minted them.
+// with each placeholder marker the file holds (testdata/broker-answers/README.md, "How each file
+// was sanitized") filled: ${PLACEHOLDER_<n>} with capturePlaceholder(n), and ${RESULT_PLACEHOLDER}
+// with captureResultPlaceholder, so equal placeholders of an answer stay equal and different ones
+// stay different, as the broker minted them.
 func readCapture(t *testing.T, file string) []byte {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("testdata", "broker-answers", file))
