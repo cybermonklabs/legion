@@ -132,19 +132,20 @@ func payloadMayNameRows(raw json.RawMessage, persons bool) bool {
 // add, its removal and each move of its status, each naming the child under child_key.
 const childEventTypes = `('child.added', 'child.removed', 'child.status')`
 
-// hiddenChildEvent passes an event, under the events alias event, of childEventTypes whose child is
-// an issue of a project the viewer bound at viewerParam does not see. A held read leaves such an
+// hiddenChildEvent passes an event, under the events alias event, of childEventTypes whose
+// child_key names what the viewer bound at viewerParam may not read (issueKeyHiddenSQLIn): a child
+// of a project the viewer does not see, and a key no issue holds whose prefix names such a project,
+// so the event of a missing child answers as one of a hidden child. A held read leaves such an
 // event out in its own statement rather than leaving out its child_key: the event says only that
 // the parent has that child and how the child moves, which the parent's progress leaves out, and
-// only the statement can keep it out of a page's limit, offset and total. The child is read as it
-// stands now, at a cut too (public.issues). A child_key no issue holds leaves the event in, and
-// leaveOutNames leaves out that key alone where it names what the viewer may not read
-// (hiddenIssueKeys). The offset 0 keeps the test a probe of issues_pkey for each child event:
-// without it Postgres may turn the exists into a hash of every issue the viewer does not see, built
-// by a scan of issues for every page read.
+// only the statement can keep it out of a page's limit, offset and total. The child is read in
+// public, so a read at a cut judges it as it stands now. The test is a one-row subquery behind
+// offset 0, so each child event probes issues_pkey and projects_pkey: in the page's own statement
+// Postgres may turn an exists into a hash of every issue, built by a scan of issues for every page
+// read.
 func hiddenChildEvent(event, viewerParam string) string {
-	return `(` + event + `.type in ` + childEventTypes + ` and exists (select from public.issues child_issue
-		where child_issue.key = ` + event + `.payload->>'child_key' and not ` + access.ProjectClause("child_issue.project_key", viewerParam) + `
+	return `(` + event + `.type in ` + childEventTypes + ` and (select ` +
+		issueKeyHiddenSQLIn("public.", event+".payload->>'child_key'", viewerParam) + `
 		offset 0))`
 }
 

@@ -3,7 +3,8 @@ package api
 // sight_child_events_test.go holds the events a parent issue hears of its children (child.added,
 // child.removed and child.status) to the rule that a child its caller does not see is no event of
 // the parent's: not in the parent's feeds, the event log or the event pages, and not in their
-// limits, offsets and totals (hiddenChildEvent).
+// limits, offsets and totals (hiddenChildEvent). A child no issue holds whose prefix names a
+// project the caller does not see is such a child too.
 
 import (
 	"encoding/json"
@@ -12,6 +13,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // sightChildEvent is what the test reads of one event: its id, its seq in its owner's log, its
@@ -44,20 +48,25 @@ func (event sightChildEvent) child(t *testing.T) string {
 // SEEN child, which then moves to backlog; HIDDEN's child of it moves to backlog; and another
 // HIDDEN issue is added under it and removed again. So SEEN's issue hears child.added,
 // child.status and child.removed of HIDDEN's children between those of its SEEN child, and a
-// comment after them. Once HIDDEN is private, sightOutsider's reads of SEEN's issue's feed
-// (/api/v1 and /api/v2), of the event log (/api/v1/events/log and /api/v2/events) and of the event
-// pages (/api/v2/events/pages) list no event of a HIDDEN child and every event of the SEEN child;
-// /api/v2's feed totals only the events it lists; and each read paged one event at a time - after
-// the last event (the /api/v1 reads), at each offset (the /api/v2 reads) and before the last event
-// (the event pages) - lists what the read in one page lists. A read that left such an event out
-// only after its page was cut would end a page early and count it in an offset and a total.
-// sightControl, who sees HIDDEN, reads every event of every child in each read.
+// comment after them. Then a child.added of HIDDEN-99, a key no issue holds whose prefix names
+// HIDDEN, is written into SEEN's issue's log. Once HIDDEN is private, sightOutsider's reads of
+// SEEN's issue's feed (/api/v1 and /api/v2), of the event log (/api/v1/events/log and
+// /api/v2/events) and of the event pages (/api/v2/events/pages) list no event of a HIDDEN child,
+// HIDDEN-99 among them, and every event of the SEEN child; /api/v2's feed totals only the events it
+// lists; and each read paged one event at a time - after the last event (the /api/v1 reads), at
+// each offset (the /api/v2 reads) and before the last event (the event pages) - lists what the
+// read in one page lists. A read that left such an event out only after its page was cut would end
+// a page early and count it in an offset and a total. sightControl, who sees HIDDEN, reads every
+// event of every child in each read.
 //
 // Controls, each a one-line change that fails it: leave out listIssueEvents's set of
 // options.heldTo, and /api/v1's feed lists HIDDEN's children's events; leave out
 // listIssueEventsV2's set of read.heldTo, and /api/v2's feed lists them and totals them; leave out
 // the `and not` hiddenChildEvent of eventLogPage.pass, and both event logs list them; give
-// issueEventPagesSeenQuery an empty kept condition, and the event pages list them.
+// issueEventPagesSeenQuery an empty kept condition, and the event pages list them. The control
+// subtest runs hiddenChildEvent's own text with the prefix arm of issueKeyHiddenSQLIn answering
+// false: it then passes HIDDEN-99's event to sightOutsider and still holds HIDDEN's child, and the
+// real text passes the event of NOPE-99, whose prefix names no project.
 func TestAHiddenChildIsNoEventOfItsSeenParent(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})
@@ -87,7 +96,17 @@ func TestAHiddenChildIsNoEventOfItsSeenParent(t *testing.T) {
 		}
 		awaitBackgroundWrites(t, rig.served)
 	})
-	hiddenChildren := []string{f.hiddenChild, leaving}
+	// missing is a child no issue holds whose prefix names HIDDEN.
+	missing := sightHidden + "-99"
+	if held := f.lookup(`select key from issues where key = $1`, missing); held != "x" {
+		t.Fatalf("an issue holds %s, which the test needs no issue to hold", missing)
+	}
+	seedExec(t, rig.database, "write SEEN's issue's child.added of "+missing, `
+		with next as (update issues set last_seq = last_seq + 1 where key = $1 returning last_seq)
+		insert into events (issue_key, seq, type, actor, payload, notify)
+		select $1, next.last_seq, 'child.added', '{"kind":"user","id":"alice"}', jsonb_build_object('child_key', $2::text), false
+		from next`, f.seen.issue, missing)
+	hiddenChildren := []string{f.hiddenChild, leaving, missing}
 	get := func(path, login string) []byte {
 		t.Helper()
 		response := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, login)
@@ -136,18 +155,20 @@ func TestAHiddenChildIsNoEventOfItsSeenParent(t *testing.T) {
 	// Which events are HIDDEN's children's and which the SEEN child's, by seq in SEEN's issue's log
 	// and by id in the whole log, as sightControl, who sees both, reads them.
 	hiddenSeqs, seenSeqs, hiddenTypes := map[int]bool{}, map[int]bool{}, map[string]bool{}
+	missingListed := false
 	controlFeed, _ := events(feedV2+"?limit=200", sightControl)
 	for _, event := range controlFeed {
 		switch child := event.child(t); {
 		case slices.Contains(hiddenChildren, child):
 			hiddenSeqs[event.Seq], hiddenTypes[event.Type] = true, true
+			missingListed = missingListed || child == missing
 		case child == seenChild:
 			seenSeqs[event.Seq] = true
 		}
 	}
-	if !hiddenTypes["child.added"] || !hiddenTypes["child.status"] || !hiddenTypes["child.removed"] || len(seenSeqs) != 2 {
-		t.Fatalf("UNKNOWN: %s as %s lists HIDDEN's children's events of the types %v and %d of the SEEN child's; want child.added, child.status and child.removed of HIDDEN's and two of the SEEN child's, or nothing here can fail",
-			feedV2, sightControl, hiddenTypes, len(seenSeqs))
+	if !hiddenTypes["child.added"] || !hiddenTypes["child.status"] || !hiddenTypes["child.removed"] || !missingListed || len(seenSeqs) != 2 {
+		t.Fatalf("UNKNOWN: %s as %s lists HIDDEN's children's events of the types %v, %s's event %t, and %d of the SEEN child's; want child.added, child.status and child.removed of HIDDEN's, %s's, and two of the SEEN child's, or nothing here can fail",
+			feedV2, sightControl, hiddenTypes, missing, missingListed, len(seenSeqs), missing)
 	}
 	hiddenIDs, seenIDs := map[int64]bool{}, map[int64]bool{}
 	controlLog, _ := events(fmt.Sprintf("/api/v1/events/log?limit=%d", maxEventReplay), sightControl)
@@ -272,4 +293,41 @@ func TestAHiddenChildIsNoEventOfItsSeenParent(t *testing.T) {
 		}
 		same(pages+" paged before the last event", login, paged, whole)
 	}
+
+	t.Run("control: a prefix arm that answers false passes the missing child's event", func(t *testing.T) {
+		viewer, err := access.Resolve(t.Context(), rig.database.Pool, model.BrowserActor(sightOutsider))
+		if err != nil {
+			t.Fatalf("resolve %s's viewer: %v", sightOutsider, err)
+		}
+		judged := hiddenChildEvent("e", "$2")
+		const arm = "projects named"
+		if count := strings.Count(judged, arm); count != 1 {
+			t.Fatalf("hiddenChildEvent holds %q %d times, want once: %s", arm, count, judged)
+		}
+		broken := strings.Replace(judged, arm, arm+" join (select where false) no_project on true", 1)
+		hides := func(statement, child string) bool {
+			t.Helper()
+			var hidden bool
+			if err := rig.database.Pool.QueryRow(t.Context(), `select `+statement+`
+				from (select 'child.added'::text as type, jsonb_build_object('child_key', $1::text) as payload) e`,
+				child, access.VisibilityArgument(viewer)).Scan(&hidden); err != nil {
+				t.Fatalf("judge the child.added of %s: %v", child, err)
+			}
+			return hidden
+		}
+		for _, row := range []struct {
+			name, statement, child string
+			want                   bool
+		}{
+			{"hiddenChildEvent", judged, missing, true},
+			{"hiddenChildEvent", judged, f.hiddenChild, true},
+			{"hiddenChildEvent", judged, "NOPE-99", false},
+			{"hiddenChildEvent with no prefix arm", broken, missing, false},
+			{"hiddenChildEvent with no prefix arm", broken, f.hiddenChild, true},
+		} {
+			if got := hides(row.statement, row.child); got != row.want {
+				t.Errorf("%s judges the child.added of %s hidden from %s: %t, want %t", row.name, row.child, sightOutsider, got, row.want)
+			}
+		}
+	})
 }
