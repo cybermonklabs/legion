@@ -1083,50 +1083,49 @@ harness_test(
 )
 
 # Job test-arm64: the modellive vet of agentloop's live proof (no model call) and the moto vet of
-# agent-secrets' moto run in cmd/cipher (no moto), each a go vet with its analyzers in the checkout:
-# no compile-only build stands in for them, and no nogo, which would run in every Go compile of
-# every job. The host go reads the module, the workspace files and the module cache.
+# agent-secrets' moto run in cmd/cipher (no moto), each a go vet with its analyzers: no compile-only
+# build stands in for them, and no nogo, which would run in every Go compile of every job. Each runs
+# the declared go and module proxy over the tree of :go_vet_command's declared files (source_tree),
+# in the sandbox, as go_vet_linux does, so Bazel reuses its result until an input changes.
 # keep
-step_test(
+with_tools_test(
     name = "go_vet_modellive_agentloop",
-    command = [
+    args = [
+        "--in",
+        "packages/envoy",
+        "--",
         "go",
         "vet",
         "-tags",
         "modellive",
         "./agentloop/",
     ],
-    data = [
-        ":tree",
-        "//:go_work",
-    ],
     deadline = 900,
-    directory = "packages/envoy",
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    test = ":go_vet_command",
+    tools = [
+        "go",
+        "source_tree",
     ],
 )
 
 # keep
-step_test(
+with_tools_test(
     name = "go_vet_moto_cipher",
-    command = [
+    args = [
+        "--in",
+        "packages/envoy",
+        "--",
         "go",
         "vet",
         "-tags",
         "moto",
         "./cmd/cipher/",
     ],
-    data = [
-        ":tree",
-        "//:go_work",
-    ],
     deadline = 900,
-    directory = "packages/envoy",
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    test = ":go_vet_command",
+    tools = [
+        "go",
+        "source_tree",
     ],
 )
 
@@ -1134,9 +1133,12 @@ step_test(
 # leave out with -tags cipher_no_<kind>, which drops that kind's file of
 # internal/cipher/identity/boot: each keeps every consumer of the registry compiling without it.
 # keep
-step_test(
+with_tools_test(
     name = "go_vet_cipher_no_kubernetes",
-    command = [
+    args = [
+        "--in",
+        "packages/envoy",
+        "--",
         "go",
         "vet",
         "-tags",
@@ -1147,22 +1149,21 @@ step_test(
         "./internal/cipher/...",
         "./internal/cipherclient/...",
     ],
-    data = [
-        ":tree",
-        "//:go_work",
-    ],
     deadline = 900,
-    directory = "packages/envoy",
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    test = ":go_vet_command",
+    tools = [
+        "go",
+        "source_tree",
     ],
 )
 
 # keep
-step_test(
+with_tools_test(
     name = "go_vet_cipher_no_google",
-    command = [
+    args = [
+        "--in",
+        "packages/envoy",
+        "--",
         "go",
         "vet",
         "-tags",
@@ -1173,22 +1174,21 @@ step_test(
         "./internal/cipher/...",
         "./internal/cipherclient/...",
     ],
-    data = [
-        ":tree",
-        "//:go_work",
-    ],
     deadline = 900,
-    directory = "packages/envoy",
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    test = ":go_vet_command",
+    tools = [
+        "go",
+        "source_tree",
     ],
 )
 
 # keep
-step_test(
+with_tools_test(
     name = "go_vet_cipher_no_github",
-    command = [
+    args = [
+        "--in",
+        "packages/envoy",
+        "--",
         "go",
         "vet",
         "-tags",
@@ -1199,15 +1199,11 @@ step_test(
         "./internal/cipher/...",
         "./internal/cipherclient/...",
     ],
-    data = [
-        ":tree",
-        "//:go_work",
-    ],
     deadline = 900,
-    directory = "packages/envoy",
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    test = ":go_vet_command",
+    tools = [
+        "go",
+        "source_tree",
     ],
 )
 
@@ -1239,10 +1235,11 @@ go_vet_darwin(
 # needs its own target: the full untagged go vet ./... of the module on Linux, with the declared Go
 # SDK and module proxy, run by checkout.sh in the tree of its declared files (source_tree): the
 # module's every file (:tree) and the workspace and module files (//:go_work). A file it does not
-# declare is not in the tree, so it runs in the sandbox and Bazel can reuse its result.
+# declare is not in the tree, so it runs in the sandbox and Bazel can reuse its result. The tag
+# vets above run the same command over the same tree.
 # keep
 sh_binary(
-    name = "go_vet_linux_command",
+    name = "go_vet_command",
     srcs = ["//bazel/sh:checkout.sh"],
     data = [
         ":tree",
@@ -1264,30 +1261,46 @@ with_tools_test(
         "./...",
     ],
     env = {"GOOS": "linux"},
-    test = ":go_vet_linux_command",
+    test = ":go_vet_command",
     tools = [
         "go",
         "source_tree",
     ],
 )
 
-# Job test-x86_64: `gofmt -l packages/envoy` from the root, which fails naming each file gofmt would
-# change. The host gofmt is setup-go's, the release go.mod names. Its data are the module's tree,
-# every file gofmt reads. .github/ci-notes/ci-job-envoy-go-build.md names this label.
+# The module's tree for gofmt, as checkout.sh runs it: every file gofmt reads (:tree).
 # keep
-step_test(
+sh_binary(
+    name = "gofmt_command",
+    srcs = ["//bazel/sh:checkout.sh"],
+    data = [
+        ":tree",
+        "//:bazel_pins",
+    ],
+)
+
+# Job test-x86_64: `gofmt -l` of packages/envoy, which fails naming each file gofmt would change,
+# with the SDK's gofmt (the gofmt tool, built from the source of the SDK go.work selects), in the
+# tree of :gofmt_command's declared files (source_tree), in the sandbox.
+# .github/ci-notes/ci-job-envoy-go-build.md names this label.
+# keep
+with_tools_test(
     name = "gofmt",
-    command = [
+    args = [
+        "--in",
+        "packages/envoy",
+        "--",
         "bash",
         "-c",
-        "unformatted=$$(gofmt -l packages/envoy); if [ -n \"$$unformatted\" ]; then " +
+        "unformatted=$$(gofmt -l .); if [ -n \"$$unformatted\" ]; then " +
         "echo '::error::gofmt -l lists files that are not gofmt-formatted; run gofmt -w on them:'; " +
         "echo \"$$unformatted\"; exit 1; fi",
     ],
-    data = [":tree"],
-    tags = [
-        "no-sandbox",
-        "x86_64",
+    tags = ["x86_64"],
+    test = ":gofmt_command",
+    tools = [
+        "gofmt",
+        "source_tree",
     ],
 )
 
