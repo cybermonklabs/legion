@@ -240,6 +240,52 @@ test("an assistant answer without message.id remains visible after reload and in
   expect(answersOf(page?.frames ?? [])).toEqual(shown)
 })
 
+// The Legion bridge writes a row a lost transcript write took back at the next start, with the
+// time its line carried, at the file's end, labelled as Legion's. An answer it wrote back that names
+// no message.id carries a stable display identity in its label. A row Claude Code wrote after the
+// lost one, on it, stays the end of the active chain, and the view shows each row once by that
+// identity, after reload and in history.
+test("an answer the Legion bridge wrote back shows once by its display identity, under the rows on it", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  const path = join(project, `${SESSION}.jsonl`)
+  await mkdir(project, { recursive: true })
+  const at = (seconds: number) => ({ timestamp: new Date(AT + seconds * 1000).toISOString() })
+  const rows = [
+    user("question", null, "the question"),
+    { ...user("next", "answer", "the next question"), ...at(2) },
+    {
+      ...assistant("answer", "question", undefined, 0, text("the answer written back")),
+      ...at(1),
+      legion: { display_id: "display-1", parent: "observed", repair: "lost_row", row: "assistant" },
+    },
+  ]
+  await writeFile(path, `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`)
+  const replay = (await restoredView(configDir)).replay(SESSION).frames
+  const shown = answersOf(replay)
+  expect(shown).toHaveLength(1)
+  expect(shown[0]).toMatchObject({ id: "a:legion:display-1", parts: [text("the answer written back")] })
+  const people = replay.flatMap((frame) =>
+    frame.kind === "message" && frame.message.role === "user" ? [frame.message.parts] : [],
+  )
+  expect(people).toEqual([[text("the question")], [text("the next question")]])
+  expect(answersOf((await restoredView(configDir)).replay(SESSION).frames)).toEqual(shown)
+
+  let parent = "next"
+  const later = Array.from({ length: AGENT_STREAM_LIMITS.historyMessages + 1 }, (_, index) => {
+    const row = { ...user(`later-${index}`, parent, `later ${index}`), ...at(3 + index) }
+    parent = row.uuid
+    return JSON.stringify(row)
+  })
+  await appendFile(path, `${later.join("\n")}\n`)
+  const reloaded = await restoredView(configDir)
+  const tail = reloaded.replay(SESSION)
+  expect(answersOf(tail.frames)).toEqual([])
+  if (typeof tail.earlier !== "string") throw new Error("Expected a cursor to earlier turns")
+  const page = await reloaded.history(SESSION, tail.earlier)
+  expect(answersOf(page?.frames ?? [])).toEqual(shown)
+})
+
 test.each([
   ["no", undefined],
   ["an empty", ""],
