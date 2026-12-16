@@ -1341,6 +1341,10 @@ class StagingSetupSteps(unittest.TestCase):
         # The graph route's test legs, from the leg's own selection check to its verdict.
         "Validate this leg's selection", "Prepare this leg's tests", "Write and freeze this leg's runtime.bazelrc",
         "Run this leg's ordinary bazel test", "Keep the ordinary run's evidence", "Judge this leg",
+        # The merge bot's failed-target writer runs after a failed ordinary run, so it explains the
+        # leg's own failure, and it always exits 0, so it never fails a setup. Its upload, like the
+        # leg's evidence upload, is setup (stagingSetupSteps).
+        "Write this leg's failed targets for the merge bot",
         # envoy-go's legs and the document service's race legs.
         "Unit test envoy Go package", "Report the round trips", "Report the service's peak connections",
         "Report the CPU time of each test binary", "Check the job kept go test events",

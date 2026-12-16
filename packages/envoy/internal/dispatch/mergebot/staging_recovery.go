@@ -160,6 +160,9 @@ var stagingSetupSteps = [...]string{
 	// never lands on that failure.
 	"Keep this leg's evidence",
 	"Upload the go test events",
+	// The failed-target file's upload runs only when the writer wrote the file, so only the
+	// artifact service fails it.
+	"Keep this leg's failed targets for the merge bot",
 }
 
 // StagingSetupStep recognizes only the infrastructure steps recovery owns. GitHub lists the
