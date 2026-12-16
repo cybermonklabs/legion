@@ -335,6 +335,32 @@ test("an entry whose edits the document already holds does not apply, and says s
   ).toEqual([[false, true]]);
 });
 
+// An entry that only writes a margin record changes no text and no formatting, but the document
+// does not hold it: Apply is offered, and the entry is not one the document already holds.
+test("an entry that only writes a margin record applies, and is not one the document holds", () => {
+  const server = serverWith("shared", 100);
+  const rows = rowsOf(server, 7, [
+    (browser) =>
+      browser.getMap("marks").set("c-1", { by: "human:alice", kind: "comment", text: "a note" }),
+  ]);
+  const current = new Y.Doc();
+  Y.applyUpdate(current, Y.encodeStateAsUpdate(server));
+
+  expect(keptEntries(rows, current).map((entry) => [entry.applies, entry.summary])).toEqual([
+    [
+      true,
+      {
+        alreadyHeld: false,
+        changesFormatting: false,
+        deletesText: false,
+        exact: true,
+        insertedText: "",
+        insertsText: false,
+      },
+    ],
+  ]);
+});
+
 // One entry can hold a long run: a person typing offline for an hour, or a paste. Its text is
 // read by placing each character against the others, which must cost the run's length and not its
 // square. The row holds no clock of its own: the run is long enough that a reading of the square's

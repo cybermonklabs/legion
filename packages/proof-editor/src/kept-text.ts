@@ -17,7 +17,7 @@
 
 import type * as Y from "yjs";
 
-import { diffDocuments } from "./document-diff";
+import { diffDocuments, type RenderedDocument, renderDocument } from "./document-diff";
 import { addsParking, scratchOf } from "./parking";
 import type { KeptRow, PendingKey } from "./pending-edits";
 import { summarizeUpdates, type UpdateSummary } from "./update-summary";
@@ -88,13 +88,17 @@ function afterRows(current: Y.Doc, rows: readonly KeptRow[]): Y.Doc | undefined 
 /**
  * The entries of `rows`, one for each run of one client's consecutive rows. `current` is the
  * document as the page holds it at its current count of deletes, where it has one: an entry
- * applies only to it, and is read against it.
+ * applies only to it, and is read against it, rendered once for every entry of the call.
  */
 export function keptEntries(rows: readonly KeptRow[], current?: Y.Doc): KeptEntry[] {
+  let rendered: RenderedDocument | undefined;
   return entriesOf(rows).map((entry) => {
     const after = current === undefined ? undefined : afterRows(current, entry);
+    if (current !== undefined && after !== undefined) rendered ??= renderDocument(current);
     const change =
-      current === undefined || after === undefined ? undefined : diffDocuments(current, after);
+      rendered === undefined || after === undefined
+        ? undefined
+        : diffDocuments(rendered, renderDocument(after));
     const summary: EntrySummary =
       change === undefined
         ? {

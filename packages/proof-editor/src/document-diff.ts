@@ -1,29 +1,32 @@
 /**
  * What a kept entry changes in the document the page holds, read from the document itself: the
  * current document and the document after the entry are each rendered to blocks of text, with
- * their marks and attributes, and compared. However y-prosemirror wrote an edit - it keeps a block
- * or deletes it and inserts a copy, by heuristics of its own - the two documents say what changed.
+ * their marks and attributes, and to the margin's records, and compared. However y-prosemirror
+ * wrote an edit - it keeps a block or deletes it and inserts a copy, by heuristics of its own - the
+ * two documents say what changed.
  *
  * Each textblock is one block: its path, the element names and attributes from the root to it,
  * and its text, each character with its marks. An inline element is one character of its block.
  * Neither the editor's authorship mark (`AUTHORSHIP_MARK`) nor an attribute the editor writes
  * itself counts: a stamp, a derived attribute, or a schema default (`stampsAttribute`,
- * `derivesAttribute`, `writesDefault` in `./sync-wire.mjs`).
+ * `derivesAttribute`, `writesDefault` in `./sync-wire.mjs`). A change of the margin's records
+ * changes the document, though it is neither text nor formatting.
  *
- * The blocks are aligned by their text first, so a block that kept its text is matched wherever it
- * went. Each run of blocks that did not is aligned by its characters, each block opened by a token
- * that holds its path; a character matches only a character of a block with the same path, so no
- * letter of text typed in a new kind of block is taken for a letter that was deleted elsewhere.
- * Every alignment sets aside the common start and end and aligns the rest with a Myers diff. A
- * matched block or character whose path, attributes or marks differ changes formatting, and so do
- * two matched blocks that shared more or fewer containers before than after, as when two list
- * items merge. A block break that is added or removed alone, a split or a join, is no change of
- * text or formatting.
+ * The blocks are aligned whole first, path, text and marks, so of two blocks with the same text
+ * the one that went is the one that differs; then, between the blocks matched whole, by their text
+ * alone, so a block that kept its text is matched wherever it went. Each run of blocks that neither
+ * matched is aligned by its characters, each block opened by a token that holds its path; a
+ * character matches only a character of a block with the same path, so no letter of text typed in
+ * a new kind of block is taken for a letter that was deleted elsewhere. Every alignment sets aside
+ * the common start and end and aligns the rest with a Myers diff. A matched block or character
+ * whose path, attributes or marks differ changes formatting, and so do two matched blocks that
+ * shared more or fewer containers before than after, as when two list items merge. A block break
+ * that is added or removed alone, a split or a join, is no change of text or formatting.
  */
 
 import * as Y from "yjs";
 
-import { FRAGMENT_NAME } from "./roots";
+import { FRAGMENT_NAME, MARKS_MAP_NAME } from "./roots";
 import { derivesAttribute, stampsAttribute, writesDefault } from "./sync-wire";
 
 /** What an entry changes in the document, read from the document before and after it. */
@@ -70,8 +73,10 @@ interface Block {
   path: string;
   /** The elements that hold the block, outermost first, by identity. */
   ancestors: readonly Y.XmlElement[];
-  /** Its tokens' keys, joined: what the alignment of blocks compares. */
+  /** Its tokens' keys, joined: what the alignment of blocks by text compares. */
   text: string;
+  /** Its path and each token with its marks: what the alignment of whole blocks compares. */
+  whole: string;
   tokens: readonly Token[];
 }
 
@@ -97,6 +102,17 @@ function marksOf(attributes: Record<string, unknown> | undefined): string {
     .filter(([key, value]) => key !== AUTHORSHIP_MARK && value !== null && value !== undefined)
     .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
   return marks.length === 0 ? "" : JSON.stringify(marks);
+}
+
+/** A document as the diff compares it: its textblocks, and its margin's records. */
+export interface RenderedDocument {
+  readonly blocks: readonly Block[];
+  readonly margin: string;
+}
+
+/** `doc` rendered for the diff, once for every entry read against it (`./kept-text.ts`). */
+export function renderDocument(doc: Y.Doc): RenderedDocument {
+  return { blocks: render(doc), margin: marginOf(doc) };
 }
 
 /** The textblocks of `doc`, in document order. An element that holds text, or nothing, is a
@@ -136,11 +152,27 @@ function render(doc: Y.Doc): Block[] {
           tokens.push({ key, marks: "" });
         }
       }
-      blocks.push({ ancestors, path: own, text: tokens.map(({ key }) => key).join(""), tokens });
+      blocks.push({
+        ancestors,
+        path: own,
+        text: tokens.map(({ key }) => key).join(""),
+        tokens,
+        whole: JSON.stringify([own, tokens.map(({ key, marks }) => [key, marks])]),
+      });
     }
   };
   walk(doc.getXmlFragment(FRAGMENT_NAME), [], "");
   return blocks;
+}
+
+/** The margin's records, as one string whose key order does not depend on the document. */
+function marginOf(doc: Y.Doc): string {
+  const records = doc.getMap(MARKS_MAP_NAME).toJSON() as Record<string, unknown>;
+  return JSON.stringify(
+    Object.keys(records)
+      .sort()
+      .map((key) => [key, records[key]])
+  );
 }
 
 const at = (array: Int32Array, index: number): number => array[index] as number;
@@ -271,20 +303,48 @@ function sharedContainers(blocks: readonly Block[], first: number, second: numbe
   return shared;
 }
 
-/** What the entry changes: `before` is the document the page holds, `after` that document with
- *  the entry applied. Undefined where an alignment is past the size limit. */
-export function diffDocuments(before: Y.Doc, after: Y.Doc): DocumentChange | undefined {
-  const old = render(before);
-  const now = render(after);
-  const blockPairs = align(
-    old.map(({ text }) => text),
-    now.map(({ text }) => text)
+/** The index pairs of the blocks `old` and `now` match: blocks identical whole first, then,
+ *  between those, blocks by their text; undefined where an alignment is past the size limit. */
+function alignBlocks(old: readonly Block[], now: readonly Block[]): [number, number][] | undefined {
+  const whole = align(
+    old.map((block) => block.whole),
+    now.map((block) => block.whole)
   );
+  if (whole === undefined) return undefined;
+  const pairs: [number, number][] = [];
+  let i = 0;
+  let j = 0;
+  for (const [pi, pj] of [...whole, [old.length, now.length] as [number, number]]) {
+    if (pi > i && pj > j) {
+      const byText = align(
+        old.slice(i, pi).map(({ text }) => text),
+        now.slice(j, pj).map(({ text }) => text)
+      );
+      if (byText === undefined) return undefined;
+      for (const [a, b] of byText) pairs.push([i + a, j + b]);
+    }
+    if (pi < old.length) pairs.push([pi, pj]);
+    i = pi + 1;
+    j = pj + 1;
+  }
+  return pairs;
+}
+
+/** What the entry changes: `before` is the document the page holds, `after` that document with
+ *  the entry applied, each rendered (`renderDocument`). Undefined where an alignment is past the
+ *  size limit. */
+export function diffDocuments(
+  before: RenderedDocument,
+  after: RenderedDocument
+): DocumentChange | undefined {
+  const old = before.blocks;
+  const now = after.blocks;
+  const blockPairs = alignBlocks(old, now);
   if (blockPairs === undefined) return undefined;
 
   let changesFormatting = false;
   let deletesText = false;
-  let edited = false;
+  let edited = before.margin !== after.margin;
   const runs: string[] = [];
   // The blocks matched to each other, in order: by their text, or by their boundary in a run.
   const matched: [number, number][] = [];

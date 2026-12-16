@@ -12,7 +12,7 @@ import { TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import * as Y from "yjs";
 
-import { type DocumentChange, diffDocuments } from "../src/document-diff";
+import { type DocumentChange, diffDocuments, renderDocument } from "../src/document-diff";
 import { type MarksEditor, typeText, withMarksEditor } from "./marks-editor";
 import { pasteHtml, withHTMLElementGlobal } from "./paste";
 import { paragraphText, serverWith } from "./pending-fixture";
@@ -41,7 +41,12 @@ async function editorChange(
   const { before, updates } = captured;
   // A stored edit whose receipt never came back: the document already holds it.
   if (heldBefore) for (const update of updates) Y.applyUpdate(before, update);
-  return diffDocuments(before, applied(before, updates));
+  return changeOf(before, applied(before, updates));
+}
+
+/** What `after` changes against `before`, each rendered as the panel renders it. */
+function changeOf(before: Y.Doc, after: Y.Doc): DocumentChange | undefined {
+  return diffDocuments(renderDocument(before), renderDocument(after));
 }
 
 /** A copy of `doc` with `updates` applied in turn. */
@@ -177,6 +182,19 @@ test("merging two list items changes formatting", async () => {
   expect(change).toEqual({ ...none, changesFormatting: true });
 });
 
+// Two blocks hold the same text and differ in marks or type: the deleted one is the one that went,
+// not the one beside it with other formatting.
+test.each([
+  ["a plain paragraph before a bold one of the same text", "Notes\n\n**Notes**\n\nEnd\n"],
+  ["a heading before a paragraph of the same text", "# Notes\n\nNotes\n\nEnd\n"],
+] as const)("deleting %s deletes text alone", async (_name, seed) => {
+  const change = await editorChange(seed, ({ view }) => {
+    view.dispatch(view.state.tr.delete(0, view.state.doc.child(0).nodeSize));
+  });
+
+  expect(change).toEqual({ ...none, deletesText: true });
+});
+
 test.each([
   ["indenting a list item", "- a\n- b\n", sinkListItem],
   ["lifting a nested list item", "- a\n  - b\n", liftListItem],
@@ -305,6 +323,16 @@ function editOf(text: string, change: (browser: Y.Doc) => void): { before: Y.Doc
   return { after, before };
 }
 
+// The margin's records are part of the document: an entry that writes one is not one the document
+// already holds, though it changes no text and no formatting.
+test("writing a margin record changes the document", () => {
+  const { after, before } = editOf("shared", (browser) =>
+    browser.getMap("marks").set("c-1", { by: "human:alice", kind: "comment", text: "a note" })
+  );
+
+  expect(changeOf(before, after)).toEqual(none);
+});
+
 // The common start and end are set aside before the alignment, so an edit in one place of a long
 // document is compared on what it changed, within the size limit.
 test("typing in the middle of a long paragraph inserts the typed text alone", () => {
@@ -313,7 +341,7 @@ test("typing in the middle of a long paragraph inserts the typed text alone", ()
     paragraphText(browser).insert(long.length / 2, "x")
   );
 
-  expect(diffDocuments(before, after)).toEqual(inserts("x"));
+  expect(changeOf(before, after)).toEqual(inserts("x"));
 });
 
 // Past the size limit, the alignment would cost too much: the panel reads the saved edits instead.
@@ -324,5 +352,5 @@ test("a change past the size limit is not read from the document", () => {
     text.insert(0, "b".repeat(12_000));
   });
 
-  expect(diffDocuments(before, after)).toBeUndefined();
+  expect(changeOf(before, after)).toBeUndefined();
 });
