@@ -1,5 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/go:export_data.bzl", "go_export_data")
 
 go_library(
     name = "claudebridge",
@@ -48,19 +48,21 @@ go_test(
         "wallhold_test.go",
     ],
     data = glob(["testdata/**"]) + [
-        ":claudebridge_go_srcs",  # keep
+        ":claudebridge_export_data",  # keep
     ],
     deadline = 900,  # keep
     embed = [":claudebridge"],
-    # Its clock-waits test runs the declared go's go list -deps -export over this package
-    # (testtypes.CompiledDependencies), whose sources claudebridge_go_srcs declares, and its fake
-    # Claude Code is a copy of the test binary. So it reads no host go and no server a job runs: it
-    # runs in the sandbox under block-network and its passes are cached.
+    env = {
+        "LEGION_TEST_GO_EXPORT_DATA": "$(rlocationpath :claudebridge_export_data)",
+    },  # keep
+    # Its clock-waits test type-checks this package's source against the compiled types
+    # claudebridge_export_data holds (testtypes.CompiledDependencies), and its fake Claude Code is a
+    # copy of the test binary. So it runs no go command and reads no server a job runs: it runs in
+    # the sandbox under block-network and its passes are cached.
     tags = [
         "block-network",
         "x86_64",
     ],  # keep
-    tools = ["go"],  # keep
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/fixtureenv",
@@ -77,11 +79,11 @@ go_test(
     ],
 )
 
-# The sources of this package's library and of every package of this repository it imports, which
-# the declared go reads when the clock-waits test runs go list -deps -export over the library
-# (testtypes.CompiledDependencies).
+# The compiled types of this package's library and of everything it imports, which the clock-waits
+# test type-checks this package's source against (testtypes.CompiledDependencies).
 # keep
-go_srcs(
-    name = "claudebridge_go_srcs",
+go_export_data(
+    name = "claudebridge_export_data",
+    testonly = True,
     deps = [":claudebridge"],
 )

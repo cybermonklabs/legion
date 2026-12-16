@@ -1,5 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/go:export_data.bzl", "go_export_data")
 
 # These concurrency tests must run with the race detector.
 # keep
@@ -213,7 +213,7 @@ go_test(
         anchored(OPERATION_RACE_TESTS),
     ],  # keep
     data = [
-        ":record_go_srcs",  # keep
+        ":record_export_data",  # keep
         "//packages/daemon/internal/dispatch:files_testdata_resolved_any",  # keep
         "//packages/daemon/internal/intake:all_files",  # keep
         "//packages/daemon/internal/intake:files_testdata_dispatch_resolved_any",  # keep
@@ -223,14 +223,16 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":admit"],
-    # Its tests use a Postgres server of the target's own (services), nats-server processes of the
-    # declared releases (testnats) and the declared go (tools): held_reasons_test.go runs go list
-    # -deps -export over the record package (testtypes.CompiledDependencies), whose sources
-    # record_go_srcs declares. So it runs in the sandbox under block-network, reaches no server a
-    # job runs, and its passes are cached. admit_operation_race_test takes its server, not its go.
+    env = {
+        "LEGION_TEST_GO_EXPORT_DATA": "$(rlocationpath :record_export_data)",
+    },  # keep
+    # Its tests use a Postgres server of the target's own (services) and nats-server processes of
+    # the declared releases (testnats), and run no go command: held_reasons_test.go type-checks the
+    # record package's source against the compiled types record_export_data holds
+    # (testtypes.CompiledDependencies). So it runs in the sandbox under block-network, reaches no
+    # server a job runs, and its passes are cached. admit_operation_race_test takes its server.
     services = ["postgres"],
     tags = ["x86_64"],  # keep
-    tools = ["go"],  # keep
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/blockers",
@@ -298,11 +300,11 @@ exports_files(
     ],
 )
 
-# The sources of the record package and of every package of this repository it imports, which the
-# declared go reads when held_reasons_test.go runs go list -deps -export over record
-# (testtypes.CompiledDependencies).
+# The compiled types of the record package and of everything it imports, which held_reasons_test.go
+# type-checks the record package's source against (testtypes.CompiledDependencies).
 # keep
-go_srcs(
-    name = "record_go_srcs",
+go_export_data(
+    name = "record_export_data",
+    testonly = True,
     deps = ["//packages/daemon/internal/record"],
 )
