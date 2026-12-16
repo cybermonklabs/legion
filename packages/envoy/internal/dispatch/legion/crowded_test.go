@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -976,6 +977,15 @@ func TestAReplacedConnectionKeepsTheCountsAndTheCallOfTheSubscriptionItBindsAgai
 		return fmt.Sprintf("the client's subscription delivers on %q (ok %t), the durable is bound %t to %q, want %q",
 			rig.client.SubSubject(), rig.client.SubOK(), info.PushBound, info.Config.DeliverSubject, rig.subject), bound
 	})
+	// The wait above can pass before the server has read the new connection's SUB: the server keeps
+	// the replaced connection's subscription until its read loop meets the closed socket (nats-server
+	// v2.15.1, server/client.go:1566-1569), and the durable reads as bound while it does. A message
+	// published then goes into the closed socket alone and comes back only after the ack wait, so 32,
+	// not 31, would be the first message past the cap. A round trip on the new connection returns
+	// once the server has read its SUB.
+	if err := rig.client.Connection().FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the intake's new connection: %v", err)
+	}
 	if taken := takeOvers.Load(); taken != 1 {
 		t.Fatalf("control: the intake was taken over %d times, want its first take-over alone: the connection replaced is no take-over", taken)
 	}
