@@ -700,7 +700,7 @@ theorem rerunTells_fresh (s : State) (t : Task) (again : Bool) :
       · cases (stepAt t t.«at»).1.owner <;> simp [hp, hp', h1]
       · by_cases h2 : t.reruns = 2 * s.rerunFreshAfter
         · have h3 : ¬ 2 * s.rerunFreshAfter = s.rerunFreshAfter := fun h => h1 (h2.trans h)
-          simp [hp, hp', h1, h2, h3]
+          cases (stepAt t t.«at»).1.owner <;> simp [hp, hp', h1, h2, h3]
         · simp [hp, hp', h1, h2]
 
 theorem rerunTells_congr {s s' : State} {t u : Task} (again : Bool) (h1 : s.rerunFreshAfter = s'.rerunFreshAfter)
