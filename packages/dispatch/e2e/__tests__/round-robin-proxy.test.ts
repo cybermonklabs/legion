@@ -751,12 +751,13 @@ describe("round-robin proxy", () => {
     expect(a.seen).toEqual([]);
   });
 
-  test("without the RUM fixture, the event list is empty and a beacon is forwarded", async () => {
+  test("without the RUM fixture, a started keeping holds nothing and a beacon is forwarded", async () => {
+    expect((await post("/_proxy/rum-events/start")).status).toBe(204);
+    const beacon = await Bun.fetch(`${origin}/api/v2/rum`, { body: "{}", method: "POST" });
+    expect([beacon.status, await beacon.text()]).toEqual([200, "a"]);
     const events = await get("/_proxy/rum-events");
     expect(events.status).toBe(200);
     expect(await events.json()).toEqual([]);
-    const beacon = await Bun.fetch(`${origin}/api/v2/rum`, { body: "{}", method: "POST" });
-    expect([beacon.status, await beacon.text()]).toEqual([200, "a"]);
   });
 });
 
@@ -788,6 +789,7 @@ describe("the RUM fixture's receiver", () => {
   };
 
   test("keeps every event of each batch it accepts, their contexts included, in order", async () => {
+    expect((await post("/_proxy/rum-events/start")).status).toBe(204);
     const resource = { type: "resource", resource: { url: "/asset.js" } };
     const longTask = { type: "long_task", long_task: { duration: 100_000_000 } };
     expect(
@@ -807,6 +809,7 @@ describe("the RUM fixture's receiver", () => {
   });
 
   test("keeps nothing of a batch it refuses", async () => {
+    expect((await post("/_proxy/rum-events/start")).status).toBe(204);
     const batch = [deleteAction("paste")];
     // A browser's own post, which two-builds.multiprocess.e2e.ts sends from the page.
     const browserHeaders: Record<string, string>[] = [
@@ -827,13 +830,32 @@ describe("the RUM fixture's receiver", () => {
     expect(await kept()).toEqual([]);
   });
 
-  test("/_proxy/reset empties the list, which answers GET only", async () => {
-    expect((await beacon([deleteAction("fresh-character")])).status).toBe(204);
-    expect((await Bun.fetch(`${origin}/_proxy/rum-events`, { method: "POST" })).status).toBe(405);
-    expect((await Bun.fetch(`${origin}/_proxy/reset`, { method: "POST" })).status).toBe(204);
-    expect(await kept()).toEqual([]);
+  test("keeps no event before a start, and a start empties what it kept", async () => {
+    const unkept = await get("/_proxy/rum-events");
+    expect([unkept.status, await unkept.json()]).toEqual([
+      409,
+      expect.objectContaining({ code: "E2E_RUM_EVENTS_NOT_KEPT" }),
+    ]);
+    // The receiver still answers each beacon, which tells the page's walk that it arrived.
     expect((await beacon([inboxView])).status).toBe(202);
-    expect(await kept()).toEqual([inboxView]);
+    expect((await post("/_proxy/rum-events/start")).status).toBe(204);
+    expect(await kept()).toEqual([]);
+    expect((await beacon([deleteAction("paste")])).status).toBe(204);
+    expect(await kept()).toEqual([deleteAction("paste")]);
+    expect((await post("/_proxy/rum-events/start")).status).toBe(204);
+    expect(await kept()).toEqual([]);
+  });
+
+  test("a stop or a reset ends the keeping, and the list answers GET only", async () => {
+    expect((await Bun.fetch(`${origin}/_proxy/rum-events`, { method: "POST" })).status).toBe(405);
+    expect((await get("/_proxy/rum-events/start")).status).toBe(405);
+    for (const end of ["/_proxy/rum-events/stop", "/_proxy/reset"]) {
+      expect((await post("/_proxy/rum-events/start")).status).toBe(204);
+      expect((await beacon([deleteAction("fresh-character")])).status).toBe(204);
+      expect((await post(end)).status, end).toBe(204);
+      expect((await beacon([deleteAction("paste")])).status).toBe(204);
+      expect((await get("/_proxy/rum-events")).status, end).toBe(409);
+    }
   });
 });
 

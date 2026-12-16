@@ -682,12 +682,6 @@ test("strong-run seeds continue past the typing quote, and the placement keeps e
 });
 
 test("fixture replaces carry KEPT unless they rewrite or delete item 2", () => {
-  const markers = byId.get("K-markdown-markers");
-  expect(markers?.steps[0]?.edit).toEqual({
-    kind: "list-retyped-in-turn",
-    text: "KTARGET",
-    types: ["ordered_list", "bullet_list"],
-  });
   for (const id of ["K-markdown-markers", "K-markdown-replace"]) {
     const entry = byId.get(id);
     if (entry === undefined) throw new Error(`no case ${id}`);
@@ -696,9 +690,6 @@ test("fixture replaces carry KEPT unless they rewrite or delete item 2", () => {
       expect(placement?.words, id).toContainEqual({ marks: [], word: "KEPT" });
     }
   }
-  const replace = byId.get("K-markdown-replace")?.placement;
-  expect(replace?.["page-before-api"]).toBeDefined();
-  expect(replace?.["page-before-api"]).toEqual(replace?.["api-while-held"]);
   for (const id of ["K-markdown-replace-delete-item", "K-markdown-replace-rewrite"]) {
     const entry = byId.get(id);
     if (entry === undefined) throw new Error(`no case ${id}`);

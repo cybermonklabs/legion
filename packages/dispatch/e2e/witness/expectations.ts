@@ -253,7 +253,7 @@ export interface RowPlace {
 
 /** The deliberate deletes beside a page that types elsewhere in the document: a body row and a
  *  list item, each by a page and by the API (the ordinary edits' check). */
-const deliberateDeletes: Readonly<Record<string, true>> = {
+export const deliberateDeletes: Readonly<Record<string, true>> = {
   "T-menu-delete-last-row": true,
   "T-api-delete-last-row": true,
   "K-delete-last-item": true,

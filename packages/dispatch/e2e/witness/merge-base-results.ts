@@ -1,6 +1,22 @@
 /** `main`'s measured result for each case and order: written by
  *  `bun e2e/witness/measure-merge-base.ts` from the merge base's records, single-build and
- *  cross-build, which agree on each. */
+ *  cross-build, which agree on each.
+ *
+ *  The merge base: fc1cb8e5e8ba926a3186f79a3f8f0fa14b3b3ed0, the build process a
+ *  served in the records measured.
+ *  Measured from 995 records, by the commits each names:
+ *  - 560 records: source 77b314772f63004cb50bcaf04c666f225033882d,
+ *    harness 77b314772f63004cb50bcaf04c666f225033882d,
+ *    process a fc1cb8e5e8ba926a3186f79a3f8f0fa14b3b3ed0,
+ *    process b d6e679c8b8210c99e2533c72925dae37894c6559
+ *  - 94 records: source fc1cb8e5e8ba926a3186f79a3f8f0fa14b3b3ed0,
+ *    harness 77b314772f63004cb50bcaf04c666f225033882d,
+ *    process a fc1cb8e5e8ba926a3186f79a3f8f0fa14b3b3ed0
+ *  - 341 records: source fc1cb8e5e8ba926a3186f79a3f8f0fa14b3b3ed0,
+ *    harness 77b314772f63004cb50bcaf04c666f225033882d,
+ *    process a fc1cb8e5e8ba926a3186f79a3f8f0fa14b3b3ed0,
+ *    process b fc1cb8e5e8ba926a3186f79a3f8f0fa14b3b3ed0
+ */
 import type { MeasuredResult } from "./cases";
 
 export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map([

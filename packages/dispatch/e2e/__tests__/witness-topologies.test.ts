@@ -578,12 +578,9 @@ test("merge-base mode separates recorded loss, doubled headers, deliberate delet
   expect(mainResults.get("K-tab b-offline 2")).toBeUndefined();
 });
 
-test("at the merge base no row of a case the structural driver runs is only recorded: each asserts a result", () => {
-  // The cases of scripts/e2e/structural-witness-job.sh's check_rows; the other classes are other
-  // issues' to measure.
-  const driven = /^(K-|T-(api-delete|menu-delete|two-header|repair-promote))/u;
+test("at the merge base no row of a case that names its placement is only recorded: each asserts a result", () => {
   const recorded = witnessCases
-    .filter((entry) => driven.test(entry.id))
+    .filter((entry) => entry.placement !== undefined)
     .flatMap((entry) =>
       ([1, 2] as const).flatMap((processes) =>
         ordersOf(entry, processes).flatMap((order) =>

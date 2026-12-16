@@ -3,8 +3,9 @@
  *  and for each run that reports two more with tracking off (`trackingTitles`). Each runs its case
  *  through `runWitness` on two processes of this tree's build, whose web app sends its real RUM
  *  SDK's batches through Dispatch's forward (`/api/v2/rum/forward`) to the round-robin proxy's
- *  receiver (`e2e/round-robin-proxy.ts`), which keeps every event it receives
- *  (`GET /_proxy/rum-events`); a row reads the deliberate-delete actions among them.
+ *  receiver (`e2e/round-robin-proxy.ts`), which keeps every event it receives from the row's own
+ *  start of its keeping to its stop (`keepingRumEvents`, `GET /_proxy/rum-events`); a row reads
+ *  the deliberate-delete actions among them.
  *
  *  A row reaches the run's own writer pages through their prepared steps (`watchSteps`). Before a
  *  page's first step it requires the page's SDK to track the issue page's view for the writer's
@@ -517,6 +518,14 @@ function watchSteps(
   };
 }
 
+/** Has the receiver keep every RUM event from now on, dropping what it kept before, or stop
+ *  keeping them and drop what it kept. */
+async function keepingRumEvents(keeping: "start" | "stop"): Promise<void> {
+  const path = `/_proxy/rum-events/${keeping}`;
+  const answer = await fetch(new URL(path, baseUrl), { method: "POST" });
+  if (answer.status !== 204) throw new Error(`POST ${path} answered ${answer.status}`);
+}
+
 /** What the receiver held when a row read it, and how many batches the proxy forwarded in the
  *  row. */
 interface Received {
@@ -641,6 +650,7 @@ export async function reportRow(
   const topology = topologyOf(run.case, 2);
   const pages = new Map<"A" | "B", PageWatch>();
   const evidence: Record<string, unknown> = { run: run.name, tracking };
+  await keepingRumEvents("start");
   try {
     const prepared = await prepareSteps(fixtures, run.case, topology);
     const record = await runWitness(
@@ -722,6 +732,7 @@ export async function reportRow(
       ...evidence,
       pages: [...pages.values()].map(pageEvidence),
     });
+    await keepingRumEvents("stop");
   }
 }
 
@@ -735,6 +746,7 @@ export async function quietRow(
   const topology = topologyOf(run.case, 2);
   const pages = new Map<"A" | "B", PageWatch>();
   const evidence: Record<string, unknown> = { run: run.name, tracking: "on" };
+  await keepingRumEvents("start");
   try {
     const record = await witnessRow(fixtures, run.case, run.order, 2, "default", (prepared) =>
       watchSteps(prepared, topology, "on", pages)
@@ -756,5 +768,6 @@ export async function quietRow(
       ...evidence,
       pages: [...pages.values()].map(pageEvidence),
     });
+    await keepingRumEvents("stop");
   }
 }

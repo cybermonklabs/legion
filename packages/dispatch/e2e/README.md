@@ -327,7 +327,7 @@ Chromium draws every screen in a fallback, and each picture differs from the
 demo's in every line of text.
 
 `bun e2e/tools/carry-timing.ts` times the structural carry of `@legion/proof-editor` in headless Chromium.
-Its page side is `packages/proof-editor/tests/carry-timing-page.ts`, which it names by its path and bundles in memory with `Bun.build`.
+Its page side is `packages/proof-editor/tests/carry-timing-page.ts`, whose path (`CARRY_TIMING_PAGE`) and type (`CarryTimingPage`) it takes from `@legion/proof-editor/testing`, and which it bundles in memory with `Bun.build`.
 It times one full alignment at the alignment's size bound (999 by 999 and 9 by 99,999 tokens) and the band's attempts up to its cell limit (1,000 by 1,000 and 600 by 1,800 tokens of two independent random texts), 15 times each after a run it does not time, and the fallback's whole `planCarry` on a 1,048,000-character item, the largest a server write makes, 7 times.
 It runs only in a builds-linux Job of the class its gates are set for (gVisor, 4 CPUs requested and 8 as the limit, 8 GiB, the Chromium of `@playwright/test` 1.64), never in CI or an issue pod, where the load of other work would read as the carry's.
 It prints one line, `CARRY-TIMING <json>`, with each case's sizes, every run's time, the median and the slowest, the browser and its version, `navigator.hardwareConcurrency` and the user agent.
@@ -1041,9 +1041,8 @@ B types while held, and `DocWire.sever()` closes its open links with code 1012 w
 Each close is recorded as `by: "harness"` in `logs.severed`, never as a server refusal in `refusals.closes`, and each queued frame on the old link becomes `never sent`.
 After A's Tab reaches the room, the harness releases B's outgoing frames, waits for the reconnect's incoming SyncStep2 and then releases B's incoming frames.
 The room's SyncStep1 lets B send its unsent text back; the room's SyncStep2 brings the replacement to B, where it must be carried.
-The new captured frame belongs at `packages/proof-editor/tests/fixtures/structural-carry/K-tab-b-offline-1-process.json`.
+Its captured frames are `packages/proof-editor/tests/fixtures/structural-carry/K-tab-b-offline-1-process.json`, which the row `carries through a captured SyncStep2` replays.
 That directory's README gives the capture filter; keep its `step` field and never-sent frames.
-The row `carries through a captured SyncStep2` fails naming that file until a browser run produces it.
 
 `gestures.ts` tries a step's producers in order, reading each candidate's own settled tree on a fresh document and in a fresh writer context.
 The record keeps each attempted producer's tree and the reason it did not make the step.
@@ -1104,7 +1103,7 @@ A new page promoter leaves one copy of matching runs (R2); only an API and an ol
 The marker-only producer's `page-before-api` rows follow the same limits:
 neither of its reads shows `KEPT`, so a previous-release typist (D1) or the API on the previous server (R4) loses it.
 
-`mainResults` in `witness/expectations.ts` keeps #8471's recorded lost words by case, order and process count, with each source record.
+`mainResults` in `witness/expectations.ts` keeps the words `main` lost in each case, order and process count that the witness's recorded runs at `main` hold, with each source record.
 Limit rows with such a record assert exactly those losses on every judged surface, and the placement measured at the merge base.
 A limit row with neither a record nor a measured result asserts that the typist's net added words are absent (`typed-word loss asserted; rest recorded`), and a row that would assert nothing so fails before it runs.
 An after step that acts on the carried text, such as `K-tab-undo`'s Undo of `KEPT`, finds nothing when the limit loses that text, so the record keeps it with why (`notMade`) and the run is judged without it.
@@ -1133,9 +1132,9 @@ Do not set `DISPATCH_E2E_REUSE_SERVERS=1`: rollback needs the harness process co
 Also set `DISPATCH_E2E_WITNESS=1` so Playwright selects the witness file.
 The record's `expectation` and the list reporter's title (`[main: <class>]`) say which class:
 
-- `lost as at main`: exactly #8471's recorded word losses, on every judged surface, with the placement measured at the merge base, including
+- `lost as at main`: exactly the word losses `mainResults` records, on every judged surface, with the placement measured at the merge base, including
   `K-markdown-replace page-before-api`, where item 2 reads `KTARGET` and `KEPT` is lost;
-  for a case #8471 did not record, exactly the losses and the whole document measured at the merge base (`atMergeBase` in `witness/cases.ts`), as in `K-api-move-list` and `K-api-move-list-adjacent`;
+  for a case `mainResults` does not record, exactly the losses and the whole document measured at the merge base (`atMergeBase` in `witness/cases.ts`), as in `K-api-move-list` and `K-api-move-list-adjacent`;
   for every other case and order, exactly the losses, the target's text, marks, boxes and list or table, the whole document around a list item, the runs of fixture words the judge reads inside other text (in `K-api-move-strong`, `K` and `LAST` within `KKEPTLAST`), and main's refusal of the API's write where it refused, that `witness/merge-base-results.ts` holds, which `bun e2e/witness/measure-merge-base.ts <merge-base records dir>...` reads from the merge base's records, single-build and cross-build alike, refusing a case and order whose records disagree;
   the marker-only producer's `page-before-api` rows, whose first read holds no typed word, are among them: `KEPT` lost;
   a case this release leaves as `main` gives it (`keepsMainResult`), such as `K-api-move-list-delete-second`, asserts that measured result at the head too;
@@ -1178,11 +1177,11 @@ Retype controls compare the kept items' IDs, their unchanged descendants' IDs an
 After the API's replace that changes only a list's type, the list holds no other ID of the seed: the new outer list takes a fresh one (`d-retype-ids`).
 The whole-table and whole-list delete controls are held to the document they leave, `Intro` alone.
 The outer retyped list is not a kept ID.
-The four deliberate body-row/list-item deletes beside typing elsewhere already live in the case table and run with their single-writer controls on both process counts.
+The four deliberate body-row/list-item deletes beside typing elsewhere live in the case table and run with their single-writer controls on both process counts.
 `control:K-tab:api-move-paragraph` moves the top-level paragraph Intro after the list through the API alone.
 This release's server cuts and pastes only a move that keeps a list item a list item, and rewrites every other moved block in place, as `main`'s does, so this control is the ordinary move whose stored document and Markdown bytes must equal `main`'s.
 
-After head and merge-base collections, compare the ordinary rows (line 6: the controls and `K-api-move-paragraph`) from the matching run directories:
+After head and merge-base collections, compare the ordinary rows (line 6: the controls and `K-api-move-paragraph`; and the four deliberate deletes beside typing elsewhere, `deliberateDeletes` in `witness/expectations.ts`) from the matching run directories:
 
 ```bash
 bun e2e/witness/compare-controls.ts e2e/test-results/witness-head/one e2e/test-results/witness-base/one
@@ -1232,7 +1231,7 @@ The pages run production `createEditor` → `createDeliberateDeleteReporter` →
 The witness record alongside it holds the source/harness/serving commits, transport frames, final stored tree, Markdown and reloaded/fresh readers.
 The Job name and uploaded results are supplied by the caller, not invented by the row.
 
-The receiver retains every event of each batch Dispatch forwards, and the rows read the deliberate-delete actions among them.
+From a row's start of its keeping (`POST /_proxy/rum-events/start`) to its stop, the receiver retains every event of each batch Dispatch forwards, and the row reads the deliberate-delete actions among them.
 The positive rows require `type=action`, `action.type=custom`, and `action.target.name=dispatch.editor.deliberate-delete`.
 Their context, minus the `web_build` the web app adds to every event, must deep-equal `{case}`, or `{case,element_length,target_length}` for a fallback.
 That `web_build` must equal `entryChunkOf(webDistOf(the reporting page's process))`, read independently.
@@ -1303,281 +1302,88 @@ DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2
 #### Reporter negative controls
 
 Run each mutation in a **fresh disposable source checkout** in a build Job, from the repository root, after its unmodified counterpart passes.
-Each control below mutates production code or the real SDK consent path; the validator unit tests are not substitutes for these browser controls.
+Each control below names the file and the code it changes, and you write that change by hand in the checkout.
+Each mutates production code or the real SDK consent path; the validator unit tests are not substitutes for these browser controls.
 Build the mutated web bundle before the browser command.
 Keep the failed run's output and attachments, then discard that checkout rather than reusing its mutated bundle.
 
-Remove both production report calls, in the carry: the log's report of each compensating delete and the fallback's.
+Remove both production report calls in the carry's plugin (`packages/proof-editor/src/structural-carry-plugin.ts`): the fallback's report of its two lengths after its warning, with the `enabled()` check around it, and the loop that reports each compensating delete the page made (`reporter.report(each.kind)`).
 Each of the four positive rows must fail its receiver action-count assertion.
 
 ```bash
-patch -p1 <<'PATCH'
---- a/packages/proof-editor/src/structural-carry-plugin.ts
-+++ b/packages/proof-editor/src/structural-carry-plugin.ts
-@@ -296,9 +296,6 @@
-       console.warn(
-         `structural carry: matched no character of an element of ${element} characters with its target's ${target}: its band needed more than ${ALIGNMENT_BOUND} cells, or the page could not allocate its table or band, so the page's own characters of the element that the writer is not shown to have seen go at the start of its target`
-       );
--      if (this.reporter?.enabled() === true) {
--        this.reporter.report("alignment-fallback", [element, target]);
--      }
-     }
-     this.pendingMoves.settle(plan);
-     const { attributes, blocks, deletes, units } = plan;
-@@ -343,7 +340,6 @@
-       }, ySyncPluginKey);
-     });
-     if (made === undefined || reporter === undefined) return;
--    for (const each of deletes) if (made.has(each)) reporter.report(each.kind);
-   }
-
-   /**
-PATCH
 (cd packages/dispatch && bun run build:web && DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/control-removed e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:(fresh-character|paste-list-item|paste-row|alignment-fallback)$')
 ```
 
-Leak a short word of the document into the real action.
+Leak a short word of the document into the real action: the reporter's `report` (`packages/dispatch/web/src/lib/deliberate-delete-report.ts`) adds `text: "z"` to the context it hands `rumMark`.
 The positive row of each word must fail its no-content assertion (`holds the document's <word>`) beside its context assertion: `text: "z"` the fresh-character row, `text: "B1"` the paste-row row and `text: "K"` the alignment-fallback row.
-For a block-ID leak, replace the added `text: "z"` expression with `block_id: document.querySelector(".ProseMirror li[data-block-id]")?.getAttribute("data-block-id")`, which reads a real item's ID from the mounted document; the fresh-character row must fail the same way.
+For a block-ID leak, add `block_id: document.querySelector(".ProseMirror li[data-block-id]")?.getAttribute("data-block-id")` in place of `text`, which reads a real item's ID from the mounted document; the fresh-character row must fail the same way.
 
 ```bash
-patch -p1 <<'PATCH'
---- a/packages/dispatch/web/src/lib/deliberate-delete-report.ts
-+++ b/packages/dispatch/web/src/lib/deliberate-delete-report.ts
-@@ -34,5 +34,5 @@
-       // Recheck before allocating even if the caller already checked `enabled()`.
-       if (!rumTracking()) return;
--      rumMark(DELIBERATE_DELETE_MARK, buildContext(...report));
-+      rumMark(DELIBERATE_DELETE_MARK, Object.assign(buildContext(...report), { text: "z" }));
-     },
-   };
-PATCH
 (cd packages/dispatch && bun run build:web && DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/control-leak e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:fresh-character$')
 ```
 
-Leak a Yjs item ID: the carry hands the reporter each deleted item's client and clock, which the reporter adds as `item: "<client>:<clock>"`, and the fallback's report names the page's own client in place of the element's length.
+Leak a Yjs item ID.
+In the carry's plugin, the loop that reports each compensating delete hands the reporter the deleted item's client and clock (`[each.id.client, each.id.clock]`) as a second argument, and the fallback's report names the page's own client (`this.doc.clientID`) in place of the element's length.
+In the reporter, the context of a `fresh-character` or `paste` report that comes with those two numbers adds them as `item: "<client>:<clock>"`.
 Each of the four positive rows must fail its item-ID assertion (`holds the Yjs client`).
 
 ```bash
-patch -p1 <<'PATCH'
---- a/packages/proof-editor/src/structural-carry-plugin.ts
-+++ b/packages/proof-editor/src/structural-carry-plugin.ts
-@@ -297,7 +297,7 @@
-         `structural carry: matched no character of an element of ${element} characters with its target's ${target}: its band needed more than ${ALIGNMENT_BOUND} cells, or the page could not allocate its table or band, so the page's own characters of the element that the writer is not shown to have seen go at the start of its target`
-       );
-       if (this.reporter?.enabled() === true) {
--        this.reporter.report("alignment-fallback", [element, target]);
-+        this.reporter.report("alignment-fallback", [this.doc.clientID, target]);
-       }
-     }
-     this.pendingMoves.settle(plan);
-@@ -343,7 +343,7 @@
-       }, ySyncPluginKey);
-     });
-     if (made === undefined || reporter === undefined) return;
--    for (const each of deletes) if (made.has(each)) reporter.report(each.kind);
-+    for (const each of deletes) if (made.has(each)) reporter.report(each.kind, [each.id.client, each.id.clock] as never);
-   }
-
-   /**
---- a/packages/dispatch/web/src/lib/deliberate-delete-report.ts
-+++ b/packages/dispatch/web/src/lib/deliberate-delete-report.ts
-@@ -14,7 +14,7 @@
-   switch (kind) {
-     case "fresh-character":
-     case "paste":
--      return { case: kind };
-+      return lengths === undefined ? { case: kind } : { case: kind, item: `${lengths[0]}:${lengths[1]}` };
-     case "alignment-fallback":
-       return { case: kind, element_length: lengths[0], target_length: lengths[1] };
-   }
-PATCH
 (cd packages/dispatch && bun run build:web && DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/control-leak-item e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:(fresh-character|paste-list-item|paste-row|alignment-fallback)$')
 ```
 
-Add a field beside the case.
+Add a field beside the case: the reporter's `report` adds `source: "carry"` to the context it hands `rumMark`.
 Each of the four positive rows must fail its context assertion (`holds the context … beside web_build`) and nothing else.
 Reporting the element's length as the target's (`target_length: lengths[0]` in `contextOf`) must fail the alignment-fallback row the same way.
 
 ```bash
-patch -p1 <<'PATCH'
---- a/packages/dispatch/web/src/lib/deliberate-delete-report.ts
-+++ b/packages/dispatch/web/src/lib/deliberate-delete-report.ts
-@@ -33,7 +33,7 @@
-     report(...report) {
-       // Recheck before allocating even if the caller already checked `enabled()`.
-       if (!rumTracking()) return;
--      rumMark(DELIBERATE_DELETE_MARK, buildContext(...report));
-+      rumMark(DELIBERATE_DELETE_MARK, Object.assign(buildContext(...report), { source: "carry" }));
-     },
-   };
- }
-PATCH
 (cd packages/dispatch && bun run build:web && DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/control-field e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:(fresh-character|paste-list-item|paste-row|alignment-fallback)$')
 ```
 
 Send while the row has withdrawn consent.
 Removing the reporter's tracking check alone cannot do this: `rumTracking()` remains true, but SDK consent rejects the action.
-This control deliberately breaks the SDK-consent safeguard at the production send boundary: it grants consent again and sends once the real SDK has a renewed session.
+This control deliberately breaks the SDK-consent safeguard at the production send boundary, `rumMark` in `packages/dispatch/web/src/lib/rum.ts`.
+After its tracking check, a `dispatch.editor.deliberate-delete` mark with the SDK loaded sets the SDK's consent to granted and returns, and a timer sends the action once the SDK's `getInternalContext()` reports a renewed session, trying every 20 ms at most 100 times.
 It fabricates no RUM event and posts nothing directly to the receiver.
 Each of the four consent-off rows must fail its no-action assertion, not its initial consent precondition.
 
 ```bash
-patch -p1 <<'PATCH'
---- a/packages/dispatch/web/src/lib/rum.ts
-+++ b/packages/dispatch/web/src/lib/rum.ts
-@@ -198,4 +198,19 @@
- ): void {
-   if (!rumTracking() || view === undefined) return;
-+  if (name === "dispatch.editor.deliberate-delete" && sdk !== undefined) {
-+    const current = sdk;
-+    current.setTrackingConsent("granted");
-+    let left = 100;
-+    const send = () => {
-+      if (current.getInternalContext() !== undefined) {
-+        current.addAction(name, context);
-+      } else {
-+        left -= 1;
-+        if (left > 0) setTimeout(send, 20);
-+      }
-+    };
-+    setTimeout(send, 20);
-+    return;
-+  }
-   if (sdk !== undefined) sdk.addAction(name, context);
-   else if (pending.length < 32) pending.push({ context, name });
-PATCH
 (cd packages/dispatch && bun run build:web && DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/control-consent e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:.* @tracking-off$')
 ```
 
 Send while the app has no signed-in user for its RUM.
-The reporter answers `enabled()` true and reports without its tracking check, and the send boundary grants consent again and sends a deliberate-delete action before its own tracking check.
+The reporter's `enabled()` answers true and its `report` drops its tracking check, and `rumMark` makes the previous control's consent grant and send before its own tracking check.
 Each of the four no-user rows must fail its no-action assertion, not its precondition.
 
 ```bash
-patch -p1 <<'PATCH'
---- a/packages/dispatch/web/src/lib/deliberate-delete-report.ts
-+++ b/packages/dispatch/web/src/lib/deliberate-delete-report.ts
-@@ -29,10 +29,9 @@
-   buildContext: ContextBuilder = contextOf
- ): DeliberateDeleteReporter {
-   return {
--    enabled: () => rumTracking(),
-+    enabled: () => true,
-     report(...report) {
-       // Recheck before allocating even if the caller already checked `enabled()`.
--      if (!rumTracking()) return;
-       rumMark(DELIBERATE_DELETE_MARK, buildContext(...report));
-     },
-   };
---- a/packages/dispatch/web/src/lib/rum.ts
-+++ b/packages/dispatch/web/src/lib/rum.ts
-@@ -196,6 +196,21 @@
-   name: Name,
-   context: RumMarkContexts[Name]
- ): void {
-+  if (name === "dispatch.editor.deliberate-delete" && sdk !== undefined) {
-+    const current = sdk;
-+    current.setTrackingConsent("granted");
-+    let left = 100;
-+    const send = () => {
-+      if (current.getInternalContext() !== undefined) {
-+        current.addAction(name, context);
-+      } else {
-+        left -= 1;
-+        if (left > 0) setTimeout(send, 20);
-+      }
-+    };
-+    setTimeout(send, 20);
-+    return;
-+  }
-   if (!rumTracking() || view === undefined) return;
-   if (sdk !== undefined) sdk.addAction(name, context);
-   else if (pending.length < 32) pending.push({ context, name });
-PATCH
 (cd packages/dispatch && bun run build:web && DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/control-no-user e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:.* @no-user$')
 ```
 
-Point the SDK at a path Dispatch does not forward, so no batch of any page reaches the receiver.
+Point the SDK at a path Dispatch does not forward, so no batch of any page reaches the receiver: in `rum.ts`, the SDK's `datadogRum.init` takes as `proxy` the configured forward's path with `-unrouted` appended.
 Every row must fail its flush assertion (`each watched page's flush`), the tracking-off and no-user rows among them, whose receiver is empty in a passing run too.
 
 ```bash
-patch -p1 <<'PATCH'
---- a/packages/dispatch/web/src/lib/rum.ts
-+++ b/packages/dispatch/web/src/lib/rum.ts
-@@ -118,6 +118,7 @@
-       const build = runningBuild();
-       datadogRum.init({
-         ...config,
-+        proxy: `${config.proxy}-unrouted`,
-         beforeSend: (event, context) => scrubRumEvent(event, resourceSince, context),
-         betaTrackSoftNavigations: true,
-         betaTrackWebSockets: true,
-PATCH
 (cd packages/dispatch && bun run build:web && DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/control-no-forward e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:')
 ```
 
-Allocate the context before the production reporter's tracking check, without sending while disabled.
+Allocate the context before the production reporter's tracking check, without sending while disabled: the reporter's `report` builds its context first, and hands that context to `rumMark` after the check.
 This builds both delete contexts and the fallback context containing its two lengths.
-The real page-code off-path unit assertion must fail, once for each kind; a browser's empty receiver cannot observe an allocation.
-The unit's eager-context validator row remains useful, but this command changes the actual reporter too.
+The real page-code off-path unit assertion of the fallback must fail; a delete's context is only its case, so building it early cannot be observed, and a browser's empty receiver cannot observe an allocation.
 
 ```bash
-patch -p1 <<'PATCH'
---- a/packages/dispatch/web/src/lib/deliberate-delete-report.ts
-+++ b/packages/dispatch/web/src/lib/deliberate-delete-report.ts
-@@ -33,6 +33,7 @@
-     report(...report) {
-       // Recheck before allocating even if the caller already checked `enabled()`.
-+      const context = buildContext(...report);
-       if (!rumTracking()) return;
--      rumMark(DELIBERATE_DELETE_MARK, buildContext(...report));
-+      rumMark(DELIBERATE_DELETE_MARK, context);
-     },
-   };
-PATCH
 (cd packages/dispatch && bun run test:web web/src/lib/deliberate-delete-report.test.ts -t 'with tracking off, the reporter of')
 ```
 
-Report a fallback without asking `enabled()` first.
+Report a fallback without asking `enabled()` first: in the carry's plugin, the fallback's report runs without the `enabled()` check around it.
 The page-code unit rows that run a real fallback through the page's editor must fail: with tracking off `report` is called, and with tracking on `enabled()` is not asked.
 
 ```bash
-patch -p1 <<'PATCH'
---- a/packages/proof-editor/src/structural-carry-plugin.ts
-+++ b/packages/proof-editor/src/structural-carry-plugin.ts
-@@ -296,9 +296,7 @@
-       console.warn(
-         `structural carry: matched no character of an element of ${element} characters with its target's ${target}: its band needed more than ${ALIGNMENT_BOUND} cells, or the page could not allocate its table or band, so the page's own characters of the element that the writer is not shown to have seen go at the start of its target`
-       );
--      if (this.reporter?.enabled() === true) {
--        this.reporter.report("alignment-fallback", [element, target]);
--      }
-+      this.reporter?.report("alignment-fallback", [element, target]);
-     }
-     this.pendingMoves.settle(plan);
-     const { attributes, blocks, deletes, units } = plan;
-PATCH
 (cd packages/dispatch && bun run test:web web/src/lib/deliberate-delete-report.test.ts -t 'a real fallback on the page')
 ```
 
-Keep only the actions of each batch in the receiver.
+Keep only the actions of each batch in the receiver: `receiveRum` in `packages/dispatch/e2e/round-robin-proxy.ts` keeps only the events whose `type` is `action`.
 The receiver's harness rows must fail.
 
 ```bash
-patch -p1 <<'PATCH'
---- a/packages/dispatch/e2e/round-robin-proxy.ts
-+++ b/packages/dispatch/e2e/round-robin-proxy.ts
-@@ -424,7 +424,7 @@
-     return new Response(null, { status: 400 });
-   }
-   // Parse the whole batch before keeping any event; a malformed line refuses the whole batch.
--  rumEvents.push(...events);
-+  for (const event of events) if (event?.type === "action") rumEvents.push(event);
-   const hasInboxView = events.some((event) => {
-     const view = event?.type === "view" ? event.view : undefined;
-     return view?.name === "/" && typeof view.id === "string";
-PATCH
 (cd packages/dispatch && bun run test:harness e2e/__tests__/round-robin-proxy.test.ts -t "the RUM fixture's receiver")
 ```
 

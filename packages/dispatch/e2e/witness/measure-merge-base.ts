@@ -236,15 +236,22 @@ const notMain: Readonly<Partial<Record<string, true>>> = {
   "not producible": true,
 };
 
-/** `main`'s result for each case and order of `records`, keyed `<case> <order>`, read back from
- *  every record through `placementOf`. */
-export function measureMergeBase(records: readonly WitnessRecord[]): Map<string, MeasuredResult> {
-  const results = new Map<string, { result: MeasuredResult; key: string }>();
-  for (const record of records) {
+/** A record `measureMergeBase` reads main's result from, with its order and its case's placement
+ *  at the head for that order. */
+interface MeasuredRecord {
+  readonly record: WitnessRecord;
+  readonly order: OrderId;
+  readonly head: PlacementExpectation;
+}
+
+/** The records of `records` that measure main's own result: a row of a class that asserts it,
+ *  no control, no error, and a case and order that names no result of its own at main. */
+function measuredRecords(records: readonly WitnessRecord[]): MeasuredRecord[] {
+  return records.flatMap((record) => {
     const rowClass = record.expectation?.class;
-    if (rowClass === undefined || notMain[rowClass] || record.case.control !== null) continue;
+    if (rowClass === undefined || notMain[rowClass] || record.case.control !== null) return [];
     // A row that met an error measured nothing.
-    if (record.errors.length > 0) continue;
+    if (record.errors.length > 0) return [];
     const witnessCase = witnessCases.find((candidate) => candidate.id === record.case.id);
     const order = record.order.id as OrderId;
     const head = witnessCase?.placement?.[order];
@@ -252,7 +259,16 @@ export function measureMergeBase(records: readonly WitnessRecord[]): Map<string,
       throw new Error(`${record.case.id} ${order}: no placement at the head to read main's in`);
     }
     // The case names main's result itself where it holds more than this reads.
-    if (witnessCase.atMergeBase?.[order] !== undefined) continue;
+    if (witnessCase.atMergeBase?.[order] !== undefined) return [];
+    return [{ head, order, record }];
+  });
+}
+
+/** `main`'s result for each case and order of `records`, keyed `<case> <order>`, read back from
+ *  every record through `placementOf`. */
+export function measureMergeBase(records: readonly WitnessRecord[]): Map<string, MeasuredResult> {
+  const results = new Map<string, { result: MeasuredResult; key: string }>();
+  for (const { head, order, record } of measuredRecords(records)) {
     const tree = record.stored.final?.tree;
     if (tree === undefined) throw new Error(`${record.case.id} ${order}: no stored tree`);
     const refused = record.order.events.some(
@@ -284,6 +300,34 @@ export function measureMergeBase(records: readonly WitnessRecord[]): Map<string,
   );
 }
 
+/** The lines of the generated file's header that name what it was measured from: the merge base,
+ *  the build process a served in the records measured, and how many of those records name each
+ *  set of commits (`WitnessRecord.commits`). */
+function measuredFrom(records: readonly WitnessRecord[]): string[] {
+  const measured = measuredRecords(records).map(({ record }) => record.commits);
+  const named = (commit: string | null | undefined) => commit ?? "unrecorded";
+  const mergeBases = [...new Set(measured.map(({ processes }) => named(processes.a?.commit)))];
+  const groups = new Map<string, number>();
+  for (const { harness, processes, source } of measured) {
+    const commits = [
+      `source ${named(source)}`,
+      `harness ${named(harness)}`,
+      ...Object.entries(processes)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([process, build]) => `process ${process} ${named(build?.commit)}`),
+    ].join(",\n *    ");
+    groups.set(commits, (groups.get(commits) ?? 0) + 1);
+  }
+  return [
+    ` *  The merge base: ${mergeBases.sort().join(", ")}, the build process a`,
+    " *  served in the records measured.",
+    ` *  Measured from ${measured.length} records, by the commits each names:`,
+    ...[...groups]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([commits, count]) => ` *  - ${count} records: ${commits}`),
+  ];
+}
+
 if (import.meta.main) {
   const directories = process.argv.slice(2);
   if (directories.length === 0) {
@@ -301,7 +345,10 @@ if (import.meta.main) {
     [
       "/** `main`'s measured result for each case and order: written by",
       " *  `bun e2e/witness/measure-merge-base.ts` from the merge base's records, single-build and",
-      " *  cross-build, which agree on each. */",
+      " *  cross-build, which agree on each.",
+      " *",
+      ...measuredFrom(records),
+      " */",
       'import type { MeasuredResult } from "./cases";',
       "",
       "export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map([",
