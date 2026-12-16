@@ -18,9 +18,14 @@
  *    that flips `navigator.onLine` both ways there. Playwright's own `setOffline(false)` sends
  *    the all-zero conditions, which hand the state back to the interfaces (offline), and
  *    `Network.overrideNetworkState` changes nothing. The conditions are per page: a new page
- *    starts from the interfaces again. So this fixture sends `chromiumOnline` to each page,
- *    through `context.on("page")`, before a row's own page navigates, and again after any
- *    `setOffline(false)`.
+ *    starts from the interfaces again. They are also per DevTools session, and Chromium puts every
+ *    session's conditions back into a page's new document, the session opened last winning: a
+ *    session that holds none, as one a row opens to set its fonts or slow its CPU, hands the next
+ *    document back to the interfaces, and closing any session does that to the page at once
+ *    (probe run 49852976698). So this fixture holds every session of a page to the declaration:
+ *    its own, opened through `context.on("page")` before a row's own page navigates, and each one
+ *    a row opens (`context.newCDPSession`, which it wraps), as it opens; it sends the declaration
+ *    to all of them again after any `setOffline`, and to those left after one is detached.
  *  - WebKit: it asks GLib, whose `GIO_USE_NETWORK_MONITOR=base` monitor reports the network
  *    available; the browser targets declare that variable (packages/dispatch/BUILD.bazel). Then
  *    Playwright's `setOffline` flips it both ways.
@@ -32,15 +37,18 @@
  *  page's requests, as a lost network does.
  *
  *  **The check.** Each document of a page's main frame reports `navigator.onLine` as it starts.
- *  One that differs from the row's declaration at that moment is named, and the row fails after
- *  its body (`onlineAtStart`), so no row runs the other path unnoticed. The rows of
- *  e2e/shell.stub.e2e.ts show it firing.
+ *  One that is not a state the row declared between the document's navigation start
+ *  (`performance.timeOrigin`) and its report is named, and the row fails after its body
+ *  (`onlineAtStart`), so no row runs the other path unnoticed; a row that declares offline while
+ *  its page loads, as the offline row of e2e/shell.stub.e2e.ts does, may start either way. The
+ *  rows of e2e/shell.stub.e2e.ts show it firing.
  */
 import {
   type Browser,
   type BrowserContext,
   test as base,
   type CDPSession,
+  type Frame,
   type Page,
 } from "@playwright/test";
 
@@ -58,10 +66,22 @@ const chromiumOnline = {
   uploadThroughput: -1,
 };
 
+/** DevTools network conditions that take Chromium offline, as Playwright's `setOffline(true)`
+ *  sends them to its own session. */
+const chromiumOffline = {
+  offline: true,
+  latency: 0,
+  downloadThroughput: -1,
+  uploadThroughput: -1,
+};
+
 /** What a context declares, and how it holds Chromium to it. */
 type Declared = {
   online: boolean;
-  /** Sends the declared state to one of the context's pages (Chromium; nothing elsewhere). */
+  /** Each declaration with the time it was made (`Date.now()`), oldest first. */
+  history: { at: number; online: boolean }[];
+  /** Sends the declared state to every session of one of the context's pages (Chromium; nothing
+   *  elsewhere). */
   apply: (page: Page) => Promise<void>;
   /** Each page's first `apply`, which `newPage` awaits so a row's page navigates after it. */
   adopted: WeakMap<Page, Promise<void>>;
@@ -80,27 +100,42 @@ let reported = 0;
 const startBinding = "__dispatchE2EOnlineAtStart";
 
 /** Takes the context's online state into this fixture: declared online until the row says
- *  otherwise, sent to Chromium's pages, and checked as each document starts. Idempotent. */
+ *  otherwise, sent to every DevTools session of Chromium's pages, and checked as each document
+ *  starts. Idempotent. */
 export async function ownOnlineState(context: BrowserContext): Promise<void> {
   if (declared.has(context)) return;
   const chromium = context.browser()?.browserType().name() === "chromium";
-  const sessions = new WeakMap<Page, Promise<CDPSession>>();
+  const newCDPSession = context.newCDPSession.bind(context);
+  /** Every session open on each page, the fixture's own first. */
+  const sessions = new WeakMap<Page, Promise<Set<CDPSession>>>();
+  const opened = (page: Page) => {
+    let held = sessions.get(page);
+    if (held === undefined) {
+      held = newCDPSession(page).then((own) => new Set([own]));
+      sessions.set(page, held);
+    }
+    return held;
+  };
+  const hold = async (page: Page, session: CDPSession, held: Set<CDPSession>) => {
+    try {
+      await session.send(
+        "Network.emulateNetworkConditions",
+        state.online ? chromiumOnline : chromiumOffline
+      );
+    } catch (error) {
+      // A page the row has closed, or a session it has detached, takes no state; any other
+      // refusal is the fixture's to report.
+      if (!page.isClosed() && held.has(session)) throw error;
+    }
+  };
   const state: Declared = {
     online: true,
+    history: [{ at: Date.now(), online: true }],
     adopted: new WeakMap(),
     apply: async (page) => {
-      if (!chromium || !state.online || page.isClosed()) return;
-      let session = sessions.get(page);
-      if (session === undefined) {
-        session = context.newCDPSession(page);
-        sessions.set(page, session);
-      }
-      try {
-        await (await session).send("Network.emulateNetworkConditions", chromiumOnline);
-      } catch (error) {
-        // A page the row has closed takes no state; any other refusal is the fixture's to report.
-        if (!page.isClosed()) throw error;
-      }
+      if (!chromium || page.isClosed()) return;
+      const held = await opened(page);
+      await Promise.all([...held].map((session) => hold(page, session, held)));
     },
   };
   declared.set(context, state);
@@ -118,20 +153,32 @@ export async function ownOnlineState(context: BrowserContext): Promise<void> {
     });
   });
 
-  await context.exposeBinding(startBinding, (_source, online: unknown, href: unknown) => {
-    reported += 1;
-    if (online === state.online) return;
-    startedOtherwise.push(
-      `${String(href)} started with navigator.onLine ${String(online)} while its row declared the ` +
-        `browser ${state.online ? "online" : "offline"}`
-    );
-  });
+  await context.exposeBinding(
+    startBinding,
+    (_source, online: unknown, href: unknown, timeOrigin: unknown) => {
+      reported += 1;
+      const since = typeof timeOrigin === "number" ? timeOrigin : Date.now();
+      // The declaration in force as the document's navigation began, and every one made since.
+      let first = 0;
+      state.history.forEach(({ at }, index) => {
+        if (at <= since) first = index;
+      });
+      const inForce = state.history.slice(first);
+      if (inForce.some((declaration) => declaration.online === online)) return;
+      startedOtherwise.push(
+        `${String(href)} started with navigator.onLine ${String(online)} while its row declared the ` +
+          `browser ${state.online ? "online" : "offline"}`
+      );
+    }
+  );
   await context.addInitScript((binding) => {
     // The main frame's documents alone: a frame of another site is a process of its own, which
     // the page's conditions do not reach, and the app decides nothing there.
     if (location.protocol === "about:" || window !== window.top) return;
     const report = (window as unknown as Record<string, unknown>)[binding];
-    if (typeof report === "function") void report(navigator.onLine, location.href);
+    if (typeof report === "function") {
+      void report(navigator.onLine, location.href, performance.timeOrigin);
+    }
   }, startBinding);
 
   const newPage = context.newPage.bind(context);
@@ -140,12 +187,30 @@ export async function ownOnlineState(context: BrowserContext): Promise<void> {
     await adopt(page);
     return page;
   };
+  context.newCDPSession = async (target: Page | Frame) => {
+    if (!chromium || !("mainFrame" in target)) return newCDPSession(target);
+    const page = target;
+    const held = await opened(page);
+    const session = await newCDPSession(page);
+    held.add(session);
+    await hold(page, session, held);
+    const detach = session.detach.bind(session);
+    session.detach = async () => {
+      held.delete(session);
+      await detach();
+      // Detaching a session hands the page back to the namespace's interfaces at once.
+      await state.apply(page);
+    };
+    return session;
+  };
   const setOffline = context.setOffline.bind(context);
   context.setOffline = async (offline: boolean) => {
     state.online = !offline;
+    state.history.push({ at: Date.now(), online: !offline });
     await setOffline(offline);
-    // Playwright's own `setOffline(false)` hands Chromium back to the namespace's interfaces.
-    if (!offline) await Promise.all(context.pages().map((page) => state.apply(page)));
+    // Playwright's own `setOffline(false)` hands Chromium back to the namespace's interfaces, and
+    // a session of the row's that holds the other state would put it back into the next document.
+    await Promise.all(context.pages().map((page) => state.apply(page)));
   };
   await Promise.all(context.pages().map(adopt));
 }

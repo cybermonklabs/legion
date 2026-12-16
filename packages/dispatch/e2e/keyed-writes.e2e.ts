@@ -37,6 +37,7 @@ import {
   watchAnswers,
   watchWrites,
 } from "./keyed-writes";
+import { declareOnline } from "./online";
 import { refuseIssuePatches, stopTrying } from "./pick-writes";
 import { httpsTarget, plainHttpSkipReason } from "./plain-http-origin";
 import { sql } from "./psql";
@@ -761,12 +762,9 @@ test("an upload throttled to take 30 s is one attempt and lands once @pr", async
     expect(Date.now() - pressed).toBeGreaterThanOrEqual(3_500);
     // The page's own clock crossed the deadline twice while the body kept moving.
     expect((await page.evaluate(() => Date.now())) - pageStarted).toBeGreaterThanOrEqual(28_000);
-    await throttle.send("Network.emulateNetworkConditions", {
-      downloadThroughput: -1,
-      latency: 0,
-      offline: false,
-      uploadThroughput: -1,
-    });
+    // The throttle ends by the declaration, not by all-zero conditions, which would hand the page
+    // back to the namespace's interfaces, offline in the sandbox (e2e/online.ts).
+    await declareOnline(alice, true);
 
     expect(keys).toEqual([expect.any(String)]);
     await expect.poll(() => answers).toEqual([expect.objectContaining({ status: 201 })]);

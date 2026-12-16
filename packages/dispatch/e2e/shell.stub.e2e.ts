@@ -11,6 +11,8 @@
  *
  *  What stayed in `shell.e2e.ts`, and why, is written there.
  */
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { expect } from "@playwright/test";
@@ -271,38 +273,59 @@ test("a page whose entry chunk fails while the browser is offline does not reloa
 // named, and the row fails on it after its body. Here the row's own DevTools session takes the
 // browser offline under the declaration, as the sandbox's network namespace would with no
 // fixture; then a page the row declared offline is no fault, and declared online again the
-// browser says so whatever the machine's network.
+// browser says so whatever the machine's network. The offline documents are `data:` pages, which
+// load with no network; the online ones are real loads from the row's own server on the test's
+// loopback, and on one of them the declaration flips the browser both ways and holds into its
+// next document.
 //
-// It takes no `scene` and opens no page of the app: each document is a `data:` page.
+// It takes no `scene` and opens no page of the app.
 test("the online check names a page that starts offline while its row declared it online @pr", async ({
   page,
 }) => {
-  const session = await page.context().newCDPSession(page);
-  await session.send("Network.emulateNetworkConditions", {
-    offline: true,
-    latency: 0,
-    downloadThroughput: -1,
-    uploadThroughput: -1,
+  const server = createServer((request, response) => {
+    response.writeHead(200, { "content-type": "text/html" });
+    response.end(`<title>${request.url ?? ""}</title>`);
   });
-  const before = startsReported();
-  await page.goto("data:text/html,<title>undeclared</title>");
-  await expect.poll(startsReported).toBe(before + 1);
-  const named = takeStartedOtherwise();
-  expect(named).toHaveLength(1);
-  expect(named[0]).toContain("undeclared");
-  expect(named[0]).toContain(
-    "started with navigator.onLine false while its row declared the browser online"
-  );
+  const listening = Promise.withResolvers<void>();
+  server.listen(0, "127.0.0.1", listening.resolve);
+  await listening.promise;
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    const session = await page.context().newCDPSession(page);
+    await session.send("Network.emulateNetworkConditions", {
+      offline: true,
+      latency: 0,
+      downloadThroughput: -1,
+      uploadThroughput: -1,
+    });
+    const before = startsReported();
+    await page.goto("data:text/html,<title>undeclared</title>");
+    await expect.poll(startsReported).toBe(before + 1);
+    const named = takeStartedOtherwise();
+    expect(named).toHaveLength(1);
+    expect(named[0]).toContain("undeclared");
+    expect(named[0]).toContain(
+      "started with navigator.onLine false while its row declared the browser online"
+    );
 
-  await declareOnline(page.context(), false);
-  await page.goto("data:text/html,<title>declared offline</title>");
-  expect(await page.evaluate(() => navigator.onLine)).toBe(false);
-  await declareOnline(page.context(), true);
-  await page.goto("data:text/html,<title>declared online</title>");
-  expect(await page.evaluate(() => navigator.onLine)).toBe(true);
-  // Both starts have reported, and neither was named.
-  await expect.poll(startsReported).toBe(before + 3);
-  expect(takeStartedOtherwise()).toEqual([]);
+    await declareOnline(page.context(), false);
+    await page.goto("data:text/html,<title>declared offline</title>");
+    expect(await page.evaluate(() => navigator.onLine)).toBe(false);
+    await declareOnline(page.context(), true);
+    await page.goto(`${origin}/declared-online`);
+    expect(await page.evaluate(() => navigator.onLine)).toBe(true);
+    await declareOnline(page.context(), false);
+    expect(await page.evaluate(() => navigator.onLine)).toBe(false);
+    await declareOnline(page.context(), true);
+    expect(await page.evaluate(() => navigator.onLine)).toBe(true);
+    await page.reload();
+    expect(await page.evaluate(() => navigator.onLine)).toBe(true);
+    // The three starts since have reported, and none was named.
+    await expect.poll(startsReported).toBe(before + 4);
+    expect(takeStartedOtherwise()).toEqual([]);
+  } finally {
+    server.close();
+  }
 });
 
 // The recovery is for this build's own assets. A script another origin serves (a browser
