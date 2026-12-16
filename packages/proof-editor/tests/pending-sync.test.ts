@@ -802,6 +802,109 @@ test("a first sync deletes every row it applied in one IndexedDB write, and none
   );
 });
 
+/** Sets the page's pause between replayed rows (`window.__dispatchReplayPause`), which a browser
+ *  check sets before the page loads, for the rest of the row. */
+function pauseReplays(pause: (rowsApplied: number) => Promise<void>): void {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: { __dispatchReplayPause: pause },
+    writable: true,
+  });
+  cleanups.push(() => {
+    if (previous === undefined) Reflect.deleteProperty(globalThis, "window");
+    else Object.defineProperty(globalThis, "window", previous);
+  });
+}
+
+// A browser check holds a replay between two of its rows (`window.__dispatchReplayPause`), and
+// deletes the document or closes the page meanwhile. A page torn down during the pause, and one
+// admitted read-only during it, apply no further row, and every edit stays saved: the row applied
+// before the pause is saved again under this tab's client, and the row after it stays as it was.
+// The read-only page, still running, drops the applied row its new copy replaces, as any replay
+// does; the torn-down page drops nothing.
+test.each([
+  ["torn down", (sync: PendingSync) => sync.destroy(), true],
+  ["admitted read-only", (sync: PendingSync) => sync.authenticated(true), false],
+] as const)(
+  "a replay held between its rows and %s meanwhile applies no further row and keeps every edit saved",
+  async (_how, meanwhile, keepsAppliedRow) => {
+    const artifact = artifactId();
+    const server = serverWith("shared", 100);
+    const [one, two] = await savedChanges(
+      artifact,
+      server,
+      (browser) => typeInto(browser, " one"),
+      (browser) => typeInto(browser, " two")
+    );
+    const pauses: number[] = [];
+    const held = Promise.withResolvers<void>();
+    pauseReplays(async (rowsApplied) => {
+      pauses.push(rowsApplied);
+      await held.promise;
+    });
+    const { doc, sync } = await scripted(artifact, Y.encodeStateAsUpdate(server));
+
+    sync.authenticated(false);
+    const replay = sync.synced();
+    await eventually("the replay pauses after its first row", () => expect(pauses).toEqual([1]));
+    meanwhile(sync);
+    held.resolve();
+    await replay;
+
+    expect(paragraphText(doc).toString()).toBe("shared one");
+    expect(byClient(await rowsOf(artifact))).toEqual(
+      byClient([
+        ...(keepsAppliedRow ? [one?.key] : []),
+        two?.key,
+        newFormKey(artifact, doc.clientID, 1),
+      ])
+    );
+  }
+);
+
+// A document takes updates from its socket while a replay is held. The row after the pause is
+// judged against the document as it then stands: a row typed after an update the document took
+// meanwhile applies, rather than parking as a row typed against a history the document lacks.
+// The update is another tab's, typed after the first row, and the second row is typed after it.
+test("a replay held between its rows judges the next row against what the document took meanwhile", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  // The other tab's update, which the second row's browser took before it typed.
+  const meanwhile: Uint8Array[] = [];
+  await savedChanges(
+    artifact,
+    server,
+    (browser) => typeInto(browser, " one"),
+    (browser) => {
+      const other = new Y.Doc();
+      Y.applyUpdate(other, Y.encodeStateAsUpdate(browser));
+      other.on("update", (update: Uint8Array) => meanwhile.push(update));
+      typeInto(other, " meanwhile");
+      for (const update of meanwhile) Y.applyUpdate(browser, update);
+      typeInto(browser, " two");
+    }
+  );
+  const pauses: number[] = [];
+  const held = Promise.withResolvers<void>();
+  pauseReplays(async (rowsApplied) => {
+    pauses.push(rowsApplied);
+    await held.promise;
+  });
+  const { doc, states, sync } = await scripted(artifact, Y.encodeStateAsUpdate(server));
+
+  sync.authenticated(false);
+  const replay = sync.synced();
+  await eventually("the replay pauses after its first row", () => expect(pauses).toEqual([1]));
+  for (const update of meanwhile) Y.applyUpdate(doc, update, SERVER);
+  held.resolve();
+  await replay;
+
+  expect(pauses).toEqual([1]);
+  expect(paragraphText(doc).toString()).toBe("shared one meanwhile two");
+  expect(states.at(-1)?.kept).toBe(0);
+});
+
 test("a later SyncStep2 acknowledgement retries an earlier row whose individual clear failed", async () => {
   const artifact = artifactId();
   const doc = new Y.Doc();
@@ -902,6 +1005,43 @@ test("an edit recorded while a SyncStep2 acknowledgement is clearing stays track
   } finally {
     logged.mockRestore();
   }
+});
+
+// A page about to tear its editor down waits until what the editor last took is a saved row
+// (Dispatch's `ProofDocument`, `saveInputBeforeTeardown`): `saved` settles once the store has
+// answered the write of each edit recorded before it, and of each recorded while it waits.
+test("saved settles once the write of each edit recorded before it or while it waits is answered", async () => {
+  // Each recorded edit's write, answered once the row calls its resolver.
+  const writes: (() => void)[] = [];
+  const wrapStore = (edits: PendingEdits): PendingEdits => ({
+    ...edits,
+    record(update) {
+      const row = edits.record(update);
+      const write = Promise.withResolvers<void>();
+      writes.push(write.resolve);
+      return { seq: row.seq, written: row.written.then(() => write.promise) };
+    },
+  });
+  const { artifact, doc, sync, type } = await scripted(artifactId(), undefined, wrapStore);
+  await sync.saved();
+
+  sync.socketOpened();
+  const first = type("first");
+  let settled = false;
+  const saving = sync.saved().then(() => {
+    settled = true;
+  });
+  type(" second");
+  await eventually("both writes are asked for", () => expect(writes).toHaveLength(2));
+  writes[0]?.();
+  // The acknowledgement clears the first row only once its write is answered, so once it has
+  // cleared it, a `saved` that waited for the first edit alone would have settled.
+  sync.frameWritten(updateFrame(first));
+  await sync.frameReceived(syncStatusFrame(true));
+  expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, doc.clientID, 2)]);
+  expect(settled, "saved waits for the edit recorded while it waited").toBe(false);
+  writes[1]?.();
+  await saving;
 });
 
 // The count a report drops for a row written behind it is left to that row's own write to ask

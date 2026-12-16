@@ -50,6 +50,12 @@ export interface DocumentConnection {
    * unreported. Closing that socket regardless would cost a second reconnect, and its draw.
    */
   readmit(): void;
+  /**
+   * Settles once each edit this connection's page recorded so far, and each it records while this
+   * waits, is a saved row, or the store refused it (`PendingSync.saved`): a host about to tear its
+   * editor down waits for it (`ProofEditorConstruction.saveInputBeforeTeardown`).
+   */
+  saved(): Promise<void>;
 }
 
 export interface ConnectionCallbacks {
@@ -295,6 +301,9 @@ export function createDocumentConnection({
       if (admitted.readOnly) {
         socket.close();
       }
+    },
+    saved() {
+      return sync?.saved() ?? Promise.resolve();
     },
   };
 }

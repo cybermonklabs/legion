@@ -71,6 +71,9 @@ export interface FakeEditor {
    *  reports the text before the caret through `onCaret` and offers it the document's keys,
    *  which a test does in its place. */
   referencePicker: EditorReferencePicker | null | undefined;
+  /** Each save of the editor's unread input the host asked for (`saveInputBeforeTeardown`), in
+   *  order: whether the editor's root still stood in the page then. */
+  saves: boolean[];
   /** Each pick the host wrote into the document (`insertReference`), in order. */
   insertions: ReferenceInsertion[];
   /** Whether the fake view's selection is empty (a caret); a test sets it to select text. */
@@ -86,6 +89,8 @@ interface FakeConnection extends DocumentConnection {
   destroyed: boolean;
   /** How many times the host asked the server to admit this connection again. */
   readmitted: number;
+  /** How many times the host waited for this connection's edits to be saved rows (`saved`). */
+  savedAsked: number;
 }
 
 export interface FakeDocumentRuntime {
@@ -99,6 +104,9 @@ export interface FakeDocumentRuntime {
    *  on the screen from its first batch, and it answers its handle once let go, as the real one
    *  answers after its last batch. */
   holdBuilds(): () => void;
+  /** Holds each save of the editor's unread input the host asks for until the answer is called,
+   *  as a real editor's save waits for its store to answer the write of that input. */
+  holdSaves(): () => void;
   pending(state: PendingState): void;
   /** The server refuses the current socket because the stored document is outside the Proof
    * schema; a destroyed provider hears nothing more, so earlier connections are not told. */
@@ -133,6 +141,9 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
   const editors: FakeEditor[] = [];
   // What the builds `createEditor` starts wait for before they answer, while a test holds them.
   let held: Promise<void> | undefined;
+  // What the saves of each editor's unread input wait for before they answer, while a test holds
+  // them.
+  let heldSaves: Promise<void> | undefined;
   const connect: ConnectDocument = (_artifactId, nextCallbacks) => {
     const doc = new Y.Doc();
     if (seed.text !== undefined) {
@@ -151,6 +162,10 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
         connection.readmitted += 1;
       },
       readmitted: 0,
+      async saved() {
+        connection.savedAsked += 1;
+      },
+      savedAsked: 0,
     };
     callbacks.push(nextCallbacks);
     connections.push(connection);
@@ -191,6 +206,7 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       resolvePictureResult: false,
       root,
       revealed: false,
+      saves: [],
       selectionEmpty: true,
       selectedBlock: null,
       viewProps: { nodeViews: {} },
@@ -324,6 +340,11 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       destroy: async () => {
         await handle.destroy();
       },
+      saveInputBeforeTeardown: async (saved) => {
+        editor.saves.push(root.isConnected);
+        if (heldSaves !== undefined) await heldSaves;
+        await saved();
+      },
       setAccess: (access) => handle.setAccess(access),
       view: handle.view,
     };
@@ -346,6 +367,14 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       held = hold.promise;
       return () => {
         if (held === hold.promise) held = undefined;
+        hold.resolve();
+      };
+    },
+    holdSaves() {
+      const hold = Promise.withResolvers<void>();
+      heldSaves = hold.promise;
+      return () => {
+        if (heldSaves === hold.promise) heldSaves = undefined;
         hold.resolve();
       };
     },

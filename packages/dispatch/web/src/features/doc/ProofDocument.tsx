@@ -10,6 +10,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -192,6 +193,20 @@ function admissionBlock(error: unknown): AdmissionBlock {
     return { kind: "deleted", message };
   }
   return { kind: "failed", message };
+}
+
+/** Has `construction`'s editor take the input its page holds that it has not read yet, an open
+ *  composition's text among it, and answers once that input is a saved row of `connection`: what
+ *  a teardown of the editor would lose. A teardown follows either way, so it never rejects. */
+function saveUnreadInput(
+  construction: EditorConstruction,
+  connection: DocumentConnection
+): Promise<void> {
+  return construction
+    .saveInputBeforeTeardown(() => connection.saved())
+    .catch((error: unknown) => {
+      console.error("Could not save the editor's unread input before its teardown", error);
+    });
 }
 
 /** How long a socket the server refused as outside the Proof schema, or a read that found content
@@ -920,6 +935,21 @@ export function ProofDocument({
     return () => onToolbarChange?.(undefined);
   }, [onToolbarChange, page]);
 
+  // A parent that draws something else in the document's place, as the deleted page on a 410 read
+  // (`DeletedDocumentRoute`), removes the editor's root in that commit, and the effect below tears
+  // the editor down only after it. So the editor takes its unread input here, while its root still
+  // stands and an open composition can still end.
+  useLayoutEffect(
+    () => () => {
+      const construction = constructionRef.current;
+      const connection = connectionRef.current;
+      if (construction !== undefined && connection !== undefined) {
+        void saveUnreadInput(construction, connection);
+      }
+    },
+    []
+  );
+
   useEffect(() => {
     const parent = root.current;
     if (parent === null) {
@@ -1096,25 +1126,34 @@ export function ProofDocument({
     };
     // What a socket the server closed in place of any sync leaves to do: the server closes one for
     // a document outside the Proof schema (`onOutsideSchema`), and one whose page read the document
-    // before a delete that has committed since (`onDeletedSinceOpened`). The editor and its
-    // connection go, and the admission reads the text again on the refusal schedule. The run of
-    // refusals ends when a socket syncs (`onSynced`), so a server that keeps closing the sockets
-    // of either kind is given up on after the same five tries.
+    // before a delete that has committed since (`onDeletedSinceOpened`). The editor's unread input
+    // becomes a saved row, then the editor and its connection go, and the admission reads the text
+    // again on the refusal schedule. The run of refusals ends when a socket syncs (`onSynced`), so
+    // a server that keeps closing the sockets of either kind is given up on after the same five
+    // tries.
     const readAfterRefusal = (sync: { synced: boolean }) => {
       if (!mounted || currentSync !== sync) {
         return;
       }
-      teardown();
+      const saved =
+        construction !== undefined && document !== undefined
+          ? saveUnreadInput(construction, document)
+          : Promise.resolve();
+      const tornDown = saved.then(() => {
+        if (mounted && currentSync === sync) teardown();
+      });
       const delay = SCHEMA_REFUSAL_DELAYS_MS[refusals];
       refusals += 1;
       if (delay === undefined) {
-        reportLoadFailure(
-          new Error("the server keeps refusing its connection; reload the page to try again")
+        void tornDown.then(() =>
+          reportLoadFailure(
+            new Error("the server keeps refusing its connection; reload the page to try again")
+          )
         );
         return;
       }
       setConnection("connecting");
-      refusalTimer = window.setTimeout(admit, delay);
+      refusalTimer = window.setTimeout(() => void tornDown.then(admit), delay);
     };
     // Each admission - this mount, a socket the server closed as outside the Proof schema or as
     // opened before a delete, and a blocked admission's re-admission - opens a connection only

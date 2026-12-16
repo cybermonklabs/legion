@@ -11,7 +11,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import manifest from "../../../../../envoy/internal/dispatch/pmdoc/schema/blocks.json";
-import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
+import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
@@ -240,10 +240,11 @@ test("ProofDocument keeps locally saved edits when another 404 blocks admission"
 });
 
 // The page learns that a document was deleted by drawing its deleted page where its editor was,
-// as the issue's and the project's document addresses do (`DeletedDocumentRoute`). The editor's
-// live document goes with the editor; every saved edit of the document stays, whatever count of
-// deletes it was written at, and the page shows them and offers no restore.
-test("a document's deleted page drops its live state, keeps every saved edit of it, and offers no restore", async () => {
+// as the issue's and the project's document addresses do (`DeletedDocumentRoute`). The editor
+// takes the input its page holds that it has not read yet, and its live document goes with it;
+// every saved edit of the document stays, whatever count of deletes it was written at, and the
+// page shows them and offers no restore.
+test("a document's deleted page saves the editor's unread input, drops its live state, keeps every saved edit of it, and offers no restore", async () => {
   const document = { ...artifact, id: "artifact-deleted-keeps-edits" };
   for (const [client, count] of [
     [1, 0],
@@ -259,8 +260,9 @@ test("a document's deleted page drops its live state, keeps every saved edit of 
   // The deleted page shows the saved edits to the signed-in login, which the shell reads.
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   try {
-    const { connections, view } = renderProofDocument({ document, queryClient });
-    await waitFor(() => expect(connections).toHaveLength(1));
+    const { connections, editors, sync, view } = renderProofDocument({ document, queryClient });
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
     getArtifactText.mockRejectedValue(
       new ApiError(410, {
         code: "ARTIFACT_DELETED",
@@ -283,6 +285,10 @@ test("a document's deleted page drops its live state, keeps every saved edit of 
     );
 
     const page = await screen.findByTestId("deleted-document");
+    // The switch removes the editor's root in the commit that draws the deleted page, before the
+    // editor's teardown, so the editor takes its unread input in that commit.
+    expect(editors[0]?.saves).toEqual([true]);
+    await waitFor(() => expect(connections[0]?.savedAsked).toBe(1));
     expect(connections[0]?.destroyed).toBe(true);
     expect(within(page).getByText("This Dispatch does not restore documents yet.")).not.toBeNull();
     expect(within(page).queryByRole("button", { name: "Restore" })).toBeNull();
@@ -651,6 +657,42 @@ test("ProofDocument counts a delete close in the run of refusals it backs off by
     view.unmount();
   }
 });
+
+// A socket the server closed - outside the Proof schema (4409), or opened before a delete (4410) -
+// tears the editor down. First the editor takes the input its page holds that it has not read
+// yet, and the page waits until that input is a saved row: the teardown would lose it.
+test.each([
+  ["outside the Proof schema", (fake: FakeDocumentRuntime) => fake.refuse()],
+  [
+    "as opened before a delete",
+    (fake: FakeDocumentRuntime) => fake.callbacks.at(-1)?.onDeletedSinceOpened(),
+  ],
+] as const)(
+  "ProofDocument saves the editor's unread input before it tears down a socket closed %s",
+  async (_how, close) => {
+    const rendered = renderProofDocument();
+    const { connections, editors, holdSaves, sync, view } = rendered;
+    try {
+      await sync();
+      await waitFor(() => expect(editors).toHaveLength(1));
+      const release = holdSaves();
+
+      act(() => close(rendered));
+      await act(async () => {});
+
+      expect(editors[0]?.saves).toEqual([true]);
+      expect(connections[0]?.destroyed, "the connection waits for the save").toBe(false);
+      expect(editors[0]?.destroyed, "the editor waits for the save").toBe(false);
+      act(() => release());
+      await waitFor(() => expect(connections[0]?.destroyed).toBe(true));
+      expect(connections[0]?.savedAsked).toBe(1);
+      expect(editors[0]?.destroyed).toBe(true);
+      await waitFor(() => expect(connections).toHaveLength(2));
+    } finally {
+      view.unmount();
+    }
+  }
+);
 
 // Only a stored history that cannot load is rebuilt: the page offers the rebuild for the code the
 // server answers that state with, and the read after the rebuild admits the editor again.

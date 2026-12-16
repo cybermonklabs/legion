@@ -52,6 +52,10 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
   It reads the rows again where it cannot follow a change: its drop or park, a write it refused, an admission, and a write another store makes, which tells this tab's other stores at once and other tabs on the `dispatch-pending-edits` broadcast channel.
   A tab of an earlier build (v36.7.0, v37.0.0) tells no tab of its writes: while the last read held a row of its form, every tally reads the rows again, and a row such a tab adds to a document that held none is counted from the next admission.
 
+- A host tears an editor down only once the input its page holds that the editor has not read is a saved row: an open composition and a DOM change ProseMirror's observer has not read go with the editor.
+  The construction's `saveInputBeforeTeardown` (`src/flush-input.ts`) takes that input and waits for the transport's `saved`.
+  It reads `EditorView`'s undeclared DOM observer, whose members `tests/flush-input.test.ts` holds.
+
 ## Build and deploy
 
 There is no build step: `exports` serves `src/*.ts`, which Bun runs and Vite bundles into the web app.

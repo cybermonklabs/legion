@@ -7,6 +7,15 @@ import * as Y from "yjs";
 import type { PendingEdits, PendingKey, RestoredEdit } from "./pending-edits";
 import { changesOnlyDerived, readField } from "./sync-wire";
 
+declare global {
+  interface Window {
+    /** A browser check sets this before the page loads to hold a replay of saved rows between two
+     *  of them: the replay awaits it, with how many rows it has applied, before each row after its
+     *  first (`admit`). The page never sets it. */
+    __dispatchReplayPause?: (rowsApplied: number) => Promise<void>;
+  }
+}
+
 export interface PendingState {
   /** Rows this document holds across every tab in this browser that this page can send: rows of
    *  the signed-in login or of none, that do not park, not stamped below the document's count. */
@@ -44,6 +53,13 @@ export interface PendingSync {
    * drops none: only the person's Discard removes a row this page cannot send.
    */
   synced(): Promise<void>;
+  /**
+   * Settles once the store has answered the write of each edit this tab recorded so far, and of
+   * each it records while this waits: a host about to tear its editor down waits for it, so that
+   * what the editor last took is a saved row (`./flush-input.ts`). A write the store refused
+   * settles it too, since nothing more of that edit can be kept.
+   */
+  saved(): Promise<void>;
   destroy(): void;
 }
 
@@ -436,7 +452,10 @@ export function startPendingSync({
       // Every row is judged and applied in one synchronous pass, so the scratch copy stays the
       // live document's equal: it takes each row the live document takes, and is copied afresh
       // only after a row it refused, whose parked structs would otherwise hide the next stale
-      // row from the same lost history. One document encode, plus one per refused row.
+      // row from the same lost history. One document encode, plus one per refused row. A browser
+      // check can hold the pass between two rows (`window.__dispatchReplayPause`); the document
+      // may take updates from its socket meanwhile, so the scratch is copied afresh after it.
+      const pause = typeof window === "undefined" ? undefined : window.__dispatchReplayPause;
       let scratch = scratchOf(doc);
       const applied: { key: PendingKey; copies: Promise<boolean>[]; kept: boolean }[] = [];
       const parked: PendingKey[] = [];
@@ -446,7 +465,14 @@ export function startPendingSync({
       };
       doc.on("update", count);
       try {
-        for (const row of restored) {
+        for (const [index, row] of restored.entries()) {
+          if (pause !== undefined && index > 0) {
+            await pause(applied.length);
+            // A teardown or a read-only admission met during the pause takes no further row:
+            // this listener records none of it then, so the row would be applied with no copy.
+            if (destroyed || readOnly) break;
+            scratch = scratchOf(doc);
+          }
           if (addsParking(scratch, row.update)) {
             // Typed against a history the document no longer holds: kept and marked, never sent.
             parked.push(row.key);
@@ -568,6 +594,13 @@ export function startPendingSync({
       if (readOnly !== syncedReadOnly) {
         await admit();
       }
+    },
+    async saved() {
+      let through: number;
+      do {
+        through = nextOrdinal;
+        await Promise.all(recorded.map((entry) => entry.written));
+      } while (through !== nextOrdinal);
     },
     destroy() {
       if (destroyed) {
