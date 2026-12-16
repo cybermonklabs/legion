@@ -1608,8 +1608,8 @@ func TestAPhaseRowKeepsTheReviewedCommitUntilANewGeneration(t *testing.T) {
 		inTx(t, st, func(tx pgx.Tx) {
 			seedAt(t, tx, issue, issue.Phase)
 			// The release before names each column it writes, and reviewed_head is none of them.
-			_, err := tx.Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, decision)
-				values ($1, 'reviewer', 'reviewer', '', 0, '', '{"state": "approved", "head": "bbb222"}')`, issue.Key)
+			_, err := tx.Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, verdict, decision)
+				values ($1, 'reviewer', 'reviewer', '', '', '{"state": "approved", "head": "bbb222"}')`, issue.Key)
 			must(t, err)
 		})
 		row := reviewerOf(t, st, issue.Key)
@@ -3137,8 +3137,8 @@ func TestReviewOrderMigrationCarriesTheReviewersMarkToThePullRequest(t *testing.
 				reconciled, pushes, head_counted, planned_red, state)
 				values ('LEGION-208', 'sjawhar/legion', 42, 'legion/LEGION-208', 'head', now(), 'webhook', '', '[]', '[]',
 				0, 0, '[]', 0, '', false, '[]', '', false, 'open')`,
-			`insert into phases (issue, role, claim, handoff_commit, rounds, verdict, last_handoff, decision, review_seen)
-				values ('LEGION-208', 'reviewer', 'review-claim', '', 0, '', '',
+			`insert into phases (issue, role, claim, handoff_commit, verdict, last_handoff, decision, review_seen)
+				values ('LEGION-208', 'reviewer', 'review-claim', '', '', '',
 				'{"state": "approved", "body": "ship it", "head": "head", "id": 12}', 12)`,
 		} {
 			_, err := tx.Exec(ctx, statement)
@@ -4326,7 +4326,7 @@ func TestTheConfirmationIsUsedOnce(t *testing.T) {
 }
 
 // changeGenerationSeed records a tree root and its child, each with a merged pull request, an
-// implementer's phases row with its handoff and rounds, an architect's phases row, a spec gate,
+// implementer's phases row with its handoff and pass, an architect's phases row, a spec gate,
 // and a holder's told row, and the root an architect's told row: what a next change of either
 // meets.
 func changeGenerationSeed(t *testing.T, tx pgx.Tx, root, child Issue, at time.Time) {
@@ -4350,7 +4350,7 @@ func changeGenerationSeed(t *testing.T, tx pgx.Tx, root, child Issue, at time.Ti
 
 // A next change of an issue clears the facts of the generation it leaves and keeps the gate:
 // the merged pull request goes, with its clock kept in cleared_pull_requests, and the implementer's
-// handoff and rounds go, while the design gate's rows and what the holders took of the gate stay,
+// handoff goes, while the design gate's rows and what the holders took of the gate stay,
 // so the change asks no person for a new approval and owes nobody news. For a tree root, the tree's
 // architect's phases row and its told row stay whole too: the architect runs on the tree's
 // generation, which a next change leaves. A child's own architect runs on the child's generation,
@@ -4404,9 +4404,9 @@ func TestAChangeGenerationKeepsTheGate(t *testing.T) {
 					switch {
 					case strings.HasPrefix(row, "pull_requests "):
 					case strings.HasPrefix(row, "phases ") && strings.Contains(row, ",implementer,"):
-						want = append(want, "phases ("+tc.cleared.Key+`,implementer,implementer-`+tc.cleared.Key+`,"",2,0,"","",0,"")`)
+						want = append(want, "phases ("+tc.cleared.Key+`,implementer,implementer-`+tc.cleared.Key+`,"",2,"","",0,"")`)
 					case strings.HasPrefix(row, "phases ") && strings.Contains(row, ",architect,") && !tc.architectKept:
-						want = append(want, "phases ("+tc.cleared.Key+`,architect,architect-`+tc.cleared.Key+`,"",0,0,"","",4,"")`)
+						want = append(want, "phases ("+tc.cleared.Key+`,architect,architect-`+tc.cleared.Key+`,"",0,"","",4,"")`)
 					default:
 						want = append(want, row)
 					}
