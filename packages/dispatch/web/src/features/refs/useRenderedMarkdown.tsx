@@ -33,6 +33,7 @@ import { drawCodeHighlights } from "./code-highlighting";
 import { registerBodyReferences } from "./copy-references";
 import { collectPictureAnchors, DispatchPicture, type PictureAnchor } from "./DispatchPicture";
 import { drawnSources } from "./drawn-sources";
+import { drawGitHubSnippets } from "./github-snippets";
 import { useHeldMarkdown } from "./held-markdown";
 import { TextAskCard } from "./markdown-cards";
 import {
@@ -599,7 +600,10 @@ class PreservingPaintRunner {
  * (`drawMermaidDiagrams`, which draws a source it has not drawn before late, once its worker
  * answers; the paint that replaces it, and the unmount, cancel that). It runs after every other
  * pass, so a `dispatch://` in a diagram's label is never wrapped as a link or collected as a
- * reference.
+ * reference. Before it, each paragraph that holds a GitHub line link alone is replaced by the
+ * lines it names once their answer arrives, and stays the link where it has none
+ * (`drawGitHubSnippets`); a one-line paint (`paintInlineMarkdown`) draws no paragraph, so its
+ * links stay links.
  * `onRendered` fires after each render lands; the newest callback is the one called, and a new
  * callback alone re-renders nothing. `paint` and `decorate` are dependencies: a caller passes a
  * module-level function or memoises one on what it reads. The options object itself is not one,
@@ -905,6 +909,9 @@ export function useRenderedMarkdown(
             // The clone is now what leaving the scope, or a newer target, untags.
             if (completedTarget.current === source) completedTarget.current = colored;
           });
+          // After the highlighter's pass, so a snippet that draws from a kept answer here colours
+          // its own lines once (`drawGitHubSnippets`).
+          const stopSnippets = drawGitHubSnippets(element);
           const stopDiagrams = drawMermaidDiagrams(
             element,
             parsed,
@@ -917,6 +924,7 @@ export function useRenderedMarkdown(
           }
           drawing.current = () => {
             stopHighlighting();
+            stopSnippets();
             stopDiagrams();
           };
         };

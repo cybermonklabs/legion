@@ -1928,8 +1928,8 @@ command shape as `daemon-release-gate.test.sh` (`<group>`, `--groups`, exit 2 fo
 one, and for any run while a `group_<name>` function of the file is one the list does not name),
 and the loop that runs every group, each alone, is
 `failed=0; for g in $(bash scripts/legacy-subjects-gate.test.sh --groups); do bash scripts/legacy-subjects-gate.test.sh "$g" || failed=1; done; [ "$failed" = 0 ]`.
-CI runs it as `//packages/envoy/scripts:legacy_subjects_gate_test` in the `envoy-go-checks` job
-of `.github/workflows/ci.yaml`, where harness.sh runs each group that `--groups` prints, over two
+CI runs it as `//packages/envoy/scripts:legacy_subjects_gate_test` in a `test-x86_64` leg of
+`.github/workflows/ci.yaml`, where harness.sh runs each group that `--groups` prints, over two
 shards.
 
 ## Measuring search on a copy of the corpus
