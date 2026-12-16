@@ -1,6 +1,6 @@
 // Package proxyreplay records HTTP inputs and replays verified bodies for one command.
 // A capture contains record.json, bodies/<sha256>, requests.log, and responses/<sha256>
-// for responses that cannot be fetched later as version-fixed module files.
+// for responses that cannot be fetched later by a version-fixed path (versionFixed).
 package proxyreplay
 
 import (
@@ -24,7 +24,7 @@ type Record struct {
 
 // Response identifies a body in bodies/<sha256>. File names its committed copy,
 // relative to the capture directory; a materialized replay may omit that field.
-// File is empty only for successful version-fixed module .info, .mod and .zip files.
+// File is empty only for successful answers at a version-fixed path (versionFixed).
 type Response struct {
 	ContentType string `json:"content_type"`
 	File        string `json:"file"`
@@ -200,11 +200,36 @@ func validatePath(path string) error {
 
 var moduleVersion = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?(\+incompatible)?$`)
 
+var (
+	// npmName is a registry package name as a tarball path names it, @scope/ unescaped.
+	npmName = regexp.MustCompile(`^(@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*$`)
+	// npmVersion is a SemVer 2.0.0 version, the only kind the npm registry publishes.
+	npmVersion = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$`)
+	// playwrightBuild is a browser build on Playwright's CDN, kept at its revision's fixed path.
+	playwrightBuild = regexp.MustCompile(`^/builds/[a-z0-9-]+/[0-9]+/[A-Za-z0-9._-]+\.zip$`)
+	// githubTarball is the GitHub REST API's tarball of one commit, named by its hexadecimal id.
+	githubTarball = regexp.MustCompile(`^/repos/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/tarball/[0-9a-f]{7,40}$`)
+)
+
 // versionFixed distinguishes files a later fetch can address by version and hash
 // from discovery answers and checksum-database responses whose bytes must be kept.
+// A version-fixed path is one whose answer stays the same bytes:
+//   - a Go module proxy's .info, .mod or .zip of one version;
+//   - an npm registry's tarball of one version, /<name>/-/<name>-<version>.tgz, which the
+//     registry never serves with other bytes, since a version cannot be published twice;
+//   - a Playwright browser build, /builds/<browser>/<revision>/<file>.zip, each revision kept
+//     at its fixed path on Playwright's CDN;
+//   - a GitHub tarball of one commit, /repos/<owner>/<repo>/tarball/<commit>, an archive GitHub
+//     generates from the commit, whose bytes it changed once, in 2023.
+//
+// A version-fixed body is fetched again from the upstream and held to its sha256, so a
+// changed byte fails that fetch by name; every other body is committed beside the record.
 func versionFixed(response Response) bool {
 	if response.Status != 200 || strings.Contains(response.Path, "?") || strings.HasPrefix(response.Path, "/sumdb/") {
 		return false
+	}
+	if npmTarball(response.Path) || playwrightBuild.MatchString(response.Path) || githubTarball.MatchString(response.Path) {
+		return true
 	}
 	module, file, ok := strings.Cut(response.Path, "/@v/")
 	if !ok || module == "" || strings.Contains(file, "/") {
@@ -216,4 +241,23 @@ func versionFixed(response Response) bool {
 		}
 	}
 	return false
+}
+
+// npmTarball reports a path of the npm registry's tarball shape: the package's name, /-/, and
+// the file the registry names <name without its scope>-<version>.tgz.
+func npmTarball(path string) bool {
+	name, file, ok := strings.Cut(strings.TrimPrefix(path, "/"), "/-/")
+	if !ok || !npmName.MatchString(name) || strings.Contains(file, "/") {
+		return false
+	}
+	base := name
+	if _, unscoped, scoped := strings.Cut(name, "/"); scoped {
+		base = unscoped
+	}
+	version, ok := strings.CutPrefix(file, base+"-")
+	if !ok {
+		return false
+	}
+	version, ok = strings.CutSuffix(version, ".tgz")
+	return ok && npmVersion.MatchString(version)
 }

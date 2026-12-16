@@ -1,0 +1,19 @@
+{
+  "responses": [
+    {
+      "content_type": "application/x-gzip",
+      "file": "",
+      "path": "/repos/EveryInc/compound-engineering-plugin/tarball/bea80fc",
+      "sha256": "1b5397d58132fa827d85d9fd0a2a722cb30eed82298dabd1b915b58be1abc771",
+      "status": 200
+    },
+    {
+      "content_type": "application/x-gzip",
+      "file": "",
+      "path": "/repos/obra/superpowers/tarball/c62ffea",
+      "sha256": "27b13f2bd0d840efcfd01acf51242acd49448d5317d722bba6820db0d91cf4f1",
+      "status": 200
+    }
+  ],
+  "upstream": "https://api.github.com"
+}

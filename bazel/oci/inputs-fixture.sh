@@ -36,6 +36,15 @@
 #   test_oci_layout_cached_needs_no_token
 #                                        a base in the repository cache fetches with no download
 #   test_duplicate_row_fails             a file named twice in a pins lock
+#   test_committed_body_edited_by_hand_fails
+#                                        a record's committed body edited, its row kept: over a
+#                                        repository cache that holds the row's bytes, the rule's
+#                                        own refusal names the record, the path and the file; over
+#                                        an empty one, Bazel's checksum line names the row's digest
+#   test_recorded_proxy_cached_needs_no_download
+#                                        a record with a committed body fetches from the repository
+#                                        cache with --repository_disable_download (control: not from
+#                                        an empty one), and through the remote downloader
 #   test_plant_checksum_<fetch|base>     plant-checksum.sh refuses its plant in the fixture, and
 #                                        reports NOT refused with --no-plant
 #
@@ -76,6 +85,8 @@ all_cases=(
   test_vanished_url_fails_upstream_fetch
   test_oci_layout_cached_needs_no_token
   test_duplicate_row_fails
+  test_committed_body_edited_by_hand_fails
+  test_recorded_proxy_cached_needs_no_download
   test_plant_checksum_fetch
   test_plant_checksum_base
 )
@@ -591,6 +602,48 @@ test_duplicate_row_fails() {
   exits nonzero 'with a.tar named on lines 3 and 4, bazel fetch exits non-zero'
   saying err 'a.tar is named twice, on lines 3 and 4' 'stderr names the file and both lines'
   record 'named twice'
+}
+
+test_committed_body_edited_by_hand_fails() {
+  local held committed_sha
+  committed_sha=$(sha_of "$fixture/proxy/committed-body.txt")
+  fresh
+  held=$cache
+  fetch "$held" --repo=@fixture_proxy
+  exits 0 'the fetch of @fixture_proxy exits 0, and fills a repository cache'
+  edit proxy/committed-body.txt 's/$/ edited by hand/'
+  fetch "$held" --repo=@fixture_proxy
+  exits nonzero 'with its committed body edited and its row kept, the fetch over that cache exits non-zero'
+  saying err "recorded_proxy: [^ ]*proxy/fixture.lock.json gives /committed the sha256 $committed_sha, and its committed body committed-body.txt holds other bytes" \
+    "stderr holds recorded_proxy's refusal, naming the record, the path and the file"
+  record 'recorded_proxy: '
+  fresh
+  fetch "$cache" --repo=@fixture_proxy
+  exits nonzero 'over an empty repository cache, the fetch exits non-zero too'
+  saying err "Checksum was [^ ]* but wanted $committed_sha" "with Bazel's line: Checksum was <x> but wanted $committed_sha"
+  record 'Checksum was'
+}
+
+test_recorded_proxy_cached_needs_no_download() {
+  local held committed_sha
+  committed_sha=$(sha_of "$fixture/proxy/committed-body.txt")
+  fresh
+  held=$cache
+  fetch "$held" --repo=@fixture_proxy
+  exits 0 'the fetch of @fixture_proxy exits 0, and fills a repository cache'
+  fetch "$held" --repository_disable_download --repo=@fixture_proxy
+  exits 0 'a second fetch, in a fresh output base over that cache, with --repository_disable_download, exits 0'
+  holds fixture_proxy "bodies/$Y=$Y" "bodies/$committed_sha=$committed_sha" "record.json=-"
+  # The control: the flag does stop a download this rule makes, so the pass above was the cache's.
+  fresh
+  fetch "$cache" --repository_disable_download --repo=@fixture_proxy
+  exits nonzero 'control: the same fetch over an empty repository cache exits non-zero'
+  saying err 'download is disabled' "with Bazel's refusal: download is disabled"
+  record 'download is disabled'
+  fresh
+  fetch "$cache" "${downloader[@]}" --repo=@fixture_proxy
+  exits 0 'through the remote downloader, over an empty repository cache, the fetch exits 0'
+  holds fixture_proxy "bodies/$Y=$Y" "bodies/$committed_sha=$committed_sha" "record.json=-"
 }
 
 # plant_case <kind>: plant-checksum.sh against the fixture copy refuses its plant, and its control,

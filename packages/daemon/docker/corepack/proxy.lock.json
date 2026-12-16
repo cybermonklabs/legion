@@ -1,0 +1,33 @@
+{
+  "responses": [
+    {
+      "content_type": "application/octet-stream",
+      "file": "",
+      "path": "/pnpm/-/pnpm-11.24.0.tgz",
+      "sha256": "d1eab2433172661cc36a18ec85fce93f771db1962717329cc01ec9c2824ca24f",
+      "status": 200
+    },
+    {
+      "content_type": "application/json",
+      "file": "responses/6b30c07ff2d3c20ddd368f82946cfd064487b461476bf324812a815ade4a681c",
+      "path": "/pnpm/11.24.0",
+      "sha256": "6b30c07ff2d3c20ddd368f82946cfd064487b461476bf324812a815ade4a681c",
+      "status": 200
+    },
+    {
+      "content_type": "application/octet-stream",
+      "file": "",
+      "path": "/yarn/-/yarn-1.22.22.tgz",
+      "sha256": "c17d3797fb9a9115bf375e31bfd30058cac6bc9c3b8807a3d8cb2094794b51ca",
+      "status": 200
+    },
+    {
+      "content_type": "application/json",
+      "file": "responses/d2118d32edc941298e64ee17e000e7fed685ad54ac5f556ed7177c3f6f009be4",
+      "path": "/yarn/1.22.22",
+      "sha256": "d2118d32edc941298e64ee17e000e7fed685ad54ac5f556ed7177c3f6f009be4",
+      "status": 200
+    }
+  ],
+  "upstream": "https://registry.npmjs.org"
+}

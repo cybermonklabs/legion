@@ -118,9 +118,10 @@
 # profile, which extracts Oh My Pi's natives from its binary; the third runs every toolchain
 # command, the language servers', Python's and the browser launcher's version included. It uses
 # three RUNs to keep
-# the original command order: offline checks, Corepack's default pnpm/yarn fetch-assertion, then
-# the remaining offline checks. All four Corepack calls share one fresh cache. The fourth checks the
-# marker of the webkit-check stage, which installs the verified WebKit archives with no network
+# the original command order: offline checks, Corepack's default pnpm and yarn, replayed from
+# their recorded registry answers, then the remaining offline checks. All four Corepack calls share
+# one fresh cache. The fourth checks the
+# marker of the webkit-check stage, which installs the recorded WebKit archives with no network
 # and launches WebKit headless through Playwright's own host validation. A Playwright whose
 # WebKit needs a library the image lacks fails the build. Only that stage's one-line marker
 # reaches the runtime stage, whose bind mount makes BuildKit build the check.
@@ -453,21 +454,6 @@ ARG MUSL_SHA256=d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a
 # ARG would be a second place to name the version, since the committed lockfile already names
 # it. The notices stage reads the CLI's version out of that package.json, the way
 # it reads the language servers' versions out of theirs.
-# The WebKit and FFmpeg builds the webkit-check stage installs: the webkit and ffmpeg revisions the
-# browsers.json of the playwright-core packages/dispatch locks (1.64.1) names, and the SHA-256 of
-# each archive Playwright downloads for this image's platform,
-# builds/webkit/<revision>/webkit-debian-13.zip and builds/ffmpeg/<revision>/ffmpeg-linux.zip.
-# Playwright keeps each revision at its fixed path on its CDN mirrors,
-# https://cdn.playwright.dev/dbazure/download/playwright and
-# https://playwright.download.prss.microsoft.com/dbazure/download/playwright, and both served the
-# bytes these pins name, read on 2026-12-11 by streaming each archive through sha256sum. A Playwright
-# bump whose browsers.json names another revision makes the webkit-check stage's install ask for a
-# path the playwright-archives stage did not record, which fails the build; it moves these four
-# lines, read the same way.
-ARG PLAYWRIGHT_WEBKIT_REVISION=2370
-ARG PLAYWRIGHT_WEBKIT_SHA256=0e96b4bd92ea267910ae91f7c4840f0c7701dddbfd6bc3edb34607a2b7157fba
-ARG PLAYWRIGHT_FFMPEG_REVISION=1013
-ARG PLAYWRIGHT_FFMPEG_SHA256=ee986434d158f74fb5d9c5ff1092026ceedb63f324fe90b5be89460926b7b679
 
 # ------------------------------------------------------------------------------------------------
 # bun: the pinned Bun image alone. The two plugin stages build on it, and the runtime stage copies
@@ -540,7 +526,19 @@ COPY docs/site/package.json docs/site/package.json
 # package here with an install script (Bun's bundler builds the plugins). Bun still applies the
 # patches the root package.json names. packages/envoy/docker/Dockerfile installs the same
 # workspace with the same flag.
-RUN bun install --frozen-lockfile --ignore-scripts
+# The install has no network. proxy-replay serves it the registry's tarballs from the bun-workspace
+# context and the GitHub tarballs of bun.lock's github: dependencies from bun-workspace-github
+# (packages/daemon/docker/bun/workspace.lock.json and workspace-github.lock.json, which
+# `packages/daemon/docker/relock.sh bun workspace` records), checks every body against its row
+# before the install starts, and fails the RUN, naming the path, when Bun asks for one it did not
+# record, as a bun.lock change without a relock makes it. Bun asks the registry BUN_CONFIG_REGISTRY
+# names, and GitHub's API at GITHUB_API_URL, so each proxy-replay sets one of them to itself.
+RUN --network=none --mount=type=bind,from=bun-workspace,target=/tmp/bun-registry \
+    --mount=type=bind,from=bun-workspace-github,target=/tmp/bun-github \
+    --mount=type=bind,from=proxy-replay,source=/out/proxy-replay,target=/tmp/proxy-replay \
+    /tmp/proxy-replay --record /tmp/bun-registry/record.json --bodies /tmp/bun-registry/bodies --env BUN_CONFIG_REGISTRY -- \
+    /tmp/proxy-replay --record /tmp/bun-github/record.json --bodies /tmp/bun-github/bodies --env GITHUB_API_URL -- \
+    bun install --frozen-lockfile --ignore-scripts
 # The playwright-core of the Playwright packages/dispatch locks, copied to /out/playwright-core:
 # the webkit-check stage launches this Playwright's WebKit. The install above uses Bun's isolated
 # linker, so playwright-core is not hoisted at /repo/node_modules, and
@@ -565,7 +563,14 @@ RUN --network=none --mount=type=bind,source=packages/daemon/docker/resolve-playw
 WORKDIR /opt/omp-plugins
 COPY packages/daemon/docker/omp-plugins/package.json packages/daemon/docker/omp-plugins/bun.lock ./
 COPY packages/daemon/docker/omp-plugins/patches patches
-RUN bun install --frozen-lockfile --ignore-scripts
+# The install replays bun-omp-plugins and bun-omp-plugins-github as the workspace install replays
+# its two (`relock.sh bun omp-plugins` records them).
+RUN --network=none --mount=type=bind,from=bun-omp-plugins,target=/tmp/bun-registry \
+    --mount=type=bind,from=bun-omp-plugins-github,target=/tmp/bun-github \
+    --mount=type=bind,from=proxy-replay,source=/out/proxy-replay,target=/tmp/proxy-replay \
+    /tmp/proxy-replay --record /tmp/bun-registry/record.json --bodies /tmp/bun-registry/bodies --env BUN_CONFIG_REGISTRY -- \
+    /tmp/proxy-replay --record /tmp/bun-github/record.json --bodies /tmp/bun-github/bodies --env GITHUB_API_URL -- \
+    bun install --frozen-lockfile --ignore-scripts
 # CodeGraph CLI (@colbymchenry/codegraph), installed the same way, from the committed lockfile at
 # packages/daemon/docker/codegraph, a project of its own. `bin.codegraph` in the main npm package
 # is a thin `#!/usr/bin/env node` launcher shim that locates and execs the per-platform
@@ -582,8 +587,13 @@ RUN bun install --frozen-lockfile --ignore-scripts
 # LICENSE.
 WORKDIR /opt/codegraph-cli
 COPY packages/daemon/docker/codegraph/package.json packages/daemon/docker/codegraph/bun.lock ./
-RUN mkdir -p /out \
-    && bun install --frozen-lockfile --ignore-scripts \
+# Its bun.lock names no github: dependency, so the install replays bun-codegraph alone
+# (`relock.sh bun codegraph` records it).
+RUN --network=none --mount=type=bind,from=bun-codegraph,target=/tmp/bun-registry \
+    --mount=type=bind,from=proxy-replay,source=/out/proxy-replay,target=/tmp/proxy-replay \
+    mkdir -p /out \
+    && /tmp/proxy-replay --record /tmp/bun-registry/record.json --bodies /tmp/bun-registry/bodies --env BUN_CONFIG_REGISTRY -- \
+      bun install --frozen-lockfile --ignore-scripts \
     && cp -a node_modules/@colbymchenry/codegraph-linux-x64 /out/codegraph
 RUN --network=none /out/codegraph/bin/codegraph --version \
     && /out/codegraph/node --version > /out/codegraph-node-version
@@ -808,47 +818,6 @@ RUN --network=none --mount=type=bind,from=fetch-bazelisk,target=/tmp/fetch-bazel
     install -d -m 0755 "$home/downloads/metadata/bazelbuild"; \
     printf '%s' "$BAZEL_SHA256" > "$home/downloads/metadata/bazelbuild/bazel-${BAZEL_VERSION}-linux-x86_64"; \
     printf 'BAZELISK_HOME=/opt/bazelisk\n' > /out/bazeliskrc
-
-# ------------------------------------------------------------------------------------------------
-# playwright-archives: the WebKit and FFmpeg builds the webkit-check stage installs, at the
-# revisions ARG PLAYWRIGHT_WEBKIT_REVISION and ARG PLAYWRIGHT_FFMPEG_REVISION name, each fetched
-# from Playwright's first CDN mirror, or its second when the first fails, and checked against its
-# ARG *_SHA256 before anything reads it. /out is the tree proxy-replay serves
-# (tools/proxyreplay/record.go reads it): record.json has one row for each archive, the path
-# Playwright asks its download host for and the archive's SHA-256, and bodies/<sha256> holds the
-# archive. A stage of its own, on the tools stage's curl, so a Playwright bump rebuilds no layer of
-# the tools stage.
-FROM tools AS playwright-archives
-ARG PLAYWRIGHT_WEBKIT_REVISION
-ARG PLAYWRIGHT_WEBKIT_SHA256
-ARG PLAYWRIGHT_FFMPEG_REVISION
-ARG PLAYWRIGHT_FFMPEG_SHA256
-RUN set -eu; \
-    first=https://cdn.playwright.dev/dbazure/download/playwright; \
-    second=https://playwright.download.prss.microsoft.com/dbazure/download/playwright; \
-    mkdir -p /out/bodies; \
-    fetch() { \
-      name=$1; revision=$2; want=$3; path=$4; \
-      case "$revision" in "" | *[!0-9]*) echo "playwright-archives: ARG PLAYWRIGHT_${name}_REVISION is '$revision', which is no revision of digits, so no address is fetched" >&2; exit 1 ;; esac; \
-      printf '%s\n' "$want" | grep -Eqx '[0-9a-f]{64}' || { echo "playwright-archives: ARG PLAYWRIGHT_${name}_SHA256 is '$want', which is no 64-hex sha256, so $path is not fetched" >&2; exit 1; }; \
-      body="/out/bodies/$want"; \
-      for base in "$first" "$second"; do \
-        rc=0; curl --retry 1 --retry-all-errors -fsSL --max-time 300 -o "$body" "$base$path" || rc=$?; \
-        if [ "$rc" -eq 0 ]; then echo "playwright-archives: $path from $base"; break; fi; \
-        rm -f "$body"; echo "playwright-archives: $path did not download from $base (curl exit $rc)" >&2; \
-      done; \
-      [ -f "$body" ] || { echo "playwright-archives: $path did not download from either mirror" >&2; exit 1; }; \
-      printf '%s  %s\n' "$want" "$body" > /tmp/archive.sha256; \
-      sha256sum --check --strict /tmp/archive.sha256; \
-    }; \
-    webkit="/builds/webkit/${PLAYWRIGHT_WEBKIT_REVISION}/webkit-debian-13.zip"; \
-    ffmpeg="/builds/ffmpeg/${PLAYWRIGHT_FFMPEG_REVISION}/ffmpeg-linux.zip"; \
-    fetch WEBKIT "$PLAYWRIGHT_WEBKIT_REVISION" "$PLAYWRIGHT_WEBKIT_SHA256" "$webkit"; \
-    fetch FFMPEG "$PLAYWRIGHT_FFMPEG_REVISION" "$PLAYWRIGHT_FFMPEG_SHA256" "$ffmpeg"; \
-    rm -f /tmp/archive.sha256; \
-    printf '{"responses":[{"content_type":"","path":"%s","sha256":"%s","status":200},{"content_type":"","path":"%s","sha256":"%s","status":200}],"upstream":"%s"}\n' \
-      "$ffmpeg" "$PLAYWRIGHT_FFMPEG_SHA256" "$webkit" "$PLAYWRIGHT_WEBKIT_SHA256" "$first" > /out/record.json; \
-    cat /out/record.json
 
 # ------------------------------------------------------------------------------------------------
 # go-base: what the Go stages below share, the golang image and its GOPROXY.
@@ -1107,9 +1076,18 @@ RUN --network=none --mount=type=bind,from=fetch-uv,target=/tmp/fetch-uv \
     tar -xzf /tmp/fetch-go/go.tar.gz -C /opt --no-same-owner; \
     unzip -q /tmp/fetch-awscli/awscli.zip -d "$t"; \
     rm -f "$t/SHA256SUMS"
-RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
+# The language servers' `npm ci` has no network. proxy-replay serves it the registry's tarballs
+# from the npm-language-servers context (packages/daemon/docker/language-servers/proxy.lock.json,
+# which `relock.sh npm language-servers` records), checks every body against its row before npm
+# starts, and fails the RUN, naming the path, when npm asks for one it did not record, as a
+# package-lock.json change without a relock makes it. npm takes its registry from
+# npm_config_registry, and --no-update-notifier keeps it from asking that registry for npm's own
+# newest version, an answer no lock holds.
+RUN --network=none --mount=type=bind,from=npm-language-servers,target=/tmp/npm-registry \
+    --mount=type=bind,from=proxy-replay,source=/out/proxy-replay,target=/tmp/proxy-replay \
     cd /opt/language-servers \
-    && PATH="/opt/node/bin:$PATH" sh /tmp/retry-fetch.sh npm ci --ignore-scripts --omit=dev --no-audit --no-fund
+    && PATH="/opt/node/bin:$PATH" /tmp/proxy-replay --record /tmp/npm-registry/record.json --bodies /tmp/npm-registry/bodies \
+      --env npm_config_registry -- npm ci --ignore-scripts --omit=dev --no-audit --no-fund --no-update-notifier
 RUN --network=none set -eu; \
     t=/tmp/toolchain; \
     for tool in node npm npx corepack; do ln -s "/opt/node/bin/$tool" "/out/bin/$tool"; done; \
@@ -2091,23 +2069,25 @@ RUN --network=none set -eu; mkdir -p /out; . /in/tags.env; \
 # moves packages/dispatch to a Playwright whose WebKit needs a library the runtime-base apt line
 # lacks fails this build in its merge group: ci.yaml's worker-image job runs on bun.lock and
 # packages/dispatch/package.json, and gates ci-ok.
-# The RUN has no network. proxy-replay serves the install the WebKit and FFmpeg archives the
-# playwright-archives stage fetched and checked against their SHA-256 pins: it checks each one
-# against its row again before it starts the install, which it points at itself through
-# PLAYWRIGHT_DOWNLOAD_HOST (playwright-core asks that host alone when it is set), and it fails the
-# RUN when the install asks for a path it did not record, as the archive of the revision a
-# Playwright bump moves to would be. The install and the launch are the commands they were.
+# The RUN has no network. proxy-replay serves the install the WebKit and FFmpeg archives of the
+# fetch-playwright context (packages/daemon/docker/playwright/proxy.lock.json, which
+# `relock.sh playwright` records, and whose repository rule fetched each archive from Playwright's
+# CDN, or its second mirror, and checked it against its row): it checks each one against its row
+# again before it starts the install, which it points at itself through PLAYWRIGHT_DOWNLOAD_HOST
+# (playwright-core asks that host alone when it is set), and it fails the RUN, naming the path, when
+# the install asks for one it did not record, as the archive of the revision a Playwright bump
+# moves to would be. The install and the launch are the commands they were.
 # It runs as the runtime user, as a role does, in a stage of its own, so that nothing the install
 # writes reaches the image: in the runtime stage that user owns /home/legion, and a file the install
 # wrote outside the scratch directory would ship. Only the marker crosses: /out/webkit-check, the
 # launch script's one line (`webkit: Playwright <version> launched WebKit <version>`), in a directory
 # root makes for the runtime user before the switch; the RUN prints the line too. It reads Node from
 # the toolchain stage's /opt/node, playwright-core from the plugin-deps stage's /out/playwright-core,
-# the archives from the playwright-archives stage's /out and proxy-replay from its stage, each by
-# bind mount, and HOME, TMPDIR and PLAYWRIGHT_BROWSERS_PATH point into a scratch directory the step
+# the archives from the fetch-playwright context and proxy-replay from its stage, each by bind
+# mount, and HOME, TMPDIR and PLAYWRIGHT_BROWSERS_PATH point into a scratch directory the step
 # removes, so the browser is installed there. BuildKit reads a bind mount's source by content, so
 # the stage reruns only when runtime-base or its packages, the Node pin, the locked Playwright, the
-# archive pins, proxy-replay or webkit-launch.mjs changes — never for a change to the plugins, the
+# archives' lock, proxy-replay or webkit-launch.mjs changes — never for a change to the plugins, the
 # skills, the toolchain step or `legion`. BuildKit builds only the stages the target stage reaches,
 # and the runtime stage's bind mount of this /out is what reaches this one: that mount is what makes
 # BuildKit build the stage at all, so the gate stays as long as the mount does.
@@ -2116,13 +2096,13 @@ RUN --network=none install -d -m 0755 -o 1000 -g 1000 /out
 USER 1000:1000
 RUN --network=none --mount=type=bind,from=plugin-deps,source=/out/playwright-core,target=/tmp/playwright-core \
     --mount=type=bind,from=toolchain,source=/opt/node,target=/opt/node \
-    --mount=type=bind,from=playwright-archives,source=/out,target=/tmp/playwright-archives \
+    --mount=type=bind,from=fetch-playwright,target=/tmp/fetch-playwright \
     --mount=type=bind,from=proxy-replay,source=/out/proxy-replay,target=/tmp/proxy-replay \
     --mount=type=bind,source=packages/daemon/docker/webkit-launch.mjs,target=/tmp/webkit-launch.mjs \
     set -eu; \
     scratch="$(mktemp -d)"; \
     export HOME="$scratch" TMPDIR="$scratch" PLAYWRIGHT_BROWSERS_PATH="$scratch/browsers"; \
-    /tmp/proxy-replay --record /tmp/playwright-archives/record.json --bodies /tmp/playwright-archives/bodies \
+    /tmp/proxy-replay --record /tmp/fetch-playwright/record.json --bodies /tmp/fetch-playwright/bodies \
       --env PLAYWRIGHT_DOWNLOAD_HOST -- /opt/node/bin/node /tmp/playwright-core/cli.js install webkit; \
     /opt/node/bin/node /tmp/webkit-launch.mjs /tmp/playwright-core > /out/webkit-check; \
     cat /out/webkit-check; \
@@ -2475,9 +2455,9 @@ COPY --from=go-modules --chown=1000:1000 /gomodcache/cache/download /home/legion
 # and as image ENV a deployment's runtime.kubernetes.pod.env may not set it (sandbox/operatorpod.go
 # ImageEnv).
 ENV AWS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt COREPACK_DEFAULT_TO_LATEST=0 CGO_ENABLED=0
-# The toolchain checks run as the runtime user from the image PATH. Only Corepack's fetch-assertion
-# has network. Each RUN puts TMPDIR, COREPACK_HOME, XDG_CONFIG_HOME, CLOUDSDK_CONFIG and
-# AZURE_CONFIG_DIR in scratch and removes it before the layer ends (go, gofmt and
+# The toolchain checks run as the runtime user from the image PATH, with no network: Corepack's
+# fetches are replayed from its lock. Each RUN puts TMPDIR, COREPACK_HOME, XDG_CONFIG_HOME,
+# CLOUDSDK_CONFIG and AZURE_CONFIG_DIR in scratch and removes it before the layer ends (go, gofmt and
 # gopls write Go telemetry counters under the user config directory on every run, local mode being
 # Go's default; XDG_CONFIG_HOME is where they look for it). The image's own Python is checked here,
 # python3 --version, and so is the PyYAML the gates import, `python3 -c 'import yaml'`;
@@ -2579,15 +2559,20 @@ RUN --network=none set -eu; \
     test "$(gcloud config get-value core/custom_ca_certs_file 2>/dev/null)" = /etc/ssl/certs/ca-certificates.crt; \
     test "$(gcloud config get-value component_manager/disable_update_check 2>/dev/null)" = true; \
     rm -rf "$scratch"
-# The Corepack RUN is the one fetch-assertion. Its four commands share a fresh COREPACK_HOME,
-# removed in this RUN so no downloaded package manager ships in an image layer. The offline
-# checks before and after it use no state from that cache. Before fetching, require the bundled
-# Corepack's defaults to match the ARG pins.
-# Corepack checks each download against the hash in its default. pnpx is `pnpm dlx`, which takes
-# no --version; its --help, whose first line names the pnpm version, is the check.
+# The Corepack RUN replays its fetches. Its four commands share a fresh COREPACK_HOME, removed in
+# this RUN so no downloaded package manager ships in an image layer. The offline checks before and
+# after it use no state from that cache. Before the commands, require the bundled Corepack's
+# defaults to match the ARG pins. proxy-replay serves the commands, through COREPACK_NPM_REGISTRY,
+# the registry's answers from the npm-corepack context (packages/daemon/docker/corepack/proxy.lock.json,
+# which `relock.sh corepack` records): each default's version metadata, committed beside the lock,
+# and its tarball, which Corepack checks against the hash in its default. It fails the RUN, naming
+# the path, when Corepack asks for one it did not record, as a Node bump that moves the defaults
+# without a relock makes it. pnpx is `pnpm dlx`, which takes no --version; its --help, whose first
+# line names the pnpm version, is the check.
 ARG COREPACK_PNPM
 ARG COREPACK_YARN
-RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
+RUN --network=none --mount=type=bind,from=npm-corepack,target=/tmp/npm-corepack \
+    --mount=type=bind,from=proxy-replay,source=/out/proxy-replay,target=/tmp/proxy-replay \
     set -eu; \
     corepack=/opt/node/lib/node_modules/corepack/dist/lib/corepack.cjs; \
     defaults=$(awk '/^var config_default = \{$/ { config = 1; next } config && /^  definitions: \{$/ { defs = 1; next } defs && /^  [^ ]/ { exit } defs && /^    [a-z]+: \{$/ { name = $1; sub(/:$/, "", name); next } defs && name != "" && /^      default: "[^"]*",$/ { split($0, part, "\""); print name "@" part[2]; name = "" }' "$corepack"); \
@@ -2599,10 +2584,9 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     scratch="$(mktemp -d)"; \
     export TMPDIR="$scratch" COREPACK_HOME="$scratch/corepack" XDG_CONFIG_HOME="$scratch/config" \
       CLOUDSDK_CONFIG="$scratch/gcloud" AZURE_CONFIG_DIR="$scratch/azure"; \
-    sh /tmp/retry-fetch.sh pnpm --version; \
-    sh /tmp/retry-fetch.sh yarn --version; \
-    yarnpkg --version; \
-    pnpx --help > "$scratch/pnpx-help"; sed -n 1p "$scratch/pnpx-help"; \
+    /tmp/proxy-replay --record /tmp/npm-corepack/record.json --bodies /tmp/npm-corepack/bodies \
+      --env COREPACK_NPM_REGISTRY -- sh -ec \
+      'pnpm --version; yarn --version; yarnpkg --version; pnpx --help > "$TMPDIR/pnpx-help"; sed -n 1p "$TMPDIR/pnpx-help"'; \
     rm -rf "$scratch"
 RUN --network=none set -eu; \
     scratch="$(mktemp -d)"; \

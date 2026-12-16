@@ -1,0 +1,12 @@
+{
+  "responses": [
+    {
+      "content_type": "application/x-gzip",
+      "file": "",
+      "path": "/repos/sjawhar/pi-codegraph/tarball/2289548",
+      "sha256": "251f1dff728948e8d25d4b445bdf9d942e251786c0910d36eaf65708d15074e5",
+      "status": 200
+    }
+  ],
+  "upstream": "https://api.github.com"
+}

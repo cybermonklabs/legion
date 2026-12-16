@@ -1,0 +1,19 @@
+{
+  "responses": [
+    {
+      "content_type": "application/octet-stream",
+      "file": "",
+      "path": "/@colbymchenry/codegraph-linux-x64/-/codegraph-linux-x64-1.6.4.tgz",
+      "sha256": "f205e32cd2929cd4e50934eec29818015e478c80aac4a461c78bfa4ae5fb0899",
+      "status": 200
+    },
+    {
+      "content_type": "application/octet-stream",
+      "file": "",
+      "path": "/@colbymchenry/codegraph/-/codegraph-1.6.4.tgz",
+      "sha256": "194d6b88170d5f36c25ba87c6d4177b17d7d951a9ffb4b5841ebc8d5d6eeda83",
+      "status": 200
+    }
+  ],
+  "upstream": "https://registry.npmjs.org"
+}

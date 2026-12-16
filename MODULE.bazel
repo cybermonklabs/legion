@@ -318,6 +318,49 @@ dockerfile_fetch(
 
 
 # -- package installs (Part A Task 7: recorded_proxy of each bun, npm, corepack and Playwright install)
+# Each lock is a record that packages/daemon/docker/relock.sh's bun, npm, corepack or playwright
+# verb writes; the rule fetches each version-fixed body from the record's upstream by its sha256.
+recorded_proxy(
+    name = "worker_bun_workspace",
+    lock = "//packages/daemon:docker/bun/workspace.lock.json",
+)
+
+recorded_proxy(
+    name = "worker_bun_workspace_github",
+    lock = "//packages/daemon:docker/bun/workspace-github.lock.json",
+)
+
+recorded_proxy(
+    name = "worker_bun_omp_plugins",
+    lock = "//packages/daemon:docker/bun/omp-plugins.lock.json",
+)
+
+recorded_proxy(
+    name = "worker_bun_omp_plugins_github",
+    lock = "//packages/daemon:docker/bun/omp-plugins-github.lock.json",
+)
+
+recorded_proxy(
+    name = "worker_bun_codegraph",
+    lock = "//packages/daemon:docker/bun/codegraph.lock.json",
+)
+
+recorded_proxy(
+    name = "worker_npm_language_servers",
+    lock = "//packages/daemon:docker/language-servers/proxy.lock.json",
+)
+
+recorded_proxy(
+    name = "worker_npm_corepack",
+    lock = "//packages/daemon:docker/corepack/proxy.lock.json",
+)
+
+# Playwright's second CDN mirror, which serves the same builds at the same paths.
+recorded_proxy(
+    name = "worker_fetch_playwright",
+    lock = "//packages/daemon:docker/playwright/proxy.lock.json",
+    mirrors = ["https://playwright.download.prss.microsoft.com/dbazure/download/playwright"],
+)
 
 
 # -- azure-cli wheels (Part A Task 8: url_lock_files of the wheels lock)
