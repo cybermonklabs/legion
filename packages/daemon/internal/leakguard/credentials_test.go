@@ -886,6 +886,48 @@ func TestTheCredentialRulesRefuseACurlPairThatOnlyStartsWithPlaceholders(t *test
 	}
 }
 
+// A curl -u user that is a token, 20 or more hexadecimal digits or a GitHub token, is refused
+// with a placeholder, variable or bracketed password: gitleaks' allowlists for those passwords read
+// any user, so they pass the token. A user that is a word, or shorter than 20 hexadecimal digits,
+// passes with the same passwords.
+func TestTheCredentialRulesRefuseATokenAsTheCurlUser(t *testing.T) {
+	sum := sha256.Sum256([]byte("a token as the curl user"))
+	for _, user := range []string{hex.EncodeToString(sum[:20]), "ghp_" + hex.EncodeToString(sum[:18])} {
+		for _, form := range []string{user + ":x", user + ":changeme", user + ":$PASS", `"` + user + `:[password]"`} {
+			// The flag and its word are split, so no line of this file gives curl a credential
+			// (textcheck's TestNoTextGivesACredentialAsACommandArgument).
+			if err := CheckCredentials(bound(t), "the rebuilt case", "curl -u"+" "+form+" https://api.example/v1\n"); err == nil {
+				t.Errorf("CheckCredentials cleared curl -u %s…, want a token as the user refused", form[:12])
+			}
+		}
+	}
+	for _, form := range []string{"deploy:x", "deadbeef:changeme", "ci-bot:$PASS", `"deploy:[password]"`} {
+		if err := CheckCredentials(bound(t), "the rebuilt case", "curl -u"+" "+form+" https://api.example/v1\n"); err != nil {
+			t.Errorf("CheckCredentials of curl -u %s = %v, want it cleared", form, err)
+		}
+	}
+}
+
+// In single quotes a shell writes $ as it is, so there a password is a variable placeholder only in
+// the forms gitleaks' global allowlist reads as one: $NAME in one case, ${NAME}, $1 or ${1}. A
+// single-quoted password such as `$Secret…` is a literal and is refused. Unquoted or in double
+// quotes the shell expands any $NAME, so it passes.
+func TestTheCredentialRulesReadASingleQuotedDollarAsALiteral(t *testing.T) {
+	sum := sha256.Sum256([]byte("a single-quoted dollar password"))
+	literal := "'admin:$Secret" + hex.EncodeToString(sum[:8]) + "'"
+	if err := CheckCredentials(bound(t), "the rebuilt case", "curl -u"+" "+literal+" https://api.example/v1\n"); err == nil {
+		t.Error("CheckCredentials cleared a single-quoted curl -u password of $ and mixed-case letters and digits, want it refused")
+	}
+	for _, form := range []string{
+		"'deploy:$PASSWORD'", "'deploy:$password'", "'deploy:${DEPLOY_PASSWORD}'", "'deploy:$1'",
+		"deploy:$DeployPassword1", `"deploy:${Deploy_Password1}"`,
+	} {
+		if err := CheckCredentials(bound(t), "the rebuilt case", "curl -u"+" "+form+" https://api.example/v1\n"); err != nil {
+			t.Errorf("CheckCredentials of curl -u %s = %v, want it cleared", form, err)
+		}
+	}
+}
+
 // An allowlist regex the credential rules anchor is anchored wherever the release holds it: a
 // release that repeats gitleaks' true, false or null regex in a second global allowlist keeps no
 // copy of it.
@@ -946,6 +988,47 @@ func TestTheCredentialRulesFailWhereTheReleaseHoldsNoAllowlistTheyAnchor(t *test
 	}
 	if err := anchorCurlAuthUserPasswords(release.Rules); err != nil {
 		t.Errorf("anchoring the linked release's curl-auth-user = %v, want it anchored", err)
+	}
+}
+
+// The credential rules pin every regex of gitleaks' global allowlists and of curl-auth-user's
+// allowlists: a release that adds one, such as an unanchored `[^:]+:hunter` that no canary covers,
+// drops one or holds one twice is an error. The control is the release this module links.
+func TestTheCredentialRulesPinTheReleaseAllowlistRegexes(t *testing.T) {
+	if err := pinReleaseAllowlists(defaultRulesAlone(t).detector.Config); err != nil {
+		t.Fatalf("pinning the linked release's allowlists = %v, want them as pinned", err)
+	}
+	extra := func(source string) *config.Allowlist {
+		return &config.Allowlist{Regexes: []*regexp.Regexp{regexp.MustCompile(source)}}
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(cfg *config.Config)
+	}{
+		{"a curl-auth-user regex added", func(cfg *config.Config) {
+			rule := cfg.Rules["curl-auth-user"]
+			rule.Allowlists = append(slices.Clone(rule.Allowlists), extra(`[^:]+:hunter`))
+			cfg.Rules["curl-auth-user"] = rule
+		}},
+		{"a global regex added", func(cfg *config.Config) {
+			cfg.Allowlists = append(slices.Clone(cfg.Allowlists), extra(`^hunter`))
+		}},
+		{"a global regex held twice", func(cfg *config.Config) {
+			cfg.Allowlists = append(slices.Clone(cfg.Allowlists), extra(releaseGlobalRegexes[1]))
+		}},
+		{"a curl-auth-user regex dropped", func(cfg *config.Config) {
+			rule := cfg.Rules["curl-auth-user"]
+			rule.Allowlists = nil
+			cfg.Rules["curl-auth-user"] = rule
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := defaultRulesAlone(t).detector.Config
+			tc.change(&cfg)
+			if err := pinReleaseAllowlists(cfg); err == nil {
+				t.Errorf("pinning a release with %s answered no error", tc.name)
+			}
+		})
 	}
 }
 

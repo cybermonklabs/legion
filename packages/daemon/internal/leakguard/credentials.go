@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"slices"
 	"strings"
@@ -25,22 +26,27 @@ import (
 // gitleaks writes it: the global allowlist's regex `(?i)^true|false|null$` anchors only its first
 // and last words, so it lets through any secret that starts with true, holds false or ends with
 // null (anchorGlobalBooleanValue), and curl-auth-user's six, for a placeholder, a variable or a
-// pair of placeholders as the password, have no anchor at their end
-// (anchorCurlAuthUserPasswords). The global allowlist's stopwords, the lower-case alphabet and a
-// placeholder UUID, and its regexes for placeholders such as $VAR stay. Beside them the set allows
-// three shapes no secret has that a rule matches (credentialAllowlists): a Dispatch document token,
-// a personal token's id in a Dispatch act, and an SSH key's fingerprint. generic-api-key does not
-// match a short or low-entropy password (its length and entropy bounds) or one that holds one of
-// its stopwords, some 1,450 common words such as admin, so the set passes `PGPASSWORD=Admin…`.
+// pair of placeholders as the password, have no anchor at their end, read any user, a token among
+// them, and read a single-quoted $ as a variable (anchorCurlAuthUserPasswords). The global
+// allowlist's stopwords, the lower-case alphabet and a placeholder UUID, and its regexes for
+// placeholders such as $VAR stay. Beside them the set allows three shapes no secret has that a rule
+// matches (credentialAllowlists): a Dispatch document token, a personal token's id in a Dispatch
+// act, and an SSH key's fingerprint. generic-api-key does not match a short or low-entropy password
+// (its length and entropy bounds) or one that holds one of its stopwords, some 1,450 common words
+// such as admin, so the set passes `PGPASSWORD=Admin…`.
 //
 // It is compiled as a deployment's rule file is (LoadRules): through a viper of this package's own,
 // never the process's, and with the engine's inline `gitleaks:allow` escape turned off, so a text
-// cannot exempt one of its own lines. A set that passes one of credentialCanaries is an error, so
-// a release that holds one of those regexes where the anchoring does not reach is read before it
+// cannot exempt one of its own lines. A release whose global or curl-auth-user allowlist regexes
+// are not the ones pinned (pinReleaseAllowlists), or a set that passes one of credentialCanaries,
+// is an error, so a release that adds, drops or changes one of those regexes is read before it
 // ships.
 func CredentialRules() (*RuleSet, error) {
 	rules, err := LoadRules([]byte(config.DefaultConfig + dispatchAgentTokenRule))
 	if err != nil {
+		return nil, err
+	}
+	if err := pinReleaseAllowlists(rules.detector.Config); err != nil {
 		return nil, err
 	}
 	if err := anchorGlobalBooleanValue(&rules.detector.Config); err != nil {
@@ -73,12 +79,20 @@ func credentialCanaries() []credentialCanary {
 		sum := sha256.Sum256([]byte(seed))
 		return base64.RawURLEncoding.EncodeToString(sum[:12])
 	}
+	hexToken := func(seed string) string {
+		sum := sha256.Sum256([]byte(seed))
+		return hex.EncodeToString(sum[:20])
+	}
 	return []credentialCanary{
 		{"a PGPASSWORD that starts with true", "PGPASSWORD=True" + run("a canary that starts with true") + " psql"},
 		{"a password that holds false", "mysqladmin --password=" + run("a canary that holds false") + "false status"},
 		{"an api_key that ends with null", "api_key: " + run("a canary that ends with null") + "null"},
 		{"a curl -u password that starts with x", "curl -u deploy:x" + run("a canary that starts with x") + " https://api.example"},
 		{"a curl -u password that starts like a variable", "curl -u" + " 'admin:$3cr3t" + run("a canary that starts like a variable") + "' https://api.example"},
+		{"a single-quoted curl -u password of $ and mixed case", "curl -u" + " 'admin:$Secret" + hexToken("a canary of a single-quoted literal")[:16] + "' https://api.example"},
+		{"a curl -u token user with a placeholder password", "curl -u " + hexToken("a canary token user with x") + ":x https://api.example"},
+		{"a curl -u token user with a variable password", "curl -u " + hexToken("a canary token user with a variable") + ":$PASS https://api.example"},
+		{"a curl -u token user with a bracketed password", "curl -u" + ` "` + hexToken("a canary token user with brackets") + `:[password]" https://api.example`},
 		{"a curl -u pair that starts with <user>:<pw>", "curl -u" + ` "<user>:<pw>` + run("a canary after angle brackets") + `" https://api.example`},
 		{"a curl -u pair that starts with user:[password]", "curl -u" + ` "deploy:[password]` + run("a canary after square brackets") + `" https://api.example`},
 		{"a curl -u pair that starts with $(command):$(command)", "curl -u" + ` "$(cat /run/user):$(cat /run/pass)` + run("a canary after command substitutions") + `" https://api.example`},
@@ -126,6 +140,63 @@ const globalBooleanValue = `(?i)^true|false|null$`
 // wholeBooleanValue allows true, false or null only as the whole secret.
 var wholeBooleanValue = regexp.MustCompile(`(?i)^(?:true|false|null)$`)
 
+// releaseGlobalRegexes are the regexes of the global allowlist of the release packages/daemon/go.mod
+// pins, as it writes them: globalBooleanValue, which CredentialRules anchors, and the others it
+// keeps, each anchored at both ends already.
+var releaseGlobalRegexes = []string{
+	globalBooleanValue,
+	`^(?i:a+|b+|c+|d+|e+|f+|g+|h+|i+|j+|k+|l+|m+|n+|o+|p+|q+|r+|s+|t+|u+|v+|w+|x+|y+|z+|\*+|\.+)$`,
+	`^\$(?:\d+|{\d+})$`,
+	`^\$(?:[A-Z_]+|[a-z_]+)$`,
+	`^\${(?:[A-Z_]+|[a-z_]+)}$`,
+	`^\{\{[ \t]*[\w ().|]+[ \t]*}}$`,
+	`^\$\{\{[ \t]*(?:(?:env|github|secrets|vars)(?:\.[A-Za-z]\w+)+[\w "'&./=|]*)[ \t]*}}$`,
+	`^%(?:[A-Z_]+|[a-z_]+)%$`,
+	`^%[+\-# 0]?[bcdeEfFgGoOpqstTUvxX]$`,
+	`^\{\d{0,2}}$`,
+	`^@(?:[A-Z_]+|[a-z_]+)@$`,
+	`^/Users/(?i)[a-z0-9]+/[\w .-/]+$`,
+	`^/(?:bin|etc|home|opt|tmp|usr|var)/[\w ./-]+$`,
+}
+
+// releaseCurlAuthUserRegexes are the regexes of the allowlists of the release's curl-auth-user, as
+// it writes them, every one of which CredentialRules anchors.
+func releaseCurlAuthUserRegexes() []string {
+	regexes := []string{curlPlaceholderPassword, curlVariablePassword}
+	for _, pair := range curlPlaceholderPairs {
+		regexes = append(regexes, pair.old)
+	}
+	return regexes
+}
+
+// pinReleaseAllowlists is an error where the regexes of cfg's global allowlists, or of its
+// curl-auth-user's allowlists, are not exactly releaseGlobalRegexes or releaseCurlAuthUserRegexes:
+// a release that adds, drops or changes one is read before it ships, since a regex it adds
+// unanchored would allow what the anchors above refuse.
+func pinReleaseAllowlists(cfg config.Config) error {
+	if err := pinRegexes("gitleaks' global allowlists", cfg.Allowlists, releaseGlobalRegexes); err != nil {
+		return err
+	}
+	return pinRegexes("the allowlists of gitleaks' rule curl-auth-user", cfg.Rules["curl-auth-user"].Allowlists, releaseCurlAuthUserRegexes())
+}
+
+// pinRegexes is an error naming the regexes allowlists hold beside want and those of want they do
+// not hold, where they hold other than each of want once.
+func pinRegexes(what string, allowlists []*config.Allowlist, want []string) error {
+	var held []string
+	for _, allowlist := range allowlists {
+		for _, re := range allowlist.Regexes {
+			held = append(held, re.String())
+		}
+	}
+	if slices.Equal(slices.Sorted(slices.Values(held)), slices.Sorted(slices.Values(want))) {
+		return nil
+	}
+	added := slices.DeleteFunc(slices.Clone(held), func(re string) bool { return slices.Contains(want, re) })
+	dropped := slices.DeleteFunc(slices.Clone(want), func(re string) bool { return slices.Contains(held, re) })
+	return fmt.Errorf("%s hold %d regexes where this package pins %d: added %q, dropped %q", what, len(held), len(want), added, dropped)
+}
+
 // anchorGlobalBooleanValue puts wholeBooleanValue in place of globalBooleanValue in cfg's global
 // allowlists. It is an error that the release holds no such allowlist, so a release that changes
 // it is read before it ships.
@@ -146,10 +217,16 @@ func anchorGlobalBooleanValue(cfg *config.Config) error {
 // with x, test, token, pass, pwd, changeit, changeme or an asterisk.
 const curlPlaceholderPassword = `[^:]+:(?:change(?:it|me)|pass(?:word)?|pwd|test|token|\*+|x+)`
 
-// wholeCurlPlaceholderPassword allows those placeholders only as the whole password. The secret
-// the rule takes is the user, a colon and the password, with the quotes round them where the
-// command quotes the pair; the opening quote is part of the user.
-var wholeCurlPlaceholderPassword = regexp.MustCompile(`^` + curlPlaceholderPassword + `['"]?$`)
+// curlUser is a curl -u user that is no token: it holds a character no hexadecimal token holds, or
+// is shorter than 20 characters, and the quotes of a quoted user or pair may stand round it. A
+// user of 20 or more hexadecimal digits (and dashes, as a UUID writes them) is a credential
+// whatever its password, which gitleaks' allowlists, reading any user, pass.
+const curlUser = `['"]?(?:[^:'"]*[^0-9A-Fa-f:'"-][^:'"]*|[0-9A-Fa-f-]{1,19})['"]?`
+
+// wholeCurlPlaceholderPassword allows those placeholders only as the whole password, after a user
+// that is no token. The secret the rule takes is the user, a colon and the password, with the
+// quotes round them where the command quotes the pair.
+var wholeCurlPlaceholderPassword = regexp.MustCompile(`^` + curlUser + `:(?:change(?:it|me)|pass(?:word)?|pwd|test|token|\*+|x+)['"]?$`)
 
 // curlTokenWithOAuthPassword allows a variable reference as the user and x-oauth-basic as the
 // password: GitHub's documentation gives a token as the user and that fixed password, and the
@@ -161,30 +238,37 @@ var curlTokenWithOAuthPassword = regexp.MustCompile(`^['"]?\$\{?\w+\}?:x-oauth-b
 // start with a digit, so it allows any password that starts with $ and a word character.
 const curlVariablePassword = `['"]?[^:]+['"]?:['"]?\$(?:\d|\w+|\{(?:\d|\w+)})['"]?`
 
-// wholeCurlVariablePassword allows a password that is only a reference: $NAME, ${NAME}, or a
-// positional $1 or ${1}.
-var wholeCurlVariablePassword = regexp.MustCompile(`^['"]?[^:]+['"]?:['"]?\$(?:\d|[A-Za-z_]\w*|\{(?:\d|[A-Za-z_]\w*)\})['"]?$`)
+// wholeCurlVariablePassword allows a password that is only a reference the shell expands, $NAME,
+// ${NAME}, or a positional $1 or ${1}, after a user that is no token, where no single quote ends
+// the password: unquoted or in double quotes.
+var wholeCurlVariablePassword = regexp.MustCompile(`^` + curlUser + `:"?\$(?:\d|[A-Za-z_]\w*|\{(?:\d|[A-Za-z_]\w*)\})"?$`)
+
+// quotedCurlVariablePassword allows, in single quotes too, where the shell writes $ as it is, a
+// password in only the forms gitleaks' global allowlist reads as a placeholder: $NAME in one case,
+// ${NAME}, $1 or ${1}.
+var quotedCurlVariablePassword = regexp.MustCompile(`^` + curlUser + `:['"]?\$(?:\d+|\{\d+\}|[A-Z_]+|[a-z_]+|\{(?:[A-Z_]+|[a-z_]+)\})['"]?$`)
 
 // curlPlaceholderPairs are the other allowlist regexes gitleaks' rule curl-auth-user ships, each for
 // a user and a password that are both placeholders: <user>:<password> or <user:password>,
 // user:[password], $(command):$(command) and {{user}}:{{password}}. None has an anchor at its end,
 // so each allows a password that starts with such a placeholder and goes on with a secret. Each is
-// anchored to the whole secret, the quotes of a quoted pair included.
+// anchored to the whole secret, the quotes of a quoted pair included, and user:[password] to a
+// user that is no token (curlUser).
 var curlPlaceholderPairs = []struct {
 	old   string
 	whole *regexp.Regexp
 }{
 	{`['"]?<[^>]+>['"]?:['"]?<[^>]+>|<[^:]+:[^>]+>['"]?`, regexp.MustCompile(`^(?:['"]?<[^>]+>['"]?:['"]?<[^>]+>['"]?|['"]?<[^:]+:[^>]+>['"]?)$`)},
-	{`[^:]+:\[[^]]+]`, regexp.MustCompile(`^[^:]+:\[[^]]+\]['"]?$`)},
+	{`[^:]+:\[[^]]+]`, regexp.MustCompile(`^` + curlUser + `:\[[^]]+\]['"]?$`)},
 	{`\$\([^)]+\):\$\([^)]+\)`, regexp.MustCompile(`^['"]?\$\([^)]+\):\$\([^)]+\)['"]?$`)},
 	{`['"]?\$?{{[^}]+}}['"]?:['"]?\$?{{[^}]+}}['"]?`, regexp.MustCompile(`^['"]?\$?{{[^}]+}}['"]?:['"]?\$?{{[^}]+}}['"]?$`)},
 }
 
 // anchorCurlAuthUserPasswords puts wholeCurlPlaceholderPassword and curlTokenWithOAuthPassword in
-// place of curlPlaceholderPassword, wholeCurlVariablePassword in place of curlVariablePassword,
-// and each of curlPlaceholderPairs' anchored regexes in place of its own, in the allowlists of
-// rules' curl-auth-user. It is an error that the release holds one of those regexes nowhere, so a
-// release that changes one is read before it ships.
+// place of curlPlaceholderPassword, wholeCurlVariablePassword and quotedCurlVariablePassword in
+// place of curlVariablePassword, and each of curlPlaceholderPairs' anchored regexes in place of its
+// own, in the allowlists of rules' curl-auth-user. It is an error that the release holds one of
+// those regexes nowhere, so a release that changes one is read before it ships.
 func anchorCurlAuthUserPasswords(rules map[string]config.Rule) error {
 	const id = "curl-auth-user"
 	type swap struct {
@@ -193,7 +277,7 @@ func anchorCurlAuthUserPasswords(rules map[string]config.Rule) error {
 	}
 	swaps := []swap{
 		{curlPlaceholderPassword, []*regexp.Regexp{wholeCurlPlaceholderPassword, curlTokenWithOAuthPassword}},
-		{curlVariablePassword, []*regexp.Regexp{wholeCurlVariablePassword}},
+		{curlVariablePassword, []*regexp.Regexp{wholeCurlVariablePassword, quotedCurlVariablePassword}},
 	}
 	for _, pair := range curlPlaceholderPairs {
 		swaps = append(swaps, swap{pair.old, []*regexp.Regexp{pair.whole}})
