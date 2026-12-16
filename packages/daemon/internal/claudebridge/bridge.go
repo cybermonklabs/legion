@@ -510,8 +510,9 @@ type bridge struct {
 	// covered yet, until one does (recordRowsFound).
 	rowFoundWaits []delivery
 	// rowWaits is each person's Send of a client that takes no receipts whose take is durable and
-	// whose row no sync covered yet, held until one does (awaitRow).
-	rowWaits []delivery
+	// whose row no sync covered yet, held until one does: a take of this bridge's (awaitRow) or one
+	// an earlier bridge recorded (awaitRecoveredRow).
+	rowWaits []rowWait
 	// stoppedTakes is each frame Claude Code took while a stop of its turn was pending, whose row's
 	// recovery record the read after the next result makes (observeTakenRows).
 	stoppedTakes []stoppedTake

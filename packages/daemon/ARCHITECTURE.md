@@ -177,6 +177,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   The bridge clears an attempt's hold only once that attempt's take is durable, and Dispatch clears every other hold in the transaction that settles the attempt.
   A plugin that takes no receipts (claude-envoy 7.3.0, 9.x and 10.0.0) accepts a person's Send at Dispatch before it writes the line and posts no written receipt, so Dispatch would show the Send delivered from that acceptance on.
   The bridge therefore holds each such line `awaiting_take` from the moment its queue holds it, behind a running turn or at its handover, until its take is durable and an fsync covers its row; that hold shows the waiting line alone and counts in no session's holds.
+  A restart keeps the hold of such a take an earlier bridge recorded until an fsync covers its row, as the live path does, and keeps it for Dispatch's settlement where the restored transcript holds no row of it.
+  A line that another attempt of its message supersedes is never written, so its hold ends there, and the Send is held, where at all, as the line that writes it.
   The bridge learns whether a plugin takes receipts only from each line's mark, so the hold follows the line, whatever release the host runs.
   Such a plugin writes its next line only once the bridge answers the one before, so a Send behind an unanswered line reads delivered until it reaches the bridge.
   A line that names its message alone, as claude-envoy 7.3.0's does, holds no attempt where the session holds several open attempts of that message, since an earlier one may have been taken: a counted hold of it shows only in the session's count.

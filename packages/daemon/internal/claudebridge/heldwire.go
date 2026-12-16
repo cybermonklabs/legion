@@ -3,7 +3,8 @@ package claudebridge
 import "slices"
 
 // The bridge reports held Sends through heldreport.go. It clears an attempt only after durable
-// positive take evidence; other final answers retire the local count and leave Dispatch to clear
+// positive take evidence, or where another attempt of its message supersedes its line, which is
+// never written (supersede); other final answers retire the local count and leave Dispatch to clear
 // the attempt in its settlement transaction. An undecided answer keeps both holds, and so does a
 // non-take of a frame the bridge hands over once more (answerNotTaken), whose later take clears
 // the hold reported before it. Config.Held nil reports nothing.
@@ -126,9 +127,51 @@ func (b *bridge) awaitRow(d delivery) bool {
 	if s := b.attempts[a]; lost || !found && s != nil && s.earlier {
 		return true
 	}
-	if !slices.ContainsFunc(b.rowWaits, func(w delivery) bool { return w.id == d.id && w.uuid == d.uuid }) {
-		b.rowWaits = append(b.rowWaits, d)
+	if !slices.ContainsFunc(b.rowWaits, func(w rowWait) bool { return w.d.id == d.id && w.d.uuid == d.uuid }) {
+		b.rowWaits = append(b.rowWaits, rowWait{d: d})
 	}
+	if !found {
+		b.readFromNow()
+	}
+	b.rereadOwed()
+	return true
+}
+
+// rowWait is a Send of rowWaits. from is, for a take an earlier bridge recorded, the number of the
+// first read of the transcript that starts after this bridge began to wait for its row, and 0 for a
+// take of this bridge's.
+type rowWait struct {
+	d    delivery
+	from uint64
+}
+
+// awaitRecoveredRow keeps the hold of d, attempt a of a client that takes no receipts, whose take an
+// earlier bridge recorded, until a sync covers the row that take rests on, as awaitRow keeps the
+// hold of a take of this bridge's, and answers whether it does. It reports nothing: the hold that
+// bridge left stands until then. A row no sync can cover any more keeps it for Dispatch's
+// settlement, as does a row the first read since the restart does not find (missedRows), since the
+// Claude Code that took it is gone.
+func (b *bridge) awaitRecoveredRow(a JournalAttempt, d delivery, target heldLine) bool {
+	if !unmarkedSend(d) {
+		return false
+	}
+	synced, found, lost := b.rows.rowSync(b.rowOf(a))
+	if synced {
+		return false
+	}
+	if b.heldSends == nil {
+		b.heldSends = make(map[JournalAttempt]heldLine)
+	}
+	target.reason = HeldAwaitingTake
+	b.heldSends[a] = target
+	if lost || slices.ContainsFunc(b.rowWaits, func(w rowWait) bool { return w.d.id == a.ID && w.d.uuid == a.UUID }) {
+		return true
+	}
+	from := b.reads + 1
+	if found {
+		from = 0
+	}
+	b.rowWaits = append(b.rowWaits, rowWait{d: d, from: from})
 	if !found {
 		b.readFromNow()
 	}
@@ -139,12 +182,22 @@ func (b *bridge) awaitRow(d delivery) bool {
 // endRowWaits ends the hold of each Send of rowWaits whose row a sync has covered, and stops
 // waiting for each whose row no sync can cover any more, which keeps its hold.
 func (b *bridge) endRowWaits() {
-	b.rowWaits = slices.DeleteFunc(b.rowWaits, func(d delivery) bool {
-		synced, _, lost := b.rows.rowSync(b.rowOf(JournalAttempt{ID: d.id, UUID: d.uuid}))
+	b.rowWaits = slices.DeleteFunc(b.rowWaits, func(w rowWait) bool {
+		synced, _, lost := b.rows.rowSync(b.rowOf(JournalAttempt{ID: w.d.id, UUID: w.d.uuid}))
 		if synced {
-			b.dropHold(d)
+			b.dropHold(w.d)
 		}
 		return synced || lost
+	})
+}
+
+// missedRows stops waiting for the row of each take an earlier bridge recorded that read, a read of
+// the transcript that succeeded and started after the wait began, did not find: no later row of it
+// comes, so its hold stays for Dispatch's settlement.
+func (b *bridge) missedRows(read uint64) {
+	b.rowWaits = slices.DeleteFunc(b.rowWaits, func(w rowWait) bool {
+		synced, found, lost := b.rows.rowSync(b.rowOf(JournalAttempt{ID: w.d.id, UUID: w.d.uuid}))
+		return w.from != 0 && read >= w.from && !synced && !found && !lost
 	})
 }
 
@@ -260,7 +313,9 @@ func (b *bridge) closeHeld() {
 // Only a durable positive take clears a person's attempt: an earlier attempt's take clears any hold
 // an earlier bridge reported of it, awaiting_take while its settled line waited for its row's sync
 // among them, also for a line marked row_seen whose owed mark the journal holds with no handover
-// (oweSeen). This bridge reports again the holds still due (awaitSettled).
+// (oweSeen), except that the take of a client that takes no receipts clears it only once a sync
+// covers its row (awaitRecoveredRow). This bridge reports again the holds still due
+// (awaitSettled).
 func (b *bridge) reportRecovered() {
 	if b.cfg.Held == nil {
 		return
@@ -274,11 +329,14 @@ func (b *bridge) reportRecovered() {
 		if s.handover == nil || !s.earlier {
 			continue
 		}
-		target, ok := heldTarget(recoveredDelivery(a, s.handover))
+		d := recoveredDelivery(a, s.handover)
+		target, ok := heldTarget(d)
 		if !ok {
 			continue
 		}
 		switch {
+		case s.taken && b.awaitRecoveredRow(a, d, target):
+			continue
 		case s.taken:
 			target.reason = HeldNone
 		case s.outcome == recoveredTaken || s.outcome == recoveredReplayed:

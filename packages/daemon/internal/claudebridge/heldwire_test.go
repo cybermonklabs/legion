@@ -1167,3 +1167,96 @@ func TestAnUnmarkedSendsTakeKeepsItsHoldUntilASyncCoversItsRow(t *testing.T) {
 		t.Fatalf("a Send awaiting its take was counted in the session's holds:\n%s", heldCallsString(calls))
 	}
 }
+
+// A restart keeps the hold of a person's Send whose client takes no receipts, whose take an earlier
+// bridge recorded before a sync covered the Send's row, until a sync covers that row, as the live
+// path does: that client posts no written receipt, so a clear at the restart would show the Send
+// delivered while its row may still be lost. The restart reports no clear while the row's sync is
+// held, and clears the hold once the sync goes on.
+func TestARestartKeepsAnUnmarkedTakesHoldUntilASyncCoversItsRow(t *testing.T) {
+	const message = "dispatch-send"
+	uuid := heldTag(message)
+	frame, err := userLine(sendScript, nil, uuid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := []JournalRecord{
+		{Kind: JournalHandover, ID: message, UUID: uuid, DispatchMessageID: message, Line: frame},
+		{Kind: JournalTake, ID: message, UUID: uuid, Evidence: JournalEvidenceEcho},
+	}
+	held, files, loss := &fakeHeld{}, &journalFiles{}, &powerLoss{hold: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(loss.hold) })
+	t.Cleanup(release)
+	r := startRigWith(t, readAhead, nil, func(cfg *Config) {
+		cfg.journalFile, cfg.Held, cfg.syncTranscript = files.open, held, loss.sync
+		writeRestored(t, filepath.Join(envValue(cfg.Env, "CLAUDE_CONFIG_DIR"), "projects", "project", sessionID+".jsonl"), nativeRow(uuid))
+		seedJournal(t, *cfg, seed)
+	}, "-p", "--resume", sessionID)
+	_, cleared := heldTargets(message, HeldAttempt{})
+	if calls := r.reported(held, heldCall{method: "Session", count: 0, reason: HeldNone}); slices.Contains(calls, cleared) {
+		t.Fatalf("the restart cleared the Send's hold before a sync covered its row:\n%s", heldCallsString(calls))
+	}
+	r.logged("bytes of the native transcript in")
+	if testwait.Holds(300*time.Millisecond, testwait.Poll, func() bool { return slices.Contains(held.taken(), cleared) }) {
+		t.Fatalf("the Send's hold was cleared while its row's sync was held:\n%s", heldCallsString(held.taken()))
+	}
+	release()
+	r.reported(held, cleared)
+}
+
+// A held line of a person's Send whose client takes no receipts, waiting in the bridge's queue,
+// that another attempt of its message supersedes is never written, so its hold ends there. Here a
+// read of the transcript, which the take of the turn ahead of it starts, finds the row of another
+// attempt of the message. The Send's next line, an exact line of a client that takes no receipts,
+// is then held in its place, and keeps its hold until its own take.
+func TestASupersededUnmarkedLineEndsItsHoldAndTheSendsNextLineKeepsItsOwn(t *testing.T) {
+	const message = "dispatch-send"
+	held := &fakeHeld{}
+	r := heldRig(t, held, &journalFiles{}, nil, nil, nil)
+	first := r.dialInbox()
+	first.writeLine(releasedSendLine("dispatch-first", "script queued,started,init,gate:run,echo,gate:end,assistant,completed,result:self:1"))
+	r.waitFor("the first Send to reach Claude Code", func() bool { return r.writes(heldTag("dispatch-first")) == 1 })
+	older := r.dialInbox()
+	older.writeLine(releasedSendLine(message, sendScript))
+	r.queued(message)
+	olderHeld, olderCleared := heldTargets(message, HeldAttempt{})
+	r.reported(held, olderHeld)
+	other, _ := guardedSend(t, "other", message, 3, "")
+	if err := os.MkdirAll(filepath.Dir(r.transcriptPath()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(r.transcriptPath(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(nativeRow(other["uuid"].(string))); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r.release("run")
+	older.refusedAs(message, codeSuperseded)
+	r.reported(held, olderCleared)
+	exact, attempt := guardedSend(t, "exact", message, 2, sendScript)
+	delete(exact, "take_receipts")
+	next := r.dialInbox()
+	next.writeLine(exact)
+	r.queued("exact")
+	exactHeld, exactCleared := heldTargets(message, attempt)
+	r.reported(held, exactHeld)
+	if calls := held.taken(); slices.Contains(calls, exactCleared) {
+		t.Fatalf("the next line's hold ended before its take:\n%s", heldCallsString(calls))
+	}
+	r.release("end")
+	if got := next.answer(); got != (InboxAnswer{ID: "exact", OK: true}) {
+		t.Fatalf("the next line got %+v, want taken", got)
+	}
+	calls := r.reported(held, exactCleared)
+	if r.journalHolds(JournalTake, exact["uuid"].(string)) == nil {
+		t.Fatalf("the next line's hold ended with no durable take:\n%s", heldCallsString(calls))
+	}
+	if n := r.writes(heldTag(message)); n != 0 {
+		t.Fatalf("the superseded older line reached Claude Code %d times", n)
+	}
+}

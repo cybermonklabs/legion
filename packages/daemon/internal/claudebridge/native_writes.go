@@ -174,6 +174,7 @@ func (b *bridge) reconciled(snapshot nativeSnapshot) {
 			b.indexRestored()
 		}
 		b.rows.found(snapshot.found)
+		b.missedRows(snapshot.read)
 		b.readFailure = nil
 		b.decideLate()
 		maps.DeleteFunc(b.unread, func(_ string, from uint64) bool { return from <= snapshot.read })
@@ -1364,10 +1365,13 @@ func (b *bridge) supersedeQueued() {
 }
 
 // supersede answers d, a line another attempt of its message supersedes for why, which the bridge
-// never writes, and so each line that waits on it (settleWaiting).
+// never writes, and so each line that waits on it (settleWaiting). A hold it reported of d ends
+// (dropHold): the line waits for nothing any more, and the Send is held, where at all, as the
+// attempt that writes it.
 func (b *bridge) supersede(d delivery, why string) {
 	b.log.Printf("Envoy delivery %s is superseded: %s", d.id, why)
 	reason := why + "; this line was not written"
+	b.dropHold(d)
 	b.refusedLine(d, false)
 	d.refuse(codeSuperseded, reason)
 	b.settleWaiting(d.uuid, func(w delivery) {

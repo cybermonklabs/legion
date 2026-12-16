@@ -359,7 +359,7 @@ func (b *bridge) syncedTakeWaits() bool {
 		return !synced && !lost
 	}
 	return slices.ContainsFunc(b.syncWaits, func(w *syncWait) bool { return waits(w.attempt()) }) ||
-		slices.ContainsFunc(b.rowWaits, func(d delivery) bool { return waits(JournalAttempt{ID: d.id, UUID: d.uuid}) }) ||
+		slices.ContainsFunc(b.rowWaits, func(w rowWait) bool { return waits(JournalAttempt{ID: w.d.id, UUID: w.d.uuid}) }) ||
 		b.journal != nil && slices.ContainsFunc(b.journal.Receipts(), func(r JournalReceipt) bool {
 			return r.Of == JournalAckSettled && waits(r.Attempt)
 		})
