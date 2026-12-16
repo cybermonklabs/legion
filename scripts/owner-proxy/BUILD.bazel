@@ -1,0 +1,59 @@
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+
+# Job test-arm64: the owner proxy's graph_items scripts' tests (`bun test scripts/owner-proxy`
+# from the root). They import node: builtins and bun alone, and run stand-ins for ctx, Dispatch,
+# GitHub and the judge, so the job installs nothing and this target runs with no install: a change
+# to bun.lock or a manifest does not reach it.
+bun_test(
+    name = "bun_test",
+    srcs = glob(["**/*.test.ts"]),
+    bun_args = ["scripts/owner-proxy"],
+    data = glob(
+        ["**"],
+        exclude = ["**/*.test.ts"],
+    ),
+    directory = "",
+    install = False,
+    script = None,
+)
+
+# Job test-arm64: the graph_items scripts' lint (`bunx biome check --error-on-warnings
+# --diagnostic-level=warn --max-diagnostics=none scripts/owner-proxy` from the root).
+bun_script_test(
+    name = "lint",
+    command = [
+        "bun",
+        "x",
+        "biome",
+        "check",
+        "--error-on-warnings",
+        "--diagnostic-level=warn",
+        "--max-diagnostics=none",
+        "scripts/owner-proxy",
+    ],
+    data = glob(["**"]) + ["//:biome_config"],
+    directory = "",
+)
+
+# Job test-arm64: the graph_items scripts' typecheck (`bunx tsc --noEmit -p scripts/owner-proxy`
+# from the root).
+bun_script_test(
+    name = "typecheck",
+    command = [
+        "bun",
+        "x",
+        "tsc",
+        "--noEmit",
+        "-p",
+        "scripts/owner-proxy",
+    ],
+    data = glob(["**"]),
+    directory = "",
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
