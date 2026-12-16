@@ -479,7 +479,7 @@ function* swapInBlocks(element: HTMLElement, built: HTMLElement): Generator<Slic
       if (next !== undefined) {
         const before = prior?.parentNode === parent ? prior : null;
         const size = nodeCount(next, ATTACH_BATCH + 1);
-        if (size > ATTACH_BATCH && opensForAttach(next)) {
+        if (size > ATTACH_BATCH && next instanceof Element && opensForAttach(next)) {
           const children = [...next.childNodes];
           next.replaceChildren();
           parent.insertBefore(next, before);

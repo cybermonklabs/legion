@@ -315,7 +315,7 @@ function ColouredCode({ source }: { source: string }): ReactNode {
   }, [source]);
   return (
     <div {...{ [INBOX_OPEN_BODY_ATTRIBUTE]: "" }}>
-      <pre elementtiming={identifier} key={`${identifier}\0${source}`} ref={block}>
+      <pre {...{ elementtiming: identifier }} key={`${identifier}\0${source}`} ref={block}>
         {source}
       </pre>
     </div>
@@ -443,7 +443,7 @@ async function timingWritesOn(body: (page: TimedPage) => void): Promise<string[]
   });
   const release = timings.holdFirstScreenWithoutContent("inbox");
   const spy = spyOnTimingWrites();
-  let view: ReturnType<typeof render> | undefined;
+  let view: { rerender: (ui: ReactNode) => void } | undefined;
   let clock = 0;
   const painted = new WeakSet<Element>();
   const to = (at: number) => {
