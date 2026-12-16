@@ -9,7 +9,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -239,7 +238,7 @@ func canonicalUUID(value string) bool {
 // project now (viewerReads), its viewer read as viewerOf reads it: today's, whatever cut the request
 // reads at.
 func (s *server) callerReads(ctx context.Context, caller model.Actor, project string) (bool, error) {
-	viewer, err := access.Resolve(asof.WithoutCut(ctx), s.deps.Store.Pool, caller)
+	viewer, err := s.viewerOf(ctx, caller)
 	if err != nil {
 		return false, err
 	}

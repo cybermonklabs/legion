@@ -60,7 +60,7 @@ func (s *server) actingViewer(w http.ResponseWriter, r *http.Request) (model.Act
 		s.writeAuthenticationError(w, r, err)
 		return model.Actor{}, model.Viewer{}, false
 	}
-	viewer, err := s.viewerOf(r, actor)
+	viewer, err := s.viewerOf(r.Context(), actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Actor{}, model.Viewer{}, false
@@ -105,10 +105,11 @@ func (s *server) readsProjectOf(w http.ResponseWriter, r *http.Request, resolve 
 // issue or project the path names exists or not, and never a handler's refusal of its input that a
 // missing target would get and an existing one would not. A path that resolves to no project - a
 // file of an agent's conversation, which no project owns, or a document, an issue or a project that
-// no row holds - is the handler's to answer, as it always was. resolve reads the rows as they stand
-// now (asof.WithoutCut), since nothing moves a document between projects and the viewer is today's
-// (viewerOf). A failed read of the project is a 500. The request it answers, and the one it hands
-// hidden, carries the caller it resolved (withResolvedCaller) and that caller's projects
+// no row holds - is the handler's to answer, as it always was, and reads no projects here. resolve
+// reads the rows as they stand now (asof.WithoutCut), since nothing moves a document between
+// projects, and the viewer is today's (viewerOf). A failed read of the project is a 500. The
+// request it answers carries the caller it resolved (withResolvedCaller); once the path resolves to
+// a project, that request and the one it hands hidden carry that caller's projects too
 // (withRequestViewer), so the handler resolves neither again.
 // withinSeenDocument asks it for every route whose path names a document.
 func (s *server) readsDocumentProjectOf(w http.ResponseWriter, r *http.Request, resolve projectResolver, hidden http.HandlerFunc) (*http.Request, bool) {
@@ -153,14 +154,15 @@ func (s *server) callerViewer(r *http.Request) (model.Viewer, error) {
 	if err != nil {
 		return model.Viewer{}, err
 	}
-	return s.viewerOf(r, caller)
+	return s.viewerOf(r.Context(), caller)
 }
 
-// viewerOf resolves the caller's present access. WithoutCut keeps the pool from binding the
-// resolution query to a past cut; VisibleProjectsSQL also names public.projects explicitly so
-// other callers of Resolve read present projects even under a cut.
-func (s *server) viewerOf(r *http.Request, caller model.Actor) (model.Viewer, error) {
-	return access.Resolve(asof.WithoutCut(r.Context()), s.deps.Store.Pool, caller)
+// viewerOf resolves the caller's present access, and a request's one read of it (requestViewer)
+// is this read. WithoutCut keeps the pool from binding the resolution query to a past cut;
+// VisibleProjectsSQL also names public.projects explicitly so other callers of Resolve read
+// present projects even under a cut.
+func (s *server) viewerOf(ctx context.Context, caller model.Actor) (model.Viewer, error) {
+	return access.Resolve(asof.WithoutCut(ctx), s.deps.Store.Pool, caller)
 }
 
 // requestViewerKey is the request-context key of the projects the request's caller reads
@@ -234,7 +236,7 @@ func (s *server) requestViewer(ctx context.Context) (model.Viewer, error) {
 		return model.Viewer{}, errNoRequestViewer
 	}
 	lazy.once.Do(func() {
-		lazy.viewer, lazy.err = access.Resolve(asof.WithoutCut(ctx), s.deps.Store.Pool, lazy.caller)
+		lazy.viewer, lazy.err = s.viewerOf(ctx, lazy.caller)
 	})
 	return lazy.viewer, lazy.err
 }
