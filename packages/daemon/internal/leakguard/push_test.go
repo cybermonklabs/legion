@@ -1134,13 +1134,26 @@ func TestAPushPastAShallowBoundaryIsRefusedNamingTheFetch(t *testing.T) {
 		t.Errorf("the plain branch's push from a shallow clone: %v", err)
 	}
 
-	// Redirect only the stand-in's advertisement to the local destination.
+	// Redirect only the stand-in's advertisement to the local destination. The push to a URL with
+	// a token in it reads the fork parent's token with `gh auth git-credential get` (Guard.ghToken):
+	// a stand-in gh answers it as a gh with no login does, so the case runs no gh of the machine's
+	// and reaches no GitHub, and the parent's read fails, which refuses nothing.
 	git := shQuote(fixturegit.CompiledGit(t))
-	tokenGuard := gitFirst(t, `case " $* " in
-*" ls-remote "*) exec `+git+` ls-remote --heads --tags -- `+shQuote(remote)+` ;;
+	standIns := t.TempDir()
+	for name, script := range map[string]string{
+		"git": `case " $* " in
+*" ls-remote "*) exec ` + git + ` ls-remote --heads --tags -- ` + shQuote(remote) + ` ;;
 esac
-exec `+git+` "$@"
-`)
+exec ` + git + ` "$@"
+`,
+		"gh": "test \"$*\" = 'auth git-credential get' || exit 2\nexit 1\n",
+	} {
+		if err := testexec.WriteFile(filepath.Join(standIns, name), []byte("#!/bin/sh\n"+script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tokenGuard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public,
+		"PATH="+standIns+string(os.PathListSeparator)+os.Getenv("PATH"))
 	userinfo := "x-access-token:invented-token"
 	withToken := "https://" + userinfo + "@github.com/" + theRepo + ".git"
 	for _, tc := range []struct {
