@@ -372,12 +372,17 @@ func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	comment, replies, err := s.readCommentThreadRows(r.Context(), s.deps.Store.Pool, who, r.PathValue("id"))
+	comment, err := s.loadComment(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	if !s.readsOwningDocument(w, r, comment.ArtifactID) {
+		return
+	}
+	comment, replies, err := s.readCommentThreadAround(r.Context(), s.deps.Store.Pool, who, comment)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	read, err := s.shapeCommentThread(r.Context(), comment, replies, wantsDisplayTrees(r))
@@ -508,6 +513,12 @@ func (s *server) readCommentThreadRows(ctx context.Context, q queryer, who model
 	if err != nil {
 		return model.Comment{}, nil, err
 	}
+	return s.readCommentThreadAround(ctx, q, who, comment)
+}
+
+// readCommentThreadAround is readCommentThreadRows from the comment row it loads first, so a
+// handler can hold that row to its document before anything else of the thread is read.
+func (s *server) readCommentThreadAround(ctx context.Context, q queryer, who model.Actor, comment model.Comment) (model.Comment, []model.Comment, error) {
 	comments, err := s.hydrateCommentSideTables(ctx, q, who, []model.Comment{comment})
 	if err != nil {
 		return model.Comment{}, nil, err

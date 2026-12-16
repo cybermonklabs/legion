@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -63,6 +64,11 @@ func TestAFocusedThreadReadAnswersAReaderAsItsOwnerListDoes(t *testing.T) {
 		returning id::text
 	`, issue, brokerTestPerson).Scan(&conversation); err != nil {
 		t.Fatalf("send the session a message on the issue: %v", err)
+	}
+	// A cut after every thread above was written, by the database's own clock, which stamps them.
+	var cut time.Time
+	if err := rig.database.Pool.QueryRow(context.Background(), `select clock_timestamp()`).Scan(&cut); err != nil {
+		t.Fatalf("read the database's clock: %v", err)
 	}
 
 	type focusedRead struct {
@@ -179,4 +185,24 @@ func TestAFocusedThreadReadAnswersAReaderAsItsOwnerListDoes(t *testing.T) {
 	check("public", unlistedPerson)
 	rig.makePrivate(t)
 	check("private", brokerTestPerson, listedPerson, unlistedPerson)
+	// At that cut the focused read takes the thread's document from its row as the cut holds it,
+	// and its caller as today's (viewerOf): a reader who cannot see the project now gets the answer
+	// of an id no row holds at the same cut, and one who can gets the thread.
+	atCut := "?as_of=" + cut.UTC().Format(time.RFC3339Nano)
+	for _, who := range []reader{browser(unlistedPerson), browser(listedPerson)} {
+		for _, pair := range documentThreads {
+			focused := who.send(pair.focused + atCut)
+			t.Logf("private, %s at the cut as %s: focused %d", pair.name, who.name, focused.Code)
+			if who.readsPrivate {
+				if focused.Code != http.StatusOK || !strings.Contains(focused.Body.String(), pair.holds) {
+					t.Errorf("private, %s at the cut as %s: answers %d (%s), want 200 with %s",
+						pair.name, who.name, focused.Code, focused.Body.String(), pair.holds)
+				}
+				continue
+			}
+			for _, difference := range answerDifferences(focused, who.send(pair.missing+atCut), pair.as) {
+				t.Errorf("private, %s at the cut as %s: the focused read %s", pair.name, who.name, difference)
+			}
+		}
+	}
 }
