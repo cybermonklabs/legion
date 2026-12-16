@@ -187,6 +187,18 @@
 #             and requires the comparator's status 0, so two equal FLAKY or FAILED results, which
 #             the comparator may call equal, never pass. Each judgment is kept as
 #             leg/<run>/verdict.json.
+#   failed-targets
+#             After a failed verdict, on a merge group or the merge bot's staging run alone: the
+#             leg's failed-target file, $RUNNER_TEMP/leg-failed/failed-targets.json, which its step
+#             uploads as bazel-failed-<check run id> for ci-ok (merge-bot-check untouched) and the
+#             merge bot to read whether the group's change reaches a failed target
+#             (mergebot.FindCause in packages/envoy/internal/dispatch/mergebot/cause.go). For each
+#             label the verdict did not pass it asks bazel query for the source and BUILD files of
+#             deps(<label>), and once for those of the tools ci-executed.json names, and hands them
+#             with leg/ordinary/verdict.json, the BEP and ci-executed.json to `merge-bot-check
+#             failed-targets`. A file that cannot show every failed target and the files it reads
+#             says so (complete false), and the group cannot land on it; a failed query fails the
+#             step, and ci-ok reads the leg as unexplained.
 #
 # Every subcommand but evidence validates the manifest first, so each acts on the same validated
 # entry, and none acts on a manifest validate refused; on a validated empty part, prepare,
@@ -201,10 +213,10 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-usage='usage: ci-leg.sh restores|validate|prepare|service|ordinary|daily|verdict <job> <leg>, or ci-leg.sh evidence <job> <leg> <ordinary|fresh>'
+usage='usage: ci-leg.sh restores|validate|prepare|service|ordinary|daily|verdict|failed-targets <job> <leg>, or ci-leg.sh evidence <job> <leg> <ordinary|fresh>'
 command=${1:-}
 case "$command:$#" in
-  restores:3 | validate:3 | prepare:3 | service:3 | ordinary:3 | daily:3 | verdict:3 | evidence:4) ;;
+  restores:3 | validate:3 | prepare:3 | service:3 | ordinary:3 | daily:3 | verdict:3 | failed-targets:3 | evidence:4) ;;
   *)
     echo "::error::$usage" >&2
     exit 2
@@ -933,6 +945,38 @@ cmd_verdict() {
   echo "ci-leg: $job leg $leg: PASS, every label of its part PASS and complete"
 }
 
+# rc_query <what> <expression>: bazel query's labels of the expression, under the frozen rc the
+# ordinary run's server started with, so the query reuses that server; a failed query fails.
+rc_query() {
+  local file="$RUNNER_TEMP/ci-leg-failed.query"
+  printf '%s\n' "$2" > "$file"
+  bazel --bazelrc="$rc" query --query_file="$file" --output=label || fail "the query of $1 failed"
+}
+
+cmd_failed_targets() {
+  local out=$RUNNER_TEMP/leg-failed work=$RUNNER_TEMP/leg-failed-work verdict=$legdir/ordinary/verdict.json
+  local executed=$RUNNER_TEMP/ci-targets/ci-executed.json label n=0 tools
+  rm -rf "$out" "$work"
+  mkdir -p "$out" "$work/inputs"
+  [ -f "$verdict" ] || fail "no verdict names this leg's failed targets: $verdict is missing"
+  [ -f "$executed" ] || fail "no list of what ci.yaml executes: $executed is missing"
+  while IFS= read -r label; do
+    n=$((n + 1))
+    {
+      printf '%s\n' "$label"
+      rc_query "the inputs of $label" "let t = \"$label\" in kind(\"source file\", deps(\$t)) + buildfiles(deps(\$t))"
+    } > "$work/inputs/$n.txt"
+  done < <(jq -r '.targets[] | select(.outcome != "PASS" or .complete != true) | .label' "$verdict")
+  tools=$(jq -r '[.Tools[]? | "\"" + . + "\""] | join(" ")' "$executed")
+  if [ -n "$tools" ]; then
+    rc_query "the inputs of the tools ci.yaml executes" \
+      "let t = set($tools) in kind(\"source file\", deps(\$t)) + buildfiles(deps(\$t))" > "$work/tools.txt"
+  fi
+  bazel --bazelrc="$rc" run --config=ci //packages/envoy/cmd/merge-bot-check -- failed-targets \
+    --verdict "$verdict" --bep "$legdir/ordinary/bep.json" --inputs "$work/inputs" --tools "$work/tools.txt" \
+    --executed "$executed" --workspace "$PWD" --out "$out/failed-targets.json"
+}
+
 cmd_restores() {
   local empty=false infra=false darwin_vet=false label
   [ "${#labels[@]}" -gt 0 ] || empty=true
@@ -962,6 +1006,7 @@ case "$command" in
   restores) cmd_restores ;;
   validate) cmd_validate ;;
   verdict) cmd_verdict ;;
+  failed-targets) cmd_failed_targets ;;
   *)
     if [ "${#labels[@]}" -eq 0 ]; then
       echo "ci-leg: $job leg $leg: a validated empty part, so $command runs nothing"

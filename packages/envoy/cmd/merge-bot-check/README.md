@@ -57,6 +57,30 @@ Both help forms accept `-h` and exit successfully without reading an API.
   selected at the landed commit's merge time. Evidence comes from the exact
   tree's bound staging run or its own CI run, never a later descendant.
 
+## In ci.yaml: a failure the group did not cause
+
+Two commands run inside ci.yaml's own runs, on a merge group and on the bot's staging run.
+
+`failed-targets` runs in a test leg whose verdict failed (`.github/scripts/ci-leg.sh
+failed-targets`). It writes the leg's failed-target file, the format
+`internal/dispatch/mergebot/cause.go` defines, from the verdict, the build events, one
+`bazel query` file per failed target and ci.yaml's executed files. The leg uploads it as
+`bazel-failed-<check run id>`. It exits 0 once the file is written, complete or not: a file that
+cannot show every failed target and the files it reads says why, and nothing lands on it.
+
+`untouched` runs in ci-ok (`.github/scripts/ci-ok-untouched.sh`):
+
+```sh
+bazel run --config=ci //packages/envoy/cmd/merge-bot-check -- untouched --run <run id> \
+  --self <ci-ok's check run id> --base <base.txt's commit> --head HEAD [--staging] --record untouched.json
+```
+
+It reads the run's attempt-1 jobs, leaving out ci-ok's own, with the rules the bot reads a red
+group by (`mergebotgithub.RunFailuresOf`), each failed leg's file, and `git diff` from the base to
+the head in the checkout, and passes only when `mergebot.FindCause` finds the group's change
+reaching no failed target of a complete run with no job cancelled. ci-ok then passes the run with
+the test legs still failed. `--from-file untouched.json` replays a reading.
+
 ## Record and replay
 
 Every command supports `--record path.json` and `--from-file path.json`:
