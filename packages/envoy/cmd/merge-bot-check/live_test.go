@@ -130,7 +130,8 @@ func stagingLegArchive(t *testing.T, w http.ResponseWriter, record map[string]an
 	if err := enc.Encode(map[string]any{"structuredCommandLine": map[string]any{"commandLineLabel": "canonical", "sections": []any{map[string]any{"sectionLabel": "command options", "optionList": map[string]any{"option": list}}}}}); err != nil {
 		t.Fatal(err)
 	}
-	writeJSON("fresh/bep.json", map[string]any{"started": map[string]any{"uuid": "cache-off", "command": "test"}})
+	// A BEP beside the ordinary run's, which the reader must pass over.
+	writeJSON("other/bep.json", map[string]any{"started": map[string]any{"uuid": "cache-off", "command": "test"}})
 	if err := z.Close(); err != nil {
 		t.Fatal(err)
 	}
