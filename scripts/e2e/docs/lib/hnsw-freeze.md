@@ -157,4 +157,3 @@ Each overlay has absolute source and replacement paths in its `Replace` map.
 
 The shell helper compiles these actual wrong sources and runs their assigned cases; no production switch pretends that work was done incorrectly.
 Each control preserves the full server log and must fail its specific behavioral predicate.
-
