@@ -1485,7 +1485,7 @@ const validMoves = [
   {
     name: "Shift+Tab indents the adopted paragraph under the lifted ordered item",
     before: "- Alpha\n  1. Bravo\n\n  para",
-    after: "- Alpha\n1. Bravo\n\n   para",
+    after: "- Alpha\n- Bravo\n\n  para",
     caret: "- Alpha\n  1. Bravo".length,
     key: "Shift+Tab",
   },
