@@ -27,7 +27,7 @@ var _ = declareRow(func(s *server) routeRow {
 		// and it parses its source afresh, so no stored tree outside the schema is its refusal.
 		Refusals: markdownWriteRefusals(
 			undeclaredKeyRefusal, documentMissingRefusal, issueClosedRefusal, documentDeletedRefusal, artifactNotDocumentRefusal,
-			documentServiceDownRefusal, documentNewerContentRefusal,
+			documentServiceDownRefusal, documentNewerContentRefusal, earlierPageRefusedRefusal,
 			apicode.Refusal{Condition: apicode.DocumentOpenInRoom, Code: apicode.DocumentLive},
 			apicode.Refusal{Condition: apicode.DocumentHistoryLoads, Code: apicode.DocumentLoads},
 		),

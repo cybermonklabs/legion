@@ -378,8 +378,15 @@ func LockDocumentRoom(ctx context.Context, tx pgx.Tx, artifactID string) error {
 // renders from a room instance tells one that was loaded before a delete from one that was not
 // (roomCursor.outlivedDelete, Service.dropOutlivedInstance). The count of a transaction that has
 // queued an append is the one that append's gate read (pendingRoom).
+//
+// It is also where a write of text an earlier page sent to a document deleted at least once is
+// refused (refuseEarlierPageTextAt): the count the write is judged by is the one read here, and
+// every such write reads the document through this read before it stores anything.
 func headUnderDocumentLock(ctx context.Context, tx pgx.Tx, room string) (head, deletes int64, err error) {
 	if pending := pendingRoomOf(ctx, tx, room); pending != nil {
+		if err := refuseEarlierPageTextAt(ctx, pending.deletes); err != nil {
+			return 0, 0, err
+		}
 		return pending.head, pending.deletes, nil
 	}
 	if err := lockDocumentRoom(ctx, tx, room); err != nil {
@@ -387,6 +394,9 @@ func headUnderDocumentLock(ctx context.Context, tx pgx.Tx, room string) (head, d
 	}
 	read, err := readAppendGate(ctx, tx, room, nil)
 	if err != nil {
+		return 0, 0, err
+	}
+	if err := refuseEarlierPageTextAt(ctx, read.deletes); err != nil {
 		return 0, 0, err
 	}
 	keepLockedRoom(ctx, tx, room, read)

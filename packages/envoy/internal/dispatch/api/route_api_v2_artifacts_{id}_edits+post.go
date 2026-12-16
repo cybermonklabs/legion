@@ -39,7 +39,7 @@ var _ = declareRow(func(s *server) routeRow {
 		IDs: v2DocumentIDs(),
 		Refusals: documentRefusals(
 			undeclaredKeyRefusal, documentMissingRefusal, issueClosedRefusal, documentDeletedRefusal, artifactNotDocumentRefusal,
-			documentPreconditionRefusal, quoteAmbiguousRefusal, editLostRefusal, targetMissingRefusal,
+			documentPreconditionRefusal, quoteAmbiguousRefusal, editLostRefusal, targetMissingRefusal, earlierPageRefusedRefusal,
 			askBlockRefusedRefusal, ciCheckRuleBrokenRefusal, checkBranchesInvalidRefusal, documentPastSizeBoundRefusal,
 			apicode.Refusal{Condition: apicode.EditOpInvalid, Code: apicode.InvalidOp},
 			apicode.Refusal{Condition: apicode.ReplaceFieldsInvalid, Code: apicode.ReplaceFields},

@@ -307,8 +307,10 @@ func (s *Service) SuggestionKind(ctx context.Context, artifactID, id string) (st
 	return suggestionKind(attrs, id)
 }
 
-// AcceptSuggestion applies the replacement for a suggestion mark.
+// AcceptSuggestion applies the replacement for a suggestion mark. The replacement is text the
+// page that accepted the suggestion sent, so it carries that page's mark (withPageText).
 func (s *Service) AcceptSuggestion(ctx context.Context, artifactID, id, replaceWith string, actor model.Actor) error {
+	ctx = withPageText(ctx, s.safeDeleteHooks)
 	_, err := s.applySuggestion(context.WithValue(ctx, skippedAnchorRefreshKey{}, id), artifactID, id, replaceWith, actor, true)
 	return err
 }

@@ -60,6 +60,12 @@ type RebuildReport struct {
 // through a live write after it (WriteIssueAskStates): such a write's fork is refused while the
 // rebuild holds the room, and would read the old history through the pool that owns loads.
 func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdown *string, actor model.Actor) (RebuildReport, VersionResult, error) {
+	if markdown != nil {
+		// Supplied markdown is the caller's text, which a page can have held from before a
+		// delete; a rebuild from the latest saved version writes the server's own text, which
+		// no page holds (withPageText).
+		ctx = withPageText(ctx, s.safeDeleteHooks)
+	}
 	tx, joined := txFromContext(ctx)
 	if !joined {
 		return RebuildReport{}, VersionResult{}, errUnjoined
@@ -124,6 +130,13 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		return RebuildReport{}, VersionResult{}, err
 	}
 	if err := s.retiredWriteRefusal(ctx, tx, artifactID, owner); err != nil {
+		return RebuildReport{}, VersionResult{}, err
+	}
+	// The rebuild replaces the whole history rather than forking the document, so it reaches no
+	// read that judges an earlier page's text (headUnderDocumentLock): the count of deletes is
+	// read here instead, under the owner's lock above, which the delete and the restore each take
+	// before they write, and before this transaction has written anything.
+	if err := refuseEarlierPageText(ctx, tx, artifactID); err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
 	latest, err := latestVersion(ctx, tx, artifactID)

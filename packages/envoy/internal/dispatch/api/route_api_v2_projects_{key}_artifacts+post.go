@@ -21,7 +21,8 @@ var _ = declareRow(func(s *server) routeRow {
 			Refusals: uploadPreconditionRefusalAnswers(),
 		},
 		Scope: scopeProject, ProjectOf: projectPathProject,
-		Replay:   replayKeptOrRecovered(s, s.replayUpload(s.uploadBodyV2)),
-		Refusals: documentContentRefusals(uploadBodyRefusals(projectMissingRefusal, documentPreconditionRefusal, documentDeletedRefusal)...),
+		Replay: replayKeptOrRecovered(s, s.replayUpload(s.uploadBodyV2)),
+		Refusals: documentContentRefusals(uploadBodyRefusals(projectMissingRefusal, documentPreconditionRefusal, documentDeletedRefusal,
+			earlierPageRefusedRefusal)...),
 	}
 })

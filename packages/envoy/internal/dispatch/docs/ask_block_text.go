@@ -85,6 +85,7 @@ func (s *Service) SetAskBlockText(
 	edit AskBlockEdit,
 	actor model.Actor,
 ) (AskBlockText, error) {
+	ctx = withPageText(ctx, s.safeDeleteHooks)
 	var stored *AskBlockText
 	err := s.applyLive(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 		valid, err := startTree(current, doc)

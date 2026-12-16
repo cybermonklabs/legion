@@ -924,6 +924,7 @@ func (e *textRefusalError) Unwrap() error { return e.error }
 // state would pass the decode cap, because of the items earlier versions deleted, is stored as a
 // fresh history of the document while no room of it is open (rebuildUpload).
 func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (string, error) {
+	ctx = withPageText(ctx, s.safeDeleteHooks)
 	tx, joined := txFromContext(ctx)
 	if !joined {
 		return "", errUnjoined
@@ -2357,6 +2358,7 @@ func (s *Service) currentToken(ctx context.Context, artifactID string) (string, 
 // and writes the plan inside that transaction, so no live writer can enter the
 // check-to-apply window.
 func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.EditOp, actor model.Actor, precondition *model.EditPrecondition) (EditOutcome, error) {
+	ctx = withPageText(ctx, s.safeDeleteHooks)
 	tx, joined := txFromContext(ctx)
 	if !joined {
 		return EditOutcome{}, errUnjoined

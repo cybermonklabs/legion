@@ -37,6 +37,11 @@ var (
 	// delete marked, or of an upload under the name or the slug that document holds
 	// (artifactDeletedError), which every /api/v2 row that answers it declares.
 	documentDeletedRefusal = apicode.Refusal{Condition: apicode.DocumentDeleted, Code: apicode.ArtifactDeleted}
+	// earlierPageRefusedRefusal is the 409 EARLIER_PAGE_REFUSED of a write of document text sent
+	// by a page of a build before the document-delete capability, to a document deleted at least
+	// once, which that page can hold text from before (docs.ErrEarlierPageRefused). Every row
+	// whose write takes text a page sent declares it.
+	earlierPageRefusedRefusal = apicode.Refusal{Condition: apicode.EarlierPageWrite, Code: apicode.EarlierPageRefused}
 )
 
 // envoyListenerRefusals are the refusals of a route that needs the Envoy listener's list of

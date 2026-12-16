@@ -182,8 +182,9 @@ func readStoredDocument(t *testing.T, database *store.Store, artifactID string) 
 // restore leave that document live with a count of deletes above 0. Each of the five methods
 // that take text a page sent refuses such a page's write, ErrEarlierPageRefused, and stores
 // nothing of it. The same write of a document never deleted is stored, and so is a write of the
-// deleted and restored document from a page that names the document-delete capability: the
-// refusal is the earlier page's alone.
+// deleted and restored document from a page that names the document-delete capability and from
+// a caller that names no build, as an agent and the command line send: the refusal is the
+// earlier page's alone.
 func TestAnEarlierPageWritesNoTextToADeletedDocument(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -200,6 +201,7 @@ func TestAnEarlierPageWritesNoTextToADeletedDocument(t *testing.T) {
 			{name: "an earlier page writes to a document deleted and restored", deleted: true, page: earlierPageContext, refused: true},
 			{name: "an earlier page writes to a document never deleted", page: earlierPageContext},
 			{name: "a page with the capability writes to a document deleted and restored", deleted: true, page: capabilityPageContext},
+			{name: "a caller that names no build writes to a document deleted and restored", deleted: true, page: func(ctx context.Context) context.Context { return ctx }},
 		} {
 			number++
 			issueKey := fmt.Sprintf("DOC-%d", number)
