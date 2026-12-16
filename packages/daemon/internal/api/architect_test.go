@@ -906,7 +906,7 @@ func TestArchitectAndPhaseRoutesApplyTheRequiredFacts(t *testing.T) {
 	if gate.Code != http.StatusOK {
 		t.Fatalf("gate register = %d: %s", gate.Code, gate.Body)
 	}
-	// The id names the generation, the step and the read as well as the version: LEGION-208 stands
+	// The id names the generation, the step and the read as well as the version: the root stands
 	// at treeGeneration, and Dispatch shows it at sequence 7.
 	assertProcessedEvent(t, h, "gate:LEGION-208:1:spec:d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093:7:7")
 
