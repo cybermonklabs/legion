@@ -27,7 +27,12 @@
 #   Java print the releases their rows pin, and QUINT_HOME holds the evaluator and Apalache's jar at
 #   the versions their rows pin, where Quint and the models command look for them;
 # - for quint: QUINT_HOME holds the evaluator its second row file pins, and a simulation on the
-#   Rust backend runs on it.
+#   Rust backend runs on it;
+# - for go_licenses: GO_LICENSES is a runfile that runs, and its build information names the
+#   release of github.com/google/go-licenses/v2 its go.mod (the second argument) pins, since
+#   go-licenses prints no version;
+# - for golangci_lint: golangci-lint is the declared runfile, and `version --short` prints the
+#   release its go.mod (the second argument) pins.
 set -euo pipefail
 
 tool=${1:?usage: tools.test.sh <tool> [<row file>]}
@@ -37,8 +42,9 @@ fail() {
   exit 1
 }
 
+# The row file a tool's control takes second; a tool built from its module takes its go.mod there.
 version=
-if [ "$#" -ge 2 ]; then
+if [ "$#" -ge 2 ] && [[ $2 != */go.mod ]]; then
   read -r _ version _ <"$runfiles/$2" || fail "cannot read the row file $2"
   [ -n "$version" ] || fail "the row file $2 names no version"
 fi
@@ -213,6 +219,28 @@ case $tool in
     listed=$(cd "$TEST_TMPDIR" && gofmt -l unformatted.go formatted.go) || fail "gofmt -l failed: $listed"
     [ "$listed" = unformatted.go ] || fail "gofmt -l listed '$listed', want unformatted.go alone"
     echo "tools.test.sh $tool: gofmt -l lists the unformatted file alone"
+    ;;
+  go_licenses)
+    [ "$#" -ge 2 ] || fail "want the go.mod go-licenses is built from"
+    case ${GO_LICENSES:-} in "$runfiles"/*) ;; *) fail "GO_LICENSES is '${GO_LICENSES:-}', which is no runfile" ;; esac
+    pinned=$(sed -n 's|^[[:space:]]*github\.com/google/go-licenses/v2 \(v[^[:space:]]*\).*|\1|p' "$runfiles/$2")
+    [ -n "$pinned" ] || fail "$2 pins no github.com/google/go-licenses/v2"
+    # The build information `go version -m` reads, a line `dep <module> <version> <sum>` for each
+    # module the binary links: go-licenses has no version command.
+    grep -aqF "$(printf 'dep\tgithub.com/google/go-licenses/v2\t%s\t' "$pinned")" "$GO_LICENSES" ||
+      fail "$GO_LICENSES links no github.com/google/go-licenses/v2 $pinned, the release $2 pins"
+    out=$("$GO_LICENSES" --help 2>&1) || fail "$GO_LICENSES --help exited $?: $out"
+    case $out in
+      *report*) echo "tools.test.sh $tool: go-licenses $pinned runs: $out" ;;
+      *) fail "$GO_LICENSES --help names no report command: $out" ;;
+    esac
+    ;;
+  golangci_lint)
+    [ "$#" -ge 2 ] || fail "want the go.mod golangci-lint is built from"
+    declared golangci-lint >/dev/null
+    pinned=$(sed -n 's|^[[:space:]]*github\.com/golangci/golangci-lint/v2 v\([^[:space:]]*\).*|\1|p' "$runfiles/$2")
+    [ -n "$pinned" ] || fail "$2 pins no github.com/golangci/golangci-lint/v2"
+    prints "$pinned" golangci-lint version --short
     ;;
   *) fail "no control for this tool" ;;
 esac
