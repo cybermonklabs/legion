@@ -52,7 +52,7 @@ func holdsSegments(pattern, part string) bool {
 // this process's memory and not as a stored document. The layers outside keep to the rule too: a
 // short id names no item of a project the caller does not read (resolveIDPrefixes), and a
 // project-scoped write that names a hidden document by its id is refused as one that resolves to
-// nothing (projectScopeCovers).
+// nothing (withinProjectScope).
 func (s *server) withinSeenDocument(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	of := documentPathOf(route)
 	resolve, named := s.resolverOf(of)

@@ -343,7 +343,7 @@ type documentCaller struct {
 	// writesByIDAlone is whether a write of this credential answers a document hidden from it as a
 	// missing one only where the write's path names the document by its id (readsDocumentByID):
 	// the token whose list names the private project, which the project check holds to its
-	// person on such a write alone (projectScopeCovers). On a write that names the document by
+	// person on such a write alone (withinProjectScope). On a write that names the document by
 	// its issue's or its project's key its list alone decides, so a missing key is refused by
 	// the project check where the hidden one reaches the document check, R-33's gap left to row
 	// security.
