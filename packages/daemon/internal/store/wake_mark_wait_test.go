@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -14,12 +15,29 @@ import (
 )
 
 // markWhileAWriteHolds runs mark while write, run in a transaction of its own, holds every lock it
-// took: it waits until mark waits on one of those locks (blockedBy), then commits write, and answers
-// mark's error. what names mark in the waits' failures. A write that fails, or that ends before it
-// holds its locks, fails the test.
-func markWhileAWriteHolds(t *testing.T, st *Store, what string, write func(context.Context, pgx.Tx) error, mark func() error) error {
+// took: it waits until mark's own connection waits on the write's (pg_blocking_pids), then commits
+// write, and answers mark's error. mark runs on a pool of one connection over config, st's own
+// pool's where config is nil, so the connection its statements wait on is the one the wait reads.
+// what names mark in the waits' failures. A write that fails, or that ends before it holds its
+// locks, fails the test.
+func markWhileAWriteHolds(t *testing.T, st *Store, what string, config *pgxpool.Config, write func(context.Context, pgx.Tx) error, mark func(*Pool) error) error {
 	t.Helper()
 	ctx := testwait.Context(t)
+	if config == nil {
+		config = st.Pool().Config()
+	}
+	config = config.Copy()
+	config.MaxConns, config.MinConns = 1, 0
+	raw, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("open the pool of one connection %s runs on: %v", what, err)
+	}
+	t.Cleanup(raw.Close)
+	var marking int32
+	if err := raw.QueryRow(ctx, `select pg_backend_pid()`).Scan(&marking); err != nil {
+		t.Fatalf("read the backend of %s's connection: %v", what, err)
+	}
+
 	backends := make(chan int32, 1)
 	release := make(chan struct{})
 	ended := make(chan error, 1)
@@ -41,16 +59,18 @@ func markWhileAWriteHolds(t *testing.T, st *Store, what string, write func(conte
 			}
 		})
 	}()
-	var backend int32
+	var holding int32
 	select {
-	case backend = <-backends:
+	case holding = <-backends:
 	case err := <-ended:
 		t.Fatalf("the held write ended before it held its locks: %v", err)
 	}
 	marked := make(chan error, 1)
-	go func() { marked <- mark() }()
+	go func() { marked <- mark(NewPool(raw)) }()
 	testwait.Eventually(t, what+" to wait on the held write", func() bool {
-		return blockedBy(t, st, backend)
+		var waiting bool
+		err := st.Pool().QueryRow(ctx, `select $2::int = any(pg_blocking_pids($1::int))`, marking, holding).Scan(&waiting)
+		return err == nil && waiting
 	})
 	close(release)
 	if err := testwait.Receive(t, "the held write's commit", ended); err != nil {
@@ -86,11 +106,11 @@ func TestAMessageMarkThatWaitsOnTheClaimsRetirementAnswersNoMark(t *testing.T) {
 
 	c.State = supervise.StateRetired
 	var mark time.Time
-	err := markWhileAWriteHolds(t, st, "the earlier mark", func(ctx context.Context, tx pgx.Tx) error {
+	err := markWhileAWriteHolds(t, st, "the earlier mark", nil, func(ctx context.Context, tx pgx.Tx) error {
 		return st.PutClaimTx(ctx, tx, c)
-	}, func() error {
+	}, func(pool *Pool) error {
 		var err error
-		mark, err = MarkClaimMessage(ctx, st.Pool(), c.Token, turn.Add(time.Minute))
+		mark, err = MarkClaimMessage(ctx, pool, c.Token, turn.Add(time.Minute))
 		return err
 	})
 	if err != nil || !mark.IsZero() {
@@ -128,12 +148,12 @@ func TestASignOffMarkThatWaitsOnANewerMarkAnswersTheNewerMark(t *testing.T) {
 
 	newerAt := at.Add(2 * time.Minute)
 	var mark supervise.SignOffMarked
-	err := markWhileAWriteHolds(t, st, "the mark of row 46", func(ctx context.Context, tx pgx.Tx) error {
+	err := markWhileAWriteHolds(t, st, "the mark of row 46", nil, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := markClaimSignOffTx(ctx, tx, c.Token, 47, newerAt, 147)
 		return err
-	}, func() error {
+	}, func(pool *Pool) error {
 		var err error
-		mark, err = MarkClaimSignOff(ctx, st.Pool(), c.Token, 46, at.Add(time.Minute), 146)
+		mark, err = MarkClaimSignOff(ctx, pool, c.Token, 46, at.Add(time.Minute), 146)
 		return err
 	})
 	if err != nil || mark.Claim != c.Token || mark.Row != 47 || !mark.At.Equal(newerAt) || mark.Entry != 147 {
@@ -152,18 +172,8 @@ func TestAMarkOfAClaimRunsAtReadCommittedWhateverTheDatabasesDefault(t *testing.
 	t.Parallel()
 	ctx := testwait.Context(t)
 	st := migratedStore(t)
-	config := st.Pool().Config()
-	config.ConnConfig.RuntimeParams["default_transaction_isolation"] = "repeatable read"
-	raw, err := pgxpool.NewWithConfig(ctx, config)
-	if err != nil {
-		t.Fatalf("open a pool whose transactions default to repeatable read: %v", err)
-	}
-	t.Cleanup(raw.Close)
-	var level string
-	if err := raw.QueryRow(ctx, `show transaction_isolation`).Scan(&level); err != nil || level != "repeatable read" {
-		t.Fatalf("the pool's transactions run at %q, %v; want repeatable read, or this test proves nothing", level, err)
-	}
-	repeatable := NewPool(raw)
+	repeatable := st.Pool().Config()
+	repeatable.ConnConfig.RuntimeParams["default_transaction_isolation"] = "repeatable read"
 	at := time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)
 
 	// aMachinesWriteOf stores c and answers a machine's write of it that changes its row: the write
@@ -176,12 +186,24 @@ func TestAMarkOfAClaimRunsAtReadCommittedWhateverTheDatabasesDefault(t *testing.
 		c.LastTurnStart = at.Add(-time.Hour)
 		return func(ctx context.Context, tx pgx.Tx) error { return st.PutClaimTx(ctx, tx, c) }
 	}
+	// atRepeatableRead answers an error where pool's transactions do not default to repeatable
+	// read, which would leave this test proving nothing.
+	atRepeatableRead := func(pool *Pool) error {
+		var level string
+		if err := pool.QueryRow(ctx, `show transaction_isolation`).Scan(&level); err != nil || level != "repeatable read" {
+			return fmt.Errorf("the pool's transactions run at %q, %v; want repeatable read, or this test proves nothing", level, err)
+		}
+		return nil
+	}
 
 	worker := tmuxClaim("legion-LEGION-209-implementer")
 	var message time.Time
-	if err := markWhileAWriteHolds(t, st, "the message mark", aMachinesWriteOf(worker), func() error {
+	if err := markWhileAWriteHolds(t, st, "the message mark", repeatable, aMachinesWriteOf(worker), func(pool *Pool) error {
+		if err := atRepeatableRead(pool); err != nil {
+			return err
+		}
 		var err error
-		message, err = MarkClaimMessage(ctx, repeatable, worker.Token, at)
+		message, err = MarkClaimMessage(ctx, pool, worker.Token, at)
 		return err
 	}); err != nil || !message.Equal(at) {
 		t.Fatalf("the message mark answers %s, %v; want the mark it wrote, %s", message, err, at)
@@ -190,9 +212,12 @@ func TestAMarkOfAClaimRunsAtReadCommittedWhateverTheDatabasesDefault(t *testing.
 	merger := tmuxClaim("legion-LEGION-209-merger")
 	merger.Role = claim.RoleMerger
 	var signOff supervise.SignOffMarked
-	if err := markWhileAWriteHolds(t, st, "the sign-off mark", aMachinesWriteOf(merger), func() error {
+	if err := markWhileAWriteHolds(t, st, "the sign-off mark", repeatable, aMachinesWriteOf(merger), func(pool *Pool) error {
+		if err := atRepeatableRead(pool); err != nil {
+			return err
+		}
 		var err error
-		signOff, err = MarkClaimSignOff(ctx, repeatable, merger.Token, 41, at, 141)
+		signOff, err = MarkClaimSignOff(ctx, pool, merger.Token, 41, at, 141)
 		return err
 	}); err != nil || signOff.Row != 41 || !signOff.At.Equal(at) || signOff.Entry != 141 {
 		t.Fatalf("the sign-off mark answers %+v, %v; want the mark it wrote, row 41 at %s of entry 141", signOff, err, at)

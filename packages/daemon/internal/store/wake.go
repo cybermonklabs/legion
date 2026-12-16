@@ -144,7 +144,10 @@ func MarkClaimMessage(ctx context.Context, pool *Pool, token claim.Token, at tim
 // commit, and answer a mark the other write cleared, a retirement's among them. The read after the
 // update has a snapshot of its own, taken once the update has ended, so it reads the mark that
 // stands then. tx runs at read committed: at repeatable read the update that waited fails to
-// serialize instead.
+// serialize instead, and the read after it would read the claim as the transaction first saw it.
+// Both transactions it runs in name that level, whatever the database's default: MarkClaimMessage's
+// own, and the fact transaction of a listener's report, which intake.ApplyFact begins
+// (PodRecords.MarkMessage).
 func MarkClaimMessageTx(ctx context.Context, tx pgx.Tx, token claim.Token, at time.Time) (time.Time, error) {
 	var mark *time.Time
 	err := tx.QueryRow(ctx, `update claims set message_mark_at = $2 where token = $1 and state <> $3 and (
