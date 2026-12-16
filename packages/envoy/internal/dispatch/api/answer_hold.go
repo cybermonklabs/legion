@@ -25,16 +25,20 @@ import (
 // replay, a write's audience, a refusal. It reads the bytes, not the Go value, so no field needs a
 // mark to be read.
 //
-// Almost no answer names anything a caller could be refused, and such an answer is never decoded
-// and costs its caller no read: one pass over its bytes says so before anything of the caller is
-// read (scanAnswerCandidates, answer_scan.go), and the bytes go out as they came in. A session is
-// a candidate only where the store knows it - a session_projects pair, a session_owners pair, a
-// session_reached_projects pair or a record of the stored roster names it - which one set per
-// process holds (AnswerNames), so an answer's uuids, keys and enums name none. Only an answer that
-// names a candidate reads its caller's viewer (answerHoldWriter.heldBody). A caller that sees every
-// row is then answered the bytes as they came in; for any other the answer is decoded into an
-// order-preserving tree, each name decided (once per sight, and kept until a write of that name
-// notifies), and the tree masked and written out again.
+// A caller the sight gate has already resolved and who sees every row (viewerSeesEveryRow) is
+// handed the writer the hold wraps (holdAnswers): no answer names anything hidden from it, so its
+// bytes go out as the handler writes them, flushes and all, with nothing buffered, scanned or
+// read. Every other answer is held. Almost no answer names anything a caller could be refused,
+// and such an answer is never decoded and costs its caller no read: one pass over its bytes says
+// so before anything of the caller is read (scanAnswerCandidates, answer_scan.go), and the bytes
+// go out as they came in. A session is a candidate only where the store knows it - a
+// session_projects pair, a session_owners pair, a session_reached_projects pair or a record of the
+// stored roster names it - which one set per process holds (AnswerNames), so an answer's uuids,
+// keys and enums name none. Only an answer that names a candidate reads its caller's viewer
+// (answerHoldWriter.heldBody). A caller that sees every row is then answered the bytes as they
+// came in; for any other the answer is decoded into an order-preserving tree, each name decided
+// (once per sight, and kept until a write of that name notifies), and the tree masked and written
+// out again.
 //
 // The candidates of an answer are: a session id, whether it stands alone, as the id of a
 // "session:<id>" route target or as one segment of a composite a reader follows (a link
@@ -59,15 +63,21 @@ import (
 // holdAnswers wraps one route of the table in the answer hold, just inside the sight gate
 // (holdToSight), which may have carried the viewer the hold reads, and outside the keyed layer, so
 // a keyed replay and every refusal of the layers inside pass through it as the handler's answer
-// does. A server with no store, which holds no row to see, is handed the writer as it is.
+// does. A server with no store, which holds no row to see, is handed the writer as it is, and so is
+// a caller whose resolved viewer the gate carried and who sees every row: its answer is written as
+// the handler writes it, and nothing of the answer is buffered, scanned or read. A promise of the
+// viewer (viewerCell), which the gate of a row viewerOnFirstRead names carries, is not resolved
+// for this test: that answer is held, and the promise read only where the scan finds a name.
 //
-// Whose answer it is is read only once the handler has returned and the scan of its JSON body has
-// found a name the hold could hide (answerHoldWriter.heldBody), so a 204, a 304, a HEAD, a file and
-// every JSON answer that names no such name resolve no viewer and read no row: a route the gate
-// carries no viewer for (sightOwn, sightDeployment) would otherwise resolve one for every answer.
+// For every other request, whose answer it is is read only once the handler has returned and the
+// scan of its JSON body has found a name the hold could hide (answerHoldWriter.heldBody), so a
+// 204, a 304, a HEAD, a file and every JSON answer that names no such name resolve no viewer and
+// read no row: a route the gate carries no viewer for (sightOwn, sightDeployment) would otherwise
+// resolve one for every answer.
 func (s *server) holdAnswers(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if s.deps.Store == nil || s.deps.Store.Pool == nil {
+		viewer, carried := r.Context().Value(viewerKey{}).(model.Viewer)
+		if s.deps.Store == nil || s.deps.Store.Pool == nil || carried && viewerSeesEveryRow(viewer) {
 			next(w, r)
 			return
 		}

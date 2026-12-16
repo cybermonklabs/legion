@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -356,21 +358,21 @@ func (l *knownSetLoads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQuery
 
 // TestTheKnownSetIsScannedWhileNotificationsGrowIt drives the known session set as a serving
 // process uses it: scans read it with no lock (scanAnswerCandidates) while notifications of new
-// sessions grow it (changedName) - on the hub's goroutine in a process, on one of the test's here.
-// Four scanners each take the set and scan an answer naming a session of it, 200 times, while a
-// notifier announces 300 new sessions; the set read at the end holds each of them. CI's race legs
-// run this package under -race (test_groups.bzl's GROUPS), which reports a write to a map a scan
-// may be reading; a build without -race may stop instead on the runtime's "concurrent map read
-// and map write".
+// sessions grow it (changedName, merged at the next read) - on the hub's goroutine in a process, on
+// one of the test's here. Four scanners each take the set and scan an answer naming a session of
+// it, 200 times, while a notifier announces 300 new sessions; the set read at the end holds each
+// of them. CI's race legs run this package under -race (test_groups.bzl's GROUPS), which reports a
+// write to a map a scan may be reading; a build without -race may stop instead on the runtime's
+// "concurrent map read and map write".
 //
 // The memory stands with no hub (provenAnswerNames), so nothing but the test's own notifications
 // moves it.
 //
 // Controls, each a scratch change that fails the test:
-//   - make addKnownLocked add the id to the map it holds in place (`(*held)[id] = true` in place
-//     of the clone and the Store): the race build reports a data race between that write and a
-//     scan's read, and the test fails;
-//   - make addKnownLocked publish nothing (return before the clone): "the set after the
+//   - make knownSessions merge the notified ids into the snapshot it holds in place
+//     (`maps.Copy(a.known, a.added)` in place of the copy into merged): the race build reports a
+//     data race between that write and another scanner's read, and the test fails;
+//   - make addKnownLocked record nothing (return at its start): "the set after the
 //     notifications" fails with every notified session missing.
 func TestTheKnownSetIsScannedWhileNotificationsGrowIt(t *testing.T) {
 	t.Parallel()
@@ -418,6 +420,96 @@ func TestTheKnownSetIsScannedWhileNotificationsGrowIt(t *testing.T) {
 	}
 	if len(missing) > 0 {
 		t.Errorf("the set after the notifications lacks %d of the %d sessions notified: %v", len(missing), notified, missing)
+	}
+}
+
+// TestABurstOfNotificationsCopiesTheKnownSetOnceAtTheNextRead drives the cost of the known
+// session set's growth: a burst of notifications of new sessions, as one statement that places up
+// to 100 of them sends (migration 20261215143138_answer_names_notify), copies the set once, at the
+// next read, rather than once per notification on the hub's goroutine. After a first read
+// publishes the set, each of 100 notifications leaves the same map published. The read after them
+// is handed a new map holding each notified session, the read after that the same map again, and
+// the map the first read was handed still holds what it held then, since nothing writes a
+// published map. A drop of everything still drops the set: the read after it loads the set again.
+//
+// The memory stands with no hub (provenAnswerNames), so nothing but the test moves it.
+//
+// Controls, each a scratch change that fails the test:
+//   - make addKnownLocked publish a copy of the snapshot grown by the id, as it did (`grown :=
+//     maps.Clone(a.known); grown[id] = true; a.known = grown` where a snapshot stands, in place
+//     of the record in added): "after notification 1 the published set is another map" fails;
+//   - make knownSessions merge added into the published map in place (`maps.Copy(a.known,
+//     a.added)` in place of the copy into merged): "the set the first read was handed now holds"
+//     fails;
+//   - make knownSessions hand back the snapshot without merging added: "the read after the burst
+//     lacks" fails;
+//   - make knownSessions merge without emptying added (`a.known = merged` alone): "the second read
+//     after the burst was handed another map" fails;
+//   - make dropLocked leave a.known as it is: "the read after a drop of everything sent 0
+//     statements" fails.
+func TestABurstOfNotificationsCopiesTheKnownSetOnceAtTheNextRead(t *testing.T) {
+	t.Parallel()
+	const seeded, burst = "ses_burst_seeded", 100
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedExec(t, database, "place a session in a project", `insert into session_projects (session_id, project_key) values ($1, 'PRIV')`, seeded)
+	names, _ := provenAnswerNames(time.Now())
+	counter := &storetest.StatementCounter{}
+	pool := storetest.Traced(t, database.Pool, counter, nil)
+	read := func(what string) map[string]bool {
+		t.Helper()
+		known, trusted, err := names.knownSessions(ctx, pool)
+		if err != nil || !trusted {
+			t.Fatalf("%s answered trusted=%t, %v; want the set, trusted", what, trusted, err)
+		}
+		return known
+	}
+	published := func() map[string]bool {
+		names.mu.Lock()
+		defer names.mu.Unlock()
+		return names.known
+	}
+	same := func(one, other map[string]bool) bool {
+		return reflect.ValueOf(one).UnsafePointer() == reflect.ValueOf(other).UnsafePointer()
+	}
+	notified := func(index int) string { return fmt.Sprintf("ses_burst_%03d", index) }
+
+	first := read("the first read")
+	if !first[seeded] {
+		t.Fatalf("the first read was handed %v, want %s among them: this test states nothing", first, seeded)
+	}
+	held := maps.Clone(first)
+	for index := range burst {
+		names.changedName("s:" + notified(index))
+		if !same(published(), first) {
+			t.Fatalf("after notification %d the published set is another map, want the one the first read was handed: a notification copies nothing", index+1)
+		}
+	}
+	after := read("the read after the burst")
+	if same(after, first) {
+		t.Errorf("the read after the burst was handed the map the first read was, want one of its own")
+	}
+	var missing []string
+	for index := range burst {
+		if !after[notified(index)] {
+			missing = append(missing, notified(index))
+		}
+	}
+	if len(missing) > 0 || !after[seeded] {
+		t.Errorf("the read after the burst lacks %d of the %d sessions notified: %v; and holds %s: %t, want true", len(missing), burst, missing, seeded, after[seeded])
+	}
+	if again := read("the second read after the burst"); !same(again, after) {
+		t.Errorf("the second read after the burst was handed another map, want the one the read before it was: nothing was notified between")
+	}
+	if !maps.Equal(first, held) {
+		t.Errorf("the set the first read was handed now holds %d sessions, want the %d it held: a published map is never written", len(first), len(held))
+	}
+
+	names.dropAll()
+	at := counter.Count()
+	read("the read after a drop of everything")
+	if loaded := counter.Count() - at; loaded != 1 {
+		t.Errorf("the read after a drop of everything sent %d statements, want 1, the union read again", loaded)
 	}
 }
 
@@ -501,8 +593,8 @@ func TestTheAnswerHoldReadsItsMemoryOnlyWithinTheTrustWindow(t *testing.T) {
 // Controls, each a scratch change that fails the test:
 //   - in knownSessions, drop the `a.loading` arm, so a read that meets a load starts its own: the
 //     second answer reads the union too, and "the union was read %d times, want once" fails;
-//   - drop the merge (`maps.Copy(loaded, a.loadAdded)`): the published set lacks the session
-//     notified during the load, and "the set the load published" fails.
+//   - drop the merge (`maps.Copy(loaded, a.added)`): the published set lacks the session notified
+//     during the load, and "the set the load published" fails.
 func TestOneLoadOfTheKnownSetServesTheAnswersThatMeetIt(t *testing.T) {
 	t.Parallel()
 	const loadedSession, notifiedSession = "ses_flight_loaded", "ses_flight_notified"

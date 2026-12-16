@@ -69,10 +69,6 @@ const answerNamesEntryBound = 200_000
 // the slow path the hold ran before this, and it is correct. A server whose Deps carry no
 // AnswerNames, which is every test rig and every other binary, runs the same way.
 type AnswerNames struct {
-	// known is the snapshot of every session id the store knows, which a read takes and keeps:
-	// the map behind it is never written again, so a scan reads it with no lock while a
-	// notification publishes another (changedName). Nil until a load publishes the first.
-	known atomic.Pointer[map[string]bool]
 	// provenAt is the last round trip of the hub's connection, in Unix nanoseconds, which the
 	// trust window is measured from (trustedLocked), and 0 where none is proven.
 	provenAt atomic.Int64
@@ -83,11 +79,17 @@ type AnswerNames struct {
 	// listening is that a LISTEN stands on the hub's connection: only then, and within the trust
 	// window (trustedLocked), is anything read or kept.
 	listening bool
-	// loading is that one load of the known set is running, so no second starts beside it, and
-	// loadAdded the session ids notified while it ran, which that load merges into what it
-	// publishes rather than throwing its work away.
-	loading   bool
-	loadAdded map[string]bool
+	// known is the snapshot of every session id the store knows that a read is handed
+	// (knownSessions): a map nobody writes once it is published, so a scan reads it with no lock
+	// while notifications arrive, and nil until a load publishes the first. added is the session
+	// ids notified since that the snapshot lacks (addKnownLocked), which the next read merges into
+	// a snapshot of its own: a notification copies nothing, and a burst of them costs that read one
+	// copy of the set.
+	known, added map[string]bool
+	// loading is that one load of the known set is running, so no second starts beside it. The
+	// ids notified while it runs are kept in added, which that load merges into what it publishes
+	// rather than throwing its work away.
+	loading bool
 	// sequence counts the notifications this process has handled. A decision read while the
 	// count stood at one number is kept only where nothing it names, and no drop of everything,
 	// has been handled since (changed, dropped).
@@ -191,10 +193,10 @@ func (a *AnswerNames) Listen(hub *pglisten.Hub) {
 
 // changedName handles one notification of answerNamesChannel: it drops what every sight decided
 // of the name it carries, and an empty payload, or one of a shape it does not read, drops
-// everything. A session the payload names is added to the known set, since a session becomes
-// known by the write that notifies here, and a session that has stopped being known is left in
-// it: the statements answer a name the store no longer knows as hidden from nobody, which is what
-// it is.
+// everything. A session the payload names is recorded for the known set (addKnownLocked), since a
+// session becomes known by the write that notifies here, and a session that has stopped being
+// known is left in it: the statements answer a name the store no longer knows as hidden from
+// nobody, which is what it is.
 func (a *AnswerNames) changedName(payload string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -233,38 +235,30 @@ func (a *AnswerNames) dropAll() {
 }
 
 // dropLocked is dropAll's work with a.mu held. The known set is dropped by publishing no
-// snapshot; the map a read is holding is left as it is, since nothing ever writes a published
-// one.
+// snapshot, and the ids notified since the last one with it; the map a read is holding is left as
+// it is, since nothing ever writes a published one.
 func (a *AnswerNames) dropLocked() {
 	a.dropped = a.sequence
-	a.known.Store(nil)
-	a.loadAdded = nil
+	a.known, a.added = nil, nil
 	a.sights = map[string]*answerSightNames{}
 	a.changed = map[string]uint64{}
 	a.viewers = map[string]model.Viewer{}
 	a.entries = 0
 }
 
-// addKnownLocked records that the store knows the session id, with a.mu held: into the names a
-// load in flight merges, and, where a snapshot stands, into a snapshot of its own, since a
-// published one is never written again. A session that has stopped being known is left in the
-// set: the statements answer a name the store no longer knows as hidden from nobody, which is
-// what it is.
+// addKnownLocked records that the store knows the session id, with a.mu held, among the ids the
+// next read of the known set merges (knownSessions). It copies nothing: the notification that
+// calls it runs on the hub's one goroutine, under the mutex every read takes. An id is recorded
+// only where a snapshot stands that lacks it or a load runs; with neither, the next read loads the
+// set, which holds the id already, since the write that notified committed before the load began.
 func (a *AnswerNames) addKnownLocked(id string) {
-	if a.loading {
-		if a.loadAdded == nil {
-			a.loadAdded = map[string]bool{}
-		}
-		a.loadAdded[id] = true
-	}
-	held := a.known.Load()
-	if held == nil || (*held)[id] {
+	if a.known[id] || (a.known == nil && !a.loading) {
 		return
 	}
-	grown := make(map[string]bool, len(*held)+1)
-	maps.Copy(grown, *held)
-	grown[id] = true
-	a.known.Store(&grown)
+	if a.added == nil {
+		a.added = map[string]bool{}
+	}
+	a.added[id] = true
 }
 
 // connected starts the memory again after each LISTEN that succeeds: Postgres replays no
@@ -341,11 +335,13 @@ const everyKnownSessionStatement = `
 
 // knownSessions is every session id the store knows and whether the hold may trust the answer.
 // The answer is a snapshot nothing writes again, so its caller reads it with no lock while
-// notifications publish others. A memory whose LISTEN cannot be trusted answers nothing to trust
-// (trusted), and so does a read that finds another load already running: one load runs at a time,
-// and the answers that meet it take the slow path rather than read the union again. A load merges
-// the ids notified while it ran (loadAdded) rather than throwing its work away. An answer it
-// cannot trust makes the hold take every session-shaped string for a candidate and keep nothing.
+// notifications arrive: the ids notified since the snapshot was published (added) are merged into
+// a new one here, once for however many notifications came. A memory whose LISTEN cannot be
+// trusted answers nothing to trust (trusted), and so does a read that finds another load already
+// running: one load runs at a time, and the answers that meet it take the slow path rather than
+// read the union again. A load merges the ids notified while it ran (added) rather than throwing
+// its work away. An answer it cannot trust makes the hold take every session-shaped string for a
+// candidate and keep nothing.
 func (a *AnswerNames) knownSessions(ctx context.Context, pool store.Queryer) (map[string]bool, bool, error) {
 	if a == nil {
 		return nil, false, nil
@@ -355,15 +351,23 @@ func (a *AnswerNames) knownSessions(ctx context.Context, pool store.Queryer) (ma
 		a.mu.Unlock()
 		return nil, false, nil
 	}
-	if held := a.known.Load(); held != nil {
+	if a.known != nil {
+		if len(a.added) > 0 {
+			// A copy, since a scan may still be reading the snapshot published before.
+			merged := make(map[string]bool, len(a.known)+len(a.added))
+			maps.Copy(merged, a.known)
+			maps.Copy(merged, a.added)
+			a.known, a.added = merged, nil
+		}
+		known := a.known
 		a.mu.Unlock()
-		return *held, true, nil
+		return known, true, nil
 	}
 	if a.loading {
 		a.mu.Unlock()
 		return nil, false, nil
 	}
-	a.loading, a.loadAdded = true, map[string]bool{}
+	a.loading = true
 	at := a.sequence
 	a.mu.Unlock()
 	loaded, err := everyKnownSession(ctx, pool)
@@ -371,20 +375,20 @@ func (a *AnswerNames) knownSessions(ctx context.Context, pool store.Queryer) (ma
 	defer a.mu.Unlock()
 	a.loading = false
 	if err != nil {
-		a.loadAdded = nil
+		a.added = nil
 		return nil, false, err
 	}
-	// Every id notified while the load ran is merged into what it publishes: a notification only
-	// adds a name, so the union it read plus those names is the set as it stands now.
-	maps.Copy(loaded, a.loadAdded)
-	a.loadAdded = nil
 	if !a.trustedLocked() || a.dropped > at {
 		// Everything was dropped while the load ran, so what it read may name a session of a
 		// rule that has since moved, or the memory cannot be trusted now: it is not published,
 		// and the next answer reads it again.
+		a.added = nil
 		return nil, false, nil
 	}
-	a.known.Store(&loaded)
+	// Every id notified while the load ran is merged into what it publishes: a notification only
+	// adds a name, so the union it read plus those names is the set as it stands now.
+	maps.Copy(loaded, a.added)
+	a.known, a.added = loaded, nil
 	return loaded, true, nil
 }
 

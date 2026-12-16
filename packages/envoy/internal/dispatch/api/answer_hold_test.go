@@ -155,13 +155,27 @@ func TestAWriteAnswerNamesNoHiddenSession(t *testing.T) {
 	}
 }
 
-// TestTheAnswerHoldCostOfALargeAnswer measures the hold of a representative large answer for a
-// caller it holds: a listing of 500 issues, each with a session that made it, a person it is
-// assigned to, a claimant, a project and a title. It measures the listing that names no hidden
-// session, which is almost every answer and takes the fast path, and the same listing with a fifth
-// of its rows made by HIDDEN's session, which is read and masked, and logs p50 and p99 of each
-// over 200 warm runs. It asserts nothing about time; it fails only where the hold leaves a name of
-// HIDDEN's session in the second listing.
+// TestTheAnswerHoldCostOfALargeAnswer measures the answer hold as a route of the table mounts it
+// (holdAnswers), the caller's viewer carried on the request as the sight gate leaves it, on a
+// representative large answer: a listing of 500 issues, each with a session that made it, a person
+// it is assigned to, a claimant, a project and a title. For sightOutsider, whom the hold holds, it
+// measures the listing that names no hidden session, which is almost every answer and takes the
+// fast path, and the same listing with a fifth of its rows made by HIDDEN's session, which is read
+// and masked. Once HIDDEN is public sightOutsider sees every row, and it measures the second
+// listing again, which the hold hands to the writer it wraps unread. It logs p50 and p99 of each
+// over 200 warm runs. It asserts nothing about time. It fails where the hold leaves a name of
+// HIDDEN's session in the held listing, where the listing to the caller who sees every row is not
+// the handler's bytes, and where an answer takes the other path: the hold's writer handed to the
+// handler for the caller who sees every row, or not handed to it for the caller it holds.
+//
+// Controls, each a scratch change that fails the test:
+//   - in holdAnswers, pass every carried viewer through (drop `&& viewerSeesEveryRow(viewer)`):
+//     "the listing that names no hidden session for <sightOutsider>, who does not see HIDDEN, was
+//     handed the hold's writer: false, want true" fails, and so does "the held listing names
+//     HIDDEN's session";
+//   - in holdAnswers, drop the test of the carried viewer, so every answer is held: "the listing
+//     that names HIDDEN's session for <sightOutsider> once HIDDEN is public, who sees every row,
+//     was handed the hold's writer: true, want false" fails.
 func TestTheAnswerHoldCostOfALargeAnswer(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -169,8 +183,8 @@ func TestTheAnswerHoldCostOfALargeAnswer(t *testing.T) {
 	database := f.rig.database
 	names, stop := runningAnswerNames(t, database)
 	defer stop()
-	held := &server{deps: Deps{Store: database, AnswerNames: names}}
-	viewer := resolvedViewer(t, database, sightOutsider)
+	held := &server{deps: tour.served.deps}
+	held.deps.AnswerNames = names
 	listing := func(hidden string) []byte {
 		type row struct {
 			Key       string      `json:"key"`
@@ -198,30 +212,53 @@ func TestTheAnswerHoldCostOfALargeAnswer(t *testing.T) {
 		return body.Body.Bytes()
 	}
 	const rounds = 200
-	measure := func(what string, body []byte) []byte {
+	measure := func(what, who string, viewer model.Viewer, holds bool, body []byte) []byte {
 		t.Helper()
+		request := httptest.NewRequest(http.MethodGet, "/api/v1/issues", nil).WithContext(context.WithValue(context.Background(), viewerKey{}, viewer))
+		handedHold := false
+		mounted := held.holdAnswers(func(w http.ResponseWriter, _ *http.Request) {
+			_, handedHold = w.(*answerHoldWriter)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(body)
+		})
 		var answer []byte
 		times := make([]time.Duration, 0, rounds)
 		for round := range rounds + 1 {
+			recorder := httptest.NewRecorder()
 			started := time.Now()
-			bytes, _, err := held.holdAnswer(context.Background(), viewer, !viewer.Open && !viewer.All, "", body)
-			if err != nil {
-				t.Fatalf("hold %s: %v", what, err)
+			mounted(recorder, request)
+			elapsed := time.Since(started)
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("hold the %s for %s: %d %s", what, who, recorder.Code, recorder.Body.String())
 			}
 			// The first run decides the names the rest read off this process's memory, as a
 			// warm process answers; its time is not one of the measurements.
 			if round > 0 {
-				times, answer = append(times, time.Since(started)), bytes
+				times, answer = append(times, elapsed), recorder.Body.Bytes()
 			}
+		}
+		if handedHold != holds {
+			t.Errorf("the %s for %s was handed the hold's writer: %t, want %t", what, who, handedHold, holds)
 		}
 		slices.Sort(times)
 		t.Logf("the answer hold of a %d-byte %s for %s over %d warm runs: p50 %s, p99 %s",
-			len(body), what, sightOutsider, rounds, times[rounds/2], times[rounds*99/100])
+			len(body), what, who, rounds, times[rounds/2], times[rounds*99/100])
 		return answer
 	}
-	measure("listing that names no hidden session", listing(""))
-	if masked := measure("listing that names a hidden session", listing(f.hiddenSession)); strings.Contains(string(masked), f.hiddenSession) {
+	outsider, heldReader := resolvedViewer(t, database, sightOutsider), sightOutsider+", who does not see HIDDEN"
+	naming := listing(f.hiddenSession)
+	measure("listing that names no hidden session", heldReader, outsider, true, listing(""))
+	if masked := measure("listing that names a hidden session", heldReader, outsider, true, naming); strings.Contains(string(masked), f.hiddenSession) {
 		t.Errorf("the held listing names HIDDEN's session")
+	}
+	f.hiddenNoLonger(t)
+	full := resolvedViewer(t, database, sightOutsider)
+	if !viewerSeesEveryRow(full) {
+		t.Fatalf("%s's viewer once HIDDEN is public is %+v, which does not see every row: this row states nothing", sightOutsider, full)
+	}
+	fullReader := sightOutsider + " once HIDDEN is public, who sees every row"
+	if whole := measure("listing that names HIDDEN's session", fullReader, full, false, naming); string(whole) != string(naming) {
+		t.Errorf("the listing to %s is not the handler's bytes", fullReader)
 	}
 }
 
@@ -330,9 +367,14 @@ func TestTheAnswerHoldMasksEverySpellingOfAHiddenName(t *testing.T) {
 // reads what its caller sees once. The row is driven through the two layers each one of the table
 // is mounted in, the gate and the answer hold.
 //
-// Control: take the question map off viewerOnFirstRead, so its gate resolves the viewer ahead of
-// the handler as it does every other sightFiltered row's: the 304 then sends one statement, and the
-// line "a 304 of a sightFiltered row answered 304 and sent 1 statements, want 304 and none" fails.
+// Controls, each a scratch change that fails the test:
+//   - take the question map off viewerOnFirstRead, so its gate resolves the viewer ahead of the
+//     handler as it does every other sightFiltered row's: the 304 then sends one statement, and
+//     the line "a 304 of a sightFiltered row answered 304 and sent 1 statements, want 304 and
+//     none" fails;
+//   - in holdAnswers, read the viewer by viewerFrom(r.Context()), which resolves a promise, in
+//     place of the viewer the request carries: the 304 then sends the resolve's statement, and
+//     the same line fails.
 func TestASightFilteredRowResolvesNoViewerForAnAnswerItHoldsNothingOf(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -545,6 +587,70 @@ func TestAnOwnRowReadsItsCallersViewerOnlyForAnAnswerThatNamesAName(t *testing.T
 	if masked, _ := answer(sightRestricted, naming); masked.Code != http.StatusOK || strings.Contains(masked.Body.String(), f.hiddenSession) {
 		t.Errorf("an answer naming HIDDEN's session, to %s: %d %s, want 200 and no name of the session",
 			sightRestricted, masked.Code, masked.Body.String())
+	}
+}
+
+// TestAFullViewersAnswerPassesThroughTheHoldUnread drives a JSON answer to a caller who sees every
+// row - sightOutsider once HIDDEN is public - through the sight gate and the answer hold, as every
+// route of the table is mounted, on a sightFiltered row whose gate carries the caller's viewer
+// resolved: the request carries it already, as a resolve leaves it, so the gate reads nothing
+// either. The hold hands the handler the writer it wraps. The first chunk the handler writes and
+// flushes reaches the caller before the handler returns, the answer is the handler's bytes, and
+// nothing is read for it: no statement, and no load of the known session set, which the memory,
+// trusted and holding no set yet, sends for the first answer the hold scans. The answer names
+// HIDDEN's session, which the store knows, so a scan of it would find a candidate.
+//
+// Control: in holdAnswers, drop the test of the carried viewer (`|| carried &&
+// viewerSeesEveryRow(viewer)`), so the answer is held and its viewer read after the scan, as
+// before: "before the handler returned the caller had" fails with nothing written and nothing
+// flushed, and so do "sent 1 statements, want none" and "loaded the known session set".
+func TestAFullViewersAnswerPassesThroughTheHoldUnread(t *testing.T) {
+	t.Parallel()
+	tour := newRouteTour(t)
+	f := sightFixtureOn(t, sightTourRig(tour), nil)
+	database := f.rig.database
+	f.hiddenNoLonger(t)
+	viewer := resolvedViewer(t, database, sightOutsider)
+	if !viewerSeesEveryRow(viewer) {
+		t.Fatalf("%s's viewer once HIDDEN is public is %+v, which does not see every row: this test states nothing", sightOutsider, viewer)
+	}
+	names, _ := provenAnswerNames(time.Now())
+	knownSet := func() (loaded, trusted bool) {
+		names.mu.Lock()
+		defer names.mu.Unlock()
+		return names.known != nil, names.trustedLocked()
+	}
+	if loaded, trusted := knownSet(); loaded || !trusted {
+		t.Fatalf("the memory holds a known set: %t, and is trusted: %t; want no set and trusted, so a scan would load one: this test states nothing", loaded, trusted)
+	}
+	counter := &storetest.StatementCounter{}
+	served := &server{deps: tour.served.deps}
+	served.deps.Store = &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
+	served.deps.AnswerNames = names
+	row := apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: "/api/v1/answer-hold-full-viewer", Sight: sightFiltered}}
+	first, rest := `{"recorder":"`+f.hiddenSession+`",`, `"title":"A row of the answer"}`+"\n"
+	request := httptest.NewRequest(http.MethodGet, row.Pattern, nil).WithContext(context.WithValue(context.Background(), viewerKey{}, viewer))
+	recorder := httptest.NewRecorder()
+	at := counter.Count()
+	served.holdToSight(row, served.holdAnswers(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(first))
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			t.Errorf("flush the first chunk: %v", err)
+		}
+		if got := recorder.Body.String(); !recorder.Flushed || got != first {
+			t.Errorf("before the handler returned the caller had %q, flushed %t; want the first chunk %q, flushed", got, recorder.Flushed, first)
+		}
+		_, _ = w.Write([]byte(rest))
+	}))(recorder, request)
+	if got := recorder.Body.String(); recorder.Code != http.StatusOK || got != first+rest {
+		t.Errorf("the answer to %s, who sees every row: %d %q, want 200 and the handler's bytes %q", sightOutsider, recorder.Code, got, first+rest)
+	}
+	if read := counter.Count() - at; read != 0 {
+		t.Errorf("the answer to %s, who sees every row, sent %d statements, want none", sightOutsider, read)
+	}
+	if loaded, _ := knownSet(); loaded {
+		t.Errorf("the answer to %s, who sees every row, loaded the known session set, want the memory unread", sightOutsider)
 	}
 }
 
