@@ -1,0 +1,23 @@
+kind: Added
+body: |-
+  After a database failover Dispatch warms the new server's caches, replaces its dead pooled
+  connections, and runs again the reads the failover cut. The cache replay (lease
+  `cache-replay`, every 30 s, `DISPATCH_CACHE_REPLAY=off` to defer it) loads with `pg_prewarm`
+  (a new migration creates the extension) the valid HNSW indexes, the valid bm25 indexes and
+  the primary keys of the hot tables whenever the postmaster start differs from the one it last
+  replayed, one relation at a time in ranges of 1,024 blocks, each range its own transaction
+  under a 2 s statement_timeout, with a rest as long as the range after it. The mode follows
+  size, read at replay time: the smallest relations that fit together in a quarter of
+  shared_buffers load into it (`buffer`), every larger one into the page cache (`read`), so
+  production's 67.6 GB embeddings_cosine against 73.2 GB of shared_buffers pushes no hot page
+  out. `read` rather than `prefetch`, measured: 947 MiB loaded cold in 4.4 s by `read` and in
+  13.6 s by `prefetch`. Every pool bounds pgxpool's ping of a connection idle past a second at
+  1 s (a `pool_ping_timeout` in DATABASE_URL is refused). A read-only transaction opened through
+  `Pool.RunReadOnly`, and a lone read, that fails with 57P01, 57P02, 57P03, class 08 or a
+  network error runs again on a new connection with backoff within the caller's deadline (5 s
+  where it has none); a write runs again only where nothing of it was sent. Each run again logs
+  `dispatch: running again database work a failover cut` and its end
+  `dispatch: database work a failover cut ended` at INFO.
+time: 2026-12-16T19:00:00Z
+custom:
+    Issue: LINUX-2878

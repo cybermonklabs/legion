@@ -420,6 +420,10 @@ type bootConfig struct {
 	// fill (texttreefill.Run), so it takes no lease of the fill's, stores no tree of the fill's,
 	// drops no version and moves no cursor. Unset or on, it starts the fill.
 	TextTreeFillOff bool
+	// CacheReplayOff is DISPATCH_CACHE_REPLAY=off: this process does not start the cache replay
+	// (store.Store.RunCacheReplay), so it takes no lease of the replay's, loads no relation and
+	// records no start. Unset or on, it starts the replay.
+	CacheReplayOff bool
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER (searchHedgeAfter): how long a search of the
 	// present lets its meaning statement run before it starts its keyword statement beside it
 	// (api.Deps.SearchHedgeAfter). Zero, unset, is no hedge.

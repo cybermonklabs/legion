@@ -118,6 +118,9 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 	if boot.TextTreeFillOff, err = fillOff(env, "DISPATCH_TEXT_TREE_FILL"); err != nil {
 		return bootConfig{}, err
 	}
+	if boot.CacheReplayOff, err = fillOff(env, "DISPATCH_CACHE_REPLAY"); err != nil {
+		return bootConfig{}, err
+	}
 	if boot.SearchHedgeAfter, err = searchHedgeAfter(env); err != nil {
 		return bootConfig{}, err
 	}

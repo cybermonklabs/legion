@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -405,26 +404,19 @@ func loadRecipients[T any](ctx context.Context, db store.Queryer, read recipient
 	return nil
 }
 
-// serverClasses are the SQLSTATE classes of a failure of the server or the connection rather than
-// of the rows a statement read: 08 connection exception, 40 transaction rollback, 53 insufficient
-// resources (too_many_connections among them), 57 operator intervention (admin_shutdown 57P01,
-// which a failover ends a live connection with, and cannot_connect_now 57P03) and 58 system error.
-// A run of the statement over any of its ids may meet one.
-var serverClasses = []string{"08", "40", "53", "57", "58"}
-
 // refusedStatement reports whether err is Postgres refusing a statement it ran over the rows it
-// read, while ctx is still live: a *pgconn.PgError of a class serverClasses does not name, which a
-// run over fewer ids may not meet. ctx ending is not; nor is a connection Postgres refused
-// (*pgconn.ConnectError, which carries the server's own error, too_many_connections or
-// cannot_connect_now, as a PgError), nor an error of a class serverClasses names: each would fail
-// every run alike.
+// read, while ctx is still live: a *pgconn.PgError that is no failure of the server or the
+// connection (store.ServerFailure), which a run over fewer ids may not meet. ctx ending is not;
+// nor is a connection Postgres refused (*pgconn.ConnectError, which carries the server's own
+// error, too_many_connections or cannot_connect_now, as a PgError), nor a failure of the server or
+// the connection: each would fail every run alike.
 func refusedStatement(ctx context.Context, err error) bool {
 	var connect *pgconn.ConnectError
-	var refused *pgconn.PgError
-	if ctx.Err() != nil || errors.As(err, &connect) || !errors.As(err, &refused) {
+	if ctx.Err() != nil || errors.As(err, &connect) {
 		return false
 	}
-	return !slices.ContainsFunc(serverClasses, func(class string) bool { return strings.HasPrefix(refused.Code, class) })
+	code, server := store.ServerFailure(err)
+	return code != "" && !server
 }
 
 func failRecipients(ids []string, kind string, err error, failed map[string]error) {

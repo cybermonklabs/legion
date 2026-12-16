@@ -441,65 +441,73 @@ func (s *server) readCommentListUpdate(
 ) (*commentList, commentListStamp, error) {
 	bounds := s.updateBounds()
 	pool := s.deps.Store.Pool
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return nil, commentListStamp{}, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
 	var now commentListStamp
-	var marked commentListMarkColumns
-	if err := tx.QueryRow(ctx, `
+	var rebuild, sliced bool
+	var ids, snapshotIDs []string
+	var changed map[string]bool
+	var fresh, asked []model.Comment
+	var again []*commentListRow
+	var replies []*model.Comment
+	if err := pool.RunReadOnly(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
+		var err error
+		now, rebuild = commentListStamp{}, false
+		var marked commentListMarkColumns
+		if err := tx.QueryRow(ctx, `
 		select `+commentListStampSQL+`, `+commentListMarksSQL(column, "m.seq > $2", "$3")+`
 		from (values (1)) as one(x) left join (select seq, xmin from comment_watermarks where `+column+` = $1) w on true
 	`, value, kept.watermark, bounds.marks+1).Scan(&now.watermark, &now.raisedBy, &now.epoch, &now.storage,
-		&marked.comments, &marked.seqs, &marked.xmins); err != nil {
-		return nil, commentListStamp{}, fmt.Errorf("read the comments marked past the kept list: %w", err)
+			&marked.comments, &marked.seqs, &marked.xmins); err != nil {
+			return fmt.Errorf("read the comments marked past the kept list: %w", err)
+		}
+		now.settle()
+		markedMarks := marked.marks()
+		if len(markedMarks) > bounds.marks || !kept.continuedBy(now, markedMarks) {
+			rebuild = true
+			return nil
+		}
+		ids = make([]string, len(markedMarks))
+		changed = make(map[string]bool, len(markedMarks))
+		for index, mark := range markedMarks {
+			ids[index] = uuid.UUID(mark.comment).String()
+			changed[ids[index]] = true
+		}
+		snapshotIDs = ids[:min(len(ids), bounds.fresh)]
+		fresh = nil
+		if len(snapshotIDs) > 0 {
+			if fresh, err = readOwnerCommentsAmong(ctx, tx, owner, filter, snapshotIDs); err != nil {
+				return fmt.Errorf("read the marked comments: %w", err)
+			}
+			if err := hydrateCommentSides(ctx, tx, fresh); err != nil {
+				return err
+			}
+		}
+		// Every comment whose block is read again: the fresh ones, and each kept row that answers a
+		// block, which its own mark does not cover. A kept row is read again as its id and the node it
+		// answers, which is all the read of a block takes of a reply.
+		again = nil
+		for _, row := range kept.rows {
+			if row.repliesToBlock != "" && !changed[row.id] {
+				again = append(again, row)
+			}
+		}
+		asked = make([]model.Comment, len(again))
+		for index, row := range again {
+			asked[index] = model.Comment{ID: row.id, RepliesToBlock: &row.repliesToBlock}
+		}
+		replies = blockReplies(fresh, asked)
+		sliced = len(snapshotIDs) < len(ids) || len(replies) > bounds.replies
+		if !sliced {
+			if err := hydrateCommentReplyBlocksWithin(ctx, tx, everyReader, bounds.replies, bounds.items, replies...); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, commentListStamp{}, err
 	}
-	now.settle()
-	markedMarks := marked.marks()
-	if len(markedMarks) > bounds.marks || !kept.continuedBy(now, markedMarks) {
-		_ = tx.Rollback(ctx)
+	if rebuild {
 		list, err := s.buildCommentList(ctx, owner, filter, trees, commentListBasis{commentListStamp: now, createdAt: kept.createdAt})
 		return list, now, err
-	}
-	ids := make([]string, len(markedMarks))
-	changed := make(map[string]bool, len(markedMarks))
-	for index, mark := range markedMarks {
-		ids[index] = uuid.UUID(mark.comment).String()
-		changed[ids[index]] = true
-	}
-	snapshotIDs := ids[:min(len(ids), bounds.fresh)]
-	var fresh []model.Comment
-	if len(snapshotIDs) > 0 {
-		if fresh, err = readOwnerCommentsAmong(ctx, tx, owner, filter, snapshotIDs); err != nil {
-			return nil, commentListStamp{}, fmt.Errorf("read the marked comments: %w", err)
-		}
-		if err := hydrateCommentSides(ctx, tx, fresh); err != nil {
-			return nil, commentListStamp{}, err
-		}
-	}
-	// Every comment whose block is read again: the fresh ones, and each kept row that answers a
-	// block, which its own mark does not cover. A kept row is read again as its id and the node it
-	// answers, which is all the read of a block takes of a reply.
-	var again []*commentListRow
-	for _, row := range kept.rows {
-		if row.repliesToBlock != "" && !changed[row.id] {
-			again = append(again, row)
-		}
-	}
-	asked := make([]model.Comment, len(again))
-	for index, row := range again {
-		asked[index] = model.Comment{ID: row.id, RepliesToBlock: &row.repliesToBlock}
-	}
-	replies := blockReplies(fresh, asked)
-	sliced := len(snapshotIDs) < len(ids) || len(replies) > bounds.replies
-	if !sliced {
-		if err := hydrateCommentReplyBlocksWithin(ctx, tx, everyReader, bounds.replies, bounds.items, replies...); err != nil {
-			return nil, commentListStamp{}, err
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, commentListStamp{}, err
 	}
 	if sliced {
 		if s.afterCommentListSnapshot != nil {

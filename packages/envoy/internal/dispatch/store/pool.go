@@ -261,6 +261,9 @@ type Pool struct {
 	watch    *transactionWatch
 	// sizes is what Sizes answers.
 	sizes PoolSizes
+	// logger is where the lines of the work the pool runs again go (rerun): nil is the default
+	// logger as it is when the line is written. Only a test sets it.
+	logger *slog.Logger
 	// closed refuses every separate pool but the health probe's from the moment Close begins
 	// (separate); healthClosed refuses that one too, once Close has closed every other pool
 	// (healthPool).
@@ -547,7 +550,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
-// Twenty-seven names are leased. The fourteen timer loops also record each pass in duty_passes
+// Twenty-eight names are leased. The fifteen timer loops also record each pass in duty_passes
 // (migration 0115), in a row per lease and period:
 //   - delivery-reconcile: the delivery reconcile.
 //   - architecture-import: the architecture import.
@@ -569,8 +572,11 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //   - text-tree-fill: the display tree fill (texttreefill.Run, texttreefill.fillLease).
 //   - bm25-compaction: the compaction of search_items' bm25 indexes (api.RunBM25Compaction), paced
 //     by its passes: two seconds after a tick that merged, ten seconds after one that did not.
+//   - cache-replay: the cache replay (Store.RunCacheReplay, CacheReplayLease), every 30 s from a
+//     tick at start, which loads the hot relations again after the postmaster starts and holds
+//     its lease for as long as that load runs.
 //
-// The three leased woken loops bring those loops' names to seventeen:
+// The three leased woken loops bring those loops' names to eighteen:
 //   - reference-excerpts: the reference-excerpt reconciliation.
 //   - edit-notices: the edit-notice sweep.
 //   - legion-facts: the per-issue Legion facts (legionfacts.Lease), a pass on each of its three feeds' wakes,
@@ -640,9 +646,11 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // hold two more, the CI verify loop one more, R25's boot fix one more, the reference forms drain
 // one more, the per-issue Legion facts one more, the merge window reconcile one more, the merge
 // window's evaluator one more, the search items fill one more, the meaning vector fill one more,
-// the bm25 compaction one more and the check states settler one more. A serving process opens at
-// most 127 connections (ConnectionsPerProcess). Three such processes need 381 connections against
-// the Dispatch deployment's configured 800. Four need 508, exceeding the default tier's 497
+// the bm25 compaction one more and the check states settler one more. The cache replay takes its
+// lease on R25's boot fix's reservation: the boot runs the fix to its end before it starts any
+// loop, so the two never hold a connection at once. A serving process opens at most 127
+// connections (ConnectionsPerProcess). Three such processes need 381 connections against the
+// Dispatch deployment's configured 800. Four need 508, exceeding the default tier's 497
 // non-superuser slots. A deployment must also account for terminating pods and other clients when
 // checking its own max_connections and roll size.
 //
@@ -1138,9 +1146,9 @@ func (p *Pool) startObserver() error {
 // shared pool's name when it is empty, and send settings in their startup message beside the
 // shared pool's (sessionSettings). The copy keeps the shared pool's tracer, so its connections
 // give back a large statement's arguments on release too (argumentReleaser), and on a serving
-// process's store the transaction watch follows them. It keeps any MaxConnIdleTime and
-// HealthCheckPeriod configured on the shared pool (WithMaxConnIdleTime). Its caller holds mu and
-// has checked the pool is not closed for it.
+// process's store the transaction watch follows them. It keeps the shared pool's ping bound
+// (PoolConfig), and any MaxConnIdleTime and HealthCheckPeriod configured on the shared pool
+// (WithMaxConnIdleTime). Its caller holds mu and has checked the pool is not closed for it.
 func (p *Pool) openSeparateLocked(field **pgxpool.Pool, size int32, name, applicationName string, settings map[string]string, configure func(*pgxpool.Config)) (*pgxpool.Pool, error) {
 	if *field != nil {
 		return *field, nil
@@ -1287,22 +1295,25 @@ func (p *Pool) guard(ctx context.Context) error {
 // with Acquire (the durable append's withRoomLock, marked with HoldsConnection) - and work
 // done inside the loop - a publish, a follower lookup, a write per row - is exactly the shape
 // that wedges the pool.
+//
+// Until the rows hand their caller a row, a run that a failover cut runs again on a new
+// connection where rerun lets it (rerunRows): a read on the failover's cut, a write only where
+// nothing of it was sent.
 func (p *Pool) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	if err := p.guard(ctx); err != nil {
 		return nil, err
 	}
-	if cut, ok := asof.CutFrom(ctx); ok {
-		return p.queryAtCut(ctx, cut, sql, args)
+	rows := &rerunRows{pool: p, ctx: ctx, sql: sql, args: args}
+	for {
+		inner, err := p.queryOnce(ctx, sql, args, rows.again != nil && rows.again.reads)
+		if err == nil {
+			rows.Rows = inner
+			return rows, nil
+		}
+		if !rows.runsAgain(err) {
+			return nil, err
+		}
 	}
-	rows, err := p.pool.Query(ctx, sql, args...)
-	if err != nil {
-		return nil, err
-	}
-	release := hold(ctx)
-	if release == nil {
-		return rows, nil
-	}
-	return &trackedRows{Rows: rows, release: release}, nil
 }
 
 // trackedRows clears the caller's mark when pgx hands the cursor's connection back: an
@@ -1342,26 +1353,33 @@ func (r *trackedRows) Values() ([]any, error) {
 	return values, err
 }
 
-// QueryRow runs a single-row query on a pooled connection.
+// QueryRow runs a single-row query on a pooled connection. A run that a failover cut runs again on
+// a new connection where rerun lets it, until its row answers (rerunRow).
 func (p *Pool) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	if err := p.guard(ctx); err != nil {
 		return errRow{err: err}
 	}
-	if cut, ok := asof.CutFrom(ctx); ok {
-		return p.queryRowAtCut(ctx, cut, sql, args)
-	}
-	return p.pool.QueryRow(ctx, sql, args...)
+	return &rerunRow{pool: p, ctx: ctx, sql: sql, args: args, row: p.queryRowOnce(ctx, sql, args, false)}
 }
 
-// Exec runs a statement on a pooled connection.
+// Exec runs a statement on a pooled connection, again on a new connection where a failover cut it
+// and rerun lets it run again.
 func (p *Pool) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	if err := p.guard(ctx); err != nil {
 		return pgconn.CommandTag{}, err
 	}
-	if cut, ok := asof.CutFrom(ctx); ok {
-		return p.execAtCut(ctx, cut, sql, args)
+	tag, err := p.execOnce(ctx, sql, args, false)
+	if err == nil {
+		return tag, nil
 	}
-	return p.pool.Exec(ctx, sql, args...)
+	again := p.rerunOf(ctx, workExec, accessByStatement, sql)
+	for again.again(err) {
+		if tag, err = p.execOnce(ctx, sql, args, again.reads); err == nil {
+			again.answered()
+			return tag, nil
+		}
+	}
+	return tag, err
 }
 
 // Acquire takes a pooled connection the caller holds until it releases it.
@@ -1414,15 +1432,19 @@ func (p *Pool) CopyFrom(
 	return p.pool.CopyFrom(ctx, table, columns, source)
 }
 
-// SendBatch runs a batch on a pooled connection.
+// SendBatch runs a batch on a pooled connection. Until the caller reads one of its results, a send
+// that a failover cut is sent again on a new connection where rerun lets it run again
+// (rerunBatch). A batch that begins its own transaction (pgx.Batch.BeginTx) is answered as pgx
+// sent it.
 func (p *Pool) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	if err := p.guard(ctx); err != nil {
 		return errBatchResults{err: err}
 	}
-	if cut, ok := asof.CutFrom(ctx); ok {
-		return p.sendBatchAtCut(ctx, cut, batch)
+	results := p.sendBatchOnce(ctx, batch, false)
+	if results.Tx() != nil {
+		return results
 	}
-	return p.pool.SendBatch(ctx, batch)
+	return &rerunBatch{pool: p, ctx: ctx, batch: batch, sent: batch, results: results}
 }
 
 // QueueExec queues sql with args into b; its error, wrapped in what as a statement sent alone
@@ -1438,31 +1460,94 @@ func QueueExec(b *pgx.Batch, what, sql string, args ...any) {
 	}
 }
 
-// Begin opens a transaction and marks the request as holding one.
+// Begin opens a transaction and marks the request as holding one. A begin that a failover cut runs
+// again where rerun lets it (beginAgain).
 func (p *Pool) Begin(ctx context.Context) (pgx.Tx, error) {
 	if err := p.guard(ctx); err != nil {
 		return nil, err
 	}
-	return p.begin(ctx, pgx.TxOptions{})
+	return p.beginAgain(ctx, pgx.TxOptions{})
 }
 
-// BeginTx opens a transaction with options and marks the request as holding one.
+// BeginTx opens a transaction with options and marks the request as holding one. A begin that a
+// failover cut runs again where rerun lets it (beginAgain).
 func (p *Pool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
 	if err := p.guard(ctx); err != nil {
 		return nil, err
 	}
-	return p.begin(ctx, options)
+	return p.beginAgain(ctx, options)
 }
 
-// begin is the guarded body both transaction entry points share: guard runs in the exported
-// method, as it does in every exported method that hands out one of this pool's connections,
-// so a refusal records the caller that asked for the transaction rather than one of this
-// pool's own frames. A transaction with nothing to do at either end - no hold mark to clear and no
-// BeforeCommit step to take - is handed on as pgx opened it: a trackedTx around it would only
-// forward its Commit and Rollback. A transaction opened under a cut is read-only, whatever access
-// mode options name, and binds its statements to that cut (cutTx), around whatever begin would
-// hand on without one. A begin query that options name (pgx.TxOptions.BeginQuery) sets its own
-// access mode, so under a cut the pool refuses it.
+// beginAgain is begin, run again on a new connection where a failover cut it and rerun lets it.
+// No statement of the transaction has run yet, so a read-only transaction's begin runs again as a
+// read does, and any other's as a write does, only where it was not sent.
+func (p *Pool) beginAgain(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+	tx, err := p.begin(ctx, options)
+	if err == nil {
+		return tx, nil
+	}
+	known := accessWrites
+	if options.AccessMode == pgx.ReadOnly {
+		known = accessReads
+	}
+	again := p.rerunOf(ctx, workBegin, known, "")
+	for again.again(err) {
+		if tx, err = p.begin(ctx, options); err == nil {
+			again.answered()
+			return tx, nil
+		}
+	}
+	return nil, err
+}
+
+// RunReadOnly runs read in a transaction of options' isolation level that it opens read-only,
+// whatever access mode options name. It ends the transaction with a rollback (endRead): the
+// transaction writes nothing, and a commit would take the request's BeforeCommit step
+// (WithBeforeCommit), which writes. A failover that cuts it, at its begin or at any statement of
+// read, runs it again from its begin on a new connection after the waits and within the bound
+// rerun gives, so each run of read starts afresh whatever it fills for its caller. read's own
+// error, or a cut once the bound has passed, is its answer. It is the way a read-only transaction
+// opens where its caller's work may run again; one that BeginTx opens runs again only where its
+// begin was cut.
+func (p *Pool) RunReadOnly(ctx context.Context, options pgx.TxOptions, read func(pgx.Tx) error) error {
+	if err := p.guard(ctx); err != nil {
+		return err
+	}
+	options.AccessMode = pgx.ReadOnly
+	err := p.readOnce(ctx, options, read)
+	if err == nil {
+		return nil
+	}
+	again := p.rerunOf(ctx, workReadOnly, accessReads, "")
+	for again.again(err) {
+		if err = p.readOnce(ctx, options, read); err == nil {
+			again.answered()
+			return nil
+		}
+	}
+	return err
+}
+
+// readOnce is one run of RunReadOnly: read in the transaction it begins (begin), which it then
+// rolls back.
+func (p *Pool) readOnce(ctx context.Context, options pgx.TxOptions, read func(pgx.Tx) error) error {
+	tx, err := p.begin(ctx, options)
+	if err != nil {
+		return err
+	}
+	defer endRead(ctx, tx)
+	return read(tx)
+}
+
+// begin is the guarded body the transaction entry points share (Begin, BeginTx, RunReadOnly):
+// guard runs in the exported method, as it does in every exported method that hands out one of
+// this pool's connections, so a refusal records the caller that asked for the transaction rather
+// than one of this pool's own frames. A transaction with nothing to do at either end - no hold
+// mark to clear and no BeforeCommit step to take - is handed on as pgx opened it: a trackedTx
+// around it would only forward its Commit and Rollback. A transaction opened under a cut is
+// read-only, whatever access mode options name, and binds its statements to that cut (cutTx),
+// around whatever begin would hand on without one. A begin query that options name
+// (pgx.TxOptions.BeginQuery) sets its own access mode, so under a cut the pool refuses it.
 func (p *Pool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
 	cut, atCut := asof.CutFrom(ctx)
 	if atCut {

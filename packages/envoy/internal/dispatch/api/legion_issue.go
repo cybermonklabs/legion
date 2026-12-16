@@ -168,11 +168,17 @@ func (s *server) getLegionIssue(w http.ResponseWriter, r *http.Request) {
 //     rows and the project's admission row and no other issue's);
 //   - in every case, the runs' revision (workflowstore.IssueRunsRevision).
 func (s *server) readLegionIssue(ctx context.Context, key string) (legionIssueResponse, error) {
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return legionIssueResponse{}, err
-	}
-	defer tx.Rollback(ctx)
+	var answer legionIssueResponse
+	err := s.deps.Store.Pool.RunReadOnly(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
+		var err error
+		answer, err = readLegionIssueIn(ctx, tx, key)
+		return err
+	})
+	return answer, err
+}
+
+// readLegionIssueIn is readLegionIssue's reads, in tx.
+func readLegionIssueIn(ctx context.Context, tx pgx.Tx, key string) (legionIssueResponse, error) {
 	answer := legionIssueResponse{Issue: key}
 	if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&answer.Project); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -180,7 +186,7 @@ func (s *server) readLegionIssue(ctx context.Context, key string) (legionIssueRe
 		}
 		return legionIssueResponse{}, err
 	}
-	_, err = legion.GetSettings(ctx, tx, answer.Project)
+	_, err := legion.GetSettings(ctx, tx, answer.Project)
 	switch {
 	case errors.Is(err, legion.ErrNoSettings):
 	case err != nil:
@@ -201,9 +207,6 @@ func (s *server) readLegionIssue(ctx context.Context, key string) (legionIssueRe
 		answer.State = legionIssueStateOf(key, current)
 	}
 	if answer.RunsRevision, err = workflowstore.IssueRunsRevision(ctx, tx, key); err != nil {
-		return legionIssueResponse{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
 		return legionIssueResponse{}, err
 	}
 	return answer, nil

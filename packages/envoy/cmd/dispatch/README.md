@@ -1896,8 +1896,9 @@ cd packages/envoy
 It prints the `DATABASE_URL` to use for development and tests.
 Run again, it reuses the same `dispatch-pg` container, and starts it where it is stopped, unless it refuses it (below); the container runs its pinned image:
 pgvector on PostgreSQL 18 with `pg_textsearch` 1.5.1 preloaded, whose `vector` and `pg_textsearch` extensions the migrations need.
-The migrations also need `btree_gin`, a contrib extension that PostgreSQL includes.
-A migration creates each of the three extensions.
+The migrations also need `btree_gin` and `pg_prewarm`, contrib extensions that PostgreSQL includes.
+A migration creates each of the four extensions.
+`pg_prewarm` provides the function the cache replay loads the hot relations with after the database's postmaster starts (Background loops, below); it needs no preloaded library, and Cloud SQL supports it.
 `pg_textsearch` provides the BM25 index access method that the keyword half of a search of the present ranks by (Search, below).
 A server that does not load it in `shared_preload_libraries` fails that migration, and the boot says so (`explainMigrateError`).
 On Cloud SQL, the database flag `cloudsql.enable_pg_textsearch` loads it, which restarts the instance.
@@ -3300,6 +3301,7 @@ The display tree fill (lease `text-tree-fill`, `texttreefill.Run`) runs every ho
 The outbox's publish scan is woken, never periodic (`outbox.Run`), and settlement resumption runs every minute.
 The block index reconciliation (lease `block-index`) and the reference forms drain (lease `refs-forms-result`, `docs.Service.RunRefsFormsReconciliation`) each run every 30 s, or every 2 s while one of their batches is full.
 The bm25 compaction (lease `bm25-compaction`, `api.RunBM25Compaction`, below) runs every 10 s, or 2 s after a tick in which a step merged, and steps no index on a database session younger than 20 minutes.
+The cache replay (lease `cache-replay`, `store.Store.RunCacheReplay`, `internal/dispatch/store/README.md`) runs every 30 s from a tick at start and replays only when the database's postmaster start is not the one it last replayed; `DISPATCH_CACHE_REPLAY=off` starts none.
 The repair of closed and reopened issues' asks (lease `issue-ask-repair`, Database migrations below) runs every 10 minutes after its boot pass.
 The leased loops record their passes and periods in `duty_passes`.
 The per-feature listeners (the delivery live hub, the event stream relay and the events outbox) keep their own connections and keep-alive pings.
@@ -3681,6 +3683,7 @@ After migrations succeed, Dispatch logs `dispatch: pg_textsearch` with the serve
 Either field is `none` if that version is absent.
 Migration `20261208053027_pg_textsearch` creates the extension if absent and leaves an existing installation at its current version.
 If the catalog read fails, Dispatch logs a warning and continues to start.
+Migration `20261216173438_pg_prewarm` creates `pg_prewarm` if absent, and `20261216173439_cache_replay` the one-row table where the cache replay records the postmaster start it last loaded the hot relations for; the release before this one reads and writes neither, so both are safe during a roll.
 
 **A migration must leave the release before it able to read and write the schema.**
 A rolling update runs the old build and the new build against one database at once (Running more than one process, above), and the old build applies no compatibility shim:

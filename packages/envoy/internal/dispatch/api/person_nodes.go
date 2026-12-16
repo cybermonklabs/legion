@@ -329,12 +329,21 @@ func (s *server) readPersonNodes(ctx context.Context, caller, credential model.A
 	// The acting credential is marshalled once and bound by both reads: it is one value for
 	// the request, and the two statements name the same reader.
 	seen := refs.VisibilityArg(credential)
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	var response personNodes
+	var shown bool
+	err := s.deps.Store.Pool.RunReadOnly(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
+		var err error
+		response, shown, err = s.readPersonNodesIn(ctx, tx, caller, login, seen, projects, limit, offset)
+		return err
+	})
 	if err != nil {
 		return personNodes{}, false, err
 	}
-	// The transaction reads only, so its end is a rollback whatever happened.
-	defer tx.Rollback(ctx)
+	return response, shown, nil
+}
+
+// readPersonNodesIn is readPersonNodes' reads, in tx: the page, and whether the page shows.
+func (s *server) readPersonNodesIn(ctx context.Context, tx pgx.Tx, caller model.Actor, login string, seen any, projects []string, limit, offset int) (personNodes, bool, error) {
 	response := personNodes{Person: login, Rows: []personNode{}, Limit: limit, Offset: offset}
 	var shown bool
 	if err := tx.QueryRow(ctx, personPageShownQuery, login, seen).Scan(&shown); err != nil {

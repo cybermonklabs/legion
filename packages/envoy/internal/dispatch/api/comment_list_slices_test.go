@@ -99,7 +99,8 @@ func newTracedListWorld(t *testing.T, project string, statements *listStatements
 }
 
 // snapshotOf is the statements of sent from the update's begin of its repeatable-read
-// transaction to its commit, and those after that commit.
+// transaction to its end, and those after that end. The transaction is read-only and
+// store.Pool.RunReadOnly ends it with a rollback, which a commit would end the same.
 func snapshotOf(t *testing.T, sent []listStatement) (inside, after []listStatement) {
 	t.Helper()
 	begin := -1
@@ -107,11 +108,11 @@ func snapshotOf(t *testing.T, sent []listStatement) (inside, after []listStateme
 		if begin < 0 && strings.HasPrefix(statement.sql, "begin") && strings.Contains(statement.sql, "repeatable read") {
 			begin = index
 		}
-		if begin >= 0 && index > begin && statement.sql == "commit" {
+		if begin >= 0 && index > begin && (statement.sql == "commit" || statement.sql == "rollback") {
 			return sent[begin+1 : index], sent[index+1:]
 		}
 	}
-	t.Fatalf("the read opened no repeatable-read transaction it committed:\n%s", listStatementLines(sent))
+	t.Fatalf("the read opened no repeatable-read transaction it ended:\n%s", listStatementLines(sent))
 	return nil, nil
 }
 
@@ -128,7 +129,7 @@ func listStatementLines(sent []listStatement) string {
 
 // A kept list's update whose reads pass its bounds reads in one repeatable-read transaction the
 // stamp, the marks and the rows of at most commentListUpdateBounds.fresh marked comments. The rest
-// it reads after that transaction commits: the other marked rows a slice a statement, what the
+// it reads after that transaction ends: the other marked rows a slice a statement, what the
 // replies name at most .replies replies a statement, and the blocks named with every block of one
 // item in one statement, each block in one statement only; then it reads the list's stamp again,
 // and its answer is still the whole build's, built from the kept list. Here the bounds are 2 and 1,

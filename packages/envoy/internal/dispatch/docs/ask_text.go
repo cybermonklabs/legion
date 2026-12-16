@@ -320,7 +320,10 @@ func (s *Service) textAsks(ctx context.Context, artifactID string, tree *pmdoc.N
 	if !readable || len(nodes) == 0 {
 		return entries, nil
 	}
-	err := pgx.BeginTxFunc(ctx, s.store.Pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err := s.store.Pool.RunReadOnly(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		for index := range entries {
+			entries[index] = model.TextAsk{BlockID: entries[index].BlockID}
+		}
 		parsedBlocks := make([]askBlock, 0, len(nodes))
 		parsed := make(map[string]bool, len(nodes))
 		for id, node := range nodes {

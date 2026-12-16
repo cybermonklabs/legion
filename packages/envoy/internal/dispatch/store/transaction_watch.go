@@ -1331,9 +1331,10 @@ func minTime(a, b time.Time) time.Time {
 }
 
 // storePlumbing is the store's files whose frames a path skips: they open and run a caller's
-// transaction, so the caller's own frame comes first. transaction_spans.go is not one: the only
-// candidate it opens is its own backend-start read at connect (identify), which a path names.
-var storePlumbing = []string{"pool.go", "pool_cut.go", "hold.go", "session_lock.go", "request_time.go", "large_arguments.go", "transaction_watch.go", "transaction_observer.go"}
+// transaction, or run a caller's work again after a failover cut it (failover.go), so the caller's
+// own frame comes first. transaction_spans.go is not one: the only candidate it opens is its own
+// backend-start read at connect (identify), which a path names.
+var storePlumbing = []string{"pool.go", "pool_cut.go", "failover.go", "hold.go", "session_lock.go", "request_time.go", "large_arguments.go", "transaction_watch.go", "transaction_observer.go"}
 
 const (
 	storePackage  = "github.com/sjawhar/envoy/internal/dispatch/store."

@@ -209,21 +209,19 @@ func (s *Store) TextVersionsAt(ctx context.Context, cut time.Time) (TextVersions
 // greater of the stored reach and the computed one, so the reach it answers is never earlier than
 // the one the fill stored.
 func (s *Store) TextVersionsReach(ctx context.Context) (reach time.Time, reached bool, err error) {
-	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return time.Time{}, false, fmt.Errorf("begin the keyword table's reach read: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	cursor, stored, found, err := scanTextVersionsCursor(tx.QueryRow(ctx, textVersionsCursorQuery, TextVersionsRules))
-	if err != nil || !found {
+	var cursor int64
+	var stored *time.Time
+	var found, ok bool
+	var computed time.Time
+	if err := s.Pool.RunReadOnly(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		var err error
+		if cursor, stored, found, err = scanTextVersionsCursor(tx.QueryRow(ctx, textVersionsCursorQuery, TextVersionsRules)); err != nil || !found {
+			return err
+		}
+		computed, ok, err = ComputeTextVersionsReach(ctx, tx, cursor, s.TextVersionsReachMargin)
+		return err
+	}); err != nil || !found {
 		return time.Time{}, false, err
-	}
-	computed, ok, err := ComputeTextVersionsReach(ctx, tx, cursor, s.TextVersionsReachMargin)
-	if err != nil {
-		return time.Time{}, false, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return time.Time{}, false, fmt.Errorf("end the keyword table's reach read: %w", err)
 	}
 	switch {
 	case stored != nil && (!ok || !computed.After(*stored)):

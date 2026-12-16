@@ -95,30 +95,22 @@ func (s *server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(ctx)
-
 	var readAt time.Time
-	if err := tx.QueryRow(ctx, `select now() from projects where key = $1`, key).Scan(&readAt); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			err = errorf(apicode.ProjectNotFound, "project not found")
-		}
-		s.writeHandlerError(w, r, err)
-		return
-	}
+	var loaded deliveryrank.Loaded
 	credential := access.Credential{Listed: []string{caller}}
-	loaded, err := deliveryrank.Load(ctx, tx, key, request.Returned, request.Starting, request.Holding, func(project string, private bool) bool {
-		return !scoped || access.CredentialCovers(credential, project, private)
-	})
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := pool.RunReadOnly(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `select now() from projects where key = $1`, key).Scan(&readAt); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errorf(apicode.ProjectNotFound, "project not found")
+			}
+			return err
+		}
+		var err error
+		loaded, err = deliveryrank.Load(ctx, tx, key, request.Returned, request.Starting, request.Holding, func(project string, private bool) bool {
+			return !scoped || access.CredentialCovers(credential, project, private)
+		})
+		return err
+	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

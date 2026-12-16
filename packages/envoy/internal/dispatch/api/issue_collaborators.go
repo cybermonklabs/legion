@@ -189,32 +189,32 @@ func (s *server) getIssueCollaborators(w http.ResponseWriter, r *http.Request) {
 // repeatable-read transaction, so the events and the stored set answer one moment: a publication
 // that commits between the two reads is in neither. The titles are read after it.
 func (s *server) issueCollaboratorsOf(ctx context.Context, key string) (issueCollaborators, error) {
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return issueCollaborators{}, err
-	}
-	defer tx.Rollback(ctx)
-	var assignee *string
-	if err := tx.QueryRow(ctx, `select assignee from issues where key = $1`, key).Scan(&assignee); err != nil {
-		return issueCollaborators{}, err
-	}
 	people := map[string]*collaboratorTally{}
 	sessions := map[string]*collaboratorTally{}
 	held := collaboratorRoleHolders{}
-	if assignee != nil {
-		if login := model.CanonicalLogin(*assignee); login != "" {
-			tallyOf(people, login).add(reasonAssignee, nil)
+	if err := s.deps.Store.Pool.RunReadOnly(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
+		clear(people)
+		clear(sessions)
+		held = collaboratorRoleHolders{}
+		var assignee *string
+		if err := tx.QueryRow(ctx, `select assignee from issues where key = $1`, key).Scan(&assignee); err != nil {
+			return err
 		}
-	}
-	if err := tallyCollaboratorEvents(ctx, tx, key, people, sessions, held); err != nil {
-		return issueCollaborators{}, err
-	}
-	stored, _, err := readIssueRoleHolderSet(ctx, tx, key)
-	if err != nil {
-		return issueCollaborators{}, fmt.Errorf("read issue role holders by session: %w", err)
-	}
-	held.addStored(stored.Holders...)
-	if err := tx.Commit(ctx); err != nil {
+		if assignee != nil {
+			if login := model.CanonicalLogin(*assignee); login != "" {
+				tallyOf(people, login).add(reasonAssignee, nil)
+			}
+		}
+		if err := tallyCollaboratorEvents(ctx, tx, key, people, sessions, held); err != nil {
+			return err
+		}
+		stored, _, err := readIssueRoleHolderSet(ctx, tx, key)
+		if err != nil {
+			return fmt.Errorf("read issue role holders by session: %w", err)
+		}
+		held.addStored(stored.Holders...)
+		return nil
+	}); err != nil {
 		return issueCollaborators{}, err
 	}
 	agents, err := s.collaboratorAgents(ctx, sessions, roleHolderAgentsOf(key, held))

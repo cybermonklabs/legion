@@ -1,0 +1,25 @@
+-- 20261216173438_pg_prewarm.up.sql
+--
+-- Creates the extension pg_prewarm, whose function pg_prewarm(relation, mode, fork, first_block,
+-- last_block) loads a relation's blocks into shared_buffers or the operating system's page cache.
+-- The cache replay (store.RunCacheReplay) calls it after the database's postmaster starts, to load
+-- the vector and keyword indexes and the hot tables' primary keys again after a failover or a
+-- restart left both caches empty. pg_prewarm's own automatic prewarm needs the library in
+-- shared_preload_libraries, which Cloud SQL has no flag for
+-- (https://cloud.google.com/sql/docs/postgres/flags); the function needs no preload, and Cloud SQL
+-- supports the extension, at version 1.2 on PostgreSQL 11 and later
+-- (https://cloud.google.com/sql/docs/postgres/extensions;
+-- https://www.postgresql.org/docs/current/pgprewarm.html).
+--
+-- The statement runs in the runner's transaction, as 20261208053027_pg_textsearch.up.sql creates
+-- pg_textsearch. `if not exists` leaves an extension that was created before this migration ran as
+-- it is, at its version. A new extension, which no statement of the release before calls: what a
+-- rolling update requires of a migration (cmd/dispatch/README.md, "Database migrations").
+--
+-- Who can create it depends on the server. On Cloud SQL, a member of the role cloudsqlsuperuser,
+-- which the login dispatch is (20261125125703_btree_gin.up.sql says why). On plain Postgres,
+-- pg_prewarm is not a trusted extension: its control file sets no `trusted`, which defaults to
+-- false, so only a superuser can create it there, as every development and test server's login
+-- is, or it comes from the template the database was made from. The extension ships with
+-- PostgreSQL's contrib modules, which every server image this repository runs carries.
+create extension if not exists pg_prewarm;
