@@ -3,6 +3,8 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import {
+  ARTIFACT_REMOVED_MARKED_FIELD,
+  ArtifactRemovedEventPayloadSchema,
   AskAnsweredEventPayloadSchema,
   AskApprovalApprovedSchema,
   AskApprovalSchema,
@@ -413,6 +415,31 @@ describe("a client already deployed reads an answered event that names its parti
     expect(read.data).not.toHaveProperty("named_targets");
     expect(read.data).toEqual(DeployedAskEventPayloadSchema.parse(unnamed));
   });
+});
+
+test("an artifact.removed payload reads with and without the marked member", () => {
+  // A delete that marks a written document deleted writes `marked: true` into its artifact.removed
+  // payload, and the removal of an untouched document writes no such member. The strict payload
+  // schema reads both, so a client released before the marking delete reads that delete's event;
+  // a marked member that is no boolean is refused.
+  const fixtures = JSON.parse(
+    readFileSync(
+      path.join(SOURCE, "..", "fixtures", "approval-readers", "v1-artifact.json"),
+      "utf8"
+    )
+  ) as Record<string, unknown>;
+  const removal = { artifact: fixtures.own };
+  const marked = { ...removal, [ARTIFACT_REMOVED_MARKED_FIELD]: true };
+  expect(ArtifactRemovedEventPayloadSchema.safeParse(removal).error).toBeUndefined();
+  expect(ArtifactRemovedEventPayloadSchema.safeParse(marked).error).toBeUndefined();
+  expect(ArtifactRemovedEventPayloadSchema.parse(marked).marked).toBe(true);
+  expect(ArtifactRemovedEventPayloadSchema.parse(removal)).not.toHaveProperty("marked");
+  expect(
+    ArtifactRemovedEventPayloadSchema.safeParse({
+      ...removal,
+      [ARTIFACT_REMOVED_MARKED_FIELD]: "yes",
+    }).success
+  ).toBe(false);
 });
 
 test("the project event schema reads both rank orders and accepts older events", () => {
