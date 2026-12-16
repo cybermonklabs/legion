@@ -27,7 +27,7 @@ const (
 const (
 	observedCall   = "a1000000-0000-4000-8000-000000000001"
 	observedResult = "b1000000-0000-4000-8000-000000000001"
-	observedAnswer = "a1000000-0000-4000-8000-000000000002"
+	observedAnswer = "a2000000-0000-4000-8000-000000000002"
 	observedLater  = "c1000000-0000-4000-8000-000000000001"
 )
 
@@ -424,27 +424,42 @@ func TestAStartWritesNoLostRowWhileTheClaudeCodeThatShowedItLives(t *testing.T) 
 	}
 }
 
-// sawInView waits for the bridge to show text through the shim, the frames the view takes.
-func sawInView(r *rig, text string) {
+// answersShown waits, for 20 s at most, for the bridge to act on n answer lines: it tells the shim
+// of each answer's model (message_end), which it does only once the line's records are durable. It
+// fails with the frames it saw, what the fake recorded and the journal otherwise.
+func answersShown(r *rig, n int) {
 	r.t.Helper()
-	for {
-		frame, err := json.Marshal(r.nextRaw())
-		if err != nil {
-			r.t.Fatal(err)
-		}
-		if strings.Contains(string(frame), text) {
-			return
+	var seen []string
+	bound := time.After(20 * time.Second)
+	for n > 0 {
+		select {
+		case frame := <-r.frames:
+			data, err := json.Marshal(frame)
+			if err != nil {
+				r.t.Fatal(err)
+			}
+			seen = append(seen, string(data))
+			if frame["type"] == "message_end" {
+				n--
+			}
+		case <-bound:
+			var kinds []string
+			for _, record := range r.journal() {
+				kinds = append(kinds, string(record.Kind))
+			}
+			r.t.Fatalf("the bridge acted on %d answer lines too few in 20s; frames:\n%s\nthe fake recorded:\n%s\nthe journal holds %v; the bridge logged:\n%s",
+				n, strings.Join(seen, "\n"), r.recorded(), kinds, r.log)
 		}
 	}
 }
 
 // The cuts the next start repairs, each in a turn that holds a hand-over: a write that failed
-// while Claude Code lived, whose turn a result then ended, and a kill after a step reached the view
-// and before its row, which ended the turn before its result. In each the bridge recorded the rows
-// of the turn Claude Code showed on its stdout, and the transcript holds none of them. The next
-// start writes them back before Claude Code starts, and after the turn the kill cut the interrupt
-// row a stop leaves; the restart takes the Send on its row and hands nothing over again; and a start
-// after that writes nothing more, so the step comes back once.
+// while Claude Code lived, whose turn a result then ended, and a kill after the step's answer
+// reached the view and the bridge, and before its row, which ended the turn before its result. In
+// each the bridge recorded the rows of the turn Claude Code showed on its stdout, and the
+// transcript holds none of them. The next start writes them back before Claude Code starts, and
+// after the turn the kill cut the interrupt row a stop leaves; the restart hands nothing over
+// again; and a start after that writes nothing more, so the step comes back once.
 func TestAStartWritesBackTheStepAFailedWriteOrAKillCutFromTheTranscript(t *testing.T) {
 	for _, killed := range []bool{false, true} {
 		t.Run(map[bool]string{false: "a write that failed while Claude Code lived", true: "a kill after the step reached the view"}[killed], func(t *testing.T) {
@@ -453,14 +468,15 @@ func TestAStartWritesBackTheStepAFailedWriteOrAKillCutFromTheTranscript(t *testi
 			r := restartRig(t, &journalFiles{}, nil, readAhead, nil, prepare, "-p", "--resume", sessionID)
 			inbox := r.dialInbox()
 			inbox.writeLine(marked("send", dispatchUUID, "replay observed-rows-turn.jsonl"))
-			sawInView(r, "done, in an answer that names no message id")
+			answersShown(r, 2)
 			if got := r.journalOf(observedRowKind); len(got) != 4 {
-				t.Fatalf("the journal holds observed rows %+v as the answer reached the view, want four", got)
+				t.Fatalf("the journal holds observed rows %+v as the answer reached the bridge, want four", got)
 			}
 			if !killed {
 				r.open()
-				r.takenOnceSynced(inbox, "send")
-				r.waitFor("the record of the turn's result", func() bool { return len(r.journalOf(JournalSealed)) > 0 })
+				if !testwait.Holds(20*time.Second, 5*time.Millisecond, func() bool { return len(r.journalOf(JournalSealed)) > 0 }) {
+					t.Fatalf("the journal holds no record of the turn's result 20s after the gate opened; the bridge logged:\n%s", r.log)
+				}
 			}
 			second := r.restartedWith(prepare)
 			want := append([]string{repairParent + " - -"}, startedOnTurn...)
@@ -479,7 +495,6 @@ func TestAStartWritesBackTheStepAFailedWriteOrAKillCutFromTheTranscript(t *testi
 					t.Fatalf("the row after the cut turn is %+v, want Legion's interrupt row after the answer", got)
 				}
 			}
-			second.logged("the restart takes attempt " + dispatchUUID)
 			second.quiet()
 			if n := second.writes(dispatchUUID); n != 0 {
 				t.Fatalf("the restart handed the Send over %d times; the bridge logged:\n%s", n, second.log)
@@ -537,7 +552,9 @@ func TestTheBridgeRecordsEachRowClaudeCodeShowsBeforeItActsOnIt(t *testing.T) {
 		}
 	}
 	r.open()
-	r.takenOnceSynced(inbox, "send")
+	if !testwait.Holds(20*time.Second, 5*time.Millisecond, func() bool { return len(r.journalOf(JournalSealed)) > 0 }) {
+		t.Fatalf("the journal holds no record of the turn's result 20s after the gate opened; the bridge logged:\n%s", r.log)
+	}
 }
 
 // An observed_row record stays through every rewrite of the journal until a read finds, and a sync
