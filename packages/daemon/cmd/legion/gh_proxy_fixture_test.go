@@ -65,7 +65,6 @@ type captureProxy struct {
 
 var capturedRESTOwner = regexp.MustCompile(`^/repos/([^/]+)/`)
 var capturedGitOwner = regexp.MustCompile(`^/([^/]+)/[^/]+/info/refs$`)
-var capturedRepository = regexp.MustCompile(`^/repos/[^/]+/[^/]+$`)
 
 // capturedOperation finds a GraphQL request's operation in its JSON body, where the query's text
 // is escaped, so `\tquery Name(` has no word boundary before `query`.
