@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -288,6 +289,13 @@ func packedPlugin(t *testing.T, name string) string {
 // the community packages the manifest bundles. That script packs in a staged copy of the
 // checkout, so parallel pack calls never modify the source manifest.
 //
+// Under Bazel the target declares that tarball as a built input: //packages/<name>:release runs
+// the same script over the files it declares, with the workspace's declared Bun install, and
+// packReleaseEnv(name) names its directory in the test's runfiles (declaredPack). The test then
+// packs nothing, reads no node_modules of the checkout, and its pass keys on the tarball's bytes.
+// A test binary that go build made (a live proof's script, `go test -tags e2e`) names none and
+// packs below.
+//
 // A pack is shared while at least one test holds it, since packing builds Bun bundles and
 // tarballs. It is packed into a directory of the test that made it (pluginDir), which testtmp
 // removes when that test ends, so no holder may outlive that test. None of its callers does: each
@@ -296,6 +304,9 @@ func packedPlugin(t *testing.T, name string) string {
 // removes the pack's directory as well.
 func packedRelease(t *testing.T, name string) string {
 	t.Helper()
+	if declared := declaredPack(t, name); declared != "" {
+		return declared
+	}
 	repository := testcheckout.In(t, filepath.Join("..", "..", "..", ".."))
 	// packs is unlocked by a defer, which runs even when pluginDir ends the test with t.Fatal.
 	held := func() *packedTarball {
@@ -369,4 +380,50 @@ func packRelease(name, repository, dir string) (tarball string, err error) {
 		return "", fmt.Errorf("%s answered %q, which is no tarball: %w", strings.Join(pack.Args, " "), tarball, err)
 	}
 	return tarball, nil
+}
+
+// packReleaseEnv is the variable naming the directory //packages/<name>:release built, which
+// holds that plugin's one release tarball.
+func packReleaseEnv(name string) string {
+	return "LEGION_TEST_BUILD_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_"))
+}
+
+// declaredPack is the release tarball of packages/<name> this test declares (packReleaseEnv), and
+// "" where the test declares none. A directory that holds no one tarball fails the test: its
+// target's pack writes exactly one.
+func declaredPack(t *testing.T, name string) string {
+	t.Helper()
+	variable := packReleaseEnv(name)
+	dir, err := declaredRunfile(variable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dir == "" {
+		return ""
+	}
+	tarballs, err := filepath.Glob(filepath.Join(dir, "*.tgz"))
+	if err != nil || len(tarballs) != 1 {
+		t.Fatalf("%s names %s, which holds %v: want the one tarball //packages/%s:release packs (%v)", variable, dir, tarballs, name, err)
+	}
+	return tarballs[0]
+}
+
+// declaredRunfile is the path of what variable names in this test's runfiles, and "" where the
+// variable is unset. Each caller's variable holds a $(rlocationpath ...) of a target in the
+// test's data, which is a path under the runfiles root, so a variable set outside a Bazel test,
+// where there is no such root, is an error rather than a path that resolves to something else.
+func declaredRunfile(variable string) (string, error) {
+	declared := os.Getenv(variable)
+	if declared == "" {
+		return "", nil
+	}
+	root := cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
+	if root == "" {
+		return "", fmt.Errorf("%s names the runfile %s, and neither RUNFILES_DIR nor TEST_SRCDIR says where this test's runfiles are", variable, declared)
+	}
+	path := filepath.Join(root, filepath.FromSlash(declared))
+	if _, err := os.Stat(path); err != nil {
+		return "", fmt.Errorf("%s names the runfile %s, which is not at %s: %w", variable, declared, path, err)
+	}
+	return path, nil
 }
