@@ -39,11 +39,13 @@ const (
 	// fast as it forwards them: at most framesHighWater frames and the few its requests added,
 	// most a few hundred bytes, none over shimwire.MaxFrameBytes. One that has not by then is one
 	// the stop is not waiting on.
-	//
-	// Told to stop, the bridge exits within Grace + drainTimeout + inboxFlushTimeout + flushTimeout,
-	// 4.1 s, which leaves 0.9 s of the 5 s the shim gives it before killing it (shim.DefaultGrace)
-	// for the process to exit on a loaded machine; its inbox is gone 0.5 s before that.
 	flushTimeout = 500 * time.Millisecond
+	// exitTimeout is the longest the bridge takes to exit once told to stop (Run): Grace +
+	// drainTimeout + inboxFlushTimeout + flushTimeout, 4.1 s, which leaves 0.9 s of the 5 s the
+	// shim gives it before killing it (shim.DefaultGrace) for the process to exit on a loaded
+	// machine. Its inbox is gone 0.5 s before that, and its held reporter waits for the session's
+	// count of 0 only within what is left of it (closeHeld).
+	exitTimeout = Grace + drainTimeout + inboxFlushTimeout + flushTimeout
 	// busyWords is the words of the bridge's refusal of a prompt that arrives during a turn. They
 	// are the words the release before this one wrote, kept so a daemon rolled back to that release
 	// still reads the refusal as a turn of the agent's own: it reads a busy agent from the words'
@@ -500,11 +502,16 @@ type bridge struct {
 	// capture's start and each handover record name, "" where unknown.
 	claudeVersion string
 	// heldSends counts each retained frame, including agents, by attempt; heldCount and
-	// heldReason are the session's count last reported, where heldReported.
+	// heldReason are the session's count last reported, where heldReported; heldEnded is whether
+	// endHeld has set it to 0 for good.
 	heldSends    map[JournalAttempt]heldLine
 	heldReported bool
 	heldCount    int
 	heldReason   HeldReason
+	heldEnded    bool
+	// exitBound receives once exitTimeout has passed since the bridge was told to stop; nil until
+	// it is.
+	exitBound <-chan time.Time
 }
 
 // Run starts Claude Code and bridges until it exits, returning its exit status: its code, or 128
@@ -519,17 +526,21 @@ type bridge struct {
 // Envoy delivery still waiting for its answer is answered with an error, the inbox is removed, and
 // Run returns once the shim has read every frame queued for it.
 //
-// Told to stop (ctx), the bridge returns within Grace + drainTimeout + inboxFlushTimeout +
-// flushTimeout, 4.1 s, its inbox removed by Grace + drainTimeout + inboxFlushTimeout; after its
-// input ends, within twice Grace + drainTimeout + inboxFlushTimeout + flushTimeout, 7.1 s; and a
-// stop or the input's end that comes while it waits for the shim ends the wait within flushTimeout.
-// end's timers need nothing of the loop, Claude Code is reaped by Grace after its SIGTERM, the loop
-// takes that exit at once, drainTimeout bounds what is left of Claude Code's stdout,
-// inboxFlushTimeout the answers the inbox's clients are owed, and flushTimeout what is left of the
-// shim's frames. Where Config.Held is set, its Close then adds at most heldCloseTimeout, 3 s, for
-// the session's held count of 0 to reach Dispatch (endHeld). The bounds count on what no reader
-// of the bridge's governs: Claude Code dying of SIGKILL, exec's Wait copying nothing (Claude
-// Code's stderr is a file, as a pane's is), and the log taking the loop's writes.
+// Told to stop (ctx), the bridge returns within exitTimeout, Grace + drainTimeout +
+// inboxFlushTimeout + flushTimeout, 4.1 s, its inbox removed by Grace + drainTimeout +
+// inboxFlushTimeout; after its input ends, within twice Grace + drainTimeout + inboxFlushTimeout +
+// flushTimeout, 7.1 s; and a stop or the input's end that comes while it waits for the shim ends
+// the wait within flushTimeout. end's timers need nothing of the loop, Claude Code is reaped by
+// Grace after its SIGTERM, the loop takes that exit at once, drainTimeout bounds what is left of
+// Claude Code's stdout, inboxFlushTimeout the answers the inbox's clients are owed, and
+// flushTimeout what is left of the shim's frames. Where Config.Held is set, the session's held
+// count of 0 goes to Dispatch as the loop takes Claude Code's end, beside the inbox's removal
+// (endHeld), and Run waits for it only until exitTimeout has passed since the stop, or, not told
+// to stop, heldCloseTimeout, 3 s, more (closeHeld). The journal closes before the capture stops,
+// so a store call under way, which a request the capture serves waits on, ends first. The bounds
+// count on what no reader of the bridge's governs: Claude Code dying of SIGKILL, exec's Wait
+// copying nothing (Claude Code's stderr is a file, as a pane's is), the log taking the loop's
+// writes, and the journal's store ending a call once its context ends.
 func Run(ctx context.Context, cfg Config) (int, error) {
 	logOut := cfg.Log
 	if logOut == nil {
@@ -548,7 +559,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	b.rows.changed = make(chan struct{}, 1)
 	defer b.rows.close()
 	b.reports = startTurnReports(cfg, b.log)
-	defer b.endHeld()
+	defer b.closeHeld()
 	// stop ends the outputs' writers and every reader's send, once Run returns. It does not
 	// interrupt a reader blocked on its pipe, and Run does not wait for those readers.
 	stop := make(chan struct{})
@@ -559,14 +570,16 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	// is opened, and the capture started, before Claude Code starts. What the open decides
 	// (journalOpenEnded) waits for Claude Code to start, as every later open's does.
 	opened := b.openJournalNow(context.WithoutCancel(ctx))
+	b.claudeVersion = b.probeClaudeVersion(ctx)
+	captureEnv, stopCapture := b.startCapture(ctx, opened.journal)
+	defer stopCapture()
+	// The journal closes before the capture stops, whose stop waits for every request it serves:
+	// the journal's Close ends the store call a request's append waits on.
 	defer func() {
 		if b.journal != nil {
 			_ = b.journal.Close()
 		}
 	}()
-	b.claudeVersion = b.probeClaudeVersion(ctx)
-	captureEnv, stopCapture := b.startCapture(ctx, opened.journal)
-	defer stopCapture()
 	b.toShim = newOutput("the shim", cfg.Stdout, stop, b.log)
 	events := make(chan event)
 	// inboxStop releases sends blocked on the loop and closes every inbox connection.
@@ -723,6 +736,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 			}
 			b.settling = nil
 			b.initializeBound = nil
+			b.endHeld()
 			closeInbox()
 			if b.toShim.waiting() == 0 {
 				return status, nil
@@ -879,6 +893,9 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 			}
 		case <-done:
 			done, stopping = nil, true
+			if cfg.Held != nil {
+				b.exitBound = cfg.clock().After(exitTimeout)
+			}
 		case <-inputGone:
 			// The shim is gone: nothing can reach the daemon. Claude Code ends with its input,
 			// closed once what is queued for it is written, and end ends it if it has not within

@@ -55,10 +55,14 @@ type HeldAttempt struct {
 //
 // Reports of one attempt, and of the session's count, go out one at a time in the order they
 // were asked for, and a report asked for while an earlier one is in flight replaces any report
-// still waiting behind it, so the newest state is always the last one sent. The bridge clears an
-// attempt hold only after its positive take is durable. Other settlements retire the bridge's
-// local count; Dispatch clears their attempt holds in its settlement transaction. A session
-// count of zero clears no attempt hold. After restart the bridge reports its journal's state.
+// still waiting behind it, so the newest state is always the last one sent. A report Dispatch
+// gives no answer to, or refuses for a cause that can pass (heldAgain), waits to be made again
+// once readBackoff has passed on the clock, until Dispatch takes it, a newer state replaces it,
+// or Close; only a refusal by which it can never be taken is Dispatch's last word on it. The
+// bridge clears an attempt hold only after its positive take is durable. Other settlements
+// retire the bridge's local count; Dispatch clears their attempt holds in its settlement
+// transaction. A session count of zero clears no attempt hold. After restart the bridge reports
+// its journal's state.
 //
 // It is also the bridge's one reader of Dispatch's record of a Send's withdrawal (Withdrawal),
 // and its one writer of claude-envoy 7.3.0's reply for a Send it withdrew that Dispatch never
@@ -74,7 +78,8 @@ type HeldReporter interface {
 	// nothing settled, and none where the record names none or several; a clear goes to the
 	// attempt the hold found, and for a message this reporter holds nothing of, as after a
 	// restart, to the one attempt this session accepted that Dispatch shows held, and to none
-	// where the record shows none or several.
+	// where the record shows none or several. A read of the record that may land if made again
+	// (heldAgain) is made again as such a report is.
 	Message(message string, reason HeldReason)
 	// Withdrawal reads Dispatch's record of message and answers, once, on the channel it
 	// returns, whether that record shows withdrawn the attempt of this session whose Envoy
@@ -90,9 +95,9 @@ type HeldReporter interface {
 	WithdrawalReply(message, reason string) <-chan WithdrawalReplied
 	// Close ends every attempt's and message's report in flight, drops those queued and sends
 	// nothing after; the session's count in flight or queued, the newest the bridge asked for,
-	// it gives until heldCloseTimeout on the clock to be sent first. It returns once nothing of
-	// the reporter's runs.
-	Close()
+	// it gives until bound receives to be sent first, at once where it waits to be made again.
+	// It returns once nothing of the reporter's runs.
+	Close(bound <-chan time.Time)
 }
 
 // WithdrawalRead is what Withdrawal read: Withdrawn where Dispatch's record shows the attempt
@@ -128,11 +133,17 @@ type HeldReporterConfig struct {
 // answers, which would otherwise hold that attempt's later reports for good.
 const heldReportTimeout = 15 * time.Second
 
-// heldCloseTimeout bounds Close's wait for the session's last count: the bridge closes the
-// reporter as it exits, so a Dispatch that never answers adds at most this to its shutdown.
+// heldCloseTimeout bounds Close's wait for the session's last count where the bridge was not told
+// to stop, so no shim's kill is due (closeHeld): a Dispatch that never answers adds at most this
+// to its shutdown.
 const heldCloseTimeout = 3 * time.Second
 
-var errHeldReportTimeout = fmt.Errorf("no answer from Dispatch within the report's bound of %s", heldReportTimeout)
+var (
+	errHeldReportTimeout = fmt.Errorf("no answer from Dispatch within the report's bound of %s", heldReportTimeout)
+	// errHeldAnswerTooLong is Dispatch's whole answer, past what the bridge reads of it: an answer
+	// all the same, which a read made again would only get again.
+	errHeldAnswerTooLong = errors.New("Dispatch's answer is longer than the bridge reads of it")
+)
 
 // NewHeldReporter is the reporter cfg describes, or a nil one, whose every method does nothing,
 // where cfg names no Dispatch, no session or no client: cmd/legion's claudeBridgeHeldClient has
@@ -177,8 +188,9 @@ type heldReports struct {
 	closed bool
 	// running counts the goroutines sending a chain or reading a message.
 	running int
-	// chains holds the report waiting behind each attempt's, and the session's, report in flight:
-	// a key is present while its goroutine runs, and its value is nil once nothing waits.
+	// chains holds the report waiting behind each attempt's, and the session's, report in flight,
+	// or waiting to be made again: a key is present while its goroutine runs, and its value is
+	// nil once nothing waits.
 	chains map[heldKey]*heldSend
 	// messages are the holds of lines that name their message alone.
 	messages map[string]*heldMessage
@@ -311,7 +323,7 @@ func (r *heldReports) Withdrawal(message, envelope string) <-chan WithdrawalRead
 	r.running++
 	go func() {
 		defer r.done()
-		deliveries, body, err := r.readDeliveries(message, "withdrawal")
+		deliveries, body, _, err := r.readDeliveries(message, "withdrawal")
 		read := WithdrawalRead{Body: body, Err: err}
 		for _, d := range deliveries {
 			if d.withdrawnHere(r.session, envelope) {
@@ -345,7 +357,7 @@ func (r *heldReports) WithdrawalReply(message, reason string) <-chan WithdrawalR
 
 // replyWithdrawn is WithdrawalReply's read of message and its post.
 func (r *heldReports) replyWithdrawn(message, reason string) WithdrawalReplied {
-	deliveries, _, err := r.readDeliveries(message, "reply")
+	deliveries, _, _, err := r.readDeliveries(message, "reply")
 	if err != nil {
 		return WithdrawalReplied{Err: err}
 	}
@@ -378,7 +390,7 @@ func (r *heldReports) replyWithdrawn(message, reason string) WithdrawalReplied {
 	return WithdrawalReplied{Attempt: open[0].Attempt}
 }
 
-func (r *heldReports) Close() {
+func (r *heldReports) Close(bound <-chan time.Time) {
 	if r == nil {
 		return
 	}
@@ -389,7 +401,7 @@ func (r *heldReports) Close() {
 		r.cancel()
 		if _, sending := r.chains[heldKey{session: true}]; sending {
 			r.mu.Unlock()
-			r.awaitSession()
+			r.awaitSession(bound)
 			r.mu.Lock()
 		}
 		r.cancelSession()
@@ -399,9 +411,8 @@ func (r *heldReports) Close() {
 	}
 }
 
-// awaitSession waits until the session's chain has sent what it holds, or heldCloseTimeout passes
-// on the clock.
-func (r *heldReports) awaitSession() {
+// awaitSession waits until the session's chain has sent what it holds, or bound receives.
+func (r *heldReports) awaitSession(bound <-chan time.Time) {
 	sent := make(chan struct{})
 	go func() {
 		r.mu.Lock()
@@ -416,7 +427,7 @@ func (r *heldReports) awaitSession() {
 	}()
 	select {
 	case <-sent:
-	case <-r.clock.After(heldCloseTimeout):
+	case <-bound:
 	}
 }
 
@@ -442,17 +453,20 @@ func (r *heldReports) queueLocked(key heldKey, send heldSend) {
 	go r.drain(key)
 }
 
-// drain sends key's reports one at a time until none waits. Once the reporter is closed only the
-// session's chain goes on, under its own context (Close).
+// drain sends key's reports one at a time until none waits. A report that may land if made again
+// (post) waits again, unless a newer report has taken its place, and the next goes once
+// readBackoff has passed on the clock for the chain's failures in a row. Close ends an attempt's
+// chain, its wait included; the session's goes on under its own context (Close), its wait cut
+// short by Close so the newest count goes at once.
 func (r *heldReports) drain(key heldKey) {
 	ctx := r.ctx
 	if key.session {
 		ctx = r.sessionCtx
 	}
-	for {
+	for failed := 0; ; {
 		r.mu.Lock()
 		next := r.chains[key]
-		if r.closed && !key.session || next == nil {
+		if next == nil || ctx.Err() != nil {
 			delete(r.chains, key)
 			r.doneLocked()
 			r.mu.Unlock()
@@ -460,7 +474,27 @@ func (r *heldReports) drain(key heldKey) {
 		}
 		r.chains[key] = nil
 		r.mu.Unlock()
-		r.post(ctx, *next)
+		if !r.post(ctx, *next) {
+			failed = 0
+			continue
+		}
+		failed++
+		r.mu.Lock()
+		if r.chains[key] == nil {
+			r.chains[key] = next
+		}
+		cut := r.ctx.Done()
+		if key.session && r.closed {
+			cut = r.sessionCtx.Done()
+		}
+		r.mu.Unlock()
+		if ctx.Err() != nil {
+			continue
+		}
+		select {
+		case <-r.clock.After(readBackoff(failed)):
+		case <-cut:
+		}
 	}
 }
 
@@ -483,10 +517,24 @@ func (r *heldReports) done() {
 // Dispatch shows held, whatever has settled it since. None or several get nothing, and a later
 // call reads the record again. Several are no answer to a hold because an earlier accepted
 // attempt of the message may already have been taken, and a hold on it would show a Send as
-// waiting that is not.
+// waiting that is not. A read that may land if made again (readDeliveries) is made again once
+// readBackoff has passed on the clock, until Close; any other failed read gets nothing, as none
+// does.
 func (r *heldReports) resolve(message string) {
 	defer r.done()
-	deliveries, _, err := r.readDeliveries(message, "message")
+	var deliveries []heldDelivery
+	var err error
+	for failed := 1; ; failed++ {
+		var again bool
+		if deliveries, _, again, err = r.readDeliveries(message, "message"); !again {
+			break
+		}
+		select {
+		case <-r.clock.After(readBackoff(failed)):
+		case <-r.ctx.Done():
+			return
+		}
+	}
 	read := err == nil
 	r.mu.Lock()
 	held := r.messages[message]
@@ -522,16 +570,41 @@ func (r *heldReports) resolve(message string) {
 	}
 }
 
-func (r *heldReports) post(ctx context.Context, send heldSend) {
+// post sends one report, and answers whether it may land if made again (heldAgain).
+func (r *heldReports) post(ctx context.Context, send heldSend) bool {
 	// The bodies are structs of strings, a bool and an int, which always encode.
 	body, _ := json.Marshal(send.body)
 	status, answer, err := r.call(ctx, http.MethodPost, r.base+send.route, body, 0)
+	again := heldAgain(status, answer, err)
+	then := ""
+	if again {
+		then = "; it is sent again"
+	}
 	switch {
 	case err != nil:
-		r.logOnce(send.kind, failureKind(err), "could not report %s to Dispatch: %v", send.what, err)
+		r.logOnce(send.kind, failureKind(err), "could not report %s to Dispatch: %v%s", send.what, err, then)
 	case status/100 != 2:
-		r.logOnce(send.kind, refusalKind(status, answer), "Dispatch refused %s: %d %s", send.what, status, strings.TrimSpace(string(answer)))
+		r.logOnce(send.kind, refusalKind(status, answer), "Dispatch refused %s: %d %s%s", send.what, status, strings.TrimSpace(string(answer)), then)
 	}
+	return again
+}
+
+// heldAgain is whether a call to Dispatch that answered status and answer, or failed with err,
+// may land if made again: Dispatch gave no answer (err, the call's bound among them), or refused
+// it for a cause that can pass, such as a 5xx, a 429, or an older Dispatch's 404 for a route it
+// lacks or 400 for a reason or field it does not know yet, which it takes once upgraded, since
+// Dispatch deploys before the bridge. Its last word on the call is an answer it took, a whole
+// answer longer than the bridge reads, a 403, by which this session may never make it
+// (HELD_FORBIDDEN, HELD_NOT_PROVEN, THREAD_FORBIDDEN), and MESSAGE_NOT_FOUND, by which no such
+// message exists.
+func heldAgain(status int, answer []byte, err error) bool {
+	switch {
+	case err != nil:
+		return !errors.Is(err, errHeldAnswerTooLong)
+	case status/100 == 2, status == http.StatusForbidden:
+		return false
+	}
+	return refusalCode(answer) != "MESSAGE_NOT_FOUND"
 }
 
 // heldThread is what GET /api/v2/messages/{id} answers that resolve reads: the thread's root
@@ -608,32 +681,30 @@ func (d heldDelivery) withdrawn() bool {
 
 // readDeliveries is every delivery attempt of message in Dispatch's record of its thread and the
 // message's body there, or why the record could not be read, which it logs once for route and each
-// kind of failure.
-func (r *heldReports) readDeliveries(message, route string) ([]heldDelivery, string, error) {
+// kind of failure; again is whether a read that failed may land if made again (heldAgain).
+func (r *heldReports) readDeliveries(message, route string) (deliveries []heldDelivery, body string, again bool, err error) {
 	target := r.base + "/api/v2/messages/" + url.PathEscape(message) + "?session=" + url.QueryEscape(r.session)
 	status, answer, err := r.call(r.ctx, http.MethodGet, target, nil, heldThreadBytes)
 	switch {
 	case err != nil:
 		r.logOnce(route, failureKind(err), "could not read Dispatch's record of message %s: %v", message, err)
-		return nil, "", err
+		return nil, "", heldAgain(status, nil, err), err
 	case status/100 != 2:
 		r.logOnce(route, refusalKind(status, answer), "Dispatch refused the read of message %s: %d %s", message, status, strings.TrimSpace(string(answer)))
-		return nil, "", fmt.Errorf("Dispatch refused the read of message %s: %d", message, status)
+		return nil, "", heldAgain(status, answer, nil), fmt.Errorf("Dispatch refused the read of message %s: %d", message, status)
 	}
 	var thread heldThread
 	if err := json.Unmarshal(answer, &thread); err != nil {
 		r.logOnce(route, "decode", "could not read Dispatch's answer for message %s: %v", message, err)
-		return nil, "", fmt.Errorf("read Dispatch's answer for message %s: %w", message, err)
+		return nil, "", false, fmt.Errorf("read Dispatch's answer for message %s: %w", message, err)
 	}
-	var deliveries []heldDelivery
-	var body string
 	for _, m := range append([]heldThreadMessage{thread.heldThreadMessage}, thread.Replies...) {
 		if m.ID == message {
 			deliveries = append(deliveries, m.Deliveries...)
 			body = m.Body
 		}
 	}
-	return deliveries, body, nil
+	return deliveries, body, false, nil
 }
 
 // heldThreadBytes bounds the read of a message's thread, which carries the text and attempts of
@@ -642,7 +713,9 @@ const heldThreadBytes = 4 << 20
 
 // call makes one request to Dispatch under parent and heldReportTimeout, on the bridge's clock,
 // and answers its status and its body: at most maxAnswerBytes of a refusal, which is a sentence,
-// and at most taken bytes of an answer Dispatch took the request with, none where taken is 0.
+// and of a longer one its start, since the status is the answer; and at most taken bytes of an
+// answer Dispatch took the request with, none where taken is 0, and errHeldAnswerTooLong where it
+// is longer.
 func (r *heldReports) call(parent context.Context, method, target string, body []byte, taken int64) (int, []byte, error) {
 	ctx, cancel := context.WithCancelCause(parent)
 	defer cancel(nil)
@@ -669,17 +742,17 @@ func (r *heldReports) call(parent context.Context, method, target string, body [
 		return 0, nil, heldCallError(ctx, target, err)
 	}
 	defer func() { _ = response.Body.Close() }()
-	limit := int64(maxAnswerBytes)
-	if response.StatusCode/100 == 2 {
-		limit = taken
+	if response.StatusCode/100 != 2 {
+		refusal, _ := io.ReadAll(io.LimitReader(response.Body, maxAnswerBytes))
+		return response.StatusCode, refusal, nil
 	}
-	if limit == 0 {
+	if taken == 0 {
 		return response.StatusCode, nil, nil
 	}
 	var answer bytes.Buffer
-	if _, err := answer.ReadFrom(http.MaxBytesReader(nil, response.Body, limit)); err != nil {
+	if _, err := answer.ReadFrom(http.MaxBytesReader(nil, response.Body, taken)); err != nil {
 		if tooLong := new(http.MaxBytesError); errors.As(err, &tooLong) {
-			err = fmt.Errorf("Dispatch's answer is longer than the %d bytes the bridge reads of it", limit)
+			err = fmt.Errorf("%w: it reads %d bytes", errHeldAnswerTooLong, taken)
 		}
 		return 0, nil, heldCallError(ctx, target, err)
 	}
@@ -706,16 +779,22 @@ func failureKind(err error) string {
 // refusalKind is a refusal's status and Dispatch's code for it, so each refusal is logged once
 // whatever the attempt.
 func refusalKind(status int, answer []byte) string {
+	return strconv.Itoa(status) + " " + refusalCode(answer)
+}
+
+// refusalCode is Dispatch's code for a refusal, "" where its answer names none.
+func refusalCode(answer []byte) string {
 	var refusal struct {
 		Code string `json:"code"`
 	}
 	_ = json.Unmarshal(answer, &refusal)
-	return strconv.Itoa(status) + " " + refusal.Code
+	return refusal.Code
 }
 
-// logOnce logs a failure the first time its route meets its kind. Every report is made again
-// with the newest state, so a stalled or refusing Dispatch would otherwise fill the pane with one
-// line for each. A closed reporter logs nothing: the calls Close ends are ended on purpose.
+// logOnce logs a failure the first time its route meets its kind. A report or read that may land
+// if made again is made again (drain, resolve), and each new state makes another, so a stalled or
+// refusing Dispatch would otherwise fill the pane with one line for each. A closed reporter logs
+// nothing: the calls Close ends are ended on purpose.
 func (r *heldReports) logOnce(route, kind, format string, args ...any) {
 	r.mu.Lock()
 	key := route + " " + kind
