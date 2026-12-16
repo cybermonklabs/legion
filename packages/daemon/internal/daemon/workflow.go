@@ -3179,11 +3179,17 @@ func (w *workflowRuntime) applySweepFacts(ctx context.Context, facts []sweptFact
 	return first
 }
 
+// newOutbox is the daemon's outbox over this runtime: its stores and Dispatch, the workflow core's
+// doors (owedTaskDelivered, deliverCorePoint), and the daemon's one clock (clockNow), which the
+// engine and the core's runner read: a point's row is due at the point's runner time, so the outbox
+// that lists and claims it reads the same clock, a test's moved clock included. Its timers stay on
+// the wall clock (outbox.timers), since a test's clock fires none of its own.
 func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, trees outboxTrees, steps []record.DesignStep, controllerLaunched bool) *outbox {
 	runner := newOutbox(w.pool, w.records, w.dispatch, publisher, sup, trees, w.tokens, w.handlers,
 		steps, w.projectID, w.dispatchProject, w.stateDir, w.githubAPI, w.repositories, w.acts, controllerLaunched, w.log)
 	runner.putProjectController, runner.controllerP0 = w.putProjectController, w.controllerP0
-	runner.owedDelivered = w.owedTaskDelivered
+	runner.owedDelivered, runner.corePoint = w.owedTaskDelivered, w.deliverCorePoint
+	runner.now = w.clockNow
 	return runner
 }
 
@@ -3560,6 +3566,21 @@ func (w *workflowRuntime) applyCore(ctx context.Context, issue, key string, e co
 // it. at is the event's source time, which the core's runner stores beside its runner time.
 func (w *workflowRuntime) owedTaskDelivered(ctx context.Context, issue string, id core.EffectID, at time.Time) error {
 	return w.applyCore(ctx, issue, workflowcore.DeliveredKey(id), coreworkflow.NewDelivered(workflowcore.TimeOf(at), id))
+}
+
+// deliverCorePoint applies, in the workflow core's runner, the point a core_point row of issue
+// carries (record.CorePoint), once the outbox's core-point lane runs it at the point's time
+// (corerun.Runner.DeliverPoint): the point's event under the key point:<project>:<id>, which a
+// second run of the row, after a lease that lapsed mid-apply, answers as a repeat. A point whose
+// obligation has ended applies nothing, and its row finishes; a point the runner's time has not
+// reached is an error, and its row runs again on the outbox's backoff.
+func (w *workflowRuntime) deliverCorePoint(ctx context.Context, issue string, p record.CorePoint) error {
+	point, err := workflowcore.PointOf(issue, p)
+	if err != nil {
+		return err
+	}
+	_, err = w.runner.DeliverPoint(ctx, point)
+	return err
 }
 
 // restartCore tells the workflow core's state of each issue the runner holds, which are this

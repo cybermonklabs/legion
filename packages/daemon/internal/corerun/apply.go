@@ -156,34 +156,32 @@ type pointDue struct {
 	Due     core.Time
 }
 
-type projectPoint struct {
-	Project string
-	Subject string
-	ID      core.EffectID
-}
-
 func (r *Runner[S, E, F]) sweepPoints(ctx context.Context, now core.Time) (int, error) {
-	points, err := store.ReadOnly(ctx, r.pool, "read due obligation points", func(ctx context.Context, tx pgx.Tx) ([]projectPoint, error) {
-		rows, err := tx.Query(ctx, `select p.project, p.issue, p.id from core_obligation_points p
+	points, err := store.ReadOnly(ctx, r.pool, "read due obligation points", func(ctx context.Context, tx pgx.Tx) ([]Point, error) {
+		rows, err := tx.Query(ctx, `select p.project, p.issue, p.id, p.due, p.kind, p.subject, p.episode, p.point from core_obligation_points p
 			join core_obligation_tables t on t.core = p.core and t.project = p.project
 			where p.core = $1 and p.due <= greatest(t.now, $2)
 			order by p.due, p.project, p.id`, r.core.Name(), now)
 		if err != nil {
 			return nil, err
 		}
-		return pgx.CollectRows(rows, pgx.RowToStructByPos[projectPoint])
+		return pgx.CollectRows(rows, pgx.RowToStructByPos[Point])
 	})
 	if err != nil {
 		return 0, fmt.Errorf("read due obligation points: %w", err)
 	}
 	delivered := 0
 	for _, point := range points {
-		if !r.owned(point.Subject) {
+		if !r.owned(point.Issue) {
 			continue
 		}
-		ok, err := r.deliverPoint(ctx, point)
+		ok, err := r.deliverPoint(ctx, point, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `delete from core_obligation_points where core = $1 and project = $2 and id = $3`,
+				r.core.Name(), point.Project, point.ID)
+			return err
+		})
 		if err != nil {
-			return delivered, fmt.Errorf("deliver obligation point %d of %s: %w", point.ID, point.Subject, err)
+			return delivered, err
 		}
 		if ok {
 			delivered++
@@ -192,7 +190,22 @@ func (r *Runner[S, E, F]) sweepPoints(ctx context.Context, now core.Time) (int, 
 	return delivered, nil
 }
 
-func (r *Runner[S, E, F]) deliverPoint(ctx context.Context, point projectPoint) (bool, error) {
+// DeliverPoint applies the event of point p, which the outbox's core-point lane hands it once p is
+// due (internal/daemon's outbox, record.CorePoint), under the key point:<project>:<id>, in a
+// transaction of its own, and answers whether it applied it. It answers false, and applies nothing,
+// where an earlier run of the same row spent the key before its lease lapsed, and where the core
+// answers that p's obligation has ended (PointSource): the row then finishes with nothing done. It
+// refuses a point the runner's time has not reached (ErrPointNotYetDue), and any point of a core
+// that asks for none; the outbox runs such a row again on its backoff.
+func (r *Runner[S, E, F]) DeliverPoint(ctx context.Context, p Point) (bool, error) {
+	return r.deliverPoint(ctx, p, nil)
+}
+
+func (r *Runner[S, E, F]) deliverPoint(ctx context.Context, p Point, taken func(context.Context, pgx.Tx) error) (bool, error) {
+	source, ok := r.core.(PointSource[E])
+	if !ok || r.composed == nil {
+		return false, fmt.Errorf("deliver %s point %d of %s: the core asks for no points", r.core.Name(), p.ID, p.Issue)
+	}
 	release, err := r.factTurn(ctx)
 	if err != nil {
 		return false, err
@@ -201,27 +214,33 @@ func (r *Runner[S, E, F]) deliverPoint(ctx context.Context, point projectPoint) 
 	delivered := false
 	err = store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		store.OnCommit(ctx, release)
-		h, err := r.lock(ctx, tx, point.Subject)
+		h, err := r.lock(ctx, tx, p.Issue)
 		if err != nil {
 			return err
 		}
-		source := r.core.(PointSource[E])
-		event, due, err := source.PointEvent(ctx, tx, point.Project, point.Subject, point.ID, max(h.now, r.now()))
+		if now := max(h.now, r.now()); p.Due > now {
+			return fmt.Errorf("%w: it is due at %d and the runner's time is %d", ErrPointNotYetDue, p.Due, now)
+		}
+		event, due, err := source.PointEvent(ctx, tx, p)
 		if err != nil || !due {
 			return err
 		}
-		result, err := r.apply(ctx, tx, point.Subject, "point:"+point.Project+":"+strconv.FormatInt(int64(point.ID), 10), event, h)
+		result, err := r.apply(ctx, tx, p.Issue, "point:"+p.Project+":"+strconv.FormatInt(int64(p.ID), 10), event, h)
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `delete from core_obligation_points where core = $1 and project = $2 and id = $3`,
-			r.core.Name(), point.Project, point.ID); err != nil {
-			return err
+		if taken != nil {
+			if err := taken(ctx, tx); err != nil {
+				return err
+			}
 		}
 		delivered = !result.Repeat
 		return nil
 	})
-	return delivered, err
+	if err != nil {
+		return false, fmt.Errorf("deliver %s point %d of %s: %w", r.core.Name(), p.ID, p.Issue, err)
+	}
+	return delivered, nil
 }
 
 // held is what core_subjects holds of a subject, read under its row's lock.

@@ -2,6 +2,7 @@ package corerun
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -74,11 +75,32 @@ type TimedSaver[S any] interface {
 	SaveAt(context.Context, pgx.Tx, string, core.Time, S, S) error
 }
 
-// PointSource turns a locked, still-due project point into an event for the
-// composed step. A point that was removed or is no longer due returns false.
+// PointSource turns a point a composed core asked for into an event for its composed step, once the
+// runner holds the point's project and issue locks. A point whose obligation has ended answers
+// false: nothing is due.
 type PointSource[E any] interface {
-	PointEvent(context.Context, pgx.Tx, string, string, core.EffectID, core.Time) (E, bool, error)
+	PointEvent(ctx context.Context, tx pgx.Tx, p Point) (E, bool, error)
 }
+
+// Point is one point of an obligation a composed core that is a PointSource asked for, as the
+// outbox row that carries it holds it whole (record.CorePoint, which the outbox's core-point lane
+// runs at the point's time): the Dispatch project whose obligation table holds the obligation, the
+// issue the point is of, the id of the effect that asked it, the point's identity in its project,
+// its runner time, the obligation (Kind, Subject, Episode), and which of its points it is.
+type Point struct {
+	Project string
+	Issue   string
+	ID      core.EffectID
+	Due     core.Time
+	Kind    string
+	Subject string
+	Episode int64
+	Point   string
+}
+
+// ErrPointNotYetDue is DeliverPoint's refusal of a point whose runner time the runner's time has
+// not reached: the outbox runs it again on its backoff, and it is never finished undelivered.
+var ErrPointNotYetDue = errors.New("the point is not yet due at the runner's time")
 
 // ComposedStepper is a Core whose step needs the apply's transaction: it reads and writes
 // project-wide state (the obligation table) the per-subject state does not hold. The runner calls

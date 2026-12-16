@@ -143,6 +143,11 @@ type outbox struct {
 	// at at, the moment the outbox saw it delivered (now), which is the event's source time
 	// (workflowRuntime.owedTaskDelivered); nil, an outbox a test builds by hand, tells nothing.
 	owedDelivered func(ctx context.Context, issue string, id core.EffectID, at time.Time) error
+	// corePoint applies the point a core_point row carries in the workflow core's runner, which
+	// takes it once its time has come on the runner's clock (workflowRuntime.deliverCorePoint,
+	// corerun.Runner.DeliverPoint); nil, an outbox a test builds by hand, refuses the row, which
+	// retries on its backoff.
+	corePoint func(ctx context.Context, issue string, point record.CorePoint) error
 	// backstop is how long after a release its one open phase's worker is woken whatever else
 	// happens (config.IdleReleaseConfig.Backstop, `backstop_minutes`); zero where the deployment
 	// releases no pod, and then a release arms none.
@@ -1350,6 +1355,11 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.controllerNotice(ctx, row, value)
 	case record.CoreOutage:
 		return r.coreOutage(ctx, value)
+	case record.CorePoint:
+		if r.corePoint == nil {
+			return fmt.Errorf("outbox row %d: no workflow core takes the point it carries", row.ID)
+		}
+		return r.corePoint(ctx, row.Issue, value)
 	case record.SuperviseRequest:
 		if err := r.supervise(ctx, row, value); err != nil {
 			return err

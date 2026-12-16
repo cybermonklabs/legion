@@ -419,8 +419,9 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 		OutboxKindStepRecord, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPlanRecord,
 		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead,
 		OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead, OutboxKindForwardMergeRead,
-		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound, OutboxKindWaitDue, OutboxKindCoreOutage}
-	oracle := []OutboxLane{LaneBoard, LaneClaim, LaneDocuments, LaneLifecycle, LaneRecord, LaneRoleMessage, LaneState}
+		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound, OutboxKindWaitDue, OutboxKindCoreOutage,
+		OutboxKindCorePoint}
+	oracle := []OutboxLane{LaneBoard, LaneClaim, LaneCorePoint, LaneDocuments, LaneLifecycle, LaneRecord, LaneRoleMessage, LaneState}
 	if got := OutboxLanes(); !reflect.DeepEqual(got, oracle) {
 		t.Errorf("OutboxLanes() = %v, want the lanes %v in name order", got, oracle)
 	}
@@ -446,6 +447,11 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 	// check's rows do, so it runs on the lifecycle lane.
 	if got := LaneOf(OutboxKindRetroBound); got != LaneLifecycle {
 		t.Errorf("LaneOf(%s) = %q, want %q", OutboxKindRetroBound, got, LaneLifecycle)
+	}
+	// A point of an obligation must be applied within the runner's allowance of its time, so it
+	// runs on a lane of its own, behind no start and no notice of its issue.
+	if got := LaneKinds(LaneCorePoint); !reflect.DeepEqual(got, []OutboxKind{OutboxKindCorePoint}) {
+		t.Errorf("LaneKinds(%s) = %v, want the core_point kind alone", LaneCorePoint, got)
 	}
 	if lane := LaneOf("unsupported"); lane != "" {
 		t.Errorf("LaneOf of a kind that is not one = %q, want none", lane)
@@ -566,6 +572,10 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		// that stayed open; it starts no worker turn and is not in pauseHolds (outbox.go), so the
 		// pause holds none of its rows and the escalation reaches Dispatch through the pause.
 		OutboxKindCoreOutage: "",
+		// A core_point applies one point of an obligation in the composed core and starts no turn
+		// (decision D11 of INFRA-3570's plan for the runner's due times): the owner's notice it
+		// may queue is a notice, which the pause holds, and the pause holds none of its rows.
+		OutboxKindCorePoint: "",
 	}
 	for _, lane := range OutboxLanes() {
 		for _, kind := range LaneKinds(lane) {

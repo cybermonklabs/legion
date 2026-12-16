@@ -357,28 +357,37 @@ func decodeProjectState(body []byte) (composed.WorkflowState, error) {
 	return state, nil
 }
 
-// PointEvent rechecks a due point under its project and issue locks. The point's event carries the
-// point's due time as its source time: the time it fell due, which the runner stores beside the
-// runner time a sweep applies it at.
-func (c composedCore) PointEvent(ctx context.Context, tx pgx.Tx, project, issue string, id core.EffectID, now core.Time) (composed.WorkflowEvent, bool, error) {
-	row, err := c.Core.issue(ctx, tx, issue)
+// PointEvent is the event of point p, read under its project's and its issue's locks: the table's
+// point event of p's obligation, carrying p's due time as its source time, the time it fell due,
+// which the runner stores beside the runner time it applies it at. A point whose obligation the
+// project's table holds no more (closed or mooted since the point was asked) answers false: its row
+// finishes with nothing done.
+func (c composedCore) PointEvent(ctx context.Context, tx pgx.Tx, p corerun.Point) (composed.WorkflowEvent, bool, error) {
+	row, err := c.Core.issue(ctx, tx, p.Issue)
 	if err != nil {
 		return composed.WorkflowEvent{}, false, err
 	}
-	if row.Project != project {
-		return composed.WorkflowEvent{}, false, fmt.Errorf("point project %s does not own issue %s", project, issue)
+	if row.Project != p.Project {
+		return composed.WorkflowEvent{}, false, fmt.Errorf("point project %s does not own issue %s", p.Project, p.Issue)
 	}
-	var kind, subject, point string
-	var episode, due int64
-	err = tx.QueryRow(ctx, `select kind, subject, episode, point, due from core_obligation_points
-		where core = $1 and project = $2 and issue = $3 and id = $4 and due <= $5`, Name, project, issue, id, now).
-		Scan(&kind, &subject, &episode, &point, &due)
-	if errors.Is(err, pgx.ErrNoRows) {
+	state, err := c.readProject(ctx, tx, p.Project)
+	if err != nil {
+		return composed.WorkflowEvent{}, false, err
+	}
+	ref := composed.ID{Kind: p.Kind, Subject: p.Subject, Episode: p.Episode}
+	if !slices.ContainsFunc(state.Table.Entries, func(entry composed.Entry) bool { return entry.ID == ref }) {
 		return composed.WorkflowEvent{}, false, nil
 	}
-	if err != nil {
-		return composed.WorkflowEvent{}, false, err
+	return composed.WorkflowTableEvent(composed.PointEvent(p.Due, ref, composed.Point(p.Point))), true, nil
+}
+
+// PointOf is the point the outbox row of issue carries (record.CorePoint), as the runner delivers
+// it (corerun.Runner.DeliverPoint). A point of another core is refused: this runner applies no
+// event of it.
+func PointOf(issue string, p record.CorePoint) (corerun.Point, error) {
+	if p.Core != Name {
+		return corerun.Point{}, fmt.Errorf("point %d of %s is the %s core's, not the %s core's", p.ID, issue, p.Core, Name)
 	}
-	ref := composed.ID{Kind: kind, Subject: subject, Episode: episode}
-	return composed.WorkflowTableEvent(composed.PointEvent(core.Time(due), ref, composed.Point(point))), true, nil
+	return corerun.Point{Project: p.Project, Issue: issue, ID: core.EffectID(p.ID), Due: core.Time(p.Due),
+		Kind: p.Obligation.Kind, Subject: p.Obligation.Subject, Episode: p.Obligation.Episode, Point: p.Point}, nil
 }

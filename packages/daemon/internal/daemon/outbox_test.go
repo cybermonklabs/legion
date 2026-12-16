@@ -2320,6 +2320,8 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 		record.OutboxKindCloseWaitPublish:         false,
 		// A core outage opens or closes the project's outage item on Dispatch, addressed to no role.
 		record.OutboxKindCoreOutage: false,
+		// A core point applies an obligation's point in the workflow core, addressed to no role.
+		record.OutboxKindCorePoint: false,
 		// A claim release writes Dispatch's claim and publishes no role message.
 		record.OutboxKindClaimRelease: false,
 		// These read Dispatch or GitHub and apply facts, publishing no role message themselves.

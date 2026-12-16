@@ -54,6 +54,10 @@ const (
 	// OutboxKindCoreOutage opens or closes the project's one outage issue on Dispatch for a
 	// composed-core outage obligation (CoreOutage, outbox_core_outage.go).
 	OutboxKindCoreOutage OutboxKind = "core_outage"
+	// OutboxKindCorePoint is one point of an obligation a composed core keeps, due at the point's
+	// runner time, which the core's runner applies when it comes due (CorePoint,
+	// outbox_core_point.go).
+	OutboxKindCorePoint OutboxKind = "core_point"
 	// OutboxKindTaskPullRequestsClose closes open pull requests of tasks of an issue: those of the
 	// other tasks once the pull request of the task that merges has merged, and that of a task a
 	// later version of the plan removed (TaskPullRequestsClose).
@@ -150,7 +154,7 @@ const (
 	OutboxKindCapPrompt OutboxKind = "cap_prompt"
 )
 
-// OutboxLane is which executor of an issue runs a kind. An issue's rows run on six lanes side by
+// OutboxLane is which executor of an issue runs a kind. An issue's rows run on seven lanes side by
 // side. The lifecycle lane runs the rows that start, stop and tidy the issue's roles and their
 // resources, one at a time in the order they were queued: each assumes the state its predecessor
 // leaves (a start after the branch it waits for, a workspace removal after the suspend that
@@ -205,6 +209,13 @@ const (
 // their own, so a Dispatch that is slow to take a record, or one that backs a record off until it
 // has the route, delays no status write, notice or start of that issue: a record is history, and
 // the work it records never waits for it.
+// The core-point lane runs the points of the obligations a composed core keeps (core_point), each
+// due at its point's runner time, on a lane of its own: a point must be applied within the runner's
+// allowance of its time (ten seconds, internal/core/daemon's DefaultLimits Runner), so it may not
+// wait behind a start pulling an image on the lifecycle lane, nor behind a notice whose architect
+// holds no role on the board lane, and it holds none of those back. The lane's timer is armed for
+// its next row's next_at, so a point runs at its time, and the outbox's first sweep after a boot
+// runs each point that came due while the daemon was down.
 //
 // The state lane (LaneState) runs the daemon's state events (state_change, state_admission,
 // state_boot), and it is a project's lane, not an issue's: every state row carries the bare
@@ -226,6 +237,7 @@ const (
 	LaneDocuments   OutboxLane = "documents"
 	LaneRecord      OutboxLane = "record"
 	LaneState       OutboxLane = "state"
+	LaneCorePoint   OutboxLane = "core_point"
 )
 
 // laneKinds is each lane's kinds in the order LaneKinds lists them. Every OutboxKind is in exactly
@@ -240,6 +252,7 @@ var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneDocuments:   {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead},
 	LaneRecord:      {OutboxKindStepRecord, OutboxKindPlanRecord},
 	LaneState:       {OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot},
+	LaneCorePoint:   {OutboxKindCorePoint},
 }
 
 // LaneOf is the lane that runs kind.
@@ -333,6 +346,10 @@ type pauseHold struct {
 // Dispatch observes. A state row carries the bare project key, which the pause's project scope
 // matches, so it runs through the pause only because its kind is none of these.
 // A forward_merge_read also runs through a pause: its fact records an answer and starts no turn.
+// So does a core_point (decision D11 of INFRA-3570's plan for the runner's due times): its run
+// applies an obligation point's event in the core and starts no turn; of what that event queues,
+// the owner's notice is a notice, which this list holds, and the controller's notice and the
+// outage join run through the pause as they do for every obligation.
 //
 // The outbox's claim reads the list as SQL literals (store.go's outboxPauseFree, built from it),
 // so DueRows, ClaimRow, HeldRows and PauseHeldRows hold exactly these rows, and the resume marks
@@ -4165,6 +4182,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
+	case OutboxKindCorePoint:
+		value := CorePoint{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
 	default:
 		return nil, fmt.Errorf("decode outbox row %d: unknown kind %q", row.ID, row.Kind)
 	}
@@ -4232,6 +4255,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 	case GateSeed, LingerClose, IssueBranch, CheckBound, ClaimRelease, DesignNewsReconcile:
 	case CoreOutage:
+		return value.validate()
+	case CorePoint:
 		return value.validate()
 	case TaskBranch:
 		if value.Task == "" {

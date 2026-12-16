@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -98,6 +99,43 @@ func TestEndingAnObligationClearsOnlyItsOwnStartFailure(t *testing.T) {
 	}
 	if n := r.count(`select count(*) from core_start_errors`); n != 3 {
 		t.Errorf("other obligations' start failures = %d, want 3", n)
+	}
+}
+
+// A core_point row due in the past, as the outbox holds a point that came due while no lane ran it,
+// runs once its lane lists it (outboxPoints, as the outbox runs it): the work point's event applies
+// at the runner's time, the obligation's owner is told once, and the row is gone. A second row of
+// the same point, as one run again after its lease lapsed mid-apply, applies nothing more: the key
+// point:<project>:<id> is spent.
+func TestAPointRowDueInThePastTellsTheOwnerOnce(t *testing.T) {
+	t.Parallel()
+	r, report := planned(t)
+	id, _ := opened(r, report)
+	work := r.holding(id).point(t, composed.PointWork)
+	point := record.CorePoint{Core: workflowcore.Name, Project: rigProject, ID: int64(work.ID), Due: int64(work.Due),
+		Obligation: refOf(id), Point: string(composed.PointWork)}
+	r.queuePoint(point, wall(work.Due))
+	at := work.Due + limits.Runner
+	r.clock.Set(wall(at))
+	runner := r.runner()
+	if n, err := r.outboxPoints(runner, rigProject, wall(at)); n != 1 || err != nil {
+		t.Fatalf("the lane r after the work point applied %d points, %v; want the work point's", n, err)
+	}
+	if err := r.pointApplied(work, at, composed.OwnerNotice); err != nil {
+		t.Fatal(err)
+	}
+	if queued := r.acts(id); queued != (acts{owner: 1}) {
+		t.Fatalf("the acts queued are %+v; want the owner told once", queued)
+	}
+	if left := r.count(`select count(*) from outbox where kind = 'core_point' and issue = $1 and (payload->>'id')::bigint = $2`, issueKey, work.ID); left != 0 {
+		t.Fatalf("core_point rows of the work point after its run = %d, want none", left)
+	}
+	r.queuePoint(point, wall(work.Due))
+	if n, err := r.outboxPoints(runner, rigProject, wall(at+limits.Runner)); n != 0 || err != nil {
+		t.Fatalf("the lane's run of the point's second row applied %d points, %v; want none", n, err)
+	}
+	if queued := r.acts(id); queued != (acts{owner: 1}) {
+		t.Fatalf("after the second row the acts queued are %+v; want the owner told once", queued)
 	}
 }
 
@@ -531,6 +569,88 @@ func (r *rig) claim(id int64, now time.Time) (record.OutboxRow, bool) {
 		return err
 	})
 	return row, claimed
+}
+
+// outboxPoints runs the core_point rows of project due at now as the outbox's core-point lanes run
+// them (internal/daemon's outbox: drain, runRow and settle): each row it lists due
+// (record.Store.DueRows) it claims under the lanes' lease (ClaimRow), hands to runner as the
+// executor does (workflowcore.PointOf, corerun.Runner.DeliverPoint), and finishes
+// (FinishLeasedOutbox), or, where the delivery failed, returns to the outbox on its backoff
+// (RetryOutbox, fault.Backoff). It lists again until a list finds no row it can claim, and answers
+// how many points it applied and the first failure.
+func (r *rig) outboxPoints(runner *workflowRunner, project string, now time.Time) (int, error) {
+	r.t.Helper()
+	records := record.NewStore()
+	applied := 0
+	var first error
+	for {
+		var listed []record.OutboxRow
+		r.write(func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			listed, err = records.DueRows(ctx, tx, project, "", []record.OutboxKind{record.OutboxKindCorePoint}, now)
+			return err
+		})
+		ran := false
+		for _, due := range listed {
+			row, claimed := r.claim(due.ID, now)
+			if !claimed {
+				continue
+			}
+			ran = true
+			delivered, err := r.deliverPointRow(runner, row)
+			if err != nil {
+				if first == nil {
+					first = err
+				}
+				r.write(func(ctx context.Context, tx pgx.Tx) error {
+					return records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, now.Add(fault.Backoff(row.Attempts)), err.Error(), nil)
+				})
+				continue
+			}
+			if delivered {
+				applied++
+			}
+			// A finish that finds the row gone or held by another lease finishes nothing, as the
+			// outbox's settle logs it (record.ErrOutboxLeaseLost).
+			if err := r.finish(row); err != nil && !errors.Is(err, record.ErrOutboxLeaseLost) {
+				r.t.Fatalf("finish the core_point row %d: %v", row.ID, err)
+			}
+		}
+		if !ran {
+			return applied, first
+		}
+	}
+}
+
+// deliverPointRow is the outbox's executor of a core_point row (internal/daemon's
+// workflowRuntime.deliverCorePoint): the point the row carries, handed to runner.
+func (r *rig) deliverPointRow(runner *workflowRunner, row record.OutboxRow) (bool, error) {
+	r.t.Helper()
+	payload, err := record.DecodeOutboxPayload(row)
+	if err != nil {
+		return false, err
+	}
+	carried, ok := payload.(record.CorePoint)
+	if !ok {
+		r.t.Fatalf("the core_point row %d carries a %T", row.ID, payload)
+	}
+	point, err := workflowcore.PointOf(row.Issue, carried)
+	if err != nil {
+		return false, err
+	}
+	return runner.DeliverPoint(r.t.Context(), point)
+}
+
+// queuePoint queues a core_point row of the rig's issue carrying point, due at at.
+func (r *rig) queuePoint(point record.CorePoint, at time.Time) {
+	r.t.Helper()
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		row, err := record.NewOutboxRow(issueKey, point, at)
+		if err != nil {
+			return err
+		}
+		return record.NewStore().Enqueue(ctx, tx, row)
+	})
 }
 
 // refuseCommits has the store refuse at COMMIT each transaction that spends a key matching keys (a

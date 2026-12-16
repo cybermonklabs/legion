@@ -529,7 +529,7 @@ type changedCore struct {
 		composed.WorkflowState, []composed.WorkflowEffect, error)
 	// unspent answers the events whose keys the runner leaves unspent.
 	unspent    func(composed.WorkflowEvent) bool
-	pointEvent func(ctx context.Context, tx pgx.Tx, project, issue string, id core.EffectID, now core.Time) (composed.WorkflowEvent, bool, error)
+	pointEvent func(ctx context.Context, tx pgx.Tx, p corerun.Point) (composed.WorkflowEvent, bool, error)
 	settle     func(ctx context.Context, tx pgx.Tx) error
 }
 
@@ -546,11 +546,11 @@ func (c *changedCore) Spent(e composed.WorkflowEvent, was, next composed.Workflo
 	return (c.unspent == nil || !c.unspent(e)) && c.ComposedCore.Spent(e, was, next)
 }
 
-func (c *changedCore) PointEvent(ctx context.Context, tx pgx.Tx, project, issue string, id core.EffectID, now core.Time) (composed.WorkflowEvent, bool, error) {
+func (c *changedCore) PointEvent(ctx context.Context, tx pgx.Tx, p corerun.Point) (composed.WorkflowEvent, bool, error) {
 	if c.pointEvent != nil {
-		return c.pointEvent(ctx, tx, project, issue, id, now)
+		return c.pointEvent(ctx, tx, p)
 	}
-	return c.ComposedCore.PointEvent(ctx, tx, project, issue, id, now)
+	return c.ComposedCore.PointEvent(ctx, tx, p)
 }
 
 func (c *changedCore) SettleFact(ctx context.Context, tx pgx.Tx) error {
@@ -609,13 +609,13 @@ func takesPointsOutside(kept int) func(*rig, *changedCore) {
 	return func(r *rig, c *changedCore) {
 		tries := 0
 		var take func() error
-		c.pointEvent = func(ctx context.Context, tx pgx.Tx, project, issue string, id core.EffectID, now core.Time) (composed.WorkflowEvent, bool, error) {
-			event, due, err := c.ComposedCore.PointEvent(ctx, tx, project, issue, id, now)
+		c.pointEvent = func(ctx context.Context, tx pgx.Tx, p corerun.Point) (composed.WorkflowEvent, bool, error) {
+			event, due, err := c.ComposedCore.PointEvent(ctx, tx, p)
 			if err == nil && due {
 				if tries++; tries > kept {
 					take = func() error {
 						_, err := r.pool.Exec(r.t.Context(), `delete from core_obligation_points where core = $1 and project = $2 and id = $3`,
-							workflowcore.Name, project, id)
+							workflowcore.Name, p.Project, p.ID)
 						return err
 					}
 				}
@@ -678,11 +678,11 @@ func dropsActsAtRestart(_ *rig, c *changedCore) {
 // answers each point's event not due.
 func deliversOnlyTheFirstPoint(_ *rig, c *changedCore) {
 	delivered := false
-	c.pointEvent = func(ctx context.Context, tx pgx.Tx, project, issue string, id core.EffectID, now core.Time) (composed.WorkflowEvent, bool, error) {
+	c.pointEvent = func(ctx context.Context, tx pgx.Tx, p corerun.Point) (composed.WorkflowEvent, bool, error) {
 		if delivered {
 			return composed.WorkflowEvent{}, false, nil
 		}
-		event, due, err := c.ComposedCore.PointEvent(ctx, tx, project, issue, id, now)
+		event, due, err := c.ComposedCore.PointEvent(ctx, tx, p)
 		delivered = due && err == nil
 		return event, due, err
 	}
