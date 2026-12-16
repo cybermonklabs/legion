@@ -10,7 +10,12 @@ body: |-
   it are the client's own text and choose nothing. That address keys the broker-token
   introspection bucket. It is the `peer` of the `listener send` and `listener publish` records and
   the `remote` of the admission warning. A request from such a peer without that line gets `400`,
-  logged as `listener: request from a forwarding proxy without the address it forwards`. An edge
+  logged as `listener: request from a forwarding proxy without the address it forwards`. A request
+  from such a peer that presents no broker token (no credential, the `ENVOY_API_TOKEN` bearer or an
+  identity token) gets `401`, because every machine that reaches the proxy reaches the listener
+  through it. It is counted in `envoy_listener_proxy_refusals_total` by route and logged as
+  `listener: request through a trusted proxy without a broker token` with its forwarded caller. A
+  peer outside the ranges is served as before. An edge
   listener trusts Google's front ends as before, and also the listed ranges. Its refusal and log
   line are this same 400 and this same line, and its records now name the forwarded caller. With
   the variable unset, a listener that is not an edge listener trusts no proxy, so every caller is

@@ -87,8 +87,11 @@ type listenerAPIAuth struct {
 	edgeProjects []string
 	// trustedProxies is ENVOY_TRUSTED_PROXY_RANGES (parseTrustedProxyRanges): the proxies, beside
 	// Google's front ends at the edge, whose X-Forwarded-For /v1 reads its caller from
-	// (forwardingProxies); empty on a listener reached directly.
+	// (forwardingProxies); empty on a listener reached directly. A request from one of them is
+	// served only on a broker token this listener verifies (refuseProxiedWithoutBrokerToken).
 	trustedProxies []netip.Prefix
+	// proxyRefusals is envoy_listener_proxy_refusals_total (newProxyRefusals); nil counts nothing.
+	proxyRefusals *metrics.Counter
 	// allowedHosts is ENVOY_ALLOWED_HOSTS, the names an open /v1 serves beside loopback.
 	allowedHosts []string
 	// logger takes every refusal and every warned admission; apiAuth refuses an auth without one.
@@ -423,11 +426,14 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 	open := !auth.requiresBearer()
 	proxies := forwardingProxies(len(auth.edgeProjects) > 0, auth.trustedProxies)
 	warnings := newAdmissionWarnings(auth.clk().Now)
-	admit := func(w http.ResponseWriter, r *http.Request, credential string) {
-		path := r.Pattern
+	routeOf := func(r *http.Request) string {
 		if auth.route != nil {
-			path = auth.route(r)
+			return auth.route(r)
 		}
+		return r.Pattern
+	}
+	admit := func(w http.ResponseWriter, r *http.Request, credential string) {
+		path := routeOf(r)
 		auth.requests.Inc([2]string{"credential", credential}, [2]string{"path", path})
 		if record := requestRecordOf(r); record != nil {
 			record.credential = credential
@@ -451,6 +457,11 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 		if !read {
 			return
 		}
+		_, presented := ciphertoken.Presented(r)
+		if !(auth.brokers != nil && presented) && fromForwardingProxy(r.RemoteAddr, auth.trustedProxies) {
+			auth.refuseProxiedWithoutBrokerToken(w, r, routeOf(r))
+			return
+		}
 		if open && !servesHost(r.Host, auth.allowedHosts) {
 			auth.logger.Warn("listener: request for a host it does not serve",
 				slog.String("host", r.Host),
@@ -466,7 +477,6 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 				return
 			}
 		}
-		_, presented := ciphertoken.Presented(r)
 		if auth.brokers != nil && presented {
 			// An edge listener gives a body-less request its proof back on a 503
 			// (proofReleasingWriter), so the one retry Google's load balancer sends of it is not
@@ -581,6 +591,37 @@ func (a listenerAPIAuth) readForwardedCaller(w http.ResponseWriter, r *http.Requ
 		record.peer = address
 	}
 	return r.WithContext(withCallerAddress(r.Context(), address)), true
+}
+
+// proxiedNeedsBrokerToken is the 401 a request from a trusted proxy gets when it presents no
+// broker token the listener verifies.
+const proxiedNeedsBrokerToken = "a request through a trusted proxy (ENVOY_TRUSTED_PROXY_RANGES) is served only on a broker access token under the DPoP scheme"
+
+// refuseProxiedWithoutBrokerToken answers 401 a /v1 request from a peer in
+// ENVOY_TRUSTED_PROXY_RANGES that presents no broker token this listener verifies: no credential,
+// a shared bearer, an identity token, or a DPoP token on a listener that takes none. Such a proxy
+// is a load balancer that every machine on its network reaches, so a listener that serves its
+// direct callers with no credential, or on a token they share, would serve that whole network as
+// well; behind it the broker token, bound to one session's key, is the one credential that says
+// which session is calling. It counts the refusal in envoy_listener_proxy_refusals_total by route
+// and logs one line naming the forwarded caller and the Authorization scheme presented, never the
+// token, so a reading of who still calls without one names each caller this would refuse.
+func (a listenerAPIAuth) refuseProxiedWithoutBrokerToken(w http.ResponseWriter, r *http.Request, path string) {
+	a.proxyRefusals.Inc([2]string{"path", path})
+	scheme, _, _ := strings.Cut(r.Header.Get("Authorization"), " ")
+	a.logger.Warn("listener: request through a trusted proxy without a broker token",
+		slog.String("caller", callerPeer(r)),
+		slog.String("path", path),
+		slog.String("scheme", scheme),
+		slog.String("remote", r.RemoteAddr))
+	writeJSONError(w, http.StatusUnauthorized, proxiedNeedsBrokerToken)
+}
+
+// newProxyRefusals registers envoy_listener_proxy_refusals_total, the requests from a trusted proxy
+// that refuseProxiedWithoutBrokerToken refused, by route.
+func newProxyRefusals(met *metrics.Registry) *metrics.Counter {
+	return met.NewCounter("envoy_listener_proxy_refusals_total",
+		"Requests /v1 refused because they came through a trusted proxy (ENVOY_TRUSTED_PROXY_RANGES) without a broker token, by route")
 }
 
 // refuseBrokerToken answers a DPoP presentation this listener did not admit, and logs the one
