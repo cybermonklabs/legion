@@ -90,7 +90,16 @@ gets one more comment that lists those changes.
 browser, and so does an agent that acts for you with the person scope, or the project's Legion
 controller. Dispatch refuses any other agent, an issue's architect among them, with
 `403 DETACH_NOT_PERMITTED` and changes nothing; such an agent asks you, or the controller, to make
-the change. **Move them with it** takes work in, and any agent that may write the project makes it.
+the change. **Move them with it** detaches nothing, and any agent that may write the project makes
+it, though each status it writes on a child Legion runs is judged as below.
+
+On a child Legion runs, one that carries the `legion` label or has an issue of its own project above
+it that does, in a project where Dispatch keeps the rule, you, the project's controller and the
+Legion daemon move the child to backlog, icebox, triage or done. The architect of an issue above it
+sets it to todo while it is in triage, neither started nor parked. Dispatch refuses any other agent
+such a status with `403 STATUS_WRITE_NOT_PERMITTED` and changes nothing. Only you and the
+controller take the `legion` label off an issue: Dispatch refuses any other agent, the daemon
+among them, with `403 LEGION_LABEL_NOT_PERMITTED`.
 
 ## The List and the Board
 
