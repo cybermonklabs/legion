@@ -165,7 +165,6 @@ func TestGitleaksDefaultRulesAloneFindTheseShapes(t *testing.T) {
 	want := []string{
 		"a Google OAuth client secret",
 		"a Tailscale auth key",
-		"a Google service account key's private_key_id",
 		"an Azure SAS signature",
 		"a password with marks in an ADO.NET connection string",
 		"a password in a URL",

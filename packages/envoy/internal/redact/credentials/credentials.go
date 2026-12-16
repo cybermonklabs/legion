@@ -45,11 +45,13 @@ var detector = sync.OnceValue(func() *detect.Detector {
 // file, through a viper of its own, never the process's. The engine's inline `gitleaks:allow`
 // escape is turned off, so a text cannot exempt one of its own credentials.
 //
-// gitleaks' global allowlists are dropped; each rule's own allowlists stay. The global ones are for
-// a repository's files, where a placeholder such as $VAR or `true` is no leak, and their pattern
-// `(?i)^true|false|null$` anchors only its first and last words, so it lets through any secret that
-// starts with true, holds false or ends with null. A writer that leaves credentials out loses
-// nothing when it hides a placeholder too.
+// gitleaks' allowlists are dropped, the global ones and each rule's own. They are for a
+// repository's files, where a placeholder such as $VAR, `true` or `user:changeme` is no leak, and
+// they read a secret loosely: the global `(?i)^true|false|null$` anchors only its first and last
+// words, curl-auth-user's `[^:]+:(?:…|pwd|test|token|x+)` has no anchor after the word,
+// generic-api-key's stopwords match anywhere in a secret and its `^[a-zA-Z_.-]+$` takes a secret of
+// letters alone for a name. So each lets through real secrets, and a writer that leaves credentials
+// out loses nothing when it hides a placeholder too.
 func newDetector(extra string) (*detect.Detector, error) {
 	vp := viper.New()
 	vp.SetConfigType("toml")
@@ -65,6 +67,10 @@ func newDetector(extra string) (*detect.Detector, error) {
 		return nil, err
 	}
 	cfg.Allowlists = nil
+	for id, rule := range cfg.Rules {
+		rule.Allowlists = nil
+		cfg.Rules[id] = rule
+	}
 	d := detect.NewDetector(cfg)
 	d.IgnoreGitleaksAllow = true
 	return d, nil

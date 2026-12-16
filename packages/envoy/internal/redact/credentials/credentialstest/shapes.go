@@ -133,9 +133,10 @@ func Shapes() []Shape {
 			"secret " + googleClientSecret[:len(googleClientSecret)-1]},
 		{"a Tailscale auth key", "tailscale up --authkey " + tailscale, []string{tailscale},
 			"tailscale up --authkey " + tailscale[:len(tailscale)-17]},
+		// generic-api-key finds it, once its allowlist, which takes any key_id for no secret, is
+		// dropped.
 		{"a Google service account key's private_key_id",
-			join(`"private_`, `key_id": "`, privateKeyID, `",`), []string{privateKeyID},
-			join(`"private_`, `key_id": "`, privateKeyID[:39], `",`)},
+			join(`"private_`, `key_id": "`, privateKeyID, `",`), []string{privateKeyID}, ""},
 		{"an Azure SAS signature",
 			join("https://acct.blob.core.windows.net/c/b?sv=2022-11-02&sp=r&se=2026-01-01T00:00:00Z&s", "ig=", sasSignature), []string{sasSignature},
 			"https://acct.blob.core.windows.net/c/b?sv=2022-11-02&sp=r&se=2026-01-01T00:00:00Z"},
@@ -191,7 +192,7 @@ func Shapes() []Shape {
 		{"a JWT", "bearer " + jwt, []string{jwt}, "bearer " + jwtHead + "." + jwtBody},
 		{"an Anthropic API key", "key " + anthropicKey, []string{anthropicKey}, "key " + anthropicKey[:len(anthropicKey)-3] + "AA"},
 	}
-	return append(append(shapes, earlierShapes()...), gateShapes()...)
+	return append(append(append(shapes, earlierShapes()...), gateShapes()...), allowlistShapes()...)
 }
 
 // earlierShapes are the shapes the line and the broker hid before the detector, each a credential:
@@ -294,6 +295,29 @@ func gateShapes() []Shape {
 		// After a left-out word, where the line prints the start of a word longer than its budget.
 		{"an OpenAI project key that ends in -", "… " + openAIDash + " ok", []string{openAIDash}, ""},
 	}
+}
+
+// allowlistShapes are credentials one of gitleaks' rule allowlists matches as no secret, though
+// each is one: a curl -u password that starts with x, test, token, pass, pwd or changeit, which
+// curl-auth-user's allowlist `[^:]+:(?:change(?:it|me)|pass(?:word)?|pwd|test|token|\*+|x+)` reads
+// with no anchor after the word; a password or client secret that holds Admin, one of
+// generic-api-key's stopwords, which it reads as substrings; and a client secret of letters alone,
+// which generic-api-key's allowlist `^[a-zA-Z_.-]+$` reads as a name.
+func allowlistShapes() []Shape {
+	var shapes []Shape
+	for i, start := range []string{"x", "test", "token", "pass", "pwd", "changeit"} {
+		login := join("deploy:", start, noise(alnum, 16, 3+4*i))
+		shapes = append(shapes, Shape{"a curl -u password that starts with " + start,
+			join("curl -u ", login, " https://api.example/v1"), []string{login}, "curl -u deploy https://api.example/v1"})
+	}
+	admin := join("Admin", noise(base64, 16, 27))
+	adminSecret := join("Admin", noise(alnum, 16, 33))
+	letters := noise(upper+lower, 20, 11)
+	return append(shapes,
+		Shape{"a PGPASSWORD that holds a stopword", join("PGPASS", "WORD=", admin, " psql"), []string{admin}, ""},
+		Shape{"a client secret that holds a stopword", join("client_sec", "ret=", adminSecret, " ok"), []string{adminSecret}, ""},
+		Shape{"a client secret of letters alone", join("client_sec", "ret=", letters, " ok"), []string{letters}, ""},
+	)
 }
 
 // Readable are texts that hold no credential and must stay as written: commit SHAs, whole and
