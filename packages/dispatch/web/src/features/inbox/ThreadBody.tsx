@@ -406,7 +406,7 @@ function ThreadTurns({
   );
   const turnView = (turn: ThreadTurn): ReactNode => (
     <div key={turn.id} ref={turn.id === firstUnreadId ? firstUnread : undefined}>
-      <div ref={turn.id === newestId ? markNewest : undefined}>
+      <div ref={turn.id === firstUnreadId ? markNewest : undefined}>
         <ThreadTurnView
           first={turn.id === firstUnreadId}
           threadOn={threadOn}
