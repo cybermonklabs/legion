@@ -554,8 +554,10 @@ func writeListCorpus(t *testing.T, database *store.Store) error {
 	// p99 61,292, max 162,532; ~72.35% > 2,000 B TOASTed out of line). The bottom 24% keep the
 	// ~300 B vector issues_search built on COPY; updating the upper 76% leaves their first COPY
 	// versions dead, landing issues right near production's 3,512 heap pages with TOAST pages once
-	// vacuumed and analyzed. Also seed one primary doc artifact per issue so spec resolution
-	// exercises artifacts_one_primary as production does.
+	// vacuumed and analyzed. The thirteen bucket vectors are built once (materialized): inlined into
+	// the join, Postgres built a bucket's vector again for every issue it joined, 13,338 builds in
+	// place of 13. Also seed one primary doc artifact per issue so spec resolution exercises
+	// artifacts_one_primary as production does.
 	for _, statement := range []string{
 		`with buckets(lo, hi, lexemes, positions) as (
 			values
@@ -572,7 +574,7 @@ func writeListCorpus(t *testing.T, database *store.Store) error {
 				(9900,  9960, 3052,  2),
 				(9960,  9990, 4738,  2),
 				(9990, 10000, 8114,  2)
-		), vectors as (
+		), vectors as materialized (
 			select b.lo, b.hi, (
 				select string_agg(substr(md5('list-corpus lexeme/' || n), 1, 10) || ':' ||
 					(select string_agg((n + (j - 1) * b.lexemes)::text, ',')

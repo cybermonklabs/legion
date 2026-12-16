@@ -1427,9 +1427,7 @@ func (r *ciRecordRig) settleRecord(owner, repo string, number int, sha string) {
 // In every case the server's stand-in logs no request. It fails at main, which has no settler; with
 // handleChecksEnvelope marking nothing, cases 2 to 4a fail at their settlement's mark.
 func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
-	// Not parallel: row 4g(iii) calls logtest.SetDefault. Expiry rows must read before ciShortTTL.
-	// Every other row calls t.Parallel() first, so its rig starts after the synchronous logger
-	// row's cleanup. The children then run together without other top-level tests.
+	t.Parallel()
 	t.Run("1 a result the record holds before the first settle", func(t *testing.T) {
 		t.Parallel()
 		rig := newCISettlementRig(t, checkStatesWithCI)
@@ -1938,37 +1936,6 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		wantEvents(t, "the overflow after the settlement", eventsOfCheck(settleOwed(t, rig.checkStatesRig), "k3", settledH6),
 			stateWant{"k3", settledH6, "unknown", "read_failed"})
 	})
-	t.Run("4g(iii) a write while the watch's connection is replaced", func(t *testing.T) {
-		var logs logtest.Recorder
-		logtest.SetDefault(t, &logs)
-		rig := newCISettlementRigWith(t, checkStatesWithCI, checkStatesRigOptions{noSummaryLoop: true})
-		proxy := testnats.StartProxy(t, rig.ci.uri)
-		writeHead(t, rig.database, ciJobRepository, 70, settledH6, "open", rig.issue)
-		settleOwed(t, rig.checkStatesRig)
-		clients := rig.runWatchOnly(t, proxy.URL())
-		rig.settleAttach(t)
-		holder := rig.watchHolder(t)
-		proxy.Cut()
-		for _, client := range clients() {
-			client.Connection().Close()
-		}
-		rig.record(70, settledH6, checkStatesJob, 961, "completed", "success")
-		proxy.Restore()
-		rig.awaitDueMark(t, rig.issue)
-		wantCISuccess(t, "the write in the gap", eventsOfCheck(settleOwed(t, rig.checkStatesRig), "k3", settledH6), settledH6)
-		if again := rig.watchHolder(t); again != holder {
-			t.Fatalf("the CI record watch's hold is %q after the replaced connection, want %q still: no new take-over", again, holder)
-		}
-		takes := 0
-		for _, record := range logs.Records() {
-			if record.Message == "dispatch delivery: took the CI record watch's hold" {
-				takes++
-			}
-		}
-		if takes != 1 {
-			t.Fatalf("the watch took its shared hold %d times, want one across both connections", takes)
-		}
-	})
 	t.Run("4g(iv) a rerun while the claim of the published settlement is attached", func(t *testing.T) {
 		t.Parallel()
 		rig := rig4g(t)
@@ -2157,6 +2124,44 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		events := settleOwed(t, rig.checkStatesRig)
 		wantEvents(t, "job B's run the pass recovered", eventsOfCheck(events, "k4", eachHeadH1), stateWant{"k4", eachHeadH1, "yes", ""})
 	})
+}
+
+// TestAWriteWhileTheCIRecordWatchsConnectionIsReplacedSettles is case 4g(iii) of
+// TestTheSettlerTakesCIResultsFromTheListenersRecordAlone: in a process with no GitHub App key,
+// where the record watch alone marks, a record written while the watch's NATS connection is cut and
+// replaced still marks the issue, and the settle publishes k3 at H6 yes; the watch keeps the shared
+// hold it took once, across both connections, with no new take-over.
+func TestAWriteWhileTheCIRecordWatchsConnectionIsReplacedSettles(t *testing.T) {
+	// Not parallel: it counts the watch's take-overs in the process's default logger (logtest.SetDefault).
+	var logs logtest.Recorder
+	logtest.SetDefault(t, &logs)
+	rig := newCISettlementRigWith(t, checkStatesWithCI, checkStatesRigOptions{noSummaryLoop: true})
+	proxy := testnats.StartProxy(t, rig.ci.uri)
+	writeHead(t, rig.database, ciJobRepository, 70, settledH6, "open", rig.issue)
+	settleOwed(t, rig.checkStatesRig)
+	clients := rig.runWatchOnly(t, proxy.URL())
+	rig.settleAttach(t)
+	holder := rig.watchHolder(t)
+	proxy.Cut()
+	for _, client := range clients() {
+		client.Connection().Close()
+	}
+	rig.record(70, settledH6, checkStatesJob, 961, "completed", "success")
+	proxy.Restore()
+	rig.awaitDueMark(t, rig.issue)
+	wantCISuccess(t, "the write in the gap", eventsOfCheck(settleOwed(t, rig.checkStatesRig), "k3", settledH6), settledH6)
+	if again := rig.watchHolder(t); again != holder {
+		t.Fatalf("the CI record watch's hold is %q after the replaced connection, want %q still: no new take-over", again, holder)
+	}
+	takes := 0
+	for _, record := range logs.Records() {
+		if record.Message == "dispatch delivery: took the CI record watch's hold" {
+			takes++
+		}
+	}
+	if takes != 1 {
+		t.Fatalf("the watch took its shared hold %d times, want one across both connections", takes)
+	}
 }
 
 // expiredAndRecovered is case 4a: #70 of ACME-1 is open at H6, whose record a webhook marked and
