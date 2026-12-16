@@ -521,7 +521,8 @@ func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	// hold begins a transaction of the test's own that holds the deployment dependency lock, as
-	// the first of the two writes does.
+	// the first of the two writes does. It takes it through the server's own call, so the test
+	// holds the lock each write takes and no copy of its key.
 	hold := func(t *testing.T, rig ruleRig) pgx.Tx {
 		t.Helper()
 		tx, err := rig.database.Pool.Begin(ctx)
@@ -529,7 +530,7 @@ func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 			t.Fatalf("begin the first write: %v", err)
 		}
 		t.Cleanup(func() { _ = tx.Rollback(ctx) })
-		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies-deployment'), 0)`); err != nil {
+		if err := lockDeploymentIssueDependencies(ctx, tx); err != nil {
 			t.Fatalf("take the deployment dependency lock: %v", err)
 		}
 		return tx

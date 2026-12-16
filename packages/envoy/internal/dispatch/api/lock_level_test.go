@@ -51,9 +51,9 @@ var ownerRowTables = []string{"issues", "artifacts", "projects"}
 // after its advisory lock, before the read it guards, while its fleet read answers that a process
 // of an earlier build is live (store.lockOwnerRows). No route takes a row lock of its own: a
 // create under the parent-status rule, which must not run beside a close of an issue above its
-// parent, takes the owner lock of each of those issues in shared mode instead
-// (lockRuleChainShared), as a move takes them in exclusive mode. Every other declaration and
-// function of ownerlock.go is under the rule.
+// parent, takes no lock of those issues at all and is ordered against that close by the
+// deployment dependency lock, which both take first (lockIssueDependencyWrite), as a move is.
+// Every other declaration and function of ownerlock.go is under the rule.
 var ownerRowLockSites = map[string][]string{
 	"internal/dispatch/events/broker.go":   {"lockEventOwner"},
 	"internal/dispatch/store/ownerlock.go": {"ownerLockExclusive", "ownerLockShared", "ownerLockTry"},

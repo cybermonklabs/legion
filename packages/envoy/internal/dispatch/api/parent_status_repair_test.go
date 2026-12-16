@@ -528,14 +528,15 @@ func TestARepairLeavesAnIssueWhoseOpenIssueClosedSinceItsRead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the repair's candidates: %v", err)
 	}
-	index := slices.IndexFunc(repairs, func(repair parentStatusRepair) bool { return repair.key == "ACME-901" })
+	index := slices.IndexFunc(repairs, func(repair parentStatusRepair) bool { return repair.key == "ACME-921" })
 	if index < 0 {
-		t.Fatalf("the repair's candidates %+v hold no ACME-901", repairs)
+		t.Fatalf("the repair's candidates %+v hold no ACME-921", repairs)
 	}
-	// ACME-903, the one open issue below ACME-901, closes after the read, as a write of another
-	// process would close it.
-	if _, err := rig.database.Pool.Exec(t.Context(), `update issues set status = 'done', closed_at = now() where key = 'ACME-903'`); err != nil {
-		t.Fatalf("close ACME-903: %v", err)
+	// ACME-923, the one open issue below ACME-921, closes after the read, as a write of another
+	// process would close it. ACME-922, the closed issue between them, stays closed, so nothing
+	// below ACME-921 is open any more.
+	if _, err := rig.database.Pool.Exec(t.Context(), `update issues set status = 'done', closed_at = now() where key = 'ACME-923'`); err != nil {
+		t.Fatalf("close ACME-923: %v", err)
 	}
 	before := databaseFingerprint(t, rig.database)
 	deps := rig.deps
@@ -543,10 +544,10 @@ func TestARepairLeavesAnIssueWhoseOpenIssueClosedSinceItsRead(t *testing.T) {
 	s := &server{deps: deps}
 	written, err := s.writeIssue(t.Context(), repairs[index].call(t.Context()))
 	if err != nil {
-		t.Fatalf("the reopen of ACME-901: %v", err)
+		t.Fatalf("the reopen of ACME-921: %v", err)
 	}
 	if written.wrote {
-		t.Errorf("the reopen of ACME-901 wrote, with no open issue below it any more")
+		t.Errorf("the reopen of ACME-921 wrote, with no open issue below it any more")
 	}
 	assertUnchanged(t, "the reopen of an issue with nothing open below it", before, databaseFingerprint(t, rig.database))
 }
