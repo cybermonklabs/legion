@@ -22,8 +22,8 @@ import (
 
 // putPullRequest records pr and marks its issue moved where the write is news of the pull
 // request rather than the daemon reconciling what it already knew (pullRequestNews, and the rule
-// in engine.go's dispatchIssue). Every write of a pull request row in this package goes through
-// it but four, named below. It is written where a pull request is opened, reopened,
+// in engine_dispatch.go's dispatchIssue). Every write of a pull request row in this package goes
+// through it but four, named below. It is written where a pull request is opened, reopened,
 // synchronized, pushed to, closed or merged, a CI settlement, a mergeability read and the end of
 // its second read (conflictConfirmDone), a review, a merge forward's ask (mergeForward), its
 // withdrawal (withdrawUnowed), its landing (mergeForwardLanded), its clearing

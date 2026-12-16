@@ -372,11 +372,10 @@ describe("DispatchClient's writes", () => {
     expect(keys.slice(5)).toEqual([undefined, undefined, undefined]);
   });
 
-  // A caller whose intent outlives the call names the key itself: AskGate's decision document is
-  // created once per session, whatever process reaches for it and however many times, and each of
-  // its records is appended once (packages/pi-envoy/extensions/askgate/decision-record.ts). The
-  // key it gives goes on every attempt of that write, and on every call it is given to, so
-  // Dispatch runs that intent once and replays it rather than writing a second time.
+  // A caller whose intent outlives the call names the key itself: a document created once,
+  // whatever process reaches for it and however many times, or a record appended once. The key
+  // it gives goes on every attempt of that write, and on every call it is given to, so Dispatch
+  // runs that intent once and replays it rather than writing a second time.
   test("send a caller's own key on every attempt of its write, and mint one only where it gives none", async () => {
     const { fetchImpl, sent } = scripted([
       new TypeError("fetch failed"),
@@ -386,12 +385,12 @@ describe("DispatchClient's writes", () => {
       json(posted),
     ]);
     const dispatch = client(fetchImpl, pacing().retry);
-    const create = "askgate-doc.3f7a91";
-    const append = "askgate-rec.0c5e22";
+    const create = "caller-doc.3f7a91";
+    const append = "caller-rec.0c5e22";
 
     await dispatch.projectArtifact(
       "DSP",
-      { name: "askgate-decisions-sess-1.md", content: "# Decisions", actor },
+      { name: "decisions-sess-1.md", content: "# Decisions", actor },
       create
     );
     await dispatch.docEdit(
