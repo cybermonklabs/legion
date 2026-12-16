@@ -128,7 +128,8 @@ func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, l
 // message holds one of the intake's in-flight slots (intakeMaxAckPending) until it returns, so it
 // returns without waiting for the import it starts. ctx holds no connection of the pool (deliver),
 // so Pushed may read through the pool. A failure it answers is logged at WARN (`process event`)
-// and the message acknowledged, as deliver does for a handler's error other than ErrHeadNotStored.
+// and the message acknowledged, as deliver does for every handler error it does not hand back
+// (notStoredHandBack).
 type PushImports interface {
 	Pushed(ctx context.Context, repo, branch string) error
 }
@@ -622,9 +623,6 @@ func consumerGenerationMetadata() map[string]string {
 // made, and nothing else calls deliver.
 func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	msg, handling := message.msg, d.handling
-	// notStored is set by the three route errors NATS must redeliver, a head row and a merge group
-	// record that were not stored and a settlement's mark that did not land, which the deferred
-	// answer below reads: every other path acknowledges.
 	notStored := false
 	defer func() {
 		if handling.Err() != nil {
