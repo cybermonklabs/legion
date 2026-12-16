@@ -515,6 +515,22 @@ test("the read-back refuses a lift where a held block would read otherwise once 
   expect(readsBack(text, further, moved)).toBe(false);
 });
 
+// Tab sinks an empty item under the words of the item above, where Dispatch reads its marker as
+// those words. An item numbered past 1 that the empty item holds reads as more of them, and keeps
+// its number; held indented code would read as more of them too, so that Tab changes nothing.
+for (const [before, after, placed] of [
+  ["1. z\n2.\n   2. kid", "1. z\n   1. \n      2. kid", "1. z\n   1. ".length],
+  ["1. z\n2.\n       code", "1. z\n2.\n       code", "1. z\n".length],
+] as const) {
+  test(`Tab on an empty item that holds a block sinks both or changes nothing: ${JSON.stringify(before)}`, () => {
+    const caret = before.indexOf("2.");
+    const edit = listTabEdit(before, caret, false);
+    if (edit === undefined) throw new Error("The key was not taken");
+    expect(applyEdit(before, edit)).toBe(after);
+    expect(edit.map(caret)).toBe(placed);
+  });
+}
+
 /** The words of each paragraph right in the list item CommonMark reads whose own words are
  *  `words`, or undefined where no item has them. */
 function itemParagraphs(markdown: string, words: string): readonly string[] | undefined {

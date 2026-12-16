@@ -312,12 +312,12 @@ function readPlan(text: string, edits: readonly SourceEdit[]) {
  *  words of the item above or of an item it finds on the same line, an item on a line of only
  *  markers that the box reads as a chain of items ending in an empty item that holds nothing on
  *  that line (`chainLine`), and a numbered item past 1 that the plan puts into a list right after
- *  such an empty item (`into`), as Markdown reads them until words are typed there; a single `-`
- *  there it reads as the underline of a heading of the words above. The paragraph those words end
- *  may then read longer by that line and the lines that go on lazily after it, or as a heading of
- *  the same words. A block such an item holds on its own lines goes right into the item that holds
- *  those words, as the same kind of block. Any other change the plan makes to Dispatch's reading
- *  of a block it moves is refused. */
+ *  such an empty item (`into`) or that the empty item holds in its sublist, as Markdown reads them
+ *  until words are typed there; a single `-` there it reads as the underline of a heading of the
+ *  words above. The paragraph those words end may then read longer by that line and the lines that
+ *  go on lazily after it, or as a heading of the same words. Any other block such an item holds on
+ *  its own lines goes right into the item that holds those words, as the same kind of block. Any
+ *  other change the plan makes to Dispatch's reading of a block it moves is refused. */
 function keepsDispatchReading(
   text: string,
   written: string,
@@ -352,6 +352,11 @@ function keepsDispatchReading(
     if (image.kind !== "listItem" || readsItem(image)) return false;
     if (onChain(image)) return true;
     const number = /^\d+/.exec(markerAt(written, image.at)?.token ?? "")?.[0];
+    if (number === undefined || Number(number) === 1) return false;
+    if (image.holder !== undefined && lost(image.holder)) {
+      const owner = joins(image.holder);
+      return owner !== undefined && joins(image) === owner;
+    }
     const previous = after
       .filter(
         (block) =>
@@ -363,8 +368,6 @@ function keepsDispatchReading(
       .at(-1);
     return (
       into.has(image) &&
-      number !== undefined &&
-      Number(number) !== 1 &&
       previous !== undefined &&
       onChain(previous) &&
       !readsItem(previous) &&
@@ -408,7 +411,8 @@ function keepsDispatchReading(
       if (absorbed(image)) continue;
       return false;
     }
-    // Such a block may keep, as its own, blanks that stood before the lost item's content column.
+    // A block a lost item holds on its own lines may keep, as its own, blanks that stood before
+    // that item's content column.
     if (image.holder !== undefined && lost(image.holder)) {
       const owner = joins(image.holder);
       if (owner === undefined || kept.holder?.at !== owner.at || kept.kind !== image.kind) {
