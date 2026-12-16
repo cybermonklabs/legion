@@ -195,7 +195,6 @@ export const UserTurnStateSchema = z.object({
   handled_before_receipts: z.array(z.string()).optional(),
   commands: z.array(z.tuple([z.string(), CommandReceiptSchema])).default([]),
   rows: z.array(DeliveredRowSchema).default([]),
-  interrupted: z.array(z.string()).optional(),
   receipt_states: z.array(z.tuple([z.string(), ReceiptLifecycleSchema])).optional(),
   host_queued: z.array(z.string()).optional(),
   withdrawn: z.array(z.tuple([z.string(), z.string()])).optional(),
@@ -679,7 +678,7 @@ export function userTurnState(
   const commands = new Map<string, CommandReceipt>(
     restored.commands.map(([key, receipt]) => [
       key,
-      receipt === "started" || restored.interrupted?.includes(key) ? "interrupted" : receipt,
+      receipt === "started" ? "interrupted" : receipt,
     ]),
   )
   const recoveryKeys = new Set(restored.commands.map(([key]) => key))
@@ -957,19 +956,13 @@ export function userTurnState(
       ...(cardReplies.size === 0 ? {} : { card_replies: [...cardReplies] }),
       ...(syncFailedKeys.length === 0 ? {} : { sync_failed: syncFailedKeys }),
       ...(rowSyncFailures.size === 0 ? {} : { row_sync_failures: [...rowSyncFailures.values()] }),
-      // Deployed plugins parse only queued|started|answered. Preserve their enum; the optional
-      // interrupted list distinguishes an unknown result without making the whole file unreadable.
+      // A deployed plugin parses only queued|started|answered, and answers a returned frame of a
+      // queued command that it was not sent. An interrupted command may have run, so it is saved
+      // as started, which that plugin answers with nothing and a restore reads as interrupted.
       commands: [...commands].map(([key, receipt]) => [
         key,
-        receipt === "interrupted" ? "queued" : receipt,
+        receipt === "interrupted" ? "started" : receipt,
       ]),
-      ...([...commands.values()].includes("interrupted")
-        ? {
-            interrupted: [...commands]
-              .filter(([, receipt]) => receipt === "interrupted")
-              .map(([key]) => key),
-          }
-        : {}),
       rows: [...rows].slice(-DELIVERED_ROWS_MAX).map(([row, message_id]) => ({ row, message_id })),
     }
     return `${JSON.stringify(state)}\n`

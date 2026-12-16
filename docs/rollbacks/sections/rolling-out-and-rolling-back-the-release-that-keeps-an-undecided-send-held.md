@@ -25,5 +25,24 @@ With Dispatch first, every plugin and bridge of this release reaches a Dispatch 
 In the other order, the costs above last until Dispatch's deploy ends, and while Dispatch's own rolling deploy still serves the release before beside this one.
 
 Roll back in the reverse order: the worker image first, then Dispatch.
-A claude-envoy of the release before reads only the turn file's `handled`, `commands` and `rows`, so its next save drops `inbox_holds`, `take_pending` and `late_writes` (`packages/claude-envoy/src/user-turn-state.ts`).
-After an upgrade back, the Sends those lists held are no longer waited on: a write receipt posts on its transcript row alone, as on a bridge that takes no receipts, so a Send the bridge later refuses or withdraws can still get one, and a Send answered "cannot tell yet" keeps that reply.
+A claude-envoy of the release before reads only the turn file's `handled`, `commands` and `rows` (`packages/claude-envoy/src/user-turn-state.ts`), so its next save drops every other list this release writes there.
+After an upgrade back, each dropped list costs this:
+
+- `handled_before_receipts`: each attempt the file holds handled reads as one an earlier release handled.
+  A frame of such an attempt that comes back becomes the person's turn only where Dispatch holds the attempt accepted with no write receipt, withdrawal or reply, and the transcript holds no row of its words (`handledTurn` in `packages/pi-shared/src/accept-user-turn.ts`).
+  Otherwise it stays a card.
+
+- `receipt_states`, `unknown_writes`, `take_pending`, `inbox_holds`, `host_queued`, `sync_failed` and `row_sync_failures`: the plugin holds no reservation any more, so it recovers none of those Sends and posts no write receipt for them.
+  Each keeps the answer Dispatch already holds, and a frame of one that comes back is handled as above.
+
+- `late_writes`: a Send answered "cannot tell yet" keeps that reply.
+
+- `withdrawn`, `withdrawn_recorded_at` and `withdrawn_after_write`: the plugin forgets each Stop's withdrawal, so it never posts an error reply the withdrawal still owed.
+  A frame of a withdrawn Send that comes back is handled as above, so Claude Code gets the Send after its Stop where the Stop's answer never reached Dispatch.
+
+- `given_up` and `card_replies`: a give-up's or a card's error reply that was still owed is never posted, so the Send reads as Dispatch last showed it.
+
+- `row_uuids`: a restart no longer finds a Send's row by the row id the bridge handed its line over again under, and only a row recorded in `rows` keeps its tag on the live view.
+
+A slash command whose result a restart left unknown is saved as `started` in `commands`, so the release before answers a returned frame of it with nothing and no reply claims it was not sent.
+Under the release before, that command's attempt stays unanswered until this release runs the session again and posts the reply that its result is unknown.
