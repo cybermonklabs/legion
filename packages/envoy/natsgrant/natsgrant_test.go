@@ -172,10 +172,7 @@ func withLegionStateDurable(t *testing.T, dispatch set) set {
 
 // withCIDelivery is dispatch, a Dispatch set of the merge-base fixture with the Legion state
 // intake's durable (withLegionStateDurable), with the CI intake's binding of its durable on the CI
-// events stream, which the topology service makes: the durable's pull and its acknowledgements,
-// then the durable's info, the stream's info and the stream's stored-message get, after
-// legion-state-events' acknowledgement in the publish list, and the intake's own inbox prefix
-// (DispatchCIInbox) before the agent stream frames in the subscribe list.
+// events stream, which the topology service makes.
 func withCIDelivery(t *testing.T, dispatch set) set {
 	t.Helper()
 	after := slices.Index(dispatch.Publish, "$JS.ACK.ENVOY_NOTIFICATIONS.legion-state-events.>")
