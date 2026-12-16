@@ -152,7 +152,7 @@ cat "$out/chosen.json"
 # untimed. A decisive launch keeps the shape its controls were measured in, because a smaller
 # request admits neighbours whose load moves the frames it compares, and says why on its pods.
 if [[ -n "$pairs" ]]; then
-  sizes=(--cpu-request 2 --mem-request 7.5Gi --work-disk 14Gi)
+  sizes=(--cpu-request 2 --mem-request 7680Mi --work-disk 14Gi)
   timing=(--untimed)
 else
   # Named, not left to the runner's default, so a change of that default cannot change the shape
