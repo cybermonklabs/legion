@@ -352,8 +352,7 @@ def tree_checks_targets():
     )
 
     # ShellCheck runs in the pinned image (shellcheck-changed.sh says which), through the runner's
-    # Docker, which pulls it from the package: requires-network. slow: it measures above 600 s
-    # uncached in .github/ci/test-times.json, so pull requests leave it out.
+    # Docker, which pulls it from the package: requires-network.
     harness_test(
         name = "shellcheck_changed",
         timeout = "long",
@@ -372,7 +371,6 @@ def tree_checks_targets():
         tags = [
             "no-sandbox",
             "requires-network",
-            "slow",
         ],
     )
 
