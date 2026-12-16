@@ -21,7 +21,7 @@
 - **A change to a launch, a pod or the daemon's run** names the live proof of `scripts/e2e/` as the task's full check.
 
 - **CI lanes.**
-  A pull request leaves out every test tagged `merge-group-placement` and every test the newest `test-times` artifact measures above 600 s uncached; the merge group runs them, and no label changes that.
+  A pull request leaves out every test tagged `merge-group-placement` and every test the newest `test-times` artifact measures above 600 s uncached (except one tagged `merge-group-excluded`, which stays on the pull request); the merge group runs them, and no label changes that.
   A step that needs such a test's result runs `bazel test` on its label with its configuration, as `CONTRIBUTING.md` says.
 
 - **A changelog fragment** goes to each changed package that `.github/changelog-packages` lists.

@@ -191,8 +191,8 @@ suite, and no `.github/scripts/check-biome-tree.sh`, which checks the whole tree
 heavy runs to the deployment repository's `legion/remote-test/legion-remote-test.sh`, at a pushed
 commit (its guide is beside it). These whole runs leave the
 pod, and CI runs each of them, on a pull request whose change reaches it or, for a test tagged
-`merge-group-placement` or one the newest `test-times` artifact measures above 600 s uncached, in
-the merge group. CI runs the lanes of `packages/dispatch`'s `test` script as Bazel targets that do
+`merge-group-placement` or one the newest `test-times` artifact measures above 600 s uncached
+and not tagged `merge-group-excluded`, in the merge group. CI runs the lanes of `packages/dispatch`'s `test` script as Bazel targets that do
 not inherit `LEGION_TEST_PG_DSN`, so its cases that need a
 server skip there, as the comment above `//packages/dispatch:bun_test_harness` in its `BUILD.bazel` says. A
 role whose change touches those cases runs the affected files by name in `packages/dispatch`, such

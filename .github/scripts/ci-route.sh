@@ -12,7 +12,8 @@
 # without the targets tagged native-envoy-go, whose tests a retained native leg job runs:
 #   pull_request  a pull_request event: the tests bazel-diff finds impacted against the base,
 #                 without the targets tagged merge-group-placement and the tests the newest
-#                 test-times artifact measures above 600 s uncached. Every job starts.
+#                 test-times artifact measures above 600 s uncached, less those tagged
+#                 merge-group-excluded, which no merge group runs. Every job starts.
 #   group         a merge_group event; a workflow_dispatch of a refs/heads/force-march/ ref that
 #                 sjawhar or sjawhar-agent[bot] started (the train); or the merge bot's dispatch, a
 #                 workflow_dispatch of a refs/heads/automation/merge-bot/ ref (a staging) or a

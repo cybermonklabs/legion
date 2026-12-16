@@ -59,7 +59,8 @@ CI by being a Bazel test target, and by nothing else.
    macro adds (`bazel/go/services.bzl`, `JOB_URLS`); the leg's runtime.bazelrc
    (`.github/scripts/ci-leg.sh`, its `service` step) gives every test the services' identities.
 6. A row in the times table, the `test-times` artifact, which packs the legs by each test's
-   measured time and leaves a test measured above 600 s uncached out of pull requests; merge
+   measured time and leaves a test measured above 600 s uncached out of pull requests, unless it
+   is tagged `merge-group-excluded`, which no merge group runs; merge
    groups, the daily run and dispatches still run it. A test with no row still runs, on pull
    requests too: it is packed at the 90th percentile of the measured tests its job selected (or of
    the whole table's, or at 60 s), and the `targets` job names it in a notice

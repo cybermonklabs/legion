@@ -24,7 +24,7 @@ Its `WORK_JOBS`, `TRAIN_PREFIX`, `TRAIN_ACTORS` and `MERGE_BOT_PREFIXES` declara
 
 | Route | Trigger | Selected population |
 | --- | --- | --- |
-| `pull_request` | Ready pull request | Impacted tests, except those the test times measure above 600 s and `merge-group-placement` |
+| `pull_request` | Ready pull request | Impacted tests, except those the test times measure above 600 s (unless tagged `merge-group-excluded`) and `merge-group-placement` |
 | `group` | Merge group, authorized train dispatch, or the merge bot's dispatch | Every required test, including those measured above 600 s and `merge-group-placement`, except `merge-group-excluded`; the test cache answers the tests the change did not touch |
 | `full` | Schedule or unnamed dispatch of main | Every eligible test; a dispatch, unlike the schedule, excludes `merge-group-excluded` |
 | `release` | Off-main dispatch naming only `two-builds-previous` | `release-comparison` tests, all in `test-x86_64` |
@@ -130,6 +130,7 @@ A tiny pull request starts 12 jobs: `targets`, `pr-title`, one leg a class, five
 ## Slow tests and placements
 
 A pull request leaves out every test the test times measure above 600 seconds uncached (`SLOW_SECONDS`, developing-ci's ten-minute bar for a pull-request job); the merge group, the daily run and dispatches still select it, and the `targets` log names each one it left out.
+A test tagged `merge-group-excluded` is the exception: no merge group runs it, so the pull request is the one route that blocks a merge on it, and it stays on the pull request whatever its time; the `targets` log names each such test it kept.
 A test the test times hold no measurement of runs on pull requests until a merge group measures it, and no tag moves a test off pull requests for its time.
 
 The `merge-group-placement` tag keeps the full browser shards, the two-build work, the worker image build, and the real-cluster sandbox rigs that need a head-built image on the merge group and daily run rather than on pull requests.
