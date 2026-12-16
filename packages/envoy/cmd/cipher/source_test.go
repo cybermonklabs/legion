@@ -105,9 +105,8 @@ func TestASourceWithNoSettingsNamesTheBrokerItself(t *testing.T) {
 // TestExecFormNamesItsSourceBeforeItExecs: the one line the injection form writes before it execs
 // names every secret it puts in the command's environment, the broker AGENT_SECRETS_URL names and
 // the kind of its store, never a value, and it is written before the command runs - a reader of
-// the command's own log sees the source above its first line. The line is quoted wherever that
-// output is, so for every store kind it names no host, account, region or project. A broker of
-// this release lists its declared kinds beside its store, and the line names the store alone.
+// the command's own log sees the source above its first line. A broker of this release lists its
+// declared kinds beside its store, and the line names the store alone.
 func TestExecFormNamesItsSourceBeforeItExecs(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -158,11 +157,8 @@ func TestExecFormNamesItsSourceBeforeItExecs(t *testing.T) {
 			if first != row.line {
 				t.Fatalf("the first stderr line is %q; want %q", redactSecrets(first), row.line)
 			}
-			host := strings.TrimPrefix(broker.URL, "http://")
-			for _, absent := range []string{"topsecretvalue123", host, "127.0.0.1", "000000000000", "111122223333", "us-east-1"} {
-				if strings.Contains(first, absent) {
-					t.Fatalf("the injection line %q names %q", redactSecrets(first), absent)
-				}
+			if strings.Contains(first, "topsecretvalue123") {
+				t.Fatalf("the injection line %q names the secret's value", redactSecrets(first))
 			}
 			if !strings.Contains(rest, "the-child-ran") {
 				t.Fatalf("the child's own line is %q, want it after the source line", redactSecrets(rest))

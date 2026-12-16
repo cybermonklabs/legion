@@ -15,10 +15,10 @@
 // which already tells one CLI's store from another's, rather than failing a command or guessing
 // a store.
 //
-// A source as a session's forms print it (String) names no host, account, region or project:
-// those lines land in an agent's command output and from there in whatever it quotes, a public
-// pull request among them. Only the secret forms, which read and write one account's or project's
-// store themselves, name it (storeName), and their --json carries it.
+// A source as a session's forms print it (String) names the broker by the variable that chose it
+// and the store by its kind: that is what tells this CLI's answer from another CLI's. Only the
+// secret forms, which read and write one account's or project's store themselves, name that
+// account or project (storeName), and their --json carries it.
 //
 // No source names a secret's version: the broker releases a grant's values as names and values
 // alone (POST /v1/grants/{id}/values), and a session holds no sign-in of its own to the store to
@@ -118,9 +118,8 @@ func (s source) withSettings(settings Settings) source {
 }
 
 // String names the source in a sentence, as every form but the secret forms prints it: the
-// broker AGENT_SECRETS_URL names, and its store's kind where it is known. It names no host,
-// account, region or project (see the file comment), so two brokers of one kind read alike here;
-// the line still says the answer came from this CLI's broker, not a local file.
+// broker AGENT_SECRETS_URL names, and its store's kind where it is known. Two brokers of one kind
+// read alike here; the line still says the answer came from this CLI's broker, not a local file.
 func (s source) String() string {
 	if s.kind == "" {
 		return "the broker " + brokerURLVar + " names"
