@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"context"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -77,11 +76,11 @@ func verifyingBesideItsRetro(t *testing.T, key string) *retroRig {
 // run is open. Its generation stays 1, the retro's run stays open, and the defect stays open and
 // carried by no change. The retro's report then ends that run, through the path production takes
 // (retroReported, whose end the fact's settle writes), and the next change starts at that end: the
-// generation rises to 2 and the change carries the defect. The defect is recorded by the workflow
-// core's record_defect (Engine.RecordDefect) and by a role's report_defect, which reaches the same
-// door. Its controls: startChangeIfDue without its read of the open runs, which starts the change
-// at the defect and ends the retro; and SettleFact without its second ask of startChangeIfDue after
-// a run's end (changeAfterRunEnds), under which the change never starts at the report.
+// generation rises to 2 and the change carries the defect. The defect is a role's report_defect,
+// which judges the close in verifying (waitNamesDefects, judgeCloseNoting) and so asks the start.
+// Its controls: startChangeIfDue without its read of the open runs, which starts the change at the
+// defect and ends the retro; and SettleFact without its second ask of startChangeIfDue after a
+// run's end (changeAfterRunEnds), under which the change never starts at the report.
 func TestADefectsNextChangeWaitsForTheOpenRetroBesideTheMerge(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -89,15 +88,6 @@ func TestADefectsNextChangeWaitsForTheOpenRetroBesideTheMerge(t *testing.T) {
 		name   string
 		record func(t *testing.T, r *retroRig)
 	}{
-		{name: "the workflow core's record_defect", record: func(t *testing.T, r *retroRig) {
-			applyInTx(t, r.pool, r.engine, func(ctx context.Context, tx pgx.Tx) error {
-				issue, err := r.engine.store.Issue(ctx, tx, key)
-				if err != nil {
-					return err
-				}
-				return r.engine.RecordDefect(ctx, tx, *issue, "", record.TaskPlace{}, claim.RoleTester, headOne, openRunsDefect)
-			})
-		}},
 		{name: "a role's report_defect", record: func(t *testing.T, r *retroRig) {
 			mustTake(t, "the retro agent's report_defect", r.apply("retro-defect", intake.DefectReport{Issue: key, Role: claim.RoleImplementer,
 				By: claim.Token(treeRoleToken(t, key, claim.RoleImplementer)), Text: openRunsDefect, Head: headOne}))
@@ -194,16 +184,17 @@ func seedTasksWaitingOnInputs(t *testing.T, rig *waitRig) {
 }
 
 // The guard reads every open run of the issue, of every generation, and no task. LEGION-208 merged
-// into verifying at generation 3, with no merger's completion owed and its checks read, passing,
-// and the workflow core records a defect (Engine.RecordDefect) in a fact of its own:
-//   - with a run of generation 2 open, on a task the plan in force no longer holds, the defect
+// into verifying at generation 3, with no merger's completion owed, and a read of its checks that
+// fails records the failed check as a reason and judges the close (judgeCloseNoting), which asks
+// the start:
+//   - with a run of generation 2 open, on a task the plan in force no longer holds, the reason
 //     starts no change; the fact's settle then ends that run (its generation is over) and the start
 //     judged again at that end (changeAfterRunEnds) starts the change. Its control: a guard that
-//     reads only the runs of the current generation, under which the change starts at the defect.
+//     reads only the runs of the current generation, under which the change starts at the read.
 //   - with no run open, and the plan's other tasks waiting on their inputs (one at no act, one that
-//     passed its step and waits for the attestation of its input), the defect starts the change at
+//     passed its step and waits for the attestation of its input), the reason starts the change at
 //     once. Its control: a guard that also holds the change for a task that is not done, under
-//     which it starts nothing at the defect.
+//     which it starts nothing at the read.
 //
 // Each ends with the next change at generation 4 and no run open.
 func TestANextChangeWaitsForAnOpenRunOfAnyGeneration(t *testing.T) {
@@ -229,137 +220,15 @@ func TestANextChangeWaitsForAnOpenRunOfAnyGeneration(t *testing.T) {
 				t.Fatalf("the open runs of %s in verifying = %+v, want none: the merge ends the merger's run", waitRoot, open)
 			}
 			tc.seed(t, rig)
-
-			var atDefect record.Issue
-			factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
-				issue, err := rig.engine.store.Issue(ctx, tx, waitRoot)
-				if err != nil {
-					return err
-				}
-				if err := rig.engine.RecordDefect(ctx, tx, *issue, "", record.TaskPlace{}, claim.RoleTester, headOne, openRunsDefect); err != nil {
-					return err
-				}
-				at, err := rig.engine.store.Issue(ctx, tx, waitRoot)
-				if at != nil {
-					atDefect = *at
-				}
-				return err
-			})
-			if held := atDefect.Generation == waitGeneration && atDefect.NextChange == 0; held != tc.holds {
-				t.Fatalf("%s at the defect stands at generation %d with next change %d: held %t, want held %t", waitRoot, atDefect.Generation,
-					atDefect.NextChange, held, tc.holds)
+			rig.read(waitRoot, answerOf(waitRoot, nil, failing("c-after", waitRootMerge)))
+			atReason := rig.issue(waitRoot)
+			if held := atReason.Generation == waitGeneration && atReason.NextChange == 0; held != tc.holds {
+				t.Fatalf("%s at the failed check stands at generation %d with next change %d: held %t, want held %t", waitRoot,
+					atReason.Generation, atReason.NextChange, held, tc.holds)
 			}
 			rig.started(waitRoot, changeGeneration, 1)
 			if open := openRunsNow(t, rig.pool, waitRoot); len(open) != 0 {
 				t.Fatalf("the open runs of %s after the fact = %+v, want none", waitRoot, open)
-			}
-		})
-	}
-}
-
-// The next change of a defect starts in any phase of its issue once no run of it is open
-// (INFRA-3570 row 6; LEGION's decision of 21:34Z, the Lean copy's Rows/ChangeStart.lean). LEGION-208
-// stands in testing and never entered verifying, on a plan of two tasks: f, `tester`, which needs
-// nothing and implements nothing, at its tester with no run of that step open (its start not yet
-// given), its own pull request #42 at head on the issue's branch; and d, `implementer`, the task
-// that merges, which needs f and waits at no act. The workflow core's record_defect of f's tester
-// (Engine.RecordDefect) finds no run of the issue open, and the next change starts in that fact:
-// the generation rises by 1, and the change carries the defect. Its control: startChangeIfDue with
-// its test of verifying back, under which the defect waits and the issue stays at its generation.
-func TestADefectsNextChangeStartsBeforeAnyMergeOnceNoRunIsOpen(t *testing.T) {
-	t.Parallel()
-	const key = "LEGION-208"
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Testing)
-	roles := plan.BuiltinRoles()
-	version := record.PlanVersion{Issue: key, Generation: root.Generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
-		GivenBy: claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), GivenAt: stepClock}
-	tasks := []record.PlanTask{
-		{Issue: key, Generation: root.Generation, Task: "d", PlanVersion: 1, BlockText: "Do d.", Needs: []string{"f"}, State: record.TaskWaiting},
-		{Issue: key, Generation: root.Generation, Task: "f", PlanVersion: 1, BlockText: "Do f.", State: record.TaskRunning, Place: stepPlace(1)},
-	}
-	steps := []record.PlanStep{
-		{Issue: key, Generation: root.Generation, Task: "d", Position: 1, Role: string(claim.RoleImplementer),
-			Type: roles[string(claim.RoleImplementer)].Type, Agent: "implementer"},
-		{Issue: key, Generation: root.Generation, Task: "f", Position: 1, Role: string(claim.RoleTester),
-			Type: roles[string(claim.RoleTester)].Type, Agent: "tester"},
-	}
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().PutPlan(t.Context(), tx, version, tasks, steps)
-	})
-	standAsRows(t, pool, key)
-	seedTaskBranch(t, pool, key, "d", "legion/LEGION-208.d")
-	seedTaskBranch(t, pool, key, "f", claim.IssueBranch(key))
-	head := retroHead(42)
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: 42,
-		Branch: claim.IssueBranch(key), HeadSHA: head, Failing: []string{}})
-	if got := issueRecord(t, pool, key); got.Phase == phase.Verifying || got.MergerCompletionOwed {
-		t.Fatalf("%s before the defect stands in %s, merger's completion owed %t; want it outside verifying, never merged into it",
-			key, got.Phase, got.MergerCompletionOwed)
-	}
-	if open := openRunsNow(t, pool, key); len(open) != 0 {
-		t.Fatalf("the open runs of %s before the defect = %+v, want none", key, open)
-	}
-
-	factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		issue, err := engine.store.Issue(ctx, tx, key)
-		if err != nil {
-			return err
-		}
-		return engine.RecordDefect(ctx, tx, *issue, "f", stepPlace(1), claim.RoleTester, head, openRunsDefect)
-	})
-	if open := openRunsNow(t, pool, key); len(open) != 0 {
-		t.Fatalf("the open runs of %s after the defect = %+v, want none", key, open)
-	}
-	if got := issueRecord(t, pool, key); got.Generation != root.Generation+1 || got.NextChange != root.Generation+1 {
-		t.Fatalf("%s after the defect stands in %s at generation %d with next change %d; want the next change, generation %d",
-			key, got.Phase, got.Generation, got.NextChange, root.Generation+1)
-	}
-	if uncarried, carried := defectCarry(t, pool, key); uncarried != 0 || carried != root.Generation+1 {
-		t.Fatalf("the defects of %s after the defect: %d carried by no change, newest carry %d; want the defect carried by generation %d",
-			key, uncarried, carried, root.Generation+1)
-	}
-}
-
-// No next change starts for an issue out of the workflow (INFRA-3570 R22, the proved ChangeGuard's
-// outOfWorkflow, which is !InWorkflow): one whose status a person or the controller parks or closes
-// with (record.OutOfWorkflow), or one that stands done. LEGION-208, with no run open, records a
-// defect through the workflow core's door (Engine.RecordDefect), which asks the start outside
-// verifying; the issue keeps its generation, no change opens, and the defect stays open and carried
-// by none. Its controls: a gate on the status alone, under which the issue that stands done with a
-// status of the workflow starts a change; and no gate at all, under which the parked issue does too.
-func TestNoNextChangeStartsForAnIssueOutOfTheWorkflow(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		at     phase.Phase
-		status string
-	}{
-		{name: "it stands done with a status of the workflow", at: phase.Done, status: "in_progress"},
-		{name: "a person parked it in backlog", at: phase.Admitted, status: "backlog"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newWaitRig(t, "")
-			seedAt(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot,
-				Project: "LEGION", Title: "root", Phase: tc.at, Generation: waitGeneration, Status: tc.status, DispatchStatus: tc.status,
-				Rank: "U", LastDispatchSeq: 1}, tc.at)
-			seedTreeLifecycle(t, rig.pool, waitRoot)
-			if open := openRunsNow(t, rig.pool, waitRoot); len(open) != 0 {
-				t.Fatalf("the open runs of %s = %+v, want none: only the gate can hold the change", waitRoot, open)
-			}
-			factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
-				issue, err := rig.engine.store.Issue(ctx, tx, waitRoot)
-				if err != nil {
-					return err
-				}
-				return rig.engine.RecordDefect(ctx, tx, *issue, "", record.TaskPlace{}, claim.RoleTester, headOne, openRunsDefect)
-			})
-			rig.noChange(waitRoot, waitGeneration)
-			if uncarried, carried := defectCarry(t, rig.pool, waitRoot); uncarried != 1 || carried != 0 {
-				t.Fatalf("the defects of %s: %d carried by no change, newest carry %d; want the defect open and carried by none",
-					waitRoot, uncarried, carried)
 			}
 		})
 	}

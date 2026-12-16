@@ -139,7 +139,6 @@ go_test(
         "controller_notice_class_test.go",
         "copy_writers_test.go",
         "counter_generation_test.go",
-        "defect_place_test.go",
         "defects_test.go",
         "design_news_store_test.go",
         "design_news_test.go",

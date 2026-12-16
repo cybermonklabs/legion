@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
 // Carry gives f to its durable queue in tx, the apply's transaction, after Save: each effect
@@ -93,55 +92,8 @@ func (c Core) Carry(ctx context.Context, tx pgx.Tx, subject string, _ core.Time,
 			return err
 		}
 		return c.flow.TellCloseHolds(ctx, tx, issue)
-	case workflow.EffectRecordDefect:
-		return c.recordDefect(ctx, tx, subject, f.Defect)
 	}
 	return nil
-}
-
-// recordDefect records d, a defect of the issue the core found where no return can take a failed
-// step's work back, through the engine's write of a reported defect (Engine.RecordDefect), so the
-// next change of the issue carries it (R22): for the role of d's place, at the head that step's
-// completion reported (its phases row), else at the head of the task's own pull request. The record
-// keeps d's task and its place as the record names one (line.taskPlace), which Load reads back as
-// the core's OpenDefects, so the core records d no second time while its next change has not started.
-func (c Core) recordDefect(ctx context.Context, tx pgx.Tx, subject string, d workflow.Defect) error {
-	on, err := c.owedOn(ctx, tx, subject, d.Task, d.Place)
-	if err != nil {
-		return err
-	}
-	role := on.line.role(d.Place)
-	head, err := c.defectHead(ctx, tx, on, role, d.Place)
-	if err != nil {
-		return err
-	}
-	return c.flow.RecordDefect(ctx, tx, on.issue, on.line.task.Task, on.line.taskPlace(d.Place), role, head, d.Why)
-}
-
-// defectHead is the head a defect found at place of on's task names: the head the completion of
-// role's step there reported, where its phases row names one, else the head of the task's own
-// pull request; a defect names a head (the record's check of a reported defect), so neither is an
-// error.
-func (c Core) defectHead(ctx context.Context, tx pgx.Tx, on owed, role claim.Role, place int64) (string, error) {
-	rows, err := c.store.Phases(ctx, tx, on.issue.Key)
-	if err != nil {
-		return "", err
-	}
-	task, at := on.line.rowKey(place)
-	for _, row := range rows {
-		if row.Role == role && row.StepTask == task && row.StepPlace == at && reviewround.IsHead(row.HandoffCommit) {
-			return row.HandoffCommit, nil
-		}
-	}
-	pr, err := c.store.PullRequestRowOfTask(ctx, tx, on.line.task.ID)
-	if err != nil {
-		return "", err
-	}
-	if pr != nil && reviewround.IsHead(pr.HeadSHA) {
-		return pr.HeadSHA, nil
-	}
-	return "", fmt.Errorf("record the defect of step %d of task %s of %s: neither its completion nor its task's pull request names a head",
-		place, on.line.task.Task, on.issue.Key)
 }
 
 // message queues the row of f, a notice, a post, a role message or a tell, through the engine's

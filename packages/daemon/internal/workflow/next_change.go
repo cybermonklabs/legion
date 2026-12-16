@@ -663,8 +663,8 @@ func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *r
 // generation whose task the plan in force no longer holds among them, as the workflow core reads
 // them. No task holds the change: a task that waits on its inputs, or on a declared wait, has no
 // open run. The fact's settle asks this function again when it ends a run of the issue, in any
-// phase (changeAfterRunEnds), and so does the record of a defect outside verifying
-// (RecordDefect), so the change starts at the end of the last open run with no other event. An
+// phase (changeAfterRunEnds), so the change starts at the end of the last open run with no other
+// event. An
 // issue out of the workflow starts no change (InWorkflow: a status a person or the controller parks
 // or closes with, or the phase done), as the proved guard's outOfWorkflow reads it.
 //

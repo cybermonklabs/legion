@@ -88,8 +88,7 @@ func (g *codecGen) state() workflow.State {
 		Entries: codecList(g, func(g *codecGen) workflow.RoleEntry {
 			return workflow.RoleEntry{Role: g.text(), Entry: g.num()}
 		}), AgentWaiters: codecList(g, (*codecGen).agentWaiter), RunningAgentsKnown: g.flag(),
-		RunningAgents: codecList(g, (*codecGen).agentOccupant),
-		OpenDefects:   codecList(g, (*codecGen).defect)}
+		RunningAgents: codecList(g, (*codecGen).agentOccupant)}
 }
 
 func (g *codecGen) mergerReceipt() workflow.MergerReceipt {
@@ -255,7 +254,7 @@ func (g *codecGen) effect() workflow.Effect {
 		Close: core.Close{Kind: g.text(), Subject: g.text(), Episode: g.num(), Outcome: core.Outcome(g.text())},
 		Moot:  core.Moot{Kind: g.text(), Subject: g.text(), Episode: g.num(), By: core.Withdrawal(g.text())},
 		Step:  g.stepRecord(), Read: g.pullRequestKey(), Merge: g.pullRequestKey(), Tell: g.tell(), Late: g.lateReview(),
-		Inputs: g.readInputs(), Join: g.join(), AgentWait: g.agentWaitIdentity(), Message: g.message(), Defect: g.defect()}
+		Inputs: g.readInputs(), Join: g.join(), AgentWait: g.agentWaitIdentity(), Message: g.message()}
 }
 
 func (g *codecGen) stepRecord() workflow.StepRecord {
@@ -288,10 +287,6 @@ func (g *codecGen) join() workflow.Join {
 
 func (g *codecGen) message() workflow.Message {
 	return workflow.Message{To: g.text(), Role: g.text(), Body: g.text()}
-}
-
-func (g *codecGen) defect() workflow.Defect {
-	return workflow.Defect{Task: g.text(), Place: g.num(), Why: g.text()}
 }
 
 func (g *codecGen) owe() workflow.Owe {
@@ -426,8 +421,6 @@ func TestCodecAgreesWithLean(t *testing.T) {
 			leancopy.GetAgentWaiter, leancopy.MarkAgentWaiter)},
 		{"AgentWaitIdentity", codecRoundTrip(leancopy.KindAgentWaitIdentity, (*codecGen).agentWaitIdentity, leancopy.PutAgentWaitIdentity,
 			leancopy.GetAgentWaitIdentity, leancopy.MarkAgentWaitIdentity)},
-		{"Defect", codecRoundTrip(leancopy.KindDefect, (*codecGen).defect, leancopy.PutDefect,
-			leancopy.GetDefect, leancopy.MarkDefect)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

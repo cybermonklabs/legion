@@ -129,9 +129,6 @@
 //   - Entries, by Role: the highest entry the record holds for each role, over its runs of every
 //     generation and step and its phases rows (record.RoleEntryRun and record.PhaseRowsEntry, as the
 //     engine's enter reads them), which a generation's clear does not lower.
-//   - OpenDefects, in the order they were recorded: each defect the issue recorded whose next change
-//     has not started (record.OpenDefects). A failure that would record one of them again records
-//     nothing new: record_defect is idempotent on {Task, Place, Why}.
 //
 // What the review round reads beside these:
 //
@@ -271,11 +268,6 @@
 //   - owe_entry: the task of the entry the reporting claim is behind, the run's own given task, is
 //     owed to that claim again: Owe names the run (Role, Task, Place, Phase, Entry, MovedBack) and
 //     carries no Report; Resent marks one Owed still holds, which opens no wait.
-//   - record_defect: Defect names a defect of the issue that a failed step found where no return
-//     can take its work back: the Task and Place of that step and Why, the defect's text (To record
-//     a defect, below). The runner records it as a role's report_defect records one, which starts
-//     the issue's next change (R22). A defect OpenDefects already holds is recorded no second time.
-//     It opens, closes and moots nothing.
 //   - notice: Notice tells To of Kind "pull-request-missing", "review-stuck" or "pr-blocked" why. A
 //     review-stuck notice's Summary names the fact that wrote it (the reviewer's completion) and its
 //     Topic the reviewer's role topic, "" for a round stuck on a merge state. Of Kind
@@ -352,8 +344,8 @@
 //     stored wait, the merge forward cleared, the row that writes close-wait.md, the first read of
 //     the checks and the close-waits notice). It opens no wait.
 //
-// Within one step the effects come in this order: closes; then a move's moots; then a recorded
-// defect; then what it owes, each owe with its open; then the move's phase-finished notice (a held
+// Within one step the effects come in this order: closes; then a move's moots; then what it owes,
+// each owe with its open; then the move's phase-finished notice (a held
 // retro's before its retro-held notice,
 // await_children with its awaiting-children notice in its place, and take_merge after it); then the
 // round's tells (a return that counts a review round posts the cap's message, tells the owner
@@ -576,22 +568,14 @@
 // and T's join holds the head at which each input was attested by an attester that does not read T;
 // before it is read, each task whose attestation is complete is made done, and the ancestry read
 // T's attestation waits for is asked (read_attestations), once in a step.
-// To return: a failure of an attesting step of a task that implements nothing, where no return can
-// take its work back, records a defect instead (below). Where Attests, T implements nothing and its
-// step attests inputs, the work goes back to the inputs instead (below). Otherwise to place
+// To return: where Attests, T implements nothing and its step attests inputs, the work goes back to
+// the inputs instead (below). Otherwise to place
 // ReturnTo; else to the first step place before T's whose step Implements; else, where no such step
 // stands before it, to T's place itself: the step runs again, which counts a review round. A failed
 // fix, or a failed first step, with no step of the type implementation before it so runs again. T
 // stands at the place, Pass rises by one, the place is entered moved back with the move's reason, a
 // return that counts a review round counts it (below), and notice (phase-finished) tells Owner as a
 // move on does. So every fail has a place to return to, and no task stops.
-// To record a defect: T implements nothing, its step attests (Attests), and either its run attests
-// no input and r names no step to return to, or each input its failure failed (its evidence of the
-// step's entry and T's join attempt) is done. record_defect names T, T's place and the defect's
-// words (the step, its role and the failure's Summary, and the done inputs it failed); then T moves
-// on as a pass would (To move on), with no wait for attestation, and its run ends failed, returning
-// nowhere. record_defect opens, closes and moots nothing. A step that does not attest records no
-// defect: it runs again.
 // To return the inputs: T waits for attestation, and for each input its evidence of the step's
 // entry failed, the tasks that need that input are told its failed head (tell, marked in Told under
 // "attestation-input-told" so it is told once), and an input that stands passed is moved to its last
@@ -599,11 +583,11 @@
 // counts one (To count a review round, ended at the place it left, read on its own pull request),
 // and that place entered moved back, with no phase-finished notice and its owe_task carrying why it
 // failed. A failure that failed no input returns nothing.
-// A move on, a return and a recorded defect each end the run of the step T left; so do a pass the
+// A move on and a return each end the run of the step T left; so do a pass the
 // merge's gate holds and a return of the inputs, where T did not already wait for attestation (the
 // engine's waitAttestation). end_step names the run (Task, Place, Role, row's Claim, entry's Entry,
 // row's Record) with Result passed for a move on and a held pass, failed otherwise, ReturnedTo the
-// place a return goes to (0 for a recorded defect and a return of the inputs), and Commit row's
+// place a return goes to (0 for a return of the inputs), and Commit row's
 // Commit, or the Head of row's review Decision where T left reviewing on a decision.
 // A step or retro place, not the owner's and not the merge, of a task of a plan waits for its own
 // agent instead of being entered where another task runs under either the same logical agent or the

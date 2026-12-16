@@ -105,10 +105,6 @@ type State struct {
 	OpenRuns        []OpenRun
 	TreeWaits       bool
 	MergeCannotLand bool
-
-	// OpenDefects is each defect the issue recorded whose next change has not started: a failure that
-	// would record one of them again records nothing new (record_defect is idempotent).
-	OpenDefects []Defect
 }
 
 // RoleEntry is the highest entry the record holds for Role: over its runs of every generation and
@@ -454,19 +450,6 @@ const EffectReadMergeState EffectKind = "read_merge_state"
 // task's pull request as the issue's own: no merger starts, and the issue enters verifying.
 const EffectTakeMerge EffectKind = "take_merge"
 
-// EffectRecordDefect has the runner record Defect as a defect of the issue, as a role's
-// report_defect records one, which starts the issue's next change (R22): the failure of a step of a
-// task that implements nothing, where no return can take the work back.
-const EffectRecordDefect EffectKind = "record_defect"
-
-// Defect is a defect of the issue a failed step found: the Task and Place of that step, and Why, the
-// defect's text.
-type Defect struct {
-	Task  string
-	Place int64
-	Why   string
-}
-
 // PullRequestKey names a pull request by its repository and number, as workflow.PullRequestKey does
 // for the engine's Config.ReadMergeState.
 type PullRequestKey struct {
@@ -493,7 +476,6 @@ type Effect struct {
 	AgentWait AgentWaitIdentity
 
 	Message Message
-	Defect  Defect
 }
 
 // The results a move ends a run with, and the end of a run no move named.

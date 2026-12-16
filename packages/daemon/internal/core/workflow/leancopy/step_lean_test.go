@@ -1639,8 +1639,8 @@ func (g *stepGen) attestingPlan() []workflow.Task {
 		if r.IntN(3) != 0 {
 			phase, role = workflow.Reviewing, workflow.Reviewer
 		}
-		// Now and then c reads no task, so its step attests nothing: a fail of it records a defect of the
-		// issue (defectOf), since no return can take its work back.
+		// Now and then c reads no task, so its step attests nothing: a fail of it runs its step again
+		// (returnPlace).
 		needs := inputs
 		if r.IntN(6) == 0 {
 			needs = nil
@@ -2178,7 +2178,6 @@ var stepRules = []string{
 	"effect moot", "effect end_step", "effect report_step", "effect rate_retro", "effect post", "effect role_message",
 	"effect judge_close", "effect read_merge_state", "effect tell", "effect late_review", "effect read_attestations",
 	"effect join", "effect await_children", "effect await_agent", "effect take_merge", "effect tell_close_holds",
-	"effect record_defect",
 	"notice phase-finished", "notice pull-request-missing",
 	"notice review-stuck", "notice pr-blocked", "notice retro-held", "notice awaiting-children",
 	"open step", "close delivered", "close advanced", "moot entry_superseded", "moot run_end", "moot backlog",
@@ -2189,7 +2188,6 @@ var stepRules = []string{
 	"taken, task done", "taken, merger no longer owed", "taken, task moved into accepting", "return",
 	"an accepting task moves on after its sign-off",
 	"return to the step the fail names", "a fail with no step to return to runs its step again",
-	"a defect recorded for a step that attests no task", "a defect recorded for a fail of done inputs only",
 	"stale entry owed again", "stale entry refused while owed",
 	"applied retry with the same body", "delivered of no owed task", "restart", "work point of an owed task",
 	"work point of no owed task",
@@ -2276,13 +2274,6 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 				// returns the work to the step itself (returnPlace).
 				if f.Step.Result == workflow.ResultFailed && f.Step.ReturnedTo != 0 && f.Step.ReturnedTo == f.Step.Place {
 					seen["a fail with no step to return to runs its step again"] = true
-				}
-			case workflow.EffectRecordDefect:
-				switch {
-				case strings.Contains(f.Defect.Why, "The step attests no task"):
-					seen["a defect recorded for a step that attests no task"] = true
-				case strings.Contains(f.Defect.Why, "Each of them is done"):
-					seen["a defect recorded for a fail of done inputs only"] = true
 				}
 			}
 		}

@@ -294,8 +294,8 @@ func endingOf(s State, t Task, stands Phase, row Row, entry Run) (Notice, StepRe
 
 // moveOn moves the task at index ti to its next place and enters it, or finishes the task past its
 // last place, telling the owner the step it left finished (ended), and ends that step's run as
-// worked says: passed, unless the caller named another Result (failed, for a failure no return can
-// take back, defectOf). On an attesting plan a pass the merge's gate holds moves and tells nothing,
+// worked says: passed, unless the caller named another Result. On an attesting plan a pass the
+// merge's gate holds moves and tells nothing,
 // and ends its run where the task was not already waiting for attestation (passAttested, the
 // engine's waitAttestation).
 func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRecord) {
@@ -326,22 +326,13 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 // returnWork sends the work of the task at index ti back to the place returnPlace names, with
 // reason for its task, counting a review round where round says so or the step runs again itself,
 // telling the owner the step it left finished (ended), and ends that step's run failed, returning
-// to that place (worked). For a task that implements nothing, a failure no return can take back
-// (defectOf) records a defect of the issue and the task moves on, its run ending failed, returning
-// nowhere; a task that attests inputs returns the inputs its failure failed instead
+// to that place (worked). A task that attests inputs returns the inputs its failure failed instead
 // (returnAttested), its run ending failed, returning nowhere, where it was not already waiting for
-// attestation. Each of these comes before returnPlace.
+// attestation. That comes before returnPlace.
 //
 // returnPlace always names a place, t.At or one before it, since a fail is a report of a step its
 // task stands at; returnWork keeps target != 0 as a precondition it does not reach.
 func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason string, round bool, ended Notice, worked StepRecord) {
-	if why, ok := defectOf(st.s, st.s.Tasks[ti], returnTo); ok {
-		t := st.s.Tasks[ti]
-		st.recordDefect(Defect{Task: t.ID, Place: t.At, Why: why})
-		worked.Result = ResultFailed
-		st.moveOn(ti, carried, ended, worked)
-		return
-	}
 	waited := st.s.Tasks[ti].Wait == WaitAttestation
 	if st.returnAttested(ti, carried, round) {
 		if !waited {
@@ -387,42 +378,6 @@ func returnPlace(t Task, returnTo int64) (int64, bool) {
 		return target, false
 	}
 	return t.At, true
-}
-
-// recordDefect records d once (LEGION, 22:33Z): while a defect of the same Task, Place and Why waits
-// for its next change to start (OpenDefects), a failure that would record it again records nothing
-// new; otherwise record_defect names d, and d joins OpenDefects.
-func (st *stepping) recordDefect(d Defect) {
-	if slices.Contains(st.s.OpenDefects, d) {
-		return
-	}
-	st.emit(Effect{Kind: EffectRecordDefect, Defect: d})
-	st.s.OpenDefects = append(slices.Clone(st.s.OpenDefects), d)
-}
-
-// defectOf is the defect a failure of t's step at its place records where no return can take its
-// work back, and whether it is one: t implements nothing, its step attests (Attests), and either its
-// run attests no input (attestedInputs: the issue's run does not attest, or the step reads no task
-// that implements) and the report names no step, or each input the failure failed (failedInputs) is
-// done. Each is recorded as a defect of the issue, which starts its next change (R22), and the task
-// goes on. A step that does not attest falls to returnPlace, and runs again itself.
-func defectOf(s State, t Task, returnTo int64) (string, bool) {
-	step, ok := stepAt(t, t.At)
-	if implements(t) || !ok || !step.Attests {
-		return "", false
-	}
-	summary := rowAt(s.Rows, t.ID, t.At, step.Role).Summary
-	if len(attestedInputs(s, t, t.At)) == 0 {
-		return noInputDefectWords(s.Issue, t.ID, t.At, step.Role, summary), returnTo == 0
-	}
-	entry, _ := entryRun(s.Runs, t.ID, t.At, step.Role)
-	failed := failedInputs(s, t, t.At, entry.Entry)
-	for _, id := range failed {
-		if input, ok := taskOf(s.Tasks, id); !ok || !isDone(input) {
-			return "", false
-		}
-	}
-	return doneInputsDefectWords(s.Issue, t.ID, t.At, step.Role, summary, failed), len(failed) > 0
 }
 
 // enter starts t's step at the place it stands at, where the move holds no start there (holdsStart):

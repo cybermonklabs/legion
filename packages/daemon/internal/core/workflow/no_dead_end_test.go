@@ -147,11 +147,6 @@ func unattesting() State {
 	})
 }
 
-// doneInputs is attesting with both of task c's inputs done.
-func doneInputs() State {
-	return with(attesting(), func(s *State) { s.Tasks[0].State, s.Tasks[1].State = TaskDone, TaskDone })
-}
-
 // reviewingFirst is task a of LEG-7 whose first step is the reviewer's, before its implementer: the
 // reviewer's row holds a request for changes of head h2.
 func reviewingFirst() State {
@@ -176,7 +171,6 @@ func noDeadEndSequences() []sequence {
 		Commit: "h2", Verdict: VerdictFail, Summary: "fix fails"}
 	unattestedFail := cReport(cFail)
 	unattestedFail.Read = AttestationRead{}
-	failA := cReport(func(r *Report) { cFail(r); r.FailedTasks = []string{"a"} })
 	auditingOwed := with(auditing(), func(s *State) {
 		s.Owed = []Owed{{Effect: 1, Claim: cImplementer, Task: "b", Place: 2, Role: Implementer, Entry: 1}}
 		s.LastEffect = 1
@@ -308,44 +302,23 @@ func noDeadEndSequences() []sequence {
 			}}},
 		},
 		{
-			name: "a failed attesting step whose run attests no input, in a task that implements nothing, records a defect of the issue and the task goes on",
-			control: "the failure looks for a step of the type implementation and stops its task; or no defect is recorded; " +
-				"or the task waits where it stands, or runs the step again",
-			start: unattested(),
+			name:    "a failed attesting step whose run attests no input, in a task that implements nothing, runs again itself",
+			control: "the failure looks for a step of the type implementation and stops its task; or the task waits where it stands, or moves on",
+			start:   unattested(),
 			steps: []step{{NewReport(200, unattestedFail), with(unattested(), func(s *State) {
 				s.Applied = []Applied{{Key: "c-fail", Report: failBody}}
-				s.Rows = []Row{cRow(unattestedFail, 200)}
+				s.Rows = []Row{{Task: "c", Place: 1, Role: Tester, Claim: cTester}}
 				s.MovedAt = 200
-				s.Tasks[2].State = TaskDone
-				s.OpenDefects = []Defect{{Task: "c", Place: 1,
-					Why: "step 1 (tester) of task c of LEG-7 failed: tests fail. The step attests no task, so no return takes its work back."}}
-				s.LastEffect = 3
-			}), []Effect{
-				{ID: 1, Kind: EffectRecordDefect, Defect: Defect{Task: "c", Place: 1,
-					Why: "step 1 (tester) of task c of LEG-7 failed: tests fail. The step attests no task, so no return takes its work back."}},
-				finished(2, "c", 1, Tester, Testing, "tests fail", VerdictFail),
-				stepEnd(3, StepRecord{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 1, Result: ResultFailed, Record: "rec-c", Commit: "c1"}),
-			}}},
-		},
-		{
-			name:    "an attester's failure that names only done tasks records a defect of the issue, and the attester goes on rather than reading them again",
-			control: "the done input is skipped and the attester waits, or is sent back to read the same inputs again; or no defect is recorded; or the done task is returned",
-			start:   doneInputs(),
-			steps: []step{{NewReport(200, failA), with(doneInputs(), func(s *State) {
-				s.Applied = []Applied{{Key: "c-fail", Report: failBody}}
-				s.Rows = []Row{cRow(failA, 200)}
-				s.MovedAt = 200
-				s.Evidence = []Attestation{evidenceOfC("a", "a1", VerdictFail), evidenceOfC("b", "b1", VerdictPass)}
-				s.Tasks[2].State, s.Tasks[2].PassedHead, s.Tasks[2].JoinedHead, s.Tasks[2].JoinedInputs = TaskPassed, "c1", "c1", bothInputs
-				s.OpenDefects = []Defect{{Task: "c", Place: 1,
-					Why: "step 1 (tester) of task c of LEG-7 failed a: tests fail. Each of them is done, so no return takes its work back."}}
+				s.Tasks[2].Pass, s.Tasks[2].Rounds = 1, 1
+				s.Runs = append(s.Runs, Run{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 2, MovedBack: true, Given: true})
+				s.Owed = []Owed{{Effect: 1, Claim: cTester, Task: "c", Place: 1, Role: Tester, Entry: 2}}
 				s.LastEffect = 4
 			}), []Effect{
-				{ID: 1, Kind: EffectRecordDefect, Defect: Defect{Task: "c", Place: 1,
-					Why: "step 1 (tester) of task c of LEG-7 failed a: tests fail. Each of them is done, so no return takes its work back."}},
-				finished(2, "c", 1, Tester, Testing, "tests fail", VerdictFail),
-				stepEnd(3, StepRecord{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 1, Result: ResultFailed, Record: "rec-c", Commit: "c1"}),
-				{ID: 4, Kind: EffectReadInputs, Inputs: ReadInputs{Task: "c", Attempt: 1, Position: 1, Entry: 1}},
+				{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cTester, Role: Tester, Task: "c", Place: 1, Phase: Testing, Entry: 2, MovedBack: true,
+					Report: Handoff{Word: "test", Version: 1, Role: Tester, Session: "s-tester", Head: "c1", Verdict: VerdictFail, Summary: "tests fail", Body: failBody}}},
+				openStep(2, "LEG-7/c/1/tester/2", 1),
+				finished(3, "c", 1, Tester, Testing, "tests fail", VerdictFail),
+				stepEnd(4, StepRecord{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 1, Result: ResultFailed, ReturnedTo: 1, Record: "rec-c", Commit: "c1"}),
 			}}},
 		},
 	}
