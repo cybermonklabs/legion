@@ -820,14 +820,36 @@ func replayIsEvent(id string) func(string, string, intake.Fact) bool {
 	return func(_, eventID string, _ intake.Fact) bool { return eventID == id }
 }
 
+// replayIsRecorder matches the fact of each recorder a run holds: a link's read, a branch read,
+// the opened of a read of GitHub (replayIsOpenedRead) and the boot's fact (replayIsBoot). An
+// opened the handoff route applies carries that read's mark beside its event id
+// (intake.PullRequestOpened.ForCompletion), which is what the stand-in matches it by, since it
+// names no event id (applied). The opened a stream message delivers records the pull request as
+// well and matches none of them.
 func replayIsRecorder(source, eventID string, fact intake.Fact) bool {
 	switch f := fact.(type) {
-	case intake.PullRequestLinkReadDone, intake.PullRequestBranchReadDone, intake.DaemonBooted:
+	case intake.PullRequestLinkReadDone, intake.PullRequestBranchReadDone:
 		return true
 	case intake.PullRequestOpened:
-		return strings.HasPrefix(eventID, "opened-read:") || f.ForCompletion
+		return f.ForCompletion || replayIsOpenedRead(source, eventID, fact)
 	}
-	return false
+	return replayIsBoot(source, eventID, fact)
+}
+
+// replayIsOpenedRead matches the opened a read of GitHub applies for a pull request it found open,
+// each under an "opened-read:" event id: the daemon's read of a task's branch (issuePullRequest),
+// the start read's among them (readIssuesAtStart), and the handoff route's read of an
+// implementer's completion (intake.OpenedRead).
+func replayIsOpenedRead(_, eventID string, fact intake.Fact) bool {
+	_, opened := fact.(intake.PullRequestOpened)
+	return opened && strings.HasPrefix(eventID, "opened-read:")
+}
+
+// replayIsBoot matches the boot's fact, which records each pull request its read of links read
+// (DaemonBooted.Links).
+func replayIsBoot(_, _ string, fact intake.Fact) bool {
+	_, booted := fact.(intake.DaemonBooted)
+	return booted
 }
 
 // ---- what a row reads back -----------------------------------------------------------------------
