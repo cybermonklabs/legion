@@ -199,6 +199,33 @@ func (rig *taskBranchRig) finishTask(ctx context.Context, tx pgx.Tx, id string) 
 	return rig.records.MoveTask(ctx, tx, task.ID, task.Place, record.TaskDone)
 }
 
+// startAgain is the store writes of the workflow's start again of stopped task id at its first
+// step for reason, in tx (workflow's startAtFirstStep): the pass its stop ended is counted, the
+// store's one write of a start (record.Store.StartTask) gives the task its branch again and leaves
+// its step waiting for a join of its own, one attempt after the last, and that start keeps what it
+// would have told for after the join: its reason, the known absence of the task's pull request, and
+// the move back out of held.
+func (rig *taskBranchRig) startAgain(ctx context.Context, tx pgx.Tx, id, reason string) error {
+	task, err := rig.storedTask(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	counts, err := rig.records.ReturnCounts(ctx, tx, taskBranchIssue.Key, taskBranchIssue.Generation, id)
+	if err != nil {
+		return err
+	}
+	counts.Pass++
+	if err := rig.records.PutReturnCounts(ctx, tx, taskBranchIssue.Key, taskBranchIssue.Generation, id, counts); err != nil {
+		return err
+	}
+	attempt, err := rig.records.StartTask(ctx, tx, task.ID, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, time.Now().UTC())
+	if err != nil || attempt == 0 {
+		return err
+	}
+	return rig.records.KeepWaitedStart(ctx, tx, taskBranchIssue.Key, taskBranchIssue.Generation, id, record.WaitedStart{
+		StartReason: reason, StartPull: record.PullRequestSnapshot{Known: true}, StepWaitFrom: phase.Held, StartMovedBack: true})
+}
+
 // storedTask is task id of the plan of taskBranchIssue at its generation, as its row holds it in
 // tx.
 func (rig *taskBranchRig) storedTask(ctx context.Context, tx pgx.Tx, id string) (record.PlanTask, error) {
