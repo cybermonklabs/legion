@@ -109,6 +109,8 @@ go_test(
         "session_store_test.go",
         "sessionpeer_linux_test.go",
         "sessionpeer_test.go",
+        "stop_mark_test.go",
+        "stopped_by_daemon_test.go",
         "testpg_disk_doc_test.go",
         "testpg_disk_test.go",
         "testpg_reset_line_test.go",

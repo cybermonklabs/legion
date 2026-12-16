@@ -842,21 +842,34 @@ func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signa
 	// and the wait ends the moment the role has no process left. Nothing of the role outlives its
 	// report.
 	endRoleProcesses(cfg, stopArrived)
-	if !stopArrived {
+	if !stopArrived || stoppedByDaemon(cfg) {
 		removeSessionCopies(cfg)
 	}
 	return nil
+}
+
+// stoppedByDaemon is whether the stop that reached this generation is the daemon's, which the
+// launcher marks in the generation's private directory before its SIGTERM (DaemonStopMark,
+// manager.stop), and not the container's own, which leaves no mark.
+func stoppedByDaemon(cfg RoleInitConfig) bool {
+	_, err := os.Lstat(filepath.Join(cfg.FixedRoot, RolePrivateDir, shimwire.GenerationDir(cfg.Generation), DaemonStopMark))
+	return err == nil
 }
 
 // removeSessionCopies removes each working copy of the session this generation was
 // (workspace.AgentEnv) that holds nothing origin does not hold, once every process of the role has
 // ended, so no process of the session writes in a copy while the removal reads it
 // (workspace.RemoveSessionCopies): a pod's disk then holds an agent session's copies only while it
-// runs or while they hold unpushed work, which its next launch finds as it was. Each jj and git
-// runs in the role's own unprivileged user namespace, as the role's shim ran them. A container's
-// stop removes nothing: its pod goes with the stop, and a kept volume keeps the copies for the
-// session's launch in the next pod. A role told no workspace or no agent, the controller, has none,
-// and a failed removal is said on the role's log and leaves the copy for the issue's removal.
+// runs or while they hold unpushed work, which its next launch finds as it was. It runs after the
+// daemon's stop of the generation and after an exit of the shim's own, and not after the
+// container's stop (stoppedByDaemon), after which the pod and its issue volume go and a kept
+// volume keeps the copies for the session's launch in the next pod. The launcher sends no new
+// generation of the role while this one runs, so no later session of the agent makes a copy while
+// the removal reads it; a removal the stop's grace cuts short leaves its aside, which the next
+// removal or making of that copy clears first. Each jj and git runs in the role's own
+// unprivileged user namespace, as the role's shim ran them. A role told no workspace or no agent,
+// the controller, has none, and a failed removal is said on the role's log and leaves the copy for
+// the issue's removal.
 func removeSessionCopies(cfg RoleInitConfig) {
 	dir, issue, agent := os.Getenv("LEGION_WORKSPACE"), os.Getenv("LEGION_ISSUE"), os.Getenv(workspace.AgentEnv)
 	if dir == "" || issue == "" || agent == "" {

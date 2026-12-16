@@ -1613,6 +1613,15 @@ func (m *manager) stop(command shimwire.LauncherStop) shimwire.LauncherStopResul
 		m.remember(command.ID, body, result)
 		return result
 	}
+	// The daemon's stop of this generation, which role-init tells apart from the container's own by
+	// this mark in the generation's directory, written before the SIGTERM: after it, role-init
+	// removes the session's working copies that hold nothing unpushed (stoppedByDaemon), where after
+	// the container's stop the pod, and its issue volume, go.
+	if active.dir != "" {
+		if err := os.WriteFile(filepath.Join(active.dir, DaemonStopMark), nil, 0o600); err != nil {
+			m.logf("launcher: mark the daemon's stop of role %s generation %d: %v", m.role, active.generation, err)
+		}
+	}
 	if err := m.endGeneration(active, time.Duration(command.GraceMs)*time.Millisecond); err != nil {
 		result := shimwire.LauncherStopResult{ID: command.ID, Error: err.Error()}
 		m.remember(command.ID, body, result)
