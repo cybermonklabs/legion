@@ -737,10 +737,10 @@ type Client struct {
 	replyWaitBegins atomic.Pointer[func()]
 	// beforeConfirmedPublish, when set, runs as a request's confirmed publish begins
 	// (publishConfirmedOn), once the watch of its connection is taken and before anything is read
-	// or sent, with watched, the context that watch ends at the connection's loss. It is nil
+	// or sent, with requestCtx, the context that watch ends at the connection's loss. It is nil
 	// outside tests: a row sets it to lose the connection, and let it come back, between the
 	// request's watch and its publish.
-	beforeConfirmedPublish atomic.Pointer[func(watched context.Context)]
+	beforeConfirmedPublish atomic.Pointer[func(requestCtx context.Context)]
 	// publishGateOpens, when set, runs on a held send's goroutine as its publish passes the gate,
 	// before nats.go's publish (heldSend). It is nil outside tests: a row sets it to hold nats.go's
 	// connection lock once the publish may go out, where the caller's bound before the publish no
@@ -4491,7 +4491,10 @@ var ErrForwardNotStored = errors.New("bus: the stream did not acknowledge storin
 // recipient, however many attempts it makes, and the stream acknowledges each repeat as a
 // duplicate, which counts as stored. An error here is the publish's own, before any reply could
 // arrive (a refused, denied or invalid forward, a connection that never came back within
-// timeout); every returned forward must be waited for, which releases its reply subscription.
+// timeout), or the loss of its connection in its flush (ErrRequestLostWithConnection, sent). A
+// forward that loss cut off whose acknowledgement is already in its inbox is returned instead, and
+// its Wait answers that acknowledgement. Every returned forward must be waited for, which releases
+// its reply subscription.
 //
 // This form, with its window as a duration on the machine's clock, stays for the tests of this
 // package that call it; a caller that holds its own bound gives it to StartRequestStoredWithin.
@@ -4566,19 +4569,27 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 		Data:    data,
 		Header:  headers,
 	}
-	watched, stopWatching := watch.bound(ctx)
-	replies, owned, err := c.sendConfirmedOn(ctx, watched, watch, forward, subscribe, nil)
+	requestCtx, stopWatching := watch.bound(ctx)
+	replies, owned, err := c.sendConfirmedOn(ctx, requestCtx, watch, forward, subscribe, nil)
 	stopWatching()
 	if replies == nil {
 		return nil, err
 	}
+	held := c.lockHeld(ctx)
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
+		// A forward the connection's loss cut off in its flush whose acknowledgement is already in
+		// its inbox goes to Wait, which answers that acknowledgement over the loss, as
+		// requestConfirmedOn answers a reply already queued. That holds for a held send its caller
+		// left once its publish had begun, whose inbox the caller owns (heldSend.leave).
+		if queued, _, pendingErr := replies.Pending(); owned && errors.Is(err, ErrRequestLostWithConnection) && pendingErr == nil && queued > 0 {
+			return &PendingForward{replies: replies, watch: watch, unconfirmed: err, held: held}, nil
+		}
 		if owned {
 			endReplies(replies, false)
 		}
 		return nil, err
 	}
-	return &PendingForward{replies: replies, watch: watch, unconfirmed: err, held: c.lockHeld(ctx)}, nil
+	return &PendingForward{replies: replies, watch: watch, unconfirmed: err, held: held}, nil
 }
 
 // PendingForward is a forward StartRequestStoredTo or StartRequestStoredWithin published, whose
@@ -4592,8 +4603,9 @@ type PendingForward struct {
 	// nil, deadline on the machine's clock (StartRequestStoredTo).
 	ctx      context.Context
 	deadline time.Time
-	// unconfirmed is publishConfirmed's error for a publish it could not confirm, which the
-	// stream's acknowledgement may still overrule; nil when it confirmed the publish.
+	// unconfirmed is publishConfirmedOn's error for a publish it could not confirm, or for one the
+	// connection's loss cut off in its flush with the acknowledgement already in the inbox, which
+	// the stream's acknowledgement may still overrule; nil when it confirmed the publish.
 	unconfirmed error
 	// held says the forward's caller holds a lock across it (Client.lockHeld), so its inbox ends off
 	// the caller's goroutine whatever answered it (Wait).

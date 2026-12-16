@@ -86,50 +86,40 @@ func (e windowEndedBeforePublish) Unwrap() []error {
 // this process, the same ambiguity a flush that runs out of the window has, and is answered the
 // same way. A cancel that lands after the second check goes unseen: the publish is made.
 func (c *Client) publishConfirmed(ctx context.Context, conn *nats.Conn, msg *nats.Msg, publish func(*nats.Msg) error) error {
-	before, deadline, err := c.publishBeforeFlush(ctx, conn, msg, publish)
-	if err != nil {
-		return err
+	deadline, _ := ctx.Deadline()
+	if err := windowSpent(ctx, deadline); err != nil {
+		return windowEndedBeforePublish{fmt.Errorf("%w: %w", errWindowElapsed(msg.Subject), err)}
+	}
+	before, answered := observeWithin(ctx, conn)
+	if !answered {
+		return windowEndedBeforePublish{reconnectWaitEnded(ctx)}
+	}
+	if err := windowSpent(ctx, deadline); err != nil {
+		return windowEndedBeforePublish{fmt.Errorf("%w: %w", errWindowElapsed(msg.Subject), err)}
+	}
+	if err := publish(msg); err != nil {
+		if c == nil {
+			return (&Client{}).refused(err, msg)
+		}
+		return c.refused(err, msg)
 	}
 	return c.confirmFlushed(ctx, conn, msg.Subject, before, deadline)
 }
 
-// publishBeforeFlush is publishConfirmed up to its flush: the reads of ctx and of conn's state
-// before the publish, and the publish, with the state and the deadline confirmFlushed takes. A nil
-// error means nats.go wrote the publish.
-func (c *Client) publishBeforeFlush(ctx context.Context, conn *nats.Conn, msg *nats.Msg, publish func(*nats.Msg) error) (connState, time.Time, error) {
-	deadline, _ := ctx.Deadline()
-	if err := windowSpent(ctx, deadline); err != nil {
-		return connState{}, deadline, windowEndedBeforePublish{fmt.Errorf("%w: %w", errWindowElapsed(msg.Subject), err)}
-	}
-	before, answered := observeWithin(ctx, conn)
-	if !answered {
-		return connState{}, deadline, windowEndedBeforePublish{reconnectWaitEnded(ctx)}
-	}
-	if err := windowSpent(ctx, deadline); err != nil {
-		return connState{}, deadline, windowEndedBeforePublish{fmt.Errorf("%w: %w", errWindowElapsed(msg.Subject), err)}
-	}
-	if err := publish(msg); err != nil {
-		if c == nil {
-			return connState{}, deadline, (&Client{}).refused(err, msg)
-		}
-		return connState{}, deadline, c.refused(err, msg)
-	}
-	return before, deadline, nil
-}
-
 // publishConfirmedOn is publishConfirmed for a request's publish on the connection watch follows,
-// the send of requestConfirmedOn, RequestCore and a stored forward (startStoredForward), with a
-// flush that the loss of that connection failed or ended answered as that loss. The flush is made
-// under watched, ctx as the watch of that connection bounds it (connWatch.bound), which a request's
-// wait for its reply takes too. nats.go fails every flush pending when it reports the connection
-// reconnecting (processOpErr clears the pending flushes) and when it closes it, with
-// nats.ErrConnectionClosed. A flush sent once nats.go has begun to reconnect is not pending at that
-// report: nats.go keeps its PING for the connection that comes back, so under ctx alone it would
-// wait for the reconnect, holding whatever its caller holds (WithLockHeld), until ctx ended; under
-// watched it ends at the loss. A flush the watch ended is answered as nats.go answers one the drop
-// cleared, nats.ErrConnectionClosed, since a flush pending at the drop meets both and either can
-// end it first: the caller gets one answer whichever does. Either flush followed a publish nats.go
-// wrote, so the server may hold the request, and the loss is sent (connectionLost.unsent false).
+// the send of requestConfirmedOn, RequestCore and a stored forward (startStoredForward), made under
+// requestCtx, ctx as the watch of that connection bounds it (connWatch.bound): the reads before the
+// publish, the publish, its flush, and a request's wait for its reply after it all end at the
+// connection's loss. A flush that the loss failed or ended is answered as that loss. nats.go fails
+// every flush pending when it reports the connection reconnecting (processOpErr clears the pending
+// flushes) and when it closes it, with nats.ErrConnectionClosed. A flush sent once nats.go has
+// begun to reconnect is not pending at that report: nats.go keeps its PING for the connection that
+// comes back, so under ctx alone it would wait for the reconnect, holding whatever its caller holds
+// (WithLockHeld), until ctx ended; under requestCtx it ends at the loss. A flush requestCtx ended is
+// answered as nats.go answers one the drop cleared, nats.ErrConnectionClosed, since a flush pending
+// at the drop meets both and either can end it first: the caller gets one answer whichever does.
+// Either flush followed a publish nats.go wrote, so the server may hold the request, and the loss
+// is sent (connectionLost.unsent false).
 //
 // On a running client the answer is the request's connectionLost, with publishConfirmed's error as
 // its cause, under the request's name: `bus: request to "<subject>": bus: the request was lost with
@@ -138,8 +128,8 @@ func (c *Client) publishBeforeFlush(ctx context.Context, conn *nats.Conn, msg *n
 // nats.ErrConnectionClosed, under the same name and without the loss's words (lostOrClosed).
 // nats.go's answer is read as the watch reads a waiting request's (closedUnder), so a flush that
 // failed while the connection was still connected and had not reconnected stays
-// publishConfirmed's. The publish, and the reads before it, run under watched too, so a loss the
-// watch read before the publish sends nothing, even where the connection is back by then: the
+// publishConfirmed's. A loss requestCtx read before the publish (ErrWindowEndedBeforePublish, which
+// no error after the publish carries) sends nothing, even where the connection is back by then: the
 // request answers as one whose connection was lost before its send (unsentAtLoss), which its
 // caller makes again on the connection that came back, rather than as one sent on that connection.
 // A publish nats.go refused for the close of the connection, which it refuses before writing
@@ -153,28 +143,25 @@ func (c *Client) publishBeforeFlush(ctx context.Context, conn *nats.Conn, msg *n
 // nothing else carries that end. Every other answer is publishConfirmed's. publish is
 // watch.conn.PublishMsg, or, for a request whose caller holds a lock across it, the held send's
 // publish, which passes the send's gate first (heldSend).
-func (c *Client) publishConfirmedOn(ctx, watched context.Context, watch connWatch, msg *nats.Msg, publish func(*nats.Msg) error) error {
+func (c *Client) publishConfirmedOn(ctx, requestCtx context.Context, watch connWatch, msg *nats.Msg, publish func(*nats.Msg) error) error {
 	if c != nil {
 		if begins := c.beforeConfirmedPublish.Load(); begins != nil {
-			(*begins)(watched)
+			(*begins)(requestCtx)
 		}
 	}
-	before, deadline, err := c.publishBeforeFlush(watched, watch.conn, msg, publish)
-	sent, lost := err == nil, false
-	unsent := !sent && errors.Is(err, ErrWindowEndedBeforePublish) && lostWithConnection(watched)
-	if sent {
-		err = c.confirmFlushed(watched, watch.conn, msg.Subject, before, deadline)
-		var flush flushFailed
-		if lost = errors.As(err, &flush) && lostWithConnection(watched); lost {
-			err = flushFailed{subject: msg.Subject, err: nats.ErrConnectionClosed}
-		}
+	err := c.publishConfirmed(requestCtx, watch.conn, msg, publish)
+	var flush flushFailed
+	flushed := errors.As(err, &flush)
+	lost := flushed && lostWithConnection(requestCtx)
+	if lost {
+		err = flushFailed{subject: msg.Subject, err: nats.ErrConnectionClosed}
 	}
+	unsent := errors.Is(err, ErrWindowEndedBeforePublish) && lostWithConnection(requestCtx)
 	if err == nil || errors.Is(err, ErrPublishUnconfirmed) {
 		return err
 	}
-	var flush flushFailed
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		if unsent || (errors.As(err, &flush) && errors.Is(err, nats.ErrConnectionClosed)) {
+		if unsent || (flushed && errors.Is(err, nats.ErrConnectionClosed)) {
 			return fmt.Errorf("%w: %w", ctxErr, err)
 		}
 		return err
@@ -185,7 +172,7 @@ func (c *Client) publishConfirmedOn(ctx, watched context.Context, watch connWatc
 	if !lost && !watch.closedUnder(err) {
 		return err
 	}
-	return fmt.Errorf("bus: request to %q: %w", msg.Subject, c.lostOrClosed(err, !sent))
+	return fmt.Errorf("bus: request to %q: %w", msg.Subject, c.lostOrClosed(err, !flushed))
 }
 
 // windowSpent is ctx's error, or context.DeadlineExceeded once deadline has passed by the clock

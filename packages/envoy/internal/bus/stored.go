@@ -566,9 +566,9 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 	if gated {
 		beforePublish = func() error { return c.markerUnreadOn(conn) }
 	}
-	waitCtx, stopWatching := watch.bound(ctx)
+	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
-	replies, owned, err := c.sendConfirmedOn(ctx, waitCtx, watch, &nats.Msg{Subject: msg.Subject, Reply: inbox, Header: msg.Header, Data: msg.Data}, subscribe, beforePublish)
+	replies, owned, err := c.sendConfirmedOn(ctx, requestCtx, watch, &nats.Msg{Subject: msg.Subject, Reply: inbox, Header: msg.Header, Data: msg.Data}, subscribe, beforePublish)
 	if replies == nil {
 		return nil, err
 	}
@@ -592,12 +592,12 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 			(*begins)()
 		}
 	}
-	reply, waitErr := replies.NextMsgWithContext(waitCtx)
+	reply, waitErr := replies.NextMsgWithContext(requestCtx)
 	if waitErr != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, cmp.Or(err, ctxErr)
 		}
-		lost, named := watch.lossOf(ctx, waitCtx, waitErr)
+		lost, named := watch.lossOf(ctx, requestCtx, waitErr)
 		if !named {
 			return nil, waitErr
 		}
@@ -697,9 +697,9 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 		}
 		return subscription, nil
 	}
-	waitCtx, stopWatching := watch.bound(ctx)
+	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
-	subscription, owned, err := c.sendConfirmedOn(ctx, waitCtx, watch, &nats.Msg{Subject: subject, Reply: reply, Header: header}, subscribe, nil)
+	subscription, owned, err := c.sendConfirmedOn(ctx, requestCtx, watch, &nats.Msg{Subject: subject, Reply: reply, Header: header}, subscribe, nil)
 	if subscription == nil {
 		return nil, err
 	}
@@ -728,12 +728,12 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 	var answer *nats.Msg
 	select {
 	case answer = <-replies:
-	case <-waitCtx.Done():
+	case <-requestCtx.Done():
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, cmp.Or(err, ctxErr)
 		}
-		if !lostWithConnection(waitCtx) {
-			return nil, waitCtx.Err()
+		if !lostWithConnection(requestCtx) {
+			return nil, requestCtx.Err()
 		}
 		select {
 		case answer = <-replies:
