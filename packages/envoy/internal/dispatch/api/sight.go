@@ -219,15 +219,7 @@ func specFormAnswerFor(ctx context.Context, q store.Queryer, read string, root *
 	if root != nil && hidden[*root] {
 		root = nil
 	}
-	if list.Terms != nil {
-		list.Terms = slices.DeleteFunc(slices.Clone(list.Terms), func(term specFormTerm) bool { return hidden[term.Issue] })
-	}
-	if list.Unread != nil {
-		list.Unread = slices.DeleteFunc(slices.Clone(list.Unread), func(unread specFormUnread) bool { return hidden[unread.Issue] })
-	}
-	findings = slices.DeleteFunc(slices.Clone(findings), func(finding specFormFinding) bool {
-		return slices.ContainsFunc(specFormFindingIssues(finding), func(issue string) bool { return hidden[issue] })
-	})
+	_ = specFormFindingIssues
 	var ids []string
 	for _, finding := range findings {
 		if finding.ArtifactID != read && !slices.Contains(ids, finding.ArtifactID) {
@@ -689,7 +681,7 @@ func sightClassRefusals(routes []apiRoute) []string {
 		case route.Auth == authPublic && route.Sight != sightDeployment:
 			refused = append(refused, name+": a public route answers a caller with no credential, which sees no project's row, and states "+
 				route.Sight.String()+", where sightDeployment is the one class it may state")
-		case route.Method != http.MethodGet && route.Scope == scopeProject && route.Sight != sightPath:
+		case route.Method != http.MethodGet && route.Scope == scopeProject && route.Sight != sightPath && route.Sight != sightUntilPrivate:
 			refused = append(refused, name+": a project's write states "+route.Sight.String()+
 				", which does not hold the row its path names to its caller (sightPath)")
 		case addressed && (route.Sight == sightOwn || route.Sight == sightDeployment):
