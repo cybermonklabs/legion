@@ -41,6 +41,7 @@ func (s *boundSeeingStore) PutClaim(ctx context.Context, c Claim) error {
 // the claim launching. Every other bounded call of a decision goes through the same helper
 // (Machine.bounded), the one place either bound is read.
 func TestADecisionsClaimWriteTakesItsBoundFromDepsBoundWrite(t *testing.T) {
+	t.Parallel()
 	const acquire, write = defaultClaimAcquire, 3 * time.Second
 	spawned := func(t *testing.T, bound func(context.Context, time.Duration, time.Duration) (context.Context, context.CancelFunc)) *boundSeeingStore {
 		t.Helper()

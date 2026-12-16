@@ -16,6 +16,7 @@ import (
 // agent, is credited to that task's run; once the issue has left the phase the task was queued
 // for, the task is retired and never delivered after the work it names is done.
 func TestAFreshClaimsFirstTurnIsCreditedTheTaskTheDaemonHasNotSentYet(t *testing.T) {
+	t.Parallel()
 	h := newBareHarness(t)
 	issuePhase := phase.Testing
 	generation := uint64(0)

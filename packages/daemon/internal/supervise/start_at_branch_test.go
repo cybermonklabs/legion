@@ -94,6 +94,7 @@ func restoredOwedStart(t *testing.T) *harness {
 // agent's own turn starts the working copy and sends the task behind what moved, and that send's
 // own turn confirms it.
 func TestARestartNeverConfirmsAFirstTaskWhoseStartIsOwedByATurnOfTheAgentsOwn(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		first Event
@@ -153,6 +154,7 @@ func identityHarness(t *testing.T, more func(*Deps)) *harness {
 // what moved. A refusal holds the task, charged nothing, tells the owning architect once with the
 // shim's words, and is tried again at the next sweep. A delivery with no start makes no such call.
 func TestANextChangesFirstTaskStartsTheWorkingCopyAtTheBranchFirst(t *testing.T) {
+	t.Parallel()
 	t.Run("a start the shim answers", func(t *testing.T) {
 		h := identityHarness(t, nil)
 		h.rt.ScriptStartAtBranch(movedTo)
@@ -234,6 +236,7 @@ func TestANextChangesFirstTaskStartsTheWorkingCopyAtTheBranchFirst(t *testing.T)
 // no later refusal tells a second time. Without that, a lost enqueue would leave the task waiting
 // for ever with nobody told.
 func TestARefusedStartIsToldUntilItsNoticeIsDurable(t *testing.T) {
+	t.Parallel()
 	var tellings int
 	failing := true
 	h := identityHarness(t, func(deps *Deps) {
@@ -270,6 +273,7 @@ func TestARefusedStartIsToldUntilItsNoticeIsDurable(t *testing.T) {
 // A start the shim answered is kept, so the task's next send, after a prompt the transport lost,
 // moves nothing again and still begins with what moved.
 func TestStartAtBranchIsMadeOnceForATaskSentAgain(t *testing.T) {
+	t.Parallel()
 	h := identityHarness(t, nil)
 	h.rt.ScriptStartAtBranch(movedTo)
 	h.conn.FailPrompt(errBoom)
@@ -290,6 +294,7 @@ func TestStartAtBranchIsMadeOnceForATaskSentAgain(t *testing.T) {
 // as an adoption cannot: the tester's turn holds the implementer's task of the next change, written
 // before the generation's start at the branch ran, and its end lets the start and the task go, once.
 func TestStartAtBranchWaitsForAnotherClaimsTurn(t *testing.T) {
+	t.Parallel()
 	testerInTurn := true
 	h := identityHarness(t, func(deps *Deps) {
 		deps.IssueInTurn = func(adoption AdoptionCopy) (claim.Token, bool) {
@@ -319,6 +324,7 @@ func TestStartAtBranchWaitsForAnotherClaimsTurn(t *testing.T) {
 // A daemon with no GitHub Apps adopts nothing (adopts), but the branch moved all the same, so the
 // start is still made before the send, and the task goes behind it.
 func TestStartAtBranchRunsWhereNoAppAdopts(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.rt.ScriptStartAtBranch(movedTo)
@@ -338,6 +344,7 @@ func TestStartAtBranchRunsWhereNoAppAdopts(t *testing.T) {
 // task while the mark is still unwritten, and a start of another task of the generation, which
 // reads the mark first (Deps.BranchStarted), never moves the working copy that worker works in.
 func TestTheBranchStartIsMarkedAfterTheStartAndBeforeThePrompt(t *testing.T) {
+	t.Parallel()
 	type marking struct {
 		issue      string
 		generation uint64
@@ -384,6 +391,7 @@ func TestTheBranchStartIsMarkedAfterTheStartAndBeforeThePrompt(t *testing.T) {
 // nothing. The failed send is logged as the store's failure (markUnavailableLine), not as the
 // transport's loss, which is charged nothing either.
 func TestAMarkTheStoreDidNotTakeSendsNoPrompt(t *testing.T) {
+	t.Parallel()
 	failing := true
 	var reads int
 	var promptsAtMark []int
@@ -439,6 +447,7 @@ func TestAMarkTheStoreDidNotTakeSendsNoPrompt(t *testing.T) {
 // made blind could move that worker's work. That failed send is logged as the store's failure
 // (markUnavailableLine), not as the transport's loss.
 func TestAStartTheIssuesMarkHoldsIsNotMadeAgain(t *testing.T) {
+	t.Parallel()
 	t.Run("the mark stands at the task's generation", func(t *testing.T) {
 		var asked []Delivery
 		var marks int

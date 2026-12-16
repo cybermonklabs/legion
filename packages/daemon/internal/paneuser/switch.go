@@ -225,6 +225,10 @@ type commandSwitch struct {
 	path    string
 	sudo    string
 	legion  string
+	// grace and delay are the stop this switch's ops give a helper that has not stopped once it
+	// is told to (stop): this switch's own where NewSwitchStopping built it, and zero, which takes
+	// procgroup's, for every switch NewSwitch builds, a boot's among them.
+	grace, delay time.Duration
 }
 
 // NewSwitch is the switch of a deployment whose panes run as account: every op runs
@@ -246,6 +250,33 @@ type commandSwitch struct {
 // boot does and which is what the round-trip test of cmd/legion uses to run the real protocol as
 // one user.
 func NewSwitch(account Account, environ []string, sudo, legion string) (Switch, error) {
+	s, err := newCommandSwitch(account, environ, sudo, legion)
+	if err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// NewSwitchStopping is NewSwitch whose every op gives a helper that has not stopped once it is
+// told to the grace and the delay given here, each of which must be positive, rather than
+// procgroup's (StopGraceNow, WaitDelayNow), which are variables of the whole process: a test
+// whose rows run beside each other gives each row's switch a short stop of its own
+// (paneusertest.StandInStopping) where it may not shorten procgroup's for every test at once. No
+// boot builds one.
+func NewSwitchStopping(account Account, environ []string, sudo, legion string, grace, delay time.Duration) (Switch, error) {
+	if grace <= 0 || delay <= 0 {
+		return nil, fmt.Errorf("a pane user switch's own stop needs a positive grace and delay, not %s and %s", grace, delay)
+	}
+	s, err := newCommandSwitch(account, environ, sudo, legion)
+	if err != nil {
+		return nil, err
+	}
+	s.grace, s.delay = grace, delay
+	return s, nil
+}
+
+// newCommandSwitch is the switch NewSwitch builds, with procgroup's stop.
+func newCommandSwitch(account Account, environ []string, sudo, legion string) (*commandSwitch, error) {
 	switch {
 	case account == (Account{}):
 		return nil, errors.New("a pane user switch needs the pane user's account")
@@ -262,6 +293,16 @@ func NewSwitch(account Account, environ []string, sudo, legion string) (Switch, 
 		return nil, errors.New("the pane user's environment names no PATH: every helper is told the PATH a pane gets, since sudo's secure_path replaces the one it inherits")
 	}
 	return &commandSwitch{account: account, environ: environ, path: path, sudo: sudo, legion: legion}, nil
+}
+
+// stop is the grace and the delay this switch's ops give a helper that has not stopped once it is
+// told to: this switch's own where it has one (NewSwitchStopping), and otherwise procgroup's as
+// they stand now (StopGraceNow, WaitDelayNow).
+func (s *commandSwitch) stop() (grace, delay time.Duration) {
+	if s.grace > 0 {
+		return s.grace, s.delay
+	}
+	return procgroup.StopGraceNow(), procgroup.WaitDelayNow()
 }
 
 // argv is the command one op runs: the helper through sudo, or the helper itself where this
@@ -299,13 +340,14 @@ func (s *commandSwitch) Host(ctx context.Context, op string, request any, answer
 		return fmt.Errorf("the %s request for the pane user %s: %w", op, s.account.Name, err)
 	}
 
-	// The stop's grace and the delay a child holding a pipe gets (procgroup) are read once, here,
-	// before any goroutine of this call starts, and every wait of the call takes them from here:
-	// the watch of the context's end and the watch of the helper's exit below can each run after
-	// this call has answered, and a test that gave either span a value of its own puts the old
-	// one back once the act it ran has answered (paneusertest.Bound), so no goroutine of this call
-	// reads a bound after the call is done.
-	grace, delay := procgroup.StopGraceNow(), procgroup.WaitDelayNow()
+	// The stop's grace and the delay a child holding a pipe gets (stop: this switch's own, or
+	// procgroup's) are read once, here, before any goroutine of this call starts, and every wait
+	// of the call takes them from here: the watch of the context's end and the watch of the
+	// helper's exit below can each run after this call has answered, and a test that gave either
+	// of procgroup's spans a value of its own puts the old one back once the act it ran has
+	// answered (paneusertest.Bound), so no goroutine of this call reads a bound after the call is
+	// done.
+	grace, delay := s.stop()
 	argv := s.argv(op)
 	// The command takes no context of os/exec's: that Cancel would kill a process of the pane
 	// user, which this daemon may not signal, and a kill that fails EPERM would leave the wait
@@ -502,14 +544,13 @@ func Unanswered(err error) bool {
 
 // finish is the stop, the end and the reap of the helper of op that Host started as cmd, once
 // Host has told it to stop by the close of its input, under the stop's grace and delay Host read
-// as it started (procgroup.StopGraceNow, WaitDelayNow). It waits for the helper to exit no longer
-// than whatever still holds a pipe of its own gets (delay): a helper that answered and went as
-// its own deadline passed is a helper that ended, so what the wait says outranks the end of that
-// span wherever the two come together. A helper still there then is ended with every process of
-// its session (end). It answers nil for a helper that exited when told to, with status 0, and
-// otherwise how the helper went: the status it exited with, followed by the first line of what it
-// said on its standard error, the end of its session (errEnded), or why it could not be ended
-// (unendedError).
+// as it started (stop). It waits for the helper to exit no longer than whatever still holds a
+// pipe of its own gets (delay): a helper that answered and went as its own deadline passed is a
+// helper that ended, so what the wait says outranks the end of that span wherever the two come
+// together. A helper still there then is ended with every process of its session (end). It
+// answers nil for a helper that exited when told to, with status 0, and otherwise how the helper
+// went: the status it exited with, followed by the first line of what it said on its standard
+// error, the end of its session (errEnded), or why it could not be ended (unendedError).
 //
 // The process Host started — sudo, or the helper where this switch has no sudo — is the daemon's
 // own child, which the daemon's user may signal, unlike the pane user's processes under it. So
