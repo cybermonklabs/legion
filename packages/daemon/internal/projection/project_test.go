@@ -1728,11 +1728,12 @@ func TestTheServedIssueNamesTheStartThatWaitsForItsPod(t *testing.T) {
 // Legion's names no `stepRole`, whatever its plan rows say runs there: its phase names the role.
 func TestTheServedStateNamesTheRunningDeploymentRole(t *testing.T) {
 	const project, checker = "LEGION", claim.Role("checker")
-	// issue stands at p with one running step of role at place 2, the step its phase, or the phase
-	// its hold is from, runs (record.RunningStep, as a read of its plan rows answers it), and the
-	// step role the store's read of it computes from its runs (record.Issue.ObservedStepRole,
-	// record's observedStepRoleColumn), which the route serves: the role of its step's run where it
-	// stands at step or is held from it, and none at every other phase, whose role the phase names.
+	// issue stands at p at generation 1, the generation admission records an issue at, with one
+	// running step of role at place 2, the step its phase, or the phase its hold is from, runs
+	// (record.RunningStep, as a read of its plan rows answers it), and the step role the store's read
+	// of it computes from its runs (record.Issue.ObservedStepRole, record's observedStepRoleColumn),
+	// which the route serves: the role of its step's run where it stands at step or is held from it,
+	// and none at every other phase, whose role the phase names.
 	issue := func(key string, p phase.Phase, running claim.Role) record.Issue {
 		at := p
 		if p == phase.Held {
@@ -1742,7 +1743,7 @@ func TestTheServedStateNamesTheRunningDeploymentRole(t *testing.T) {
 		if at == phase.Step {
 			observed = running
 		}
-		return record.Issue{Key: key, Project: project, Tree: key, Phase: p, Status: "in_progress",
+		return record.Issue{Key: key, Project: project, Tree: key, Phase: p, Generation: 1, Status: "in_progress",
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Rank: key,
 			Running: []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Role: running,
 				Phase: at, Agent: claim.Agent(running), RunsAsAgent: claim.Agent(running)}},
@@ -1750,8 +1751,10 @@ func TestTheServedStateNamesTheRunningDeploymentRole(t *testing.T) {
 	}
 	held := issue("LEGION-71", phase.Held, checker)
 	held.Hold = &record.Hold{From: phase.Step, Reason: record.HoldEscalated}
+	// The child stands at generation 2, above its tree's 1, so its run and its checker's handshake
+	// are read at the child's own generation and not the root's.
 	child := issue("LEGION-73", phase.Step, checker)
-	child.Tree, child.Generation = "LEGION-70", 1
+	child.Tree, child.Generation = "LEGION-70", 2
 	queuedAt, confirmedAt := projectedAt.Add(-20*time.Minute), projectedAt.Add(-15*time.Minute)
 	store := projectionStore{
 		issues: []record.Issue{issue("LEGION-70", phase.Step, checker), held, issue("LEGION-72", phase.Testing, claim.RoleTester), child},
@@ -1767,16 +1770,16 @@ func TestTheServedStateNamesTheRunningDeploymentRole(t *testing.T) {
 		// The run of each issue's running step, open, whose start raised its role's entry, and
 		// the one implementer's run, of the step before its checker's, which the move to the checker's ended.
 		runs: storedRuns(t,
-			startedRun{key: "LEGION-70", task: "a", line: []claim.Role{claim.RoleImplementer, checker}, place: 1,
+			startedRun{key: "LEGION-70", generation: 1, task: "a", line: []claim.Role{claim.RoleImplementer, checker}, place: 1,
 				token: realToken("LEGION-70", claim.RoleImplementer), entry: 2, ended: true},
-			startedRun{key: "LEGION-70", task: "a", line: []claim.Role{claim.RoleImplementer, checker}, place: 2,
+			startedRun{key: "LEGION-70", generation: 1, task: "a", line: []claim.Role{claim.RoleImplementer, checker}, place: 2,
 				token: realToken("LEGION-70", checker), entry: 3},
 			// A hold keeps the run of the step it holds open.
-			startedRun{key: "LEGION-71", task: "a", line: []claim.Role{claim.RoleImplementer, checker}, place: 2,
+			startedRun{key: "LEGION-71", generation: 1, task: "a", line: []claim.Role{claim.RoleImplementer, checker}, place: 2,
 				token: realToken("LEGION-71", checker), entry: 4},
-			startedRun{key: "LEGION-72", task: "a", line: []claim.Role{claim.RoleImplementer, claim.RoleTester}, place: 2,
+			startedRun{key: "LEGION-72", generation: 1, task: "a", line: []claim.Role{claim.RoleImplementer, claim.RoleTester}, place: 2,
 				token: realToken("LEGION-72", claim.RoleTester), entry: 2},
-			startedRun{key: "LEGION-73", generation: 1, task: "a", line: []claim.Role{claim.RoleImplementer, checker}, place: 2,
+			startedRun{key: "LEGION-73", generation: 2, task: "a", line: []claim.Role{claim.RoleImplementer, checker}, place: 2,
 				token: realToken("LEGION-73", checker), entry: 2},
 		),
 	}
@@ -1791,7 +1794,7 @@ func TestTheServedStateNamesTheRunningDeploymentRole(t *testing.T) {
 			Session: "ses_tester_72", GivenEntry: 2},
 		{Token: realToken("LEGION-73", checker), Issue: "LEGION-73", Role: checker, State: supervise.StateWorking,
 			Session: "ses_checker_73", GivenEntry: 2,
-			Handshake: supervise.EntryHandshake{Entry: 2, Generation: 1, QueuedAt: queuedAt, ConfirmedAt: confirmedAt}},
+			Handshake: supervise.EntryHandshake{Entry: 2, Generation: 2, QueuedAt: queuedAt, ConfirmedAt: confirmedAt}},
 	}
 
 	got, err := Project(context.Background(), Inputs{Store: store, Project: project, Claims: claims, Now: projectedAt})
