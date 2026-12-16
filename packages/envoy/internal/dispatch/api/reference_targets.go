@@ -13,7 +13,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -177,7 +179,7 @@ func (s *server) referenceTargets(ctx context.Context, caller, who model.Actor, 
 	if err != nil {
 		return nil, err
 	}
-	ambiguous, err := s.wholeReferences(ctx, who, parsed)
+	ambiguous, err := s.wholeReferences(ctx, caller, who, parsed)
 	if err != nil {
 		return nil, err
 	}
@@ -268,8 +270,11 @@ func referenceTargetNameTrees(answers []displaymodel.ReferenceTarget, trees bool
 // distinct id once, in one statement per kind of item and two for the blocks of a document, so
 // a set with no short id costs no statement. The batch reads for who, so an item who may not see
 // is no candidate for any prefix, as GET /api/v1/references reads one prefix for its reader
-// (wholeReference).
-func (s *server) wholeReferences(ctx context.Context, who model.Actor, references []text.Ref) (ambiguous []bool, err error) {
+// (wholeReference), and for what caller, the request's credential, reads of the projects
+// (access.Resolve, read once a set writes a short id), so an item of a project caller does not
+// read is no candidate either: a prefix it shares names the other item and is never ambiguous
+// for it.
+func (s *server) wholeReferences(ctx context.Context, caller, who model.Actor, references []text.Ref) (ambiguous []bool, err error) {
 	short := make([]refs.ShortID, len(references))
 	var asked []refs.ShortID
 	for index, ref := range references {
@@ -283,7 +288,11 @@ func (s *server) wholeReferences(ctx context.Context, who model.Actor, reference
 	if len(asked) == 0 {
 		return nil, nil
 	}
-	whole, many, err := refs.ResolvePrefixes(ctx, s.deps.Store.Pool, &who, asked, s.deps.Origins)
+	projects, err := access.Resolve(asof.WithoutCut(ctx), s.deps.Store.Pool, caller)
+	if err != nil {
+		return nil, err
+	}
+	whole, many, err := refs.ResolvePrefixes(ctx, s.deps.Store.Pool, &who, &projects, asked, s.deps.Origins)
 	if err != nil {
 		return nil, err
 	}

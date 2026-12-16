@@ -8313,6 +8313,8 @@ Each item below names a status and code, then its meaning.
   An id written short that names one item is resolved before the route's handler runs, so the handler, the project-scope check and the response all read the whole id;
   one that names none answers the 404 that route answers for a whole id that names none, and a value that is no short id at all
   — fewer than 8 characters, or not hex — gets the answer it has always had.
+  An item of a project the request's credential cannot see is no match for it:
+  a short id only such items carry answers as one that names none, and one they share with an item the caller sees names that item, so no answer and no `candidates` list names an item of a project the caller cannot see.
   The ids this covers are an ask's, a comment's, a message's, a document's and a document block's;
   an id in a request body (`reply_to`, `ask_id`, `in_reply_to`) and the `artifact=` filters are read whole, since the programs that write them hold the whole id.
 

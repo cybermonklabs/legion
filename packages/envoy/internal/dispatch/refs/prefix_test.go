@@ -205,7 +205,7 @@ func requireShortIDAmbiguous(t *testing.T, q store.Queryer, kind string, scope S
 func shortIDAnswers(t *testing.T, q store.Queryer, id ShortID, origins text.Origins) (map[ShortID]Candidate, map[ShortID]bool) {
 	t.Helper()
 	reader := prefixReader
-	whole, ambiguous, err := ResolvePrefixes(context.Background(), q, &reader, []ShortID{id}, origins)
+	whole, ambiguous, err := ResolvePrefixes(context.Background(), q, &reader, nil, []ShortID{id}, origins)
 	if err != nil {
 		t.Fatalf("ResolvePrefixes of the %s prefix %q in %#v: %v", id.Kind, id.Prefix, id.Scope, err)
 	}

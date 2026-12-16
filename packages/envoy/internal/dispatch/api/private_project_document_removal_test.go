@@ -92,11 +92,14 @@ func tableRoute(t *testing.T, name string) apiRoute {
 // missing id, its short spelling and the Idempotency-Key are read as the hidden ones
 // (answerDifferences). Each request names the document by its whole id and by a short one. The
 // agent credentials hold no person scope, so every removal of theirs is 403 OAUTH_SCOPE_REQUIRED,
-// for the hidden document and the missing one alike. None of the requests changes a document: its
-// row, its mark, the versions, the stored updates and the events stay as they were. The control is
-// the project's owner, who sends each request as the unlisted person's browser sends it and is
-// answered what the case says - the removal, a refusal of its own or the text - never the answer of
-// a missing document.
+// for the hidden document and the missing one alike. A short id the private handbook shares with
+// a public twin names the twin alone: each of the routes and the read of the document by that
+// short id answer every one of the credentials exactly as the same request by the twin's whole id,
+// naming nothing of the private project's, while the owner's read by it is 409 ID_AMBIGUOUS
+// listing both. None of the requests changes a document: its row, its mark, the versions, the
+// stored updates and the events stay as they were. The control is the project's owner, who sends
+// each request as the unlisted person's browser sends it and is answered what the case says - the
+// removal, a refusal of its own or the text - never the answer of a missing document.
 func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateDocumentRig(t, testServerOptions{})
@@ -187,6 +190,23 @@ func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne
 		}
 	}
 
+	// A short id the private project's handbook shares with a document every caller here reads -
+	// a copy of the public project's handbook whose id starts with the same eight digits - names
+	// that twin alone for each of them: each request written with the short id answers exactly
+	// as the same request written with the twin's whole id, and nothing of the private project's.
+	prefix := rig.private.document[:8]
+	twin := prefix + "-0000-4000-8000-000000000001"
+	seedExec(t, rig.database, "a public document whose id starts as the private handbook's does", `
+		insert into artifacts
+		select (jsonb_populate_record(null::artifacts, to_jsonb(a) || jsonb_build_object(
+			'id', $2::text, 'slug', 'twin-md', 'name', 'twin.md', 'ref_key', a.project_key || '/twin-md'))).*
+		from artifacts a where a.id = $1::uuid`, rig.public.document, twin)
+	seedExec(t, rig.database, "the twin's versions", `
+		insert into artifact_versions
+		select (jsonb_populate_record(null::artifact_versions, to_jsonb(v) || jsonb_build_object(
+			'id', gen_random_uuid(), 'artifact_id', $2::text))).*
+		from artifact_versions v where v.artifact_id = $1::uuid`, rig.public.document, twin)
+
 	// Everything a request could change of the documents, read whole: their rows, their nodes'
 	// state, their marks, and the database's versions, stored updates and events, counted.
 	state := func() string {
@@ -235,6 +255,53 @@ func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne
 			}
 		}
 	}
+
+	for _, name := range []string{
+		"GET /api/v1/artifacts/{id}", "GET /api/v1/artifacts/{id}/text", "DELETE /api/v1/artifacts/{id}", "DELETE /api/v2/artifacts/{id}",
+		"POST /api/v1/artifacts/{id}/restores", "POST /api/v2/artifacts/{id}/restores",
+	} {
+		route := tableRoute(t, name)
+		for index, caller := range callers {
+			shortKey, otherKey := "", ""
+			if keyedMethod(route) {
+				shortKey = "twin-short-" + strconv.Itoa(compared) + "-" + strconv.Itoa(index)
+				otherKey = "twin-other-" + strconv.Itoa(compared) + "-" + strconv.Itoa(index)
+			}
+			short := caller.send(t, route.Method, strings.Replace(route.Pattern, "{id}", prefix, 1), shortKey)
+			// The twin's own answer is the one its whole id gets, but for a removal by an agent
+			// credential: the scope gate refuses it before any id is looked up, and its /api/v1
+			// Link echoes the path as written, so that answer is the one a short id nothing
+			// carries gets, read with that short id as the twin's.
+			other, as := twin, strings.NewReplacer(otherKey, shortKey)
+			if caller.agent && route.Method == http.MethodDelete {
+				other, as = missingDocument[:8], strings.NewReplacer(missingDocument[:8], prefix, otherKey, shortKey)
+			}
+			answer := caller.send(t, route.Method, strings.Replace(route.Pattern, "{id}", other, 1), otherKey)
+			compared++
+			// The twin is a document each caller reads: its text and its read are answered, its
+			// removal is a project document's refusal and its restore withheld, and the agent
+			// credentials' removal the scope gate's 403.
+			want := map[string]int{http.MethodGet: http.StatusOK, http.MethodDelete: http.StatusBadRequest, http.MethodPost: http.StatusConflict}[route.Method]
+			if caller.agent && route.Method == http.MethodDelete {
+				want = http.StatusForbidden
+			}
+			if answer.Code != want {
+				t.Errorf("%s, %s: the twin's own answer is %d %s, want %d", name, caller.name, answer.Code, answer.Body.String(), want)
+			}
+			named := name + " by the short id " + prefix + ", which the private handbook shares with a public twin, " + caller.name
+			if differences := answerDifferences(short, answer, as); len(differences) > 0 {
+				t.Errorf("%s: %s; want the twin's own answer", named, strings.Join(differences, "; "))
+			}
+			if trace := privateTrace(short, rig.private.document); trace != "" {
+				t.Errorf("%s: the answer names the private project's document: %s", named, trace)
+			}
+		}
+	}
+	if owner := sent(rawDispatchRequest(http.MethodGet, "/api/v1/artifacts/"+prefix, "", brokerTestPerson), ""); owner.Code != http.StatusConflict ||
+		!strings.Contains(owner.Body.String(), rig.private.document) || !strings.Contains(owner.Body.String(), twin) {
+		t.Errorf("the owner's read by the short id %s: status=%d body=%s, want 409 ID_AMBIGUOUS listing the private handbook and its twin",
+			prefix, owner.Code, owner.Body.String())
+	}
 	if after := state(); after != before {
 		t.Errorf("the requests of the callers who do not read the project changed the documents from\n%s\nto\n%s\nwant nothing changed", before, after)
 	}
@@ -257,4 +324,100 @@ func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne
 		}
 	}
 	t.Logf("compared %d requests of %d cases, each with an id no document has", compared, len(cases))
+}
+
+// privateTrace names what of the private project an answer carries - the project's key, or the id
+// of its item hidden - in its body or in any header, and is empty where it carries nothing.
+func privateTrace(answer *httptest.ResponseRecorder, hidden string) string {
+	var traces []string
+	for _, mark := range []string{hidden, privateTestProject} {
+		if strings.Contains(answer.Body.String(), mark) {
+			traces = append(traces, "the body holds "+mark)
+		}
+		for key, values := range answer.Header() {
+			if strings.Contains(strings.Join(values, ", "), mark) {
+				traces = append(traces, "the header "+key+" holds "+mark)
+			}
+		}
+	}
+	return strings.Join(traces, "; ")
+}
+
+// TestAShortIDOfAPrivateProjectsItemNamesNothingToACallerWhoDoesNotReadIt: for an ask, a comment
+// and a message of the private project's issue, the route that takes that kind's id in its path
+// answers the unlisted person - at a browser and by a personal token - a short id only the private
+// item carries exactly as a short id nothing carries, and a short id it shares with an item of the
+// public project's issue exactly as that item's whole id, and neither answer names anything of the
+// private project's: the prefix lookup leaves out an item of a project its caller does not read
+// before it counts the matches (refs.Viewer.Projects). A document is
+// TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne's case. The owner is
+// the control: the short id only the private item carries names it, and the shared one is 409
+// ID_AMBIGUOUS listing both. The whole id of a private project's ask, comment or message is no
+// case here: the routes of those items answer it to a caller who cannot see the project, which
+// the document check does not cover and row security is to close.
+func TestAShortIDOfAPrivateProjectsItemNamesNothingToACallerWhoDoesNotReadIt(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateDocumentRig(t, testServerOptions{})
+	token := mintPersonalToken(t, rig.handler, unlistedPerson, "the unlisted person's token", nil).Token
+	callers := []struct {
+		name    string
+		present func(*http.Request)
+	}{
+		{"the unlisted person at a browser", func(r *http.Request) { r.Header.Set("X-Dispatch-User", unlistedPerson) }},
+		{"the unlisted person's personal token", func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+token) }},
+		{"the owner", func(r *http.Request) { r.Header.Set("X-Dispatch-User", brokerTestPerson) }},
+	}
+	read := func(present func(*http.Request), path string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		present(request)
+		response := httptest.NewRecorder()
+		rig.handler.ServeHTTP(response, request)
+		return response
+	}
+	for _, kind := range []struct{ name, table, column, route, one, two, none string }{
+		{"ask", "asks", "question", "/api/v1/asks/", "a1000001", "a1000002", "a1000009"},
+		{"comment", "comments", "body", "/api/v1/comments/", "c1000001", "c1000002", "c1000009"},
+		{"message", "messages", "body", "/api/v1/messages/", "d1000001", "d1000002", "d1000009"},
+	} {
+		alone, shared, twin := chosenID(kind.one, 1), chosenID(kind.two, 1), chosenID(kind.two, 2)
+		for _, row := range []struct{ id, issue, text string }{
+			{alone, rig.private.issue, "The private " + kind.name + " no other carries the prefix of."},
+			{shared, rig.private.issue, "The private " + kind.name + " that shares its prefix."},
+			{twin, rig.public.issue, "The public " + kind.name + " that shares its prefix."},
+		} {
+			seedExec(t, rig.database, "a "+kind.name, `insert into `+kind.table+` (id, issue_key, author, `+kind.column+`) values ($1::uuid, $2, $3::jsonb, $4)`,
+				row.id, row.issue, idPrefixAuthor, row.text)
+			if kind.name == "ask" {
+				seedAskOpenedEvent(t, rig.database, row.issue, row.id)
+			}
+		}
+		for _, caller := range callers[:2] {
+			named := kind.name + ", " + caller.name
+			short := read(caller.present, kind.route+kind.one)
+			if differences := answerDifferences(short, read(caller.present, kind.route+kind.none), strings.NewReplacer(kind.none, kind.one)); len(differences) > 0 {
+				t.Errorf("%s: the short id %s only a private %s carries %s; want the answer of a short id nothing carries",
+					named, kind.one, kind.name, strings.Join(differences, "; "))
+			}
+			if trace := privateTrace(short, alone); trace != "" {
+				t.Errorf("%s: the answer to the short id %s names the private project's %s: %s", named, kind.one, kind.name, trace)
+			}
+			short = read(caller.present, kind.route+kind.two)
+			if differences := answerDifferences(short, read(caller.present, kind.route+twin), strings.NewReplacer()); len(differences) > 0 {
+				t.Errorf("%s: the short id %s a private %s shares with a public one %s; want the public one's own answer",
+					named, kind.two, kind.name, strings.Join(differences, "; "))
+			}
+			if trace := privateTrace(short, shared); trace != "" {
+				t.Errorf("%s: the answer to the short id %s names the private project's %s: %s", named, kind.two, kind.name, trace)
+			}
+		}
+		owner := callers[2].present
+		if named := read(owner, kind.route+kind.one); named.Code != http.StatusOK || !strings.Contains(named.Body.String(), alone) {
+			t.Errorf("%s, the owner: the short id %s: status=%d body=%s, want 200 naming %s", kind.name, kind.one, named.Code, named.Body.String(), alone)
+		}
+		if listed := read(owner, kind.route+kind.two); listed.Code != http.StatusConflict || !strings.Contains(listed.Body.String(), shared) ||
+			!strings.Contains(listed.Body.String(), twin) {
+			t.Errorf("%s, the owner: the short id %s: status=%d body=%s, want 409 ID_AMBIGUOUS listing %s and %s",
+				kind.name, kind.two, listed.Code, listed.Body.String(), shared, twin)
+		}
+	}
 }

@@ -133,7 +133,7 @@ func (s *server) readReferences(
 	}
 	who := caller.Recorded()
 	if query.Direction == "in" {
-		resolved, ok := s.wholeReference(w, r, ref, who, refs.Viewer{Human: human, Origins: s.deps.Origins})
+		resolved, ok := s.wholeReference(w, r, ref, caller, refs.Viewer{Human: human, Origins: s.deps.Origins})
 		if !ok {
 			return graphReferencesRead{}, false
 		}
@@ -506,8 +506,9 @@ func graphDocumentBlock(node model.GraphNode, blockID string) (refs.DocumentBloc
 
 // wholeReference is ref with its item id, or its block id, written whole where the request
 // wrote it short: the one item of the owner the reference names that carries the prefix, among
-// the items who may see. ok is false once it has written the answer itself, the 409 of a prefix
-// two items or more carry.
+// the items caller's recorded actor may see, of the projects caller reads (refs.Viewer.Projects,
+// read once the reference writes a short id). ok is false once it has written the answer itself,
+// the 409 of a prefix two items or more carry.
 //
 // Which owner, and so which set the prefix names one of, is read from the reference by the one
 // rule the index-time resolver reads it by (refs.PrefixScope): an ask's, a comment's or a
@@ -517,20 +518,23 @@ func graphDocumentBlock(node model.GraphNode, blockID string) (refs.DocumentBloc
 // a comment or a message, whose blocks are numbered (`b2`) and are no id a prefix shortens. A
 // prefix nothing carries is left as written too, and the read answers the 404 it always did for
 // a node it has no edge of.
-func (s *server) wholeReference(w http.ResponseWriter, r *http.Request, ref text.Ref, who model.Actor, viewer refs.Viewer) (text.Ref, bool) {
+func (s *server) wholeReference(w http.ResponseWriter, r *http.Request, ref text.Ref, caller model.Actor, viewer refs.Viewer) (text.Ref, bool) {
 	block := ref.Kind == "block" && ref.Item == ""
 	kind, scope, written, ok := refs.PrefixScope(mentions.Prefix{Ref: ref, Block: block})
 	if !ok || !mentions.IsIDPrefix(written) {
 		return ref, true
 	}
+	projects, err := s.viewerOf(r, caller)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return ref, false
+	}
+	viewer.Projects = &projects
 	// A prefix nothing carries is "" and no error, which this route leaves as written.
-	whole, err := s.wholeID(r.Context(), kind, scope, written, who, viewer)
+	whole, err := s.wholeID(r.Context(), kind, scope, written, caller.Recorded(), viewer)
 	if err != nil {
 		s.writeIDPrefixError(w, r, err)
 		return ref, false
-	}
-	if whole == "" {
-		return ref, true
 	}
 	if block {
 		ref.Block = whole
@@ -689,7 +693,12 @@ func (s *server) readQuestionMapWithTag(w http.ResponseWriter, r *http.Request, 
 	if isPrefix {
 		// A prefix nothing carries is left as written, and the read below answers this route's
 		// own 404 for a source whose text belongs to no document.
-		whole, err := s.wholeID(ctx, kind, refs.Scope{}, id, who, refs.Viewer{Human: human, Origins: s.deps.Origins})
+		projects, err := s.viewerOf(r, caller)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return referenceQuestions{}, nil, false
+		}
+		whole, err := s.wholeID(ctx, kind, refs.Scope{}, id, who, refs.Viewer{Human: human, Origins: s.deps.Origins, Projects: &projects})
 		if err != nil {
 			s.writeIDPrefixError(w, r, err)
 			return referenceQuestions{}, nil, false
