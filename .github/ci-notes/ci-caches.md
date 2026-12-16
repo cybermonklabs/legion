@@ -850,7 +850,7 @@ Every job of ci.yaml that runs Bazel sets it up through `.github/actions/setup-b
 `.github/workflows/ci-caches.yaml` fills it on every push to main (and on a workflow_dispatch with `only: all` or `only: bazel`) in three jobs: `bazel-platforms`, `bazel-repository` and `bazel-superseded`.
 
 No job sets, restores or saves a Bazel disk cache.
-The remote cache in S3 ([The remote cache](#the-remote-cache)) holds the builds and test results a job reuses, for main, merge groups and pull requests alike, so no job of ci.yaml saves a Bazel entry in the Actions cache.
+The remote cache in R2 ([The remote cache](#the-remote-cache)) holds the builds and test results a job reuses, for main, merge groups and pull requests alike, so no job of ci.yaml saves a Bazel entry in the Actions cache.
 Rule 14's `check_no_bazel_disk_cache`, which `check_cache_round_trip` calls, refuses an `actions/cache` step of any workflow or local action that names a Bazel disk cache: a key of the bazel-disk family, or the path `/tmp/legion-bazel/disk-cache`.
 It reads the key and the path as written, and with each `${{ inputs.<name> }}` replaced by the input's default or by the value a call gives it.
 
@@ -1145,34 +1145,30 @@ A difference exits 1, so the command can gate the same-head comparison.
 
 ### The remote cache
 
-Each job of this repository's runs that builds or tests reads and writes the Bazel remote cache through `.github/actions/setup-bazel`, in R2 or in S3.
-R2 is used when its four secrets are all set: `LEGION_CACHE_R2_ENDPOINT` (the bucket's S3 API host, `<account id>.r2.cloudflarestorage.com`, no scheme), `LEGION_CACHE_R2_BUCKET`, and the one read/write key, `LEGION_CACHE_R2_ACCESS_KEY_ID` and `LEGION_CACHE_R2_SECRET_ACCESS_KEY`, which a workflow passes as `cache-r2-endpoint`, `cache-r2-bucket`, `cache-r2-access-key-id` and `cache-r2-secret-access-key`.
+Each job of this repository's runs that builds or tests through `.github/actions/setup-bazel`, and receives the four secrets below, reads and writes the Bazel remote cache in R2.
+It needs four secrets, all set: `LEGION_CACHE_R2_ENDPOINT` (the bucket's S3 API host, `<account id>.r2.cloudflarestorage.com`, no scheme), `LEGION_CACHE_R2_BUCKET`, and the one read/write key, `LEGION_CACHE_R2_ACCESS_KEY_ID` and `LEGION_CACHE_R2_SECRET_ACCESS_KEY`, which a workflow passes as `cache-r2-endpoint`, `cache-r2-bucket`, `cache-r2-access-key-id` and `cache-r2-secret-access-key`.
 The Pulumi stack in `deploy/cloudflare/ci-cache` writes those four secrets, and its `README.md` gives the steps to rotate the CI key.
-Otherwise S3 is used, with one role: the secret `LEGION_CACHE_WRITER_ROLE`, which a workflow passes as `cache-role` beside `LEGION_CACHE_BUCKET` and `LEGION_CACHE_REGION`.
-A job with some of the four R2 secrets but not all warns with the names of the empty ones and decides as with none.
-The `targets` job and the test jobs of ci.yaml pass the seven cache secrets by name to their setup-bazel steps, never `inherit`, and grant `id-token: write`, the scope the pinned AWS credential action needs to assume the S3 role with the job's OIDC token.
+A job with some of the four secrets but not all warns with the names of the empty ones and runs uncached.
+No other bucket stands in for R2.
+Until pull request #9457 the cache was in S3, which billed each byte a runner downloaded; R2 bills none, and setup-bazel's fallback to S3 is removed.
+The `targets` job and the test jobs of ci.yaml pass the four cache secrets by name to their setup-bazel steps, never `inherit`.
 A fork's run gets no secret, and a job with an empty cache input starts no cache: either runs its requested targets uncached.
-So does each call that passes no secret: docs-pages.yaml's call of docs-site.yaml, dispatch-browser-nightly.yaml's of dispatch-browser.yaml and release.yaml's of worker-image.yaml, whose files declare no secret.
-No list of refs narrows the cache: `deploy/aws/ci-cache/Pulumi.yaml` lets every OIDC subject of this repository assume the S3 role from `ci.yaml` and from the called workflows docs-site, dispatch-browser and worker-image, and the one R2 key serves every run that receives it.
-Its trust still lists the retired `cache-upload.yaml` at `refs/heads/main`; removing the artifact uploader does not change that policy.
-Changing that source does not apply the IAM policy; the owner applies it separately, and until the role's trust admits a workflow, the sign-in of each of its jobs is refused.
-A sign-in that does not succeed fails setup; a job that uses R2 signs in to nothing.
+So does each call that passes no secret: docs-pages.yaml's call of docs-site.yaml and dispatch-browser-nightly.yaml's of dispatch-browser.yaml, whose files declare no secret.
+No list of refs narrows the cache: the one R2 key serves every run that receives it.
 Setup reports `remote-cache=true` only after bazel-remote starts.
 
-The credential action sets `output-env-credentials: false`.
-The bucket's credentials reach only setup-bazel's own steps and bazel-remote's environment, never its command line, `$GITHUB_ENV` or a Bazel command: the S3 session reaches the step that starts bazel-remote, and the R2 key reaches that step and the cache decision; a later process of the job that runs as the same user can read bazel-remote's environment.
-The S3 session lasts 3600 seconds (`role-duration-seconds`, the role's maximum) and bazel-remote does not renew it, so in a job that runs longer, the cache's lookups fail and their actions run on the runner, and its uploads fail, which the drain counts.
-`.github/scripts/ci-leg.sh` removes `ACTIONS_ID_TOKEN_REQUEST_TOKEN` and `ACTIONS_ID_TOKEN_REQUEST_URL` from its shell before any Bazel command of a leg, since the build events it writes, which the job uploads, record the client environment.
-No other Bazel command of a job writes build events, and the sign-in that needs both variables runs earlier, in setup.
+The R2 key reaches only setup-bazel's own steps and bazel-remote's environment, never its command line, `$GITHUB_ENV` or a Bazel command: it reaches the cache decision and the step that starts bazel-remote, and a later process of the job that runs as the same user can read bazel-remote's environment.
+That step gives bazel-remote an empty session token, so a token the step inherits never goes with the key.
+No job of ci.yaml grants `id-token: write`, so neither `ACTIONS_ID_TOKEN_REQUEST_TOKEN` nor `ACTIONS_ID_TOKEN_REQUEST_URL` is set there; `.github/scripts/ci-leg.sh` still removes both from its shell before any Bazel command of a leg, since the build events it writes, which the job uploads, record the client environment.
+No other Bazel command of a job of ci.yaml writes build events.
 bazel-remote's private process log is not printed or uploaded, since its lines name the bucket.
 
 The cache is the pinned `bazel-remote` row for the runner's architecture, fetched by `.github/scripts/ci-tools.sh`.
 It listens on loopback, keeps each blob Bazel writes in its own directory, and queues the blob for the bucket; 16 uploaders send the queue to the bucket over HTTPS in the background.
-For R2 it signs for the region `auto` and names the bucket in the request path, which minio-go, its S3 client, does for any host that is not Amazon's, Google's or Aliyun's.
+It signs for the region `auto` and names the bucket in the request path, which minio-go, its S3 client, does for any host that is not Amazon's, Google's or Aliyun's.
 Its check of an action result's outputs stays on (its default; no `--disable_grpc_ac_deps_check`): it answers a lookup with a result only when every output blob the result names is in its directory or the bucket, so a result whose outputs did not all upload is a miss.
-With R2 it keeps each CAS blob zstd-compressed (`--storage_mode=zstd`), in its directory and in the bucket alike, where the key of a CAS blob starts `cas.v2/` and that of an action result `ac/`, a fraction of the bytes each blob costs to store and to download.
-With S3 it keeps them uncompressed (`--storage_mode=uncompressed`), under `cas/`, the form the bucket's entries already have.
-Bazel sends and reads uncompressed blobs either way (no `--remote_cache_compression`): bazel-remote runs on the runner, so compressing between them saves no byte to the bucket.
+It keeps each CAS blob zstd-compressed (`--storage_mode=zstd`), in its directory and in the bucket alike, where the key of a CAS blob starts `cas.v2/` and that of an action result `ac/`, a fraction of the bytes each blob costs to store and to download.
+Bazel sends and reads uncompressed blobs (no `--remote_cache_compression`): bazel-remote runs on the runner, so compressing between them saves no byte to the bucket.
 Bazel gets `--remote_upload_local_results=true`, a 120-second timeout for each remote call (the read of one blob is one call), three retries with at most a one-second delay, and the failure circuit breaker: once at least 10 remote calls were made in 60 seconds and more than 10 percent of them failed, Bazel rejects every later remote call of the command.
 Every job that runs setup-bazel also gets `--jobs=64`, as described in [How many actions Bazel runs at once](#how-many-actions-bazel-runs-at-once).
 
@@ -1193,20 +1189,20 @@ bazel-remote runs until the runner ends the job's processes after its last step:
 So every job that uses the remote cache drains it at its end, whatever Bazel commands it ran and whether they passed: once setup-bazel decides that the job uses the cache, it runs `.github/actions/remote-cache-drain`, a JavaScript action whose `post:` runs `.github/actions/setup-bazel/remote-cache.sh drain`.
 GitHub runs a JavaScript action's `post:` at the end of the job that ran the action, after the job's other steps and whatever their result ([`runs.post`](https://docs.github.com/en/actions/reference/workflows-and-actions/metadata-syntax#runspost)), also when a composite action ran it as one of its steps, whose own `post:` the composite action takes on ([the runner's composite actions ADR](https://github.com/actions/runner/blob/main/docs/adrs/1144-composite-actions.md), "Pre/Post Steps in nested Actions"); a composite action has no `post:` of its own.
 The drain reads bazel-remote's log for the blobs Bazel wrote (ByteStream writes, CAS puts and action cache puts, less the empty blob, which bazel-remote never sends), and waits until each has an `S3 UPLOAD` line, with `OK` or the error that failed it, or an `S3 DOWNLOAD` that found it, for at most 60 seconds (`BAZEL_REMOTE_DRAIN_SECONDS`), and no longer once bazel-remote has stopped.
-A blob whose every `S3 UPLOAD` line names an error, an expired session's or a refused write's, is counted failed.
+A blob whose every `S3 UPLOAD` line names an error, such as a write the bucket refused, is counted failed.
 An upload that bazel-remote dropped because its queue was full (`too many uploads queued`) names no blob, so the drain takes the drops off the count it waits for; a blob dropped twice is taken off twice, which can end the wait before another blob's upload finishes, and bazel-remote drops only once 1,000,000 uploads are queued (`max_queued_uploads`, its default).
 When a blob is not shown finished, one failed or one was dropped, the drain warns with the three counts, never a line of the log, and the step still succeeds: a lost upload costs a later run a miss.
 The runner bounds the post step by the `timeout-minutes` of the step that added it (`Timeout` in actions/runner's `src/Runner.Worker/ActionRunner.cs`), and no setup-bazel step of a job that uses the cache sets one, so only the job's limit bounds it: its wait adds at most 60 seconds to a job whose uploads stay queued, its count of the job's hits below reads each entry it served once, through one `xargs grep`, and its count of the job's downloads lists bazel-remote's directory once, through one `find`.
 Then the drain prints one line of the job's remote hits, `setup-bazel remote-cache-hits: build=<n> test=<n> unread=<n>`: the action cache entries the job read (`GRPC AC GET … OK`) and did not write itself (`GRPC AC PUT … OK`), each counted once, as test where the entry names an output under `testlogs/`, as build otherwise, and as unread where bazel-remote's directory no longer holds the entry.
-And it prints one line of what the job downloaded from the bucket, `setup-bazel remote-cache-s3-downloads: downloads=<n> bytes=<n> unread=<n>`: each `S3 DOWNLOAD … OK` line is one GET, counted in downloads, of an object bazel-remote then keeps byte for byte in its directory, whose size bytes sums; a download whose object the directory no longer holds is counted unread, and its bytes are not in the sum.
+And it prints one line of what the job downloaded from the bucket, `setup-bazel remote-cache-s3-downloads: downloads=<n> bytes=<n> unread=<n>`, named for bazel-remote's `S3 DOWNLOAD` lines, which its S3 client writes for R2 as well: each `S3 DOWNLOAD … OK` line is one GET, counted in downloads, of an object bazel-remote then keeps byte for byte in its directory, whose size bytes sums; a download whose object the directory no longer holds is counted unread, and its bytes are not in the sum.
 The size is the one the directory holds at the drain, so two cases miscount: an action cache entry that a later write of the job replaced counts at the replacement's size, and since bazel-remote logs `OK` before it reads the body, a download whose copy failed counts at the size a later fetch of that key stored.
 The bucket's bill is the measure of what the cache costs; the line is each job's estimate of its share.
 Like the warning, the lines hold counts alone.
 `remote-cache.sh stop` stops only the recorded PID with the recorded Linux process start time: it is start's cleanup when a start fails, and the tests' entry point; no workflow step runs it.
 
 The remote cache is the one store of the builds and test results a job reuses: setup-bazel sets no Bazel disk cache, so no job saves them in the Actions cache.
-A hit the BEP marks `cachedRemotely` came from bazel-remote, which answers from its own directory before the bucket, so it is not by itself evidence that S3 served the action.
-The `test-results.jsonl` execution classes distinguish execution from reuse; they do not measure S3 hits.
+A hit the BEP marks `cachedRemotely` came from bazel-remote, which answers from its own directory before the bucket, so it is not by itself evidence that the bucket served the action.
+The `test-results.jsonl` execution classes distinguish execution from reuse; they do not measure the bucket's hits.
 
 ### How many actions Bazel runs at once
 
@@ -1266,7 +1262,7 @@ The following is the recorded footprint before the graph-only job cut, not the c
 
 - Bazel's one family, the repository cache, comes to about 0.46 GB: one entry for each OS and architecture, the two entries a fill of `ci-caches.yaml` saves.
   One repository cache for each job, in place of one for each OS and architecture, would add about 7 GB.
-  Builds and test results are in the remote cache in S3, outside this limit.
+  Builds and test results are in the remote cache in R2, outside this limit.
 
 - So `main` holds about 19.1 GB that runs read.
 
