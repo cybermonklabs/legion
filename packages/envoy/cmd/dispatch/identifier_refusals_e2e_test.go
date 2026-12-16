@@ -1316,7 +1316,9 @@ func (p *identifierExternalProbes) recordAgentStreamFrame(msg *natsgo.Msg) {
 // captureEffectSnapshot reads a snapshot of the compared set on pool, and moves the stack serving
 // pool among its windows (identifierWindowState): the snapshot after an opener (openWindow) opens a
 // window, failing t where no hold of the suggestion outcome sweep is taken on the database then,
-// and the next one closes it, logs its span (logWindowSpan) and releases the hold its opener took.
+// and the next one closes it, logs its span (logWindowSpan), releases the hold its opener took and
+// fails t naming each pass of the hourly compaction sweep that started from the window's readying
+// to its close (identifierSweepsStartedIn), which the held lease keeps out (identifierIdleDuties).
 // A snapshot no opener readied fails t.
 func captureEffectSnapshot(t *testing.T, ctx context.Context, pool *pgxpool.Pool, probes *identifierExternalProbes, extraTables []string) identifierEffectSnapshot {
 	t.Helper()
@@ -1337,6 +1339,9 @@ func captureEffectSnapshot(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 		if span != nil {
 			s.logWindowSpan(t, *span)
 			identifierReleaseSweepHold(t, hold)
+			for _, sweep := range identifierSweepsStartedIn(identifierSweepPassesOn(s.DatabaseURL), identifierTimeWindow{Start: snap.At.Add(-span.span), End: time.Now()}) {
+				t.Errorf("%s %s: %s", s.Role, span.label, sweep)
+			}
 		}
 	}
 	return snap
@@ -1467,7 +1472,7 @@ type identifierDutyHolder struct {
 // identifierIdleDuties are the leases of the background passes no window of a stack may meet: a
 // stack holds each (holdIdleDuties), but those of the passes its case drives itself. duty.Exclusive
 // takes a lease with pg_try_advisory_lock, so a pass whose lease the stack holds is skipped.
-var identifierIdleDuties = []string{"architecture-import", "delivery-reconcile", "ci-reconcile", "webhook-redelivery", "settlement-resumption", "block-index", "search-term-stats"}
+var identifierIdleDuties = []string{"architecture-import", "delivery-reconcile", "ci-reconcile", "webhook-redelivery", "settlement-resumption", "block-index", "search-term-stats", "document-compaction"}
 
 // identifierIdleDutiesBut is identifierIdleDuties less driven, the leases of the passes a stack's
 // case drives. A driven name that is no idle duty is refused: the stack would then hold the lease of
@@ -3972,16 +3977,17 @@ func (s *identifierRoleStack) logWindowSpan(t testing.TB, span identifierWindowS
 // (identifierCheckStatesOwedBusy). Once those have settled it waits for the keyword spec vector
 // pass to mark each issue version that a version the keyword fill wrote replaced
 // (identifierAwaitSpecVectors). It also waits for a listener_ready report
-// (identifierListenerReadyOwed), a document compaction (identifierCompactionOwed) and the lapse of
-// a hook stack's relay viewer's sign-in confirmation (agentRelayConfirmationOwed) due within
-// readyLead, which its caller takes from its place (identifierSettleReadyLead); a readyLead of 0,
-// a settle's inside an open window, waits for none of these three. A compaction it waits for has
-// bounds of its own (identifierCompactionWait), which fail the settle naming the document, so the
-// time it waits on compactions alone counts against no other kind's deadline. It waits for no pass
-// of the suggestion outcome sweep, whose writes would land in the window a settle closes: a
-// window's hold keeps every pass out (openWindow). It adds to waits, where waits is not nil, how
-// long it held for each kind of work it found busy (identifierSettleWaits). A ctx that ends first
-// fails it naming what was still busy.
+// (identifierListenerReadyOwed), a document compaction the stack's serving process will make
+// (identifierCompactionOwed, over compactionReading) and the lapse of a hook stack's relay viewer's
+// sign-in confirmation (agentRelayConfirmationOwed) due within readyLead, which its caller takes
+// from its place (identifierSettleReadyLead); a readyLead of 0, a settle's inside an open window,
+// waits for none of these three. A compaction it waits for has bounds of its own
+// (identifierCompactionWait), which fail the settle naming the document, so the time it waits on
+// compactions alone counts against no other kind's deadline, and every other kind's counts in full
+// (identifierSettleBudget). It waits for no pass of the suggestion outcome sweep, whose writes would
+// land in the window a settle closes: a window's hold keeps every pass out (openWindow). It adds to
+// waits, where waits is not nil, how long it held for each kind of work it found busy
+// (identifierSettleWaits). A ctx that ends first fails it naming what was still busy.
 func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, strict bool, readyLead time.Duration, waits identifierSettleWaits) error {
 	if s == nil || s.Pool == nil || s.stopped {
 		return fmt.Errorf("quiesce unavailable stack")
@@ -4028,17 +4034,21 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 	start := time.Now()
 	deadline := start.Add(20 * time.Second)
 	var compactions *identifierCompactionWait
+	var serving time.Time
 	if readyLead > 0 {
 		compactions = newIdentifierCompactionWait(readyLead)
+		var err error
+		if serving, err = s.servingSince(); err != nil {
+			return fmt.Errorf("%s quiesce (%s): %w", s.Role, label, err)
+		}
 	}
-	var compactionAlone time.Duration
 	var busy []string
 	kinds := map[string]bool{}
 	mark := func(kind, reason string) {
 		busy = append(busy, reason)
 		kinds[kind] = true
 	}
-	polled := start
+	budget := identifierSettleBudget{polled: start}
 	for {
 		busy = busy[:0]
 		clear(kinds)
@@ -4198,7 +4208,7 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 			}
 		}
 		if compactions != nil {
-			due, err := s.compactionsDue(ctx)
+			due, err := s.compactionReading(ctx, serving, readyLead)
 			if err != nil {
 				return fmt.Errorf("%s quiesce (%s) check document compactions: %w", s.Role, label, err)
 			}
@@ -4297,17 +4307,12 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 			break
 		}
 		now := time.Now()
-		compactionOnly := len(kinds) == 1 && kinds["compaction"]
 		if waits != nil {
 			for kind := range kinds {
-				waits[kind] += now.Sub(polled)
+				waits[kind] += now.Sub(budget.polled)
 			}
 		}
-		if compactionOnly {
-			compactionAlone += now.Sub(polled)
-		}
-		polled = now
-		if !compactionOnly && now.After(deadline.Add(compactionAlone)) {
+		if budget.spent(now, deadline, kinds) {
 			return fmt.Errorf("%s quiesce (%s) timed out after %s; still busy: %s", s.Role, label, time.Since(start).Round(time.Millisecond), strings.Join(busy, "; "))
 		}
 		select {
@@ -5195,15 +5200,19 @@ func runIdentifierSweepHoldFamily(t *testing.T, h *identifierRefusalsHarness) {
 	})
 }
 
-// compactionsDue is how long until Dispatch's compaction queue is due to compact each document of
-// the stack that holds rows after its first (identifierCompactionDueIn), read against the
-// database's clock, which the queue reads row ages by (docs' checkCompaction), and over the rows at
-// or below each document's head, which a compaction folds under.
-func (s *identifierRoleStack) compactionsDue(ctx context.Context) (map[string]time.Duration, error) {
+// compactionsDue is what a settle reads of each document of the stack that holds rows after its
+// first (identifierCompactionDoc), against the database's clock, which the queue reads row ages by
+// (docs' checkCompaction), and over the rows at or below each document's head, which a compaction
+// folds under: how long until it is due (identifierCompactionDueIn), and which of those rows were
+// created at or after serving, when the stack's serving process registered (servingSince), and so
+// are that process's writes.
+func (s *identifierRoleStack) compactionsDue(ctx context.Context, serving time.Time) (map[string]identifierCompactionDoc, error) {
 	rows, err := s.Pool.Query(ctx, `
-		SELECT artifact_id::text, array_agg(age ORDER BY age_rank)
+		SELECT artifact_id::text, array_agg(age ORDER BY age_rank) FILTER (WHERE age_rank <= $1),
+			extract(epoch FROM now() - min(created_at) FILTER (WHERE created_at >= $2))::float8,
+			max(created_at) FILTER (WHERE created_at >= $2)
 		FROM (
-			SELECT u.artifact_id, extract(epoch FROM now() - u.created_at)::float8 AS age,
+			SELECT u.artifact_id, u.created_at, extract(epoch FROM now() - u.created_at)::float8 AS age,
 				row_number() OVER (PARTITION BY u.artifact_id ORDER BY u.created_at, u.version) AS age_rank
 			FROM doc_updates u
 			WHERE u.version > (SELECT min(f.version) FROM doc_updates f WHERE f.artifact_id = u.artifact_id)
@@ -5212,28 +5221,35 @@ func (s *identifierRoleStack) compactionsDue(ctx context.Context) (map[string]ti
 					(SELECT max(m.version) FROM doc_updates m WHERE m.artifact_id = u.artifact_id),
 					0)
 		) later
-		WHERE age_rank <= $1
-		GROUP BY artifact_id`, identifierCompactMinRows)
+		GROUP BY artifact_id`, identifierCompactMinRows, serving)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	due := map[string]time.Duration{}
+	docs := map[string]identifierCompactionDoc{}
 	for rows.Next() {
 		var artifact string
 		var seconds []float64
-		if err := rows.Scan(&artifact, &seconds); err != nil {
+		var firstWritten *float64
+		var lastWritten *time.Time
+		if err := rows.Scan(&artifact, &seconds, &firstWritten, &lastWritten); err != nil {
 			return nil, err
 		}
 		ages := make([]time.Duration, len(seconds))
 		for i, age := range seconds {
 			ages[i] = time.Duration(age * float64(time.Second))
 		}
-		if dueIn, ok := identifierCompactionDueIn(ages); ok {
-			due[artifact] = dueIn
+		dueIn, ok := identifierCompactionDueIn(ages)
+		if !ok {
+			continue
 		}
+		doc := identifierCompactionDoc{DueIn: dueIn}
+		if firstWritten != nil && lastWritten != nil {
+			doc.Written, doc.FirstWritten, doc.LastWritten = true, time.Duration(*firstWritten*float64(time.Second)), *lastWritten
+		}
+		docs[artifact] = doc
 	}
-	return due, rows.Err()
+	return docs, rows.Err()
 }
 
 func (s *identifierRoleStack) credentialHeaders(t *testing.T, kind identifierCredentialKind, method, path string) http.Header {
@@ -7985,9 +8001,11 @@ func (s *identifierRoleStack) beginInventoryEffectCapture(t identifierAgentRelay
 // binds. A listener_ready report, which the listener publishes on its own schedule
 // (cmd/listener/wake.go startListenerReadyReports) and no request causes, makes the capture a
 // failure where it falls inside the window: the effects are then reported unexamined, never
-// compared with it, and the guard's findings stand. It also answers when the after snapshot, which
-// closes the window, began, zero where none was read. It releases the hold the capture took right
-// after that snapshot, or as it gives up before it.
+// compared with it, and the guard's findings stand. A pass of the hourly compaction sweep that
+// started from the capture's readying to its close fails the case, named
+// (identifierSweepsStartedIn); the held lease keeps every pass out (identifierIdleDuties). It also
+// answers when the after snapshot, which closes the window, began, zero where none was read. It
+// releases the hold the capture took right after that snapshot, or as it gives up before it.
 func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventoryEffectCapture, caseTables, tables []string) (*identifierRequestEffectDelta, []string, time.Time) {
 	if c.failure != nil {
 		identifierReleaseSweepHold(c.t, c.hold)
@@ -8012,6 +8030,13 @@ func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventory
 	closedAt := after.At
 	guard := identifierTableGuard(c.before, after)
 	window := identifierTimeWindow{Start: c.before.At, End: time.Now()}
+	opened := c.before.At
+	if !c.readyAt.IsZero() {
+		opened = c.readyAt
+	}
+	for _, sweep := range identifierSweepsStartedIn(identifierSweepPassesOn(s.DatabaseURL), identifierTimeWindow{Start: opened, End: window.End}) {
+		c.t.Errorf("%s: %s", s.Role, sweep)
+	}
 	presented := identifierPresentedSince(s.DatabaseURL, c.presentedAt)
 	read := func() []identifierAccessLine { return identifierAccessLinesFor(identifierDatabaseKey(s.DatabaseURL)) }
 	var refreshes []string
