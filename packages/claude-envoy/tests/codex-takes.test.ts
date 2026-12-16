@@ -292,6 +292,7 @@ writeFileSync(${JSON.stringify(queued)}, JSON.stringify({argument, pending}));
       inboxDirectory: () => inbox,
       sessionId: () => "thread",
       nativeRow: async () => false,
+      hookTake: () => undefined,
       queue: (item) =>
         takes.queue({ executable: binary, codexHome: directory, env: {} }, "thread", item, journal),
       warn: (warning) => {

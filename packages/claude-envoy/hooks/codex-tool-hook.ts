@@ -7,17 +7,19 @@
 // inside the running turn (measured on Codex CLI 0.154.0). A message that does not fit, and every
 // one behind it, waits for `codex queue` at the turn's end. A person's message takes the same
 // durable native-host admission claim as UserPromptSubmit (`../src/codex/codex-admission`) before
-// any context is returned. With nothing waiting it prints nothing. It runs after every tool call,
-// so it is a bundle of its own; besides the inbox and the admission claim it imports only zod,
-// which reads the hook's input, and the take markers (`../src/taken-messages`) and
-// `pluginDataDirectory` (`../src/claude-session`), which need nothing but the filesystem. Errors
-// warn and return no context, and it exits 0 whatever happens, because a failure here must never
-// fail the tool call it follows; a missing native row remains recoverable from its Dispatch
-// reservation.
+// any context is returned, and once that context flushed the hook writes its completion record on
+// each such claim, the last thing it does: a hook Codex kills at its timeout before then handed
+// Codex nothing, since Codex throws away a killed hook's text, and the server offers its message
+// again. With nothing waiting it prints nothing. It runs after every tool call, so it is a bundle
+// of its own; besides the inbox and the admission claim it imports only zod, which reads the
+// hook's input, and the take markers (`../src/taken-messages`) and `pluginDataDirectory`
+// (`../src/claude-session`), which need nothing but the filesystem. Errors warn and return no
+// context, and it exits 0 whatever happens, because a failure here must never fail the tool call
+// it follows; a missing native row remains recoverable from its Dispatch reservation.
 
 import { z } from "zod"
 import { pluginDataDirectory } from "../src/claude-session"
-import { claimAdmission, hookHost } from "../src/codex/codex-admission"
+import { claimAdmission, hookHost, recordHanded } from "../src/codex/codex-admission"
 import {
   codexInboxDirectory,
   HOOK_CONTEXT_MAX_BYTES,
@@ -36,6 +38,7 @@ async function postToolUse(text: string): Promise<void> {
   const sessionId = input.session_id
   const pluginData = pluginDataDirectory(process.env, "codex")
   if (!pluginData) return
+  const store = { stateDirectory: pluginData, sessionId }
   // Only what fits under Codex's cap on a hook's text; a longer message waits for `codex queue`.
   const taken = await takeInbox(
     codexInboxDirectory(pluginData, sessionId),
@@ -46,11 +49,7 @@ async function postToolUse(text: string): Promise<void> {
       try {
         if (input.transcript_path == null) throw new Error("the native transcript is missing")
         return claimAdmission(
-          {
-            stateDirectory: pluginData,
-            sessionId,
-            transcriptPath: input.transcript_path,
-          },
+          { ...store, transcriptPath: input.transcript_path },
           item.dispatchMessageId,
           hookHost(),
           line,
@@ -91,6 +90,11 @@ async function postToolUse(text: string): Promise<void> {
       }
     }),
   )
+  // Last: until this record is written, the server offers each Send again if this hook dies.
+  const sends = taken.flatMap(({ item, name }) =>
+    item.dispatchMessageId === undefined ? [] : [{ messageId: item.dispatchMessageId, line: name }],
+  )
+  if (sends.length > 0) recordHanded(store, sends)
 }
 
 try {

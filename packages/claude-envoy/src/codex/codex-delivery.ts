@@ -1,8 +1,10 @@
 import { messageFor } from "@legion/envoy-client/errors"
+import type { HookTakeState } from "./codex-admission"
 import {
   type CodexInboxItem,
   inboxItemName,
   putInbox,
+  returnDropped,
   returnUndecided,
   takeInbox,
   takenBy,
@@ -29,7 +31,8 @@ const queuedPrompt = (item: CodexInboxItem): string =>
  *
  * Whether a turn runs is what the session's transcript last said (`turnStarted`, `turnEnded`,
  * from `./codex-transcript`). A write resolves once the line is in the session - Codex stored
- * it in its queue, or the hook took it into the turn - and rejects when `codex queue` failed, so
+ * it in its queue, or the hook took it into the turn, which for a person's Send is once that hook
+ * wrote its completion record (`hookTake`) - and rejects when `codex queue` failed, so
  * the Envoy frame it carries is not answered and the listener sends it again.
  *
  * Every write settles, because the session's frames are written one behind another and one that
@@ -37,10 +40,11 @@ const queuedPrompt = (item: CodexInboxItem): string =>
  * be seen, so whatever takes the line, a sweep or the hook, finds the write to settle; a line the
  * hook did not take is queued at the turn's end, and, while no turn runs, by a sweep every
  * `pollMs`; a line a hook moved into its admission check and never decided, as when Codex killed
- * the hook, a sweep returns to the waiting lines, during a turn too (`returnUndecided`); a sweep
- * looks at the inbox of every session a line still waits in, so a `/new` that moves the session to
- * another id while a line waits for the old one queues it for the new one; and a sweep that fails
- * is logged and tried again rather than ending the ones after it.
+ * the hook, a sweep returns to the waiting lines, during a turn too (`returnUndecided`), as it
+ * returns a Send whose hook died after it took the line and before its completion record
+ * (`returnDropped`); a sweep looks at the inbox of every session a line still waits in, so a `/new`
+ * that moves the session to another id while a line waits for the old one queues it for the new
+ * one; and a sweep that fails is logged and tried again rather than ending the ones after it.
  */
 export interface CodexDeliveryOptions {
   readonly sessionId: () => string
@@ -52,9 +56,17 @@ export interface CodexDeliveryOptions {
    *  `content` framed as `queuedPrompt` frames it, the text the admission hook reads, and with
    *  the line's take, recorded once the session's transcript shows the line (`codexTakes`). */
   readonly queue: (item: CodexInboxItem) => Promise<void>
-  /** Told when the hook reserved a line, for the live view only. The rename is not proof of
-   *  a take: the hook itself records that only after flushing its output. */
+  /** Told when the hook took a line, for the live view only: a person's Send once its hook wrote
+   *  its completion record, which it writes only after its output flushed (`hookTake`). */
   readonly taken?: (item: CodexInboxItem) => void
+  /** Where the `PostToolUse` hook stands whose claim of the Send `messageId`, in the session
+   *  `sessionId`, names the inbox line `line` (`hookTakeState`), or undefined where no claim names
+   *  it: a line a hook skipped because Codex already had its Send. */
+  readonly hookTake: (
+    sessionId: string,
+    messageId: string,
+    line: string,
+  ) => HookTakeState | undefined
   /** Whether the transcript of the session `sessionId` holds a native row of the Dispatch message
    *  `messageId` (`nativeMessageRows`): a line whose hook never decided it goes back to the waiting
    *  lines only where none does. */
@@ -151,9 +163,34 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
     }
   }
 
+  /** Where the hook that moved the line `name` of `waiter` to `taken/` stands. An ordinary notice
+   *  is handed once moved. A Send is handed once its hook wrote its completion record or a native
+   *  row holds it, and `dropped` where its hook died before either, since Codex throws away a
+   *  killed hook's text. An unreadable claim is no proof of loss: the Send then counts as handed. */
+  const hookOutcome = async (waiter: Waiter, name: string): Promise<HookTakeState> => {
+    const messageId = waiter.item.dispatchMessageId
+    if (messageId === undefined) return "handed"
+    try {
+      const state = options.hookTake(waiter.sessionId, messageId, name) ?? "handed"
+      if (state !== "dropped") return state
+      return (await options.nativeRow(waiter.sessionId, messageId)) ? "handed" : "dropped"
+    } catch (error) {
+      options.warn(
+        `whether a hook handed Codex message ${messageId} could not be read, so it counts as handed: ${messageFor(error)}`,
+      )
+      return "handed"
+    }
+  }
+
   const check = async (): Promise<void> => {
     for (const [name, waiter] of [...waiting]) {
       if ((await takenBy(waiter.directory, name)) !== "hook") continue
+      const outcome = await hookOutcome(waiter, name)
+      if (outcome === "running") continue
+      if (outcome === "dropped") {
+        await returnDropped(waiter.directory, name)
+        continue
+      }
       if (!waiting.delete(name)) continue
       options.taken?.(waiter.item)
       waiter.resolve()
@@ -253,9 +290,10 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
       stopped = true
       clearInterval(timer)
       // Refusal leaves the Envoy frame unanswered. Withdraw waiting lines first; an undecided
-      // admission has no taken marker and must not resolve as delivered. A Send's native claim
-      // still governs replay if its hook finishes later. Settled takes resolve; a sweep already
-      // running settles its own writes, so inspect the rest only after that sweep ends.
+      // admission has no taken marker and must not resolve as delivered, nor a Send whose hook
+      // has not written its completion record. A Send's native claim still governs replay if its
+      // hook finishes later. Settled takes resolve; a sweep already running settles its own
+      // writes, so inspect the rest only after that sweep ends.
       return sweeping
         .then(() => {
           const left = [...waiting]
@@ -267,7 +305,10 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
               const taker = (await withdrawWaiting(waiter.directory, name))
                 ? undefined
                 : await takenBy(waiter.directory, name)
-              if (taker === undefined) {
+              if (
+                taker === undefined ||
+                (taker === "hook" && (await hookOutcome(waiter, name)) !== "handed")
+              ) {
                 waiter.reject(
                   new Error("the Codex session's delivery stopped before the message was taken"),
                 )

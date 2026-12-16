@@ -5,7 +5,6 @@ import { basename, dirname, join } from "node:path"
 import { z } from "zod"
 import { processStarted } from "../session-identity"
 import type { NativeConfigLayer, NativeHook } from "./codex-cli"
-import { codexInboxDirectory, hookTook } from "./codex-inbox"
 import { messageIdsOf } from "./codex-message-id"
 import {
   codexArguments,
@@ -25,16 +24,25 @@ const CapabilitySchema = NativeClaimantSchema.extend({ fingerprint: z.string().m
 /** A `PostToolUse` hook's claim also names the hook process and the inbox line it takes. */
 const HookTakeSchema = NativeClaimantSchema.extend({ line: z.string().min(1) })
 
-/** A row of `claims`: the native host that owns the claim, and, as JSON, the hook's take. */
+/** A row of `claims`: the native host that owns the claim, as JSON the hook's take, and whether
+ *  that hook wrote its completion record (`recordHanded`). */
 interface ClaimRow extends NativeClaimant {
   readonly take: string | null
+  readonly handed: number | null
 }
+
+/** Where the `PostToolUse` hook a claim names stands: it wrote its completion record (`handed`),
+ *  still runs (`running`), or died before it wrote that record (`dropped`). */
+export type HookTakeState = "handed" | "running" | "dropped"
 
 export interface CodexAdmission {
   readonly stateDirectory: string
   readonly sessionId: string
   readonly transcriptPath: string
 }
+
+/** What names a session's claim store: no read of it needs the session's rollout. */
+export type AdmissionStore = Pick<CodexAdmission, "stateDirectory" | "sessionId">
 
 /** Never replace a claim because a process lookup failed. ESRCH or a different start proves death. */
 export function claimantAlive(claim: NativeClaimant): boolean {
@@ -66,7 +74,7 @@ export function hookHost(): NativeClaimant {
   return host
 }
 
-function withAdmission<T>(options: CodexAdmission, run: (db: Database) => T): T {
+function withAdmission<T>(options: AdmissionStore, run: (db: Database) => T): T {
   const directory = join(options.stateDirectory, "codex-admission")
   mkdirSync(directory, { recursive: true, mode: 0o700 })
   const file = join(directory, `${encodeURIComponent(options.sessionId)}.sqlite`)
@@ -75,9 +83,10 @@ function withAdmission<T>(options: CodexAdmission, run: (db: Database) => T): T 
     chmodSync(file, 0o600)
     db.exec("PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL;")
     db.exec(
-      "CREATE TABLE IF NOT EXISTS claims (message_id TEXT PRIMARY KEY, pid INTEGER NOT NULL, started TEXT NOT NULL, take TEXT)",
+      "CREATE TABLE IF NOT EXISTS claims (message_id TEXT PRIMARY KEY, pid INTEGER NOT NULL, started TEXT NOT NULL, take TEXT, handed INTEGER)",
     )
-    addTakeColumn(db)
+    addClaimColumn(db, "take TEXT")
+    addClaimColumn(db, "handed INTEGER")
     db.exec(
       "CREATE TABLE IF NOT EXISTS capability (singleton INTEGER PRIMARY KEY CHECK(singleton=1), pid INTEGER NOT NULL, started TEXT NOT NULL, fingerprint TEXT NOT NULL)",
     )
@@ -87,37 +96,48 @@ function withAdmission<T>(options: CodexAdmission, run: (db: Database) => T): T 
   }
 }
 
-/** Adds `take` to a `claims` table an earlier release made. That release's processes write no
- *  take, and a claim one of them makes leaves the column NULL. */
-function addTakeColumn(db: Database): void {
+/** Adds the column `definition` names to a `claims` table an earlier release made without it.
+ *  That release's processes never write it, and a claim one of them makes leaves it NULL. */
+function addClaimColumn(db: Database, definition: string): void {
+  const [column] = definition.split(" ")
   const has = (): boolean =>
     db
       .query<{ name: string }, []>("SELECT name FROM pragma_table_info('claims')")
       .all()
-      .some(({ name }) => name === "take")
+      .some(({ name }) => name === column)
   if (has()) return
   try {
-    db.exec("ALTER TABLE claims ADD COLUMN take TEXT")
+    db.exec(`ALTER TABLE claims ADD COLUMN ${definition}`)
   } catch (error) {
     // Another process added it first.
     if (!has()) throw error
   }
 }
 
+/** The take this process, a `PostToolUse` hook, writes into its claim of the inbox line `line`. */
+function ownTake(line: string): string {
+  const started = processStarted(process.pid)
+  if (started === undefined) throw new Error("cannot read the start of the hook process")
+  return JSON.stringify({ pid: process.pid, started, line })
+}
+
+/** The line the hook that made `claim` took, and where that hook stands. */
+function hookTake(claim: ClaimRow, take: string): { line: string; state: HookTakeState } {
+  const hook = HookTakeSchema.parse(JSON.parse(take))
+  if (claim.handed !== null) return { line: hook.line, state: "handed" }
+  return { line: hook.line, state: claimantAlive(hook) ? "running" : "dropped" }
+}
+
 /**
  * Whether `claim` still holds its Send: its native host lives, and, where a `PostToolUse` hook
- * made it, that hook took its line or still runs. The hook hands Codex text only after it took
- * its lines, so a hook that died before, as when Codex killed it at its timeout, handed Codex
- * nothing, and its claim holds nothing while the host lives on.
+ * made it, that hook wrote its completion record or still runs. The hook writes that record only
+ * once its output flushed, and Codex throws away the output of a hook it killed at its timeout, so
+ * a hook that died before it, even after it moved its line to `taken/`, handed Codex nothing, and
+ * its claim holds nothing while the host lives on.
  */
-function claimHeld(options: CodexAdmission, claim: ClaimRow): boolean {
+function claimHeld(claim: ClaimRow): boolean {
   if (!claimantAlive(claim)) return false
-  if (claim.take === null) return true
-  const take = HookTakeSchema.parse(JSON.parse(claim.take))
-  return (
-    hookTook(codexInboxDirectory(options.stateDirectory, options.sessionId), take.line) ||
-    claimantAlive(take)
-  )
+  return claim.take === null || hookTake(claim, claim.take).state !== "dropped"
 }
 
 /** Reads actual rollout writes, including a user response_item persisted before item_completed.
@@ -146,10 +166,16 @@ export function nativeMessageRows(transcriptPath: string): ReadonlyMap<string, s
   return rows
 }
 
+function claimOf(db: Database, messageId: string): ClaimRow | null {
+  return db
+    .query<ClaimRow, [string]>("SELECT pid, started, take, handed FROM claims WHERE message_id=?")
+    .get(messageId)
+}
+
 /** SQLite's immediate transaction publishes the whole claim and serializes competing hook processes.
  * The native host owns it, not the short-lived hook. A claim never counts as a transcript receipt.
  * With `line`, the claim is this process's, a `PostToolUse` hook taking the inbox line `line`, and
- * holds only while it runs or once it took the line (`claimHeld`). */
+ * holds only while it runs or once it wrote its completion record (`claimHeld`). */
 export function claimAdmission(
   options: CodexAdmission,
   messageId: string,
@@ -160,22 +186,15 @@ export function claimAdmission(
   if (!claimantAlive(host)) {
     throw new Error("the native admission claimant is not live")
   }
-  let take: string | null = null
-  if (line !== undefined) {
-    const started = processStarted(process.pid)
-    if (started === undefined) throw new Error("cannot read the start of the hook process")
-    take = JSON.stringify({ pid: process.pid, started, line })
-  }
+  const take = line === undefined ? null : ownTake(line)
   return withAdmission(options, (db) =>
     db
       .transaction(() => {
         if (nativeMessageRows(options.transcriptPath).has(messageId)) return false
-        const old = db
-          .query<ClaimRow, [string]>("SELECT pid, started, take FROM claims WHERE message_id=?")
-          .get(messageId)
-        if (old !== null && claimHeld(options, old)) return false
+        const old = claimOf(db, messageId)
+        if (old !== null && claimHeld(old)) return false
         db.query(
-          "INSERT OR REPLACE INTO claims (message_id,pid,started,take) VALUES (?,?,?,?)",
+          "INSERT OR REPLACE INTO claims (message_id,pid,started,take,handed) VALUES (?,?,?,?,NULL)",
         ).run(messageId, host.pid, host.started, take)
         return true
       })
@@ -185,10 +204,39 @@ export function claimAdmission(
 
 export function admissionHeld(options: CodexAdmission, messageId: string): boolean {
   return withAdmission(options, (db) => {
-    const claim = db
-      .query<ClaimRow, [string]>("SELECT pid, started, take FROM claims WHERE message_id=?")
-      .get(messageId)
-    return claim !== null && claimHeld(options, claim)
+    const claim = claimOf(db, messageId)
+    return claim !== null && claimHeld(claim)
+  })
+}
+
+/** Writes the completion record of this process, a `PostToolUse` hook, on each claim it made of a
+ *  Send in `takes`, by the Send and the inbox line it took. The hook writes it once its output
+ *  flushed, as the last thing it does. */
+export function recordHanded(
+  options: AdmissionStore,
+  takes: readonly { readonly messageId: string; readonly line: string }[],
+): void {
+  withAdmission(options, (db) => {
+    const record = db.query("UPDATE claims SET handed=1 WHERE message_id=? AND take=?")
+    db.transaction(() => {
+      for (const { messageId, line } of takes) record.run(messageId, ownTake(line))
+    }).immediate()
+  })
+}
+
+/** Where the `PostToolUse` hook stands whose claim of the Send `messageId` names the inbox line
+ *  `line`. Undefined where no claim names it: the hook skipped that line because the Send was
+ *  already Codex's, or a later claim replaced the hook's. */
+export function hookTakeState(
+  options: AdmissionStore,
+  messageId: string,
+  line: string,
+): HookTakeState | undefined {
+  return withAdmission(options, (db) => {
+    const claim = claimOf(db, messageId)
+    if (claim === null || claim.take === null) return undefined
+    const take = hookTake(claim, claim.take)
+    return take.line === line ? take.state : undefined
   })
 }
 

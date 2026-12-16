@@ -20,6 +20,7 @@ import {
 } from "@legion/test-fixtures/temporary-directories"
 import type { Subprocess } from "bun"
 import shippedHooks from "../codex/hooks/hooks.json" with { type: "json" }
+import * as codexAdmission from "../src/codex/codex-admission"
 import {
   admissionHeld,
   admissionHookCommand,
@@ -36,6 +37,7 @@ import {
   observeAdmissionHook,
 } from "../src/codex/codex-admission"
 import type { NativeConfigLayer } from "../src/codex/codex-cli"
+import { type CodexDelivery, createCodexDelivery } from "../src/codex/codex-delivery"
 import { codexInboxDirectory, putInbox, takeInbox } from "../src/codex/codex-inbox"
 import {
   dispatchPrompt,
@@ -46,7 +48,7 @@ import {
 import * as codexSession from "../src/codex/codex-session-record"
 import * as sessionIdentity from "../src/session-identity"
 import { processStarted } from "../src/session-identity"
-import { waitFor } from "./channel-session-harness"
+import { settled, waitFor } from "./channel-session-harness"
 import { codexHostExecutable } from "./codex-server-process"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
@@ -88,10 +90,13 @@ async function exitStatus(status: string, what: string): Promise<string> {
   return line
 }
 
-async function runToolHook(
+/** Starts the shipped tool hook as Codex runs it, a child of a process named `codex`, which lives
+ *  on after the hook until `end`. `preload`, where given, is a module Bun loads into the hook
+ *  first. The hook's exit status reaches `status` (`exitStatus`). */
+function startToolHook(
   options: CodexAdmission,
   transcriptPath: string | null = options.transcriptPath,
-  whileHostAlive?: () => void,
+  preload?: string,
 ) {
   const directory = join(options.stateDirectory, `hook-${hookRun++}`)
   mkdirSync(directory)
@@ -110,7 +115,7 @@ async function runToolHook(
     [
       codexHostExecutable(join(directory, "host")),
       "-c",
-      '"$1" --smol "$2" < "$3" > "$4" 2> "$5"; echo $? > "$6"; read line',
+      'bun="$1" hook="$2" input="$3" output="$4" errors="$5" status="$6"; shift 6; "$bun" --smol "$@" "$hook" < "$input" > "$output" 2> "$errors"; echo $? > "$status"; read line',
       "codex",
       process.execPath,
       join(import.meta.dir, "..", "hooks", "codex-tool-hook.ts"),
@@ -118,6 +123,7 @@ async function runToolHook(
       output,
       errors,
       status,
+      ...(preload === undefined ? [] : ["--preload", preload]),
     ],
     {
       env: { ...process.env, ...NO_TRANSPILER_CACHE, PLUGIN_DATA: options.stateDirectory },
@@ -126,14 +132,127 @@ async function runToolHook(
       stderr: "ignore",
     },
   )
-  try {
-    expect(await exitStatus(status, "the shipped tool hook to finish")).toBe("0")
-    whileHostAlive?.()
-    return { stdout: readFileSync(output, "utf8"), stderr: readFileSync(errors, "utf8") }
-  } finally {
-    child.stdin.end()
-    await child.exited
+  return {
+    output,
+    errors,
+    status,
+    /** Ends the hook's `codex` process. */
+    end: async (): Promise<void> => {
+      child.stdin.end()
+      await child.exited
+    },
   }
+}
+
+async function runToolHook(
+  options: CodexAdmission,
+  transcriptPath: string | null = options.transcriptPath,
+  whileHostAlive?: () => void,
+) {
+  const hook = startToolHook(options, transcriptPath)
+  try {
+    expect(await exitStatus(hook.status, "the shipped tool hook to finish")).toBe("0")
+    whileHostAlive?.()
+    return { stdout: readFileSync(hook.output, "utf8"), stderr: readFileSync(hook.errors, "utf8") }
+  } finally {
+    await hook.end()
+  }
+}
+
+/**
+ * Starts the shipped tool hook stopped where Codex's timeout kills it in these rows: once its
+ * output flushed and before its completion record (`flushed`), or once it wrote that record and is
+ * about to exit (`exiting`). Answers once the hook stands there. Its `kill` kills it as Codex
+ * does, and leaves its `codex` process running, as Codex runs on after it kills a hook. Its `end`
+ * kills a hook still stopped, then ends its `codex` process.
+ */
+async function toolHookStoppedAt(options: CodexAdmission, point: "flushed" | "exiting") {
+  const preload = join(options.stateDirectory, `hold-${hookRun}.ts`)
+  const held = join(options.stateDirectory, `held-${hookRun}`)
+  const stop = `writeFileSync(${JSON.stringify(held)}, String(process.pid)); Bun.sleepSync(3_600_000)`
+  writeFileSync(
+    preload,
+    point === "flushed"
+      ? `import { writeFileSync } from "node:fs"
+const write = Bun.write
+Bun.write = async (destination, ...rest) => {
+  const written = await write(destination, ...rest)
+  if (destination === Bun.stdout) ${stop}
+  return written
+}
+`
+      : `import { writeFileSync } from "node:fs"
+process.exit = () => { ${stop} }
+`,
+  )
+  const hook = startToolHook(options, options.transcriptPath, preload)
+  let pid = 0
+  try {
+    await waitFor(
+      async () => {
+        pid = Number(existsSync(held) ? readFileSync(held, "utf8") : "")
+        return pid > 0
+      },
+      `the shipped tool hook to stop where Codex kills it (${point})`,
+      undefined,
+      10_000,
+    )
+  } catch (error) {
+    await hook.end()
+    throw error
+  }
+  let killed = false
+  const kill = async (): Promise<void> => {
+    killed = true
+    process.kill(pid, "SIGKILL")
+    expect(await exitStatus(hook.status, "the killed tool hook's status")).toBe("137")
+  }
+  return {
+    output: hook.output,
+    kill,
+    end: async (): Promise<void> => {
+      if (!killed) await kill()
+      await hook.end()
+    },
+  }
+}
+
+/** The server's delivery for the session `options` names, which reads the claim store and the
+ *  rollout as `codex-server.ts` has it read them, with what it queued, what it told the live view
+ *  the hook took, and its warnings. It sweeps the inbox only at `sweep`, which answers once that
+ *  sweep and what it settled have run. */
+function serverDelivery(options: CodexAdmission) {
+  const queued: string[] = []
+  const taken: string[] = []
+  const warnings: string[] = []
+  const delivery = createCodexDelivery({
+    inboxDirectory: (sessionId) => codexInboxDirectory(options.stateDirectory, sessionId),
+    sessionId: () => options.sessionId,
+    pollMs: 3_600_000,
+    queue: async ({ content }) => {
+      queued.push(content)
+    },
+    nativeRow: async (_sessionId, messageId) =>
+      nativeMessageRows(options.transcriptPath).has(messageId),
+    hookTake: (sessionId, messageId, line) =>
+      codexAdmission.hookTakeState(
+        { stateDirectory: options.stateDirectory, sessionId },
+        messageId,
+        line,
+      ),
+    taken: (item) => taken.push(item.content),
+    warn: (text) => warnings.push(text),
+  })
+  // A session that has not ended answers `sessionResumed` with one sweep, its turn still running.
+  const sweep = async (): Promise<void> => {
+    await delivery.sessionResumed()
+    await settled()
+  }
+  return { delivery, sweep, queued, taken, warnings }
+}
+
+function inboxLines(inbox: string, directory: string): string[] {
+  return existsSync(join(inbox, directory)) ? readdirSync(join(inbox, directory)) : []
 }
 
 function setup() {
@@ -411,7 +530,8 @@ await takeInbox(${JSON.stringify(inbox)}, "hook", undefined, (item, line) => {
   mkdirSync(join(inbox, "waiting"), { recursive: true })
   renameSync(join(inbox, "checking", name), join(inbox, "waiting", name))
   const next = await runToolHook(options, options.transcriptPath, () => {
-    // The next hook took the line and exited: its claim holds while its host lives.
+    // The next hook handed the Send and exited: its completion record holds its claim while its
+    // host lives.
     expect(admissionHeld(options, "m")).toBe(true)
   })
   expect(next.stderr).toBe("")
@@ -420,6 +540,160 @@ await takeInbox(${JSON.stringify(inbox)}, "hook", undefined, (item, line) => {
   expect(context.split("words")).toHaveLength(2)
   expect(readdirSync(join(inbox, "taken"))).toEqual([name])
   expect(await takeInbox(inbox, "server")).toEqual([])
+})
+
+/** Starts the server's write of a person's Send `id` into the running turn, and answers the line
+ *  it waits in and how the write settled, undefined while it has not. */
+async function sendDuringTurn(
+  delivery: CodexDelivery,
+  inbox: string,
+  id: string,
+): Promise<{ readonly name: string; readonly outcome: () => string | undefined }> {
+  let outcome: string | undefined
+  delivery.turnStarted()
+  void delivery.deliver({ content: "words", dispatchMessageId: id }).then(
+    () => {
+      outcome = "delivered"
+    },
+    (error: unknown) => {
+      outcome = `refused: ${String(error)}`
+    },
+  )
+  await waitFor(async () => inboxLines(inbox, "waiting").length === 1, "the Send's line to wait")
+  const [name] = inboxLines(inbox, "waiting")
+  if (name === undefined) throw new Error("no line of the Send waits")
+  return { name, outcome: () => outcome }
+}
+
+// Codex kills a PostToolUse hook at its timeout (`codex/hooks/hooks.json`) and throws away what the
+// hook printed. Here it kills the hook after the hook moved its line to `taken/` and flushed its
+// output, before the hook wrote its completion record: Codex never got the Send, and runs on.
+test("a Send whose PostToolUse hook was killed after it took the line and before its completion record is offered again while Codex runs, and reaches the session once", async () => {
+  const options = setup()
+  const inbox = codexInboxDirectory(options.stateDirectory, options.sessionId)
+  const { delivery, sweep, queued, taken, warnings } = serverDelivery(options)
+  const send = await sendDuringTurn(delivery, inbox, "m")
+  const killed = await toolHookStoppedAt(options, "flushed")
+  try {
+    expect(inboxLines(inbox, "taken")).toEqual([send.name])
+    // While the hook runs, the server's sweep settles nothing, and the hook's claim holds.
+    await sweep()
+    expect({ outcome: send.outcome(), taken }).toEqual({ outcome: undefined, taken: [] })
+    expect(admissionHeld(options, "m")).toBe(true)
+    await killed.kill()
+    expect(admissionHeld(options, "m")).toBe(false)
+    await sweep()
+    expect(inboxLines(inbox, "waiting")).toEqual([send.name])
+    expect({ outcome: send.outcome(), taken }).toEqual({ outcome: undefined, taken: [] })
+    const next = await runToolHook(options, options.transcriptPath, () => {
+      expect(admissionHeld(options, "m")).toBe(true)
+    })
+    expect(next.stderr).toBe("")
+    const context = JSON.parse(next.stdout).hookSpecificOutput.additionalContext as string
+    expect(hookMessageIds(context)).toEqual(["m"])
+    expect(context.split("words")).toHaveLength(2)
+    await sweep()
+    await delivery.turnEnded()
+    expect(inboxLines(inbox, "taken")).toEqual([send.name])
+    expect(await runToolHook(options)).toEqual({ stdout: "", stderr: "" })
+    expect({ outcome: send.outcome(), taken, queued, warnings }).toEqual({
+      outcome: "delivered",
+      taken: ["words"],
+      queued: [],
+      warnings: [],
+    })
+  } finally {
+    await delivery.stop()
+    await killed.end()
+  }
+})
+
+// Here Codex kills the hook once it wrote its completion record, as it is about to exit. The
+// server sweeps only after the kill.
+test("a Send whose PostToolUse hook died after its completion record is not offered again", async () => {
+  const options = setup()
+  const inbox = codexInboxDirectory(options.stateDirectory, options.sessionId)
+  const { delivery, sweep, queued, taken, warnings } = serverDelivery(options)
+  const send = await sendDuringTurn(delivery, inbox, "m")
+  const killed = await toolHookStoppedAt(options, "exiting")
+  try {
+    const printed = JSON.parse(readFileSync(killed.output, "utf8"))
+    expect(hookMessageIds(printed.hookSpecificOutput.additionalContext)).toEqual(["m"])
+    await killed.kill()
+    const db = new Database(join(options.stateDirectory, "codex-admission", "session.sqlite"))
+    try {
+      expect(db.query("SELECT take IS NOT NULL AS took, handed FROM claims").all()).toEqual([
+        { took: 1, handed: 1 },
+      ])
+    } finally {
+      db.close()
+    }
+    expect(admissionHeld(options, "m")).toBe(true)
+    await sweep()
+    expect({ outcome: send.outcome(), taken }).toEqual({ outcome: "delivered", taken: ["words"] })
+    expect(inboxLines(inbox, "taken")).toEqual([send.name])
+    expect(inboxLines(inbox, "waiting")).toEqual([])
+    expect(await runToolHook(options)).toEqual({ stdout: "", stderr: "" })
+    await delivery.turnEnded()
+    expect({ queued, warnings }).toEqual({ queued: [], warnings: [] })
+  } finally {
+    await delivery.stop()
+    await killed.end()
+  }
+})
+
+test("a hook's completion record reads in a claim store an earlier release made as in today's", async () => {
+  const layouts: Record<string, string | undefined> = {
+    today: undefined,
+    "claims with no take":
+      "message_id TEXT PRIMARY KEY, pid INTEGER NOT NULL, started TEXT NOT NULL",
+    "claims with a take":
+      "message_id TEXT PRIMARY KEY, pid INTEGER NOT NULL, started TEXT NOT NULL, take TEXT",
+  }
+  const read: Record<string, unknown> = {}
+  for (const [layout, columns] of Object.entries(layouts)) {
+    const options = setup()
+    const store = join(options.stateDirectory, "codex-admission", "session.sqlite")
+    if (columns !== undefined) {
+      mkdirSync(join(options.stateDirectory, "codex-admission"))
+      const db = new Database(store)
+      try {
+        db.exec(`CREATE TABLE claims (${columns})`)
+        db.query("INSERT INTO claims (message_id, pid, started) VALUES (?,?,?)").run(
+          "earlier",
+          nativeHost.pid,
+          nativeHost.started,
+        )
+      } finally {
+        db.close()
+      }
+    }
+    const inbox = codexInboxDirectory(options.stateDirectory, options.sessionId)
+    const name = await putInbox(inbox, { content: "words", dispatchMessageId: "m" })
+    const run = await runToolHook(options, options.transcriptPath, () => {
+      const db = new Database(store)
+      try {
+        read[layout] = {
+          claim: db
+            .query("SELECT take IS NOT NULL AS took, handed FROM claims WHERE message_id='m'")
+            .get(),
+          // The hook has exited, and its `codex` process runs on.
+          held: admissionHeld(options, "m"),
+          state: codexAdmission.hookTakeState(options, "m", name),
+          earlier: columns === undefined || admissionHeld(options, "earlier"),
+        }
+      } finally {
+        db.close()
+      }
+    })
+    expect(run.stderr).toBe("")
+  }
+  const today = { claim: { took: 1, handed: 1 }, held: true, state: "handed", earlier: true }
+  expect(read).toEqual({
+    today,
+    "claims with no take": today,
+    "claims with a take": today,
+  })
 })
 
 test("the shipped PostToolUse hook leaves an undecided Send and later lines waiting in order", async () => {
