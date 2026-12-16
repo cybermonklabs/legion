@@ -163,8 +163,8 @@ test("picking a window puts it in the address and draws it", async () => {
     // The address names the server as well as the window: the host, the socket, the server's
     // pid and the window id, form-encoded.
     expect(picks.map((pick) => pick.getAttribute("href"))).toEqual([
-      "/machines/sand-devbox?window=sand-devbox%3A%2Ftmp%2Fa-socket%3A4242%3A%401",
-      "/machines/sand-devbox?window=sand-devbox%3A%2Ftmp%2Fa-socket%3A4242%3A%402",
+      "/machines/sand-devbox?window=sand-devbox%3A%252Ftmp%252Fa-socket%3A4242%3A%401",
+      "/machines/sand-devbox?window=sand-devbox%3A%252Ftmp%252Fa-socket%3A4242%3A%402",
     ]);
     expect(picks.map((pick) => pick.getAttribute("data-picked"))).toEqual(["true", "false"]);
 
@@ -313,8 +313,8 @@ test("a machine label's page draws every pod's server apart, though their socket
     expect(
       servers.map((server) => within(server).getByTestId("window-pick").getAttribute("href"))
     ).toEqual([
-      "/machines/example-devpods?window=example-pod-a%3A%2Ftmp%2Fa-socket%3A4242%3A%401",
-      "/machines/example-devpods?window=example-pod-b%3A%2Ftmp%2Fa-socket%3A4242%3A%401",
+      "/machines/example-devpods?window=example-pod-a%3A%252Ftmp%252Fa-socket%3A4242%3A%401",
+      "/machines/example-devpods?window=example-pod-b%3A%252Ftmp%252Fa-socket%3A4242%3A%401",
     ]);
     expect(screen.getByRole("link", { name: "Agents on this machine" }).getAttribute("href")).toBe(
       "/agents?machine=example-devpods"

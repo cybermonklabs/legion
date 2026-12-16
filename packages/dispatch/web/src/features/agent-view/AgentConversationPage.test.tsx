@@ -5712,8 +5712,10 @@ test("the row under the message box names the machine label its session's launch
   });
 
   const machine = await screen.findByTestId("agent-footer-machine");
-  expect(machine.textContent).toBe("example-devpods");
-  expect(machine.getAttribute("title")).toBe("The machine this session runs on: example-devpods");
+  expect(machine.textContent).toBe("example-devpods (example-pod-a)");
+  expect(machine.getAttribute("title")).toBe(
+    "The machine this session runs on: example-devpods (example-pod-a)"
+  );
 });
 
 // The Layout rule (`web/src/AGENTS.md`), point 2: the row's facts give way one whole group at a

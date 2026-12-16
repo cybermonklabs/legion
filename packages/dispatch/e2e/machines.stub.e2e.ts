@@ -533,7 +533,8 @@ test.describe("@machines-two-servers-one-window-id", () => {
     page,
     scene,
   }) => {
-    const choice = encodeURIComponent(`${scene.repeatedHost}:${DAEMON_SOCKET}:9001:@1`);
+    const parts = [scene.repeatedHost, DAEMON_SOCKET, "9001"].map(encodeURIComponent);
+    const choice = encodeURIComponent(`${parts.join(":")}:@1`);
     await page.goto(`/machines/${encodeURIComponent(scene.repeatedHost)}?window=${choice}`);
     await expect(page.getByRole("heading", { level: 1, name: scene.repeatedHost })).toBeVisible();
 

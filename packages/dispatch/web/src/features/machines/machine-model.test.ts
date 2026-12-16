@@ -507,3 +507,13 @@ test("a window choice survives the address, socket path and all, and anything el
     expect(chosenWindowId(value, server)).toBeUndefined();
   }
 });
+
+test("a colon in a reported host or socket never makes two servers' window choices one", () => {
+  const one = { host: "one", serverPid: "100", socket: "/sock:/two" };
+  const other = { host: "one:/sock", serverPid: "100", socket: "/two" };
+
+  expect(windowChoice(one, "@1")).not.toBe(windowChoice(other, "@1"));
+  expect(chosenWindowId(windowChoice(one, "@1"), other)).toBeUndefined();
+  expect(chosenWindowId(windowChoice(other, "@1"), one)).toBeUndefined();
+  expect(chosenWindowId(windowChoice(one, "@1"), one)).toBe("@1");
+});

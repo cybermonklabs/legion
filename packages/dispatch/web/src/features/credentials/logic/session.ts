@@ -1,5 +1,5 @@
 import type { AgentStateRow, CredentialSession } from "../../../api/types";
-import { sessionMachine } from "../../refs/session-machine";
+import { sessionMachineAndHost } from "../../refs/session-machine";
 
 /** A row of either registry read, by the fields a line reads. */
 export type CredentialSessionRow = Pick<
@@ -55,7 +55,7 @@ function resolveLine(
     status:
       agent === undefined
         ? { kind: "not-running" }
-        : { kind: "running", place: { dir: agent.dir, machineId: sessionMachine(agent) } },
+        : { kind: "running", place: { dir: agent.dir, machineId: sessionMachineAndHost(agent) } },
   };
 }
 

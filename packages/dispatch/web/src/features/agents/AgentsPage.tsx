@@ -76,7 +76,7 @@ import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { buildMachinePath } from "../refs/routes";
-import { sessionMachine } from "../refs/session-machine";
+import { sessionMachine, sessionMachineAndHost } from "../refs/session-machine";
 import { Timestamp } from "../refs/Timestamp";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
@@ -616,9 +616,7 @@ function AgentRow({
   // The row's attributes name the session as its `AgentName` does: by its current registry title.
   const label = text.sessionText(agent.session_id, agent.title);
   const machine = sessionMachine(agent);
-  // The link names only the label, so the hover adds the pod a labelled session runs in.
-  const hoverMachine = machine === agent.host ? machine : `${machine} (${agent.host})`;
-  const machineAndDir = `${hoverMachine} · ${agent.dir}`;
+  const machineAndDir = `${sessionMachineAndHost(agent)} · ${agent.dir}`;
   // From `md` the row is one line, so the directory keeps the segment that names the session's
   // work and the whole path is the hover its `title` is. Below `md` it has a line of its own
   // under the name and a phone has no hover to ask that `title` with, so it shows the path

@@ -156,7 +156,9 @@ export function serverKey(server: TmuxServerIdentity): string {
 
 /**
  * The address's `?window=` value for one window: the server it is on and its id together, as
- * `<host>:<socket>:<server pid>:<window id>`.
+ * `<host>:<socket>:<server pid>:<window id>`, each of the server's three parts percent-encoded
+ * (`encodeURIComponent`), so a `:` that a session reports in its host, socket or pid never makes
+ * two servers' values one.
  *
  * tmux numbers windows per server — `@0`, `@1`, … on each — so a person's own server and a
  * Legion daemon's beside it both hold a `@1`, and a bare id in the address would pick a window
@@ -168,12 +170,12 @@ export function serverKey(server: TmuxServerIdentity): string {
  * cap on a machine with many servers.
  *
  * The value is read back by `chosenWindowId`, which tests it against the prefix its own server
- * builds, so a socket path holding `/`, `,` or even `:` is never split wrongly: nothing is
- * split at all. `URLSearchParams` percent-encodes every one of those characters and gives them
- * back as they were, so the value round-trips through the address exactly.
+ * builds, so nothing is split at all. `URLSearchParams` percent-encodes the value once more and
+ * gives it back as it was, so the value round-trips through the address exactly.
  */
 export function windowChoice(server: TmuxServerIdentity, windowId: string): string {
-  return `${server.host}:${server.socket}:${server.serverPid}:${windowId}`;
+  const parts = [server.host, server.socket, server.serverPid].map(encodeURIComponent);
+  return `${parts.join(":")}:${windowId}`;
 }
 
 /** The window `choice` names on this server, or undefined where it names another server's
