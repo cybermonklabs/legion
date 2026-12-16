@@ -821,30 +821,31 @@ record carries that failure under the cause word `provider_error`, with the same
 `detail`.
 
 **OpenAI's `cyber_policy` refusal clears, whatever status it came with.** Oh My Pi gives that
-refusal of the session's content the code `cyber_policy` (a gateway relays it as a 503 or a 400,
-and a request Oh My Pi held after such a refusal carries none). Oh My Pi's router serves the
-session's next run on the next model of its `retry.fallbackChains` that is not cooling, in the same
-session, and pi-legion reads the refusal as a content filter, as it reads every provider's: where
-Oh My Pi left a refusal where it is, pi-legion records it with Oh My Pi
-(`ctx.models.recordFailure`) and makes no switch of its own. Oh My Pi cools every OpenAI route
-for `retry.cyberPolicyCooldownMs` (one hour by default) and sends no request to one while that
-cooldown runs; the first turn after it ends serves on the session's own model again, in the same
-task: the run on the fallback ends before that turn's request, and the session goes on with the
-task in a new run on its own model, with no prompt of the daemon's between. Nothing else ends that
-cooldown: no prompt of the daemon's, no message and no input. pi-legion keeps no cooldown and no
-deadline, and makes no return of its own. The daemon sends the task again on the ladder above, as
-for every error that
-clears, and the re-sent prompt and the `provider-errors` notice name `OpenAI's cyber_policy refusal
+refusal of the session's content the code `cyber_policy` (a gateway relays it as a 503 or a 400).
+Within the refused turn, Oh My Pi sends the refused content to no other OpenAI model and to no chat
+model whose family its catalog cannot tell (a web search engine and an on-device model still
+proceed), and goes on to a model of another family in the session's `retry.fallbackChains` where
+one is left; where none is left, the turn ends refused. Oh My Pi itself cools no route for this
+refusal and keeps nothing of it past that turn (`session/refusal-scope.ts` of the pinned build).
+pi-legion reads the refusal as a content filter, as it reads every provider's: where Oh My Pi left
+the refusal in place, pi-legion records it with Oh My Pi (`ctx.models.recordFailure`), which cools
+that route as any recorded failure does, and makes no switch of its own. So a session whose
+refused turn a model of another family took over serves on its own model again from the next
+turn, while one whose refused turn ended in place waits out the cooldown pi-legion recorded before
+it serves on that model again. pi-legion keeps no deadline, and makes no return of its own. The
+daemon sends the task again on the ladder above, as for every error that clears, and the re-sent
+prompt and the `provider-errors` notice name `OpenAI's cyber_policy refusal
 of this session's content`. The return sends the session's history to OpenAI again, the refused
-content included, so a session OpenAI refuses again falls back again and cools again. The cyber_policy
-ladder that retried the refused request four times inside the turn is removed, with its
-`LEGION_CYBER_POLICY_*` settings.
+content included, so OpenAI may refuse the next turn too, which then falls back the same way. The
+cyber_policy ladder that retried the refused request four times inside the turn is removed, with
+its `LEGION_CYBER_POLICY_*` settings.
 
 **A claim a daemon before this release failed under `cyber_policy` is retried as any claim a
 provider error failed.** One rule holds for every model fallback
 (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98):
 the turn goes on in the same session on the next model of the chain, the model that failed waits
-out a cooldown, and only the end of that cooldown sends the session back to it. That daemon failed
+out a cooldown, and only the end of that cooldown sends the session back to it; OpenAI's
+`cyber_policy` refusal, above, starts none. That daemon failed
 such a claim and held it: it refused every start of its own of the claim, and launched its agent
 again only for a start someone decided, in a new session. This release holds no claim. Store
 migration `20261205174728_release_cyber_policy_holds` clears `claims.held_for`, so each claim that

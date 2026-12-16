@@ -12,18 +12,17 @@ The workflow refuses every other script by name with that row's `needs` text.
 A proof that needs the kernel's own `ptrace` and seccomp user notification, which a Legion issue pod's gVisor kernel lacks, runs here too: `prepush-strace-experiment.sh` and `prepush-strace-control.sh`, each `dispatch_only` and started at the branch with `gh workflow run e2e.yaml --ref <branch> -f script=<name>`.
 `.github/e2e-scripts.json` holds both lists, and a script in neither fails the run.
 
-A person or a role starts a proof two ways, and takes no devbox for either:
+A person or a role starts one proof with a dispatch, and takes no devbox for it:
 
 ```sh
-gh workflow run e2e.yaml -f script=child-adoption   # one proof, with or without the .sh
-gh pr edit <number> --add-label e2e                    # every hosted proof, on that pull request
+gh workflow run e2e.yaml --ref <branch> -f script=child-adoption   # one proof, at that branch's head, with or without the .sh
 ```
 
 To build a live proof's daemon test driver with the Go race detector, dispatch it with `-f race=true`.
-The default is `false`, and label and scheduled runs are unchanged.
+The default is `false`, and scheduled runs are unchanged.
 Scripts that do not use the live driver do not read this option.
 
-A nightly run makes the whole hosted set on `main`:
+A nightly run makes the whole hosted set on `main`, but each `dispatch_only` row:
 GitHub starts a scheduled run from the default branch alone, so it proves main's scripts, never a pull request's.
 
 Read the result, and take the evidence:
