@@ -8,7 +8,7 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { fixture } from "../../web/src/__tests__/pmdoc-fixtures";
 import { witnessCases, witnessControls } from "../witness/cases";
 import { compareControls } from "../witness/compare-controls";
-import { keptRetypeIdFailures } from "../witness/control-ids";
+import { isApiRetypeRow, keptRetypeIdFailures, keptTargetIdFailures } from "../witness/control-ids";
 import { emptyRecord, type WitnessRecord } from "../witness/record";
 import type { StoredState } from "../witness/shadow";
 import { rowLimit, runBounded } from "./bounded-subprocess";
@@ -196,3 +196,44 @@ test(
   },
   rowLimit("short")
 );
+
+test("an API retype row's kept target holds its seed's block ID, item and paragraph", () => {
+  const row = (id: string): WitnessRecord => {
+    const witnessCase = witnessCases.find((candidate) => candidate.id === id);
+    if (witnessCase === undefined) throw new Error(`no case ${id}`);
+    return emptyRecord(witnessCase, witnessCase.orders.twoProcesses[0] ?? "a-first", "", "");
+  };
+  expect(isApiRetypeRow(row("K-markdown-replace"))).toBe(true);
+  expect(isApiRetypeRow(row("K-markdown-markers"))).toBe(true);
+  expect(isApiRetypeRow(row("K-tab"))).toBe(false);
+  expect(isApiRetypeRow(record(true))).toBe(false);
+  const head = row("K-markdown-replace");
+  const seed = structuredClone(fixture("witness-K-bullet").pm_json);
+  // The ordered list the replace leaves, KEPT carried into item 2, every block ID kept.
+  const retyped = (itemId: string, paragraphId: string): DocumentJSON => {
+    const tree = structuredClone(seed);
+    const list = tree.content?.[1];
+    if (list === undefined) throw new Error("the seed holds no list");
+    list.type = "ordered_list";
+    const target = list.content?.[1];
+    const paragraph = target?.content?.[0];
+    if (target === undefined || paragraph === undefined) throw new Error("no item 2");
+    target.attrs = { ...target.attrs, blockId: itemId };
+    paragraph.attrs = { ...paragraph.attrs, blockId: paragraphId };
+    paragraph.content = [{ type: "text", text: "KTARGETKEPT" }];
+    return tree;
+  };
+  const item = seed.content?.[1]?.content?.[1];
+  const itemId = String(item?.attrs?.blockId);
+  const paragraphId = String(item?.content?.[0]?.attrs?.blockId);
+  head.stored = { seed: stored(seed), final: stored(retyped(itemId, paragraphId)) };
+  expect(keptTargetIdFailures(head, "KTARGET")).toEqual([]);
+  head.stored = { seed: stored(seed), final: stored(retyped("fresh-item", paragraphId)) };
+  expect(keptTargetIdFailures(head, "KTARGET")).toEqual([
+    `item KTARGET: kept blockId ${itemId} became fresh-item`,
+  ]);
+  head.stored = { seed: stored(seed), final: stored(retyped(itemId, "fresh-paragraph")) };
+  expect(keptTargetIdFailures(head, "KTARGET")).toEqual([
+    `its paragraph KTARGET: kept blockId ${paragraphId} became fresh-paragraph`,
+  ]);
+});

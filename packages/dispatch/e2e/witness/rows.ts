@@ -8,7 +8,7 @@ import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
 import { type Browser, expect, type TestInfo } from "../test";
 import type { OrderId, WitnessCase } from "./cases";
-import { keptRetypeIdFailures } from "./control-ids";
+import { isApiRetypeRow, keptRetypeIdFailures, keptTargetIdFailures } from "./control-ids";
 import { crossBuildRun, mergeBaseMode, resultFailures, rowExpectation } from "./expectations";
 import { prepareSteps } from "./gestures";
 import type { SurfaceRead } from "./judge";
@@ -162,5 +162,11 @@ export async function witnessRow(
     misplacedOn(surfaces, placement),
     `where ${witnessCase.id} ${order} leaves its text`
   ).toEqual([]);
+  // The item a Markdown retype keeps holds its seed's block ID with the carried word in it.
+  if (!mergeBaseMode && expectation.class === "preserved" && "item" in placement) {
+    if (isApiRetypeRow(record)) {
+      expect(keptTargetIdFailures(record, placement.item)).toEqual([]);
+    }
+  }
   return record;
 }
