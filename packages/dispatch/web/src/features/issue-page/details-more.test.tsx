@@ -54,7 +54,12 @@ import type {
 } from "../../api/types";
 import { abortOnReaderAct } from "../../components/reader-acts";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
-import { answeredWithErrorGuidance, keptForRoleWait, queuedWait } from "../conversation/delivery";
+import {
+  answeredWithErrorGuidance,
+  keptForRoleWait,
+  notYetKnownText,
+  queuedWait,
+} from "../conversation/delivery";
 import { conversationItemId, pinnedItemMarker } from "../issue/pins";
 import {
   DESKTOP_WIDTH,
@@ -2117,6 +2122,100 @@ test("a queued mention kept for a role reads as kept for the role's next session
     expect(stored?.textContent).not.toContain(keptForRoleWait);
   } finally {
     facts.unmount();
+  }
+});
+
+// The session's reply that it cannot tell whether it has the message (`reply_reason`) keeps the
+// attempt's state and Dispatch's own expiry, and outranks both, as on the card: an older plugin's
+// acceptance with no write receipt reads the reply's words, held as the undecided input or not,
+// and so does an attempt Dispatch's expiry failed, never "Delivered", "Not delivered", the
+// expiry's words or Retry. Control: the same attempts without the reply read their state's word.
+test("a message delivery the session cannot tell about reads the reply's words, not Delivered", async () => {
+  const expiry =
+    "Not delivered: the session ended without confirming a transcript write or storing a reply. It may still receive this message if it resumes.";
+  const accepted = {
+    accepted_as: "user_turn",
+    accepted_at: "2026-11-19T11:59:30Z",
+    envelope_id: "envelope-1",
+    session_id: "planner",
+  } as const;
+  const cases: readonly [Partial<MessageDelivery>, string][] = [
+    [{ ...accepted }, DELIVERY_STATE_WORDS.sent],
+    [
+      { ...accepted, held_at: "2026-11-19T11:59:40Z", held_reason: "undecided_input" },
+      DELIVERY_STATE_WORDS.sent,
+    ],
+    [
+      {
+        ...accepted,
+        error: expiry,
+        state: "failed",
+        write_receipt: "unconfirmed",
+        write_receipt_expired_at: "2026-11-19T11:59:50Z",
+      },
+      DELIVERY_STATE_WORDS.failed,
+    ],
+  ];
+  const thread = (delivery: MessageDelivery): MessageRead => ({
+    message: {
+      author: { id: "alice", kind: "user" },
+      body: "Alice's message.",
+      broadcast_id: null,
+      created_at: "2026-11-19T11:59:00Z",
+      deliveries: [delivery],
+      ...messageCorrectionFields(),
+      id: "message-1",
+      in_reply_to: null,
+      issue_key: KEY,
+      reply_block: null,
+      target: "session:planner",
+    },
+    replies: [],
+  });
+  const client = readsHeld();
+  const focused: FocusedNode = {
+    author: { id: "alice", kind: "user" },
+    id: "message-1",
+    item: { id: "message-1", kind: "message" },
+    text: "Alice's message.",
+    type: "message",
+  };
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <FocusedNodeProvider>
+          <Focus node={focused} />
+          <DetailsFocusedNode issue={issue} state={undefined} />
+        </FocusedNodeProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  // The facts' row once it draws `delivery`, read again from the messages the outline holds.
+  const drawn = async (delivery: MessageDelivery, word: string): Promise<HTMLElement> => {
+    act(() => {
+      client.setQueryData(["issue-messages", KEY], [thread(delivery)]);
+    });
+    return waitFor(() => {
+      const row = document.querySelector<HTMLElement>("[data-deliveries] > li");
+      if (row === null) throw new Error("the facts draw no delivery");
+      expect(row.textContent).toContain(word);
+      return row;
+    });
+  };
+  try {
+    for (const [overrides, word] of cases) {
+      const control = await drawn(messageAttempt(overrides), word);
+      expect(control.textContent).not.toContain(notYetKnownText);
+      const coded = await drawn(
+        messageAttempt({ ...overrides, reply_reason: "transcript_unread" }),
+        notYetKnownText
+      );
+      expect(coded.textContent).not.toContain(word);
+      expect(coded.textContent).not.toContain(expiry);
+      expect(within(coded).queryByRole("button", { name: CONTROL_LABELS.retry })).toBeNull();
+    }
+  } finally {
+    view.unmount();
   }
 });
 

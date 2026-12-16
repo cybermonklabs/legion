@@ -401,6 +401,46 @@ for (const end of ["live", "gone"] as const) {
   });
 }
 
+// An older plugin's acceptance carries no write receipt and alone reads "Delivered to". The
+// session's reply that it cannot tell whether it has the message ranks above it, live and once the
+// session is gone, held as the undecided input or not: the card reads the reply's words under the
+// waiting line or the held line, never "Delivered to", "Failed:" or Retry. Control: the same
+// acceptance without the reply reads "Delivered to", or the held line while the hold stands.
+for (const end of ["live", "gone"] as const) {
+  for (const held of [false, true]) {
+    test(`a ${end} session's cannot-tell reply to an older plugin's acceptance${held ? " held as the undecided input" : ""} reads not yet known, never Delivered`, () => {
+      const accepted = row({
+        withdrawn_at: undefined,
+        write_receipt: undefined,
+        ...(held
+          ? { held_at: "2026-10-12T01:00:30Z", held_reason: "undecided_input" as const }
+          : {}),
+      });
+      const listed = end === "live" ? "planner" : "reviewer";
+      const drawn = (attempt: MessageDelivery) =>
+        card(deliveryAttempts([attempt], "planner", "session:planner", [{ session_id: listed }]));
+      const view = render(drawn(accepted));
+      try {
+        if (held) {
+          expect(screen.getByText(UNDECIDED_INPUT)).toBeInTheDocument();
+          expect(screen.queryByText(/Delivered to/)).not.toBeInTheDocument();
+        } else {
+          expect(screen.getByText(/Delivered to/)).toBeInTheDocument();
+        }
+        expect(screen.queryByText(NOT_YET_KNOWN)).not.toBeInTheDocument();
+        view.rerender(drawn({ ...accepted, reply_reason: "transcript_unread" }));
+        expect(screen.getByText(NOT_YET_KNOWN)).toBeInTheDocument();
+        expect(screen.getByText(held ? UNDECIDED_INPUT : WAITING)).toBeInTheDocument();
+        expect(screen.queryByText(/Delivered to/)).not.toBeInTheDocument();
+        expect(screen.queryByText(/^Failed:/)).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+      } finally {
+        view.unmount();
+      }
+    });
+  }
+}
+
 // Dispatch's own gone-deadline expiry fails the attempt and keeps the reply's code and hold; the
 // reply ranks above it. Control: the same expiry with neither the code nor the hold reads the
 // late-resume words.

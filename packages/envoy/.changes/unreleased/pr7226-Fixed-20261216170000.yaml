@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  The session's reply that it cannot tell whether it has a Send (reply_reason transcript_unread)
+  ranks above the attempt's state on the issue page, in the Activity tab and in the Agents page's
+  strip of sent broadcasts, as it does on the card, in the Inbox thread and in the live view, so a
+  Send an older plugin accepted as the person's own turn, with no write receipt, never reads
+  delivered once that reply comes. The issue page's facts of a message show the reply's words in
+  place of the state's word and of Dispatch's own expiry. The Activity tab and the issue history
+  read the attempt's receipt as "could not tell whether a message reached the session". The
+  broadcast strip says that it cannot tell whether the broadcast reached that many agents. A
+  written receipt or a stored reply still outranks the reply.
+time: 2026-12-16T17:00:00Z
+custom:
+  Issue: pr7226

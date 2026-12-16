@@ -92,6 +92,26 @@ test("a receipt-less acceptance survives a listener failure without an envelope"
   expect(attemptOutcome({ ...failed, withdrawnAt })).toBe("withdrawn");
 });
 
+// An older plugin's acceptance carries no write receipt. The session's reply that it cannot tell
+// whether it has the message ranks above that acceptance, live and once the session is gone,
+// held as the undecided input or not, so it never reads delivered. Control: without the reply the
+// acceptance reads accepted, or held while the undecided input's hold stands.
+test("a cannot-tell reply ranks above an older plugin's acceptance", () => {
+  const undecided = { held_at: "2026-10-12T01:00:06Z", held_reason: "undecided_input" } as const;
+  for (const sessionGone of [false, true]) {
+    for (const [held, without] of [
+      [{}, "legacy-accepted"],
+      [undecided, "pending"],
+    ] as const) {
+      const accepted = row(held);
+      expect(accepted.write_receipt).toBeUndefined();
+      expect(attemptOutcome({ ...deliveryOutcome(accepted), sessionGone })).toBe(without);
+      const coded = row({ ...held, reply_reason: "transcript_unread" });
+      expect(attemptOutcome({ ...deliveryOutcome(coded), sessionGone })).toBe("not-yet-known");
+    }
+  }
+});
+
 test("receipt-aware non-expiry failures keep precedence without a legacy error reply", () => {
   for (const write_receipt of ["pending", "unconfirmed"] as const) {
     const failed = deliveryOutcome(
