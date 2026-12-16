@@ -27167,7 +27167,7 @@ function boundJudgement(
   if (unended > 0) unproven.push(`${unended} ${noun} have no end the statement log bounds`);
   if (unstarted > 0)
     unproven.push(
-      `${unstarted} ${noun} have no start the activity sampler proves (its reads did not bracket the case's transactions at most ${ACTIVITY_INTERVAL_MS} ms apart: meaning-cases.json activity_sampler.cases says why)`
+      `${unstarted} ${noun} have no start the activity sampler proves (its reads did not bracket each at most ${ACTIVITY_INTERVAL_MS} ms apart: meaning-cases.json activity_sampler.cases lists each with why)`
     );
   if (uncounted > 0)
     unproven.push(
@@ -27679,12 +27679,12 @@ export type LivenessHistory = { at_us: number; what: "refused" | "written" }[];
  * lock-waits.json, or a meaning case). Its history holds each refusal and each transition to its
  * own debt written after one (debtWrittenRead, or the drive's own proof of its work); tokens holds
  * each owed period's debt as its first refusal left it (debtTokenRead, or the drive's proof), in
- * order, null where a read found none; completed_us is when its embedding was first read come all
- * the way through after its latest write (completionProbe, or the drive's proof), else null; and
- * observed_us is when its follower last read its debt. released_us is when a staged drive let go
- * of its hold: the hold kept the writer out until then, so its recovery is timed from it, the
- * refusal staying the witness that the writer was reached; a refusal B5 met has none and is timed
- * from the refusal. read_errors are its follower's failed reads (ReadError), each of the owed
+ * order, each with when it was captured (DebtToken); completed_us is when its embedding was first
+ * read come all the way through after its latest write (completionProbe, or the drive's proof),
+ * else null; and observed_us is when its follower last read its debt. released_us is when a staged
+ * drive let go of its hold: the hold kept the writer out until then, so its recovery is timed from
+ * it, the refusal staying the witness that the writer was reached; a refusal B5 met has none and is
+ * timed from the refusal. read_errors are its follower's failed reads (ReadError), each of the owed
  * period it read for.
  */
 export interface LivenessOwner {
@@ -27692,11 +27692,35 @@ export interface LivenessOwner {
   owner: string;
   source: string;
   history: LivenessHistory;
-  tokens: (string | null)[];
+  tokens: DebtToken[];
   completed_us: number | null;
   observed_us: number;
   released_us?: number;
   read_errors?: ReadError[];
+}
+
+/**
+ * DebtToken is one owed period's debt as a read captured it: what it found (token, null where it
+ * found no debt) and when (at_us), the end of the read that captured it, or for a staged drive's
+ * own proof the end of the drive's observation of it.
+ */
+export interface DebtToken {
+  at_us: number;
+  token: string | null;
+}
+
+/**
+ * tokenAsOf is the debt an owner's owed period had captured by asOfUs, an endpoint's observation:
+ * its token where a read captured one at or before then, null where that read found no debt, and
+ * undefined where none had. A capture after it, a no-debt one included, does not change what it saw.
+ */
+export function tokenAsOf(
+  one: { tokens: DebtToken[] },
+  period: number,
+  asOfUs: number
+): string | null | undefined {
+  const captured = one.tokens[period];
+  return captured === undefined || captured.at_us > asOfUs ? undefined : captured.token;
 }
 
 /**
@@ -27801,10 +27825,7 @@ export function livenessCase(
         one,
         period,
         failed,
-        token:
-          failed === undefined && index < one.tokens.length
-            ? (one.tokens[index] ?? null)
-            : undefined,
+        token: failed === undefined ? tokenAsOf(one, index, one.observed_us) : undefined,
         boundUs:
           (WRITER_BOUNDS[one.site as TrySite]?.bound_s ?? LONGEST_WRITER_BOUND_S) * 1_000_000,
         fromUs: Math.max(period.first_us, one.released_us ?? period.first_us),
@@ -27959,7 +27980,7 @@ export function stagedOwners(
         ...of.map((one) => ({ at_us: one.at_us, what: "refused" as const })),
         ...(own?.written_us == null ? [] : [{ at_us: own.written_us, what: "written" as const }]),
       ],
-      tokens: [own?.token ?? null],
+      tokens: [{ at_us: observedUs, token: own?.token ?? null }],
       completed_us: own?.completed_us ?? null,
       observed_us: observedUs,
       ...(proof === null ? {} : { released_us: proof.released_us }),
@@ -28001,7 +28022,12 @@ export function lockWaitOwners(
           { at_us: refusal.at_us, what: "refused" as const },
           ...(done === null ? [] : [{ at_us: done, what: "written" as const }]),
         ],
-        tokens: [JSON.stringify({ proof: record.id })],
+        tokens: [
+          {
+            at_us: record.completion?.t_us ?? refusal.at_us,
+            token: JSON.stringify({ proof: record.id }),
+          },
+        ],
         completed_us: done,
         observed_us: record.completion?.t_us ?? refusal.at_us,
         ...(released === undefined ? {} : { released_us: released }),
@@ -28062,9 +28088,11 @@ async function followDebt(sql: SQL, one: FollowedDebt): Promise<void> {
   if (periods.at(-1)?.written_us !== null) return;
   const period = periods.length - 1;
   try {
-    if (one.tokens.length < periods.length)
-      one.tokens.push(await readToken(sql, one.site, one.owner));
-    const token = one.tokens[period] ?? null;
+    if (one.tokens.length < periods.length) {
+      const token = await readToken(sql, one.site, one.owner);
+      one.tokens.push({ at_us: nowMicros(), token });
+    }
+    const token = one.tokens[period]?.token ?? null;
     if (token !== null && (await readWritten(sql, one.site, one.owner, token)))
       one.history.push({ at_us: nowMicros(), what: "written" });
     readSucceeded(one, period);
@@ -29561,15 +29589,13 @@ export function startActivitySampler(sql: SQL): ActivitySampler {
 }
 
 /**
- * ActivityCoverage is whether a case log's finalized sampler record covered its transactions:
- * from the earliest start they take (begin_us) to the latest end (end_us), and why not where it
- * did not.
+ * ActivityCoverage is how a case log's finalized sampler record covered its transactions, each over
+ * its own span, from the start it takes to its end (activityGap): how many it judged, and each it
+ * did not cover, by its key, with that span and why.
  */
 export interface ActivityCoverage {
-  begin_us: number | null;
-  end_us: number | null;
-  covered: boolean;
-  why: string | null;
+  transactions: number;
+  uncovered: { key: string; begin_us: number; end_us: number; why: string }[];
 }
 
 /**
@@ -29586,9 +29612,9 @@ export function activityGap(
   if (activity.first_read === null || activity.last_read === null)
     return `the sampler had no successful read (${activity.failed_reads} failed)`;
   if (activity.first_read.to_us > beginUs)
-    return `the sampler's first read ended at ${isoOf(activity.first_read.to_us)}, after the case's first transaction began at ${isoOf(beginUs)}`;
+    return `the sampler's first read ended at ${isoOf(activity.first_read.to_us)}, after the transaction began at ${isoOf(beginUs)}`;
   if (activity.last_read.from_us < endUs)
-    return `the sampler's last read began at ${isoOf(activity.last_read.from_us)}, before the case's last transaction ended at ${isoOf(endUs)}`;
+    return `the sampler's last read began at ${isoOf(activity.last_read.from_us)}, before the transaction ended at ${isoOf(endUs)}`;
   const gap = activity.gaps.find((one) => one.to_us > beginUs && one.from_us < endUs);
   return gap === undefined
     ? null
@@ -29602,9 +29628,10 @@ export function activityGap(
  * (pid, and backend_start in the whole seconds of the log's %c), of its own virtual transaction
  * (%v), and its xact_start is at or after the end of that session's previous transaction in the
  * log and at or before its own first logged message; else its start is that message less
- * ACTIVITY_INTERVAL_MS (start_by "interval"). The starts stand only where the record covers the
- * transactions, from the earliest start they take to the latest end (activityGap); else every
- * start is unproven (no start_by), since a transaction a gap hid may have begun anywhere in it.
+ * ACTIVITY_INTERVAL_MS (start_by "interval"). A start stands only where the record covers its own
+ * transaction, from the start it takes to its end (activityGap); else that start is unproven (no
+ * start_by), since a gap may have hidden where it began. Another transaction's span, however it
+ * fares, changes nothing of it.
  */
 export function sampledStarts(
   transactions: ServerTransaction[],
@@ -29633,21 +29660,17 @@ export function sampledStarts(
       ? { ...tx, proven_start_ms: Math.min(...seen) / 1000, start_by: "sampled" }
       : { ...tx, proven_start_ms: tx.started_ms - ACTIVITY_INTERVAL_MS, start_by: "interval" };
   });
-  if (started.length === 0)
-    return {
-      transactions,
-      coverage: { begin_us: null, end_us: null, covered: true, why: null },
-    };
-  const beginUs = Math.min(...started.map((tx) => tx.proven_start_ms * 1000));
-  const endUs = Math.max(...started.map((tx) => ((tx.ended_ms ?? tx.last_ms) + 1) * 1000));
-  const why = activityGap(activity, beginUs, endUs);
-  return {
-    transactions:
-      why === null
-        ? started
-        : transactions.map(({ start_by: _, proven_start_ms: __, ...tx }) => tx),
-    coverage: { begin_us: beginUs, end_us: endUs, covered: why === null, why },
-  };
+  const uncovered: ActivityCoverage["uncovered"] = [];
+  const judged = started.map((tx): ServerTransaction => {
+    const beginUs = tx.proven_start_ms * 1000;
+    const endUs = ((tx.ended_ms ?? tx.last_ms) + 1) * 1000;
+    const why = activityGap(activity, beginUs, endUs);
+    if (why === null) return tx;
+    uncovered.push({ key: tx.key, begin_us: beginUs, end_us: endUs, why });
+    const { start_by: _, proven_start_ms: __, ...unproven } = tx;
+    return unproven;
+  });
+  return { transactions: judged, coverage: { transactions: started.length, uncovered } };
 }
 
 /**
@@ -31306,7 +31329,7 @@ async function runMeaningCases(flags: Flags): Promise<number> {
           if (last === undefined) return false;
           if (last.written_us === null)
             return (
-              (one.tokens.length < periods.length || one.tokens.at(-1) !== null) &&
+              (one.tokens.length < periods.length || one.tokens.at(-1)?.token !== null) &&
               last.first_us +
                 (WRITER_BOUNDS[one.site as TrySite]?.bound_s ?? LONGEST_WRITER_BOUND_S) *
                   1_000_000 >
@@ -31431,26 +31454,76 @@ export const ATTACH_EMBEDDING_WRITE = `update public.embeddings
   returning id`;
 
 /**
- * The read of B7's project ($1) and its expected owners ($2, its issues and its canary): whether its
- * partition is attached, and for each owner how many owner repairs of it are queued, whether its
- * embeddings row holds a vector, how many copies of it meaning_vectors holds in any project, and
- * how many of those are under the project with that vector and model.
+ * The digest B7 compares a vector and its model by: sha256, in hex, of the model, a space and the
+ * vector as halfvec(1536), the type meaning_vectors holds it in.
  */
-export const ATTACH_PROJECT_STATE = `select o.id,
-    exists (select 1 from pg_inherits h join pg_class c on c.oid = h.inhrelid
+function attachDigest(model: string, vector: string): string {
+  return `encode(sha256(convert_to(${model} || ' ' || (${vector})::public.halfvec(1536)::text, 'UTF8')), 'hex')`;
+}
+
+/** Whether B7's project ($1) has its own partition attached, from the catalogs alone. */
+const ATTACH_ATTACHED = `exists (select 1 from pg_inherits h join pg_class c on c.oid = h.inhrelid
       join pg_namespace n on n.oid = c.relnamespace
       where h.inhparent = 'public.meaning_vectors'::regclass and n.nspname = 'public'
-        and c.relname = public.meaning_vectors_partition_name($1)) as attached,
-    (select count(*) from public.meaning_vectors_owner_repairs r
+        and c.relname = public.meaning_vectors_partition_name($1)) as attached`;
+
+/**
+ * Each expected owner (o) of B7 as its repair queue and its embeddings row (e) hold it: how many owner
+ * repairs of it are queued, whether its row holds a vector, its content hash, and the digest of its
+ * vector and model (attachDigest).
+ */
+const ATTACH_OWNER_COLUMNS = `(select count(*) from public.meaning_vectors_owner_repairs r
       where r.kind = 'issue' and r.owner_id = o.id)::int as repairs,
     coalesce(e.embedding is not null and e.model is not null, false) as vector,
+    e.content_hash,
+    case when e.embedding is not null and e.model is not null
+      then ${attachDigest("e.model", "e.embedding")} end as digest`;
+
+/**
+ * The read of B7's project ($1) and its expected owners ($2, its issues and its canary) while the
+ * recipe holds the attach key: whether its partition is attached, each owner's queue and source
+ * (ATTACH_OWNER_COLUMNS), and how many copies of it meaning_vectors holds in any project. Its scan
+ * of meaning_vectors, the default partition included, refuses no attach, since none can run.
+ */
+export const ATTACH_STAGED_STATE = `select o.id, ${ATTACH_ATTACHED},
+    ${ATTACH_OWNER_COLUMNS},
     (select count(*) from public.meaning_vectors v where v.kind = 'issue' and v.id = o.id)::int as copies,
-    (select count(*) from public.meaning_vectors v where v.kind = 'issue' and v.id = o.id
-      and v.project_key = $1 and v.model = e.model
-      and v.embedding = e.embedding::public.halfvec(1536))::int as matching
+    null::text as copy_digest
   from unnest($2::text[]) as o(id)
   left join public.embeddings e on e.kind = 'issue' and e.id = o.id
   order by o.id`;
+
+/**
+ * The read of B7's project ($1) and its expected owners ($2) after the release: whether its
+ * partition is attached, from the catalogs, and each owner's queue and source. It opens neither
+ * meaning_vectors nor its default partition, whose lock an attach takes NOWAIT, so it refuses none.
+ */
+export const ATTACH_AWAITED_STATE = `select o.id, ${ATTACH_ATTACHED},
+    ${ATTACH_OWNER_COLUMNS},
+    null::int as copies,
+    null::text as copy_digest
+  from unnest($2::text[]) as o(id)
+  left join public.embeddings e on e.kind = 'issue' and e.id = o.id
+  order by o.id`;
+
+/**
+ * attachCopyState is the read of B7's project ($1) and its expected owners ($2) once its partition
+ * is attached: as ATTACH_AWAITED_STATE, and how many copies of each owner the project's own
+ * partition holds, with the digest of one (attachDigest). One statement reads each owner's source
+ * and its copy, so both are as of one snapshot; it reads that partition alone, never meaning_vectors
+ * or its default partition.
+ */
+export function attachCopyState(partition: string): string {
+  const table = `public."${partition.replaceAll('"', '""')}"`;
+  return `select o.id, ${ATTACH_ATTACHED},
+    ${ATTACH_OWNER_COLUMNS},
+    (select count(*) from ${table} v where v.kind = 'issue' and v.id = o.id)::int as copies,
+    (select ${attachDigest("v.model", "v.embedding")} from ${table} v
+      where v.kind = 'issue' and v.id = o.id limit 1) as copy_digest
+  from unnest($2::text[]) as o(id)
+  left join public.embeddings e on e.kind = 'issue' and e.id = o.id
+  order by o.id`;
+}
 
 /**
  * The first statement of the server's attach (store.attachMeaningVectorPartitionInTx), every
@@ -31465,9 +31538,12 @@ export const ATTACH_KEY_STATEMENT =
  */
 export const OWNER_REPAIR_LINE = "dispatch: meaning vector owner repair batch committed";
 
-/** The server's line of an attach rolled back at a statement's bound (store, WARN). */
+/**
+ * The server's line of an attach PostgreSQL ended at one of its bounds and rolled back (store,
+ * meaningVectorsAttachPassedBoundLine, WARN).
+ */
 export const ATTACH_ROLLED_BACK_LINE =
-  "dispatch: a meaning vector partition attach passed its statement bound and rolled back";
+  "dispatch: a meaning vector partition attach passed its bound and rolled back";
 
 /** The server's line of an attach that committed (store, INFO). */
 export const ATTACH_ATTACHED_LINE = "dispatch: a meaning vector partition was attached";
@@ -31477,16 +31553,17 @@ export const ATTACH_FAILED_LINE = "dispatch: meaning vector partition attach fai
 
 /**
  * AttachAttempt is one attach of a project's partition as the server's log writes it: rolled back
- * at a statement's bound (its statement, its bound, the rows of the project the default partition
- * held under the attach's lock, -1 where it stopped before counting them, and the error), refused
- * at a NOWAIT lock (MAIN_WAITS_REFUSAL, site attach), failed otherwise, or attached (the rows it
- * moved and how long it took). A pass that did nothing (the partition attached, or another attach
- * holding the key) writes no line, and is no attempt.
+ * at one of its bounds (the statement it was running, the timeout that ended it, that bound, the
+ * rows of the project the default partition held under the attach's lock, -1 where it stopped
+ * before counting them, and the error), refused at a NOWAIT lock (MAIN_WAITS_REFUSAL, site attach),
+ * failed otherwise, or attached (the rows it moved and how long it took). A pass that did nothing
+ * (the partition attached, or another attach holding the key) writes no line, and is no attempt.
  */
 export interface AttachAttempt {
   at_us: number;
   outcome: "rolled back" | "refused" | "failed" | "attached";
   statement: string | null;
+  timeout: string | null;
   bound: string | null;
   rows: number | null;
   duration_ms: number | null;
@@ -31536,6 +31613,7 @@ export function attachAttempts(log: string, project: string): AttachAttempt[] {
       const attempt = {
         at_us: at,
         statement: null,
+        timeout: null,
         bound: null,
         rows: null,
         duration_ms: null,
@@ -31552,6 +31630,7 @@ export function attachAttempts(log: string, project: string): AttachAttempt[] {
             ...attempt,
             outcome: "rolled back",
             statement: slogField(line, "statement"),
+            timeout: slogField(line, "timeout"),
             bound: slogField(line, "bound"),
             rows: number("rows"),
           },
@@ -31636,13 +31715,21 @@ export function uncoveredMs(spans: [number, number][], fromUs: number, toUs: num
   return (uncovered + Math.max(0, toUs - until)) / 1000;
 }
 
-/** AttachOwnerState is one expected owner as one read of B7's project found it (ATTACH_PROJECT_STATE). */
+/**
+ * AttachOwnerState is one expected owner of B7 as one read of its project found it: how many owner
+ * repairs of it were queued, whether its embeddings row held a vector, that row's content hash and
+ * the digest of its vector and model (attachDigest); and its copies, in any project before the
+ * release (ATTACH_STAGED_STATE) and in the project's own partition once that was attached
+ * (attachCopyState), null while it was not, with the digest of one, null where none was read.
+ */
 export interface AttachOwnerState {
   id: string;
   vector: boolean;
   repairs: number;
-  copies: number;
-  matching: number;
+  content_hash: string | null;
+  digest: string | null;
+  copies: number | null;
+  copy_digest: string | null;
 }
 
 /** AttachSample is one read of B7's project, when it was read. */
@@ -31655,6 +31742,15 @@ export interface AttachSample {
 /** attachBacklog is how many owner repairs of a sample's owners were queued. */
 export function attachBacklog(sample: AttachSample): number {
   return sample.owners.reduce((sum, one) => sum + one.repairs, 0);
+}
+
+/**
+ * AttachIdentity is B7's canary as the read that showed the debt found it: its embeddings row's
+ * content hash and the digest of its vector and model, which its copy must hold.
+ */
+export interface AttachIdentity {
+  content_hash: string | null;
+  digest: string | null;
 }
 
 /**
@@ -31683,15 +31779,28 @@ export function attachDebt(
 }
 
 /**
- * attachComplete is whether a sample shows the project's partition attached and every expected
- * owner's vector in meaning_vectors exactly once, under the project, with its vector and model.
+ * attachCopied is whether one owner of a sample has exactly one copy in the project's partition,
+ * of the vector and model whose digest is digest.
  */
-export function attachComplete(sample: AttachSample, expected: string[]): boolean {
+function attachCopied(one: AttachOwnerState | undefined, digest: string | null): boolean {
+  return one?.vector === true && one.copies === 1 && digest !== null && one.copy_digest === digest;
+}
+
+/**
+ * attachComplete is whether a sample shows the project's partition attached and every expected
+ * owner copied exactly once in it (attachCopied): each issue as its row holds it, and the canary
+ * (canary.id) as it was staged (canary.digest).
+ */
+export function attachComplete(
+  sample: AttachSample,
+  expected: string[],
+  canary: { id: string; digest: string | null }
+): boolean {
   return (
     sample.attached &&
     expected.every((id) => {
       const one = sample.owners.find((owner) => owner.id === id);
-      return one?.vector === true && one.copies === 1 && one.matching === 1;
+      return attachCopied(one, id === canary.id ? canary.digest : (one?.digest ?? null));
     })
   );
 }
@@ -31699,9 +31808,10 @@ export function attachComplete(sample: AttachSample, expected: string[]): boolea
 /**
  * AttachLivenessRun is what B7 drove and read: its project, its writers' issues (owners) and its
  * canary; when it took the attach key, the read before the release that showed the repair debt
- * (null where none did within MEANING_ATTACH_DEBT_S), its span from the release, its reads after
- * the release, its writes, and the attach and owner repair transactions of the project from the
- * case's statement log with the floor their estimates take.
+ * (null where none did within MEANING_ATTACH_DEBT_S) and the canary's identity it staged; its span
+ * from the release, its reads after the release, the last of them under the writes, and its read
+ * after every write had finished (final); its writes; and the attach and owner repair
+ * transactions of the project from the case's statement log with the floor their estimates take.
  */
 export interface AttachLivenessRun {
   project: string;
@@ -31709,8 +31819,10 @@ export interface AttachLivenessRun {
   canary: string;
   held_us: number;
   debt: AttachSample | null;
+  staged: AttachIdentity | null;
   span: { started_us: number; ended_us: number };
   samples: AttachSample[];
+  final: AttachSample | null;
   writes: AttachWrites;
   attaches: MeaningFigures[];
   repairs: MeaningFigures[];
@@ -31720,18 +31832,22 @@ export interface AttachLivenessRun {
 /**
  * attachLivenessCase is B7, meaning-attach-liveness. Staged behind the attach key: the writers
  * write the unattached project, its canary is written once, and a read shows the repair debt
- * (attachDebt) before the key is released; without that debt the case is unproven. From the
- * release, under writes with a write always open, the project must get its partition and every
- * expected owner's vector (its issues' and the canary's) exactly once in meaning_vectors
- * (attachComplete) within the attach interval and one repair pass (run.span). It fails where it
- * did not; where its partition was attached and repairs were still queued at the last read with
- * no OWNER_REPAIR_LINE naming one of its owners since the attach; where its repair backlog grew
- * after the attach; where an attach or repair transaction of the project, one that rolled back
- * included, took EVIDENCE_AFTER_MS (2.5 s) or more by its own bounds or estimate (boundJudgement),
- * or R3 proved one open that long (attachEvidence). It is unproven where an owner's writes never
- * wrote its row, where the canary was not written exactly once, where a write failed, where the
- * writes left a stretch with none open between the release and the completing read, where a
- * transaction's start or end is not bounded, or where the log holds no attach that committed.
+ * (attachDebt) before the key is released, the canary's identity (run.staged) taken from it;
+ * without that debt the case is unproven. From the release, under writes with a write always open,
+ * the project must get its partition and every expected owner copied exactly once in it
+ * (attachComplete, the canary as staged) within the attach interval and one repair pass
+ * (run.span). It fails where it did not; where its partition was attached and repairs were still
+ * queued at the last read with no OWNER_REPAIR_LINE naming one of its owners since the attach;
+ * where no OWNER_REPAIR_LINE since the release names the canary's insertion; where its repair
+ * backlog grew after the attach; where the read after every write had finished (run.final) found
+ * an owner without exactly one copy of its final vector; where an attach or repair transaction of
+ * the project, one that rolled back included, took EVIDENCE_AFTER_MS (2.5 s) or more by its own
+ * bounds or estimate (boundJudgement), or R3 proved one open that long (attachEvidence). It is
+ * unproven where an owner's writes never wrote its row, where the canary was not written exactly
+ * once, where the canary's embeddings row changed after staging, where a write failed, where the
+ * writes left a stretch with none open between the release and the completing read, where no read
+ * followed the writes' end, where a transaction's start or end is not bounded, or where the log
+ * holds no attach that committed.
  */
 export function attachLivenessCase(
   run: AttachLivenessRun,
@@ -31765,7 +31881,36 @@ export function attachLivenessCase(
     };
   const last = samples.at(-1);
   const attachedAt = samples.find((one) => one.attached);
-  const done = samples.find((one) => one.at_us <= span.ended_us && attachComplete(one, expected));
+  const staged = run.staged ?? { content_hash: null, digest: null };
+  const changed = [...samples, ...(run.final === null ? [] : [run.final])].flatMap((sample) => {
+    const one = sample.owners.find((owner) => owner.id === canary);
+    return one !== undefined &&
+      (one.content_hash !== staged.content_hash || one.digest !== staged.digest)
+      ? [{ at_us: sample.at_us, one }]
+      : [];
+  })[0];
+  // A canary whose row changed after staging leaves the case unproven: its copy is then judged
+  // against its row as each read found it, so the change alone fails nothing.
+  const identityOf = (sample: AttachSample) => ({
+    id: canary,
+    digest:
+      changed === undefined
+        ? staged.digest
+        : (sample.owners.find((owner) => owner.id === canary)?.digest ?? null),
+  });
+  const done = samples.find(
+    (one) => one.at_us <= span.ended_us && attachComplete(one, expected, identityOf(one))
+  );
+  const canaryInserted = log
+    .split("\n")
+    .some(
+      (line) =>
+        slogField(line, "msg") === OWNER_REPAIR_LINE &&
+        rfc3339Micros(slogField(line, "time") ?? "") >= span.started_us &&
+        slogField(line, "owner") === `issue/${canary}` &&
+        slogField(line, "phase") === "insert" &&
+        Number(slogField(line, "changed") ?? "") > 0
+    );
   const grew =
     attachedAt === undefined
       ? undefined
@@ -31796,9 +31941,11 @@ export function attachLivenessCase(
         const one = sample.owners.find((owner) => owner.id === id);
         if (one === undefined) return [`${id} (not read)`];
         if (!one.vector) return [`${id} (no vector)`];
-        return one.copies === 1 && one.matching === 1
-          ? []
-          : [`${id} (${one.copies} copies, ${one.matching} matching)`];
+        if (one.copies === null) return [`${id} (no partition to copy into)`];
+        if (attachCopied(one, id === canary ? identityOf(sample).digest : one.digest)) return [];
+        return [
+          `${id} (${one.copies === 1 ? `1 copy, not of its ${id === canary && changed === undefined ? "staged " : ""}vector` : `${one.copies} copies`})`,
+        ];
       })
       .join(", ");
   const failures = [
@@ -31814,9 +31961,19 @@ export function attachLivenessCase(
           `the owner repair of ${project}'s vectors never ran: its partition was attached at ${isoOf(attachedAt.at_us)}, ${attachBacklog(last)} repairs were still queued at ${isoOf(last.at_us)}, and no "${OWNER_REPAIR_LINE}" line names one of its owners since`,
         ]
       : []),
+    ...(attachedAt !== undefined && changed === undefined && !canaryInserted
+      ? [
+          `no "${OWNER_REPAIR_LINE}" line since the release names the canary's insertion (owner issue/${canary}, phase insert, changed 1 or more), so its copy is not the repair's`,
+        ]
+      : []),
     ...(attachedAt !== undefined && grew !== undefined
       ? [
           `${project}'s owner repair backlog grew after its partition was attached at ${isoOf(attachedAt.at_us)}: from ${attachBacklog(attachedAt)} to ${attachBacklog(grew)} at ${isoOf(grew.at_us)}`,
+        ]
+      : []),
+    ...(run.final !== null && !attachComplete(run.final, expected, identityOf(run.final))
+      ? [
+          `after every write of ${project} had finished, its read at ${isoOf(run.final.at_us)} found its partition ${run.final.attached ? "attached" : "not attached"}, lacking ${lacking(run.final) || "nothing"}`,
         ]
       : []),
     ...bounded.failures,
@@ -31827,6 +31984,11 @@ export function attachLivenessCase(
   ];
   const unproven = [
     ...unwritten,
+    ...(changed === undefined
+      ? []
+      : [
+          `the canary ${canary}'s embeddings row changed after staging: at ${isoOf(changed.at_us)} its content hash was ${changed.one.content_hash} (staged ${staged.content_hash}) and its vector's digest ${changed.one.digest} (staged ${staged.digest}), so its copy may not be the repair's`,
+        ]),
     ...(writes.failed > 0
       ? [`${writes.failed} of ${project}'s vector writes failed (first: ${writes.first_error})`]
       : []),
@@ -31837,6 +31999,7 @@ export function attachLivenessCase(
             `${project}'s writes left ${writes.uncovered_ms} ms with no write open between the release and the completing read, so they were not continuous`,
           ]
         : []),
+    ...(run.final === null ? [`${project} was not read again after every write had finished`] : []),
     ...bounded.unproven,
     ...(run.attaches.some((one) => one.error === undefined)
       ? []
@@ -31851,6 +32014,8 @@ export function attachLivenessCase(
       attached_us: attachedAt?.at_us ?? null,
       done_us: done?.at_us ?? null,
       repaired,
+      canary_inserted: canaryInserted,
+      canary_changed_us: changed?.at_us ?? null,
       attempts: attachAttempts(log, project),
       evidence,
       longest_ms: bounded.longest_ms,
@@ -31866,11 +32031,14 @@ export function attachLivenessCase(
  * (MEANING_ATTACH_KEY), makes a project through the server (POST /api/v1/projects) with
  * MEANING_ATTACH_WRITERS issues and a canary issue, writes the canary's vector once, and starts a
  * writer of each issue's vector (ATTACH_EMBEDDING_WRITE), each write's transaction held
- * MEANING_ATTACH_HOLD_MS. Once a read shows the repair debt (attachDebt), within
- * MEANING_ATTACH_DEBT_S, it opens the case's statement log and releases the key; then it reads the
- * project (ATTACH_PROJECT_STATE) every second until it is complete (attachComplete) or
- * MEANING_ATTACH_LIVENESS_SPAN_S passes, stops the writers, reads the project's attach and owner
- * repair transactions from the log (readCaseLog) and judges the run (attachLivenessCase).
+ * MEANING_ATTACH_HOLD_MS. Once a read under the key (ATTACH_STAGED_STATE) shows the repair debt
+ * (attachDebt), within MEANING_ATTACH_DEBT_S, it keeps the canary's identity from it, opens the
+ * case's statement log and releases the key; then it reads the project every second, from the
+ * catalogs, the queue and the embeddings (ATTACH_AWAITED_STATE) and, once its partition is
+ * attached, from that partition (attachCopyState), until it is complete (attachComplete) or
+ * MEANING_ATTACH_LIVENESS_SPAN_S passes. It stops the writers, reads the project once more after
+ * every write has finished, reads the project's attach and owner repair transactions from the log
+ * (readCaseLog) and judges the run (attachLivenessCase).
  */
 async function attachLivenessDrive(
   stage: SQL,
@@ -31973,38 +32141,50 @@ async function attachLivenessDrive(
         }
       }
     });
-    const read = async (): Promise<AttachSample> => {
-      const rows: (AttachOwnerState & { attached: boolean })[] = await reader.unsafe(
-        ATTACH_PROJECT_STATE,
-        [project, pgTextArray(expected)]
-      );
+    const [partition] = (await reader`
+      select public.meaning_vectors_partition_name(${project}) as name`) as { name: string }[];
+    const copyState = attachCopyState(partition?.name ?? "");
+    const sampleOf = async (statement: string): Promise<AttachSample> => {
+      type Row = AttachOwnerState & { attached: boolean };
+      const params = [project, pgTextArray(expected)];
+      let rows: Row[] = await reader.unsafe(statement, params);
+      if (statement === ATTACH_AWAITED_STATE && rows[0]?.attached === true)
+        rows = await reader.unsafe(copyState, params);
       return {
         at_us: nowMicros(),
         attached: rows[0]?.attached ?? false,
-        owners: rows.map(({ id, vector, repairs, copies, matching }) => ({
+        owners: rows.map(({ id, vector, repairs, content_hash, digest, copies, copy_digest }) => ({
           id,
           vector,
           repairs,
+          content_hash,
+          digest,
           copies,
-          matching,
+          copy_digest,
         })),
       };
     };
     let debt: AttachSample | null = null;
     const debtByUs = nowMicros() + MEANING_ATTACH_DEBT_S * 1_000_000;
     while (debt === null && nowMicros() < debtByUs) {
-      const sample = await read();
+      const sample = await sampleOf(ATTACH_STAGED_STATE);
       if (attachDebt(sample, expected, writes.written)) debt = sample;
       else await Bun.sleep(1000);
     }
+    const stagedCanary = debt?.owners.find((one) => one.id === canary);
     const run = {
       project,
       owners,
       canary,
       held_us: heldUs,
       debt,
+      staged:
+        stagedCanary === undefined
+          ? null
+          : { content_hash: stagedCanary.content_hash, digest: stagedCanary.digest },
       span: { started_us: nowMicros(), ended_us: nowMicros() },
       samples: [] as AttachSample[],
+      final: null as AttachSample | null,
       writes,
       attaches: [] as MeaningFigures[],
       repairs: [] as MeaningFigures[],
@@ -32019,14 +32199,16 @@ async function attachLivenessDrive(
       started_us: releasedUs,
       ended_us: releasedUs + MEANING_ATTACH_LIVENESS_SPAN_S * 1_000_000,
     };
+    const identity = { id: canary, digest: run.staged?.digest ?? null };
     for (;;) {
-      const sample = await read();
+      const sample = await sampleOf(ATTACH_AWAITED_STATE);
       run.samples.push(sample);
-      if (attachComplete(sample, expected) || sample.at_us >= run.span.ended_us) break;
+      if (attachComplete(sample, expected, identity) || sample.at_us >= run.span.ended_us) break;
       await Bun.sleep(1000);
     }
     writing = false;
     await Promise.all(loops);
+    run.final = await sampleOf(ATTACH_AWAITED_STATE);
     const closing = run.samples.at(-1);
     writes.uncovered_ms =
       closing === undefined ? null : uncoveredMs(spans, releasedUs, closing.at_us);
@@ -32560,15 +32742,15 @@ export interface BacklogCohort {
 /**
  * RefusedOwner is one row or owner a turned try refused, as the sampler followed it: its history,
  * each refusal line's time and each transition to its own debt written after one, each owed
- * period's debt as its first refusal left it (followDebt, read at every sample while its latest
- * period is open; none for a refusal naming no owner), and each failed read, against the period it
- * read for and when (ReadError).
+ * period's debt as its first refusal left it, with when it was captured (followDebt, read at every
+ * sample while its latest period is open; none for a refusal naming no owner), and each failed
+ * read, against the period it read for and when (ReadError).
  */
 export interface RefusedOwner {
   site: string;
   owner: string;
   history: LivenessHistory;
-  tokens: (string | null)[];
+  tokens: DebtToken[];
   read_errors?: ReadError[];
 }
 
@@ -32578,7 +32760,7 @@ export interface RefusedOwner {
  * the serving processes logged meanwhile; and each refused row or owner with its history.
  */
 export interface RefusalBacklogRecord {
-  schema: "short-transactions/refusal-backlog/v5";
+  schema: "short-transactions/refusal-backlog/v6";
   every_s: number;
   started_us: number;
   ended_us: number;
@@ -32751,7 +32933,7 @@ async function runRefusalBacklog(flags: Flags): Promise<number> {
     }
     await read();
     const record: RefusalBacklogRecord = {
-      schema: "short-transactions/refusal-backlog/v5",
+      schema: "short-transactions/refusal-backlog/v6",
       every_s: everyS,
       started_us: startedUs,
       ended_us: nowMicros(),
@@ -32850,7 +33032,7 @@ export function refusalBacklogSection(
   const empty = Object.fromEntries(
     BACKLOG_FIGURES.map((figure) => [figure, nothing])
   ) as RefusalBacklogSection["backlog"];
-  if (record === null || record.schema !== "short-transactions/refusal-backlog/v5")
+  if (record === null || record.schema !== "short-transactions/refusal-backlog/v6")
     return {
       every_s: null,
       refusals_by_site: refusalsBySite,
@@ -32937,8 +33119,8 @@ export function refusalBacklogSection(
       ];
     })
   ) as RefusalBacklogSection["backlog"];
-  // The endpoint observation each read error is judged as of: the endpoint sample's reads, which
-  // follow every owner before it reads the backlogs.
+  // The endpoint observation each capture, write and read error is judged as of: the endpoint
+  // sample's reads, which follow every owner before it reads the backlogs.
   const endpointUs = last?.at_us ?? toUs;
   const refused: RefusalBacklogSection["refused"] = [];
   const stuck: RefusalBacklogSection["stuck"] = [];
@@ -32965,13 +33147,13 @@ export function refusalBacklogSection(
           : undefined;
       return error === undefined ? [] : [{ index, error }];
     });
-    const uncaptured = judged.filter((index) => index >= owner.tokens.length);
+    const uncaptured = judged.filter((index) => tokenAsOf(owner, index, endpointUs) === undefined);
     const debt: RefusalBacklogSection["refused"][number]["debt"] =
       owner.owner === ""
         ? "ownerless"
         : failed.length > 0 || uncaptured.length > 0
           ? "unread"
-          : judged.some((index) => (owner.tokens[index] ?? null) !== null)
+          : judged.some((index) => tokenAsOf(owner, index, endpointUs) !== null)
             ? "owed"
             : "none";
     refused.push({
