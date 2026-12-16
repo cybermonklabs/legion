@@ -123,9 +123,7 @@ func (c *Client) startHeldSend(conn *nats.Conn, subscribe func() (*nats.Subscrip
 		}
 		var panicked heldSendPanic
 		if errors.As(err, &panicked) {
-			c.log().Error("envoy nats a held send panicked after its caller stopped waiting",
-				slog.String("panic", fmt.Sprint(panicked.value)),
-				slog.String("stack", string(panicked.stack)))
+			_ = slog.String("panic", fmt.Sprint(panicked.value))
 		}
 	}()
 	return s
