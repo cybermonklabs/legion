@@ -185,6 +185,38 @@ bun_script_test(
     ],
 )
 
+# Job test-arm64: the doc citation check's tests (`bun test scripts/check-doc-citations.test.ts`
+# from the root). Each row runs the check over a git repository of its own.
+bun_test(
+    name = "bun_test_check_doc_citations",
+    srcs = ["check-doc-citations.test.ts"],
+    bun_args = ["scripts/check-doc-citations.test.ts"],
+    data = [
+        "check-doc-citations.ts",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+)
+
+# Job test-arm64: the check "Check every citation of a README section names a section the README
+# holds" (`bun scripts/check-doc-citations.ts` from the root). It reads every file of the tree and
+# asks git which ones the checkout tracks; it imports nothing but node:.
+bun_script_test(
+    name = "check_doc_citations",
+    command = [
+        "bun",
+        "scripts/check-doc-citations.ts",
+    ],
+    data = [
+        "check-doc-citations.ts",
+        "//:tree",
+    ],
+    directory = "",
+    git_index = True,
+    install = False,
+)
+
 # Job test-arm64: "Check the Go daemon's formatting" for scripts/check-comment-citations.go, which
 # `go run` runs alone, outside any module: gofmt -l over the file (.github/scripts/gofmt-check.sh);
 # //:go_work holds go.work's Go version, which is the gofmt's on PATH.
@@ -216,9 +248,10 @@ bun_test(
     script = None,
 )
 
-# Job test-arm64: the typecheck of the guides' layout checker and its tests (`bunx tsc --noEmit -p
-# scripts/tsconfig.guide-layout.json` from the root). Its data are the files that project includes,
-# whose two kubernetes patterns may match none.
+# Job test-arm64: the typecheck of the guides' layout checker, the doc citation check and their
+# tests (`bunx tsc --noEmit -p scripts/tsconfig.guide-layout.json` from the root). Its data are the
+# files that project includes, whose two kubernetes patterns may match none, and the sources of
+# @legion/test-fixtures, which the citation check's tests import.
 bun_script_test(
     name = "typecheck_guide_layout",
     command = [
@@ -229,7 +262,13 @@ bun_script_test(
         "-p",
         "scripts/tsconfig.guide-layout.json",
     ],
-    data = ["tsconfig.guide-layout.json"] + glob(["semantic-line-breaks*.ts"]) + glob(
+    data = [
+        "tsconfig.guide-layout.json",
+        "//packages/test-fixtures:srcs",
+    ] + glob([
+        "check-doc-citations*.ts",
+        "semantic-line-breaks*.ts",
+    ]) + glob(
         [
             "kubernetes-guide-*.ts",
             "kubernetes-rollback-layout*.ts",

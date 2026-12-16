@@ -354,9 +354,9 @@ bun_script_test(
     directory = "",
 )
 
-# The guidance group finds citations in every tracked file; the scripts group reads workflows,
-# guides and both packages. Keep the whole tree and its index, as the native census does, with
-# the install in this test's private copy.
+# The guidance group reads the Playwright configuration; the scripts group reads workflows, guides
+# and both packages. Keep the whole tree and its index, as the native census does, with the install
+# in this test's private copy.
 bun_script_test(
     name = "census_structure",
     bun_args = [
