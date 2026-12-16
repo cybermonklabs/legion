@@ -152,7 +152,9 @@ func envelopePayload(t *testing.T, body map[string]any) map[string]string {
 // event came last: an edit of a pull request merged earlier moves its event_at past a later
 // merge. #6 merges first, #5 after it, and #6 is then edited, so the order by event_at and the
 // order by number both answer #6, and only the time of each merge answers #5. Both writers carry
-// that time: a head GitHub answered, and the envelope the listener makes of a webhook.
+// that time: a head GitHub answered, and a merged envelope, whose row is GitHub's answer to the
+// read of the pull request it asks for (recordMergeRead) and keeps that time through the edit's
+// envelope.
 func TestTheNewestMergeIsTheLastToMergeNotTheLastEdited(t *testing.T) {
 	t.Parallel()
 	first, second, edited := "2026-03-01T10:00:00Z", "2026-03-02T10:00:00Z", "2026-03-03T10:00:00Z"
@@ -196,7 +198,16 @@ func TestTheNewestMergeIsTheLastToMergeNotTheLastEdited(t *testing.T) {
 		t.Parallel()
 		pool, ctx := deliveryTestPool(t)
 		issue := seedHeadIssue(t, ctx, pool, 51)
-		intake := newIntake(tuningFor(t), nil, pool, nil, newFakeGitHub(t).newTestClient(), nil, nil, NewAttributor())
+		mergeOfSixBody := pullRequestWebhook(issue, "closed", 6, headOfSix, "main", mergeOfSix, first, first)
+		mergeOfFiveBody := pullRequestWebhook(issue, "closed", 5, headOfFive, "release", mergeOfFive, second, second)
+		fake := newFakeGitHub(t)
+		// GitHub answers each merged pull request as its merge webhook carries it.
+		for number, merge := range map[int]map[string]any{6: mergeOfSixBody, 5: mergeOfFiveBody} {
+			fake.handle("GET /repos/acme/widgets/pulls/"+strconv.Itoa(number), func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, merge["pull_request"])
+			})
+		}
+		intake := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), nil, nil, NewAttributor())
 		deliver := func(number int, body map[string]any) {
 			t.Helper()
 			payload := envelopePayload(t, body)
@@ -207,8 +218,8 @@ func TestTheNewestMergeIsTheLastToMergeNotTheLastEdited(t *testing.T) {
 				t.Fatalf("record #%d from its envelope: %v", number, err)
 			}
 		}
-		deliver(6, pullRequestWebhook(issue, "closed", 6, headOfSix, "main", mergeOfSix, first, first))
-		deliver(5, pullRequestWebhook(issue, "closed", 5, headOfFive, "release", mergeOfFive, second, second))
+		deliver(6, mergeOfSixBody)
+		deliver(5, mergeOfFiveBody)
 		deliver(6, pullRequestWebhook(issue, "edited", 6, headOfSix, "main", mergeOfSix, first, edited))
 		check(t, ctx, pool, issue)
 	})

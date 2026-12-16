@@ -3,6 +3,7 @@ package delivery
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -59,9 +60,10 @@ func (c *windowTestCI) set(state cistore.State, present bool, err error) {
 }
 
 // serveWindowTestChecks answers GitHub's listing of the check runs of sha as ci holds them: each
-// run with its id, status and conclusion, or 503 where ci holds none or its read fails, as a read
-// of GitHub that fails.
-func serveWindowTestChecks(t *testing.T, w http.ResponseWriter, ci CIRecords, sha string) {
+// run with its id, status and conclusion, under an ETag of the answer's bytes, and 304 to a request
+// whose If-None-Match is that ETag, as GitHub answers an unchanged listing; or 503 where ci holds
+// none or its read fails, as a read of GitHub that fails.
+func serveWindowTestChecks(t *testing.T, w http.ResponseWriter, r *http.Request, ci CIRecords, sha string) {
 	var state cistore.State
 	var present bool
 	var err error
@@ -74,14 +76,26 @@ func serveWindowTestChecks(t *testing.T, w http.ResponseWriter, ci CIRecords, sh
 		return
 	}
 	runs := []any{}
-	for name, check := range state.Checks {
+	for _, name := range slices.Sorted(maps.Keys(state.Checks)) {
+		check := state.Checks[name]
 		run := map[string]any{"id": uint64(check.CheckRunID), "name": cmp.Or(check.Name, name), "head_sha": sha, "status": check.Status, "html_url": check.URL}
 		if check.Conclusion != "" {
 			run["conclusion"] = check.Conclusion
 		}
 		runs = append(runs, run)
 	}
-	mustEncode(t, w, map[string]any{"total_count": len(runs), "check_runs": runs})
+	body, err := json.Marshal(map[string]any{"total_count": len(runs), "check_runs": runs})
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	etag := fmt.Sprintf(`"%x"`, sha256.Sum256(body))
+	w.Header().Set("ETag", etag)
+	if r.Header.Get("If-None-Match") == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	_, _ = w.Write(body)
 }
 
 // windowGreenRecord is a CI record in which each check the window's repository requires passed:
@@ -96,7 +110,7 @@ var windowGreenRecord = cistore.State{Generation: 1, Checks: map[string]cistore.
 // answers windowGreenRecord's runs agrees with it.
 func recordGreenChecks(t *testing.T, ctx context.Context, pool *store.Pool, number int, head string) {
 	t.Helper()
-	if _, err := recordWindowObservation(ctx, pool, "acme/widgets", number, head, cistore.SummaryOf(windowGreenRecord), windowChecksRead{}, nil); err != nil {
+	if _, err := recordWindowRead(ctx, pool, "acme/widgets", number, head, cistore.SummaryOf(windowGreenRecord), time.Time{}, nil); err != nil {
 		t.Fatalf("record the green checks of #%d at %s: %v", number, head, err)
 	}
 }
@@ -423,7 +437,7 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 		Record: func(*http.Request) { state.requests.Add(1) },
 	}, githubapp.WithLimits(ratelimit.New(pool)), githubapp.WithRequestDeadline(githubapptest.RequestDeadlineAtTheGiveUp(t)))
 	fake.handle("GET /repos/{owner}/{repo}/commits/{sha}/check-runs", func(w http.ResponseWriter, req *http.Request) {
-		serveWindowTestChecks(t, w, ci, req.PathValue("sha"))
+		serveWindowTestChecks(t, w, req, ci, req.PathValue("sha"))
 	})
 	r := NewWindowReconcile(pool, client, repos, nil)
 	r.clock = clocktest.New(windowTestStart)
@@ -528,12 +542,12 @@ func TestWindowReconcileRecordsALostApproval(t *testing.T) {
 	}
 }
 
-// A head's failed checks come from the listener's CI record, never from GitHub: a record of 150
-// runs whose ci-ok failed writes ci-ok at the head, and Ready finds #7 not ready with nothing
-// unread. A failed read, an absent record and a record that expired after an earlier pass each
-// write no checks fact, keep the fields as they were and mark checks unread, so Ready has
-// something unread to name. A later record clears the entry and gives the real list.
-func TestWindowReconcileReadsFailedChecksFromTheCIRecord(t *testing.T) {
+// A head's failed checks come from GitHub's listing of its check runs: a listing of 150 runs whose
+// ci-ok failed writes ci-ok at the head, and Ready finds #7 not ready with nothing
+// unread. A listing GitHub fails to answer, in each mode below, writes no checks fact, keeps the
+// fields as they were and marks checks unread, so Ready has something unread to name. A later
+// answer clears the entry and gives the real list.
+func TestWindowReconcileReadsFailedChecksFromGitHub(t *testing.T) {
 	t.Parallel()
 	failing := cistore.State{Generation: 1, Checks: map[string]cistore.Check{"ci-ok": {CheckRunID: 1, Status: "completed", Conclusion: "failure"}}}
 	for i := range 149 {
@@ -1012,8 +1026,12 @@ func TestWindowPassCountsEachAnswer(t *testing.T) {
 	const message = "dispatch: merge window reconcile pass"
 	const rules = "GET /repos/{owner}/{repo}/rules/branches/{branch}"
 	const pull = "GET /repos/{owner}/{repo}/pulls/{number}"
+	const checks = "GET /repos/{owner}/{repo}/commits/{ref}/check-runs"
+	// Each pass reads the checks of #7's and #11's heads, both approved. The second pass's reads
+	// revalidate the first's answers, which GitHub answers 304 (serveWindowTestChecks).
 	want := [][]githubapp.RequestCount{
 		{
+			{Endpoint: checks, Repository: repo, Installation: "1", Answer: 200, Count: 2},
 			{Endpoint: "GET /repos/{owner}/{repo}/installation", Repository: repo, Answer: 200, Count: 2},
 			{Endpoint: pull, Repository: repo, Installation: "1", Answer: 200, Count: 1},
 			{Endpoint: pull, Repository: repo, Installation: "1", Answer: 502, Count: 1},
@@ -1023,6 +1041,7 @@ func TestWindowPassCountsEachAnswer(t *testing.T) {
 			{Endpoint: "POST /graphql", Repository: repo, Installation: "1", Answer: 200, Count: 2},
 		},
 		{
+			{Endpoint: checks, Repository: repo, Installation: "1", Answer: 304, Count: 2},
 			{Endpoint: rules, Repository: repo, Installation: "1", Answer: 304, Count: 1},
 			{Endpoint: "POST /graphql", Repository: repo, Installation: "1", Answer: 200, Count: 2},
 		},
@@ -1091,11 +1110,10 @@ func TestAReconcileDoesNotMoveTheBaseBackOverAPush(t *testing.T) {
 }
 
 // The reconcile reads a head's checks from GitHub, and GitHub's answer to a read that began after
-// the head's stored view was written replaces that view (windowChecksRead.over): the stored view
-// may hold an observation no read of GitHub made, and GitHub lists every run of the head
-// (filter=all), so nothing the answer leaves out stays. The control is a reduction that orders
-// GitHub's answer by the stored generations alone: the stored failure of ci-ok then outlives an
-// answer that leaves it out, and a stored completed run outlives GitHub's answer that it runs.
+// the read whose answer the row holds replaces that answer (recordWindowRead): GitHub lists every
+// run of the head (filter=all), so nothing the answer leaves out stays. The control is a write that
+// merges the answer into the stored view: the stored failure of ci-ok then outlives an answer that
+// leaves it out, and a stored completed run outlives GitHub's answer that it runs.
 func TestWindowReconcileStoresGitHubsChecks(t *testing.T) {
 	t.Parallel()
 	red := windowSettlement("head-7", 3, []windowSettledRun{{"ci-ok", 900, "failure"}})

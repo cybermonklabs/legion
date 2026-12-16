@@ -479,6 +479,16 @@ func (c *CIRecords) Failed(head string, names ...string) {
 	c.states[head], c.absent[head], c.refused[head] = state, false, false
 }
 
+// Set makes state head's record, present again: the check runs and commit statuses the harness's
+// GitHub answers for head.
+func (c *CIRecords) Set(head string, state cistore.State) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	state.Checks = maps.Clone(state.Checks)
+	state.Statuses = maps.Clone(state.Statuses)
+	c.states[head], c.absent[head], c.refused[head] = state, false, false
+}
+
 // Absent makes head's record absent, as before the CI cycle reached it or after it expired.
 func (c *CIRecords) Absent(head string) {
 	c.mu.Lock()
@@ -600,7 +610,8 @@ func (h *Harness) Issue(key, project string, priority int, rank string) {
 // Deliver records one envelope payload of Repo as the intake does: a pr payload first writes the
 // pull request's head row (UpsertPullRequestHead), linked to the issue its harness-only field
 // issue_key names, a read that found none where that is ""; then the payload goes through
-// delivery.RecordWindowEnvelope.
+// delivery.RecordWindowEnvelopeWith with the harness's client, so a checks settlement reads its
+// head's checks from the fake GitHub.
 func (h *Harness) Deliver(payload map[string]any) {
 	h.t.Helper()
 	ctx := h.t.Context()
@@ -624,7 +635,7 @@ func (h *Harness) Deliver(payload map[string]any) {
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	if _, err := delivery.RecordWindowEnvelope(ctx, h.Store.Pool, []string{Repo}, string(encoded)); err != nil {
+	if _, err := delivery.RecordWindowEnvelopeWith(ctx, h.Store.Pool, h.client, []string{Repo}, string(encoded)); err != nil {
 		h.t.Fatalf("record %s: %v", encoded, err)
 	}
 }
@@ -974,6 +985,19 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		g.encode(w, http.StatusOK, map[string]any{"id": 1, "slug": "merge-window-test"})
+	case r.Method == http.MethodGet && strings.HasSuffix(path, "/status") && strings.Contains(path, "/commits/"):
+		_, suffix, _ := strings.Cut(path, "/commits/")
+		head, _, _ := strings.Cut(suffix, "/")
+		state, present, err := g.ci.Head(r.Context(), "", "", "", head)
+		if err != nil || !present {
+			g.encode(w, http.StatusServiceUnavailable, map[string]any{"message": "the head's statuses are not read"})
+			return
+		}
+		statuses := []any{}
+		for _, status := range state.Statuses {
+			statuses = append(statuses, map[string]any{"context": status.Context, "state": status.State, "created_at": status.CreatedAt})
+		}
+		g.encode(w, http.StatusOK, map[string]any{"statuses": statuses})
 	case r.Method == http.MethodGet && strings.HasSuffix(path, "/check-runs") && strings.Contains(path, "/commits/") && r.URL.Query().Get("check_name") == "":
 		_, suffix, _ := strings.Cut(path, "/commits/")
 		head, _, _ := strings.Cut(suffix, "/")
@@ -1073,7 +1097,7 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		if id == 0 {
 			id = 1
 		}
-		g.encode(w, http.StatusOK, map[string]any{"id": id, "app_slug": "merge-window-test", "permissions": map[string]string{"contents": "read", "metadata": "read", "pull_requests": "read", "checks": g.checks}})
+		g.encode(w, http.StatusOK, map[string]any{"id": id, "app_slug": "merge-window-test", "permissions": map[string]string{"contents": "read", "metadata": "read", "pull_requests": "read", "checks": g.checks, "statuses": "read"}})
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/repos/") && strings.Count(path, "/") == 3:
 		repo := strings.TrimPrefix(path, "/repos/")
 		index := slices.Index(g.scopedRepos, repo)
@@ -1092,7 +1116,7 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 			g.encode(w, http.StatusUnprocessableEntity, map[string]any{"message": "permissions required"})
 			return
 		}
-		allowed := map[string]string{"contents": "read", "metadata": "read", "pull_requests": "read", "checks": g.checks}
+		allowed := map[string]string{"contents": "read", "metadata": "read", "pull_requests": "read", "checks": g.checks, "statuses": "read"}
 		for name, access := range grant.Permissions {
 			if maximum := allowed[name]; maximum != access && !(maximum == "write" && access == "read") {
 				g.encode(w, http.StatusUnprocessableEntity, map[string]any{"message": "permission is not granted to this installation"})

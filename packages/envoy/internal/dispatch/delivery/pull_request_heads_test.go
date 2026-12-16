@@ -1107,19 +1107,21 @@ func TestAnUnreadableRepositoryStampsThePullRequestHead(t *testing.T) {
 	}
 }
 
-// A merge reported by a `pull_request` envelope that names no head repository is attributed by
-// the next reconcile pass, and by that pass alone. The envelope attributes nobody, since a head
-// it cannot show to be this repository's is a fork's as far as Dispatch knows, and nothing but
-// the reconcile ever looks at a merged row again: without the merged arm of
-// ListStalePullRequestHeads the issue's results at its own merged head would stand at no
-// basis for good. HeadAttributedTo is the read api/results.go's comparisonReader makes of
-// this package, so the test asserts through it rather than standing an API up.
+// A merge reported by a `pull_request` envelope that names no head repository, whose read of
+// GitHub fails, is merged and attributed by the next reconcile pass, and by that pass alone. An
+// envelope stores no merge: the failed read leaves the row open and unread, its merge owed to the
+// reconcile's read (recordMergeRead, oweMergeRead). The envelope attributes nobody, since a head
+// it cannot show to be this repository's is a fork's as far as Dispatch knows, and nothing but the
+// reconcile looks at the row again: without that pass the issue's results at its own merged head
+// would stand at no basis for good. HeadAttributedTo is the read api/results.go's
+// comparisonReader makes of this package, so the test asserts through it rather than standing an
+// API up.
 //
-// The rows beside it are the arm's bound: a merged row that carries an issue, one this rule has
-// judged already, a fork's head the read credits to nobody, and a row whose pull request GitHub
-// no longer has, which the pass cannot read at all and stamps instead
-// (MarkPullRequestHeadChecked) — rule and time together, since the rule is what ends the offer
-// of a row whose checked_at an older rule already set.
+// The rows beside it are the bound of the merged arm of ListStalePullRequestHeads: a merged row
+// that carries an issue, one this rule has judged already, a fork's head the read credits to
+// nobody, and a row whose pull request GitHub no longer has, which the pass cannot read at all and
+// stamps instead (MarkPullRequestHeadChecked) — rule and time together, since the rule is what
+// ends the offer of a row whose checked_at an older rule already set.
 func TestReconcileAttributesAMergedHeadTheEnvelopeLeftUnattributed(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -1128,9 +1130,17 @@ func TestReconcileAttributesAMergedHeadTheEnvelopeLeftUnattributed(t *testing.T)
 
 	const mergedHead = "cccccccccccccccccccccccccccccccccccccccc"
 	var pullReads atomic.Int32
+	// answering is whether GitHub answers #61 yet: it fails the read the merged envelope asks for,
+	// as an outage does, and answers the reconcile's pass.
+	var answering atomic.Bool
 	fake := newFakeGitHub(t)
 	// GitHub's own answer always names head.repo, which is what attributes the row.
 	fake.handle("GET /repos/acme/widgets/pulls/61", func(w http.ResponseWriter, _ *http.Request) {
+		if !answering.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			fmt.Fprint(w, `{"message":"Service Unavailable"}`)
+			return
+		}
 		pullReads.Add(1)
 		mustEncode(t, w, map[string]any{
 			"number": 61, "title": "HEAD-7 the work", "body": "",
@@ -1178,8 +1188,9 @@ func TestReconcileAttributesAMergedHeadTheEnvelopeLeftUnattributed(t *testing.T)
 	})
 	client := fake.newTestClient()
 
-	// The merge, as an envelope a publisher older than head_repo made. Its author is outside the
-	// delivery population, so the envelope writes the head row and nothing else.
+	// The merge, as an envelope a publisher older than head_repo made, whose read of GitHub fails.
+	// Its author is outside the delivery population, so the envelope writes the head row and
+	// nothing else.
 	intake := newIntake(tuningFor(t), nil, pool, nil, client, nil, nil, NewAttributor())
 	wrote, err := intake.handlePullRequestEnvelope(ctx, &settings, map[string]string{
 		"kind": "pr", "action": "closed", "merged": "true", "repo": "acme/widgets", "number": "61",
@@ -1191,8 +1202,8 @@ func TestReconcileAttributesAMergedHeadTheEnvelopeLeftUnattributed(t *testing.T)
 		t.Fatalf("handle the merge envelope = %v, %v; want it to write the head row alone", wrote, err)
 	}
 	stored := readHead(t, ctx, pool, "acme/widgets", 61)
-	if stored.State != "merged" || stored.HeadSHA != mergedHead {
-		t.Fatalf("#61 = %+v, want the merged head the envelope reported", stored)
+	if stored.State != "open" || stored.HeadSHA != mergedHead {
+		t.Fatalf("#61 = %+v, want open at the head the envelope reported: an envelope stores no merge, and the failed read owes it to the reconcile", stored)
 	}
 	if stored.IssueKey != nil || stored.AttributionSource != "none" {
 		t.Fatalf("#61 = %+v, want it attributed to nobody: the envelope names no head repository", stored)
@@ -1255,6 +1266,7 @@ func TestReconcileAttributesAMergedHeadTheEnvelopeLeftUnattributed(t *testing.T)
 		t.Errorf("the batch = %+v, want #61, #64 and #65: an attributed merged row and one this rule has judged are not taken", batch)
 	}
 
+	answering.Store(true)
 	reconcile := NewReconcile(pool, client, nil, NewAttributor())
 	if err := reconcile.reconcilePullRequestHeads(ctx, now); err != nil {
 		t.Fatalf("reconcile the pull request heads: %v", err)
@@ -1264,7 +1276,7 @@ func TestReconcileAttributesAMergedHeadTheEnvelopeLeftUnattributed(t *testing.T)
 		t.Fatalf("#61 after the pass = %+v, want %s from its head branch", settled, issue)
 	}
 	if settled.State != "merged" || settled.HeadSHA != mergedHead {
-		t.Fatalf("#61 after the pass = %+v, want the merged head unchanged", settled)
+		t.Fatalf("#61 after the pass = %+v, want merged at the head the envelope reported, as GitHub answers it", settled)
 	}
 	if settled.CheckedAt == nil {
 		t.Fatalf("#61 after the pass = %+v, want it stamped read", settled)
@@ -1325,11 +1337,14 @@ func TestReconcileAttributesAMergedHeadTheEnvelopeLeftUnattributed(t *testing.T)
 // The other side of that merged arm: an envelope naming no head repository is an incomplete
 // read, so it attributes nobody but writes over nobody's issue either. The listener ships from
 // its own release workflow, so until it is redeployed every envelope it publishes is such a
-// one — and the merge of a pull request an earlier `opened` envelope attributed and stamped
-// would otherwise land as "attributed to nobody, read already": out of the merged arm, and no
-// basis for good at the issue's own merged head. Nor is the write a read: it leaves the row
-// unread, so the merged arm takes it once, whatever its issue, and the reconcile's read of GitHub
-// decides, since the pull request may have been edited to name another issue before it merged.
+// one. The merge itself is no such write: the merged envelope has the row written from GitHub's
+// answer to one read of the pull request (recordMergeRead), which names the head repository and
+// stamps the row. What such an envelope still writes on the merged row is each later event of the
+// pull request, a label or an edit, which says merged too — and a label of a pull request a read
+// attributed and stamped would otherwise land as "attributed to nobody, read already": out of the
+// merged arm, and no basis for good at the issue's own merged head. Nor is the write a read: it
+// leaves the row unread, so the merged arm takes it once, whatever its issue, and the reconcile's
+// read of GitHub decides, since the pull request may have been edited to name another issue.
 func TestAMergeEnvelopeNamingNoHeadRepositoryKeepsTheStoredAttribution(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -1341,6 +1356,17 @@ func TestAMergeEnvelopeNamingNoHeadRepositoryKeepsTheStoredAttribution(t *testin
 	fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("#%s's commit messages were paged; its head branch attributes it, and an envelope naming no head repository attributes nobody whatever they say", r.PathValue("number"))
 		mustEncode(t, w, []any{})
+	})
+	// GitHub's answer for #71, merged, as it stands at answeredAt: at the merge, then at the label.
+	var answeredAt atomic.Value
+	answeredAt.Store("2026-02-08T00:00:00Z")
+	fake.handle("GET /repos/acme/widgets/pulls/71", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, map[string]any{
+			"number": 71, "title": "HEAD-8 the work", "body": "", "html_url": "https://github.com/acme/widgets/pull/71",
+			"state": "closed", "merged": true, "merged_at": "2026-02-08T00:00:00Z", "updated_at": answeredAt.Load(),
+			"head": map[string]any{"ref": "legion/HEAD-8", "sha": mergedHead, "repo": map[string]any{"full_name": "acme/widgets"}},
+			"base": map[string]any{"ref": "main"},
+		})
 	})
 	intake := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), nil, nil, NewAttributor())
 	envelope := func(action, merged, headSHA, updatedAt string, fields map[string]string) map[string]string {
@@ -1369,17 +1395,30 @@ func TestAMergeEnvelopeNamingNoHeadRepositoryKeepsTheStoredAttribution(t *testin
 		t.Fatalf("#71's checked_at = %v, want it stamped: the envelope was a complete read", opened.CheckedAt)
 	}
 
-	// The merge, from the same listener before its redeploy: no head_repo, so an incomplete read.
+	// The merge, from the same listener before its redeploy: no head_repo. The row is GitHub's
+	// answer to the read the envelope asks for, which names the head repository, attributes the row
+	// from its branch and stamps it.
 	if _, err := intake.recordPullRequestHead(ctx, envelope("closed", "true", mergedHead,
 		"2026-02-08T00:00:00Z", nil), 71); err != nil {
 		t.Fatalf("record the merged head of an envelope naming no head repository: %v", err)
 	}
+	mergedRow := readHead(t, ctx, pool, "acme/widgets", 71)
+	if mergedRow.State != "merged" || mergedRow.HeadSHA != mergedHead || mergedRow.IssueKey == nil || *mergedRow.IssueKey != issue || mergedRow.CheckedAt == nil {
+		t.Fatalf("#71 after the merge = %+v, want merged at %s and %s from GitHub's answer, stamped read", mergedRow, mergedHead, issue)
+	}
+
+	// A label after the merge, from the same listener: no head_repo, so an incomplete read.
+	const labeledAt = "2026-02-08T00:05:00Z"
+	answeredAt.Store(labeledAt)
+	if _, err := intake.recordPullRequestHead(ctx, envelope("labeled", "true", mergedHead, labeledAt, nil), 71); err != nil {
+		t.Fatalf("record the label of an envelope naming no head repository: %v", err)
+	}
 	settled := readHead(t, ctx, pool, "acme/widgets", 71)
 	if settled.State != "merged" || settled.HeadSHA != mergedHead {
-		t.Fatalf("#71 after the merge = %+v, want the merged head the envelope reported", settled)
+		t.Fatalf("#71 after the label = %+v, want the merged head kept", settled)
 	}
 	if settled.IssueKey == nil || *settled.IssueKey != issue || settled.AttributionSource != "branch" {
-		t.Fatalf("#71 after the merge = %+v, want %s still: an incomplete write deletes no attribution", settled, issue)
+		t.Fatalf("#71 after the label = %+v, want %s still: an incomplete write deletes no attribution", settled, issue)
 	}
 	attributed, err := NewAttributor().HeadAttributedTo(ctx, pool, issue, mergedHead)
 	if err != nil || !attributed {
@@ -1388,7 +1427,7 @@ func TestAMergeEnvelopeNamingNoHeadRepositoryKeepsTheStoredAttribution(t *testin
 	}
 
 	if settled.CheckedAt != nil {
-		t.Fatalf("#71's checked_at after the merge = %v, want none: the envelope was no complete read", settled.CheckedAt)
+		t.Fatalf("#71's checked_at after the label = %v, want none: the envelope was no complete read", settled.CheckedAt)
 	}
 
 	// So the reconcile's merged arm takes the row once, and its read of GitHub decides.
@@ -1397,16 +1436,8 @@ func TestAMergeEnvelopeNamingNoHeadRepositoryKeepsTheStoredAttribution(t *testin
 		t.Fatalf("list the stale heads: %v", err)
 	}
 	if len(batch) != 1 || batch[0].Number != 71 {
-		t.Fatalf("the stale batch = %+v, want #71: the merge left it unread, whatever its issue", batch)
+		t.Fatalf("the stale batch = %+v, want #71: the label left it unread, whatever its issue", batch)
 	}
-	fake.handle("GET /repos/acme/widgets/pulls/71", func(w http.ResponseWriter, _ *http.Request) {
-		mustEncode(t, w, map[string]any{
-			"number": 71, "title": "HEAD-8 the work", "body": "", "html_url": "https://github.com/acme/widgets/pull/71",
-			"state": "closed", "merged": true, "merged_at": "2026-02-08T00:00:00Z", "updated_at": "2026-02-08T00:00:00Z",
-			"head": map[string]any{"ref": "legion/HEAD-8", "sha": mergedHead, "repo": map[string]any{"full_name": "acme/widgets"}},
-			"base": map[string]any{"ref": "main"},
-		})
-	})
 	if err := NewReconcile(pool, fake.newTestClient(), nil, NewAttributor()).reconcilePullRequestHeads(ctx, time.Now()); err != nil {
 		t.Fatalf("reconcile the pull request heads: %v", err)
 	}
@@ -2253,9 +2284,9 @@ func TestAMergeWhoseBranchSeedCannotBeWrittenStoresNoHead(t *testing.T) {
 //
 // Driven as the hand-back's own test drives it: branch_commits is away, so the transaction
 // that writes a merge's head row and its branch seed together rolls back at every delivery and
-// no attempt can ever store the row. The cap is shrunk to two deliveries, since what is
-// measured here is that there is a cap at all and not the number it is shipped at
-// (headWriteMaxDeliveries).
+// no attempt can ever store the row. The merge is GitHub's answer to the read each delivery asks
+// for (recordMergeRead). The cap is shrunk to two deliveries, since what is measured here is that
+// there is a cap at all and not the number it is shipped at (headWriteMaxDeliveries).
 //
 // The measure is the consumer's delivery count, read once the envelope is acknowledged: nothing
 // outstanding and the ack floor at the envelope's sequence. An acknowledged message is delivered no
@@ -2276,8 +2307,13 @@ func TestAnEnvelopeWhoseHeadRowNeverStoresIsAcknowledgedAtTheCap(t *testing.T) {
 	ackWaitPastTheRun(t)
 
 	natsClient := intakeTestClient(t)
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/pulls/9102", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, mergeIntoIntegration(9102, "3333333333333333333333333333333333333333", "stranger/widgets", "a-branch",
+			"4444444444444444444444444444444444444444"))
+	})
 	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool),
-		newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+		fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
 	awaitBoundDurable(t, natsClient)
 	before := deliveryConsumerInfo(t, natsClient).Delivered.Consumer
 

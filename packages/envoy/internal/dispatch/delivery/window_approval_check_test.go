@@ -582,8 +582,12 @@ func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 		}
 		requireApprovalCheck(t, "after the read of run 801", r, 8, passed8, ready8)
 
-		// Another App's run 805 of the check's name settles at head-8, and the read it asks answers it.
+		// Another App's run 805 of the check's name settles at head-8, and the read it asks answers
+		// it. GitHub lists run 805 for the head from then on, to the reconcile's reads too.
 		before := directReadsOf(fake)
+		settled := maps.Clone(windowGreenRecord.Checks)
+		settled[check.Name] = cistore.Check{Name: check.Name, CheckRunID: 805, Status: "completed", Conclusion: "success"}
+		fake.ci.(*windowTestCI).set(cistore.State{Generation: 2, Checks: settled}, true, nil)
 		recordApprovalSettlement(t, ctx, r.pool, 8, "head-8", 805, "success")
 		if err := r.Refresh(ctx); err != nil {
 			t.Fatalf("the refresh after run 805's settlement: %v", err)
@@ -593,8 +597,8 @@ func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 		}
 		requireApprovalCheck(t, "after the read of run 805", r, 8, passed8, ready8)
 
-		// The trusted App changes run 801 to failure. The CI record keeps run 805 for the name, so
-		// no settlement names the change.
+		// The trusted App changes run 801 to failure. GitHub's listing keeps run 805 as the name's
+		// newest run, so no settlement names the change.
 		fake.mu.Lock()
 		fake.direct[8] = only("failure")
 		fake.mu.Unlock()

@@ -186,7 +186,7 @@ func TestASettlementOfAPullRequestsChecksMarksItsIssue(t *testing.T) {
 }
 
 // windowCheckRows is how many rows of the merge window's checks repo's pull request number holds
-// at head (pull_request_window_checks, recordWindowObservation).
+// at head (pull_request_window_checks, recordWindowRead).
 func windowCheckRows(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int, head string) int {
 	t.Helper()
 	var rows int

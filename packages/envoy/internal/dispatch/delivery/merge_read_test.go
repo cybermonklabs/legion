@@ -230,3 +230,38 @@ func TestAMergedEnvelopeOfAMergedRowReadsNothing(t *testing.T) {
 		t.Fatalf("GitHub was asked for #84 %d times, want once: the second envelope found the merge stored", got)
 	}
 }
+
+// A failed merge read owes the read whatever the row held: a row stored closed and read, by an
+// event later than the merged envelope, which the event write leaves as it is (headLaidRules), is
+// left open and unread too, so the reconcile's next batch reads it (ListStalePullRequestHeads),
+// which lists no closed row. The control is a failed read that relies on the event write alone:
+// the row stays closed and read, and no pass reads its merge.
+func TestAFailedMergeReadOwesTheReadOfAClosedRow(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const head = "8585858585858585858585858585858585858585"
+	later, read := time.Date(2026, 3, 5, 1, 0, 0, 0, time.UTC), time.Now()
+	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{Repo: "acme/widgets", Number: 85, HeadSHA: head, HeadRef: "a-branch",
+		BaseRef: "main", State: "closed", AttributionSource: "none", AttributionComplete: true, EventAt: &later, CheckedAt: &read}); err != nil {
+		t.Fatalf("seed the closed row of #85: %v", err)
+	}
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/pulls/85", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"message":"Service Unavailable"}`))
+	})
+	intake := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), nil, nil, NewAttributor())
+	if _, err := intake.handlePullRequestEnvelope(ctx, nil, mergedEnvelope("85", head, "f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5", "2026-03-05T00:00:00Z")); err != nil {
+		t.Fatalf("handle the merged envelope: %v", err)
+	}
+	if row := readMergeColumns(t, ctx, pool, "acme/widgets", 85); row.state != "open" || row.read {
+		t.Fatalf("#85 after a failed merge read = %+v, want open and unread", row)
+	}
+	stale, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch)
+	if err != nil {
+		t.Fatalf("list the stale heads: %v", err)
+	}
+	if len(stale) != 1 || stale[0].Number != 85 {
+		t.Fatalf("the reconcile's next batch = %+v, want #85", stale)
+	}
+}

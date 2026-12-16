@@ -190,6 +190,7 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 	nonMinters := map[string]bool{
 		"AppIdentity": true, "AppJWTCalls": true, "ArtifactZip": true, "Branch": true, "CheckRun": true, "ClosePullRequest": true,
 		"CommitCheckRuns": true, "CommitCheckSuites": true, "CommitOnBranch": true, "CommitStatuses": true,
+		"RevalidatedCommitCheckRuns": true, "RevalidatedCommitStatuses": true,
 		"CreateCheckRun": true, "CreateIssueComment": true, "DefaultBranch": true, "DeliveryPage": true, "DeliveryPermissions": true,
 		"Dir": true, "DirFiles": true, "File": true, "FileAtRefs": true, "GraphQL": true, "HasCommit": true,
 		"RepositoryAuthority": true, "RepositoryAuthorityREST": true,

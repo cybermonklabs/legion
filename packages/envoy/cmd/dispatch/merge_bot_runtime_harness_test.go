@@ -280,6 +280,10 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 			if err := ci.Record(t.Context(), contracts.CIObservation{Owner: runtimeOwner, Repo: runtimeName, Number: strconv.Itoa(p.Number), SHA: p.Head, CheckName: check, CheckRunID: uint64(p.Number*10 + i), Status: "completed", Conclusion: "success", ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)}); err != nil {
 				t.Fatal(err)
 			}
+			// The merge window reads a head's checks from GitHub, so GitHub lists the same runs.
+			run := runtimeCheck{ID: int64(p.Number*10 + i), Name: check, Head: p.Head, Status: "completed", Conclusion: "success"}
+			run.App.ID = 15368
+			h.checks = append(h.checks, run)
 		}
 	}
 	_, h.pem = githubapptest.Key(t)

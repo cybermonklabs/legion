@@ -10,6 +10,8 @@ package delivery
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -49,9 +51,11 @@ func headRows(t *testing.T, ctx context.Context, pool *store.Pool, number int) i
 // binds its durable, writes the head row attributed to KEY, and the read `dispatch results` makes
 // (NewestPullRequestHead) finds that head, so a check CI proves is derived at it rather than read
 // as no_head. The branch names an issue held to the pull request's repository, so no commit
-// message is read and GitHub is asked nothing. A workflow run and a merge in the same deployment
-// are the delivery timeline's: the run is acknowledged and fetches nothing, and the merge writes
-// its head row and no delivery row.
+// message is read and GitHub is asked nothing for the opened pull request. A workflow run and a
+// merge in the same deployment are the delivery timeline's: the run is acknowledged and fetches
+// nothing, and the merge writes its head row from GitHub's answer to the one read of the pull
+// request it asks for (recordMergeRead), under the one installation token the intake mints, and
+// no delivery row.
 func TestAnIntakeWithNoDeliverySettingsRecordsAPullRequestsHead(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -61,6 +65,24 @@ func TestAnIntakeWithNoDeliverySettingsRecordsAPullRequestsHead(t *testing.T) {
 		t.Fatalf("the settings cache holds %+v in a database with no delivery_settings row, want nothing", held)
 	}
 	fake := newFakeGitHub(t)
+	const merged = 5802
+	mergedHead := "5802580258025802580258025802580258025802"
+	var mergeReads atomic.Int32
+	fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d", deliveryRepo, merged), func(w http.ResponseWriter, _ *http.Request) {
+		mergeReads.Add(1)
+		at := time.Now().UTC().Format(time.RFC3339)
+		mustEncode(t, w, map[string]any{
+			"number": merged, "title": "feat: a widget", "body": "Dispatch: " + key,
+			"html_url": fmt.Sprintf("https://github.com/%s/pull/%d", deliveryRepo, merged),
+			"user":     map[string]any{"login": "octocat"}, "state": "closed", "merged": true,
+			"merged_at": at, "merge_commit_sha": fmt.Sprintf("%040x", merged), "updated_at": at,
+			"head": map[string]any{"ref": "legion/" + key, "sha": mergedHead, "repo": map[string]any{"full_name": deliveryRepo}},
+			"base": map[string]any{"ref": "main"},
+		})
+	})
+	fake.handle("GET /repos/", func(w http.ResponseWriter, r *http.Request) {
+		refuseRequest(t, w, "GitHub was asked GET %s: with no settings the merge reads its pull request alone, and a workflow run reads nothing", r.URL)
+	})
 	natsClient := intakeTestClient(t)
 	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), settings, NewAttributor())
 	startIntake(t, intake)
@@ -82,8 +104,7 @@ func TestAnIntakeWithNoDeliverySettingsRecordsAPullRequestsHead(t *testing.T) {
 		t.Fatalf("NewestPullRequestHead(%s) = %+v, found %t, %v; want %s#%d at %s", key, newest, found, err, deliveryRepo, number, sha)
 	}
 
-	const merged = 5802
-	mergedEnvelope := openedForKey(merged, key, "5802580258025802580258025802580258025802")
+	mergedEnvelope := openedForKey(merged, key, mergedHead)
 	mergedEnvelope["action"], mergedEnvelope["merged"], mergedEnvelope["author"] = "closed", "true", "octocat"
 	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", merged, mergedEnvelope)
 	publishWorkflowEnvelope(t, natsClient, "acme", "widgets", ".github/workflows/deploy.yml", 9101)
@@ -101,8 +122,11 @@ func TestAnIntakeWithNoDeliverySettingsRecordsAPullRequestsHead(t *testing.T) {
 	if runs := countRuns(t, ctx, pool); runs != 0 {
 		t.Fatalf("delivery_runs rows = %d after a workflow run with no delivery settings, want 0", runs)
 	}
-	if mints := fake.tokenMints.Load(); mints != 0 {
-		t.Fatalf("minted %d installation tokens, want none: the branch attributes the pull requests, and with no settings a merge and a workflow run fetch nothing", mints)
+	if reads := mergeReads.Load(); reads != 1 {
+		t.Fatalf("GitHub was asked for %s#%d %d times, want once: the merge's head row is that read's answer", deliveryRepo, merged, reads)
+	}
+	if mints := fake.tokenMints.Load(); mints != 1 {
+		t.Fatalf("minted %d installation tokens, want the one the merge's read takes: the branch attributes the pull requests, and with no settings a merge and a workflow run fetch nothing else", mints)
 	}
 }
 

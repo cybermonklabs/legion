@@ -52,6 +52,7 @@ func TestMergeBotReadyRequiresEveryProducerOfAName(t *testing.T) {
 				Context: tc.context, State: tc.state, CreatedAt: w.h.Clock.Now().UTC().Format(time.RFC3339Nano),
 			}}
 			state.Generation++
+			w.h.CI.Set(w.head, state)
 			body, err := json.Marshal(cistore.SummaryOf(state))
 			if err != nil {
 				t.Fatal(err)

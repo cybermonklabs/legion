@@ -346,10 +346,26 @@ func (c *Client) CommitCheckRuns(ctx context.Context, token, owner, repo, sha st
 	if c == nil {
 		return ObjectPage{}, ErrNoAppKey
 	}
-	repoFull := owner + "/" + repo
-	path := RepoPath(owner, repo) + "/commits/" + url.PathEscape(sha) +
+	return c.readObjectPage(ctx, token, commitCheckRunsPath(owner, repo, sha, page), owner+"/"+repo, etag, checkRunsOf(owner+"/"+repo))
+}
+
+// RevalidatedCommitCheckRuns is CommitCheckRuns read through ReadRevalidatingWithin
+// (readRevalidatedObjectPage): a page that has not changed since GitHub's last answer to it under
+// the token's installation costs a 304, which GitHub does not charge.
+func (c *Client) RevalidatedCommitCheckRuns(ctx context.Context, token, owner, repo, sha string, page int) (ObjectPage, error) {
+	if c == nil {
+		return ObjectPage{}, ErrNoAppKey
+	}
+	return c.readRevalidatedObjectPage(ctx, token, commitCheckRunsPath(owner, repo, sha, page), owner+"/"+repo, checkRunsOf(owner+"/"+repo))
+}
+
+func commitCheckRunsPath(owner, repo, sha string, page int) string {
+	return RepoPath(owner, repo) + "/commits/" + url.PathEscape(sha) +
 		"/check-runs?filter=all&per_page=" + strconv.Itoa(objectsPerPage) + "&page=" + strconv.Itoa(pageNumber(page))
-	return c.readObjectPage(ctx, token, path, repoFull, etag, func(body []byte) ([]map[string]any, error) {
+}
+
+func checkRunsOf(repoFull string) func([]byte) ([]map[string]any, error) {
+	return func(body []byte) ([]map[string]any, error) {
 		var answer struct {
 			CheckRuns []map[string]any `json:"check_runs"`
 		}
@@ -357,7 +373,7 @@ func (c *Client) CommitCheckRuns(ctx context.Context, token, owner, repo, sha st
 			return nil, fmt.Errorf("decode the check_runs of %s: %w", repoFull, ShownErr(err))
 		}
 		return answer.CheckRuns, nil
-	})
+	}
 }
 
 // CommitCheckSuites reads page page (1-based) of GET
@@ -391,10 +407,25 @@ func (c *Client) CommitStatuses(ctx context.Context, token, owner, repo, sha str
 	if c == nil {
 		return ObjectPage{}, ErrNoAppKey
 	}
-	repoFull := owner + "/" + repo
-	path := RepoPath(owner, repo) + "/commits/" + url.PathEscape(sha) +
+	return c.readObjectPage(ctx, token, commitStatusesPath(owner, repo, sha, page), owner+"/"+repo, etag, statusesOf(owner+"/"+repo))
+}
+
+// RevalidatedCommitStatuses is CommitStatuses read through ReadRevalidatingWithin
+// (readRevalidatedObjectPage).
+func (c *Client) RevalidatedCommitStatuses(ctx context.Context, token, owner, repo, sha string, page int) (ObjectPage, error) {
+	if c == nil {
+		return ObjectPage{}, ErrNoAppKey
+	}
+	return c.readRevalidatedObjectPage(ctx, token, commitStatusesPath(owner, repo, sha, page), owner+"/"+repo, statusesOf(owner+"/"+repo))
+}
+
+func commitStatusesPath(owner, repo, sha string, page int) string {
+	return RepoPath(owner, repo) + "/commits/" + url.PathEscape(sha) +
 		"/status?per_page=" + strconv.Itoa(objectsPerPage) + "&page=" + strconv.Itoa(pageNumber(page))
-	return c.readObjectPage(ctx, token, path, repoFull, etag, func(body []byte) ([]map[string]any, error) {
+}
+
+func statusesOf(repoFull string) func([]byte) ([]map[string]any, error) {
+	return func(body []byte) ([]map[string]any, error) {
 		var answer struct {
 			Statuses []map[string]any `json:"statuses"`
 		}
@@ -402,7 +433,7 @@ func (c *Client) CommitStatuses(ctx context.Context, token, owner, repo, sha str
 			return nil, fmt.Errorf("decode the statuses of %s: %w", repoFull, ShownErr(err))
 		}
 		return answer.Statuses, nil
-	})
+	}
 }
 
 // readObjectPage reads one page of a commit's check objects or commit statuses: path is the page's
@@ -426,4 +457,22 @@ func (c *Client) readObjectPage(ctx context.Context, token, path, repoFull, etag
 		return ObjectPage{}, err
 	}
 	return ObjectPage{Objects: decoded, ETag: answerETag, Full: len(decoded) == objectsPerPage}, nil
+}
+
+// readRevalidatedObjectPage is readObjectPage read through ReadRevalidatingWithin: GitHub's 304 to
+// the ETag of its last answer to the page under the token's installation comes back as that answer,
+// so NotModified is never set and Objects always holds the page.
+func (c *Client) readRevalidatedObjectPage(ctx context.Context, token, path, repoFull string, objects func([]byte) ([]map[string]any, error)) (ObjectPage, error) {
+	body, status, header, err := c.ReadRevalidatingWithin(ctx, token, path, PollResponseLimit)
+	if err != nil {
+		return ObjectPage{}, err
+	}
+	if err := checkRepositoryResponseAt(status, header, body, repoFull, c.base+path, c.limitNow()); err != nil {
+		return ObjectPage{}, err
+	}
+	decoded, err := objects(body)
+	if err != nil {
+		return ObjectPage{}, err
+	}
+	return ObjectPage{Objects: decoded, ETag: header.Get("ETag"), Full: len(decoded) == objectsPerPage}, nil
 }

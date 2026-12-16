@@ -45,25 +45,40 @@ func pullRequestStateEvent(issue, action, state string, number int, updatedAt st
 }
 
 // stateIntake is an intake whose head writes the tests below drive one envelope at a time, as
-// the `pull_request` envelope's handler makes them (handlePullRequestEnvelope).
+// the `pull_request` envelope's handler makes them (handlePullRequestEnvelope), and the GitHub it
+// reads a merged envelope's pull request from (recordMergeRead).
 type stateIntake struct {
-	t     *testing.T
-	ctx   context.Context
-	pool  *store.Pool
-	inner *Intake
+	t      *testing.T
+	ctx    context.Context
+	pool   *store.Pool
+	github *fakeGitHub
+	inner  *Intake
 }
 
 func newStateIntake(t *testing.T) stateIntake {
 	t.Helper()
 	pool, ctx := deliveryTestPool(t)
-	return stateIntake{t: t, ctx: ctx, pool: pool,
-		inner: newIntake(tuningFor(t), nil, pool, nil, newFakeGitHub(t).newTestClient(), events.NewBroker(), nil, NewAttributor())}
+	github := newFakeGitHub(t)
+	return stateIntake{t: t, ctx: ctx, pool: pool, github: github,
+		inner: newIntake(tuningFor(t), nil, pool, nil, github.newTestClient(), events.NewBroker(), nil, NewAttributor())}
 }
 
 // deliver records the head of the envelope the listener's normalizer makes of body.
 func (s stateIntake) deliver(number int, body map[string]any) {
 	s.t.Helper()
 	s.deliverPayload(number, envelopePayload(s.t, body))
+}
+
+// deliverMerge records the head of the envelope of body, a merge of pull request number, with
+// GitHub answering the read of the pull request that envelope asks for as merged, as body's pull
+// request stands: the merge the row stores is that answer, never the envelope's (recordMergeRead).
+// It answers one merge of each pull request.
+func (s stateIntake) deliverMerge(number int, body map[string]any) {
+	s.t.Helper()
+	s.github.handle("GET /repos/acme/widgets/pulls/"+strconv.Itoa(number), func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(s.t, w, body["pull_request"])
+	})
+	s.deliver(number, body)
 }
 
 // deliverPayload records the head of one envelope's payload as the intake decodes it.
@@ -267,7 +282,7 @@ func TestAMergedPullRequestStaysMerged(t *testing.T) {
 	const number = 6490
 	issue := seedHeadIssue(t, intake.ctx, intake.pool, number)
 	intake.deliver(number, pullRequestStateEvent(issue, "opened", "open", number, "2026-11-23T21:00:00Z"))
-	intake.deliver(number, pullRequestStateEvent(issue, "closed", "merged", number, "2026-11-23T21:10:00Z"))
+	intake.deliverMerge(number, pullRequestStateEvent(issue, "closed", "merged", number, "2026-11-23T21:10:00Z"))
 	stampLegacyAttributionRule(t, intake.ctx, intake.pool, "acme/widgets", number)
 	merged := readHead(t, intake.ctx, intake.pool, "acme/widgets", number)
 	earlierHead := pullRequestStateEvent(issue, "labeled", "open", number, "2026-11-23T21:10:00Z")
@@ -289,10 +304,11 @@ func TestAMergedPullRequestStaysMerged(t *testing.T) {
 	}
 }
 
-// A merge whose event shares its second with the row's is stored merged, with its merge commit:
-// a merge is final, so a copy that says merged is newer than any that says otherwise, and no
-// disagreement to leave for the reconcile. The merge queue's `dequeued` and then the merge in
-// one second is one such pair.
+// A merge whose read shares its second with the row's event is stored merged, with its merge
+// commit: the merged envelope's read of the pull request (recordMergeRead) answers merged, and a
+// merge is final, so a read that says merged is newer than any copy that says otherwise, and no
+// disagreement to leave for the reconcile. The merge queue's `dequeued` and then the merge in one
+// second is one such pair.
 func TestAMergeInTheRowsOwnSecondIsStoredMerged(t *testing.T) {
 	t.Parallel()
 	intake := newStateIntake(t)
@@ -300,7 +316,7 @@ func TestAMergeInTheRowsOwnSecondIsStoredMerged(t *testing.T) {
 	issue := seedHeadIssue(t, intake.ctx, intake.pool, number)
 	intake.deliver(number, pullRequestStateEvent(issue, "opened", "open", number, "2026-11-23T21:00:00Z"))
 	intake.deliver(number, pullRequestStateEvent(issue, "dequeued", "open", number, "2026-11-23T21:10:00Z"))
-	intake.deliver(number, pullRequestStateEvent(issue, "closed", "merged", number, "2026-11-23T21:10:00Z"))
+	intake.deliverMerge(number, pullRequestStateEvent(issue, "closed", "merged", number, "2026-11-23T21:10:00Z"))
 	stored := readHead(t, intake.ctx, intake.pool, "acme/widgets", number)
 	merge := readMerge(t, intake.ctx, intake.pool, "acme/widgets", number)
 	if want := fmt.Sprintf("%040x", 0xa0000+number); stored.State != "merged" || merge.mergeCommitSHA != want {
@@ -441,7 +457,7 @@ func TestAReadInTheRowsOwnSecondThatDisagreesLeavesTheRowUnread(t *testing.T) {
 		intake.deliver(pull, pullRequestStateEvent(issue, "opened", "open", pull, "2026-11-23T21:00:00Z"))
 	}
 	intake.deliver(number, pullRequestStateEvent(issue, "closed", "closed", number, at))
-	intake.deliver(merged, pullRequestStateEvent(issue, "closed", "merged", merged, at))
+	intake.deliverMerge(merged, pullRequestStateEvent(issue, "closed", "merged", merged, at))
 	second := time.Date(2026, 11, 23, 21, 20, 0, 0, time.UTC)
 	readAt := time.Now()
 	for _, pull := range []int{number, merged} {

@@ -23,6 +23,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// mergeIntoIntegration is GitHub's answer for acme/widgets#number merged into integration/x as
+// mergeCommit, at head on headRef of headRepo: the merge the hand-back rows' envelopes claim, which
+// the head write stores only from this answer (recordMergeRead), with its branch seed beside the row.
+func mergeIntoIntegration(number int, head, headRepo, headRef, mergeCommit string) map[string]any {
+	answer := pullAnswer(number, head, "closed", mergeCommit, "2026-03-01T00:00:00Z", "2026-03-01T00:00:00Z")
+	answer["head"] = map[string]any{"ref": headRef, "sha": head, "repo": map[string]any{"full_name": headRepo}}
+	answer["base"] = map[string]any{"ref": "integration/x", "repo": map[string]any{"archived": false}}
+	return answer
+}
+
 // A pull-request envelope whose head row could not be stored at all is handed back for
 // redelivery. Nothing else repairs a row that was never stored: the reconcile's passes read the
 // rows that exist (ListStalePullRequestHeads), so an acknowledged envelope loses that pull
@@ -30,7 +40,8 @@ import (
 //
 // The write that cannot be made is the one UpsertPullRequestHead reports as ErrHeadNotStored,
 // which handlePullRequestEnvelope returns; here branch_commits is away, so the transaction that
-// writes the head row and the merge's seed together rolls back and no head row lands.
+// writes the head row and the merge's seed together rolls back and no head row lands. The merge is
+// GitHub's answer to the read the envelope asks for (recordMergeRead), which this row's GitHub gives.
 //
 // The test asks NATS, not the handler: the durable must deliver the message again. Measured by
 // the consumer's delivery count rather than by its pending count, because a message is pending
@@ -49,8 +60,13 @@ func TestAnEnvelopeWhoseHeadRowCouldNotBeStoredIsHandedBack(t *testing.T) {
 	// ack wait never comes inside the run (ackWaitPastTheRun).
 	ackWaitPastTheRun(t)
 	redeliverHeadWritesSoon(t)
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/pulls/9101", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, mergeIntoIntegration(9101, "1111111111111111111111111111111111111111", "stranger/widgets", "a-branch",
+			"2222222222222222222222222222222222222222"))
+	})
 	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool),
-		newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+		fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
 	awaitBoundDurable(t, natsClient)
 	before := deliveryConsumerInfo(t, natsClient).Delivered.Consumer
 
@@ -98,10 +114,13 @@ type headWriteProcess struct {
 
 // startHeadWriteProcess runs a delivery intake as a process of its own on pool's database (a
 // pool of its own, storetest.SecondProcess) and natsURL's server, until the test ends. Its
-// GitHub answers the pull request's commit read with no commits, after counting it, and holds
-// the first one when hold is set until the row releases it or the handler making it is
-// abandoned. That read is where a handler can be held for this row: everything after it is the
-// head write, which is the failure under test. Its client holds its calls to the test's give-up
+// GitHub answers the pull request as merged from its own branch (mergeIntoIntegration), so the
+// head write is GitHub's merge and its attribution reads the commits; it answers that commit read
+// with no commits, after counting it, and holds the first one when hold is set until the row
+// releases it or the handler making it is abandoned. That read is where a handler can be held for
+// this row: everything after it is the head write, which is the failure under test. The delivery
+// timeline's read of the merge's first commit, which follows a stored head write, is no read of
+// the attribution and is answered uncounted. Its client holds its calls to the test's give-up
 // (newHoldingClient), so only the row's release or the handler's own end ends that read while the
 // row stages its next step. before runs on the intake once it is built and before it runs, for a
 // row that gives it a hold clock of its own (heldDurable.holdClock) or tries for the hold it reads
@@ -120,7 +139,15 @@ func startHeadWriteProcess(t *testing.T, pool *store.Pool, natsURL string, hold 
 	held := make(chan struct{})
 	var first sync.Once
 	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/pulls/"+strconv.Itoa(headWriteHoldNumber), func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, mergeIntoIntegration(headWriteHoldNumber, "5555555555555555555555555555555555555555", "acme/widgets", "topic/none",
+			"6666666666666666666666666666666666666666"))
+	})
 	fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("per_page") == "1" {
+			mustEncode(t, w, []any{})
+			return
+		}
 		process.reads.Add(1)
 		holding := false
 		if hold {

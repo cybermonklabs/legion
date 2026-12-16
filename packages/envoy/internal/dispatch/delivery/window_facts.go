@@ -55,11 +55,11 @@ type PullRequestReview struct {
 // merge queue's answer, and QueueHead is the head the last queue read found it queued at, ""
 // where none did; a queue move no read has answered since, a failed queue read of a queued row, or
 // a queued row's QueueHead that differs from the head row's head adds mergewindow.UnreadQueue to
-// Unread, so Ready finds no queued basis on it. ChecksHead is the head row's head when a checks
-// settlement or a CI record of that head was read, and "" while none was; FailedChecks are every
+// Unread, so Ready finds no queued basis on it. ChecksHead is the head row's head when a read of
+// that head's checks from GitHub answered, and "" while none did; FailedChecks are every
 // failed check name there, PassedChecks every name that passed and RunningChecks every name still
 // running (window_checks.go, windowCheckResults), and Unread holds mergewindow.UnreadChecks while
-// the last read of that head's CI record failed or found none. The stack is known at a head when
+// the last read of that head's checks failed or none was made. The stack is known at a head when
 // StackHead and StackBase are that head and its base_ref, and StackNumber nil there means no
 // stack. Unread names each fact (mergewindow.UnreadState and the rest) whose last read failed,
 // or, in a row an event created, that no event or read has given yet, until a read or an event
@@ -466,8 +466,8 @@ func recordWindowReview(ctx context.Context, pool *store.Pool, e windowEnvelope)
 // request's head yet: a head's checks can settle before the push that makes it the head reaches
 // Dispatch, and after its successor's. Any NATS user that reaches the GitHub lane can put a
 // settlement there, so nothing of the settlement but its pull request and head is read: the head's
-// check runs and commit statuses are read from GitHub (readWindowChecks) and reduced into the head's
-// checks as a read (recordWindowObservation). A read that fails records nothing and marks the
+// check runs and commit statuses are read from GitHub (readWindowChecks) and GitHub's answer is
+// stored as the head's checks (recordWindowRead). A read that fails records nothing and marks the
 // head's checks unread (markWindowChecksUnread), so the window takes them as unknown until a read
 // answers them; its error is the answer.
 //
@@ -476,8 +476,8 @@ func recordWindowReview(ctx context.Context, pool *store.Pool, e windowEnvelope)
 // (askWindowApprovalCheckRead), which wakes a refresh (WindowReconcile.Refresh), so a run of the
 // check counts at that refresh rather than at the next complete pass: the approval check's
 // evidence is the reconcile's read of the trusted App's run (windowApprovalCheckOf). The ask runs
-// in the observation's transaction, after its checks row is written (recordWindowObservation), so
-// its notifications go with the observation's commit.
+// in the read's transaction, after its checks row is written (recordWindowRead), so its
+// notifications go with the read's commit.
 func recordWindowChecks(ctx context.Context, pool *store.Pool, github *githubapp.Client, e windowEnvelope, check mergewindow.ApprovalCheck) (bool, error) {
 	number, err := e.number()
 	if err != nil {
@@ -491,7 +491,7 @@ func recordWindowChecks(ctx context.Context, pool *store.Pool, github *githubapp
 	if err != nil {
 		return false, err
 	}
-	view, statuses, err := readWindowChecks(githubrate.WithCaller(ctx, checksReadCaller), github, e.repo, number, head)
+	view, err := readWindowChecks(githubrate.WithCaller(ctx, checksReadCaller), github, e.repo, number, head)
 	if err != nil {
 		return false, errors.Join(err, markWindowChecksUnread(ctx, pool, e.repo, number, head, began))
 	}
@@ -506,7 +506,7 @@ func recordWindowChecks(ctx context.Context, pool *store.Pool, github *githubapp
 			}
 		}
 	}
-	wrote, err := recordWindowObservation(ctx, pool, e.repo, number, head, view, windowChecksRead{began: began, statuses: statuses}, ask)
+	wrote, err := recordWindowRead(ctx, pool, e.repo, number, head, view, began, ask)
 	return wrote || asked && err == nil, err
 }
 
@@ -768,7 +768,8 @@ func windowCheckEvidence(p WindowPullRequest, repository *WindowRepository, chec
 //     read has answered (windowApprovalCheckOvertaken), such as a run the trusted App posted after
 //     the read, whose conclusion may differ from the stored run's;
 //   - where no read of it at the head is stored and the head's checks name a run of its name, which
-//     the listener's CI record keys by name alone, so only GitHub's check run says whose it is;
+//     the stored checks key by name alone (cistore.ReadOf), so only GitHub's check run says
+//     whose it is;
 //   - where the last read found a run at another head, or of another name, as an approval at an
 //     older commit keeps a pull request a subject in review mode, until a read at the head.
 //
@@ -802,13 +803,14 @@ func windowApprovalCheck(p WindowPullRequest, check mergewindow.ApprovalCheck) (
 // (nil for none): one whose id is greater than run's and than every id a read has answered
 // (WindowFacts.approvalCheckAnswered), or run's own with another conclusion in the checks than the
 // read holds: one that completed after the read, one whose App changed its conclusion, as GitHub
-// lets the App that made a run do, or one the read holds completed while the listener's CI record
-// still holds it running. A settlement asks no read of a changed conclusion of run once the read
+// lets the App that made a run do, or one the read holds completed while the head's stored checks
+// still hold it running. A settlement asks no read of a changed conclusion of run once the read
 // holds run completed, nor of any run id asked for before (askWindowApprovalCheckRead), so the
-// next pass that reads the repository whole reads it. The listener's CI record keys runs by name
-// and names no App, so a run of that name by another App is unanswered too until one read answers
+// next pass that reads the repository whole reads it. The stored checks key runs by name and name
+// no App, so a run of that name by another App is unanswered too until one read answers
 // its id: that read returns the trusted App's newest run alone, and raises the ids answered past
-// the other App's (WindowReconcile.writePull). The record also keeps only the newest run id of each
+// the other App's (WindowReconcile.writePull). The stored checks also keep only the newest run id
+// of each
 // name, so where another App's run of the name is newer than run, the checks name run no longer: no
 // settlement asks a read of a later change of run, so the window takes the stored read until a read
 // of the pull request reads run from GitHub, at the latest the next pass that reads the repository

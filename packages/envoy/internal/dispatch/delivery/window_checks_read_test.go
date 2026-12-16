@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -25,11 +26,13 @@ func githubCheckRun(id int, name, head, conclusion string) map[string]any {
 }
 
 // headChecks is what a stand-in GitHub answers for one head's checks: its check runs and its
-// commit statuses, or status for both listings where that is not 0.
+// commit statuses, or status for both listings where that is not 0, and 403 for the statuses
+// alone where statusesRefused is set.
 type headChecks struct {
-	runs     []map[string]any
-	statuses []map[string]any
-	status   int
+	runs            []map[string]any
+	statuses        []map[string]any
+	status          int
+	statusesRefused bool
 }
 
 // checksGitHub is a client of a stand-in GitHub that answers the checks of acme/widgets at each
@@ -57,6 +60,11 @@ func checksGitHub(t *testing.T, heads map[string]headChecks) (*githubapp.Client,
 			}
 		})
 		fake.handle("GET /repos/acme/widgets/commits/"+head+"/status", func(w http.ResponseWriter, _ *http.Request) {
+			if answer.statusesRefused {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"message":"Resource not accessible by integration"}`))
+				return
+			}
 			if !refuse(w) {
 				mustEncode(t, w, map[string]any{"statuses": answer.statuses})
 			}
@@ -128,20 +136,19 @@ func TestAForgedSettlementGitHubContradictsStoresGitHubsChecks(t *testing.T) {
 	}
 }
 
-// A settlement GitHub agrees with stores GitHub's answer whole, over a view of the head an earlier
-// observation left: the listener's record held ci-ok's run 900 running, and GitHub's read, which
-// began after that view was written, answers the same run completed. The read is the newer word,
-// so its answer stands, though it carries no generation of the listener's to order it by.
+// A settlement GitHub agrees with stores GitHub's answer whole, over a view an earlier read stored:
+// that read found ci-ok's run 900 running, and the settlement's read, which began after it, answers
+// the same run completed. The later read is the newer word, so its answer stands.
 //
-// The control is a window that reduces GitHub's answer by the order of the listener's generations
-// alone: the answer, of no generation, is then older than the view at the same run, and ci-ok stays
-// running.
+// The control is a write that keeps the stored view over a later answer, as one that discards an
+// answer whose read did not begin after the row's last write would where the fence compared
+// against the wrong clock: ci-ok then stays running.
 func TestATrueSettlementStoresGitHubsAnswer(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedApprovedSeven(t, ctx, pool, "h1")
-	if _, err := recordWindowObservation(ctx, pool, "acme/widgets", 7, "h1", windowSettlement("h1", 5, []windowSettledRun{{"ci-ok", 900, ""}}), windowChecksRead{}, nil); err != nil {
-		t.Fatalf("record the listener's record of h1: %v", err)
+	if _, err := recordWindowRead(ctx, pool, "acme/widgets", 7, "h1", windowSettlement("h1", 5, []windowSettledRun{{"ci-ok", 900, ""}}), time.Time{}, nil); err != nil {
+		t.Fatalf("store an earlier read of h1: %v", err)
 	}
 	github, reads := checkRunsGitHub(t, "h1", 0, githubCheckRun(900, "ci-ok", "h1", "success"))
 
@@ -164,8 +171,8 @@ func TestASettlementWhoseReadFailsStoresNothingFromIt(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedApprovedSeven(t, ctx, pool, "h1")
-	if _, err := recordWindowObservation(ctx, pool, "acme/widgets", 7, "h1", windowSettlement("h1", 5, []windowSettledRun{{"ci-ok", 900, ""}}), windowChecksRead{}, nil); err != nil {
-		t.Fatalf("record the listener's record of h1: %v", err)
+	if _, err := recordWindowRead(ctx, pool, "acme/widgets", 7, "h1", windowSettlement("h1", 5, []windowSettledRun{{"ci-ok", 900, ""}}), time.Time{}, nil); err != nil {
+		t.Fatalf("store an earlier read of h1: %v", err)
 	}
 	github, reads := checkRunsGitHub(t, "h1", http.StatusServiceUnavailable)
 
@@ -189,5 +196,47 @@ func TestASettlementWhoseReadFailsStoresNothingFromIt(t *testing.T) {
 	}
 	if rows != 0 {
 		t.Fatalf("h2 has %d checks rows after a settlement whose read failed, want none", rows)
+	}
+}
+
+// A read whose status listing the token cannot read stores the check runs it read and no status:
+// a status an earlier read stored passed is not kept as current, so a check only that status
+// passed is not passed now. The control is a read that keeps the stored statuses where it read
+// none: legacy then stays passed on an earlier answer.
+func TestARefusedStatusListingKeepsNoEarlierStatus(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedApprovedSeven(t, ctx, pool, "h1")
+	earlier := windowSettlement("h1", 1, []windowSettledRun{{"ci-ok", 900, "success"}},
+		cistore.StatusRef{Context: "legacy", State: "success", CreatedAt: "2026-01-01T00:01:00Z"})
+	if _, err := recordWindowRead(ctx, pool, "acme/widgets", 7, "h1", earlier, time.Time{}, nil); err != nil {
+		t.Fatalf("store an earlier read of h1: %v", err)
+	}
+	github, _ := checksGitHub(t, map[string]headChecks{"h1": {runs: []map[string]any{githubCheckRun(900, "ci-ok", "h1", "success")}, statusesRefused: true}})
+	if err := deliverSettlement(t, ctx, pool, github, windowSettlement("h1", 2, nil)); err != nil {
+		t.Fatalf("deliver the settlement: %v", err)
+	}
+	if got, want := windowCurrentChecks(t, ctx, pool), "checks=h1 failed=[] passed=[ci-ok] running=[] unread=false"; got != want {
+		t.Fatalf("after a read whose statuses were refused, #7 reads %s, want %s", got, want)
+	}
+}
+
+// A pending commit status GitHub lists beside a passed run of the same name holds that name back:
+// GitHub's combined status lists each context's newest status, so pending is its current word on
+// ci-ok, and the window takes ci-ok as running, not passed. The control is a read that maps
+// statuses as the listener's record keeps them, terminal ones alone: ci-ok then passed on its run.
+func TestAPendingStatusFromGitHubHoldsItsNameBack(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedApprovedSeven(t, ctx, pool, "h1")
+	github, _ := checksGitHub(t, map[string]headChecks{"h1": {
+		runs:     []map[string]any{githubCheckRun(900, "ci-ok", "h1", "success")},
+		statuses: []map[string]any{{"context": "ci-ok", "state": "pending", "created_at": "2026-03-01T00:20:00Z"}},
+	}})
+	if err := deliverSettlement(t, ctx, pool, github, windowSettlement("h1", 1, nil)); err != nil {
+		t.Fatalf("deliver the settlement: %v", err)
+	}
+	if got, want := windowCurrentChecks(t, ctx, pool), "checks=h1 failed=[] passed=[] running=[ci-ok] unread=false"; got != want {
+		t.Fatalf("after a read that found ci-ok's status pending, #7 reads %s, want %s", got, want)
 	}
 }

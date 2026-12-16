@@ -1,15 +1,12 @@
 package delivery
 
-// The merge window's checks of a head: one fact per pull request head, reduced from every
-// observation of that head's checks: a read of GitHub that a checks settlement asks for
-// (recordWindowChecks, readWindowChecks) and a read of the listener's CI record the reconcile
-// makes (WindowReconcile.readChecks). A settlement is never an observation: anyone who can put a
-// message on the GitHub lane can put one there. GitHub's answer is rendered as a record holding
-// exactly what it listed would be (cistore.ReadOf, cistore.SummaryOf), so both kinds reduce by the
-// one rule here and cannot disagree. The rule is the order packages/contracts/README.md gives a
-// settlement's consumers, as the Legion daemon's reference implementation applies it
-// (packages/daemon/internal/classify: CompareAttemptSets, ClassifySettlement, EffectiveOutcome,
-// concludedBy and mergedStatuses), and skills/envoy/references/check-settlement.md describes.
+// The merge window's checks of a head: one fact per pull request head, GitHub's answer to the
+// latest read of that head's check runs and commit statuses (readWindowChecks), which a checks
+// settlement asks for (recordWindowChecks) and the reconcile makes for each head it reads
+// (WindowReconcile.readChecks). A settlement only names the head: anyone who can put a message on
+// the GitHub lane can put one there. The answer is rendered as a record holding exactly what it
+// listed would be (cistore.ReadOf, cistore.SummaryOf), so its names and groups are the ones
+// packages/contracts/README.md gives a settlement's consumers.
 
 import (
 	"context"
@@ -19,6 +16,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -31,85 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// windowRunClass is what a check's newest run came to, as the settlement that reported it
-// grouped it: failed, cancelled, or neither (passed, skipped, or still running in a record that
-// has not settled, none of which fails the head).
-type windowRunClass int
-
-const (
-	windowRunNeither windowRunClass = iota
-	windowRunFailed
-	windowRunCancelled
-)
-
-// windowRun is one check's newest run: the run GitHub reported and what it came to.
-type windowRun struct {
-	ref   cistore.CheckRunRef
-	class windowRunClass
-}
-
-// windowCheckRuns is s's check runs by name, each with what s's groups say it came to. A name in both
-// the failed and the cancelled group, which no listener writes, is failed, as the daemon reads it.
-func windowCheckRuns(s cistore.Summary) map[string]windowRun {
-	runs := make(map[string]windowRun, len(s.CheckRuns))
-	for _, ref := range s.CheckRuns {
-		class := windowRunNeither
-		switch {
-		case slices.Contains(s.Failed.Checks, ref.Name):
-			class = windowRunFailed
-		case slices.Contains(s.Cancelled.Checks, ref.Name):
-			class = windowRunCancelled
-		}
-		runs[ref.Name] = windowRun{ref: ref, class: class}
-	}
-	return runs
-}
-
-// reduceWindowChecks is the view of a head's checks once the observation in is applied to held,
-// the view kept so far (nil before the first). An observation can be an incomplete view of the
-// head: a webhook the listener missed, or a record its bucket's TTL removed and the reconcile
-// wrote again.
-//
-//   - Its check runs are compared with the held ones by the names it reports alone: a higher run id
-//     of some name and a lower one of none makes it newer, a lower one of some and a higher one of
-//     none older, both together a mixed view, applied with each name decided by its newest run.
-//     At the same runs, a higher generation is newer and a lower one older; the same generation
-//     and snapshot is the same observation again, and the same generation with another snapshot a
-//     conflict, which only a recreated record makes, and which changes nothing.
-//   - Applied, it decides every name it reports, and a failed or cancelled check it leaves out
-//     stays as held; the newest run of each name, over every observation applied, then decides
-//     whether that name failed, whatever an older run of it came to.
-//   - Its commit statuses are ordered apart, by each context's created_at, since a status has no
-//     run id and a recreated record numbers its generations afresh: an observation that is
-//     otherwise older still applies a status created after the held one of its context, and
-//     changes nothing else.
-func reduceWindowChecks(held *cistore.Summary, in cistore.Summary) cistore.Summary {
-	if held == nil {
-		return windowView(in.CheckRuns, in.Generation, in.Snapshot, in.Failed.Checks, in.Cancelled.Checks, mergeWindowStatuses(nil, in.Statuses, false))
-	}
-	known := windowCheckRuns(*held)
-	var higher, lower bool
-	for _, ref := range in.CheckRuns {
-		run, found := known[ref.Name]
-		switch {
-		case !found || ref.ID > run.ref.ID:
-			higher = true
-		case ref.ID < run.ref.ID:
-			lower = true
-		}
-	}
-	switch {
-	case higher || (!lower && in.Generation > held.Generation):
-		return applyWindowChecks(*held, known, in)
-	case windowStatusNews(held.Statuses, in.Statuses):
-		view := *held
-		view.Statuses = mergeWindowStatuses(held.Statuses, in.Statuses, true)
-		return view
-	}
-	return *held
-}
-
-// windowCheckResults is what the reduced view s says of each check name, as the merge window's
+// windowCheckResults is what the view s says of each check name, as the merge window's
 // readiness reads them (mergewindow.PullRequest). failed holds each failed or cancelled check and
 // each failed status (cistore.Summary.FailedChecks). passed holds each name whose every check run
 // and commit status passed: a run whose conclusion is a pass or no result by the one table of
@@ -168,57 +88,6 @@ func windowCheckResults(s cistore.Summary) (failed, passed, running, strict []st
 	return failed, passed, running, strict
 }
 
-// applyWindowChecks is held once in, a newer or mixed observation, is applied whole.
-func applyWindowChecks(held cistore.Summary, known map[string]windowRun, in cistore.Summary) cistore.Summary {
-	// The fence: each name's run of highest id over both, an equal id the newer report of it.
-	fence := known
-	for name, run := range windowCheckRuns(in) {
-		if kept, found := fence[name]; !found || run.ref.ID >= kept.ref.ID {
-			fence[name] = run
-		}
-	}
-	// What the lists say, the held failures and cancellations of names in leaves out kept.
-	reported := map[string]bool{}
-	for _, ref := range in.CheckRuns {
-		reported[ref.Name] = true
-	}
-	for _, name := range slices.Concat(in.Failed.Checks, in.Cancelled.Checks) {
-		reported[name] = true
-	}
-	kept := func(incoming, stored []string) []string {
-		names := slices.Clone(incoming)
-		for _, name := range stored {
-			if !reported[name] {
-				names = append(names, name)
-			}
-		}
-		return names
-	}
-	// Then the fence decides every name it holds a run of.
-	decided := func(listed []string, class windowRunClass) []string {
-		var names []string
-		for _, name := range listed {
-			if run, found := fence[name]; !found || run.class == class {
-				names = append(names, name)
-			}
-		}
-		for name, run := range fence {
-			if run.class == class {
-				names = append(names, name)
-			}
-		}
-		return names
-	}
-	refs := make([]cistore.CheckRunRef, 0, len(fence))
-	for _, run := range fence {
-		refs = append(refs, run.ref)
-	}
-	return windowView(refs, in.Generation, in.Snapshot,
-		decided(kept(in.Failed.Checks, held.Failed.Checks), windowRunFailed),
-		decided(kept(in.Cancelled.Checks, held.Cancelled.Checks), windowRunCancelled),
-		mergeWindowStatuses(held.Statuses, in.Statuses, false))
-}
-
 // windowView is a reduced view: runs sorted by name, each group sorted and each name once.
 func windowView(runs []cistore.CheckRunRef, generation uint64, snapshot string, failed, cancelled []string, statuses []cistore.StatusRef) cistore.Summary {
 	runs = slices.Clone(runs)
@@ -242,152 +111,69 @@ func windowView(runs []cistore.CheckRunRef, generation uint64, snapshot string, 
 		Failed: set(failed), Cancelled: set(cancelled), Statuses: statuses}
 }
 
-// windowStatusCreated is a status's created_at, the zero time for one that does not parse.
-func windowStatusCreated(status cistore.StatusRef) time.Time {
-	at, err := time.Parse(time.RFC3339Nano, status.CreatedAt)
-	if err != nil {
-		return time.Time{}
-	}
-	return at
+// windowAnswerView is the view GitHub's answer in makes, in the one order a stored view takes, so
+// two answers of the same checks store the same bytes.
+func windowAnswerView(in cistore.Summary) cistore.Summary {
+	statuses := slices.Clone(in.Statuses)
+	slices.SortFunc(statuses, func(a, b cistore.StatusRef) int { return strings.Compare(a.Context, b.Context) })
+	return windowView(in.CheckRuns, in.Generation, in.Snapshot, in.Failed.Checks, in.Cancelled.Checks, statuses)
 }
 
-// windowStatusNews is whether incoming names a status held lacks: one of a context held keeps
-// none of, or one created after the held one of its context.
-func windowStatusNews(held, incoming []cistore.StatusRef) bool {
-	for _, status := range incoming {
-		i := slices.IndexFunc(held, func(h cistore.StatusRef) bool { return h.Context == status.Context })
-		if i < 0 || windowStatusCreated(status).After(windowStatusCreated(held[i])) {
-			return true
-		}
-	}
-	return false
+// windowChecksRow is what a head's checks row stores in its settlement column: GitHub's answer
+// (windowAnswerView) and when the read whose answer or failure the row last recorded began, on the
+// database's clock. A reader of the view decodes a cistore.Summary and leaves read_began alone.
+type windowChecksRow struct {
+	cistore.Summary
+	ReadBegan time.Time `json:"read_began"`
 }
 
-// mergeWindowStatuses is held's statuses with incoming's, each context's later created_at kept, in
-// context order. On an equal created_at the newer view's stands: incoming's, unless statusesOnly
-// says incoming is the older view whose statuses alone apply.
-func mergeWindowStatuses(held, incoming []cistore.StatusRef, statusesOnly bool) []cistore.StatusRef {
-	byContext := make(map[string]cistore.StatusRef, len(held)+len(incoming))
-	for _, status := range held {
-		byContext[status.Context] = status
-	}
-	for _, status := range incoming {
-		if kept, found := byContext[status.Context]; found {
-			created, keptCreated := windowStatusCreated(status), windowStatusCreated(kept)
-			if keptCreated.After(created) || (statusesOnly && keptCreated.Equal(created)) {
-				continue
-			}
-		}
-		byContext[status.Context] = status
-	}
-	if len(byContext) == 0 {
-		return nil
-	}
-	statuses := make([]cistore.StatusRef, 0, len(byContext))
-	for _, status := range byContext {
-		statuses = append(statuses, status)
-	}
-	slices.SortFunc(statuses, func(a, b cistore.StatusRef) int {
-		switch {
-		case a.Context < b.Context:
-			return -1
-		case a.Context > b.Context:
-			return 1
-		}
-		return 0
-	})
-	return statuses
-}
+// windowChecksFence is the condition under which a read that began at $began may write a head's
+// checks row: GitHub's answers carry nothing to order them by, so the read that began later is the
+// newer word. A row an older build wrote names no read_began, and any read is newer than it. The
+// row's updated_at stays the time of the write, which a reconcile read compares with its own start
+// (WindowReconcile.writePull: the run ids a row written before that start holds were on GitHub
+// before it).
+const windowChecksFence = `coalesce((pull_request_window_checks.settlement->>'read_began')::timestamptz, '-infinity') < `
 
-// recordWindowObservation reduces one observation of a head's checks into the head's row, in one
-// transaction under the row's lock, and clears the head's checks from unread: an observation was
-// read. It answers whether the reduced view changed. A head with no row yet gets the observation
-// reduced into nothing; one with a row, an earlier observation's or one another writer has just
-// inserted, is locked, reduced into and written again. Where then is given, it runs in the same
-// transaction after the checks row is written, before the commit (commitWindowObservation).
-//
-// read is the read of GitHub the observation is the answer to. GitHub's answer carries no
-// generation of the listener's record to order it by, so it is ordered by time: an answer to a read
-// that began after the row's last write is newer than every observation the row holds and replaces
-// the view (windowChecksRead.over), and one to a read that began before it is reduced as an
-// observation older than the view, which adds only a newer run or a newer status.
-func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string, number int, head string, in cistore.Summary, read windowChecksRead, then func(pgx.Tx) error) (bool, error) {
+// recordWindowRead stores in, GitHub's answer to a read of the checks of repo's pull request number
+// at head that began at began on the database's clock (databaseClock), as that head's checks, and
+// clears them from unread. It answers whether it stored the answer. An answer to a read that began
+// no later than the read whose answer or failure the row last recorded (windowChecksFence,
+// markWindowChecksUnread) is discarded, the newer word standing. An answer equal to the view the
+// row holds is stored too, so its start fences out an older answer that arrives after it. Where
+// then is given, it runs in the same transaction after the row is written, before the commit
+// (commitWindowObservation), also where the answer is discarded.
+func recordWindowRead(ctx context.Context, pool *store.Pool, repo string, number int, head string, in cistore.Summary, began time.Time, then func(pgx.Tx) error) (bool, error) {
 	if head == "" {
-		return false, errors.New("window checks observation names no head")
+		return false, errors.New("window checks read names no head")
+	}
+	view := windowAnswerView(in)
+	encoded, err := json.Marshal(windowChecksRow{Summary: view, ReadBegan: began})
+	if err != nil {
+		return false, err
 	}
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return false, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	first := reduceWindowChecks(nil, in)
-	encoded, err := json.Marshal(first)
-	if err != nil {
-		return false, err
-	}
 	tag, err := tx.Exec(ctx, `
-		insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks) values ($1, $2, $3, $4, $5)
-		on conflict (repo, number, head_sha) do nothing`, repo, number, head, encoded, first.FailedChecks())
+		insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks)
+		values ($1, $2, $3, $4, $5)
+		on conflict (repo, number, head_sha) do update
+		set settlement = excluded.settlement, failed_checks = excluded.failed_checks, unread = false, updated_at = clock_timestamp()
+		where `+windowChecksFence+`$6`,
+		repo, number, head, encoded, view.FailedChecks(), began)
 	if err != nil {
 		return false, err
 	}
-	if tag.RowsAffected() == 1 {
-		return true, commitWindowObservation(ctx, tx, then)
-	}
-	var raw []byte
-	var unread bool
-	var written time.Time
-	if err := tx.QueryRow(ctx, `
-		select settlement, unread, updated_at from pull_request_window_checks
-		where repo = $1 and number = $2 and head_sha = $3 for update`, repo, number, head).Scan(&raw, &unread, &written); err != nil {
-		return false, err
-	}
-	var held cistore.Summary
-	if err := json.Unmarshal(raw, &held); err != nil {
-		return false, fmt.Errorf("decode the window checks of %s#%d at %s: %w", repo, number, head, err)
-	}
-	view := reduceWindowChecks(&held, in)
-	if written.Before(read.began) {
-		view = read.over(held, in)
-	}
-	if !unread && windowViewsEqual(held, view) {
-		return false, commitWindowObservation(ctx, tx, then)
-	}
-	if encoded, err = json.Marshal(view); err != nil {
-		return false, err
-	}
-	if _, err := tx.Exec(ctx, `
-		update pull_request_window_checks set settlement = $4, failed_checks = $5, unread = false, updated_at = now()
-		where repo = $1 and number = $2 and head_sha = $3`, repo, number, head, encoded, view.FailedChecks()); err != nil {
-		return false, err
-	}
-	return true, commitWindowObservation(ctx, tx, then)
+	return tag.RowsAffected() == 1, commitWindowObservation(ctx, tx, then)
 }
 
-// windowChecksRead is one read of a head's checks from GitHub (readWindowChecks): when it began, on
-// the database's clock, which stamps a checks row's updated_at, and whether it read the head's
-// commit statuses, which a token without Commit statuses reads none of.
-type windowChecksRead struct {
-	began    time.Time
-	statuses bool
-}
-
-// over is the view of a head that in, GitHub's answer to r, makes of held, a view no write changed
-// after r began: GitHub's answer whole, and its statuses only where r read them, with held's
-// generation and snapshot, by which a later read of the listener's record is ordered against it
-// (reduceWindowChecks): a record that has moved on since applies, and one that has not changes
-// nothing.
-func (r windowChecksRead) over(held, in cistore.Summary) cistore.Summary {
-	statuses := held.Statuses
-	if r.statuses {
-		statuses = in.Statuses
-	}
-	return windowView(in.CheckRuns, held.Generation, held.Snapshot, in.Failed.Checks, in.Cancelled.Checks, statuses)
-}
-
-// checksReadCaller is the caller kind of the read of a head's check runs and commit statuses a
-// checks settlement asks for (githubrate.WithCaller), which the rate reading and the GitHub series
-// on /metrics count apart from the intake's own calls (intakeCaller).
+// checksReadCaller is the caller kind of a read of a head's check runs and commit statuses
+// (readWindowChecks), by a checks settlement or the window reconcile (githubrate.WithCaller), which
+// the rate reading and the GitHub series on /metrics count apart from the intake's and the window's
+// other calls.
 const checksReadCaller = "checks_read"
 
 // windowCheckPages bounds the pages of one listing a read of a head's checks reads: a listing
@@ -396,49 +182,61 @@ const windowCheckPages = 10
 
 // readWindowChecks reads repo's pull request number's checks at head from GitHub: every check run
 // of the commit, and its commit statuses where the token holds Commit statuses, each mapped as the
-// listener's record maps them (contracts.GithubCIObservation, contracts.GithubStatusObservation).
-// It answers the view a record holding exactly those would render (cistore.ReadOf,
-// cistore.SummaryOf), and whether it read the statuses: a status listing GitHub refuses costs the
-// read its statuses alone, as it costs Dispatch's CI reconcile. Every other failure is the read's.
-// Each read is unconditional: no ETag of a head's listing is kept, and the settlement that asks
-// for the read says the head's checks changed.
-func readWindowChecks(ctx context.Context, github *githubapp.Client, repo string, number int, head string) (cistore.Summary, bool, error) {
+// listener's record maps them (contracts.GithubCIObservation, contracts.GithubStatusObservation),
+// but that a pending status is kept: GitHub's combined status lists each context's newest status,
+// so a pending one is GitHub's current word on that context, which holds its name back
+// (windowCheckResults), where the listener's record keeps no pending status. It answers the view a
+// record holding exactly those would render (cistore.ReadOf, cistore.SummaryOf). A status listing
+// the token cannot read leaves the view without statuses, so a check only a status could pass is
+// not passed; every other failure is the read's. Each page is read through the client's
+// revalidating read (githubapp.Client.RevalidatedCommitCheckRuns), so a head whose listing has not
+// changed since the last read of it costs a 304, which GitHub does not charge.
+func readWindowChecks(ctx context.Context, github *githubapp.Client, repo string, number int, head string) (cistore.Summary, error) {
 	owner, name, err := refs.SplitGitHubRepo(repo)
 	if err != nil {
-		return cistore.Summary{}, false, err
+		return cistore.Summary{}, err
 	}
 	token, statuses, err := github.RepositoryTokenWithStatuses(ctx, owner, name)
 	if err != nil {
-		return cistore.Summary{}, false, fmt.Errorf("read the checks of %s at %s: mint a token: %w", repo, head, err)
+		return cistore.Summary{}, fmt.Errorf("read the checks of %s at %s: mint a token: %w", repo, head, err)
 	}
 	pull := strconv.Itoa(number)
 	var runs []contracts.CIObservation
 	if err := readWindowCheckPages(func(page int) (githubapp.ObjectPage, error) {
-		return github.CommitCheckRuns(ctx, token, owner, name, head, page, "")
+		return github.RevalidatedCommitCheckRuns(ctx, token, owner, name, head, page)
 	}, func(object map[string]any) {
 		if run, ok := contracts.GithubCIObservation("check_run", object, owner, name, pull); ok && run.SHA == head {
 			runs = append(runs, run)
 		}
 	}); err != nil {
-		return cistore.Summary{}, false, fmt.Errorf("read the check runs of %s at %s: %w", repo, head, err)
+		return cistore.Summary{}, fmt.Errorf("read the check runs of %s at %s: %w", repo, head, err)
 	}
 	var listed []contracts.StatusObservation
 	if statuses {
 		err := readWindowCheckPages(func(page int) (githubapp.ObjectPage, error) {
-			return github.CommitStatuses(ctx, token, owner, name, head, page, "")
+			return github.RevalidatedCommitStatuses(ctx, token, owner, name, head, page)
 		}, func(object map[string]any) {
+			state, _ := object["state"].(string)
+			pending := strings.EqualFold(state, "pending")
+			if pending {
+				object = maps.Clone(object)
+				object["state"] = "success"
+			}
 			if status, ok := contracts.GithubStatusObservation(object, owner, name, pull, head); ok {
+				if pending {
+					status.State = "pending"
+				}
 				listed = append(listed, status)
 			}
 		})
 		switch {
 		case errors.Is(err, githubapp.ErrRepositoryUnreadable):
-			statuses, listed = false, nil
+			listed = nil
 		case err != nil:
-			return cistore.Summary{}, false, fmt.Errorf("read the commit statuses of %s at %s: %w", repo, head, err)
+			return cistore.Summary{}, fmt.Errorf("read the commit statuses of %s at %s: %w", repo, head, err)
 		}
 	}
-	return cistore.SummaryOf(cistore.ReadOf(owner, name, pull, head, runs, listed)), statuses, nil
+	return cistore.SummaryOf(cistore.ReadOf(owner, name, pull, head, runs, listed)), nil
 }
 
 // readWindowCheckPages reads one listing of a head whole, page by page through read, handing each
@@ -460,21 +258,25 @@ func readWindowCheckPages(read func(page int) (githubapp.ObjectPage, error), eac
 	return fmt.Errorf("the listing did not end within %d pages", windowCheckPages)
 }
 
-// markWindowChecksUnread marks the checks of repo's pull request number at head unread, unless a
-// write reached the row after began: a read that began before that write says nothing of what
-// the write stored. A head with no row is read unread already (windowPullRequestsQuery).
+// markWindowChecksUnread records a read of the checks of repo's pull request number at head that
+// began at began and failed: it marks them unread and records began as the row's read_began
+// (windowChecksFence), unless a read that began later already answered or failed. It keeps the
+// view and updated_at, which still date the answer the row holds. A head with no row is read
+// unread already (windowPullRequestsQuery), and an answer to an earlier read that lands there
+// after this failure is a real answer of GitHub's, no staler than one that landed before it.
 func markWindowChecksUnread(ctx context.Context, pool *store.Pool, repo string, number int, head string, began time.Time) error {
 	_, err := pool.Exec(ctx, `
-		update pull_request_window_checks set unread = true
-		where repo = $1 and number = $2 and head_sha = $3 and updated_at < $4 and not unread`,
+		update pull_request_window_checks
+		set unread = true, settlement = jsonb_set(settlement, '{read_began}', to_jsonb($4::timestamptz))
+		where repo = $1 and number = $2 and head_sha = $3 and `+windowChecksFence+`$4`,
 		repo, number, head, began)
 	return err
 }
 
-// commitWindowObservation commits tx, an observation's transaction, which holds the head's
-// checks row locked, after then, where one is given, runs in it under a savepoint, so a row then
-// locks is locked after the checks row. A then that fails is rolled back alone: the observation is
-// committed as without it, and then's error answered.
+// commitWindowObservation commits tx, a read's transaction, which holds the head's checks row
+// locked, after then, where one is given, runs in it under a savepoint, so a row then locks is
+// locked after the checks row. A then that fails is rolled back alone: the read is committed as
+// without it, and then's error answered.
 func commitWindowObservation(ctx context.Context, tx pgx.Tx, then func(pgx.Tx) error) error {
 	if then == nil {
 		return tx.Commit(ctx)
@@ -493,11 +295,4 @@ func commitWindowObservation(ctx context.Context, tx pgx.Tx, then func(pgx.Tx) e
 		return err
 	}
 	return tx.Commit(ctx)
-}
-
-// windowViewsEqual is whether two reduced views are the same view.
-func windowViewsEqual(a, b cistore.Summary) bool {
-	left, errA := json.Marshal(a)
-	right, errB := json.Marshal(b)
-	return errA == nil && errB == nil && string(left) == string(right)
 }

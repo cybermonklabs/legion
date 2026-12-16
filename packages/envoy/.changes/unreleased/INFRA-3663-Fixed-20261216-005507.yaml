@@ -3,8 +3,9 @@ body: |-
   Dispatch no longer stores a pull request's merge, or the merge window's check results, from a
   message on the bus. A merged pull request event makes Dispatch read the pull request from GitHub
   and store the merge, its merge commit and its merge time from that answer. A checks settlement,
-  and the merge window's reconcile, read the head's check runs and commit statuses from GitHub.
-  A forged message costs one GitHub read and changes nothing GitHub would not. A read that fails
+  and the merge window's reconcile, read the head's check runs and commit statuses from GitHub,
+  revalidating the last answer, so an unchanged head costs a 304, which GitHub does not charge.
+  A forged message costs a GitHub read and changes nothing GitHub would not. A read that fails now
   stores nothing from the message and leaves the fact unread for the next read. The new reads count
   under the GitHub caller kinds `merge_read` and `checks_read`.
 time: 2026-12-16T00:55:07Z

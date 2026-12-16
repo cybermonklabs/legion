@@ -304,31 +304,73 @@ func TestAPullRequestEventIsFencedByTheRowItLocks(t *testing.T) {
 	}
 }
 
-// Only an observation of the row's head clears its checks from unread: a late observation of an
-// older head says nothing of the head's own checks, which stay unread until their own record or
-// read comes.
+// Only a read of the row's head clears its checks from unread: a late read of an older head says
+// nothing of the head's own checks, which stay unread until their own read comes.
 func TestALateObservationLeavesTheHeadsChecksUnread(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedApprovedSeven(t, ctx, pool, "h2")
 	recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 1, []windowSettledRun{{"ci-ok", 100, "failure"}}))
 	if got, want := windowCurrentChecks(t, ctx, pool), "checks= failed=[] passed=[] running=[] unread=true"; got != want {
-		t.Fatalf("after a late observation of h1, #7 reads %s, want %s", got, want)
+		t.Fatalf("after a late read of h1, #7 reads %s, want %s", got, want)
 	}
 	recordWindowSettlement(t, ctx, pool, windowSettlement("h2", 1, nil))
 	if got, want := windowCurrentChecks(t, ctx, pool), "checks=h2 failed=[] passed=[] running=[] unread=false"; got != want {
-		t.Fatalf("after the observation of h2, #7 reads %s, want %s", got, want)
+		t.Fatalf("after the read of h2, #7 reads %s, want %s", got, want)
 	}
 }
 
-// recordWindowSettlement records an observation of #7 of acme/widgets in the settlement shape the
-// listener renders its record in (cistore.Summary), ordered by its generation alone: a read that
-// began before every write (windowChecksRead{}), failing the test on an error.
+// An answer to a read that began no later than the read whose answer or failure the row last
+// recorded is discarded, also where that newer answer changed nothing: reads t1 < t2 < t3 begin,
+// t1's answer (ci-ok running) is stored, t3's equal answer moves the row to t3, and t2's answer
+// (ci-ok failed), arriving last, is discarded. A failure of a read that began at t2 marks nothing
+// either, and one that began after t3 marks the checks unread. The control is a write that skips
+// an equal answer, or that stamps the row with the database's clock at the write: t2's answer then
+// replaces t3's.
+func TestAnAnswerToAnOlderReadIsDiscarded(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedApprovedSeven(t, ctx, pool, "h1")
+	t1 := time.Date(2026, 3, 1, 0, 0, 1, 0, time.UTC)
+	t2, t3, t4 := t1.Add(time.Second), t1.Add(2*time.Second), t1.Add(3*time.Second)
+	running := windowSettlement("h1", 1, []windowSettledRun{{"ci-ok", 900, ""}})
+	for _, step := range []struct {
+		began  time.Time
+		answer cistore.Summary
+	}{{t1, running}, {t3, running}, {t2, windowSettlement("h1", 1, []windowSettledRun{{"ci-ok", 900, "failure"}})}} {
+		if _, err := recordWindowRead(ctx, pool, "acme/widgets", 7, "h1", step.answer, step.began, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, want := windowCurrentChecks(t, ctx, pool), "checks=h1 failed=[] passed=[] running=[ci-ok] unread=false"; got != want {
+		t.Fatalf("after an answer to an older read arrived last, #7 reads %s, want %s", got, want)
+	}
+	if err := markWindowChecksUnread(ctx, pool, "acme/widgets", 7, "h1", t2); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := windowCurrentChecks(t, ctx, pool), "checks=h1 failed=[] passed=[] running=[ci-ok] unread=false"; got != want {
+		t.Fatalf("after a failure of an older read, #7 reads %s, want %s", got, want)
+	}
+	if err := markWindowChecksUnread(ctx, pool, "acme/widgets", 7, "h1", t4); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := windowCurrentChecks(t, ctx, pool), "checks=h1 failed=[] passed=[] running=[ci-ok] unread=true"; got != want {
+		t.Fatalf("after a failure of a newer read, #7 reads %s, want %s", got, want)
+	}
+}
+
+// recordWindowSettlement stores s as GitHub's answer to a read of #7 of acme/widgets at s's head
+// that began now on the database's clock (recordWindowRead), so each later call is the newer read,
+// failing the test on an error.
 func recordWindowSettlement(t *testing.T, ctx context.Context, pool *store.Pool, s cistore.Summary) {
 	t.Helper()
 	s.Kind, s.Repo, s.Number = "checks", "acme/widgets", "7"
-	if _, err := recordWindowObservation(ctx, pool, "acme/widgets", 7, s.SHA, s, windowChecksRead{}, nil); err != nil {
-		t.Fatalf("record the observation %+v: %v", s, err)
+	began, err := databaseClock(ctx, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := recordWindowRead(ctx, pool, "acme/widgets", 7, s.SHA, s, began, nil); err != nil {
+		t.Fatalf("record the answer %+v: %v", s, err)
 	}
 }
 
@@ -533,19 +575,16 @@ func TestReadWindowKeepsAnApprovalReplacedBetweenItsReads(t *testing.T) {
 	}
 }
 
-// The window reads a head's checks as one fact per head, reduced from every settlement of that
-// head by the order packages/contracts/README.md gives consumers: each check name by its newest
-// run id, the same attempt set by generation, and each status by its created_at. A settlement can
-// reach Dispatch before the push that made its head the pull request's, a record recreated after
-// its TTL can leave out a check that failed, two settlements can each hold the newer run of a
-// different check, and an older settlement can come last; none of them loses a failure or brings
-// one back. Beside its failed checks the fact names each check that passed (a run concluded
-// success, neutral or skipped, a status in state success) and each that still runs (a run with no
-// conclusion or one of pending or waiting, a pending status): a name passed only where each of its
-// runs and statuses passed, and failed wherever one failed. A run that concluded with another word
-// in no failed group, such as action_required, neither passed nor runs. The three lists come from
-// the reduced view alone, never from the row's failed_checks column: a column that names a check
-// the view holds passed, which no writer stores, leaves that check passed and in no other list.
+// The window reads a head's checks as one fact per head, GitHub's answer to the latest read of that
+// head (recordWindowRead). An answer can reach Dispatch before the push that made its head the pull
+// request's, and a later read of a head replaces what an earlier one stored. Beside its failed
+// checks the fact names each check that passed (a run concluded success, neutral or skipped, a
+// status in state success) and each that still runs (a run with no conclusion or one of pending or
+// waiting, a pending status): a name passed only where each of its runs and statuses passed, and
+// failed wherever one failed. A run that concluded with another word in no failed group, such as
+// action_required, neither passed nor runs. The three lists come from the view alone, never from
+// the row's failed_checks column: a column that names a check the view holds passed, which no
+// writer stores, leaves that check passed and in no other list.
 func TestWindowUsesCurrentHeadCheckFacts(t *testing.T) {
 	t.Parallel()
 	ok, failed := "success", "failure"
@@ -554,41 +593,17 @@ func TestWindowUsesCurrentHeadCheckFacts(t *testing.T) {
 		steps func(t *testing.T, ctx context.Context, pool *store.Pool)
 		want  string
 	}{
-		{"a red settlement before its push", func(t *testing.T, ctx context.Context, pool *store.Pool) {
+		{"a red answer before its push", func(t *testing.T, ctx context.Context, pool *store.Pool) {
 			seedApprovedSeven(t, ctx, pool, "h1")
 			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 1, []windowSettledRun{{"ci-ok", 100, ok}}))
 			recordWindowSettlement(t, ctx, pool, windowSettlement("h2", 1, []windowSettledRun{{"ci-ok", 200, failed}}))
 			seedApprovedSeven(t, ctx, pool, "h2")
 		}, "checks=h2 failed=[ci-ok] passed=[] running=[] unread=false"},
-		{"a sparse replay that leaves out an earlier failure", func(t *testing.T, ctx context.Context, pool *store.Pool) {
+		{"a later read replaces an earlier failure", func(t *testing.T, ctx context.Context, pool *store.Pool) {
 			seedApprovedSeven(t, ctx, pool, "h1")
-			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 2, []windowSettledRun{{"ci-ok", 100, failed}, {"lint", 101, ok}}))
-			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 3, []windowSettledRun{{"lint", 102, ok}}))
-		}, "checks=h1 failed=[ci-ok] passed=[lint] running=[] unread=false"},
-		{"mixed attempts, each name by its newest run", func(t *testing.T, ctx context.Context, pool *store.Pool) {
-			seedApprovedSeven(t, ctx, pool, "h1")
-			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 3, []windowSettledRun{{"ci-ok", 901, ok}, {"lint", 800, failed}}))
-			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 2, []windowSettledRun{{"ci-ok", 900, failed}, {"lint", 801, ok}}))
-		}, "checks=h1 failed=[] passed=[ci-ok lint] running=[] unread=false"},
-		{"an older settlement delivered last", func(t *testing.T, ctx context.Context, pool *store.Pool) {
-			seedApprovedSeven(t, ctx, pool, "h1")
-			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 3, []windowSettledRun{{"ci-ok", 901, ok}}))
-			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 2, []windowSettledRun{{"ci-ok", 900, failed}}))
+			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 1, []windowSettledRun{{"ci-ok", 900, failed}}))
+			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 1, []windowSettledRun{{"ci-ok", 901, ok}}))
 		}, "checks=h1 failed=[] passed=[ci-ok] running=[] unread=false"},
-		{"a later commit status, then an older one", func(t *testing.T, ctx context.Context, pool *store.Pool) {
-			seedApprovedSeven(t, ctx, pool, "h1")
-			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 5, []windowSettledRun{{"ci-ok", 100, ok}},
-				cistore.StatusRef{Context: "legacy", State: "failure", CreatedAt: "2026-01-01T00:02:00Z"}))
-			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 4, []windowSettledRun{{"ci-ok", 100, ok}},
-				cistore.StatusRef{Context: "legacy", State: "success", CreatedAt: "2026-01-01T00:01:00Z"}))
-		}, "checks=h1 failed=[legacy] passed=[ci-ok] running=[] unread=false"},
-		{"a later status in an otherwise stale settlement", func(t *testing.T, ctx context.Context, pool *store.Pool) {
-			seedApprovedSeven(t, ctx, pool, "h1")
-			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 5, []windowSettledRun{{"ci-ok", 100, failed}},
-				cistore.StatusRef{Context: "legacy", State: "failure", CreatedAt: "2026-01-01T00:02:00Z"}))
-			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 4, []windowSettledRun{{"ci-ok", 99, ok}},
-				cistore.StatusRef{Context: "legacy", State: "success", CreatedAt: "2026-01-01T00:03:00Z"}))
-		}, "checks=h1 failed=[ci-ok] passed=[legacy] running=[] unread=false"},
 		{"a run still running, a skipped and a neutral one, and a pending status", func(t *testing.T, ctx context.Context, pool *store.Pool) {
 			seedApprovedSeven(t, ctx, pool, "h1")
 			recordWindowSettlement(t, ctx, pool, windowSettlement("h1", 1, []windowSettledRun{{"ci-ok", 100, ""}, {"docs", 101, "neutral"}, {"lint", 102, "skipped"}},

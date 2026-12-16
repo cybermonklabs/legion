@@ -19,6 +19,10 @@ import (
 // of core_own and graphql_own a log query reads, so the test holds it to its spelling.
 const windowCaller = "merge_window"
 
+// checksReadCaller is the caller kind of the reconcile's read of a head's checks (delivery's
+// checksReadCaller), which the rate reading counts apart from the window's other calls.
+const checksReadCaller = "checks_read"
+
 // rateHeaders answers every answer of the fake GitHub with the headers of a counter GitHub names,
 // one call used of 5,000 and a reset an hour away, the core counter's for a REST call and the
 // graphql counter's for a query, as GitHub does: a githubrate.Counter counts only an answer that
@@ -44,13 +48,14 @@ func (r rateHeaders) RoundTrip(request *http.Request) (*http.Response, error) {
 }
 
 // Every GitHub call of the window is counted in Dispatch's rate reading under the window's own
-// caller, and none under githubrate.Other: a complete reconcile pass's queries and rules read, a
-// refresh's direct read, the evaluator's scoped token mints (each reads the repository with the
-// installation's token), its check-run writes and, after a write whose answer was lost, its
-// check-run reads. Each step must make calls with a token the App minted, and the counts must
-// add up to every such call GitHub saw, so a count of nothing proves nothing. A call under the
-// App's own JWT is in no count (githubrate.Counter), so the window has none to name. Negative
-// control: dropping the caller from one of the window's entries, the evaluator's pass, the
+// caller, or, for the reconcile's read of a head's check runs and commit statuses, under
+// checksReadCaller, and none under githubrate.Other: a complete reconcile pass's queries, rules
+// read and check reads, a refresh's direct read, the evaluator's scoped token mints (each reads the
+// repository with the installation's token), its check-run writes and, after a write whose answer
+// was lost, its check-run reads. Each step must make calls with a token the App minted, and the
+// counts must add up to every such call GitHub saw, so a count of nothing proves nothing. A call
+// under the App's own JWT is in no count (githubrate.Counter), so the window has none to name.
+// Negative control: dropping the caller from one of the window's entries, the evaluator's pass, the
 // reconcile's complete pass or its refresh, counts that entry's calls under other, and the test
 // fails.
 func TestWindowCallerCountsEveryGitHubCallOfTheWindow(t *testing.T) {
@@ -127,10 +132,13 @@ func TestWindowCallerCountsEveryGitHubCallOfTheWindow(t *testing.T) {
 	for resource, kinds := range map[string]map[string]int{githubrate.Core: core, githubrate.GraphQL: graphql} {
 		for kind, n := range kinds {
 			total += n
-			if kind != windowCaller {
-				t.Errorf("the rate reading counts %d of the window's %s calls under %q, want every one under %q: %v", n, resource, kind, windowCaller, slices.Sorted(maps.Keys(kinds)))
+			if kind != windowCaller && kind != checksReadCaller {
+				t.Errorf("the rate reading counts %d of the window's %s calls under %q, want every one under %q or %q: %v", n, resource, kind, windowCaller, checksReadCaller, slices.Sorted(maps.Keys(kinds)))
 			}
 		}
+	}
+	if core[checksReadCaller] == 0 {
+		t.Errorf("the rate reading counts no read of a head's checks under %q: %v", checksReadCaller, core)
 	}
 	if want := len(minted(0)); total != want {
 		t.Errorf("the rate reading counts %d of the window's calls, GitHub saw %d made with a token the App minted", total, want)

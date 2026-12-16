@@ -9,8 +9,8 @@ package delivery
 // reviewDecision reads APPROVED. Every read of a pull request's current opinions asks GitHub for
 // the reviews of accounts that can write to the repository alone (writersOnly), the one source of
 // an approval that counts. For approved pull requests, and those with a run of the
-// approval check read at their head, it reads the checks from the listener's CI record, not
-// GitHub's check rollup. An open pull request with no head row gets one through
+// approval check read at their head, it reads the head's check runs and commit statuses from GitHub
+// (readChecks), not GitHub's check rollup. An open pull request with no head row gets one through
 // Attributor.RefreshPullRequestHead, and so do an open pull request whose head row holds another
 // head, head branch or base than the read answered, a pull request the read answered closed or
 // merged over an open head row (headRow), and an open pull request an issue link changed
@@ -1173,13 +1173,14 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *w
 //
 // In a repository in check mode (mergewindow.ApprovalCheck.CheckMode), where the list records a
 // pull request by its approving reviews alone, never by a run of the approval check, it also
-// reads each pull request whose head's checks (pull_request_window_checks, from the listener's CI
-// record) name a run of the approval check's name that the window's last read of the
+// reads each pull request whose head's checks (pull_request_window_checks, GitHub's answer to the
+// last read of them) name a run of the approval check's name that the window's last read of the
 // check at that head does not hold, or holds with another conclusion than the checks give it; each
 // whose approval check is unread (mergewindow.UnreadApprovalCheck); and each whose last read found
-// a run at another head than the head row's, or of another name. The CI record keys runs by name
-// and names no App, so GitHub's answer decides (windowApprovalCheckOf). The loader takes each of
-// these as unread until a read answers it (windowApprovalCheck), but for a run an earlier read
+// a run at another head than the head row's, or of another name. A head's stored checks key runs
+// by name and name no App (cistore.ReadOf), so GitHub's answer decides (windowApprovalCheckOf).
+// The loader takes each of these as unread until a read answers it (windowApprovalCheck), but for
+// a run an earlier read
 // answered, as one read answers a run of that name by another App: this reads such a run again at
 // each pass while the checks name it, since no read holds it. In review mode, or with no approval
 // check, it reads nothing more.
@@ -1879,8 +1880,8 @@ func (r *WindowReconcile) answerLinkRead(ctx context.Context, read windowLinkRea
 
 // readChecks reads a head's checks from GitHub (readWindowChecks), counted under
 // checksReadCaller, which gives the window the head's failed, passed and running check names
-// (windowCheckResults), and records GitHub's answer as a read that began at started
-// (recordWindowObservation). A read that fails writes no checks fact and marks checks unread
+// (windowCheckResults), and stores GitHub's answer to a read that began at started
+// (recordWindowRead). A read that fails writes no checks fact and marks checks unread
 // (markWindowChecksUnread), since a failed read is no proof that nothing failed. The listener's CI
 // record is a copy on the bus, so the window reads none.
 func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, number int, head string, cost *windowPassCost) error {
@@ -1888,13 +1889,13 @@ func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, numbe
 	if err != nil {
 		return err
 	}
-	view, statuses, err := readWindowChecks(githubrate.WithCaller(ctx, checksReadCaller), r.github, repo.owner+"/"+repo.name, number, head)
+	view, err := readWindowChecks(githubrate.WithCaller(ctx, checksReadCaller), r.github, repo.owner+"/"+repo.name, number, head)
 	if err != nil {
 		cost.checksUnread++
 		r.logger.Warn("dispatch: merge window reconcile: a head's checks are left unread", "repo", repo.full, "number", number, "head", head, "error", err)
 		return markWindowChecksUnread(ctx, r.pool, repo.full, number, head, started)
 	}
-	_, err = recordWindowObservation(ctx, r.pool, repo.full, number, head, view, windowChecksRead{began: started, statuses: statuses}, nil)
+	_, err = recordWindowRead(ctx, r.pool, repo.full, number, head, view, started, nil)
 	return err
 }
 

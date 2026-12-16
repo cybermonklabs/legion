@@ -283,7 +283,9 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case "GET " + windowOffRepoPath + "/commits/" + windowOffHead + "/check-runs":
 		name := r.URL.Query().Get("check_name")
 		label += " (check_name=" + name + ")"
-		if name == mergewindow.CheckRunName {
+		// The evaluator reads its own run by name, and the reconcile reads the head's every run;
+		// the head has none.
+		if name == mergewindow.CheckRunName || name == "" {
 			answer = `{"total_count":0,"check_runs":[]}`
 		}
 	case "POST " + windowOffRepoPath + "/check-runs":

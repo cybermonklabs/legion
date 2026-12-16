@@ -511,9 +511,10 @@ func normalizedFixture(t *testing.T, name string) []byte {
 // packages/contracts/fixtures/github-envelopes, and this directory's unmerged `closed` and
 // `reopened`. In the order GitHub sent them, the push records its `before` as a former head, the
 // close sets closed_at and ends it, the reopen sets opened_at, the push delivered again after the
-// reopen records nothing, and the merge ends the lifetime again; with the reopen delivered before
-// the close, the reopen ends the former head and the late close leaves the row open. It fails at
-// main, where no envelope records a former head or bounds a lifetime.
+// reopen records nothing, and the merge, stored from GitHub's answer to the read its envelope asks
+// for (recordMergeRead), ends the lifetime again; with the reopen delivered before the close, the
+// reopen ends the former head and the late close leaves the row open. It fails at main, where no
+// envelope records a former head or bounds a lifetime.
 func TestCapturePullRequestEnvelopeFixtures(t *testing.T) {
 	// Not parallel: under -update it writes testdata/former-heads, which its own read follows.
 	for _, name := range []string{"pull-request-closed", "pull-request-reopened"} {
@@ -578,6 +579,16 @@ func TestCapturePullRequestEnvelopeFixtures(t *testing.T) {
 	}
 	newRig := func(t *testing.T) *formerHeadsRig {
 		rig := newFormerHeadsRig(t, 410)
+		// GitHub answers the pull request as the merged envelope reports it.
+		rig.fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d", repo, number), func(w http.ResponseWriter, _ *http.Request) {
+			mustEncode(t, w, map[string]any{
+				"number": number, "title": merged["title"], "body": merged["body"], "html_url": merged["url"],
+				"user": map[string]any{"login": merged["author"]}, "state": "closed", "merged": true,
+				"merged_at": merged["updated_at"], "merge_commit_sha": merged["merge_commit_sha"], "updated_at": merged["updated_at"],
+				"head": map[string]any{"ref": merged["head_ref"], "sha": merged["head_sha"], "repo": map[string]any{"full_name": merged["head_repo"]}},
+				"base": map[string]any{"ref": merged["base_ref"]},
+			})
+		})
 		rig.fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d/commits", repo, number), func(w http.ResponseWriter, _ *http.Request) {
 			mustEncode(t, w, []any{})
 		})

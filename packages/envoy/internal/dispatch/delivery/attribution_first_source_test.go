@@ -474,10 +474,12 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 // stamped it before, so the reconcile's own read of the whole pull request decides.
 //
 // The rows from 415 are a pull request that a read credited, whose long body was then edited, and
-// whose edit and merge arrived cut. A merged row is offered to the reconcile only while it is
-// unread (ListStalePullRequestHeads), so an incomplete write that kept the earlier read's time
-// kept that read's credit for good. Each merge stores the pull request's delivery row too
-// (completePullRequest), from the whole body it reads from GitHub, and the two rows must agree.
+// whose edit and merge arrived cut. The cut edit is an incomplete write and leaves the row unread.
+// A merged envelope's cut body decides nothing: the merge's row is GitHub's answer to the read of
+// the whole pull request the envelope asks for (recordMergeRead), so the merge is credited from
+// the whole body's trailer and stamped read, as the reconcile's read would credit it, never from
+// the cut. Each merge stores the pull request's delivery row too (completePullRequest), from the
+// same answer, and the two rows must agree.
 func TestATruncatedEnvelopeBodyLeavesTheAttributionToTheReconcile(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -546,10 +548,19 @@ func TestATruncatedEnvelopeBodyLeavesTheAttributionToTheReconcile(t *testing.T) 
 				if err != nil || wrote != pull.merged {
 					t.Fatalf("handle the %s envelope of #%d = stored a delivery row %v, %v; want %v, nil", action, tc.number, wrote, err, pull.merged)
 				}
+				if pull.merged {
+					continue
+				}
+				if cut := readHead(t, ctx, pool, "acme/gadgets", tc.number); creditedTo(cut.IssueKey) != credited || cut.CheckedAt != nil {
+					t.Errorf("the %s envelope left #%d credited to %q and read at %v, want %q and unread: a cut body is no read of the pull request",
+						action, tc.number, creditedTo(cut.IssueKey), cut.CheckedAt, credited)
+				}
 			}
-			if fromEnvelopes := readHead(t, ctx, pool, "acme/gadgets", tc.number); creditedTo(fromEnvelopes.IssueKey) != credited || fromEnvelopes.CheckedAt != nil {
-				t.Errorf("the envelopes left #%d credited to %q and read at %v, want %q and unread: a cut body is no read of the pull request",
-					tc.number, creditedTo(fromEnvelopes.IssueKey), fromEnvelopes.CheckedAt, credited)
+			if pull.merged {
+				if merge := readHead(t, ctx, pool, "acme/gadgets", tc.number); creditedTo(merge.IssueKey) != issues.own || merge.CheckedAt == nil {
+					t.Errorf("the merge left #%d credited to %q and read at %v, want %s and read: its row is GitHub's answer to the merge's read of the whole pull request",
+						tc.number, creditedTo(merge.IssueKey), merge.CheckedAt, issues.own)
+				}
 			}
 
 			NewReconcile(pool, client, events.NewBroker(), NewAttributor()).runOnce(ctx)

@@ -63,16 +63,19 @@ func count(t *testing.T, ctx context.Context, pool *store.Pool, statement string
 }
 
 // deliveryGitHub is the GitHub of a merged pull request acme/widgets#42 whose title names issue,
-// and of a deploy run 78 on main whose production job succeeded.
+// and of a deploy run 78 on main whose production job succeeded. Its answer for #42 is the merge
+// the head row stores: a merged envelope's own merge reaches no row (recordMergeRead).
 func deliveryGitHub(t *testing.T, issue string, run time.Time) *fakeGitHub {
 	fake := newFakeGitHub(t)
 	fake.handle("GET /repos/acme/widgets/pulls/42", func(w http.ResponseWriter, _ *http.Request) {
 		mustEncode(t, w, map[string]any{
 			"number": 42, "title": issue + ": a widget", "html_url": "https://github.com/acme/widgets/pull/42",
 			"user": map[string]any{"login": "octocat"}, "labels": []any{map[string]any{"name": "non-task"}},
+			"state": "closed", "merged": true, "updated_at": "2024-01-01T02:00:00Z",
 			"created_at": "2024-01-01T00:00:00Z", "merged_at": "2024-01-01T02:00:00Z",
 			"merge_commit_sha": fmt.Sprintf("%040x", 4242), "additions": 10, "deletions": 2, "body": "",
-			"head": map[string]any{"ref": "topic/widget"},
+			"head": map[string]any{"ref": "topic/widget", "sha": fmt.Sprintf("%040x", 4241), "repo": map[string]any{"full_name": "acme/widgets"}},
+			"base": map[string]any{"ref": "main"},
 		})
 	})
 	fake.handle("GET /repos/acme/widgets/pulls/42/commits", func(w http.ResponseWriter, r *http.Request) {
