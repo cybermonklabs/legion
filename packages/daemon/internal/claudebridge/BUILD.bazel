@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "claudebridge",
@@ -46,16 +47,20 @@ go_test(
         "turnoutcome_tls_timeout_test.go",
         "wallhold_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        ":claudebridge_go_srcs",  # keep
+    ],
     deadline = 900,  # keep
     embed = [":claudebridge"],
-    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # Its clock-waits test runs the declared go's go list -deps -export over this package
+    # (testtypes.CompiledDependencies), whose sources claudebridge_go_srcs declares, and its fake
+    # Claude Code is a copy of the test binary. So it reads no host go and no server a job runs: it
+    # runs in the sandbox under block-network and its passes are cached.
     tags = [
-        "no-sandbox",
-        "requires-network",
+        "block-network",
         "x86_64",
     ],  # keep
+    tools = ["go"],  # keep
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/fixtureenv",
@@ -70,4 +75,13 @@ go_test(
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
     ],
+)
+
+# The sources of this package's library and of every package of this repository it imports, which
+# the declared go reads when the clock-waits test runs go list -deps -export over the library
+# (testtypes.CompiledDependencies).
+# keep
+go_srcs(
+    name = "claudebridge_go_srcs",
+    deps = [":claudebridge"],
 )
