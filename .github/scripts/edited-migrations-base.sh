@@ -77,13 +77,30 @@
 # clone, such as a developer's, it fetches with no depth, since a depth would make the clone
 # shallow and cut the history that every worktree of the clone reads.
 #
+# A deeper fetch that only checks history around a base the checkout already holds with its files
+# takes commits and trees and leaves the files out (--filter=blob:none): the question it answers
+# reads commits alone. Those are the dispatch's migration-base, whose own first fetch brings its
+# files in a checkout that is not yet a partial clone, and the merge-group dispatch's ancestry
+# check under a merge base already found. A merge train's batch merges main as a second parent, so
+# its migration-base is off its first-parent line, and the range the registry reads runs down to
+# the batch's fork point: the checkout holds it whole only with HEAD hundreds of commits deep, on
+# every parent, and with their files that fetch took minutes. The filter makes the checkout a
+# partial clone of origin: git stores the filter and applies it to each later fetch in the
+# checkout that names none, and a check that reads a file a filtered fetch left out makes git
+# fetch that file as it reads it. The deeper fetches that search for a merge base keep the files
+# in a checkout that is not yet a partial clone: the base they find is one of those commits, and
+# a check that reads the checkout's objects through objects/info/alternates, without its remote
+# (packages/dispatch/scripts/check-clones-ci.sh), reads the base's files with no fetch.
+#
 # Run inside the checkout: .github/scripts/edited-migrations-base.sh [--require-ancestor | --hold <sha>].
 # On a dispatch with migration-base, --require-ancestor requires that commit to be an
 # ancestor of the checked commit and exits 2 otherwise. It deepens the checked commit
 # until the registry's first-parent range has no shallow boundary.
 # --hold <sha> chooses nothing, whatever the event: it fetches that commit, requires it to be an
 # ancestor of the checked commit, deepens the checked commit as --require-ancestor does, and
-# prints it. ci-leg.sh hands it the base the targets job wrote to base.txt.
+# prints it. ci-leg.sh hands it the base the targets job wrote to base.txt. Its deeper fetches keep
+# the files: a leg's tests read the checkout's objects inside Bazel's sandbox, which cannot fetch a
+# file a filtered fetch left out, and before --hold a leg's checkout was no partial clone either.
 # A test leg of ci.yaml runs edited-migrations-base.test.sh.
 set -euo pipefail
 shopt -s inherit_errexit
@@ -103,10 +120,17 @@ fi
 event=${GITHUB_EVENT_NAME:?GITHUB_EVENT_NAME must name the event}
 sha=${GITHUB_SHA:?GITHUB_SHA must name the commit the run checked out}
 
-# Retry only while the predicate says more history could answer the question.
+# Retry only while the predicate says more history could answer the question. files is
+# with-files, or without-files for a fetch that leaves the files out (the header says which).
 deepen_until() {
-  local predicate=$1 depth=$2 status
-  shift 2
+  local predicate=$1 depth=$2 files=$3 status
+  local -a filter=()
+  case "$files" in
+    with-files) ;;
+    without-files) filter=(--filter=blob:none) ;;
+    *) echo "::error::deepen_until: files is '$files', not with-files or without-files" >&2; return 2 ;;
+  esac
+  shift 3
   while :; do
     if "$predicate"; then
       return 0
@@ -114,7 +138,7 @@ deepen_until() {
       status=$?
     fi
     [ "$status" -eq 1 ] || return "$status"
-    "$script_dir/fetch-depth-if-shallow.sh" --depth="$depth" --no-tags origin "$@" >&2
+    "$script_dir/fetch-depth-if-shallow.sh" --depth="$depth" --no-tags "${filter[@]}" origin "$@" >&2
     depth=$((depth * 4))
   done
 }
@@ -164,7 +188,7 @@ if [ "${1:-}" = --hold ]; then
   "$script_dir/fetch-depth-if-shallow.sh" --depth=1 --no-tags origin "$held" >&2
   # A pull request's base is the first parent of its merge commit, which a fetch two deep holds;
   # a merge group's is a few entries below its head.
-  deepen_until ancestor_ready 2 "$sha"
+  deepen_until ancestor_ready 2 with-files "$sha"
   echo "edited-migrations base: $held, the base this run's targets job chose, held at $sha" >&2
   echo "$held"
   exit 0
@@ -203,7 +227,7 @@ if [ "$event" = workflow_dispatch ] && [ "$queue_dispatch" = false ] && [ -n "${
   if [ "${1:-}" = --require-ancestor ]; then
     held=$MIGRATION_BASE
     held_name=migration-base
-    deepen_until ancestor_ready 64 "$sha"
+    deepen_until ancestor_ready 64 without-files "$sha"
   fi
   echo "edited-migrations base: $MIGRATION_BASE, the migration-base this workflow_dispatch run on $ref names" >&2
   echo "$MIGRATION_BASE"
@@ -266,7 +290,7 @@ branch_base_ready() {
   fi
   return 1
 }
-deepen_until branch_base_ready "$((depth * 4))" "$sha" "$main_sha"
+deepen_until branch_base_ready "$((depth * 4))" with-files "$sha" "$main_sha"
 # On a merge-group dispatch, a supplied base newer than the merge base, or off main's line under
 # it, would let a caller skip entries the group lands; one at or under the merge base checks no
 # fewer. Ancestry is read only once every commit of the merge base's history down to the supplied
@@ -295,7 +319,7 @@ if [ "$queue_dispatch" = true ] && [ -n "${MIGRATION_BASE:-}" ] && [ "$MIGRATION
   if ! git cat-file -e "$MIGRATION_BASE^{commit}" 2> /dev/null; then
     "$script_dir/fetch-depth-if-shallow.sh" --depth=1 --no-tags origin "$MIGRATION_BASE" >&2
   fi
-  deepen_until supplied_base_under "$((depth * 4))" "$base"
+  deepen_until supplied_base_under "$((depth * 4))" without-files "$base"
 fi
 echo "edited-migrations base: $base, the merge base of HEAD $sha with main $main_sha: $why" >&2
 echo "$base"
