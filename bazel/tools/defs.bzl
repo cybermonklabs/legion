@@ -28,6 +28,8 @@ GOCACHE and GOPATH under the test's own $TEST_TMPDIR, so no module, toolchain or
 comes from the runner.
 """
 
+load("@rules_itest//:itest.bzl", "service_test")
+load("//bazel/go:services.bzl", "SANDBOX_EXITS", "SERVICES", "service_data", "service_env", "without")
 load("//bazel/sh:defs.bzl", "deadline_test", "job_url_inherit", "test_tags")
 
 TOOLS = {
@@ -164,29 +166,69 @@ def merge_data(data, extra):
             merged.append(label)
     return merged
 
-def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, deadline = None, data = [], **kwargs):
+def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, deadline = None, data = [], services = [], **kwargs):
     """The public test name: with-tools.sh resolves the tools' runfiles and execs test, the label
     of the wrapped executable, with this target's args. test can be an inner test or the script
     that runs it and checks its output. The wrapped test's own env and args are not read; this
     public test carries them and its data. data also holds labels named by this target's args or
     env through $(rlocationpath), which Bazel expands only for labels in its own data. With a
     deadline, deadline_test puts the complete run, tool setup and checks included, under
-    deadline.sh without creating another selectable test."""
+    deadline.sh without creating another selectable test. With services, the public test is the
+    rules_itest service_test that starts those servers (bazel/go/services.bzl), health-checks
+    them, assigns and holds each one's port and gives the test their URLs, around an inner test
+    that no selection runs on its own (manual, ci-service-inner), as bazel/sh/defs.bzl's
+    harness_test does."""
     if not tools:
         fail("with_tools_test %s: no tools; make the test %s the target" % (name, test))
     declared = tool_attributes(tools)
     test_env = dict(env)
     test_env.update(declared.env)
     test_env["LEGION_WRAPPED_TEST"] = "$(rlocationpath %s)" % test
+    data = merge_data(merge_data([test], data), declared.data)
+    if not services:
+        deadline_test(
+            name = name,
+            src = "//bazel/tools:with-tools.sh",
+            deadline = deadline,
+            data = data,
+            env = test_env,
+            tags = tags,
+            cacheable = cacheable,
+            **kwargs
+        )
+        return
+    if deadline != None:
+        fail("with_tools_test %s: a deadline around a service owner is service_deadline_test's" % name)
+    label = "//%s:%s" % (native.package_name(), name)
+    given = service_env(label, services, test_env)
+    data = service_data(services, data)
+    env_inherit = kwargs.pop("env_inherit", [])
+
+    # The owner carries the run: svcinit passes it the arguments, the environment and the servers'
+    # URLs, and runs the inner test with them, as bazel/sh/defs.bzl's harness_test does. rules_itest
+    # refuses an environment variable set on both the owner and its inner test.
+    args = kwargs.pop("args", [])
     deadline_test(
-        name = name,
+        name = name + "_inner",
         src = "//bazel/tools:with-tools.sh",
-        deadline = deadline,
-        data = merge_data(merge_data([test], data), declared.data),
-        env = test_env,
-        tags = tags,
-        cacheable = cacheable,
+        data = data,
+        tags = ["manual", "ci-service-inner"],
         **kwargs
+    )
+
+    # The owner runs in the sandbox under block-network, without the sandbox exits, as
+    # bazel/sh/defs.bzl's harness_test owner does (bazel/go/services.bzl says why): its servers
+    # answer on its own loopback, and it reaches nothing else.
+    service_test(
+        name = name,
+        test = ":" + name + "_inner",
+        services = [SERVICES[service].label for service in services],
+        args = args,
+        data = data,
+        env = test_env | given,
+        env_inherit = env_inherit,
+        tags = without(test_tags(tags, cacheable = cacheable), SANDBOX_EXITS + ["block-network"]) + ["block-network"],
+        **{attr: kwargs[attr] for attr in ["size", "timeout", "shard_count", "flaky", "visibility", "target_compatible_with"] if attr in kwargs}
     )
 
 def tool_harness_test(name, src, tools, data = [], args = [], tags = [], cacheable = False, **kwargs):

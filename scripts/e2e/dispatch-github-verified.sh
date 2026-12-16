@@ -744,7 +744,7 @@ postgres_start() {
 }
 
 # file_store_start starts the S3 file store with the shard job's command, its log where
-# .github/scripts/dispatch-browser-wait-for-store.sh reads it ($RUNNER_TEMP/weed.log).
+# .github/scripts/dispatch-browser-store-prepare.sh reads it ($TESTS3_LOG).
 file_store_start() {
   set -euo pipefail
   mkdir -p "$dgv_work/weed" "$dgv_store_dir"
@@ -943,7 +943,9 @@ step connections "$every" "$envoy" read_connections
 step postgres 'c-snippet, c-github-account, c-snippet-lifetimes' "$dispatch_tree" postgres_start
 step file-store "$ordinary" "$dgv_work" file_store_start
 step file-store-ready "$ordinary" "$dispatch_tree" \
-  env RUNNER_TEMP="$dgv_store_dir" sh .github/scripts/dispatch-browser-wait-for-store.sh
+  env RUNNER_TEMP="$dgv_store_dir" TESTS3_LOG="$dgv_store_dir/weed.log" \
+  TESTS3_MASTER=127.0.0.1:9333 TESTS3_FILER=127.0.0.1:8888 \
+  sh .github/scripts/dispatch-browser-store-prepare.sh --wait "$(cat "$dgv_work/weed.pid")"
 step chromium "$every" "$web" chromium_launch
 
 # The checks' words name their specs and the profiles they run under, and no Go test: these

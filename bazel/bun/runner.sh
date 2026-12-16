@@ -215,8 +215,36 @@ if [ "$junit" = true ]; then
 fi
 
 cd "$ws/$directory"
-status=0
-"${command[@]}" || status=$?
+command_status() {
+  # A trapped signal ends a wait early, with 128 plus its number, while the command may still run.
+  # Once the command has exited, bash gives its status to the next wait, then forgets it (127).
+  local got last
+  while :; do
+    got=0
+    wait "$command_pid" || got=$?
+    [ "$got" -gt 128 ] || break
+    kill -0 "$command_pid" 2>/dev/null && continue
+    last=0
+    wait "$command_pid" || last=$?
+    [ "$last" -eq 127 ] || got=$last
+    break
+  done
+  status=$got
+}
+# Bazel stops a test (its timeout, a cancelled build) by signalling the test's main process, this
+# runner, and linux-sandbox then stops whatever is left in the sandbox. So the signal goes on to the
+# command, and the runner waits for it: a command that cleans up on TERM, INT or HUP (the browser
+# groups' runner keeps its diagnostics) finishes before the run ends, and the run keeps its status.
+# The command starts with the default INT and QUIT, which bash would otherwise ignore in a job it
+# runs in the background, and which a command cannot trap once they are ignored.
+env --default-signal=INT,QUIT "${command[@]}" &
+command_pid=$!
+for signal in TERM INT HUP; do
+  # shellcheck disable=SC2064 # The trap names this run's command and signal now.
+  trap "kill -$signal $command_pid 2>/dev/null || true" "$signal"
+done
+command_status
+trap - TERM INT HUP
 
 if [ "$status" -eq 0 ] && [ -n "$check" ]; then
   "$check" "$XML_OUTPUT_FILE" || status=$?
