@@ -71,8 +71,17 @@ theorem identity_not_settle_passes : ¬ SettlePassesFor (settleWith id) := by
     show ((C.s.tasks.map joinedTask).getD 0 default).state = TaskDone
     rw [hCB, hBt, ha]
     simp [joinedTask_state, haS]
+  have hts : ∀ t ∈ D.s.tasks, t.state = TaskDone := by
+    intro t ht
+    rw [hD'] at ht
+    change t ∈ C.s.tasks.map joinedTask at ht
+    rw [hCB, hBt, ha] at ht
+    simp only [List.map_cons, List.map_nil, List.mem_singleton] at ht
+    rw [ht, joinedTask_state, haS]
+  have hD0 : returnLacking D = D :=
+    returnLacking_none fun t ht => returnsLacking_state (by rw [hts t ht]; decide) (by rw [hts t ht]; decide)
   have hT : ((settleWith id completeCase.s 0).1.tasks.getD 0 default).state = TaskPassed := by decide +kernel
-  rw [hS] at hT
+  rw [hS, hD0] at hT
   have := hDt.symm.trans hT
   exact absurd this (by decide)
 

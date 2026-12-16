@@ -752,6 +752,30 @@ theorem KeepsDone.returnInputStep {a p : Stepping} {t : Task} {row : Row} {carri
     exact KeepsDone.markAgentWait (KeepsDone.oweFailedFrom
       (KeepsDone.enter hput (EnterOK.notDone (KeepsDone.fresh_id h id) rfl hs)))
 
+/-- The settle's return of a task: written running at its last implementation step, then entered. -/
+theorem KeepsDone.returnMoved {a p : Stepping} {id : String} {why : FailedInput} (h : KeepsDone a p) :
+    KeepsDone a (returnMoved p id why) := by
+  unfold Workflow.returnMoved
+  dsimp only
+  have hs : (returnedInput p.s id).state ≠ TaskDone := by simp only [returnedInput]; decide
+  have hput : KeepsDone a
+      { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) } :=
+    KeepsDone.put h rfl rfl rfl (TaskOK.notDone (h.task _) rfl hs)
+  exact KeepsDone.markAgentWait (KeepsDone.oweFailedFrom
+    (KeepsDone.enter hput (EnterOK.notDone (KeepsDone.fresh_id h id) rfl hs)))
+
+/-- The settle's last pass returns tasks, and makes none done. -/
+theorem KeepsDone.returnLacking {a x : Stepping} (h : KeepsDone a x) : KeepsDone a (returnLacking x) := by
+  rw [returnLacking_eq]
+  split
+  · exact h
+  · exact kd_forIn h fun t _ p hp => by
+      show KeepsDone a (lackingStep x.s t p)
+      unfold lackingStep
+      split
+      · exact KeepsDone.returnMoved hp
+      · exact hp
+
 /-- The return of attested work, through its trace (`returnAttested_input_trace`, `ProofsReturn.lean`). -/
 theorem KeepsDone.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h : KeepsDone a x) :
     KeepsDoneP a (returnAttested x ti c) := by

@@ -810,10 +810,39 @@ def joinCarried (st : Stepping) : Stepping := Id.run do
         carried := true } }).2
   return st
 
+/-- Go's `returnsLacking`: the settle's last pass returns task `t` of `s`: the plan attests and the tree does not
+linger, `t`'s own head's read stands and lacks an input (`readLacksInput`), its own pull request did not merge (it would
+stand as on main, `standsOnMain`), and `t` passed, or `t` merges and waits for attestation at the merge's gate, which
+has not merged it (LEGION's decisions of 2026-12-16 22:36Z and 22:53Z, INFRA-3570). -/
+def returnsLacking (s : State) (t : Task) : Bool :=
+  s.attests && !s.lingers && readLacksInput s t && !onMainByOwnPullRequest t &&
+    (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t)
+
+/-- Go's `lackingWhy`: what the return of `t` carries to its implementer, its own head as the one that failed, as the
+task `u` the stepping holds of its id. -/
+def lackingWhy (t u : Task) : FailedInput :=
+  { (default : FailedInput) with task := t.id, place := t.«at», input := t.id, head := u.passedHead }
+
+/-- Go's `returnLacking`, the settle's last pass: each task of the state the pass begins with (`s0`) that the pass
+returns (`returnsLacking`) goes back to its last implementation step by the return of a failed input (`returnInput`):
+it runs again, its count of returns raised, and its start is owed or held carrying its own head as the one that
+failed, so its implementer brings the input in, and a task that merges reaches the merge's gate again only through a
+read of its new head. A task whose own pull request merged stays: it stands as on main and holds no task. -/
+def returnLacking (st : Stepping) : Stepping := Id.run do
+  if !st.s.attests || st.s.lingers then
+    return st
+  let s0 := st.s
+  let mut st := st
+  for t in s0.tasks do
+    let u := st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default
+    if returnsLacking s0 t && lastImplementation u != 0 then
+      st := returnInput st t.id (lastImplementation u) (lackingWhy t u) default
+  return st
+
 /-- Go's `settle` (`settle.go`). -/
 def settle (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none))
+  let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none)))
   (st.s, st.effects)
 
 /-- Go's `settleStart` (`settle.go`): the run end alone, before a start runs `starting` again. -/

@@ -73,6 +73,10 @@ import Cores.Workflow.Faults.DoneByPass
 import Cores.Workflow.Witnesses.OwnHeadRead
 import Cores.Workflow.OwnHeadRead
 import Cores.Workflow.Faults.MergedHeadProves
+import Cores.Workflow.LackingRules
+import Cores.Workflow.Faults.LackingWaits
+import Cores.Workflow.Faults.GateWaits
+import Cores.Workflow.Faults.OnMainHolds
 import Cores.Workflow.Witnesses.StationaryMove
 import Cores.Workflow.Faults.RoundStuckOpened
 import Cores.Workflow.Faults.AttestNamesOnly

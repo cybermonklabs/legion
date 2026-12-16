@@ -500,7 +500,10 @@ var witnessesOwnHeadRead = leanlink.NewTheorems("../../lean", "Cores.Workflow.Wi
 	"Workflow.Witnesses.OwnHeadRead.read_lacking_input_keeps_passed",
 	"Workflow.Witnesses.OwnHeadRead.read_holding_input_finishes",
 	"Workflow.Witnesses.OwnHeadRead.open_head_unread_is_read",
-	"Workflow.Witnesses.OwnHeadRead.merge_gate_waits_for_read")
+	"Workflow.Witnesses.OwnHeadRead.merge_gate_waits_for_read",
+	"Workflow.Witnesses.OwnHeadRead.read_lacking_input_returns",
+	"Workflow.Witnesses.OwnHeadRead.merged_outside_holds_no_dependent",
+	"Workflow.Witnesses.OwnHeadRead.merge_gate_lacking_returns")
 
 func TestLean_Witnesses_OwnHeadRead_merged_head_is_read(t *testing.T) {
 	witnessesOwnHeadRead.Check(t, "Workflow.Witnesses.OwnHeadRead.merged_head_is_read")
@@ -522,6 +525,18 @@ func TestLean_Witnesses_OwnHeadRead_merge_gate_waits_for_read(t *testing.T) {
 	witnessesOwnHeadRead.Check(t, "Workflow.Witnesses.OwnHeadRead.merge_gate_waits_for_read")
 }
 
+func TestLean_Witnesses_OwnHeadRead_read_lacking_input_returns(t *testing.T) {
+	witnessesOwnHeadRead.Check(t, "Workflow.Witnesses.OwnHeadRead.read_lacking_input_returns")
+}
+
+func TestLean_Witnesses_OwnHeadRead_merged_outside_holds_no_dependent(t *testing.T) {
+	witnessesOwnHeadRead.Check(t, "Workflow.Witnesses.OwnHeadRead.merged_outside_holds_no_dependent")
+}
+
+func TestLean_Witnesses_OwnHeadRead_merge_gate_lacking_returns(t *testing.T) {
+	witnessesOwnHeadRead.Check(t, "Workflow.Witnesses.OwnHeadRead.merge_gate_lacking_returns")
+}
+
 var faultsMergedHeadProves = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MergedHeadProves",
 	"Workflow.Faults.MergedHeadProves.control",
 	"Workflow.Faults.MergedHeadProves.refutes")
@@ -532,6 +547,69 @@ func TestLean_Faults_MergedHeadProves_control(t *testing.T) {
 
 func TestLean_Faults_MergedHeadProves_refutes(t *testing.T) {
 	faultsMergedHeadProves.Check(t, "Workflow.Faults.MergedHeadProves.refutes")
+}
+
+var lackingRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.LackingRules",
+	"Workflow.LackingRules.returnLacking_spec",
+	"Workflow.LackingRules.returnLacking_returns",
+	"Workflow.LackingRules.gate_shut_on_lacking",
+	"Workflow.LackingRules.inputsDone_holds_no_dependent",
+	"Workflow.LackingRules.merged_outside_stands")
+
+func TestLean_LackingRules_returnLacking_spec(t *testing.T) {
+	lackingRules.Check(t, "Workflow.LackingRules.returnLacking_spec")
+}
+
+func TestLean_LackingRules_returnLacking_returns(t *testing.T) {
+	lackingRules.Check(t, "Workflow.LackingRules.returnLacking_returns")
+}
+
+func TestLean_LackingRules_gate_shut_on_lacking(t *testing.T) {
+	lackingRules.Check(t, "Workflow.LackingRules.gate_shut_on_lacking")
+}
+
+func TestLean_LackingRules_inputsDone_holds_no_dependent(t *testing.T) {
+	lackingRules.Check(t, "Workflow.LackingRules.inputsDone_holds_no_dependent")
+}
+
+func TestLean_LackingRules_merged_outside_stands(t *testing.T) {
+	lackingRules.Check(t, "Workflow.LackingRules.merged_outside_stands")
+}
+
+var faultsLackingWaits = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.LackingWaits",
+	"Workflow.Faults.LackingWaits.control",
+	"Workflow.Faults.LackingWaits.refutes")
+
+func TestLean_Faults_LackingWaits_control(t *testing.T) {
+	faultsLackingWaits.Check(t, "Workflow.Faults.LackingWaits.control")
+}
+
+func TestLean_Faults_LackingWaits_refutes(t *testing.T) {
+	faultsLackingWaits.Check(t, "Workflow.Faults.LackingWaits.refutes")
+}
+
+var faultsGateWaits = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.GateWaits",
+	"Workflow.Faults.GateWaits.control",
+	"Workflow.Faults.GateWaits.refutes")
+
+func TestLean_Faults_GateWaits_control(t *testing.T) {
+	faultsGateWaits.Check(t, "Workflow.Faults.GateWaits.control")
+}
+
+func TestLean_Faults_GateWaits_refutes(t *testing.T) {
+	faultsGateWaits.Check(t, "Workflow.Faults.GateWaits.refutes")
+}
+
+var faultsOnMainHolds = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.OnMainHolds",
+	"Workflow.Faults.OnMainHolds.control",
+	"Workflow.Faults.OnMainHolds.refutes")
+
+func TestLean_Faults_OnMainHolds_control(t *testing.T) {
+	faultsOnMainHolds.Check(t, "Workflow.Faults.OnMainHolds.control")
+}
+
+func TestLean_Faults_OnMainHolds_refutes(t *testing.T) {
+	faultsOnMainHolds.Check(t, "Workflow.Faults.OnMainHolds.refutes")
 }
 
 var witnessesNoFailedInputs = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.NoFailedInputs",

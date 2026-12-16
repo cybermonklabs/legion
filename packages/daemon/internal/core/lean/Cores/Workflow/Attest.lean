@@ -535,12 +535,20 @@ def tellInputHead (st : Stepping) (input source verdict head : String) : Steppin
                 why := inputHeadWords input st.s.issue verdict head source id } }).2
   return st
 
-def inputsDone (tasks : List Task) (t : Task) : Bool := Id.run do
-  for id in t.needs do
-    let (need, ok) := taskOf tasks id
-    if !ok || !isDone need then
-      return false
-  return true
+/-- Go's `standsOnMain`: `t`'s steps passed and its own pull request merged (`onMainByOwnPullRequest`), whoever merged
+it. Its work is on main: no return can bring an input its head lacks (`revocable` is false), and it holds no task that
+needs it nor the merge's gate (`inputDone`), so the issue reaches verifying, whose checks raise a defect of main's. It
+is done only as any task is, through `finishAttested` (LEGION's decision of 2026-12-16 22:42Z, INFRA-3570). -/
+def standsOnMain (t : Task) : Bool :=
+  stepsPassed t && onMainByOwnPullRequest t
+
+/-- Go's `inputDone`: `need` holds no task that needs it, nor the merge's gate: it is done or verifying, or stands as on
+main (`standsOnMain`). -/
+def inputDone (need : Task) : Bool :=
+  isDone need || standsOnMain need
+
+def inputsDone (tasks : List Task) (t : Task) : Bool :=
+  t.needs.all fun id => (taskOf tasks id).2 && inputDone (taskOf tasks id).1
 
 def joinedCurrent (tasks : List Task) (t : Task) : Bool := Id.run do
   let (inputs, ready) := joinInputs tasks t
@@ -634,9 +642,20 @@ def containsAttestationHeads (s : State) (t : Task) : Bool := Id.run do
       return false
   return true
 
+/-- Go's `readLacksInput`: `t` implements, its needs are done and its join is ready, a read of its own current head
+stands (`ownHeadCovered`), and that read lacks an input `t`'s attesters need: one its join takes now (`joinedCurrent`),
+or the head at which an input was attested by an attester that does not read `t` (`containsAttestationHeads`). The
+head cannot change, so no read of it says otherwise: the settle returns `t` to its last implementation step
+(`returnLacking`, `Step.lean`), unless it stands as on main (LEGION's decision of 2026-12-16 22:36Z, INFRA-3570). -/
+def readLacksInput (s : State) (t : Task) : Bool :=
+  implements t && inputsDone s.tasks t && (joinInputs s.tasks t).2 && ownHeadCovered t &&
+    (!joinedCurrent s.tasks t || !containsAttestationHeads s t)
+
+/-- Go's `queueAttestationRead`: the ancestry read of `t`'s head, asked where its needs are done and no read of its own
+current head stands (`ownHeadCovered`), once in a step. A head is read once: a read that stands answers for it, whether
+it found every input or lacks one (`readLacksInput`). -/
 def queueAttestationRead (st : Stepping) (s : State) (t : Task) : Stepping :=
-  if !inputsDone s.tasks t ||
-      t.joinedHead != "" && joinedCurrent s.tasks t && containsAttestationHeads s t && ownHeadCovered t then st
+  if !inputsDone s.tasks t || ownHeadCovered t then st
   else
     let (run, ok) := latestRunAt s.runs t.id t.«at»
     if !ok then st
@@ -703,7 +722,7 @@ def mergeAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
   let t := st.s.tasks.getD ti default
   st := queueAttestationRead st st.s t
   for u in st.s.tasks do
-    if u.id != t.id && !isDone u then
+    if u.id != t.id && !inputDone u then
       return (false, st)
   return (passedHeadCurrent t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t && taskAttested st.s t.id &&
     attesterCovered st.s t && containsAttestationHeads st.s t, st)

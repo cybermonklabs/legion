@@ -72,12 +72,13 @@ def GateRead (t : Task) : Prop :=
 
 instance (t : Task) : Decidable (GateRead t) := by unfold GateRead; infer_instance
 
-/-- doc.go lines 565-568: the merge's gate opens where each task of the issue but `t` is done, `t`'s own head is
-current, its needs are done, its join is current, every attester of `t` and of each input they co-read covered its
-inputs, and its join holds the head at which each input was attested by an attester that does not read `t`; the last
-five are `AttestationComplete`. -/
+/-- doc.go lines 565-568: the merge's gate opens where each task of the issue but `t` is done or stands as on main
+(`inputDone`: its own pull request merged, LEGION's decision of 2026-12-16 22:42Z), `t`'s own head is current, its
+needs are done, its join is current, every attester of `t` and of each input they co-read covered its inputs, and its
+join holds the head at which each input was attested by an attester that does not read `t`; the last five are
+`AttestationComplete`. -/
 def GateOpen (s : State) (t : Task) : Prop :=
-  (∀ u ∈ s.tasks, u.id ≠ t.id → isDone u = true) ∧ AttestationComplete s t
+  (∀ u ∈ s.tasks, u.id ≠ t.id → inputDone u = true) ∧ AttestationComplete s t
 
 instance (s : State) (t : Task) : Decidable (GateOpen s t) := by unfold GateOpen; infer_instance
 
@@ -305,14 +306,11 @@ step's latest run. -/
 def readOf (s : State) (t : Task) : ReadInputs :=
   { task := t.id, attempt := t.joinAttempt, position := t.«at», entry := (latestRunAt s.runs t.id t.«at»).1.entry }
 
-/-- doc.go lines 320-322 and 569-570: the ancestry read `t`'s attestation waits for is due where its needs are done,
-no read proves its own head yet (a joined head, its join current, the attesters' heads held, a read of its own head
-standing, which a merged pull request is not: cybermonklabs/legion#9982), and its step has run. -/
+/-- doc.go lines 320-322 and 569-570: the ancestry read `t`'s attestation waits for is due where its needs are done, no
+read of its own current head stands (`ownHeadCovered`: a merged pull request is none, cybermonklabs/legion#9982; a head
+is read once), and its step has run. -/
 def ReadDue (s : State) (t : Task) : Prop :=
-  inputsDone s.tasks t = true ∧
-    ¬ (t.joinedHead ≠ "" ∧ joinedCurrent s.tasks t = true ∧ containsAttestationHeads s t = true ∧
-        ownHeadCovered t = true) ∧
-    (latestRunAt s.runs t.id t.«at»).2 = true
+  inputsDone s.tasks t = true ∧ ownHeadCovered t = false ∧ (latestRunAt s.runs t.id t.«at»).2 = true
 
 instance (s : State) (t : Task) : Decidable (ReadDue s t) := by unfold ReadDue; infer_instance
 
@@ -366,16 +364,16 @@ theorem queue_state (st : Stepping) (s : State) (T : Task) :
 
 theorem others_loop (tid : String) (F : Stepping) : ∀ L : List Task,
     (forIn L ((none : Option (Bool × Stepping)), ()) fun u (_ : Option (Bool × Stepping) × Unit) =>
-      if (u.id != tid && !isDone u) = true then pure (ForInStep.done (some (false, F), ()))
+      if (u.id != tid && !inputDone u) = true then pure (ForInStep.done (some (false, F), ()))
       else pure (ForInStep.yield (none, ())) : Id (Option (Bool × Stepping) × Unit)).run.fst =
-    if L.any (fun u => u.id != tid && !isDone u) then some (false, F) else none
+    if L.any (fun u => u.id != tid && !inputDone u) then some (false, F) else none
   | [] => rfl
   | u :: L => by
     rw [List.forIn_cons]
-    by_cases h : (u.id != tid && !isDone u) = true
+    by_cases h : (u.id != tid && !inputDone u) = true
     · simp only [h, ↓reduceIte, List.any_cons, Bool.true_or]
       rfl
-    · have h' : (u.id != tid && !isDone u) = false := by simpa using h
+    · have h' : (u.id != tid && !inputDone u) = false := by simpa using h
       simp only [h', Bool.false_eq_true, ↓reduceIte, List.any_cons, Bool.false_or]
       exact others_loop tid F L
 
@@ -392,9 +390,9 @@ theorem mergeAttested_reads (st : Stepping) (ti : Nat) :
   rw [others_loop]
   generalize finishAttested st = F
   generalize F.s.tasks.getD ti default = t
-  by_cases ha : (queueAttestationRead F F.s t).s.tasks.any (fun u => u.id != t.id && !isDone u) = true
+  by_cases ha : (queueAttestationRead F F.s t).s.tasks.any (fun u => u.id != t.id && !inputDone u) = true
   · simp only [ha, ↓reduceIte, Id.run_pure]
-  · have ha' : (queueAttestationRead F F.s t).s.tasks.any (fun u => u.id != t.id && !isDone u) = false := by
+  · have ha' : (queueAttestationRead F F.s t).s.tasks.any (fun u => u.id != t.id && !inputDone u) = false := by
       simpa using ha
     simp only [ha', Bool.false_eq_true, ↓reduceIte, Id.run_pure]
 
@@ -407,7 +405,7 @@ theorem gate_iff (st : Stepping) (ti : Nat) : (mergeAttested st ti).1 = true ↔
   generalize F.s.tasks.getD ti default = t
   have hQt : (queueAttestationRead F F.s t).s.tasks = F.s.tasks := by
     rcases queue_state F F.s t with h | h <;> rw [h]
-  by_cases ha : (queueAttestationRead F F.s t).s.tasks.any (fun u => u.id != t.id && !isDone u) = true
+  by_cases ha : (queueAttestationRead F F.s t).s.tasks.any (fun u => u.id != t.id && !inputDone u) = true
   · simp only [ha, ↓reduceIte, Id.run_pure]
     obtain ⟨u, hu, hc⟩ := List.any_eq_true.mp ha
     rw [hQt] at hu
@@ -417,10 +415,10 @@ theorem gate_iff (st : Stepping) (ti : Nat) : (mergeAttested st ti).1 = true ↔
     · rintro ⟨hall, -⟩
       rw [hall u hu hc.1] at hc
       exact absurd hc.2 (by decide)
-  · have ha' : (queueAttestationRead F F.s t).s.tasks.any (fun u => u.id != t.id && !isDone u) = false := by
+  · have ha' : (queueAttestationRead F F.s t).s.tasks.any (fun u => u.id != t.id && !inputDone u) = false := by
       simpa using ha
     simp only [ha', Bool.false_eq_true, ↓reduceIte, Id.run_pure]
-    have hall : ∀ u ∈ F.s.tasks, u.id ≠ t.id → isDone u = true := by
+    have hall : ∀ u ∈ F.s.tasks, u.id ≠ t.id → inputDone u = true := by
       intro u hu hne
       have := List.any_eq_false.mp ha' u (by rw [hQt]; exact hu)
       simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, Bool.not_eq_true', not_and, Bool.not_eq_false] at this
