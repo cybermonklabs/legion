@@ -298,9 +298,12 @@ the start a read where it holds no merge answer the merge-state readers stop at 
 a check result of its head would owe a read of GitHub's merge state: its review round waits on
 GitHub's answer or an approval ends it, a technical review stands at a confirmed conflict, or a
 check result decides a conflict again. The reads those owe are held in memory, so a restart ends
-them. A record that holds no merge answer the readers stop at by the time the start reads it,
-after the listing, counts as owed too, and so does one whose debt cannot be worked out, which the
-start logs. Where a record owes none and GitHub answers a fact it did not hold, the start logs one
+them. A record whose debt cannot be worked out counts as owed too, and the start logs the error.
+Where a record comes to hold no merge answer the readers stop at only after the listing, as a push
+onto its base or a head move the stream applies meanwhile leaves it, its `mergeable` is left out,
+since that event owes a read of it; its other facts are compared, since no such event brings a
+review, and it counts as owed where none of them differs. Where a record owes none and GitHub
+answers a fact it did not hold, the start logs one
 `recovered_by_boot_read` line: the repository (`repo`), the number (`pullRequest`), the issue
 (`issue`), the facts that differed (`fields`: `state`, `head`, `base`, `mergeable`, `review`), each
 as an object of what the record held (`recorded`) and what GitHub answered (`read`), the record's

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -122,38 +123,46 @@ func (w *workflowRuntime) startReadOwed(ctx context.Context, tx pgx.Tx, pr recor
 // startReads is what the start read's boot_read_summary line counts of its reads of the open pull
 // requests the record holds (readIssuesAtStart): read, those GitHub answered; failed, those whose
 // read failed or that a rate limit left unread; owed, those of read whose record owed the start a
-// read when it was listed or read (startReadOwed, countStartRead); and recovered, those of read
-// whose record owed none and lacked a fact GitHub answered. A reader sums recovered over the
-// starts of a stretch of days, and read and failed say how much of the record those starts read.
+// read when it was listed, or owed one when it was read and lacked no other fact (startReadOwed,
+// countStartRead); and recovered, those of read that lacked a fact GitHub answered and no debt
+// explains. A reader sums recovered over the starts of a stretch of days, and read and failed say
+// how much of the record those starts read.
 type startReads struct {
 	read, failed, owed, recovered int
 }
 
 // countStartRead counts answer, the start's read of one open pull request, in counted, owed saying
 // whether its record owed the start a read as the listing read it, and logs its
-// recovered_by_boot_read line where it owed none and lacked a fact GitHub answered. A record that
-// owes one by the time it is read (mergeAnswerOwed of answer.held) counts as owed too: the stream's
-// replay runs beside the start read, and a push onto the base or a head move it applies after the
-// listing is a fact an event brought. A read of a task's pull request, which looks the pull
-// request up by its branch, is no read of a record (answer.held is the zero record), and counts
-// nothing.
+// recovered_by_boot_read line where it lacked a fact GitHub answered and no debt explains. A record
+// that comes to hold no merge answer the readers stop at only by the time it is read
+// (mergeAnswerOwed of answer.held) - a push onto its base or a head move the stream's replay,
+// running beside the start read, applied after the listing - has its mergeable left out, which
+// that event owes a read of, and its other facts compared: no such event brings a review, and
+// the cut decides at the listing. It counts as owed where no other fact differs. A read of a
+// task's pull request, which looks the pull request up by its branch, is no read of a record
+// (answer.held is the zero record), and counts nothing.
 func (w *workflowRuntime) countStartRead(counted *startReads, owed bool, answer pullRequestRead) {
 	held := answer.held
 	if held.Number == 0 {
 		return
 	}
 	counted.read++
+	recovered := answer.recovered
+	lateDebt := !owed && mergeAnswerOwed(held)
+	if lateDebt {
+		recovered = slices.DeleteFunc(recovered, func(fact recoveredFact) bool { return fact.field == "mergeable" })
+	}
 	switch {
-	case owed || mergeAnswerOwed(held):
+	case owed || lateDebt && len(recovered) == 0:
 		counted.owed++
 		return
-	case len(answer.recovered) == 0:
+	case len(recovered) == 0:
 		return
 	}
 	counted.recovered++
-	fields := make([]string, 0, len(answer.recovered))
-	facts := make([]any, 0, len(answer.recovered))
-	for _, fact := range answer.recovered {
+	fields := make([]string, 0, len(recovered))
+	facts := make([]any, 0, len(recovered))
+	for _, fact := range recovered {
 		fields = append(fields, fact.field)
 		facts = append(facts, slog.Group(fact.field, "recorded", fact.recorded, "read", fact.read))
 	}

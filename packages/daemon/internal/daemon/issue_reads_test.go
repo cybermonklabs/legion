@@ -347,15 +347,16 @@ func (a startAnswer) json(number int, issue string, updated time.Time) string {
 // reader matches to Dispatch's delivery log, and logs nothing for a record GitHub answers as it
 // holds it. A record that owes the start a read (startReadOwed) - one holding no merge answer the
 // readers stop at, or one whose round an approval waits on GitHub for - stands for a read the
-// restart ended, which is expected to change it, so nothing of it is compared. So does a record
-// that owes one by the time it is read, after the listing, as a push onto its base the stream
-// replays meanwhile leaves it, and one whose debt cannot be worked out, which the start read then
-// takes as owed rather than stop its reads. A merge state GitHub recomputed when checks concluded
-// is no such fact either: no event carries it, and the daemon reads it only where a fact owes the
-// read. One boot_read_summary line counts the records read, those whose read failed or that a rate
-// limit left unread, those that owed a read, and those a fact was recovered of. CAPTURE-1's #86,
-// read first, is the record each case varies, CAPTURE-2's #87 the one GitHub answers as recorded,
-// except where a case says otherwise.
+// restart ended, which is expected to change it, so nothing of it is compared. So does one whose
+// debt cannot be worked out, which the start read then takes as owed rather than stop its reads. A
+// record that comes to hold no merge answer the readers stop at only after the listing, as a push
+// onto its base the stream replays meanwhile leaves it, has its mergeable left out, which that push
+// owes a read of, and every other fact compared: no push brings a review. A merge state GitHub
+// recomputed when checks concluded is no such fact either: no event carries it, and the daemon reads
+// it only where a fact owes the read. One boot_read_summary line counts the records read, those
+// whose read failed or that a rate limit left unread, those that owed a read, and those a fact was
+// recovered of. CAPTURE-1's #86, read first, is the record each case varies, CAPTURE-2's #87 the
+// one GitHub answers as recorded, except where a case says otherwise.
 func TestTheStartReadLogsEachFactOfARecordThatNoEventBrought(t *testing.T) {
 	t.Parallel()
 	updated := time.Date(2026, 10, 26, 20, 0, 0, 0, time.UTC)
@@ -369,6 +370,7 @@ func TestTheStartReadLogsEachFactOfARecordThatNoEventBrought(t *testing.T) {
 		review       bool
 		approved86   bool
 		unreadable86 bool
+		baseMoved86  bool
 		pr86         startAnswer
 		limit86      bool
 		pr87         startAnswer
@@ -403,9 +405,12 @@ func TestTheStartReadLogsEachFactOfARecordThatNoEventBrought(t *testing.T) {
 			summary: map[string]float64{"read": 2, "failed": 0, "owed": 1, "recovered": 0}},
 		{name: "a record whose round an approval waits on is counted and not compared", approved86: true, pr86: at(func(a *startAnswer) { a.head = "pushed" }),
 			summary: map[string]float64{"read": 2, "failed": 0, "owed": 1, "recovered": 0}},
-		{name: "a record whose base moves after the listing is counted and not compared", baseMoved87: true, pr86: currentAnswer,
+		{name: "a mergeable a push after the listing explains is counted owed", baseMoved87: true, pr86: currentAnswer,
 			pr87:    startAnswer{state: "open", head: "code", base: "main", mergeable: "false", mergeState: "dirty"},
 			summary: map[string]float64{"read": 2, "failed": 0, "owed": 1, "recovered": 0}},
+		{name: "a review of a record whose base moves after the listing is logged without its mergeable", review: true, baseMoved86: true,
+			pr86: at(func(a *startAnswer) { a.head, a.mergeable, a.mergeState = captureHead, "null", "unknown" }),
+			want: map[string][2]string{"review": {"", "5463503611"}}, summary: map[string]float64{"read": 2, "failed": 0, "owed": 0, "recovered": 1}},
 		{name: "a record whose debt cannot be worked out is counted and not compared", unreadable86: true, pr86: at(func(a *startAnswer) { a.head = "pushed" }),
 			summary: map[string]float64{"read": 2, "failed": 0, "owed": 1, "recovered": 0}},
 		{name: "a read that fails", pr86: currentAnswer, fail87: true,
@@ -484,6 +489,11 @@ func TestTheStartReadLogsEachFactOfARecordThatNoEventBrought(t *testing.T) {
 				armed.on.Store(true)
 				w.engineOver(issueUnreadable{Store: record.NewStore(), key: "CAPTURE-1", armed: armed})
 			}
+			if tc.baseMoved86 {
+				armed := &armedFailure{}
+				armed.on.Store(true)
+				w.records = baseMovesBeforeItsRead{Store: w.records, pool: pool, number: 86, armed: armed}
+			}
 
 			w.readIssuesAtStart(context.Background())
 
@@ -543,4 +553,24 @@ func (s issueUnreadable) Issue(ctx context.Context, tx pgx.Tx, issue string) (*r
 		return nil, err
 	}
 	return s.Store.Issue(ctx, tx, issue)
+}
+
+// baseMovesBeforeItsRead is a runtime's records whose first read of pull request number's row, once
+// armed, first records a push onto its base (base_moved), as the stream's replay of that push does
+// between the start's listing and its read of the pull request; every other read is the records'
+// own.
+type baseMovesBeforeItsRead struct {
+	record.Store
+	pool   *store.Pool
+	number int
+	armed  *armedFailure
+}
+
+func (s baseMovesBeforeItsRead) PullRequestRowByNumber(ctx context.Context, tx pgx.Tx, repo string, number int) (*record.PullRequest, error) {
+	if number == s.number && s.armed.fire() {
+		if _, err := s.pool.Exec(context.Background(), "update pull_requests set base_moved = 'moved' where number = $1", number); err != nil {
+			return nil, err
+		}
+	}
+	return s.Store.PullRequestRowByNumber(ctx, tx, repo, number)
 }
