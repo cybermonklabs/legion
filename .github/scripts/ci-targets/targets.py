@@ -163,11 +163,12 @@ SETUP_MINUTES = 15
 # Each family's leg limit, in minutes: how long a leg of it may run before GitHub cuts it. Fixed,
 # never derived from a run's measurements, so no run's times ratchet the next run's limit.
 # PAIR is the scheduled run of main, whose legs also run the daily fresh pair: the pair limits
-# .github/ci/test-times.json held when it was deleted. ORDINARY is every other run: well above the
-# longest ordinary leg seen (test-arm64 16 minutes, test-browser 41 on 2026-12-16's groups) and far
-# under MAX_MINUTES, so a leg that stalls is cut within the hour rather than after six.
+# .github/ci/test-times.json held when it was deleted. ORDINARY is every other run, about twice
+# the longest leg of the 15 newest merge groups (test-x86_64 44 minutes, test-arm64 31,
+# test-browser 29) and far under MAX_MINUTES, so a leg that stalls is cut within about an hour and
+# a half rather than after six.
 PAIR_MINUTES = {"test-arm64": 180, "test-x86_64": 145, "test-browser": 160}
-ORDINARY_MINUTES = {"test-arm64": 60, "test-x86_64": 60, "test-browser": 90}
+ORDINARY_MINUTES = {"test-arm64": 60, "test-x86_64": 90, "test-browser": 60}
 # How many wrappers deep a test's data is followed for bun_checkout and playwright.
 DATA_DEPTH = 4
 
@@ -367,9 +368,11 @@ def read_times(directory):
             if isinstance(row, dict) and is_seconds(row.get("uncached_seconds"))}
     dropped = sorted(set(table["targets"]) - set(rows))
     if dropped:
+        # A label is json.dumps'd: a workflow command reads a line, and a label holding a newline
+        # could write one of its own.
         print(f"::notice::{len(dropped)} row(s) of {path} hold no measurement this reads and are dropped; their "
-              f"tests run at their estimate: {', '.join(dropped[:10])}{'…' if len(dropped) > 10 else ''}",
-              file=sys.stderr)
+              f"tests run at their estimate: {', '.join(json.dumps(label) for label in dropped[:10])}"
+              f"{'…' if len(dropped) > 10 else ''}", file=sys.stderr)
     table["targets"] = rows
     return table, run
 
@@ -628,9 +631,11 @@ def select(args):
 
 
 def is_seconds(value):
-    """A measurement this reads: a finite number of seconds at or above zero, never a boolean."""
-    return (not isinstance(value, bool) and isinstance(value, (int, float))
-            and math.isfinite(value) and value >= 0)
+    """A measurement this reads: a number of seconds from zero to MAX_MINUTES, GitHub's own cap on
+    a job, never a boolean. A row past the cap measures no leg this run can start, and summing
+    such rows overflows the packing. The bounds alone decide it, so no NaN, no infinity and no
+    integer too large for a float passes, and nothing here raises."""
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and 0 <= value <= MAX_MINUTES * 60
 
 
 def main(argv):

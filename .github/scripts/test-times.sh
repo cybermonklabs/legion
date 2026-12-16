@@ -91,7 +91,7 @@ fetch() {
     if summary "$run" "$dir" 2>> "$why"; then
       # Every newer run this passed over is named: a run whose summary is incomplete, or
       # unreadable, is a run whose measurements this selection does not have.
-      [ -s "$why" ] && notice "newer runs passed over: $(paste -sd '; ' "$why")"
+      [ -s "$why" ] && notice "newer runs passed over: $(paste -sd ';' "$why")"
       printf '%s\n' "$run" > "$dir/run"
       rm -f "$why"
       return 0
@@ -99,7 +99,7 @@ fetch() {
   done
   rm -f "$dir/test-times.json"
   notice "no completed merge group or scheduled run of main kept every leg's test times$(
-    [ -s "$why" ] && printf ' (%s)' "$(paste -sd '; ' "$why")"); each selected test runs at its estimate"
+    [ -s "$why" ] && printf ' (%s)' "$(paste -sd ';' "$why")"); each selected test runs at its estimate"
   rm -f "$why"
 }
 

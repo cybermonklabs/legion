@@ -105,7 +105,7 @@ The browser file records each selected browser target's lane and shard or projec
 Per-leg preparation facts describe the required Bun checkout, Playwright data, the host browser preparations a target declares by tag (`leg-prepare:dispatch-host`, `leg-prepare:docs-chromium`), user namespaces, earlier Dispatch builds and `daily-compare` set; the leg reads these facts, never its labels ([Playwright preparation](ci-job-test-x86_64.md)).
 Only a `test-x86_64` or `test-browser` leg makes a `leg-prepare` preparation, so the selector refuses, by name, an arm64 test that carries such a tag.
 `targets` has two job outputs, `legs` and `timeouts`; each test job's `strategy.matrix` reads `legs` and each leg's `timeout-minutes` reads `timeouts`, and no condition reads either.
-A family's leg limit is fixed, and no measurement enters it: on the scheduled run of main its `PAIR_MINUTES` in `targets.py` (180, 145 and 160, the pair limits `.github/ci/test-times.json` held when it was deleted), on every other run its `ORDINARY_MINUTES` (60, 60 and 90, well above the longest ordinary leg seen and far under GitHub's 360). A longer target deadline plus the setup raises that leg's limit within GitHub's cap.
+A family's leg limit is fixed, and no measurement enters it: on the scheduled run of main its `PAIR_MINUTES` in `targets.py` (180, 145 and 160, the pair limits `.github/ci/test-times.json` held when it was deleted), on every other run its `ORDINARY_MINUTES` (test-arm64 60, test-x86_64 90 and test-browser 60, about twice the longest leg of the 15 newest merge groups and far under GitHub's 360). A longer target deadline plus the setup raises that leg's limit within GitHub's cap.
 
 ## Legs from the selection
 

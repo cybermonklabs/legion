@@ -25,6 +25,7 @@ def ci_run_targets():
             "fetch-depth-if-shallow.sh",
             "leg-evidence.sh",
             "test-lib.sh",
+            "test-times.sh",
             "//tools:bazelci_testdata_leg",
             "//tools/bazelci/cmd/bazel-cache",
         ],

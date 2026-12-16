@@ -178,7 +178,7 @@ LONG_TIMES = {"targets": {"//a:slow_test": {"uncached_seconds": 900}, "//x:x86_s
               "limits": {}}
 # targets.py's PAIR_MINUTES and ORDINARY_MINUTES: each family's fixed leg limit.
 PAIR = {"test-arm64": 180, "test-x86_64": 145, "test-browser": 160}
-ORDINARY = {"test-arm64": 60, "test-x86_64": 60, "test-browser": 90}
+ORDINARY = {"test-arm64": 60, "test-x86_64": 90, "test-browser": 60}
 
 
 def git(*args, cwd):
@@ -1281,18 +1281,30 @@ class TestTimes(unittest.TestCase):
         rows = ('"//a:arm_test": 5, "//a:arm2_test": "x", "//a:api_test": [1], "//b:wrapped_test": true, '
                 '"//a:slow_test": NaN, "//.github/scripts:disk_watch_test": 1e308, '
                 '"//x:x86_test": {"uncached_seconds": "x"}, "//x:x86_slow_test": {"uncached_seconds": -1}, '
-                '"//x:smoke_name_test": {"uncached_seconds": Infinity}, "//a:kept_test": {"uncached_seconds": 12.5}')
+                # Two rows past GitHub's own cap on a job: their sum overflowed the packing.
+                '"//x:smoke_name_test": {"uncached_seconds": 1e308}, '
+                '"//packages/dispatch:e2e_ask_card": {"uncached_seconds": 1e308}, '
+                '"//a:infinite_test": {"uncached_seconds": Infinity}, '
+                # An integer no float holds: math.isfinite raises on it.
+                '"//a:huge_test": {"uncached_seconds": ' + "9" * 400 + '}, '
+                # A label holding a newline: the notice that names it must write no line of its own.
+                '"//a:newline\\n::set-env name=x::1": {"uncached_seconds": "x"}, '
+                '"//a:kept_test": {"uncached_seconds": 12.5}')
         graph = Graph()
         (graph.times / "test-times.json").write_text("{\"targets\": {" + rows + "}}")
         (graph.times / "run").write_text("49999999999\n")
         selected = self.pr_selected(graph)
         self.assertNotIn("::error::", graph.stderr)
-        # Every test still runs, and the run is packed by the one row that is a measurement.
+        # Every test still runs, and no row of a shape this does not read reaches the packing.
         for label in ("//a:arm_test", "//a:arm2_test", "//a:api_test", "//b:wrapped_test", "//a:slow_test",
-                      "//.github/scripts:disk_watch_test", "//x:x86_test", "//x:x86_slow_test", "//x:smoke_name_test"):
+                      "//.github/scripts:disk_watch_test", "//x:x86_test", "//x:x86_slow_test", "//x:smoke_name_test",
+                      "//packages/dispatch:e2e_ask_card"):
             self.assertIn(label, selected, label)
-        self.assertIn("9 row(s) of", graph.stderr)
+        self.assertIn("13 row(s) of", graph.stderr)
         self.assertIn("hold no measurement this reads and are dropped", graph.stderr)
+        # The notice names the newline label escaped, so it writes no workflow command of its own.
+        self.assertIn(r'"//a:newline\n::set-env name=x::1"', graph.stderr)
+        self.assertNotIn("\n::set-env", graph.stderr)
         self.assertEqual(graph.selection()["times_run"], "49999999999")
         self.assertEqual(json.loads((graph.out / "test-times-read.json").read_text()),
                          {"targets": {"//a:kept_test": {"uncached_seconds": 12.5}}})
