@@ -68,6 +68,12 @@
 #      `docker.io/golang:1.27.1-alpine` and `docker.io/library/golang:1.27.1-alpine` are one
 #      repository to both of them.
 #   4. a reference in CI's reach that names a registry other than ghcr.io/cybermonklabs/legion/ci,
+#      and a job's `services:` or `container:` image that names the package other than as
+#      ghcr.io:443/cybermonklabs/legion/ci: a GitHub-hosted runner runs `docker login` with the
+#      job's token before it pulls an image of the registry host ghcr.io, a login this public
+#      package does not need and which fails the job before its first step, and logs in for no
+#      other host (.github/ci-images.yaml says more). A step pulls no image through the runner,
+#      so every other reference names ghcr.io itself,
 #   5. a reference in CI's reach that is not pinned by digest (`@sha256:` and 64 hex characters):
 #      a tag is a name the registry can move, so only a digest names the bytes a job ran,
 #   6. a reference in CI's reach whose digest no row of .github/ci-images.yaml holds,
@@ -327,6 +333,9 @@ MODE = os.environ["CI_IMAGES_MODE"]
 
 REGISTRY = "ghcr.io/cybermonklabs/legion/ci"
 REPOSITORY = "cybermonklabs/legion/ci"
+# The package as a job's `services:` and `container:` images name it: the runner logs in to a
+# registry host of exactly ghcr.io before it pulls such an image, and to no other.
+RUNNER_REGISTRY = "ghcr.io:443/cybermonklabs/legion/ci"
 CI_IMAGES = Path(".github/ci-images.yaml")
 MIRROR_SCRIPT = ".github/scripts/mirror-ci-images.sh"
 MIRROR_JOB = "image-publish.yaml's ci-images job"
@@ -1152,29 +1161,40 @@ for name in REACH:
     reach.append(path)
 reach_names = {str(path) for path in reach}
 
-references: list[tuple[str, int, str, str]] = []  # file, line, text, how
+references: list[tuple[str, int, str, str, bool]] = []  # file, line, text, how, the runner pulls it
 
 
-def note(path: Path, line: int, text: str, how: str) -> None:
-    references.append((str(path), line, text, how))
+def note(path: Path, line: int, text: str, how: str, runner: bool = False) -> None:
+    references.append((str(path), line, text, how, runner))
 
 
-def judge(path: str, line: int, text: str, how: str) -> None:
-    """Rules 4, 5, 6 and 7: one reference, read against the rows."""
+def judge(path: str, line: int, text: str, how: str, runner: bool) -> None:
+    """Rules 4, 5, 6 and 7: one reference, read against the rows. A reference the runner pulls,
+    a job's `services:` or `container:` image, names the package as RUNNER_REGISTRY."""
+    registry = RUNNER_REGISTRY if runner else REGISTRY
     parts = split_reference(text)
     if parts is None:
         problems.append(
             f"{path}:{line}: {how} is {one_line(text)}, which this check cannot read as an image "
-            f"reference. Write {REGISTRY}@<digest>, naming a digest {CI_IMAGES} holds."
+            f"reference. Write {registry}@<digest>, naming a digest {CI_IMAGES} holds."
         )
         return
     host, repository, tag, digest = parts
     named = f"{host}/{repository}" if host else repository
-    if named != REGISTRY:
+    if runner and named == REGISTRY:
+        problems.append(
+            f"{path}:{line}: {how} names {REGISTRY}, and before the runner pulls an image of the "
+            f"registry host ghcr.io it logs in there with the job's token: a login this public "
+            f"package does not need, which fails the job before its first step when it fails. "
+            f"Write {RUNNER_REGISTRY}@<digest>, the same package, which the runner pulls with no "
+            f"login ({CI_IMAGES} says why)."
+        )
+        return
+    if named != registry:
         problems.append(
             f"{path}:{line}: {how} names {one_line(named)}, and every image a CI job fetches is "
             f"a copy in {REGISTRY}. Add a row for it to {CI_IMAGES}, which {MIRROR_JOB} "
-            f"copies, and name that row's digest here."
+            f"copies, and name that row's digest here as {registry}@<digest>."
         )
         return
     if not digest:
@@ -1426,10 +1446,10 @@ def scan_workflow(path: Path, lines: list[str]) -> None:
             if not isinstance(image, str) or "${{" in image:
                 problems.append(
                     f"{path}:{line}: {how} is {one_line(image)}, which this check cannot read. "
-                    f"Write {REGISTRY}@<digest>, naming a digest {CI_IMAGES} holds."
+                    f"Write {RUNNER_REGISTRY}@<digest>, naming a digest {CI_IMAGES} holds."
                 )
                 continue
-            note(path, line, image, how)
+            note(path, line, image, how, runner=True)
         for step in holder.get("steps", []) or []:
             if not isinstance(step, dict):
                 continue
@@ -1486,8 +1506,8 @@ for path in reach:
             f"{path.suffix or 'suffixless'} file. Teach it how, or drop the file from REACH."
         )
 
-for path, line, text, how in references:
-    judge(path, line, text, how)
+for path, line, text, how, runner in references:
+    judge(path, line, text, how, runner)
 
 for key, why in sorted(IMAGE_FROM.items()):
     if key not in used_image_from:
