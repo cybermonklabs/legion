@@ -532,12 +532,20 @@ Read an upper bound of both before the fill is resumed, and compare it with shar
 The second term counts those tables' whole heaps and primary keys, where the prewarm reads only the pages of the document and comment windows' rows: on the production-shaped copy it read 8,189 MB for the 2,725 MB the prewarm held.
 Where shared buffers are too small, a prewarm evicts the pages it read before, and a walk can read from disk within the bound.
 
-So a write that hides an owner takes its project's arms off from its commit until the owner repair has run (the next minute's maintenance pass once older transactions end), the next pass has started (within a minute), waited for older snapshots (up to a minute, a search's 15 seconds at most in normal traffic), and VACUUMed the partition and read it again; writes that land in one such window share its VACUUM.
-On 16 guaranteed vCPU, on the production-shaped copy's INFRA partition (149,057 windows, a 399 MB graph), a VACUUM after 100 copies were deleted took 59.1 s, 51.5 s and 50.4 s over 3 runs, nearly all of it CPU in the graph's cleanup; a VACUUM with no dead row took under 1 ms.
-On the same bed, from a document's deleted mark to INFRA walked again took 6.5 s of work with the cadences left out: 1.0 s for the repair and 5.4 s for the pass that VACUUMed the partition's one dead copy, read it and recorded it.
-So one off window is at most about 1 min for the repair's pass, 1 min for the next prewarm pass, 1 min for the snapshot wait and 1 min for a VACUUM of 100 dead copies: about 4 minutes, and nearer 2 when no long transaction is open.
+So a write that hides an owner takes its project's arms off from its commit until the owner's repair has swept its copies (the next minute's maintenance pass once older transactions of the dispatch login end), the next prewarm pass has started (within a minute), and that pass's VACUUM of the partition reports a removable cutoff past the write and the repair, then reads the partition and records it; writes that land in one such window share its VACUUM, and a snapshot of any login left open from before the repair holds the window open until it ends.
+The VACUUM's time grows with the deleted copies it removes from the graph, measured on 16 guaranteed vCPU (AMD EPYC 9B45, load average 1.0 to 5.5) on a table shaped as INFRA's partition, with its three btree indexes and its graph at m 48, ef_construction 400, read into shared buffers first, each deleted copy picked at random:
+
+| Windows | Graph | 0 deleted | 1 deleted | 100 deleted | 1,000 deleted |
+|---|---|---:|---:|---:|---:|
+| 149,057 (INFRA on the production copy of 2026-12-09) | 399 MB | under 0.01 s | 0.74 to 0.97 s | 49.3 to 60.8 s | 271.3 to 283.6 s |
+| 298,114 (each window again, plus noise) | 798 MB | under 0.01 s | 1.57 s | 68.2 s | 563.3 s |
+
+The first row is 3 runs each, the second one run each.
+INFRA is the copy's largest partition; production has grown since 2026-12-09, and the copy, whose vectors are synthetic, holds one window per owner, so it cannot say how many copies one production write deletes.
+With the cadences above and about 5 s to read and record the partition, one off window of INFRA is at most about 2.1 minutes where the write deletes 1 copy, 3.0 where it deletes 100 and 6.8 where it deletes 1,000; at twice INFRA's windows, 2.1, 3.2 and 11.5.
+A VACUUM that the pass's 10-minute bound cuts off is not lost: on a 20,000-window graph (the final review's probe, on a loaded host), a full run took 138.1 s, and one cut off at 69.1 s left 70.2 s for the next run to finish.
 Production's hiding writes over the 7 days to 2026-12-15 20:28:30Z, read through `legion-dispatch-read@` on release v37.0.0, which writes no document mark: INFRA 18 (17 comments and a message) in 13 of its hours, LINUX 13 in 11, BET 14 in 4, OSSV, SMOKE and SANDBOX 3 each, and VLX 1.
-At 4 minutes for each of INFRA's 18 writes, its arms would be off for at most 72 minutes a week, 0.7% of it.
+At those 18 writes a week, INFRA's arms would be off at most about 38 minutes a week (0.4%) where each deletes one copy, and about 54 minutes (0.5%) where each deletes 100.
 
 `pg_prewarm` ships with PostgreSQL but is not a trusted extension.
 A pass creates it where it is missing, which Cloud SQL's `dispatch` login, a member of `cloudsqlsuperuser`, may do.
