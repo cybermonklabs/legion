@@ -83,6 +83,7 @@ linters:
             - github.com/sjawhar/envoy/internal/pglisten$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
             - github.com/sjawhar/envoy/internal/pgmigrate$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
             - github.com/sjawhar/envoy/internal/redact$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
+            - github.com/sjawhar/envoy/internal/redact/credentials$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
             - github.com/sjawhar/envoy/internal/fold$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
             - github.com/sjawhar/envoy/internal/oidc$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
             - github.com/sjawhar/envoy/internal/principal$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
@@ -2599,6 +2600,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/oidc/oidctest$
             - pkg: github.com/sjawhar/envoy/internal/ordertest$
             - pkg: github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest$
+            - pkg: github.com/sjawhar/envoy/internal/redact/credentials/credentialstest$
             - pkg: github.com/sjawhar/envoy/internal/shapetest$
             - pkg: github.com/sjawhar/envoy/internal/sockettest$
             - pkg: github.com/sjawhar/envoy/internal/stacktest$
