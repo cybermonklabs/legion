@@ -105,16 +105,104 @@ func statementArgumentTexts(args []any) []string {
 	return texts
 }
 
+// hiddenStatementFaults walks each route whose path names a document by its id (targetWildcard),
+// test hooks out, through the chain serve builds for it, the route's own handler inside it with
+// each request it is handed recorded. Each of callers sends the private project's document, its id
+// in each of documentIDSpellings, with the caller's own body (no body for most), the route's probe
+// body, a malformed one and the body it takes (validBodies), and sends the same request again for a
+// document that does not exist. It names each fault: a statement sent on the request's context that
+// names the document (hiddenDocumentStatements), or any statement at all on a route silent names; a
+// request that reached the handler without the mark of the document (markDocumentHidden); a request
+// that reached the handler where the same request for the missing document did not, or that did not
+// where that one did; and a route no request reached at all, whose walk hears nothing of its
+// handler. Each Idempotency-Key starts with walk, so two walks claim none of each other's keys. It
+// answers the routes walked, the requests sent and the statements heard on their marked contexts.
+func (rig *privateDocumentRig) hiddenStatementFaults(t *testing.T, trace *hiddenDocumentStatements, walk string, callers []documentCaller,
+	silent map[string]bool, serve func(apiRoute) http.Handler,
+) (faults []string, routes, requests, heard int) {
+	t.Helper()
+	for _, route := range rig.served.routes() {
+		if !namesADocument(route) || targetWildcard(route) != "id" {
+			continue
+		}
+		routes++
+		name := route.Method + " " + route.Pattern
+		handler, reached, marked := route.Handler, false, ""
+		route.Handler = func(w http.ResponseWriter, r *http.Request) {
+			reached = true
+			marked, _ = r.Context().Value(hiddenDocumentKey{}).(string)
+			handler(w, r)
+		}
+		mux := http.NewServeMux()
+		mux.Handle(name, serve(route))
+		send := func(caller documentCaller, place documentPlace, body, key string) (*httptest.ResponseRecorder, bool, string) {
+			reached, marked = false, ""
+			return rig.answerOn(mux, caller, route.Method, place.path(route.Pattern), body, key), reached, marked
+		}
+		ran := 0
+		for index, caller := range callers {
+			bodies := []string{""}
+			if route.Method != http.MethodGet {
+				bodies = append(bodies, string(routeProbeBody(route)), "{")
+				if taken, ok := validBodies[name]; ok {
+					bodies = append(bodies, taken)
+				}
+			}
+			for spelled, spelling := range documentIDSpellings {
+				private, missing := rig.private, missingPlace
+				private.document, missing.document = spelling.spell(rig.private.document), spelling.spell(missingDocument)
+				for written, body := range bodies {
+					hiddenKey, missingKey := "", ""
+					if !caller.anonymous && keyedMethod(route) {
+						hiddenKey = fmt.Sprintf("%s-hidden-%d-%d-%d-%d", walk, routes, index, spelled, written)
+						missingKey = fmt.Sprintf("%s-missing-%d-%d-%d-%d", walk, routes, index, spelled, written)
+					}
+					trace.take()
+					answer, hiddenReached, hiddenMark := send(caller, private, body, hiddenKey)
+					sent, naming := trace.take()
+					_, missingReached, _ := send(caller, missing, body, missingKey)
+					requests++
+					heard += len(sent)
+					request := fmt.Sprintf("%s with %q, the id in %s, %s (%d)", name, body, spelling.name, caller.name, answer.Code)
+					if len(naming) > 0 {
+						faults = append(faults, request+": the request of the private project's document sent statements naming it: "+strings.Join(naming, "; "))
+					}
+					if silent[name] && len(sent) > 0 {
+						faults = append(faults, request+": the request of the private project's document sent "+strings.Join(sent, "; ")+"; want no statement")
+					}
+					if hiddenReached && hiddenMark != rig.private.document {
+						faults = append(faults, fmt.Sprintf("%s: the request of the private project's document reached its handler marked %q, want marked with the document",
+							request, hiddenMark))
+					}
+					if hiddenReached != missingReached {
+						faults = append(faults, fmt.Sprintf("%s: the request of the private project's document reached its handler %v, and the same request of a missing document %v, want alike",
+							request, hiddenReached, missingReached))
+					}
+					if hiddenReached {
+						ran++
+					}
+				}
+			}
+		}
+		if ran == 0 {
+			faults = append(faults, name+": no request of the private project's document reached its handler, so the walk heard nothing of it")
+		}
+	}
+	return faults, routes, requests, heard
+}
+
 // TestAHiddenDocumentsHandlerReadsNothingOfIt: each route whose path names a document by its id
 // (targetWildcard), test hooks out, sent the private project's document by every credential that
-// does not read the project (deniedCallers, credentialCallers), with the credential's own body (no
-// body for most), the route's probe body, a malformed one and the body it takes (validBodies),
-// reaches its handler marked (markDocumentHidden), and no statement sent on that request's context
-// names the document, by its id in any spelling or by its address (hiddenDocumentStatements): every
-// read of the document the handler makes goes through the read by id that answers the marked id as
-// missing (loadArtifactRowByID). The removal and the restore send no statement at all on it: no
-// lock, no write, no event and no read. The controls: a handler that reads the document's row by
-// its id past that read is heard naming it on the same chain, and the same read for the owner,
+// does not read the project (deniedCallers, credentialCallers), its id in each spelling Postgres
+// reads as that id, with each of the walk's bodies (hiddenStatementFaults), reaches its handler,
+// marked (markDocumentHidden), exactly where the same request of a document that does not exist
+// reaches it, and on each route at least one request does; and no statement sent on that request's
+// context names the document, by its id in any spelling or by its address
+// (hiddenDocumentStatements): every read of the document the handler makes goes through the read by
+// id that answers the marked id as missing (loadArtifactRowByID). The removal and the restore send
+// no statement at all on it: no lock, no write, no event and no read. The controls: a chain that
+// hands no request to the handler fails every route for it; a handler that reads the document's row
+// by its id past that read is heard naming it on the same chain, and the same read for the owner,
 // whose request carries no mark, is not heard.
 func TestAHiddenDocumentsHandlerReadsNothingOfIt(t *testing.T) {
 	t.Parallel()
@@ -132,46 +220,32 @@ func TestAHiddenDocumentsHandlerReadsNothingOfIt(t *testing.T) {
 		"POST /api/v1/artifacts/{id}/restores": true, "POST /api/v2/artifacts/{id}/restores": true,
 	}
 	callers := append(rig.deniedCallers(t), rig.credentialCallers(t)...)
-	routes, requests, heard := 0, 0, 0
-	for _, route := range (&server{}).routes() {
-		if !namesADocument(route) || targetWildcard(route) != "id" {
-			continue
-		}
-		routes++
-		name := route.Method + " " + route.Pattern
-		for index, caller := range callers {
-			bodies := []string{""}
-			if route.Method != http.MethodGet {
-				bodies = append(bodies, string(routeProbeBody(route)), "{")
-				if taken, ok := validBodies[name]; ok {
-					bodies = append(bodies, taken)
-				}
-			}
-			for written, body := range bodies {
-				key := ""
-				if !caller.anonymous && keyedMethod(route) {
-					key = fmt.Sprintf("hidden-statements-%d-%d-%d", routes, index, written)
-				}
-				trace.take()
-				answer := rig.answer(caller, route.Method, rig.private.path(route.Pattern), body, key)
-				sent, naming := trace.take()
-				requests++
-				heard += len(sent)
-				if len(naming) > 0 {
-					t.Errorf("%s with %q, %s (%d): the request of the private project's document sent statements naming it: %s",
-						name, body, caller.name, answer.Code, strings.Join(naming, "; "))
-				}
-				if silent[name] && len(sent) > 0 {
-					t.Errorf("%s with %q, %s (%d): the request of the private project's document sent %s; want no statement",
-						name, body, caller.name, answer.Code, strings.Join(sent, "; "))
-				}
-			}
-		}
+	faults, routes, requests, heard := rig.hiddenStatementFaults(t, trace, "served", callers, silent, func(route apiRoute) http.Handler {
+		return rig.served.routeHandler(route)
+	})
+	for _, fault := range faults {
+		t.Error(fault)
 	}
 	if routes == 0 || requests == 0 {
 		t.Fatalf("walked %d routes and sent %d requests, want every route whose path names a document by its id", routes, requests)
 	}
-	t.Logf("sent %d requests of %d routes that name a document by its id; %d statements went out on their marked contexts, none naming the document", requests, routes, heard)
+	t.Logf("sent %d requests of %d routes that name a document by its id, each again for a missing document; %d statements went out on their marked contexts, none naming the document",
+		requests, routes, heard)
+
+	t.Run("control: a chain that hands no request to the handler fails every route", func(t *testing.T) {
+		refused, refusedRoutes, _, _ := rig.hiddenStatementFaults(t, trace, "refused", callers[:1], silent, func(apiRoute) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) })
+		})
+		unreached := 0
+		for _, fault := range refused {
+			if strings.HasSuffix(fault, ": no request of the private project's document reached its handler, so the walk heard nothing of it") {
+				unreached++
+			}
+		}
+		if refusedRoutes != routes || unreached != routes {
+			t.Fatalf("the walk of a chain that reaches no handler took %d routes and faulted %d as reached by no request, want all %d", refusedRoutes, unreached, routes)
+		}
+	})
 
 	t.Run("control: a read of the document past the read by id is heard", func(t *testing.T) {
 		route := tableRoute(t, "POST /api/v2/artifacts/{id}/restores")
