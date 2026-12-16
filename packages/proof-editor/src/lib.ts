@@ -160,6 +160,7 @@ import { foldAnchor } from "./fold-anchor";
 import { hardBreakHandlers } from "./hard-break-before-html";
 import { insertMenuPlugin } from "./insert-menu";
 import { linkBoxPlugin } from "./link-box";
+import { type LinkPreviewDrawer, linkPreviewsPlugin } from "./link-previews";
 import { configureListTab, listTabPlugin } from "./list-tab";
 import {
   mathCreatable,
@@ -271,6 +272,7 @@ export type {
   PendingPicture,
   RetryPlace,
 } from "./file-insertion";
+export type { LinkPreviewDrawer } from "./link-previews";
 export { createProofDoc } from "./proof-doc";
 export type {
   RemarkOutcome,
@@ -379,6 +381,9 @@ export interface CreateProofEditorOptions {
   drawMermaid?: MermaidDrawer;
   /** The host's syntax highlighter. Without one, code keeps its uncoloured presentation. */
   highlightCode?: CodeHighlighter;
+  /** The host's drawing under a paragraph that holds one link and nothing else, such as the lines
+   *  a GitHub line link names. Without one, such a paragraph draws its link alone. */
+  drawLinkPreview?: LinkPreviewDrawer;
   /**
    * The host's own node views and plugins, installed on the view before the document is built.
    *
@@ -938,6 +943,7 @@ async function theConstruction(
     .use(mathViewPlugin(opts.scrollerLabels))
     .use(copySelectionPlugin)
     .use(scrollerNamesPlugin(opts.scrollerLabels))
+    .use(linkPreviewsPlugin(opts.drawLinkPreview))
     .use(markdownLinkClickPlugin)
     // Register unified marks plugin
     .use(marksPlugins)

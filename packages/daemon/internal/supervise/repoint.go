@@ -656,8 +656,9 @@ func (e ProcessEnd) TellsOwner() bool { return e != EndNotMade }
 // recovery is logged with, and outOfMemory says whether the end that cut that turn off was the
 // pod running out of memory: only an end of a pod can carry one, since the other callers replace
 // a process that is still running. ending is why the process is let go, in the daemon's words,
-// which the launch records with what that process ended (launch, letGo); a held suspension's
-// stop records its own (endHeld).
+// which the launch records with what that process ended (launch, letGo), and by which it decides
+// whether it stops that process before its start (stopsFirst); a held suspension's stop records
+// its own (endHeld).
 //
 // It answers the end it reached beside its error, for the caller that has somebody to tell
 // (ProcessEnd): every one of these recoveries can end the process and still fail — the launch's
