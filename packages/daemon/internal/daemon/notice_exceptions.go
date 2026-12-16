@@ -53,7 +53,7 @@ const (
 // noticeReholdDelays is how long each copy of a notice whose forward failed waits: the nth copy
 // waits the nth delay after the report of the one before it, except that a copy goes at once when
 // copyDueAtOnce says so. The first catches a quick relaunch, the second one heartbeat later, and
-// the last is sent once the clean stop of a stopped session's registration (daemon.go,
+// the last is sent once the clean stop of a stopped session's registration (daemon_sessions.go,
 // cleanSessionStop) has had time to land, past both durations with a minute to spare. A holder
 // that is only unresponsive keeps the row on the outbox's backoff instead. That copy then either
 // reaches the relaunched session or is refused (notify.ErrNoHolder) and held by the executor

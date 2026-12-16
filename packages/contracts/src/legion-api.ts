@@ -367,8 +367,9 @@ const legionClaimView = z.object({
   /** How many turns of this claim ended in a provider error in a row, absent for a claim whose
    * last turn ended with none. It bounds nothing — a limit here would fail every claim of a
    * project at once in a provider outage. At a run of six the daemon sends the `provider-errors`
-   * notice once (`providerErrorRunReached` in `packages/daemon/internal/daemon/workflow.go` says to
-   * whom), so this key is the only surface that shows the count before or after that notice. */
+   * notice once (`providerErrorRunReached` in
+   * `packages/daemon/internal/daemon/workflow_supervision.go` says to whom), so this key is the
+   * only surface that shows the count before or after that notice. */
   providerErrorRun: z.number().int().positive().optional(),
   pendingTask: legionPendingTaskView.optional(),
   /** When the claim's agent last began a turn and last ended one, each absent until that happens
@@ -2260,9 +2261,10 @@ export const LegionObservedStateResponse = z.object({
 export type LegionObservedState = z.output<typeof LegionObservedStateResponse>;
 
 /** The fields a state event's change names (the `state_change` outbox payload of
- * `packages/daemon/internal/record/outbox.go`), each one Dispatch observes of an issue: its phase,
- * its tree, its admission slot, what it waits on from a person, one role's claim, and the role of
- * its running step at `step` or held from it (`stepRole`, a role the deployment defines). */
+ * `packages/daemon/internal/record/outbox_dispatch.go`), each one Dispatch observes of an issue:
+ * its phase, its tree, its admission slot, what it waits on from a person, one role's claim, and
+ * the role of its running step at `step` or held from it (`stepRole`, a role the deployment
+ * defines). */
 const LEGION_STATE_FIELDS = ["phase", "tree", "slot", "waitingOn", "claim", "stepRole"] as const;
 
 /** Each field's value as the state route serves it at that issue (`legionIssue`): the phase, the
@@ -2592,8 +2594,8 @@ export type LegionTurnOutcomeRequestBody = z.output<typeof LegionTurnOutcomeRequ
  * answers each report with and which decides nothing. `failed` is whether this report failed the
  * claim: a run of refused turns fails none (dispatch://INFRA-4508), and the one kind of report
  * that does is that of an `unprompted` turn the provider refused with a status that cannot clear
- * and that carries no `code: "cyber_policy"`, which holds the issue for its architect as such a
- * prompt's result does. This and `claim.TurnOutcomeResponse` are where that
+ * and that carries no `code: "cyber_policy"`, as such a prompt's result does; the workflow
+ * decides how to handle the failure. This and `claim.TurnOutcomeResponse` are where that
  * rule is stated; every other reader of `failed` points here. The producer acts on neither field —
  * its turn is over — and logs them, which is where an operator sees the count being made. */
 export const LegionTurnOutcomeResponse = z.object({

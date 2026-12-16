@@ -973,7 +973,7 @@ A pane's Dispatch bearer is the daemon's own. The daemon reads `dispatch_token_f
 `<state_dir>/secrets/dispatch-token`, a 0600 file in a 0700 directory (0640 in a 02750 directory
 of the pane user's group under a pane user), with
 `WriteDispatchTokenFile` (`packages/daemon/internal/runtime/secretfiles.go`, called from
-`prepareTmux` in `packages/daemon/internal/daemon/daemon.go`). It then tells every pane
+`prepareTmux` in `packages/daemon/internal/daemon/daemon_tmux.go`). It then tells every pane
 `DISPATCH_TOKEN_FILE` naming that file (`panePairs`,
 `packages/daemon/internal/runtime/tmux/spawn.go`). The value never enters tmux's argv or a pane's
 environment. So a pane holds the daemon's own credential, not one of its own.

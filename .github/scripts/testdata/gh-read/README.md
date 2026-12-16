@@ -109,6 +109,6 @@ The outgoing-phrase cases send the phrase in both a body and a header, as separa
 The silent-secondary case retains both the response message in the actual trace and gh's own diagnostic.
 Those generated scenarios and separately retained captures are not additional committed `.stderr` members.
 
-`.github/scripts/BUILD.bazel` declares the helper's whole capture family and each reading caller's exact members.
+The targets of `//.github/scripts` (`.github/scripts/families/*.bzl`) declare the helper's whole capture family and each reading caller's exact members.
 No separate inventory holds those declarations to the harnesses any more: each target's `data` is the list, and the closed sixteen-member `*.stderr` family is what those lists name.
 BUILD data declares inputs: a test leg of `.github/workflows/ci.yaml` runs a harness's target wherever a change reaches that data.

@@ -1484,7 +1484,7 @@ two messages under one key as two. Upgrade every Legion daemon before the listen
 composes a retried notice again sends other bytes under the same key where the text's source
 changed between tries, which this listener names as another message and can deliver again, where a
 listener that names an outbox message by its key alone drops the retry
-([Contract discipline](../../../docs/kubernetes.md#contract-discipline)).
+([Contract discipline](../../../docs/kubernetes/contract-discipline.md#contract-discipline)).
 
 When a role delivery has no holder, or the stream stored no forward for the holder it found,
 Envoy emits an envelope on `notifications.envoy.exceptions.<original-topic>`. So does a role-lane
