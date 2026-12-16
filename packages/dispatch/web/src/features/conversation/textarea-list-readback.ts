@@ -394,7 +394,8 @@ function keepsDispatchReading(
   const joins = (item: ReadBlock) =>
     now.find((words) => !words.holds && words.at <= item.at && item.at <= words.end)?.holder;
   // The lines of a paragraph that goes on lazily after a line of only markers join the words
-  // Dispatch reads those markers as, which then hold every word of it.
+  // Dispatch reads those markers as, which then hold every word of it. Any other block that joins
+  // them, as a table, is no such paragraph and is refused.
   const absorbed = (image: ReadBlock) =>
     image.kind === "paragraph" &&
     now.some((words) => {

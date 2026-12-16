@@ -580,6 +580,34 @@ for (const [before, caret, outdent, after] of [
   });
 }
 
+// Shift+Tab lifts an item of a line of two markers, and the blocks after it go into the lifted
+// item. Where Dispatch then reads a later line of two markers as words, a paragraph that goes on
+// lazily after that line joins those words, and the lift stands; a table there would join them
+// too, as no table, so Shift+Tab changes nothing.
+for (const [before, caret, after] of [
+  [
+    "- a\n  - - \n  b\n  - - \n  b\n  - - \n  b",
+    "- a\n  - - ".length,
+    "- a\n  -\n  - \n  b\n  - - \n  b\n  - - \n  b",
+  ],
+  [
+    "- a\n  - - \n    1. 1.\n  b\n  - - \n  b",
+    "- a\n  - ".length,
+    "- a\n- - \n  1. 1. \n  b\n  - - \n  b",
+  ],
+  [
+    "- a\n  - - \n    1. 1.\n  b\n  - - \n  | p | q |\n  | - | - |",
+    "- a\n  - ".length,
+    "- a\n  - - \n    1. 1.\n  b\n  - - \n  | p | q |\n  | - | - |",
+  ],
+] as const) {
+  test(`Shift+Tab lets only a paragraph go on lazily after a line of markers: ${JSON.stringify(before)}`, () => {
+    const edit = listTabEdit(before, caret, true);
+    if (edit === undefined) throw new Error("The key was not taken");
+    expect(applyEdit(before, edit)).toBe(after);
+  });
+}
+
 // A selection end at an empty item's bare marker gets a space only where Tab moves that item: a
 // line the key does not move keeps its bytes.
 test("Tab over a selection from an empty item it does not move keeps that item's line", () => {
