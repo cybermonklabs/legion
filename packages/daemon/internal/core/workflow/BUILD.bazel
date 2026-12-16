@@ -29,6 +29,7 @@ go_library(
 go_test(
     name = "workflow_test",
     srcs = [
+        "agent_available_bound_test.go",
         "approval_fail_input_test.go",
         "await_agent_handoff_test.go",
         "await_agent_opens_test.go",
