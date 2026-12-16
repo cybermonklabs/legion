@@ -1,21 +1,15 @@
 -- 20261215174634_stopped_task_removed.up.sql — no task is stopped.
 --
 -- This release has no stopped task: no owner's stop_task, no stop of a failed step with no step to
--- return to and no stop for a role the deployment lost. To stop a task's work a person moves its
--- issue to backlog or takes its legion label off. So each task a release before stopped
--- (plan_tasks.state stopped) is held where it stands for a failed claim (state held, hold_reason
--- ''), which a person's todo or a retry releases at the same place: running again at an act,
--- waiting again at no act (record.Store.ReleaseTask). No task runs from it.
---
--- The copy of an issue (issues.phase, held_from, hold_reason) is what the workflow's one function
--- of where an issue stands derives from its tasks (workflow's derivedStanding), and a held task
--- with no running task beside it holds its issue. So each issue whose run generation holds a
--- stopped task and no running task, standing at a phase a hold can be from (issues_held_from_check
--- but done), is held from that phase with no reason, and its hold begins now (issue_holds, as
--- record.Store.MarkHoldBegan writes it). An issue in held keeps its hold; one in done,
--- awaiting_person, awaiting_children or verifying keeps its copy, which no hold can take there,
--- until its next write derives it again. A project moves to this release paused, and its cutover
--- starts each issue again from the work its record holds.
+-- return to and no stop for a role the deployment lost. To stop an issue's work a person moves it
+-- to backlog or takes its legion label off. A stop a release before made was a person's or an
+-- owner's decision, and backlog is its form in this release, so each one is carried over as a move
+-- of its issue to backlog, once, by the daemon's first boot of this release (workflow's
+-- Engine.BacklogStoppedTasks), before any task starts. This migration only clears the state: each
+-- task of an issue's current run that a release before stopped (plan_tasks.state stopped) stands
+-- back where it stood, running at its act or waiting where it stood at no act, and is recorded in
+-- stopped_task_backlogs, which that boot reads and empties. A stopped task of an earlier run of its
+-- issue is left (state left): that run is over, and nothing of it starts again.
 --
 -- The column stopped_reason goes, and the state check no longer admits stopped. The outbox loses
 -- each row this release no longer decodes: a supervise row of op step_stop, the stop of a stopped
@@ -23,27 +17,42 @@
 --
 -- The way back, run with every daemon of the database stopped before the release before starts,
 -- restores the column with its default and the state check that admits stopped, which that release
--- names and writes, and deletes this migration's version row, so the roll forward runs this file
--- again. The tasks it held stay held, and their issues stay held, a state that release reads; the
--- rows it deleted stay deleted, since that release queues them again where it stops a task. A
--- repeated way back is safe.
+-- names and writes, stops again each task this migration recorded and no boot has moved, drops
+-- stopped_task_backlogs, and deletes this migration's version row, so the roll forward runs this
+-- file again and records the same tasks. A task a boot already moved stays where its issue's backlog
+-- left it, a state that release reads; the rows deleted stay deleted, since that release queues them
+-- again where it stops a task. A repeated way back is safe.
 --
 -- begin;
 -- alter table plan_tasks add column if not exists stopped_reason text not null default '';
 -- alter table plan_tasks drop constraint if exists plan_tasks_state_check;
 -- alter table plan_tasks add constraint plan_tasks_state_check check (state in ('waiting', 'running', 'held', 'passed', 'done', 'stopped', 'left'));
+-- do $$ begin
+--   if to_regclass('stopped_task_backlogs') is not null then
+--     update plan_tasks t set state = 'stopped' from stopped_task_backlogs b
+--       where t.issue = b.issue and t.generation = b.generation and t.task = b.task;
+--   end if;
+-- end $$;
+-- drop table if exists stopped_task_backlogs;
+-- delete from outbox where kind = 'controller_notice' and payload->>'kind' = 'stopped-task-backlog';
 -- delete from schema_version where version = 20261215174634;
 -- commit;
-with held as (
-  update issues i set held_from = i.phase, phase = 'held', hold_reason = null
-  where i.phase in ('admitted', 'planning', 'implementing', 'testing', 'reviewing', 'step', 'accepting', 'retro', 'merging')
-    and exists (select 1 from plan_tasks t where t.issue = i.key and t.generation = i.generation and t.state = 'stopped')
-    and not exists (select 1 from plan_tasks t where t.issue = i.key and t.generation = i.generation and t.state = 'running')
-  returning i.key)
-insert into issue_holds (issue, held_at) select key, now() from held
-  on conflict (issue) do update set held_at = excluded.held_at;
+create table stopped_task_backlogs (
+  issue text not null,
+  generation bigint not null,
+  task text not null,
+  recorded_at timestamptz not null default now(),
+  primary key (issue, generation, task)
+);
 
-update plan_tasks set state = 'held', hold_reason = '' where state = 'stopped';
+insert into stopped_task_backlogs (issue, generation, task)
+  select t.issue, t.generation, t.task from plan_tasks t join issues i on i.key = t.issue
+  where t.state = 'stopped' and t.generation = i.generation;
+
+update plan_tasks t set state = case when t.running_kind = '' then 'waiting' else 'running' end
+  from stopped_task_backlogs b where t.issue = b.issue and t.generation = b.generation and t.task = b.task;
+
+update plan_tasks set state = 'left' where state = 'stopped';
 
 alter table plan_tasks drop constraint plan_tasks_state_check;
 alter table plan_tasks add constraint plan_tasks_state_check

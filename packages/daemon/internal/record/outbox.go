@@ -1284,6 +1284,13 @@ const (
 	// step that would free a stuck tool call (`POST /legion/v1/stall/stopped`): Role is the
 	// architect, and Reason the daemon's own sentence built from the report's typed fields.
 	StallStoppedNotice NoticeKind = "stall-stopped"
+	// StoppedTaskBacklogNotice tells the controller that the daemon's first boot of this release
+	// moved an issue to backlog because the release before had stopped tasks of it (workflow's
+	// Engine.BacklogStoppedTasks, the conversion of those stops alone): its issue is the issue
+	// moved, Role the architect, and Reason names the issue and the tasks and says how its work
+	// starts again. No earlier release decodes the kind, so the way back of migration
+	// 20261215174634 deletes its unsent rows.
+	StoppedTaskBacklogNotice NoticeKind = "stopped-task-backlog"
 )
 
 // ArchitectStallArm names which reading raised an architect-stalled notice. It is part of the
@@ -5143,6 +5150,7 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 	"session-store-fault":     ClassAlert,
 	"worker-stalled":          ClassAlert,
 	StallStoppedNotice:        ClassAlert,
+	StoppedTaskBacklogNotice:  ClassWake,
 }
 
 // ControllerNoticeClass is kind's class, and false for a kind no row of controllerNoticeClasses

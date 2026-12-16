@@ -3243,6 +3243,34 @@ func (w *workflowRuntime) repairOpenChecks(ctx context.Context) error {
 	return nil
 }
 
+// backlogStoppedTasks runs the boot's move to backlog of each issue whose tasks a release before
+// stopped (workflow.Engine.BacklogStoppedTasks) in one transaction of its own under the lock every
+// fact applies under. run runs it beside repairOpenChecks, before the listing's reconcile, the
+// boot's first admission pass and the boot's fact, so no such task starts first. It is the
+// conversion of those stops alone: the daemon has no other move of an issue to backlog. It runs
+// once for each issue the migration recorded, since it deletes each record it reads, and logs how
+// many issues it moved when it moved any, once its transaction has committed.
+func (w *workflowRuntime) backlogStoppedTasks(ctx context.Context) error {
+	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := intake.SerializeFacts(ctx, tx); err != nil {
+			return fmt.Errorf("serialize the backlog of the stopped tasks with every fact: %w", err)
+		}
+		moved, err := w.engine.BacklogStoppedTasks(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if len(moved) != 0 {
+			store.OnCommit(ctx, func() {
+				w.log.Info("moved to backlog the issues whose tasks the release before stopped", "count", len(moved), "issues", moved)
+			})
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("move to backlog the issues of %s whose tasks the release before stopped: %w", w.dispatchProject, err)
+	}
+	return nil
+}
+
 // terminal applies a claim's ready or failure as it happens, on a context the daemon's stop does
 // not end: the fact is the supervisor's observation of a claim that has already reached that
 // state, so it is worth landing even while the daemon is going down, and nothing of the stop can
