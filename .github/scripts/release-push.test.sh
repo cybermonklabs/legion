@@ -1776,9 +1776,14 @@ check "a pins file giving PREVIOUS_RELEASE_COMMIT twice: exits non-zero with an 
 push_pin legion-envoy-v9.9.9 DEPLOY_KEY=
 check "no DEPLOY_KEY: exits non-zero, with an ::error:: naming the command and the variable, pushing nothing" \
   "$([ "$rc" != 0 ] && is "$(contains "$out" '^::error::release-push.sh push-pin: DEPLOY_KEY')|$seen" 'true|' || echo false)"
+# A refusal reaches the push only where the branch holds another commit: git sends nothing for a
+# branch already at the commit, so the origin's hook never runs and the push exits 0 (the re-run
+# case above).
+git -C "$pp/origin.git" update-ref refs/heads/release-pin "$release"
 PUSH_REJECT=1 push_pin legion-envoy-v9.9.9
-check "a refused push: exits non-zero with an ::error:: naming the head the branch holds" \
-  "$([ "$rc" != 0 ] && contains "$out" "^::error::release-push.sh push-pin: pushing release-pin was refused; its head is '$pin_head'" || echo false)"
+check "a refused push: exits non-zero with an ::error:: naming the head the branch still holds" \
+  "$([ "$rc" != 0 ] && is "$(contains "$out" "^::error::release-push.sh push-pin: pushing release-pin was refused; its head is $release,")|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "true|$release" || echo false)"
+git -C "$pp/origin.git" update-ref refs/heads/release-pin "$pin_head"
 
 echo
 echo "Case: the leak guard refuses each of the eight writes to GitHub, and lets a clean one through"
@@ -1932,7 +1937,7 @@ git -C "$pp/a" tag "$leak_pin_tag" "$release"
 pin_head_before=$(git -C "$pp/origin.git" rev-parse -q --verify "refs/heads/release-pin" || echo none)
 push_pin "$leak_pin_tag" LEAK_REFUSE="$leak_host"
 check "the pin push, refused over the branch name and message: exits 1, no push ran, and release-pin is where it was" \
-  "$(is "$rc|$calls|$seen|$(git -C "$pp/origin.git" rev-parse -q --verify "refs/heads/release-pin" || echo none)" "1|||$pin_head_before")"
+  "$(is "$rc|$seen|$(git -C "$pp/origin.git" rev-parse -q --verify "refs/heads/release-pin" || echo none)" "1||$pin_head_before")"
 push_pin "$leak_pin_tag"
 check "the pin push, a passing engine: exits 0 and origin holds release-pin" \
   "$(is "$rc|$(git -C "$pp/origin.git" rev-parse -q --verify "refs/heads/release-pin" >/dev/null && echo held)" "0|held")"

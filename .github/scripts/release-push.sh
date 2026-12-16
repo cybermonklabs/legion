@@ -1698,7 +1698,6 @@ case "$command" in
     [ "$head" = "$commit" ] ||
       fail_error "after the push, $pin_branch holds $(quote_all "${head:-none}"), not this job's commit $commit"
     echo "pushed $pin_branch at $commit, which moves PREVIOUS_RELEASE_COMMIT from $pinned to $GITHUB_SHA"
-    pin_pull_request "$tag" "$commit" "$message"
     ;;
   check-built)
     [ $# -eq 2 ] || fail_error "usage: release-push.sh check-built <tar>"
