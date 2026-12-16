@@ -142,21 +142,25 @@ function insertedAt(page: Page, selector: string): Promise<number> {
 }
 
 /** Waits until an element `selector` matches has an Element Timing entry painted in view after its
- *  latest insertion, and answers when that paint was. */
-async function paintedAfterInsertion(page: Page, selector: string): Promise<number> {
+ *  latest insertion and after `after`, and answers when that paint was. */
+async function paintedAfterInsertion(
+  page: Page,
+  selector: string,
+  after = Number.NEGATIVE_INFINITY
+): Promise<number> {
   const handle = await page
     .waitForFunction(
-      (selector) => {
+      ({ after, selector }) => {
         const state = window.__completion;
         if (state === undefined) return null;
         state.flush();
         for (const element of document.querySelectorAll(selector)) {
           const number = state.idOf(element);
-          const inserted = state.latestOf(element) ?? Number.NEGATIVE_INFINITY;
+          const from = Math.max(state.latestOf(element) ?? Number.NEGATIVE_INFINITY, after);
           const paint = state.entries.find(
             (entry) =>
               entry.element === number &&
-              entry.renderTime > inserted &&
+              entry.renderTime > from &&
               entry.rect !== null &&
               entry.rect.width > 0 &&
               entry.rect.height > 0
@@ -165,14 +169,17 @@ async function paintedAfterInsertion(page: Page, selector: string): Promise<numb
         }
         return null;
       },
-      selector,
+      { after, selector },
       { timeout: 15_000 }
     )
     .catch((error: unknown) => {
       if (!(error instanceof Error && error.name === "TimeoutError")) throw error;
-      throw new Error(`${selector} got no entry painted in view after its latest insertion`, {
-        cause: error,
-      });
+      throw new Error(
+        `${selector} got no entry painted in view after its latest insertion and ${after}`,
+        {
+          cause: error,
+        }
+      );
     });
   return (await handle.jsonValue()) as number;
 }
@@ -1697,6 +1704,13 @@ test("a reply held back in view by position keeps the open waiting: its mark com
     shownOf(judge(opened), "reply").length,
     "the reply that showed, among the open's demanded elements in view at the mark"
   ).toBeGreaterThan(0);
+  const judged = expectElementEnd(opened, "the open of the reply held back under the diagram");
+  expectCounted(judged, "reply", "the open of the reply held back under the diagram");
+  expectEndNoEarlierThan(
+    judged,
+    await paintedAfterInsertion(page, words, shownAt ?? Number.POSITIVE_INFINITY),
+    "the open of the reply held back under the diagram, against the reply's first paint in view once it showed"
+  );
 });
 
 // SLOW(>=2s): a thread whose root is deleted, opened once.
