@@ -986,10 +986,10 @@ type artifactSubscribersV2Query struct {
 }
 
 // listArtifactSubscribersV2 answers GET /api/v2/artifacts/{id}/subscribers: one page of the sessions
-// GET /api/v1/artifacts/{id}/subscribers lists (subscribersOf), the document held to be of a project
-// the caller sees (seenDocument) before it is refused as no project document.
+// GET /api/v1/artifacts/{id}/subscribers lists (subscribersOf), the document read first
+// (pathDocument) and then refused as no project document.
 func (s *server) listArtifactSubscribersV2(w http.ResponseWriter, r *http.Request) {
-	artifact, ok := s.seenDocument(w, r)
+	artifact, ok := s.pathDocument(w, r)
 	if !ok || !s.requireProjectDocument(w, r, artifact) {
 		return
 	}
@@ -1002,13 +1002,12 @@ func (s *server) listArtifactSubscribersV2(w http.ResponseWriter, r *http.Reques
 
 // unsubscribeArtifactSessionV2 answers DELETE /api/v2/artifacts/{id}/subscribers/{session_id}: the
 // removal DELETE /api/v1/artifacts/{id}/subscribers/{session_id} makes (unsubscribeSession), the
-// document read first (removedDocument), held to be of a project the caller sees unless the caller
-// removes as a person, then the writer subscriptionRemover resolves from the body the decoder read,
-// a body the request may leave out, then the refusal of an artifact that is no project document.
-// The caller is resolved once, for all three.
+// document read first (pathDocument), then the writer subscriptionRemover resolves from the body the
+// decoder read, a body the request may leave out, then the refusal of an artifact that is no project
+// document. The caller is resolved once, for all three.
 func (s *server) unsubscribeArtifactSessionV2(w http.ResponseWriter, r *http.Request) {
 	r = s.withResolvedCaller(r)
-	artifact, ok := s.removedDocument(w, r)
+	artifact, ok := s.pathDocument(w, r)
 	if !ok {
 		return
 	}

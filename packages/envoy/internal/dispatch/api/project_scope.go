@@ -253,17 +253,22 @@ func (s *server) projectOfProject(ctx context.Context, q queryer, r *http.Reques
 	return scanProjectKey(q.QueryRow(ctx, `select key, visibility = 'private' from projects where key = $1`, r.PathValue("key")))
 }
 
-// projectOfArtifact reads the project_key every artifact carries (docs.ArtifactColumns), which is
-// its issue's for an issue document and its own for a project document. An agent conversation's
-// artifact carries none, so it resolves to no project and a project-scoped caller is refused
-// it.
+// projectOfArtifact reads the project of the artifact the path's {id} names (artifactProject).
 func (s *server) projectOfArtifact(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
+	return artifactProject(ctx, q, r.PathValue("id"))
+}
+
+// artifactProject reads the project_key every artifact carries (docs.ArtifactColumns), which is
+// its issue's for an issue document and its own for a project document, and that project's
+// visibility. An agent conversation's artifact carries none, so it resolves to no project and a
+// project-scoped caller is refused it.
+func artifactProject(ctx context.Context, q queryer, id string) (string, bool, error) {
 	return scanProjectKey(q.QueryRow(ctx, `
 		select coalesce(a.project_key, ''), coalesce(p.visibility = 'private', false)
 		from artifacts a
 		left join projects p on p.key = a.project_key
 		where a.id = $1
-	`, r.PathValue("id")))
+	`, id))
 }
 
 // projectOfAsk resolves an ask's owner project and visibility through askedOfPersonJoins. An ask

@@ -291,7 +291,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	id, err := uuid.Parse(room)
 	if err != nil {
-		http.Error(w, "document not found", http.StatusNotFound)
+		documentNotFound(w)
 		return
 	}
 	if id.String() != room {
@@ -302,7 +302,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// opens here: its browser is answered not found until the document's restore.
 	issue, err := s.readIssue(r.Context(), s.queryFrom(r.Context()), room)
 	if err != nil {
-		http.Error(w, "document not found", http.StatusNotFound)
+		documentNotFound(w)
 		return
 	}
 	// A document whose delete is still standing was answered not found just above. A browser's
@@ -426,13 +426,31 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *Service) refuseRetired(w http.ResponseWriter, r *http.Request, room string) bool {
 	retired, err := documentRetired(r.Context(), s.queryFrom(r.Context()), room)
 	if err != nil {
-		http.Error(w, "document not found", http.StatusNotFound)
+		documentNotFound(w)
 		return true
 	}
 	if retired {
 		http.Error(w, "DOCUMENT_RETIRED: the document was retired; it takes no new text, and its versions stay readable", http.StatusConflict)
 	}
 	return retired
+}
+
+// documentNotFound is the answer a document socket's request gets for a room it may not open as a
+// document: an id no document has, a document its delete marked, or one whose read failed.
+func documentNotFound(w http.ResponseWriter) {
+	http.Error(w, "document not found", http.StatusNotFound)
+}
+
+// RefuseHiddenDocument answers a document socket's request for a document whose project the person
+// does not read as ServeHTTP answers a room no document has: 404 with the same body and the same
+// process header (ProcessHeader), so the two cannot be told apart. The API calls it once its check of
+// the document's project refuses the person (seenDocumentSocket), before the service reads anything
+// of the room.
+func (s *Service) RefuseHiddenDocument(w http.ResponseWriter) {
+	if s.hostname != "" {
+		w.Header().Set(ProcessHeader, s.hostname)
+	}
+	documentNotFound(w)
 }
 
 // ProcessHeader names, on every answer to a document socket's request and on its upgrade above
