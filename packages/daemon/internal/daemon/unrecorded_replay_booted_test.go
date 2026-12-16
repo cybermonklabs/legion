@@ -379,12 +379,30 @@ func replaySHA(key, what string) string {
 
 // boot starts the daemon with the overrides tune changes, its controller tick and entry sweep held
 // off so no fact of the daemon's own comes between the ones a row publishes, and waits for the boot
-// fact this boot applies.
+// fact this boot applies and for GitHub's answer to the start read's read of every row. The start
+// read (readIssuesAtStart) runs on a goroutine of its own beside the boot fact and logs no line
+// when it ends: one still running when a run shows its row's pull request on GitHub would find it
+// on the task's branch and record it, a recorder the run neither starts nor holds. Once GitHub has
+// answered its read of a row, the list of the task's branch or the read by number of a pull request
+// the record holds open on that branch, the start read records nothing of that row.
 func (b *replayBoot) boot(tune func(*overrides)) {
 	b.t.Helper()
 	before := b.bootMarks()
+	b.gh.booting()
 	started := b.start(tune)
 	testwait.WithinPolling(b.t, bootedReplayWait, 10*time.Millisecond, "the boot fact of this boot", func() bool { return b.bootMarks() > before })
+	b.mu.Lock()
+	rows := slices.Clone(b.rows)
+	b.mu.Unlock()
+	testwait.Until(b.t, "GitHub's answer to the start read of every row (readIssuesAtStart)", func() ([]string, bool) {
+		var unread []string
+		for _, r := range rows {
+			if !r.startRead() {
+				unread = append(unread, r.key)
+			}
+		}
+		return unread, len(unread) == 0
+	})
 	took := time.Since(started)
 	if b.bootTook == 0 {
 		b.bootTook = took
@@ -1025,6 +1043,10 @@ type replayPull struct {
 	// armed is whether the next read of the pull request by its number is a recorder's (the read
 	// of a link), answered from published.
 	armed bool
+	// readSinceBoot is whether, since the rig last booted the daemon (booting), GitHub was asked
+	// for the open pull requests of the pull request's repository or for the pull request by its
+	// number: the start read's read of the row (startRead).
+	readSinceBoot bool
 }
 
 // replayPullState is a pull request's state, head and merge commit, and the reviews it shows.
@@ -1065,6 +1087,24 @@ func (p *replayPull) open() {
 	p.gh.mu.Lock()
 	defer p.gh.mu.Unlock()
 	p.listed = true
+}
+
+// booting forgets every read of a pull request made before the boot that follows (readSinceBoot).
+func (g *replayGitHub) booting() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, p := range g.pulls {
+		p.readSinceBoot = false
+	}
+}
+
+// startRead says whether GitHub has answered the start read's read of the row since the last boot:
+// the list of its task's branch, in the row's own repository, or the read by number of the pull
+// request the record holds open on that branch, its other pull request where it has one.
+func (r *replayRow) startRead() bool {
+	r.b.gh.mu.Lock()
+	defer r.b.gh.mu.Unlock()
+	return r.pull.readSinceBoot || r.otherPull != nil && r.otherPull.readSinceBoot
 }
 
 // arm makes the next read of the pull request by its number a recorder's.
@@ -1266,6 +1306,9 @@ func (g *replayGitHub) serve(w http.ResponseWriter, req *http.Request) {
 	case len(tail) >= 2 && tail[0] == "pulls":
 		number, err := strconv.Atoi(tail[1])
 		p := pulls[number]
+		if p != nil && len(tail) == 2 {
+			p.readSinceBoot = true
+		}
 		// A review exists on GitHub before the rig shows its pull request to a recorder's read, so
 		// a read of its body is answered either way (a read made while the review is kept is one
 		// the condition test counts).
@@ -1320,6 +1363,7 @@ func (g *replayGitHub) list(w http.ResponseWriter, req *http.Request, pulls map[
 	slices.Sort(numbers)
 	for _, number := range numbers {
 		p := pulls[number]
+		p.readSinceBoot = true
 		if !p.listed || p.branch != branch {
 			continue
 		}

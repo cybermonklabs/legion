@@ -28,8 +28,9 @@ type serializeRun struct {
 // serializeSpec is the row of a run: the issue stands in merging, so the dequeue writes the
 // merge-queue read, but for the handoff route's, which stands in implementing with its implementer
 // mid-launch, and for the start read's, in implementing with its implementer's handoff recorded
-// (the start reads the pull request of such a task by its branch, as it reads the branch of every
-// begun task the record holds no pull request of). Its facts take no fact lock.
+// (the start reads the pull request of such a task by its branch, as it lists the branch of every
+// begun task on which the record holds no open or merged pull request). Its facts take no fact
+// lock.
 func serializeSpec(name, recorder string) replayRowSpec {
 	spec := replayRowSpec{name: name, at: phase.Merging, unserialized: true}
 	switch recorder {
