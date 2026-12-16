@@ -112,6 +112,25 @@ func namespaceScratch(t *testing.T, socket string) string {
 	if !strings.HasPrefix(dir, "/tmp/") {
 		return dir
 	}
+	// The hermetic sandbox's root is the action's own and writable: a short directory there is
+	// outside /tmp, /var/tmp and /dev/shm, and no other action sees it. Its root holds no /var, and
+	// role-init replaces /var/tmp with a directory of the role's own, so the action makes its own.
+	if os.MkdirAll("/lt", 0o755) == nil {
+		if _, err := os.Lstat("/var/tmp"); os.IsNotExist(err) {
+			if err := os.MkdirAll("/var/tmp", 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod("/var/tmp", 0o1777); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if short, err := os.MkdirTemp("/lt", prefix); err == nil {
+			t.Cleanup(func() { _ = os.RemoveAll(short) })
+			if socket == "" || len(filepath.Join(short, socket)) <= testtmp.MaxSocketPath {
+				return short
+			}
+		}
+	}
 	home := os.Getenv("HOME")
 	if home == "" {
 		skipOutsideCI(t, "no directory outside /tmp for the role's layout: TMPDIR is under /tmp and HOME is unset")
