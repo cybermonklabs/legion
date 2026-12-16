@@ -107,10 +107,6 @@ func (f Finding) WithheldFrom(reader string) Finding {
 	}
 	hidden := "a document under the root that " + reader + " may not read"
 	switch {
-	case f.Rule == ruleTermSecondDefinition && f.Kind == KindTermLine:
-		f.Detail = "an approved " + strings.TrimPrefix(hidden, "a ") + " defines this term. " +
-			"This line has the form of a definition, but it is not under a heading Terms. If it is no definition, change its form. " +
-			"If it is a definition, use another term, or ask a person who may read that document to change the definition there"
 	case f.Rule == ruleTermSecondDefinition:
 		f.Detail = "an approved " + strings.TrimPrefix(hidden, "a ") + " already defines this term. " +
 			"Use another term, or ask a person who may read that document to change the definition there"
