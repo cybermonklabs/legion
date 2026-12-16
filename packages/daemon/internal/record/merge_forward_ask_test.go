@@ -33,6 +33,31 @@ func TestAMergeForwardNamesTheRoleItAsks(t *testing.T) {
 	}
 }
 
+// The ask and the holds of a merge forward name the asked agent's own working copy of the issue's
+// branch, which `legion working-copy` makes, and never the issue's workspace, $LEGION_WORKSPACE,
+// which holds no file of the repository and in which no session works.
+func TestAMergeForwardNamesTheAskedAgentsOwnCopyAndNotTheIssuesWorkspace(t *testing.T) {
+	t.Parallel()
+	pr := PullRequest{Repo: "acme/widgets"}
+	for _, m := range []MergeForwardMessage{
+		{Step: MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Implementing, Role: claim.RoleImplementer, PullRequest: 7},
+		{Step: MergeForwardHold, Head: "c0de", Base: "main", Phase: phase.Testing, Role: claim.RoleTester, PullRequest: 7},
+		{Step: MergeForwardHold, Head: "c0de", Base: "main", Phase: phase.Reviewing, Role: claim.RoleReviewer, PullRequest: 7},
+	} {
+		text := m.Message("WIDGETS-42", pr)
+		if strings.Contains(text, "LEGION_WORKSPACE") || strings.Contains(text, "shared issue workspace") || strings.Contains(text, "which you share") {
+			t.Fatalf("the %s message to the %s says %q, want no shared issue workspace named", m.Step, m.Role, text)
+		}
+		if !strings.Contains(text, "own working copy") {
+			t.Fatalf("the %s message to the %s says %q, want it to name the asked agent's own working copy", m.Step, m.Role, text)
+		}
+	}
+	ask := MergeForwardMessage{Step: MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Implementing, Role: claim.RoleImplementer, PullRequest: 7}.Message("WIDGETS-42", pr)
+	if !strings.Contains(ask, "`legion working-copy --branch legion/WIDGETS-42`") {
+		t.Fatalf("the ask says %q, want it to name the command that prints the agent's own copy", ask)
+	}
+}
+
 // A landed merge forward stored with the key reviewAsked, which no code writes or reads, still
 // decodes, with the head it landed at, since scanPullRequest decodes pull_requests.merge_forward
 // with no refusal of an unknown key.

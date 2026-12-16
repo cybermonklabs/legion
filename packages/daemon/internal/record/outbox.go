@@ -3445,24 +3445,22 @@ func (p MergeForwardMessage) Message(issue string, pr PullRequest) string {
 		}
 		return fmt.Sprintf("%s: %s at head %s conflicts with its base branch %s, and a second read of GitHub confirmed it."+
 			" The issue stays in %s. %s"+
-			" Merge %s forward in the shared issue workspace, $LEGION_WORKSPACE."+
-			" Coordinate workspace writes with the active phase worker through its role topic before changing the working copy."+
-			" Preserve that worker's tracked and untracked local edits and evidence before the merge or a relaunch."+
-			" Do not remove or restore another role's files."+
+			" Merge %s forward in your own working copy of %s, the directory `legion working-copy --branch %s` prints, and keep every edit of your own there."+
+			" Each other session works in a working copy of its own and sees your merge only once you push it."+
 			" Merge as your role's text says for a forward merge, and push the issue branch."+
 			" Write no handoff and make no completion for this forward merge.%s",
-			issue, pull, p.Head, p.Base, p.Phase, mergeForwardReason(p.Why, p.Base, p.Checks), p.Base, own)
+			issue, pull, p.Head, p.Base, p.Phase, mergeForwardReason(p.Why, p.Base, p.Checks), p.Base, claim.IssueBranch(issue), claim.IssueBranch(issue), own)
 	case MergeForwardHold:
-		where := fmt.Sprintf(" The agent of the task's implementation step is asked to merge %s forward in the issue workspace, $LEGION_WORKSPACE, which you share with it.", p.Base)
-		stop, merger, keep := " Stop writing the workspace now.", "", " Keep your session and the jobs of your turn."
+		where := fmt.Sprintf(" The agent of the task's implementation step is asked to merge %s forward in its own working copy and push the issue's branch; your own working copy sees that merge only once you take the new head.", p.Base)
+		stop, merger, keep := " Push nothing to the issue's branch now.", "", " Keep your session and the jobs of your turn."
 		switch p.Role {
 		case claim.RoleMerger:
 			merger = " Do not merge the pull request, and do not put it in the merge queue."
 		case claim.RoleReviewer:
-			where = fmt.Sprintf(" The agent of the task's implementation step is asked to merge %s forward in the shared issue workspace."+
+			where = fmt.Sprintf(" The agent of the task's implementation step is asked to merge %s forward in its own working copy and push the issue's branch."+
 				" The daemon starts your process again at the new head, on this session, before it tells you that head.", p.Base)
-			stop = " Stop your review and workspace writes now, including your jobs' writes."
-			keep = " Preserve your tracked and untracked local edits and evidence before the merge or relaunch." +
+			stop = " Stop your review now, including your jobs' work."
+			keep = " Preserve your tracked and untracked local edits and evidence in your own working copy before the merge or relaunch." +
 				" Tell the agent of the task's implementation step which paths you changed and where you saved them through its role topic." +
 				" Your session is kept, but it does not preserve uncommitted files." +
 				" The relaunch at the new head ends this process and the jobs of your turn."
