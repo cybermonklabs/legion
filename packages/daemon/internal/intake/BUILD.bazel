@@ -156,25 +156,20 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":intake"],
-    # testnats's own nats-server processes, not the job's NATS: that is core-only nats 2.15.1,
-    # shared by every test process of the leg, and testnats needs JetStream on 2.15.3 for one binary
-    # at a time.
     # The test binaries its tests start come from Bazel, named here.
     env = {
         "LEGION_TEST_BUILD_BAZEL": "1",
         "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
         "LEGION_TEST_BUILD_FIXTUREBUCKETS": "$(rlocationpath //packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain)",
         "LEGION_TEST_BUILD_LISTENER": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_plain)",
-        "LEGION_TEST_NATS_MONITOR_URL": "",
-        "LEGION_TEST_NATS_URL": "",
     },  # keep
     race = "on",  # keep
-    # Tests reach the runner's Docker daemon and Postgres; sandbox compatibility is not established.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ],  # keep
+    # Its tests use a Postgres server of the target's own (services) and the nats-server processes
+    # testnats starts from the declared releases, so it runs in the sandbox under block-network,
+    # reaches no server a job runs, and its passes are cached. The consumer-lag judge's test runs
+    # the runner's jq and date, host tools LEGION_RUNNER_TOOLS keys.
+    services = ["postgres"],
+    tags = ["x86_64"],  # keep
     deps = [
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/alertline",
@@ -218,7 +213,9 @@ go_test(
 )
 
 # The check-states job's race unit (daemon-go/check-states-race): the decode test a check names
-# that job for, under one name at every head. intake_test runs it too.
+# that job for, under one name at every head. intake_test runs it too. The test decodes events and
+# opens no database, so the part starts no server (services = []) and takes block-network itself,
+# which a part of a service owner does not inherit.
 # keep
 go_test_part(
     name = "intake_check_states_test",
@@ -226,6 +223,11 @@ go_test_part(
     args = [
         "-test.run",
         anchored(["TestTheIntakeDecodesACheckStateChangedEvent"]),
+    ],
+    services = [],
+    tags = [
+        "block-network",
+        "x86_64",
     ],
 )
 
