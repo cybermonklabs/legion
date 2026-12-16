@@ -44,13 +44,17 @@ The deadlines the bus arms itself for a bucket call (`bus.RequestTimeout`) run o
 They run on the wall clock for a connection no client owns, such as a raw `testnats.Connect` connection.
 The fixture holds the client's clock until the shared give-up (`bustest.MovedAtTheGiveUp`).
 The client's requests and start wait until that give-up (`bustest.Answered`).
+A request whose context names no deadline on a bucket's jetstream handle, such as a write's acknowledgement or a read of a key, waits until that give-up too, not nats.go's own five seconds on the wall clock (`bus.WithJetStreamDefaultTimeout`, which `bustest.Held` sets and no deployed client sets).
+A handle opened with a wait of its own (`bus.OpenKeyValueWaiting`) waits that wait instead: the known-session store's handle waits the store's serve wait, `knownBucketServeWait`'s 10 s on nats.go's wall clock unless the test sets `session.WithKnownSessionServeWait`, as the session package's `openKnownOn` does.
+So a test on a held client needs no deadline of its own on such a call, except through such a handle whose wait it left alone; under `go test -timeout 0` the call keeps nats.go's five seconds, or the handle's own wait.
+A call whose own code bounds a context with no deadline on the wall clock, such as `kvchunk.PurgeMarkers`' `bus.RequestTimeout`, still takes the test's deadline (`testwait.Context(t)`).
 
 When the test command has a deadline (a nonzero `go test -timeout`), a watch's consumer create is held to that request wait on the client's clock.
 The wait ends the create alone, not the watcher it built (`bus.KeyValue.WatchKeys`).
 In this bounded mode, no create a test needs answered ends at nats.go's own five seconds on the wall clock.
 Under `go test -timeout 0`, `GiveUpAt` has no bound, so `bustest.Answered` supplies no `WithRequestWait`.
-`bustest.HeldClient` adds none, and `bus.KeyValue.watchWithin` calls create unchanged when the request wait is nonpositive.
-In this unbounded mode, consumer create retains nats.go's five-second machine-clock fallback.
+`bustest.HeldClient` adds none, and `bus.KeyValue.watchWithin` then holds the create to the handle's own wait (`bus.OpenKeyValueWaiting`, the known-session store's serve wait), or calls create unchanged on a handle with none.
+In this unbounded mode, such a handle's consumer create retains nats.go's five-second machine-clock fallback.
 
 A client whose server the test stops and starts, or a cluster's client, keeps the wall clock.
 Its bucket reads wait until the give-up too (`bustest.AnsweredOnTheWallClock`).

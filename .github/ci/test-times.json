@@ -416,10 +416,6 @@
       "uncached_seconds": 2.5,
       "uncached_runs": ["49384048764"]
     },
-    "//.github/scripts:priority_conflicts_test": {
-      "uncached_seconds": 28,
-      "uncached_runs": ["49384048764"]
-    },
     "//.github/scripts:private_names_sweep_test": {
       "uncached_seconds": 1.1,
       "uncached_runs": ["49384048764"]
