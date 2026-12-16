@@ -55,16 +55,20 @@
 -- no route or command writes a type or attribute node (requireNoRouteOrCommandWritesAType in
 -- cmd/dispatch/supertag_nodes_test.go), so no request waits on those row locks.
 --
--- Rolling deploy. A build of version 12 to 18 installs a store schema above its own version at its
--- own version (pmdoc.Install, asOfVersion), so it serves beside this build on one database. A build
--- of version 18 reads `branches` and `size` and creates neither, so a document a build of 19 gave
--- either stays readable and editable to it where the document already holds the element; a build
--- of 17 or earlier leaves `branches` out and reads a document that holds it as a document it does
--- not know (409 DOC_NEWER_CONTENT). No build creates `plan_role`, `ci_repo` or `issue` before
--- version 20, this one included. The way back is the image alone, and the store stays at version
--- 19: a build of version 12 to 18 leaves a version schema_migrations records and it has no file of
--- as it is (pgmigrate.Reconcile) and installs the store's schema at its own version, as above. A
--- later return to this release finds the migration recorded and runs nothing.
+-- Rolling deploy. Only a build of version 18 serves beside this build on one database. It installs
+-- the store's schema at its own version (pmdoc.Install, asOfVersion), reads `branches` and `size`
+-- and creates neither, so a document a build of 19 gave either stays readable to it, and editable
+-- where the document already holds the element. A build before 18 must not serve beside this
+-- build: a build of 17 or earlier leaves `branches` out and reads a document that holds it as a
+-- document it does not know (409 DOC_NEWER_CONTENT), and a build of 16, such as
+-- `legion-envoy-v37.0.0`, answers a version read of a document that holds a plain-integer `size`
+-- with 409 DOC_SCHEMA ("A person decides whether to replace the document"), which is the wrong
+-- refusal. So this release deploys only once the release that serves 18 is deployed, and the fleet
+-- rolls from 18 to 19. No build creates `plan_role`, `ci_repo` or `issue` before version 20, this
+-- one included. The way back is the image alone, to a build of 18, and the store stays at version
+-- 19: that build leaves a version schema_migrations records and it has no file of as it is
+-- (pgmigrate.Reconcile) and installs the store's schema at its own version, as above. A later
+-- return to this release finds the migration recorded and runs nothing.
 --
 -- It runs once, as the runner applies every file, in one transaction, and the triggers of
 -- 20261109051232 announce the change at its commit, so every running server installs the new
