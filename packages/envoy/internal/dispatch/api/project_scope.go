@@ -238,11 +238,14 @@ func (s *server) projectOfIssue(ctx context.Context, q queryer, r *http.Request)
 // and of a blocked_by target (writeBlockedBy). A write check that needs more of the issue's row
 // reads the project and its visibility in a statement of its own, as a create's read of its
 // parent under its locks does (readCreateParent).
+// It names public's tables, so a read of the document check under a request's cut reads the
+// present rows, as access.VisibleProjectsSQL does, and no shadow of them: nothing moves an issue
+// between projects.
 func issueProject(ctx context.Context, q queryer, key string) (project string, private bool, err error) {
 	return scanProjectKey(q.QueryRow(ctx, `
 		select i.project_key, p.visibility = 'private'
-		from issues i
-		join projects p on p.key = i.project_key
+		from public.issues i
+		join public.projects p on p.key = i.project_key
 		where i.key = $1
 	`, key))
 }
@@ -252,7 +255,7 @@ func issueProject(ctx context.Context, q queryer, key string) (project string, p
 // to none. It reads the key and the visibility alone rather than going through loadProject, whose
 // 404 this would only have to undo.
 func (s *server) projectOfProject(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
-	return scanProjectKey(q.QueryRow(ctx, `select key, visibility = 'private' from projects where key = $1`, r.PathValue("key")))
+	return scanProjectKey(q.QueryRow(ctx, `select key, visibility = 'private' from public.projects where key = $1`, r.PathValue("key")))
 }
 
 // projectOfArtifact reads the project of the artifact the path's {id} names (artifactProject).
@@ -274,8 +277,8 @@ func artifactProject(ctx context.Context, q queryer, id string) (string, bool, e
 	}
 	return scanProjectKey(q.QueryRow(ctx, `
 		select coalesce(a.project_key, ''), coalesce(p.visibility = 'private', false)
-		from artifacts a
-		left join projects p on p.key = a.project_key
+		from public.artifacts a
+		left join public.projects p on p.key = a.project_key
 		where a.id = $1
 	`, id))
 }

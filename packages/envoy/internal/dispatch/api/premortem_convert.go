@@ -171,12 +171,6 @@ func (e *PremortemDocumentError) Error() string { return e.Problem }
 
 func (e *PremortemDocumentError) Unwrap() error { return e.deleted }
 
-// missingPremortemIssue is ConvertPremortem's refusal of an issue key that no issue has, which
-// convertPremortemRoute answers a caller that does not read the issue's project too.
-func missingPremortemIssue(key, slug string) *PremortemDocumentError {
-	return &PremortemDocumentError{Missing: true, Problem: fmt.Sprintf("no issue %s holds a document %q", key, slug)}
-}
-
 // The sections a pre-mortem holds, by the words of their headings (the capture of the graph
 // pre-mortem of cybermonklabs/legion#3142, packages/dispatch/e2e/fixtures/
 // acme-1098-premortem.json): a verdict, risk 0, the numbered risks under one heading, and the two
@@ -724,7 +718,7 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Ac
 	// The issue's owner lock is held already, so taking it again returns at once.
 	_, _, err := issueStatus(ctx, key, lockedOwnerRead(tx))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return PremortemReport{}, nil, missingPremortemIssue(key, slug)
+		return PremortemReport{}, nil, &PremortemDocumentError{Missing: true, Problem: fmt.Sprintf("no issue %s holds a document %q", key, slug)}
 	}
 	if err != nil {
 		return PremortemReport{}, nil, fmt.Errorf("read the issue %s: %w", key, err)
@@ -985,10 +979,6 @@ func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 	entries, refusal := decodePremortemEntries(input.PreventedBy)
 	if refusal != "" {
 		writeError(w, r, apicode.ArtifactInput, refusal)
-		return
-	}
-	if hiddenDocumentRefusal(r) != nil {
-		writeError(w, r, apicode.ArtifactNotFound, missingPremortemIssue(r.PathValue("key"), r.PathValue("slug")).Error())
 		return
 	}
 	ctx := r.Context()

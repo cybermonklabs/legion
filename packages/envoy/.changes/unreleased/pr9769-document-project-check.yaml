@@ -10,7 +10,9 @@ body: |-
   agent credential whose list does not name the project, is answered as for a document, an issue
   or a project that does not exist. An open document socket closes at its next heartbeat once its
   person can no longer see the project. A personal token names no project, so it no longer reads a
-  private project's documents; it reads a public project's documents as before.
+  private project's documents; it reads a public project's documents as before. The project key
+  `ZZ0ABSENT0` is reserved: both create-project routes refuse it with 400 INVALID_PROJECT, since a
+  hidden document's request is answered as the request for a target under that key.
 time: 2026-12-15T23:34:01Z
 custom:
     Issue: INFRA-6168

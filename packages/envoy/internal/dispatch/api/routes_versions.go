@@ -381,11 +381,6 @@ type routeRow struct {
 	Pattern string
 	// Auth is who may call the route, as its handler checks it.
 	Auth routeAuth
-	// VariesOnAsks says the route's handler names Dispatch-Asks in Vary before it reads
-	// anything, since it answers a document's markdown in the form that header asks for. The
-	// answer for a document its caller cannot see carries that Vary too, so it is the answer a
-	// missing document gets (hiddenDocumentAnswer).
-	VariesOnAsks bool
 	// Description is the route's prose, which the route index and the OpenAPI document both
 	// carry.
 	Description string
@@ -621,7 +616,6 @@ func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) ap
 		Description: declaration.Description, Handler: s.bound(declaration.Handler),
 		Scope: declaration.WriteClass, OAuthScopes: declaration.OAuthScopes, Shape: declaration.Shape,
 		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
-		VariesOnAsks: declaration.VariesOnAsks,
 	}
 	name := row.Method + " " + row.Pattern
 	row.ProjectOf = projectPathOf(row.Pattern)
