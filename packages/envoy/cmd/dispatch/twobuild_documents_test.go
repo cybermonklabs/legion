@@ -2005,8 +2005,8 @@ func TestTwoBuildsRemoveOnlyAnUntouchedDocumentAndRestoreNone(t *testing.T) {
 }
 
 // pageDeleteHeader is the header a page's delete carries: its build, which makes the request a
-// page's, and its capabilities, of which only document-delete tells an S1 page from an earlier one
-// (webcaps.RequestIsEarlierPage).
+// page's, and its capabilities, of which document-delete alone tells a page that deletes
+// documents from an earlier page (webcaps.RequestIsEarlierPage).
 func pageDeleteHeader(capabilities ...string) http.Header {
 	header := asUser(dispatchTestLogin)
 	header.Set(contracts.DispatchWebBuildHeader, "/assets/index-twobuild-page.js")
@@ -2016,18 +2016,19 @@ func pageDeleteHeader(capabilities ...string) http.Header {
 	return header
 }
 
-// S1 writes no delete mark, so a revert of S2 lands on a build that adds no row to
-// artifact_deletions and raises no count S2 left there. On S1 a delete of a written document
-// answers 409 ARTIFACT_NOT_UNTOUCHED and leaves the document as it stood: no row of
-// artifact_deletions where it had none, and the count unchanged where S2 deleted and restored it
-// before the revert, which the delete-mark hook's mark and clear stand in for (plan P8). Each
-// document is deleted at /api/v1 and /api/v2 by a person who names no page, as the CLI does, by an
-// S1 page, which names its build and the document-delete capability, and by an earlier page, which
-// names its build alone. The deletes run through this tree, and through the previous build too
-// where it answers a restore 409 RESTORE_NOT_AVAILABLE, as F0, S1 and a later build with its flag
-// off do: c-rollback runs this row at S2 with S1 as the previous build. Beside a release of the
-// marked delete, or one before the restore route, they run through this tree alone. The row fails
-// at a build whose delete writes or raises a mark.
+// This build's delete writes no mark, so a rollback from a release of the marked delete lands on a
+// build that adds no row to artifact_deletions and raises no count that release left there. A
+// delete of a written document answers 409 ARTIFACT_NOT_UNTOUCHED and leaves the document as it
+// stood: no row of artifact_deletions where it had none, and the count as it stands where a
+// release of the marked delete deleted and restored the document before the rollback. The
+// delete-mark test hook stands in for that earlier delete and restore, since this build serves no
+// delete that marks. Each document is deleted at /api/v1 and /api/v2 by a person who names no
+// page, as the CLI does, by a page that names its build and the document-delete capability, and by
+// an earlier page, which names its build alone. The deletes run through this build, and through
+// the previous build too where it answers a restore of a live document 409
+// RESTORE_NOT_AVAILABLE, as a build that serves no restore does; beside a release of the marked
+// delete, which answers it 200, and beside one before the restore route, they run through this
+// build alone. The row fails at a build whose delete writes or raises a mark.
 func TestTwoBuildsS1WritesNoDeleteMark(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
@@ -2037,7 +2038,7 @@ func TestTwoBuildsS1WritesNoDeleteMark(t *testing.T) {
 	builds.startCurrent(t, nil)
 	previous, current := builds.previous(), builds.current()
 	project := uniqueProjectKey(t, "NMRK")
-	current.createProject(t, project, "Written documents S1 does not delete")
+	current.createProject(t, project, "Documents whose delete writes no mark")
 	issue, _ := createDocument(t, current, project, "Written documents a delete leaves standing", "The spec.\n")
 	written, _ := uploadVersionedDocument(t, current, issue, "Written.md", "# Written\n\nWords somebody wrote.\n")
 	restored, _ := uploadVersionedDocument(t, current, issue, "Written, deleted and restored.md", "# Restored\n\nWords somebody wrote before a delete.\n")
@@ -2061,7 +2062,7 @@ func TestTwoBuildsS1WritesNoDeleteMark(t *testing.T) {
 			header http.Header
 		}{
 			{"a person who names no page", asUser(dispatchTestLogin)},
-			{"an S1 page", pageDeleteHeader(contracts.WebCapabilityDocumentDelete)},
+			{"a page that holds the document-delete capability", pageDeleteHeader(contracts.WebCapabilityDocumentDelete)},
 			{"an earlier page", pageDeleteHeader()},
 		} {
 			cases = append(cases, removalCase{what: caller.what + "'s delete of " + document.what, id: document.id,
