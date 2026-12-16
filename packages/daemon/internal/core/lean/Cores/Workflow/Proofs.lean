@@ -17,7 +17,8 @@ report change nothing (v51 R34)."
 
 `ValidReportAdvances step` states that sentence as implications, each from a case of the state and
 the report, read through the copy's own reading functions (`ProofsBase`'s `Case.*`, doc.go's "Where a
-task stands"), to what `step` does with `NewReport t r`:
+task stands"), to what `step` does with every event of kind `Report`, whatever its other fields, at the
+event's time `t` and report `r` (`ValidReportAdvancesOn`; `ValidReportAdvances.at` reads it at `NewReport t r`):
 
 0. A `returnTo` below 0, before every other rule: the state as it was but for `lastEffect`, and one
    refusal 400 `INVALID_RETURN_TO`, unspent (doc.go: "Before every rule below, r.ReturnTo below 0 is
@@ -8097,10 +8098,8 @@ end
 
 /-! ## The statement -/
 
-/-- INFRA-6532 R9 over a step function. -/
-def ValidReportAdvancesAt (stepFn : State → Event → State × List Effect)
-    (s : State) (t : Core.Time) (r : Report) : Prop :=
-    let out := stepFn s (NewReport t r)
+/-- INFRA-6532 R9 of one answer `out` to a report `r` at time `t` in state `s`. -/
+def ValidReportAdvancesOn (out : State × List Effect) (s : State) (t : Core.Time) (r : Report) : Prop :=
     let s' := out.1
     let effs := out.2
     (InvalidReturnTo r → Refused s 400 "INVALID_RETURN_TO" out) ∧
@@ -8173,8 +8172,20 @@ def ValidReportAdvancesAt (stepFn : State → Event → State × List Effect)
     (Valid s r → s.attests = true → ¬ LateReviewed s r → ReviewAttestRefused s t r → StaysAttest s t r out []) ∧
     (Valid s r → s.attests = true → ¬ LateReviewed s r → ReviewRejectRefused s t r → StaysAttest s t r out [])
 
+/-- INFRA-6532 R9 over a step function, at `NewReport t r`. -/
+def ValidReportAdvancesAt (stepFn : State → Event → State × List Effect)
+    (s : State) (t : Core.Time) (r : Report) : Prop :=
+  ValidReportAdvancesOn (stepFn s (NewReport t r)) s t r
+
+/-- INFRA-6532 R9 over a step function: its answer to every event of kind `Report`, whatever its other fields, at the
+event's time and report. -/
 def ValidReportAdvances (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (t : Core.Time) (r : Report), ValidReportAdvancesAt stepFn s t r
+  ∀ (s : State) (e : Event), e.kind = EventReport → ValidReportAdvancesOn (stepFn s e) s e.«at» e.report
+
+/-- `ValidReportAdvances` read at `NewReport t r`. -/
+theorem ValidReportAdvances.at {stepFn : State → Event → State × List Effect} (h : ValidReportAdvances stepFn)
+    (s : State) (t : Core.Time) (r : Report) : ValidReportAdvancesAt stepFn s t r :=
+  h s (NewReport t r) rfl
 
 
 
@@ -9257,17 +9268,19 @@ end Coverage
 
 /-! ## The theorem -/
 
-/-- INFRA-6532 R9 (v51 R7, R34) over the workflow core's copy: clauses 0 to 27. A busy agent's entry is the busy case
+/-- INFRA-6532 R9 (v51 R7, R34) over the workflow core's copy: clauses 0 to 27, at every event of kind `Report`, which
+`step` answers with `report` at the event's time and report (`step_report_eq`). A busy agent's entry is the busy case
 of `Entry`. -/
-theorem valid_report_advances (s : State) (t : Core.Time) (r : Report) : ValidReportAdvancesAt step s t r := by
-  unfold ValidReportAdvancesAt
-  simp only [step_report]
+theorem valid_report_advances : ValidReportAdvances step := by
+  intro s e he
+  unfold ValidReportAdvancesOn
+  simp only [step_report_eq he]
   exact ⟨clause0, report_appliedSame, clause2, clause3_repeats, clause3_noRun, clause3_stale, clause4, clause5a,
     clause5b, clause6, clause_fenced,
     fun h => AttestRules.attestationOf_code _ _ _ _ _ _ _ ▸ clause_attestRefused h, clause7_any, clause8_any,
     clauseHeld_any, clauseStill_any,
     clauseMerger_any, clauseLeft_any, clauseStuck_any, clause_late, clauseDefer_any, clause_gate,
-    report_numbered s t r, clause7_attest,
+    report_numbered s e.«at» e.report, clause7_attest,
     fun hT hnc => (clause_left_any hT hnc).1, fun hT hnc => (clause_left_any hT hnc).2, clause_held_attest,
     clause_still_attest, fun hv ha hl hR h => clause_stuck_attest hv ha hl hR (RoundRules.copy_outcome h),
     clause_defer_attest, clause_normalReturnAttest, clause_inputsReturn,
@@ -9277,6 +9290,8 @@ theorem valid_report_advances (s : State) (t : Core.Time) (r : Report) : ValidRe
 
 /-- info: 'Workflow.valid_report_advances' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms valid_report_advances
+/-- info: 'Workflow.ValidReportAdvances.at' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms ValidReportAdvances.at
 /-- info: 'Workflow.mem_put_cases' depends on axioms: [propext] -/
 #guard_msgs in #print axioms mem_put_cases
 /-- info: 'Workflow.linkedMarked_set' depends on axioms: [propext, Quot.sound] -/
@@ -9480,14 +9495,15 @@ end Workflow
 
 /-! ## The statement with its cases read from doc.go
 
-`ValidReportAdvancesAt` reads where a report stands through `ProofsBase`'s `Case.*`, the copy's own functions, which the
-proofs above unfold `report` with. `ValidReportAdvancesRuleAt` is the same statement with every case read from doc.go:
+`ValidReportAdvancesOn` reads where a report stands through `ProofsBase`'s `Case.*`, the copy's own functions, which the
+proofs above unfold `report` with. `ValidReportAdvancesRuleOn` is the same statement with every case read from doc.go:
 T, phase(T), rolePlace(T, role), entry, row, the step's worker, reported, current, left its phase and the late review are
 `CaseRules`' definitions (`scopeOf`, `taskNamed`, `phaseOf`, `rolePlaceOf`, `entryOf`, `rowOn`, `workerOf`,
 `reportedOf`, `IsCurrent`, `LeftItsPhase`, `LateReview`, `RunsAt`, `stepPlaceOf`, doc.go:402-494), and each case
 predicate (`ReportRule.*`) is built from them as doc.go's rules 1 to 17 name it. `ReportRule.*_iff` proves each equal to
-the copy's reading by `CaseRules`' `*_rule` theorems, so `validReportAdvancesRuleAt_iff` makes the two statements equal
-for every step function, and `valid_report_advances_rule` proves the doc.go reading of the copy's `step`.
+the copy's reading by `CaseRules`' `*_rule` theorems, so `validReportAdvancesRuleOn_iff` makes the two statements equal
+for every answer, `validReportAdvancesRule_iff` for every step function at every event of kind `Report`, and
+`valid_report_advances_rule` proves the doc.go reading of the copy's `step`.
 
 Not read from doc.go here: the copy's lookups of an applied key (`appliedOf`) and a receipt (`newestReceipt`), the words
 of rules 13 and 14a (`returnRefusal`, `mergedForwardRefusal`) and a phase's handoff word (`handoffOf`), and the cases of
@@ -9898,11 +9914,10 @@ end Workflow.ReportRule
 
 namespace Workflow
 
-/-- INFRA-6532 R9 over a step function, every case read from doc.go (`ReportRule`), the attestations' settle read
-through `S`: `ValidReportAdvancesAt` with `ReportRule`'s case predicates in place of the copy's. -/
-def ValidReportAdvancesRuleWithAt (S : Stepping → State × List Effect → Prop)
-    (stepFn : State → Event → State × List Effect) (s : State) (t : Core.Time) (r : Report) : Prop :=
-    let out := stepFn s (NewReport t r)
+/-- INFRA-6532 R9 of one answer `out` to a report, every case read from doc.go (`ReportRule`), the attestations' settle
+read through `S`: `ValidReportAdvancesOn` with `ReportRule`'s case predicates in place of the copy's. -/
+def ValidReportAdvancesRuleWithOn (S : Stepping → State × List Effect → Prop)
+    (out : State × List Effect) (s : State) (t : Core.Time) (r : Report) : Prop :=
     let s' := out.1
     let effs := out.2
     (InvalidReturnTo r → Refused s 400 "INVALID_RETURN_TO" out) ∧
@@ -9981,19 +9996,32 @@ def ValidReportAdvancesRuleWithAt (S : Stepping → State × List Effect → Pro
     (ReportRule.Valid s r → s.attests = true → ¬ ReportRule.Late s r → ReviewRejectRefused s t r →
       StaysAttestWith S s t r out [])
 
+/-- `ValidReportAdvancesRuleWithOn` over a step function, at `NewReport t r`. -/
+def ValidReportAdvancesRuleWithAt (S : Stepping → State × List Effect → Prop)
+    (stepFn : State → Event → State × List Effect) (s : State) (t : Core.Time) (r : Report) : Prop :=
+  ValidReportAdvancesRuleWithOn S (stepFn s (NewReport t r)) s t r
+
+/-- `ValidReportAdvancesRuleWithOn` with the copy's settle (`Settles`). -/
+abbrev ValidReportAdvancesRuleOn := ValidReportAdvancesRuleWithOn Settles
+
 /-- `ValidReportAdvancesRuleWithAt` with the copy's settle (`Settles`). -/
 abbrev ValidReportAdvancesRuleAt := ValidReportAdvancesRuleWithAt Settles
 
-/-- INFRA-6532 R9 over a step function, every case read from doc.go. -/
+/-- INFRA-6532 R9 over a step function, every case read from doc.go: its answer to every event of kind `Report`,
+whatever its other fields, at the event's time and report. -/
 def ValidReportAdvancesRule (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (t : Core.Time) (r : Report), ValidReportAdvancesRuleAt stepFn s t r
+  ∀ (s : State) (e : Event), e.kind = EventReport → ValidReportAdvancesRuleOn (stepFn s e) s e.«at» e.report
+
+/-- `ValidReportAdvancesRule` read at `NewReport t r`. -/
+theorem ValidReportAdvancesRule.at {stepFn : State → Event → State × List Effect} (h : ValidReportAdvancesRule stepFn)
+    (s : State) (t : Core.Time) (r : Report) : ValidReportAdvancesRuleAt stepFn s t r :=
+  h s (NewReport t r) rfl
 
 /-- The doc.go reading of the statement is the copy's: each case predicate is equal to the one the proofs read through
-the copy's functions (`ReportRule.*_iff`, from `CaseRules`' `*_rule`), so the two statements agree on every step
-function. -/
-theorem validReportAdvancesRuleAt_iff (stepFn : State → Event → State × List Effect) (s : State) (t : Core.Time)
-    (r : Report) : ValidReportAdvancesRuleAt stepFn s t r ↔ ValidReportAdvancesAt stepFn s t r := by
-  simp only [ValidReportAdvancesRuleAt, ValidReportAdvancesRuleWithAt, ValidReportAdvancesAt, LateReviewOutcome,
+the copy's functions (`ReportRule.*_iff`, from `CaseRules`' `*_rule`), so the two statements agree on every answer. -/
+theorem validReportAdvancesRuleOn_iff (out : State × List Effect) (s : State) (t : Core.Time) (r : Report) :
+    ValidReportAdvancesRuleOn out s t r ↔ ValidReportAdvancesOn out s t r := by
+  simp only [ValidReportAdvancesRuleOn, ValidReportAdvancesRuleWithOn, ValidReportAdvancesOn, LateReviewOutcome,
     AttestAdvances, HeldAnyOutcome, StaysAttest, NormalReturnOutcome, ReturnsInputs, StuckAttest, GateHoldOutcome,
     ReportRule.noRun_iff, ReportRule.repeatsReceipt_iff,
     ReportRule.anotherAuthor_iff, ReportRule.staleEntryAhead_iff, ReportRule.staleEntryBehind_iff,
@@ -10003,14 +10031,19 @@ theorem validReportAdvancesRuleAt_iff (stepFn : State → Event → State × Lis
     ReportRule.mergerCompletes_iff, ReportRule.stuck_iff, ReportRule.late_iff, ReportRule.deferredRound_iff,
     ReportRule.stands_eq]
 
+/-- `validReportAdvancesRuleOn_iff` at `NewReport t r`: the two statements agree on every step function. -/
+theorem validReportAdvancesRuleAt_iff (stepFn : State → Event → State × List Effect) (s : State) (t : Core.Time)
+    (r : Report) : ValidReportAdvancesRuleAt stepFn s t r ↔ ValidReportAdvancesAt stepFn s t r :=
+  validReportAdvancesRuleOn_iff _ s t r
+
 theorem validReportAdvancesRule_iff (stepFn : State → Event → State × List Effect) :
     ValidReportAdvancesRule stepFn ↔ ValidReportAdvances stepFn :=
-  forall_congr' fun s => forall_congr' fun t => forall_congr' fun r => validReportAdvancesRuleAt_iff stepFn s t r
+  forall_congr' fun s => forall_congr' fun e => forall_congr' fun _ =>
+    validReportAdvancesRuleOn_iff (stepFn s e) s e.«at» e.report
 
-/-- INFRA-6532 R9 for the copy's `step`, every case read from doc.go. -/
-theorem valid_report_advances_rule (s : State) (t : Core.Time) (r : Report) :
-    ValidReportAdvancesRuleAt step s t r :=
-  (validReportAdvancesRuleAt_iff step s t r).2 (valid_report_advances s t r)
+/-- INFRA-6532 R9 for the copy's `step`, every case read from doc.go, at every event of kind `Report`. -/
+theorem valid_report_advances_rule : ValidReportAdvancesRule step :=
+  (validReportAdvancesRule_iff step).2 valid_report_advances
 
 end Workflow
 
@@ -10192,6 +10225,10 @@ end Workflow
 #guard_msgs in #print axioms Workflow.ReportRule.deferredRound_iff
 /-- info: 'Workflow.ReportRule.invalidOutcome_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.ReportRule.invalidOutcome_iff
+/-- info: 'Workflow.validReportAdvancesRuleOn_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.validReportAdvancesRuleOn_iff
+/-- info: 'Workflow.ValidReportAdvancesRule.at' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.ValidReportAdvancesRule.at
 /-- info: 'Workflow.validReportAdvancesRuleAt_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.validReportAdvancesRuleAt_iff
 /-- info: 'Workflow.validReportAdvancesRule_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/

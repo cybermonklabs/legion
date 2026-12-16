@@ -18,7 +18,7 @@ def apply (s : State) : Event → Option State
   | e => Tree.apply s e
 
 def witness : State :=
-  ⟨[(1, ⟨.todo, none, true, 1, 0⟩), (2, ⟨.inProgress, some 1, true, 1, 1⟩)], [1]⟩
+  ⟨[(1, ⟨.todo, none, true, 1, 0⟩), (2, ⟨.inProgress, some 1, true, 1, 1⟩)], [1], [1]⟩
 
 theorem refutes : ¬ HoldAccepted apply := by
   intro h

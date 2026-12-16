@@ -58,7 +58,7 @@ theorem pre_settles :
 the planted state has none. -/
 theorem refutes : ¬ ValidReportAdvances broken := by
   intro h
-  have hc := h busyHeld 300 r0
+  have hc := h.at busyHeld 300 r0
   have hb : broken busyHeld (NewReport 300 r0) =
       ({ (step busyHeld e0).1 with agentWaiters := [] }, (step busyHeld e0).2) := by
     simp only [broken, e0, and_self, ↓reduceIte]
