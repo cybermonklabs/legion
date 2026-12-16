@@ -229,7 +229,7 @@ func TestAnOrphanRaisesTheCarriedRootsArchitectEntryAtThePhaseItCarries(t *testi
 		Generation: 1, Status: "needs_review", Rank: "A", LastDispatchSeq: 1})
 
 	apply(t, pool, admission, "orphan", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "todo", Title: root, Rank: "A", HandedOver: true}, admission.engine)
+		Status: "todo", Title: root, Rank: "A", HandedOver: true, PersonActor: "a-person"}, admission.engine)
 
 	stands := issue(t, pool, root)
 	if stands.Tree != root || stands.Generation != 2 || stands.Phase != phase.Accepting || stands.Status != "in_progress" || stands.HandedOverFrom != "" {

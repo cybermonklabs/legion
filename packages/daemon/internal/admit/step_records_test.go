@@ -124,7 +124,7 @@ func reopenFinishingTree(t *testing.T, pool *pgxpool.Pool, admission *Admission,
 // own carrying its run (treerule.ObserveChild).
 func admitOrphan(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler, key string) {
 	t.Helper()
-	apply(t, pool, admission, key+"-orphaned", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo", Title: key, Rank: "B", HandedOver: true}, engine)
+	apply(t, pool, admission, key+"-orphaned", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo", Title: key, Rank: "B", HandedOver: true, PersonActor: "a-person"}, engine)
 	if got := issue(t, pool, key); got.Tree != key || got.Generation != 2 {
 		t.Fatalf("the orphan %s = %#v, want a root of its own at generation 2", key, got)
 	}
@@ -210,7 +210,7 @@ func TestAHandedOverIssueEndsItsOldRun(t *testing.T) {
 	})
 
 	apply(t, pool, admission, "person-hands-over", intake.DispatchIssue{Key: child.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "todo", Title: child.Title, Rank: child.Rank, HandedOver: handed}, engine)
+		Status: "todo", Title: child.Title, Rank: child.Rank, HandedOver: handed, PersonActor: "a-person"}, engine)
 
 	if got := issue(t, pool, child.Key); got.Tree != child.Key || got.Generation != 2 || got.Phase != phase.Testing {
 		t.Fatalf("handed-over child = %#v, want its own tree at generation 2 in testing", got)

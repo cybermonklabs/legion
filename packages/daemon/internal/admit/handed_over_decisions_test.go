@@ -95,7 +95,7 @@ func TestAnOrphanTakesTheDecisionsKeptOnIt(t *testing.T) {
 	// Dispatch shows the child unlinked, todo and labelled: admission re-admits it as an orphan
 	// carrying its run and promotes it into a tree of its own, writing its architect's start.
 	applyMirrored(t, pool, admission, "unlinked", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets",
-		Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Rank: "B", HandedOver: handed}, admission.engine)
+		Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Rank: "B", HandedOver: handed, PersonActor: "a-person"}, admission.engine)
 	if got := issue(t, pool, child); got.Tree != child {
 		t.Fatalf("%s = %#v, want a tree of its own", child, got)
 	}
@@ -141,7 +141,7 @@ func TestAnOrphanTakesWhatTheOldArchitectsHeldTaskHolds(t *testing.T) {
 	}})
 
 	applyMirrored(t, pool, admission, "unlinked", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets",
-		Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Rank: "B", HandedOver: handed}, admission.engine)
+		Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Rank: "B", HandedOver: handed, PersonActor: "a-person"}, admission.engine)
 
 	task := architectStartTask(t, pool, child)
 	if !strings.Contains(task, childAsk) {

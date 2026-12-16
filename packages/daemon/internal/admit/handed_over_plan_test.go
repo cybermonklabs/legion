@@ -56,7 +56,7 @@ func TestACarriedOrphanKeepsItsPlan(t *testing.T) {
 		}
 	})
 
-	apply(t, pool, admission, "unlinked", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Rank: "B", HandedOver: true}, engine)
+	apply(t, pool, admission, "unlinked", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Rank: "B", HandedOver: true, PersonActor: "a-person"}, engine)
 	if got := issue(t, pool, child); got.Tree != child || got.Generation != 2 || got.Phase != phase.Reviewing {
 		t.Fatalf("orphan = %#v, want its own tree at generation 2, still reviewing: the fixture must be a carried orphan", got)
 	}

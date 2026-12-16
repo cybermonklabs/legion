@@ -148,7 +148,9 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 				}
 			}
 		})
-		apply(t, pool, admission, "unlinked", childEvent("todo", 2, false), engine)
+		unlinked := childEvent("todo", 2, false)
+		unlinked.PersonActor = "a-person"
+		apply(t, pool, admission, "unlinked", unlinked, engine)
 		return hold
 	}
 	// assertPromoted fails unless the carried child stands as its promotion leaves it: a root of its

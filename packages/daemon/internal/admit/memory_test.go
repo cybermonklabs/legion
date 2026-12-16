@@ -643,7 +643,7 @@ func handOverChild(t *testing.T, pool *pgxpool.Pool, admission *Admission, engin
 	signOff(t, pool, root)
 	admission.now = func() time.Time { return at }
 	apply(t, pool, admission, "child-handed-over", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 3,
-		Type: "issue.updated", Status: "todo", Title: "child", Rank: rank, HandedOver: handed}, engine)
+		Type: "issue.updated", Status: "todo", Title: "child", Rank: rank, HandedOver: handed, PersonActor: "a-person"}, engine)
 	handedOver := issue(t, pool, child)
 	if handedOver.Tree != child {
 		t.Fatalf("the handed-over child = %+v, want a tree of its own left by %s", handedOver, root)

@@ -1074,7 +1074,7 @@ func TestAQueuedRootMovedUnderALiveTreeAndBackWithinOneRestKeepsTheFirstEventsAd
 		t.Fatalf("after the move %s stands in the tree of %s, want it adopted into %s by the move's own transaction", child, got.Tree, tree)
 	}
 	applyUnsettled(t, pool, "dispatch", "moved-back", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
-		Status: "todo", Title: child, Rank: "B", HandedOver: handed}, admission.engine, admission)
+		Status: "todo", Title: child, Rank: "B", HandedOver: handed, PersonActor: "a-person"}, admission.engine, admission)
 	settleAdmission(t, pool, admission)
 
 	if got := issue(t, pool, child); got.Tree != child || got.Parent != nil || got.HandedOverFrom != tree {

@@ -356,7 +356,7 @@ func orphanOfDoneRoot(t *testing.T, pool *pgxpool.Pool, shape func(*record.Issue
 		}
 	})
 	return intake.DispatchIssue{Key: pathsChild, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: pathsChild,
-		Rank: "B", HandedOver: true}
+		Rank: "B", HandedOver: true, PersonActor: "a-person"}
 }
 
 // assertCarriedOrphan fails unless pathsChild is a root of its own at generation 2 that still

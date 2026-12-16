@@ -400,7 +400,7 @@ func TestACandidateThatCarriesARunIsAdmittedWhateverItsLinksSay(t *testing.T) {
 	// names what Dispatch says the child waits on, and the mirror writes that row before admission
 	// reads it.
 	todo := intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
-		Title: child, Rank: "B", HandedOver: handed, Blockers: []string{"LEGION-UNKNOWN"}}
+		Title: child, Rank: "B", HandedOver: handed, PersonActor: "a-person", Blockers: []string{"LEGION-UNKNOWN"}}
 	for _, door := range []struct {
 		name      string
 		candidate string
@@ -542,7 +542,7 @@ func TestANeverStartedOrphanOfADoneRootIsStillChecked(t *testing.T) {
 	seedMirror(t, pool, blocker, "in_progress")
 
 	applyMirrored(t, pool, admission, "person-labels", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets",
-		Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Rank: "B", HandedOver: handed,
+		Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Rank: "B", HandedOver: handed, PersonActor: "a-person",
 		Blockers: []string{blocker}}, admission.engine)
 
 	if got := issue(t, pool, child); got.Tree != child || got.Phase != phase.Admitted || got.TakenBack {
@@ -578,7 +578,7 @@ func TestAHeldChildThatRanBeforeAdmittedAsAnOrphanIsStillChecked(t *testing.T) {
 	seedMirror(t, pool, blocker, "in_progress")
 
 	applyMirrored(t, pool, admission, "person-labels", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets",
-		Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Rank: "B", HandedOver: handed,
+		Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Rank: "B", HandedOver: handed, PersonActor: "a-person",
 		Blockers: []string{blocker}}, admission.engine)
 
 	if got := issue(t, pool, child); got.Tree != child || got.Phase != phase.Admitted {
@@ -631,7 +631,7 @@ func TestAChildThatRanLabelledAsAnOrphanRootIsCheckedUnlessItCarriesItsRun(t *te
 			seedMirror(t, pool, blocker, "todo")
 
 			applyMirrored(t, pool, admission, "person-labels", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets",
-				Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Rank: "B", HandedOver: handed,
+				Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Rank: "B", HandedOver: handed, PersonActor: "a-person",
 				Blockers: []string{blocker}}, admission.engine)
 
 			got := issue(t, pool, child)

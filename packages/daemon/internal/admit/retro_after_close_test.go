@@ -283,7 +283,7 @@ func TestAnOrphansReadmissionAfterItsTreesCloseQueuesTheRestOfTheClose(t *testin
 			now = now.Add(10 * time.Minute)
 			mark := outboxMark(t, pool)
 			apply(t, pool, admission, "child-orphaned", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo",
-				Title: child, Rank: "B", HandedOver: true}, engine)
+				Title: child, Rank: "B", HandedOver: true, PersonActor: "a-person"}, engine)
 			if got := issue(t, pool, child); got.Tree != child || got.Generation != 2 {
 				t.Fatalf("%s after a person's todo = tree %s, generation %d; want it a root of its own at generation 2", child, got.Tree, got.Generation)
 			}

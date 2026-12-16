@@ -130,7 +130,7 @@ func TestAParentHeldForItsChildrenIsReleasedWheneverNothingBeneathItIsOpen(t *te
 		// own, carrying its hold and its plan, and promoted, which opens its tree. The parent's
 		// former children stand in the old tree, so nothing stands beneath it there.
 		apply(t, pool, admission, "unlinked", intake.DispatchIssue{Key: parent, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
-			Title: parent, Rank: "B", HandedOver: true}, engine)
+			Title: parent, Rank: "B", HandedOver: true, PersonActor: "a-person"}, engine)
 		if got := issue(t, pool, parent); got.Tree != parent || got.Generation != 2 || got.HandedOverFrom != "" {
 			t.Fatalf("the unlinked parent = %#v, want a root of its own at generation 2 whose tree its promotion opened: the fixture must be a carried orphan", got)
 		}
@@ -223,7 +223,7 @@ func TestARetryOfAParentHeldForItsChildrenSaysWhyItsRetroWaits(t *testing.T) {
 		})
 
 		apply(t, pool, admission, "unlinked", intake.DispatchIssue{Key: parent, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
-			Title: parent, Rank: "B", HandedOver: true}, engine)
+			Title: parent, Rank: "B", HandedOver: true, PersonActor: "a-person"}, engine)
 		if got := issue(t, pool, parent); got.Tree != parent || got.Left() || got.HandedOverFrom == "" {
 			t.Fatalf("the unlinked parent = %#v, want a root of its own that still waits for the promotion that opens its tree", got)
 		}

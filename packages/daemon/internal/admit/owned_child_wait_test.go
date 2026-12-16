@@ -499,7 +499,7 @@ func TestEveryGenerationAdvanceClearsTheChildWaitOwner(t *testing.T) {
 		}
 
 		apply(t, pool, admission, "orphan", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-			Status: "todo", Title: child, Rank: "B", HandedOver: true}, engine)
+			Status: "todo", Title: child, Rank: "B", HandedOver: true, PersonActor: "a-person"}, engine)
 
 		got := issue(t, pool, child)
 		if got.Tree != child || got.Generation != 2 {
