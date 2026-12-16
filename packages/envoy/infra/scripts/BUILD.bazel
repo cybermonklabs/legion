@@ -26,10 +26,10 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# The infra module's tree for gofmt, as checkout.sh runs it: every file gofmt reads.
+# The infra module's tree for gofmt: bazel/go/gofmt-check.sh over every file gofmt reads.
 sh_binary(
     name = "gofmt_command",
-    srcs = ["//bazel/sh:checkout.sh"],
+    srcs = ["//bazel/go:gofmt-check.sh"],
     data = [
         "//:bazel_pins",
         "//packages/envoy/infra:tree",
@@ -41,16 +41,7 @@ sh_binary(
 # in the tree of :gofmt_command's declared files (source_tree), in the sandbox.
 with_tools_test(
     name = "gofmt",
-    args = [
-        "--in",
-        "packages/envoy/infra",
-        "--",
-        "bash",
-        "-c",
-        "unformatted=$$(gofmt -l .); if [ -n \"$$unformatted\" ]; then " +
-        "echo '::error::gofmt -l lists files that are not gofmt-formatted; run gofmt -w on them:'; " +
-        "echo \"$$unformatted\"; exit 1; fi",
-    ],
+    args = ["packages/envoy/infra"],
     test = ":gofmt_command",
     tools = [
         "gofmt",

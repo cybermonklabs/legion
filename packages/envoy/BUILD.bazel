@@ -1270,11 +1270,11 @@ with_tools_test(
     ],
 )
 
-# The module's tree for gofmt, as checkout.sh runs it: every file gofmt reads (:tree).
+# The module's tree for gofmt: bazel/go/gofmt-check.sh over every file gofmt reads (:tree).
 # keep
 sh_binary(
     name = "gofmt_command",
-    srcs = ["//bazel/sh:checkout.sh"],
+    srcs = ["//bazel/go:gofmt-check.sh"],
     data = [
         ":tree",
         "//:bazel_pins",
@@ -1288,16 +1288,7 @@ sh_binary(
 # keep
 with_tools_test(
     name = "gofmt",
-    args = [
-        "--in",
-        "packages/envoy",
-        "--",
-        "bash",
-        "-c",
-        "unformatted=$$(gofmt -l .); if [ -n \"$$unformatted\" ]; then " +
-        "echo '::error::gofmt -l lists files that are not gofmt-formatted; run gofmt -w on them:'; " +
-        "echo \"$$unformatted\"; exit 1; fi",
-    ],
+    args = ["packages/envoy"],
     tags = ["x86_64"],
     test = ":gofmt_command",
     tools = [

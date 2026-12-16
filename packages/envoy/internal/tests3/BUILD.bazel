@@ -22,7 +22,10 @@ go_library(
 # The one-collection cases, which start SeaweedFS containers of their own through the runner's
 # Docker (testcontainers) and copy each case's script into them: tests3_containers_test.
 # keep
-CONTAINERS = ["TestOneCollectionFailsWhenTheRuleDoesNotHold"]
+CONTAINERS = [
+    "TestOneCollectionFailsWhenTheRuleDoesNotHold",
+    "TestOneCollectionWithCustomPorts",
+]
 
 go_test(
     name = "tests3_test",
