@@ -105,7 +105,7 @@ type probeDialer struct {
 }
 
 func (p probeDialer) Dial(network, address string) (net.Conn, error) {
-	return p.dialer.dialKept(network, address, false)
+	return p.dialer.dialKept(network, address, true)
 }
 
 // dialKept is Dial, with counted saying whether the closes of the socket it hands out move the
