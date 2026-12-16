@@ -117,6 +117,9 @@ export interface Decision {
   /** Whether the result still held a body that formats later, or a byline still naming. */
   readonly pending: boolean;
   readonly naming: boolean;
+  /** The result's elements the page held back from painting by an inline `visibility: hidden`
+   *  (`holdWhatFollowsTheUnsettled`, `ThreadBody.tsx`). */
+  readonly held: readonly number[];
   readonly active: number | null;
   readonly scrollTop: number | null;
   /** The table cells of the result, and the elements inside them, that stood wholly outside their
@@ -444,6 +447,13 @@ export async function instrument(page: Page): Promise<void> {
         const active = document.activeElement;
         return {
           active: active === null ? null : idOf(active),
+          held: scopes.flatMap((scope) =>
+            [scope, ...scope.querySelectorAll("[style]")]
+              .filter(
+                (element) => element instanceof HTMLElement && element.style.visibility === "hidden"
+              )
+              .map(idOf)
+          ),
           moment,
           naming: scopes.some((scope) => scope.querySelector("[data-inbox-open-naming]") !== null),
           pending: scopes.some(
