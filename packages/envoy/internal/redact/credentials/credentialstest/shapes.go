@@ -354,6 +354,7 @@ func curlShapes() []Shape {
 	certPassword := noise(alnum, 14, 43)
 	tlsPassword := noise(alnum, 14, 47)
 	bearer := noise(alnum, 24, 39)
+	proxyPassword := noise(alnum, 14, 45)
 	return []Shape{
 		{"a cookie after a curl option cluster that ends in b", join("curl -sb sid=", cluster, " https://app.example/api"),
 			[]string{"sid=" + cluster}, "curl -s -o out.bin https://app.example/api"},
@@ -365,6 +366,15 @@ func curlShapes() []Shape {
 		{"a TLS password after curl --tlspassword", join("curl --tlsuser deploy --tlspass", "word ", tlsPassword, " https://app.example/api"),
 			[]string{tlsPassword}, ""},
 		{"a token after curl --oauth2-bearer", join("curl --oauth2-", "bearer ", bearer, " https://app.example/api"), []string{bearer}, ""},
+		{"a proxy's user and password after curl -x", join("curl -x deploy:", proxyPassword, "@proxy.example:8080 https://app.example/api"),
+			[]string{"deploy:" + proxyPassword + "@proxy.example:8080"}, ""},
+		{"a proxy's user and password after curl --proxy", join("curl --proxy deploy:", proxyPassword, "@proxy.example:8080 https://app.example/api"),
+			[]string{"deploy:" + proxyPassword + "@proxy.example:8080"}, ""},
+		{"a proxy's user and password after curl --preproxy", join("curl --preproxy deploy:", proxyPassword, "@socks.example:1080 https://app.example/api"),
+			[]string{"deploy:" + proxyPassword + "@socks.example:1080"}, ""},
+		{"a token after curl --oauth2, an abbreviation", join("curl --oauth", "2 ", bearer, " https://app.example/api"), []string{bearer}, ""},
+		{"a password after curl --proxy-us, an abbreviation", join("curl --proxy-us deploy:", proxyPassword, " https://app.example/api"),
+			[]string{"deploy:" + proxyPassword}, ""},
 	}
 }
 

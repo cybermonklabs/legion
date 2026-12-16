@@ -60,14 +60,15 @@ func TestACommandHoldingAKnownCredentialShapeIsRedacted(t *testing.T) {
 }
 
 // TestTheArgumentACurlReadsAsACredentialIsRedacted: a release redacts the argument a curl reads as
-// a cookie, a user and password, a client certificate with its password, a passphrase or TLS
-// password, or a bearer token, which no rule of the detector finds in an argument alone: the one
-// after -b, --cookie, -u, --user, -U, --proxy-user, -E, --cert, --pass, --proxy-pass,
-// --tlspassword or --oauth2-bearer, or after a cluster of short options that ends in b, u, U or E,
-// and an argument that holds the value itself (-bsid=…, --user=…, --cert=…). A header after -H,
-// split from its option the same way, is redacted by the detector's header rules. The controls are
-// the -b of git, curl options that take no credential (-o, -c and --cookie-jar among them), and a
-// curl's other arguments, which stay as written.
+// a cookie, a user and password, a proxy with its user and password, a client certificate with its
+// password, a passphrase or TLS password, or a bearer token, which no rule of the detector finds in
+// an argument alone: the one after -b, --cookie, -u, --user, -U, --proxy-user, -x, --proxy,
+// --preproxy, -E, --cert, --pass, --proxy-pass, --tlspassword or --oauth2-bearer, or a prefix curl
+// reads as one (--oauth2, --proxy-us), or after a cluster of short options that ends in b, u, U, E
+// or x, and an argument that holds the value itself (-bsid=…, --user=…, --cert=…). A header after
+// -H, split from its option the same way, is redacted by the detector's header rules. The controls
+// are the -b of git, curl options that take no credential (-o, -c, --cookie-jar, --cert-type and
+// --proxy-header among them), and a curl's other arguments, which stay as written.
 func TestTheArgumentACurlReadsAsACredentialIsRedacted(t *testing.T) {
 	t.Parallel()
 	cookie := shaped("sid=", "q7Wm2Kx9", "Lp4Rt8Vz", "N3hYc6Bd")
@@ -92,6 +93,12 @@ func TestTheArgumentACurlReadsAsACredentialIsRedacted(t *testing.T) {
 		{"curl --tlspassword", []string{"curl", "--tlsuser", "deploy", "--tlspassword", login, url},
 			[]string{"curl", "--tlsuser", "deploy", "--tlspassword", "[redacted]", url}},
 		{"curl --proxy-pass", []string{"curl", "--proxy-pass", login, url}, []string{"curl", "--proxy-pass", "[redacted]", url}},
+		{"curl -x", []string{"curl", "-x", login + "@proxy.example:8080", url}, []string{"curl", "-x", "[redacted]", url}},
+		{"curl --proxy", []string{"curl", "--proxy", login + "@proxy.example:8080", url}, []string{"curl", "--proxy", "[redacted]", url}},
+		{"curl --preproxy", []string{"curl", "--preproxy", login + "@socks.example:1080", url}, []string{"curl", "--preproxy", "[redacted]", url}},
+		{"curl --oauth2, an abbreviation", []string{"curl", "--oauth2", bearer, url}, []string{"curl", "--oauth2", "[redacted]", url}},
+		{"curl --proxy-us, an abbreviation", []string{"curl", "--proxy-us", login, url}, []string{"curl", "--proxy-us", "[redacted]", url}},
+		{"curl --oauth2=, an abbreviation", []string{"curl", "--oauth2=" + bearer, url}, []string{"curl", "[redacted]", url}},
 		{"a curl named by its path after sudo", []string{"sudo", "/usr/bin/curl", "-b", cookie, url}, []string{"sudo", "/usr/bin/curl", "-b", "[redacted]", url}},
 		{"curl -H Authorization", []string{"curl", "-H", "Authorization: Bearer " + bearer, url},
 			[]string{"curl", "-H", "Authorization: Bearer [redacted]", url}},
@@ -103,6 +110,8 @@ func TestTheArgumentACurlReadsAsACredentialIsRedacted(t *testing.T) {
 		{"control: curl -c", []string{"curl", "-c", "jar.txt", url}, []string{"curl", "-c", "jar.txt", url}},
 		{"control: curl --user-agent", []string{"curl", "--user-agent", "theorem-bot/1.0", "https://dispatch.theorem.dev/api/v1/issues/INFRA-4192"},
 			[]string{"curl", "--user-agent", "theorem-bot/1.0", "https://dispatch.theorem.dev/api/v1/issues/INFRA-4192"}},
+		{"control: curl --cert-type", []string{"curl", "--cert-type", "PEM", url}, []string{"curl", "--cert-type", "PEM", url}},
+		{"control: curl --proxy-header", []string{"curl", "--proxy-header", "X-Trace: 1", url}, []string{"curl", "--proxy-header", "X-Trace: 1", url}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if got := loggedCommand(row.command, nil); !reflect.DeepEqual(got, row.want) {
