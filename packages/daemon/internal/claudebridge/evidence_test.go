@@ -2111,8 +2111,10 @@ func TestARestartNeverHandsOverASendThatWentUndecidedPastItsPassBound(t *testing
 // hold. F keeps its undecided_input hold, the line that tells its person whether it arrived cannot
 // be told, since that client posts no cannot-tell reply. Neither F's line, which that client offers
 // again, nor Claude Code's later prompt_check drop of F hands F over again: its person may have
-// sent it again. A head that holds G until the next start never writes it; one that offers F again
-// at its drop runs F after G.
+// sent it again. That drop gives F up at once instead: its count is journaled as the third, and the
+// bridge posts the drop's give-up reply once, which settles the attempt and ends its hold at
+// Dispatch. A head that holds G until the next start never writes it; one that offers F again at
+// its drop runs F after G; one that only counts the drop leaves F held with no word.
 func TestAnOlderSendBehindAnInputUndecidedForItsPassBoundGoesPastIt(t *testing.T) {
 	held, clock := &fakeHeld{withdrawal: func(string, string) WithdrawalRead { return WithdrawalRead{} }}, &advanceClock{}
 	r := lifecycleShown(t, held, clock)
@@ -2140,6 +2142,10 @@ func TestAnOlderSendBehindAnInputUndecidedForItsPassBoundGoesPastIt(t *testing.T
 	chain.plainlyRefused(releasedCardMessage)
 	r.release("f-drop")
 	loggedWithin(t, r, "Envoy delivery "+releasedCardMessage+" is not taken: a prompt_check result names it")
+	givenUpOnce(t, held, heldCall{method: "GivenUpReply", message: releasedCardMessage, why: droppedAtPromptCheck})
+	if refused := r.journalHolds(JournalRefused, f); refused == nil || refused.Count != 3 || refused.Drop != droppedAtPromptCheck {
+		t.Fatalf("the journal holds F's drop as %+v, want the prompt_check drop counted as the third", refused)
+	}
 	cleared := heldCall{method: "Message", message: releasedLaterMessage, reason: HeldNone}
 	within(t, r, "G's take to clear its hold", func() bool { return slices.Contains(held.taken(), cleared) })
 	chain.writeLine(releasedSendLine(releasedCardMessage, "say F must not run again"))
