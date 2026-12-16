@@ -259,7 +259,7 @@ func TestPutPlanPutsEachTaskWhereTheDaemonsWritesLeaveIt(t *testing.T) {
 		{"a step the task does not have", TaskPlace{Kind: PlaceStep, Position: 3}, "no such step"},
 		{"a running task at no act", TaskPlace{}, "(Place)"},
 	} {
-		inTx(t, st, func(tx pgx.Tx) {
+		inTx(t, migratedStore(t), func(tx pgx.Tx) {
 			v, steps := plan(1)
 			b := task("b")
 			b.State, b.Place = TaskRunning, tc.place
