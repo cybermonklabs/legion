@@ -49,18 +49,19 @@ package claudebridge
 // A withdrawn record stays, and so does an outnumbered one; a restored_rows record stays, with each
 // take that rests on a row it holds, until it is older than Envoy's stream keeps a frame and
 // restoredSkew. A held record goes with its settled delivery, and once a withdrawn record that is
-// not provisional names its message. Of the sync_failed records of each transcript file, the one
-// that bars the most stays; of the transcript_read records, the newest.
-// A delivery handed over with receipt_required that an owed or undecided record marks stays
-// even once settled: while no take or refused record has answered the mark, and while a settled
-// or refused line it owes (Receipts) has no later ack. The mark may come before or after its
-// take. A delivery that no record marks retires on the transcript's evidence alone. A rewrite
-// asks the predicate about every delivery, drops nothing where it fails, and does not run while
-// the store has not confirmed a batch. A rewrite syncs the kept lines to a temporary file,
-// replaces the store's lines with exactly those lines, then renames the file. A store replace
-// that fails drops nothing from the local file. A crash after the store's replace but before the
-// rename leaves the file whole, and the next open joins both copies by seq before it rewrites
-// either.
+// not provisional names its message, unless its delivery still waits on a receipt line as below.
+// Of the sync_failed records of each transcript file, the one that bars the most stays; of the
+// transcript_read records, the newest.
+// A delivery handed over, or held behind undecided input, with receipt_required that an owed or
+// undecided record marks stays even once settled: while no take or refused record has answered the
+// mark, and while a settled or refused line it owes (Receipts) has no later ack. The mark may come
+// before or after its take. A delivery that no record marks retires on the transcript's evidence
+// alone. A rewrite asks the predicate about every delivery, drops nothing where it fails, and does
+// not run while the store has not confirmed a batch. A rewrite syncs the kept lines to a temporary
+// file, replaces the store's lines with exactly those lines, then renames the file. A store
+// replace that fails drops nothing from the local file. A crash after the store's replace but
+// before the rename leaves the file whole, and the next open joins both copies by seq before it
+// rewrites either.
 
 import (
 	"bytes"
@@ -190,7 +191,7 @@ const (
 	// no undecided handling of its own, is saved before it is refused. The next bridge hands Line
 	// over once, in record order, where no handover of its attempt and no withdrawn record of its
 	// message follows. A rewrite drops it with its settled attempt, and once a withdrawn record
-	// names its message.
+	// names its message, unless its attempt still waits on a receipt line (receiptsOwed).
 	JournalHeld JournalKind = "held"
 	// JournalSyncFailed is a failed fsync of a file of Claude Code's transcript or of a directory
 	// above it (transcriptRows): Dev and Ino, the file's; Size, the file's size once its fsync
@@ -812,7 +813,9 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 				kept = append(kept, entry)
 			}
 		case JournalHeld:
-			if !withdrawn[r.DispatchMessageID] && !settled[JournalAttempt{ID: r.ID, UUID: r.UUID}] {
+			// A marked held record may be the only one of its attempt that carries
+			// receipt_required, without which receiptsOwed owes nothing of that attempt.
+			if a := (JournalAttempt{ID: r.ID, UUID: r.UUID}); waiting[a] || !withdrawn[r.DispatchMessageID] && !settled[a] {
 				kept = append(kept, entry)
 			}
 		case JournalWithdrawn, JournalReleased, JournalOutnumbered:

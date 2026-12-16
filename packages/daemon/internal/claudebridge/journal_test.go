@@ -165,33 +165,57 @@ func TestJournalSettledThousandShrinkAndOwedSurvives(t *testing.T) {
 
 // A held record of a line saved behind undecided input stays while its attempt is unsettled and
 // its message withdrawn by no record, and a rewrite drops it once a withdrawn record names its
-// message, keeping the withdrawn record, or once its attempt is settled. A held record without its
-// exact frame or its message is refused.
+// message, keeping the withdrawn record, or once its attempt is settled. A marked one, the only
+// record of its attempt that carries receipt_required, stays past its withdrawal while the refused
+// line it owes waits for its ack, so the plugin still gets that line, and goes once that ack is
+// durable. A held record without its exact frame or its message is refused.
 func TestJournalHeldRecordRetiresOnceWithdrawnOrSettled(t *testing.T) {
 	t.Parallel()
 	held := func(id string) JournalRecord {
 		return JournalRecord{Kind: JournalHeld, ID: id, UUID: "attempt-" + id, DispatchMessageID: "message-" + id, Line: []byte("stdin " + id + "\n")}
 	}
+	withdrawn := func(id string) JournalRecord {
+		return JournalRecord{Kind: JournalWithdrawn, ID: id, UUID: "attempt-" + id, DispatchMessageID: "message-" + id, Reason: "withdrawn by a stop of turn t"}
+	}
+	marked := held("marked")
+	marked.ReceiptRequired = true
+	refused := JournalRecord{Kind: JournalRefused, ID: "marked", UUID: "attempt-marked", Count: 1, Reason: "withdrawn by a stop of turn t"}
 	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), Holds: func(a JournalAttempt) (bool, error) { return a.ID == "taken", nil }}
 	j := journalOpen(t, opts)
-	journalAppend(t, j, held("waiting"), held("withdrawn"), held("taken"),
-		JournalRecord{Kind: JournalWithdrawn, ID: "withdrawn", UUID: "attempt-withdrawn", DispatchMessageID: "message-withdrawn", Reason: "withdrawn by a stop of turn t"})
+	journalAppend(t, j, held("waiting"), held("withdrawn"), held("taken"), marked, journalRow(JournalUndecided, "marked"),
+		withdrawn("withdrawn"), withdrawn("marked"), refused)
 	for _, bad := range []JournalRecord{{Kind: JournalHeld, ID: "x", UUID: "attempt-x", DispatchMessageID: "message-x"}, {Kind: JournalHeld, ID: "x", UUID: "attempt-x", Line: []byte("stdin x\n")}} {
 		if err := j.Append(bad); err == nil {
 			t.Fatalf("a held record was taken without its frame or message: %+v", bad)
 		}
 	}
-	if err := j.Rewrite(opts.Holds); err != nil {
-		t.Fatal(err)
-	}
-	var kept []string
-	for _, r := range journalRead(t, opts.Path) {
-		if r.Kind != JournalCheckpoint {
-			kept = append(kept, string(r.Kind)+" "+r.ID)
+	kept := func() []string {
+		t.Helper()
+		if err := j.Rewrite(opts.Holds); err != nil {
+			t.Fatal(err)
 		}
+		var kept []string
+		for _, r := range journalRead(t, opts.Path) {
+			if r.Kind != JournalCheckpoint {
+				kept = append(kept, string(r.Kind)+" "+r.ID)
+			}
+		}
+		return kept
 	}
-	if want := []string{"held waiting", "withdrawn withdrawn"}; !slices.Equal(kept, want) {
-		t.Fatalf("the rewrite kept %q, want %q", kept, want)
+	got := kept()
+	owed := []JournalReceipt{{Attempt: JournalAttempt{ID: "marked", UUID: "attempt-marked"}, Of: JournalAckRefused, Count: 1, Reason: "withdrawn by a stop of turn t"}}
+	if receipts := j.Receipts(); !reflect.DeepEqual(receipts, owed) {
+		t.Fatalf("receipts after the rewrite = %+v, want the withdrawn marked line's refused line %+v", receipts, owed)
+	}
+	if want := []string{"held waiting", "held marked", "undecided marked", "withdrawn withdrawn", "withdrawn marked", "refused marked"}; !slices.Equal(got, want) {
+		t.Fatalf("the rewrite kept %q, want %q", got, want)
+	}
+	journalAppend(t, j, JournalRecord{Kind: JournalAck, ID: "marked", UUID: "attempt-marked", Of: JournalAckRefused, Count: 1})
+	if got, want := kept(), []string{"held waiting", "withdrawn withdrawn", "withdrawn marked"}; !slices.Equal(got, want) {
+		t.Fatalf("the rewrite after the refused line's ack kept %q, want %q", got, want)
+	}
+	if got := j.Receipts(); len(got) != 0 {
+		t.Fatalf("receipts after the ack = %+v, want none", got)
 	}
 }
 
