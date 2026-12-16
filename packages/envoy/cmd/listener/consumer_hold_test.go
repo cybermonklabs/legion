@@ -526,6 +526,28 @@ func TestACopyLeftToItsSessionsConsumerIsHeldUntilTheConsumerTakesIt(t *testing.
 			rig.requireAcknowledged(t, 1)
 			rig.requireNoWake(t)
 		})
+
+		// A refusal episode that begins during a hold: the copy was held while the listener could
+		// read the consumer, and by its next delivery the server refuses the calls. The copy's mark
+		// says this listener owes the decision, so it reports the session's wake with no read
+		// rather than acknowledge the copy silently. The wake line is written before the
+		// acknowledgement (reportNoRecordWake), so it is read at once after it: a listener that
+		// acknowledged the held copy as one it may not read writes none, and the row fails there.
+		t.Run("a refusal that begins during the hold reports the held copy's wake", func(t *testing.T) {
+			t.Parallel()
+			var refused atomic.Bool
+			grant := answeredBy(func(context.Context) bool { return !refused.Load() })
+			grant.setRefused(refused.Load)
+			rig := startHold(t, "ses_hold_grant_refused_mid_hold_"+id.New(), holdOptions{grant: grant})
+			first := rig.requireHeld(t, 1)
+			refused.Store(true)
+			rig.acks.redeliverNow(t, first)
+			rig.requireAcknowledged(t, 2)
+			if reports := deliveryRecords(t, rig.harness.logs.String(), "listener agent wake reported"); len(reports) != 1 {
+				t.Fatalf("the held copy was acknowledged with %d wake lines once the refusal began, want the one its mark owes", len(reports))
+			}
+			rig.requireWake(t)
+		})
 	})
 
 	// A report the stream did not store: the server refuses the wake subject to the listener's

@@ -1534,7 +1534,10 @@ message, is acknowledged and counted `skipped` at once, since the consumer of th
 registration delivers it. Only a listener whose NATS user holds the session consumers' calls
 holds a message (`readsSessionConsumers`, the takeover pass's answer): an edge listener, which
 reports no wake, and the listener beside envoy-dispatch (`natsgrant.Dispatch`) acknowledge it as
-before, and the listeners that hold the calls hold it.
+before, and the listeners that hold the calls hold it. A message a listener already holds when the
+server starts refusing it those calls gets the session's wake at its next delivery, with no read and
+the WARN `listener can no longer read the session's consumer, so the copy it holds reports the
+session's wake`.
 
 A message whose session's interest row names another listener is that listener's to decide, and
 this one acknowledges it. A message to a session with no record, or with a record past the gone

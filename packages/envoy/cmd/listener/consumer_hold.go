@@ -153,15 +153,27 @@ func readsSessionConsumers(cfg listenerDeliveryHandlerConfig) bool {
 // listeners that hold the calls read the same copy from their own durables and hold it wherever
 // the session's row names them or none (agentSubjectNeedsDelivery).
 //
+// A copy this listener already held is another matter: its mark says this listener owes the
+// decision, and no other listener holds it for that session. Where the listener may no longer
+// read the consumer - a refusal episode began during the hold - the copy's wake is reported with
+// no read, as for a read that did not answer: reporting needs no consumer grant, and leaving the
+// copy would end it with no wake and no word. An edge listener never holds, so it never meets a
+// mark here.
+//
 // timer, when not nil, times the acknowledgement this path makes as the delivery it came from
 // timed it.
 func decideConsumerCopy(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, timer *metrics.Timer) {
 	metadata := message.metadata
-	if metadata == nil || !readsSessionConsumers(cfg) {
+	if metadata == nil {
 		acknowledgeConsumerCopy(cfg, message, item, sessionID, timer)
 		return
 	}
+	reads := readsSessionConsumers(cfg)
 	if !message.heldForConsumer {
+		if !reads {
+			acknowledgeConsumerCopy(cfg, message, item, sessionID, timer)
+			return
+		}
 		if metadata.NumDelivered >= consumerMaxDeliver {
 			cfg.logger.DeliveryLog(slog.LevelWarn, consumerCopyUnheldLine, sessionID, item.Topic, item.EventID, "last_delivery",
 				slog.String("reason", "last_delivery"), slog.Uint64("delivered", metadata.NumDelivered))
@@ -178,6 +190,12 @@ func decideConsumerCopy(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 			reportNoRecordWake(cfg, message, item, sessionID, legionEntryRead{})
 			return
 		}
+	}
+	if !reads {
+		cfg.logger.DeliveryLog(slog.LevelWarn, "listener can no longer read the session's consumer, so the copy it holds reports the session's wake",
+			sessionID, item.Topic, item.EventID, "consumer_unreadable")
+		reportNoRecordWake(cfg, message, item, sessionID, legionEntryRead{})
+		return
 	}
 	took, err := consumerTookCopy(cfg, sessionID, metadata.Sequence.Stream)
 	if err != nil {
