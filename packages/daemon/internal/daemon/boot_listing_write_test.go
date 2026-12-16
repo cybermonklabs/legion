@@ -881,7 +881,8 @@ func retried(t *testing.T, w *workflowRuntime) {
 
 // rootLogEvent is an event of writeRoot's Dispatch event log at seq, labelled for Legion, as
 // EventsAfter serves it: the daemon's own todo where writeID is set, carrying it (the marked
-// write's event), and a person's comment otherwise.
+// write's event) and a null parent, as Dispatch's issue events name a root's (an omitted parent is
+// refused at apply, intake's settleObserved), and a person's comment otherwise.
 func rootLogEvent(seq int64, writeID string) json.RawMessage {
 	if writeID == "" {
 		return json.RawMessage(fmt.Sprintf(`{"id":%d,"issue_key":%q,"seq":%d,"type":"message.created","actor":{"kind":"user","id":"a-person"},"notify":true,"payload":{"body":"a note"}}`,
@@ -889,7 +890,7 @@ func rootLogEvent(seq int64, writeID string) json.RawMessage {
 	}
 	raw, err := json.Marshal(map[string]any{"id": seq, "issue_key": writeRoot, "seq": seq, "type": "issue.updated", "notify": true,
 		"actor": map[string]string{"kind": "session", "id": dispatch.DaemonSession(writeRoot)},
-		"payload": map[string]any{"key": writeRoot, "status": "todo", "title": writeRoot, "rank": "A", "labels": []string{dispatch.LegionLabel},
+		"payload": map[string]any{"key": writeRoot, "status": "todo", "title": writeRoot, "parent": nil, "rank": "A", "labels": []string{dispatch.LegionLabel},
 			"resolved_repo": "acme/widgets", "external_links": []any{}, "changed": []string{"status"}, "write_id": writeID}})
 	if err != nil {
 		panic(err)
