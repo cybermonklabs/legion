@@ -25,9 +25,7 @@ It fails a package whose forced-order tests all skip.
 
 The linked target declares the Legion package's `all_files` so its tagged test source is an input even when the default Go configuration excludes it.
 `forced_order_linked_go_srcs` also depends on `legion_test`, whose visibility admits the scripts package, to declare the tests' transitive Go sources and embedded files.
-The rig opens its database through `storetest.Open`, so it uses the test leg's Postgres service, with its pinned image, settings, shared memory and health check.
-It reads `DISPATCH_TEST_DATABASE_URL`, which the shell test macro adds to the `env_inherit` of this external target (`bazel/go/services.bzl#JOB_URLS`).
-The leg reads the service settings back and checks the connection ceiling before the tests run.
+The rig opens its database through `storetest.Open`, on the PostgreSQL server the linked target's `services` start (`//bazel/postgres:server`, `bazel/go/services.bzl`), which gives it `DISPATCH_TEST_DATABASE_URL`; the target reads no job's server.
 An absent database must not turn this proof into skipped tests.
 
 Each of the four targets sets a 10-minute `GO_TEST_TIMEOUT`.
@@ -47,7 +45,17 @@ Two waits made most of that time, and both now end on the server's own fact.
 On an empty Go cache, in a four-CPU build Job, the four took 461, 458, 179 and 33 s (linked, v2.15.3, v2.10.29 and the harness).
 The three builds that run at once each compile the race standard library and the packages that do not import nats-server, since Go shares its cache between builds but not a compile under way: their builds ended at 334, 334 and 88 s, where one after another they ended at 200, 262 and 277 s.
 A lock that made the builds take turns ended the slowest target at 395 s in one Job and at 570 s in another, as the linked build came first or last.
-Bazel keeps a 900-second timeout for each complete target, including host Go compilation, test listing and package execution inside that target.
+Each target's go starts from an empty build cache of its own, so every run of a target compiles all of this.
+Bazel keeps a 900-second timeout for each complete target, including Go compilation, test listing and package execution inside that target.
 A target's package deadlines are not extra steps outside that 900-second bound: a build of more than five minutes leaves Go less than its 10 minutes, so Bazel can end a hung run before Go prints its timeout dump.
 The six forced-order targets can overlap with each other and with the leg's other tests; none is exclusive.
 Service initialization, tool and cache setup, the service checks and Bazel analysis are outside those actions and share the leg's `timeout-minutes`, which `targets` writes from the leg's measured time and its tests' deadlines.
+
+## What a forced-order target reads
+
+Each of the six targets is a `tool_harness_test` with the declared Go SDK (`tools = ["go"]`, `bazel/tools/defs.bzl`): `bazel/sh/harness.sh` copies the target's declared files into a tree of real files under `$TEST_TMPDIR` and runs `forced-order.sh` (or the refusal harness) there.
+go reads modules from the go tool's module tree alone (`@go_module_proxy`, `bazel/go/module_proxy.bzl`): the modules `go.work` and its modules' `go.sum` files name, and the 2.15.3 and 2.10.29 releases with their requirements (`bazel/tools/nats-server-modules`), so `go mod download` of a hooked release reads that tree and no network.
+Its module and build caches are under the test's `$TEST_TMPDIR`, so no run reads a runner's Go cache.
+A source file a target does not declare is not in its copy, so a build that needs one fails rather than read the checkout.
+The race builds compile their C with the runner's gcc, and the script runs the runner's `patch` and `jq`, whose bytes `LEGION_RUNNER_TOOLS` holds.
+So the targets run in the sandbox, with the network blocked, and Bazel reuses each result until one of its inputs changes.
