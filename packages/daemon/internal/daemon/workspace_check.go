@@ -652,10 +652,10 @@ func noReaderCaseOf(noReader *runtime.NoWorkspaceReaderError, kept store.Decline
 // noReaderRules is the last sentence of each notice of a pod no path can read, and of the
 // pod-wait-held notices of such a pod (podWaitDeclinedWords, podWaitDeclinedRoundWords): where the
 // operator's full rules of such a pod are.
-const noReaderRules = "The full rules are in “A pod no reader can read” in docs/kubernetes.md."
+const noReaderRules = "The full rules are in docs/kubernetes/a-pod-no-reader-can-read.md."
 
 // noReaderCarryWork names the runbook that carries the work a decline keeps out of the pod by hand.
-const noReaderCarryWork = "The steps that carry that work out of the pod by hand are in “Carrying unpushed work out of an issue's pod” in docs/kubernetes.md."
+const noReaderCarryWork = "The steps that carry that work out of the pod by hand are in docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md."
 
 // noReaderArchitectSteps is what the notice of issue's pod pod tells the issue's owning architect
 // to do for what the read shows. The architect asks a person only where a role's shim refused the
@@ -706,7 +706,7 @@ func noReaderAsk(issue, pod, quote string) []string {
 		fmt.Sprintf("Name pod %s in the question.", pod),
 		fmt.Sprintf("Quote %s in the question.", quote),
 		"Say that a deletion of the disk can lose work that nobody can trace.",
-		"Say that “Carrying unpushed work out of an issue's pod” in docs/kubernetes.md keeps that work first.",
+		"Say that docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md keeps that work first.",
 		"Give it the option `Done: the workspace of the pod may go, with the work that roles write in it until the daemon releases it`.",
 		"Give it the option `Can't: the pod stays`.",
 	}

@@ -548,7 +548,7 @@ func (s *supervision) recordPodKept(ctx context.Context, issue, round, pod, reas
 // architect reads it and asks a person, so it follows ASD-STE100. The read's error is the far
 // side's text as the daemon keeps it (readError).
 func waitingLaunchKept(issue, pod string, waiting []supervise.Claim, work runtime.WorkspaceWork, failed error) string {
-	const carry = "Ask a person to carry the work out of the pod by hand, as “Carrying unpushed work out of an issue's pod” in docs/kubernetes.md says. " +
+	const carry = "Ask a person to carry the work out of the pod by hand, as docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md says. " +
 		askOnRootIssue
 	var found, remedy string
 	if failed != nil {
