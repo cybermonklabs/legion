@@ -135,6 +135,16 @@ export const TAKE_WAIT_RECOVERS = 1
  *  its row: Claude Code dates the row by its host's clock, and Dispatch the message by its own. */
 const HANDLED_SEND_CLOCK_ALLOWANCE_MS = 2_000
 
+/** Whether the comparable lines `row` holds the comparable lines `send` as a run of their own: a
+ *  row Claude Code folded several inputs into holds each input's lines one after another, beside
+ *  the others'. A line that says more than a line of `send` holds none of it. */
+function holdsLines(row: readonly string[], send: readonly string[]): boolean {
+  for (let start = 0; start + send.length <= row.length; start++) {
+    if (send.every((line, index) => row[start + index] === line)) return true
+  }
+  return false
+}
+
 export function commandStillRunning(command: string): string {
   return `${command} is still running: it waits for the turn this session is in, or for an answer at the session's own terminal. Its output follows in another reply.`
 }
@@ -571,6 +581,11 @@ export interface UserTurnRouterOptions {
    *  Dispatch holds no answer of reached Claude Code (`sendUnwritten`). A session that reads none
    *  keeps such a Send's card. */
   readonly nativeSends?: () => Promise<readonly NativeSendText[]>
+  /** When this process started, in milliseconds since the epoch: a Send an earlier release
+   *  accepted becomes the person's turn only where Dispatch opened its attempt within R3's bound
+   *  before then (`HandledSendRecovery.processStartedAt`). This process's own start
+   *  (`performance.timeOrigin`) where none is given. */
+  readonly processStartedAt?: number
 }
 
 type PersonWriteOutcome = ChannelNotificationOutcome | "withdrawn" | "refused"
@@ -1265,13 +1280,15 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   }
 
   /** Whether Claude Code's transcript holds no row of the person's words `body`, which Dispatch
-   *  stored at `createdAt` (`HandledSendRecovery.unwritten`). A row dated before then, beyond the
-   *  clocks' allowance, is an earlier message that said the same. A message of pictures alone has
-   *  no words to match, so it never counts unwritten, and nothing counts unwritten where the
+   *  stored at `createdAt` (`HandledSendRecovery.unwritten`): a row holds them where its lines
+   *  hold the body's lines, by the shared line rule (`comparableLines`), also among the inputs
+   *  Claude Code folded into the row (`holdsLines`). A row dated before then, beyond the clocks'
+   *  allowance, is an earlier message that said the same. A message of pictures alone has no
+   *  words to match, so it never counts unwritten, and nothing counts unwritten where the
    *  transcript cannot be read. */
   const sendUnwritten = async (body: string, createdAt: number): Promise<boolean> => {
-    const words = comparableLines(body).join("\n")
-    if (words === "" || options.nativeSends === undefined) return false
+    const words = comparableLines(body)
+    if (words.length === 0 || options.nativeSends === undefined) return false
     let sends: readonly NativeSendText[]
     try {
       sends = await options.nativeSends()
@@ -1284,9 +1301,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     const since = createdAt - HANDLED_SEND_CLOCK_ALLOWANCE_MS
     return !sends.some(
       ({ text, at }) =>
-        (at === undefined || at >= since) && comparableLines(text).join("\n") === words,
+        (at === undefined || at >= since) && holdsLines(comparableLines(text), words),
     )
   }
+  const processStartedAt = options.processStartedAt ?? performance.timeOrigin
 
   const accepted = (
     rendered: RenderInboundResult,
@@ -1306,6 +1324,14 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       handled: state.handled,
       handledSends: {
         handledBeforeReceipts: state.handledBeforeReceipts,
+        processStartedAt,
+        refuse: (delivery) =>
+          errorReplyRecorded(
+            delivery,
+            NATIVE_WRITE_UNKNOWN_REPLY,
+            state.confirmRefusal,
+            "transcript_unread",
+          ),
         unwritten: sendUnwritten,
       },
       rendered,
