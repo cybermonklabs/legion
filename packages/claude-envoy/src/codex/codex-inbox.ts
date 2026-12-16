@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto"
+import { existsSync } from "node:fs"
 import { mkdir, readdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { z } from "zod"
@@ -90,6 +91,12 @@ export async function takenBy(
   return undefined
 }
 
+/** Whether a hook took the line `name` of `directory`: moved it to `taken/`, the step it takes
+ *  only once it decided the line, and before it hands Codex any text. */
+export function hookTook(directory: string, name: string): boolean {
+  return existsSync(join(directory, TAKEN_DIRECTORY.hook, name))
+}
+
 /**
  * Takes the one line `name` out of `directory`'s waiting lines, where nothing took it yet: answers
  * whether it was still waiting, so a caller refuses its write only when no taker can deliver it.
@@ -152,12 +159,15 @@ export const HOOK_CONTEXT_MAX_BYTES = 8_000
  * With `maxContextBytes`, it stops at the first message that would take `inboxContext`'s text past
  * that many bytes, and leaves it and every later one waiting, in order, for `codex queue` at the
  * turn's end, which takes a message of any length.
+ *
+ * `admit` decides each marked line, by its item and its file's name, while the line is in
+ * `checking/`.
  */
 export async function takeInbox(
   directory: string,
   taker: CodexInboxTaker,
   maxContextBytes?: number,
-  admit?: (item: CodexInboxItem) => InboxAdmission,
+  admit?: (item: CodexInboxItem, name: string) => InboxAdmission,
 ): Promise<{ readonly name: string; readonly item: CodexInboxItem }[]> {
   const waiting = join(directory, "waiting")
   let names: string[]
@@ -211,7 +221,7 @@ export async function takeInbox(
       continue
     }
     const admission =
-      admit !== undefined && item.dispatchMessageId !== undefined ? admit(item) : "take"
+      admit !== undefined && item.dispatchMessageId !== undefined ? admit(item, name) : "take"
     if (admission === "retry") {
       // An undecided admission is no delivery: the server may still queue it, and order holds.
       await rename(join(destination, name), join(waiting, name))

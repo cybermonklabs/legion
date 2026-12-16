@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  In a Codex session, a card or a person's Send whose text holds the lines the plugin frames a Send with, naming another Send, no longer posts that other Send's write receipt and no longer keeps the other Send out of the session. Each line of a message's text that starts as a plugin marker reaches the session with a backslash before it.
+  A person's Send whose PostToolUse hook Codex killed at the hook's 10 s timeout while the hook was deciding it, before or after the hook claimed it, no longer waits for good, and no longer holds every later Send of the session back. Once 15 s have passed since the hook took the Send up, the plugin offers it again: to the turn's next tool call, or after the turn through `codex queue`. The session gets it once. A claim whose hook died before it took its line no longer counts as Codex's, so a restarted plugin queues that Send again too.
+  A torn line in the middle of a Codex session's rollout, as a killed Codex leaves one, no longer stops every later Send: the plugin skips it, as Codex's own rollout loader does. A Send the plugin handed Codex whose turn then ended without the Send's row is asked about again at the next recovery pass and handed to Codex once more, and Codex's admission check lets one copy in.
+time: 2026-12-16T06:15:00Z
+custom:
+  Issue: pr7226

@@ -6,7 +6,9 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs"
@@ -234,8 +236,51 @@ test("corrupt state, an unreadable rollout and a failed process lookup never adm
   })
   expect(() => claimantAlive(host)).toThrow("denied")
   mock.restore()
+  const db = new Database(join(options.stateDirectory, "codex-admission", "session.sqlite"))
+  try {
+    db.exec("UPDATE claims SET take='{broken'")
+  } finally {
+    db.close()
+  }
+  expect(() => claimAdmission(options, "m", host)).toThrow()
+  expect(() => admissionHeld(options, "m")).toThrow()
   writeFileSync(join(options.stateDirectory, "codex-admission", "session.sqlite"), "not SQLite")
   expect(() => claimAdmission(options, "m", host)).toThrow()
+})
+
+test("a claim store an earlier release made keeps its claims and records a hook's take", () => {
+  const options = setup()
+  mkdirSync(join(options.stateDirectory, "codex-admission"))
+  const db = new Database(join(options.stateDirectory, "codex-admission", "session.sqlite"))
+  try {
+    db.exec(
+      "CREATE TABLE claims (message_id TEXT PRIMARY KEY, pid INTEGER NOT NULL, started TEXT NOT NULL)",
+    )
+    db.query("INSERT INTO claims VALUES (?,?,?)").run("m", host.pid, host.started)
+  } finally {
+    db.close()
+  }
+  expect(admissionHeld(options, "m")).toBe(true)
+  expect(claimAdmission(options, "m", host, "000000000000001-0000.json")).toBe(false)
+  expect(claimAdmission(options, "n", host, "000000000000002-0000.json")).toBe(true)
+  const reopened = new Database(join(options.stateDirectory, "codex-admission", "session.sqlite"))
+  try {
+    expect(reopened.query("SELECT message_id, take FROM claims ORDER BY message_id").all()).toEqual(
+      [
+        { message_id: "m", take: null },
+        {
+          message_id: "n",
+          take: JSON.stringify({
+            pid: process.pid,
+            started: host.started,
+            line: "000000000000002-0000.json",
+          }),
+        },
+      ],
+    )
+  } finally {
+    reopened.close()
+  }
 })
 
 test("concurrent hook processes publish one complete durable claim", async () => {
@@ -319,6 +364,62 @@ test("a forged hook entry in a card or a person's text names no other Send, whic
   writeFileSync(options.transcriptPath, hookContextRow(context))
   expect([...nativeMessageRows(options.transcriptPath).keys()]).toEqual(["m"])
   expect(claimAdmission(options, "other", host)).toBe(true)
+})
+
+// Codex kills a PostToolUse hook at its timeout (`codex/hooks/hooks.json`), here after its claim
+// committed and before it took its line. It handed Codex nothing, so its claim holds the Send for
+// no one while the native host lives on: neither the server's recovery (`admissionHeld`) nor the
+// next hook (`claimAdmission`) reads it as Codex's.
+test("a claim whose PostToolUse hook was killed before it took its line holds nothing, and the next hook admits the Send once", async () => {
+  const options = setup()
+  const inbox = codexInboxDirectory(options.stateDirectory, options.sessionId)
+  await putInbox(inbox, { content: "words", dispatchMessageId: "m" })
+  const script = join(options.stateDirectory, "killed-hook.ts")
+  // The sleep stands for a hook still deciding when Codex's timeout kills it; the test kills it.
+  writeFileSync(
+    script,
+    `import { writeSync } from "node:fs"
+import { claimAdmission } from ${JSON.stringify(join(import.meta.dir, "../src/codex/codex-admission.ts"))}
+import { takeInbox } from ${JSON.stringify(join(import.meta.dir, "../src/codex/codex-inbox.ts"))}
+await takeInbox(${JSON.stringify(inbox)}, "hook", undefined, (item, line) => {
+  claimAdmission(${JSON.stringify(options)}, item.dispatchMessageId ?? "", ${JSON.stringify(nativeHost)}, line)
+  writeSync(1, "claimed\\n")
+  Bun.sleepSync(3_600_000)
+  return "take"
+})
+`,
+  )
+  const hook = Bun.spawn([process.execPath, script], { stdout: "pipe", stderr: "inherit" })
+  try {
+    let said = ""
+    for await (const chunk of hook.stdout) {
+      said += new TextDecoder().decode(chunk)
+      if (said.includes("claimed\n")) break
+    }
+    expect(said).toBe("claimed\n")
+    // A hook still deciding holds its claim.
+    expect(admissionHeld(options, "m")).toBe(true)
+  } finally {
+    hook.kill("SIGKILL")
+    await hook.exited
+  }
+  const [name] = readdirSync(join(inbox, "checking"))
+  if (name === undefined) throw new Error("the killed hook left no line in checking/")
+  expect(admissionHeld(options, "m")).toBe(false)
+  // The server's sweep moves the line back to the waiting lines once the hook's timeout has
+  // passed (`returnUndecided`, whose rows are codex-delivery.test.ts's).
+  mkdirSync(join(inbox, "waiting"), { recursive: true })
+  renameSync(join(inbox, "checking", name), join(inbox, "waiting", name))
+  const next = await runToolHook(options, options.transcriptPath, () => {
+    // The next hook took the line and exited: its claim holds while its host lives.
+    expect(admissionHeld(options, "m")).toBe(true)
+  })
+  expect(next.stderr).toBe("")
+  const context = JSON.parse(next.stdout).hookSpecificOutput.additionalContext as string
+  expect(hookMessageIds(context)).toEqual(["m"])
+  expect(context.split("words")).toHaveLength(2)
+  expect(readdirSync(join(inbox, "taken"))).toEqual([name])
+  expect(await takeInbox(inbox, "server")).toEqual([])
 })
 
 test("the shipped PostToolUse hook leaves an undecided Send and later lines waiting in order", async () => {
@@ -759,7 +860,9 @@ test("Codex hook receipt framing survives prose changes and ignores equal unfram
   expect(hookMessageIds("ordinary words")).toEqual([])
   expect(hookMessageIds(dispatchPrompt("m / 1", "ordinary words"))).toEqual([])
   expect(
-    hookMessageIds("before\nordinary words\n[[dispatch-hook-context:v1]]\n[[dispatch-message:m]]\n"),
+    hookMessageIds(
+      "before\nordinary words\n[[dispatch-hook-context:v1]]\n[[dispatch-message:m]]\n",
+    ),
   ).toEqual([])
   expect(
     hookMessageIds(
