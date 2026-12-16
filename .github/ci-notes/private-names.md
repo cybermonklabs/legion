@@ -65,10 +65,11 @@ as main has it: a pull request runs its own copy of the rule, and a name built a
 `format()` call, a matrix value) is not read, so the review of a pull request's workflow files
 holds back a hostile one.
 ci.yaml's job of that name runs on a merge group's first attempt, on the daily run as
-`private-names (schedule)`, and on the first attempt of the merge bot's dispatch as
-`private-names (dispatch)`; the staging dispatch's `ci-ok (dispatch)`, which the bot reads, requires
-that public scan to pass. On every other run GitHub skips it and its check run carries its name
-expression's text. Rule 9 reads that four-arm name beside the job's `if:` of its three conditions,
+`private-names (schedule)`, and on the first attempt of the merge bot's push of its own branch as
+`private-names`, where a failure ends the run failed and so turns the staging red, as the queue's
+merge group run would. ci-ok does not need it on any route. On every other run GitHub skips it and
+its check run carries its name expression's text. Rule 9 reads that three-arm name beside the
+job's `if:` of its three conditions,
 and workflow_paths.py holds both (rule 13). So once main's ruleset requires
 `private-names`, a term this job finds holds the pull request out of the merge queue, and so does
 a run that never starts, since the required check is then missing rather than passed by another
