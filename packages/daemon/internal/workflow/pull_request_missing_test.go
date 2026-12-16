@@ -227,6 +227,29 @@ func TestAPullRequestEventPastImplementingMovesAndTellsNothing(t *testing.T) {
 	}
 }
 
+// A pull request opened under the name a transfer moved the issue's repository to is the task's own:
+// the issue's record keeps sjawhar/legion, the record stores the pull request's row in that spelling
+// (issueSpelling), and the opened fact names cybermonklabs/legion, the other name of a configured pair.
+// The workflow core decides Own by identity against the pull request its State holds, so the loader
+// spells that pull request as the event spells it where the renames make the two one; at the
+// completion's commit the held implementation then moves on to testing.
+func TestAPullRequestOpenedUnderTheRenamedRepositoryMovesTheHeldCompletionOn(t *testing.T) {
+	t.Parallel()
+	const handoff = "handoff"
+	pool := migratedPool(t)
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION",
+		Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
+	implementer := wakeTokenOf(t, "LEGION-208", claim.RoleImplementer)
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer})
+	engine := renamedEngine(renamedLegion)
+	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer,
+		Claim: implementer, Summary: "implemented", Commit: handoff, HandoffRecord: "implement-1", HandoffVersion: 1})
+	assertPhase(t, pool, phase.Implementing)
+	applyRefusingNothing(t, pool, engine, intake.PullRequestOpened{Repo: "cybermonklabs/legion", Number: 42, Branch: "legion/LEGION-208", Base: "main",
+		HeadSHA: handoff, UpdatedAt: time.Date(2026, 10, 26, 19, 30, 0, 0, time.UTC)})
+	assertPhase(t, pool, phase.Testing)
+}
+
 // The notice names the topic of the implementer to tell: the claim that works the implementer's
 // step, here `…-checker`, which the open run of the implementer's step names, and not a topic
 // spelled from the role, which reaches the implementer's own claim. An implementer whose step's

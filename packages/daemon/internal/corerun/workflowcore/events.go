@@ -36,18 +36,18 @@ func NewEvents(runner EventsRunner, c Core) Events {
 }
 
 // PullRequest applies the core's pull_request event under key to issue: pr, as the handler wrote
-// it, opened, reopened or moved, wherever task stands (the core alone judges where it stands); own
-// says pr is the task's own pull request, and tells that a head other than the commit of the
+// it, opened, reopened or moved, wherever task stands; the core alone judges where it stands and
+// whether pr is the task's own pull request. tells says that a head other than the commit of the
 // implementer's held completion is told to the architect. at is GitHub's clock of the fact that
 // observed pr, the event's source time.
-func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, own, tells bool, at time.Time) error {
+func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, tells bool, at time.Time) error {
 	stood, err := e.core.issue(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
 	read := e.core.pullRequestOf(stood, pr)
 	if _, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewPullRequest(TimeOf(at), workflow.PullRequestEvent{Task: task, PullRequest: read,
-		Own: own, Tells: tells}))); err != nil {
+		Tells: tells}))); err != nil {
 		return fmt.Errorf("apply the pull request event of %s#%d to %s: %w", pr.Repo, pr.Number, issue, err)
 	}
 	return nil
