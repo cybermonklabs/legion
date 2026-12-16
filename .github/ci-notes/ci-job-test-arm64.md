@@ -95,9 +95,8 @@ No name of theirs is a test file's, so no package's `bun run test` runs them.
 Every `/order` cell stays covered by each host's cell cover, the fast test, which the plugins' own Bun targets run on every change that reaches them.
 
 They are Bazel test targets with no class tag, so the graph selects them as it selects any arm64 test ([graph selection](ci-job-targets.md#graph-selection-and-partitioning)): on a pull request whose change reaches their inputs, and on every merge group, scheduled run and dispatch naming test-arm64, where Bazel's test cache answers each target whose inputs did not change.
-They carry neither `slow`, since none measures above 600 s, nor `merge-group-placement`, so a pull request that changes their inputs runs them, as the pi-shared and tooling-checks jobs did before #9174.
+They carry neither `slow`, since none measures above 600 s, nor `merge-group-placement`, so a pull request that changes their inputs runs them.
 Claude Code's six order targets (`//packages/claude-envoy:bun_test_orders_claude_<index>`), Codex's one (`//packages/claude-envoy:bun_test_orders_codex_0`) and the three model targets (`//packages/pi-shared:bun_test_models_<host>`) are `moderate` tests, which `.bazelrc#test:ci --test_timeout=60,300,900,4200` bounds at 300 s, about three times the slowest of them (103.3 s in CI at 52a85448), so Bazel names a hung target well inside its leg's limit.
-Before #9174 the same 300 s bound came from the pi-shared configuration's `--test_timeout=60,300,300,3600` on these targets as `long` tests.
 The scripts keep their 480 s guards for a run outside Bazel, and in CI the 300 s bound fires first.
 Oh My Pi's four order targets (`//packages/pi-envoy:bun_test_orders_pi_<index>`) are `long` tests, which that flag bounds at 900 s, so the launcher of `test:orders:pi` ends each target's run 480 s after its start.
 Each order target's `env` passes its shard (`ATTEMPT_ORDERS_SHARD`), the fixed seed 2471 (`ATTEMPT_ORDERS_SEED`) and its host's digest file (`ATTEMPT_ORDERS_DIGEST_FILE`); no flag of a leg passes any of them.
@@ -148,7 +147,7 @@ Each target prints the line that runs its shard's orders again, in its host's pa
 
 Each host's count of order targets is the denominator of its shards (`packages/claude-envoy/BUILD.bazel#_ORDER_SHARDS` and `packages/pi-envoy/BUILD.bazel#_ORDER_SHARDS`): 6 for Claude Code, 1 for Codex and 4 for Oh My Pi.
 Each count aims to keep its host's slowest target at three quarters of its bound or less in CI: 225 s of the 300 s bound for Claude Code and Codex, and 360 s of the launcher's 480 s for Oh My Pi.
-A leg's limit follows its selection ([legs from the selection](ci-job-targets.md#legs-from-the-selection)), so no job's limit bounds the counts, as the pi-shared job's 11 minutes did before #9174.
+A leg's limit follows its selection ([legs from the selection](ci-job-targets.md#legs-from-the-selection)), so no job's limit bounds the counts.
 A host whose slowest target takes more than its three quarters in CI gets one more target, and the first CI run at the new count checks it again.
 A projection from a measurement outside CI that puts a host's slowest target above its three quarters raises its count as well, before the change reaches CI, to a count whose projection does not.
 
@@ -157,7 +156,7 @@ Seed 2471's seeded orders alone, at 00d12a40, took Claude Code 122 s (5,200 orde
 The transition covers hold 300,241 orders for Claude Code, 18,157 for Codex and 72,261 for Oh My Pi.
 A run that changes every host's inputs runs an eighth of each cover, both seeds' orders and the models: about 2,930 CPU-s (the whole-cover figures less the fixed seed's orders, over 8), 556 and 517, so about 4,000 CPU-s in that Job, an estimate of 40 to 52 CPU-min in CI, where claude-envoy's test rows ran 1.3 to 1.7 times faster than in such a Job.
 By host, an eighth and both seeds' orders over the host's count come to about 290 s a target for Claude Code, 110 s for Codex and 410 s for Oh My Pi in that Job, about 170 to 220 s, 60 to 85 s and 240 to 320 s in CI: averages over each host's targets, and projections.
-The CI readings below are of the jobs before #9174, which ran these targets: the pi-shared job ran Claude Code's and Codex's order targets and the models, and the tooling-checks job ran Oh My Pi's.
+The CI readings below come from runs in which a pi-shared job ran Claude Code's and Codex's order targets and the models, and a tooling-checks job ran Oh My Pi's.
 In CI run 48941795965 at 193bf73e the targets took 129.8 to 151.3 s for Claude Code, 115.6 s for Codex and 142.7 to 234.2 s for Oh My Pi, and the models 155.1 s (Claude Code), 39.7 s (Oh My Pi) and 11.4 s (Codex), each under its host's three quarters of its bound.
 In CI run 48983710125 at 52a85448 the targets took 60.6 to 72.6 s for Claude Code, 47.8 s for Codex and 170.1, 162.7, 159.8 and 166.9 s for Oh My Pi, and the models 103.3 s (Claude Code), 25.9 s (Oh My Pi) and 6.9 s (Codex).
 `.github/ci/test-times.json` holds no row of these targets yet, so the selector packs each at its job's estimate and names it in a notice until a table written from a run of the legs holds them.

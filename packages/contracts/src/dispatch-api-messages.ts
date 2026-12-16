@@ -71,8 +71,9 @@ export const messageDeliveryFields = {
   /**
    * The session reserved this attempt as its user's turn, and when. At most one attempt of
    * a message is accepted. Null on other attempts and absent from older servers.
-   * Legacy accepts retain their previous acceptance precedence. Receipt-aware accepts need
-   * a native write receipt or a stored reply before acceptance alone means delivered.
+   * An accept without receipt metadata, which a plugin built before write receipts sends, means
+   * delivered once accepted. A receipt-aware accept needs a native write receipt or a stored
+   * reply before acceptance alone means delivered.
    */
   accepted_as: z.literal("user_turn").nullable().optional(),
   accepted_at: z.string().nullable().optional(),

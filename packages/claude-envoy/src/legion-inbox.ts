@@ -416,8 +416,9 @@ function reopenWithTimer(reopen: () => void, ms: number): () => void {
  * the host saved it (`InboxReceiptsHost.saveRow`) and the line is acknowledged; it names it again
  * as `row_uuid` on the taken answer of the Send's line, a `row_seen` line's among them, or on its
  * `settled` line, which the host saves before the take. Since the bridge can announce only on a
- * receipts connection, one also stays open while such a line waits for its answer. A line without
- * the mark is never handed over again under another id.
+ * receipts connection, one also stays open while such a line waits for its answer. The bridge may
+ * hand a line without the mark over again under a row id of its own once Claude Code dropped it
+ * for good, and announces no such row id.
  */
 export function createInboxNotifier(
   socketPath: string,

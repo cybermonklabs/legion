@@ -25,7 +25,7 @@ Trust the plugin's hooks when Codex asks. Envoy registers each thread after its 
 including plain `codex` and `codex agents` threads on the shared app server. Each shared thread
 gets its own messages, leaves the Agents page when Codex unloads it, and reappears under the same
 id when resumed. Sessions in their own process, such as `codex --no-daemon` or `codex exec`, also
-register.
+register, and a resumed one registers as soon as its terminal starts, before its next prompt.
 
 A Dispatch acceptance reserves the Send but does not prove a native write.
 The plugin confirms a native user-input row, or a native `hooks.additional_context` row for an inbox message, bearing the Send's stable Dispatch message marker.
@@ -133,7 +133,6 @@ LEGION_TEST_CODEX=/absolute/path/to/codex \
 
 `--served` requires exactly one of `missing`, `disabled` or `untrusted`.
 The fixtures use the same native capability setup as the standalone controls: remove only `UserPromptSubmit`, pass the host `--disable hooks`, or continue at its review without trusting its hooks.
-Standalone duplicate, killed-claim, profile, project-trust and bypass controls are unchanged.
 Keep the command's stdin open.
 The earlier `served-codex-started` record captures the native PID/start identity and evidence path immediately after launch, including if setup later fails.
 The `served-codex-ready` JSON record gives `capability`, `version`, native `sessionId`, `pid` and process `start`, `transcriptPath`, `codexHome`, `stateDirectory`, `installed`, `decisions`, `modelRequests` and `evidence`.
@@ -149,9 +148,9 @@ Close stdin with EOF only after capturing the browser and HTTP evidence; the fix
 Await fixture exit before stopping the separately owned stack with SIGTERM and closing the external browser.
 The stack drops only its own database.
 
-For an external historical control, supply a plugin built from an immutable source archive outside the checkout through `LEGION_TEST_CODEX_PLUGIN`, and select the required native capability with `--served`.
-The parent owns the historical source/build, separate served stack, browser, message and HTTP assertions, and any Waiting screenshot while that native host lives.
-No historical revision or old-head mode is built into this tooling; a fake client or native counts alone do not prove the UI.
+To run a control, supply a plugin built from a source archive outside the checkout through `LEGION_TEST_CODEX_PLUGIN`, and select the native capability with `--served`.
+The caller builds that plugin and owns its served stack, browser, message and HTTP assertions, and any Waiting screenshot while that native host lives.
+The tooling builds no other revision; a fake client or native counts alone do not prove the UI.
 
 
 ```bash

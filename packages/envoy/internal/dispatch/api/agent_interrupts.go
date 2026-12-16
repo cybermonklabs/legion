@@ -330,7 +330,7 @@ func (s *server) logAgentStop(ctx context.Context, message string, actor model.A
 // does not know, for that entry alone, while every other entry keeps the attempt it names. Where
 // that newest attempt is one another entry names too, it is withdrawn once. The result names each
 // message once, at its first place in the answer, however many of its attempts were withdrawn: the
-// live view reads it as a list of messages, as it did before.
+// live view reads it as a list of messages.
 func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessionID, turnID string, answer agentstream.InterruptAnswer, press *pressTime) ([]string, withdrawalCounts, error) {
 	ids, named := answer.Withdrawn, answer.WithdrawnAttempts
 	withdrawn := make([]string, 0, len(ids))

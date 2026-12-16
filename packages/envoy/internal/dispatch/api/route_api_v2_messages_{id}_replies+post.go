@@ -34,7 +34,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"withdrew, else its latest. Every other reply is answered on the attempt it names. A dispatch message " +
 			"--in-reply-to built before the CLI chose the session's own attempt names attempt 1 with follow_up, " +
 			"whatever attempt the session received, and a plugin's second answer to attempt 1 also carries " +
-			"follow_up: nothing in the request tells them apart, so both are answered this way. The CLI now names " +
+			"follow_up: nothing in the request tells them apart, so both are answered this way. The CLI names " +
 			"its session's own attempt, chosen by the same rule from its read of the message, and attempt 1 only " +
 			"where that read finds none. A person's retry after a Stop opens the later attempt, to the same " +
 			"session or to the one the message's route now reaches. A reply to attempt 1 from the role's live " +
