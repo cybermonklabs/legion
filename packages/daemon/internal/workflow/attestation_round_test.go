@@ -37,6 +37,7 @@ func TestAReviewTypeAttestersFailOfAnInputCountsItsRound(t *testing.T) {
 		return recordtest.PutTasks(ctx, tx, records, stepClock, []record.PlanTask{{Issue: f.issue.Key, Generation: 1, Task: "c",
 			State: record.TaskRunning, Place: stepPlace(1), JoinedHead: "head-c", JoinedInputs: inputs}})
 	})
+	seedTaskPR(t, f.pool, f.issue.Key, "c", 45)
 	standAsRows(t, f.pool, f.issue.Key)
 	onTask(t, f.pool, f.engine, f.issue.Key, "c", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 		return f.engine.start(ctx, tx, s, "critic", record.WaitedStart{}, taskPull{})

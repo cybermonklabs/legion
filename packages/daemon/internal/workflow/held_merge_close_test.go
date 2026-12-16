@@ -20,8 +20,8 @@ import (
 // LEGION-209 held from admitted with its task stopped, holding tasks, and its pull request #43 open:
 // the root stands in implementing, and the root's architect holds its claim as session-architect.
 // Task a is the plan's task that merges, stopped at no act, as the owner's stop leaves a task that
-// never ran, so its row holds no branch, and #43 is on the branch it reads
-// (record.PlanTask.BranchOf): the child's own, which the first task to start took where one did.
+// never ran, so its row holds no branch, and #43, its own pull request, is on the branch it reads
+// (record.PlanTask.BranchOf): the child's own, where no other task's start took it.
 func heldChild(t *testing.T, tasks ...planTask) *waitRig {
 	t.Helper()
 	rig := newWaitRig(t, "")
@@ -31,7 +31,18 @@ func heldChild(t *testing.T, tasks ...planTask) *waitRig {
 		Title: waitChild, Parent: &parent, Phase: phase.Held, Hold: &record.Hold{From: phase.Admitted, Reason: record.HoldTaskStopped},
 		Generation: waitGeneration, Status: "todo", DispatchStatus: "todo", Rank: "V", LastDispatchSeq: 1})
 	seedTasks(t, rig.pool, waitChild, waitGeneration, tasks...)
-	merges := tasksOf(t, rig.pool, rig.engine, waitChild)["a"].BranchOf(waitChild)
+	stored := tasksOf(t, rig.pool, rig.engine, waitChild)
+	merges := stored["a"].BranchOf(waitChild)
+	if slices.ContainsFunc(tasks, func(task planTask) bool { return task.id != "a" && stored[task.id].Branch == merges }) {
+		// The child's own branch is the one another task's start took, and no daemon write gives a
+		// task that never started a branch, nor a pull request of its own: the fixture gives a the
+		// branch its start would give (record.Store.AssignTaskBranch), so #43 is a's.
+		seedRecord(t, rig.pool, func(tx pgx.Tx) (err error) {
+			records := record.NewStore()
+			merges, err = records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, waitChild, waitGeneration, "a"))
+			return err
+		})
+	}
 	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitChild, Repo: waitRepo, Number: waitChildNumber,
 		Branch: merges, Base: "main", HeadSHA: headTwo, Failing: []string{}})
 	seedArchitectClaim(t, rig.pool, waitRoot)

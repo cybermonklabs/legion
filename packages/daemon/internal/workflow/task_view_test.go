@@ -288,6 +288,7 @@ func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 		}
 		return nil
 	})
+	seedTaskPR(t, pool, root.Key, "c", 45)
 
 	assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskPassed, stepPlace(2))
 	assertNothingStarted(t, pool, root.Key, "c", stepPlace(1))

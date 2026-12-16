@@ -470,14 +470,19 @@ func newAttestationFixture(t *testing.T, tasks ...planTask) *attestationFixture 
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
 		return record.NewStore().DeletePullRequest(t.Context(), tx, "sjawhar/legion", 42)
 	})
-	ids := make([]string, len(tasks))
+	// Each task that started holds its own open pull request, numbered 44 and up by its place in
+	// tasks (seedTaskPR); a task that waits takes its branch at its start, so a test that needs its
+	// pull request records it once that start ran.
 	for i, task := range tasks {
-		ids[i] = task.id
+		if task.place.Started() {
+			seedTaskPR(t, f.pool, f.issue.Key, task.id, 44+i)
+		}
 	}
-	seedTaskPRs(t, f.pool, f.issue.Key, ids...)
 	pulls := pullRequestsOf(t, f.pool, f.issue.Key)
-	for i, id := range ids {
-		f.pulls[id] = pulls[44+i]
+	for i, task := range tasks {
+		if pr, ok := pulls[44+i]; ok {
+			f.pulls[task.id] = pr
+		}
 	}
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
 		ctx, records := t.Context(), record.NewStore()
