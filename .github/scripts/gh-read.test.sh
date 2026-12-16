@@ -150,6 +150,7 @@ drive() {
   [ -z "$worker" ] || command=("$work/bin/Runner.Worker" -c '"$@"; exit $?' worker "${command[@]}")
   set +e
   out=$(cd "$work" && env -u JOB_TIMEOUT_MINUTES -u STEP_TIMEOUT_MINUTES -u GITHUB_TOKEN \
+    -u GITHUB_ACTIONS -u RUNNER_TEMP -u GH_READ_APP_INSTALLATION -u GH_READ_APP_TOKEN -u GH_READ_WARN_PERCENT \
     GH_READ="$script_dir/gh-read.sh" GH_HOST=github.localhost GH_TOKEN=t \
     GH_CONFIG_DIR="$work/gh-config" GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1 \
     HTTP_PROXY="http://127.0.0.1:$port" http_proxy="http://127.0.0.1:$port" NO_PROXY= no_proxy= \
@@ -603,6 +604,8 @@ check "and naming no rate limit" "$(is "$(warnings)|$(errors)" '0|0')"
 
 # shellcheck source=.github/scripts/gh-read-response-cases.sh
 source "$script_dir/gh-read-response-cases.sh"
+# shellcheck source=.github/scripts/gh-read-rate-cases.sh
+source "$script_dir/gh-read-rate-cases.sh"
 
 echo "case: in a Legion pane, whose gh refuses unless it is the first gh on PATH, the call goes through"
 # A pane's gh (`legion gh`) exits 2 when the first gh on PATH is not its own wrapper. The helper's
