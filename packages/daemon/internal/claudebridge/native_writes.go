@@ -277,15 +277,16 @@ func (b *bridge) asLines(rows map[string]struct{}) {
 // Send of claude-envoy 7.3.0 to 10.0.6, whose line goes to Claude Code again where it goes again
 // (goesAgain). This is how a Claude Code that reports no lifecycle states shows a hook's drop. One
 // that left the queue for good at a stop's cancel alone, which follows a person's Stop and counts
-// toward no give-up, is errNotTaken, which has Envoy deliver it again once. Any other is undecided
-// (undecide): a read that finds no row may have passed a write still to come, and absence decides
-// an undecided frame only in a restart's recovery. A read that failed, or one an error cut short
-// (failed), proves nothing by itself and adds nothing to the snapshot, but the snapshot still holds
-// what the reads before it and the echoes proved, so a delivery it records is taken whatever this
-// read found; every other delivery it covers keeps its place and waits for a read that succeeds,
-// no longer than its bound (delivery.readBound, expireUnechoed). A delivery kept past its bound to
-// be written (delivery.rewrite) is owed no answer: where its row is there, Claude Code took it and
-// it is never written again, and where this read succeeded without it, the bridge writes it, once,
+// toward no give-up, is errNotTaken once its not-taken decision is durable (recordNotTaken), which
+// has Envoy deliver it again once. Any other is undecided (undecide): a read that finds no row may
+// have passed a write still to come, and absence decides an undecided frame only in a restart's
+// recovery. A read that failed, or one an error cut short (failed), proves nothing by itself and
+// adds nothing to the snapshot, but the snapshot still holds what the reads before it and the
+// echoes proved, so a delivery it records is taken whatever this read found; every other delivery
+// it covers keeps its place and waits for a read that succeeds, no longer than its bound
+// (delivery.readBound, expireUnechoed). A delivery kept past its bound to be written
+// (delivery.rewrite) is owed no answer: where its row is there, Claude Code took it and it is never
+// written again, and where this read succeeded without it, the bridge writes it, once,
 // behind the queued deliveries. A delivery kept past its bound while waiting for the first snapshot
 // (expireQueue) is covered by the read under way too: this bridge never wrote it, so that read
 // cannot have passed a row this bridge wrote later. Each delivery whose step ended once the read
@@ -318,13 +319,17 @@ func (b *bridge) answerUnechoed(failed error) {
 			continue
 		case b.gone(d) && b.lastingDrop(d) == "":
 			b.log.Printf("Envoy delivery %s is not in the native transcript, and Claude Code dropped it unrun: %v", d.id, errNotTaken)
-			b.refusedLine(d, false)
-			d.respond(errNotTaken)
-			b.settleWaiting(d.uuid, func(w delivery) {
+			lines := []delivery{d}
+			b.settleWaiting(d.uuid, func(w delivery) { lines = append(lines, w) })
+			for _, w := range lines {
 				b.refusedLine(w, false)
-				w.respond(errNotTaken)
-			})
+			}
 			delete(b.handed, d.uuid)
+			b.recordNotTaken(d, nil, func() {
+				for _, w := range lines {
+					w.respond(errNotTaken)
+				}
+			})
 			continue
 		case b.gone(d):
 			if !slices.ContainsFunc(dropped, func(f delivery) bool { return f.uuid == d.uuid }) {

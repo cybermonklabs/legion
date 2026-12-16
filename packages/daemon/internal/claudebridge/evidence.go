@@ -678,7 +678,8 @@ func (b *bridge) holdUndecided(d delivery) {
 // answerNotTaken answers d not taken: a pending request with errNotTaken, and a marked delivery
 // whose answer was given already with a refused line, the attempt's next refusal, once it is
 // durable (Journal.Receipts); each names drop, the lasting drop Claude Code showed of its line,
-// where it showed one. The bridge hands d over once more itself instead where it goes again
+// where it showed one. Either answer follows the not-taken decision of d's attempt
+// (recordNotTaken). The bridge hands d over once more itself instead where it goes again
 // (goesAgain), and a card answered as d's attempt (answeredAsCard) then waits for that offer as
 // the line does. Such a frame keeps its hold, which Dispatch was told of before the drop, so the
 // take of the new offer clears it (unhold). Every other answer retires d's local held count, and
@@ -697,16 +698,48 @@ func (b *bridge) answerNotTaken(d delivery, drop string) {
 	b.retireHeld(d)
 	if d.answer != nil || d.uuid == "" {
 		b.refusedLine(d, false)
-		d.respondNotTaken(drop)
+		b.recordNotTaken(d, nil, func() { d.respondNotTaken(drop) })
 		return
 	}
 	if !d.receipts {
+		b.recordNotTaken(d, nil, func() {})
 		return
 	}
 	s := b.attemptOf(d)
 	s.refused++
-	b.record(&journalOp{records: []JournalRecord{{Kind: JournalRefused, ID: d.id, UUID: d.uuid, Count: s.refused, Drop: drop}},
-		durable: func() {}, unwritable: keepTrying})
+	b.recordNotTaken(d, []JournalRecord{{Kind: JournalRefused, ID: d.id, UUID: d.uuid, Count: s.refused, Drop: drop}}, func() {})
+}
+
+// recordNotTaken records, after records, that Claude Code did not take the frame of d's attempt,
+// where the journal may hold that frame's handover (handoverJournaled), and runs answer once those
+// records are durable, trying them again while the journal cannot record. Without that record a
+// restart would judge the handover as one Claude Code may have taken: it would leave the frame
+// undecided, so that its next offer is never written, or hand it over itself while its client
+// sends that offer, which runs it twice. Where the journal holds no such handover, records are
+// recorded as they are, and answer runs at once when there are none.
+func (b *bridge) recordNotTaken(d delivery, records []JournalRecord, answer func()) {
+	if b.handoverJournaled(d) {
+		records = append(records, JournalRecord{Kind: JournalDecided, ID: d.id, UUID: d.uuid, Outcome: JournalOutcomeNotTaken})
+	}
+	if len(records) == 0 {
+		answer()
+		return
+	}
+	b.record(&journalOp{records: records, durable: answer, unwritable: keepTrying})
+}
+
+// handoverJournaled is whether the journal may hold a handover of d's attempt: the bridge handed
+// a frame of its UUID over (offered), a handover record of it reached the journal's file with no
+// durable answer (filed), or the journal holds one an earlier bridge made.
+func (b *bridge) handoverJournaled(d delivery) bool {
+	if d.uuid == "" {
+		return false
+	}
+	a := JournalAttempt{ID: d.id, UUID: d.uuid}
+	_, offered := b.offered[d.uuid]
+	_, filed := b.filed[a]
+	s := b.attempts[a]
+	return offered || filed || s != nil && s.handover != nil
 }
 
 // goesAgain is whether the bridge hands d, a line of a person's Send of claude-envoy 7.3.0 to

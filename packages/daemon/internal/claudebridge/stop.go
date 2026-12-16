@@ -1043,16 +1043,21 @@ func (b *bridge) unfound(ds []delivery) {
 
 // unstopped answers d, a delivery a stop does not withdraw that Claude Code dropped unrun
 // (withdrawCancelled, unfound), that the bridge holds no hand-over of (unfound) or that has no
-// native UUID (unfound), and each line that waits on it, not taken.
+// native UUID (unfound), and each line that waits on it, not taken, once the not-taken decision
+// of d's attempt is durable (recordNotTaken).
 func (b *bridge) unstopped(d delivery) {
-	answer := func(w delivery) {
+	lines := []delivery{d}
+	b.settleWaiting(d.uuid, func(w delivery) { lines = append(lines, w) })
+	for _, w := range lines {
 		b.retireHeld(w)
 		b.notTaken(w)
-		w.respond(errNotTaken)
 	}
-	answer(d)
-	b.settleWaiting(d.uuid, answer)
 	delete(b.handed, d.uuid)
+	b.recordNotTaken(d, nil, func() {
+		for _, w := range lines {
+			w.respond(errNotTaken)
+		}
+	})
 }
 
 // stopsTurn is whether p stopped its turn (settleStop): its result aborted the step, it has
