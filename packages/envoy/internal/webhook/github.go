@@ -107,8 +107,13 @@ var (
 // does not cover them, and one signed suite can reach the listener through several Apps' webhooks
 // or a repository's, so the webhook that delivered it cannot say whose suite it is. Each handler
 // remembers the failed deliveries it has logged (failedDeliveries).
-func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publisher, ci CIRecorder, bodies *BodyBudget) http.HandlerFunc {
+//
+// With a CI lane (WithCILane), a workflow_job delivery goes on the lane first (publishCILane),
+// and only one the lane stored, or one of an action it does not store, goes on to the path every
+// delivery takes.
+func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publisher, ci CIRecorder, bodies *BodyBudget, opts ...GitHubOption) http.HandlerFunc {
 	failures := newFailedDeliveries(githubFailuresKept, githubFailureAge)
+	options := githubHandlerOptions(opts)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			w.WriteHeader(http.StatusOK)
@@ -172,6 +177,9 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// Records and publishes end with the request and at its write deadline (extendDeadlines).
 		answer, cancelAnswer := context.WithDeadline(r.Context(), start.Add(githubBodyDeadline+githubHandleDeadline))
 		defer cancelAnswer()
+		if event == contracts.GithubWorkflowJob && options.ciLane != nil && !options.publishCILane(answer, w, delivery, action, payload, body) {
+			return
+		}
 		// A pull request's CI events only update durable state. The summary loop publishes one
 		// settled checks envelope for each commit whose suites and check runs are done. A finished
 		// Actions job on the default branch, of a run with no pull request, records nothing and is

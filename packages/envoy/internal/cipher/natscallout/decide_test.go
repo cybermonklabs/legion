@@ -506,13 +506,13 @@ func TestTheStepDownUserAndTheServiceUserPickTheirOwnEntryOfOneAccount(t *testin
 	}
 }
 
-// The lane deny reaches the services the auth service admits (check l5 of dispatch://INFRA-3589):
-// a listener's grant denies a publish on Dispatch's lane and on GitHub's lane, the webhook
-// listener's, the listener that receives GitHub's webhook, denies Dispatch's lane alone, and
-// Dispatch's denies GitHub's lane and the listener's resume lane. The deny is in the grant's
-// PublishDeny, which the answer's user carries (TestADenyEntryIsEncodedAndEnforced). An edge
-// listener's grant denies both lanes, as a listener's does
-// (TestTheAuthServiceAnswersTheEdgeItsGrant).
+// The lane deny reaches the services the auth service admits: a listener's grant denies a publish
+// on Dispatch's lane, on GitHub's lane and on the CI lane, the webhook listener's, the listener
+// that receives GitHub's webhook, denies Dispatch's lane alone, and Dispatch's denies GitHub's lane
+// and the listener's resume lane, keeping the CI lane open (natsgrant.Dispatch says why). The deny
+// is in the grant's PublishDeny, which the answer's user carries
+// (TestADenyEntryIsEncodedAndEnforced). An edge listener's grant denies all three lanes, as a
+// listener's does (TestTheAuthServiceAnswersTheEdgeItsGrant).
 func TestAServiceKindsGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -522,7 +522,7 @@ func TestAServiceKindsGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 		"webhook-listener-token": {account: webhookListenerAccount, issued: now, expiry: now.Add(time.Hour)},
 	})}
 	for raw, deny := range map[string][]string{
-		"listener-token":         {"notifications.dispatch.>", "notifications.github.>"},
+		"listener-token":         {"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"},
 		"webhook-listener-token": {"notifications.dispatch.>"},
 		"dispatch-token":         {"notifications.github.>", "notifications.envoy.resume.>"},
 	} {
@@ -535,7 +535,7 @@ func TestAServiceKindsGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 	}
 }
 
-// Check l16 of dispatch://INFRA-3589 (R18) at the auth service: a listener whose machine id is a
+// At the auth service, a listener whose machine id is a
 // fully qualified host name is listed under that id, as the listener starts with it
 // (bus.CheckListenerMachineID), and the grant the service answers it with names the durable and
 // the queue group the listener creates, each with its dots escaped into one subject token
@@ -567,8 +567,8 @@ func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
 // machine id and expiring with its token, and that grant passes the guard every answer passes. The
 // grant publishes the role subjects of those projects and no other project's: an entry of two
 // projects publishes both, an entry of one the one. It is not the listener's grant, which
-// publishes every notification topic. It denies Dispatch's lane and GitHub's lane, as the
-// listener's grant does (check l5 of dispatch://INFRA-3589).
+// publishes every notification topic. It denies Dispatch's lane, GitHub's lane and the CI lane,
+// as the listener's grant does.
 func TestTheAuthServiceAnswersTheEdgeItsGrant(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -596,13 +596,13 @@ func TestTheAuthServiceAnswersTheEdgeItsGrant(t *testing.T) {
 			}
 			require.NotContains(t, decision.Grant.Publish, "notifications.role.INFRA.>")
 			require.NotEqual(t, natsgrant.Listener("edge-a"), decision.Grant)
-			require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>"}, decision.Grant.PublishDeny)
+			require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"}, decision.Grant.PublishDeny)
 			require.Nil(t, guard(decision.Grant))
 		})
 	}
 }
 
-// Check l16 of dispatch://INFRA-3589 (R18) at the auth service, for an edge listener: an edge
+// At the auth service, for an edge listener: an edge
 // listener whose machine id is a fully qualified host name is listed under that id, and the grant
 // the service answers it with spells the id as the listener does (bus.ListenerSpelling), each dot
 // as %2E: in its inbox prefix and its receipt family (natsgrant.EdgeInboxPrefix,
@@ -627,7 +627,7 @@ func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
 	require.Equal(t, "listener-host%2Eexample%2Einternal", durable)
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+durable)
 	require.Contains(t, grant.Publish, "$JS.ACK.ENVOY_NOTIFICATIONS."+durable+".>")
-	require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>"}, grant.PublishDeny)
+	require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"}, grant.PublishDeny)
 	require.Nil(t, guard(grant))
 }
 

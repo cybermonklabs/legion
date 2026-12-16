@@ -1,0 +1,25 @@
+{
+  "stream": "ENVOY_CI_EVENTS",
+  "readings": [
+    {
+      "name": "size",
+      "takenByLimit": true,
+      "source": "model",
+      "meaning": "the bytes ENVOY_CI_EVENTS stores for one completed workflow_job delivery: GitHub's documented completed example (scripts/fixtures/github/recorded/workflow_job-completed.json, octokit/webhooks aa80c24a), compact as GitHub sends a body, in the envelope the GitHub route publishes, with its subject and headers; GitHub's App is not subscribed to workflow_job, so no delivery has been stored",
+      "query": "internal/webhook's TestACompletedJobTakesTheRowsSizeOnTheStream: the bytes the stream holds once the GitHub route has stored scripts/fixtures/github/recorded/workflow_job-completed.json, compact as GitHub sends a body, its envelope, subject and headers included",
+      "evaluatedAtUnix": 1797460496,
+      "evaluatedAt": "2026-12-16T22:34:56Z",
+      "value": "10615"
+    },
+    {
+      "name": "rate",
+      "takenByLimit": true,
+      "source": "BigQuery",
+      "meaning": "the busiest hour's completed GitHub Actions jobs of the deployment's two GitHub owners, a second, in the 168 hours to 2026-12-16T18:00Z: 40,901 jobs in the hour of 2026-12-11T07:00Z; GitHub sends one completed workflow_job delivery for each completed job",
+      "query": "SELECT TIMESTAMP_TRUNC(completed_at, HOUR) AS hour, COUNT(*) AS completed_jobs, COUNT(*) / 3600 AS completed_jobs_per_second FROM `<project>.<dataset>.ci_job_times` WHERE completed_at >= TIMESTAMP \"2026-12-09T18:00:00Z\" AND completed_at < TIMESTAMP \"2026-12-16T18:00:00Z\" AND owner IN (<the deployment's two GitHub owners>) GROUP BY hour ORDER BY completed_jobs DESC LIMIT 1",
+      "evaluatedAtUnix": 1797460100,
+      "evaluatedAt": "2026-12-16T22:28:20Z",
+      "value": "11.36138888888889"
+    }
+  ]
+}
