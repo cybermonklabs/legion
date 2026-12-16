@@ -100,15 +100,17 @@ bun_script_test(
     ],
 )
 
-# The session-stall suites, one target each. They run against real stacks the test files start:
-# the host go builds each stack's commands in packages/envoy (test/envoy-stack.ts,
-# test/dispatch-stack.ts, test/ci-results-stack.ts), so each holds the go_srcs of what its stack
-# builds (//packages/envoy:<stack>_go_srcs) and //:go_work, and runs outside the sandbox, reading
-# the leg's Go caches and fetching what they lack (--config=ci passes GOCACHE, GOMODCACHE and
-# GOPROXY). The Dispatch stack reads the leg's Postgres service through
-# DISPATCH_TEST_DATABASE_URL, which the macros give each external target. Where
-# LEGION_ENVOY_STACK_BIN names prebuilt natsd, fixturebuckets and listener binaries, which each
-# target inherits from the run, test/envoy-stack.ts uses those and builds none of them.
+# The session-stall suites, one target each. They run against real stacks the test files start
+# (test/envoy-stack.ts, test/dispatch-stack.ts, test/ci-results-stack.ts), from the Go programs
+# Bazel builds once for them, //packages/envoy:envoy_stack_binaries, which each holds in its data:
+# the leg that runs them builds the bundle before any test and names its copy in
+# LEGION_ENVOY_STACK_BIN, which each inherits (.github/scripts/ci-leg.sh prepare), so none runs
+# the host go. Each runs outside the sandbox, so the natsd of every stack on the runner claims its
+# loopback address in the one claim directory under /tmp (packages/envoy/internal/testport), which
+# a sandbox's own /tmp would hide from the others; the Dispatch stack reads the leg's Postgres
+# service through DISPATCH_TEST_DATABASE_URL, which the macros give each external target.
+_STALL_DATA = _TEST_DATA + ["//packages/envoy:envoy_stack_binaries"]
+
 _STALL_ENV = {
     "LEGION_E2E_DISPATCH_STACK": "1",
     "LEGION_E2E_ENVOY_STACK": "1",
@@ -125,11 +127,7 @@ _STALL_TAGS = [
 bun_test(
     name = "bun_test_nats_stall",
     srcs = ["src/__tests__/nats-stall.test.ts"],
-    data = _TEST_DATA + [
-        "//:go_work",
-        "//packages/envoy:envoy_stack_binaries",
-        "//packages/envoy:envoy_stack_go_srcs",
-    ],
+    data = _STALL_DATA,
     deadline = 900,
     env = _STALL_ENV,
     env_inherit = ["LEGION_ENVOY_STACK_BIN"],
@@ -143,11 +141,7 @@ bun_test(
 bun_test(
     name = "bun_test_session_stall",
     srcs = ["test/session-stall.ts"],
-    data = _TEST_DATA + [
-        "//:go_work",
-        "//packages/envoy:envoy_stack_binaries",
-        "//packages/envoy:envoy_stack_go_srcs",
-    ],
+    data = _STALL_DATA,
     deadline = 900,
     env = _STALL_ENV,
     env_inherit = ["LEGION_ENVOY_STACK_BIN"],
@@ -160,11 +154,7 @@ bun_test(
     name = "bun_test_ci_results",
     srcs = ["src/__tests__/ci-results.live.test.ts"],
     bun_args = ["src/__tests__/ci-results.live.test.ts"],
-    data = _TEST_DATA + [
-        "//:go_work",
-        "//packages/envoy:ci_results_stack_go_srcs",
-        "//packages/envoy:envoy_stack_binaries",
-    ],
+    data = _STALL_DATA,
     deadline = 900,
     env = _STALL_ENV,
     env_inherit = ["LEGION_ENVOY_STACK_BIN"],
@@ -173,7 +163,7 @@ bun_test(
 )
 
 # Job test-arm64: the broker credential test on a hub behind the auth service (one test, by name),
-# which builds the auth callout service beside the hub.
+# which starts the auth callout service beside the hub.
 bun_test(
     name = "bun_test_nats_credential",
     srcs = ["src/__tests__/nats-credential.test.ts"],
@@ -182,11 +172,7 @@ bun_test(
         "-t",
         "\"a session's connection to a hub behind the auth service\"",
     ],
-    data = _TEST_DATA + [
-        "//:go_work",
-        "//packages/envoy:envoy_stack_binaries",
-        "//packages/envoy:nats_credential_go_srcs",
-    ],
+    data = _STALL_DATA,
     deadline = 900,
     env = _STALL_ENV,
     env_inherit = ["LEGION_ENVOY_STACK_BIN"],
@@ -194,7 +180,7 @@ bun_test(
     tags = _STALL_TAGS,
 )
 
-# Job test-arm64: the fixture CI job's results through ci-report, the two files below, which build
+# Job test-arm64: the fixture CI job's results through ci-report, the two files below, which run
 # ci-report and spec-check beside the broker's stack. ci-report.live.test.ts imports
 # test/route-answers.ts, so the copy assembles the API document first (GEN_API).
 bun_test(
@@ -210,11 +196,7 @@ bun_test(
         "src/__tests__/ci-report.live.test.ts",
         "src/__tests__/ci-report-long-output.live.test.ts",
     ],
-    data = _TEST_DATA + [
-        "//:go_work",
-        "//packages/envoy:ci_report_go_srcs",
-        "//packages/envoy:envoy_stack_binaries",
-    ],
+    data = _STALL_DATA,
     deadline = 900,
     env = _STALL_ENV,
     env_inherit = ["LEGION_ENVOY_STACK_BIN"],
@@ -228,11 +210,7 @@ bun_test(
 bun_test(
     name = "bun_test_newer_subject_delivery",
     srcs = ["src/__tests__/newer-subject-delivery.test.ts"],
-    data = _TEST_DATA + [
-        "//:go_work",
-        "//packages/envoy:envoy_stack_binaries",
-        "//packages/envoy:envoy_stack_go_srcs",
-    ],
+    data = _STALL_DATA,
     deadline = 900,
     env = _STALL_ENV,
     env_inherit = ["LEGION_ENVOY_STACK_BIN"],
@@ -247,40 +225,36 @@ bun_test(
         name = "bun_test_" + lane,
         srcs = [test],
         bun_args = [test],
-        data = _TEST_DATA + [
-            stack,
-            "//:go_work",
-            "//packages/envoy:envoy_stack_binaries",
-        ],
+        data = _STALL_DATA,
         deadline = 900,
         env = _STALL_ENV,
         env_inherit = ["LEGION_ENVOY_STACK_BIN"],
         script = None,
         tags = _STALL_TAGS,
     )
-    for lane, test, stack in [
-        ("comment_mention", "src/__tests__/comment-mention.live.test.ts", "//packages/envoy:dispatch_stack_go_srcs"),
-        ("ci_result_refusal_log", "src/__tests__/ci-result-refusal-log.live.test.ts", "//packages/envoy:ci_results_stack_go_srcs"),
-        ("design_gate_advice", "src/__tests__/design-gate-advice.live.test.ts", "//packages/envoy:dispatch_stack_go_srcs"),
-        ("dispatch_keyed_resend", "src/__tests__/dispatch-keyed-resend-live.test.ts", "//packages/envoy:dispatch_stack_go_srcs"),
-        ("moved_approval_advice", "src/__tests__/moved-approval-advice.live.test.ts", "//packages/envoy:dispatch_stack_go_srcs"),
+    for lane, test in [
+        ("comment_mention", "src/__tests__/comment-mention.live.test.ts"),
+        ("ci_result_refusal_log", "src/__tests__/ci-result-refusal-log.live.test.ts"),
+        ("design_gate_advice", "src/__tests__/design-gate-advice.live.test.ts"),
+        ("dispatch_keyed_resend", "src/__tests__/dispatch-keyed-resend-live.test.ts"),
+        ("moved_approval_advice", "src/__tests__/moved-approval-advice.live.test.ts"),
         # `dispatch followers` over the real CLI and a real Dispatch: a thread's writer and explicit
         # follower as a real comment and a real follow record them, gone once each leaves, and an
         # issue's subscriber as Dispatch reads it from a stand-in of the Envoy listener.
-        ("followers", "src/__tests__/followers.live.test.ts", "//packages/envoy:dispatch_stack_go_srcs"),
+        ("followers", "src/__tests__/followers.live.test.ts"),
         # The typed-block insert over the real CLI and a real Dispatch: the anchor `dispatch
         # doc-edit` sends for a paragraph inside a requirement lands the markdown inside that
         # requirement, which the server's own Go rows of that route cannot show for the CLI.
-        ("typed_block_insert", "src/__tests__/typed-block-insert.live.test.ts", "//packages/envoy:dispatch_stack_go_srcs"),
+        ("typed_block_insert", "src/__tests__/typed-block-insert.live.test.ts"),
         # A retired document over the same real CLI and real Dispatch: the CLI reads a document the
         # pre-mortem conversion retired by its slug, its whole id and a pinned version, and prints
         # that it is retired, while the issue's lists leave it out and a write to it is refused.
-        ("retired_document_read", "src/__tests__/retired-document-read.live.test.ts", "//packages/envoy:dispatch_stack_go_srcs"),
-        ("result_role", "src/__tests__/result-role.live.test.ts", "//packages/envoy:dispatch_stack_go_srcs"),
+        ("retired_document_read", "src/__tests__/retired-document-read.live.test.ts"),
+        ("result_role", "src/__tests__/result-role.live.test.ts"),
         # The blocker commands over the same real CLI and real Dispatch: `dispatch issue blocker
         # add` and `remove` change only the named links, and three of them on one issue, queued
         # behind the dependency lock of its project, each keep their change.
-        ("issue_blocker", "src/__tests__/issue-blocker.live.test.ts", "//packages/envoy:dispatch_stack_go_srcs"),
+        ("issue_blocker", "src/__tests__/issue-blocker.live.test.ts"),
     ]
 ]
 

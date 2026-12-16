@@ -403,23 +403,31 @@ command: its first command's guard, 45000 ms, is far shorter than the stack's st
 its own binaries: under the calibrated load a run of the pi-envoy freeze row spent up
 to 558.0 s outside its row, most of it that start (the tester's Job infra-6556-t-fza-nrpfj).
 
-`LEGION_ENVOY_STACK_BIN`, when nonempty, names an absolute directory containing `natsd`,
-`fixturebuckets` and `listener` as regular files. Build them from this checkout in `packages/envoy`:
+`LEGION_ENVOY_STACK_BIN`, when nonempty, names an absolute directory of the Go commands the stacks
+start, each built from this checkout as a regular file named as `go build` names it, but
+`./cmd/cipher`, which is `agent-secrets`: `natsd`, `fixturebuckets` and `listener` for the Envoy
+stack, `dispatch` for the Dispatch stack, `cipherd`, `dev-oidc-issuer`, `dev-proxy-stands` and
+`agent-secrets` for the CI results stack, `ci-report` and `spec-check` for the fixture CI job's
+suite, and `calloutd` for the broker credential suite. A start refuses a relative directory, or one
+that lacks what it starts or holds it as no regular file. Build them from this checkout in
+`packages/envoy` to run the commands above with `LEGION_ENVOY_STACK_BIN=<dir>`:
 
 ```bash
-go build -o <dir>/ ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener
+go build -o <dir>/ ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener \
+  ./cmd/dispatch ./cmd/cipherd ./cmd/dev-oidc-issuer ./cmd/dev-proxy-stands ./cmd/ci-report \
+  ./cmd/spec-check ./internal/testnats/cmd/calloutd
+go build -o <dir>/agent-secrets ./cmd/cipher
 ```
 
-Each stack provisions its own natsd and builds nothing. A start refuses a relative directory or a
-binary that is not a regular file. A CI leg whose part holds a test that inherits the variable
-builds `//packages/envoy:envoy_stack_binaries` through Bazel, copies it into the leg's runtime
-directory before testing, and exports `LEGION_ENVOY_STACK_BIN`. Each consumer declares that bundle
-as data. To run these scripts locally, build the three first and add `LEGION_ENVOY_STACK_BIN=<dir>`
-to each command above. Without it, each stack builds its own
-binaries in its scratch directory, which can take longer under load than the guard allows.
+A CI leg whose part holds a test that inherits the variable builds
+`//packages/envoy:envoy_stack_binaries`, all of the commands above, through Bazel, copies it into
+the leg's runtime directory before testing, and exports `LEGION_ENVOY_STACK_BIN`. Each consumer
+declares that bundle as data. Without it, each stack builds its own binaries in its scratch
+directory, which can take longer under load than the guard allows.
 
 `test/dispatch-stack.ts` (Bun source, imported by relative path, not a package export) starts
-a real Dispatch server: by default it builds `./cmd/dispatch` with `go build` from `packages/envoy` into its
+a real Dispatch server: by default the `dispatch` of the directory `LEGION_ENVOY_STACK_BIN` names,
+else one it builds with `go build` from `packages/envoy` into its
 own scratch directory, makes a database of its own on the server `DISPATCH_TEST_DATABASE_URL`
 names and drops it at the end, starts the server, which migrates that database as it boots, and
 answers its URL and the agent bearer token it minted for the run. Among the tests that run on it,
