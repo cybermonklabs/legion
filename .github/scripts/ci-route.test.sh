@@ -348,13 +348,14 @@ class Routes(unittest.TestCase):
         self.assertEqual({case.job for case in CASES if case.route == "named"}, WORK_JOBS)
         self.assertGreaterEqual(sum(1 for case in CASES if case.refusal), 8)
 
-    def manifest_faults(self, document, case, started_jobs):
+    def manifest_faults(self, document, case, manifest_started):
         """Where the test jobs this case's `if:` conditions start and the jobs the manifest says
-        the route started (targets.py's started_jobs, which the readers of a run's evidence owe
-        an artifact by, .github/scripts/leg_selection.py) differ, as text lines."""
+        the route started differ, as text lines. manifest_started is targets.py's started_jobs (the
+        jobs the readers of a run's evidence owe an artifact by, .github/scripts/leg_selection.py),
+        or a planted copy of it."""
         results, _ = started(document, case, False)
         begun = sorted(job for job in TEST_JOBS if results[job] != "skipped")
-        written = started_jobs(case.route, case.job or "")
+        written = manifest_started(case.route, case.job or "")
         return [] if begun == written else [f"the conditions start {begun}, the manifest says {written}"]
 
     def test_the_manifest_names_the_test_jobs_the_conditions_start(self):
