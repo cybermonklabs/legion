@@ -50,7 +50,7 @@ func roundKeeps(reasons string, read workspaceRead) bool {
 // keepPodForRound records why the disk stays and then ends the round with no
 // replacement (roundKeeps). Live roles keep working with their held tasks. An
 // unused post-pause pod stays stopped, with its durable disk hold and no notice
-// that would wake its architect. A controller request can open another round, and
+// that would wake its architect. A request for a round (requestPodUpdate) can open another round, and
 // so can later breaking drift, except over a held pod a waiting launch needs whose
 // keep the issue's architect was told of, while that keep stands
 // (podHolds.keptForWaitingLaunch); that round's own read decides whether the pod
@@ -544,9 +544,9 @@ func (s *supervision) recordPodKept(ctx context.Context, issue, round, pod, reas
 // round replaces the pod, and the read of every head of the pod's disk found work or failed, so the
 // pod stays and no round replaces it by itself. It says what the read found and who lifts the
 // hold: no role can run in the pod to push the work, so a person carries it out by hand, on the
-// architect's ask (askOnRootIssue), and the project's controller requests the next round. The
-// architect reads it and asks a person, so it follows ASD-STE100. The read's error is the far
-// side's text as the daemon keeps it (readError).
+// architect's ask (askOnRootIssue), and the architect then asks for the next round itself with the
+// `legion` tool's replace_pod. The architect reads it and asks a person, so it follows ASD-STE100.
+// The read's error is the far side's text as the daemon keeps it (readError).
 func waitingLaunchKept(issue, pod string, waiting []supervise.Claim, work runtime.WorkspaceWork, failed error) string {
 	const carry = "Ask a person to carry the work out of the pod by hand, as docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md says. " +
 		askOnRootIssue
@@ -560,7 +560,7 @@ func waitingLaunchKept(issue, pod string, waiting []supervise.Claim, work runtim
 		found = "The read found work that no branch or tag on origin holds. " +
 			strings.Join(workSentences(work, "held", "that no branch or tag on origin holds"), " ")
 		remedy = "No role can run in the pod to push that work, because each launch waits for the round. " + carry +
-			" When that work is on origin, ask the project's controller to request another round with replace_pod, with the `legion` tool's `escalate`. " +
+			" When that work is on origin, ask for another round yourself, with the `legion` tool's `replace_pod`. " +
 			"That round replaces the pod only if its read finds nothing that origin lacks."
 	}
 	return fmt.Sprintf("A project's pause held pod %s of %s. The launch of %s waits for this pod's update round. The round tried to read every head of the pod's disk. %s The round kept the pod and its disk, and ended. The daemon pushes and saves nothing. %s",
@@ -691,7 +691,7 @@ func podKeptMessage(issue, pod, reasons string, work runtime.WorkspaceWork) stri
 // must start and that the pod lacks and that waited before this read, again only after a role of the
 // issue starts or runs a turn, an hour after a read that failed, or once the pod moves, while a role
 // that begins to wait after it with none waiting before opens the round at once (podKeepStands),
-// that the project's controller can still ask for a round over the kept pod (requestPodUpdate),
+// that the issue's architect can ask for a round over the kept pod itself (replace_pod, requestPodUpdate),
 // that each such round keeps the pod while its read finds work or fails, said once, what the
 // idle release reads before it releases the pod, and how the work is pushed. The architect reads it
 // in its session and people read it in its history, so it follows ASD-STE100. The read's error is
@@ -706,11 +706,13 @@ func roundKeptMessage(issue, pod, reasons string, claims store.ClaimStates, work
 			"If such a role waited before this read, the daemon opens that round again only after a role of the issue starts or runs a turn, "+
 			"one hour after the read if the read failed, or when the pod moves. "+
 			"If no role waited before this read, a role that starts to wait after it opens that round at once. "+
-			"The project's controller can also ask for a round. "+
-			"Each round, the daemon's or the controller's, keeps the pod again while its read finds work that origin does not hold, or while the read fails. "+
+			"You can also ask for a round yourself, with the `legion` tool's `replace_pod`. "+
+			"Each round, the daemon's or yours, keeps the pod again while its read finds work that origin does not hold, or while the read fails. "+
 			"After a role of the issue starts or runs a turn, the daemon reads the workspace again before it releases the idle pod.",
-		fmt.Sprintf("To keep the work, have a role of %s push it to legion/%s. If no role of %s runs, start one in this pod, for example with `legion claims resume` or `legion claims retry`. "+
-			"You are told this once for this pod.", issue, issue, issue))
+		fmt.Sprintf("To keep the work, tell a role of %s in this pod to push it to legion/%s. "+
+			"If no role of %s runs in this pod, ask the project's controller to resume one, with the `legion` tool's `escalate`. "+
+			"Name issue %s and pod %s in the reason. "+
+			"You are told this once for this pod.", issue, issue, issue, issue, pod))
 }
 
 // keptEnded is what a keep's message says of the round after stays, the sentence that says the pod
@@ -842,9 +844,10 @@ func launchTakenMessage(taken runtime.TakenPod) string {
 func readFound(work runtime.WorkspaceWork, failed error, origin string) string {
 	held := "that no branch or tag " + origin + " holds"
 	if failed != nil {
-		// The notice is stored and read by the issue's architect, and in its place by the
-		// controller, so the read's error, which the shim's or the launcher's jj wrote, is kept in it
-		// as the daemon keeps a read's error: bounded, and quoted as data (readError).
+		// The notice is stored and read by the issue's architect, or by a person where the
+		// architect cannot take it (writeUnheardPodNotice), so the read's error, which the shim's or
+		// the launcher's jj wrote, is kept in it as the daemon keeps a read's error: bounded, and
+		// quoted as data (readError).
 		return fmt.Sprintf("No read of the workspace could be made before the replacement. The error of the read, in quotes, is: %s. The daemon does not know if the workspace held work %s.",
 			readError(failed), held)
 	}

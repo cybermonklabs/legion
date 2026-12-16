@@ -440,8 +440,8 @@ func (h podHolds) lacked(issue string, rt any) podHolds {
 // (roundKeeps), and the launch still waits, so the sweep opens no round over it while this holds
 // (reconcileIssuePodUpdate): a round reopened at each sweep would spend the project's round limits
 // and a launcher's read for nothing. A silent keep, which told nobody, holds nothing back: the next
-// round's keep tells the architect. The controller's request still opens a round
-// (requestPodUpdate), and a round open over the pod goes on.
+// round's keep tells the architect. A request for a round (requestPodUpdate), the issue's
+// architect's replace_pod among them, still opens one, and a round open over the pod goes on.
 func (h podHolds) keptForWaitingLaunch(view pods.IdleView, now time.Time) bool {
 	return slices.ContainsFunc(h, func(hold store.PausePodHold) bool {
 		decline := hold.Decline

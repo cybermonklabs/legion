@@ -658,10 +658,12 @@ const noReaderRules = "The full rules are in docs/kubernetes/a-pod-no-reader-can
 const noReaderCarryWork = "The steps that carry that work out of the pod by hand are in docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md."
 
 // noReaderArchitectSteps is what the notice of issue's pod pod tells the issue's owning architect
-// to do for what the read shows. The architect asks a person only where a role's shim refused the
-// read and the decline keeps no work, and it tells the controller of the person's Done. It never
-// confirms the release: the controller does that on the person's word, so the notice names no
-// operation that confirms.
+// to do for what the read shows. The architect asks a person where a role's shim refused the read
+// and the decline keeps no work, or where no role can start in the pod to have its shim read it.
+// After that person's `Done`, which names the pod, it records the confirmation itself with the
+// `legion` tool's confirm_pod_release (noReaderPersonSteps): no step sends it to the controller for
+// that. A resume of a suspended role is still the controller's or the operator's act, so the
+// architect asks the controller for a resume alone.
 func noReaderArchitectSteps(issue, pod string, shows noReaderCase) string {
 	var steps []string
 	switch shows {
@@ -674,27 +676,40 @@ func noReaderArchitectSteps(issue, pod string, shows noReaderCase) string {
 			fmt.Sprintf("Name issue %s and pod %s in the reason.", issue, pod),
 			"Ask a person only after a later read finds that work gone.",
 			noReaderCarryWork,
+			"Do not confirm the release while the decline keeps that work.",
 		}
 	case noReaderUnasked:
 		steps = []string{
-			"Ask no person whether the pod may go.",
+			"Ask no person whether the pod may go yet.",
 			fmt.Sprintf("If no role of %s other than the reviewer runs in this pod, ask the project's controller to resume one.", issue),
 			"Ask it with the `legion` tool's `escalate`.",
 			fmt.Sprintf("Name issue %s and pod %s in the reason.", issue, pod),
 			"The shim of that role then reads the workspace.",
+			"If that read finds no reader again with other evidence, the daemon tells you again.",
+			"If no such role can start in this pod, ask a person now, in one dispatch ask on the root issue of the tree.",
 		}
+		steps = append(steps, noReaderPersonSteps(issue, pod)...)
 	default:
 		steps = append([]string{"Ask a person whether the pod may go, in one dispatch ask on the root issue of the tree."},
-			noReaderAsk(issue, pod, "the failed read from this notice")...)
-		steps = append(steps,
-			"If an architect is above you in the tree, open no ask.",
-			"Send the question to that architect.",
-			"On `Done`, tell the controller with the `legion` tool's `escalate`.",
-			"Make `Pod release answered` the reason's first line.",
-			fmt.Sprintf("Name issue %s, pod %s and the reference of the ask on its next lines.", issue, pod),
-			"On `Can't`, tell nobody.")
+			noReaderPersonSteps(issue, pod)...)
 	}
-	return strings.Join(append(steps, "Do not confirm the release yourself.", "Do not delete the pod or its Sandbox.", noReaderRules), " ")
+	return strings.Join(append(steps, "Do not delete the pod or its Sandbox.", noReaderRules), " ")
+}
+
+// noReaderPersonSteps is the architect's ask of a person whether issue's pod pod may go
+// (noReaderAsk), where it sends that question when an architect is above it, and what it does with
+// the answer: on `Done`, it records the confirmation itself with the `legion` tool's
+// confirm_pod_release, naming the person and the ask; on `Can't`, nothing. A child's owning architect
+// that sent the question up gets the answer back from the architect above it.
+func noReaderPersonSteps(issue, pod string) []string {
+	steps := noReaderAsk(issue, pod, "the failed read from this notice")
+	return append(steps,
+		"If an architect is above you in the tree, open no ask.",
+		"Send the question to that architect.",
+		fmt.Sprintf("When a person answers `Done` for pod %s, directly or through that architect, record it yourself with the `legion` tool's `confirm_pod_release`.", pod),
+		fmt.Sprintf("Give it issue %s, pod_uid %s, the person's words as the reason, the person as confirmed_by, and the reference of the ask as source.", issue, pod),
+		"Confirm the release only after such a `Done`.",
+		"On `Can't`, tell nobody.")
 }
 
 // noReaderAsk is what the architect's ask of a person whether issue's pod pod may go carries: the
@@ -731,9 +746,9 @@ func unreadReason(failed error) string {
 // readError is a failed workspace read's error as the daemon keeps it, in a notice, a hold record
 // and a log line (farSideQuoted). The text is the pod's: jj's words about files a role writes, or a
 // path a role wrote that the guard refusing the read names (workspace's sharedRepository). A notice
-// carries it to the issue's architect and, in its place, to the controller, whom the wakes
-// reference tells to publish the notice's reason, so it goes as one quoted string, which no line of
-// it can leave.
+// carries it to the issue's architect, and where the architect cannot take it, to a person in a
+// message on the issue (writeUnheardPodNotice), so it goes as one quoted string, which no line of it
+// can leave.
 func readError(failed error) string {
 	return farSideQuoted(failed.Error())
 }
@@ -973,21 +988,26 @@ func workSentences(work runtime.WorkspaceWork, holds, unheld string) []string {
 // daemon keeps issue's pod, in which no role process runs, because the pod's launcher read its
 // workspace and found work that no branch or tag on origin holds (failed nil), or could not read it
 // (failed). It names the pod, the state of each claim of the issue, what the read found or why it
-// failed, that the daemon pushes and saves nothing, what ends the hold, and how the work is pushed.
-// The architect reads it in its session and people read it in its history, so it follows
+// failed, that the daemon pushes and saves nothing, what ends the hold, and how the work is pushed:
+// a role of the issue pushes it, which the architect has the controller resume where none runs,
+// since a resume is the controller's or the operator's act. The architect reads it in its session
+// and people read it in its history, so it follows
 // ASD-STE100. The read's error is the far side's text as the daemon keeps it (readError).
 func keptMessage(issue, pod string, claims store.ClaimStates, work runtime.WorkspaceWork, failed error) string {
-	where := "The daemon did not delete the pod of " + issue
+	where, named := "The daemon did not delete the pod of "+issue, "issue "+issue
 	if pod != "" {
 		where += " (pod " + pod + ")"
+		named += " and pod " + pod
 	}
 	return keptNotice(issue, claims, work, failed,
 		where+". No role process runs in this pod, so the pod's launcher read its workspace before the delete.",
 		"The launcher could not read the workspace",
 		"The daemon does not push this work and does not save it. The pod stays until a later read finds nothing that origin does not hold, the runtime makes another pod for the issue, or the issue closes, or its tree closes or lingers. "+
 			"The daemon reads the workspace again after a role of the issue starts or runs a turn.",
-		fmt.Sprintf("To keep the work, start a role of %s in this pod, for example with `legion claims resume` or `legion claims retry`, and push the work to legion/%s. "+
-			"You are told this once for this pod.", issue, issue))
+		fmt.Sprintf("To keep the work, tell a role of %s in this pod to push it to legion/%s. "+
+			"If no role of %s runs in this pod, ask the project's controller to resume one, with the `legion` tool's `escalate`. "+
+			"Name %s in the reason. "+
+			"You are told this once for this pod.", issue, issue, issue, named))
 }
 
 // keptNotice is the issue's architect's workspace-kept notice (record.WorkspaceKeptNotice) in the
