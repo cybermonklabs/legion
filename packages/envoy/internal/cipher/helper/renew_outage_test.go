@@ -176,7 +176,9 @@ func TestRenewLoopOutlivesAnOutageOnlyAboveTheLeaseBound(t *testing.T) {
 					return armed[0], true
 				})
 				if !next.IsZero() {
-					fake.Set(next)
+					// Advance, not Set: the broker advances the fake for a refused renewal while
+					// this move is still running, and Set would take the fake back to next under it.
+					fake.Advance(next.Sub(fake.Now()))
 				}
 			}
 			if c.wantLapse {
