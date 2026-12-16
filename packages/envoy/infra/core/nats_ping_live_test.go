@@ -92,10 +92,11 @@ type hangOutcome struct {
 // for good, waits up to hungReplicaDeadline for the server to close A, judges that by the close
 // time the server records for A rather than by when a read of /connz returned, and, once the
 // server has closed A, waits for A's subscription to leave the server's subscriptions to the
-// callout subject (awaitSubscriptionGone). It then connects clientsAfterTheHang clients presenting
-// the admitted token, one at a time, each with ConnectSeed's own connect timeout, which the test's
-// deadline sets: a client routed to A ends at the server's 2 s authorization timeout or at
-// nats.go's handshake on the server's first PING, not at a client timeout. Before it returns it
+// callout subject (awaitSubscriptionGone), whose read it first requires to list that subscription
+// before the hang (requireSubscriptionListed). It then connects clientsAfterTheHang clients
+// presenting the admitted token, one at a time, each with ConnectSeed's own connect timeout, which
+// the test's deadline sets: a client routed to A ends at the server's 2 s authorization timeout or
+// at nats.go's handshake on the server's first PING, not at a client timeout. Before it returns it
 // waits for an answer counted for each client the server admitted (calloutRig.answer). The
 // answering cleanup keeps the service connection open until each held callback has returned.
 func hangAReplica(t *testing.T, rig *calloutRig, config string) hangOutcome {
@@ -107,6 +108,7 @@ func hangAReplica(t *testing.T, rig *calloutRig, config string) hangOutcome {
 	rig.connectService(t, proxy.URL(), calloutQueue, 0, natsgo.Name(replicaA))
 	opened, listed := connection(t, monitorRead, monitor, "open", replicaA)
 	require.True(t, listed, "the server does not list replica A before the hang")
+	requireSubscriptionListed(t, monitorRead, monitor, replicaA, opened.Cid)
 
 	proxy.Freeze()
 	hung := time.Now()
@@ -253,6 +255,19 @@ func calloutSubscriptions(t *testing.T, ctx context.Context, monitor string) []s
 	return page.Subscriptions
 }
 
+// requireSubscriptionListed requires the server's /subsz to list a subscription to calloutSubject
+// held by the connection cid, the replica name, and cid to be no zero id. It reads the real server
+// in every run, so the read awaitSubscriptionGone waits on is shown to see the replica's
+// subscription: a read that listed none, from a field decoded under another name or a zero id,
+// would pass that wait at once and let the race it closes back in.
+func requireSubscriptionListed(t *testing.T, ctx context.Context, monitor, name string, cid uint64) {
+	t.Helper()
+	require.NotZero(t, cid, "the server's /connz names %s with no connection id", name)
+	subs := calloutSubscriptions(t, ctx, monitor)
+	require.True(t, slices.ContainsFunc(subs, func(s subscription) bool { return s.Cid == cid }),
+		"the server's /subsz lists no subscription to %s held by %s (cid %d): %v", calloutSubject, name, cid, subs)
+}
+
 // awaitSubscriptionGone waits until the server's /subsz lists no subscription to calloutSubject
 // held by the connection cid, the replica name. nats-server saves a closed connection's record (on
 // a goroutine it starts as it marks the connection closed) before it removes the connection's
@@ -267,12 +282,14 @@ func awaitSubscriptionGone(t *testing.T, ctx context.Context, monitor, name stri
 	})
 }
 
-// TestTheHangWaitsForTheServerToDropTheReplicasSubscription is the control of awaitSubscriptionGone,
-// which no real server's timing can show: a monitor that lists replica A among the closed
-// connections, as the hang reads it, while its /subsz still lists A's subscription for three reads.
-// The wait returns at the first read that lists B's subscription alone, and not before it. The
-// monitor is an http.Server of its own on a loopback listener, not an httptest.Server, whose Close
-// would close http.DefaultTransport's idle connections under the package's other tests.
+// TestTheHangWaitsForTheServerToDropTheReplicasSubscription is the control of the hang's two reads
+// of /subsz, which no real server's timing can show: a monitor whose /subsz lists replica A's
+// subscription beside B's for three reads, as a server lists it before the hang and while A's
+// record is among the closed connections, and B's alone after. requireSubscriptionListed passes on
+// the first read, and awaitSubscriptionGone returns at the first read that lists B's subscription
+// alone, and not before it. The monitor is an http.Server of its own on a loopback listener, not an
+// httptest.Server, whose Close would close http.DefaultTransport's idle connections under the
+// package's other tests.
 func TestTheHangWaitsForTheServerToDropTheReplicasSubscription(t *testing.T) {
 	t.Parallel()
 	const replicaACid, replicaBCid, listedReads = 7, 9, 3
@@ -294,10 +311,12 @@ func TestTheHangWaitsForTheServerToDropTheReplicasSubscription(t *testing.T) {
 	server := &http.Server{Handler: mux, ReadHeaderTimeout: time.Minute}
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(func() { _ = server.Close() })
+	monitor := "http://" + listener.Addr().String()
 
-	awaitSubscriptionGone(t, testwait.Context(t), "http://"+listener.Addr().String(), replicaA, replicaACid)
+	requireSubscriptionListed(t, testwait.Context(t), monitor, replicaA, replicaACid)
+	awaitSubscriptionGone(t, testwait.Context(t), monitor, replicaA, replicaACid)
 	require.Equal(t, int64(listedReads+1), reads.Load(),
-		"the wait returned after %d reads of /subsz, want %d: the first read listing only replica B's subscription (cid %d)", reads.Load(), listedReads+1, replicaBCid)
+		"the reads of /subsz ended after %d, want %d: the check before the hang, then the wait until the first read listing only replica B's subscription (cid %d)", reads.Load(), listedReads+1, replicaBCid)
 }
 
 // renderedWithPing is rig's authorization rendered with its callout, which ends with the ping lines
