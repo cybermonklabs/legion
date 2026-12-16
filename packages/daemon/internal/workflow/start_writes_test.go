@@ -44,7 +44,7 @@ func TestTheRowsTheHelperPutsAreTheRowsTheEngineLeaves(t *testing.T) {
 		}
 		return engine.startReady(ctx, tx, issue, stored, "", "")
 	})
-	started := storedPlanOf(t, pool, root)
+	started := runPlanOf(t, pool, root)
 	if b, _ := started.TaskOf("b"); b.StepWait != record.StepWaitJoin {
 		t.Fatalf("after the engine's start, b stands as %+v, want its step waiting for its join", b)
 	}
@@ -53,15 +53,15 @@ func TestTheRowsTheHelperPutsAreTheRowsTheEngineLeaves(t *testing.T) {
 	b, _ := started.TaskOf("b")
 	applyFactsRaw(t, pool, engine)("task-joined-b", intake.TaskJoined{Issue: root.Key, Generation: root.Generation, Task: "b",
 		Branch: b.BranchOf(root.Key), Attempt: b.JoinAttempt})
-	joined := storedPlanOf(t, pool, root)
+	joined := runPlanOf(t, pool, root)
 	if b, _ := joined.TaskOf("b"); b.StepWait != record.StepWaitNone {
 		t.Fatalf("after the end of b's join, b stands as %+v, want its step waiting for nothing", b)
 	}
 	helperPutsTheRowsOf(t, pool, root, joined, false)
 }
 
-// storedPlanOf is the plan of root's run in pool.
-func storedPlanOf(t *testing.T, pool *pgxpool.Pool, root record.Issue) *record.StoredPlan {
+// runPlanOf is the plan of root's run in pool.
+func runPlanOf(t *testing.T, pool *pgxpool.Pool, root record.Issue) *record.StoredPlan {
 	t.Helper()
 	var stored *record.StoredPlan
 	seedRecord(t, pool, func(tx pgx.Tx) error {
