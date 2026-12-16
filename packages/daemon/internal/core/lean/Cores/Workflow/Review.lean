@@ -19,11 +19,6 @@ def MergeabilityUnknown : String := "UNKNOWN"
 def MergeabilityMergeable : String := "MERGEABLE"
 def HeadChecksRunning : String := "running"
 
-def TypePlanning : String := "planning"
-def TypeImplementation : String := "implementation"
-def TypeTesting : String := "testing"
-def TypeReview : String := "review"
-
 def noCommit : String := "0000000000000000000000000000000000000000"
 
 def nullMergeableFloor : Int64 := 90 * 1000

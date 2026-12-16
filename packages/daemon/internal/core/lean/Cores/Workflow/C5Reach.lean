@@ -633,7 +633,9 @@ theorem returnAttested_false {st : Stepping} {ti : Nat} {c : Handoff}
   · intro _; rfl
   · split
     · intro h; simp at h
-    · intro h; simp at h
+    · split
+      · intro _; rfl
+      · intro h; simp at h
 
 theorem returnedInput_wait (s' : State) (id : String) : (returnedInput s' id).wait = "" := rfl
 
@@ -669,12 +671,15 @@ theorem waits_returnAttested {st : Stepping} {ti : Nat} {c : Handoff}
     simp only [failedFor] at hf
     simp only [hf, ↓reduceIte]
     exact h
+  by_cases hd : allDone st.s.tasks (failedFor st ti) = true
+  · rw [returnAttested_of_allDone c hd]
+    exact h
   have hg' := Bool.of_not_eq_true hg
   simp only [Bool.or_eq_false_iff, Bool.not_eq_false', beq_eq_false_iff_ne, ne_eq, List.length_eq_zero_iff] at hg'
   obtain ⟨⟨ha, himp⟩, hins⟩ := hg'
   have hf' : failedFor st ti ≠ [] := by
     intro hn; rw [hn] at hf; exact hf rfl
-  rw [returnAttested_input_trace st ti c ha himp hins hf']
+  rw [returnAttested_input_trace st ti c ha himp hins hf' (Bool.of_not_eq_true hd)]
   rw [returnInputTrace_loop]
   refine forIn_keep (fun q : Stepping => Waits s r q.s.tasks) ?_ fun _ _ p hp => waits_returnInputStep hp
   unfold failedTells
@@ -797,6 +802,8 @@ theorem ids_returnAttested (st : Stepping) (ti : Nat) (c : Handoff) (hN : (ids s
     simp only [failedFor] at hf
     simp only [hf, ↓reduceIte]
     rfl
+  by_cases hd : allDone st.s.tasks (failedFor st ti) = true
+  · rw [returnAttested_of_allDone c hd]
   have hg' := Bool.of_not_eq_true hg
   simp only [Bool.or_eq_false_iff, Bool.not_eq_false', beq_eq_false_iff_ne, ne_eq, List.length_eq_zero_iff] at hg'
   obtain ⟨⟨ha, himp⟩, hins⟩ := hg'
@@ -805,7 +812,7 @@ theorem ids_returnAttested (st : Stepping) (ti : Nat) (c : Handoff) (hN : (ids s
   have hfound := failedInputs_found (s := st.s) (place := (st.s.tasks.getD ti default).«at»)
     (entry := (entryRun st.s.runs (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
       (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role).1.entry) himp
-  rw [returnAttested_input_trace st ti c ha himp hins hf']
+  rw [returnAttested_input_trace st ti c ha himp hins hf' (Bool.of_not_eq_true hd)]
   rw [returnInputTrace_loop]
   refine forIn_keep (fun q : Stepping => ids q.s.tasks = ids st.s.tasks) ?_ fun a ha' q hq =>
     (ids_returnInputStep q _ _ _ a (by rw [hq]; exact hfound a ha') (by rw [hq]; exact hN)).trans hq
