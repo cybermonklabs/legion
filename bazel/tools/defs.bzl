@@ -24,18 +24,34 @@ TOOLS = {
     ),
     "go": struct(path = ["//bazel/tools:go"], data = ["//:go_work"]),
     "postgresql": struct(path = ["@postgresql//:psql"], dirs = {"PGBIN": "@postgresql//:psql"}),
+    # The PostgreSQL 18 tree of //bazel/postgres (checksum-pinned, with pgvector and pg_textsearch
+    # merged in): its bin/ first on PATH (postgres, initdb, pg_ctl, psql, pg_isready, pg_config) and
+    # in PGBIN, the server directory packages/daemon/docker/legion-testpg takes. Each of it and
+    # "postgresql" sets PGBIN, so tool_attributes refuses a target that names both.
+    "postgresql_server": struct(
+        path = ["//bazel/postgres:bin_postgres"],
+        dirs = {"PGBIN": "//bazel/postgres:bin_postgres"},
+        data = ["//bazel/postgres:postgres"],
+    ),
 }
 
 def tool_attributes(tools):
-    """Returns the data and env with which with-tools.sh runs the named tools."""
+    """Returns the data and env with which with-tools.sh runs the named tools. Two named tools
+    that set one variable (PGBIN, which postgresql and postgresql_server both set) are refused:
+    the later would silently win, and both bin/ directories would be on PATH."""
     data = []
     path = []
     files = {}
     dirs = {}
+    owners = {}
     for name in tools:
         tool = TOOLS.get(name)
         if tool == None:
             fail("no tool %s: choose from %s" % (name, ", ".join(sorted(TOOLS.keys()))))
+        for variable in sorted(getattr(tool, "files", {}).keys()) + sorted(getattr(tool, "dirs", {}).keys()):
+            if variable in owners and owners[variable] != name:
+                fail("tools %s and %s both set %s: name one of them" % (owners[variable], name, variable))
+            owners[variable] = name
         path.extend(getattr(tool, "path", []))
         files.update(getattr(tool, "files", {}))
         dirs.update(getattr(tool, "dirs", {}))
