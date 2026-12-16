@@ -2666,7 +2666,13 @@ func TestADoneRootParkedBeforeItsTreesCloseStopsItsWokenArchitect(t *testing.T) 
 				ended, _ := runRetroOf(t, h.pool, child, 3)
 				h.clock.now = ended.ended.Add(pods.RetroWakeWindow + time.Minute)
 			}
-			h.person(t, root, "backlog")
+			// Of a closed root whose record holds no proof of its merge, only a Dispatch user's own
+			// backlog moves it; any other move keeps it closed (closedHistoryMove).
+			park := h.moved(t, root, "backlog", "")
+			park.PersonActor = "a-person"
+			if result := h.apply(fmt.Sprintf("%s-backlog-%d", root, park.Seq), park); result.Refusal != nil {
+				t.Fatalf("a-person's backlog on %s was refused: %+v", root, result.Refusal)
+			}
 			recordTheStatusAMoveShows(t, h.pool, root, "backlog")
 			result, err := intake.ApplyFact(context.Background(), h.pool, "outbox", CloseTreeEventID(root, 1),
 				intake.CloseTree{Issue: root, Generation: 1}, h.engine, admissionStub{})
