@@ -27,9 +27,14 @@
 #                         tagged no-sandbox that reads git's index of the whole tree (its data is
 #                         //:tree), which no copy holds; the checkout is where //:bazel_pins'
 #                         .bazelversion runfile links to
+#   --sources PATH        PATH (a runfiles path) lists the main repository's source files among the
+#                         target's data (bazel/bun/defs.bzl's _source_files): the checkout's files
+#                         the target declares, which the runner reads where it would otherwise ask
+#                         the checkout, since no sandbox shows the checkout
 #   --git-index           make the copy a git repository whose index holds each copied file that
-#                         the checkout's own index holds: for tests that ask git which files the
-#                         checkout tracks (`git ls-files`), where a copy is no repository
+#                         --sources lists, as a clean checkout's index holds each source file and
+#                         no file a build writes: for tests that ask git which files the checkout
+#                         tracks (`git ls-files`), where a copy is no repository. Takes --sources
 #   --store-in-copy       put the install's store (node_modules/.bun) inside the copy, hard-linked
 #                         where the filesystem allows it and copied where it does not, in place of
 #                         the one link to it: for tests that hold what a build reads to paths
@@ -37,8 +42,9 @@
 # $BUN_RUNNER_BEFORE, when set, is a bash script that runs from the copy's root before the
 # command, with the same environment: a step a target's tests need first (a build in the copy).
 # BUN_RUNNER_RUNFILE_ONLY_<name> names a declared rlocationpath consumed from TEST_SRCDIR,
-# not the copy. Its _main path is omitted from the copy unless it collides with checkout source,
-# in which case the runner refuses the action.
+# not the copy. Its _main path is omitted from the copy unless it is, or holds, a source file the
+# target declares (--sources, which such a target takes), in which case the runner refuses the
+# action.
 set -euo pipefail
 
 bun="$TEST_SRCDIR/$1"
@@ -50,6 +56,7 @@ check=
 tmpdir_left_empty=false
 checkout=false
 git_index=false
+sources=
 store_in_copy=false
 output_files=()
 while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
@@ -71,6 +78,11 @@ while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
       output_files+=("$1")
       ;;
     --checkout) checkout=true ;;
+    --sources)
+      [ "$#" -gt 1 ] && [ -n "$2" ] || { echo "runner.sh: --sources needs a runfiles path" >&2; exit 2; }
+      shift
+      sources=$TEST_SRCDIR/$1
+      ;;
     --git-index) git_index=true ;;
     --store-in-copy) store_in_copy=true ;;
     *) echo "runner.sh: unknown option $1" >&2; exit 2 ;;
@@ -80,6 +92,10 @@ done
 [ "$#" -gt 1 ] || { echo "runner.sh: no command after --" >&2; exit 2; }
 if [ -n "$check" ] && [ "$junit" != true ]; then
   echo "runner.sh: --check reads the run's JUnit report, so it takes --junit" >&2
+  exit 2
+fi
+if [ "$git_index" = true ] && [ -z "$sources" ]; then
+  echo "runner.sh: --git-index adds the files --sources lists, so it takes --sources" >&2
   exit 2
 fi
 shift
@@ -99,7 +115,8 @@ else
   mkdir -p "$ws"
   # These declared executable runfiles are read through TEST_SRCDIR, not from the checkout.
   # Copying them into the synthetic Git tree makes every tree_key hash their large contents.
-  # Refuse a source collision instead of concealing a checkout file from the copied tree.
+  # Refuse one that is, or holds, a source file the target declares, rather than conceal that
+  # file from the copied tree.
   excludes=()
   runfile_only=()
   while IFS= read -r name; do runfile_only+=("$name"); done < <(compgen -A variable BUN_RUNNER_RUNFILE_ONLY_ || true)
@@ -112,9 +129,8 @@ else
           echo "runner.sh: invalid $name runfile path: $value" >&2
           exit 2
         fi
-        source_root=$(checkout_root)
-        if [ -e "$source_root/$relative" ] || [ -L "$source_root/$relative" ] ||
-          [ -n "$(git -C "$source_root" ls-files -- "$relative")" ]; then
+        [ -n "$sources" ] || { echo "runner.sh: $name names a runfile kept out of the copy, which takes --sources to check it is no source file" >&2; exit 2; }
+        if awk -v path="$relative" '$0 == path || index($0, path "/") == 1 { found = 1; exit } END { exit !found }' "$sources"; then
           echo "runner.sh: $name collides with checkout path $relative" >&2
           exit 2
         fi
@@ -131,22 +147,28 @@ else
 fi
 
 if [ "$git_index" = true ]; then
-  # The checkout is where the .bazelversion runfile links to; its index is read, never written.
-  tracked_by=$(checkout_root)
   git -C "$ws" init -q
-  git -C "$tracked_by" ls-files -z |
-    (cd "$ws" && while IFS= read -r -d '' path; do
-      if [ -e "$path" ] || [ -L "$path" ]; then printf '%s\0' "$path"; fi
-    done) |
+  (cd "$ws" && while IFS= read -r path; do
+    if [ -e "$path" ] || [ -L "$path" ]; then printf '%s\0' "$path"; fi
+  done) < "$sources" |
     git -C "$ws" add -f --pathspec-from-file=- --pathspec-file-nul
 fi
 
-# node_modules of the install (bazel/bun/repositories.bzl). Its links are relative: those into
-# the store (node_modules/.bun) reach the install through the one link below, and the links of
-# workspace packages land on the copy, which holds a workspace's files only where the target
-# declares them.
+# node_modules of the install (bazel/bun/repositories.bzl), which the target's runfiles hold, each
+# of its files and links (@bun_deps//:install). Its links are relative: those into the store
+# (node_modules/.bun) reach the install through the one link below, and the links of workspace
+# packages land on the copy, which holds a workspace's files only where the target declares them.
+# The hermetic sandbox hard-links each declared file into the runfiles and makes each declared link
+# again, so the runfiles hold the install's own tree. A runfiles tree of links (a target outside
+# that sandbox) links each file, package.json among them, to the same file in the install's
+# repository: there the runner reads the install where those links lead, one tree of files and
+# relative links, so a program that resolves a module's real path (Bun, omp's extension loader)
+# finds each module of the store at one path, and a store copied into the copy holds files.
 if [ "$deps_manifest" != - ]; then
-  deps=$(dirname "$(readlink -f "$TEST_SRCDIR/$deps_manifest")")
+  deps=$(dirname "$TEST_SRCDIR/$deps_manifest")
+  if [ -L "$deps/package.json" ]; then
+    deps=$(dirname "$(readlink -f "$deps/package.json")")
+  fi
   mkdir -p "$ws/node_modules"
   if [ "$store_in_copy" = true ]; then
     cp -al "$deps/node_modules/.bun" "$ws/node_modules/.bun" 2>/dev/null || {

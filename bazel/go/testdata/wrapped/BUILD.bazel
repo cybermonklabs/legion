@@ -14,7 +14,7 @@ go_srcs(
 )
 
 # Two shell service owners of one harness: the sandbox exits of the first keep it external, and
-# the second, with none, is cacheable (shell_service_contract).
+# the second, with none, has its result reused (shell_service_contract).
 harness_test(
     name = "service_deadline_test",
     src = "service.test.sh",

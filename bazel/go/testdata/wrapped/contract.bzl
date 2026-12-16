@@ -47,11 +47,12 @@ def wrapper_contract_tests():
         deadline = 65,
         tags = ["daily-compare", "no-sandbox"],
     )
+    # Each part below takes pipeline_test's no-sandbox, so each is external: a result of a run
+    # outside the sandbox, which may read any file of the runner, is never reused.
     go_test_part(
         name = "part_test",
         of = "pipeline_test",
         args = ["-test.run", "^TestNoTools$$"],
-        cacheable = True,
     )
     go_test_part(
         name = "part_tools_test",
@@ -59,28 +60,24 @@ def wrapper_contract_tests():
         args = ["-test.run", "^TestTools$$"],
         tools = ["go"],
         check = ":check",
-        cacheable = True,
     )
     go_test_part(
         name = "explicit_external_test",
         of = "pipeline_test",
         args = ["-test.run", "^TestNoTools$$"],
         tags = ["external"],
-        cacheable = True,
     )
     go_test_part(
-        name = "network_cacheable_test",
+        name = "network_part_test",
         of = "pipeline_test",
         args = ["-test.run", "^TestNoTools$$"],
         tags = ["requires-network"],
-        cacheable = True,
     )
     go_test_part(
         name = "full_deadline_test",
         of = "pipeline_test",
         args = ["-test.run", "^TestFullDeadline$$"],
         deadline = 480,
-        cacheable = True,
     )
     # A part that is no test run of its own, as a rig's executable is: deadline = 0 drops the
     # deadline its base carries, so the part is the Go test binary itself, which a runner calls
@@ -95,14 +92,12 @@ def wrapper_contract_tests():
         args = ["-test.run", "^TestNoTools$$"],
         env = {"WRAPPER_USER_ENV": "kept"},
         deadline = 65,
-        cacheable = True,
     )
     go_test_part(
         name = "no_deadline_part_test",
         of = "deadline_base_test",
         args = ["-test.run", "^TestNoTools$$"],
         deadline = 0,
-        cacheable = True,
     )
     no_deadline_part = native.existing_rule("no_deadline_part_test")
     _require(no_deadline_part["kind"] == "go_test", "no_deadline_part_test is a %s, not the Go test binary" % no_deadline_part["kind"])
@@ -113,7 +108,6 @@ def wrapper_contract_tests():
         srcs = ["pipeline_test.go"],
         args = ["-test.run", "^TestNoTools$$"],
         env = {"WRAPPER_USER_ENV": "kept"},
-        cacheable = True,
     )
     go_test(
         name = "no_deadline_test",
@@ -122,7 +116,6 @@ def wrapper_contract_tests():
         env = {"WRAPPER_USER_ENV": "kept"},
         tools = ["go"],
         check = ":check",
-        cacheable = True,
     )
     for name, deadline in [("fixed_plain_test", None), ("fixed_wrapped_test", 65)]:
         go_test(
@@ -172,14 +165,12 @@ def wrapper_contract_tests():
         of = "service_pipeline_test",
         args = ["-test.run", "^TestNoTools$$"],
         tags = ["requires-network"],
-        cacheable = True,
     )
     go_test_part(
-        name = "cacheable_service_test",
+        name = "no_sandbox_service_test",
         of = "service_pipeline_test",
         args = ["-test.run", "^TestNoTools$$"],
         tags = ["no-sandbox"],
-        cacheable = True,
     )
     go_test_part(
         name = "external_service_test",
@@ -187,7 +178,6 @@ def wrapper_contract_tests():
         args = ["-test.run", "^TestServicesTools$$"],
         tools = ["go"],
         tags = ["external"],
-        cacheable = True,
     )
 
     # Its own empty tags keep service_pipeline_test's external off it, so only its job's server
@@ -216,7 +206,7 @@ def wrapper_contract_tests():
         tagged = "service_fixture",
         deadline = 65,
     )
-    for name in ["service_pipeline_test", "service_part_test", "network_service_test", "cacheable_service_test", "tagged_service_test"]:
+    for name in ["service_pipeline_test", "service_part_test", "network_service_test", "no_sandbox_service_test", "tagged_service_test"]:
         public = native.existing_rule(name)
         inner = native.existing_rule(name + "_inner")
         service = native.existing_rule(name + "_service")
@@ -233,10 +223,10 @@ def wrapper_contract_tests():
     for name, external, why in [
         ("service_pipeline_test", True, "its no-sandbox says it reads what no key holds"),
         ("service_part_test", True, "a part takes its owner's external"),
-        ("network_service_test", True, "cacheable does not lift requires-network's external"),
-        ("cacheable_service_test", False, "cacheable lifts no-sandbox's external"),
+        ("network_service_test", True, "its requires-network says it reads the network"),
+        ("no_sandbox_service_test", True, "its no-sandbox says it reads what no key holds"),
         ("tagged_service_test", False, "it has no sandbox exit"),
-        ("external_service_test", True, "cacheable does not lift an explicit external"),
+        ("external_service_test", True, "it is tagged external"),
         ("job_service_test", True, "it reads a job's server, whose state no key holds"),
     ]:
         _owner_external(name, external, why, network = name == "job_service_test")
@@ -259,8 +249,7 @@ def wrapper_contract_tests():
         _require("WRAPPER_TEST_INHERITED" in public["env_inherit"], name + " lost env_inherit")
         _require(public["target_compatible_with"] == inner["target_compatible_with"], name + " lost its platform constraint")
         _require(public["visibility"] == inner["visibility"], name + " inner lost visibility for source collectors")
-        if name not in ["explicit_external_test", "pipeline_test"]:
-            _require("external" not in public["tags"], name + " lost its cacheable opt-out")
+        _require("external" in public["tags"], name + " runs outside the sandbox, as its owner's no-sandbox says, and lost its external")
         if name != "pipeline_test":
             _require("daily-compare" not in public["tags"], name + " inherited its parent's pairing")
         if name in ["pipeline_test", "part_tools_test"]:
@@ -269,8 +258,8 @@ def wrapper_contract_tests():
         else:
             _require("LEGION_WRAPPED_TEST" not in public["env"], name + " inherited its parent's wrapper")
             _require("LEGION_TOOL_PATH" not in public["env"], name + " inherited its parent's tools")
-    _require("external" in native.existing_rule("explicit_external_test")["tags"], "cacheable removed an explicit external tag")
-    _require("external" in native.existing_rule("network_cacheable_test")["tags"], "cacheable removed requires-network protection")
+    _require("external" in native.existing_rule("explicit_external_test")["tags"], "a part lost its explicit external tag")
+    _require("external" in native.existing_rule("network_part_test")["tags"], "a part tagged requires-network lost its external")
     _require("external" in native.existing_rule("pipeline_test")["tags"], "undeclared inputs lost their external protection")
     _require(native.existing_rule("full_deadline_test")["timeout"] == "long", "480 s deadline lost its Bazel timeout category")
     plain = native.existing_rule("plain_test")
