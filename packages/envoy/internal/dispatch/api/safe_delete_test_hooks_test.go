@@ -4,16 +4,25 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // safeDeleteHookRequest is one request to a hook of the safe delete's tests.
@@ -142,6 +151,19 @@ func TestTheSafeDeleteHooksAreMountedOnlyUnderTestHooks(t *testing.T) {
 			map[string]any{"store_delay_ms": -1}, "alice"); refused.Code != http.StatusBadRequest {
 			t.Fatalf("PUT of a negative store delay answered %d %s, want 400", refused.Code, refused.Body.String())
 		}
+		// A member the body does not declare is a mistake in the test that sent it: it is refused by
+		// name and changes no switch, rather than answering 204 with every check back on.
+		if set := dispatchRequest(t, handler, http.MethodPut, "/api/v1/artifacts/_test/safe-delete",
+			map[string]any{"capability_check_off": true}, "alice"); set.Code != http.StatusNoContent {
+			t.Fatalf("PUT of the capability check off answered %d %s, want 204", set.Code, set.Body.String())
+		}
+		misspelled := dispatchRequest(t, handler, http.MethodPut, "/api/v1/artifacts/_test/safe-delete",
+			map[string]any{"capability_check_of": true}, "alice")
+		if code, text := refusalOf(t, misspelled); misspelled.Code != http.StatusBadRequest || code != "INVALID_JSON" ||
+			!strings.Contains(text, "capability_check_of") || deps.SafeDeleteHooks.CapabilityCheckOn() {
+			t.Fatalf("PUT of a misspelled switch answered %d %s and left the capability check on %t; want 400 INVALID_JSON naming the member, and the check still off",
+				misspelled.Code, misspelled.Body.String(), deps.SafeDeleteHooks.CapabilityCheckOn())
+		}
 	}
 }
 
@@ -261,4 +283,83 @@ func TestTheEventsHookAppendsAnyType(t *testing.T) {
 	if count := testEventCount(t, database, issue.Key); count != 2 {
 		t.Fatalf("the issue holds %d test events, want the 2 appended", count)
 	}
+}
+
+// The delete-mark hook closes the document's room on every process, as a delete does, each case on
+// a document of its own. The process that marks a document closes its own room once the mark has
+// committed (CloseDeletedRoom): it runs no room-sync listener here, so nothing else can close it.
+// Another process, which holds a room and a socket of the other document, closes both once that
+// document is marked. The mark announces the removal (AnnounceDocumentRemoved), but this case holds
+// only the outcome: with the announcement removed the other process still closes its room, so it
+// does not show which path closed it. The marking process closes its own room of that document
+// before the mark (the document's create left one there), so its own close plays no part there.
+func TestADeleteMarkClosesTheDocumentsRoomOnEveryProcess(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	markingClock, holdingClock := clocktest.New(time.Now()), clocktest.New(time.Now())
+	handler, database, deps := newTestServer(t, testServerOptions{testHooks: true, documentClock: markingClock})
+	marking, ok := deps.Docs.(*docs.Service)
+	if !ok {
+		t.Fatalf("the test server's document service is %T, which holds no rooms to read", deps.Docs)
+	}
+	secondStore := storetest.SecondProcess(t, database)
+	holding := docs.New(docs.Deps{Store: secondStore, Identity: headerIdentity(secondStore), Clock: holdingClock})
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), holding) })
+	runDocumentRoomSync(t, secondStore, holding)
+
+	issue := createInteractionIssue(t, handler, "MARK", "Documents two processes hold", "# Spec\n")
+	own := emptyDocument(t, handler, issue.Key, "Notes the marking process holds")
+	announced := emptyDocument(t, handler, issue.Key, "Notes the other process holds")
+	secondServer := httptest.NewServer(http.HandlerFunc(holding.ServeHTTP))
+	testcleanup.Add(t, secondServer.Close)
+	connection, wsResponse, err := dialLive(t, gws.DefaultDialer,
+		"ws"+strings.TrimPrefix(secondServer.URL, "http")+"/ws/doc/"+announced.ID,
+		http.Header{"X-Dispatch-User": []string{"alice"}})
+	if err != nil {
+		t.Fatalf("open the document on the second process: response=%#v err=%v", wsResponse, err)
+	}
+	testcleanup.Add(t, func() { _ = connection.Close() })
+	for _, held := range []struct {
+		what, document string
+		service        *docs.Service
+		clock          *clocktest.Fake
+	}{
+		{what: "the marking process", document: own.ID, service: marking, clock: markingClock},
+		{what: "the second process", document: announced.ID, service: holding, clock: holdingClock},
+	} {
+		if text, err := held.service.Text(ctx, held.document); err != nil || text != "" {
+			t.Fatalf("%s reads the live document as %q, %v; want the empty document it was made as", held.what, text, err)
+		}
+		awaitSettledOn(t, fmt.Sprintf("%s to hold a room of %s, whose room the mark must close (the rooms it holds)", held.what, held.document),
+			func() ([]string, bool) {
+				rooms := held.service.ResidentRooms()
+				return rooms, slices.Contains(rooms, held.document)
+			}, held.clock)
+	}
+	if err := marking.Evict(ctx, announced.ID); err != nil {
+		t.Fatalf("close the marking process's room of %s before the mark: %v", announced.ID, err)
+	}
+	if rooms := marking.ResidentRooms(); slices.Contains(rooms, announced.ID) {
+		t.Fatalf("the marking process still holds a room of %s after its close, want none: %v", announced.ID, rooms)
+	}
+	mark := func(document string) {
+		t.Helper()
+		if answer := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document+"/_test/delete-mark",
+			map[string]string{"action": "mark"}, "alice"); answer.Code != http.StatusNoContent {
+			t.Fatalf("mark of %s answered %d %s, want 204", document, answer.Code, answer.Body.String())
+		}
+	}
+
+	mark(own.ID)
+	if rooms := marking.ResidentRooms(); slices.Contains(rooms, own.ID) {
+		t.Fatalf("once the mark answered, the marking process still holds the room of %s: %v", own.ID, rooms)
+	}
+	mark(announced.ID)
+	testwait.Until(t, fmt.Sprintf("the second process to close its room of the marked document %s on the mark's announcement "+
+		"(the rooms it holds)", announced.ID), func() ([]string, bool) {
+		rooms := holding.ResidentRooms()
+		return rooms, !slices.Contains(rooms, announced.ID)
+	})
+	waitForDocumentConnectionClose(t, connection)
+	settleArmed(t, "the settlements the two processes had armed before the marks to run", markingClock, holdingClock)
 }
