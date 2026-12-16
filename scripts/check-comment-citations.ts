@@ -2,8 +2,14 @@
  * bun scripts/check-comment-citations.ts BASE HEAD
  *
  * Fails when a comment line that HEAD adds over BASE cites a Dispatch issue or a pull request of
- * this repository. A comment says why, and only where the code cannot show it; the issue and the
- * pull request belong in the commit message and the pull request (AGENTS.md, Conventions).
+ * this repository that the change adds. A comment says why, and only where the code cannot show it;
+ * the issue and the pull request belong in the commit message and the pull request (AGENTS.md,
+ * Conventions).
+ *
+ * A citation a comment line of the same diff deletes is not one the change adds: an added comment
+ * line that a deleted one holds word for word was moved, and each other added citation is matched
+ * against the citations the remaining deleted comment lines hold, one for one, so a rewritten line
+ * that keeps its citation passes and a citation added twice and deleted once fails once.
  *
  * An issue key is a `dispatch://` link, or a key of a project that names a `legion/<KEY>-<n>`
  * branch on origin: a key's shape alone also matches UTF-8, SHA-256 and the fixture keys of tests.
@@ -12,8 +18,8 @@
  * their own languages' scanners, so the test-data and history classes, whose files hold such
  * strings as data, are never read. Shell is outside this check's scope.
  *
- * Exit status: 0 when no added comment line cites one, 1 when one does, 2 when the check could not
- * read the change or found no Dispatch project.
+ * Exit status: 0 when no added comment line cites one the change adds, 1 when one does, 2 when the
+ * check could not read the change or found no Dispatch project.
  */
 
 import { resolve } from "node:path";
@@ -28,7 +34,7 @@ const LEGION_BRANCH = /^refs\/heads\/legion\/([A-Z][A-Z0-9]+)-[0-9]+$/;
 const PLACEHOLDER = "ACME";
 const PULL_REQUEST =
   /(?<![A-Za-z0-9_&#/.-])(?:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+))?#[0-9]{3,}(?![A-Za-z0-9_])/g;
-const HUNK = /^@@ -[0-9]+(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@/;
+const HUNK = /^@@ -([0-9]+)(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@/;
 const C_ESCAPES: Record<string, number> = {
   a: 7,
   b: 8,
@@ -86,7 +92,9 @@ function unquote(name: Buffer): Buffer {
   return Buffer.from(out);
 }
 
-function addedLines(base: string, head: string, classes: readonly string[]) {
+// The lines of each path that the diff adds, by their numbers at HEAD, and the lines of each path
+// that it deletes, by their numbers at BASE, under the path each side names.
+function changedLines(base: string, head: string, classes: readonly string[]) {
   const patch = git([
     `--attr-source=${head}`,
     "diff",
@@ -95,7 +103,6 @@ function addedLines(base: string, head: string, classes: readonly string[]) {
     "--no-textconv",
     "-U0",
     "-M",
-    "--diff-filter=d",
     "--src-prefix=a/",
     "--dst-prefix=b/",
     base,
@@ -103,10 +110,25 @@ function addedLines(base: string, head: string, classes: readonly string[]) {
     "--",
     ...classes.map((name) => `:(attr:quality-class=${name})`),
   ]);
-  const lines = new Map<string, Set<number>>();
-  let path: string | undefined;
+  const added = new Map<string, Set<number>>();
+  const deleted = new Map<string, Set<number>>();
+  const record = (lines: Map<string, Set<number>>, path: string, first: number, count: number) => {
+    const numbers = lines.get(path) ?? new Set<number>();
+    for (let number = first; number < first + count; number += 1) numbers.add(number);
+    lines.set(path, numbers);
+  };
+  const sidePath = (row: Buffer, prefix: string) => {
+    const header = row.subarray(4);
+    // git ends the line with a tab when the path holds a space.
+    const name = unquote(header[header.length - 1] === 9 ? header.subarray(0, -1) : header);
+    return name.subarray(0, 2).toString("latin1") === prefix
+      ? name.subarray(2).toString()
+      : undefined;
+  };
+  let oldPath: string | undefined;
+  let newPath: string | undefined;
   let removed = 0;
-  let added = 0;
+  let adding = 0;
   let start = 0;
   while (start < patch.length) {
     const newline = patch.indexOf(10, start);
@@ -114,32 +136,31 @@ function addedLines(base: string, head: string, classes: readonly string[]) {
     const row = patch.subarray(start, end);
     start = end + 1;
     const lead = String.fromCharCode(row[0] as number);
-    if (removed + added > 0) {
+    if (removed + adding > 0) {
       if (lead === "-") removed -= 1;
-      else if (lead === "+") added -= 1;
+      else if (lead === "+") adding -= 1;
       continue;
     }
     const text = row.toString("latin1");
-    if (text.startsWith("+++ ")) {
-      const header = row.subarray(4);
-      // git ends the line with a tab when the path holds a space.
-      const name = unquote(header[header.length - 1] === 9 ? header.subarray(0, -1) : header);
-      path =
-        name.subarray(0, 2).toString("latin1") === "b/" ? name.subarray(2).toString() : undefined;
-    } else if (text.startsWith("@@ ") && path !== undefined) {
+    if (text.startsWith("diff --git ")) {
+      oldPath = undefined;
+      newPath = undefined;
+    } else if (text.startsWith("--- ")) {
+      oldPath = sidePath(row, "a/");
+    } else if (text.startsWith("+++ ")) {
+      newPath = sidePath(row, "b/");
+    } else if (text.startsWith("@@ ")) {
       const match = HUNK.exec(text);
       if (!match) {
         throw new Unreadable(`git diff printed a hunk header this check cannot read: ${text}`);
       }
-      removed = Number(match[1] ?? 1);
-      added = Number(match[3] ?? 1);
-      const first = Number(match[2]);
-      const numbers = lines.get(path) ?? new Set<number>();
-      for (let number = first; number < first + added; number += 1) numbers.add(number);
-      lines.set(path, numbers);
+      removed = Number(match[2] ?? 1);
+      adding = Number(match[4] ?? 1);
+      if (oldPath !== undefined) record(deleted, oldPath, Number(match[1]), removed);
+      if (newPath !== undefined) record(added, newPath, Number(match[3]), adding);
     }
   }
-  return lines;
+  return { added, deleted };
 }
 
 function goComments(texts: Map<string, string>): Map<string, Comments> {
@@ -300,11 +321,25 @@ function main(argv: string[]): number {
     );
   }
   const keys = issueKeys();
-  const findings: { path: string; number: number; cited: string[]; comment: string }[] = [];
+  type Citing = { path: string; number: number; cited: string[]; comment: string };
+  const candidates: Citing[] = [];
+  const deletedComments: { comment: string; cited: string[] }[] = [];
   let read = 0;
   let commented = 0;
   for (const [group, commentsOf] of GROUPS) {
-    const added = addedLines(base, head, group);
+    const { added, deleted } = changedLines(base, head, group);
+    const oldPaths = [...deleted.keys()].sort();
+    if (oldPaths.length > 0) {
+      const comments = commentsOf(contents(base, oldPaths));
+      for (const path of oldPaths) {
+        for (const number of [...(deleted.get(path) ?? [])].sort((a, b) => a - b)) {
+          const comment = comments.get(path)?.get(number);
+          if (comment !== undefined) {
+            deletedComments.push({ comment: comment.trim(), cited: citations(comment, keys) });
+          }
+        }
+      }
+    }
     const paths = [...added.keys()].sort();
     if (paths.length === 0) continue;
     const comments = commentsOf(contents(head, paths));
@@ -316,9 +351,44 @@ function main(argv: string[]): number {
         if (comment === undefined) continue;
         commented += 1;
         const cited = citations(comment, keys);
-        if (cited.length > 0) findings.push({ path, number, cited, comment: comment.trim() });
+        if (cited.length > 0) candidates.push({ path, number, cited, comment: comment.trim() });
       }
     }
+  }
+  // A deleted comment line that an added one holds word for word was moved: each such pair cancels
+  // first. The citations of the deleted lines left over then cancel added citations one for one.
+  const unmatched = new Map<string, number>();
+  for (const { comment, cited } of deletedComments) {
+    if (cited.length > 0) unmatched.set(comment, (unmatched.get(comment) ?? 0) + 1);
+  }
+  const rest: Citing[] = [];
+  let carried = 0;
+  for (const candidate of candidates) {
+    const left = unmatched.get(candidate.comment) ?? 0;
+    if (left > 0) {
+      unmatched.set(candidate.comment, left - 1);
+      carried += 1;
+    } else {
+      rest.push(candidate);
+    }
+  }
+  const held = new Map<string, number>();
+  for (const { comment, cited } of deletedComments) {
+    const left = unmatched.get(comment) ?? 0;
+    if (left === 0) continue;
+    unmatched.set(comment, left - 1);
+    for (const citation of cited) held.set(citation, (held.get(citation) ?? 0) + 1);
+  }
+  const findings: Citing[] = [];
+  for (const candidate of rest) {
+    const added = candidate.cited.filter((citation) => {
+      const left = held.get(citation) ?? 0;
+      if (left === 0) return true;
+      held.set(citation, left - 1);
+      return false;
+    });
+    if (added.length > 0) findings.push({ ...candidate, cited: added });
+    else carried += 1;
   }
   for (const [index, { path, number, cited, comment }] of findings.entries()) {
     console.log(`${path}:${number}: cites ${cited.join(", ")}: ${comment}`);
@@ -336,7 +406,8 @@ function main(argv: string[]): number {
   }
   console.log(
     `check-comment-citations: ${findings.length} of ${commented} added comment lines cite a Dispatch issue ` +
-      `or a pull request (${read} added lines read, ${base}..${head})`
+      `or a pull request the change adds; ${carried} carry only citations that deleted comment lines held ` +
+      `(${read} added lines read, ${base}..${head})`
   );
   return findings.length > 0 ? 1 : 0;
 }

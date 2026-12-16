@@ -111,7 +111,10 @@ go_test(
         "LEGION_TEST_STANDIN_LEGION": "$(rlocationpath //packages/daemon/cmd/legion:legion_test_nocurl)",
         "LEGION_TEST_STANDIN_OMP": "$(rlocationpath :omp_standin)",
     },  # keep
-    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
+    env_inherit = [
+        "LEGION_E2E_PG_DSN",
+        "LEGION_TEST_OMP",
+    ],  # keep
     tags = ["x86_64"],  # keep
     deps = [
         "//packages/daemon/internal/api",

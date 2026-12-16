@@ -338,6 +338,83 @@ test(
   TIMEOUT
 );
 
+// The base of the two cases below: Lock and Unlock in one file, each comment citing an issue.
+function lockFixture(name: string) {
+  const root = fixture(name);
+  write(root, "extra.go", [
+    "package base",
+    "",
+    "// Lock waits for the writer, as WIDGET-30 asked.",
+    "func Lock() {}",
+    "",
+    "// Unlock is the writer's other half (WIDGET-31).",
+    "func Unlock() {}",
+  ]);
+  commitAll(root);
+  return root;
+}
+
+test(
+  "a citing comment the change moves, or rewrites keeping its citation, adds no citation",
+  () => {
+    const root = lockFixture("moved-citation");
+    // Lock moves word for word to a new file, so git shows its lines added there and deleted
+    // here, not a rename; Unlock's comment is rewritten and keeps its citation.
+    write(root, "extra.go", [
+      "package base",
+      "",
+      "// Unlock releases what Lock took (WIDGET-31).",
+      "func Unlock() {}",
+    ]);
+    write(root, "lock.go", [
+      "package base",
+      "",
+      "// Lock waits for the writer, as WIDGET-30 asked.",
+      "func Lock() {}",
+    ]);
+    commitAll(root);
+    const { status, output } = check(root);
+    expect(output).toContain("check-comment-citations: 0 of 2 ");
+    expect(output).toContain("; 2 carry only citations that deleted comment lines held");
+    expect(status).toBe(0);
+  },
+  TIMEOUT
+);
+
+test(
+  "beside a moved citing comment, a new citation and a moved one written twice each fail once",
+  () => {
+    const root = lockFixture("moved-citation-and-new");
+    write(root, "extra.go", [
+      "package base",
+      "",
+      "// Unlock releases what Lock took (WIDGET-31).",
+      "func Unlock() {}",
+    ]);
+    write(root, "lock.go", [
+      "package base",
+      "",
+      "// Lock waits for the writer, as WIDGET-30 asked.",
+      "func Lock() {}",
+      "",
+      "// TryLock is Lock's other form, as WIDGET-30 asked.",
+      "func TryLock() {}",
+      "",
+      "// Wait is new, for WIDGET-32.",
+      "func Wait() {}",
+    ]);
+    commitAll(root);
+    const { status, output, rows } = check(root);
+    expect(status).toBe(1);
+    expect(rows.filter((row) => row.startsWith("lock.go:6: cites WIDGET-30:"))).toHaveLength(1);
+    expect(rows.filter((row) => row.startsWith("lock.go:9: cites WIDGET-32:"))).toHaveLength(1);
+    expect(rows.filter((row) => row.startsWith("lock.go:3:"))).toHaveLength(0);
+    expect(rows.filter((row) => row.startsWith("extra.go:3:"))).toHaveLength(0);
+    expect(output).toContain("check-comment-citations: 2 of 4 ");
+  },
+  TIMEOUT
+);
+
 test(
   "a change with no file of a class the check reads cannot be judged",
   () => {

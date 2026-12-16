@@ -264,27 +264,62 @@ func TestAnUnpromptedTurnsReportIsJudgedAndAnswersWhetherItFailedTheClaim(t *tes
 // A report of a turn that ran no prompt of the daemon's can carry the class pi-legion gave the
 // refusal with Oh My Pi's own classifier: `code: "cyber_policy"`, OpenAI's refusal of the
 // session's content. It fails nothing, whatever the status says — here none, a gateway's 503, and
-// a 400, which without the class fails the claim — and the answer's `failed` says so: the plugin
-// has moved the session to the next model of its chain. The turn counts in the claim's run of
-// provider-error turns. A daemon before this one failed the claim under cause cyber_policy here.
+// a 400, which without the class fails the claim — and the answer's `failed` says so: the refusal
+// ends only the turn that got it. The turn counts in the claim's run of provider-error turns, the
+// claim keeps its session and its launch generation, and the task queued while that turn ran goes
+// to the same session at the turn's end. A daemon before this one failed the claim under cause
+// cyber_policy here.
 func TestAnUnpromptedTurnsCyberPolicyCodeFailsNothingWhateverItsStatus(t *testing.T) {
 	for _, status := range []int{0, http.StatusBadRequest, http.StatusServiceUnavailable} {
 		t.Run(fmt.Sprintf("HTTP %d", status), func(t *testing.T) {
 			h := newHarness(t)
 			token, boot := h.launch("LEGION-208", claim.RoleArchitect)
 			registered := h.registered(boot, "ses_architect")
+			conn := connected(h, token)
+			if recorder := h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
+				ClaimToken: token, SessionID: "ses_architect", Secret: registered.Secret, Generation: registered.Generation,
+			}, nil); recorder.Code != http.StatusNoContent {
+				t.Fatalf("ready = %d %q, want 204", recorder.Code, recorder.Body)
+			}
+			settled(h, token)
+			before := h.stored(token)
+			sent := len(conn.Prompts())
+			m, _ := h.supervisor.Machine(token)
+			// The plugin's own turn starts (a phase reminder), and a task is queued while it runs.
+			if err := m.Handle(h.ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
+				t.Fatalf("start the plugin's turn: %v", err)
+			}
+			if err := m.Handle(h.ctx, supervise.RequestDeliver{Claim: token, Task: "Continue the plan.", ID: "outbox:7", Generation: 1}); err != nil {
+				t.Fatalf("queue the task: %v", err)
+			}
 
 			recorder, answer := h.turnOutcome(claim.TurnOutcomeRequest{
 				ClaimToken: token, SessionID: "ses_architect", Secret: registered.Secret,
-				Generation: 1, Sequence: 1, Outcome: claim.TurnRefused, Message: "cyber_policy: synthetic refusal text",
+				Generation: before.Generation, Sequence: 1, Outcome: claim.TurnRefused, Message: "cyber_policy: synthetic refusal text",
 				HTTPStatus: status, Unprompted: true, Code: claim.TurnCodeCyberPolicy,
 			})
+			// The queued task waits for the refused turn's end: nothing is sent while that turn runs.
+			settled(h, token)
+			if waiting := conn.Prompts()[sent:]; len(waiting) != 0 {
+				t.Fatalf("the connection was sent %#v while the refused turn ran, want nothing before its end", waiting)
+			}
+			if err := m.Handle(h.ctx, supervise.StreamTurnEnd{Claim: token}); err != nil {
+				t.Fatalf("end the plugin's turn: %v", err)
+			}
+			settled(h, token)
 
 			if recorder.Code != http.StatusOK || answer != (claim.TurnOutcomeResponse{RefusedRun: 1}) {
 				t.Fatalf("the report = %d %+v, want 200 with a run of 1 and no failure", recorder.Code, answer)
 			}
-			if stored := h.stored(token); stored.State == supervise.StateFailed || stored.FailureCause != "" || stored.ProviderErrorRun != 1 {
+			stored := h.stored(token)
+			if stored.State == supervise.StateFailed || stored.FailureCause != "" || stored.ProviderErrorRun != 1 {
 				t.Fatalf("the claim is %s (%q) with a run of %d provider errors, want it live with 1", stored.State, stored.FailureCause, stored.ProviderErrorRun)
+			}
+			if stored.Session != before.Session || stored.Generation != before.Generation {
+				t.Fatalf("the claim is in session %q at generation %d, want session %q at generation %d", stored.Session, stored.Generation, before.Session, before.Generation)
+			}
+			if prompts := conn.Prompts()[sent:]; len(prompts) != 1 || prompts[0].DeliveryID != "outbox:7" {
+				t.Fatalf("the turn's end sent %#v, want the one task queued while the turn ran", prompts)
 			}
 		})
 	}
