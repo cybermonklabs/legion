@@ -178,10 +178,6 @@ var (
 	// UnsubscribeOfAnotherSession is the unsubscription of a session other than the one the
 	// request acts as, from a credential that does not hold the person scope.
 	UnsubscribeOfAnotherSession = Condition{"unsubscription of another session without the person scope"}
-	// CheckStatesUnpublished is a test handoff whose issue still owes, past the handoff's wait, a
-	// check state its results changed. This build's test handoff waits for nothing, so it never
-	// meets it; POST /api/v2/issues/{key}/handoffs keeps it declared for the release that waits.
-	CheckStatesUnpublished = Condition{"check states unpublished"}
 )
 
 // The conditions of a request body's members.

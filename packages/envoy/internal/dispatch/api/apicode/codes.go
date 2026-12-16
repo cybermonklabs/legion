@@ -567,11 +567,11 @@ var (
 	AsOfNotServed = both(contracts.DispatchAsOfNotServed, http.StatusBadRequest)
 	// CheckStatesUnsettled is a test handoff whose issue still owes, past the handoff's wait, a
 	// check state its results changed: nothing is recorded. This build never answers it: its test
-	// handoff waits for nothing (recordHandoff), as legion-envoy-v37.0.0's does, and the code stays
-	// declared for the release that waits again. The keyed layer stores it under the request's
-	// Idempotency-Key on every route, as it stores the other 5xx only of a run that keeps its
-	// failure (storedAnswer), so a repeat under that key is answered it again and never writes the
-	// handoff after a later settle.
+	// handoff waits for nothing (recordHandoff), as legion-envoy-v37.0.0's does, so no route of it
+	// declares the refusal, and the code stays defined for the release that waits again. The keyed
+	// layer stores it under the request's Idempotency-Key on every route, as it stores the other 5xx
+	// only of a run that keeps its failure (storedAnswer), so a repeat under that key is answered it
+	// again and never writes the handoff after a later settle.
 	CheckStatesUnsettled = both(contracts.CheckStatesUnsettled, http.StatusServiceUnavailable)
 	// The refusals of a write of a step record (steps.go), which the Legion daemon reads to end a
 	// row on.
