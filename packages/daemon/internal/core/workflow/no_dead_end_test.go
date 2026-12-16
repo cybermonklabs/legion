@@ -322,6 +322,8 @@ func noDeadEndSequences() []sequence {
 				s.Rows = []Row{cRow(unattestedFail, 200)}
 				s.MovedAt = 200
 				s.Tasks[2].State = TaskDone
+				s.OpenDefects = []Defect{{Task: "c", Place: 1,
+					Why: "step 1 (tester) of task c of LEG-7 failed: tests fail. The step attests no task, so no return takes its work back."}}
 				s.LastEffect = 3
 			}), []Effect{
 				{ID: 1, Kind: EffectRecordDefect, Defect: Defect{Task: "c", Place: 1,
@@ -340,6 +342,8 @@ func noDeadEndSequences() []sequence {
 				s.MovedAt = 200
 				s.Evidence = []Attestation{evidenceOfC("a", "a1", VerdictFail), evidenceOfC("b", "b1", VerdictPass)}
 				s.Tasks[2].State, s.Tasks[2].PassedHead, s.Tasks[2].JoinedHead, s.Tasks[2].JoinedInputs = TaskPassed, "c1", "c1", bothInputs
+				s.OpenDefects = []Defect{{Task: "c", Place: 1,
+					Why: "step 1 (tester) of task c of LEG-7 failed a: tests fail. Each of them is done and merged on its own, so no return takes its work back."}}
 				s.LastEffect = 4
 			}), []Effect{
 				{ID: 1, Kind: EffectRecordDefect, Defect: Defect{Task: "c", Place: 1,

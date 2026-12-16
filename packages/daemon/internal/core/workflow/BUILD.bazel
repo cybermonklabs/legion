@@ -36,6 +36,7 @@ go_test(
         "busy_entry_told_record_test.go",
         "busy_reentry_hold_test.go",
         "failed_fix_test.go",
+        "head_failed_repeat_test.go",
         "head_failed_test.go",
         "late_review_other_task_test.go",
         "no_dead_end_test.go",

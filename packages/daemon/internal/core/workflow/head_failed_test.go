@@ -70,6 +70,14 @@ func hfImplementing(place int64) State {
 		Runs: runs}
 }
 
+// withOpenRun is s with task a's run of role at place, entry 1, open in OpenRuns (the generation
+// 3 run a start opened).
+func withOpenRun(s State, place int64, role, claim string) State {
+	return with(s, func(s *State) {
+		s.OpenRuns = []OpenRun{{Generation: 3, Task: "a", Place: place, Role: role, Claim: claim, Entry: 1}}
+	})
+}
+
 func failedAt(task, head, kind string) Event {
 	return NewHeadFailed(200, HeadFailed{Task: task, Head: head, Kind: kind})
 }
@@ -103,7 +111,7 @@ func TestAFailedHeadLeavesNoTaskUnableToMove(t *testing.T) {
 				{ID: 2, Kind: EffectMoot, Moot: core.Moot{Kind: ObligationStep, Subject: hfMoot, Episode: 1, By: core.EntrySuperseded}},
 				{ID: 3, Kind: EffectRecordDefect, Defect: defect},
 				{ID: 4, Kind: EffectCancelTask, Defect: defect},
-				{ID: 5, Kind: EffectEndStep, Step: StepRecord{Task: "f", Place: 1, Role: Tester, Claim: cTester, Entry: 1, Result: ResultFailed}},
+				{ID: 5, Kind: EffectEndStep, Step: StepRecord{Task: "f", Place: 1, Role: Tester, Claim: cTester, Entry: 1, Result: ResultFailed, Generation: 3}},
 			}
 			if !reflect.DeepEqual(effects, want) {
 				t.Fatalf("effects = %+v\nwant %+v", effects, want)
@@ -138,7 +146,7 @@ func TestAFailedHeadLeavesNoTaskUnableToMove(t *testing.T) {
 				t.Fatalf("f = %+v: want it passed at 1 with no wait and its join cleared", f)
 			}
 			last := effects[len(effects)-1]
-			if last.Kind != EffectEndStep || last.Step != (StepRecord{Task: "f", Place: 1, Role: Tester, Claim: cTester, Entry: 1, Result: ResultFailed}) {
+			if last.Kind != EffectEndStep || last.Step != (StepRecord{Task: "f", Place: 1, Role: Tester, Claim: cTester, Entry: 1, Result: ResultFailed, Generation: 3}) {
 				t.Fatalf("last effect = %+v: want f's tester run of entry 1 ended failed, returning nowhere", last)
 			}
 			if !reflect.DeepEqual(next.Tasks[2], start.Tasks[2]) {
@@ -148,7 +156,7 @@ func TestAFailedHeadLeavesNoTaskUnableToMove(t *testing.T) {
 	}
 	t.Run("a task that implements returns to its first implementation step, counted", func(t *testing.T) {
 		t.Parallel()
-		next, effects := Step(hfImplementing(2), failedAt("a", "a1", HeadFailedCI))
+		next, effects := Step(withOpenRun(hfImplementing(2), 2, Tester, cTester), failedAt("a", "a1", HeadFailedCI))
 		a := next.Tasks[0]
 		if a.At != 1 || a.State != TaskRunning || a.Rounds != 1 || a.Pass != 1 || a.PassedHead != "" || a.Wait != "" {
 			t.Fatalf("a = %+v: want it running at 1, Rounds 1, Pass 1, its passed head cleared", a)
@@ -160,13 +168,13 @@ func TestAFailedHeadLeavesNoTaskUnableToMove(t *testing.T) {
 		if o := effects[0].Owe; o.Task != "a" || o.Place != 1 || o.Entry != 2 || !o.MovedBack || o.Reason != "a CI check failed at head a1 of task a of LEG-7" {
 			t.Fatalf("owe = %+v: want a's implementer owed at 1, entry 2, moved back, with the CI words", o)
 		}
-		if s := effects[2].Step; s != (StepRecord{Task: "a", Place: 2, Role: Tester, Claim: cTester, Entry: 1, Result: ResultFailed, ReturnedTo: 1}) {
+		if s := effects[2].Step; s != (StepRecord{Task: "a", Place: 2, Role: Tester, Claim: cTester, Entry: 1, Result: ResultFailed, ReturnedTo: 1, Generation: 3}) {
 			t.Fatalf("end_step = %+v: want a's tester run ended failed, returning to 1", s)
 		}
 	})
 	t.Run("a task at its only implementation step ends the run it had and owes a new entry", func(t *testing.T) {
 		t.Parallel()
-		next, effects := Step(hfImplementing(1), failedAt("a", "a1", HeadFailedCI))
+		next, effects := Step(withOpenRun(hfImplementing(1), 1, Implementer, cImplementer), failedAt("a", "a1", HeadFailedCI))
 		if a := next.Tasks[0]; a.At != 1 || a.Rounds != 1 || a.Pass != 1 {
 			t.Fatalf("a = %+v: want it at 1 again, Rounds 1, Pass 1", a)
 		}
@@ -175,7 +183,7 @@ func TestAFailedHeadLeavesNoTaskUnableToMove(t *testing.T) {
 			t.Fatalf("owed = %+v: want the implementer owed entry 2 at 1", owed)
 		}
 		ended := effectsOf(effects, EffectEndStep)
-		want := StepRecord{Task: "a", Place: 1, Role: Implementer, Claim: cImplementer, Entry: 1, Result: ResultFailed, ReturnedTo: 1}
+		want := StepRecord{Task: "a", Place: 1, Role: Implementer, Claim: cImplementer, Entry: 1, Result: ResultFailed, ReturnedTo: 1, Generation: 3}
 		if len(ended) != 1 || ended[0].Step != want {
 			t.Fatalf("end_step = %+v: want the run of entry 1 ended, %+v", ended, want)
 		}

@@ -339,7 +339,7 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason string, round bool, ended Notice, worked StepRecord) {
 	if why, ok := defectOf(st.s, st.s.Tasks[ti], returnTo); ok {
 		t := st.s.Tasks[ti]
-		st.emit(Effect{Kind: EffectRecordDefect, Defect: Defect{Task: t.ID, Place: t.At, Why: why}})
+		st.recordDefect(Defect{Task: t.ID, Place: t.At, Why: why})
 		worked.Result = ResultFailed
 		st.moveOn(ti, carried, ended, worked)
 		return
@@ -395,6 +395,17 @@ func returnPlace(t Task, returnTo int64) (int64, bool) {
 func failedFix(t Task) bool {
 	step, _ := stepAt(t, t.At)
 	return step.Implements
+}
+
+// recordDefect records d once (LEGION, 22:33Z): while a defect of the same Task, Place and Why waits
+// for its next change to start (OpenDefects), a failure that would record it again records nothing
+// new; otherwise record_defect names d, and d joins OpenDefects.
+func (st *stepping) recordDefect(d Defect) {
+	if slices.Contains(st.s.OpenDefects, d) {
+		return
+	}
+	st.emit(Effect{Kind: EffectRecordDefect, Defect: d})
+	st.s.OpenDefects = append(slices.Clone(st.s.OpenDefects), d)
 }
 
 // defectOf is the defect a failure of t's step at its place records where no return can take its

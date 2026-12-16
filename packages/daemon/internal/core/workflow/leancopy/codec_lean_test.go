@@ -88,7 +88,8 @@ func (g *codecGen) state() workflow.State {
 		Entries: codecList(g, func(g *codecGen) workflow.RoleEntry {
 			return workflow.RoleEntry{Role: g.text(), Entry: g.num()}
 		}), AgentWaiters: codecList(g, (*codecGen).agentWaiter), RunningAgentsKnown: g.flag(),
-		RunningAgents: codecList(g, (*codecGen).agentOccupant)}
+		RunningAgents: codecList(g, (*codecGen).agentOccupant), RerunFreshAfter: g.num(),
+		OpenDefects: codecList(g, (*codecGen).defect)}
 }
 
 func (g *codecGen) mergerReceipt() workflow.MergerReceipt {
@@ -145,7 +146,7 @@ func (g *codecGen) stuckTold() workflow.StuckTold {
 
 func (g *codecGen) childrenWait() workflow.ChildrenWait {
 	return workflow.ChildrenWait{Owner: g.text(), Start: workflow.Phase(g.text()), Reason: g.text(),
-		Since: core.Time(g.num()), Children: codecList(g, (*codecGen).text)}
+		Since: core.Time(g.num()), Children: codecList(g, (*codecGen).text), Fresh: g.flag()}
 }
 
 func (g *codecGen) openChild() workflow.OpenChild {
@@ -164,7 +165,8 @@ func (g *codecGen) task() workflow.Task {
 		PassedHead: g.text(), JoinedHead: g.text(), JoinedInputs: codecList(g, (*codecGen).input),
 		JoinAttempt: g.num(), Wait: g.text(), JoinBlocked: g.flag(), PullState: g.text(), PullHead: g.text(),
 		PullMergeForward: g.mergeForward(), Rounds: g.num(), ConflictRounds: g.num(), CapTold: g.num(),
-		AgentHeldByChildren: g.flag()}
+		AgentHeldByChildren: g.flag(), Reruns: g.num(), LastReturn: workflow.HeadReturn{Head: g.text(),
+			Failing: codecList(g, (*codecGen).text)}}
 }
 
 func (g *codecGen) input() workflow.Input {
@@ -222,7 +224,8 @@ func (g *codecGen) event() workflow.Event {
 	return workflow.Event{Kind: workflow.EventKind(g.text()), At: core.Time(g.num()), Report: g.report(),
 		Effect: core.EffectID(g.num()), Point: g.workPoint(), PullRequest: g.pullRequestEvent(),
 		AgentGeneration: g.num(), AgentWithdrawal: core.Withdrawal(g.text()),
-		HeadFailed: workflow.HeadFailed{Task: g.text(), Head: g.text(), Kind: g.text()}}
+		HeadFailed: workflow.HeadFailed{Task: g.text(), Head: g.text(), Kind: g.text(),
+			Failing: codecList(g, (*codecGen).text), Cancelled: codecList(g, (*codecGen).text)}}
 }
 
 func (g *codecGen) workPoint() workflow.WorkPoint {
@@ -297,7 +300,7 @@ func (g *codecGen) defect() workflow.Defect {
 func (g *codecGen) owe() workflow.Owe {
 	return workflow.Owe{Claim: g.text(), Role: g.text(), Task: g.text(), Place: g.num(),
 		Phase: workflow.Phase(g.text()), Entry: g.num(), MovedBack: g.flag(), Report: g.handoff(),
-		Reason: g.text(), Failed: g.failedInput(), Resent: g.flag(), FromAgentWait: g.flag()}
+		Reason: g.text(), Failed: g.failedInput(), Resent: g.flag(), FromAgentWait: g.flag(), Fresh: g.flag()}
 }
 
 func (g *codecGen) failedInput() workflow.FailedInput {

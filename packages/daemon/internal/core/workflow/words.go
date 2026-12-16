@@ -149,17 +149,39 @@ func doneInputsDefectWords(issue, task string, place int64, role, summary string
 		place, role, task, issue, strings.Join(failed, ", "), summary)
 }
 
-// headFailedWords is why a head_failed of kind at head moves the work of task back (headFailed),
-// which each returned start carries as its reason.
-func headFailedWords(issue, task, head, kind string) string {
-	if kind == HeadFailedMerge {
-		return fmt.Sprintf("the merge of task %s of %s failed at head %s", task, issue, head)
+// headFailedChecksWords names the failing and cancelled checks of a head_failed, each list only
+// where it holds a check.
+func headFailedChecksWords(failing, cancelled []string) string {
+	var words string
+	if len(failing) > 0 {
+		words += "; failing: " + strings.Join(failing, ", ")
 	}
-	return fmt.Sprintf("a CI check failed at head %s of task %s of %s", head, task, issue)
+	if len(cancelled) > 0 {
+		words += "; cancelled: " + strings.Join(cancelled, ", ")
+	}
+	return words
+}
+
+// headFailedWords is why hf, a head_failed of task, moves its work back (headFailed), naming the
+// failing and cancelled checks (R7a), which the returned start carries as its reason.
+func headFailedWords(issue, task string, hf HeadFailed) string {
+	var words string
+	if hf.Kind == HeadFailedMerge {
+		words = fmt.Sprintf("the merge of task %s of %s failed at head %s", task, issue, hf.Head)
+	} else {
+		words = fmt.Sprintf("a CI check failed at head %s of task %s of %s", hf.Head, task, issue)
+	}
+	return words + headFailedChecksWords(hf.Failing, hf.Cancelled)
 }
 
 // headFailedDefectWords is the defect a head_failed records where every task the failed task reads
 // is on main (headFailed), which its cancel carries as the reason too.
-func headFailedDefectWords(issue, task, head, kind string) string {
-	return headFailedWords(issue, task, head, kind) + ", and the work of each task it reads is on main, so no return takes it back."
+func headFailedDefectWords(issue, task string, hf HeadFailed) string {
+	return headFailedWords(issue, task, hf) + ", and the work of each task it reads is on main, so no return takes it back."
+}
+
+// headFailedMoreWords is what the worker of a fix already under way is told where a later
+// settlement of the same head of task names checks that newly fail (repeatHeadFailed).
+func headFailedMoreWords(issue, task, head string, newly []string) string {
+	return fmt.Sprintf("more checks fail at head %s of task %s of %s: %s", head, task, issue, strings.Join(newly, ", "))
 }
