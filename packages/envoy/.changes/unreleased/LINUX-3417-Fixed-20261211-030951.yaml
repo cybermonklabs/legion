@@ -10,6 +10,10 @@ body: |-
   paragraph to a place outside every list, still rewrites the blocks it passes over, as before:
   text typed into it at the same time stays in the element it was typed in, which then holds the
   sibling's text.
+  Two results are worse than before while a page of the previous release is still open, until it
+  reloads: text that page types into the list item being moved is lost, where before it stayed in
+  the sibling, and its delete of the item being moved is undone and the move goes through, where
+  before the server refused the move with 409 EDIT_LOST_TO_CONCURRENT_CHANGE.
 time: 2026-12-11T03:09:51Z
 custom:
     Issue: LINUX-3417
