@@ -1183,6 +1183,11 @@ func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, 
 	if err := ctx.Err(); err != nil {
 		return zero, err
 	}
+	// Mutant closed-at-loss: a loss whose connection reads closed answers nats.go's close error,
+	// as a wrapper that answers nats.ErrConnectionClosed on a running client does.
+	if watch.conn != nil && watch.conn.IsClosed() {
+		return zero, nats.ErrConnectionClosed
+	}
 	return zero, jetStreamCallLost(client, nil)
 }
 
