@@ -104,6 +104,16 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
+# The Claude Code and Codex pins, which the tool repositories of MODULE.bazel read: the merge bot's
+# repository-input carrier (//bazel:repository_inputs) names them.
+exports_files(
+    [
+        ".claude-code-pin",
+        ".codex-pin",
+    ],
+    visibility = ["//bazel:__pkg__"],
+)
+
 # The workspace and module files a host go reads: a Bun or shell test that runs `go build` or
 # `go run` itself holds them beside the go_srcs of what it builds (bazel/go/srcs.bzl).
 filegroup(
@@ -445,6 +455,7 @@ exports_files(
     ],
     visibility = [
         "//.github/scripts:__pkg__",
+        "//bazel:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/envoy:__pkg__",
         "//packages/pi-envoy:__pkg__",
