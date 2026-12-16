@@ -41,3 +41,29 @@ func TestRoleInitReadsTheDaemonsStopOfItsOwnGeneration(t *testing.T) {
 		t.Fatal("stoppedByDaemon with its own generation's mark = false, want true")
 	}
 }
+
+// role-init removes the session's clean copies when its role ends: after an exit of the shim's
+// own, with no stop, and after the daemon's stop, which marks the generation, but not after the
+// container's stop, which leaves no mark, since the pod and its issue volume go with it and a kept
+// volume keeps the copies for the next pod's launch.
+func TestRoleInitRemovesCopiesAfterItsOwnEndAndTheDaemonsStopNotTheContainers(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	cfg := RoleInitConfig{RoleCover: RoleCover{FixedRoot: root}, Generation: 3}
+	if !removesCopiesAtEnd(cfg, false) {
+		t.Fatal("role-init keeps the copies after its shim's own exit, want them removed")
+	}
+	if removesCopiesAtEnd(cfg, true) {
+		t.Fatal("role-init removes the copies after the container's stop, want them kept with the volume")
+	}
+	own := filepath.Join(root, RolePrivateDir, shimwire.GenerationDir(3))
+	if err := os.MkdirAll(own, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(own, DaemonStopMark), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !removesCopiesAtEnd(cfg, true) {
+		t.Fatal("role-init keeps the copies after the daemon's stop, want them removed")
+	}
+}

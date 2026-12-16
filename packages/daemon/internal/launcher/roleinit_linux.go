@@ -842,10 +842,18 @@ func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signa
 	// and the wait ends the moment the role has no process left. Nothing of the role outlives its
 	// report.
 	endRoleProcesses(cfg, stopArrived)
-	if !stopArrived || stoppedByDaemon(cfg) {
+	if removesCopiesAtEnd(cfg, stopArrived) {
 		removeSessionCopies(cfg)
 	}
 	return nil
+}
+
+// removesCopiesAtEnd is whether role-init removes the session's clean copies once its role has
+// ended: after an exit of the shim's own, with no stop arrived, and after the daemon's stop
+// (stoppedByDaemon), and not after the container's stop, after which the pod and its issue volume
+// go, and a kept volume keeps the copies for the session's launch in the next pod.
+func removesCopiesAtEnd(cfg RoleInitConfig, stopArrived bool) bool {
+	return !stopArrived || stoppedByDaemon(cfg)
 }
 
 // stoppedByDaemon is whether the stop that reached this generation is the daemon's, which the
