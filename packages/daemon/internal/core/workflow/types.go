@@ -280,8 +280,7 @@ const (
 	// no other pass of a settle.
 	EventSettleStart EventKind = "settle_start"
 
-	EventAgentAvailable      EventKind = "agent_available"
-	EventAgentWaitsWithdrawn EventKind = "agent_waits_withdrawn"
+	EventAgentAvailable EventKind = "agent_available"
 	// EventAwaitAgent hands the core a start the engine's start found its step's agent busy for, so
 	// the core holds the one wait for that agent: the engine writes no wait of its own.
 	EventAwaitAgent EventKind = "await_agent"
@@ -297,7 +296,6 @@ type Event struct {
 	PullRequest PullRequestEvent
 
 	AgentGeneration int64
-	AgentWithdrawal core.Withdrawal
 	AgentStart      Owe
 
 	Starting StartPlace
@@ -388,11 +386,6 @@ func NewSettleStart(at core.Time, task string, place int64) Event {
 // NewAgentAvailable reconciles waiting starts after the record writes a run end or a task change.
 func NewAgentAvailable(at core.Time, generation int64) Event {
 	return Event{Kind: EventAgentAvailable, At: at, AgentGeneration: generation}
-}
-
-// NewAgentWaitsWithdrawn withdraws a generation's waits when its lifecycle ends.
-func NewAgentWaitsWithdrawn(at core.Time, generation int64, by core.Withdrawal) Event {
-	return Event{Kind: EventAgentWaitsWithdrawn, At: at, AgentGeneration: generation, AgentWithdrawal: by}
 }
 
 // NewAwaitAgent hands the core start, the start of a step the engine's start found its agent busy

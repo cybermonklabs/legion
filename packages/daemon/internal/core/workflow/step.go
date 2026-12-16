@@ -22,8 +22,6 @@ func Step(s State, e Event) (State, []Effect) {
 		return pullRequestEvent(s, e.At, e.PullRequest)
 	case EventAgentAvailable:
 		return agentAvailable(s, e.At, e.AgentGeneration, nil)
-	case EventAgentWaitsWithdrawn:
-		return agentWaitsWithdrawn(s, e.At, e.AgentGeneration, e.AgentWithdrawal)
 	case EventAwaitAgent:
 		return awaitAgent(s, e.At, e.AgentStart)
 	case EventSettle:

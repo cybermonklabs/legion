@@ -1175,14 +1175,10 @@ func sequences() []sequence {
 			}), resumedReviewerEffects()}},
 		},
 		{
-			name:    "a project pause withdraws the retained start of an agent wait without starting it",
-			control: "a project pause leaves the waiting start open",
+			name:    "a lifecycle word is no event of the core: agent_waits_withdrawn leaves the retained start to agent_available",
+			control: "the core still moots a held start on a lifecycle word that no production fact raises (INFRA-3570 D4)",
 			start:   freedReviewer(),
-			steps: []step{{NewAgentWaitsWithdrawn(500, 3, core.ProjectPause), with(freedReviewer(), func(s *State) {
-				s.AgentWaiters = nil
-				s.LastEffect = 5
-			}), []Effect{{ID: 5, Kind: EffectMoot, Moot: core.Moot{Kind: "start",
-				Subject: "LEG-7/a/4/reviewer/agent-wait", Episode: 1, By: core.ProjectPause}}}}},
+			steps:   []step{{Event{Kind: "agent_waits_withdrawn", At: 500, AgentGeneration: 3}, freedReviewer(), nil}},
 		},
 		{
 			name:    "a wait left by an earlier generation is withdrawn and never started in the new generation",

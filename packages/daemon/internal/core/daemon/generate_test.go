@@ -83,7 +83,8 @@ func genEvents(r, held *rand.Rand, l daemon.Limits, start daemon.Table, n int) [
 	return evs
 }
 
-// genStartBys are the withdrawals the workflow core moots a busy agent's held start by.
+// genStartBys are the withdrawals a held start's obligation is drawn to end by: the four the workflow
+// core moots one by, and backlog and project pause, leaf words the table still takes.
 var genStartBys = []core.Withdrawal{core.EntrySuperseded, core.TaskWithdrawn, core.NoLongerWanted,
 	core.RunEnd, core.Backlog, core.ProjectPause}
 

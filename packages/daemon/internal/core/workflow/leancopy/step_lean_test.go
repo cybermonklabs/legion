@@ -741,8 +741,7 @@ func withRunningAgents(s workflow.State) workflow.State {
 }
 
 // agentEvent draws, after an event, the runner's word on an agent: one a waiter waits for comes free,
-// a waiter's start reaches its work point, or a generation's waits are withdrawn; some at a stale
-// generation or by a withdrawal the core refuses.
+// or a waiter's start reaches its work point; some at a stale generation.
 func (g *stepGen) agentEvent(r *rand.Rand) (workflow.Event, bool) {
 	waiting := len(g.s.AgentWaiters) > 0
 	if waiting && r.IntN(3) == 0 || !waiting && r.IntN(12) != 0 {
@@ -761,12 +760,9 @@ func (g *stepGen) agentEvent(r *rand.Rand) (workflow.Event, bool) {
 			episode++
 		}
 		return workflow.NewWorkPoint(g.at, "start", subject, episode), true
-	case k < 9:
+	default:
 		return workflow.NewAgentAvailable(g.at, generation), true
 	}
-	// EntrySuperseded withdraws no generation's waits (agentWaitsWithdrawn), so the core ignores it.
-	by := []core.Withdrawal{core.RunEnd, core.Backlog, core.ProjectPause, core.EntrySuperseded}[r.IntN(4)]
-	return workflow.NewAgentWaitsWithdrawn(g.at, generation, by), true
 }
 
 func (g *stepGen) pick(words ...string) string { return words[g.r.IntN(len(words))] }
@@ -2173,8 +2169,8 @@ var stepRules = []string{
 	"effect join", "effect await_children", "effect await_agent", "effect take_merge", "effect tell_close_holds",
 	"notice phase-finished", "notice pull-request-missing",
 	"notice review-stuck", "notice retro-held", "notice awaiting-children",
-	"open step", "close delivered", "close advanced", "moot entry_superseded", "moot run_end", "moot backlog",
-	"open start", "close started", "moot project_pause", "agent available of a ready waiter",
+	"open step", "close delivered", "close advanced", "moot entry_superseded", "moot run_end",
+	"open start", "close started", "agent available of a ready waiter",
 	"start work point of a ready waiter", "start work point of a busy waiter", "start owed from its agent wait",
 	"taken, task at planning", "taken, task at implementing", "taken, task at testing", "taken, task at reviewing",
 	"taken, task at step", "taken, task at retro", "taken, task at merging", "taken, task at verifying",
@@ -3220,10 +3216,6 @@ func TestAgentWaitAgreesWithLean(t *testing.T) {
 				Start: workflow.Owe{Task: "b", Place: 1, Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer), Phase: workflow.Reviewing}})
 			s.LastEffect = 11
 		}, workflow.NewAgentAvailable(300, 3), []workflow.EffectKind{workflow.EffectClose, workflow.EffectOweTask, workflow.EffectOpen}, ""},
-		{"run_end", nil, workflow.NewAgentWaitsWithdrawn(300, 3, core.RunEnd), []workflow.EffectKind{workflow.EffectMoot}, core.RunEnd},
-		{"backlog", nil, workflow.NewAgentWaitsWithdrawn(300, 3, core.Backlog), []workflow.EffectKind{workflow.EffectMoot}, core.Backlog},
-		{"pause", nil, workflow.NewAgentWaitsWithdrawn(300, 3, core.ProjectPause), []workflow.EffectKind{workflow.EffectMoot}, core.ProjectPause},
-		{"invalid_withdrawal", nil, workflow.NewAgentWaitsWithdrawn(300, 3, core.EntrySuperseded), nil, ""},
 	}
 	for _, c := range tests {
 		t.Run(c.name, func(t *testing.T) {

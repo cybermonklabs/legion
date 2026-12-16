@@ -194,22 +194,6 @@ func (st *stepping) mootAgentTask(task string, by core.Withdrawal) {
 	}
 }
 
-func agentWaitsWithdrawn(s State, at core.Time, generation int64, by core.Withdrawal) (State, []Effect) {
-	if by != core.RunEnd && by != core.Backlog && by != core.ProjectPause {
-		return s, nil
-	}
-	st := &stepping{s: s, at: at}
-	for i := 0; i < len(st.s.AgentWaiters); {
-		w := st.s.AgentWaiters[i]
-		if w.Episode != 0 && w.Generation == generation {
-			st.mootAgentWait(i, by)
-		} else {
-			i++
-		}
-	}
-	return st.s, st.effects
-}
-
 // agentAvailable checks a fresh record snapshot. At a work point it only attempts the named wait;
 // on a run-end or task-change event it also withdraws obsolete owned waits and checks every waiter.
 // Each pass visits as many waiters as the list held when the pass began, as the copy's agentAvailable

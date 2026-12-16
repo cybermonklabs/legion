@@ -233,8 +233,6 @@
 //   - AgentAvailable (NewAgentAvailable): after a run ends or a task changes, the runner loads the
 //     current issue, running steps and ordered waiters and asks the core to reconcile and hand on
 //     the agents. AgentGeneration is the fact's generation; a stale generation does nothing.
-//   - AgentWaitsWithdrawn (NewAgentWaitsWithdrawn): a lifecycle fact withdraws the retained waits
-//     of AgentGeneration, with AgentWithdrawal RunEnd, Backlog or ProjectPause.
 //   - AwaitAgent (NewAwaitAgent): the engine's start found a step's agent busy, and hands the core
 //     the start it was about to make, AgentStart, an Owe: its Claim, Role, Task, Place and Phase,
 //     MovedBack, the Report it carries, its Reason and the input it is Failed for (its Entry,
@@ -303,7 +301,7 @@
 //     "delivered" (its delivery was applied) or "advanced" (its step's report was taken first); or a
 //     held start's wait ended in "started" when its agent became free and its entry was raised.
 //   - moot: Moot withdraws an obligation with the shared leaf's reason: EntrySuperseded,
-//     TaskWithdrawn, NoLongerWanted, RunEnd, Backlog and ProjectPause.
+//     TaskWithdrawn, NoLongerWanted and RunEnd.
 //   - read_merge_state: Read names the pull request (Repo, Number) whose merge state the runner asks
 //     GitHub for once the step commits (the engine's Config.ReadMergeState): the read a deferred
 //     technical review waits for.
@@ -376,8 +374,9 @@
 // old start; a prior generation moots it by RunEnd. If the tree does not linger, eligible
 // core-owned waiters start in Since/task order. A running step or an earlier eligible legacy or
 // core waiter sharing either the logical agent or claim agent blocks it; a start held by children
-// does not. AgentWaitsWithdrawn moots the named generation's core-owned starts on an actual run
-// end, backlog or project pause. Duplicate events cannot start or withdraw an ended wait again.
+// does not. Duplicate events cannot start or withdraw an ended wait again. No event of the core
+// withdraws waits on a lifecycle word (a run end, a backlog move, a project pause; INFRA-3570 D4):
+// AgentAvailable moots each wait that no longer stands, as above.
 //
 // AwaitAgent at time t takes AgentStart where its Task runs at its Place and the task's step there
 // is its Role and Phase on its Claim (claimOf); otherwise it changes nothing. Where AgentWaiters
