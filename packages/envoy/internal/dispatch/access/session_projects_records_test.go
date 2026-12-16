@@ -11,11 +11,12 @@ import (
 // that session in PRIV (migration 20261216042556), so the session rule answers it to a reader of
 // PRIV that is not open - bob, the restricted member PRIV names - and still not to alice, a full
 // member who does not see PRIV, whose open arm refuses a session with a pair in a project she does
-// not see. Each record is written as SQL, so each trigger is the one under test, whichever build
-// writes the record.
+// not see. A record updated in place to name another session places that one too: a controller
+// replaced, a role moved, a result's session corrected. Each record is written as SQL, so each
+// trigger is the one under test, whichever build writes the record.
 //
-// Control: drop the triggers of migration 20261216042556, and bob is answered none of these
-// sessions.
+// Controls: drop the triggers of migration 20261216042556, and bob is answered none of these
+// sessions; make them fire on insert alone, and bob is answered none of the updated ones.
 func TestEveryProjectRecordThatNamesASessionPlacesIt(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
@@ -29,7 +30,6 @@ func TestEveryProjectRecordThatNamesASessionPlacesIt(t *testing.T) {
 		t.Fatalf("seed PRIV's issue, its document and the fill marker: %v", err)
 	}
 
-	var placed []string
 	for _, record := range []struct {
 		what    string
 		session string
@@ -84,7 +84,6 @@ func TestEveryProjectRecordThatNamesASessionPlacesIt(t *testing.T) {
 		if _, err := database.Pool.Exec(ctx, record.write); err != nil {
 			t.Fatalf("write %s: %v", record.what, err)
 		}
-		placed = append(placed, record.session)
 		for _, reader := range []struct {
 			who   string
 			actor model.Actor
@@ -109,9 +108,62 @@ func TestEveryProjectRecordThatNamesASessionPlacesIt(t *testing.T) {
 		}
 	}
 
-	// The first boot's fill empties session_projects and places the pairs again: from the
-	// records too, so a record stored before the triggers, or a pair a trigger placed before the
-	// fill ran, is placed after it.
+	// updated is each session a record names after the updates below: the sessions those records
+	// name now, which is what a fill reads.
+	updated := []string{"ses_delivery"}
+	for _, change := range []struct {
+		what    string
+		session string
+		update  string
+	}{
+		{"the controller binding replaced in place", "ses_controller_next",
+			`update project_controllers set session = 'ses_controller_next', published_session = 'ses_controller_next' where project_key = 'PRIV'`},
+		{"a role claim moved to another session in place", "ses_role_next",
+			`update issue_role_holders set session = 'ses_role_next' where session = 'ses_role'`},
+		{"an issue's session role moved in place", "ses_role_session_next",
+			`update issue_role_session_holders set session = 'ses_role_session_next' where session = 'ses_role_session'`},
+		{"a check result's session corrected in place", "ses_check_next",
+			`update check_results set session = 'ses_check_next' where session = 'ses_check'`},
+		{"a retraction's session corrected in place", "ses_retractor_next",
+			`update check_result_retractions set session = 'ses_retractor_next' where session = 'ses_retractor'`},
+		{"a spec check's session corrected in place", "ses_spec_check_next",
+			`update spec_check_results set session = 'ses_spec_check_next' where session = 'ses_spec_check'`},
+		{"a writing check's acting session corrected in place", "ses_writing_next",
+			`update writing_check_events set act_session = 'ses_writing_next' where act_session = 'ses_writing'`},
+		{"a delivered pull request's sessions grown in place", "ses_delivery_next",
+			`update delivery_pull_requests set sessions = sessions || 'ses_delivery_next'::text where number = 1`},
+	} {
+		if _, err := database.Pool.Exec(ctx, change.update); err != nil {
+			t.Fatalf("write %s: %v", change.what, err)
+		}
+		updated = append(updated, change.session)
+		for _, reader := range []struct {
+			who   string
+			actor model.Actor
+			sees  bool
+		}{
+			{"bob, a restricted member PRIV names", cookie(bob), true},
+			{"alice, a full member who does not see PRIV", cookie(alice), false},
+		} {
+			viewer, err := Resolve(ctx, database.Pool, reader.actor)
+			if err != nil {
+				t.Fatalf("resolve %s: %v", reader.who, err)
+			}
+			var sees bool
+			if err := database.Pool.QueryRow(ctx,
+				`select `+SessionClause("$1", "$2"), change.session, viewerArg(t, viewer)).Scan(&sees); err != nil {
+				t.Fatalf("read whether %s is answered the session of %s: %v", reader.who, change.what, err)
+			}
+			if sees != reader.sees {
+				t.Errorf("after %s, the session rule answers %s the session %s: %t, want %t",
+					change.what, reader.who, change.session, sees, reader.sees)
+			}
+		}
+	}
+
+	// A deployment whose records were stored before the triggers holds no pair for them; the test
+	// empties session_projects to stand for one, and the first boot's fill places the session each
+	// record names now.
 	if _, err := database.Pool.Exec(ctx, `delete from session_projects; delete from session_projects_filled`); err != nil {
 		t.Fatalf("empty session_projects and its marker: %v", err)
 	}
@@ -120,7 +172,7 @@ func TestEveryProjectRecordThatNamesASessionPlacesIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve bob: %v", err)
 	}
-	for _, session := range placed {
+	for _, session := range updated {
 		var sees bool
 		if err := database.Pool.QueryRow(ctx, `select `+SessionClause("$1", "$2"), session, viewerArg(t, viewer)).Scan(&sees); err != nil {
 			t.Fatalf("read whether bob is answered %s after the fill: %v", session, err)

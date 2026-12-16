@@ -563,11 +563,11 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	database := options.store
 	if database == nil {
 		database = storetest.Open(t)
-		// A booted Dispatch has filled session_projects and written this marker
-		// (access.FillSessionProjects), and this server never boots to do it. Without it, once a
-		// test makes a project private, the session rule passes no session but the viewer's own,
-		// so every session a test's records place would read as hidden. A test of the unfinished
-		// fill deletes the marker itself.
+		// This server stands for one whose boot fill of session_projects has committed and written
+		// this marker (access.FillSessionProjects, which a booted Dispatch runs beside serving), and
+		// it never runs the fill itself. Without the marker, once a test makes a project private,
+		// the session rule passes no session but the viewer's own, so every session a test's records
+		// place would read as hidden. A test of the unfinished fill deletes the marker itself.
 		if _, err := database.Pool.Exec(context.Background(), `insert into session_projects_filled default values`); err != nil {
 			t.Fatalf("mark the session pairs filled: %v", err)
 		}

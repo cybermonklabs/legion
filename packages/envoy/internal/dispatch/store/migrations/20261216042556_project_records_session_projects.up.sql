@@ -15,8 +15,10 @@
 --
 -- Without the pair, a reader of the project that is not an open member - a project-scoped
 -- credential, a restricted member - is told nothing of the session, since the session rule passes
--- a session to such a reader only by its pairs (session_clause_visible, migration
--- 20261121165416). The daemon that publishes a controller binding reads back its own answer with
+-- a session to such a reader by its pairs, and only where it has none by the projects the
+-- listener record lists for it (session_clause_visible, migration 20261121165416), which a
+-- session the listener has not answered for lacks. The daemon that publishes a controller binding
+-- reads back its own answer with
 -- the session blanked. With the pair, that reader is answered the session, and a reader that does
 -- not see the project is still not, once the project is private.
 --
@@ -75,7 +77,7 @@ end;
 $$;
 
 create trigger project_controllers_session_projects
-  after insert or update of session, published_session on project_controllers
+  after insert or update of session, published_session, project_key on project_controllers
   for each row execute function project_controllers_session_projects();
 
 -- A role of an issue claimed for a session: the person-held rows (issue_role_holders) and the
@@ -89,11 +91,11 @@ end;
 $$;
 
 create trigger issue_role_holders_session_projects
-  after insert or update of session on issue_role_holders
+  after insert or update of session, issue_key on issue_role_holders
   for each row execute function issue_role_holders_session_projects();
 
 create trigger issue_role_session_holders_session_projects
-  after insert or update of session on issue_role_session_holders
+  after insert or update of session, issue_key on issue_role_session_holders
   for each row execute function issue_role_holders_session_projects();
 
 -- A check result: the session that ran the check on the issue.
@@ -106,7 +108,7 @@ end;
 $$;
 
 create trigger check_results_session_projects
-  after insert or update of session on check_results
+  after insert or update of session, issue_key on check_results
   for each row execute function check_results_session_projects();
 
 -- A check result's retraction: the session that retracted it, which need not be the one that
@@ -121,7 +123,7 @@ end;
 $$;
 
 create trigger check_result_retractions_session_projects
-  after insert or update of session on check_result_retractions
+  after insert or update of session, result_id on check_result_retractions
   for each row execute function check_result_retractions_session_projects();
 
 -- A spec check result and a writing check event: each names its project itself.
@@ -133,7 +135,7 @@ end;
 $$;
 
 create trigger spec_check_results_session_projects
-  after insert or update of session on spec_check_results
+  after insert or update of session, project_key on spec_check_results
   for each row execute function spec_check_results_session_projects();
 
 create function writing_check_events_session_projects() returns trigger language plpgsql as $$
