@@ -149,12 +149,12 @@ func TestTwoPodsStartedTogetherElectOneActivePod(t *testing.T) {
 // standby takes over: both of T's messages and every message published after the kill reach their
 // sessions within 15 s, each session's in the order they were published and each once, or twice
 // where the successor's relay logged that it sent the message again (requireOnceUnlessResent),
-// and the standby lists the registered sessions throughout. It catches a take-over that leaves the
-// queued message, and any message the server pushed to the killed pod as it died, to the 60 s ack
-// wait, so those come after the newer ones, and late. What waits behind the frame in hand is T's
-// own consumer's: another session's messages do not queue behind it, and the standby's relay
-// restarts that consumer at its ack floor, which is what brings both messages back at once rather
-// than at the consumer's own 60 s ack wait.
+// under its own event id (requireKnown), and the standby lists the registered sessions throughout.
+// It catches a take-over that leaves the queued message, and any message the server pushed to the
+// killed pod as it died, to the 60 s ack wait, so those come after the newer ones, and late. What
+// waits behind the frame in hand is T's own consumer's: another session's messages do not queue
+// behind it, and the standby's relay restarts that consumer at its ack floor, which is what brings
+// both messages back at once rather than at the consumer's own 60 s ack wait.
 //
 // T refuses the killed pod's relay and takes the successor's by which relay sent each frame
 // (refuseRelayOf), not by a switch the row turns once the successor is active: the successor
@@ -180,13 +180,20 @@ const mpSuccessorStall = 8 * time.Second
 // their frames back as its term ends, while frames it sent around the stop still wait for their
 // answers. Every message still reaches its session, in the order it was published, within the
 // take-over bound and the stall: once, or twice where its relay logged the pause or the hand-back
-// that sent it again, under its own event id. It catches a pod that sends a message a third time,
-// a repeat no logged resend explains, and a new term whose relay restarts a session's consumer
+// that sent it again, under its own event id, and every event id a session took is a message's
+// (requireKnown). It catches a pod that sends a message a third time, a second copy to a session
+// whose relay logged no resend, and a copy under an event id no message carried.
+//
+// Its allowance for a second copy is the session's, not the copy's (notOnceUnlessResent): once
+// the session's relay logged a pause or a hand-back, a second copy of any message of that session
+// passes, whatever sent it. So it catches a new term whose relay restarts a session's consumer
 // while the old term's relay of that session is still handing its frames back, whose naks then
-// reach the recreated consumer and deliver the message once more. A relay that pauses on, or
-// hands back, a frame whose answer it already holds unread logs the same lines, so that fault is
-// TestARelayReadsAnAnswerHeldUnreadBeforeItPausesOnTheReceiptWait's and
-// TestARelayReadsAnAnswerHeldUnreadBeforeItHandsItsFramesBack's, not this row's.
+// reach the recreated consumer and deliver a message once more, only when that copy is a third
+// one: the old term's hand-back logs its line for the session it hands back.
+// TestATermThatComesBackRestartsASessionOnlyOnceItsStoppedRunHandedBack catches that fault every
+// time. A relay that pauses on, or hands back, a frame whose answer it already holds unread logs
+// the same lines, so that fault is TestARelayReadsAnAnswerHeldUnreadBeforeItPausesOnTheReceiptWait's
+// and TestARelayReadsAnAnswerHeldUnreadBeforeItHandsItsFramesBack's, not this row's.
 func TestTwoPodsSIGKILLWithTheSuccessorStoppedResendsOnlyUnderTheSameID(t *testing.T) {
 	// Not parallel: every message must reach its session within mpHardBound and the stall.
 	mpSIGKILLHandsOver(t, mpSuccessorStall)
@@ -250,7 +257,10 @@ func mpSIGKILLHandsOver(t *testing.T, stall time.Duration) {
 	serving.requireWithin(t, messages, mpHardBound+stall, killed)
 	serving.requireOrder(t, messages)
 	time.Sleep(time.Second)
+	// A second copy passes where the session's relay logged a resend, whatever sent the copy
+	// (notOnceUnlessResent), and every copy must carry a message's own event id.
 	serving.requireOnceUnlessResent(t, messages, b)
+	serving.requireKnown(t, messages)
 	mpWaitActive(t, b, time.Second)
 	watch.requireServed(t, killed)
 }

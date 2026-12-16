@@ -649,18 +649,16 @@ func (p *mpPod) subscribe(t *testing.T, body string) mpAnswer {
 	return answer
 }
 
-// mpEventMark carries a message's event id in the text of the frame its session receives.
-var mpEventMark = regexp.MustCompile(`mp-event=([A-Za-z0-9_-]+)`)
-
 // mpNATSSession is the stand-in every session of a row receives through: one NATS subscription
 // on notifications.envoy.deliver.* (bus.DeliverSubject), the subject the owning listener relays
 // a session's consumer on. It answers each frame `received` and `done` and records it, under the
-// session, once the reply is sent. A frame held (hold) is never answered and is not recorded:
-// the session never took it. A frame to a failing session (fail), or from the relay a session
-// refuses (refuseRelayOf), is answered `nak` and counted apart: the session never took it either.
-// Every frame it sees, whichever of those it is, is recorded in the row's delivery journal
-// (mpJournal), which a failing row prints. The frames it answered, and the checks a row reads
-// them through, are mpFrameLog's (frame_log_test.go), which it embeds.
+// session and the frame's own event id (identify), once the reply is sent. A frame held (hold) is
+// never answered and is not recorded: the session never took it. A frame to a failing session
+// (fail), or from the relay a session refuses (refuseRelayOf), is answered `nak` and counted apart:
+// the session never took it either. A frame whose event id is not its message's is answered
+// nothing and fails the row (identify). Every frame it sees, whichever of those it is, is recorded
+// in the row's delivery journal (mpJournal), which a failing row prints. The frames it answered,
+// and the checks a row reads them through, are mpFrameLog's (frame_log_test.go), which it embeds.
 type mpNATSSession struct {
 	mpFrameLog
 	conn    *natsgo.Conn
@@ -722,17 +720,14 @@ func mpStartNATSSessions(t *testing.T, uri string) *mpNATSSession {
 // receive answers one relayed frame as its session's plugin would.
 func (s *mpNATSSession) receive(msg *natsgo.Msg) {
 	sessionID, ok := strings.CutPrefix(msg.Subject, bus.DeliverSubject(""))
-	var item contracts.Envelope
-	decodeErr := json.Unmarshal(msg.Data, &item)
-	mark := mpEventMark.FindStringSubmatch(item.PayloadSummary)
-	if !ok || msg.Reply == "" || decodeErr != nil || mark == nil {
+	event, refused := s.identify(msg.Data)
+	if !ok || msg.Reply == "" || refused != nil {
 		s.mu.Lock()
-		s.unexpected = append(s.unexpected, msg.Subject+" "+string(msg.Data))
+		s.unexpected = append(s.unexpected, fmt.Sprintf("%s %s (%v)", msg.Subject, msg.Data, refused))
 		s.mu.Unlock()
 		s.journal.receipt(mpReceipt{session: sessionID, at: time.Now(), answer: mpFrameUnexpected})
 		return
 	}
-	event := mark[1]
 	relay := mpRelayOf(msg.Reply, sessionID)
 	s.mu.Lock()
 	first, known := s.firstRelay[sessionID]
@@ -952,14 +947,8 @@ func (s *mpNATSSession) requireAtMostTwice(t *testing.T, m mpMessage, why string
 // repeat is only ever of a message, with its own event id.
 func (s *mpNATSSession) requireKnown(t *testing.T, messages []mpMessage) {
 	t.Helper()
-	known := map[string]bool{}
-	for _, m := range messages {
-		known[m.event] = true
-	}
-	for event := range s.counts() {
-		if !known[event] {
-			t.Fatalf("a session was given event %s, which no message carried", event)
-		}
+	if wrong := s.unknown(messages); len(wrong) > 0 {
+		t.Fatalf("a session was given an event id no message carried: %v", wrong)
 	}
 }
 
