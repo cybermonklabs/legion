@@ -2,8 +2,8 @@ package mergebot_test
 
 import (
 	"context"
+	"fmt"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -11,24 +11,22 @@ import (
 )
 
 type gateCase struct {
-	name                          string
-	published, openPresent, allow bool
-	open                          *bool
+	name                   string
+	published, openPresent bool
+	open                   *bool
 }
 
+// An absent or older daemon's publication, and an unknown verdict, are unreadable gate facts, which
+// hold the head as a closed gate does.
 var gateCases = []struct {
 	gateCase
 	ready bool
 }{
-	{gateCase{"open", true, true, false, new(true)}, true},
-	{gateCase{"closed", true, true, false, new(false)}, false},
-	{gateCase{"unknown", true, true, false, nil}, false},
-	{gateCase{"absent-block", false, false, false, nil}, false},
-	{gateCase{"legacy-block", true, false, false, nil}, false},
-	{gateCase{"absent-allow", false, false, true, nil}, true},
-	{gateCase{"legacy-allow", true, false, true, nil}, true},
-	{gateCase{"unknown-allow", true, true, true, nil}, false},
-	{gateCase{"closed-allow", true, true, true, new(false)}, false},
+	{gateCase{"open", true, true, new(true)}, true},
+	{gateCase{"closed", true, true, new(false)}, false},
+	{gateCase{"unknown", true, true, nil}, false},
+	{gateCase{"absent", false, false, nil}, false},
+	{gateCase{"legacy", true, false, nil}, false},
 }
 
 // gatedLandingRig is a land-mode rig whose pull request number links issue GATE-1, published as gc says.
@@ -37,7 +35,14 @@ func gatedLandingRig(t *testing.T, gc gateCase, number int) *stagingRig {
 	r := newStagingRig(t)
 	r.b.Modes[stagingRepo] = mergebot.ModeLand
 	r.b.GroupSizes = mergebot.GroupSizes{stagingRepo: len(r.group.Members)}
-	r.b.GateAbsentAllow = gc.allow
+	linkGate(t, r, gc, number)
+	return r
+}
+
+// linkGate links pull request number of r's window read to issue GATE-1, whose design gate the
+// daemon published as gc says, and reads that issue's results as passing.
+func linkGate(t *testing.T, r *stagingRig, gc gateCase, number int) {
+	t.Helper()
 	for _, query := range []string{
 		`insert into projects(key,name,default_assignee,visibility,owner) values('GATE','Gate','alice','public','alice')`,
 		`insert into issues(key,project_key,number,title,status,created_by,rank) values('GATE-1','GATE',1,'Gate','todo','{"kind":"user","id":"alice"}','U')`,
@@ -57,7 +62,17 @@ func gatedLandingRig(t *testing.T, gc gateCase, number int) *stagingRig {
 	r.b.Results = func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
 		return mergebot.IssueResults{Read: true}, nil
 	}
-	return r
+}
+
+// requireLegionVerification makes the base's ruleset require Legion verification, the check that
+// carries the design gate, and gives every head of r's window read a passing run of it.
+func requireLegionVerification(r *stagingRig) {
+	r.readiness.Snapshot.RequiredChecks = append(slices.Clone(r.readiness.Snapshot.RequiredChecks), mergebot.LegionVerificationCheck)
+	for i := range r.readiness.Snapshot.PullRequests {
+		pr := &r.readiness.Snapshot.PullRequests[i]
+		pr.PassedChecks = append(slices.Clone(pr.PassedChecks), mergebot.LegionVerificationCheck)
+		pr.SuccessfulChecks = append(slices.Clone(pr.SuccessfulChecks), mergebot.LegionVerificationCheck)
+	}
 }
 
 func TestStagingConclusionRequiresAnOpenPublishedGate(t *testing.T) {
@@ -71,9 +86,6 @@ func TestStagingConclusionRequiresAnOpenPublishedGate(t *testing.T) {
 			}
 			if got := r.first(t).Verdict; got != want {
 				t.Fatalf("staging verdict = %s, want %s", got, want)
-			}
-			if tc.allow && (!tc.published || !tc.openPresent) && !strings.Contains(r.logs.String(), "GATE-1") {
-				t.Fatalf("admitted legacy or absent gate without issue in log: %s", r.logs.String())
 			}
 		})
 	}
@@ -99,7 +111,7 @@ func TestMergeBotGroupLeavesOutAMemberWhoseDesignGateIsNotOpen(t *testing.T) {
 }
 
 func TestMergeBotDoesNotRestageAMemberItsDesignGateHolds(t *testing.T) {
-	r := gatedLandingRig(t, gateCase{"closed", true, true, false, new(false)}, 2)
+	r := gatedLandingRig(t, gateCase{"closed", true, true, new(false)}, 2)
 	r.step(t)
 	if got := r.first(t); got.Verdict != mergebot.StagingNotReady || len(got.Members) != 4 {
 		t.Fatalf("first staging = %+v, want the recorded four-member group ended not_ready", got)
@@ -109,6 +121,71 @@ func TestMergeBotDoesNotRestageAMemberItsDesignGateHolds(t *testing.T) {
 	all := r.all(t)
 	if len(all) != 2 || slices.ContainsFunc(all[1].Members, func(m mergebot.Member) bool { return m.Number == 2 }) || all[1].Verdict != mergebot.StagingPassed {
 		t.Fatalf("stagings = %+v, want a second staging without #2 that passed", all)
+	}
+}
+
+// Once the base's ruleset requires Legion verification, that check carries the design gate, and
+// the bot reads no gate row: a closed or absent publication holds no head when the group is built
+// or when a staging concludes. Without the requirement the same publication holds the head (the
+// control, beside the cases above).
+func TestMergeBotReadsNoDesignGateOnceTheRulesetRequiresLegionVerification(t *testing.T) {
+	for _, gc := range []gateCase{{"closed", true, true, new(false)}, {"absent", false, false, nil}} {
+		for _, required := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/required=%t/group", gc.name, required), func(t *testing.T) {
+				r := gatedLandingRig(t, gc, 2)
+				if required {
+					requireLegionVerification(r)
+				}
+				recheckGroup(t, r)
+				group, found, err := r.s.LastGroup(t.Context(), stagingRepo)
+				if err != nil || !found {
+					t.Fatalf("last group = %v %v", found, err)
+				}
+				if member := slices.ContainsFunc(group.Members, func(m mergebot.Member) bool { return m.Number == 2 }); member != required {
+					t.Fatalf("group = %+v; want #2 a member %t", group, required)
+				}
+			})
+			t.Run(fmt.Sprintf("%s/required=%t/conclusion", gc.name, required), func(t *testing.T) {
+				r := gatedLandingRig(t, gc, 1)
+				if required {
+					requireLegionVerification(r)
+				}
+				r.step(t)
+				want := map[bool]mergebot.StagingVerdict{false: mergebot.StagingNotReady, true: mergebot.StagingPassed}[required]
+				if got := r.first(t).Verdict; got != want {
+					t.Fatalf("staging verdict = %s, want %s", got, want)
+				}
+			})
+		}
+	}
+}
+
+// The landing reads the design gate again just before it enters a member: a gate that closed after
+// the staging passed keeps every member out of the queue, and an unreadable one does too, until
+// the ruleset requires Legion verification, which carries the gate in its place.
+func TestMergeBotLandingRereadsTheDesignGateBeforeQueueEntry(t *testing.T) {
+	for _, row := range []struct {
+		gc       gateCase
+		required bool
+		enters   bool
+	}{
+		{gateCase{"open", true, true, new(true)}, false, true},
+		{gateCase{"closed", true, true, new(false)}, false, false},
+		{gateCase{"absent", false, false, nil}, false, false},
+		{gateCase{"closed", true, true, new(false)}, true, true},
+	} {
+		t.Run(fmt.Sprintf("%s/required=%t", row.gc.name, row.required), func(t *testing.T) {
+			r, read, writes := newLandingRig(t)
+			linkGate(t, r, row.gc, 2)
+			if row.required {
+				requireLegionVerification(r)
+			}
+			r.step(t)
+			entered := len(read.queue) == len(r.group.Members)
+			if entered != row.enters || !row.enters && (len(writes.sends) != 0 || r.first(t).Verdict != mergebot.StagingNotReady) {
+				t.Fatalf("queue=%+v sends=%v staging=%+v; want the group entered %t", read.queue, writes.sends, r.first(t), row.enters)
+			}
+		})
 	}
 }
 
