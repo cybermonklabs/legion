@@ -14,9 +14,10 @@ bun_build: a package script that writes a directory (a web app's bundle), as a b
 
 The two test macros run bazel/bun/runner.sh, which copies declared files into $TEST_TMPDIR.
 Every target holds the pinned Bun, .bun-version and //:bazel_pins; targets with the install
-also hold the node_modules repository and //:bun_install_inputs. A deadline bounds the whole
-run through //bazel/sh:deadline.sh. bun_build uses bazel/bun/build.sh and the declared
-@bun_checkout//:install archive to publish the install into its build copy.
+also hold the install's files and links (@bun_deps//:install, bazel/bun/install.bzl) and
+//:bun_install_inputs. A deadline bounds the whole run through //bazel/sh:deadline.sh. bun_build
+uses bazel/bun/build.sh and the declared @bun_checkout//:install archive to publish the install
+into its build copy.
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
@@ -29,6 +30,7 @@ _PINS = [
 ]
 
 _INSTALL = [
+    "@bun_deps//:install",
     "@bun_deps//:package.json",
     "//:bun_install_inputs",
 ]
@@ -60,6 +62,26 @@ if [ "$got" != '{want}' ]; then
 fi
 """.format(package = package, want = want)
 
+def _source_files_impl(ctx):
+    files = depset(transitive = [
+        depset(transitive = [target[DefaultInfo].files, target[DefaultInfo].default_runfiles.files])
+        for target in ctx.attr.srcs
+    ])
+    paths = {file.short_path: None for file in files.to_list() if file.is_source and file.owner.repo_name == ""}
+    listing = ctx.actions.declare_file(ctx.label.name + ".txt")
+    ctx.actions.write(listing, "".join([path + "\n" for path in sorted(paths.keys())]))
+    return [DefaultInfo(files = depset([listing]), runfiles = ctx.runfiles(files = [listing]))]
+
+# The paths from the root of the main repository's source files among srcs and their runfiles: the
+# checkout's files a target declares. The runner reads them where it would otherwise ask the
+# checkout, which no sandbox shows: git_index's index (a clean checkout's index holds each source
+# file and no file a build writes), and the source paths a BUN_RUNNER_RUNFILE_ONLY_ runfile must
+# not take.
+_source_files = rule(
+    implementation = _source_files_impl,
+    attrs = {"srcs": attr.label_list(allow_files = True)},
+)
+
 def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = False, store_in_copy = False, output_files = [], deadline = None, check = None, **kwargs):
     options = []
     if junit:
@@ -74,6 +96,19 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         if install or "no-sandbox" not in (tags or []):
             fail("%s: a run in the checkout takes install = False and the tag no-sandbox" % name)
         options.append("--checkout")
+    # Every file the target holds: what the caller names, the pins, the install's inputs and the
+    # check. A file named twice (a package glob and a shared list both holding it) is named once:
+    # Bazel refuses a label given twice in one attribute.
+    data = {label: None for label in data + _PINS + (_INSTALL if install else []) + ([check] if check else [])}.keys()
+    runfile_only = [key for key in (env or {}) if key.startswith("BUN_RUNNER_RUNFILE_ONLY_")]
+    if git_index or runfile_only:
+        # The source list is of the whole closure the runner copies: the files above, the pins and
+        # the install's inputs among them, and the scripts the test runs, the runner and, under a
+        # deadline, deadline.sh (bazel/sh/defs.bzl's deadline_test).
+        scripts = ["//bazel/bun:runner.sh"] + (["//bazel/sh:deadline.sh"] if deadline else [])
+        _source_files(name = name + "_sources", srcs = data + scripts, testonly = True, visibility = ["//visibility:private"])
+        data = data + [":%s_sources" % name]
+        options += ["--sources", "$(rlocationpath :%s_sources)" % name]
     if git_index:
         options.append("--git-index")
     if store_in_copy:
@@ -97,9 +132,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         name = name,
         src = "//bazel/bun:runner.sh",
         deadline = deadline,
-        # A file a target names twice (a package glob and a shared list both holding it) is
-        # named once: Bazel refuses a label given twice in one attribute.
-        data = {label: None for label in data + _PINS + (_INSTALL if install else []) + ([check] if check else [])}.keys(),
+        data = data,
         args = [
             "$(rlocationpath @bun//:bun)",
             "$(rlocationpath @bun_deps//:package.json)" if install else "-",
@@ -148,8 +181,10 @@ def bun_test(
       tmpdir_left_empty: fail when the run leaves anything in its own $TMPDIR.
       checkout: run in the checkout, not in a copy, for tests that read git's index of the whole
         tree: their data is //:tree, and they take install = False and the tag no-sandbox.
-      git_index: make the copy a git repository whose index holds the copied files the
-        checkout's index holds, for tests that ask git which files the checkout tracks.
+      git_index: make the copy a git repository whose index holds each source file of the main
+        repository the target holds (_source_files), for tests that ask git which files the
+        checkout tracks. A clean checkout tracks each of them; on a developer's machine, a file
+        a target's glob takes that git does not track (untracked, ignored) is tracked in the copy.
       store_in_copy: put the install's store inside the copy (hard links where the filesystem
         allows them) for tests that hold what a build reads to paths inside the repository.
       env: the environment the tests read beyond the runner's.

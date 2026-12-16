@@ -1,3 +1,5 @@
+load(":defs.bzl", "bun_script_test")
+
 exports_files(
     [
         "build.sh",
@@ -12,4 +14,29 @@ filegroup(
     name = "all_files",
     srcs = glob(["**"]),
     visibility = ["//visibility:public"],
+)
+
+# The runner's source list (defs.bzl's _source_files) is of every file the target holds, the
+# files the macro adds itself among them: the pins (.bazelversion through //:bazel_pins), the
+# install's inputs (bun.lock through //:bun_install_inputs) and the scripts the test runs (the
+# runner, and under a deadline deadline.sh), which no caller here names. git_index indexes that
+# list in the copy, so `git ls-files` names each, and the runner's refusal of a runfile-only path
+# that is a source file reads the same list.
+bun_script_test(
+    name = "source_list_test",
+    command = [
+        "git",
+        "ls-files",
+        "--error-unmatch",
+        ".bazelversion",
+        ".bun-version",
+        "bun.lock",
+        "bazel/bun/BUILD.bazel",
+        "bazel/bun/runner.sh",
+        "bazel/sh/deadline.sh",
+    ],
+    data = ["BUILD.bazel"],
+    deadline = 120,
+    directory = ".",
+    git_index = True,
 )

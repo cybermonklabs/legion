@@ -719,6 +719,8 @@ function checkRunfileOnlyCopy() {
   symlinkSync(path.join(root, ".bazelversion"), path.join(source, ".bazelversion"));
   writeFileSync(path.join(source, "declared-source"), "source");
   writeFileSync(path.join(source, "generated-binary"), "binary");
+  // The source files the target declares (--sources): a runfile-only path must be none of them.
+  writeFileSync(path.join(source, "sources.txt"), ".bazelversion\ndeclared-source\nsources.txt\n");
   const treeArtifact = path.join(dir, "tree-artifact");
   mkdirSync(treeArtifact);
   writeFileSync(path.join(treeArtifact, "parser"), "parser");
@@ -736,6 +738,8 @@ function checkRunfileOnlyCopy() {
     "_main/unused-bun",
     "-",
     ".",
+    "--sources",
+    "_main/sources.txt",
     "--",
     "bash",
     "-c",

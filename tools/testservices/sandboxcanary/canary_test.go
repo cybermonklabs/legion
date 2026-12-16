@@ -1,6 +1,7 @@
-// Package sandboxcanary checks that sandboxed actions cannot reach the runner's network or its
-// sockets. One target checks the block-network tag; another checks the sandbox's default.
-// Without isolation, a test could read a job's servers and have that result served from cache.
+// Package sandboxcanary checks that sandboxed actions cannot reach the runner's network, its
+// sockets or its files beyond their declared inputs. One target checks the block-network tag;
+// another checks the sandbox's default. Without isolation, a test could read a job's servers or
+// a file it does not declare and have that result served from cache.
 package sandboxcanary
 
 import (
@@ -61,11 +62,11 @@ func TestNoAddressOutsideTheSandboxAnswers(t *testing.T) {
 	}
 }
 
-// The sandbox shows the host's files read-only, and a read-only mount stops no connect() on a
-// socket. Through these the test would reach past its network namespace: Docker's daemon runs
-// containers on the network, the system bus and systemd-resolved resolve names, and Postgres's
-// socket is a job's server. CI's sandbox options (.github/actions/setup-bazel/sandbox.bazelrc)
-// block each in the sandbox.
+// A read-only mount stops no connect() on a socket. Through these the test would reach past its
+// network namespace: Docker's daemon runs containers on the network, the system bus and
+// systemd-resolved resolve names, and Postgres's socket is a job's server. CI's hermetic sandbox
+// (.github/actions/setup-bazel/sandbox.bazelrc) mounts nothing under /run, so none of them is in
+// the sandbox.
 func TestNoSocketOfTheHostAnswers(t *testing.T) {
 	for _, path := range []string{
 		"/run/docker.sock",
