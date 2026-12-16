@@ -65,7 +65,8 @@ An attempt whose session's error reply carries reason `transcript_unread` adds t
 That reply ranks above a gone session and Dispatch's own expiry, and below a written receipt, the session's reply, a withdrawal and a host refusal.
 When output drains, the notice clears and any remaining session hold count and attempt explanations stay visible.
 Clearing the session's count alone does not clear an unresolved attempt's hold, including one reported by a legacy session.
-Reload reads the stored facts again; a gone or expired attempt keeps its held explanation beside the late-resume warning rather than claiming Delivered or offering Retry.
+Reload reads the stored facts again.
+Once the session is gone or its receipt expired, the undecided input still reads its one held line and a Send awaiting its take the waiting line alone, since the session was handed each; any other held attempt keeps its held explanation beside the late-resume warning, and none claims Delivered or offers Retry.
 
 An upload replaces whatever document the owner already holds under the name being uploaded, so it names the token of the version it replaces.
 It reads that document's token when the person chooses the file to upload (`GET /api/v1/issues/{key}/artifacts/{slug}/text`, which resolves a slug or a filename) and sends it as the upload's `precondition`, so a write landing between that choice and the upload is refused `409 PRECONDITION_FAILED` instead of writing over the text it left.
