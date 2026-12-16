@@ -595,7 +595,7 @@ var errMintNoScope = fmt.Errorf("%w: a github app mint needs the profile's scope
 
 // MintKMS is Mint for a github-app-kms secret, whose value names the App and the Cloud KMS key
 // version that holds its key: each JSON Web Token it carries to GitHub is one Cloud KMS signed
-// with that version (KMS.jwt), reused for up to eight minutes, and GitHub's 401 to a reused one has
+// with that version (kmsJWT), reused for up to eight minutes, and GitHub's 401 to a reused one has
 // one new token signed and the call sent again (appJWT.renewed). A release whose signature Cloud
 // KMS refuses, fails or does not give in time fails as ErrMintUpstream, naming Cloud KMS and the key
 // version, and asks GitHub nothing: the minter holds no key, and the value none either
@@ -622,7 +622,7 @@ func (m GitHubApp) MintKMS(ctx context.Context, req MintRequest) (Minted, error)
 		return Minted{}, fmt.Errorf("%w: github app %s: this broker signs with no Cloud KMS", ErrMintRefused, secret.AppID)
 	}
 	mint := m.Retry.start(req.Type)
-	jwt, err := m.KMS.jwt(ctx, m, mint, req.Source, secret)
+	jwt, err := m.kmsJWT(ctx, mint, req.Source, secret)
 	if err != nil {
 		return Minted{}, err
 	}

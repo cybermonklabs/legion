@@ -98,10 +98,11 @@ func (j *appJWT) renewed(ctx context.Context, err error) (bool, error) {
 	return true, nil
 }
 
-// jwt is the App JSON Web Token a release of secret carries: the one k holds for its binding,
-// signed within kmsJWTLifetime, or else a new one (sign). source names the secret in the line a
-// check of its binding logs.
-func (k *KMS) jwt(ctx context.Context, m GitHubApp, mint *mintRetry, source string, secret GitHubAppKMSValue) (*appJWT, error) {
+// kmsJWT is the App JSON Web Token a release of secret carries: the one m.KMS holds for its
+// binding, signed within kmsJWTLifetime, or else a new one (signKMSJWT). source names the secret in
+// the line a check of its binding logs.
+func (m GitHubApp) kmsJWT(ctx context.Context, mint *mintRetry, source string, secret GitHubAppKMSValue) (*appJWT, error) {
+	k := m.KMS
 	now := m.now()
 	k.mu.Lock()
 	if k.apps == nil {
@@ -116,20 +117,21 @@ func (k *KMS) jwt(ctx context.Context, m GitHubApp, mint *mintRetry, source stri
 	if held.token != "" && !now.Before(held.signedAt) && now.Sub(held.signedAt) < kmsJWTLifetime {
 		return &appJWT{token: held.token, again: func(ctx context.Context) (string, error) {
 			k.forget(secret.AppID, held.token)
-			return k.sign(ctx, m, mint, source, secret, held.generation, true)
+			return m.signKMSJWT(ctx, mint, source, secret, held.generation, true)
 		}}, nil
 	}
-	token, err := k.sign(ctx, m, mint, source, secret, held.generation, held.checked)
+	token, err := m.signKMSJWT(ctx, mint, source, secret, held.generation, held.checked)
 	if err != nil {
 		return nil, err
 	}
 	return &appJWT{token: token}, nil
 }
 
-// sign has Cloud KMS sign a new App JSON Web Token with secret's key version, has GitHub's GET /app
-// answer secret's App for it unless the binding is checked already (checkApp), and holds it as the
-// token of the binding generation began, while that binding is still the App's.
-func (k *KMS) sign(ctx context.Context, m GitHubApp, mint *mintRetry, source string, secret GitHubAppKMSValue, generation uint64, checked bool) (string, error) {
+// signKMSJWT has Cloud KMS sign a new App JSON Web Token with secret's key version, has GitHub's
+// GET /app answer secret's App for it unless the binding is checked already (checkApp), and holds
+// it in m.KMS as the token of the binding generation began, while that binding is still the App's.
+func (m GitHubApp) signKMSJWT(ctx context.Context, mint *mintRetry, source string, secret GitHubAppKMSValue, generation uint64, checked bool) (string, error) {
+	k := m.KMS
 	signedAt := m.now()
 	token, err := githubappjwt.SignWith(ctx, secret.AppID, k.Signers.Signer(secret.KeyVersion), signedAt)
 	if err != nil {
@@ -223,6 +225,6 @@ func (m GitHubApp) CheckValue(ctx context.Context, name, secretType, value strin
 	if m.KMS == nil {
 		return fmt.Errorf("%w: github app %s: this broker signs with no Cloud KMS", ErrMintRefused, parsed.GitHubAppKMS.AppID)
 	}
-	_, err = m.KMS.jwt(ctx, m, m.Retry.start(typeGitHubAppKMS), name, parsed.GitHubAppKMS)
+	_, err = m.kmsJWT(ctx, m.Retry.start(typeGitHubAppKMS), name, parsed.GitHubAppKMS)
 	return err
 }

@@ -48,15 +48,12 @@ var ErrSign = errors.New("no signature from Cloud KMS")
 // failed or did not answer in time, or answered a public key the integrity checks refuse.
 var ErrPublicKey = errors.New("no public key from Cloud KMS")
 
-// keyManagement is the part of Cloud KMS's client a Client uses, which kms.KeyManagementClient
-// serves.
 type keyManagement interface {
 	AsymmetricSign(ctx context.Context, req *kmspb.AsymmetricSignRequest, opts ...gax.CallOption) (*kmspb.AsymmetricSignResponse, error)
 	GetPublicKey(ctx context.Context, req *kmspb.GetPublicKeyRequest, opts ...gax.CallOption) (*kmspb.PublicKey, error)
 	Close() error
 }
 
-// errClosed is a signature asked of a Client after its Close.
 var errClosed = errors.New("the Cloud KMS client is closed")
 
 // Client hands out the Signer of each Cloud KMS key version. Its Cloud KMS client is made at the
