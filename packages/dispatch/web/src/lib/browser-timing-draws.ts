@@ -379,11 +379,10 @@ export class BrowserDraws {
 
   /** Chromium can deliver the Inbox's body paints after the frames that estimated its draw.
    *  An Inbox open ends at a native paint only while the Inbox's styles keep three premises this
-   *  code cannot check: no box stands between a text block and its words unless renewal names it a
-   *  holder of words (`INBOX_OPEN_CANDIDATES`), no result fades in from opacity 0, and the Inbox
-   *  loads no web font. Break one and Chromium makes no Element Timing entry for the target in
-   *  time (it credits text to the box that paints it, and records nothing painted at opacity 0 or
-   *  before its font), so the open ends at a frame estimate. */
+   *  code cannot check: no box stands between a text block and its words, no result fades in from
+   *  opacity 0, and the Inbox loads no web font. Break one and Chromium makes no Element Timing
+   *  entry for the target in time (it credits text to the box that paints it, and records nothing
+   *  painted at opacity 0 or before its font), so the open ends at a frame estimate. */
   waitForDraw(
     isCurrent: () => boolean,
     since: number,
