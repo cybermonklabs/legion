@@ -13,6 +13,7 @@ import {
   LINK_WORDS_CLASS,
   MARK_CLASS,
   NAME_BOX_CLASS,
+  WRAPPING_NAME_CLASS,
 } from "../../web/src/features/refs/byline-classes";
 import {
   INBOX_OPEN_HOLDER_KINDS,
@@ -351,19 +352,35 @@ const MAIN_BYLINE_HOSTS: Readonly<Record<string, string>> = {
 };
 
 /** A byline as `SessionName` draws it inside an Inbox result with the application's
- *  `elementtiming` removed, as the eligibility control draws it: its state mark, and its inline
- *  link holding the owner's name box (`NAME_BOX_CLASS`) around the name's words. */
-const CONTROL_BYLINE = `<span class="${AGENT_SPAN_CLASS}" data-agent-name="planner" data-agent-state="running"><span class="${MARK_CLASS}" role="img"></span><a class="${LINK_CLASS} ${INLINE_LINK_CLASS} ${BYLINE_LINK_GROUP}" href="/agents/planner"><span class="${NAME_BOX_CLASS}" ${INBOX_OPEN_TEXT_BOX_ATTRIBUTE}=""><span class="${LINK_WORDS_CLASS} underline">Planner</span></span></a></span>`;
+ *  `elementtiming` removed, as the eligibility control draws it: its state mark and its inline link
+ *  around the owner's name box, `name`. */
+const controlByline = (link: string, name: string) =>
+  `<span class="${AGENT_SPAN_CLASS}" data-agent-name="planner" data-agent-state="running"><span class="${MARK_CLASS}" role="img"></span><a class="${link}" href="/agents/planner">${name}</a></span>`;
+
+/** Where the host wraps its line (`BylineCutsLine` false, as in a turn head): the name box is
+ *  inline (`WRAPPING_NAME_CLASS`) and holds the words, in a link with `main`'s classes. */
+const WRAPPING_BYLINE = controlByline(
+  `${LINK_CLASS} ${INLINE_LINK_CLASS}`,
+  `<span class="${WRAPPING_NAME_CLASS}" ${INBOX_OPEN_TEXT_BOX_ATTRIBUTE}="">Planner</span>`
+);
+
+/** Where the host cuts its line (`BylineCutsLine` true): the name box cuts its own words
+ *  (`NAME_BOX_CLASS`), which carry the link's colour in a span of their own, in a link that names
+ *  its hover group (`BYLINE_LINK_GROUP`). */
+const CUT_BYLINE = controlByline(
+  `${LINK_CLASS} ${INLINE_LINK_CLASS} ${BYLINE_LINK_GROUP}`,
+  `<span class="${NAME_BOX_CLASS}" ${INBOX_OPEN_TEXT_BOX_ATTRIBUTE}=""><span class="${LINK_WORDS_CLASS} underline">Planner</span></span>`
+);
 
 /** The same hosts as the candidate draws them, as the eligibility control does: the turn head
- *  (`ThreadBody`) as `main` draws it around the byline, and AskHeader's "Asked by" (in its
+ *  (`ThreadBody`) as `main` draws it around a wrapping byline, and AskHeader's "Asked by" (in its
  *  `TruncatedText`) and the reply quote (`ReplyQuote`, inside its flex quote) each cutting its own
  *  line (`CUT_LINE_HOST`), with the words before the name kept whole (`CUT_LINE_WORDS`) and the
  *  reply quote's words after it in its tail (`BYLINE_TAIL_ATTRIBUTE`). */
 const CONTROL_BYLINE_HOSTS: Readonly<Record<string, string>> = {
-  "a turn head": `<div data-inbox-thread-turn="reply-1"><p class="mb-1 flex flex-wrap items-center gap-x-2 text-xs"><span id="host">${CONTROL_BYLINE} · <time>5m</time></span></p></div>`,
-  "AskHeader's Asked by": `<span class="flex min-w-0 items-baseline gap-x-2" data-dispatch-ask-asked=""><span class="truncate min-w-0 ${CUT_LINE_HOST} ${CUT_LINE_INK_MUTED_STRONG}" id="host" title="Planner"><span class="${CUT_LINE_WORDS}">Asked by </span>${CONTROL_BYLINE}</span><span class="shrink-0">5m</span></span>`,
-  "a reply quote": `<span class="flex min-w-0 max-w-full items-center border-l-2 pl-2 text-xs gap-1"><span class="min-w-0 truncate ${CUT_LINE_HOST} ${CUT_LINE_INK_MUTED}" id="host"><span class="${CUT_LINE_WORDS}">Replying to </span>${CONTROL_BYLINE}<span ${BYLINE_TAIL_ATTRIBUTE}=""></span> </span><span class="min-w-0 flex-1">— The quoted words</span></span>`,
+  "a turn head": `<div data-inbox-thread-turn="reply-1"><p class="mb-1 flex flex-wrap items-center gap-x-2 text-xs"><span id="host">${WRAPPING_BYLINE} · <time>5m</time></span></p></div>`,
+  "AskHeader's Asked by": `<span class="flex min-w-0 items-baseline gap-x-2" data-dispatch-ask-asked=""><span class="truncate min-w-0 ${CUT_LINE_HOST} ${CUT_LINE_INK_MUTED_STRONG}" id="host" title="Planner"><span class="${CUT_LINE_WORDS}">Asked by </span>${CUT_BYLINE}</span><span class="shrink-0">5m</span></span>`,
+  "a reply quote": `<span class="flex min-w-0 max-w-full items-center border-l-2 pl-2 text-xs gap-1"><span class="min-w-0 truncate ${CUT_LINE_HOST} ${CUT_LINE_INK_MUTED}" id="host"><span class="${CUT_LINE_WORDS}">Replying to </span>${CUT_BYLINE}<span ${BYLINE_TAIL_ATTRIBUTE}=""></span> </span><span class="min-w-0 flex-1">— The quoted words</span></span>`,
 };
 
 /** The page after `html` is put into the result with the probe armed, with its record. */
