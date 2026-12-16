@@ -5,9 +5,9 @@ body: |-
     readers stop at (`unknown`, `mergeable` null, an incomplete `blocked`, none read, or one read
     before its base moved), or where a check result of its head would owe a read of GitHub's merge
     state: its review round waits on GitHub's answer or an approval ends it, a technical review
-    stands at a confirmed conflict, or a check result decides a conflict again. A record that owes
-    such a read by the time the start reads it counts as owed too, and so does one whose debt cannot
-    be worked out, which the start logs.
+    stands at a confirmed conflict, or a check result decides a conflict again. A record that holds
+    no merge answer the readers stop at by the time the start reads it counts as owed too, and so
+    does one whose debt cannot be worked out, which the start logs.
     For each record that owes none, it logs one `recovered_by_boot_read` line where GitHub answered
     a fact the record did not hold: its state (a close or a merge), its head, its base, whether its
     head merges, or a deciding review. Whether the head merges counts GitHub's `mergeable` null

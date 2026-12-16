@@ -298,20 +298,21 @@ the start a read where it holds no merge answer the merge-state readers stop at 
 a check result of its head would owe a read of GitHub's merge state: its review round waits on
 GitHub's answer or an approval ends it, a technical review stands at a confirmed conflict, or a
 check result decides a conflict again. The reads those owe are held in memory, so a restart ends
-them. A record that owes such a read by the time the start reads it, after the listing, counts as
-owed too, and so does one whose debt cannot be worked out, which the start logs. Where a record
-owes none and GitHub answers a fact it did not hold, the start logs one `recovered_by_boot_read`
-line: the repository (`repo`), the number (`pullRequest`), the issue (`issue`), the facts that
-differed (`fields`: `state`, `head`, `base`, `mergeable`, `review`), each as an object of what the
-record held (`recorded`) and what GitHub answered (`read`), the record's `head_updated_at` and
-`state_read_at`, and GitHub's `updated_at`; the delivery that never came lies between them. A
-`mergeable` read as `UNKNOWN` is GitHub's null for the head and base the record held a computed
-answer for: GitHub recomputes whether a head merges after a push onto its base, and answers the
-first request after that push with null. A merge state GitHub recomputed as checks concluded is
-no such fact: no webhook carries it, and the daemon reads it only where a fact owes the read. Once
-the start's reads end, it logs one `boot_read_summary` line with the open pull requests it read
-(`read`), those whose read failed or that a rate limit left unread (`failed`), those of `read`
-whose record owed the start a read (`owed`), and those it recovered a fact of (`recovered`).
+them. A record that holds no merge answer the readers stop at by the time the start reads it,
+after the listing, counts as owed too, and so does one whose debt cannot be worked out, which the
+start logs. Where a record owes none and GitHub answers a fact it did not hold, the start logs one
+`recovered_by_boot_read` line: the repository (`repo`), the number (`pullRequest`), the issue
+(`issue`), the facts that differed (`fields`: `state`, `head`, `base`, `mergeable`, `review`), each
+as an object of what the record held (`recorded`) and what GitHub answered (`read`), the record's
+`head_updated_at` and `state_read_at`, and GitHub's `updated_at`; the delivery that never came lies
+between them. A `mergeable` read as `UNKNOWN` is GitHub's null for the head and base the record
+held a computed answer for: GitHub recomputes whether a head merges after a push onto its base,
+and answers the first request after that push with null. A merge state GitHub recomputed as checks
+concluded is no such fact: no webhook carries it, and the daemon reads it only where a fact owes
+the read. Once the start's reads end, it logs one `boot_read_summary` line with the open pull
+requests it read (`read`), those whose read failed or that a rate limit left unread (`failed`),
+those of `read` whose record owed the start a read (`owed`), and those it recovered a fact of
+(`recovered`).
 
 The daemon also logs a rate reading: one `github_rate_reading` line for each installation GitHub
 lists for each App the daemon holds a key for (`GET /app/installations`), whichever owners the
