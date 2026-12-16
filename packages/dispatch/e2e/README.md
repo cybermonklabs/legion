@@ -899,7 +899,7 @@ Every command runs from this package, after `bun run build:contracts` and a buil
 The rows need Chromium: a writer's tree is read through its ProseMirror view over Chromium's DevTools protocol (`keepDocumentView`, `e2e/unread-caret.ts`).
 
 A record names the commits it ran from.
-`DISPATCH_E2E_WITNESS_SOURCE_COMMIT` names the commit the server and web were built from; unset, the record takes `git rev-parse HEAD` of this checkout, and a run that can read neither records the error.
+`DISPATCH_E2E_WITNESS_SOURCE_COMMIT` names the commit the server and web were built from; unset, the record takes `git rev-parse HEAD` of this checkout, and a run that can read neither records the error. A Bazel test action (`TEST_TARGET` set) holds no repository, only its declared inputs, and a commit it read would be an input of every result it caches, so there the record names no commit (the report prints `unknown`) and records no error; a not-producible judgement names the action's inputs instead.
 `DISPATCH_E2E_WITNESS_HARNESS_COMMIT` names the commit whose `e2e/witness/` the run laid over that source, where the two differ; unset, the record takes the source commit.
 `bun e2e/witness/report.ts --records <dir> --out <dir> --job <name> --command <text> --whole-records <text> --link-base <text>` turns a run's records into Markdown documents and leaves each record on disk whole.
 The first, `witness-summary.md`, has a table for each class and topology (one process, two processes, two processes on two builds) with a row for each record: its case, its order, its verdict (`loss`, `no loss`, `not producible` or `error`), and a link to the document that holds the record, beside the record's heading there.
@@ -1371,7 +1371,9 @@ Chromium and WebKit would report themselves offline: Chromium is set online per 
 DevTools network conditions, and WebKit through the group targets' `GIO_USE_NETWORK_MONITOR=base`.
 Chromium keeps those conditions per DevTools session and puts them back into each new document,
 so a session a row opens itself (`context.newCDPSession`, to set fonts or slow the CPU) is held to
-the declaration as it opens, and detaching one sends the declaration to the sessions left.
+the declaration as it opens; detaching one, or closing a tab a page opened, sends the declaration
+to the pages left; and conditions a row sends through its own session (a throttle) go to every
+session of the page until all-zero ones or a declaration end them.
 
 A row whose outcome turns on the state declares it: `declareOnline(context, online)`, or
 `context.setOffline(offline)`, which the fixture takes as the same declaration. The chunk-recovery

@@ -21,11 +21,14 @@
  *    starts from the interfaces again. They are also per DevTools session, and Chromium puts every
  *    session's conditions back into a page's new document, the session opened last winning: a
  *    session that holds none, as one a row opens to set its fonts or slow its CPU, hands the next
- *    document back to the interfaces, and closing any session does that to the page at once
- *    (probe run 49852976698). So this fixture holds every session of a page to the declaration:
- *    its own, opened through `context.on("page")` before a row's own page navigates, and each one
- *    a row opens (`context.newCDPSession`, which it wraps), as it opens; it sends the declaration
- *    to all of them again after any `setOffline`, and to those left after one is detached.
+ *    document back to the interfaces, and detaching any session does that to the page at once
+ *    (probe run 49852976698), as closing a tab does to the page that opened it (probe run
+ *    49863110320). So this fixture holds every session of a page to the declaration: its own,
+ *    opened through `context.on("page")` before a row's own page navigates, and each one a row
+ *    opens (`context.newCDPSession`, which it wraps), as it opens. It sends the declaration to all
+ *    of them again after any `setOffline`, to those left after one is detached, and to the
+ *    context's other pages when a page closes. Conditions a row sends through a session of its own
+ *    (a throttle) go to every session of the page, until all-zero ones or a declaration end them.
  *  - WebKit: it asks GLib, whose `GIO_USE_NETWORK_MONITOR=base` monitor reports the network
  *    available; the browser targets declare that variable (packages/dispatch/BUILD.bazel). Then
  *    Playwright's `setOffline` flips it both ways.
@@ -54,12 +57,20 @@ import {
 
 export * from "@playwright/test";
 
+/** The DevTools network conditions of `Network.emulateNetworkConditions`. */
+type Conditions = {
+  offline: boolean;
+  latency: number;
+  downloadThroughput: number;
+  uploadThroughput: number;
+};
+
 /** DevTools network conditions that turn Chromium online and change nothing a row can see: a
  *  condition must be nonzero to hold, and 1 ms of latency left page loads, a 4 MB fetch and a 1 MB
  *  upload as fast as none (probe run 49840295826). A throughput is no such condition: at 1e12 B/s
  *  every HTTP request hung, on a host as in the sandbox, while 1e8 and 1e9 slowed a 4 MB fetch
  *  two to three times. */
-const chromiumOnline = {
+const chromiumOnline: Conditions = {
   offline: false,
   latency: 1,
   downloadThroughput: -1,
@@ -68,7 +79,7 @@ const chromiumOnline = {
 
 /** DevTools network conditions that take Chromium offline, as Playwright's `setOffline(true)`
  *  sends them to its own session. */
-const chromiumOffline = {
+const chromiumOffline: Conditions = {
   offline: true,
   latency: 0,
   downloadThroughput: -1,
@@ -108,6 +119,11 @@ export async function ownOnlineState(context: BrowserContext): Promise<void> {
   const newCDPSession = context.newCDPSession.bind(context);
   /** Every session open on each page, the fixture's own first. */
   const sessions = new WeakMap<Page, Promise<Set<CDPSession>>>();
+  /** The `send` of each session a row opened, before this fixture wrapped it. */
+  const sends = new WeakMap<CDPSession, CDPSession["send"]>();
+  /** The conditions a row sent through a session of its own, which hold for the page until it
+   *  ends them or declares a state. */
+  let rowConditions = new WeakMap<Page, Conditions>();
   const opened = (page: Page) => {
     let held = sessions.get(page);
     if (held === undefined) {
@@ -117,10 +133,11 @@ export async function ownOnlineState(context: BrowserContext): Promise<void> {
     return held;
   };
   const hold = async (page: Page, session: CDPSession, held: Set<CDPSession>) => {
+    const send = sends.get(session) ?? session.send.bind(session);
     try {
-      await session.send(
+      await send(
         "Network.emulateNetworkConditions",
-        state.online ? chromiumOnline : chromiumOffline
+        state.online ? (rowConditions.get(page) ?? chromiumOnline) : chromiumOffline
       );
     } catch (error) {
       // A page the row has closed, or a session it has detached, takes no state; any other
@@ -150,6 +167,13 @@ export async function ownOnlineState(context: BrowserContext): Promise<void> {
   context.on("page", (page) => {
     adopt(page).catch((error: unknown) => {
       startedOtherwise.push(`${page.url()} took no declared online state: ${String(error)}`);
+    });
+    // A closed page's sessions detach, and the page that opened it goes back to the namespace's
+    // interfaces at once (probe run 49863110320): the other pages take the declaration again.
+    page.once("close", () => {
+      Promise.all(context.pages().map((other) => state.apply(other))).catch((error: unknown) => {
+        startedOtherwise.push(`the pages left after ${page.url()} closed: ${String(error)}`);
+      });
     });
   });
 
@@ -201,12 +225,33 @@ export async function ownOnlineState(context: BrowserContext): Promise<void> {
       // Detaching a session hands the page back to the namespace's interfaces at once.
       await state.apply(page);
     };
+    // A row's own conditions (an upload throttled, in keyed-writes.e2e.ts) go to every session of
+    // its page: Chromium throttled by the fixture's session and not by the row's when the two held
+    // different ones (proof run 49855695140). All-zero conditions end them.
+    const send = session.send.bind(session);
+    sends.set(session, send);
+    session.send = (async (method: string, params?: Conditions) => {
+      if (method !== "Network.emulateNetworkConditions" || params === undefined) {
+        return send(method as never, params as never);
+      }
+      const ends =
+        !params.offline &&
+        !params.latency &&
+        !(params.downloadThroughput > 0) &&
+        !(params.uploadThroughput > 0);
+      if (ends) rowConditions.delete(page);
+      else rowConditions.set(page, params);
+      await state.apply(page);
+      return {};
+    }) as unknown as CDPSession["send"];
     return session;
   };
   const setOffline = context.setOffline.bind(context);
   context.setOffline = async (offline: boolean) => {
     state.online = !offline;
     state.history.push({ at: Date.now(), online: !offline });
+    // A declaration ends any conditions a row sent of its own.
+    rowConditions = new WeakMap();
     await setOffline(offline);
     // Playwright's own `setOffline(false)` hands Chromium back to the namespace's interfaces, and
     // a session of the row's that holds the other state would put it back into the next document.

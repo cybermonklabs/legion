@@ -124,7 +124,9 @@ function describe(error: unknown): string {
 /** The commit the checkout this run builds from is at: `DISPATCH_E2E_WITNESS_SOURCE_COMMIT` where a
  *  Job names it, otherwise `git rev-parse HEAD` of the repository. It is this run's checkout, not
  *  the run that later reads the record: a result Bazel serves from its cache brings this record
- *  back unchanged, from a commit that declared the same inputs. */
+ *  back unchanged, from a commit that declared the same inputs. A Bazel test action (`TEST_TARGET`)
+ *  holds no repository, only its declared inputs, so there it is null and not an error: a commit
+ *  the action read would be an input of every result it caches. */
 async function sourceCommit(): Promise<string | null> {
   const named = process.env.DISPATCH_E2E_WITNESS_SOURCE_COMMIT;
   if (named) return named;
@@ -576,7 +578,7 @@ async function prepare(driving: Driving): Promise<void> {
     processes: serving,
     source,
   };
-  if (source === null) {
+  if (source === null && !process.env.TEST_TARGET) {
     record.errors.push(
       "no source commit: set DISPATCH_E2E_WITNESS_SOURCE_COMMIT or run from a git checkout"
     );
@@ -837,7 +839,11 @@ async function drive(driving: Driving): Promise<void> {
   await prepare(driving);
   await seedAndOpen(driving);
   if (driving.run.case.expected === "not producible") {
-    const source = driving.record.commits.source;
+    const source =
+      driving.record.commits.source ??
+      (process.env.TEST_TARGET
+        ? `the inputs of the Bazel test action ${process.env.TEST_TARGET}`
+        : null);
     if (source === null) throw new Error("a not-producible result needs its source commit");
     const rules = await Promise.all(
       [...driving.pages].map(async ([writer, page]) => ({
