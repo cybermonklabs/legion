@@ -4,7 +4,7 @@
 # installed; downloader-config.test.sh runs it into a fixture home and drives the pinned Bazel with
 # what it wrote.
 #
-# Usage: HOME=<home> RUNNER_TEMP=<absolute directory> [REPO_CONTENTS=true] bash .github/actions/setup-bazel/home-rc.sh
+# Usage: HOME=<home> RUNNER_TEMP=<absolute directory> bash .github/actions/setup-bazel/home-rc.sh
 set -euo pipefail
 
 config="${RUNNER_TEMP:?RUNNER_TEMP must name the temporary directory of the job}/bazel-downloader.cfg"
@@ -33,28 +33,10 @@ CFG
 # the runner gives a container job's steps $RUNNER_TEMP as /__w/_temp, and the action's restore
 # hashes the cache's path into the entry's version, so a path under it would miss in a container
 # every entry a bare fill saved (.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel).
-# With REPO_CONTENTS=true or name (setup-bazel's repo-contents input), a repo contents cache beside
-# it holds each fetched repository whose rule calls itself reproducible (gazelle's go_repository and
-# its tools among them), so the job links what the fill fetched instead of running gazelle again on
-# every Go module. Its entry is about 760 MB beside the repository cache's 280 MB, so only a job
-# whose analysis fetches enough repositories to repay the larger restore asks for it; any other job
-# names an empty path, which turns the cache off, so it stays off when Bazel 9 turns it on by
-# default (at <repository cache>/contents). Bazel finds an entry by the rule's attributes and
-# the values of the variables the rule declares: gazelle's go_repository_tools declares GOCACHE and
-# GOPATH, reads them only under GO_REPOSITORY_USE_HOST_CACHE=1, which no job sets, and a job's
-# export-go-env sets GOCACHE where the fill sets none. The two --repo_env lines give the repository
-# rules of every job and of the fill one value of each.
-# why: .github/ci-notes/ci-caches.md#the-repo-contents-cache
 # Cache lookups can wait in parallel; keep the default local CPU and RAM scheduling budgets.
 # why: .github/ci-notes/ci-caches.md#how-many-actions-bazel-runs-at-once
 {
   echo "common --repository_cache=/tmp/legion-bazel/repository-cache"
-  case ${REPO_CONTENTS:-false} in
-    true | name) echo "common --repo_contents_cache=/tmp/legion-bazel/repo-contents" ;;
-    *) echo "common --repo_contents_cache=" ;;
-  esac
-  echo "common --repo_env=GOCACHE="
-  echo "common --repo_env=GOPATH="
   echo "common --downloader_config=$config"
   echo "common --jobs=64"
 } > "$HOME/.bazelrc"

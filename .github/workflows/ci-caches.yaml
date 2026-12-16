@@ -906,19 +906,12 @@ jobs:
             echo "::error::bazel/cache-fill.sh platforms names $OS $ARCH for $RUNNER_LABEL, which runs $RUNNER_OS $RUNNER_ARCH" >&2
             exit 1
           fi
-      # 'name' writes the repo contents cache's line in the home rc without restoring the last
-      # entry, which cache-fill.sh would delete before its first Bazel command. The leg saves that
-      # cache only on a platform some job restores it on (bazel/cache-fill.sh platforms'
-      # repo_contents, below).
       - uses: ./.github/actions/setup-bazel
-        with:
-          repo-contents: name
       - name: Fetch every external repository jobs on this platform need and keep what this fill used
         env:
           OS: ${{ matrix.os }}
           ARCH: ${{ matrix.arch }}
           REPOSITORY_CACHE: /tmp/legion-bazel/repository-cache
-          REPO_CONTENTS_CACHE: /tmp/legion-bazel/repo-contents
         run: bazel/cache-fill.sh repository "$OS" "$ARCH"
       # setup-bazel's path, outside the runner's work directory: a container job's restore hashes
       # this same string into the entry's version, where it would see runner.temp as /__w/_temp/...
@@ -927,19 +920,11 @@ jobs:
         with:
           path: /tmp/legion-bazel/repository-cache
           key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
-      # The repo contents cache in an entry of its own, which only a job that asks for it restores
-      # (setup-bazel's repo-contents; .github/ci-notes/ci-caches.md#the-repo-contents-cache), and
-      # only where such a job runs.
-      - if: matrix.repo_contents
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /tmp/legion-bazel/repo-contents
-          key: bazel-repo-contents-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
 
-  # The bazel-repository and bazel-repo-contents entries of this ref that the fill above
-  # superseded, each deleted once its platform's new entry is saved, in a job of its own so the
-  # token that may delete caches is in no job that builds code. A platform whose fill saved nothing
-  # keeps its old entries (cache-superseded.sh).
+  # The Bazel repository entries of this ref that the fill above superseded, each deleted once its
+  # platform's new entry is saved, in a job of its own so the token that may delete caches is in no
+  # job that builds code. A platform whose fill saved nothing keeps its old entries
+  # (cache-superseded.sh).
   bazel-superseded:
     needs: [bazel-platforms, bazel-repository]
     if: ${{ !cancelled() && needs.bazel-platforms.result == 'success' }}
@@ -956,7 +941,7 @@ jobs:
         with:
           sparse-checkout: .github
           persist-credentials: false
-      - name: Delete this ref's repository and repo contents entries of each platform that its new ones supersede
+      - name: Delete this ref's Bazel repository entries of each platform that its new one supersedes
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -965,7 +950,7 @@ jobs:
           REF: ${{ github.ref }}
         run: |
           set -euo pipefail
-          list=$(jq -r '.[] | "bazel-repository-\(.os)-\(.arch)", (select(.repo_contents) | "bazel-repo-contents-\(.os)-\(.arch)")' <<<"$PLATFORMS")
+          list=$(jq -r '.[] | "bazel-repository-\(.os)-\(.arch)"' <<<"$PLATFORMS")
           mapfile -t bases <<<"$list"
           for base in "${bases[@]}"; do
             [ -n "$base" ] || continue

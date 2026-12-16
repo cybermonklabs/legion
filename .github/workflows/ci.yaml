@@ -618,10 +618,6 @@ jobs:
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
           export-go-env: 'true'
-          # The legs' tests analyse many Go repositories, so each gets the fetches back
-          # (.github/ci-notes/ci-caches.md#the-repo-contents-cache). The anchor is the setup of
-          # test-arm64, test-x86_64 and test-browser, so the fill saves an entry for each platform.
-          repo-contents: 'true'
       - &postgres-settings
         name: Read the service's settings back
         if: steps.restores.outputs.empty != 'true'
