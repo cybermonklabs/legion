@@ -27,9 +27,10 @@ func TestCrossProjectMeaningWalkKeepsExactSortReach(t *testing.T) {
 	}
 	walkSettings := append(searchScanSettings(searchMeaningScan, searchStatementBound), searchPlanSettings...)
 	walkSettings = append(walkSettings, "set local jit = off", searchGenericPlanSetting)
-	// The exact reads are reference work, not a production latency check, so the test binary's
-	// -timeout bounds them, as in TestPerKindMeaningWalksKeepExactSortReach; the walks keep the bound.
-	exactSettings := append(searchScanSettings(searchMeaningScan, searchStatementBound), "set local statement_timeout = 0",
+	// The exact reads are reference work, not a production latency check, so they lift the
+	// transaction's bounds (searchReferenceUnbounded) and the test binary's -timeout bounds them, as
+	// in TestPerKindMeaningWalksKeepExactSortReach; the walks keep the bounds.
+	exactSettings := append(append(searchScanSettings(searchMeaningScan, searchStatementBound), searchReferenceUnbounded...),
 		"set local enable_indexscan = off", "set local enable_bitmapscan = off", "set local jit = off")
 	arguments := relatedOtherProjectsArguments(fixture.embedder.vectors["quokka"], "OTHER", fixture.embedder.Identity(), everyProjectViewer)
 	var raw []byte
