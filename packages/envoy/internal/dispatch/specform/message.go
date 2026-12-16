@@ -115,7 +115,6 @@ func (f Finding) WithheldFrom(reader string) Finding {
 		f.Detail = "an approved " + strings.TrimPrefix(hidden, "a ") + " already defines this term. " +
 			"Use another term, or ask a person who may read that document to change the definition there"
 	case f.Rule == ruleUnreadable:
-		f.Node = "that " + reader + " may not read"
 		f.Where = "an approved version under the root"
 		f.Detail = "Dispatch cannot read an approved version of " + hidden + ", " +
 			"so it cannot compare its terms with the definitions of this request. " +
