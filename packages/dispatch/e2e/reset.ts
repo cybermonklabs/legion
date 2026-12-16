@@ -286,8 +286,9 @@ const tablesIfPresent = [
   // schema check counts it; where the schema lacks it, there is no queue to empty.
   // kept for one release: result-forms-ref-repair
   "refs_result_forms_owed",
-  // No foreign key reaches these tables from the roots above, and an older server schema has none
-  // of them, so each is optional here.
+  // The merge bot's tables and the server processes' mergeability cutoffs: no foreign key reaches
+  // them from the roots above, and only a server schema from between migrations 20261207200400
+  // and 20261216070040 holds them, so each is optional here.
   "merge_bot_groups",
   "merge_bot_judgements",
   "merge_bot_outcome_claims",

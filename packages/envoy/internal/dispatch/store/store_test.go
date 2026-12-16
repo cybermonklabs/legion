@@ -349,15 +349,41 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"post_body_history",
 		"issue_sessions",
 		"issue_sessions_fill",
-		"merge_bot_groups",
-		"merge_bot_outcomes",
-		"merge_bot_queue_reads",
 	}
 	assertDatabaseObjects(t, ctx, store.Pool, `
 		select tablename
 		from pg_tables
 		where schemaname = current_schema()
 	`, expectedTables)
+	// Migration 20261216070040 drops the merge bot's tables, its judgement sequence, its two trigger
+	// functions, the server processes' mergeability cutoffs and the merge window's MERGEABLE answer:
+	// no build since the bot's removal reads or writes any of them.
+	assertDatabaseObjectsAbsent(t, ctx, store.Pool, `
+		select tablename
+		from pg_tables
+		where schemaname = current_schema()
+	`, []string{
+		"merge_bot_groups", "merge_bot_judgements", "merge_bot_outcome_claims", "merge_bot_outcomes",
+		"merge_bot_queue_reads", "merge_bot_run_causes", "merge_bot_stagings", "merge_bot_staging_pushes",
+		"merge_bot_staging_cancels", "merge_bot_staging_left", "merge_bot_tells", "merge_bot_staging_claims",
+		"merge_bot_tree_checks", "merge_bot_staging_prefixes", "merge_bot_tree_claims",
+		"server_process_mergeable_barriers",
+	})
+	assertDatabaseObjectsAbsent(t, ctx, store.Pool, `
+		select relname
+		from pg_class
+		where relnamespace = current_schema()::regnamespace and relkind = 'S'
+	`, []string{"merge_window_judgements"})
+	assertDatabaseObjectsAbsent(t, ctx, store.Pool, `
+		select proname
+		from pg_proc
+		where pronamespace = current_schema()::regnamespace
+	`, []string{"merge_bot_index_staging_prefixes", "merge_bot_mark_notice_told"})
+	assertDatabaseObjectsAbsent(t, ctx, store.Pool, `
+		select column_name
+		from information_schema.columns
+		where table_schema = current_schema() and table_name = 'pull_request_window_facts'
+	`, []string{"mergeable_head", "mergeable_base_ref", "mergeable_read_at"})
 
 	expectedIndexes := []string{
 		"issue_external_links_url",
@@ -424,8 +450,6 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"events_backlog_moves",
 		"events_issue_ask_turns",
 		"events_issue_status_marks",
-		"merge_bot_groups_pass_at",
-		"merge_bot_outcomes_ended_at",
 		"events_issue_person_events",
 		"events_issue_session_writes",
 	}

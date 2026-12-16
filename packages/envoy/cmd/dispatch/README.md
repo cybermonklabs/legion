@@ -3703,6 +3703,10 @@ A null `response` already means the former build discarded an answer larger than
 Those bytes and recipients cannot be recovered from the key; the repair leaves the body null and the existing `ANSWER_NOT_KEPT` recovery contract in place, under its restored status.
 The caller must read the committed resource, not repeat the write under another key.
 
+**The merge bot's schema is gone.**
+Migration `20261216070040_drop_merge_bot` drops the merge bot's fifteen tables, their two trigger functions, the `merge_window_judgements` sequence, `server_process_mergeable_barriers`, and `pull_request_window_facts`' `mergeable_head`, `mergeable_base_ref` and `mergeable_read_at`, which no build since the bot's removal reads or writes.
+A build from before that removal writes those columns on every merge window read of a pull request and deletes barrier rows when a process leaves, so once the migration has applied, a rollback goes no further back than the release that removed the bot.
+
 **A column that holds a credential, or a hash of one, is on the list of columns that the deployment's read-only database login does not read before the release that adds it reaches that deployment's production.**
 A migration that adds such a column names it, in its pull request, to whoever keeps that list, so that it is on the list by then.
 That login reads each table a later migration adds from the moment the table exists, so a column that is not on the list is readable through it from the first deploy of the release that adds it.

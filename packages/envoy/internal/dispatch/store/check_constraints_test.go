@@ -273,9 +273,6 @@ var checkKinds = map[string]checkClass{
 	"meaning_vectors_fill.meaning_vectors_fill_backup_ref_check":                      canonicalText,
 	"meaning_vectors_fill.meaning_vectors_fill_check":                                 rowInvariant,
 	"meaning_vectors_fill.meaning_vectors_fill_singleton_check":                       singleton,
-	"merge_bot_outcomes.merge_bot_outcomes_kind_check":                                unusedMergeBotTable,
-	"merge_bot_run_causes.merge_bot_run_causes_check":                                 unusedMergeBotTable,
-	"merge_bot_run_causes.merge_bot_run_causes_verdict_check":                         unusedMergeBotTable,
 	"merge_group_cancel_calls.merge_group_cancel_calls_check":                         rowInvariant,
 	"merge_group_cancel_calls.merge_group_cancel_calls_check1":                        rowInvariant,
 	"merge_group_cancel_calls.merge_group_cancel_calls_check2":                        rowInvariant,
@@ -379,12 +376,11 @@ var checkKinds = map[string]checkClass{
 }
 
 var (
-	rowInvariant        = onlySQL("the check relates fields of the stored row; no Go predicate rechecks that relation")
-	canonicalText       = onlySQL("the check rejects noncanonical or empty stored text; no Go predicate checks the same storage rule")
-	numericInvariant    = onlySQL("the check bounds an internal count, sequence or identifier; no matching Go bound governs the stored value")
-	singleton           = onlySQL("the schema restricts the primary key to one value to keep a single state row")
-	sourceQueueKinds    = onlySQL("migrations and their triggers supply the kinds. Go drains the queue")
-	unusedMergeBotTable = onlySQL("a merge bot table, which no Go code reads or writes")
+	rowInvariant     = onlySQL("the check relates fields of the stored row; no Go predicate rechecks that relation")
+	canonicalText    = onlySQL("the check rejects noncanonical or empty stored text; no Go predicate checks the same storage rule")
+	numericInvariant = onlySQL("the check bounds an internal count, sequence or identifier; no matching Go bound governs the stored value")
+	singleton        = onlySQL("the schema restricts the primary key to one value to keep a single state row")
+	sourceQueueKinds = onlySQL("migrations and their triggers supply the kinds. Go drains the queue")
 )
 
 func onlySQL(reason string) checkClass {

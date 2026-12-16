@@ -1,0 +1,5 @@
+kind: Removed
+body: Migration `20261216070040_drop_merge_bot` drops the merge bot's fifteen tables and their two trigger functions, the `merge_window_judgements` sequence, `server_process_mergeable_barriers`, and `pull_request_window_facts`' `mergeable_head`, `mergeable_base_ref` and `mergeable_read_at`. Deploy this release only after the release that removed the merge bot serves every Dispatch process; once the migration has applied, a rollback goes no further back than that release, whose predecessors write those columns.
+time: 2026-12-16T07:03:48.056923693Z
+custom:
+    Issue: drop-merge-bot-schema
