@@ -8,7 +8,7 @@ Four targets of `packages/envoy/scripts/BUILD.bazel` run the forced-order proofs
 `forced_order_v2_15_3_test` runs hooktest, `./internal/bus/`, `./consumernames/` and listener against v2.15.3.
 `forced_order_v2_10_29_test` runs hooktest and `./consumernames/` against v2.10.29.
 That server writes a consumer's state file in place, so a read during the write can find the file empty or cut short.
-Every reader of the file in these runs reads it again until it is whole (`testnats.AwaitConsumerStored`, `forcedorder.StoredState` and hooktest's `state`), so a busy machine only makes such a reader read again; the target is still `exclusive`, as every forced-order target is, since a cluster's reply under shared load can miss the readers' bounds (`packages/envoy/scripts/BUILD.bazel`).
+Every reader of the file in these runs reads it again until it is whole (`testnats.AwaitConsumerStored`, `forcedorder.StoredState` and hooktest's `state`), so the target runs beside the others: a busy machine only makes such a reader read again.
 The session consumers and the listener refuse 2.10.29, so the v2.10.29 target runs neither `internal/bus` nor listener.
 
 The linked target is the runner for the three tests in `internal/dispatch/legion/forced_order_quiet_test.go`:
@@ -45,9 +45,9 @@ Two waits made most of that time, and both now end on the server's own fact.
   `forcedorder.Servers.Restart` now has each recovered group that knows no leader campaign from its least-ID peer, once a second until the stream's consumers are led (`packages/envoy/internal/testnats/testdata/hooked/zz_measure.go#MeasureCampaign`), as nats-server has a new group campaign.
 
 On an empty Go cache, in a four-CPU build Job, the four took 461, 458, 179 and 33 s (linked, v2.15.3, v2.10.29 and the harness).
-Measured when the three builds still ran at once, before each target was `exclusive`: each compiled the race standard library and the packages that do not import nats-server, since Go shares its cache between builds but not a compile under way, and their builds ended at 334, 334 and 88 s, where one after another they ended at 200, 262 and 277 s.
+The three builds that run at once each compile the race standard library and the packages that do not import nats-server, since Go shares its cache between builds but not a compile under way: their builds ended at 334, 334 and 88 s, where one after another they ended at 200, 262 and 277 s.
 A lock that made the builds take turns ended the slowest target at 395 s in one Job and at 570 s in another, as the linked build came first or last.
 Bazel keeps a 900-second timeout for each complete target, including host Go compilation, test listing and package execution inside that target.
 A target's package deadlines are not extra steps outside that 900-second bound: a build of more than five minutes leaves Go less than its 10 minutes, so Bazel can end a hung run before Go prints its timeout dump.
-Each of the six forced-order targets is `exclusive`, so Bazel runs it alone in its leg, with no other test beside it.
+The six forced-order targets can overlap with each other and with the leg's other tests; none is exclusive.
 Service initialization, tool and cache setup, the service checks and Bazel analysis are outside those actions and share the leg's `timeout-minutes`, which `targets` writes from the leg's measured time and its tests' deadlines.

@@ -46,8 +46,7 @@ const (
 )
 
 // ScopeLegionStatus is the OAuth scope of a Legion daemon's own broker token. It proves that token
-// for the records a daemon writes of an issue, its step records, its plans, its role holders and
-// its own project's handoffs of a step's session (api's
+// for the records a daemon writes of an issue, its step records, its plans and its role holders (api's
 // isIssueDaemon): a broker token that proves a daemon's session writes them only while it holds
 // this scope. The secrets broker grants it to the daemon's token alone, and Dispatch reads it from
 // the broker's answer (brokerTokenActor).
@@ -737,6 +736,26 @@ const (
 	AccessGroupUpdated = "updated"
 	AccessGroupDeleted = "deleted"
 )
+
+// GitHubRepositoryInvalidatedEvent is the type of the event that Dispatch's delivery intake
+// appends when a verified GitHub event ends the authority of one or more repositories
+// (delivery's applyGitHubAuthority). Its payload is GitHubRepositoryInvalidatedEventPayload.
+const GitHubRepositoryInvalidatedEvent = "github_repository.invalidated"
+
+// GitHubRepositoryInvalidatedEventPayload is `github_repository.invalidated`: a verified GitHub
+// event moved the invalidation generation of the repositories it names. RepositoryIDs are their
+// numeric GitHub ids as decimal strings, the ids that the snippet route sends in
+// X-Dispatch-Snippet-Repository-ID. EveryRepository is true where the event named every
+// repository, and then RepositoryIDs is empty. A browser deletes each snippet answer it keeps of a
+// named repository, and each kept answer without lines, which names no repository; it withdraws
+// those repositories' drawn snippets, discards a read of them still in flight and asks for none of
+// them again on a body already open. The event grants nothing, and it changes no document. A
+// repository belongs to no project, so the event names no owner: the outbox publishes it
+// nowhere, and it never notifies (events.Quiet).
+type GitHubRepositoryInvalidatedEventPayload struct {
+	RepositoryIDs   []string `json:"repository_ids"`
+	EveryRepository bool     `json:"every_repository"`
+}
 
 // GatedStepCriteria and GatedStepSpec are the two design-gate steps Project.GatedSteps names,
 // each one a document of the root issue: its Verification document and its primary document.

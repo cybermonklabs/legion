@@ -51,12 +51,11 @@ A proof naming an origin that none of these settings names, a former address inc
 That list is the one setting of its own this credential takes.
 A verified caller acts as the session the token names, for the person it names, or, where the broker names none, for the service it names (the fleet of the machine holding it, the service a read entry names, or the identity a job entry lists), and `actor` in the body does not decide that session:
 absent is accepted, one naming the same session is accepted and its `origin` kept, and one naming any other writer is `403 ACTOR_SESSION_MISMATCH`, which names no session and points the caller at `GET /api/v1/whoami` for the one the token carries.
-The one exception is a handoff: the Legion daemon of the issue's own project, on its own broker token holding `legion-status`, names in `actor` the session of the step it writes the handoff for, and that session is the record's author, not marked proven; another project's daemon, which writes the issue's other records as itself, is refused it as any other caller is, and the access-log line of the daemon's write names the daemon as its caller.
-A token scoped to one project carries that project on every actor it writes, set from the token and never from the body, save the step's session that the issue's daemon names on a handoff, which carries no project;
+A token scoped to one project carries that project on every actor it writes, set from the token and never from the body;
 a token scoped to its person names no single project and carries none.
 A read-only token names no project, unless it narrows a token scoped to one project, and then it names that project as the one it reads as and writes none.
 A job's `public` token names no one project either (below).
-Every actor such a write records carries `proven: true`, as a browser's person does, save the step's session that the issue's daemon names on a handoff, while a session a body names under any other credential carries no `proven`:
+Every actor such a write records carries `proven: true`, as a browser's person does, while a session a body names under any other credential carries no `proven`:
 a reader that trusts only a session the server saw proved reads that mark, and a document version's author keeps it only when every write merged into that author carried it.
 Each refusal is its own code and none repeats the token.
 `brokerTokenActor`'s comment (`internal/dispatch/api/broker_token.go`) lists each code, its status and when Dispatch answers it, and `ciphertoken.ErrNotASession` lists every case of a live token that is no session's credential.
@@ -272,7 +271,7 @@ The Envoy listener and the NATS auth service take both shapes too, through the s
 A Legion daemon's own broker token holds the OAuth scope `legion-status` and no other.
 The broker grants that scope only to the token of an account entry whose fixed session is `legion-daemon:<PROJECT>` of the entry's own project, and Dispatch reads it only on a token scoped to one project.
 No other credential holds it: a personal token cannot (`400 TOKEN_SCOPES_INPUT`), and no credential holds it beside `person`.
-Dispatch reads it as the proof of the daemon's own token: on that token the daemon of an issue's project writes the issue's step records, their ratings and experiments, its plans, its role holders and the handoff of each step under that step's session (`isIssueDaemon`, `internal/dispatch/api/issue_role_holders.go`), and a broker token that proves the daemon's session and holds no `legion-status` writes none of them.
+Dispatch reads it as the proof of the daemon's own token: on that token the daemon of an issue's project writes the issue's step records, their ratings and experiments, its plans and its role holders (`isIssueDaemon`, `internal/dispatch/api/issue_role_holders.go`), and a broker token that proves the daemon's session and holds no `legion-status` writes none of them.
 A Legion issue's status, its `legion` label and its parent are written by every credential that may write the project, as any other issue's are.
 
 A credential that names one project writes every project's objects that a credential naming no project may write.
@@ -1611,7 +1610,15 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   After a newer replica writes a marked run, that holder can wait up to `verifyClaimWindow` (4 minutes).
 
 - While the request waits unanswered the listener keeps its claim: every 2 minutes it refreshes the claim, which lives 4 minutes with verify on rather than twice the debounce, logs `checks verify request unanswered` at WARN, and reads whether the bucket still holds the request.
-  Every 10 minutes of waiting it also logs one ERROR, `checks verify still unanswered; the listener keeps the head's claim until Dispatch answers`, naming the head and how long it has waited.
+  At each 5 of those 2-minute looks in a row, 10 minutes, it also logs one ERROR, `checks verify still unanswered; the listener keeps the head's claim until Dispatch answers`, naming the head and how long it has waited.
+
+- Each time Dispatch's verify loop holds its answer because GitHub still runs a check suite of the head, it writes the request's revision as the record's `verify_held_rev`, the bucket's stream identity as `verify_held_stream` and Dispatch's time as `verify_held_at` (`cistore.Writer.MarkHeld`).
+  Within one stream a hold never moves back to an earlier request; a hold of another stream, as one written across the bucket's deletion and re-creation, is replaced whatever its revision, as `verified_rev` is.
+  A hold that fails logs `ci verify did not write its held answer` at WARN, and one that changes no record logs `ci verify wrote no hold of its held answer: the bucket holds no record of the head, or a hold of a later request` at WARN.
+  A listener look that finds a hold of its request newer than the last one it counted logs `checks verify request held; Dispatch read that GitHub still runs a check suite of the head` at INFO in place of the WARN, and starts its count of looks towards the ERROR again.
+  The listener counts only a hold of the stream its request is of, which it reads just before it writes or finds the request: a hold of an earlier bucket's request that lands after the bucket was created again counts for nothing.
+  A stream it cannot read logs `checks verify stream not read` at WARN; the wait still gets its request, counts no hold, and reads the stream again at its next look, so until a read succeeds its ERROR comes as for a request Dispatch never answered.
+  So a head whose suite GitHub still runs logs no ERROR however long the suite runs, and the ERROR means 10 minutes in which Dispatch neither answered nor held the request: its loop is down or behind, or cannot read the head.
 
 - When the bucket no longer holds the request, the listener reads the record fresh, since Dispatch writes its answer before it deletes the request it answered.
   If Dispatch already retired the episode with a guarded stop, the claim is gone: the listener drops its wait without publication or an ERROR.
@@ -7650,7 +7657,7 @@ Each item below names a field of the line, then what it holds.
 
   Only on a `session` line: the credential behind the session.
   `token:<owner>`, `service:<subject>`, `shared-token`, or, for a broker-issued token, `broker-token:<person>`, which is `broker-token:service:<service>` for a token that names no person (a machine's, or a job's, whose service is the identity its job entry lists).
-  For every one but a broker-issued token's, that session id is the caller's own text; under a broker-issued token the credential itself named it, including on the handoff the issue's daemon writes for a step's session, whose line names the daemon and whose record names the step's session.
+  For every one but a broker-issued token's, that session id is the caller's own text; under a broker-issued token the credential itself named it.
 
 - `member_of`
 

@@ -1741,6 +1741,11 @@ func (w *watch) run(ctx context.Context, c clock.Clock, interval time.Duration, 
 			continue
 		case <-ticks.C():
 		}
+		// select chooses at random among ready cases, and Next hands a tick that fell due during a
+		// slow reading at once, so that tick can win over a stop that came during the reading.
+		if ctx.Err() != nil {
+			return
+		}
 		ticks.Took()
 		switch {
 		case cutting:
