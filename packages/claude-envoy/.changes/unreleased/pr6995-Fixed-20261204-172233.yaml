@@ -27,11 +27,14 @@ body: |-
     Envoy notices in Legion panes also appear once under Envoy, with their original text.
     Daemon tasks and phase-hook inbox prompts appear under Legion, live and on replay.
     Messages sent from Dispatch keep their Dispatch ID when the Send router identifies them.
-    A person's Send that a session takes as an Envoy card, such as the copy Envoy sends again after
-    the session's direct relay closed, keeps its Dispatch ID too, in a terminal session and in a
-    Legion pane, live and after a restart. The ID comes from the card's delivery, never from its
-    words. The row shows the words the person sent, so the live view places the stored message
-    where the session took it, and it does not wait.
+    Any Dispatch message a session takes as an Envoy card, whether a person, another session or an
+    issue wrote it, such as the copy of a person's Send Envoy sends again after the session's direct
+    relay closed, keeps its Dispatch ID too, in a terminal session and in a Legion pane, live and
+    after a restart. The ID comes from the card's delivery, never from its words. The row names who
+    wrote the message in a heading of its own, then shows the message's body, as Oh My Pi and Codex
+    send it, so the live view places the stored message where the session took it, and it does not
+    wait. A body the event carried in part is read whole before the card is written; where that
+    read fails, the card keeps the part the event held and its note, and still names the message.
     Such a row, and every other message the Send router identified, keeps its Dispatch ID and its
     words in the earlier turns a view loads and after a restart, also in a long session that has
     taken so many newer messages that the session no longer holds its own record of the row. Each

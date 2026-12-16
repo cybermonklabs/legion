@@ -416,9 +416,10 @@ function taskSummary(text: string): string | undefined {
 export function readClaudeTranscriptEvent(
   row: Record<string, unknown>,
   id: string,
-  timestamp: number,
+  time: number | undefined,
 ): AgentStreamEvent | undefined {
-  const base = { role: "event", id, timestamp } as const
+  // pi-shared reads a timestamp that is not a finite number as none (`AgentStreamEvent`).
+  const base = { role: "event", id, timestamp: time ?? Number.NaN } as const
 
   if (row["type"] === "user") {
     // Claude persists the input to the follow-up turn here. The raw queue and SDK notice are
@@ -536,21 +537,61 @@ function isTimelineType(type: unknown): type is ClaudeTimelineType {
   return typeof type === "string" && Object.hasOwn(TIMELINE_TYPES, type)
 }
 
-/** A row of this session's main chain that takes a place on the conversation's timeline. */
+/** A row of this session's main chain on the conversation's timeline. */
 export interface ClaudeTimelineRow {
   readonly uuid: string
   readonly type: ClaudeTimelineType
   /** The row's own time, absent where it has no timestamp that parses. */
   readonly time: number | undefined
+  /** The event only the transcript holds for the row (`readClaudeTranscriptEvent`). */
+  readonly event: AgentStreamEvent | undefined
+  /**
+   * Whether the row takes a place by itself, as the view draws it whoever its sender is: a user
+   * row that is not meta, with words, a picture or a tool result, an assistant row with words,
+   * thinking or a tool call, the row's `event`, or a compaction's boundary or summary. Any other
+   * row - an attachment or a meta or system row that projects no event, a row with no content -
+   * takes a place only where the live view anchored it or its identity keeps one
+   * (`ClaudeRowIdentity`'s `place`), so a row nothing draws moves no row after it.
+   */
+  readonly takesPlace: boolean
+}
+
+/** Whether the view draws the user or assistant row `row` as a message by its content alone. */
+function drawsContent(row: Record<string, unknown>, type: ClaudeTimelineType): boolean {
+  if (row["isMeta"] === true || (type !== "user" && type !== "assistant")) return false
+  const message = fields(row["message"])
+  if (message === undefined || message["role"] !== type || message["model"] === "<synthetic>") {
+    return false
+  }
+  const content = message["content"]
+  if (typeof content === "string") return content !== ""
+  return items(content).some((value) => {
+    const block = fields(value)
+    if (block === undefined) return false
+    switch (block["type"]) {
+      case "text":
+        return typeof block["text"] === "string" && block["text"] !== ""
+      case "image":
+      case "tool_result":
+        return type === "user"
+      case "thinking":
+      case "redacted_thinking":
+        return type === "assistant"
+      case "tool_use":
+        return type === "assistant" && typeof block["id"] === "string"
+      default:
+        return false
+    }
+  })
 }
 
 /**
- * The journal row `row` as a row of the conversation's timeline, or undefined for a row that takes
- * no place on it: another session's, a side chain's or an agent's row, or a row of another type.
+ * The journal row `row` as a row of the conversation's timeline, or undefined for a row that is
+ * not on it: another session's, a side chain's or an agent's row, or a row of another type.
  * What a row links to (`parentUuid`) decides only whether the transcript reader
  * (`./claude-transcript`) draws it on the active chain, never its place. The transcript follower
  * and the reader both read each row through this, so both place the same rows in the same order
- * (`claudeTimelineAt`), and a row takes one place live, in a replay, after a restart and in a page.
+ * (`conversationPlace`), and a row takes one place live, in a replay, after a restart and in a page.
  */
 export function claudeTimelineRow(
   row: Record<string, unknown>,
@@ -566,21 +607,19 @@ export function claudeTimelineRow(
   }
   if (!isTimelineType(type)) return undefined
   if (typeof uuid !== "string" || uuid === "") return undefined
-  const time = typeof timestamp === "string" ? Date.parse(timestamp) : Number.NaN
-  return { time: Number.isFinite(time) ? time : undefined, type, uuid }
-}
-
-/**
- * The place on the conversation's timeline of a row of time `time`, read after the row placed at
- * `previous`: its own time, or a millisecond after the row before it, whichever is later. A row
- * Claude Code wrote in the same millisecond as the row before it, or stamped before it, still
- * stands after it, so a viewer that orders rows by `at` alone draws them in the order the file
- * holds them. A row with no time stands a millisecond after the row before it, and the first row
- * at 0, the time the publisher gives a row with none (`ConversationOrder`'s `untimed`).
- */
-export function claudeTimelineAt(previous: number, time: number | undefined): number {
-  if (time === undefined) return Number.isFinite(previous) ? previous + 1 : 0
-  return Math.max(time, previous + 1)
+  const parsed = typeof timestamp === "string" ? Date.parse(timestamp) : Number.NaN
+  const time = Number.isFinite(parsed) ? parsed : undefined
+  const event = readClaudeTranscriptEvent(row, uuid, time)
+  const compaction =
+    (type === "system" && row["subtype"] === "compact_boundary") ||
+    (type === "user" && row["isCompactSummary"] === true)
+  return {
+    event,
+    takesPlace: compaction || event !== undefined || drawsContent(row, type),
+    time,
+    type,
+    uuid,
+  }
 }
 
 export interface ClaudeTranscriptFollower {
@@ -590,20 +629,42 @@ export interface ClaudeTranscriptFollower {
   flush(): Promise<void> | undefined
 }
 
+/** What `followClaudeTranscriptEvents` follows, and whom it tells. */
+export interface ClaudeTranscriptFollowing {
+  readonly configDir: string
+  readonly sessionId: string
+  /** Settles once the follower may read its first line: the identities of earlier processes'
+   *  rows are read, so `anchored` and `place` answer for those rows as the transcript reader
+   *  does. */
+  readonly ready: Promise<void>
+  /** Whether a row that takes no place by itself (`ClaudeTimelineRow`'s `takesPlace`) takes one
+   *  all the same: the live view anchored it, or its identity keeps a place. */
+  readonly anchored: (uuid: string) => boolean
+  /** Places a row, in file order, or answers undefined once the follower's reader is gone. */
+  readonly place: (uuid: string, time: number | undefined) => AgentStreamPosition | undefined
+  readonly record: (row: PositionedAgentStreamEvent) => void
+  readonly backfill: (rows: readonly PositionedAgentStreamEvent[], through: number) => void
+  readonly warn: (message: string) => void
+  readonly discover?: typeof waitForTranscript
+}
+
 /**
- * Follows the session's transcript: places each row of its timeline (`place`), in file order, and
- * publishes the events only the transcript holds. The rows it reads before it goes live are handed
- * over at once (`backfill`), with the byte after the last line it read then (`through`).
+ * Follows the session's transcript: places each row of its timeline that takes a place (`place`),
+ * in file order, and publishes the events only the transcript holds. The rows it reads before it
+ * goes live are handed over at once (`backfill`), with the byte after the last line it read then
+ * (`through`).
  */
-export function followClaudeTranscriptEvents(
-  configDir: string,
-  sessionId: string,
-  place: (uuid: string, time: number | undefined) => AgentStreamPosition | undefined,
-  record: (row: PositionedAgentStreamEvent) => void,
-  backfill: (rows: readonly PositionedAgentStreamEvent[], through: number) => void,
-  warn: (message: string) => void,
-  discover: typeof waitForTranscript = waitForTranscript,
-): ClaudeTranscriptFollower | undefined {
+export function followClaudeTranscriptEvents({
+  anchored,
+  backfill,
+  configDir,
+  discover = waitForTranscript,
+  place,
+  ready,
+  record,
+  sessionId,
+  warn,
+}: ClaudeTranscriptFollowing): ClaudeTranscriptFollower | undefined {
   if (!SESSION_UUID.test(sessionId)) return undefined
   const abort = new AbortController()
   let follower: TranscriptFollower | undefined
@@ -625,8 +686,8 @@ export function followClaudeTranscriptEvents(
     compaction = undefined
     emit({ event: text === undefined ? event : { ...event, content: text }, position })
   }
-  void discover(configDir, sessionId, abort.signal)
-    .then((path) => {
+  void Promise.all([discover(configDir, sessionId, abort.signal), ready])
+    .then(([path]) => {
       if (abort.signal.aborted) return
       follower = followTranscript(
         path,
@@ -642,15 +703,14 @@ export function followClaudeTranscriptEvents(
           const row = fields(raw)
           const timeline = row === undefined ? undefined : claudeTimelineRow(row, sessionId)
           if (row === undefined || timeline === undefined) return
-          const id = timeline.uuid
-          // `place` is called in file order for every row on the conversation's timeline, even
-          // when no event is exposed: each takes its place after the row before it.
-          const position = place(id, timeline.time)
-          if (position === undefined) return
-          // An event's time is its place, as the transcript reader gives it.
-          const timestamp = position.at
+          const { event, takesPlace, time, uuid: id } = timeline
+          const position = takesPlace || anchored(id) ? place(id, time) : undefined
           if (row["type"] === "user" && row["isCompactSummary"] === true) {
-            if (compaction !== undefined && row["parentUuid"] === compaction.event.id) {
+            if (
+              position !== undefined &&
+              compaction !== undefined &&
+              row["parentUuid"] === compaction.event.id
+            ) {
               const message = fields(row["message"])
               const text = message?.["content"]
               if (message?.["role"] === "user" && typeof text === "string") finishCompaction(text)
@@ -658,12 +718,18 @@ export function followClaudeTranscriptEvents(
             return
           }
           if (row["type"] === "system" && row["subtype"] === "compact_boundary") {
-            if (compaction?.event.id === id) return
+            if (position === undefined || compaction?.event.id === id) return
             finishCompaction()
             // Claude writes the summary separately. Publish once, with the boundary's position
             // and timestamp, even when the summary is written later or stamped earlier.
             compaction = {
-              event: { id, origin: "Claude Code compaction", role: "event", timestamp },
+              // pi-shared reads a timestamp that is not a finite number as none.
+              event: {
+                id,
+                origin: "Claude Code compaction",
+                role: "event",
+                timestamp: time ?? Number.NaN,
+              },
               position,
             }
             return
@@ -671,8 +737,7 @@ export function followClaudeTranscriptEvents(
           if (compaction !== undefined && row["parentUuid"] === compaction.event.id) {
             finishCompaction()
           }
-          const event = readClaudeTranscriptEvent(row, id, timestamp)
-          if (event !== undefined) emit({ event, position })
+          if (event !== undefined && position !== undefined) emit({ event, position })
         },
         {
           name: "Claude Code",

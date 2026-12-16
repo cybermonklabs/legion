@@ -78,10 +78,10 @@ function otherAuthor(message: Message, viewer: string | undefined): DispatchAuth
 function localSendContent(
   content: KeyedMessage["content"],
   body: string,
-  text: string,
+  exact: boolean,
   report: string | undefined
 ): KeyedMessage["content"] {
-  if (report === undefined && text !== body) return content;
+  if (report === undefined && !exact) return content;
   const original = { text: body, type: "text" as const };
   return report === undefined ? [original] : [original, { text: report, type: "text" }];
 }
@@ -451,7 +451,8 @@ function mergeTranscript(
     if (source === undefined || match === undefined) {
       // Any bus client can tag any words with a message id, so only words that say the stored
       // message take its place and its author. Any other tagged turn, and one no read names yet,
-      // is drawn where the session took it, as the frame says.
+      // is drawn where the session took it, as the frame says: a card as an event row under the
+      // sender it names (`toThreadMessages`).
       timeline.push(message);
       continue;
     }
@@ -506,10 +507,17 @@ function mergeTranscript(
     if (first || slot !== undefined) holders.set(frame.id, storedRowKey(source));
     if (first) taken.add(source.id);
     else if (slot !== undefined) continue;
+    // A card's frame is drawn as an event row and may hold only the server's cut of the body,
+    // so a card that says its message draws the stored body.
     const content =
-      slot === undefined
+      slot === undefined && turn.card !== true
         ? message.content
-        : localSendContent(message.content, source.body, turn.text, report);
+        : localSendContent(
+            message.content,
+            source.body,
+            turn.card === true || turn.text === source.body,
+            report
+          );
     addUser(
       { ...message, content },
       {

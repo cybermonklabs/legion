@@ -19,6 +19,7 @@ import {
   agentStreamFramesSubject,
   capAgentStreamText,
 } from "@legion/contracts"
+import { renderInbound } from "@legion/envoy-client/delivery"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import {
   type ModAppendOrigin,
@@ -532,10 +533,125 @@ test("a Claude Dispatch event keeps its entire rendered card live and on replay"
   ).toEqual(kept)
 })
 
+/** The card the mod wrote as row `uuid` for the Dispatch message `card` delivers, stamped with
+ *  that message (`ModEvent`'s `dispatchMessageId`), as Claude Code frames a prompt the plugin
+ *  submitted. */
+function stampedCard(uuid: string, card: string, dispatchMessageId = "dispatch-sent"): ModEvent {
+  return appendRow(
+    "prompt",
+    [{ text: `The claude-envoy plugin sent a message:\n${card}`, type: "text" }],
+    { dispatchMessageId, origin: { kind: "plugin", name: "claude-envoy" }, uuid, wrote: "message" },
+  )
+}
+
+/** A Dispatch message card as `renderInbound` writes it, by `actor`, on `issue` where it has one,
+ *  holding `body`; `cut` says the event carried only that first part of it. */
+function dispatchCard(
+  body: string,
+  actor: { readonly id: string; readonly kind: string; readonly origin?: object },
+  issue: string | null,
+  cut = false,
+): string {
+  return renderInbound(
+    JSON.stringify({
+      event_id: "evt-card",
+      issued_at: 1,
+      payload: JSON.stringify({
+        delivery: { attempt: 1, mode: "steer" },
+        event: {
+          actor,
+          issue_key: issue,
+          payload: {
+            author: actor,
+            body,
+            ...(cut && { body_truncated: true }),
+            created_at: "2026-09-12T00:00:00Z",
+            deliveries: [],
+            id: "55555555-5555-4555-8555-555555555555",
+            in_reply_to: null,
+            issue_key: issue,
+            target: `session:${SESSION}`,
+          },
+          type: "message.created",
+        },
+      }),
+      payload_summary: body.slice(0, 40),
+      source: "dispatch",
+      ...(actor.kind === "session" && { source_session: actor.id }),
+      topic: `notifications.agent.${SESSION}`,
+    }),
+    SESSION,
+  ).content
+}
+
+// The card the mod wrote as a row and stamped with the Dispatch message it delivers is that
+// message's tagged frame, whoever wrote it: the heading naming who wrote it, then the body, each a
+// part of its own, and the sender beside the tag, as Oh My Pi and Codex publish it.
+test.each([
+  ["a person's", { id: "alice", kind: "user" }, null, "alice"],
+  [
+    "another session's",
+    { id: "architect-session", kind: "session", origin: { session_title: "Architect" } },
+    "CORE-1",
+    "Architect · CORE-1",
+  ],
+  ["an issue's", { id: "legion", kind: "system" }, "CORE-1", "legion · CORE-1"],
+] as const)("a stamped card of %s message is its tagged card frame", (_, actor, issue, sender) => {
+  const live = harness({
+    appendedRow: (row) => row === "row-card",
+    tagFor: (row) => (row === "row-card" ? "dispatch-sent" : undefined),
+  })
+  const body = "Ship the fix.\n\nThen say what changed."
+  live.feed(stampedCard("row-card", dispatchCard(body, actor, issue)))
+
+  const kept = messages(live.replay())
+  expect(kept).toEqual([
+    {
+      at: expect.any(Number),
+      dispatchMessageId: "dispatch-sent",
+      id: "u:row-card",
+      parts: [
+        { text: `Envoy message from ${sender}:`, type: "text" },
+        { text: body, type: "text" },
+      ],
+      role: "user",
+      sender,
+      streaming: false,
+    },
+  ])
+  expect(messages({ ...live.replay(), frames: live.published })).toEqual(kept)
+})
+
+// A card whose body the session could not read whole still delivers the message: its body part is
+// the part the event carried, and the note that says so travels as a part of its own.
+test("a stamped card of a cut body is tagged with the cut words, its note a part of its own", () => {
+  const live = harness({
+    appendedRow: (row) => row === "row-card",
+    tagFor: (row) => (row === "row-card" ? "dispatch-sent" : undefined),
+  })
+  live.feed(
+    stampedCard("row-card", dispatchCard("Ship the", { id: "alice", kind: "user" }, null, true)),
+  )
+
+  const [row] = messages(live.replay())
+  expect(row).toMatchObject({
+    dispatchMessageId: "dispatch-sent",
+    parts: [
+      { text: "Envoy message from alice:", type: "text" },
+      { text: "Ship the", type: "text" },
+      {
+        text: "body_note: the body is its first part only; read it whole with GET /api/v1/messages/55555555-5555-4555-8555-555555555555",
+        type: "text",
+      },
+    ],
+    sender: "alice",
+  })
+})
+
 // The card the mod wrote as a row and stamped with the Dispatch message it delivers is read twice:
 // for the card the row's one text block holds (`writtenCardText`), and for what that card says
 // (`agentStreamCard`, which every host shares). Both read a row of a million characters within a
-// second, and the row is the message's tagged turn in the message's words.
+// second, and the row is the message's tagged card frame.
 test("a stamped card of a million characters is its message's tagged row within a second", () => {
   const live = harness({
     appendedRow: (row) => row === "row-card",
@@ -554,22 +670,17 @@ test("a stamped card of a million characters is its message's tagged row within 
     `      body: ${"x".repeat(1_000_000)}`,
   ].join("\n")
   const started = performance.now()
-  live.feed(
-    appendRow(
-      "prompt",
-      [{ text: `The claude-envoy plugin sent a message:\n${card}`, type: "text" }],
-      {
-        dispatchMessageId: "dispatch-sent",
-        origin: { kind: "plugin", name: "claude-envoy" },
-        uuid: "row-card",
-        wrote: "message",
-      },
-    ),
-  )
+  live.feed(stampedCard("row-card", card))
   const took = performance.now() - started
   const [row] = messages(live.replay())
-  expect(row).toMatchObject({ dispatchMessageId: "dispatch-sent", id: "u:row-card", role: "user" })
-  expect(row === undefined ? "" : textOf(row)).toStartWith("xxxxxxxx")
+  expect(row).toMatchObject({
+    dispatchMessageId: "dispatch-sent",
+    id: "u:row-card",
+    role: "user",
+    sender: "session:architec… · TEST-1",
+  })
+  const body = row?.parts[1]
+  expect(body?.type === "text" ? body.text : "").toStartWith("xxxxxxxx")
   expect(took).toBeLessThan(1_000)
 })
 

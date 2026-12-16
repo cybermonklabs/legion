@@ -414,7 +414,7 @@ function legionTurn(
     id: `omp:${id}`,
     origin: origin === "legion-controller" ? "Legion controller" : "Legion daemon",
     role: "event",
-    timestamp: typeof message.timestamp === "number" ? message.timestamp : Number.NaN,
+    timestamp: typeof message.timestamp === "number" ? message.timestamp : undefined,
     get content(): ConversationContent {
       return conversationContent(message.content);
     },

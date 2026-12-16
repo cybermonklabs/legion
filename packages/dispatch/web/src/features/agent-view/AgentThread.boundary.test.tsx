@@ -317,7 +317,7 @@ function reasoningWords(): string | null {
   );
 }
 
-test("reasoning is open while its turn streams, folds to how long it thought once the turn stops, and a press opens it again", async () => {
+test("reasoning is open while it streams, folds to how long it thought once it is done, though the answer still streams, and a press opens it again", async () => {
   const user = userEvent.setup();
   const start = Date.parse("2026-12-16T10:00:00Z");
   setSystemTime(new Date(start));
@@ -332,12 +332,13 @@ test("reasoning is open while its turn streams, folds to how long it thought onc
     const words = document.getElementById(toggle.getAttribute("aria-controls") ?? "");
     expect(words?.querySelector(".dispatch-markdown")?.textContent).toBe("Weighing both paths.");
 
-    // The session moves on to its answer: the reasoning is done and stays open while it writes.
+    // The session moves on to its answer: the reasoning is done, so it folds while the answer
+    // streams below it.
     setSystemTime(new Date(start + 12_000));
     view.rerender(<Harness messages={[reasoningTurn(true, "Take the left")]} />);
-    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
     expect(toggle.textContent).toBe("Thought for 12 s");
-    expect(reasoningWords()).toBe("Weighing both paths.");
+    expect(reasoningWords()).toBeNull();
 
     setSystemTime(new Date(start + 15_000));
     view.rerender(<Harness messages={[reasoningTurn(false, "Take the left path.")]} />);

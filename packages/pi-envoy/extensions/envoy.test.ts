@@ -297,12 +297,12 @@ function expectedDirectSendTiming(body: unknown) {
 
 /**
  * A person's direct message to ses_delivery from Dispatch's Agents page, as the listener hands the
- * session its delivery frame: no issue, the person as the event's actor, `attempt` (1 unless
- * given) in `mode`. `actor` is who the frame claims sent it and `body` what it claims the message
- * says, which any publisher on the subject can write. `bodyTruncated` says the event carries the
- * body's first part alone, so the session reads the message whole before it renders it
- * (`wholeCarriedBody`); `topic` is the envelope's own topic, which is the session's agent subject
- * unless a row names the lane the listener forwarded the frame from.
+ * session its delivery frame: no issue unless `issueKey` names one, the person as the event's actor,
+ * `attempt` (1 unless given) in `mode`. `actor` is who the frame claims sent it and `body` what it
+ * claims the message says, which any publisher on the subject can write. `bodyTruncated` says the
+ * event carries the body's first part alone, so the session reads the message whole before it
+ * renders it (`wholeCarriedBody`); `topic` is the envelope's own topic, which is the session's agent
+ * subject unless a row names the lane the listener forwarded the frame from.
  */
 function directDispatchEnvelope(
   mode: "aside" | "btw" | "steer",
@@ -313,6 +313,7 @@ function directDispatchEnvelope(
     readonly body?: string;
     readonly bodyTruncated?: boolean;
     readonly broadcastID?: string;
+    readonly issueKey?: string;
     readonly messageID?: string;
     readonly sessionID?: string;
     readonly topic?: string;
@@ -320,6 +321,7 @@ function directDispatchEnvelope(
 ): string {
   const actor = frame.actor ?? { id: "alice", kind: "user" };
   const body = frame.body ?? DIRECT_MESSAGE_BODY;
+  const issueKey = frame.issueKey ?? null;
   return JSON.stringify({
     dedupe_key: dedupeKey,
     event_id: `dispatch-${dedupeKey}`,
@@ -327,7 +329,7 @@ function directDispatchEnvelope(
     payload: JSON.stringify({
       event: {
         actor,
-        issue_key: null,
+        issue_key: issueKey,
         payload: {
           author: actor,
           body,
@@ -337,7 +339,7 @@ function directDispatchEnvelope(
           deliveries: [],
           id: frame.messageID ?? DIRECT_MESSAGE_ID,
           in_reply_to: null,
-          issue_key: null,
+          issue_key: issueKey,
           target: `session:${frame.sessionID ?? "ses_delivery"}`,
         },
         type: "message.created",
@@ -17841,8 +17843,9 @@ describe("envoy OMP extension", () => {
     }
 
     // A displayed Dispatch delivery keeps its producer identity and transcript position, and is the
-    // message's tagged turn in its words alone, as Claude Code and Codex publish one. The view
-    // verifies those words against the stored message rather than drawing a second Send.
+    // message's tagged card, whoever wrote it, as Claude Code and Codex publish one: the heading
+    // naming who wrote it, then its body, each a part of its own, and its sender. The view checks
+    // the body against the stored message rather than drawing a second Send.
     const cardFrames = () =>
       natsState.published
         .filter((published) => published.subject === "agentstream.ses_delivery.frames")
@@ -17850,10 +17853,16 @@ describe("envoy OMP extension", () => {
         .filter((frame) => frame.kind === "message");
 
     /** Hands the session `envelope` while a viewer watches, and writes the card it shows as the
-     *  host does, through `message_start` and `message_end`. */
-    async function writeCard(query: string, envelope: string) {
+     *  host does, through `message_start` and `message_end`; `dispatch` answers the read of a
+     *  body the event carried in part. */
+    async function writeCard(
+      query: string,
+      envelope: string,
+      dispatch?: (url: URL) => Response | undefined
+    ) {
       const { agent, context, delivered, fixture } = await bootDirectSession(query, {
         accept: () => ({ code: "UNAUTHORIZED", status: 401 }),
+        ...(dispatch === undefined ? {} : { dispatch }),
       });
       natsState.controls
         .get("agentstream.ses_delivery.control")
@@ -17868,21 +17877,42 @@ describe("envoy OMP extension", () => {
       return card;
     }
 
-    for (const [name, envelope, messageID, body] of [
+    for (const [name, envelope, messageID, body, sender] of [
       [
-        "an issue message to the session",
+        "a person's issue message to the session",
         targetedDispatchEnvelope("steer", "card-stream-issue"),
         "11111111-1111-4111-8111-111111111111",
         "Delivery steer card-stream-issue",
+        "alice · CORE-1",
       ],
       [
         "a person's direct message Dispatch did not accept as a turn",
         directDispatchEnvelope("steer", "card-stream-direct"),
         DIRECT_MESSAGE_ID,
         DIRECT_MESSAGE_BODY,
+        "alice",
+      ],
+      [
+        "another session's message",
+        directDispatchEnvelope("steer", "card-stream-session", {
+          actor: { id: "ses_architect", kind: "session" },
+        }),
+        DIRECT_MESSAGE_ID,
+        DIRECT_MESSAGE_BODY,
+        "session:ses_arch…",
+      ],
+      [
+        "an issue's message",
+        directDispatchEnvelope("steer", "card-stream-system", {
+          actor: { id: "legion", kind: "system" },
+          issueKey: "CORE-1",
+        }),
+        DIRECT_MESSAGE_ID,
+        DIRECT_MESSAGE_BODY,
+        "legion · CORE-1",
       ],
     ] as const) {
-      test(`${name} streams its card as the message's tagged turn in its words, in its place`, async () => {
+      test(`${name} streams its card as the message's tagged card, heading then body, in its place`, async () => {
         const card = await writeCard(`card-stream-${name}`, envelope);
 
         expect(card.details).toMatchObject({ dispatchMessageId: messageID });
@@ -17892,9 +17922,56 @@ describe("envoy OMP extension", () => {
         expect(frames[1]?.message).toMatchObject({
           at: 10,
           dispatchMessageId: messageID,
-          parts: [{ text: body, type: "text" }],
+          parts: [
+            { text: `Envoy message from ${sender}:`, type: "text" },
+            { text: body, type: "text" },
+          ],
           role: "user",
+          sender,
           streaming: false,
+        });
+      });
+    }
+
+    // A body the event carried in part is read whole before the card is rendered, so the card
+    // holds the stored body; a read that fails leaves the card the part the event carried, still
+    // tagged, with the note that says so as a part of its own.
+    for (const [name, answer, parts] of [
+      [
+        "read whole",
+        () =>
+          response({
+            message: { body: "Where is the dashboard, and who owns it?", id: DIRECT_MESSAGE_ID },
+            replies: [],
+          }),
+        [{ text: "Where is the dashboard, and who owns it?", type: "text" }],
+      ],
+      [
+        "whose whole read fails",
+        () => new Response(JSON.stringify({ code: "INTERNAL", error: "down" }), { status: 500 }),
+        [
+          { text: "Where is the", type: "text" },
+          {
+            text: `body_note: the body is its first part only; read it whole with GET /api/v1/messages/${DIRECT_MESSAGE_ID}`,
+            type: "text",
+          },
+        ],
+      ],
+    ] as const) {
+      test(`a cut Send's card ${name} is the message's tagged card`, async () => {
+        await writeCard(
+          `card-stream-cut-${name}`,
+          directDispatchEnvelope("steer", `card-stream-cut-${name}`, {
+            body: "Where is the",
+            bodyTruncated: true,
+          }),
+          (url) => (url.pathname === `/api/v1/messages/${DIRECT_MESSAGE_ID}` ? answer() : undefined)
+        );
+
+        expect(cardFrames().at(-1)?.message).toMatchObject({
+          dispatchMessageId: DIRECT_MESSAGE_ID,
+          parts: [{ text: "Envoy message from alice:", type: "text" }, ...parts],
+          sender: "alice",
         });
       });
     }

@@ -1,11 +1,14 @@
 import { describe, expect, test } from "bun:test"
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import type { AgentStreamFrame } from "@legion/contracts"
+import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import {
   temporaryDirectories,
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
+import { codexRow } from "../src/codex/codex-agent-stream"
 import { spilledEnding } from "../src/codex/codex-cli"
 import {
   type CodexInboxItem,
@@ -524,11 +527,12 @@ describe("the sender of a row this plugin delivered", () => {
     expect(rows(transcriptReader(inboxDeliveries(inbox)))).toEqual(live)
   })
 
-  // A person's Send that arrives as a card - its Dispatch attempt spent - names the Send in the
-  // card's delivery, never in its words: it is the person's row, tagged with that Send and in the
-  // words the card delivered, wherever the card came in.
+  // A Dispatch message that arrives as a card - a person's Send whose attempt is spent, another
+  // session's message, an issue's - names the message in the card's delivery, never in its words:
+  // it is the message's row, tagged with it, its body the card's words and its sender the author
+  // the card recorded at delivery, wherever the card came in.
   const sendCard =
-    "envoy:\n  from: dispatch\n  dispatch:\n    type: message.created\n    payload:\n      body: Ship it."
+    "envoy:\n  from: dispatch\n  dispatch:\n    type: message.created\n    actor:\n      kind: user\n      id: alice\n    payload:\n      body: Ship it."
   const sendTake = { messageId: "send-1", sessionId: "session-1" }
   const sendAsCard: CodexInboxItem = {
     cardDispatchMessageId: "send-1",
@@ -537,7 +541,7 @@ describe("the sender of a row this plugin delivered", () => {
     take: sendTake,
   }
 
-  test("a Send codex queue was handed as a card is the person's row, tagged with that Send, in its words, with its take", () => {
+  test("a Send codex queue was handed as a card is its tagged row, in its words, under its author, with its take", () => {
     const inbox = inboxes()
     recordQueued(inbox, sendCard, sendAsCard, QUEUED_AT)
     const line = userMessageLine("queued", sendCard, queueClientId(QUEUED_AT + 40))
@@ -546,6 +550,7 @@ describe("the sender of a row this plugin delivered", () => {
       {
         at,
         attachments: [],
+        card: { notes: [], sender: "alice" },
         dispatchMessageId: "send-1",
         id: "queued",
         kind: "user",
@@ -557,12 +562,98 @@ describe("the sender of a row this plugin delivered", () => {
   })
 
   // The hook records its own take once its context reached Codex, so the row carries none.
-  test("a Send the hook delivered as a card is the person's row, tagged with that Send, in its words", async () => {
+  test("a Send the hook delivered as a card is its tagged row, in its words, under its author", async () => {
     const inbox = inboxes()
     const context = await hookContext(inbox, [sendAsCard])
 
     expect(transcriptReader(inboxDeliveries(inbox))(hookLine(context))).toEqual([
-      { at, dispatchMessageId: "send-1", id: "hook:0", kind: "user", text: "Ship it." },
+      {
+        at,
+        card: { notes: [], sender: "alice" },
+        dispatchMessageId: "send-1",
+        id: "hook:0",
+        kind: "user",
+        text: "Ship it.",
+      },
+    ])
+  })
+
+  // Another session's message on an issue, and one the session could not read whole: each is its
+  // message's tagged row, the author and issue its sender, the cut words its body and the note
+  // that says so a part of its own.
+  test.each([
+    [
+      "another session's message on an issue",
+      "envoy:\n  from: architect\n  dispatch:\n    owner: CORE-1\n    type: message.created\n    actor:\n      kind: session\n      id: architect\n      origin:\n        session_title: Architect\n    payload:\n      body: Ship it.",
+      { notes: [], sender: "Architect · CORE-1" },
+    ],
+    [
+      "an issue's message",
+      "envoy:\n  from: dispatch\n  dispatch:\n    owner: CORE-1\n    type: message.created\n    actor:\n      kind: system\n      id: legion\n    payload:\n      body: Ship it.",
+      { notes: [], sender: "legion · CORE-1" },
+    ],
+    [
+      "a person's Send whose body was cut",
+      "envoy:\n  from: dispatch\n  dispatch:\n    type: message.created\n    actor:\n      kind: user\n      id: alice\n    payload:\n      body: Ship it.\n  body_note: the body is its first part only",
+      { notes: ["body_note: the body is its first part only"], sender: "alice" },
+    ],
+  ] as const)("a card of %s the hook delivered is its tagged row", async (_, content, card) => {
+    const inbox = inboxes()
+    const context = await hookContext(inbox, [{ ...sendAsCard, content }])
+
+    expect(transcriptReader(inboxDeliveries(inbox))(hookLine(context))).toEqual([
+      { at, card, dispatchMessageId: "send-1", id: "hook:0", kind: "user", text: "Ship it." },
+    ])
+  })
+
+  // The row Codex's card becomes is the frame Oh My Pi's and Claude Code's cards become: the
+  // heading that names the sender, the body, then each note, tagged and naming the sender. A
+  // person's own Dispatch message stays one part under no sender.
+  test("a card's row publishes the tagged heading-plus-body frame, and a person's own message one part", () => {
+    const frames: AgentStreamFrame[] = []
+    const publisher = new AgentStreamPublisher({
+      now: () => 1_000,
+      publish: (_subject, payload) => void frames.push(JSON.parse(payload) as AgentStreamFrame),
+    })
+    publisher.noteViewer()
+    const context = { model: undefined, paths: [] }
+    for (const event of [
+      {
+        at: 10,
+        card: { notes: ["body_note: the body is its first part only"], sender: "alice" },
+        dispatchMessageId: "send-1",
+        id: "carded",
+        kind: "user",
+        text: "Ship it.",
+      },
+      { at: 20, dispatchMessageId: "send-2", id: "typed", kind: "user", text: "Ship it." },
+    ] as const) {
+      const row = codexRow(event, event.at, context)
+      publisher.record("agentstream.s.frames", row.message, false, row.dispatchMessageId)
+    }
+
+    expect(frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []))).toEqual([
+      {
+        at: 10,
+        dispatchMessageId: "send-1",
+        id: "carded",
+        parts: [
+          { text: "Envoy message from alice:", type: "text" },
+          { text: "Ship it.", type: "text" },
+          { text: "body_note: the body is its first part only", type: "text" },
+        ],
+        role: "user",
+        sender: "alice",
+        streaming: false,
+      },
+      {
+        at: 20,
+        dispatchMessageId: "send-2",
+        id: "typed",
+        parts: [{ text: "Ship it.", type: "text" }],
+        role: "user",
+        streaming: false,
+      },
     ])
   })
 

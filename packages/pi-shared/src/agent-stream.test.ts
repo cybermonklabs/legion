@@ -171,7 +171,12 @@ describe("AgentStreamPublisher", () => {
     expect<readonly LiveFrame[]>(publisher.replay("s1").frames).toEqual(unstamped(published));
   });
 
-  for (const earlier of [40, 50]) {
+  // A reply stamped at 40 stands before the row at 50 until its commit moves it after; one stamped
+  // at 50 would share that row's place, so it moves first, before the row takes the place.
+  for (const [earlier, wire] of [
+    [40, ["The settled reply.", "Oh My Pi background result:", "The settled reply."]],
+    [50, ["The settled reply.", "The settled reply.", "Oh My Pi background result:"]],
+  ] as const) {
     test(`the journal moves a settled snapshot at ${earlier} written after a row at 50 to a millisecond after that row`, () => {
       const { published, publisher } = journalHarness();
       publisher.noteViewer();
@@ -186,15 +191,14 @@ describe("AgentStreamPublisher", () => {
       publisher.record(SUBJECT, event, false, undefined, "journal");
       publisher.record(SUBJECT, reply, false, undefined, "journal");
 
-      expect(published.map(textOf)).toEqual([
-        "The settled reply.",
-        "Oh My Pi background result:",
-        "The settled reply.",
-      ]);
-      const corrected = published[2];
+      expect(published.map(textOf)).toEqual([...wire]);
+      const corrected = [...published]
+        .reverse()
+        .find((frame) => frame.kind === "message" && frame.message.id === `a${earlier}`);
+      const row = published.find((frame) => frame.kind === "message" && frame.message.id === "e:z");
       expect(corrected?.kind === "message" && corrected.message.at).toBe(51);
       expect<readonly LiveFrame[]>(publisher.replay("s1").frames).toEqual(
-        unstamped([published[1], corrected])
+        unstamped([row, corrected].filter((frame) => frame !== undefined))
       );
     });
   }
@@ -1933,11 +1937,13 @@ describe("an Envoy card the session displays", () => {
 const DELIVERED_ID = "44444444-4444-4444-8444-444444444444";
 
 /** The card pi-envoy shows a Dispatch message `body` to session `s1` in (`renderInbound`), written
- *  by `actor` on issue CORE-1; `bodyTruncated` says the event carried the body's first part alone. */
+ *  by `actor` on `issue` (none for a direct message); `bodyTruncated` says the event carried the
+ *  body's first part alone. */
 function dispatchMessageCard(
   body: string,
-  actor: { readonly id: string; readonly kind: string },
-  bodyTruncated = false
+  actor: { readonly id: string; readonly kind: string; readonly origin?: object },
+  bodyTruncated = false,
+  issue: string | null = "CORE-1"
 ): string {
   return renderInbound(
     JSON.stringify({
@@ -1947,7 +1953,7 @@ function dispatchMessageCard(
       payload: JSON.stringify({
         event: {
           actor,
-          issue_key: "CORE-1",
+          issue_key: issue,
           payload: {
             author: actor,
             body,
@@ -1956,7 +1962,7 @@ function dispatchMessageCard(
             deliveries: [],
             id: DELIVERED_ID,
             in_reply_to: null,
-            issue_key: "CORE-1",
+            issue_key: issue,
             target: "session:s1",
           },
           type: "message.created",
@@ -1965,6 +1971,7 @@ function dispatchMessageCard(
       }),
       payload_summary: body,
       source: "dispatch",
+      ...(actor.kind === "session" && { source_session: actor.id }),
       source_event_id: "1",
       topic: "notifications.agent.s1",
       trace_id: "dispatch-1",
@@ -1973,20 +1980,26 @@ function dispatchMessageCard(
   ).content;
 }
 
+const ARCHITECT = {
+  id: "01a0aaaa-bbbb-7ccc-dddd-eeeeeeeeeeee",
+  kind: "session",
+  origin: { session_title: "Architect" },
+};
+
 // A card that delivers a Dispatch message is published as Claude Code and Codex publish one: the
-// message's tagged user turn, whose one text part is the message's words. The view checks them
-// against its stored copy and draws that copy where the session took it, whoever wrote it.
+// heading that names who wrote the message as a part of its own, then the body, tagged with the
+// message and naming its sender. The view checks the body part against its stored copy and draws
+// that copy where the session took it, whoever wrote it.
 describe("a card that delivers a Dispatch message", () => {
-  const architect = { id: "01a0aaaa-bbbb-7ccc-dddd-eeeeeeeeeeee", kind: "session" };
   const body = "Ship the fix.\n\nThen tell me what changed.";
 
-  test("is that message's tagged user turn in its words alone, live, replayed and restored", () => {
+  test("is tagged, its heading then its body, live, replayed and restored", () => {
     const { published, publisher } = harness();
     publisher.noteViewer();
     const delivered = card(
       20,
       [
-        { text: dispatchMessageCard(body, architect), type: "text" },
+        { text: dispatchMessageCard(body, ARCHITECT), type: "text" },
         { data: "the picture's bytes", mimeType: "image/png", type: "image" },
       ],
       { dispatchMessageId: DELIVERED_ID, event_id: "dispatch-1" }
@@ -2002,8 +2015,13 @@ describe("a card that delivers a Dispatch message", () => {
       at: 20,
       dispatchMessageId: DELIVERED_ID,
       id: "c20:dispatch-1",
-      parts: [{ text: body, type: "text" }],
+      parts: [
+        { text: "Envoy message from Architect · CORE-1:", type: "text" },
+        { text: body, type: "text" },
+        { text: PICTURE_PLACEHOLDER, type: "text" },
+      ],
       role: "user",
+      sender: "Architect · CORE-1",
       streaming: false,
     };
     expect(published[1]?.kind === "message" && published[1].message).toEqual(turn);
@@ -2019,23 +2037,62 @@ describe("a card that delivers a Dispatch message", () => {
     expect(messages(restored.replay("s1").frames)).toEqual(replay);
   });
 
-  // A body the event carried in part would never be the stored body, so its card is no take of
-  // the message: it is the card it is, with the note that says so, as Claude Code leaves it untagged.
-  test("whose body Dispatch cut is the card it is, untagged", () => {
+  test.each([
+    ["a person's", { id: "alice", kind: "user" }, null, "alice"],
+    ["another session's", ARCHITECT, "CORE-1", "Architect · CORE-1"],
+    ["an untitled session's", { id: ARCHITECT.id, kind: "session" }, null, "session:01a0aaaa…"],
+    ["an issue's", { id: "legion", kind: "system" }, "CORE-1", "legion · CORE-1"],
+  ])("names %s message by who wrote it", (_, actor, issue, sender) => {
     const { published, publisher } = harness();
     publisher.noteViewer();
-    const cut = dispatchMessageCard("Ship the", architect, true);
     publisher.record(
       SUBJECT,
-      card(20, cut, { dispatchMessageId: DELIVERED_ID, event_id: "dispatch-1" }),
+      card(20, dispatchMessageCard(body, actor, false, issue), {
+        dispatchMessageId: DELIVERED_ID,
+        event_id: "dispatch-1",
+      }),
+      false
+    );
+
+    expect(published[0]?.kind === "message" && published[0].message).toMatchObject({
+      dispatchMessageId: DELIVERED_ID,
+      parts: [
+        { text: `Envoy message from ${sender}:`, type: "text" },
+        { text: body, type: "text" },
+      ],
+      sender,
+    });
+  });
+
+  // The session could not read the body its event carried in part: the card still delivers the
+  // message, with the part the server cut as its body and the note that says so as a part of its
+  // own, so the view compares the body part alone with its own cut of the stored body.
+  test("whose body Dispatch cut is tagged, the cut words its body and the note a part of its own", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    publisher.record(
+      SUBJECT,
+      card(20, dispatchMessageCard("Ship the", ARCHITECT, true), {
+        dispatchMessageId: DELIVERED_ID,
+        event_id: "dispatch-1",
+      }),
       false
     );
 
     expect(published[0]?.kind === "message" && published[0].message).toEqual({
       at: 20,
+      dispatchMessageId: DELIVERED_ID,
       id: "c20:dispatch-1",
-      parts: [{ text: `Envoy message from dispatch:\n\n\`\`\`\n${cut}\n\`\`\``, type: "text" }],
+      parts: [
+        { text: "Envoy message from Architect · CORE-1:", type: "text" },
+        { text: "Ship the", type: "text" },
+        {
+          text: `body_note: the body is its first part only; read it whole with GET /api/v1/messages/${DELIVERED_ID}`,
+          type: "text",
+        },
+      ],
       role: "user",
+      sender: "Architect · CORE-1",
       streaming: false,
     });
   });
@@ -2065,7 +2122,7 @@ describe("a card that delivers a Dispatch message", () => {
     const { published, publisher } = harness();
     publisher.noteViewer();
     const long = `${"x".repeat(1_000_000)} the end`;
-    const written = dispatchMessageCard(long, architect);
+    const written = dispatchMessageCard(long, ARCHITECT);
     expect(written.length).toBeGreaterThan(1_000_000);
     const delivered = card(20, written, {
       dispatchMessageId: DELIVERED_ID,
@@ -2078,43 +2135,148 @@ describe("a card that delivers a Dispatch message", () => {
 
     const frame = published[0];
     expect(frame?.kind === "message" && frame.message.dispatchMessageId).toBe(DELIVERED_ID);
-    const text = textOf(frame) ?? "";
+    const parts = frame?.kind === "message" ? frame.message.parts : [];
+    expect(parts[0]).toEqual({ text: "Envoy message from Architect · CORE-1:", type: "text" });
+    const text = parts[1]?.type === "text" ? parts[1].text : "";
     expect(text.startsWith("xxxxxxxx")).toBe(true);
     expect(text.endsWith(AGENT_STREAM_TRUNCATION_SUFFIX)).toBe(true);
     expect(elapsed).toBeLessThan(1_000);
   });
 });
 
+// Claude Code and Codex hand a card that delivers a Dispatch message over as a user message that
+// names its sender, its body and notes as its content: the publisher writes the same frame Oh My
+// Pi's card becomes, bounded by the frame's bytes rather than by a user part's cap.
+describe("a runtime's user message that names a card's sender", () => {
+  test("is the card frame, its heading first, tagged as the caller says", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    const note = "body_note: the body is its first part only";
+    publisher.record(
+      SUBJECT,
+      {
+        content: [
+          { text: "Ship the", type: "text" },
+          { text: note, type: "text" },
+        ],
+        role: "user",
+        sender: "alice",
+        streamId: "u:row-1",
+        tag: "row-1",
+        timestamp: 20,
+      },
+      false,
+      DELIVERED_ID
+    );
+
+    expect(published[0]?.kind === "message" && published[0].message).toEqual({
+      at: 20,
+      dispatchMessageId: DELIVERED_ID,
+      id: "u:row-1",
+      parts: [
+        { text: "Envoy message from alice:", type: "text" },
+        { text: "Ship the", type: "text" },
+        { text: note, type: "text" },
+      ],
+      role: "user",
+      sender: "alice",
+      streaming: false,
+    });
+  });
+
+  test("keeps a body past a user part's cap whole, and a million characters within a second", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    const body = "y".repeat(AGENT_STREAM_LIMITS.partChars * 2);
+    const long = `${"x".repeat(1_000_000)} the end`;
+    const started = performance.now();
+    for (const [at, text] of [
+      [20, body],
+      [30, long],
+    ] as const) {
+      publisher.record(
+        SUBJECT,
+        { content: [{ text, type: "text" }], role: "user", sender: "alice", timestamp: at },
+        false,
+        DELIVERED_ID
+      );
+    }
+    expect(performance.now() - started).toBeLessThan(1_000);
+
+    const bodies = published.map((frame) =>
+      frame.kind === "message" && frame.message.parts[1]?.type === "text"
+        ? frame.message.parts[1].text
+        : undefined
+    );
+    expect(bodies[0]).toBe(body);
+    expect(bodies[1]?.startsWith("xxxxxxxx")).toBe(true);
+    expect(bodies[1]?.endsWith(AGENT_STREAM_TRUNCATION_SUFFIX)).toBe(true);
+  });
+
+  test("names no sender on a user message that is no card", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    publisher.record(
+      SUBJECT,
+      { content: [{ text: "Ship it.", type: "text" }], role: "user", tag: "t1", timestamp: 20 },
+      false,
+      DELIVERED_ID
+    );
+
+    expect(published[0]?.kind === "message" && published[0].message).toEqual({
+      at: 20,
+      dispatchMessageId: DELIVERED_ID,
+      id: "u20:t1",
+      parts: [{ text: "Ship it.", type: "text" }],
+      role: "user",
+      streaming: false,
+    });
+  });
+});
+
 // What the live view shows of an Envoy card, which Oh My Pi's publisher, Claude Code's and
-// Codex's read alike: who sent it, the words of a sender with the card's notes, or the body of
-// the Dispatch message the card holds whole.
+// Codex's read alike: who sent it, the words of a sender with the card's notes, or the Dispatch
+// message the card brings, with who wrote it, its body and the card's notes, each on its own.
 describe("the projection of an Envoy card", () => {
   test("names an agent's message by its sender, with its words and its note under them", () => {
     const peer = "01a0cccc-dddd-7eee-ffff-0123456789ab";
     const named = "01a0aaaa-bbbb-7ccc-dddd-eeeeeeeeeeee";
     expect(agentStreamCard(rendered({ payload: `Ask ${named}.`, source_session: peer }))).toEqual({
-      dispatchBody: undefined,
       from: peer,
-      origin: `Envoy message from ${peer}`,
+      message: undefined,
       words: `Ask ${named}.\n\nnote: body names session ${named}; the sender is ${peer}`,
     });
   });
 
-  test("gives a Dispatch message's body, and no sender's words, for its card", () => {
+  test("gives a Dispatch message's author and body, and no sender's words, for its card", () => {
     expect(
       agentStreamCard(dispatchMessageCard("Line one\nline two", { id: "bob", kind: "user" }))
     ).toEqual({
-      dispatchBody: "Line one\nline two",
       from: "dispatch",
-      origin: "Envoy message from dispatch",
+      message: { body: "Line one\nline two", notes: [], sender: "bob · CORE-1" },
       words: undefined,
     });
   });
 
-  test("gives no body for a Dispatch message whose card holds part of it", () => {
+  test("gives the part a Dispatch message's card holds, with the note that says so", () => {
     const cut = agentStreamCard(dispatchMessageCard("Line", { id: "bob", kind: "user" }, true));
-    expect(cut?.dispatchBody).toBeUndefined();
+    expect(cut?.message).toEqual({
+      body: "Line",
+      notes: [
+        `body_note: the body is its first part only; read it whole with GET /api/v1/messages/${DELIVERED_ID}`,
+      ],
+      sender: "bob · CORE-1",
+    });
     expect(cut?.words).toBeUndefined();
+  });
+
+  test("reads a card of a million characters within a second", () => {
+    const long = `${"x".repeat(1_000_000)} the end`;
+    const written = dispatchMessageCard(long, { id: "bob", kind: "user" });
+    const started = performance.now();
+    const read = agentStreamCard(written);
+    expect(performance.now() - started).toBeLessThan(1_000);
+    expect(read?.message?.body).toBe(long);
   });
 
   test("reads no card in text that opens with no card", () => {
@@ -2719,6 +2881,13 @@ describe("a row's place in the conversation", () => {
     expect(placed(restarted.replay("s1").frames)).toEqual(expected);
   });
 
+  /** Whether no two rows stand at one `at` on the wire: each row at the place its newest frame
+   *  gives it, as a viewer keeps it. */
+  const oneRowEachPlace = (frames: readonly LiveFrame[]): boolean => {
+    const places = new Map(placed(frames));
+    return new Set(places.values()).size === places.size;
+  };
+
   test("a row the host hands over before its journal holds it moves to the place its commit gives it, as a restart places it", () => {
     const { published, publisher } = journalHarness();
     publisher.noteViewer();
@@ -2734,7 +2903,9 @@ describe("a row's place in the conversation", () => {
     publisher.record(SUBJECT, request, false, undefined, "journal");
     // Handed over as it starts, before the journal holds it: it stands after the request.
     publisher.record(SUBJECT, draft, true);
-    // The journal holds this row before the reply, which it writes as the reply ends.
+    // The journal holds this row before the reply, which it writes as the reply ends: the row
+    // takes its journal place, and the reply, which its commit will place after it, moves there
+    // first, so the two never share a place on the wire.
     publisher.record(SUBJECT, written, false, undefined, "journal");
     publisher.record(SUBJECT, reply, false);
     publisher.record(SUBJECT, reply, false, undefined, "journal");
@@ -2742,10 +2913,11 @@ describe("a row's place in the conversation", () => {
     expect(placed(published)).toEqual([
       ["u100", 100],
       ["a100", 101],
+      ["a100", 102],
       ["e:written-while-it-streamed", 101],
-      ["a100", 101],
       ["a100", 102],
     ]);
+    expect(oneRowEachPlace(published)).toBe(true);
     const expected: [string, number][] = [
       ["u100", 100],
       ["e:written-while-it-streamed", 101],
@@ -2756,6 +2928,72 @@ describe("a row's place in the conversation", () => {
     restarted.restore([request, written, reply]);
     restarted.noteViewer();
     expect(placed(restarted.replay("s1").frames)).toEqual(expected);
+  });
+
+  test("rows handed over before the journal holds them stand one after another, never at one place", () => {
+    const { published, publisher } = journalHarness();
+    publisher.noteViewer();
+    publisher.record(SUBJECT, user(100, "A request."), false, undefined, "journal");
+    publisher.record(SUBJECT, assistant(100, [{ text: "A reply.", type: "text" }]), false);
+    publisher.record(
+      SUBJECT,
+      { id: "noted", origin: "Oh My Pi background result", role: "event", timestamp: 100 },
+      false
+    );
+    publisher.record(
+      SUBJECT,
+      { id: "held", origin: "Oh My Pi background result", role: "event", timestamp: 100 },
+      false,
+      undefined,
+      "journal"
+    );
+
+    expect(oneRowEachPlace(published)).toBe(true);
+    expect(new Map(placed(published))).toEqual(
+      new Map([
+        ["u100", 100],
+        ["e:held", 101],
+        ["a100", 102],
+        ["e:noted", 103],
+      ])
+    );
+  });
+
+  // A report the host never writes is in no page, so the rows the transcript holds keep the places
+  // a page gives them, and the report stands within the millisecond before the place a row of its
+  // time takes, where no such row stands.
+  test("a report the host never writes shares its place with no row, before the rows after it", () => {
+    const { published, publisher } = journalHarness();
+    publisher.noteViewer();
+    const event = (id: string) => ({ id, origin: "Oh My Pi", role: "event", timestamp: 100 });
+    const report = (tag: string) => ({ content: "!ls\n\na.ts", role: "user", tag, timestamp: 100 });
+    publisher.record(SUBJECT, event("before"), false, undefined, "journal");
+    publisher.record(SUBJECT, report("m-1"), false, "m-1", undefined, false);
+    publisher.record(SUBJECT, report("m-2"), false, "m-2", undefined, false);
+    publisher.record(SUBJECT, event("after"), false, undefined, "journal");
+
+    const places = placed(published);
+    expect(places.map(([id]) => id)).toEqual(["e:before", "u100:m-1", "u100:m-2", "e:after"]);
+    expect(oneRowEachPlace(published)).toBe(true);
+    const ats = places.map(([, at]) => at);
+    expect(ats).toEqual([...ats].sort((left, right) => left - right));
+    expect([ats[0], ats[3]]).toEqual([100, 101]);
+  });
+
+  test("a correction made while nobody watches marks the replay stale through it", () => {
+    const { advance, publisher } = harness();
+    publisher.attachHistory("s1", { read: () => undefined });
+    publisher.noteViewer();
+    const prompt = { content: "A prompt.", role: "user", streamId: "u:prompt", timestamp: 50 };
+    publisher.record(SUBJECT, prompt, false);
+    advance(AGENT_STREAM_WATCH_TTL_MS);
+    publisher.reposition(SUBJECT, "m:u:prompt", { at: 53 });
+    publisher.noteViewer();
+
+    const replay = publisher.replay("s1");
+    const corrected = replay.frames.find((frame) => frame.kind === "message");
+    expect(placed(replay.frames)).toEqual([["u:prompt", 53]]);
+    expect(replay.unwatchedThrough).toBe(corrected?.seq);
   });
 
   test("a row a millisecond after a row of its own millisecond is published once when its commit leaves it there", () => {

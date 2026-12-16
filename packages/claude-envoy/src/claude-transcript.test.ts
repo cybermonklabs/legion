@@ -147,6 +147,14 @@ function messagesOf(frames: readonly AgentStreamFrame[]) {
   return frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []))
 }
 
+/** Each message's tag, where it has one, and the place the read gives it (`positionOf`). */
+function placesOf(read: transcript.ClaudeTranscriptRead | undefined) {
+  return [...(read?.messages ?? [])].map((message) => ({
+    at: read?.positionOf?.(message)?.at,
+    tag: "tag" in message ? message.tag : undefined,
+  }))
+}
+
 /** One process's live view of the session: the stream, its publisher with a viewer watching,
  *  and the transcript reader the publisher pages and restores from, which keeps each row's
  *  identity beside the transcript. `tagFor` is the session's record of which Dispatch message a
@@ -1049,7 +1057,10 @@ test("a body read whose row-identity index's times stay moved without growth is 
   )
   const read = await source.read()
   if (read === undefined) throw new Error("Expected the native transcript")
-  expect([...read.messages]).toMatchObject([{ tag: "u1", timestamp: AT + 42 }, { tag: "u2" }])
+  expect(placesOf(read)).toEqual([
+    { at: AT + 42, tag: "u1" },
+    { at: AT + 43, tag: "u2" },
+  ])
   const answer = await read.withMessageBodies(async () => {
     moveTimes(identities)
     return "bodies"
@@ -1071,7 +1082,10 @@ test("a body read whose row-identity index is in an append during its bodies ans
   )
   const read = await source.read()
   if (read === undefined) throw new Error("Expected the native transcript")
-  expect([...read.messages]).toMatchObject([{ tag: "u1", timestamp: AT + 42 }, { tag: "u2" }])
+  expect(placesOf(read)).toEqual([
+    { at: AT + 42, tag: "u1" },
+    { at: AT + 43, tag: "u2" },
+  ])
   const appendedIdentity = `${JSON.stringify({ at: AT + 43, uuid: "u2", visible: true })}\n`
   const answer = await read.withMessageBodies(async () => {
     moveTimes(identities)
@@ -1094,7 +1108,10 @@ test("a body read whose row-identity index is replaced during its bodies is refu
   await writeFile(identities, identity)
   const read = await source.read()
   if (read === undefined) throw new Error("Expected the native transcript")
-  expect([...read.messages]).toMatchObject([{ tag: "u1", timestamp: AT + 42 }, { tag: "u2" }])
+  expect(placesOf(read)).toEqual([
+    { at: AT + 42, tag: "u1" },
+    { at: AT + 43, tag: "u2" },
+  ])
   const answer = await read.withMessageBodies(async () => {
     // The new file holds the same row: only its replacement tells the two apart.
     const replacement = `${identities}.replacement`
@@ -1274,10 +1291,10 @@ test("indexes a split UTF-8 row only once complete and drops offsets after a rew
     identities,
     `${JSON.stringify({ at: AT, place: AT + 17, uuid: "plugin", visible: true })}\n`,
   )
-  expect(Array.from((await source.read())?.messages ?? [])).toMatchObject([
-    { tag: "first" },
-    { tag: "large" },
-    { tag: "plugin", timestamp: AT + 17 },
+  expect(placesOf(await source.read())).toEqual([
+    { at: AT, tag: "first" },
+    { at: AT + 1, tag: "large" },
+    { at: AT + 17, tag: "plugin" },
   ])
   expect(indexed).toEqual(["first", "large", "plugin"])
 
@@ -1538,14 +1555,10 @@ test("a row reported before its native transcript exists keeps its live identity
   })
   try {
     const firstRead = await source.read()
-    expect(Array.from(firstRead?.messages ?? [])).toMatchObject([
-      { tag: "first", timestamp: AT + 42 },
-    ])
+    expect(placesOf(firstRead)).toEqual([{ at: AT + 42, tag: "first" }])
     await stored.promise
     const resumed = await createClaudeTranscript(options).read()
-    expect(Array.from(resumed?.messages ?? [])).toMatchObject([
-      { tag: "first", timestamp: AT + 42 },
-    ])
+    expect(placesOf(resumed)).toEqual([{ at: AT + 42, tag: "first" }])
   } finally {
     opens.mockRestore()
   }
@@ -1784,10 +1797,15 @@ test("a person's Send a terminal session took as a card restores as the person's
   live.draw({ ...prompt("issue-card", 3, framed(issue), plugin), wrote: "message" })
   const drawn = live.replayed()
   expect(drawn.map(({ dispatchMessageId, id, parts }) => [id, dispatchMessageId, parts])).toEqual([
-    ["u:idle-card", TAKEN.messageId, [text(TAKEN.body)]],
-    ["u:turn-card", TAKEN_IN_TURN.messageId, [text(TAKEN_IN_TURN.body)]],
+    ["u:idle-card", TAKEN.messageId, [text("Envoy message from alice:"), text(TAKEN.body)]],
+    [
+      "u:turn-card",
+      TAKEN_IN_TURN.messageId,
+      [text("Envoy message from alice:"), text(TAKEN_IN_TURN.body)],
+    ],
     ["e:issue-card", undefined, [text("Envoy message from dispatch:"), text(issue)]],
   ])
+  expect(drawn.map(({ sender }) => sender)).toEqual(["alice", "alice", undefined])
   await identitiesSaved(configDir, ["idle-card", "turn-card", "issue-card"])
   await live.state.idle()
 
@@ -1826,10 +1844,11 @@ test("a person's Send a pane took as a card restores as the person's tagged row 
   live.draw(prompt("pane-copy", 3, sent))
   const drawn = live.replayed()
   expect(drawn.map(({ dispatchMessageId, id, parts }) => [id, dispatchMessageId, parts])).toEqual([
-    ["u:pane-card", TAKEN.messageId, [text(TAKEN.body)]],
+    ["u:pane-card", TAKEN.messageId, [text("Envoy message from alice:"), text(TAKEN.body)]],
     ["e:pane-issue", undefined, [text("Envoy message from dispatch:"), text(issueCard())]],
     ["u:pane-copy", undefined, sent],
   ])
+  expect(drawn.map(({ sender }) => sender)).toEqual(["alice", undefined, undefined])
   await identitiesSaved(configDir, ["pane-card", "pane-issue", "pane-copy"])
   await live.state.idle()
 
@@ -1880,10 +1899,15 @@ test("a person's Send a terminal session took as a card reads as the person's ta
     draw({ ...prompt("issue-card", 3, framed(issue), plugin), wrote: "message" })
   })
   expect(drawn.map(({ dispatchMessageId, id, parts }) => [id, dispatchMessageId, parts])).toEqual([
-    ["u:idle-card", TAKEN.messageId, [text(TAKEN.body)]],
-    ["u:turn-card", TAKEN_IN_TURN.messageId, [text(TAKEN_IN_TURN.body)]],
+    ["u:idle-card", TAKEN.messageId, [text("Envoy message from alice:"), text(TAKEN.body)]],
+    [
+      "u:turn-card",
+      TAKEN_IN_TURN.messageId,
+      [text("Envoy message from alice:"), text(TAKEN_IN_TURN.body)],
+    ],
     ["e:issue-card", undefined, [text("Envoy message from dispatch:"), text(issue)]],
   ])
+  expect(drawn.map(({ sender }) => sender)).toEqual(["alice", "alice", undefined])
 })
 
 // The same in a Legion pane: a person's Send the pane's inbox took as a card reads as the person's
@@ -1906,10 +1930,11 @@ test("a person's Send a pane took as a card reads as the person's tagged row onc
     draw(prompt("pane-copy", 3, sent))
   })
   expect(drawn.map(({ dispatchMessageId, id, parts }) => [id, dispatchMessageId, parts])).toEqual([
-    ["u:pane-card", TAKEN.messageId, [text(TAKEN.body)]],
+    ["u:pane-card", TAKEN.messageId, [text("Envoy message from alice:"), text(TAKEN.body)]],
     ["e:pane-issue", undefined, [text("Envoy message from dispatch:"), text(issueCard())]],
     ["u:pane-copy", undefined, sent],
   ])
+  expect(drawn.map(({ sender }) => sender)).toEqual(["alice", undefined, undefined])
 })
 
 // A person's Send the session took as their own prompt is their row whatever its tag says, and the

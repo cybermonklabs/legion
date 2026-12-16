@@ -2,8 +2,8 @@ import { createHash } from "node:crypto"
 import { type FSWatcher, watch } from "node:fs"
 import { open } from "node:fs/promises"
 import { join } from "node:path"
-import { PICTURE_PLACEHOLDER } from "@legion/contracts"
-import { agentStreamCard } from "@legion/pi-shared/agent-stream"
+import { agentStreamCardOrigin, PICTURE_PLACEHOLDER } from "@legion/contracts"
+import { type AgentStreamDeliveredMessage, agentStreamCard } from "@legion/pi-shared/agent-stream"
 import type { TakenMessage } from "../taken-messages"
 import { readSpilledEnding, spilledEnding } from "./codex-cli"
 import {
@@ -51,6 +51,10 @@ export type CodexTranscriptEvent =
       readonly text: string
       readonly at: number
       readonly dispatchMessageId?: string
+      /** The Envoy card this row's Dispatch message arrived as: who wrote the message, and the
+       *  card's notes on it, each a part of its own after `text`, the body
+       *  (`AgentStreamDeliveredMessage`). Absent on a row the session took as its own turn. */
+      readonly card?: Pick<AgentStreamDeliveredMessage, "notes" | "sender">
       /** The take the session records at this row: a message `codex queue` was handed is taken
        *  where the rollout holds the row Codex wrote for it (`CodexQueuedDelivery.take`). */
       readonly take?: TakenMessage
@@ -338,28 +342,41 @@ function envoyEvent(words: string, id: string, at: number, ending = ""): CodexTr
     content: `${card?.words ?? words}${ending}`,
     id,
     kind: "event",
-    origin: card?.origin ?? "Envoy message",
+    origin: agentStreamCardOrigin(card?.from),
   }
 }
 
-/** A person's Send a card delivers, as their row's tag and words: where its delivery named the
- *  Send (`CodexInboxItem.cardDispatchMessageId`) and the card holds a Dispatch message whole
- *  (`agentStreamCard`'s `dispatchBody`), which is that Send's stored body. */
+/** A Dispatch message a card delivers, as its row's tag, body and card: where its delivery named
+ *  the message (`CodexInboxItem.cardDispatchMessageId`) and the card holds the message's words
+ *  (`agentStreamCard`'s `message`), under the author the card recorded at delivery. */
 function cardSend(
   tag: string | undefined,
   words: string,
-): { readonly dispatchMessageId: string; readonly text: string } | undefined {
+):
+  | {
+      readonly dispatchMessageId: string
+      readonly text: string
+      readonly card: Pick<AgentStreamDeliveredMessage, "notes" | "sender">
+    }
+  | undefined {
   if (tag === undefined) return undefined
-  const delivered = agentStreamCard(words)?.dispatchBody
-  return delivered === undefined ? undefined : { dispatchMessageId: tag, text: delivered }
+  const delivered = agentStreamCard(words)?.message
+  return delivered === undefined
+    ? undefined
+    : {
+        card: { notes: delivered.notes, sender: delivered.sender },
+        dispatchMessageId: tag,
+        text: delivered.body,
+      }
 }
 
 /** The UserMessage `words`, of the input `content`, that this plugin handed `codex queue` as
  *  `queued` says: a person's Dispatch message, theirs and tagged with it; a card that delivers a
- *  person's Send, theirs, tagged with it and in its words (`cardSend`); else an Envoy message.
- *  Each carries the take `queued` holds. A text `fitArgument` cut (it cuts every queued text past
- *  its bound) shows the start Codex got, read as a card where it reads as one, then the line
- *  naming the file that holds all of it, a local path of this plugin's, hidden. */
+ *  Dispatch message, that message's row, tagged with it, in its words and under its author
+ *  (`cardSend`); else an Envoy message. Each carries the take `queued` holds. A text
+ *  `fitArgument` cut (it cuts every queued text past its bound) shows the start Codex got, read
+ *  as a card where it reads as one, then the line naming the file that holds all of it, a local
+ *  path of this plugin's, hidden. */
 function queuedEvent(
   queued: CodexQueuedDelivery,
   words: string,
@@ -378,6 +395,7 @@ function queuedEvent(
   if (person === undefined) return { ...envoyEvent(start, id, at, ending), ...take }
   return {
     at,
+    ...("card" in person && { card: person.card }),
     dispatchMessageId: person.dispatchMessageId,
     id,
     kind: "user",
@@ -389,8 +407,9 @@ function queuedEvent(
 
 /** The rows of a hook context whose messages the inbox kept (`CodexDeliveries.context`), each in
  *  its place: a person's Dispatch message theirs, with all of its words and its tag, a card that
- *  delivers a person's Send theirs, tagged with it and in its words (`cardSend`), and an Envoy
- *  message Envoy's. None carries a take: the hook records its own once Codex has its context. */
+ *  delivers a Dispatch message that message's row, tagged with it, in its words and under its
+ *  author (`cardSend`), and an Envoy message Envoy's. None carries a take: the hook records its
+ *  own once Codex has its context. */
 function hookEvents(
   items: readonly CodexInboxItem[],
   id: string,
@@ -406,6 +425,7 @@ function hookEvents(
       ? envoyEvent(item.content, itemId, at)
       : {
           at,
+          ...("card" in person && { card: person.card }),
           dispatchMessageId: person.dispatchMessageId,
           id: itemId,
           kind: "user",

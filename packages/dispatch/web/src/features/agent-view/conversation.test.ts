@@ -10,6 +10,7 @@ import {
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_TRUNCATION_SUFFIX,
 } from "@legion/contracts/agent-stream";
+import { DISPATCH_EVENT_BODY_MAX } from "@legion/contracts/dispatch-tools-constants";
 
 import stop from "../../../../../contracts/fixtures/agent-stream-stop.json";
 
@@ -21,6 +22,7 @@ import {
   currentModel,
   dispatchTurns,
   EMPTY_CONVERSATION,
+  matchTurnBody,
   mergeHistory,
   mergeReplay,
   sessionCommands,
@@ -431,10 +433,11 @@ describe("a runtime event or an Envoy card in the thread", () => {
   });
 });
 
-// A person's direct message from Dispatch becomes the session's own user turn, and the session
-// tags that user message with the Dispatch message's id, so the view can show it once. The bus is
-// open to any client, so the tag is honoured only where the publisher's contract puts it.
-describe("a user message a person's Dispatch message became", () => {
+// A person's direct message from Dispatch becomes the session's own user turn, and any Dispatch
+// message the session takes as an Envoy card is that card; the session tags either with the
+// Dispatch message's id, so the view can show the message once. The bus is open to any client, so
+// the tag is honoured only where the publisher's contract puts it.
+describe("a user message a Dispatch message became", () => {
   test("names the Dispatch message it delivered; a tag anywhere else costs the tag, not the message", () => {
     const frame = (seq: number, message: Record<string, unknown>): AgentStreamFrame =>
       ({ kind: "message", message, seq, v: 1 }) as unknown as AgentStreamFrame;
@@ -478,58 +481,145 @@ describe("a user message a person's Dispatch message became", () => {
     ]);
   });
 
-  // Every runtime publishes a card that delivers a Dispatch message as that message's tagged turn
-  // in its words alone, whatever its id: an Oh My Pi card keeps its card id, and is no event row.
-  test("a card delivery is a tagged turn in its words, drawn as text under any id", () => {
-    const body = "Look at this ![blue](dispatch://agent/s1/artifact/i3-blue96-png@v1)";
-    const frame = {
+  /** A card that delivers Dispatch message `m-card` from `sender`, under `id`, as every runtime
+   *  publishes one: its heading, its body, then each note and picture placeholder, a part each. */
+  function deliveredCard(id: string, sender: unknown, ...texts: string[]) {
+    return {
       kind: "message",
       message: {
         at: 20,
         dispatchMessageId: "m-card",
-        id: "c20:delivery",
-        parts: [{ text: body, type: "text" }],
+        id,
+        parts: texts.map((text) => ({ text, type: "text" })),
         role: "user",
+        sender,
         streaming: false,
       },
       seq: 7,
       v: 1,
-    } as const satisfies AgentStreamFrame;
-    for (const state of [
-      applyFrames(EMPTY_CONVERSATION, [frame]),
-      mergeReplay(EMPTY_CONVERSATION, [frame]),
-      mergeHistory(EMPTY_CONVERSATION, [frame]),
+    } as unknown as AgentStreamFrame;
+  }
+
+  test("the guard takes a card's sender as text no longer than a part, and refuses any other", () => {
+    const card = (sender: unknown) =>
+      deliveredCard("c20:delivery", sender, "Envoy message from Architect · CORE-1:", "Ship it.");
+    for (const sender of ["Architect · CORE-1", "x".repeat(AGENT_STREAM_LIMITS.partChars)]) {
+      expect(isRenderableFrame(card(sender))).toBe(true);
+    }
+    expect(isRenderableFrame(card(undefined))).toBe(true);
+    for (const sender of [
+      7,
+      null,
+      ["Architect"],
+      { name: "Architect" },
+      "x".repeat(AGENT_STREAM_LIMITS.partChars + 1),
     ]) {
-      const turn = dispatchTurns(state).get(frame.message.id);
-      expect(turn).toEqual({ dispatchMessageId: "m-card", text: body });
-      if (turn === undefined) throw new Error("Missing card take");
-      expect(turnSaysBody(turn, body)).toBe(true);
-      const [row] = toThreadMessages(state);
-      expect(row?.content).toEqual([{ text: body, type: "text" }]);
-      expect(row?.stream).toEqual({ at: 20, id: frame.message.id });
+      expect(isRenderableFrame(card(sender))).toBe(false);
+      expect(applyFrames(EMPTY_CONVERSATION, [card(sender)]).messages).toEqual([]);
     }
   });
 
-  test("a million-character card delivery is read within one second", () => {
-    const words = "x".repeat(1_000_000);
-    const frame = {
-      kind: "message",
-      message: {
-        at: 20,
-        dispatchMessageId: "large-card",
-        id: "c20:large",
-        parts: [{ text: words, type: "text" }],
-        role: "user",
-        streaming: false,
-      },
-      seq: 1,
-      v: 1,
-    } as const satisfies AgentStreamFrame;
+  // Every runtime publishes a card that delivers a Dispatch message, whoever wrote it, in one
+  // shape under any id: the view reads its body as the part after the heading, and draws the card
+  // as an event row under that heading, its notes and placeholders under the body.
+  test("a card's turn is its body part, and the card draws as an event row under its heading, under any id", () => {
+    const heading = "Envoy message from Architect · CORE-1:";
+    const body = "Look at this ![blue](dispatch://agent/s1/artifact/i3-blue96-png@v1)";
+    const note = "body_note: Dispatch cut this body; read it whole with dispatch read.";
+    for (const id of ["c20:delivery", "u20"]) {
+      const frame = deliveredCard(id, "Architect · CORE-1", heading, body, note, "[image]");
+      for (const state of [
+        applyFrames(EMPTY_CONVERSATION, [frame]),
+        mergeReplay(EMPTY_CONVERSATION, [frame]),
+        mergeHistory(EMPTY_CONVERSATION, [frame]),
+      ]) {
+        const turn = dispatchTurns(state).get(id);
+        expect(turn).toEqual({ card: true, dispatchMessageId: "m-card", text: body });
+        if (turn === undefined) throw new Error("Missing card take");
+        expect(matchTurnBody(turn, body)).toBe(true);
+        const [row] = toThreadMessages(state);
+        expect(row?.content).toEqual([
+          {
+            data: { body: `${body}\n${note}\n[image]`, code: false, source: heading },
+            name: "agent-event",
+            type: "data",
+          },
+        ]);
+        expect(row?.stream).toEqual({ at: 20, id });
+      }
+    }
+  });
+
+  test("a tagged turn with no sender is a person's direct turn in its words, drawn as text under any id", () => {
+    const body = "Look at this";
+    const frame = deliveredCard("c20:delivery", undefined, body, "[image]");
     const state = applyFrames(EMPTY_CONVERSATION, [frame]);
+    expect(dispatchTurns(state).get("c20:delivery")).toEqual({
+      dispatchMessageId: "m-card",
+      text: `${body}\n[image]`,
+    });
+    expect(toThreadMessages(state)[0]?.content).toEqual([
+      { text: body, type: "text" },
+      { text: "[image]", type: "text" },
+    ]);
+  });
+
+  test("a million-character card is read from its body part within one second", () => {
+    const words = "x".repeat(1_000_000);
+    const heading = "Envoy message from Architect · CORE-1:";
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      deliveredCard("c20:large", "Architect · CORE-1", heading, words),
+    ]);
     const started = performance.now();
-    expect(dispatchTurns(state).get(frame.message.id)?.text).toBe(words);
-    expect(toThreadMessages(state)[0]?.content).toEqual([{ text: words, type: "text" }]);
+    const turn = dispatchTurns(state).get("c20:large");
+    expect(turn?.text).toBe(words);
+    if (turn === undefined) throw new Error("Missing card take");
+    expect(matchTurnBody(turn, words)).toBe(true);
+    expect(matchTurnBody({ ...turn, text: "x".repeat(DISPATCH_EVENT_BODY_MAX) }, words)).toBe(true);
+    expect(toThreadMessages(state)[0]?.content).toEqual([
+      { data: { body: words, code: false, source: heading }, name: "agent-event", type: "data" },
+    ]);
     expect(performance.now() - started).toBeLessThan(1_000);
+  });
+});
+
+// Where a session could not read in full a body its event carried in part, its card holds the
+// part the event carried: the server's own cut of the stored body (`dispatchEventBody`). Those
+// words say the stored message only when they are that cut to the unit, and a body at or under
+// the bound rides whole, so no head of a body ever says it.
+describe("a card's body part against a stored body Dispatch's event cut", () => {
+  const BOUND = DISPATCH_EVENT_BODY_MAX;
+  const card = (text: string) => ({ card: true, dispatchMessageId: "m-1", text }) as const;
+  const blocks = `${"a".repeat(20_000)}\n\n${"b".repeat(15_000)}`;
+
+  test("the whole body, read in full, says the message", () => {
+    expect(matchTurnBody(card(blocks), blocks)).toBe(true);
+  });
+
+  test("the cut words say the message only as the server's cut, to the unit", () => {
+    expect(matchTurnBody(card("a".repeat(20_000)), blocks)).toBe(true);
+    for (const words of [
+      "a".repeat(19_999),
+      `${"a".repeat(20_000)}\n`,
+      `${"a".repeat(20_000)}\n\n${"b".repeat(10)}`,
+      `${"a".repeat(20_000)} `,
+    ]) {
+      expect(matchTurnBody(card(words), blocks)).toBeUndefined();
+    }
+  });
+
+  test("a cut the bound puts inside a surrogate pair leaves the whole pair out", () => {
+    const body = `${"a".repeat(BOUND - 1)}${"\u{1F680}".repeat(10)}`;
+    expect(matchTurnBody(card("a".repeat(BOUND - 1)), body)).toBe(true);
+    expect(matchTurnBody(card(`${"a".repeat(BOUND - 1)}\uD83D`), body)).toBeUndefined();
+    expect(matchTurnBody(card(`${"a".repeat(BOUND - 1)}\u{1F680}`), body)).toBeUndefined();
+  });
+
+  test("a body at or under the bound rides whole, so no head of it says the message", () => {
+    const full = "a".repeat(BOUND);
+    expect(matchTurnBody(card(full), full)).toBe(true);
+    expect(matchTurnBody(card("a".repeat(BOUND - 1)), full)).toBeUndefined();
+    expect(matchTurnBody(card("First line."), "First line.\n\nSecond line.")).toBeUndefined();
   });
 });
 

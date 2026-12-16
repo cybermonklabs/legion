@@ -2832,6 +2832,34 @@ test("a bound Aside taken before an earlier Send moves with its reply, keeps bot
   expect(screen.getAllByText(aside.body)).toHaveLength(1);
 });
 
+/** A card the session took that delivers Dispatch message `id` from `sender` at `at`, as every
+ *  runtime publishes one: the heading that names the sender, then `words`, its body, then each of
+ *  `notes`, a part each, under Oh My Pi's card id (`c<at>:<card>`) or Claude Code's row id. */
+function deliveredCard(
+  seq: number,
+  at: number,
+  id: string,
+  card: {
+    readonly cardId: boolean;
+    readonly notes?: readonly string[];
+    readonly sender: string;
+    readonly words: string;
+  }
+) {
+  const turn = userFrame(seq, at, card.words, id);
+  return {
+    ...turn,
+    message: {
+      ...turn.message,
+      id: card.cardId ? `c${at}:dispatch-1` : turn.message.id,
+      parts: [`Envoy message from ${card.sender}:`, card.words, ...(card.notes ?? [])].map(
+        (text) => ({ text, type: "text" as const })
+      ),
+      sender: card.sender,
+    },
+  } satisfies AgentStreamFrame;
+}
+
 test("a card takes a stored Send after the moved reply, once at the card position live and after reload", async () => {
   const body = "The relay closed but this message became a card";
   const id = "taken-as-card";
@@ -2839,8 +2867,7 @@ test("a card takes a stored Send after the moved reply, once at the card positio
   await view.storeThread([answeredRead(id, body, MOVED_ACCEPTED_SEND_REPLY)]);
   const beforeCard = userFrame(3, at + 560, "Written before the actual card take");
   view.frame(beforeCard);
-  const base = userFrame(4, at + 600, body, id);
-  const card = { ...base, message: { ...base.message, id: `c${at + 600}:delivery` } };
+  const card = deliveredCard(4, at + 600, id, { cardId: true, sender: "sami", words: body });
   view.frame(card);
   const reply = assistantFrame(5, at + 700, "Reply after the card");
   view.frame(reply);
@@ -2869,28 +2896,31 @@ test("a card takes a stored Send after the moved reply, once at the card positio
   expect(screen.queryByTestId("agent-message-event")).toBeNull();
 });
 
-/** A card the session took that delivers Dispatch message `id` in `words`, at `at`: the message's
- *  tagged turn, under Oh My Pi's card id (`c<at>:<card>`) or Claude Code's row id. */
-function deliveredCard(seq: number, at: number, words: string, id: string, cardId: boolean) {
-  const turn = userFrame(seq, at, words, id);
-  return cardId ? { ...turn, message: { ...turn.message, id: `c${at}:dispatch-1` } } : turn;
-}
-
 const ARCHITECT = {
   id: "architect-session",
   kind: "session",
   origin: { session_title: "Architect" },
 } as const;
 
+/** Each author whose message a card can deliver: the message's author fields, the sender its card
+ *  names, and whether the card has Oh My Pi's card id rather than Claude Code's row id. */
+const OTHER_AUTHORS = [
+  ["another person's", { author: { id: "alice", kind: "user" } }, "alice", false],
+  ["another session's", { author: ARCHITECT, issue_key: "CORE-1" }, "Architect · CORE-1", true],
+  [
+    "an issue's",
+    { author: { id: "legion", kind: "system" }, issue_key: "CORE-1" },
+    "legion · CORE-1",
+    true,
+  ],
+] as const;
+
 // Whoever wrote the message a card delivers, the session took it at the card: the view draws the
 // stored message there, not at Dispatch's time, and keeps the take for when the card leaves the
 // replay. Dispatch's time here is later than every row, where the stored copy alone would stand.
-test.each([
-  ["another session's", { author: ARCHITECT, issue_key: "CORE-1" }],
-  ["an issue's", { author: { id: "legion", kind: "system" }, issue_key: "CORE-1" }],
-] as const)(
+test.each(OTHER_AUTHORS)(
   "%s message taken as a card is drawn at the card and keeps that take",
-  async (_, author) => {
+  async (_, author, sender, cardId) => {
     const at = Date.parse("2026-09-27T21:16:15Z");
     const id = "delivered-card";
     const body = "Ship the fix, then say what changed.";
@@ -2903,7 +2933,7 @@ test.each([
     });
     await screen.findByText(body);
     const before = assistantFrame(1, at + 100, "A tool's result before the card");
-    const card = deliveredCard(2, at + 600, body, id, true);
+    const card = deliveredCard(2, at + 600, id, { cardId, sender, words: body });
     const reply = assistantFrame(3, at + 700, "The answer to the card");
     view.frame(before);
     view.frame(card);
@@ -2913,10 +2943,9 @@ test.each([
       expect(drawnTurns()).toEqual([before.message.id, `dispatch:${id}`, reply.message.id])
     );
     expect(screen.getAllByText(body)).toHaveLength(1);
-    expect(screen.getByText(body).closest("[data-message-id]")).toHaveAttribute(
-      "data-testid",
-      "agent-message-other"
-    );
+    const row = screen.getByText(body).closest("[data-message-id]");
+    expect(row).toHaveAttribute("data-testid", "agent-message-other");
+    expect(row?.textContent).not.toContain("Envoy message from");
     expect(screen.queryByTestId("agent-message-event")).toBeNull();
 
     view.frame({ kind: "conversation-cleared", seq: 4, v: 1 });
@@ -2930,17 +2959,19 @@ test.each([
 // A card whose words are not the stored message's is no take of it: the stored copy stays at
 // Dispatch's time, with its author, and the card is drawn where the session took it, never
 // hidden. Its words are unverified, since any bus client can tag any words with a message id, so
-// they go under no author's name.
-test.each([
-  ["another session's", ARCHITECT, true],
-  ["another person's", { id: "alice", kind: "user" }, false],
-] as const)(
-  "a card naming %s message in other words is drawn in place under no author",
-  async (_, author, cardId) => {
+// they go under no author's name and never the viewer's: the card is an event row under the
+// sender its heading names, its notes under its words.
+test.each(OTHER_AUTHORS)(
+  "a card naming %s message in other words is drawn in place as an event row under its sender",
+  async (_, author, sender, cardId) => {
     const at = Date.parse("2026-09-27T21:16:15Z");
     const id = "other-words";
     const words = "Words the stored message does not hold.";
-    const stored = message(id, "The stored words.", { author, created_at: "2026-09-27T21:17:00Z" });
+    const note = "note: sent while the session was busy";
+    const stored = message(id, "The stored words.", {
+      ...author,
+      created_at: "2026-09-27T21:17:00Z",
+    });
     const view = renderLiveView({
       agentState: {},
       messages: [{ message: stored, replies: [] }],
@@ -2949,7 +2980,7 @@ test.each([
     });
     await screen.findByText("The stored words.");
     const before = assistantFrame(1, at + 100, "A tool's result before the card");
-    const card = deliveredCard(2, at + 600, words, id, cardId);
+    const card = deliveredCard(2, at + 600, id, { cardId, notes: [note], sender, words });
     const reply = assistantFrame(3, at + 700, "The answer to the card");
     view.frame(before);
     view.frame(card);
@@ -2963,15 +2994,149 @@ test.each([
         `dispatch:${id}`,
       ])
     );
-    const row = screen.getByText(words).closest("[data-message-id]");
-    expect(row).toHaveAttribute("data-testid", "agent-message-user");
-    expect(row?.textContent).toBe(words);
+    const row = screen.getByTestId("agent-message-event");
+    expect(row).toHaveAttribute("data-message-id", card.message.id);
+    expect(within(row).getByTestId("agent-event-source").textContent).toBe(
+      `Envoy message from ${sender}:`
+    );
+    expect(within(row).getByTestId("agent-event-body").textContent).toBe(`${words}\n${note}`);
+    expect(screen.queryByTestId("agent-message-user")).toBeNull();
     expect(screen.getByText("The stored words.").closest("[data-message-id]")).toHaveAttribute(
       "data-testid",
       "agent-message-other"
     );
   }
 );
+
+// A card whose message no stored read holds yet has no stored words to check, so it is drawn
+// where the session took it, as an event row under the sender its heading names. Once a read
+// holds the message in those words, the stored message takes the card's place under its author.
+test("a card whose message no read holds yet is an event row under its sender until a read brings the message", async () => {
+  const at = Date.parse("2026-09-27T21:16:15Z");
+  const id = "unread-card";
+  const body = "Ship the fix, then say what changed.";
+  const view = renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [],
+  });
+  const before = assistantFrame(1, at + 100, "A tool's result before the card");
+  const card = deliveredCard(2, at + 600, id, {
+    cardId: true,
+    sender: "Architect · CORE-1",
+    words: body,
+  });
+  const reply = assistantFrame(3, at + 700, "The answer to the card");
+  view.frame(before);
+  view.frame(card);
+  view.frame(reply);
+  await screen.findByText("The answer to the card");
+  const row = await screen.findByTestId("agent-message-event");
+  expect(drawnTurns()).toEqual([before.message.id, card.message.id, reply.message.id]);
+  expect(within(row).getByTestId("agent-event-source").textContent).toBe(
+    "Envoy message from Architect · CORE-1:"
+  );
+  expect(within(row).getByTestId("agent-event-body").textContent).toBe(body);
+  expect(screen.queryByTestId("agent-message-user")).toBeNull();
+
+  const stored = message(id, body, {
+    author: ARCHITECT,
+    created_at: "2026-09-27T21:17:00Z",
+    issue_key: "CORE-1",
+  });
+  await view.storeThread([{ message: stored, replies: [] }]);
+  await waitFor(() =>
+    expect(drawnTurns()).toEqual([before.message.id, `dispatch:${id}`, reply.message.id])
+  );
+  expect(screen.getByText(body).closest("[data-message-id]")).toHaveAttribute(
+    "data-testid",
+    "agent-message-other"
+  );
+  expect(screen.queryByTestId("agent-message-event")).toBeNull();
+});
+
+// Where the session could not read in full a body its event carried in part, its card holds the
+// server's cut of the body, with Dispatch's note as a part of its own. Words that are that cut
+// exactly are the stored message's, and the view draws the whole stored message at the card.
+test("a card that holds the server's cut of a long body draws the whole stored message at the card", async () => {
+  const at = Date.parse("2026-09-27T21:16:15Z");
+  const id = "cut-card";
+  const carried = "First part. ".repeat(1_700);
+  const body = `${carried}\n\n${"Second part. ".repeat(1_100)}`;
+  const stored = message(id, body, {
+    author: ARCHITECT,
+    created_at: "2026-09-27T21:17:00Z",
+    issue_key: "CORE-1",
+  });
+  const view = renderLiveView({
+    agentState: {},
+    messages: [{ message: stored, replies: [] }],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [],
+  });
+  await screen.findByTestId("agent-message-other");
+  const before = assistantFrame(1, at + 100, "A tool's result before the card");
+  const card = deliveredCard(2, at + 600, id, {
+    cardId: true,
+    notes: ["body_note: Dispatch cut this body; read it whole with dispatch read."],
+    sender: "Architect · CORE-1",
+    words: carried,
+  });
+  const reply = assistantFrame(3, at + 700, "The answer to the card");
+  view.frame(before);
+  view.frame(card);
+  view.frame(reply);
+  await screen.findByText("The answer to the card");
+  await waitFor(() =>
+    expect(drawnTurns()).toEqual([before.message.id, `dispatch:${id}`, reply.message.id])
+  );
+  const [row, ...others] = screen.getAllByTestId("agent-message-other");
+  expect(others).toEqual([]);
+  expect(row?.textContent).toContain("Second part.");
+  expect(screen.queryByTestId("agent-message-event")).toBeNull();
+});
+
+// A card can deliver any stored message, so while a person's Send is out only a card in the
+// Send's own words is held for the Send's row: another author's card is drawn as its own row at
+// once, never in the Send's row.
+test("a card in other words that arrives while a Send is out is drawn as its own row, not in the Send's", async () => {
+  const { held } = holdSends();
+  const at = Date.parse("2026-09-27T21:16:16Z");
+  const body = "try the other branch";
+  const words = "The architect's own words, about another change.";
+  const view = renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [userFrame(1, at, "Last turn before sending")],
+  });
+  const input = await modeSettled("steer");
+  await screen.findByText("Last turn before sending");
+  const user = userEvent.setup();
+  await type(user, input, body);
+  await user.keyboard("{Enter}");
+  const row = await screen.findByTestId("agent-send-held");
+  await waitFor(() => expect(held).toHaveLength(1));
+
+  view.frame(
+    deliveredCard(2, at + 300, "architect-message", {
+      cardId: true,
+      sender: "Architect · CORE-1",
+      words,
+    })
+  );
+  const event = await screen.findByTestId("agent-message-event");
+  expect(within(event).getByTestId("agent-event-body").textContent).toBe(words);
+  expect(row).not.toContainElement(event);
+  expect(within(row).queryByText(words)).toBeNull();
+
+  view.frame(deliveredCard(3, at + 400, "the-send", { cardId: true, sender: "sami", words: body }));
+  view.frame(assistantFrame(4, at + 500, "The answer to the Send"));
+  await screen.findByText("The answer to the Send");
+  expect(screen.getAllByTestId("agent-message-event")).toEqual([event]);
+  expect(screen.getAllByText(body)).toEqual([within(row).getByText(body)]);
+});
 
 test("a take evicted before reload keeps its observed position without press slots, even with a different Dispatch clock", async () => {
   const { held } = holdSends();
@@ -3939,8 +4104,12 @@ test("draft Dispatch references stay inert until the assistant turn settles", as
     send(1, "41", true);
     const turn = within(await screen.findByTestId("agent-message-assistant"));
     expect(turn.getByTestId("agent-message-running")).toBeInTheDocument();
+    // The reasoning is done while the answer streams, so it is folded until a press opens it.
+    const toggle = turn.getByTestId("agent-reasoning-toggle");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await userEvent.setup().click(toggle);
     expect(turn.getByText("Review", { selector: "strong" })).toBeVisible();
-    expect(turn.getByText("the question", { selector: "em" })).toBeVisible();
+    expect(await turn.findByText("the question", { selector: "em" })).toBeVisible();
     expect(turn.getByText(`${askAddress}41`)).toBeVisible();
     const guide = turn.getByRole("link", { name: "guide" });
     expect(guide).toHaveAttribute("href", "https://example.com/guide");
@@ -3949,10 +4118,8 @@ test("draft Dispatch references stay inert until the assistant turn settles", as
     expect(getReferences).not.toHaveBeenCalled();
 
     send(2, askId, false);
-    // The settled turn folds its reasoning away, and a press opens it again.
-    const toggle = turn.getByTestId("agent-reasoning-toggle");
-    await waitFor(() => expect(toggle).toHaveAttribute("aria-expanded", "false"));
-    await userEvent.setup().click(toggle);
+    // The reader's press holds once the turn settles.
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
     const href = `/issues/CORE-1/asks/${askId}`;
     await waitFor(() => {
       expect(turn.queryByTestId("agent-message-running")).not.toBeInTheDocument();

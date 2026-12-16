@@ -29,6 +29,7 @@ import {
   postDeliveryReply,
   type RenderInboundResult,
   renderInbound,
+  wholeCarriedBody,
 } from "@legion/envoy-client/delivery"
 import {
   closeReplayedRemoval,
@@ -234,6 +235,9 @@ const CHANNEL_INBOX_LIMIT = 50
 const encoder = new TextEncoder()
 const HANDOFF_POLL_MS = 250
 const HANDOFF_FLUSH_TIMEOUT_MS = 10_000
+/** How long a card waits for Dispatch to read a body its event carried in part, as Oh My Pi's
+ *  does; past it, the card goes out with that part and the note saying so. */
+const WHOLE_BODY_TIMEOUT_MS = 10_000
 
 /** `promise`, or a rejection naming `what` once `ms` pass. Its text is this server's own, so a
  *  NATS failure line prints it whole (`LoggableError`). */
@@ -299,11 +303,11 @@ export interface ChannelNotification {
   /** The Dispatch id of a person's accepted user turn, never the id of a card or notice. */
   readonly messageId?: string
   /**
-   * The Dispatch message a card delivers, where its delivery is a person's own Send or Aside
-   * (`deliveredDispatchMessage`): a Send the session takes as a card - its Dispatch attempt
-   * spent, the copy Envoy sends again after the relay closed among them - names the message it
-   * delivers, and the row the card becomes is tagged with it on the live view, which draws that
-   * row as the person's words where the session took it. The card is still the card: no host
+   * The Dispatch message a card delivers, whoever wrote it (`deliveredDispatchMessage`): a
+   * person's Send the session takes as a card - its Dispatch attempt spent, the copy Envoy sends
+   * again after the relay closed among them -, another session's message, an issue's. The row the
+   * card becomes is tagged with it on the live view, which draws the stored message where the
+   * session took it once the card's body says that message. The card is still the card: no host
    * takes it as the person's turn, and the bridge is sent no such field.
    */
   readonly dispatchMessageId?: string
@@ -557,6 +561,10 @@ export interface ChannelSessionOptions {
    * Dispatch URL and token read from it at that moment.
    */
   readonly configFile: SessionConfigFile
+  /** The Dispatch client a card's body its event carried in part is read whole through
+   *  (`wholeCarriedBody`), bounded to `ms`, or undefined while nothing configures Dispatch;
+   *  omitted, every card goes out with the part its event carried. */
+  readonly dispatch?: (ms: number) => Promise<DispatchClient | undefined>
   readonly handoffFlushTimeoutMs?: number
   /**
    * Moves the NATS connection to the broker token of the id now bound and returns once the
@@ -780,22 +788,21 @@ interface WaitingPersonDelivery {
 }
 
 /**
- * The Dispatch message a card of `rendered` delivers to this session as a person's own Send or
- * Aside (`isUserTurnCandidate`), read off the delivery's structured fields alone and never off the
- * card's words: any client on the bus can write words, and a card's words are no evidence of who
- * sent them. The live view tags the row the card becomes with it, and the page checks that row's
- * words against its own stored copy before the row takes the message's place
- * (`packages/dispatch/web/src/features/agent-view/conversation.ts`, `turnSaysBody`). Undefined for
- * every other card, and for a card that does not hold the message whole - a body its frame
- * carried in part, or a payload the card shows as its sender's text - since that row's words
- * would never be the stored body.
+ * The Dispatch message a card of `rendered` delivers to this session, whoever wrote it, read off
+ * the delivery's structured fields alone and never off the card's words: any client on the bus can
+ * write words, and a card's words are no evidence of who sent them. The live view tags the row the
+ * card becomes with it, and the page checks that row's body against its own stored copy before
+ * the row takes the message's place
+ * (`packages/dispatch/web/src/features/agent-view/conversation.ts`, `matchTurnBody`). Undefined
+ * for every other card, and for one whose payload the card shows as its sender's text, which holds
+ * no body to compare. A card whose body its event carried in part names its message all the same:
+ * the page compares that part with its own cut of the stored body (`dispatchEventBody`).
  */
 function deliveredDispatchMessage(rendered: RenderInboundResult): string | undefined {
-  if (!isUserTurnCandidate(rendered)) return undefined
-  if (rendered.delivery.bodyTruncated === true || rendered.payloadShownAsText !== undefined) {
+  if (rendered.envelope?.source !== "dispatch" || rendered.delivery?.resource !== "message") {
     return undefined
   }
-  return rendered.delivery.id
+  return rendered.payloadShownAsText === undefined ? rendered.delivery.id : undefined
 }
 
 /**
@@ -821,6 +828,8 @@ export function createChannelDelivery(input: {
   readonly routing?: () => UserTurnRouting | undefined
   readonly deliveryWritten?: ((deliveryKey: string | undefined) => void) | undefined
   readonly taken?: (take: TakenMessage) => void
+  /** The Dispatch client a card's cut body is read whole through (`ChannelSessionOptions`). */
+  readonly dispatch?: ((ms: number) => Promise<DispatchClient | undefined>) | undefined
   /** Count potential person turns before asking Dispatch, only for a stop-capable bridge. */
   readonly bridgeQueue?: boolean
   /** The unread person's rows owned by the mod, including those written by a prior server. */
@@ -920,6 +929,23 @@ export function createChannelDelivery(input: {
         ? { take: { sessionId: input.identity.id, messageId: rendered.delivery.id } }
         : {}),
     }
+  }
+
+  /** `rendered` again with the body its event carried in part read whole (`wholeCarriedBody`), so
+   *  the card holds the stored body; `rendered` itself where the event carried it whole, where
+   *  nothing configures Dispatch, and where the read fails, when the card keeps that part and the
+   *  note that says so. */
+  const readWhole = async (
+    rendered: RenderInboundResult,
+    raw: string,
+    subject: string,
+    recipient: string,
+  ): Promise<RenderInboundResult> => {
+    const cut = rendered.cutItem
+    if (cut === undefined || input.dispatch === undefined) return rendered
+    const client = await input.dispatch(WHOLE_BODY_TIMEOUT_MS).catch(() => undefined)
+    const body = client === undefined ? undefined : await wholeCarriedBody(client, cut, recipient)
+    return body === undefined ? rendered : renderInbound(raw, recipient, subject, body)
   }
 
   // A late BTW is never answered: the question was asked while this session was not taking
@@ -1247,6 +1273,8 @@ export function createChannelDelivery(input: {
         if (entry?.withdrawn) return "withdrawn"
         if (write !== undefined && "settle" in write) return { settlement: write.settle() }
         checkRecipient()
+        const shown =
+          write === undefined ? await readWhole(rendered, raw, subject, recipient) : rendered
         // A failed write leaves the frame for replay under the same Envoy event id, which the
         // mod uses to write it only once (`../hooks/mod-writer.ts`, `writeOnce`).
         const outcome =
@@ -1254,8 +1282,8 @@ export function createChannelDelivery(input: {
             ? await guardWrite(async () => {
                 startHandoff()
                 input.deliveryWritten?.(deliveryKey)
-                const card = notification(rendered, rendered.content)
-                return rendered.envelope !== undefined && input.notifier.card !== undefined
+                const card = notification(shown, shown.content)
+                return shown.envelope !== undefined && input.notifier.card !== undefined
                   ? input.notifier.card(card)
                   : input.notifier.notification(card)
               })
@@ -1543,6 +1571,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       ),
     routing: () => routing,
     deliveryWritten: options.deliveryWritten,
+    dispatch: options.dispatch,
     bridgeQueue: options.claudeStop !== undefined && bridgeSupportsStop(options.claudeStop),
     ...(terminalMod === undefined
       ? {}
@@ -3901,6 +3930,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
         client,
         heartbeatMs: envoy.heartbeatMs,
         configFile,
+        dispatch: (ms) => userTurnDispatchClient(identity, configFile, ms),
         stateDirectory,
         clientInstanceID,
         title,

@@ -167,8 +167,8 @@ function picked(
 /**
  * The index of one session's rollout, which the live view keeps as it draws the rollout's rows
  * (`drawn`), and the history source the shared publisher builds the session's pages from
- * (`AgentStreamPublisher.attachHistory`). It holds one entry for each slot the publisher opened, in
- * the order it opened them, so a page counts each row's journal place as the live view gave it;
+ * (`AgentStreamPublisher.attachHistory`). It holds one entry for each row the live view drew, in
+ * the order it first drew them, each at the time the live view gave it, which a page orders by;
  * and the one file it was read from, and how far, so a page reads no other file's lines.
  */
 export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry, CodexRowMessage> {
@@ -214,11 +214,11 @@ export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry,
   }
 
   /**
-   * Keeps where the row `row` the live view just drew is (`source`): as a new entry where the
-   * publisher opened a slot for it (`opened`), else in place of the entry of the slot the
-   * publisher's ring still holds, which keeps its place and takes the row's newer words.
+   * Keeps where the row `row` the live view just drew is (`source`): as a new entry for a row the
+   * index does not hold yet, else in place of that row's entry, which keeps its time and takes the
+   * row's newer words.
    */
-  drawn(row: CodexRow, source: CodexRowSource | undefined, opened: boolean): void {
+  drawn(row: CodexRow, source: CodexRowSource | undefined): void {
     if (this.#changed !== undefined) return
     if (source === undefined) {
       this.#change("the live view drew a row it read from no line of the rollout")
@@ -239,7 +239,9 @@ export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry,
       streamId: message["streamId"],
       toolCallId: message["toolCallId"],
     }
-    if (opened) {
+    const index = this.#latest.get(key)
+    const previous = index === undefined ? undefined : this.#entries[index]
+    if (index === undefined || previous === undefined) {
       this.#latest.set(key, this.#entries.length)
       this.#entries.push({
         ...identity,
@@ -247,12 +249,6 @@ export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry,
         drawn,
         timestamp: message.timestamp,
       })
-      return
-    }
-    const index = this.#latest.get(key)
-    const previous = index === undefined ? undefined : this.#entries[index]
-    if (index === undefined || previous === undefined) {
-      this.#change("the live view drew a row again that the index does not hold")
       return
     }
     this.#entries[index] = {
@@ -379,13 +375,6 @@ export interface RolloutFollowing {
   readonly inboxDirectory: string
   /** The live view the rollout is drawn into, which answers "Load earlier turns" from it. */
   readonly stream: CodexAgentStream | undefined
-  /** Takes each line, where it starts in the file and the events the reader read from it, before
-   *  any of its events goes on. */
-  readonly onLine?: (
-    line: string,
-    at: TranscriptLineAt,
-    events: readonly CodexTranscriptEvent[],
-  ) => void
   /** Takes each event, in rollout order, before the live view does. */
   readonly onEvent?: (event: CodexTranscriptEvent) => void
   readonly warn: (text: string) => void
@@ -394,8 +383,8 @@ export interface RolloutFollowing {
 
 /**
  * Reads the session's rollout at `path` from its first line, then each line Codex appends, with a
- * reader that names each row this plugin delivered from the session's own inbox. Each line goes
- * to `onLine`, then each of its events to `onEvent` and to the live view with where it was read.
+ * reader that names each row this plugin delivered from the session's own inbox. Each event of a
+ * line goes to `onEvent` and to the live view with where it was read.
  * The live view draws this rollout from now on, and answers "Load earlier turns" from its index
  * (`CodexRollout`).
  */
@@ -411,7 +400,6 @@ export function followRollout(options: RolloutFollowing): TranscriptFollower {
     path,
     (line, at) => {
       const events = read(line)
-      options.onLine?.(line, at, events)
       const where = rollout?.line(at, events)
       for (const event of events) {
         options.onEvent?.(event)

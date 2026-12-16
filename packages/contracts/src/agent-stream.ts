@@ -13,6 +13,8 @@
  * the browser.
  */
 
+import { DISPATCH_EVENT_BODY_MAX } from "./dispatch-tools-constants";
+
 export const AGENT_STREAM_SUBJECT_PREFIX = "agentstream." as const;
 
 export const AGENT_STREAM_PROTOCOL = 1 as const;
@@ -146,10 +148,15 @@ const PI_CARD_HEADING_END = `${AGENT_STREAM_SOURCE_HEADING_SUFFIX}\n\n`;
 const PI_CARD_BARE_HEADING = `${PI_CARD_SOURCE}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`;
 const PI_CARD_BARE_PREFIX = `${PI_CARD_SOURCE}${PI_CARD_HEADING_END}`;
 
+/** The heading an Envoy card is shown under on every host, `Envoy message from <sender>`, or
+ *  `Envoy message` for a card that names nobody; a frame writes it with the source heading's
+ *  suffix (`AGENT_STREAM_SOURCE_HEADING_SUFFIX`). */
+export function agentStreamCardOrigin(sender: string | undefined): string {
+  return sender === undefined ? PI_CARD_SOURCE : `${PI_CARD_FROM}${sender}`;
+}
+
 export function formatAgentStreamPiCardText(from: string | undefined, body: string): string {
-  return from === undefined
-    ? `${PI_CARD_BARE_PREFIX}${body}`
-    : `${PI_CARD_FROM}${from}${PI_CARD_HEADING_END}${body}`;
+  return `${agentStreamCardOrigin(from)}${PI_CARD_HEADING_END}${body}`;
 }
 
 /** A card with no heading in its first text part uses the whole part as its body. */
@@ -177,7 +184,10 @@ export interface AgentStreamMessage {
    * The message's place in the conversation, in epoch milliseconds. A publisher makes it rise in
    * its transcript's order: a row stands at its own time or a millisecond after the row before it,
    * whichever is later, so a queued user message or card written after newer turns stands after
-   * them. Viewers draw this time and sort by it alone.
+   * them. A row the transcript does not hold yet stands after the rows it holds, and moves to the
+   * place its write gives it; a row the host never writes stands within the millisecond before the
+   * place a written row of its time would take. A current publisher puts no two rows at one place.
+   * Viewers draw this time and sort by it alone.
    */
   readonly at: number;
   /** Optional history tie-breaker in `AGENT_STREAM_HISTORY_TIE_PATTERN` format, compared bytewise
@@ -186,16 +196,28 @@ export interface AgentStreamMessage {
   readonly historyTie?: string;
   /** A runtime event's first text part is its source heading (`<origin>:`); later parts carry the
    *  body. A Pi Envoy card puts `Envoy message:` or `Envoy message from <sender>:` at the start of
-   *  its first text part, then a blank line and the body. */
+   *  its first text part, then a blank line and the body. A card that delivers a Dispatch message
+   *  (`sender`) carries its heading as the first text part alone, the message's body as the second,
+   *  then each of the card's notes as a part of its own. */
   readonly parts: readonly AgentStreamPart[];
   readonly streaming: boolean;
   /**
-   * The Dispatch message this user message delivered, set when the session matched the user
-   * message to a person's direct message it sent in as its user's own turn. A turn the session did
-   * not match carries none (`packages/pi-envoy/README.md`, "A person's message from Dispatch",
-   * says which).
+   * The Dispatch message this user message delivered: a person's direct message the session took
+   * as its user's own turn (`packages/pi-envoy/README.md`, "A person's message from Dispatch",
+   * says which turns go untagged), or any Dispatch message the session took as an Envoy card
+   * (`sender`). A viewer checks the words against its own stored copy before it draws the stored
+   * message in this one's place.
    */
   readonly dispatchMessageId?: string;
+  /**
+   * Who wrote the Dispatch message an Envoy card delivered, as the card recorded them at delivery
+   * (`agentStreamCardOrigin` names them in the first text part). Set on such a card alone, beside
+   * `dispatchMessageId`; a person's own turn carries none. Its second text part is the message's
+   * body as the card holds it: the stored body, or, where the session could not read a body its
+   * event carried in part, that part, which is the server's own cut (`dispatchEventBody`). An older
+   * viewer ignores the field and shows the parts as they are.
+   */
+  readonly sender?: string;
   /**
    * `provider/model` that produced this assistant turn (e.g. `anthropic/claude-opus-5`), read off
    * the host's own assistant message (LEGION-548). Absent on a user message, and on an assistant
@@ -619,6 +641,27 @@ export function capAgentStreamText(text: string, limit: number): string {
   const code = text.codePointAt(limit - 1);
   const end = code !== undefined && code > 0xffff ? limit - 1 : limit;
   return text.slice(0, end) + AGENT_STREAM_TRUNCATION_SUFFIX;
+}
+
+/**
+ * The body Dispatch's server puts on an event for `body`, and whether that is only its first
+ * part: the server's own cut (`model.EventBody` in packages/envoy/internal/dispatch/model/model.go),
+ * so a reader can tell a stored body's carried part from other words. A body of at most
+ * `DISPATCH_EVENT_BODY_MAX` UTF-16 units rides whole. A longer one keeps that many units, less a
+ * surrogate pair the bound falls inside, then is cut back to its last blank line, else its last
+ * line break, where one stands after its first character. A JavaScript string counts UTF-16
+ * units, as the server counts them; a stored body holds no lone surrogate.
+ */
+export function dispatchEventBody(body: string): { readonly body: string; readonly cut: boolean } {
+  if (body.length <= DISPATCH_EVENT_BODY_MAX) return { body, cut: false };
+  const before = body.charCodeAt(DISPATCH_EVENT_BODY_MAX - 1);
+  const at = body.charCodeAt(DISPATCH_EVENT_BODY_MAX);
+  const astride = before >= 0xd800 && before <= 0xdbff && at >= 0xdc00 && at <= 0xdfff;
+  const head = body.slice(0, astride ? DISPATCH_EVENT_BODY_MAX - 1 : DISPATCH_EVENT_BODY_MAX);
+  const blank = head.lastIndexOf("\n\n");
+  if (blank > 0) return { body: head.slice(0, blank), cut: true };
+  const line = head.lastIndexOf("\n");
+  return { body: line > 0 ? head.slice(0, line) : head, cut: true };
 }
 
 /** The command a person's message says to run, or undefined for a message that is no command: the

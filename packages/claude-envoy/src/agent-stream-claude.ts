@@ -15,6 +15,7 @@
 import {
   AGENT_STREAM_LIMITS,
   type AgentStreamCommand,
+  agentStreamCardOrigin,
   capAgentStreamText,
   isTypableCommandName,
   PICTURE_PLACEHOLDER,
@@ -97,12 +98,16 @@ interface ClaudeStreamPart {
  *  needs to keep the message at all, and the rest is what each role carries. */
 export interface ClaudeStreamMessage {
   readonly role: "assistant" | "user" | "toolResult"
-  readonly timestamp: number
+  /** Undefined where the row has no time (`AgentStreamEvent`'s `timestamp`). */
+  readonly timestamp: number | undefined
   readonly streamId?: string
   readonly content: string | readonly ClaudeStreamPart[]
   readonly provider?: string
   readonly model?: string
   readonly tag?: string
+  /** Who wrote the Dispatch message a card this row is delivered (`AgentStreamMessage.sender`):
+   *  the row's content is then that card's body and notes. */
+  readonly sender?: string
   readonly toolCallId?: string
   readonly toolName?: string
   readonly isError?: boolean
@@ -156,12 +161,13 @@ export interface ClaudeRowIdentity {
    *  drew it, tagged with the same message. */
   readonly dispatchMessageId?: string
   /** The place the transcript follower gave the row on the conversation's timeline
-   *  (`claudeTimelineAt` in `./claude-transcript-events`), which the live view drew it at: a read
-   *  of the transcript gives the row this place, and every row after it rises from it. */
+   *  (`conversationPlace` from `@legion/pi-shared/agent-stream`), which the live view drew it at:
+   *  a read of the transcript gives the row this place, and every row after it rises from it. */
   readonly place?: number
   /** The sender the live view drew the row from. Its delivery decided it, by claims this session
    *  holds for its newest rows only (`appendedRow`), so a read of the transcript draws the row from
-   *  this sender rather than deciding it again. A row noted before this field has none. */
+   *  this sender rather than deciding it again. An identity line can lack it; a read then decides
+   *  the row's sender by its delivery's rules. */
   readonly sender?: ClaudeRowSender
 }
 
@@ -399,7 +405,7 @@ function cardEvent(blocks: readonly ModContentBlock[], prompt: boolean, claimedC
   // In a notice, `from` and `summary` can describe the failed delivery, not this row.
   // Check the notice field only in a card this session claimed the row as.
   if (claimedCard?.startsWith("envoy:\n  notice: ")) {
-    return { origin: "Envoy message", content: claimedCard }
+    return { origin: agentStreamCardOrigin(undefined), content: claimedCard }
   }
   const text = claimedCard ?? blocks.find((block) => block.type === "text")?.["text"]
   const raw =
@@ -411,7 +417,7 @@ function cardEvent(blocks: readonly ModContentBlock[], prompt: boolean, claimedC
   const projected = raw === undefined ? undefined : agentStreamCard(raw)
   const shown = projected === undefined ? undefined : (projected.words ?? raw)
   return {
-    origin: projected?.origin ?? "Envoy message",
+    origin: agentStreamCardOrigin(projected?.from),
     content: claimedCard === undefined ? eventText(blocks, shown) : (shown ?? claimedCard),
   }
 }
@@ -843,18 +849,25 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
         if (isCommandBookkeeping(message.content)) return
       }
     }
-    // A card this session claimed that a Dispatch message names (`tagFor`) is a person's Send the
-    // session took as a card, its Dispatch attempt spent, and the tag outranks the card claim: it
-    // is the person's row, in the words the card delivered, which are the message's stored body.
-    // The Agents page checks them against its own copy before the row takes that message's place
-    // (`dispatchTurns` in `packages/dispatch/web/src/features/agent-view/conversation.ts`). The
-    // tag comes from the card's delivery, never from its words (`ModEvent`'s `dispatchMessageId`).
+    // A card this session claimed that a Dispatch message names (`tagFor`) delivers that message,
+    // whoever wrote it, and the tag outranks the card claim: it is the message's row, its content
+    // the body the card holds and the card's notes, under the sender the card recorded at delivery
+    // (`agentStreamCard`'s `message`). The Agents page checks the body against its own copy before
+    // the row takes that message's place (`dispatchTurns` in
+    // `packages/dispatch/web/src/features/agent-view/conversation.ts`). The tag comes from the
+    // card's delivery, never from its words (`ModEvent`'s `dispatchMessageId`).
     const delivered =
       claimedCard !== undefined && dispatchId !== undefined && !personOrigin
-        ? agentStreamCard(claimedCard)?.dispatchBody
+        ? agentStreamCard(claimedCard)?.message
         : undefined
     if (delivered !== undefined) {
-      yield row("user", [{ text: delivered, type: "text" }])
+      yield {
+        ...row(
+          "user",
+          [delivered.body, ...delivered.notes].map((text) => ({ text, type: "text" as const })),
+        ),
+        sender: delivered.sender,
+      }
       return
     }
     // An existing Dispatch UUID match takes precedence over either kind of card claim.

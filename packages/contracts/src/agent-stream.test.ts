@@ -5,9 +5,12 @@ import {
   AGENT_STREAM_HISTORY_TIE_PATTERN,
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_TRUNCATION_SUFFIX,
+  agentStreamCardOrigin,
   capAgentStreamText,
   compareAgentStreamHistoryPosition,
   completedShellOutput,
+  dispatchEventBody,
+  formatAgentStreamPiCardText,
   isAgentStreamHistoryTie,
   isAgentStreamTurnFrame,
   isShellCommandReport,
@@ -16,7 +19,9 @@ import {
   parseAgentStreamInterruptAnswer,
   shellCommandFrom,
   shellCommandReportOutput,
+  splitAgentStreamPiCardText,
 } from "./agent-stream";
+import { DISPATCH_EVENT_BODY_MAX } from "./dispatch-tools-constants";
 
 // The one rule the session's publisher lists a command by and the page accepts one by: a name a
 // person types after the slash, as one token.
@@ -114,6 +119,88 @@ test("the text cap does not split a surrogate pair", () => {
   expect(capAgentStreamText(`${prefix}😀x`, limit)).toBe(`${prefix}😀${suffix}`);
   expect(capAgentStreamText(`${prefix}x😀`, limit)).toBe(`${prefix}x${suffix}`);
   expect(capAgentStreamText(`${prefix}xx😀`, limit)).toBe(`${prefix}xx${suffix}`);
+});
+
+test("an Envoy card's heading names its sender, or names none", () => {
+  expect(agentStreamCardOrigin(undefined)).toBe("Envoy message");
+  expect(agentStreamCardOrigin("alice")).toBe("Envoy message from alice");
+  const text = formatAgentStreamPiCardText("alice", "Ship it.");
+  expect(text).toBe("Envoy message from alice:\n\nShip it.");
+  expect(splitAgentStreamPiCardText(text)).toEqual({
+    body: "Ship it.",
+    heading: "Envoy message from alice:",
+  });
+  expect(splitAgentStreamPiCardText(formatAgentStreamPiCardText(undefined, "Hi."))).toEqual({
+    body: "Hi.",
+    heading: "Envoy message:",
+  });
+});
+
+const BOUND = DISPATCH_EVENT_BODY_MAX;
+
+// Each case is one of `model.EventBody`'s own tests, with the answer that test holds the Go
+// server to (packages/envoy/internal/dispatch/model/event_body_test.go), so the two cuts agree.
+describe("the body an event carries for a stored body, as Dispatch's server cuts it", () => {
+  test.each([
+    ["empty", ""],
+    ["one line", "Ship it."],
+    ["at the bound", "a".repeat(BOUND)],
+    ["wide at the bound", "あ".repeat(BOUND)],
+    ["a surrogate pair at the bound", `${"a".repeat(BOUND - 2)}\u{1F680}`],
+  ])("a body %s rides whole", (_, body) => {
+    expect(dispatchEventBody(body)).toEqual({ body, cut: false });
+  });
+
+  test("a longer body is cut at the last blank line inside the bound", () => {
+    const [first, second, third] = ["a", "b", "c"].map((letter) => letter.repeat(15_000));
+    expect(dispatchEventBody(`${first}\n\n${second}\n\n${third}`)).toEqual({
+      body: `${first}\n\n${second}`,
+      cut: true,
+    });
+  });
+
+  test("with no blank line it is cut at the last line break, and with neither at the bound", () => {
+    const line = `${"a".repeat(12_000)}\n`;
+    expect(dispatchEventBody(line.repeat(4))).toEqual({
+      body: line + "a".repeat(12_000),
+      cut: true,
+    });
+    expect(dispatchEventBody("a".repeat(BOUND + 1_000))).toEqual({
+      body: "a".repeat(BOUND),
+      cut: true,
+    });
+  });
+
+  test("a character whose UTF-16 form is a surrogate pair is carried whole or not at all", () => {
+    const body = "a".repeat(BOUND - 1) + "\u{1F680}".repeat(10);
+    expect(dispatchEventBody(body)).toEqual({ body: "a".repeat(BOUND - 1), cut: true });
+  });
+
+  test.each([
+    ["paragraphs", `${"word ".repeat(100)}\n\n`.repeat(400)],
+    ["one long line", "x".repeat(200_000)],
+    ["wide characters", "あ".repeat(50_000)],
+    ["blank line first", `\n\n${"y".repeat(BOUND + 10)}`],
+    ["no text at all", "\n".repeat(BOUND + 10)],
+  ])("a cut body of %s is a head of the body within the bound, never empty", (_, body) => {
+    const carried = dispatchEventBody(body);
+    expect(carried.cut).toBe(true);
+    expect(carried.body.length).toBeLessThanOrEqual(BOUND);
+    expect(carried.body).not.toBe("");
+    expect(body.startsWith(carried.body)).toBe(true);
+  });
+
+  test("a blank line at the very start falls through to the line break after it", () => {
+    expect(dispatchEventBody(`\n\n${"z".repeat(BOUND + 10)}`)).toEqual({ body: "\n", cut: true });
+  });
+
+  test("a 1,000,000-character body is cut within 1,000 ms", () => {
+    const body = `${"word ".repeat(199_999)}\n\nend.`;
+    const started = performance.now();
+    const carried = dispatchEventBody(body);
+    expect(performance.now() - started).toBeLessThan(1_000);
+    expect(carried).toEqual({ body: body.slice(0, BOUND), cut: true });
+  });
 });
 
 test("a history tie is a canonical 43-character base64url digest", () => {

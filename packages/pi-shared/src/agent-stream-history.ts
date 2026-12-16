@@ -16,6 +16,10 @@ export interface AgentStreamHistoryRead<M, Body = M> {
   /** Host messages or index entries supplying just the metadata needed to select a page. */
   readonly messages: Iterable<M>;
   readonly dispatchMessageIdOf?: (message: Body) => string | undefined;
+  /** The place a host that places its rows itself gave a message (`AgentStreamPosition`), as it
+   *  gives a live one: the walk counts the message there rather than placing it again, and
+   *  `restoreHistory`'s `priorTo` compares against it. */
+  readonly positionOf?: (message: M) => { readonly at: number } | undefined;
   /** Opens a body reader for one bounded selection, and returns undefined if it becomes stale. */
   readonly withMessageBodies: <T>(
     use: (materialize: MaterializeHistoryMessage<M, Body>) => Promise<T>
@@ -67,6 +71,18 @@ export function compareHistory(
 }
 
 /**
+ * The conversation's one place rule: a row of time `time` read after the newest row, placed at
+ * `newest`, stands at its own time or a millisecond after that row, whichever is later. A row with
+ * no time stands a millisecond after the newest row, and the first row with none at 0. Every
+ * host's order takes its places from this (`ConversationOrder`), and a host that places its rows
+ * itself places them by it too.
+ */
+export function conversationPlace(newest: number | undefined, time: number | undefined): number {
+  if (newest === undefined) return time ?? 0;
+  return time === undefined ? newest + 1 : Math.max(time, newest + 1);
+}
+
+/**
  * The host's conversation order: one rule, read over rows in the order the session's transcript
  * holds them, which the live ring and every transcript read apply alike, so live frames, replays,
  * pages and a restore give each row one position.
@@ -96,16 +112,26 @@ export class ConversationOrder {
   /** The time of a row its host gave none, which `place` stands a millisecond after the newest
    *  row; 0 before the order counted any. */
   get untimed(): number {
-    return this.#newest === undefined ? 0 : this.#newest.at + 1;
+    return conversationPlace(this.#newest?.at, undefined);
   }
 
-  /** Where a row stands now. It counts there unless it is not `counted`: a row the transcript does
-   *  not hold yet, or never will, which no later row stands after. */
-  place<T extends OrderedHistoryEntry>(entry: T, counted = true): T {
+  /** Where a row of `time` would stand now, after `after` too where that is newer than the newest
+   *  row the order counted: a draft stands after the drafts before it, which the order does not
+   *  count. */
+  next(time: number | undefined, after?: number): number {
+    const newest = this.#newest?.at;
+    return conversationPlace(
+      after === undefined || (newest !== undefined && newest >= after) ? newest : after,
+      time
+    );
+  }
+
+  /** Where a row stands now, after `after` too (`next`). It counts there unless it is not
+   *  `counted`: a row the transcript does not hold yet, or never will, which no later row the
+   *  transcript holds stands after. */
+  place<T extends OrderedHistoryEntry>(entry: T, counted = true, after?: number): T {
     const newest = this.#newest;
-    let at = entry.at;
-    if (newest?.key === entry.key) at = newest.at;
-    else if (newest !== undefined) at = Math.max(at, newest.at + 1);
+    const at = newest?.key === entry.key ? newest.at : this.next(entry.at, after);
     const placed = at === entry.at ? entry : { ...entry, at };
     if (counted) this.count(placed);
     return placed;

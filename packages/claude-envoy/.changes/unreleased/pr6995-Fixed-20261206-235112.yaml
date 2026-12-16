@@ -14,9 +14,10 @@ body: |-
     and names the row from that record, never from its words. A hook context shows each message
     it delivered: a person's Dispatch message under the person, with its Dispatch ID, and an
     Envoy message under its sender. A message that `codex queue` delivered shows the same way,
-    also after a restart. A person's Dispatch message that reaches Codex as an Envoy card shows
-    under the person with its Dispatch ID, and the live view places the stored message at the row
-    where Codex took it. For a message too long for `codex queue`, the row shows the start that
+    also after a restart. A Dispatch message that reaches Codex as an Envoy card, whoever wrote it,
+    shows with its Dispatch ID under a heading that names who wrote it, then its body, and the live
+    view places the stored message at the row where Codex took it; a body the event carried in part
+    is read whole first. For a message too long for `codex queue`, the row shows the start that
     Codex got, with the file that holds all of it shown as `[local path]`. Every other user
     message is the person's own, with all of its words, also when it holds a whole Envoy card or
     the lines of a hook context. A whole `<realtime_delegation>` block with no client ID and no

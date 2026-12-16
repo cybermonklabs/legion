@@ -150,6 +150,14 @@ export function isRenderableFrame(
   if (typeof message.id !== "string" || !Number.isFinite(message.at)) return false;
   if (message.role !== "user" && message.role !== "assistant") return false;
   if (message.model !== undefined && typeof message.model !== "string") return false;
+  // A sender names a Dispatch message's author and its issue, so one longer than a part is no
+  // sender a publisher wrote.
+  if (
+    message.sender !== undefined &&
+    (typeof message.sender !== "string" || message.sender.length > AGENT_STREAM_LIMITS.partChars)
+  ) {
+    return false;
+  }
   if (!Array.isArray(message.parts)) return false;
   return message.parts.every((part) => {
     // A JSON null or primitive in the list is no part at all.

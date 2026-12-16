@@ -49,6 +49,7 @@ import {
 import type { ChannelConnection } from "../channel-topics"
 import { configuredValue, pluginDataDirectory } from "../claude-session"
 import {
+  type ChannelNotifier,
   type ChannelSession,
   type ChannelToolRuntime,
   channelToolDefinitions,
@@ -66,7 +67,7 @@ import { type CodexAgentStream, startCodexAgentStream } from "./codex-agent-stre
 import { askSideQuestion, type CodexCommand, codexProcessEnv } from "./codex-cli"
 import { createCodexDelivery } from "./codex-delivery"
 import { followRollout } from "./codex-history"
-import { codexInboxDirectory, discardWaiting } from "./codex-inbox"
+import { type CodexInboxItem, codexInboxDirectory, discardWaiting } from "./codex-inbox"
 import {
   acceptingCodexOwner,
   type CodexServerEntry,
@@ -185,6 +186,39 @@ export function codexDispatchClient(
     deadlineMs: ms,
     userAgent: CODEX_ENVOY_USER_AGENT,
   })
+}
+
+/** The Dispatch client this Codex session acts through, read from the session's Dispatch settings
+ *  at each use and bounded to `ms`, or undefined while nothing configures Dispatch: the router
+ *  accepts a person's message through it, and the channel reads a card's cut body whole through
+ *  it (`ChannelSessionOptions.dispatch`). */
+export function codexSessionDispatch(
+  configFile: SessionConfigFile,
+  cwd: string,
+): (ms: number) => Promise<DispatchClient | undefined> {
+  return async (ms) => {
+    const active = activeDispatchSettings(
+      (await sessionDispatchSettings(configFile, process.env, { cwd })).dispatch,
+    )
+    return active === null ? undefined : codexDispatchClient(active, ms)
+  }
+}
+
+/** Where the channel writes a Codex session's cards: the session's inbox (`deliver`), each naming
+ *  the Dispatch message it delivers as `cardDispatchMessageId`, which tags the card's row on the
+ *  live view without changing the inbox's wording. */
+export function codexCardNotifier(
+  deliver: (item: CodexInboxItem) => Promise<void>,
+): ChannelNotifier {
+  return {
+    notification: ({ content, eventId, dispatchMessageId, take }) =>
+      deliver({
+        content,
+        ...(eventId === undefined ? {} : { eventId }),
+        ...(dispatchMessageId === undefined ? {} : { cardDispatchMessageId: dispatchMessageId }),
+        ...(take === undefined ? {} : { take }),
+      }),
+  }
 }
 
 /**
@@ -1466,7 +1500,7 @@ function startCodexThreadRuntime(
     }
 
     moveTo = (next) => {
-      if (stopping.signal.aborted || record.session_id !== next.session_id) return
+      if (stopping.signal.aborted) return
       stream?.rebind(next.session_id)
       follow(next.session_id, next.transcript_path)
       void codexDelivery.rebind(recordEnded).catch((error: unknown) => warn(messageFor(error)))
@@ -1559,12 +1593,14 @@ function startCodexThreadRuntime(
         }
         await requireActive()
       }
+      const sessionDispatch = codexSessionDispatch(configFile, bound.cwd)
       const started = await startChannelSession({
         capabilities: () => CODEX_CAPABILITIES,
         client,
         clientInstanceID,
         configFile,
         connection,
+        dispatch: sessionDispatch,
         ...(legacy === undefined ? {} : { handoffPid: codexPid }),
         heartbeatMs: envoy.heartbeatMs,
         identity: id,
@@ -1572,17 +1608,7 @@ function startCodexThreadRuntime(
         ...(dialled.reportOutagesTo === undefined
           ? {}
           : { reportOutagesTo: dialled.reportOutagesTo }),
-        notifier: {
-          notification: ({ content, eventId, dispatchMessageId, take }) =>
-            deliver({
-              content,
-              ...(eventId === undefined ? {} : { eventId }),
-              ...(dispatchMessageId === undefined
-                ? {}
-                : { cardDispatchMessageId: dispatchMessageId }),
-              ...(take === undefined ? {} : { take }),
-            }),
-        },
+        notifier: codexCardNotifier(deliver),
         pluginVersion: installedPluginVersion(bundlePath) ?? "source",
         pluginName: CODEX_PACKAGE_NAME,
         router: (state, reply, taken) =>
@@ -1592,13 +1618,7 @@ function startCodexThreadRuntime(
               return askSideQuestion(command(), id.id, question)
             },
             deliver,
-            dispatch: async (ms) => {
-              const active = activeDispatchSettings(
-                (await sessionDispatchSettings(configFile, process.env, { cwd: bound.cwd }))
-                  .dispatch,
-              )
-              return active === null ? undefined : codexDispatchClient(active, ms)
-            },
+            dispatch: sessionDispatch,
             taken,
             reply,
             sessionId: () => id.id,

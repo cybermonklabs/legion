@@ -185,11 +185,15 @@ and holds those words, with the card's `note` and `body_note` under them; a card
 words, such as a Dispatch notification, an empty message or one of the plugin's own notices, shows
 there whole and verbatim. A card that delivers a Dispatch message to the session names that
 message in its `details` (`dispatchMessageId`), whoever wrote it: a person, another session or an
-issue. Where the card holds the message's whole body, the stream carries it as that message's
-tagged user turn whose only text is the body, the shape Claude Code and Codex publish, so the live
-view checks the words against its stored copy and draws the message where the session took it; a
-card whose event carried the body in part streams as the card it is, untagged. The agent's copy
-of a person's `!command` report names its message too and stays out of the stream, since the
+issue. The stream carries such a card in the shape Claude Code and Codex publish theirs: a user
+message tagged with that message (`dispatchMessageId`) that names who wrote it (`sender`), whose
+first text part is the heading `Envoy message from <sender>:`, its second the message's body, then
+each of the card's notes as a part of its own and a placeholder for each picture. The body is the
+stored body, or, where the card's event carried it in part and the session could not read it
+whole, the part the event carried, with the card's `body_note` after it. The live view checks the
+body part against its stored copy and draws the message where the session took it, under its
+author; a card whose words it cannot check that way is drawn there under its sender. The agent's
+copy of a person's `!command` report names its message too and stays out of the stream, since the
 report's own frame already places that message.
 
 `envoy_inbox` returns the 50 most recent delivered envelopes as metadata (`event_id`, `at`, `from`,
