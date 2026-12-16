@@ -125,8 +125,8 @@ func podReleaseRecordsPrinter(issue string) func(io.Writer, []byte) error {
 				}
 			}
 			fmt.Fprintf(&lines, "  architect's notice %s\n", noticeWords(o.ArchitectNotice))
-			if o.ControllerNotice.OutboxID != 0 {
-				fmt.Fprintf(&lines, "  controller's notice %s\n", noticeWords(o.ControllerNotice))
+			if o.ControllerNotice != nil {
+				fmt.Fprintf(&lines, "  controller's notice %s\n", noticeWords(*o.ControllerNotice))
 			}
 		}
 		for _, c := range records.Confirmations {

@@ -240,9 +240,9 @@ func EndNoReaderNoticeTx(ctx context.Context, tx pgx.Tx, recipient NoReaderRecip
 // code of their own. Each is wrapped with what the request named.
 var (
 	// ErrPodReleaseConsentMissing is a request that lacks what the record of a person's consent
-	// needs: the pod and a reason, and from the controller the person and the reference to that
-	// person's word.
-	ErrPodReleaseConsentMissing = errors.New("the confirmation does not name the pod, the reason, or, from the controller, the person and the reference to that person's word")
+	// needs: the pod and a reason, and from the controller or the architect the person and the
+	// reference to that person's word.
+	ErrPodReleaseConsentMissing = errors.New("the confirmation does not name the pod, the reason, or, from the controller or the architect, the person and the reference to that person's word")
 	// ErrPodReleaseOtherProject is a request for an issue of another project, whose pods only that
 	// project's daemon keeps. It wraps claim.ErrKeyOfAnotherProject too.
 	ErrPodReleaseOtherProject = errors.New("the issue is of another project")
@@ -261,11 +261,18 @@ var (
 	ErrPodReleaseInTurn = errors.New("a role of the issue is in a turn")
 )
 
+// PodReleaseByArchitect is the architect that owns the issue, acting from its session: a
+// confirmation's caller beside the controller and the operator. The daemon's route judges which
+// architect owns the issue (the owner walk its pod notices take), so the architect told of a pod no
+// path can read is the one that records the person's word.
+const PodReleaseByArchitect PauseActorKind = "architect"
+
 // PodReleaseRequest is a request to record that a person confirmed that the workspace of Issue's
-// pod PodUID may go. By is who asks: the controller with the session it acts from, or the operator
-// with none. ConfirmedBy is the person; the operator may name none, which records `operator`, and
-// the controller must name one. Source is the reference to the person's word, such as the answered
-// Dispatch ask, which the controller must give. Reason says why; every caller gives one.
+// pod PodUID may go. By is who asks: the controller or the architect that owns the issue, each with
+// the session it acts from, or the operator with none. ConfirmedBy is the person; the operator may
+// name none, which records `operator`, and the controller and the architect must name one. Source
+// is the reference to the person's word, such as the answered Dispatch ask, which the controller
+// and the architect must give. Reason says why; every caller gives one.
 type PodReleaseRequest struct {
 	Issue       string
 	PodUID      string
@@ -318,10 +325,10 @@ func (r PodReleaseRequest) checked() (PodReleaseRequest, error) {
 		if r.ConfirmedBy == "" {
 			r.ConfirmedBy = string(PauseByOperator)
 		}
-	case PauseByController:
+	case PauseByController, PodReleaseByArchitect:
 		if r.ConfirmedBy == "" || r.Source == "" {
-			return r, fmt.Errorf("%w: the controller's confirmation of %s's pod %q names the person %q and the reference %q",
-				ErrPodReleaseConsentMissing, r.Issue, r.PodUID, r.ConfirmedBy, r.Source)
+			return r, fmt.Errorf("%w: the %s's confirmation of %s's pod %q names the person %q and the reference %q",
+				ErrPodReleaseConsentMissing, r.By.Kind, r.Issue, r.PodUID, r.ConfirmedBy, r.Source)
 		}
 	default:
 		return r, fmt.Errorf("%w: the confirmation of %s's pod names no caller the records know (%q)", ErrPodReleaseConsentMissing, r.Issue, r.By.Kind)

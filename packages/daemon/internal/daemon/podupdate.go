@@ -440,8 +440,8 @@ func (h podHolds) lacked(issue string, rt any) podHolds {
 // (roundKeeps), and the launch still waits, so the sweep opens no round over it while this holds
 // (reconcileIssuePodUpdate): a round reopened at each sweep would spend the project's round limits
 // and a launcher's read for nothing. A silent keep, which told nobody, holds nothing back: the next
-// round's keep tells the architect. The controller's request still opens a round
-// (requestPodUpdate), and a round open over the pod goes on.
+// round's keep tells the architect. A request of the controller or of the issue's architect still
+// opens a round (requestPodUpdate), and a round open over the pod goes on.
 func (h podHolds) keptForWaitingLaunch(view pods.IdleView, now time.Time) bool {
 	return slices.ContainsFunc(h, func(hold store.PausePodHold) bool {
 		decline := hold.Decline
@@ -997,7 +997,7 @@ func (s *supervision) bootRoundUnread(group []supervise.Claim, round string) boo
 // round is over whatever a reading of its pod's drift finds after a restart, so that no such
 // reading ends it or writes its reasons again: it goes on under those terms, as every round does
 // (dispatch://INFRA-2981 R9). Such are the reasons of a round the project's controller asked for
-// (controllerAskedRound), which no drift opened, and reasons that open on runtime.BreakingDrift
+// or the issue's architect did (roundOnRequest), which no drift opened, and reasons that open on runtime.BreakingDrift
 // (runtime.Breaks), which a daemon recorded over drift that breaks the pod: every round this
 // release opens over such drift, and an older daemon's round over a drift it marked (R7 of #5285).
 // A round this release opened only for a start or a claim that waits on the pod (a start of a
@@ -1007,14 +1007,15 @@ func (s *supervision) bootRoundUnread(group []supervise.Claim, round string) boo
 // and ends with no replacement once neither does (reconcileIssuePodUpdate). The reading by claim
 // reads such a claim only once its next try records its wait again (supervise.Claim.AwaitsPod).
 func keepsItsTermsAtBoot(reasons string) bool {
-	return controllerAskedRound(reasons) || runtime.Breaks(reasons)
+	return roundOnRequest(reasons) || runtime.Breaks(reasons)
 }
 
-// controllerAskedRound is whether reasons, the reasons a round recorded at its open, are those of a
-// round the project's controller asked for (requestedPodUpdateReasons): the daemon writes them
-// itself (requestPodUpdate), and no drift's reason reads so.
-func controllerAskedRound(reasons string) bool {
-	return reasons == requestedPodUpdateReasons
+// roundOnRequest is whether reasons, the reasons a round recorded at its open, are those of a round
+// the project's controller asked for (requestedPodUpdateReasons) or the issue's architect asked
+// for (architectRequestedPodUpdateReasons): the daemon writes them itself (requestPodUpdate), and
+// no drift's reason reads so.
+func roundOnRequest(reasons string) bool {
+	return reasons == requestedPodUpdateReasons || reasons == architectRequestedPodUpdateReasons
 }
 
 // takeBootRound marks round's pod's drift read, and answers whether round was a round found open

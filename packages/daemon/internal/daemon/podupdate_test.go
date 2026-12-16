@@ -422,10 +422,10 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 	// drains ends with no replacement at its first reading (endRoundOverDrainingDrift), so a test
 	// of what such a round does once it goes on starts from drift that breaks; a test of that end
 	// scripts drift that drains over this (driftsBy, ScriptIssuePodDrift). A round the project's
-	// controller asked for (requestedPodUpdateReasons) was opened over no drift, so its pod has
-	// none.
+	// controller or the issue's architect asked for (roundOnRequest) was opened over no drift, so its
+	// pod has none.
 	for _, role := range roles {
-		if role.round == "" || controllerAskedRound(role.reasons) {
+		if role.round == "" || roundOnRequest(role.reasons) {
 			continue
 		}
 		seeded := breaking(cmp.Or(role.reasons, podUpdateDrift))
@@ -2117,9 +2117,10 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 	// A round still open at the restart was opened over drift that breaks the pod, which the pod
 	// still has, as the first daemon's rig scripts it (newPodUpdateRigWith): the new runtime answers
 	// it for the claim's pod and for the issue's pod read by the issue alone, until a test scripts
-	// other drift over it. A round the project's controller asked for was opened over no drift.
+	// other drift over it. A round the project's controller or the issue's architect asked for was
+	// opened over no drift.
 	for _, c := range stored {
-		if c.UpdateRound == "" || c.Issue != podUpdateIssue || controllerAskedRound(c.UpdateReasons) {
+		if c.UpdateRound == "" || c.Issue != podUpdateIssue || roundOnRequest(c.UpdateReasons) {
 			continue
 		}
 		seeded := breaking(cmp.Or(c.UpdateReasons, podUpdateDrift))
