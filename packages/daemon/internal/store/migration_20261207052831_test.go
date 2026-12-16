@@ -31,14 +31,16 @@ const legacyReviewerRunsVersion = 20261210084214
 // 20261210084214_legacy_reviewer_runs carries, as a failure to read that block names it.
 const legacyReviewerRunsRelease = "the release that gives an earlier reviewer's decision its run"
 
-// notOnMainVersions is every migration a database main migrated never ran, in the order the upgrade
-// applies them: this one; 20261210084214_legacy_reviewer_runs, which reads the rows this one makes;
-// and 20261215102522_plan_run_generation_bounds, which replaces the generation check this one writes
-// on step_starts, so it cannot apply before this one. A test of main's order migrates every other
-// embedded migration first, and the upgrade then applies these, as the daemon that merges them does.
+// notOnMainVersions is every migration a database main migrated before the step runs merged never
+// ran, in the order the upgrade applies them: this one; 20261210084214_legacy_reviewer_runs, which
+// reads the rows this one makes; and 20261215102522_plan_run_generation_bounds, which replaces the
+// generation check this one writes on step_starts, so it cannot apply before this one. A test of
+// that main's order migrates every other embedded migration first, and the upgrade then applies
+// these, as the daemon that merges them does.
 var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion}
 
-// notOnMain says whether migration is one a database main migrated never ran (notOnMainVersions).
+// notOnMain says whether migration is one a database main migrated before the step runs merged
+// never ran (notOnMainVersions).
 func notOnMain(migration migrations.Migration) bool {
 	return slices.Contains(notOnMainVersions, migration.Version)
 }

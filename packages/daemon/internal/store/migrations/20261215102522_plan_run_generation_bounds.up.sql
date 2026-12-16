@@ -12,9 +12,11 @@
 -- its table under the migration's ACCESS EXCLUSIVE lock at boot, and 20261207052831's upgrade could
 -- backfill a run of an issue the record no longer held at generation 0 (its kept rows' coalesce),
 -- which a valid check would refuse and so fail the boot. NOT VALID refuses every row written from
--- here on and reads none of the rows already there. Leaving the old rows unchecked costs nothing:
--- each project boots this engine on a fresh database at its cutover (plan p-cutover step 3), so a
--- production database of this engine holds no row older than this check.
+-- here on, an update of a row already there included, and reads none of the rows already there:
+-- the daemon could neither change nor end a run of generation 0 that an upgrade backfilled. Leaving
+-- the old rows unchecked costs nothing: each project boots this engine on a fresh database at its
+-- cutover (plan p-cutover step 3), so a production database of this engine holds no row older than
+-- this check.
 --
 -- The way back is the one transaction that closes this header, its last paragraph
 -- (migrations.WayBack), run with the daemon stopped. It puts the release before's check

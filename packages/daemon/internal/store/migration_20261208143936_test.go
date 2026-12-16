@@ -167,17 +167,18 @@ func TestTheStepCommitsMigrationKeepsEachRowAndItsWayBackTakesTheCommitsOff(t *t
 	}
 }
 
-// A database main migrated recorded 20261208143936_step_commits, and every other migration of
-// main's, before 20261207052831_step_runs reached it, so the daemon that merges the two applies the
-// step runs, out of the order of their stamps, over rows that hold their commits, and then the
-// migrations above them that were never on main and change the step runs' rows or schema
-// (notOnMainVersions): 20261210084214_legacy_reviewer_runs, which reads the rows the step runs make,
-// and 20261215102522_plan_run_generation_bounds, which replaces their check on step_starts. The
-// step runs change step_starts in place (they rename agent to claim, add each run's columns and key
-// a row by its run), so each run they find keeps the commits its start and its end named, and the
-// record reads them (record.Run.StartCommit and EndCommit). A rollback to main runs the way back of
-// each migration main does not hold, newest first: the generation bounds', which puts back the step
-// runs' check, the legacy reviewer runs', which deletes its version row alone, then the step runs'.
+// A database main migrated before the step runs merged recorded 20261208143936_step_commits, and
+// every other migration that main held, before 20261207052831_step_runs reached it, so the daemon
+// that merges the two applies the step runs, out of the order of their stamps, over rows that hold
+// their commits, and then the migrations above them that that main never ran and that change the
+// step runs' rows or schema (notOnMainVersions): 20261210084214_legacy_reviewer_runs, which reads
+// the rows the step runs make, and 20261215102522_plan_run_generation_bounds, which replaces their
+// check on step_starts. The step runs change step_starts in place (they rename agent to claim, add
+// each run's columns and key a row by its run), so each run they find keeps the commits its start
+// and its end named, and the record reads them (record.Run.StartCommit and EndCommit). A rollback
+// to that main runs the way back of each migration it does not hold, newest first: the generation
+// bounds', which puts back the step runs' check, the legacy reviewer runs', which deletes its
+// version row alone, then the step runs'.
 // The step-run way back folds step_starts back to one row for each place, the latest run of each,
 // and touches neither commit column, so each row keeps its commits there, and the three run again
 // with no error; the roll forward applies the three again, and each run reads its commits once

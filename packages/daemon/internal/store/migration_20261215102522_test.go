@@ -76,13 +76,16 @@ func TestARunIsOfAGenerationFromOneAndAPlanFromZero(t *testing.T) {
 // so it takes a run of generation 0, and the plan tables hold no generation check, so they take a
 // negative generation. Run twice, as a second rollback before any roll forward runs it, it runs
 // with no error and changes nothing. The roll forward applies the migration again over the rows the
-// release before wrote, its run of generation 0 among them, which NOT VALID leaves unread: the
-// schema is the one the migration first made, and step_starts refuses a run of generation 0 again.
+// release before wrote, its run of generation 0 and plan rows of generation -1 among them, which
+// NOT VALID leaves unread and unchanged: the schema is the one the migration first made, each of
+// the four checks reads NOT VALID (pg_constraint.convalidated false), the old run reads as it was
+// written, and step_starts refuses a new run of generation 0 again.
 //
 // The faults it catches are a header whose way back is not its last paragraph, which runs the
 // header's prose as SQL; a way back that drops a check its first run already dropped (no `if
-// exists`), which aborts the second run; and one that leaves this release's checks standing, under
-// which the release before's run of generation 0 is refused.
+// exists`), which aborts the second run; one that leaves this release's checks standing, under
+// which the release before's run of generation 0 is refused; and a check added valid, which fails
+// the roll forward on the old rows or reads convalidated true.
 func TestTheGenerationBoundsWayBackRestoresTheReleaseBeforeAndRunsTwice(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -108,10 +111,20 @@ func TestTheGenerationBoundsWayBackRestoresTheReleaseBeforeAndRunsTwice(t *testi
 	if err := exec(fmt.Sprintf(run, 1)); err != nil {
 		t.Fatalf("the release before's run at generation 0 after the way back = %v, want it taken", err)
 	}
-	if err := exec(`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
-		values ('LEGION-2', -1, 1, 'owner', 'doc', 'legion-legion-legion-2-architect', now())`); err != nil {
-		t.Fatalf("a plan at generation -1 after the way back = %v, want it taken: the release before checks no plan's generation", err)
+	for _, row := range []string{
+		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+			values ('LEGION-2', -1, 1, 'owner', 'doc', 'legion-legion-legion-2-architect', now())`,
+		`insert into plan_tasks (issue, generation, task, plan_version, block_text, state)
+			values ('LEGION-2', -1, 'a', 1, 'Build it.', 'waiting')`,
+		`insert into plan_steps (issue, generation, task, position, role, type)
+			values ('LEGION-2', -1, 'a', 1, 'implementer', 'implementation')`,
+	} {
+		if err := exec(row); err != nil {
+			t.Fatalf("a plan row at generation -1 after the way back = %v, want it taken: the release before checks no plan's generation: %s", err, row)
+		}
 	}
+	const old = `select concat_ws(' ', issue, generation, task, place, starts, run) from step_starts where issue = 'LEGION-1' order by starts`
+	before := rowsAsText(t, store, old)
 
 	if applied, err := store.Migrate(ctx); err != nil || applied != 1 {
 		t.Fatalf("the roll forward applied %d migrations, %v; want this one, over the rows the release before wrote", applied, err)
@@ -119,6 +132,17 @@ func TestTheGenerationBoundsWayBackRestoresTheReleaseBeforeAndRunsTwice(t *testi
 	if got := schemaShape(t, store); !reflect.DeepEqual(got, shape) {
 		extra, missing := shapeDiff(got, shape)
 		t.Fatalf("the schema after the roll forward differs: extra %q; missing %q", extra, missing)
+	}
+	const validated = `select conname || ' ' || convalidated::text from pg_constraint
+		where connamespace = current_schema()::regnamespace
+		and conname in ('step_starts_generation_check', 'issue_plans_generation_check', 'plan_tasks_generation_check', 'plan_steps_generation_check')
+		order by conname`
+	if got, want := rowsAsText(t, store, validated), []string{"issue_plans_generation_check false", "plan_steps_generation_check false",
+		"plan_tasks_generation_check false", "step_starts_generation_check false"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the generation checks after the roll forward = %q, want all four NOT VALID: %q", got, want)
+	}
+	if got := rowsAsText(t, store, old); !reflect.DeepEqual(got, before) || len(got) != 1 {
+		t.Fatalf("the release before's run after the roll forward = %q, want it kept as written: %q", got, before)
 	}
 	if err := exec(fmt.Sprintf(run, 2)); !refusedBy(err, "23514", "step_starts_generation_check") {
 		t.Fatalf("a run at generation 0 after the roll forward = %v, want step_starts_generation_check to refuse it (23514)", err)

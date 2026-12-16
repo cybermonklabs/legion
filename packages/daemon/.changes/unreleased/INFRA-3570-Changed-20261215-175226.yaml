@@ -5,10 +5,10 @@ body: |-
   since admission records an issue at generation 1 before any of its steps starts, and adds
   `check (generation >= 0)` to `issue_plans`, `plan_tasks` and `plan_steps`, since a plan an owner
   gives before the daemon records its issue waits at generation 0. Each check is NOT VALID: it
-  refuses every row written after it and reads no row already there, so the boot takes no scan of
-  these tables under the migration's lock. Each project boots this release on a fresh database at
-  its cutover, so no row older than the checks stays unchecked. The way back is in the migration's
-  header.
+  refuses every row written after it, an update of an older row included, and reads no row already
+  there, so the boot takes no scan of these tables under the migration's lock. Each project boots
+  this release on a fresh database at its cutover, so no row older than the checks stays unchecked.
+  The way back is in the migration's header.
 time: 2026-12-15T17:52:26Z
 custom:
     Issue: INFRA-3570
