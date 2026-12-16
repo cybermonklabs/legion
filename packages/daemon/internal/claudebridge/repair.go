@@ -61,9 +61,9 @@ type repairLabel struct {
 }
 
 const (
-	repairStoppedTurn = "stopped_turn"
-	repairFrameRow    = "frame"
-	repairInterrupt   = "interrupt"
+	labelStoppedTurn = "stopped_turn"
+	labelFrame       = "frame"
+	labelInterrupt   = "interrupt"
 )
 
 // repairedRow is a row the repair writes, in the layout of Claude Code's user rows. CWD and
@@ -204,7 +204,7 @@ func (r repairRow) parent() string {
 
 // ours is whether the repair wrote r as the row kind of the stopped turn.
 func (r repairRow) ours(kind string) bool {
-	return r.Legion != nil && r.Legion.Repair == repairStoppedTurn && r.Legion.Row == kind
+	return r.Legion != nil && r.Legion.Repair == labelStoppedTurn && r.Legion.Row == kind
 }
 
 // chained is whether r is a row of the conversation's chain, which a resume follows from the last
@@ -495,8 +495,8 @@ func (b *bridge) repairStoppedTurn(j *Journal, turn stoppedTurn, read recoveryRe
 		skip("no transcript file holds row " + turn.parent + ", which its row followed")
 		return
 	}
-	frame, frameWritten := target.row(turn.row, repairFrameRow)
-	_, interruptWritten := target.row(interrupt, repairInterrupt)
+	frame, frameWritten := target.row(turn.row, labelFrame)
+	_, interruptWritten := target.row(interrupt, labelInterrupt)
 	var rows []repairedRow
 	switch leaf := target.leaf(); {
 	case frameWritten && interruptWritten:
@@ -529,8 +529,8 @@ func (b *bridge) repairStoppedTurn(j *Journal, turn stoppedTurn, read recoveryRe
 		skip(fmt.Sprintf("its rows cannot be read back: %v", err))
 		return
 	}
-	frame, frameWritten = reread.row(turn.row, repairFrameRow)
-	written, interruptWritten := reread.row(interrupt, repairInterrupt)
+	frame, frameWritten = reread.row(turn.row, labelFrame)
+	written, interruptWritten := reread.row(interrupt, labelInterrupt)
 	if !frameWritten || !interruptWritten || frame.parent() != turn.parent || written.parent() != turn.row {
 		skip("a read of " + target.path + " does not hold both of its rows after their parents")
 		return
@@ -553,7 +553,7 @@ func (b *bridge) frameRepairRow(turn stoppedTurn, parent repairRow) (repairedRow
 	}
 	return repairedRow{ParentUUID: turn.parent, UserType: "external", CWD: parent.CWD, SessionID: b.cfg.SessionID, GitBranch: parent.GitBranch,
 		Type: "user", Message: frame.Message, UUID: turn.row, Timestamp: transcriptTime(turn.handover.At),
-		Legion: repairLabel{Repair: repairStoppedTurn, Row: repairFrameRow}}, nil
+		Legion: repairLabel{Repair: labelStoppedTurn, Row: labelFrame}}, nil
 }
 
 // interruptRepairRow is the interrupt row after frame, the frame's row, at the stop's time.
@@ -561,7 +561,7 @@ func (b *bridge) interruptRepairRow(turn stoppedTurn, frame repairRow, id string
 	message, _ := json.Marshal(map[string]any{"role": "user", "content": []map[string]string{{"type": "text", "text": interruptedText}}})
 	return repairedRow{ParentUUID: turn.row, UserType: "external", CWD: frame.CWD, SessionID: b.cfg.SessionID, GitBranch: frame.GitBranch,
 		Type: "user", Message: message, UUID: id, Timestamp: transcriptTime(turn.stopped),
-		Legion: repairLabel{Repair: repairStoppedTurn, Row: repairInterrupt}}
+		Legion: repairLabel{Repair: labelStoppedTurn, Row: labelInterrupt}}
 }
 
 // repairRow is r as a read of it gives it.
