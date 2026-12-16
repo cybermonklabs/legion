@@ -253,7 +253,7 @@ func TestNoIndexOfClaimsReadsAColumnATurnStepOrSuspensionWrites(t *testing.T) {
 		"create index planted_key on claims (state)",
 		"create index planted_include on claims (token) include (updated_at)",
 		"create index planted_predicate on claims (project) where state <> 'retired'",
-		"create index planted_expression on claims ((session || ''))",
+		"create index planted_expression on claims ((state || ''))",
 	} {
 		tx, err := st.pool.BeginTx(ctx, pgx.TxOptions{})
 		if err != nil {

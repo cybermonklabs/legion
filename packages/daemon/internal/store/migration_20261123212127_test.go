@@ -36,9 +36,7 @@ func TestTheMigrationClearsTheStartFailureOfAClaimWhoseAgentIsUp(t *testing.T) {
 		}
 	}
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the start failure clear: %v", err)
-	}
+	migrateThrough(t, store, startFailureAfterReadyVersion)
 
 	got := rowsAsText(t, store, `select row(state, last_start_failure <> '', last_death_cause <> '')::text from claims order by issue`)
 	want := []string{

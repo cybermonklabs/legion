@@ -253,7 +253,7 @@ func TestTheRunRetroMigrationsWayBackRemovesWhatTheReleaseBeforeCannotRead(t *te
 	queue("supervise", `{"op": "start", "tree": "LEGION-5101", "role": "architect", "generation": 1, "retroWake": true, "wakeKind": "role_message"}`)
 	queue("supervise", `{"op": "start", "tree": "LEGION-5101", "role": "implementer", "generation": 1, "checkLook": 1}`)
 	queue("supervise", `{"op": "start", "tree": "LEGION-5101", "role": "implementer", "generation": 1, "task": "a phase"}`)
-	queue("supervise", `{"op":"end_session", "tree": "LEGION-5101", "role": "implementer", "generation": 1}`)
+	queue("supervise", `{"op": "suspend", "tree": "LEGION-5101", "role": "implementer", "generation": 1}`)
 	queue("retro_bound", `{"generation": 2}`)
 	queue("linger_close", `{"generation": 1, "retrosEnded": "2026-11-26T10:00:00Z"}`)
 	queue("linger_close", `{"generation": 1}`)
@@ -271,7 +271,7 @@ func TestTheRunRetroMigrationsWayBackRemovesWhatTheReleaseBeforeCannotRead(t *te
 	if got, want := rowsAsText(t, store, queued), []string{
 		`supervise {"op": "start", "role": "implementer", "tree": "LEGION-5101", "checkLook": 1, "generation": 1}`,
 		`supervise {"op": "start", "role": "implementer", "task": "a phase", "tree": "LEGION-5101", "generation": 1}`,
-		`supervise {"op":"end_session", "role": "implementer", "tree": "LEGION-5101", "generation": 1}`,
+		`supervise {"op": "suspend", "role": "implementer", "tree": "LEGION-5101", "generation": 1}`,
 		`linger_close {"generation": 1}`,
 	}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the queued rows after the way back = %q, want %q: each retro_bound row, each start that carries retroRun or retroWake and each linger_close row that carries retrosEnded deleted, every other row kept", got, want)

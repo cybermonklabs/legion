@@ -80,7 +80,7 @@ func putSlotsReadingClaim(t *testing.T, st *Store, role claim.Role, state superv
 // last paragraph of its header (migrations.WayBack), takes them away again with the tick notices
 // that carry a slots reading, which the release before decodes strictly and refuses at every
 // attempt. Run over a store this release wrote: a held holder with its hold's start, the same
-// holder's wait on another issue, a suspended claim with its stop, and three controller notices of
+// holder's wait on another issue, a queued claim whose session the daemon ended, and three controller notices of
 // the project, a tick carrying the reading, a tick of the release before's shape and a todo wake.
 // The way back leaves the two notices the release before decodes, takes away the two tables, the
 // column and the migration's version row, and leaves every column and row the release before
@@ -158,7 +158,7 @@ func TestTheSlotsReadingWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	// names.
 	if got, want := rowsAsText(t, st, `select key || ' ' || phase || ' ' || held_from from issues
 		union all select issue from slots union all select token || ' ' || state from claims`),
-		[]string{"ACME-1 held implementing", "ACME-1", string(token) + " suspended"}; !reflect.DeepEqual(got, want) {
+		[]string{"ACME-1 held implementing", "ACME-1", string(token) + " queued"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the rows the release before reads after the way back = %v, want %v", got, want)
 	}
 

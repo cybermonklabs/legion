@@ -125,6 +125,21 @@ func refusedBeforeOwnerSteps(t *testing.T, row record.OutboxRow) string {
 		}
 		return ""
 	}
+	if row.Kind == record.OutboxKindSupervise {
+		// The op is read from the row as the release before reads it: this release names the end
+		// of a session end_session (20261215171155) and decodes no "suspend", which the release
+		// before writes and reads.
+		var request struct {
+			Op string `json:"op"`
+		}
+		if err := json.Unmarshal(row.Payload, &request); err != nil {
+			t.Fatalf("decode supervise row %d: %v", row.ID, err)
+		}
+		if !slices.Contains(superviseOpsBeforeOwnerSteps, record.SuperviseOp(request.Op)) {
+			return fmt.Sprintf("unknown supervise operation %q", request.Op)
+		}
+		return ""
+	}
 	payload, err := record.DecodeOutboxPayload(row)
 	if err != nil {
 		t.Fatalf("this release's decode of row %d: %v", row.ID, err)
@@ -136,10 +151,6 @@ func refusedBeforeOwnerSteps(t *testing.T, row record.OutboxRow) string {
 		}
 		if value.StoppedBy != "" {
 			return `unknown field "stoppedBy"`
-		}
-	case record.SuperviseRequest:
-		if !slices.Contains(superviseOpsBeforeOwnerSteps, value.Op) {
-			return fmt.Sprintf("unknown supervise operation %q", value.Op)
 		}
 	}
 	return ""
