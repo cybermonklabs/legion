@@ -348,10 +348,11 @@ func (r *statesProof) completionKeys(issue *statesIssue) []string {
 // releaseBeforeKey is the key the release before's completion route gave the tester's completion of
 // testing of issue naming its test record with verdict, while the issue stands where it stands at
 // this read: the issue, its tree's run and its own generation, the serving run (the issue's
-// generation, the one a completion the route takes serves), the role, the issue's phase, its pass,
-// the handoff record and the verdict, pass or fail, which that route required of a tester. This
-// release's route leaves the verdict's segment empty where the test record carries a serial (api's
-// answerCompletion).
+// generation, the one a completion the route takes serves), the role, the issue's phase, the task
+// the tester's step is of where the issue has plan rows (its row's StepTask), the task's pass
+// (record.Store.ReturnCounts), the handoff record and the verdict, pass or fail, which that route
+// required of a tester. This release's route leaves the verdict's segment empty where the test
+// record carries a serial (api's answerCompletion).
 func (r *statesProof) releaseBeforeKey(issue *statesIssue, verdict string) string {
 	r.t.Helper()
 	var key string
@@ -364,8 +365,22 @@ func (r *statesProof) releaseBeforeKey(issue *statesIssue, verdict string) strin
 		if err != nil {
 			return err
 		}
-		key = fmt.Sprintf("handoff:%s:%d:%d:%d:%s:%s:%d:%s:%s", issue.key, held.TreeRun(), held.Generation, held.Generation, claim.RoleTester,
-			held.Phase, record.ImplementerCounts(rows).Pass, issue.testRecord, verdict)
+		task := ""
+		for _, row := range rows {
+			if row.Role == claim.RoleTester && row.StepTask != "" {
+				task = row.StepTask
+			}
+		}
+		counts, err := r.records.ReturnCounts(ctx, tx, issue.key, held.Generation, task)
+		if err != nil {
+			return err
+		}
+		segment := ""
+		if task != "" {
+			segment = task + ":"
+		}
+		key = fmt.Sprintf("handoff:%s:%d:%d:%d:%s:%s:%s%d:%s:%s", issue.key, held.TreeRun(), held.Generation, held.Generation, claim.RoleTester,
+			held.Phase, segment, counts.Pass, issue.testRecord, verdict)
 		return nil
 	}); err != nil {
 		r.t.Fatalf("read the completion key of %s: %v", issue.key, err)
