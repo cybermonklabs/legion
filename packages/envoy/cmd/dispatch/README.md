@@ -3722,6 +3722,11 @@ A table that already exists gets its row security in a migration of its own, one
 `store.TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation` admits that lock on a table that long reads hold only to a migration whose every statement enables row security on that one table or makes or alters a policy on it.
 A partition of `meaning_vectors` that Dispatch makes at run time gets row security and the same three policies from `store.EnsureMeaningVectorPartitions`: the attach gives them to the new table before it attaches it, and each pass gives them to an attached partition that lacks them.
 
+**A migration that changes the type or the collation of a column a row-security policy reads drops that policy before the change and makes it again after it, in the same migration.**
+Postgres refuses `alter table … alter column … type` on a column a policy's expression names (`cannot alter type of a column used in a policy definition`, SQLSTATE `0A000`), so each column a table's `viewer` or `limited_reader` passes to its wrapper, the columns `store.RowSecurityClasses` names for the table, is held to its type while the policy stands.
+The migration makes the policy again word for word as the table's row-security migration made it, and its locks are the change's own, since the column change takes `ACCESS EXCLUSIVE` on the table already.
+A test that changes such a column for its own set-up does the same (`api.TestAdvancesListEachPriorityOnceHoweverTheDatabaseCollatesTheIDs`, which puts `priority_tuples.to_id` under a deployment's collation).
+
 **A migration that makes a `security definer` function, or alters a function into one, revokes `EXECUTE` on it from `PUBLIC` and grants it to `dispatch_app`.**
 Such a function runs as its owner, past every policy, so a role that may run it reads what it returns, and `PUBLIC`, which the read login is part of, holds `EXECUTE` on every new function by default.
 `store.TestNoOwnerRunFunctionIsOpenToTheReadLogin` holds the rule: no `security definer` function of schema `public` that no extension owns is open to `PUBLIC`, but those `store.ReadLoginHelpers` lists.
