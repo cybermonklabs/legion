@@ -739,14 +739,14 @@ type RequestRuleResume struct {
 // MessageMarked is the daemon's word that a wake for a waiting Envoy message reached this claim:
 // the listener's report of a message for the claim's role or session, or a start row whose wake
 // carried one (dispatch://INFRA-5682 R1). At is the mark the daemon's write answered, which need
-// not stand. The claim takes the mark the store holds when the event reaches it
-// (Claim.MessageMarkAt, markMessage), which a write since, such as the claim's retirement, may
-// have ended; and a wake of the claim waiting in the pacing's second queue moves to the first, so
-// a role whose message Envoy keeps an hour is not woken behind a restart's backlog. It writes
-// nothing to the store: the daemon persists the mark before it posts this, and posts it before
-// the start it belongs to, so the launch that start raises joins the first queue. Every state takes
-// it and none moves, since the mark decides nothing else; a retired claim takes no mark from it,
-// as the store's mark takes none.
+// not stand. The claim takes the mark the store holds when the event reaches it, and At where that
+// read fails (Claim.MessageMarkAt, markMessage), since a write since, such as the claim's
+// retirement, may have ended At; and a wake of the claim waiting in the pacing's second queue
+// moves to the first, so a role whose message Envoy keeps an hour is not woken behind a restart's
+// backlog. It writes nothing to the store: the daemon persists the mark before it posts this, and
+// posts it before the start it belongs to, so the launch that start raises joins the first queue.
+// Every state takes it and none moves, since the mark decides nothing else; a retired claim takes
+// no mark from it, as the store's mark takes none.
 type MessageMarked struct {
 	Claim claim.Token
 	At    time.Time

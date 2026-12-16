@@ -66,9 +66,9 @@ func markWhileAWriteHolds(t *testing.T, st *Store, what string, write func(conte
 // mark, and the waiting update, which reads the row again once the retirement commits, writes
 // nothing to a retired claim. The mark then answers none, as the claim holds none. Its caller tells
 // the claim's machine the mark it answers (supervise.MessageMarked), and a retired claim told the
-// cleared mark would put its next run's first wake in the message queue. One statement that
-// updated, or else read the claim, answered the cleared mark: its read is of the rows as they stood
-// when the statement began, before the retirement committed.
+// cleared mark would put its next run's first wake in the message queue. A read in the update's
+// own statement would answer the cleared mark, since it reads the rows as they stood when the
+// statement began, before the retirement committed.
 func TestAMessageMarkThatWaitsOnTheClaimsRetirementAnswersNoMark(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -110,8 +110,8 @@ func TestAMessageMarkThatWaitsOnTheClaimsRetirementAnswersNoMark(t *testing.T) {
 // update (markClaimSignOffTx). Here the claim holds the mark of start row 45, and the mark of row 47
 // holds the claim's row while the mark of row 46 waits on it. Once row 47's mark commits, row 46's
 // update reads the row again, finds a newer row's mark and writes nothing, and answers row 47's
-// mark, the one the claim holds. One statement that updated, or else read the claim, answered row
-// 45's mark, which the claim no longer held.
+// mark, the one the claim holds. A read in the update's own statement would answer row 45's mark,
+// which the claim no longer holds.
 func TestASignOffMarkThatWaitsOnANewerMarkAnswersTheNewerMark(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)

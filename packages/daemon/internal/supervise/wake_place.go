@@ -10,7 +10,6 @@ package supervise
 
 import (
 	"context"
-	"fmt"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
@@ -273,24 +272,27 @@ func messageMarked(m *Machine, ctx context.Context, ev Event) error {
 	return m.markMessage(ctx, ev.(MessageMarked))
 }
 
-// markMessage takes the claim's message mark from the store (Claim.MessageMarkAt), whose one
-// writer (store.MarkClaimMessageTx) keeps the earlier of two standing marks, since it is the
-// message that has waited longest, and the first Envoy drops. A wake of the claim that waits in the
-// pacing's second queue moves to the first once the mark stands (wakepace.Place.Mark), its turns
-// still counted from its join, so the class every paced wake of the claim waits in stays the one
-// WakeQueue names. It writes nothing to the store, as MessageMarked states.
+// markMessage takes the claim's message mark from the store (Claim.MessageMarkAt), where
+// store.MarkClaimMessageTx keeps the earlier of two standing marks, since it is the message that
+// has waited longest, and the first Envoy drops, and the claim's retirement clears it (the store's
+// PutClaim). A wake of the claim that waits in the pacing's second queue moves to the first once
+// the mark stands (wakepace.Place.Mark), its turns still counted from its join, so the class every
+// paced wake of the claim waits in stays the one WakeQueue names. It writes nothing to the store,
+// as MessageMarked states.
 //
 // It reads the mark rather than taking marked.At, the mark the daemon's write answered: the event
 // reaches the machine after that write has committed, and can wait behind a write that has ended
-// the mark since, the claim's retirement (the store's PutClaim clears the mark as the claim
-// retires) and the start that then brings the claim back. A mark taken from the event then would
-// stand in memory alone and put the token's next run's first wake in the message queue, late for a
-// message Envoy dropped long before. A retired claim reads none and takes none, as the store's mark
-// takes none for it: the store's write of the retirement may still be owed (repair), and the row
-// then still holds the mark the retirement ended. A read that fails fails the decision and leaves
-// the claim's copy as it was; the store keeps the mark, and the claim's next MessageMarked, or the
-// next boot's read of the claim, takes it. The event's own mark is not taken in its place, since it
-// is the one that can have ended.
+// the mark since, the claim's retirement and the start that then brings the claim back. A mark
+// taken from the event then would stand in memory alone and put the token's next run's first wake
+// in the message queue, late for a message Envoy dropped long before. A retired claim reads none
+// and takes none, as the store's mark takes none for it: the store's write of the retirement may
+// still be owed (repair), and the row then still holds the mark the retirement ended.
+//
+// A read that fails takes marked.At by the store's rule instead, and the decision goes on: the
+// event is the claim's one word of the mark, so a wake already waiting in the second queue would
+// otherwise wait there past the hour Envoy keeps the message. The event's mark has ended only
+// where the claim retired and a start brought it back since the mark was made, and then it costs
+// the next run's first wake a turn ahead in the first queue, not a message.
 func (m *Machine) markMessage(ctx context.Context, marked MessageMarked) error {
 	c := &m.claim
 	if c.State == StateRetired {
@@ -299,17 +301,22 @@ func (m *Machine) markMessage(ctx context.Context, marked MessageMarked) error {
 	reading, cancel := m.bounded(ctx)
 	stored, found, err := m.deps.Store.ReadClaim(reading, c.Token)
 	cancel()
-	if err != nil {
-		return fmt.Errorf("read the message mark of claim %s: %w", c.Token, err)
-	}
-	if !found {
+	switch {
+	case err != nil:
+		m.log.Warn("supervise: the claim's message mark could not be read; the claim takes the mark the daemon posted",
+			"posted", marked.At, "error", err)
+		if !c.MessageMarked() || marked.At.Before(c.MessageMarkAt) && marked.At.After(c.LastTurnStart) {
+			c.MessageMarkAt = marked.At
+		}
+	case !found:
 		return nil
+	default:
+		if !stored.MessageMarkAt.Equal(marked.At) {
+			m.log.Info("supervise: the store holds another message mark than the one the daemon posted; the claim takes the store's",
+				"posted", marked.At, "stored", stored.MessageMarkAt)
+		}
+		c.MessageMarkAt = stored.MessageMarkAt
 	}
-	if !stored.MessageMarkAt.Equal(marked.At) {
-		m.log.Info("supervise: the store holds another message mark than the one the daemon posted; the claim takes the store's",
-			"posted", marked.At, "stored", stored.MessageMarkAt)
-	}
-	c.MessageMarkAt = stored.MessageMarkAt
 	if c.MessageMarked() {
 		m.moveWakeToFirst("supervise: a waiting Envoy message marks this claim; its paced wake moves to the message queue",
 			c.MessageMarkAt)

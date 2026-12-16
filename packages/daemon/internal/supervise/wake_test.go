@@ -631,6 +631,40 @@ func TestAClaimWhoseRetirementIsOwedTakesNoMessageMark(t *testing.T) {
 	}
 }
 
+// A MessageMarked whose read of the store fails marks the claim with the event's mark
+// (markMessage), and the claim's wake that waits in the pacing's second queue moves to the first:
+// the event is the claim's one word of the mark, and a wake left in the second queue could wait
+// there past the hour Envoy keeps the message. The decision does not fail, so the event is not
+// dropped with it.
+//
+// The negative control is markMessage failing the decision on a failed read: the claim holds no
+// mark, and its wake stays in the second queue.
+func TestAMessageMarkWhoseReadFailsTakesTheEventsMark(t *testing.T) {
+	t.Parallel()
+	h := pacedHarness(t, wakeRate)
+	second := h.machineFor(wakeClaim(secondToken, StateSuspended))
+	h.must(RequestSpawn{Claim: h.token}) // Spend the burst.
+	h.mustPostTo(second, RequestRuleResume{Claim: secondToken, Reason: "it owns its issue's phase"})
+	if place := waitingPlace(t, second); place.Queue() != wakepace.Second {
+		t.Fatalf("fixture: the unmarked launch waits in %s, want the second queue", place.Queue())
+	}
+	mark := MessageMarked{Claim: secondToken, At: h.store.markMessage(secondToken, h.clock.Now())}
+	if mark.At.IsZero() {
+		t.Fatal("fixture: the store took no mark of the suspended claim")
+	}
+
+	h.store.fail("ReadClaim", brokenConnection())
+	if err := h.postTo(second, mark); err != nil {
+		t.Fatalf("the mark whose read failed answered %v, want the decision to go on", err)
+	}
+	if c := second.Claim(); !c.MessageMarkAt.Equal(mark.At) || !c.MessageMarked() {
+		t.Fatalf("the claim holds message mark %s, standing %t; want the event's mark %s, standing", c.MessageMarkAt, c.MessageMarked(), mark.At)
+	}
+	if place := waitingPlace(t, second); place.Queue() != wakepace.First {
+		t.Fatalf("the marked launch waits in %s, want the first queue", place.Queue())
+	}
+}
+
 // An operator's forget-session of a waiting claim is decided rather than refused — parked
 // launching for its turn, the claim would answer "the claim has a live process or launch", which
 // it has not — and the wake it dropped keeps its turn, since the forget-session launched nothing:

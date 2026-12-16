@@ -10,7 +10,8 @@ body: >-
   each answers the mark the claim holds once a write it waited on has committed. The outbox's marks
   run in transactions that name read committed, and the listener's mark runs in the intake
   transaction, at the database's default read committed. The machine now takes the mark the store
-  holds when the event reaches it, and none while the claim is retired.
+  holds when the event reaches it, the event's mark where that read fails, and none while the claim
+  is retired.
 time: 2026-12-16T16:55:41Z
 custom:
     Issue: wake-mark-read-again
