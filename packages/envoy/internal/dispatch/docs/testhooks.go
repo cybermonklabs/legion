@@ -923,9 +923,11 @@ func (s *Service) ReleaseSocketPause(artifactID string, point SocketPausePoint) 
 }
 
 // socketPause parks the token step of a socket of room at point when a pause is armed there and
-// no token step has taken it yet, until the test releases it. Without the test hooks it returns at
-// once.
-func (s *Service) socketPause(room string, point SocketPausePoint) {
+// no token step has taken it yet, until the test releases it or ctx, the socket's own context,
+// ends. ygo's CloseRoom waits for each socket's read loop, the goroutine the token step runs on, so
+// a close of the room that cancels its sockets first meets no parked step. Without the test hooks
+// it returns at once.
+func (s *Service) socketPause(ctx context.Context, room string, point SocketPausePoint) {
 	h := s.hooks
 	if h == nil {
 		return
@@ -935,6 +937,7 @@ func (s *Service) socketPause(room string, point SocketPausePoint) {
 		return
 	}
 	s.log().Info("dispatch: test hook parked a document socket's token step", "room", room, "point", string(point))
-	pause.hold()
-	s.log().Info("dispatch: test hook released a document socket's token step", "room", room, "point", string(point))
+	pause.hold(ctx)
+	s.log().Info("dispatch: test hook let a document socket's token step go on", "room", room, "point", string(point),
+		"socket_ended", ctx.Err() != nil)
 }
