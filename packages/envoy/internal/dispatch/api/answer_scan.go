@@ -105,15 +105,27 @@ func (found answerNames) scanned(value string, known map[string]bool) {
 
 // answerSegments is value and each part of it a separator of the composites an answer writes
 // cuts out: "/" for a path and a ref_key, ":" for a route target and a kinded id, "#" for a
-// block's address. A value holding none of them is one segment, itself.
+// block's address. A value holding none of them is one segment, itself. A session id may hold a
+// colon itself (text.IsSessionID refuses none), which the cut on ":" splits apart, so each part
+// between slashes and hashes that holds one is a segment whole as well, and so is what follows
+// its first colon: the id of a "session:<id>" route target, whatever the id holds.
 func answerSegments(value string) []string {
 	segments := []string{value}
 	if !strings.ContainsAny(value, "/:#") {
 		return segments
 	}
-	return append(segments, strings.FieldsFunc(value, func(r rune) bool {
+	segments = append(segments, strings.FieldsFunc(value, func(r rune) bool {
 		return r == '/' || r == ':' || r == '#'
 	})...)
+	if !strings.Contains(value, ":") {
+		return segments
+	}
+	for _, part := range strings.FieldsFunc(value, func(r rune) bool { return r == '/' || r == '#' }) {
+		if _, id, kinded := strings.Cut(part, ":"); kinded {
+			segments = append(segments, part, id)
+		}
+	}
+	return segments
 }
 
 // sessionCandidate reports whether value can be a session the hold hides: one the store knows,

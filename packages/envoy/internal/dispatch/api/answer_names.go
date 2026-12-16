@@ -19,9 +19,9 @@ import (
 // answerNamesChannel carries each change that can move what a caller sees of one name the answer
 // hold reads (answer_hold.go), so a process drops what it decided of that name alone rather than
 // reading every answer's names again. Its payload is `s:<session id>`, `p:<login>`, or empty,
-// which drops everything. The triggers of migration 20261215143138_answer_names_notify send it;
-// store.AccessChangedChannel, which a project's owner, visibility, list or group announces, is a
-// drop of everything too.
+// which drops everything, as a payload of any other shape does (changedName). The triggers of
+// migration 20261215143138_answer_names_notify send it; store.AccessChangedChannel, which a
+// project's owner, visibility, list or group announces, is a drop of everything too.
 const answerNamesChannel = "dispatch_answer_names"
 
 // answerNamesEntryBound is the most decisions one process keeps over every sight. A process that
@@ -38,16 +38,21 @@ const answerNamesEntryBound = 200_000
 //
 // It is current because every write that can move a decision notifies: answerNamesChannel names
 // the one session or person that changed, and store.AccessChangedChannel drops everything. The
-// tables the two rules read are session_projects, session_owners, route_roster (through
-// route_roster_session_projects) and session_projects_filled for a session
-// (access.SessionClause, the function session_clause_visible), and people, projects,
-// project_access and access_group_members for a person (access.PersonClause). The first four
-// notify through the migration's triggers; a write of the last three announces an access change,
-// which drops everything, and a write of people notifies the person it names.
+// tables the two rules read are session_projects, route_roster (through
+// route_roster_session_projects) and session_projects_filled for a session (access.SessionClause,
+// the function session_clause_visible), beside session_owners and session_reached_projects, which
+// with the first two decide whether the store knows a session at all (everyKnownSessionStatement);
+// and people, projects, project_access and access_group_members for a person
+// (access.PersonClause). The first five notify through the migration's triggers; a write of the
+// last three announces an access change, which drops everything, and a write of people notifies
+// the person it names.
 //
 // Between a write's commit and its notification reaching this process a decision can be stale by
 // the milliseconds the notification takes. That is the race every read has with a write that
-// commits just after it: an answer read a moment earlier would have read the same rows.
+// commits just after it: an answer read a moment earlier would have read the same rows. A
+// decision read while a notification of its name or a drop of everything was handled is not kept
+// (keep), nor is a caller's viewer read while any notification was (rememberViewer), so nothing
+// kept is staler than that.
 //
 // A connection that has gone half-open delivers nothing and reports nothing until a round trip
 // finds it, which the listener's own idle ping does up to 35 s after the last one
@@ -98,7 +103,8 @@ type AnswerNames struct {
 	// viewers is what each caller's credential last resolved to (rememberViewer), so a read that
 	// needs only what a caller sees - the sight a question-map validator binds
 	// (questionMapSightAAD) - reads it here rather than resolving it again. Every notification
-	// drops it, since each is a write that can move what some caller sees.
+	// drops it, since each is a write that can move what some caller sees, and a viewer whose
+	// resolve a notification crossed is not kept.
 	viewers map[string]model.Viewer
 }
 
@@ -117,18 +123,33 @@ func NewAnswerNames() *AnswerNames {
 
 // rememberViewer keeps what credential resolved to, so a read that needs only what that caller
 // sees reads it here rather than resolving it again (resolveViewer keeps every viewer it
-// resolves). A memory it cannot trust (trustedLocked) keeps nothing, since nothing might drop it;
-// an empty credential, which no caller proved, is kept under no name.
-func (a *AnswerNames) rememberViewer(credential string, viewer model.Viewer) {
+// resolves). at is the sequence the resolve began at (viewerMark): a notification handled since
+// may be a write the resolve read before, so the viewer is kept only where none has been, as keep
+// keeps a decision, and the next resolve of that caller reads it again. A memory it cannot trust
+// (trustedLocked) keeps nothing, since nothing might drop it; an empty credential, which no
+// caller proved, is kept under no name.
+func (a *AnswerNames) rememberViewer(credential string, viewer model.Viewer, at uint64) {
 	if a == nil || credential == "" {
 		return
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if !a.trustedLocked() {
+	if !a.trustedLocked() || a.sequence > at {
 		return
 	}
 	a.viewers[credential] = viewer
+}
+
+// viewerMark is the sequence a resolve of a caller's viewer begins at, which rememberViewer keeps
+// that viewer against. Every notification moves it, and every notification drops each viewer
+// kept.
+func (a *AnswerNames) viewerMark() uint64 {
+	if a == nil {
+		return 0
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.sequence
 }
 
 // rememberedViewer is what credential last resolved to, and false where this process has not
@@ -169,24 +190,23 @@ func (a *AnswerNames) Listen(hub *pglisten.Hub) {
 }
 
 // changedName handles one notification of answerNamesChannel: it drops what every sight decided
-// of the name it carries, and an empty payload drops everything. A session the payload names is
-// added to the known set, since a session becomes known by the write that notifies here, and a
-// session that has stopped being known is left in it: the statements answer a name the store no
-// longer knows as hidden from nobody, which is what it is.
+// of the name it carries, and an empty payload, or one of a shape it does not read, drops
+// everything. A session the payload names is added to the known set, since a session becomes
+// known by the write that notifies here, and a session that has stopped being known is left in
+// it: the statements answer a name the store no longer knows as hidden from nobody, which is what
+// it is.
 func (a *AnswerNames) changedName(payload string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.sequence++
-	if payload == "" {
+	// A payload is the kind, a colon and the name: "s:<session id>" or "p:<login>". Any other
+	// payload names no one name this memory could drop alone, yet a write sent it, so it drops
+	// everything rather than keep what that write may have moved.
+	if len(payload) < 3 || payload[1] != ':' || (payload[0] != 's' && payload[0] != 'p') {
 		a.dropLocked()
 		return
 	}
 	a.changed[payload] = a.sequence
-	// A payload is the kind, a colon and the name: "s:<session id>" or "p:<login>". One too short
-	// to hold a name is nobody's, and drops nothing.
-	if len(payload) < 3 || payload[1] != ':' {
-		return
-	}
 	name, kind := payload[2:], payload[0]
 	if kind == 's' {
 		a.addKnownLocked(name)
@@ -307,12 +327,14 @@ func (a *AnswerNames) now() time.Time {
 }
 
 // everyKnownSessionStatement reads every session id the store knows, the same rule
-// hiddenSessionsStatement binds: a session_projects pair, a session_owners pair or a record of the
-// stored roster names it.
+// hiddenSessionsStatement binds: a session_projects pair, a session_owners pair, a
+// session_reached_projects pair or a record of the stored roster names it.
 const everyKnownSessionStatement = `
 	select session_id from session_projects
 	union
 	select session_id from session_owners
+	union
+	select session_id from session_reached_projects
 	union
 	select record->>'session_id' from route_roster roster cross join lateral jsonb_array_elements(roster.sessions) record
 	where record->>'session_id' is not null`

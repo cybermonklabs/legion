@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,14 +25,26 @@ import (
 )
 
 // TestEveryWriteThatMovesAnAnswerNameAnnouncesIt drives the triggers of migration
-// 20261215143138_answer_names_notify: a session's pair, a session's owner, the stored roster's
-// records, the filled marker and a person's row each announce the name they move on
-// dispatch_answer_names, and a rewrite of the roster that changes no session's projects announces
-// nothing, as does a sign-in that writes no member kind. Each silence is read by order: a marker
-// sent after it is the next notification heard, since Postgres delivers them in commit order.
+// 20261215143138_answer_names_notify: a session's pair, a session's owner, a pair a session
+// reached, the stored roster's records, the filled marker and a person's row each announce the
+// name they move on dispatch_answer_names, on insert and on delete alike (session_reached_projects
+// has no delete, since nothing removes a pair), and a rewrite of the roster that changes no
+// session's projects announces nothing, as does a sign-in that writes no member kind. The roster
+// is also written with the statement the server stores each listener answer with
+// (storeRouteRosterQuery), an insert whose conflict updates the one row. A statement that moves
+// more than 100 names announces the empty payload alone, which drops everything. Each silence is
+// read by order: a marker sent after it is the next notification heard, since Postgres delivers
+// them in commit order.
 //
-// Control: drop one trigger of the migration (for example session_projects_answer_names_insert):
-// the write it follows announces nothing, and its line fails with the marker read in its place.
+// Controls, each a scratch change that fails the test:
+//   - drop one trigger of the migration (for example session_projects_answer_names_insert,
+//     session_owners_answer_names_delete or session_reached_projects_answer_names_insert): the
+//     write it follows announces nothing, and its line fails with the next notification read in
+//     its place;
+//   - drop route_roster_answer_names_update: the server's store of a session's listed projects
+//     announces nothing, and its line fails;
+//   - raise announce_answer_names' bound past 101 (`> 1000`): "a statement that moves 101
+//     sessions" fails with one session's payload read in place of the empty one.
 func TestEveryWriteThatMovesAnAnswerNameAnnouncesIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -73,6 +86,17 @@ func TestEveryWriteThatMovesAnAnswerNameAnnouncesIt(t *testing.T) {
 			t.Fatalf("%s announced %q before the marker; want no notification", what, payload)
 		}
 	}
+	announcedEach := func(what string, want ...string) {
+		t.Helper()
+		got := make([]string, 0, len(want))
+		for range want {
+			got = append(got, next())
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Fatalf("%s announced %q, want %q in any order", what, got, want)
+		}
+	}
 
 	write("record a person", `insert into people (email) values ('ann@example.com')`)
 	announced("a person's row", "p:ann@example.com")
@@ -102,6 +126,34 @@ func TestEveryWriteThatMovesAnAnswerNameAnnouncesIt(t *testing.T) {
 
 	write("write the filled marker", `insert into session_projects_filled default values`)
 	announced("the filled marker", "")
+
+	// What the server stores each listener answer with: a later answer updates the one row.
+	stored := func(what, sessions string, sent time.Time) {
+		t.Helper()
+		write(what, storeRouteRosterQuery, true, []byte(sessions), sent, 60.0, 60.0, "", "")
+	}
+	stored("store the same answer as the server does",
+		`[{"session_id":"ses_three","projects":["PUB"]},{"session_id":"ses_four","projects":["PUB"]}]`, time.Now().Add(time.Hour))
+	silent("the server's store of an answer that changes nothing")
+	stored("store an answer that moves a session's projects as the server does",
+		`[{"session_id":"ses_three","projects":["PUB"]},{"session_id":"ses_four","projects":["PRIV"]}]`, time.Now().Add(2*time.Hour))
+	announced("the server's store of a session's listed projects", "s:ses_four")
+	write("delete the roster", `delete from route_roster`)
+	announcedEach("the roster's delete", "s:ses_four", "s:ses_three")
+
+	write("end a session's owner", `delete from session_owners where session_id = 'ses_two'`)
+	announced("a session's owner removed", "s:ses_two")
+	write("delete the person", `delete from people where email = 'ann@example.com'`)
+	announced("a person's row removed", "p:ann@example.com")
+	write("delete the filled marker", `delete from session_projects_filled`)
+	announced("the filled marker removed", "")
+
+	write("record a pair a session reached", `insert into session_reached_projects (session_id, project_key) values ('ses_five', 'PRIV')`)
+	announced("a session's reached pair", "s:ses_five")
+
+	write("place 101 sessions in one statement", `insert into session_projects (session_id, project_key)
+		select 'ses_many_' || n, 'PRIV' from generate_series(1, 101) as n`)
+	announced("a statement that moves 101 sessions", "")
 }
 
 // TestTheAnswerHoldKeepsWhatItDecidedUntilAWriteMovesIt drives the fast path's memory against a
@@ -110,9 +162,10 @@ func TestEveryWriteThatMovesAnAnswerNameAnnouncesIt(t *testing.T) {
 // write whose trigger notifies, and once this process has heard it the next answer reads the name
 // again and masks it.
 //
-// The wait for that notification reads the hub's own delivery (runningAnswerNames' heard), not the
-// memory's record of handling it: a memory that drops nothing still reaches the line below, which
-// is what that line is for.
+// The wait for that notification reads a handler registered after the memory's on the same hub
+// (runningAnswerNamesHeard's heard), which the hub calls once the memory's has returned: so the
+// line below reads the memory after it has handled the notification, whatever it did with it, and
+// a memory that drops nothing still reaches that line, which is what the line is for.
 //
 // Controls, each a scratch change that fails the test:
 //   - make AnswerNames.changedName return before it records the name (its first statement):
@@ -185,12 +238,14 @@ func runningAnswerNames(t *testing.T, database *store.Store) (*AnswerNames, func
 // answer-names channel. It returns once the hub's first LISTEN stands, so what follows runs with
 // the memory live.
 //
-// The wait reads a handler of the test's own, registered on the same hub beside the memory's
-// (pglisten.Hub.Handle takes several handlers for one channel, each called in registration
-// order), so it says that the hub delivered the payload, whatever the memory then did with it.
+// The wait reads a handler of the test's own, registered on the same hub after the memory's
+// (pglisten.Hub.Handle takes several handlers for one channel, each called in registration order
+// on the hub's one goroutine), so once it has seen a payload the memory has handled it, whatever
+// the memory then did with it.
 func runningAnswerNamesHeard(t *testing.T, database *store.Store) (*AnswerNames, func(*testing.T, string), func()) {
 	t.Helper()
 	hub := &pglisten.Hub{Owner: "answer names test", Dial: database.Pool.Listener}
+	names := ListenForAnswerNames(hub)
 	var delivered sync.Mutex
 	payloads := map[string]int{}
 	hub.Handle(answerNamesChannel, func(payload string) {
@@ -198,7 +253,6 @@ func runningAnswerNamesHeard(t *testing.T, database *store.Store) (*AnswerNames,
 		defer delivered.Unlock()
 		payloads[payload]++
 	})
-	names := ListenForAnswerNames(hub)
 	connected := make(chan struct{})
 	hub.OnConnected(sync.OnceFunc(func() { close(connected) }))
 	ctx, cancel := context.WithCancel(context.Background())
@@ -409,7 +463,7 @@ func TestTheAnswerHoldReadsItsMemoryOnlyWithinTheTrustWindow(t *testing.T) {
 	if first := sent("the first answer"); first == 0 {
 		t.Fatalf("the first answer sent no statement, want the known set and the session's decision read")
 	}
-	names.rememberViewer(credential, model.Viewer{Person: "remembered@example.com"})
+	names.rememberViewer(credential, model.Viewer{Person: "remembered@example.com"}, names.viewerMark())
 	setClock(proven.Add(answerNamesTrustWindow - time.Second))
 	if again := sent("the answer within the window"); again != 0 {
 		t.Errorf("within the window the answer sent %d statements, want none: the session was decided already", again)
@@ -503,6 +557,12 @@ func TestOneLoadOfTheKnownSetServesTheAnswersThatMeetIt(t *testing.T) {
 // token of a session whose person no people row holds, beside a credential of that session no
 // broker proved.
 //
+// Each credential is handed to questionMapSightAAD as getReferenceQuestions hands it, the actor
+// optionalActor answers with its credential, and is resolved and remembered through the request
+// that carries the same actor (resolveViewer), so the store and the lookup read one key. That the
+// route hands over that actor is TestAQuestionMapConditionalReadCostsNoStatementOfItsOwn's to
+// read: its agent caller misses its own slot where the route hands over anything else.
+//
 // Controls, each a scratch change that fails its row:
 //   - drop the project list from callerCredential: "two project lists" fails, the second token's
 //     tag binding the first's sight;
@@ -564,5 +624,227 @@ func TestTwoCredentialsOfOnePersonBindTwoQuestionMapSights(t *testing.T) {
 		if _, err := seal.openOpaque(second, opaque); err == nil {
 			t.Errorf("%s: the first credential's tag opens for the second, which binds %q; want a sight of its own", pair.what, second)
 		}
+	}
+}
+
+// viewerReadHold is a tracer that holds a resolve of a caller's viewer (access.VisibleProjectsSQL)
+// once it has read its row, at TraceQueryEnd, while it is armed: the resolve holds its answer and
+// has not yet handed it to the memory (resolveViewer), which is the window a test drives a
+// notification into. Each arming holds one resolve, which the test lets go by a send on release;
+// free lets every resolve still held go.
+type viewerReadHold struct {
+	armed   atomic.Bool
+	reached chan struct{}
+	release chan struct{}
+	free    func()
+}
+
+// viewerRead marks the context of a statement viewerReadHold may hold.
+type viewerRead struct{}
+
+func newViewerReadHold() *viewerReadHold {
+	// reached holds one signal, so a resolve held after its test has stopped waiting does not
+	// wait to send it.
+	hold := &viewerReadHold{reached: make(chan struct{}, 1), release: make(chan struct{})}
+	hold.free = sync.OnceFunc(func() { close(hold.release) })
+	return hold
+}
+
+func (h *viewerReadHold) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if data.SQL == access.VisibleProjectsSQL() {
+		return context.WithValue(ctx, viewerRead{}, true)
+	}
+	return ctx
+}
+
+func (h *viewerReadHold) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if ctx.Value(viewerRead{}) != nil && h.armed.CompareAndSwap(true, false) {
+		h.reached <- struct{}{}
+		<-h.release
+	}
+}
+
+// TestAViewerReadAcrossANotificationIsNotKept drives the viewer memory through the race between a
+// caller's resolve and its store (resolveViewer): the resolve's one statement is held once it has
+// read its row (viewerReadHold), a notification is handled in that window, and only then does
+// resolveViewer go on to keep what it read. What it read may be the viewer before the write that
+// notified, so it is not kept: a question-map validator that bound it (questionMapSightAAD) would
+// open the caller's old tag until the next notification of any name, however long that is. The
+// window is driven with each kind of notification that moves what a caller sees: a write of the
+// caller's own person (`p:<login>`), a drop of everything (store.AccessChangedChannel's), and a
+// new connection (connected), before which Postgres replays nothing. After each, a resolve of the
+// same caller that nothing crosses is kept, so the memory still keeps what such a resolve reads
+// and the miss before it was the race's.
+//
+// The memory stands with no hub (provenAnswerNames), so nothing but the test moves it.
+//
+// Control: make rememberViewer keep what it is handed whatever the sequence (drop its `a.sequence
+// > at` test): each held resolve is kept, and "a viewer read across %s is remembered" fails for
+// each kind.
+func TestAViewerReadAcrossANotificationIsNotKept(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	names, _ := provenAnswerNames(time.Now())
+	hold := newViewerReadHold()
+	served := &server{deps: Deps{Store: &store.Store{Pool: storetest.Traced(t, database.Pool, hold, nil)}, AnswerNames: names}}
+	// Registered after the traced pool, so it runs first: a resolve still held is let go before
+	// the pool it holds a connection of is closed.
+	testcleanup.Add(t, hold.free)
+	resolve := func(what string, caller model.Actor) <-chan error {
+		done := make(chan error, 1)
+		go func() {
+			request := httptest.NewRequest(http.MethodGet, "/", nil).
+				WithContext(context.WithValue(context.Background(), resolvedCallerKey{}, resolvedCaller{actor: caller}))
+			_, _, resolved, err := served.resolveViewer(request)
+			if err == nil && !resolved {
+				err = fmt.Errorf("%s: the caller's viewer did not resolve", what)
+			}
+			done <- err
+		}()
+		return done
+	}
+	remembered := func(caller model.Actor) bool {
+		_, held := names.rememberedViewer(callerCredential(caller))
+		return held
+	}
+	for _, crossing := range []struct {
+		what, login string
+		notify      func(login string)
+	}{
+		{"a write of the caller's person", "crossed-by-person@example.com", func(login string) { names.changedName("p:" + login) }},
+		{"a drop of everything", "crossed-by-drop@example.com", func(string) { names.dropAll() }},
+		{"a new connection", "crossed-by-connection@example.com", func(string) { names.connected() }},
+	} {
+		caller := model.BrowserActor(crossing.login)
+		hold.armed.Store(true)
+		done := resolve(crossing.what, caller)
+		testwait.Receive(t, "the resolve held at its read, "+crossing.what, hold.reached)
+		crossing.notify(crossing.login)
+		hold.release <- struct{}{}
+		if err := testwait.Receive(t, "the resolve once it is let go, "+crossing.what, done); err != nil {
+			t.Fatalf("%v", err)
+		}
+		if remembered(caller) {
+			t.Errorf("a viewer read across %s is remembered, want it resolved again", crossing.what)
+		}
+		if err := testwait.Receive(t, "a resolve nothing crosses, after "+crossing.what, resolve(crossing.what, caller)); err != nil {
+			t.Fatalf("%v", err)
+		}
+		if !remembered(caller) {
+			t.Errorf("after %s a viewer read across nothing is not remembered, so the line before states nothing", crossing.what)
+		}
+	}
+}
+
+// TestAPayloadOfNoShapeTheMemoryReadsDropsEverything drives changedName with payloads no trigger
+// of the migration sends: no kind and colon, a kind and colon with no name, and a kind the memory
+// does not know. A write sent each, and it may have moved anything, so each drops every decision
+// and every viewer kept: an answer naming a session decided before it reads that name again, and a
+// viewer kept before it is not answered.
+//
+// The memory stands with no hub (provenAnswerNames), so nothing but the test moves it.
+//
+// Control: make changedName return on a payload it cannot read, as it did (drop the dropLocked
+// call of its shape test): each payload leaves the decision and the viewer kept, and "after the
+// payload %q the answer sent no statement" fails for each.
+func TestAPayloadOfNoShapeTheMemoryReadsDropsEverything(t *testing.T) {
+	t.Parallel()
+	const session, credential = "ses_shapeless_payload", "a caller's credential"
+	database := storetest.Open(t)
+	seedExec(t, database, "place a session in a project", `insert into session_projects (session_id, project_key) values ($1, 'PRIV')`, session)
+	names, _ := provenAnswerNames(time.Now())
+	counter := &storetest.StatementCounter{}
+	served := &server{deps: Deps{Store: &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}, AnswerNames: names}}
+	body := []byte(`["` + session + `"]`)
+	sent := func(what string) int64 {
+		t.Helper()
+		at := counter.Count()
+		if _, _, err := served.holdAnswer(context.Background(), model.Viewer{}, false, "", body); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		return counter.Count() - at
+	}
+	for _, payload := range []string{session, "s:", "x:ses_another_session"} {
+		sent("the answer that decides the session, before the payload " + payload)
+		names.rememberViewer(credential, model.Viewer{Person: "remembered@example.com"}, names.viewerMark())
+		if again := sent("its repeat"); again != 0 {
+			t.Fatalf("before the payload %q the repeat sent %d statements, want none: this row states nothing", payload, again)
+		}
+		names.changedName(payload)
+		if fresh := sent("the answer after the payload " + payload); fresh == 0 {
+			t.Errorf("after the payload %q the answer sent no statement, want its name read again", payload)
+		}
+		if _, held := names.rememberedViewer(credential); held {
+			t.Errorf("after the payload %q the viewer kept before it is answered, want it dropped", payload)
+		}
+	}
+}
+
+// TestTheAnswerHoldKeepsNothingAcrossALostConnection drives the memory through the callbacks its
+// hub runs when the connection changes, with no hub (provenAnswerNames): a connection lost
+// (disconnected) and a new one (connected). While a connection stands, an answer naming a session
+// is decided once and its repeat sends nothing. Once the connection is lost no notification can
+// reach the memory, so nothing it holds is read and nothing is kept: every answer reads its name
+// again, and the viewer kept before is not answered. A second connection with no loss reported
+// between drops what the first kept, since Postgres replays nothing sent before a LISTEN.
+//
+// Controls, each a scratch change that fails the test:
+//   - make disconnected return before it drops anything: "the first answer once the connection is
+//     lost" fails with no statement sent, and so does "the viewer kept before the loss";
+//   - make it leave listening true: the first answer after the loss keeps its decision, and "the
+//     second answer while it is lost" fails;
+//   - make connected skip its dropLocked: "the first answer after a second connection" fails.
+func TestTheAnswerHoldKeepsNothingAcrossALostConnection(t *testing.T) {
+	t.Parallel()
+	const session, credential = "ses_lost_connection", "a caller's credential"
+	database := storetest.Open(t)
+	seedExec(t, database, "place a session in a project", `insert into session_projects (session_id, project_key) values ($1, 'PRIV')`, session)
+	names, _ := provenAnswerNames(time.Now())
+	counter := &storetest.StatementCounter{}
+	served := &server{deps: Deps{Store: &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}, AnswerNames: names}}
+	body := []byte(`["` + session + `"]`)
+	sent := func(what string) int64 {
+		t.Helper()
+		at := counter.Count()
+		if _, _, err := served.holdAnswer(context.Background(), model.Viewer{}, false, "", body); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		return counter.Count() - at
+	}
+	remembered := func() bool {
+		_, held := names.rememberedViewer(credential)
+		return held
+	}
+	warm := func(what string) {
+		t.Helper()
+		sent(what + ", the answer that decides the session")
+		names.rememberViewer(credential, model.Viewer{Person: "remembered@example.com"}, names.viewerMark())
+		if again := sent(what + ", its repeat"); again != 0 {
+			t.Fatalf("%s the repeat sent %d statements, want none: this test states nothing", what, again)
+		}
+		if !remembered() {
+			t.Fatalf("%s the viewer kept is not answered: this test states nothing", what)
+		}
+	}
+
+	warm("while the connection stands")
+	names.disconnected()
+	if remembered() {
+		t.Errorf("the viewer kept before the loss is answered once the connection is lost, want it resolved again")
+	}
+	for _, what := range []string{"the first answer once the connection is lost", "the second answer while it is lost"} {
+		if fresh := sent(what); fresh == 0 {
+			t.Errorf("%s sent no statement, want its name read again", what)
+		}
+	}
+
+	names.connected()
+	warm("on the next connection")
+	names.connected()
+	if fresh := sent("the first answer after a second connection"); fresh == 0 {
+		t.Errorf("the first answer after a second connection sent no statement, want its name read again")
+	}
+	if remembered() {
+		t.Errorf("the viewer kept before a second connection is answered after it, want it dropped")
 	}
 }

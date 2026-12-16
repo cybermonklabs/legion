@@ -28,13 +28,13 @@ import (
 // Almost no answer names anything a caller could be refused, and such an answer is never decoded
 // and costs its caller no read: one pass over its bytes says so before anything of the caller is
 // read (scanAnswerCandidates, answer_scan.go), and the bytes go out as they came in. A session is
-// a candidate only where the store knows it - a session_projects pair, a session_owners pair or a
-// record of the stored roster names it - which one set per process holds (AnswerNames), so an
-// answer's uuids, keys and enums name none. Only an answer that names a candidate reads its
-// caller's viewer (answerHoldWriter.heldBody). A caller that sees every row is then answered the
-// bytes as they came in; for any other the answer is decoded into an order-preserving tree, each
-// name decided (once per sight, and kept until a write of that name notifies), and the tree
-// masked and written out again.
+// a candidate only where the store knows it - a session_projects pair, a session_owners pair, a
+// session_reached_projects pair or a record of the stored roster names it - which one set per
+// process holds (AnswerNames), so an answer's uuids, keys and enums name none. Only an answer that
+// names a candidate reads its caller's viewer (answerHoldWriter.heldBody). A caller that sees every
+// row is then answered the bytes as they came in; for any other the answer is decoded into an
+// order-preserving tree, each name decided (once per sight, and kept until a write of that name
+// notifies), and the tree masked and written out again.
 //
 // The candidates of an answer are: a session id, whether it stands alone, as the id of a
 // "session:<id>" route target or as one segment of a composite a reader follows (a link
@@ -461,9 +461,14 @@ func memberText(node *answerNode, key string) (string, bool) {
 }
 
 // hiddenSessionsStatement reads, of the candidate session ids $1, those the store knows - a
-// session_projects pair, a session_owners pair or a listener record names them - and the viewer $2
-// does not see (access.SessionClause), in one statement. The listener's records are read once,
-// from the stored roster's one row, and probed as a set.
+// session_projects pair, a session_owners pair, a session_reached_projects pair or a listener
+// record names them - and the viewer $2 does not see (access.SessionClause), in one statement. A
+// session the listener no longer lists keeps every pair it reached in a private project, which
+// nothing removes (migration 20261121150500_route_roster_reached_projects), and SessionClause
+// hides a session with neither a session_projects pair nor a listener record from every viewer
+// but its own while a project is private: so a reached pair makes a session known, and the clause
+// decides it. The listener's records are read once, from the stored roster's one row, and probed
+// as a set.
 var hiddenSessionsStatement = `
 	with asked (id) as (select distinct unnest($1::text[])),
 	listed (id) as (
@@ -472,6 +477,7 @@ var hiddenSessionsStatement = `
 	select asked.id from asked
 	where (exists (select 1 from session_projects acted where acted.session_id = asked.id)
 	    or exists (select 1 from session_owners owned where owned.session_id = asked.id)
+	    or exists (select 1 from session_reached_projects reached where reached.session_id = asked.id)
 	    or asked.id in (select id from listed))
 	  and not (` + access.SessionClause("asked.id", "$2") + `)`
 
