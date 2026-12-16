@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 const (
@@ -88,15 +89,13 @@ func ownersPlanRows(t *testing.T, key, root string, generation uint64, task reco
 }
 
 // seedOwnersPlan replaces the plan of key's run at generation, the default plan its seed wrote
-// where it wrote one, with ownersPlanRows, its task given waiting, then takes the task where task
-// stands, and answers the plan as the store reads it back. A running or stopped task of an issue
-// the record holds at generation, not done, is placed by the issue's own phase (seedIssueAt), not
-// by task.Place, and a stopped one then takes task's StoppedReason (record.Store.StopTask); any
-// other task moves to task.Place in task.State (record.Store.MoveTask). The task then takes task's
-// counts of returns (record.Store.PutReturnCounts) where it has any.
+// where it wrote one, with ownersPlanRows, and answers the plan as the store reads it back. A
+// running or stopped task of an issue the record holds at generation, not done, is placed by the
+// issue's own phase (seedIssueAt), not by task.Place, and a stopped one then takes task's
+// StoppedReason (record.Store.StopTask).
 func seedOwnersPlan(t *testing.T, pool *pgxpool.Pool, key, root string, generation uint64, task record.PlanTask) *record.StoredPlan {
 	t.Helper()
-	version, tasks, steps := ownersPlanRows(t, key, root, generation, record.PlanTask{State: record.TaskWaiting})
+	version, tasks, steps := ownersPlanRows(t, key, root, generation, task)
 	inTx(t, pool, func(tx pgx.Tx) {
 		ctx, records := context.Background(), record.NewStore()
 		issue, err := records.Issue(ctx, tx, key)
@@ -108,29 +107,20 @@ func seedOwnersPlan(t *testing.T, pool *pgxpool.Pool, key, root string, generati
 		if err := records.DeletePlan(ctx, tx, key, generation); err != nil {
 			t.Fatalf("replace the seeded default plan of %s: %v", key, err)
 		}
-		if err := records.PutPlan(ctx, tx, version, tasks, record.NameAgents(nil, nil, nil, steps)); err != nil {
+		if place {
+			tasks[0].State, tasks[0].Place, tasks[0].StoppedReason = record.TaskWaiting, record.TaskPlace{}, ""
+		}
+		if err := recordtest.PutPlan(ctx, tx, records, version, tasks, record.NameAgents(nil, nil, nil, steps)); err != nil {
 			t.Fatalf("seed the plan of %s at generation %d: %v", key, generation, err)
 		}
-		id := storedTaskID(t, tx, records, key, generation, "a")
-		switch {
-		case place:
+		if place {
 			if err := seedIssueAt(ctx, tx, records, *issue, issue.Phase); err != nil {
 				t.Fatalf("place %s on its owner's plan: %v", key, err)
 			}
 			if task.State == record.TaskStopped && task.StoppedReason != "" {
-				if err := records.StopTask(ctx, tx, id, task.StoppedReason); err != nil {
+				if err := records.StopTask(ctx, tx, storedTaskID(t, tx, records, key, generation, "a"), task.StoppedReason); err != nil {
 					t.Fatalf("seed the owner's stopped reason for %s: %v", key, err)
 				}
-			}
-		case task.State != record.TaskWaiting:
-			if err := records.MoveTask(ctx, tx, id, task.Place, task.State); err != nil {
-				t.Fatalf("move task a of %s at generation %d where it stands: %v", key, generation, err)
-			}
-		}
-		counts := task.Counts
-		if counts.Pass != 0 || counts.Rounds != 0 || counts.ConflictRounds != 0 || len(counts.BackwardMoves) != 0 || counts.CapTold != 0 {
-			if err := records.PutReturnCounts(ctx, tx, key, generation, "a", counts); err != nil {
-				t.Fatalf("seed the counts of task a of %s at generation %d: %v", key, generation, err)
 			}
 		}
 	})
@@ -138,13 +128,12 @@ func seedOwnersPlan(t *testing.T, pool *pgxpool.Pool, key, root string, generati
 }
 
 // seedDefaultPlan records the plan of the default steps that key's run at generation took at its
-// first step, its one task default given waiting and done at no act: a run of this release whose
-// owner gave no plan.
+// first step, its one task default done: a run of this release whose owner gave no plan.
 func seedDefaultPlan(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
 	t.Helper()
 	version := record.PlanVersion{Issue: key, Generation: generation, Source: record.PlanSourceDefault, GivenAt: fixedNow.Add(-time.Hour)}
 	tasks := []record.PlanTask{{Issue: key, Generation: generation, Task: "default", BlockText: "The project's default steps.",
-		StepsByDefault: true, State: record.TaskWaiting}}
+		StepsByDefault: true, State: record.TaskDone}}
 	types := []plan.Type{plan.TypePlanning, plan.TypeImplementation, plan.TypeTesting, plan.TypeReview, plan.TypeReview}
 	steps := make([]record.PlanStep, len(todaysDefaultRoles))
 	for i, role := range todaysDefaultRoles {
@@ -152,12 +141,8 @@ func seedDefaultPlan(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 	}
 	steps[4].AgentKey = "owner"
 	inTx(t, pool, func(tx pgx.Tx) {
-		records := record.NewStore()
-		if err := records.PutPlan(context.Background(), tx, version, tasks, steps); err != nil {
+		if err := recordtest.PutPlan(context.Background(), tx, record.NewStore(), version, tasks, steps); err != nil {
 			t.Fatalf("seed the default plan of %s at generation %d: %v", key, generation, err)
-		}
-		if err := records.MoveTask(context.Background(), tx, storedTaskID(t, tx, records, key, generation, "default"), record.TaskPlace{}, record.TaskDone); err != nil {
-			t.Fatalf("move the default task of %s at generation %d to done: %v", key, generation, err)
 		}
 	})
 }

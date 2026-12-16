@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -43,20 +44,9 @@ func TestAHandedOverOrphanKeepsItsPlan(t *testing.T) {
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
-		// The child's plan first, its task given waiting and moved where it stands with its counts,
-		// so its seed finds its task where the plan and its moves put it.
-		given := task
-		given.State, given.Place, given.Counts = record.TaskWaiting, record.TaskPlace{}, record.ReturnCounts{}
-		if err := records.PutPlan(ctx, tx, version, []record.PlanTask{given}, steps); err != nil {
-			t.Fatalf("seed: %v", err)
-		}
-		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, child, 1, "a"), task.Place, task.State); err != nil {
-			t.Fatalf("seed: move task a of %s to its reviewer's step: %v", child, err)
-		}
-		if err := records.PutReturnCounts(ctx, tx, child, 1, "a", task.Counts); err != nil {
-			t.Fatalf("seed: the counts of task a of %s: %v", child, err)
-		}
+		// The child's plan first, so its seed finds its task where the plan puts it.
 		for _, put := range []error{
+			recordtest.PutPlan(ctx, tx, records, version, []record.PlanTask{task}, steps),
 			seedPut(ctx, tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
 			seedPut(ctx, tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: phase.Reviewing, Generation: 1, Status: "retro", Rank: "B", LastDispatchSeq: 1}),
 			records.PutGate(ctx, tx, record.DesignGate{Issue: root, ArtifactID: artifact, LatestVersion: 2, ApprovedVersion: new(2)}),
