@@ -686,7 +686,7 @@ func (w connWatch) lossOf(ctx, bounded context.Context, err error) (error, bool)
 // after a reconnect is on a socket whose close moves this epoch, so the next drop ends it.
 func (c *Client) downStartWatch(read connWatch) connWatch {
 	watch := connWatch{client: c, conn: read.conn, quit: read.quit, stop: c.stopCh, downStart: true}
-	watch.epoch, _ = captureOf(read.conn)
+	watch.epoch = read.epoch
 	return watch
 }
 
