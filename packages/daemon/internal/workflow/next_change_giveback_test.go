@@ -89,8 +89,13 @@ func TestADefectAVersionGivesBackJoinsTheOpenChange(t *testing.T) {
 			waitRoot, got.Generation, got.NextChange, got.NextChanges, changeGeneration)
 	}
 
-	// The change opened a pull request of its own, so c's ready implementation moves to its merge.
-	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: 44, Branch: claim.IssueBranch(waitRoot),
+	// The change opened a pull request of its own on c's branch, which c's start gave it after b,
+	// which started first, took the issue's, so c's ready implementation moves to its merge.
+	branch := tasksOf(t, rig.pool, rig.engine, waitRoot)["c"].Branch
+	if branch == "" || branch == claim.IssueBranch(waitRoot) {
+		t.Fatalf("task c's start gave it the branch %q, want a branch of its own beside b's", branch)
+	}
+	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: 44, Branch: branch,
 		Base: "main", HeadSHA: headTwo, Failing: []string{}})
 	taskMoves(t, rig.pool, rig.engine, waitRoot, "c", TriggerImplementationReady, "")
 	rig.stands(waitRoot, phase.Merging, "retro")
