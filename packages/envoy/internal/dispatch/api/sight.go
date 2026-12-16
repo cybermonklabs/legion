@@ -49,9 +49,14 @@ const (
 	// (access.ProjectClause and the clauses over thread rows): search, the search records, the
 	// search coverage and the answerer.
 	sightFiltered
-	// sightUntilPrivate is a route whose rows no statement holds to the caller's viewer yet: it is
-	// served to an open viewer while no project is private, the arm main's clauses keep, and
-	// refused 403 RESTRICTED_MEMBER to every other caller.
+	// sightUntilPrivate is a route whose rows no statement holds to the caller's viewer yet: the
+	// gate admits every full member, whatever is private, and refuses a restricted member 403
+	// RESTRICTED_MEMBER. So the class refuses no caller production serves today, which is every
+	// caller it has; only a restricted member, whom production has none of, is refused beyond
+	// main. The gate's admission is not the whole answer: a route of this class whose own reads
+	// hold a row to its caller keeps those holds (the prefix layer's document clause, for one),
+	// and a later slice holds each row of these routes to what its caller sees, which is what the
+	// collaborator needs and this class does not give.
 	sightUntilPrivate
 	// sightOpenOnly is a route refused to a restricted member, 403 RESTRICTED_MEMBER, and served
 	// to every other caller: the merge bot, the forward-merge read, GitHub's reads, the credential
@@ -465,13 +470,15 @@ func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.Handler
 	return next
 }
 
-// holdUntilPrivate serves next to a caller sightUntilPrivate serves, an open viewer of a
-// deployment that holds no private project, and answers every other caller 403
-// RESTRICTED_MEMBER naming what, the route. viewerOf reads the caller's viewer: requestViewer for
-// a route of the table and the live socket, browserViewer for the document socket, which admits
-// its browser credential alone. A caller that did not authenticate reaches next, whose own refusal
-// it is. The two sockets stand behind it (register), since what they relay is held to no viewer
-// yet.
+// holdUntilPrivate admits every caller of a sightUntilPrivate route but a restricted member, whom
+// it answers 403 RESTRICTED_MEMBER naming what, the route. A full member is admitted whatever is
+// private, since no statement holds these rows to a viewer yet and a gate that refused a full
+// member here would refuse a caller production serves. What the route answers once admitted is its
+// own: a read of it that holds a row to its caller still holds it. viewerOf reads the caller's
+// viewer: requestViewer for a route of the table and the live socket, browserViewer for the
+// document socket, which admits its browser credential alone. A caller that did not authenticate
+// reaches next, whose own refusal it is. The two sockets stand behind it (register), since what
+// they relay is held to no viewer yet.
 func (s *server) holdUntilPrivate(what string, viewerOf func(*http.Request) (*http.Request, model.Viewer, bool, error), next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		r, viewer, resolved, err := viewerOf(r)
@@ -479,9 +486,9 @@ func (s *server) holdUntilPrivate(what string, viewerOf func(*http.Request) (*ht
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		if resolved && !viewerSeesEveryRow(viewer) {
+		if resolved && viewer.Restricted {
 			writeError(w, r, apicode.RestrictedMember, what+" does not yet hold what it answers to the projects its caller sees, "+
-				"so it answers only a member who is not restricted while no project is private")
+				"so it answers no restricted member")
 			return
 		}
 		next(w, r)

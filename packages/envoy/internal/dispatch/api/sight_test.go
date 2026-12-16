@@ -250,7 +250,9 @@ func sightWalkWant(route apiRoute, login string, hiddenPrivate bool) (refused bo
 		}
 		return route.Auth != authBearer && login != sightControl && (hiddenPrivate || login == sightRestricted)
 	case sightUntilPrivate:
-		return hiddenPrivate || login == sightRestricted
+		// The gate admits every full member, whatever is private, and refuses a restricted member
+		// alone, so a full member meets what lies behind it, which holds what its own reads hold.
+		return login == sightRestricted
 	case sightOpenOnly:
 		return login == sightRestricted
 	}
