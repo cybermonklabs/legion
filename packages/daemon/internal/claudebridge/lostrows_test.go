@@ -510,4 +510,3 @@ func TestTheJournalRefusesAnObservedRowOrARepairWithoutWhatItNames(t *testing.T)
 		t.Fatalf("an observed row with what it names: %v", err)
 	}
 }
-
