@@ -553,6 +553,85 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 	}
 }
 
+// listener-reason's role windows, d27-rnk-pref's and d27-rnk-bare's (postAndWaitErr), each hold the
+// message's send, the wait for its attempt to await the role holder, the aged retry's send and the
+// wait for the settled attempt's error. A send the stand-in refuses with a reason the product holds
+// retryable runs the product's listener take-over retry, whose last try starts at most
+// r4ListenerTakeoverWindow after its first (takeoverRetry.again,
+// internal/dispatch/api/envoy_resolve.go:397 at W 6cece6d2, :484 at B b8d58194, :503 at H) and is
+// answered at once; the bare reason is no such reason, so each of its sends is one try.
+const (
+	// r4ListenerTakeoverWindow is the product's listenerTakeoverWindow (envoy_resolve.go:246 at W,
+	// :333 at B, :352 at H), which only DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW replaces
+	// (cmd/dispatch/boot_config_testing.go:28 at the three), and this case's stack leaves it unset.
+	r4ListenerTakeoverWindow   = 12 * time.Second
+	r4ListenerReasonHolderWait = 10 * time.Second
+	r4ListenerReasonErrorWait  = 25 * time.Second
+	// r4ListenerReasonRoleWindowBound covers a role window's two sends and two waits, 59 s, and the
+	// window's own snapshots.
+	r4ListenerReasonRoleWindowBound = 60 * time.Second
+)
+
+// r4ListenerReasonAppLaunch is the budget of a launch of listener-reason's App process up to the
+// case's next step: the process's boot to /healthz, its alignment and the App's first rate reading,
+// which r4AwaitRateReading waits 30 s for at most; then, after the stack's first launch, the
+// sign-in, the seed project, the idle duties' leases and the case's issue, and after a restart the
+// wait for the started process's registration and its takes of the stopped one's holds
+// (restartHandedOver), each at its first poll where the stopped one released or lapsed the hold.
+const r4ListenerReasonAppLaunch = time.Minute
+
+// r4ListenerReasonAppSteps are listener-reason's steps on its stack with the GitHub App, in the
+// order the case runs them, for the case's reasons, in order, and its longs long 500 windows. A
+// reason's three windows, its subscriber delete's, its message's and the message's retry's, are one
+// step, so a process a restart launches serves a reason's delete first, as the stack's first
+// process does. The first role window's step also holds the setup of the role keys and sessions
+// the role windows need, whose relay subscription waits 5 s at most for its flush. Each window
+// counts at its bound.
+func r4ListenerReasonAppSteps(reasons []string, longs int) []r4AppGroupStep {
+	var steps []r4AppGroupStep
+	for _, reason := range reasons {
+		steps = append(steps, r4AppGroupStep{name: reason, budget: 3 * identifierWindowSpanBound})
+	}
+	steps = append(steps,
+		r4AppGroupStep{name: "d27-rnk-pref", budget: 5*time.Second + r4ListenerReasonRoleWindowBound},
+		r4AppGroupStep{name: "d27-rnk-bare", budget: r4ListenerReasonRoleWindowBound},
+		r4AppGroupStep{name: "d27-ms", budget: identifierWindowSpanBound},
+		r4AppGroupStep{name: "resumed", budget: identifierWindowSpanBound},
+	)
+	for range longs {
+		steps = append(steps, r4AppGroupStep{name: "long-500", budget: identifierWindowSpanBound})
+	}
+	return append(steps, r4AppGroupStep{name: "long-503", budget: identifierWindowSpanBound})
+}
+
+// TestIdentifierListenerReasonRoleWindowsWaitOnlyForAReportWithinTheirBound holds listener-reason's
+// role window bound (r4ListenerReasonRoleWindowBound) to the steps it covers, which outlast the
+// default bound, and the settle that readies such a window to a listener_ready report due within
+// that bound plus identifierReadyLeadMargin: it waits for one due then, and for none due a second
+// later or minutes off, past the window's end.
+func TestIdentifierListenerReasonRoleWindowsWaitOnlyForAReportWithinTheirBound(t *testing.T) {
+	t.Parallel()
+	steps := 2*r4ListenerTakeoverWindow + r4ListenerReasonHolderWait + r4ListenerReasonErrorWait
+	if r4ListenerReasonRoleWindowBound < steps {
+		t.Errorf("the role window bound %s does not cover its steps, %s", r4ListenerReasonRoleWindowBound, steps)
+	}
+	if steps <= identifierWindowSpanBound {
+		t.Errorf("the role window's steps, %s, fit the default bound %s, which needs no longer one", steps, identifierWindowSpanBound)
+	}
+	now := time.Date(2026, 12, 16, 1, 0, 0, 0, time.UTC)
+	lastFor := func(dueIn time.Duration) time.Time { return now.Add(dueIn - idRefListenerReadyInterval) }
+	lead := identifierSettleReadyLead(false, r4ListenerReasonRoleWindowBound)
+	edge := r4ListenerReasonRoleWindowBound + identifierReadyLeadMargin
+	if until, owed := identifierListenerReadyOwed(lastFor(edge), now, lead); !owed || until != edge {
+		t.Errorf("the role window's settle does not wait for a report due at its bound plus the margin, %s: owed=%t until=%s", edge, owed, until)
+	}
+	for _, dueIn := range []time.Duration{edge + time.Second, idRefListenerReadyInterval - 30*time.Second} {
+		if _, owed := identifierListenerReadyOwed(lastFor(dueIn), now, lead); owed {
+			t.Errorf("the role window's settle waits for a report due in %s, past its bound plus the margin, %s", dueIn, edge)
+		}
+	}
+}
+
 func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHarness) {
 	type reasonCase struct {
 		name      string
@@ -678,6 +757,22 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 		windows r4Observation
 	}
 
+	longCases := map[string]string{
+		"ordinary": strings.Repeat("safe-reason-chunk-", 5000),
+		"lf":       strings.Repeat("safe-lf-chunk-\n", 5000),
+		"crlf":     strings.Repeat("safe-crlf-chunk-\r\n", 4500),
+		"literal":  strings.Repeat(`safe-lit-chunk-\r`, 5000),
+	}
+	reasons := make([]string, len(cases))
+	for i, tc := range cases {
+		reasons[i] = tc.name
+	}
+	// Planned once, from budgets alone, so W, B and H restart their App process before the same step.
+	appPlan, err := r4PlanAppGroup(r4ListenerReasonAppLaunch, r4ListenerReasonAppLaunch, r4ListenerReasonAppSteps(reasons, len(longCases)))
+	if err != nil {
+		t.Fatalf("listener-reason App group plan: %v", err)
+	}
+
 	probe := func(t *testing.T, role string, input identifierRoleInput) d27RoleObs {
 		t.Helper()
 		gh := r4NativeStartGitHubStandIn(t, "acme/d27-prclose")
@@ -690,6 +785,23 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 		})
 		defer eph.stop(t)
 		mark := r4NativeLogMarkOf(eph.Stack)
+		app := appPlan.run()
+		appStep := func(name string) {
+			t.Helper()
+			restart, line, err := app.before(name, time.Since(eph.Stack.githubWindowStart))
+			if err != nil {
+				t.Fatalf("%s listener-reason App group: %v", role, err)
+			}
+			if !restart {
+				return
+			}
+			t.Logf("App entry group r4/listener-reason role=%s %s", eph.Stack.Role, line)
+			record, err := eph.restartHandedOver(t)
+			if err != nil {
+				t.Fatalf("%s listener-reason App process restart before %s: %v", role, name, err)
+			}
+			t.Logf("r4/listener-reason role=%s: %s", eph.Stack.Role, record)
+		}
 
 		issueKey := r4NativeCreateIssue(t, eph.Stack, "D27 opaque reasons")
 		out := d27RoleObs{
@@ -699,6 +811,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 		}
 
 		for _, tc := range cases {
+			appStep(tc.name)
 			sid := "r4-d27-" + tc.name
 			eph.ListenerProxy.SetIntercept(func(w http.ResponseWriter, r *http.Request) bool {
 				if r.Method == http.MethodGet && (strings.HasPrefix(r.URL.Path, "/v1/registry/"+sid) || strings.HasPrefix(r.URL.Path, "/v1/interests/"+sid)) {
@@ -791,6 +904,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 			msSid      = "r4-d27-ms-session"
 			resumedSid = "r4-d27-resumed-session"
 		)
+		appStep("d27-rnk-pref")
 		// Consumer delivery needs a relay subscriber; without one the native probe reports a stopped session.
 		relay, err := eph.Stack.Probes.NATSConn.Subscribe(bus.DeliverSubject(resumedSid), func(msg *natsgo.Msg) {
 			if msg.Header.Get(bus.ConnectionProbeHeader) == "1" {
@@ -874,13 +988,11 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 
 		postAndWaitErr := func(target, tag, rowKey string, roleNotKept bool, counter *atomic.Int64) (string, int, agedRetryObs) {
 			body, _ := json.Marshal(map[string]any{"body": tag, "target": target, "delivery": "aside"})
-			open := beginR4Window
-			if tag == "d27-rnk-pref" {
-				// The take-over window is as long as the case tests and can reach the listener's
-				// next listener_ready report, so it opens once that report has landed.
-				open = beginR4WindowAfterListenerReady
+			bound := identifierWindowSpanBound
+			if roleNotKept {
+				bound = r4ListenerReasonRoleWindowBound
 			}
-			window := open(t, eph.Stack.Pool, role+" "+tag)
+			window := beginR4WindowWithin(t, eph.Stack.Pool, role+" "+tag, bound)
 			a, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
 				Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(body),
 				Credential: credPersonCookie, UserAgent: h.nextUserAgent(tag + "-" + role),
@@ -895,7 +1007,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 			firstCalls := int(counter.Load())
 			var aged agedRetryObs
 			if roleNotKept {
-				r4NativeWaitUntil(t, 10*time.Second, role+" "+tag+" awaiting role holder", func() bool {
+				r4NativeWaitUntil(t, r4ListenerReasonHolderWait, role+" "+tag+" awaiting role holder", func() bool {
 					var st string
 					var claimedNil bool
 					return eph.Stack.Pool.QueryRow(context.Background(),
@@ -928,7 +1040,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 			var errPtr *string
 			var settledState string
 			var settledCreatedAt time.Time
-			r4NativeWaitUntil(t, 25*time.Second, role+" "+tag+" message_deliveries.error", func() bool {
+			r4NativeWaitUntil(t, r4ListenerReasonErrorWait, role+" "+tag+" message_deliveries.error", func() bool {
 				return eph.Stack.Pool.QueryRow(context.Background(),
 					`SELECT state, error, created_at FROM message_deliveries WHERE message_id = $1 ORDER BY attempt DESC LIMIT 1`, outID.ID).Scan(&settledState, &errPtr, &settledCreatedAt) == nil && errPtr != nil && *errPtr != ""
 			})
@@ -953,8 +1065,11 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 		}
 
 		out.rnkPrefErr, out.rnkPrefCalls, out.rnkPrefAged = postAndWaitErr("role:r4-d27-rnk-pref-role", "d27-rnk-pref", "route=rnk-pref", true, &rnkPrefCalls)
+		appStep("d27-rnk-bare")
 		out.rnkBareErr, out.rnkBareCalls, out.rnkBareAged = postAndWaitErr("role:r4-d27-rnk-bare-role", "d27-rnk-bare", "route=rnk-bare", true, &rnkBareCalls)
+		appStep("d27-ms")
 		out.msErr, out.msCalls, _ = postAndWaitErr("role:r4-d27-ms-role", "d27-ms", "", false, &msCalls)
+		appStep("resumed")
 		resBody, _ := json.Marshal(map[string]any{"body": "resumed attempt", "target": "session:" + resumedSid, "delivery": "aside"})
 		resWindow := beginR4Window(t, eph.Stack.Pool, role+" resumed attempt")
 		resAns, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
@@ -976,12 +1091,6 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 		r4ObserveWindow(&out.windows, "resumed", resWindow.end(t))
 		out.resumedSendCalls = int(resumedCalls.Load())
 
-		longCases := map[string]string{
-			"ordinary": strings.Repeat("safe-reason-chunk-", 5000),
-			"lf":       strings.Repeat("safe-lf-chunk-\n", 5000),
-			"crlf":     strings.Repeat("safe-crlf-chunk-\r\n", 4500),
-			"literal":  strings.Repeat(`safe-lit-chunk-\r`, 5000),
-		}
 		eph.ListenerProxy.SetIntercept(func(w http.ResponseWriter, r *http.Request) bool {
 			for name, reason := range longCases {
 				if strings.HasPrefix(r.URL.Path, "/v1/interests/r4-long-500-"+name) {
@@ -1001,6 +1110,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 			return false
 		})
 		for name, reason := range longCases {
+			appStep("long-500")
 			window := beginR4Window(t, eph.Stack.Pool, role+" long 500")
 			ans500, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
 				Method: http.MethodDelete, Path: "/api/v1/issues/" + issueKey + "/subscribers/r4-long-500-" + name,
@@ -1013,6 +1123,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 			}
 			out.long500Errs[name] = err500
 		}
+		appStep("long-503")
 		long503Window := beginR4Window(t, eph.Stack.Pool, role+" long 503")
 		ans503, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
 			Method: http.MethodDelete, Path: "/api/v1/issues/" + issueKey + "/subscribers/r4-long-503",
@@ -1024,6 +1135,11 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 			t.Errorf("%s 64 KiB 503 identity-body re-read unexpectedly decoded an oversized reason", role)
 		}
 		out.long503Err = err503
+		line, err := app.end(time.Since(eph.Stack.githubWindowStart))
+		if err != nil {
+			t.Fatalf("%s listener-reason App group: %v", role, err)
+		}
+		t.Logf("App entry group r4/listener-reason role=%s %s", eph.Stack.Role, line)
 
 		eph.ListenerProxy.SetIntercept(nil)
 		sends := []string{rnkPrefSid, rnkBareSid, msSid, resumedSid}

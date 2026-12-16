@@ -1200,3 +1200,222 @@ func (e *r4NativeEphemeralStack) restart(t *testing.T, beforeLaunch func()) {
 	beforeLaunch()
 	e.launch(t)
 }
+
+// r4RestartHoldBound is how long a restart waits for the started process to take the holds the
+// stopped one took: one the stopped process released or lapsed as it stopped is taken at the
+// started one's first poll, and one it left held once its TTL, 15 s at most (identifierOwnHolds),
+// has run out.
+const r4RestartHoldBound = 30 * time.Second
+
+// restartHandedOver restarts the stack's Dispatch process (restart) and answers the record of the
+// handover from the stopped process to the started one, read from their own logs: the stopped one
+// deregistered before the started one registered (identifierProcessHandover), and the started one
+// took every hold the stopped one took. The started process takes its holds in the background once
+// its NATS client connects (cmd/dispatch/startup_delivery.go:71 at W 6cece6d2, B b8d58194 and H),
+// after it serves, and a take of a hold whose row still names the stopped process's holder fails
+// the window it falls in (identifierOwnRowChanges), so the handover waits for every take.
+func (e *r4NativeEphemeralStack) restartHandedOver(t *testing.T) (string, error) {
+	t.Helper()
+	s := e.Stack
+	stopped := s.Process
+	e.restart(t, func() {})
+	for deadline := time.Now().Add(5 * time.Second); identifierStackProcessOf(s.Process.Output.String()).Registered.IsZero() && time.Now().Before(deadline); {
+		time.Sleep(25 * time.Millisecond)
+	}
+	record, err := identifierProcessHandover(s.Role, stopped.Output.String(), s.Process.Output.String())
+	if err != nil {
+		return "", err
+	}
+	before := identifierStackProcessOf(stopped.Output.String())
+	held := slices.Sorted(maps.Keys(before.Took))
+	var untaken []string
+	for deadline := time.Now().Add(r4RestartHoldBound); ; time.Sleep(25 * time.Millisecond) {
+		took := identifierStackProcessOf(s.Process.Output.String()).Took
+		untaken = slices.DeleteFunc(slices.Clone(held), func(name string) bool { return took[name] })
+		if len(untaken) == 0 || !time.Now().Before(deadline) {
+			break
+		}
+	}
+	if len(untaken) > 0 {
+		return "", fmt.Errorf("the %s process started after %q took no hold of %s within %s, which the stopped one held", s.Role, before.Instance, strings.Join(untaken, ", "), r4RestartHoldBound)
+	}
+	return fmt.Sprintf("%s, and took its holds %s", record, strings.Join(held, ", ")), nil
+}
+
+// r4AppGroupStep is one step of a case on a stack whose Dispatch process serves the GitHub App: a
+// run of the case's windows that no restart of the process splits, and its budget, the bounds of
+// those windows and the cost of what the case does between them.
+type r4AppGroupStep struct {
+	name   string
+	budget time.Duration
+}
+
+// r4AppGroupPlan is where a case restarts its stack's App process among its steps
+// (r4PlanAppGroup). Every side of the case runs the one plan (run), so W, B and H restart before the
+// same steps whatever their own times, and each window the case compares runs on every side on a
+// process that started before the same step.
+type r4AppGroupPlan struct {
+	steps []r4AppGroupStep
+	// restart is whether the process restarts before each step, and spent the budget of its group
+	// then, a restart there not yet made; last is the budget of the last group.
+	restart []bool
+	spent   []time.Duration
+	last    time.Duration
+}
+
+// r4PlanAppGroup plans the restarts among steps from their budgets alone. A group, the life of one
+// process, counts from start, the budget of the stack's first launch up to its first step, or from
+// restart, a restart's up to the step it comes before, and adds each step's budget in turn. Before
+// a step whose budget would bring its group to githubrate.Interval, the App's next rate reading,
+// which a request (sendBuiltWitnessed) or a window (r4WindowReachesRateReading) of the group that
+// reaches it fails, the process restarts, and before no other. A step that reaches the reading
+// even right after a restart fails the plan, named.
+func r4PlanAppGroup(start, restart time.Duration, steps []r4AppGroupStep) (*r4AppGroupPlan, error) {
+	plan := &r4AppGroupPlan{steps: steps, restart: make([]bool, len(steps)), spent: make([]time.Duration, len(steps))}
+	spent := start
+	for i, step := range steps {
+		plan.spent[i] = spent
+		if spent+step.budget >= githubrate.Interval {
+			if restart+step.budget >= githubrate.Interval {
+				return nil, fmt.Errorf("step %s, budgeted %s, reaches the App's next rate reading %s after a restart budgeted %s", step.name, step.budget, githubrate.Interval, restart)
+			}
+			plan.restart[i], spent = true, restart
+		}
+		spent += step.budget
+	}
+	plan.last = spent
+	return plan, nil
+}
+
+// r4AppGroupRun is one side's run of a plan, step by step.
+type r4AppGroupRun struct {
+	plan *r4AppGroupPlan
+	next int
+}
+
+func (p *r4AppGroupPlan) run() *r4AppGroupRun {
+	return &r4AppGroupRun{plan: p}
+}
+
+// before answers whether the side's process restarts before its next step, name, which must be the
+// plan's next: the plan's answer, whatever elapsed, the side's own time since its process started.
+// Where it restarts, line logs elapsed beside the plan's budget of the group the restart ends.
+func (r *r4AppGroupRun) before(name string, elapsed time.Duration) (restart bool, line string, err error) {
+	if r.next == len(r.plan.steps) {
+		return false, "", fmt.Errorf("step %s comes after the App group plan's last", name)
+	}
+	i := r.next
+	if want := r.plan.steps[i].name; name != want {
+		return false, "", fmt.Errorf("step %s is not the App group plan's next, %s", name, want)
+	}
+	r.next++
+	if !r.plan.restart[i] {
+		return false, "", nil
+	}
+	return true, fmt.Sprintf("elapsed=%s budget=%s window=%s next=%s", elapsed.Round(time.Millisecond), r.plan.spent[i], githubrate.Interval, name), nil
+}
+
+// end answers the line that logs the side's last group, elapsed beside the plan's budget of it,
+// once the side has run every step of the plan.
+func (r *r4AppGroupRun) end(elapsed time.Duration) (string, error) {
+	if r.next != len(r.plan.steps) {
+		return "", fmt.Errorf("the case ran %d of the App group plan's %d steps", r.next, len(r.plan.steps))
+	}
+	return fmt.Sprintf("elapsed=%s budget=%s window=%s next=none", elapsed.Round(time.Millisecond), r.plan.last, githubrate.Interval), nil
+}
+
+// TestIdentifierR4AppGroupRestartsWhereItsBudgetReachesTheReading holds a case's App group plan
+// (r4PlanAppGroup, r4AppGroupRun): its process restarts before a step whose budget would bring the
+// group to the App's next rate reading, the edge included, and before no step that fits, the group
+// counting again from a restart's budget; a step that reaches the reading even right after a
+// restart fails the plan, named. Every side's run of one plan restarts before the same steps,
+// whatever its own times, and a run fails on a step the plan does not name next or ends before
+// the plan's last.
+func TestIdentifierR4AppGroupRestartsWhereItsBudgetReachesTheReading(t *testing.T) {
+	t.Parallel()
+	steps := func(budgets ...time.Duration) []r4AppGroupStep {
+		out := make([]r4AppGroupStep, len(budgets))
+		for i, budget := range budgets {
+			out[i] = r4AppGroupStep{name: fmt.Sprintf("s%d", i+1), budget: budget}
+		}
+		return out
+	}
+	restarts := func(plan *r4AppGroupPlan) []string {
+		var names []string
+		for i, step := range plan.steps {
+			if plan.restart[i] {
+				names = append(names, step.name)
+			}
+		}
+		return names
+	}
+	minutes := func(n int, last time.Duration) []time.Duration {
+		out := slices.Repeat([]time.Duration{time.Minute}, n)
+		return append(out, last)
+	}
+	for _, c := range []struct {
+		name           string
+		start, restart time.Duration
+		budgets        []time.Duration
+		want           []string
+	}{
+		{"a-group-that-fits-restarts-nowhere", time.Minute, time.Minute, minutes(7, time.Minute), nil},
+		{"a-step-that-ends-a-second-short-of-the-reading-runs-on", time.Minute, time.Minute, minutes(8, 59*time.Second), nil},
+		{"a-step-that-ends-at-the-reading-comes-after-a-restart", time.Minute, time.Minute, minutes(8, time.Minute), []string{"s9"}},
+		{"the-group-after-a-restart-counts-from-the-restarts-budget", time.Minute, 2 * time.Minute, minutes(17, time.Minute), []string{"s9", "s16"}},
+	} {
+		plan, err := r4PlanAppGroup(c.start, c.restart, steps(c.budgets...))
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		if got := restarts(plan); !slices.Equal(got, c.want) {
+			t.Errorf("%s: restarts before %q, want %q", c.name, got, c.want)
+		}
+	}
+	if _, err := r4PlanAppGroup(time.Minute, time.Minute, steps(time.Minute, 9*time.Minute)); err == nil || !strings.Contains(err.Error(), "step s2,") {
+		t.Errorf("a step that reaches the reading right after a restart does not fail the plan by name: %v", err)
+	}
+
+	plan, err := r4PlanAppGroup(time.Minute, time.Minute, steps(minutes(8, time.Minute)...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for side, elapsed := range map[string]func(step int) time.Duration{
+		"W": func(int) time.Duration { return 0 },
+		"B": func(step int) time.Duration { return time.Duration(step+1) * 2 * time.Minute },
+		"H": func(int) time.Duration { return githubrate.Interval - time.Second },
+	} {
+		run := plan.run()
+		var got []string
+		for i, step := range plan.steps {
+			restart, line, err := run.before(step.name, elapsed(i))
+			if err != nil {
+				t.Fatalf("side %s: %v", side, err)
+			}
+			if restart {
+				got = append(got, step.name)
+				if !strings.Contains(line, "elapsed="+elapsed(i).String()) || !strings.Contains(line, "next="+step.name) {
+					t.Errorf("side %s logs its restart before %s as %q, not with its own time and the step", side, step.name, line)
+				}
+			}
+		}
+		if !slices.Equal(got, []string{"s9"}) {
+			t.Errorf("side %s, whose own times differ, restarts before %q, want the plan's s9", side, got)
+		}
+		if _, err := run.end(elapsed(len(plan.steps))); err != nil {
+			t.Errorf("side %s ran every step and its end fails: %v", side, err)
+		}
+	}
+
+	run := plan.run()
+	if _, _, err := run.before("s2", 0); err == nil || !strings.Contains(err.Error(), "s1") {
+		t.Errorf("a step the plan does not name next passes: %v", err)
+	}
+	if _, _, err := run.before("s1", 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run.end(0); err == nil {
+		t.Error("a run that ends before the plan's last step passes")
+	}
+}

@@ -3572,17 +3572,12 @@ func r4NativeCaseIDAmbiguousDeletedBy(t *testing.T, h *identifierRefusalsHarness
 	// the process starts, and no request group of it may reach that reading. As W's seeding does
 	// between its groups (seedWarningOnce), the writer's process stops by its own shutdown and W
 	// starts again on the same database, NATS and listener, read from the two processes' logs to
-	// have handed over (identifierWarningHandover), before a batch that could reach the reading and
+	// have handed over (restartHandedOver), before a batch that could reach the reading and
 	// before the compared read; each process's App group time is logged against its window.
 	const appWindow = 10 * time.Minute
 	restartWriter := func(why string) {
-		stopped := ws.Process
 		t.Logf("App entry group r4/d38-ambiguous role=%s elapsed=%s window=%s next=%s", ws.Role, time.Since(ws.githubWindowStart).Round(time.Millisecond), appWindow, why)
-		writer.restart(t, func() {})
-		for deadline := time.Now().Add(5 * time.Second); identifierStackProcessOf(ws.Process.Output.String()).Registered.IsZero() && time.Now().Before(deadline); {
-			time.Sleep(25 * time.Millisecond)
-		}
-		record, err := identifierWarningHandover(stopped.Output.String(), ws.Process.Output.String())
+		record, err := writer.restartHandedOver(t)
 		if err != nil {
 			t.Fatalf("%s D38 writer restart before %s: %v", ws.Role, why, err)
 		}

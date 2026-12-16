@@ -6085,23 +6085,23 @@ func identifierSeedNeedFaults(group identifierWarningSeedGroup, routes map[strin
 	return faults
 }
 
-// identifierWarningHandover reads, from each process's own log, that the W process that stopped
-// deregistered ("deregistered this server process", cmd/dispatch/registry.go:119 at W 6cece6d2)
-// before the W process started on the same database registered (:82), so no two W processes
-// served the database at once, and answers the record of it.
-func identifierWarningHandover(stopped, started string) (string, error) {
+// identifierProcessHandover reads, from each process's own log, that role's process that stopped
+// deregistered ("deregistered this server process", cmd/dispatch/registry.go:119 at W 6cece6d2, B
+// b8d58194 and H) before role's process started on the same database registered (:82), so no two
+// of its processes served the database at once, and answers the record of it.
+func identifierProcessHandover(role, stopped, started string) (string, error) {
 	before, after := identifierStackProcessOf(stopped), identifierStackProcessOf(started)
 	switch {
 	case before.Deregistered.IsZero():
-		return "", fmt.Errorf("the W process %q that stopped logged no deregistration of itself", before.Instance)
+		return "", fmt.Errorf("the %s process %q that stopped logged no deregistration of itself", role, before.Instance)
 	case after.Registered.IsZero():
-		return "", fmt.Errorf("the W process started after %q logged no registration of itself", before.Instance)
+		return "", fmt.Errorf("the %s process started after %q logged no registration of itself", role, before.Instance)
 	case !after.Registered.After(before.Deregistered):
-		return "", fmt.Errorf("W process %q registered at %s, not after W process %q deregistered at %s: two W processes served the database at once",
-			after.Instance, after.Registered.Format(time.RFC3339Nano), before.Instance, before.Deregistered.Format(time.RFC3339Nano))
+		return "", fmt.Errorf("%s process %q registered at %s, not after %s process %q deregistered at %s: two %s processes served the database at once",
+			role, after.Instance, after.Registered.Format(time.RFC3339Nano), role, before.Instance, before.Deregistered.Format(time.RFC3339Nano), role)
 	}
-	return fmt.Sprintf("W process %q deregistered at %s before W process %q registered at %s",
-		before.Instance, before.Deregistered.Format(time.RFC3339Nano), after.Instance, after.Registered.Format(time.RFC3339Nano)), nil
+	return fmt.Sprintf("%s process %q deregistered at %s before %s process %q registered at %s",
+		role, before.Instance, before.Deregistered.Format(time.RFC3339Nano), role, after.Instance, after.Registered.Format(time.RFC3339Nano)), nil
 }
 
 // identifierWarningSeedRun is one W process of the legacy seeding: the group it runs, its place
@@ -6150,7 +6150,7 @@ func (run *identifierWarningSeedRun) finish(t *testing.T, role string, process *
 // whose Dispatch process serves the GitHub App only while a group of seeders that need it runs
 // (identifierWarningSeedGroups). Between two groups the process stops by its own shutdown and W
 // starts again, with the App or without it, on the same database, NATS and listener, once the
-// stopped process's log shows it deregistered (identifierWarningHandover). A process with the App
+// stopped process's log shows it deregistered (identifierProcessHandover). A process with the App
 // gets the 10 minutes before its App's second rate reading: the reading runs as the process starts
 // and then every githubrate.Interval, 10 minutes at W 6cece6d2 (githubrate/githubrate.go:42, by
 // NextWithin, :612-613, from cmd/dispatch/ratereading.go:181-189), since the GitHub stand-in lists
@@ -6198,7 +6198,7 @@ func (h *identifierRefusalsHarness) seedWarningOnce(t, owner *testing.T, db stri
 			for deadline := time.Now().Add(5 * time.Second); identifierStackProcessOf(w.Process.Output.String()).Registered.IsZero() && time.Now().Before(deadline); {
 				time.Sleep(25 * time.Millisecond)
 			}
-			record, err := identifierWarningHandover(stopped.Output.String(), w.Process.Output.String())
+			record, err := identifierProcessHandover("W", stopped.Output.String(), w.Process.Output.String())
 			if err != nil {
 				t.Fatalf("legacy W seeding, W process %s: %v", run.label, err)
 			}
@@ -6331,7 +6331,7 @@ func TestIdentifierWarningSeedingRunsEachSeederWhereItsNeedSays(t *testing.T) {
 		}
 		const registered, deregistered = "dispatch: registered this server process", "dispatch: deregistered this server process"
 		stopped := line(0, registered, "w-app") + line(3*time.Minute, deregistered, "w-app")
-		if _, err := identifierWarningHandover(stopped, line(3*time.Minute+2*time.Second, registered, "w-plain")); err != nil {
+		if _, err := identifierProcessHandover("W", stopped, line(3*time.Minute+2*time.Second, registered, "w-plain")); err != nil {
 			t.Errorf("a process that registered after the stopped one deregistered: %v", err)
 		}
 		for _, c := range []struct{ name, stopped, started, names string }{
@@ -6339,7 +6339,7 @@ func TestIdentifierWarningSeedingRunsEachSeederWhereItsNeedSays(t *testing.T) {
 			{"the-stopped-one-never-deregistered", line(0, registered, "w-app"), line(4*time.Minute, registered, "w-plain"), `"w-app" that stopped`},
 			{"the-started-one-never-registered", stopped, "", `after "w-app"`},
 		} {
-			if _, err := identifierWarningHandover(c.stopped, c.started); err == nil || !strings.Contains(err.Error(), c.names) {
+			if _, err := identifierProcessHandover("W", c.stopped, c.started); err == nil || !strings.Contains(err.Error(), c.names) {
 				t.Errorf("%s: handover answered %v, want a failure naming %s", c.name, err, c.names)
 			}
 		}
