@@ -401,6 +401,9 @@ test("check-shadow passes when every snapshot path has a shadow verdict and noth
     (call) => call.startsWith("GET /api/v1/events/log?") && call.endsWith("limit=1000")
   );
   expect(pages).toEqual(["GET /api/v1/events/log?after=20&limit=1000"]);
+  expect(r.output).toContain(
+    "Dispatch writes made under the operator's own session cannot be attributed to the runner, except asks with a marker line"
+  );
   expect(r.code).toBe(0);
 });
 
@@ -438,6 +441,23 @@ test("check-shadow fails naming a commit with the session prefix", async () => {
   expect(fromGit.code).toBe(1);
 });
 
+test("check-shadow fails naming a commit of the shadow runner's session", async () => {
+  const runner: CommitRow = {
+    sha: "5555555555555555555555555555555555555555",
+    commit: {
+      message: "record put questions/a.md\n\nSession: owner-proxy.graph_items.shadow-runner\n",
+      committer: { date: "2026-12-10T03:30:00Z" },
+    },
+  };
+  const r = await run(shadowArgs(writeState(SHADOW), writeSnapshot()), {
+    commits: [...COMMITS, runner],
+  });
+  expect(r.output).toContain(
+    `FAIL: commit ${runner.sha} at 2026-12-10T03:30:00Z holds "Session: owner-proxy.graph_items."`
+  );
+  expect(r.code).toBe(1);
+});
+
 test("check-shadow fails naming a comment.created event of a judging session", async () => {
   const planted: EventRow = {
     id: 55,
@@ -458,6 +478,54 @@ test("check-shadow fails naming a comment.created event of a judging session", a
   );
   expect(r.output.match(/FAIL: event/g)).toHaveLength(1);
   expect(r.code).toBe(1);
+});
+
+/** The operator's own session, which the runner's Dispatch reads run under and no entry names. */
+const OPERATOR = "019a0000-0000-7000-8000-0000000000e9";
+const OPENED_ASK = "019a0000-0000-7000-8000-00000000a5e1";
+
+function withAskOpened(question: unknown): EventRow[] {
+  const opened: EventRow = {
+    id: 45,
+    issue_key: null,
+    artifact_id: null,
+    project: "REC",
+    seq: 9,
+    type: "ask.opened",
+    actor: { kind: "session", id: OPERATOR },
+    notify: false,
+    created_at: "2026-12-10T02:30:00.000000Z",
+    payload: { id: OPENED_ASK, kind: "question", question },
+  };
+  return [...EVENTS, opened].sort((a, b) => a.id - b.id);
+}
+
+test("check-shadow fails naming an ask opened with a marker line, whoever opened it", async () => {
+  const state = writeState(SHADOW);
+  const control = await run(shadowArgs(state, writeSnapshot()), {
+    events: withAskOpened("Renew the contract?"),
+  });
+  expect(control.output).toContain("check-shadow: PASS");
+  expect(control.code).toBe(0);
+
+  const r = await run(shadowArgs(state, writeSnapshot()), {
+    events: withAskOpened("Renew the contract?\n\nOwner proxy graph item: questions/b.md"),
+  });
+  expect(r.output).toContain(
+    `FAIL: event 45 ask.opened at 2026-12-10T02:30:00.000000Z by session ${OPERATOR} opens ask ${OPENED_ASK} with the marker line of questions/b.md`
+  );
+  expect(r.output.match(/^FAIL: /gm)).toHaveLength(1);
+  expect(r.code).toBe(1);
+});
+
+test("check-shadow is unknown on an opened ask whose question it cannot read", async () => {
+  const r = await run(shadowArgs(writeState(SHADOW), writeSnapshot()), {
+    events: withAskOpened(null),
+  });
+  expect(r.output).toContain(
+    "UNKNOWN: event 45 ask.opened at 2026-12-10T02:30:00.000000Z carries no question, so a marker line cannot be ruled out"
+  );
+  expect(r.code).toBe(2);
 });
 
 test("check-shadow with no entries is unknown, never pass", async () => {

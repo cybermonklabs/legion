@@ -612,14 +612,36 @@ async function checkShadow(flags: Map<string, string>, deps: AuditDeps): Promise
       );
     }
     for (const event of events) {
+      const on = typeof event.issue_key === "string" ? ` on ${event.issue_key}` : "";
+      const what = `event ${event.id} ${event.type}${on} at ${event.created_at}`;
+      // The runner's Dispatch calls run under the operator's own session, which no entry names:
+      // an ask that carries the kind's marker line is the one write of it that shows whoever made it.
+      const question = event.type === "ask.opened" ? field(event.payload, "question") : "";
+      const marked =
+        typeof question === "string"
+          ? question
+              .split(/\r?\n/)
+              .map((line) => graphAskPath(line))
+              .find((path) => path !== null)
+          : undefined;
+      if (typeof question !== "string") {
+        findings.unknown.push(`${what} carries no question, so a marker line cannot be ruled out`);
+      } else if (marked !== undefined) {
+        const actor = `${stringField(event.actor, "kind")} ${stringField(event.actor, "id")}`;
+        const ask = stringField(event.payload, "id", "(no id)");
+        findings.faults.push(
+          `${what} by ${actor} opens ask ${ask} with the marker line of ${marked}: the kind asked in shadow`
+        );
+        continue;
+      }
       const session =
         field(event.actor, "kind") === "session" ? stringField(event.actor, "id") : "";
       if (session === "" || !sessions.has(session) || editsRecordDocument(event)) continue;
-      const on = typeof event.issue_key === "string" ? ` on ${event.issue_key}` : "";
-      findings.faults.push(
-        `event ${event.id} ${event.type}${on} at ${event.created_at} by judging session ${session}`
-      );
+      findings.faults.push(`${what} by judging session ${session}`);
     }
+    findings.lines.push(
+      "Dispatch writes made under the operator's own session cannot be attributed to the runner, except asks with a marker line"
+    );
     findings.lines.push(`Dispatch events read: ${events.length}`);
   }
 

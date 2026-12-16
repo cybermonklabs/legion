@@ -57,7 +57,11 @@
     "actor": { "kind": "session", "id": "019a0000-0000-7000-8000-0000000000f1" },
     "notify": false,
     "created_at": "2026-12-10T03:00:00.000000Z",
-    "payload": { "question": "Which cache region?" }
+    "payload": {
+      "id": "019a0000-0000-7000-8000-00000000a5f1",
+      "kind": "question",
+      "question": "Which cache region?"
+    }
   },
   {
     "id": 60,

@@ -41,7 +41,7 @@ bun_script_test(
 )
 
 # Job test-arm64: the owner-proxy audit's typecheck (`bunx tsc --noEmit -p
-# scripts/owner-proxy-audit` from the root).
+# scripts/owner-proxy-audit` from the root), its tests included.
 bun_script_test(
     name = "typecheck",
     command = [
@@ -52,7 +52,7 @@ bun_script_test(
         "-p",
         "scripts/owner-proxy-audit",
     ],
-    data = _DATA,
+    data = _DATA + glob(["**/*.test.ts"]),
     directory = "",
 )
 
