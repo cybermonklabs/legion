@@ -155,8 +155,10 @@ minted. It holds of every state the runner gives the core:
   reload's minted id, State.LastEffect, is never below the highest effect id a committed store references: the ids
   kept in `core_effects`, and the episodes the obligation table and points hold; its planted fault lowers the loaded
   minted id and it then fails;
-* `mintedInOrder` (`corerun/apply.go:437-454`, called at 378-381 on every step) refuses a step whose effect ids do not
-  rise from the id the subject minted before it, or whose next state's last minted id is below one it emitted.
+* `mintedInOrder` (`corerun/apply.go`: defined at 448-465 and called at 390-392 on every step at `b833e401`, the tip of
+  `infra-3570/cutover-no-stop`; at 437-454 and 378-381 at `03e0ee33` and on this branch) refuses a step whose effect
+  ids do not rise from the id the subject minted before it, or whose next state's last minted id is below one it
+  emitted.
 
 The statements that use it take, beside it, the Int64 bound of the ids they mint, as `AwaitAgentRepeat.lean` does:
 for one entry, `0 ≤ LastEffect` and LastEffect plus the owed tasks plus the held starts below the largest Int64; for

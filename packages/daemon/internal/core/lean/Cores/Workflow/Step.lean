@@ -512,7 +512,7 @@ checks it names that the last return did not carry (`newly`) still reach the wor
 `t.lastReturn.failing` (the union, in order). Where `t` implements, that work is `t`; otherwise it is each
 of `t`'s inputs that runs. For each, where its start is not yet delivered, the core emits nothing more: the
 runner delivers that start naming `t.lastReturn.failing`, because a start the carrier already queued stays
-queued (`apply.go:398-401` deletes only the kept row). Otherwise the claim of the step it stands at is told
+queued (`apply.go:410` at `b833e401` deletes only the kept row). Otherwise the claim of the step it stands at is told
 the newly failing checks, and the fix under way is not restarted. -/
 def repeatHeadFailed (s : State) («at» : Core.Time) (ti : Nat) (t : Task) (hf : HeadFailed) :
     State × List Effect := Id.run do
