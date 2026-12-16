@@ -484,12 +484,7 @@ function holdWhatFollowsTheUnsettled(
     subtree: true,
   });
   for (const type of READER_ACTS) {
-    // Not passive for a wheel or a touch, so the scroll it starts waits for this release rather
-    // than bring laid-out blank space into view first.
-    acts.addEventListener(type, release, {
-      capture: true,
-      passive: type !== "wheel" && type !== "touchstart",
-    });
+    acts.addEventListener(type, release, { capture: true, passive: true });
   }
   window.addEventListener("resize", release, { passive: true });
   window.addEventListener("scroll", scrolled, { capture: true, passive: true });

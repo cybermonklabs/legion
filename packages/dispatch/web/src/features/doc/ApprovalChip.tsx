@@ -764,7 +764,7 @@ export function ApprovalChip({
         onClick={(event) => {
           // The dialog gives the focus back to what held it as it opened, and Safari focuses no
           // button a pointer presses: so the chip takes the focus first, where the press found it,
-          // as `contents-frame.tsx`'s Outline does.
+          // since the press has already put it in view.
           focusNoScroll(event.currentTarget);
           setReviewsOpen(true);
         }}
