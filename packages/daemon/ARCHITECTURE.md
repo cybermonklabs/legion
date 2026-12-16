@@ -122,7 +122,14 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - The bridge hands a frame to a restarted Claude Code again, a replay, only where nothing of its turn survives, in the restored transcript, the session's subagent files or the journal, no earlier restart decided it taken, and the capture proves that the turn reached no model; a take the journal holds does not bar the replay then, and a missing output record after a crash proves nothing.
   Of the subagent files, only rows written from the hand-over until the first capture start after it count, since a Claude Code started after that hand-over resumed from a transcript without the frame; this holds also for a frame a failed read left owed, and a compaction keeps that capture start while the hand-over is unsettled.
-  The capture is a loopback proxy that Claude Code's calls to `ANTHROPIC_BASE_URL` go through, which journals each answer before Claude Code reads a byte of it while the journal takes its records.
+  Each restart judges a delivery's newest hand-over, a replay's own among them, so a replay that a crash cut before any model answer is judged again, and the restored transcript's row of the replay or an answer its capture recorded keeps it from going out twice.
+  No frame a Stop targeted is replayed, so no instruction a Stop interrupted runs twice.
+  A frame the bridge answers not taken on its own evidence, whose hand-over the journal may hold, gets that answer only once the journal holds the decision durable, and no restart judges that hand-over afterwards, so the frame's next offer goes to Claude Code as a new frame; a later hand-over of the same attempt is judged as any is.
+  A compaction drops such an attempt's records once no receipt waits, all but its refused records, which keep its give-up count.
+  A `UserPromptSubmit` hook that Legion does not own bars no replay: it runs on the replayed frame a second time, as on the person's own resend, and the replay's hand-over record in the journal names the settings source that installs it.
+  A hook that another enabled plugin installs runs on the replayed frame too, and that record does not name it.
+
+- The capture is a loopback proxy that Claude Code's calls to `ANTHROPIC_BASE_URL` go through, which journals each answer before Claude Code reads a byte of it while the journal takes its records.
   While the journal cannot record, it holds only the first model answer after each hand-over, whose record keeps that hand-over from a replay; a later model answer, and every answer that carries no model output, goes on unrecorded, so a turn with no hand-over since a model answer was recorded runs on.
   From the journal's first refusal until its next durable record, such an answer waits for no append at all, and its records follow in order behind it, so a store that hangs holds it back no more than one that refuses.
   It logs each such answer, and the start and the end of each time the journal refused its records, with its length, and the bridge logs the start and the end of each time its own records could not be made durable, so a reader can count the outages, those no answer went through among them, and the output they let through unrecorded.
@@ -133,12 +140,6 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   Claude Code keeps that file's content as it read it at its start, so a tool that rewrites the file while Claude Code runs changes nothing.
   Flag settings win over the global config and user, project and local settings, also when a settings file changes while Claude Code runs, so none of them can send a model call past the capture; managed settings win over flag settings, and stay a way past it.
   The journal opens and the capture starts before Claude Code starts; where either fails, or where a provider switch, `ANTHROPIC_UNIX_SOCKET`, a gateway login, a `--setting-sources` argument, or an `ANTHROPIC_BASE_URL` in managed settings could send a model call past the capture, no hand-over names a capture and no restart replays, since the capture cannot witness a call it does not see.
-  Each restart judges a delivery's newest hand-over, a replay's own among them, so a replay that a crash cut before any model answer is judged again, and the restored transcript's row of the replay or an answer its capture recorded keeps it from going out twice.
-  No frame a Stop targeted is replayed, so no instruction a Stop interrupted runs twice.
-  A frame the bridge answers not taken on its own evidence, whose hand-over the journal may hold, gets that answer only once the journal holds the decision durable, and no restart judges that hand-over afterwards, so the frame's next offer goes to Claude Code as a new frame; a later hand-over of the same attempt is judged as any is.
-  A compaction drops such an attempt's records once no receipt waits, all but its refused records, which keep its give-up count.
-  A `UserPromptSubmit` hook that Legion does not own bars no replay: it runs on the replayed frame a second time, as on the person's own resend, and the replay's hand-over record in the journal names the settings source that installs it.
-  A hook that another enabled plugin installs runs on the replayed frame too, and that record does not name it.
 
 - A frame that Claude Code took and a Stop targeted, whose rows a crash lost before any model answer, output or failed write of its turn was recorded, is repaired at the next start, before Claude Code starts.
   The bridge writes the frame's row and the interrupt row a Stop leaves into the restored transcript, each labelled as Legion's, so the resumed session holds the turn as stopped.
