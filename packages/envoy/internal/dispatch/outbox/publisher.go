@@ -1124,7 +1124,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 		if event.failure != nil || event.owner == "" {
 			continue
 		}
-		item, err := envelope(event.event, event.slug)
+		item, err := envelope(event.event, event.slug, event.record)
 		if err == nil {
 			if err = item.Validate(); err != nil {
 				err = fmt.Errorf("validate envelope: %w", err)
@@ -1932,21 +1932,34 @@ func publishedDestinationSet(subjects []string) map[string]struct{} {
 // only whether the event wakes the route, so an agent's comment on an issue reaches the sessions
 // that subscribed to that issue's topic.
 //
+// A Legion record row (record, from readBatchSQL; nil for every other row) goes out on the record
+// family alone (contracts.DispatchRecordSubject), and the event it carries states the issue the
+// record is about as issue_key and project, which its row leaves null because no issue owns it.
+//
 // Every destination the event reaches carries the event id and the dedupe key dispatch-<event
 // id>, so a host handed one event on several subjects shows it once - except the copy of a new
 // comment sent to a session whose mention failed, which carries that mention's dedupe key
 // instead, whether that session is a destination of its own or the holder a role route reaches
 // (destinations.addSession, roleFallbackKey, destination.dedupeKey).
-func envelope(event model.Event, slug string) (contracts.Envelope, error) {
+func envelope(event model.Event, slug string, record *recordIssue) (contracts.Envelope, error) {
+	carried := event
+	if record != nil {
+		carried.IssueKey, carried.Project = &record.key, record.project
+	}
 	payload, err := json.Marshal(struct {
 		model.Event
 		Quiet bool `json:"quiet"`
-	}{Event: event, Quiet: events.Quiet(event)})
+	}{Event: carried, Quiet: events.Quiet(event)})
 	if err != nil {
 		return contracts.Envelope{}, fmt.Errorf("encode event: %w", err)
 	}
 	var topic string
-	if event.ArtifactID != nil {
+	if record != nil {
+		if !slices.Contains(model.RecordEventTypes, event.Type) {
+			return contracts.Envelope{}, fmt.Errorf("a record row of type %s, which is no record type", event.Type)
+		}
+		topic = contracts.DispatchRecordSubject(record.project, record.key, event.Type)
+	} else if event.ArtifactID != nil {
 		if event.Project == "" || slug == "" {
 			return contracts.Envelope{}, fmt.Errorf("document event requires project and slug")
 		}
@@ -1966,7 +1979,7 @@ func envelope(event model.Event, slug string) (contracts.Envelope, error) {
 		Topic:          topic,
 		DedupeKey:      eventID,
 		IssuedAt:       event.CreatedAt.UnixMilli(),
-		PayloadSummary: payloadSummary(event, slug),
+		PayloadSummary: payloadSummary(carried, slug),
 		Payload:        string(payload),
 		TraceID:        eventID,
 	}
@@ -2024,6 +2037,16 @@ func payloadSummary(event model.Event, slug string) string {
 		// body: the event carries none.
 		values, _ := event.Payload.(map[string]any)
 		detail = fmt.Sprintf("%v version %v", values["phase"], values["version"])
+	case event.Type == "step.recorded":
+		detail = stepSummary(event.Payload)
+	case event.Type == "plan.recorded":
+		// The run the plan is of and its source, with the owner's version where it has one. A
+		// JSON number decodes to float64, which %v prints as 2.
+		values, _ := event.Payload.(map[string]any)
+		detail = fmt.Sprintf("generation %v %v", values["generation"], values["source"])
+		if version, holds := values["version"]; holds && version != nil {
+			detail += fmt.Sprintf(" version %v", version)
+		}
 	case strings.HasPrefix(event.Type, "ask."):
 		detail = text.HeadRunes(payloadString(event.Payload, "question"), 120)
 	case event.Type == "message.created", event.Type == "message.answered",
@@ -2043,6 +2066,30 @@ func payloadSummary(event model.Event, slug string) string {
 		summary += ": " + detail
 	}
 	return text.HeadRunes(strings.Join(strings.Fields(summary), " "), 160)
+}
+
+// stepSummary is what a step.recorded's summary says of the run: its role and place, or its kind
+// for a retro or a merge, which no plan places, and what this write moved of it: its start, or its
+// result with the step a failed or stopped run returned its task to. A JSON number decodes to
+// float64, which %v prints as 2. The names changed carries are workflowstore's attributes, which
+// this package may not import; TestAStepSummaryReadsChangedAsTheStoreNamesIt holds them to it.
+func stepSummary(payload any) string {
+	values, _ := payload.(map[string]any)
+	run := fmt.Sprintf("%v step %v", values["role"], values["step"])
+	if kind, _ := values["kind"].(string); kind != "step" {
+		run = kind
+	}
+	changed, _ := values["changed"].([]any)
+	switch {
+	case slices.Contains(changed, any("result")):
+		run += fmt.Sprintf(" %v", values["result"])
+		if back, holds := values["returned_to"]; holds && back != nil {
+			run += fmt.Sprintf(", back to step %v", back)
+		}
+	case slices.Contains(changed, any("started_at")):
+		run += " started"
+	}
+	return run
 }
 
 func payloadString(payload any, key string) string {

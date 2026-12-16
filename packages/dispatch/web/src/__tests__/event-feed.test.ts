@@ -2222,6 +2222,43 @@ test("references.published refreshes nothing and requests no reload", () => {
   }
 });
 
+// A record of a run (`step.recorded`, `plan.recorded`) is a row of the event log no issue owns,
+// which the events view carries to every page with no issue key and no document. No read of this
+// page shows it, so it refreshes nothing; read as a document's event it would throw for its
+// missing artifact id, and the page would offer a reload on every write of a step.
+test.each(["step.recorded", "plan.recorded"] as const)(
+  "a %s refreshes nothing and requests no reload",
+  (type) => {
+    const client = new QueryClient();
+    let receive: EventsHandlers["onEvent"] | undefined;
+    const subscription = spyOn(liveSocketFor(client), "subscribeEvents").mockImplementation(
+      (handlers) => {
+        receive = handlers.onEvent;
+        return () => {};
+      }
+    );
+    const reloads: string[] = [];
+    const unsubscribe = subscribeReload((reason) => reloads.push(reason));
+    const hook = renderHook(() => useEventFeed(), {
+      wrapper: ({ children }: { children: ReactNode }) =>
+        createElement(QueryClientProvider, { client }, children),
+    });
+    try {
+      const incoming = eventsByType[type];
+      const onEvent = receive;
+      if (onEvent === undefined) throw new Error("the feed did not subscribe");
+      act(() => onEvent(String(incoming.id), incoming));
+      expect(reloads).toEqual([]);
+      expect(eventRefreshTargets(incoming, "alice")).toEqual([]);
+    } finally {
+      hook.unmount();
+      unsubscribe();
+      subscription.mockRestore();
+      client.clear();
+    }
+  }
+);
+
 /** One event of every type the feed can carry, keyed by type so a new one fails to compile here
  *  until it has a row. */
 const eventsByType: Record<EventType, DispatchEvent> = {
@@ -2330,6 +2367,13 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     target: "session:planner",
     session_id: "planner",
   }),
+  // A record of a run is a row of the event log no issue owns: the events view carries it with no
+  // issue key and no project of its own, the issue named in its payload.
+  "plan.recorded": event(
+    "plan.recorded",
+    { id: "plan-1", issue: "CORE-1", changed: ["issue"] },
+    { issue_key: null, notify: false, project: "", seq: 0 }
+  ),
   "priority.updated": event(
     "priority.updated",
     { change: "updated", id: "linkage-closure" },
@@ -2398,6 +2442,11 @@ const eventsByType: Record<EventType, DispatchEvent> = {
   ),
   "settings.repo_project.updated": event("settings.repo_project.updated", {}, { issue_key: null }),
   "settings.spec_source.updated": event("settings.spec_source.updated", {}, { issue_key: null }),
+  "step.recorded": event(
+    "step.recorded",
+    { id: "run-1", issue: "CORE-1", changed: ["started_at"] },
+    { issue_key: null, notify: false, project: "", seq: 0 }
+  ),
   "subscription.remove_requested": event("subscription.remove_requested", { session_id: "s1" }),
   "subscription.removed": event("subscription.removed", { session_id: "s1" }),
   "suggestion.accepted": event("suggestion.accepted", { anchor: null, id: "comment-1" }),

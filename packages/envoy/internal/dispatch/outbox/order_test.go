@@ -1157,7 +1157,7 @@ func TestABatchThatAsksEveryLookupKindRunsNineLookupStatements(t *testing.T) {
 	}
 	want := newWanted()
 	for _, read := range pending {
-		item, err := envelope(read.event, read.slug)
+		item, err := envelope(read.event, read.slug, read.record)
 		if err != nil {
 			t.Fatalf("build event %d's envelope: %v", read.event.ID, err)
 		}
@@ -1450,8 +1450,8 @@ type claimCost struct {
 func claimReads(t *testing.T, conn *pgxpool.Conn, claim tracedStatement) (rowsRead, seqRead, indexBlocks int64, kept []int64) {
 	t.Helper()
 	ctx := context.Background()
-	if len(claim.args) != 2 {
-		t.Fatalf("the scan ran the claim with %d arguments, want two, its batch size and the owners in flight: %v", len(claim.args), claim.args)
+	if len(claim.args) != 4 {
+		t.Fatalf("the scan ran the claim with %d arguments, want four, its batch size, the owners in flight, the record types and the record lane prefix: %v", len(claim.args), claim.args)
 	}
 	tx, err := conn.Begin(ctx)
 	if err != nil {
@@ -1465,8 +1465,8 @@ func claimReads(t *testing.T, conn *pgxpool.Conn, claim tracedStatement) (rowsRe
 	var runs int
 	var agreed bool
 	var readings []int64
-	if err := tx.QueryRow(ctx, `select seq, fetched, blocks, ids, runs, agreed, readings from pg_temp.claim_reads($1, $2, $3, $4)`,
-		claim.sql, claim.args[0], claim.args[1], claimReadRuns).Scan(&seqRead, &fetched, &indexBlocks, &kept, &runs, &agreed, &readings); err != nil {
+	if err := tx.QueryRow(ctx, `select seq, fetched, blocks, ids, runs, agreed, readings from pg_temp.claim_reads($1, $2, $3, $4, $5, $6)`,
+		claim.sql, claim.args[0], claim.args[1], claim.args[2], claim.args[3], claimReadRuns).Scan(&seqRead, &fetched, &indexBlocks, &kept, &runs, &agreed, &readings); err != nil {
 		t.Fatalf("count what the claim read from events: %v\n%s", err, claim.sql)
 	}
 	if !agreed {
@@ -1485,18 +1485,19 @@ func claimReads(t *testing.T, conn *pgxpool.Conn, claim tracedStatement) (rowsRe
 const claimReadRuns = 8
 
 // claimReadsSQL creates claimReads' function in the session's own schema, inside claimReads'
-// transaction, whose rollback drops it. The function runs claim with size and lanes as its $1 and
-// $2, as the scan passes them, until two runs in a row read the same rows and blocks of events or
-// it has run it tries times, and answers what the last run read: seq_tup_read, idx_tup_fetch and
-// the blocks fetched from the indexes of events, each the difference across that run, and the ids
-// it returned, in order; with how many runs it took, whether two in a row agreed, and every run's
-// blocks, which the caller prints. pg_stat_xact_user_tables holds no row for events until the
+// transaction, whose rollback drops it. The function runs claim with size, lanes, records and
+// lane as its $1 to $4, as the scan passes them, until two runs in a row read the same rows and
+// blocks of events or it has run it tries times, and answers what the last run read:
+// seq_tup_read, idx_tup_fetch and the blocks fetched from the indexes of events, each the
+// difference across that run, and the ids it returned, in order; with how many runs it took,
+// whether two in a row agreed, and every run's blocks, which the caller prints.
+// pg_stat_xact_user_tables holds no row for events until the
 // transaction has read it, so each reading sums over the rows it does hold, which answers 0 rather
 // than no row at all. A dynamic EXECUTE is planned on each run with the values it is given, as the
 // scan's own statement is on each of its first five runs on a connection, and claim's first column
 // is the event's id.
 const claimReadsSQL = `
-	create function pg_temp.claim_reads(claim text, size bigint, lanes text[], tries int,
+	create function pg_temp.claim_reads(claim text, size bigint, lanes text[], records text[], lane text, tries int,
 		out seq bigint, out fetched bigint, out blocks bigint, out ids bigint[],
 		out runs int, out agreed boolean, out readings bigint[])
 	language plpgsql as $fn$
@@ -1518,7 +1519,7 @@ const claimReadsSQL = `
 			  into seq_before, fetched_before, blocks_before
 			  from pg_stat_xact_user_tables where relname = 'events';
 			ids := '{}';
-			for claimed in execute claim using size, lanes loop
+			for claimed in execute claim using size, lanes, records, lane loop
 				ids := ids || claimed.id;
 			end loop;
 			select coalesce(sum(seq_tup_read), 0) - seq_before, coalesce(sum(idx_tup_fetch), 0) - fetched_before,

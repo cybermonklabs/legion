@@ -124,6 +124,7 @@ go_test(
         "route_change_test.go",
         "session_answers_test.go",
         "stalled_holder_latency_test.go",
+        "step_recorded_test.go",
         "store_claims_test.go",
         "store_tuples_test.go",
         "targeted_message_role_test.go",
@@ -150,6 +151,9 @@ go_test(
     ],  # keep
     data = [
         "//packages/contracts:files_src_dispatch_apiany_ts",  # keep
+        # step_recorded_test.go captures these under -update and holds them otherwise.
+        "//packages/contracts:fixtures/dispatch-events/plan-recorded.json",  # keep
+        "//packages/contracts:fixtures/dispatch-events/step-recorded.json",  # keep
         # expects_reply_never_false_test.go walks every non-test Go file under internal/dispatch
         # (".."), which the runfiles hold only through this tree.
         "//packages/envoy/internal/dispatch:tree",  # keep
@@ -188,6 +192,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
