@@ -5,36 +5,18 @@ import (
 	"net/http"
 	"slices"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// issueAncestorStopped is the ancestor_stopped field of key's issue read, and whether the read
-// carries it at all.
-func issueAncestorStopped(t *testing.T, handler http.Handler, key string) (stopped, carried bool) {
-	t.Helper()
-	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("read %s: %d %s", key, response.Code, response.Body.String())
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(response.Body.Bytes(), &fields); err != nil {
-		t.Fatalf("decode %s: %v", key, err)
-	}
-	raw, carried := fields["ancestor_stopped"]
-	if carried {
-		if err := json.Unmarshal(raw, &stopped); err != nil {
-			t.Fatalf("decode %s's ancestor_stopped %s: %v", key, raw, err)
-		}
-	}
-	return stopped, carried
-}
-
-// An issue's ancestor_stopped says whether an issue above it, of any project, holds the work below
-// it (rule 2 of INFRA-6532's tree model; INFRA-3570 design row 31, design point 6): one in triage,
-// backlog or icebox stops it, a closed or working one does not. A write that moves an ancestor into
-// a held status or out of one appends a quiet issue.updated on each issue below it whose flag moved,
-// naming ancestor_stopped, so the Legion daemon of the issue's own project reads the stop and the
-// return from its stream.
-func TestTheAncestorStoppedFlagFollowsAHeldParentOfAnotherProject(t *testing.T) {
+// An issue event's ancestor_states is each issue above it, parent first, of any project: its
+// project, whether its status holds the work below it (triage, backlog, icebox; never a closed or
+// working one), and whether it carries the legion label as Dispatch reads it (rule 2 of
+// INFRA-6532's tree model; INFRA-3570 design row 31, design point 6). Dispatch carries the facts
+// and each Legion daemon applies the rule with the projects it runs. A write that moves an
+// ancestor's hold or legion label appends a quiet issue.updated on each issue below it naming
+// ancestor_states, so the daemon of the issue's own project reads the stop and the return.
+func TestAncestorStatesFollowAParentOfAnotherProject(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	createTestProject(t, handler, "ACME", "OTHER")
@@ -42,38 +24,59 @@ func TestTheAncestorStoppedFlagFollowsAHeldParentOfAnotherProject(t *testing.T) 
 	parent := fileNamed(t, handler, names, "P", "OTHER", "", nil)
 	child := fileNamed(t, handler, names, "C", "ACME", parent, nil)
 	grandchild := fileNamed(t, handler, names, "G", "ACME", child, nil)
-
-	for _, key := range []string{child, grandchild} {
-		if stopped, carried := issueAncestorStopped(t, handler, key); !carried || stopped {
-			t.Fatalf("%s under a todo parent reads ancestor_stopped %t (carried %t), want false", names[key], stopped, carried)
+	// A new issue stands in triage, which holds: P and C start in todo, so each step below moves
+	// P's hold or its label alone.
+	for _, key := range []string{parent, child} {
+		if started := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "todo"}, "alice"); started.Code != http.StatusOK {
+			t.Fatalf("move %s to todo: %d %s", names[key], started.Code, started.Body.String())
 		}
 	}
-	for _, step := range []struct {
-		status string
-		want   bool
-	}{{"backlog", true}, {"todo", false}, {"icebox", true}, {"in_progress", false}, {"triage", true}} {
-		after := lastEventID(t, database)
-		moved := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+parent, map[string]any{"status": step.status}, "alice")
-		if moved.Code != http.StatusOK {
-			t.Fatalf("move P to %s: %d %s", step.status, moved.Code, moved.Body.String())
+
+	statesOf := func(after int64, key string) ([]model.AncestorState, bool) {
+		t.Helper()
+		var states []model.AncestorState
+		found := false
+		for _, event := range resolvedLogEventsAfter(t, database, after) {
+			if event.key != key || event.kind != "issue.updated" || !slices.Contains(event.payload.Changed, "ancestor_states") || event.notify {
+				continue
+			}
+			raw, carried := event.fields["ancestor_states"]
+			if !carried || json.Unmarshal(raw, &states) != nil {
+				t.Fatalf("the ancestor_states event on %s carries %s", names[key], raw)
+			}
+			found = true
 		}
-		for _, key := range []string{child, grandchild} {
-			if stopped, _ := issueAncestorStopped(t, handler, key); stopped != step.want {
-				t.Fatalf("%s with P %s reads ancestor_stopped %t, want %t", names[key], step.status, stopped, step.want)
-			}
-			found := false
-			for _, event := range resolvedLogEventsAfter(t, database, after) {
-				if event.key != key || event.kind != "issue.updated" {
-					continue
-				}
-				var stopped bool
-				if raw, ok := event.fields["ancestor_stopped"]; ok && json.Unmarshal(raw, &stopped) == nil && stopped == step.want &&
-					slices.Contains(event.payload.Changed, "ancestor_stopped") && !event.notify {
-					found = true
-				}
-			}
+		return states, found
+	}
+	for _, step := range []struct {
+		write    map[string]any
+		held     bool
+		labelled bool
+	}{
+		{map[string]any{"status": "backlog"}, true, false},
+		{map[string]any{"status": "todo"}, false, false},
+		{map[string]any{"labels": []string{"legion"}}, false, true},
+		{map[string]any{"status": "icebox"}, true, true},
+		{map[string]any{"status": "in_progress"}, false, true},
+		{map[string]any{"labels": []string{}}, false, false},
+		{map[string]any{"status": "triage"}, true, false},
+	} {
+		after := lastEventID(t, database)
+		moved := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+parent, step.write, "alice")
+		if moved.Code != http.StatusOK {
+			t.Fatalf("write P %v: %d %s", step.write, moved.Code, moved.Body.String())
+		}
+		wantP := model.AncestorState{Key: parent, Project: "OTHER", Held: step.held, Labelled: step.labelled}
+		for key, want := range map[string][]model.AncestorState{
+			child:      {wantP},
+			grandchild: {{Key: child, Project: "ACME"}, wantP},
+		} {
+			got, found := statesOf(after, key)
 			if !found {
-				t.Fatalf("P's move to %s appended no quiet issue.updated on %s naming ancestor_stopped %t", step.status, names[key], step.want)
+				t.Fatalf("P's write %v appended no quiet issue.updated on %s naming ancestor_states", step.write, names[key])
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("after P's write %v, %s's ancestor_states = %+v, want %+v", step.write, names[key], got, want)
 			}
 		}
 	}

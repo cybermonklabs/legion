@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -509,7 +510,10 @@ func Quiet(e model.Event) bool {
 		// same test (resolvedOnly in packages/daemon/internal/intake/decode.go). No other
 		// issue.updated names only those fields: the written issue's own event names at least the
 		// field its write moved, and one whose write moved no value names none, which is not quiet.
-		if resolvedPriorityOnly(e.Payload) {
+		// A write that moves an issue's hold, its legion label or its parent appends one on each
+		// issue below it naming ancestor_states alone, for the same reason: the Legion daemon of
+		// each issue's project reads it, and nobody on those issues did anything.
+		if resolvedPriorityOnly(e.Payload) || ancestorStatesOnly(e.Payload) {
 			return true
 		}
 	case "comment.anchor_refreshed", "ask.anchor_refreshed":
@@ -653,34 +657,31 @@ func quietAskResolution(payload any) bool {
 }
 
 // resolvedPriorityOnly reports whether an issue event's changed is not empty and names only
-// resolved_priority and priority_from, from either payload shape, as targetedMessage reads its
-// field: the typed model.IssueEventPayload at append time and the map the outbox decodes at
-// publish time.
-func resolvedPriorityOnly(payload any) bool {
+// resolved_priority and priority_from, from either payload shape (changedOnly).
+func resolvedPriorityOnly(payload any) bool { return changedOnly(payload, resolvedPriorityField) }
+
+// ancestorStatesOnly reports whether an issue event's changed is not empty and names only
+// ancestor_states: the event a write appends on each issue below one whose hold, legion label or
+// parent it moved (api's queueAncestorStateEvents).
+func ancestorStatesOnly(payload any) bool {
+	return changedOnly(payload, func(field string) bool { return field == "ancestor_states" })
+}
+
+// changedOnly reports whether an issue event's changed is not empty and names only fields field
+// answers true for, from either payload shape, as targetedMessage reads its field: the typed
+// model.IssueEventPayload at append time and the map the outbox decodes at publish time.
+func changedOnly(payload any, field func(string) bool) bool {
 	switch update := payload.(type) {
 	case model.IssueEventPayload:
-		if len(update.Changed) == 0 {
-			return false
-		}
-		for _, field := range update.Changed {
-			if !resolvedPriorityField(field) {
-				return false
-			}
-		}
-		return true
+		return len(update.Changed) > 0 && !slices.ContainsFunc(update.Changed, func(name string) bool { return !field(name) })
 	case map[string]any:
 		// Changed is omitzero, so the decoded field is absent from an event that names none, and a
-		// list of strings otherwise. An entry that is no string matches neither field.
+		// list of strings otherwise. An entry that is no string matches no field.
 		names, _ := update["changed"].([]any)
-		if len(names) == 0 {
-			return false
-		}
-		for _, name := range names {
-			if field, _ := name.(string); !resolvedPriorityField(field) {
-				return false
-			}
-		}
-		return true
+		return len(names) > 0 && !slices.ContainsFunc(names, func(name any) bool {
+			named, _ := name.(string)
+			return !field(named)
+		})
 	default:
 		return false
 	}

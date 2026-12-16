@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  Every `issue.created`, `issue.updated` and `issue.closed` event now carries `ancestor_states`:
+  one entry for each issue above it, parent first, of any project, with its key, its project,
+  whether its status holds the work below it (`triage`, `backlog` or `icebox`), and whether it
+  carries the `legion` label as Dispatch reads it. A root carries `[]`. A write that moves an
+  issue's hold, its `legion` label or its parent appends one quiet `issue.updated` on each issue
+  below it that names `ancestor_states` alone. A Legion daemon applies its stop rule to these facts
+  with the projects it runs.
+time: 2026-12-16T01:41:09Z
+custom:
+  Issue: INFRA-3570

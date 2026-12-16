@@ -3,9 +3,11 @@ package api
 import (
 	"context"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -65,29 +67,57 @@ func issueComponentsEqual(left, right model.IssueComponents) bool {
 		stringPointersEqual(left.InheritedFrom, right.InheritedFrom)
 }
 
-// issueAncestors is an issue event's ancestors: issue's parent chain, parent first up to the
-// root, [] for a root, which it answers without a query. The walk is refs.IssueAncestors, the
-// server's one recursive ancestor query, bounded by parentDepthCap as every recursive issue walk
-// is. issue is as loadIssue read it in q, so a nil Parent is a null parent_key.
-func issueAncestors(ctx context.Context, q queryer, issue model.Issue) ([]string, error) {
+// issueAncestors is an issue event's ancestors and their states: issue's parent chain, parent
+// first up to the root, [] for a root, which it answers without a query. The walk is
+// refs.IssueAncestorRows, the server's one recursive ancestor query, bounded by parentDepthCap as
+// every recursive issue walk is. issue is as loadIssue read it in q, so a nil Parent is a null
+// parent_key.
+func issueAncestors(ctx context.Context, q queryer, issue model.Issue) ([]string, []model.AncestorState, error) {
 	if issue.Parent == nil {
-		return []string{}, nil
+		return []string{}, []model.AncestorState{}, nil
 	}
-	return refs.IssueAncestors(ctx, q, issue.Key)
+	rows, err := refs.IssueAncestorRows(ctx, q, issue.Key)
+	if err != nil {
+		return nil, nil, err
+	}
+	keys := make([]string, 0, len(rows))
+	for _, row := range rows {
+		keys = append(keys, row.Key)
+	}
+	return keys, ancestorStates(rows), nil
+}
+
+// ancestorStates is the state of each issue of rows, an issue's ancestors parent first: whether
+// its status holds the work below it (legion.Held), and whether it carries the legion label as
+// Dispatch reads it — on itself, or on the issue above it when that one is of its own project and
+// carries it so (legionManagedStatusSQL's walk, which climbs only within a project). The chain is
+// read from the root down, so each ancestor's label reads the one above it.
+func ancestorStates(rows []refs.IssueAncestorRow) []model.AncestorState {
+	states := make([]model.AncestorState, len(rows))
+	for i := len(rows) - 1; i >= 0; i-- {
+		row := rows[i]
+		labelled := slices.ContainsFunc(row.Labels, func(label string) bool { return strings.EqualFold(label, legion.Label) })
+		if !labelled && i+1 < len(rows) && rows[i+1].Project == row.Project {
+			labelled = states[i+1].Labelled
+		}
+		states[i] = model.AncestorState{Key: row.Key, Project: row.Project, Held: legion.Held(row.Status), Labelled: labelled}
+	}
+	return states
 }
 
 // newIssueEventPayload is the payload of an issue.created, issue.updated or issue.closed: the
 // issue after the write, what it moved in the reference graph, the fields it changed, and the
-// issue's ancestors read in tx. The caller adds thread_logins when the status or the assignee
-// moved (api/issue_patch.go, events.IssueLoginsOf).
+// issue's ancestors and their states read in tx. The caller adds thread_logins when the status or
+// the assignee moved (api/issue_patch.go, events.IssueLoginsOf).
 func newIssueEventPayload(ctx context.Context, tx pgx.Tx, issue model.Issue, changes model.ReferenceChanges, changed []string) (model.IssueEventPayload, error) {
-	ancestors, err := issueAncestors(ctx, tx, issue)
+	ancestors, states, err := issueAncestors(ctx, tx, issue)
 	if err != nil {
 		return model.IssueEventPayload{}, err
 	}
 	payload := model.NewIssueEventPayload(issue, changes)
 	payload.Changed = changed
 	payload.Ancestors = ancestors
+	payload.AncestorStates = states
 	return payload, nil
 }
 

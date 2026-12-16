@@ -671,7 +671,7 @@ func (s *server) claimWrite(
 		// The event names the issue's ancestors, as issue.created, issue.updated and issue.closed do
 		// (newIssueEventPayload). A claim moves no parent_key, and the walk reads the chain as it
 		// stands in this transaction, before the write, so it takes no transaction id either.
-		ancestors, err := issueAncestors(ctx, tx, before)
+		ancestors, _, err := issueAncestors(ctx, tx, before)
 		if err != nil {
 			return claimApplied{}, err
 		}

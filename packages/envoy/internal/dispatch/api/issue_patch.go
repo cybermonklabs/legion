@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -1188,6 +1189,23 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		}
 		appended = append(appended, inherited...)
 	}
+	// Where the write moved whether the issue holds the work below it, whether it carries the
+	// legion label as Dispatch reads it, or its parent, every issue below it has other
+	// ancestor_states: one quiet issue.updated on each, naming ancestor_states, after the write's
+	// own events (queueAncestorStateEvents).
+	if legion.Held(before.Status) != legion.Held(after.Status) || carriesLegionLabel(before.Labels) != carriesLegionLabel(after.Labels) || parentChanged {
+		below, err := refs.IssueDescendantRows(ctx, tx, key)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		if len(below) > 0 {
+			moved, err := s.queueAncestorStateEvents(ctx, tx, ledger, actor, key, below)
+			if err != nil {
+				return issueWriteResult{}, err
+			}
+			appended = append(appended, moved...)
+		}
+	}
 	if call.comment != nil {
 		// The call's comment comes after the write's own events, on the issue's owner, which the
 		// write's lock holds. Its body is the one the row holds, which the comment route's checks
@@ -1444,6 +1462,47 @@ func (s *server) queueInheritedPriorityEvents(
 		payload := model.NewIssueEventPayload(issue, model.ReferenceChanges{})
 		payload.Changed = changed
 		payload.Ancestors = chains[key]
+		event, err := s.queueEvent(ledger, issueOwner(key).event("issue.updated", actor, payload))
+		if err != nil {
+			return nil, err
+		}
+		queued = append(queued, event)
+	}
+	return queued, nil
+}
+
+// queueAncestorStateEvents queues on ledger one issue.updated on each issue of below, every issue
+// under written as the write read them, for a write of written that moved what written gives the
+// ancestor_states of each issue under it (its hold, its legion label as Dispatch reads it, or its
+// parent). changed names ancestor_states alone, so the event is quiet (events.Quiet), the actor is
+// the write's, and each payload is the issue as the write leaves it with its ancestors and their
+// states read in tx (newIssueEventPayload). It answers the events it queued, nearest first.
+func (s *server) queueAncestorStateEvents(
+	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, actor model.Actor, written string, below []refs.IssueDescendant,
+) ([]*model.Event, error) {
+	seen := map[string]struct{}{written: {}}
+	keys := make([]string, 0, len(below))
+	for _, issue := range below {
+		if _, done := seen[issue.Key]; done {
+			continue
+		}
+		seen[issue.Key] = struct{}{}
+		keys = append(keys, issue.Key)
+	}
+	issues, err := s.loadIssues(ctx, tx, keys)
+	if err != nil {
+		return nil, err
+	}
+	queued := make([]*model.Event, 0, len(keys))
+	for _, key := range keys {
+		issue, stored := issues[key]
+		if !stored {
+			continue
+		}
+		payload, err := newIssueEventPayload(ctx, tx, issue, model.ReferenceChanges{}, []string{"ancestor_states"})
+		if err != nil {
+			return nil, err
+		}
 		event, err := s.queueEvent(ledger, issueOwner(key).event("issue.updated", actor, payload))
 		if err != nil {
 			return nil, err
