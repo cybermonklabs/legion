@@ -17,6 +17,7 @@ hypotheses met by a concrete state.
 - Theorem 4 (`hold_stops_subtree`, `hold_then_return`, `return_restarts_what_hold_stopped`,
   `hold_frame`, and the label's): a hold stops exactly the work at and below it, writes elsewhere
   leave that work's records as they were, and the return restarts exactly that work.
+  `label_unread`: the label of an issue of a project the deployment does not run is never read.
 - The agents (`no_step_no_agent`, `repair_agents`, `repair_slots`, `reopen_agents`).
 - The listed projects (`reopen_walk_exact`, `unlisted_never_reopened`, `repair_keeps_unlisted`).
 - The transitions (`hold_accepted`, `close_refused`, `close_accepted`, `reopen_accepted`,
