@@ -8,10 +8,10 @@
  * under test.
  */
 
-import { expect, test } from "bun:test";
+import { expect, jest, test } from "bun:test";
 import * as Y from "yjs";
 
-import { keptEntries } from "../src/kept-text";
+import { DOCUMENT_SETTLE_MS, keptEntries, watchDocument } from "../src/kept-text";
 import { type KeptRow, newFormKey } from "../src/pending-edits";
 import { paragraphText, serverWith, typeInto } from "./pending-fixture";
 
@@ -376,4 +376,33 @@ test("an entry of one run of two hundred thousand characters reads its text", ()
   const [entry] = keptEntries(rows);
 
   expect(entry?.summary.insertedText).toBe(typed);
+});
+
+// The view of kept rows reads its entries again as the document changes: a burst of edits, as
+// remote edits arrive one frame after another, gives one reading once it settles, and a watch that
+// stopped gives none. The clock is the test's, so the window is moved past, not waited out.
+test("a burst of changes to the document gives one call once it settles, and none after it stops", () => {
+  jest.useFakeTimers();
+  try {
+    const doc = serverWith("shared", 100);
+    let calls = 0;
+    const stop = watchDocument(doc, () => {
+      calls += 1;
+    });
+
+    for (const word of [" one", " two", " three"]) {
+      typeInto(doc, word);
+      jest.advanceTimersByTime(DOCUMENT_SETTLE_MS / 4);
+    }
+    expect(calls).toBe(0);
+    jest.advanceTimersByTime(DOCUMENT_SETTLE_MS);
+    expect(calls).toBe(1);
+
+    typeInto(doc, " four");
+    stop();
+    jest.advanceTimersByTime(DOCUMENT_SETTLE_MS * 2);
+    expect(calls).toBe(1);
+  } finally {
+    jest.useRealTimers();
+  }
 });

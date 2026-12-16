@@ -22,7 +22,7 @@ import {
   startPendingSync,
 } from "./pending-sync";
 
-export { type KeptEntry, keptEntries } from "./kept-text";
+export { type KeptEntry, keptEntries, watchDocument } from "./kept-text";
 export {
   openPendingEdits,
   type PendingEdits,

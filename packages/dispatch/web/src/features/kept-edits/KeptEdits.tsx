@@ -383,7 +383,7 @@ export function KeptEditsPanel({
   });
   // The text of an entry is read from its rows' Yjs updates, which a render must not redo: the
   // groups and their entries are made again only when the rows, the answer, the transport or the
-  // current document change.
+  // current document change, the last also as other people's edits reach it (`watchDocument`).
   // The answer is compared by what it says, not by its object: a host draws the panel with a new
   // `{ kind: "removed" }` on every render of its own.
   const answerKind = documentAnswer?.kind;
@@ -406,6 +406,15 @@ export function KeptEditsPanel({
     login,
     wanted: groups.some(({ reason }) => APPLICABLE[reason]),
   });
+  // Each settled change of the current document reads the entries again: one that remote edits
+  // brought to hold an entry's edits then says so.
+  const [documentRevision, setDocumentRevision] = useState(0);
+  useEffect(() => {
+    const transportModule = transport.data;
+    if (current === undefined || transportModule === undefined) return;
+    return transportModule.watchDocument(current, () => setDocumentRevision((count) => count + 1));
+  }, [current, transport.data]);
+  // `documentRevision` is no read of the memo's: each settled change raises it, to read again.
   const grouped = useMemo(() => {
     const transportModule = transport.data;
     if (transportModule === undefined) {
@@ -415,7 +424,7 @@ export function KeptEditsPanel({
       entries: transportModule.keptEntries(group, APPLICABLE[reason] ? current : undefined),
       reason,
     }));
-  }, [transport.data, groups, current]);
+  }, [transport.data, groups, current, documentRevision]);
   if (grouped.length === 0) {
     return null;
   }

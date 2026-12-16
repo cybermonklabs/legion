@@ -402,6 +402,48 @@ test("an entry whose edits the live document already holds says so, with no Copy
   }
 });
 
+// Other people's edits reach the live document while the panel shows it: here one brings the very
+// text the entry typed, as another tab that stored it would. The panel reads its entries again, so
+// the entry says the document holds it, and Apply goes.
+test("when a remote edit makes the live document hold an entry's edits, the entry says so and offers no Apply", async () => {
+  const artifactId = documentId();
+  const server = serverWith("shared", 100);
+  const [typed] = await saveChanges(
+    artifactId,
+    alice,
+    server,
+    [(browser) => typeInto(browser, " typed before the delete")],
+    0
+  );
+  if (typed === undefined) throw new Error("one row");
+  const transport = scriptedTransport(server);
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(live(1));
+
+  try {
+    renderSignedIn("alice", <KeptEditsPanel artifactId={artifactId} />, transport.runtime);
+    const panel = await screen.findByTestId("kept-edits");
+    await waitFor(() => expect(transport.connections).toHaveLength(1));
+    admitWritable(transport.connections[0]);
+    await within(panel).findByRole("button", { name: "Apply to this document" });
+    expect(within(panel).getByTestId("kept-edit-changes").textContent).toBe(
+      "This entry inserts text."
+    );
+
+    const doc = transport.connections[0]?.doc;
+    if (doc === undefined) throw new Error("no connection");
+    act(() => Y.applyUpdate(doc, typed.update, "remote"));
+
+    await waitFor(() =>
+      expect(within(panel).getByTestId("kept-edit-changes").textContent).toBe(
+        "The document already holds every edit of this entry."
+      )
+    );
+    expect(within(panel).queryByRole("button", { name: "Apply to this document" })).toBeNull();
+  } finally {
+    getArtifactText.mockRestore();
+  }
+});
+
 test("an entry typed against a history the current document lacks offers no Apply", async () => {
   const artifactId = documentId();
   await save(artifactId, alice, [" typed elsewhere"], 0);

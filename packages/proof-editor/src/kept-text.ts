@@ -12,7 +12,8 @@
  * (`./document-diff.ts`); Apply to this document is offered for it unless the document already
  * holds every edit. Any other entry, and one past the diff's size limit, is read from its saved
  * edits alone (`./update-summary.ts`), and its reading is never exact: the page cannot see what
- * its deletes removed, nor whether the document holds its text already.
+ * its deletes removed, nor whether the document holds its text already. The view reads its entries
+ * again as the current document changes (`watchDocument`).
  */
 
 import type * as Y from "yjs";
@@ -83,6 +84,32 @@ function timeRange(rows: readonly KeptRow[]): { from: number; to: number } {
 function afterRows(current: Y.Doc, rows: readonly KeptRow[]): Y.Doc | undefined {
   const scratch = scratchOf(current);
   return rows.every((row) => !addsParking(scratch, row.update)) ? scratch : undefined;
+}
+
+/** How long the view of kept rows lets the current document settle after a change before it reads
+ *  its entries again: a burst of edits, as remote edits arrive frame by frame, gives one reading. */
+export const DOCUMENT_SETTLE_MS = 200;
+
+/**
+ * Calls `onChange` once the current document `doc` has settled after a change, at most once every
+ * `DOCUMENT_SETTLE_MS`: the first change of a burst starts the wait, and the changes during it
+ * join it. Returns the stop, which calls nothing more.
+ */
+export function watchDocument(doc: Y.Doc, onChange: () => void): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const changed = (): void => {
+    if (timer !== undefined) return;
+    timer = setTimeout(() => {
+      timer = undefined;
+      onChange();
+    }, DOCUMENT_SETTLE_MS);
+  };
+  doc.on("update", changed);
+  return () => {
+    doc.off("update", changed);
+    clearTimeout(timer);
+    timer = undefined;
+  };
 }
 
 /**
