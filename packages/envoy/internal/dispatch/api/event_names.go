@@ -135,10 +135,13 @@ const childEventTypes = `('child.added', 'child.removed', 'child.status')`
 // the parent has that child and how the child moves, which the parent's progress leaves out, and
 // only the statement can keep it out of a page's limit, offset and total. The child is read as it
 // stands now, at a cut too (public.issues), as hiddenIssueKeys reads it, and a child_key no issue
-// holds hides nothing, as a key of no issue hides nothing in leaveOutNames.
+// holds hides nothing, as a key of no issue hides nothing in leaveOutNames. The offset 0 keeps the
+// test a probe of issues_pkey for each child event: without it Postgres may turn the exists into a
+// hash of every issue the viewer does not see, built by a scan of issues for every page read.
 func hiddenChildEvent(event, viewerParam string) string {
 	return `(` + event + `.type in ` + childEventTypes + ` and exists (select from public.issues child_issue
-		where child_issue.key = ` + event + `.payload->>'child_key' and not ` + access.ProjectClause("child_issue.project_key", viewerParam) + `))`
+		where child_issue.key = ` + event + `.payload->>'child_key' and not ` + access.ProjectClause("child_issue.project_key", viewerParam) + `
+		offset 0))`
 }
 
 // hiddenNodesStatement is which of the asks ($1), the documents ($2), the sessions ($4), the roles

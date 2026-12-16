@@ -752,11 +752,19 @@ var issueAdvancesWalk = issueAdvancesWalkSeenBy("")
 // through the issues the viewer bound there sees alone: it steps to no parent of a project that
 // viewer does not see (access.IssueProjectClause), so the chain ends below that issue as at a root,
 // and nothing above it is inherited through it, as the held `advances` filter descends through no
-// child of such a project (issueAdvancesFilterTermsJoining).
+// child of such a project (issueAdvancesFilterTermsJoining). The held climb carries each issue's
+// parent_key, so a step reads the parent's row once, by its key, and tests that row's project,
+// rather than reading the issue's row again and then the parent's project through a subquery.
 func issueAdvancesWalkSeenBy(viewerParam string) string {
-	seen := ""
 	if viewerParam != "" {
-		seen = ` and ` + access.IssueProjectClause("p.parent_key", viewerParam)
+		return `advances_chain as (
+		select s.key as start, s.key as issue_key, i.parent_key, 0 as depth
+		from subjects s join issues i on i.key = s.key
+		union all
+		select c.start, p.key, p.parent_key, c.depth + 1
+		from advances_chain c join issues p on p.key = c.parent_key
+		where c.depth < ` + parentDepthCapSQL + ` and ` + access.ProjectClause("p.project_key", viewerParam) + `
+	)`
 	}
 	return `advances_chain as (
 		select s.key as start, s.key as issue_key, 0 as depth
@@ -764,7 +772,7 @@ func issueAdvancesWalkSeenBy(viewerParam string) string {
 		union all
 		select c.start, p.parent_key, c.depth + 1
 		from advances_chain c join issues p on p.key = c.issue_key
-		where p.parent_key is not null and c.depth < ` + parentDepthCapSQL + seen + `
+		where p.parent_key is not null and c.depth < ` + parentDepthCapSQL + `
 	)`
 }
 
@@ -900,16 +908,20 @@ func issueAdvancesFilterTermsHeld(source issueListingSource, viewer string) stri
 // issue of a project that viewer sees, and the descent, and the climb of `?own=true`
 // (advancesOriginTerms), step through no issue of a project it does not see, so an issue below such
 // an issue advances nothing through it, as its row's own entries say (holdInheritedAdvances).
+// Unless the request asks for none or any, a held text reads the relations of the ids named alone:
+// no other relation seeds the walk, names a flag or is an origin `?own=true` keeps, and each
+// relation read costs a lookup of its issue's project.
 func issueAdvancesFilterTermsJoining(live, viewer string) string {
-	seeds, children := "", ""
+	seeds, children, relations := "", "", `and (cardinality($11::text[]) > 0 or $12::boolean or $13::boolean)`
 	if viewer != "" {
 		seeds = ` and ` + access.IssueProjectClause("newest.from_id", viewer)
 		children = ` and ` + access.ProjectClause("c.project_key", viewer)
+		relations = `and (t.to_id = any($11::text[]) or $12::boolean or $13::boolean)`
 	}
 	return `advances_relations as (
 		select newest.from_id as key, newest.to_id as priority
 		from (
-			` + prioritystore.AdvancesTupleRead(`, t.asserted`, `and (cardinality($11::text[]) > 0 or $12::boolean or $13::boolean)`) + `
+			` + prioritystore.AdvancesTupleRead(`, t.asserted`, relations) + `
 		) newest
 		join ` + live + `
 		where newest.asserted` + seeds + `
