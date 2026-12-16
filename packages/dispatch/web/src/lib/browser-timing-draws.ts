@@ -701,19 +701,32 @@ export class BrowserDraws {
         if (inboxOpenDemanded(element)) inView.push(element);
       }
       demanded = inView;
-      // A visible body can precede the final text that Chromium is allowed to time.
+      // A visible body can precede the final text that Chromium is allowed to time. A body's box
+      // can reach into view above its first line, where Chromium paints nothing of it, so a body
+      // with no element carrying the open's identifier in view counts only where any of its words
+      // or pictures is in view.
+      const showsContent = (body: Element): boolean => {
+        for (const element of [body, ...body.querySelectorAll("*")]) {
+          if (inboxOpenInView(element) && inboxOpenDemanded(element)) return true;
+        }
+        return false;
+      };
       let bodies = 0;
       let unwitnessed = false;
       for (const body of root.querySelectorAll(INBOX_OPEN_BODIES)) {
         if (!bodyShown(body)) continue;
-        bodies++;
         if (body.closest("[data-markdown-pending]") !== null) {
           return stopAt(INBOX_OPEN_INCOMPLETE.pendingMarkdown);
         }
         for (const pending of body.querySelectorAll("[data-markdown-pending]")) {
           if (inboxOpenInView(pending)) return stopAt(INBOX_OPEN_INCOMPLETE.pendingMarkdown);
         }
-        if (!witnesses.some((witness) => body.contains(witness))) unwitnessed = true;
+        if (witnesses.some((witness) => body.contains(witness))) {
+          bodies++;
+        } else if (showsContent(body)) {
+          bodies++;
+          unwitnessed = true;
+        }
       }
       if (unwitnessed) return stopAt(INBOX_OPEN_INCOMPLETE.bodyWithoutTarget);
       if (bodies === 0) return stopAt(INBOX_OPEN_INCOMPLETE.noBody);

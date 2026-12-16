@@ -89,9 +89,13 @@ export const INBOX_OPEN_HOLDER_KINDS: readonly InboxOpenHolderKind[] = [
 ];
 
 /**
- * Whether some area of `element` is shown: its box, cut by every ancestor box that clips it on
- * that axis (a named scroller, a wide table's or a code block's own sideways scroller, an
- * `overflow: hidden` box) and by the window, keeps a non-zero area, and nothing hides it.
+ * Whether some of what Chromium paints for `element` is shown: that area, cut by every ancestor
+ * box that clips it on that axis (a named scroller, a wide table's or a code block's own sideways
+ * scroller, an `overflow: hidden` box) and by the window, keeps a non-zero area, and nothing hides
+ * it. Chromium credits a text holder with its painted words, which stand inside its box by the
+ * line's leading, so where `element` holds words of its own (its text and its inline elements'),
+ * the area is their rectangles; a picture, a drawing, and a box whose words all sit in boxes inside
+ * it count by their box, as does an element whose words the browser lays out in no rectangle.
  * `aria-hidden` hides nothing from paint, only from assistive technology, so it does not count.
  *
  * It refers to nothing outside its own body, so a page script can carry it as source text
@@ -102,18 +106,51 @@ export function inboxOpenInView(element: Element): boolean {
   if (element.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false) {
     return false;
   }
-  const view = element.ownerDocument.defaultView;
+  const owner = element.ownerDocument;
+  const view = owner.defaultView;
   if (view === null) return false;
-  const rect = element.getBoundingClientRect();
-  // The window's cut comes first: it costs no style read, and most of a long thread's boxes lie
-  // outside it.
-  let left = Math.max(rect.left, 0);
-  let top = Math.max(rect.top, 0);
-  let right = Math.min(rect.right, view.innerWidth);
-  let bottom = Math.min(rect.bottom, view.innerHeight);
-  if (right <= left || bottom <= top) return false;
-  const root = element.ownerDocument.documentElement;
-  const body = element.ownerDocument.body;
+  const bounds = element.getBoundingClientRect();
+  // The window's cut of the box comes first: it costs no style read, and most of a long thread's
+  // boxes lie outside it. Words that overflow a box lying wholly outside the window go uncounted.
+  if (
+    Math.min(bounds.right, view.innerWidth) <= Math.max(bounds.left, 0) ||
+    Math.min(bounds.bottom, view.innerHeight) <= Math.max(bounds.top, 0)
+  ) {
+    return false;
+  }
+  const painted: { left: number; top: number; right: number; bottom: number }[] = [];
+  const pictures = ["canvas", "embed", "iframe", "img", "object", "svg", "video"];
+  const ownWords = (node: Node): void => {
+    for (const child of node.childNodes) {
+      if (child.nodeType === 3) {
+        if ((child.nodeValue ?? "").trim() === "") continue;
+        const words = owner.createRange();
+        words.selectNodeContents(child);
+        for (const rect of words.getClientRects()) painted.push(rect);
+        continue;
+      }
+      if (child.nodeType !== 1) continue;
+      const inner = child as Element;
+      if (inner.localName === "svg" || inner.hasAttribute("data-inbox-open-text")) continue;
+      const { display } = view.getComputedStyle(inner);
+      if (display === "" || display === "inline" || display === "contents") ownWords(inner);
+    }
+  };
+  if (!pictures.includes(element.localName)) ownWords(element);
+  if (painted.length === 0) painted.push(bounds);
+  let left = 0;
+  let top = 0;
+  let right = view.innerWidth;
+  let bottom = view.innerHeight;
+  const shows = () =>
+    painted.some(
+      (rect) =>
+        Math.min(rect.right, right) > Math.max(rect.left, left) &&
+        Math.min(rect.bottom, bottom) > Math.max(rect.top, top)
+    );
+  if (!shows()) return false;
+  const root = owner.documentElement;
+  const body = owner.body;
   for (let box = element.parentElement; box !== null; box = box.parentElement) {
     // The root's and the body's overflow clip the window itself, which the cut above read.
     if (box === root || box === body) break;
@@ -135,7 +172,7 @@ export function inboxOpenInView(element: Element): boolean {
       top = Math.max(top, boxTop);
       bottom = Math.min(bottom, boxTop + box.clientHeight);
     }
-    if (right <= left || bottom <= top) return false;
+    if (!shows()) return false;
   }
   return true;
 }

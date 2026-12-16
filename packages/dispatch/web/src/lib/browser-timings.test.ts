@@ -2564,6 +2564,51 @@ test("an Inbox open with no demanded element in view is a missing observation th
   });
 });
 
+// Chromium credits a paragraph with its painted words, so a reply whose box reaches into the
+// column's foot above its first line of words shows nothing there to time: it needs no timed
+// element in view, and the open ends at what is shown.
+test("an Inbox open ends at what is shown though another body's box reaches into view above its words", async () => {
+  await withNativeInboxOpen(({ timings, press, result, content, screen, frame, to }) => {
+    const reply = document.createElement("div");
+    reply.setAttribute(INBOX_OPEN_BODY_ATTRIBUTE, "");
+    reply.getBoundingClientRect = () => new DOMRect(0, 767, 200, 40);
+    const text = document.createElement("p");
+    text.textContent = "A reply whose first line sits below the column's foot";
+    text.setAttribute("elementtiming", tag("reply"));
+    text.getBoundingClientRect = () => new DOMRect(0, 767, 200, 40);
+    reply.append(text);
+    result.append(reply);
+    const words = spyOn(Range.prototype, "getClientRects").mockImplementation(function (
+      this: Range
+    ) {
+      return (this.startContainer === text.firstChild
+        ? [new DOMRect(0, 770, 180, 16)]
+        : []) as unknown as DOMRectList;
+    });
+    try {
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+      frame(216);
+      frame(232);
+      to(250);
+      screen.emit([elementPaint(content, 240)]);
+      expect(screen.mark.mock.calls).toEqual([
+        [
+          "dispatch.inbox.open",
+          {
+            duration_ms: 140,
+            element_timing: "supported",
+            estimate_ms: 132,
+            press_to_mark_ms: 150,
+            render_source: "element",
+          },
+        ],
+      ]);
+    } finally {
+      words.mockRestore();
+    }
+  });
+});
+
 test("an entry of another selection's identifier never ends the open", async () => {
   await withNativeInboxOpen(({ timings, press, result, content, screen, frame, to }) => {
     const kept = document.createElement("p");

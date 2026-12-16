@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 
 import {
   INBOX_OPEN_MISSING,
@@ -353,6 +353,121 @@ test("a painted box under aria-hidden is in view", () => {
   const para = decorated.querySelector("p") as HTMLElement;
   place(para, new DOMRect(0, 10, 200, 20));
   expect(inboxOpenInView(para)).toBe(true);
+});
+
+/** Lays out the words of each text node `words` names at its rectangle, as a Range over them
+ *  reports it; happy-dom lays out no words. Answers what puts the layout back. */
+function layOutWords(words: ReadonlyMap<Node, DOMRect>): () => void {
+  const rects = spyOn(Range.prototype, "getClientRects").mockImplementation(function (this: Range) {
+    const rect = words.get(this.startContainer);
+    return (rect === undefined ? [] : [rect]) as unknown as DOMRectList;
+  });
+  return () => rects.mockRestore();
+}
+
+/** A list item at the foot of an Inbox column whose visible area ends at 696 px: its box runs
+ *  from 694.97 to 714.97, and its words, a 14 px font on a 20 px line, start `wordsTop` down. */
+function itemAtTheColumnFoot(wordsTop: number) {
+  const column = drawn(
+    "<section data-inbox-pane-scroller style='overflow-y: auto'><ul><li>Item 259 of the long body.</li></ul></section>"
+  );
+  place(column, new DOMRect(0, 0, 600, 696), { height: 696, width: 600 });
+  const item = column.querySelector("li") as HTMLElement;
+  place(item, new DOMRect(0, 694.97, 400, 20));
+  const restore = layOutWords(
+    new Map([[item.firstChild as Node, new DOMRect(0, wordsTop, 180, 16)]])
+  );
+  return { item, restore };
+}
+
+// Chromium credits a text holder with its painted words, not its box: a column edge that cuts the
+// box above its first line of words leaves the element painted out of view.
+test("an element whose box overlaps the view by a pixel but whose words lie wholly outside it is not in view", () => {
+  const { item, restore } = itemAtTheColumnFoot(696.47);
+  try {
+    expect(inboxOpenInView(item)).toBe(false);
+  } finally {
+    restore();
+  }
+});
+
+test("an element whose words overlap the view by a pixel is in view", () => {
+  const { item, restore } = itemAtTheColumnFoot(695);
+  try {
+    expect(inboxOpenInView(item)).toBe(true);
+  } finally {
+    restore();
+  }
+});
+
+test("an element's words inside an inline element of it are its words", () => {
+  const para = drawn("<p><a href='#x'>linked words</a></p>");
+  place(para, new DOMRect(0, 760, 200, 20));
+  const link = para.querySelector("a") as HTMLElement;
+  const words = new Map([[link.firstChild as Node, new DOMRect(0, 770, 80, 14)]]);
+  const restore = layOutWords(words);
+  try {
+    expect(inboxOpenInView(para)).toBe(false);
+    words.set(link.firstChild as Node, new DOMRect(0, 762, 80, 14));
+    expect(inboxOpenInView(para)).toBe(true);
+  } finally {
+    restore();
+  }
+});
+
+test("a picture, and a box with no words of its own, keep the box rule", () => {
+  const column = drawn(
+    "<section style='overflow-y: auto'><img alt='a chart'><div data-inbox-open-body><p>Below</p></div></section>"
+  );
+  place(column, new DOMRect(0, 0, 600, 696), { height: 696, width: 600 });
+  const picture = column.querySelector("img") as HTMLElement;
+  const body = column.querySelector("div") as HTMLElement;
+  place(picture, new DOMRect(0, 695, 200, 100));
+  place(body, new DOMRect(0, 695, 400, 40));
+  const restore = layOutWords(
+    new Map([[column.querySelector("p")?.firstChild as Node, new DOMRect(0, 710, 60, 16)]])
+  );
+  try {
+    expect(inboxOpenInView(picture)).toBe(true);
+    expect(inboxOpenInView(body)).toBe(true);
+  } finally {
+    restore();
+  }
+});
+
+test("a text holder's words are cut by its table's sideways scroller", () => {
+  const scroller = drawn(
+    "<div style='overflow-x: auto'><table><tr><td>near</td><td>far</td></tr></table></div>"
+  );
+  place(scroller, new DOMRect(0, 0, 300, 100), { height: 100, width: 300 });
+  const [near, far] = scroller.querySelectorAll("td");
+  // Both cells' boxes reach into the scroller; only the near cell's words do.
+  place(near as Element, new DOMRect(200, 10, 120, 20));
+  place(far as Element, new DOMRect(290, 10, 120, 20));
+  const restore = layOutWords(
+    new Map([
+      [near?.firstChild as Node, new DOMRect(205, 12, 40, 16)],
+      [far?.firstChild as Node, new DOMRect(305, 12, 40, 16)],
+    ])
+  );
+  try {
+    expect(inboxOpenInView(near as Element)).toBe(true);
+    expect(inboxOpenInView(far as Element)).toBe(false);
+  } finally {
+    restore();
+  }
+});
+
+test("the in-view rule runs from its source text, as a page script carries it", () => {
+  const carried = new Function(`return (${inboxOpenInView.toString()})`)() as (
+    element: Element
+  ) => boolean;
+  const { item, restore } = itemAtTheColumnFoot(696.47);
+  try {
+    expect(carried(item)).toBe(false);
+  } finally {
+    restore();
+  }
 });
 
 test("the end rule's module imports nothing, so a frozen base and a page script can take it whole", async () => {
