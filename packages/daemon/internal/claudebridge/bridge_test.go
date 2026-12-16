@@ -242,6 +242,7 @@ func fakeClaude() int {
 	}
 	defer record.Close()
 	fmt.Fprintf(record, "argv %s\n", strings.Join(os.Args[1:], " "))
+	recordTranscriptAtStart(record)
 	fmt.Fprintf(record, "inbox %s\n", os.Getenv(InboxVariable))
 	fmt.Fprintf(record, "inbox-stop %s\n", os.Getenv("LEGION_CLAUDE_INBOX_STOP"))
 	fmt.Fprintf(record, "inbox-attempt-rows %s\n", os.Getenv("LEGION_CLAUDE_INBOX_ATTEMPT_ROWS"))
@@ -768,6 +769,31 @@ func fakeClaude() int {
 // user message it takes.
 func fakeTranscript() string {
 	return filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "projects", "project", sessionID+".jsonl")
+}
+
+// recordTranscriptAtStart records each row of fakeTranscript as the fake starts, the rows a resume
+// of Claude Code reads, as "transcript-at-start <uuid> <parentUuid> <the row a Legion label names>",
+// "-" for none. A transcript that is no regular file, as one a test holds as a pipe, records none.
+func recordTranscriptAtStart(record io.Writer) {
+	if info, err := os.Stat(fakeTranscript()); err != nil || !info.Mode().IsRegular() {
+		return
+	}
+	data, err := os.ReadFile(fakeTranscript())
+	if err != nil {
+		return
+	}
+	for _, line := range bytes.Split(data, []byte("\n")) {
+		var row struct {
+			UUID       string `json:"uuid"`
+			ParentUUID string `json:"parentUuid"`
+			Legion     struct {
+				Row string `json:"row"`
+			} `json:"legion"`
+		}
+		if json.Unmarshal(line, &row) == nil && row.UUID != "" {
+			fmt.Fprintf(record, "transcript-at-start %s %s %s\n", row.UUID, cmp.Or(row.ParentUUID, "-"), cmp.Or(row.Legion.Row, "-"))
+		}
+	}
 }
 
 // appendTranscriptRow appends message to fakeTranscript as the user row of uuid, in the layout

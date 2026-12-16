@@ -47,7 +47,9 @@ package claudebridge
 // found. Nor does a decided take without row_found, which a restart recorded with the turn
 // incomplete, with only a descendant of the take found, or before a sync covered its row: its
 // handover and output records stay until a read finds and a sync covers that row, or for the next
-// restart to judge. An owed record settles nothing.
+// restart to judge. An owed record settles nothing. The recovery_row and recovery_repaired records
+// of a delivery go with it, so the record a start's repair writes from stays until a read finds,
+// and a sync covers, the delivery's row, the one that repair wrote among them.
 // A withdrawn record stays, and so does an outnumbered one; a restored_rows record stays, with each
 // take that rests on a row it holds, until it is older than Envoy's stream keeps a frame and
 // restoredSkew. A held record goes with its settled delivery, and once a withdrawn record that is
@@ -257,6 +259,16 @@ const (
 	// read of the transcript found in them that no record names are in a restored_rows record
 	// (recordRestoredRows), so a later start need not decide them again.
 	JournalRunGap JournalKind = "run_gap"
+	// JournalRecoveryRow is the Legion-owned recovery record of a frame Claude Code took while a
+	// stop of its turn was pending: ID, UUID, RowUUID, the row id of the frame's own user row in
+	// the transcript, and Row, the parentUuid that row names, as a read of the transcript after the
+	// take found it. Where a crash lost the frame's rows, the next start writes its stopped turn from
+	// it before Claude Code starts, after that same parent alone (repairStoppedTurns).
+	JournalRecoveryRow JournalKind = "recovery_row"
+	// JournalRecoveryRepaired is such a repair made durable: ID and UUID, the attempt; Rows, the
+	// frame's row and the interrupt row the repair wrote into the transcript, labelled as Legion's;
+	// and Size, the transcript file's size once its sync succeeded and a read of it held both rows.
+	JournalRecoveryRepaired JournalKind = "recovery_repaired"
 )
 
 const (
@@ -415,7 +427,8 @@ func checkJournalRecord(r JournalRecord) error {
 			return errors.New("a released record needs its delivery id")
 		}
 		return nil
-	case JournalHandover, JournalHeld, JournalTake, JournalDecided, JournalOwed, JournalUndecided, JournalRefused, JournalAck, JournalStopTarget, JournalUnsynced, JournalOutnumbered:
+	case JournalHandover, JournalHeld, JournalTake, JournalDecided, JournalOwed, JournalUndecided, JournalRefused, JournalAck, JournalStopTarget, JournalUnsynced, JournalOutnumbered,
+		JournalRecoveryRow, JournalRecoveryRepaired:
 		if r.ID == "" || r.UUID == "" {
 			return fmt.Errorf("a %s record needs its delivery id and attempt uuid", r.Kind)
 		}
@@ -432,6 +445,10 @@ func checkJournalRecord(r JournalRecord) error {
 			return errors.New("an outnumbered record needs its row and its reason")
 		case r.Kind == JournalAck && r.Of == JournalAckRefused && r.Count < 1:
 			return errors.New("an ack of a refused line needs its refusal number")
+		case r.Kind == JournalRecoveryRow && (r.RowUUID == "" || r.Row == ""):
+			return errors.New("a recovery_row record needs the row id of the frame's row and the parent that row names")
+		case r.Kind == JournalRecoveryRepaired && len(r.Rows) != 2:
+			return errors.New("a recovery_repaired record needs the two rows its repair wrote")
 		case r.Kind == JournalAck && r.Of == JournalAckSettled && r.Count != 0:
 			return errors.New("an ack of a settled line carries no refusal number")
 		case r.Kind == JournalAck && r.Of == JournalAckUnsynced && r.Count != 0:

@@ -590,6 +590,9 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	// (journalOpenEnded) waits for Claude Code to start, as every later open's does.
 	b.launch = b.newLaunch()
 	opened := b.openJournalNow(context.WithoutCancel(ctx))
+	// The stopped turns a crash left to repair are written now, while no Claude Code of this start
+	// can write the transcript (repair.go).
+	b.repairStoppedTurns(opened.journal)
 	b.claudeVersion = b.probeClaudeVersion(ctx)
 	captureEnv, stopCapture := b.startCapture(ctx, opened.journal)
 	defer stopCapture()
@@ -1962,7 +1965,8 @@ func (b *bridge) assistant(message json.RawMessage, subagent bool) {
 // (resultLine.takes): its own UUID, or, for a delivery with none of its own, the fresh one its step
 // wrote it under (sendNext). Identity survives hook text rewrites. The bridge's own user messages
 // (the daemon's prompt, the seed) are no delivery sent, so their echoes answer none; the echo of
-// the step's input marks it started and taken (nativeStep).
+// the step's input marks it started and taken (nativeStep). A delivery taken while a stop is
+// pending gets the recovery record of its row (observeTakenRow).
 func (b *bridge) echoed(uuid string) {
 	if uuid == "" {
 		return
@@ -1971,7 +1975,8 @@ func (b *bridge) echoed(uuid string) {
 		b.input.started, b.input.taken = true, true
 	}
 	for _, ds := range [][]delivery{b.taking, b.unechoed, b.pending, b.undecided} {
-		if slices.ContainsFunc(ds, func(d delivery) bool { return d.uuid == uuid }) {
+		if i := slices.IndexFunc(ds, func(d delivery) bool { return d.uuid == uuid }); i >= 0 {
+			b.observeTakenRow(ds[i])
 			b.decideTaken(uuid, JournalEvidenceEcho)
 			return
 		}

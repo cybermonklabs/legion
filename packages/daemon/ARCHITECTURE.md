@@ -131,6 +131,14 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   Each restart judges a delivery's newest hand-over, a replay's own among them, so a replay that a crash cut before any model answer is judged again, and the restored transcript's row of the replay or an answer its capture recorded keeps it from going out twice.
   No frame a Stop targeted is replayed, so no instruction a Stop interrupted runs twice, and no frame a `UserPromptSubmit` hook that Legion does not own would see again, since that hook's effects cannot be undone.
 
+- A frame that Claude Code took and a Stop targeted, whose rows a crash lost before any model answer, output or failed write of its turn was recorded, is repaired at the next start, before Claude Code starts.
+  The bridge writes the frame's row and the interrupt row a Stop leaves into the restored transcript, each labelled as Legion's, so the resumed session holds the turn as stopped.
+  The frame's row follows the parent Claude Code gave it, which the bridge reads from the transcript when Claude Code takes the frame while a Stop of its turn is pending, and records in the journal.
+  The repair writes only where that parent is still the last row of its transcript file, so it names no parent that no evidence shows and never hides a row written after it.
+  No repair writes while a Claude Code process that a hand-over names may still run; Legion recovers only at a start that happens anyway, and never restarts a live agent to repair it.
+  A repair is done only once a read of the synced file holds both rows, and a crash before that leaves the next start to finish it, writing each row once.
+  The journal keeps the records a repair needs until a read finds, and a sync covers, the frame's row.
+
 - The first-start rule (`internal/claudebridge/native_writes.go`) is the one exception to telling a line by its uuid: after a run of a bridge that kept no journal and gave Claude Code no uuid of its own, a card or a person's Send is taken on a restored row by its words.
   Its rows are only those such a run could have written, so a journal-keeping run's own rows that no line names, text typed into its pane among them, are never its rows.
   Each launch of Claude Code records, before Claude Code starts, where the transcript ends, and, once Claude Code has exited and its output is read, where the transcript ends then.

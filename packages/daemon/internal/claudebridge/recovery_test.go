@@ -495,17 +495,20 @@ func TestARestartJudgesAReplayByItsOwnHandover(t *testing.T) {
 // itself, so the bridge posts none; for a claude-envoy 7.3.0 line the bridge posts that client's
 // reply. Without that witness, the capture off among such cases, it is undecided and owned. A row
 // with no take is taken. A take is taken with its turn incomplete, its rows kept or lost alike:
-// the head does not hand a stopped instruction over again, though with its rows lost that falls
-// short of recovery by replay until the parent decides, also where a tool_use of its turn came
-// before the stop. A read that fails keeps it owed. A crash after the stop's interrupt and before
-// a take of the Send was durable, started or not, leaves the first row's journal: withdrawn late.
+// the head does not hand a stopped instruction over again; where its rows are lost and the journal
+// holds the recovery record of its row, the start writes its stopped turn instead
+// (TestAStartWritesTheStoppedTurnOfATakenFrameWhoseRowsWereLost), and with a tool_use of its turn
+// before the stop it is not decision 3's taken case at all. A read that fails keeps it owed. A
+// crash after the stop's interrupt and before a take of the Send was durable, started or not,
+// leaves the first row's journal: withdrawn late.
 // A Send an earlier bridge answered undecided gets, with its withdrawal, the refusal a stop's
 // withdrawal records, so its client reads one refused receipts line with the stop's words. A
 // response of the stopped turn before the Send's handover (S5e), or the running turn's last line
 // recorded before a Send queued behind it was handed over (Order-queued), proves nothing of the
 // Send; a response after its handover keeps it undecided and owned. An agent's message in the
-// stop's turn, whose target names no message, is never withdrawn and is decided by C1 alone: with
-// no row and the capture's witness it is handed over once more, once, its take recorded or not.
+// stop's turn, whose target names no message, is never withdrawn and is decided by C1 alone where
+// the journal holds no take of it: with no row and the capture's witness it is handed over once
+// more, once. With its take, it is taken with its turn incomplete, as a person's Send is.
 func TestARestartEndsAFrameAStopTargeted(t *testing.T) {
 	const reason = "withdrawn by a stop of turn turn-1"
 	start := JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}
@@ -578,7 +581,7 @@ func TestARestartEndsAFrameAStopTargeted(t *testing.T) {
 		{name: "an unreadable transcript", before: []JournalRecord{start}, after: []JournalRecord{target}, prepare: unreadable, outcome: recoveredOwed},
 		{name: "an agent's message", before: []JournalRecord{start}, agent: true, outcome: recoveredReplayed,
 			after: []JournalRecord{{Kind: JournalStopTarget, ID: "send", UUID: dispatchUUID, Reason: reason}}},
-		{name: "an agent's message with its take, its rows lost", before: []JournalRecord{start}, agent: true, outcome: recoveredReplayed,
+		{name: "an agent's message with its take, its rows lost", before: []JournalRecord{start}, agent: true, outcome: recoveredTaken, incomplete: true, rowsLost: true,
 			after: []JournalRecord{take, {Kind: JournalStopTarget, ID: "send", UUID: dispatchUUID, Reason: reason}}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
