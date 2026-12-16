@@ -161,7 +161,7 @@ func TestRunnerIncludesFormatterBytes(t *testing.T) {
 // beside a test that runs it: wrapper.sh's tee, database-skips.sh's awk, comm, wc and paste,
 // repocache_test's stat, red_at_base_test's ls, wc, cat, env and sleep, harness_pool_test's stat,
 // main_bypass_check_test's yq, release_push_test's changie and ssh, go_cache_working_set_test's go,
-// workspace_test's codegraph, dev_postgres_test's initdb, bun_test_harness's psql, test-fixtures'
+// workspace_test's codegraph, bun_test_harness's psql, test-fixtures'
 // echo, Bazel's own test-setup.sh's whoami (every test), the wrapped Go tests' file, the dispatch
 // e2e shards' locale, weed and wget, leakguard_test's tput and yes, ci_leg_test's df; and every
 // other program the PATH-shim observation saw run, from a call it could tie to a test or not
@@ -376,8 +376,8 @@ func TestRunnerKeysTheLocaleDataInitdbLists(t *testing.T) {
 
 // Debian's and Ubuntu's PostgreSQL is off PATH: each major's programs under
 // <prefix>/lib/postgresql/<major>/bin, its modules under .../lib and its extensions' files under
-// <prefix>/share/postgresql/<major>/extension. dev_postgres_test, legion-testpg and the API's
-// restore take the newest major's, and /usr/bin/psql is a wrapper that runs the newest's psql.
+// <prefix>/share/postgresql/<major>/extension. The API's restore takes the newest major's, and
+// /usr/bin/psql is a wrapper that runs the newest's psql.
 // Every major's files are keyed, so whichever a test takes, and whether it finds one, is in the
 // identity.
 func TestRunnerKeysEachHostPostgreSQLMajor(t *testing.T) {

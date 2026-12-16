@@ -372,7 +372,7 @@ func (r *priorityWakeRig) pausable() *projectPause {
 		Runtime: config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{
 			IdleRelease: config.IdleReleaseConfig{IdleMinutes: 10, BackstopMinutes: 120}}}}
 	w := &workflowRuntime{pool: r.pool, records: r.records, handlers: []intake.Handler{r.engine()}, log: quietLogger()}
-	pauses, err := newProjectPause(r.t.Context(), cfg, r.st, "legion", w, r.clock, quietLogger())
+	pauses, err := newProjectPause(r.t.Context(), cfg, r.st, "legion", w, r.clock, quietLogger(), nil)
 	if err != nil {
 		r.t.Fatalf("build the project's pause: %v", err)
 	}
