@@ -54,13 +54,34 @@ Before Bazel starts, `ordinary` writes that directory's pre-execution ledger: `b
 `evidence` adds a copy of the BEP as `bep.json`, each executed result's events file to `executed.jsonl`, and `go-targets.txt`, the Go results the BEP configured, executed or reused.
 A Go result is a `go_test`'s, or a wrapper's whose data holds its ci-inner `go_test`, as a Go `service_test`'s does; a shell `service_test` is not one.
 A leg that runs no `bazel test` writes no ledger, and the daily fresh run keeps its own under `fresh/go-test-events/`.
-The upload, also under `always()`, keeps the whole `leg/` directory as `bazel-bep-<job>-<leg>`.
-A rerun replaces that leg's artifact with `overwrite: true`; legs not rerun keep their previous attempt's artifact.
-If validation fails before a new leg directory exists, no new artifact is uploaded, but the failed job still fails ci-ok.
 
 `verdict` reads `bazel-cache verdict --command test --requested <part>` as JSON, not its exit status alone: PASS, FAIL and INCOMPLETE all return status 0 from that reader.
 Only a complete PASS for every requested label succeeds.
 A FLAKY result or any failed attempt fails the leg.
+
+## The evidence upload
+
+The upload, also under `always()`, keeps the whole `leg/` directory as `bazel-bep-<job>-<leg>`.
+A rerun replaces that leg's artifact with `overwrite: true`; legs not rerun keep their previous attempt's artifact.
+If validation fails before a new leg directory exists, no new artifact is uploaded, but the failed job still fails ci-ok.
+
+On test-arm64 and test-x86_64 a failed upload fails no leg (`continue-on-error: true`), and the step after it prints a warning that names the artifact and how its upload ended, so a missing artifact is never silent.
+No job of the run reads these artifacts, and `verdict` reads the BEP on the runner, not the artifact.
+Their readers come later. Two say when one is missing:
+`merge-bot-check staging` prints `UNKNOWN: leg … has no bazel-bep-… artifact` and exits 3 (`packages/envoy/cmd/merge-bot-check/native_cache.go`),
+and `go_cpu_record.py kept` fails, naming why, for a run that gh gives no leg artifact for.
+Three read around a missing leg and pass, so the run's warning is what names it:
+`go_cpu_record.py coverage` reads each leg artifact gh gives and is UNKNOWN only when gh gives none, so one leg's missing artifact leaves its Go results unread;
+`bazel/coverage-list.py --from-bep` lists the tests of each leg artifact it finds and fails only when it finds none, so the missing leg's tests are left off the list;
+the test-times table writer (`tools/bazelci/cmd/test-times`) reads every `bep.json` under a run and fails only when there is none, so a leg whose artifact is missing gives its tests no sample from that run.
+In ci.yaml's runs of 2026-12-09 to 2026-12-16, a failed upload was a test leg's only failure once: after the leg's tests passed, GitHub's artifact service answered the upload's finalize call with an HTML page five times, so the leg waited 10.5 minutes before its verdict step printed PASS, and the job failed on the upload (job 153033541491).
+
+The step's limit is 2 minutes.
+Over 1,444 uploads of these two jobs in 112 passing runs of 2026-12-15, the longest took 6 s and 99 percent took 3 s or less.
+The largest leg artifact measured is 58 MB, `bazel-bep-test-x86_64-7` of run 49672638092, which uploaded in 4 s; 2 minutes uploads it at 0.5 MB/s.
+
+test-browser's upload still fails its leg: ci-ok's browser row accounting downloads every `bazel-bep-test-browser-<leg>` and fails without one (`.github/scripts/ci-ok-browser-rows.sh`), so a missing artifact there is a missing test record.
+That step shares the other legs' `with:` (the `upload-with` anchor), not their step.
 
 ## Memory: what Bazel reserves for the largest actions
 
