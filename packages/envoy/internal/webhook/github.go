@@ -3,6 +3,7 @@ package webhook
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -440,10 +441,8 @@ func githubDeliveryIdentity(event string, body map[string]any, raw []byte) (obje
 
 // githubPayloadDigest omits only the App-specific installation member. The
 // original byte spelling of everything else remains part of the comparison.
-// members names each other top-level member with the first 8 bytes of the
-// SHA-256 of its value's bytes, so two App copies whose digests differ show
-// which member differs; it is empty where a name repeats, since such members
-// cannot be told apart by name.
+// members is empty where a member name repeats, since such members cannot be
+// told apart by name.
 func githubPayloadDigest(raw []byte) (digest, members string) {
 	space := func(i int) int {
 		for i < len(raw) && (raw[i] == ' ' || raw[i] == '\n' || raw[i] == '\r' || raw[i] == '\t') {
@@ -528,7 +527,8 @@ func githubPayloadDigest(raw []byte) (digest, members string) {
 		if err := json.Unmarshal(raw[keyStart:keyEnd], &key); err != nil {
 			return "", ""
 		}
-		if key == "installation" {
+		switch {
+		case key == "installation":
 			if found {
 				return "", ""
 			}
@@ -541,17 +541,19 @@ func githubPayloadDigest(raw []byte) (digest, members string) {
 			}
 			_, _ = hasher.Write(raw[cursor:from])
 			cursor = until
-		} else if seen != nil {
-			if seen[key] {
-				seen = nil
-			} else {
-				seen[key] = true
-				sum := sha256.Sum256(raw[valueStart:end])
-				if named.Len() > 0 {
-					named.WriteByte(',')
-				}
-				fmt.Fprintf(&named, "%s:%x", url.QueryEscape(key), sum[:8])
+		case seen != nil && seen[key]:
+			seen = nil
+		case seen != nil:
+			seen[key] = true
+			sum := sha256.Sum256(raw[valueStart:end])
+			if named.Len() > 0 {
+				named.WriteByte(',')
 			}
+			var short [16]byte
+			hex.Encode(short[:], sum[:8])
+			named.WriteString(url.QueryEscape(key))
+			named.WriteByte(':')
+			named.Write(short[:])
 		}
 		if next >= len(raw) || raw[next] == '}' {
 			break

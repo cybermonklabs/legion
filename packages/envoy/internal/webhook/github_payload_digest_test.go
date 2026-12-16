@@ -10,8 +10,6 @@ import (
 	"testing"
 )
 
-// memberDigests reads a member_digests value as the identity line quotes it: each top-level
-// member's name, query-escaped, and the digest of its value, joined by a colon and then by commas.
 func memberDigests(t *testing.T, quoted string) map[string]string {
 	t.Helper()
 	value, err := strconv.Unquote(quoted)
