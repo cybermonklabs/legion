@@ -87,7 +87,7 @@ theorem refutes : ¬ HeadFailedRule stepToday := by
   intro h
   have hc : Contract (integration aOnMain) := by unfold Contract ImplementsAtSteps; decide
   have hcur : CurrentHead (integration aOnMain) (ciAt "f" "f1") := by decide
-  have := ((h (integration aOnMain) 200 (ciAt "f" "f1") hc).2 hcur).2.1 (by decide) (by decide)
+  have := ((h (integration aOnMain) 200 (ciAt "f" "f1") hc).2 hcur (by decide)).2.1 (by decide) (by decide)
   exact absurd this.2.1 (by decide)
 
 /-- info: 'Workflow.Faults.HeadFailedIgnored.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/

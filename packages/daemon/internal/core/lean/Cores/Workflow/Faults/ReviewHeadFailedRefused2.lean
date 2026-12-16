@@ -31,7 +31,7 @@ open Workflow.Rows.EnterExact
 (its place, the last implementation step of `a`, is 1). -/
 theorem wrong_input_starts_refused : ¬ HeadFailedWhole wrongInputStarts := by
   intro h
-  obtain ⟨-, -, -, -, -, -, -, hwait⟩ := (h (integration aThroughF) 200 (ciAt "f" "f1") source_contract).2 (by decide)
+  obtain ⟨-, -, -, -, -, -, -, hwait⟩ := (h (integration aThroughF) 200 (ciAt "f" "f1") source_contract).2.1 (by decide) (by decide)
   obtain ⟨-, -, -, hj, -⟩ := hwait (by decide) (by decide)
   obtain ⟨-, -, -, -, -, -, hB, hN⟩ := (hj 0 (by decide) (by decide)).2 (by decide)
   have hbad : ∀ e ∈ (wrongInputStarts (integration aThroughF) (NewHeadFailed 200 (ciAt "f" "f1"))).2,
@@ -55,7 +55,7 @@ theorem wrong_input_starts_refused : ¬ HeadFailedWhole wrongInputStarts := by
 /-- H2: the implementing task held for its children, with no children open. -/
 theorem invented_hold_refused : ¬ HeadFailedWhole inventedHold := by
   intro h
-  obtain ⟨-, -, -, -, -, himpl, -, -⟩ := (h implementing 200 (ciAt "a" "a1") implementing_contract).2 (by decide)
+  obtain ⟨-, -, -, -, -, himpl, -, -⟩ := (h implementing 200 (ciAt "a" "a1") implementing_contract).2.1 (by decide) (by decide)
   exact absurd (himpl (by decide)).2.2.1 (by decide)
 
 /-- Wrong: the implementing task waits for an agent, whatever the agents do. -/
@@ -70,17 +70,17 @@ def inventedWait : StepFn := fun s ev =>
 /-- H2: an agent wait with no busy agent; the wait follows the cause. -/
 theorem invented_wait_refused : ¬ HeadFailedWhole inventedWait := by
   intro h
-  obtain ⟨-, -, -, -, -, himpl, -, -⟩ := (h implementing 200 (ciAt "a" "a1") implementing_contract).2 (by decide)
+  obtain ⟨-, -, -, -, -, himpl, -, -⟩ := (h implementing 200 (ciAt "a" "a1") implementing_contract).2.1 (by decide) (by decide)
   have hnb : ¬ Busy implementing { named implementing (ciAt "a" "a1") with
       «at» := (returnPlace (named implementing (ciAt "a" "a1")) 0).1 } := by
     rw [busy_iff]
     decide
-  exact absurd ((himpl (by decide)).2.2.2.2.2.2.2.2.1 hnb).1 (by decide)
+  exact absurd ((himpl (by decide)).2.2.2.2.2.2.2.2.2.1 hnb).1 (by decide)
 
 /-- The input frame: the returned input's Needs rewritten. -/
 theorem forget_input_frame_refused : ¬ HeadFailedWhole forgetInputFrame := by
   intro h
-  obtain ⟨-, -, -, -, -, -, -, hwait⟩ := (h source 200 failure source_contract).2 (by decide)
+  obtain ⟨-, -, -, -, -, -, -, hwait⟩ := (h source 200 failure source_contract).2.1 (by decide) (by decide)
   obtain ⟨-, -, -, hj, -⟩ := hwait (by decide) (by decide)
   obtain ⟨hfr, -⟩ := (hj 0 (by decide) (by decide)).2 (by decide)
   rw [show forgetInputFrame source (NewHeadFailed 200 failure) = bad from selected_case] at hfr

@@ -43,22 +43,25 @@ theorem runEndEffect_step (place target : Int64) (r : OpenRun) :
 /-- An `end_step`. -/
 def isEnd (e : Effect) : Bool := e.kind == EffectEndStep
 
-/-- `b` keeps `a`'s open runs and the defects that wait, and holds as many `end_step`s. -/
+/-- `b` keeps `a`'s open runs, the defects that wait and whether the issue is out of the workflow, and holds as
+many `end_step`s. -/
 def Calm (a b : Stepping) : Prop :=
-  b.s.openRuns = a.s.openRuns ∧ b.s.openDefects = a.s.openDefects ∧ count isEnd b = count isEnd a
+  b.s.openRuns = a.s.openRuns ∧ b.s.openDefects = a.s.openDefects ∧ b.s.outOfWorkflow = a.s.outOfWorkflow ∧
+    count isEnd b = count isEnd a
 
-theorem Calm.refl (a : Stepping) : Calm a a := ⟨rfl, rfl, rfl⟩
+theorem Calm.refl (a : Stepping) : Calm a a := ⟨rfl, rfl, rfl, rfl⟩
 
 theorem Calm.trans {a b c : Stepping} (h1 : Calm a b) (h2 : Calm b c) : Calm a c :=
-  ⟨h2.1.trans h1.1, h2.2.1.trans h1.2.1, h2.2.2.trans h1.2.2⟩
+  ⟨h2.1.trans h1.1, h2.2.1.trans h1.2.1, h2.2.2.1.trans h1.2.2.1, h2.2.2.2.trans h1.2.2.2⟩
 
 theorem Calm.emit {a b : Stepping} (e : Effect) (he : isEnd e = false) (h : Calm a b) :
     Calm a (Workflow.emit b e).2 :=
-  ⟨h.1, h.2.1, by rw [count_emit]; simp only [isEnd] at he ⊢; simp [he]; exact h.2.2⟩
+  ⟨h.1, h.2.1, h.2.2.1, by rw [count_emit]; simp only [isEnd] at he ⊢; simp [he]; exact h.2.2.2⟩
 
 theorem Calm.upd {a b : Stepping} (s' : State) (h1 : s'.openRuns = b.s.openRuns)
-    (h2 : s'.openDefects = b.s.openDefects) (h : Calm a b) : Calm a { b with s := s' } :=
-  ⟨h1.trans h.1, h2.trans h.2.1, h.2.2⟩
+    (h2 : s'.openDefects = b.s.openDefects) (h3 : s'.outOfWorkflow = b.s.outOfWorkflow) (h : Calm a b) :
+    Calm a { b with s := s' } :=
+  ⟨h1.trans h.1, h2.trans h.2.1, h3.trans h.2.2.1, h.2.2.2⟩
 
 theorem Calm.ite {c : Prop} [Decidable c] {a A B : Stepping} (hA : Calm a A) (hB : Calm a B) :
     Calm a (if c then A else B) := by
@@ -137,7 +140,7 @@ elab "calm_upd" : tactic => do
   let b := tgt.getArg! 1
   unless tgt.isAppOfArity ``Calm 2 && b.isAppOfArity ``Stepping.mk 3 do
     throwError "calm_upd: the goal is not `Calm a` of a record update"
-  evalTactic (← `(tactic| ((refine Calm.upd _ ?_ ?_ ?_); rfl; rfl)))
+  evalTactic (← `(tactic| ((refine Calm.upd _ ?_ ?_ ?_ ?_); rfl; rfl; rfl)))
 
 /-- Peels off a goal `Calm a (f …)` each function that keeps `Calm`, as `opens` does for `OpensAfter`. -/
 macro "calm" : tactic =>
@@ -227,7 +230,7 @@ theorem calm_rerunTail {a : Stepping} (E : Stepping) (owed : Nat) (id : String) 
   split
   · obtain ⟨ws, cw, hm⟩ := markFresh_eq E owed id
     rw [hm]
-    exact ⟨h.1, h.2.1, (countP_oweFreshFrom isEnd (fun _ => rfl) _ _ _).trans h.2.2⟩
+    exact ⟨h.1, h.2.1, h.2.2.1, (countP_oweFreshFrom isEnd (fun _ => rfl) _ _ _).trans h.2.2.2⟩
   · exact h
 
 /-- `setAgentWaitFailure` writes only the agent waits. -/
@@ -258,7 +261,8 @@ theorem calm_inputTail {a : Stepping} (st : Stepping) (id : String) (input : Tas
   let st2 := enter st1 input true carried reason default
   let st3 : Stepping := { st2 with effects := oweFailedFrom st2.effects st1.effects.length id why }
   have h2 : Calm a st2 := calm_enter _ _ _ _ _ h
-  have h3 : Calm a st3 := ⟨h2.1, h2.2.1, (countP_oweFailedFrom isEnd (fun _ _ => rfl) _ _ _ _).trans h2.2.2⟩
+  have h3 : Calm a st3 :=
+    ⟨h2.1, h2.2.1, h2.2.2.1, (countP_oweFailedFrom isEnd (fun _ _ => rfl) _ _ _ _).trans h2.2.2.2⟩
   let f : Effect → Stepping → Id (ForInStep Stepping) := fun e r =>
     if ((e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id) = true then
       if (e.kind == EffectAwaitAgent) = true then pure (ForInStep.done (setAgentWaitFailure r e.id why))
@@ -352,26 +356,27 @@ theorem branches_shape (s : State) (at_ : Core.Time) (hf : HeadFailed) :
     ∃ M : Stepping, branches s at_ hf =
         ((endOpenRuns M (named s hf).id (named s hf).«at» (armTarget (named s hf))).s,
           (endOpenRuns M (named s hf).id (named s hf).«at» (armTarget (named s hf))).effects) ∧
-      M.s.openRuns = s.openRuns ∧ count isEnd M = 0 := by
+      M.s.openRuns = s.openRuns ∧ M.s.outOfWorkflow = s.outOfWorkflow ∧ count isEnd M = 0 := by
   have hP0 := prefix_calm s at_ (named s hf)
-  have hPo := (prefix_open s at_ (named s hf)).2
-  generalize hTdef : named s hf = T at hP0 hPo ⊢
+  obtain ⟨-, hPo, hPw⟩ := prefix_open s at_ (named s hf)
+  generalize hTdef : named s hf = T at hP0 hPo hPw ⊢
   generalize htidef : (taskIndex s.tasks hf.task).1 = ti
   have hTti : s.tasks.getD ti default = T := by rw [← hTdef, ← htidef]
   let P := prefixOf s at_ T
-  have hcalm : ∀ M : Stepping, Calm P M → M.s.openRuns = s.openRuns ∧ count isEnd M = 0 :=
-    fun M hc => ⟨hc.1.trans hPo, hc.2.2.trans hP0⟩
+  have hcalm : ∀ M : Stepping, Calm P M →
+      M.s.openRuns = s.openRuns ∧ M.s.outOfWorkflow = s.outOfWorkflow ∧ count isEnd M = 0 :=
+    fun M hc => ⟨hc.1.trans hPo, hc.2.2.1.trans hPw, hc.2.2.2.trans hP0⟩
   let why := headFailedWords s.issue T.id hf
   by_cases himp : implements T = true
   · let target := (returnPlace T 0).1
     let again := target == T.«at»
     let T1 : Task := { T with «at» := target, state := TaskRunning, wait := "", pass := T.pass + 1, passedHead := "",
-                              reruns := if again = true then T.reruns + 1 else 0 }
+                              reruns := if again = true then T.reruns + 1 else 0, lastReturn := returnOf hf }
     let ct := countRound P.s T1 (ownPull T) T.«at»
     let E := enter { P with s.tasks := putTask P.s.tasks ti ct.1 } ct.1 true default why default
     let L := rerunTail E P.effects.length T.id ct.1 again ct.2
     refine ⟨L, ?_, hcalm L (calm_rerunTail _ _ _ _ _ _ (countRound_tells _ _ _ _)
-      (calm_enter _ _ _ _ _ (Calm.upd _ rfl rfl (Calm.refl P))))⟩
+      (calm_enter _ _ _ _ _ (Calm.upd _ rfl rfl rfl (Calm.refl P))))⟩
     have ht : armTarget T = target := ite_eq_left himp
     rw [ht]
     unfold branches
@@ -387,13 +392,16 @@ theorem branches_shape (s : State) (at_ : Core.Time) (hf : HeadFailed) :
                                 joinedHead := "", joinedInputs := [] }
       let ce : Effect := { (default : Effect) with kind := EffectCancelTask, defect := d }
       let P2 := (emit { P1 with s.tasks := putTask P1.s.tasks ti cancelled } ce).2
-      refine ⟨P2, ?_, ?_, ?_⟩
+      refine ⟨P2, ?_, ?_, ?_, ?_⟩
       · unfold branches
         simp only [hTti, htidef, himp', hallb, Bool.false_eq_true, ↓reduceIte]
         rfl
       · show (recordDefect P d).s.openRuns = s.openRuns
         rw [recordDefect_openRuns]
         exact hPo
+      · show (recordDefect P d).s.outOfWorkflow = s.outOfWorkflow
+        rw [recordDefect_outOfWorkflow]
+        exact hPw
       · show count isEnd (emit _ ce).2 = 0
         rw [count_emit]
         show count isEnd (recordDefect P d) + _ = 0
@@ -401,30 +409,37 @@ theorem branches_shape (s : State) (at_ : Core.Time) (hf : HeadFailed) :
         simp [isEnd, ce, EffectCancelTask, EffectRecordDefect, EffectEndStep]
     · have hallf : ((implementationInputs s.tasks T).all fun id => onMain (taskOf s.tasks id).1) = false := by
         simpa using hallb
-      let waiting := { T with state := TaskPassed, wait := "", joinedHead := "", joinedInputs := [] }
+      let waiting := { T with state := TaskPassed, wait := "", joinedHead := "", joinedInputs := [],
+                              lastReturn := returnOf hf }
       let X : Stepping := { P with s.tasks := putTask P.s.tasks ti waiting }
       let RI := returnInputs X (implementationInputs s.tasks T)
         { (default : FailedInput) with task := T.id, place := T.«at» } true default why
-      refine ⟨RI, ?_, hcalm RI (calm_returnInputs _ _ _ _ _ _ (Calm.upd _ rfl rfl (Calm.refl P)))⟩
+      refine ⟨RI, ?_, hcalm RI (calm_returnInputs _ _ _ _ _ _ (Calm.upd _ rfl rfl rfl (Calm.refl P)))⟩
       unfold branches
       simp only [hTti, htidef, himp', hallf, Bool.false_eq_true, ↓reduceIte]
       rfl
 
 /-- In every arm of a current `head_failed`, the step's `end_step`s are exactly the ends of the task's open runs,
-in their order (LEGION, 22:33Z), and the open runs left are the other tasks'. -/
+in their order (LEGION, 22:33Z), the open runs left are the other tasks', and whether the issue is out of the
+workflow is kept. -/
 theorem branches_ends (s : State) (at_ : Core.Time) (hf : HeadFailed) :
     let out := branches s at_ hf
     let T := named s hf
     endSteps out.2 = (s.openRuns.filter (fun r => r.task = T.id)).map (runEnd T.«at» (armTarget T)) ∧
-      out.1.openRuns = s.openRuns.filter (fun r => r.task ≠ T.id) := by
-  obtain ⟨M, hout, hMo, h0⟩ := branches_shape s at_ hf
+      out.1.openRuns = s.openRuns.filter (fun r => r.task ≠ T.id) ∧ out.1.outOfWorkflow = s.outOfWorkflow := by
+  obtain ⟨M, hout, hMo, hMw, h0⟩ := branches_shape s at_ hf
   simp only []
   rw [hout]
-  refine ⟨?_, ?_⟩
+  refine ⟨?_, ?_, ?_⟩
   · show endSteps (endOpenRuns M _ _ _).effects = _
     rw [endSteps_endOpenRuns M _ _ _ h0, hMo]
   · show (endOpenRuns M _ _ _).s.openRuns = _
     rw [(endOpenRuns_spec M _ _ _).2.1, hMo]
     exact List.filter_congr (fun r _ => Bool.eq_iff_iff.mpr (by simp [bne_iff_ne]))
+  · show (endOpenRuns M _ _ _).s.outOfWorkflow = _
+    have h := (endOpenRuns_spec M (named s hf).id (named s hf).«at» (armTarget (named s hf))).1
+    unfold SameBut at h
+    have h' := congrArg State.outOfWorkflow h
+    exact h'.trans hMw
 
 end Workflow.Rows.HeadFailed

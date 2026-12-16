@@ -311,7 +311,8 @@ theorem endOpenRuns_waiters (st : Stepping) (id : String) (place target : Int64)
 
 /-- In the arm of a task that implements, the task stands at its first implementation step, running, its Pass
 raised, its passed head cleared, a round counted and its run again counted where that step is its own place
-(design row 4), and keeps every other field; where the agent of its step's claim is busy, it waits for the agent,
+(design row 4), the return recorded (its head and failing checks; LEGION, 00:01Z), and keeps every other field;
+where the agent of its step's claim is busy, it waits for the agent,
 its start is an `await_agent` and a wait of it holds that start (its episode is the start's id); otherwise it waits
 for nothing, its start is an `owe_task` with the role's next entry, and no wait of it is stored. -/
 theorem impl_exact (s : State) (at_ : Core.Time) (hf : HeadFailed) (hc : PlanContract s) (h : CurrentHead s hf)
@@ -321,9 +322,11 @@ theorem impl_exact (s : State) (at_ : Core.Time) (hf : HeadFailed) (hc : PlanCon
     let T' := out.1.tasks.getD (taskIndex s.tasks hf.task).1 default
     let target := (returnPlace T 0).1
     { T' with «at» := T.«at», state := T.state, wait := T.wait, pass := T.pass, passedHead := T.passedHead,
-              rounds := T.rounds, conflictRounds := T.conflictRounds, capTold := T.capTold, reruns := T.reruns } = T ∧
+              rounds := T.rounds, conflictRounds := T.conflictRounds, capTold := T.capTold, reruns := T.reruns,
+              lastReturn := T.lastReturn } = T ∧
     T'.«at» = target ∧ T'.state = TaskRunning ∧ T'.pass = T.pass + 1 ∧ T'.passedHead = "" ∧
     T'.rounds = T.rounds + 1 ∧ T'.reruns = (if target = T.«at» then T.reruns + 1 else 0) ∧
+    T'.lastReturn = { head := hf.head, failing := hf.failing } ∧
     (Busy s { T with «at» := target } → T'.wait = WaitAgent ∧
       ∃ e ∈ out.2, isStart T.id e = true ∧ e.kind = EffectAwaitAgent ∧
         ∃ w ∈ out.1.agentWaiters, w.task = T.id ∧ w.episode = e.id ∧ { w.start with fresh := e.owe.fresh } = e.owe) ∧
@@ -345,7 +348,7 @@ theorem impl_exact (s : State) (at_ : Core.Time) (hf : HeadFailed) (hc : PlanCon
   let target := (returnPlace T 0).1
   let again := target == T.«at»
   let T1 : Task := { T with «at» := target, state := TaskRunning, wait := "", pass := T.pass + 1, passedHead := "",
-                            reruns := if again = true then T.reruns + 1 else 0 }
+                            reruns := if again = true then T.reruns + 1 else 0, lastReturn := returnOf hf }
   let ct := countRound P.s T1 (ownPull T) T.«at»
   obtain ⟨hcid, hcat, hcpass, hcrounds, hcline⟩ := countRound_key P.s T1 (ownPull T) T.«at»
   have hcf := countRound_frame P.s T1 (ownPull T) T.«at»
@@ -392,20 +395,21 @@ theorem impl_exact (s : State) (at_ : Core.Time) (hf : HeadFailed) (hc : PlanCon
     · exact Or.inl (hNB hnch hb).1
   have hfields : ∀ U : Task, (U = ct.1 ∨ U = { ct.1 with wait := WaitAgent }) →
       { U with «at» := T.«at», state := T.state, wait := T.wait, pass := T.pass, passedHead := T.passedHead,
-               rounds := T.rounds, conflictRounds := T.conflictRounds, capTold := T.capTold, reruns := T.reruns } = T ∧
+               rounds := T.rounds, conflictRounds := T.conflictRounds, capTold := T.capTold, reruns := T.reruns,
+               lastReturn := T.lastReturn } = T ∧
       U.«at» = target ∧ U.state = TaskRunning ∧ U.pass = T.pass + 1 ∧ U.passedHead = "" ∧ U.rounds = T.rounds + 1 ∧
-      U.reruns = (if target = T.«at» then T.reruns + 1 else 0) := by
+      U.reruns = (if target = T.«at» then T.reruns + 1 else 0) ∧ U.lastReturn = { head := hf.head, failing := hf.failing } := by
     intro U hU
     have hrr : (if again = true then T.reruns + 1 else 0) = (if target = T.«at» then T.reruns + 1 else 0) := by
       simp only [again, beq_iff_eq]
     rcases hU with rfl | rfl
     all_goals
       rw [hcf]
-      refine ⟨rfl, rfl, rfl, rfl, rfl, ?_, hrr⟩
+      refine ⟨rfl, rfl, rfl, rfl, rfl, ?_, hrr, rfl⟩
       show (countRound P.s T1 (ownPull T) T.«at»).1.rounds = T.rounds + 1
       exact hcrounds
-  obtain ⟨f1, f2, f3, f4, f5, f6, f7⟩ := hfields _ (hT'.imp id id)
-  refine ⟨f1, f2, f3, f4, f5, f6, f7, fun hb => ?_, fun hb => ?_⟩
+  obtain ⟨f1, f2, f3, f4, f5, f6, f7, f8⟩ := hfields _ (hT'.imp id id)
+  refine ⟨f1, f2, f3, f4, f5, f6, f7, f8, fun hb => ?_, fun hb => ?_⟩
   · have hb' := hbusy.mpr hb
     obtain ⟨hTk, ms, aa, op, tail, w, he, -, hak, haw, -, -, hw, hws, hwe, hwt, -⟩ := hB hnch hb'
     have hwT : R.s.tasks.getD ti default = { ct.1 with wait := WaitAgent } := by rw [hRt]; exact hTk
@@ -479,7 +483,7 @@ theorem impl_start (s : State) (at_ : Core.Time) (hf : HeadFailed) (hc : PlanCon
   let target := (returnPlace T 0).1
   let again := target == T.«at»
   let T1 : Task := { T with «at» := target, state := TaskRunning, wait := "", pass := T.pass + 1, passedHead := "",
-                            reruns := if again = true then T.reruns + 1 else 0 }
+                            reruns := if again = true then T.reruns + 1 else 0, lastReturn := returnOf hf }
   let ct := countRound P.s T1 (ownPull T) T.«at»
   obtain ⟨hcid, hcat, -, -, hcline⟩ := countRound_key P.s T1 (ownPull T) T.«at»
   have hq : Quiet ct.2 := countRound_tells P.s T1 (ownPull T) T.«at»

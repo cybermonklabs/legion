@@ -106,7 +106,7 @@ def changeNonInput : StepFn := fun s ev =>
 
 theorem non_input_frame_is_enforced : ¬ HeadFailedWhole changeNonInput := by
   intro h
-  obtain ⟨-, -, -, -, -, -, -, hwait⟩ := (h source 200 failure source_contract).2 (by decide)
+  obtain ⟨-, -, -, -, -, -, -, hwait⟩ := (h source 200 failure source_contract).2.1 (by decide) (by decide)
   obtain ⟨_, _, _, hframe, _⟩ := hwait (by decide) (by decide)
   have hf := (hframe 2 (by decide) (by decide)).1 (by decide)
   exact absurd hf (by decide)

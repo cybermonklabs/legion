@@ -137,6 +137,10 @@ theorem recordDefect_tasks (st : Stepping) (d : Defect) : (recordDefect st d).s.
 theorem recordDefect_openRuns (st : Stepping) (d : Defect) : (recordDefect st d).s.openRuns = st.s.openRuns := by
   rcases recordDefect_cases st d with ⟨-, h⟩ | ⟨-, h⟩ <;> rw [h] <;> rfl
 
+theorem recordDefect_outOfWorkflow (st : Stepping) (d : Defect) :
+    (recordDefect st d).s.outOfWorkflow = st.s.outOfWorkflow := by
+  rcases recordDefect_cases st d with ⟨-, h⟩ | ⟨-, h⟩ <;> rw [h] <;> rfl
+
 theorem recordDefect_count (p : Effect → Bool) (st : Stepping) (d : Defect) :
     count p (recordDefect st d) =
       count p st + (if d ∈ st.s.openDefects then 0 else if p { defectEffect d with id := st.s.lastEffect + 1 } then 1 else 0) := by
@@ -150,13 +154,15 @@ theorem recordDefect_count (p : Effect → Bool) (st : Stepping) (d : Defect) :
 /-! ## The common start -/
 
 theorem mootOwed_openDefects (st : Stepping) (m : Owed → Bool) (by_ : Core.Withdrawal) :
-    (mootOwed st m by_).s.openDefects = st.s.openDefects ∧ (mootOwed st m by_).s.openRuns = st.s.openRuns := by
+    (mootOwed st m by_).s.openDefects = st.s.openDefects ∧ (mootOwed st m by_).s.openRuns = st.s.openRuns ∧
+      (mootOwed st m by_).s.outOfWorkflow = st.s.outOfWorkflow := by
   unfold mootOwed
   simp only [Id.run_bind]
   split
   all_goals
     exact forIn_inv (β := Stepping × List Owed) _ _ _
-      (fun q => q.1.s.openDefects = st.s.openDefects ∧ q.1.s.openRuns = st.s.openRuns) ⟨rfl, rfl⟩
+      (fun q => q.1.s.openDefects = st.s.openDefects ∧ q.1.s.openRuns = st.s.openRuns ∧
+        q.1.s.outOfWorkflow = st.s.outOfWorkflow) ⟨rfl, rfl, rfl⟩
       (fun o q hq => by
         split
         · exact hq
@@ -164,21 +170,24 @@ theorem mootOwed_openDefects (st : Stepping) (m : Owed → Bool) (by_ : Core.Wit
 
 theorem forget_openDefects (st : Stepping) (task : String) :
     (forgetRunningAgent st task).s.openDefects = st.s.openDefects ∧
-      (forgetRunningAgent st task).s.openRuns = st.s.openRuns := by
+      (forgetRunningAgent st task).s.openRuns = st.s.openRuns ∧
+      (forgetRunningAgent st task).s.outOfWorkflow = st.s.outOfWorkflow := by
   unfold forgetRunningAgent
   split
-  · exact ⟨rfl, rfl⟩
+  · exact ⟨rfl, rfl, rfl⟩
   · dsimp only
-    split <;> exact ⟨rfl, rfl⟩
+    split <;> exact ⟨rfl, rfl, rfl⟩
 
-/-- The common start of a current `head_failed` keeps the defects that wait and the open runs. -/
+/-- The common start of a current `head_failed` keeps the defects that wait, the open runs and whether the issue
+is out of the workflow. -/
 theorem prefix_open (s : State) (at_ : Core.Time) (T : Task) :
-    (prefixOf s at_ T).s.openDefects = s.openDefects ∧ (prefixOf s at_ T).s.openRuns = s.openRuns := by
-  obtain ⟨h1, h2⟩ := forget_openDefects (mootOwed { s := s, effects := [], «at» := at_ } (fun o => o.task == T.id)
+    (prefixOf s at_ T).s.openDefects = s.openDefects ∧ (prefixOf s at_ T).s.openRuns = s.openRuns ∧
+      (prefixOf s at_ T).s.outOfWorkflow = s.outOfWorkflow := by
+  obtain ⟨h1, h2, h5⟩ := forget_openDefects (mootOwed { s := s, effects := [], «at» := at_ } (fun o => o.task == T.id)
     Core.EntrySuperseded) T.id
-  obtain ⟨h3, h4⟩ := mootOwed_openDefects { s := s, effects := [], «at» := at_ } (fun o => o.task == T.id)
+  obtain ⟨h3, h4, h6⟩ := mootOwed_openDefects { s := s, effects := [], «at» := at_ } (fun o => o.task == T.id)
     Core.EntrySuperseded
-  exact ⟨h1.trans h3, h2.trans h4⟩
+  exact ⟨h1.trans h3, h2.trans h4, h5.trans h6⟩
 
 /-! ## The arms -/
 
@@ -217,7 +226,11 @@ theorem implCode_eq (st : Stepping) (ti : Nat) (counted : Task) (tells : List Ef
     obtain ⟨effects, waited, held⟩ := r
     cases waited <;> cases held <;> rfl
 
-/-- `headFailed` past its guard, branch by branch, as the copy writes it. -/
+/-- What a first return records of the failure (LEGION, 00:01Z): its head and its failing checks. -/
+abbrev returnOf (hf : HeadFailed) : HeadReturn := { head := hf.head, failing := hf.failing }
+
+/-- `headFailed` past its guard, at a head that is not the task's last return, branch by branch, as the copy
+writes it. -/
 def branches (s : State) (at_ : Core.Time) (hf : HeadFailed) : State × List Effect :=
   let ti := (taskIndex s.tasks hf.task).1
   let t := s.tasks.getD ti default
@@ -227,7 +240,8 @@ def branches (s : State) (at_ : Core.Time) (hf : HeadFailed) : State × List Eff
     let target := (returnPlace t 0).1
     let again := target == t.«at»
     let ct := countRound P.s { t with «at» := target, state := TaskRunning, wait := "", pass := t.pass + 1,
-                                      passedHead := "", reruns := if again = true then t.reruns + 1 else 0 }
+                                      passedHead := "", reruns := if again = true then t.reruns + 1 else 0,
+                                      lastReturn := returnOf hf }
       (ownPull t) t.«at»
     implCode P ti ct.1 ct.2 again t.id why t.«at» target
   else if (implementationInputs s.tasks t).all (fun id => onMain (taskOf s.tasks id).1) then
@@ -239,23 +253,25 @@ def branches (s : State) (at_ : Core.Time) (hf : HeadFailed) : State × List Eff
     let r := endOpenRuns P2 t.id t.«at» 0
     (r.s, r.effects)
   else
-    let waiting := { t with state := TaskPassed, wait := "", joinedHead := "", joinedInputs := [] }
+    let waiting := { t with state := TaskPassed, wait := "", joinedHead := "", joinedInputs := [],
+                            lastReturn := returnOf hf }
     let r := endOpenRuns (returnInputs { P with s.tasks := putTask P.s.tasks ti waiting } (implementationInputs s.tasks t)
       { (default : FailedInput) with task := t.id, place := t.«at» } true default why) t.id t.«at» 0
     (r.s, r.effects)
 
 set_option maxHeartbeats 2000000 in
-theorem headFailed_current (s : State) (at_ : Core.Time) (hf : HeadFailed) (h : CurrentHead s hf) :
-    headFailed s at_ hf = branches s at_ hf := by
+theorem headFailed_current (s : State) (at_ : Core.Time) (hf : HeadFailed) (h : CurrentHead s hf)
+    (hr : (named s hf).lastReturn.head ≠ hf.head) : headFailed s at_ hf = branches s at_ hf := by
   obtain ⟨hm, hl, hne, hph, hrun, hok⟩ := h
   have e1 := (taskIndex_found_iff _ _).mpr hm
   have e3 : (hf.head == "") = false := by simpa using hne
   have e4 : (hf.head != (named s hf).pullHead) = false := by simpa using hph
   have e5 : ((named s hf).state == TaskRunning || (named s hf).state == TaskPassed) = true := by
     rcases hrun with h | h <;> rw [h] <;> decide
-  simp only [named] at e4 e5 hok
+  have e6 : ((named s hf).lastReturn.head == hf.head) = false := by simpa using hr
+  simp only [named] at e4 e5 e6 hok
   unfold headFailed branches
-  simp only [Id.run_bind, id_pure, id_run, id_bind, e1, hl, e3, e4, e5, hok, Bool.not_true, Bool.or_false,
+  simp only [Id.run_bind, id_pure, id_run, id_bind, e1, hl, e3, e4, e5, e6, hok, Bool.not_true, Bool.or_false,
     Bool.false_or, Bool.false_eq_true, ↓reduceIte]
   rfl
 
@@ -281,7 +297,7 @@ theorem branch_impl (s : State) (at_ : Core.Time) (hf : HeadFailed) (hc : Contra
   let target := (returnPlace T 0).1
   let again := target == T.«at»
   let T1 : Task := { T with «at» := target, state := TaskRunning, wait := "", pass := T.pass + 1, passedHead := "",
-                            reruns := if again = true then T.reruns + 1 else 0 }
+                            reruns := if again = true then T.reruns + 1 else 0, lastReturn := returnOf hf }
   let ct := countRound P.s T1 (ownPull T) T.«at»
   obtain ⟨hcid, hcat, hcpass, hcrounds, hcline⟩ := countRound_key P.s T1 (ownPull T) T.«at»
   have hq : Quiet ct.2 := countRound_tells P.s T1 (ownPull T) T.«at»
@@ -430,7 +446,8 @@ theorem branch_wait (s : State) (at_ : Core.Time) (hf : HeadFailed) (hc : Contra
   have hTti : s.tasks.getD ti default = T := by rw [← hTdef, ← htidef]
   let P := prefixOf s at_ T
   let why := headFailedWords s.issue T.id hf
-  let waiting := { T with state := TaskPassed, wait := "", joinedHead := "", joinedInputs := [] }
+  let waiting := { T with state := TaskPassed, wait := "", joinedHead := "", joinedInputs := [],
+                          lastReturn := returnOf hf }
   let inputs := implementationInputs s.tasks T
   let base : FailedInput := { (default : FailedInput) with task := T.id, place := T.«at» }
   let X : Stepping := { P with s.tasks := putTask P.s.tasks ti waiting }
@@ -524,7 +541,8 @@ theorem head_failed_rule : HeadFailedRule step := by
       obtain ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩ := hg
       exact ⟨(taskIndex_found_iff _ _).mp (by simpa using h1), by simpa using h2, h3, h4, by simpa using h5,
         by simpa using h6⟩
-  · rw [headFailed_current s at_ hf h]
+  · intro hr
+    rw [headFailed_current s at_ hf h hr]
     exact ⟨fun himp hret => branch_impl s at_ hf hc h himp hret,
       fun himp hall => branch_cancel s at_ hf h himp hall,
       fun himp hall => branch_wait s at_ hf hc h himp hall⟩

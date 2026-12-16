@@ -18,6 +18,9 @@ and 18:53Z, and its gap review of 19:22Z):
   main only through T) returns, counted; T waits, passed, with its join cleared, so the settle joins it again
   and reruns it from its first attesting step once its inputs passed (every attestation of the old head is
   stale; the steps before the first attesting step attest nothing of it and do not run again).
+- At the head of T's last return (`Task.lastReturn`), a second failure makes no second return (LEGION,
+  00:01Z); `HeadFailedRule` states the three shapes of a first return only, and `HeadFailedWhole`
+  (`Rows/HeadFailedWhole.lean`) states the repeat.
 
 `HeadFailedRule` states this over any step function; `head_failed_rule` proves it of the copy's `step`.
 Its last clause is the guarantee: after a `head_failed` at T's current head, some work returns, or a defect is
@@ -67,7 +70,7 @@ def HeadFailedRule (step : StepFn) : Prop :=
     let inputs := implementationInputs s.tasks T
     let defect : Defect := { task := T.id, place := T.«at», why := headFailedDefectWords s.issue T.id hf }
     (¬ CurrentHead s hf → out = (s, [])) ∧
-    (CurrentHead s hf →
+    (CurrentHead s hf → T.lastReturn.head ≠ hf.head →
       (implements T = true → ReturnsToStep T →
         out.1.tasks.length = s.tasks.length ∧
         T'.«at» = (returnPlace T 0).1 ∧ T'.pass = T.pass + 1 ∧ T'.rounds = T.rounds + 1 ∧
