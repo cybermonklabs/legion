@@ -1,0 +1,104 @@
+name: scratch INFRA-9190 controls
+# Scratch wave 10c (the head is a parent now; wave 10 could not fetch it) for dispatch://INFRA-9190's rebuild after the deep review of ef53a3f8; never for
+# main. A push to this branch runs it.
+#   H11 d84f3cd4  the fix head (a copy held before a refusal episode reports its wake)
+#   N11 d2c495e2  ef53a3f8 + the new row only: CONTROL, the row must fail there
+# The steps run with no -e; each prints SUMMARY job=... exit=N.
+on:
+  push:
+    branches:
+      - scratch/infra-9190-controls
+
+permissions:
+  contents: read
+
+env:
+  GOPROXY: https://proxy.golang.org|direct
+  LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+  LEGION_E2E_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+  TESTCONTAINERS_RYUK_DISABLED: "true"
+  TESTS: ^(TestAWaitingProductionCheckerReceivesMessagesAndReleasesItsPod|TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon)$
+  DAEMON_ENV_FAILURES: ^(TestThePromptReferenceProbeOnTheRealOhMyPi|TestAReleaseTheBrokerDoesNotAnswerKeepsTheNames|TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName|TestTheRealPluginsOnTheRealOhMyPi|TestTheDaemonRenewsItsDispatchTokenOffTheRequestPath|TestAReleaseTellsTheBrokerBeforeItFreesTheNames|TestAReleaseWithoutTheExchangeAsksNoBroker|TestTheAgentModelCheckOnTheRealOhMyPi|TestTheDaemonsListenerTokenIsItsOwnDaemonToken)$
+  ROWS: ^(TestAnAgentMessageIsTheSessionConsumersAlone|TestACopyLeftToItsSessionsConsumerIsHeldUntilTheConsumerTakesIt|TestTheGonePathDoesNotWakeASessionWhoseConsumerTookTheMessage|TestTheConsumerReadComparesTheSessionsCurrentFloor|TestUnplaceableRetryWindowFitsTheBoundsItDependsOn|TestTheAgentPathReadsTheSessionOfEitherForm|TestANewListenerDurableDoesNotReplayTheStream|TestDurableDecidesAStoredForwardCopyByItsSubjectAndDeliversNothing|TestARedeliveryGivesItsDeferralSlotBack|TestUnplaceableDeferralsStopAtTheirCap|TestACopyForASessionWithNoRecordWaitsOnceAndWakesEvenWhenItsInterestNamesThisListener)$
+
+defaults:
+  run:
+    shell: bash --noprofile --norc -o pipefail {0}
+
+jobs:
+  listener-rows:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: rows-fix, sha: d84f3cd4d16a3b7bcdaf43ec2f6bda7ed7ecfd8b}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.sha }}
+          persist-credentials: false
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Run the hold's rows, check l1 and the rows whose expectations moved
+        working-directory: packages/envoy
+        run: |
+          code=0
+          go test -race ./cmd/listener/ -run "$ROWS" -count=1 -v -timeout=45m > "$RUNNER_TEMP/rows.log" 2>&1 || code=$?
+          echo "=== failing lines"
+          grep -nE -- '--- FAIL|_test\.go:[0-9]+: ' "$RUNNER_TEMP/rows.log" | grep -vE 'listener log:|output:' | cut -c1-500 | head -150
+          echo "=== row results"
+          grep -E -- '--- (PASS|FAIL)' "$RUNNER_TEMP/rows.log" | cut -c1-220
+          echo "SUMMARY job=${{ matrix.name }} exit=$code"
+  listener-whole:
+    name: listener-whole-${{ matrix.shard }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: d84f3cd4d16a3b7bcdaf43ec2f6bda7ed7ecfd8b
+          persist-credentials: false
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Run a quarter of go test -race ./cmd/listener/
+        working-directory: packages/envoy/cmd/listener
+        run: |
+          set -uo pipefail
+          go test -race -c -o "$RUNNER_TEMP/listener.test" . || { echo "SUMMARY job=listener-whole-${{ matrix.shard }} exit=build"; exit 0; }
+          "$RUNNER_TEMP/listener.test" -test.list '.*' | grep '^Test' | sort > "$RUNNER_TEMP/all.txt"
+          awk -v s=${{ matrix.shard }} 'NR % 4 == s' "$RUNNER_TEMP/all.txt" > "$RUNNER_TEMP/mine.txt"
+          echo "tests in package: $(wc -l < "$RUNNER_TEMP/all.txt"), this shard: $(wc -l < "$RUNNER_TEMP/mine.txt")"
+          run="^($(paste -sd'|' "$RUNNER_TEMP/mine.txt"))\$"
+          code=0
+          "$RUNNER_TEMP/listener.test" -test.run "$run" -test.count=1 -test.v -test.timeout=80m > "$RUNNER_TEMP/whole.log" 2>&1 || code=$?
+          echo "=== failing tests"
+          grep -E -- '^(--- FAIL|    --- FAIL|panic:|FAIL)' "$RUNNER_TEMP/whole.log" | cut -c1-220 | head -80
+          echo "=== failing lines"
+          grep -nE '_test\.go:[0-9]+: ' "$RUNNER_TEMP/whole.log" | grep -B0 -A0 -E 'want|got|Fatal|Error|fail' | cut -c1-400 | head -80
+          echo "PASSED $(grep -cE -- '^--- PASS' "$RUNNER_TEMP/whole.log") FAILED $(grep -cE -- '^--- FAIL' "$RUNNER_TEMP/whole.log") SKIPPED $(grep -cE -- '^--- SKIP' "$RUNNER_TEMP/whole.log")"
+          echo "=== top-level skips, each with the line after it"
+          grep -A1 -E -- '^--- SKIP' "$RUNNER_TEMP/whole.log" | cut -c1-400
+          grep -oE -- '^--- (PASS|FAIL|SKIP): [A-Za-z0-9_]+' "$RUNNER_TEMP/whole.log" | awk '{print $3}' | sort -u > "$RUNNER_TEMP/reported.txt"
+          comm -23 "$RUNNER_TEMP/mine.txt" "$RUNNER_TEMP/reported.txt" > "$RUNNER_TEMP/silent.txt"
+          echo "NORESULT $(wc -l < "$RUNNER_TEMP/silent.txt") of $(wc -l < "$RUNNER_TEMP/mine.txt") tests in this shard printed no top-level result:"
+          cat "$RUNNER_TEMP/silent.txt"
+          echo "=== what each of them printed"
+          while read -r name; do echo "-- $name"; grep -nE -- "=== (RUN|PAUSE|CONT) +$name\$" "$RUNNER_TEMP/whole.log" | head -3; grep -nE -A3 -- "=== RUN +$name\$" "$RUNNER_TEMP/whole.log" | head -4 | cut -c1-300; done < "$RUNNER_TEMP/silent.txt"
+          echo "SUMMARY job=listener-whole-${{ matrix.shard }} exit=$code"
