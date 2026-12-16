@@ -25,8 +25,8 @@ const (
 
 // grantedClient connects a bus client as a user NATS lets publish only to the granted role topic
 // and to inboxes, and returns it with a plain connection of the same user that the tests subscribe
-// through. The client is built through bustest.Answered: its request wait (bus.WithRequestWait) and
-// start hang guard are the time left to the test's give-up.
+// through. The client is built through bustest.Answered: when the test binary has a deadline, its
+// request wait (bus.WithRequestWait) and start hang guard are the time left to the test's give-up.
 func grantedClient(t *testing.T) (*bus.Client, *natsgo.Conn) {
 	t.Helper()
 	seed, public := testnats.User(t)
@@ -89,8 +89,9 @@ func TestPublishReportsACorePublishNATSDenies(t *testing.T) {
 
 // jetStreamGrantedClient connects a stream-owning bus client as a user NATS lets publish only to
 // the subjects allow names, beside the JetStream API and the inboxes the client needs to create
-// its stream and to be answered on it. The client is built through bustest.Answered: its request
-// wait (bus.WithRequestWait) and start hang guard are the time left to the test's give-up.
+// its stream and to be answered on it. The client is built through bustest.Answered: when the test
+// binary has a deadline, its request wait (bus.WithRequestWait) and start hang guard are the time
+// left to the test's give-up.
 func jetStreamGrantedClient(t *testing.T, allow ...string) *bus.Client {
 	t.Helper()
 	seed, public := testnats.User(t)
@@ -424,8 +425,8 @@ func TestResendRefusedCoreWaitsForTheMessagesTheRevokedSubscriptionHolds(t *test
 // queue, and then has the server reload without the grant, which revokes the subscription. It
 // returns the client, the server, its granting configuration and a count of the subscriptions to
 // subject the server received after a point in its log. The client is built through
-// bustest.Answered: its request wait (bus.WithRequestWait) and start hang guard are the time left
-// to the test's give-up.
+// bustest.Answered: when the test binary has a deadline, its request wait (bus.WithRequestWait) and
+// start hang guard are the time left to the test's give-up.
 func revokedCoreClient(t *testing.T, subject, queue string) (*bus.Client, *testnats.Server, string, func(from int) int) {
 	t.Helper()
 	seed, public := testnats.User(t)
