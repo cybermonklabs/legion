@@ -365,28 +365,36 @@ export async function excuseControls(root: string) {
   ], [["differs", "same", 1], ["differs", "differs", 0], ["differs", "differs", 0], ["differs", "differs", 0]]);
 }
 
-// Seeds are appended after every earlier case so no recorded case id moves, and a seed that
-// repeats an earlier text would count one shape twice.
-export async function seedGroupControls(root: string) {
+// The seeds, and after them the nested marker-words family, are appended after every earlier case
+// so no recorded case id moves, and an appended text that repeats an earlier text would count one
+// shape twice.
+export async function appendedGroupControls(root: string) {
   const { isReference, parse } = await fixtureHelpers(root);
   const set = planSet((text) => itemPlaces(text, parse(text), isReference));
-  const seedPlans = set.plans.filter(({ spec }) => spec.id.startsWith("seeds/"));
-  const lastEarlier = set.plans.filter(({ spec }) => !spec.id.startsWith("seeds/"))
-    .reduce((last, { cases }) => cases.reduce((max, { id }) => Math.max(max, id), last), -1);
-  const seedIds = seedPlans.flatMap(({ cases }) => cases.map(({ id }) => id)).sort((a, b) => a - b);
-  const lacking = seedPlans.flatMap(({ cases, items, spec }) => {
+  const groups = [
+    { holds: (id: string) => id.startsWith("seeds/"), name: "seeds" },
+    { holds: (id: string) => id.includes("/nested-marker-words/"), name: "nested marker words" },
+  ];
+  const appended = groups.map(({ holds }) => set.plans.filter(({ spec }) => holds(spec.id)));
+  const all = appended.flat();
+  const earlier = set.plans.slice(0, set.plans.length - all.length);
+  const idsOf = (plans: typeof set.plans) => plans.flatMap(({ cases }) => cases.map(({ id }) => id)).sort((a, b) => a - b);
+  const lastEarlier = earlier.reduce((last, { cases }) => cases.reduce((max, { id }) => Math.max(max, id), last), -1);
+  const ids = appended.flatMap(idsOf);
+  const texts = new Set(all.map(({ spec }) => spec.text));
+  const lacking = all.flatMap(({ cases, items, spec }) => {
     const families = new Set(cases.map(({ key, scope }) => `${key} ${scope}`));
     const wanted = ["Enter caret", "Tab caret", "Shift-Tab caret", ...(items.filter((item) => item.places.size > 0).length > 1 ? ["Tab selection", "Shift-Tab selection"] : [])];
     return wanted.filter((family) => !families.has(family)).map((family) => `${spec.id} ${family}`);
   });
-  want("seeds append both phases after every earlier case, each text with every key family", [
-    set.plans.slice(-seedPlans.length).every(({ spec }) => spec.id.startsWith("seeds/")),
-    seedIds.length > 0 && seedIds.every((id, index) => id === lastEarlier + 1 + index),
-    new Set(seedPlans.map(({ spec }) => spec.text)).size === seedPlans.length,
-    set.plans.filter(({ spec }) => !spec.id.startsWith("seeds/")).some(({ spec }) => seedPlans.some((seed) => seed.spec.text === spec.text)),
+  want("seeds and then the nested marker-words family append both phases after every earlier case, each text with every key family", [
+    earlier.every(({ spec }) => !groups.some(({ holds }) => holds(spec.id))) && set.plans.slice(earlier.length).every((plan, index) => plan === all[index]),
+    appended.every((plans) => plans.length > 0) && ids.every((id, index) => id === lastEarlier + 1 + index),
+    texts.size === all.length,
+    earlier.some(({ spec }) => texts.has(spec.text)),
     lacking,
   ], [true, true, true, false, []]);
-  console.log(`planned set: ${set.plans.length} texts, ${set.total} cases; seeds ${seedPlans.length} texts, ${seedIds.length} cases`);
+  console.log(`planned set: ${set.plans.length} texts, ${set.total} cases; ${groups.map(({ name }, index) => `${name} ${appended[index].length} texts, ${idsOf(appended[index]).length} cases`).join("; ")}`);
 }
 
 if (import.meta.main) {
@@ -1909,8 +1917,9 @@ want("6 so its paths disagree", agree(insertTextOnly.paths), false);
 const set = planSet((text) => itemPlaces(text, parse(text), isReference));
 const total = set.total;
 const allPlans = set.plans.map(({ cases, items, spec }) => ({ items, spec, specs: cases }));
-// These exact text/id boundary assertions describe the preserved group, before dimensions.
-const plans = allPlans.filter((plan) => !plan.spec.id.includes("/dimensions/") && !plan.spec.id.startsWith("seeds/"));
+// These exact text/id boundary assertions describe the preserved group, before dimensions and the
+// groups appended after them.
+const plans = allPlans.filter((plan) => !plan.spec.id.includes("/dimensions/") && !plan.spec.id.startsWith("seeds/") && !plan.spec.id.includes("/nested-marker-words/"));
 const leads = ["strong", "emphasis", "strikethrough", "link", "reference-full", "code"];
 for (const lead of leads) {
   for (const kind of ["bullet", "numbered", "task"]) {
@@ -3954,25 +3963,25 @@ for (const dimension of DIMENSIONS) {
   console.log(`matrix ${dimension}: ${cells.length} cells (${cells.filter((cell) => cell.reused).length} reused), ${cells.map((cell) => cell.textId).join(", ")}`);
 }
 const dimensionSpecs = dimensionPlans.flatMap((plan) => plan.specs);
-// The seed group's cases come after every other case (`seedGroupControls`), so the dimension group
-// ends right before them.
-const seedCount = allPlans.filter(({ spec }) => spec.id.startsWith("seeds/")).reduce((count, plan) => count + plan.specs.length, 0);
+// The seed group and then the nested marker-words group come after every other case
+// (`appendedGroupControls`), so the dimension group ends right before them.
+const appendedCount = allPlans.filter(({ spec }) => spec.id.startsWith("seeds/") || spec.id.includes("/nested-marker-words/")).reduce((count, plan) => count + plan.specs.length, 0);
 want(
   "M the dimension group's ids follow every earlier id, each once, with every key family per text",
   [
     Math.min(...dimensionSpecs.map((each) => each.id)),
     Math.max(...dimensionSpecs.map((each) => each.id)),
     new Set(dimensionSpecs.map((each) => each.id)).size,
-    total - seedCount,
+    total - appendedCount,
     // As `coverage` requires: selections where at least two items have places.
     dimensionPlans.filter((plan) => ![
       "Enter caret", "Tab caret", "Shift-Tab caret",
       ...(plan.items.filter((item) => item.places.size > 0).length > 1 ? ["Tab selection", "Shift-Tab selection"] : []),
     ].every((family) => plan.specs.some((each) => `${each.key} ${each.scope}` === family))).map((plan) => plan.spec.id),
   ],
-  [99134, total - seedCount - 1, total - seedCount - 99134, 99134 + dimensionSpecs.length, []]
+  [99134, total - appendedCount - 1, total - appendedCount - 99134, 99134 + dimensionSpecs.length, []]
 );
-console.log(`dimension group: ids 99134–${total - seedCount - 1}, ${dimensionSpecs.length} cases over ${dimensionPlans.length} texts`);
+console.log(`dimension group: ids 99134–${total - appendedCount - 1}, ${dimensionSpecs.length} cases over ${dimensionPlans.length} texts`);
 const pieces = pieceMatrix();
 const emptyFirst = emptyFirstMatrix();
 want("P the piece-family matrix is closed, with no repeated cell", [
@@ -7494,7 +7503,7 @@ const intentLastCase = allPlans.filter(({ spec }) => spec.id.includes("/dimensio
   .reduce((last, plan) => plan.specs.reduce((last, { id }) => Math.max(last, id), last), 0);
 want("thematic marker variants append both phases after every earlier intent case", [
   thematicPlans.map(({ spec }) => spec.id),
-  allPlans.filter(({ spec }) => !spec.id.startsWith("seeds/")).slice(-4).map(({ spec }) => spec.id),
+  allPlans.filter(({ spec }) => !spec.id.startsWith("seeds/") && !spec.id.includes("/nested-marker-words/")).slice(-4).map(({ spec }) => spec.id),
   thematicCases.length > 0 && thematicCases.every((id, index) => id === intentLastCase + 1 + index),
   Math.max(...thematicPlans.slice(0, 2).flatMap(({ specs }) => specs.map(({ id }) => id))) <
     Math.min(...thematicPlans.slice(2).flatMap(({ specs }) => specs.map(({ id }) => id))),
@@ -7506,10 +7515,11 @@ want("thematic marker variants append both phases after every earlier intent cas
   true,
   true,
 ]);
-await seedGroupControls(root);
+await appendedGroupControls(root);
 await heldBlockControls(root);
 await ruling6Controls(root);
 await chainLineControls(root);
+await movedWordsControls(root);
 await excuseControls(root);
 console.log(`${rows} fixtures passed (fixtures, not a Go run)`);
 }
@@ -7665,5 +7675,53 @@ export async function chainLineControls(root: string) {
     "- a\n  -\n  - \n    1. 1.\n  b\n  - - \n    1. 1.\n  b\n  - - \n    1. 1.\n  b\n  - - \n    1. 1.\n  b\n- Last x", null,
     "- a\n  -\n  - \n  b\n  1.\n  - - \n  b\n  1.\n  - - \n  b\n  1.\n  - - \n  b\n  1.", null,
     "- a\n  - - \n    1.\n    1. \n  b\n- - \n  1. 1. \n  b\n  - - \n    1. 1.\n  b\n  - - \n    1. 1.\n  b\n- Last x", null,
+  ]);
+}
+
+// The newline key escapes the first character of the words it moves where CommonMark would read it
+// as block syntax, by the server's writer's rules: Enter at the end of a parent's words puts an
+// empty marker line above a nested item whose words open with a number other than 1, which then
+// reads as a list, so the model writes `2\.` there, as the application and the editor's writer
+// do. A bullet that already read as a list, and a task's words after its box, keep their bytes.
+// Tab and Shift+Tab write no escape: a move after which Dispatch reads such words as a list
+// changes nothing, and a join, which puts an item on an empty item's line, still moves.
+export async function movedWordsControls(root: string) {
+  const { isReference, parse } = await fixtureHelpers(root);
+  const set = planSet((text) => itemPlaces(text, parse(text), isReference));
+  const atParentEnd = (id: string, parent: number) => {
+    const plan = set.plans.find(({ spec }) => spec.id === id);
+    assert.ok(plan !== undefined, `${id} generated`);
+    const spec = plan.cases.find((each) => each.key === "Enter" && each.from.item === parent && each.from.name === "line-end");
+    assert.ok(spec !== undefined, `${id}: Enter at the end of item ${parent} generated`);
+    return [newlineIntentAt(plan.spec.text, parse, plan.items, spec), plainNewlineAt(plan.spec.text, parse, plan.items, spec), readBackRefusalAt(plan.spec.text, parse, plan.items, spec) ?? null];
+  };
+  want("moved words: the newline key escapes a moved item's words that would read as a list under the new empty item, as the server's writer does", [
+    atParentEnd("bullet/nested-marker-words/depth-2-number-dot", 0),
+    atParentEnd("numbered/nested-marker-words/depth-3-number-paren", 1),
+    atParentEnd("bullet/nested-marker-words/depth-2-dash", 0),
+    atParentEnd("task/nested-marker-words/depth-2-number-dot", 0),
+  ], [
+    [{ form: 1, operation: "O1" }, { caret: 10, text: "- Alpha\n- \n  - 2\\. Bravo" }, null],
+    [{ form: 1, operation: "O1" }, { caret: 27, text: "1. Alpha\n   1. Bravo\n   2. \n      1. 3\\) Charlie" }, null],
+    [{ form: 1, operation: "O1" }, { caret: 10, text: "- Alpha\n- \n  - - Bravo" }, null],
+    [{ form: 1, operation: "O1" }, { caret: 18, text: "- [ ] Alpha\n- [ ] \n  - [x] 2. Bravo" }, null],
+  ]);
+  const moveAt = (id: string, key: "Tab" | "Shift-Tab", item: number) => {
+    const plan = set.plans.find(({ spec }) => spec.id === id);
+    assert.ok(plan !== undefined, `${id} generated`);
+    const spec = plan.cases.find((each) => each.key === key && each.scope === "caret" && each.from.item === item && each.from.name === "line-start");
+    assert.ok(spec !== undefined, `${id}: ${key} at the start of item ${item} generated`);
+    return [plainMoveAt(plan.spec.text, parse, plan.items, spec), readBackRefusalAt(plan.spec.text, parse, plan.items, spec)?.reason ?? null];
+  };
+  want("moved words: Shift+Tab that would read a moved item's words as a list changes nothing; a join still moves", [
+    moveAt("bullet/nested-marker-words/depth-2-number-dot", "Shift-Tab", 1),
+    moveAt("numbered/nested-marker-words/depth-3-number-wide", "Shift-Tab", 2),
+    moveAt("task/nested-marker-words/depth-2-number-dot", "Shift-Tab", 1),
+    moveAt("bullet/dimensions/empty-first-block/top-bullet-bullet-list", "Tab", 1),
+  ], [
+    ["- Alpha\n- 2. Bravo", "moved-item-not-preserved"],
+    ["1. Alpha\n   1. Bravo\n   2. 10. Charlie", "moved-item-not-preserved"],
+    ["- [ ] Alpha\n- [x] 2. Bravo", null],
+    ["- z\n  - - kid", null],
   ]);
 }

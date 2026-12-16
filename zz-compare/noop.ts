@@ -541,6 +541,24 @@ function readBack(reading: BoxReading, parse: (text: string) => MdNode, move: Pl
   const preserved = new Set([...move.preserved].flatMap((line) => reading.sourceLines[line] ?? []));
   const lost = before.find((unit) => unit.kind === "item" && preserved.has(unit.line) && !afterById.has(unit.id));
   if (lost !== undefined) return { actual: null, expected: readingOf(lost, lost.container), reason: "moved-item-not-preserved", unit: lost.id };
+  // An item with words on a moved line keeps them as an item's words: a number other than 1 that
+  // read as words where its line interrupted a paragraph reads as a list where nothing above it
+  // does (`- Alpha` / `  - 2. Bravo`, Shift+Tab on Bravo), as Dispatch reads it too, so the key
+  // changes nothing. A join adds an item to an empty item's line, whose words are none.
+  const itemsOn = (units: readonly Unit[]) => {
+    const lines = new Map<number, Unit[]>();
+    for (const unit of units) if (unit.kind === "item" && preserved.has(unit.line)) lines.set(unit.line, [...(lines.get(unit.line) ?? []), unit]);
+    return lines;
+  };
+  const [was, now] = [itemsOn(before), itemsOn(after)];
+  for (const [line, items] of was) {
+    const read = now.get(line) ?? [];
+    const opened = items.find((unit) => unit.words !== "" && !read.some((other) => other.words === unit.words));
+    if (opened !== undefined && read.length > items.length) {
+      const other = afterById.get(opened.id);
+      return { actual: other === undefined ? null : readingOf(other, other.container), expected: readingOf(opened, opened.container), reason: "moved-item-not-preserved", unit: opened.id };
+    }
+  }
   if (!heldBlocks) return undefined;
   // A run goes on through the lines of list markers alone right under its topmost line, as the
   // `    1. 1.` under each `  - - ` of `seeds/tester/v37-line37-v1`: each is a line of the run.
@@ -3805,6 +3823,53 @@ function newlineFormAt(base: NewlineForm, number: 1 | 2 | 3 | 4, runLines: reado
   return spacedForm(base, [...(marker ? [base.markerLine!] : []), ...(chain ? runLines : [])], parse);
 }
 
+/** `form` with the first character of each item's words escaped where the newline key leaves them
+ *  at a line start that CommonMark reads as block syntax, by the server's writer's rules
+ *  (`escapedAt`): an item that held words on its marker line before the key, whose line `form`
+ *  keeps with those words, and whose box reading there opens another block than a paragraph, as
+ *  `2. Bravo` reads once the line above it holds no words. The new item's own line is written by
+ *  the split (`splitCandidate`). */
+function movedWordsKept(model: KeyModel, form: NewlineForm, parse: (text: string) => MdNode): NewlineForm {
+  const { reading } = model;
+  const starts = lineStarts(reading.text);
+  const original = reading.text.split("\n");
+  const lines = form.text.split("\n");
+  const wanted = reading.items.flatMap((item) => {
+    const first = item.node.children?.[0];
+    const from = first?.type === "paragraph" ? first.position?.start.offset : undefined;
+    if (from === undefined || lineOf(starts, from) !== item.startLine) return [];
+    const line = form.sources.indexOf(reading.sourceLines[item.startLine]);
+    const words = original[item.startLine].slice(from - starts[item.startLine]);
+    if (line === -1 || line === form.madeLine || !lines[line].endsWith(words)) return [];
+    const ordinal = reading.items.filter((each) => each.startLine === item.startLine && each.markerIndex < item.markerIndex).length;
+    return [{ column: lines[line].length - words.length, line, ordinal }];
+  });
+  if (wanted.length === 0) return form;
+  const box = boxTextOf(form.text, parse);
+  const after = listItemsOf(box.text, parse(box.text));
+  const repair = (texts: readonly string[], opened: BlockOpened) => {
+    const text = escapedAt(texts[opened.line], opened);
+    return text === undefined ? undefined : texts.map((each, index) => (index === opened.line ? text : each));
+  };
+  let written: readonly string[] = lines;
+  for (const { column, line, ordinal } of wanted) {
+    const item = after.filter((each) => each.startLine === box.lineIn[line]).sort((a, b) => a.markerIndex - b.markerIndex)[ordinal];
+    if (item === undefined || item.node.children?.[0]?.type === "paragraph") continue;
+    written = readAsWords(written, line, item.markerIndex, { column, line }, parse, repair);
+  }
+  if (written === lines) return form;
+  const caretLine = lineOf(lineStarts(form.text), form.caret);
+  const caretColumn = form.caret - lineStarts(form.text)[caretLine];
+  let caret = form.caret;
+  for (const [line, text] of written.entries()) {
+    if (line > caretLine || text === lines[line]) continue;
+    let at = 0;
+    while (at < text.length && text[at] === lines[line][at]) at++;
+    if (line < caretLine || at < caretColumn) caret += text.length - lines[line].length;
+  }
+  return { ...form, caret, text: written.join("\n") };
+}
+
 function newlineChoice(model: KeyModel, move: PlainMove, parse: (text: string) => MdNode): NewlineDecision | undefined {
   const { reading } = model;
   if (model.touched.length === 0) return undefined;
@@ -3857,8 +3922,9 @@ function newlineChoice(model: KeyModel, move: PlainMove, parse: (text: string) =
   let typed: ReadBackRefusal | undefined;
   let tried = 0;
   for (const number of candidates) {
-    const form = newlineFormAt(base, number, runLines, parse);
-    if (form === undefined) continue;
+    const formed = newlineFormAt(base, number, runLines, parse);
+    if (formed === undefined) continue;
+    const form = movedWordsKept(model, formed, parse);
     tried++;
     const frame = move.moved.size === 0 && move.inserted.size === 0 ? undefined : readBack(reading, parse, move, model.wordless !== undefined,
       form.text.split("\n").map((text, line) => ({ source: model.wordless !== undefined && line === form.madeLine ? undefined : form.sources[line], text })));

@@ -1103,6 +1103,35 @@ export function seedTexts(): TextSpec[] {
   ];
 }
 
+/** What the words of a nested item open with in `nestedMarkerWordsTexts`: list markers and a task
+ *  box. On a line that interrupts the paragraph above it, GFM reads a number other than 1 as words
+ *  and a bullet with words as a list; under a line with no words it reads both as a list. */
+export const NESTED_MARKER_OPENERS = [
+  ["number-dot", "2."],
+  ["number-paren", "3)"],
+  ["number-wide", "10."],
+  ["dash", "-"],
+  ["plus", "+"],
+  ["box-number", "[ ] 2."],
+] as const;
+
+/** A nested item at depth 2 or 3 whose words open with list syntax (`NESTED_MARKER_OPENERS`), under
+ *  bullet, numbered and task parents: `- Alpha` / `  - Bravo` / `    - 2. Charlie` and its kin.
+ *  Enter at the end of the parent's words puts an empty marker line above such an item, so words
+ *  that open with a number other than 1 read as a list there unless the key escapes them. */
+export function nestedMarkerWordsTexts(): TextSpec[] {
+  return (["bullet", "numbered", "task"] as const).flatMap((kind) =>
+    ([2, 3] as const).flatMap((depth) =>
+      NESTED_MARKER_OPENERS.map(([name, lead]) => ({
+        id: `${kind}/nested-marker-words/depth-${depth}-${name}`,
+        kind,
+        shape: "nested-marker-words",
+        text: write(kind, [...Array.from({ length: depth - 1 }, (_, index) => ({ item: index + 1 })), { item: depth, lead }]),
+      }))
+    )
+  );
+}
+
 /** Every text of the set, each with a stable id. */
 export function generateTexts(): TextSpec[] {
   const texts: TextSpec[] = [];
@@ -1712,7 +1741,7 @@ export function generateTexts(): TextSpec[] {
   }
   // No spec v92 text is dropped as a repeat: checks outside this tool name each by its id.
   texts.push(...afterCodeMatrix().texts, ...specV92Texts(), ...sameLineQuoteTexts(), ...definitionQuoteMatrix().texts, ...hChainMatrix().texts, ...rawIntentMatrix().texts);
-  texts.push(...newlineIntentTexts(), ...thematicMarkerTexts(), ...seedTexts());
+  texts.push(...newlineIntentTexts(), ...thematicMarkerTexts(), ...seedTexts(), ...nestedMarkerWordsTexts());
   return texts;
 }
 
@@ -2197,8 +2226,9 @@ export function planSet(placesOfText: (text: string) => ItemPlaces[]): {
   const thematicMarker = plans.findIndex(({ spec }) => spec.id.includes("/dimensions/thematic-marker/"));
   const recursiveThematicMarker = plans.findIndex(({ spec }) => spec.id === "bullet/dimensions/thematic-marker/dash-recursive");
   const seeds = plans.findIndex(({ spec }) => spec.id.startsWith("seeds/"));
-  if ([v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, definitionQuote, hChain, rawIntent, newlineIntent, thematicMarker, recursiveThematicMarker, seeds].includes(-1)) throw new Error("the first text of an appended group is missing");
-  const starts = [0, v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, definitionQuote, hChain, rawIntent, newlineIntent, thematicMarker, recursiveThematicMarker, seeds, plans.length];
+  const nestedMarkerWords = plans.findIndex(({ spec }) => spec.id.includes("/nested-marker-words/"));
+  if ([v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, definitionQuote, hChain, rawIntent, newlineIntent, thematicMarker, recursiveThematicMarker, seeds, nestedMarkerWords].includes(-1)) throw new Error("the first text of an appended group is missing");
+  const starts = [0, v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, definitionQuote, hChain, rawIntent, newlineIntent, thematicMarker, recursiveThematicMarker, seeds, nestedMarkerWords, plans.length];
   for (const group of starts.slice(1).map((end, index) => plans.slice(starts[index], end))) {
     for (const casesOf of phases) {
       for (const plan of group) {
