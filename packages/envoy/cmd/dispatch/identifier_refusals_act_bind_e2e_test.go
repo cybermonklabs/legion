@@ -1552,7 +1552,7 @@ func TestActRowComparisonRejectsWrongRowBindings(t *testing.T) {
 			payload := map[string]any{"deleted": true, "source": map[string]any{
 				"repo": "acme/widgets", "created_at": created.Format(time.RFC3339Nano), "updated_at": created.Add(time.Second).Format(time.RFC3339Nano),
 			}}
-			data, err := json.Marshal(map[string]any{"type": "settings.spec_source.updated", "payload": payload})
+			data, err := json.Marshal(map[string]any{"event_id": "dispatch-1", "type": "settings.spec_source.updated", "payload": payload})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1685,7 +1685,7 @@ func TestActRowComparisonRejectsWrongRowBindings(t *testing.T) {
 		equal := func(pattern, lBlock, rBlock string) bool {
 			built, binder := bindCase(newCase(actRowCaseRecord{ArtifactID: lArt}, actRowCaseRecord{ArtifactID: rArt}), http.MethodPost, pattern)
 			sent := func(block string) map[string][]map[string]any {
-				return map[string][]map[string]any{"nats": {actRowNATSMessage(`{"blockId":"` + block + `"}`)}}
+				return map[string][]map[string]any{"nats": {actRowNATSMessage(`{"event_id":"dispatch-1","blockId":"` + block + `"}`)}}
 			}
 			return actRowCompareEffects(actRowEffectAnswer(nil, nil, lWin, nil, sent(lBlock)), actRowEffectAnswer(nil, nil, rWin, nil, sent(rBlock)), built, binder).Equal
 		}
