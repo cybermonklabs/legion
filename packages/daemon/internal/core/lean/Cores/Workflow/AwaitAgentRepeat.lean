@@ -31,6 +31,21 @@ def held (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep
         o.role == step.role) Core.EntrySuperseded) (s.tasks.getD ti default).id)
     (s.tasks.getD ti default) step start since
 
+/-- The copy's path of an `AwaitAgent` whose agent is free: the start owed at once, by the call the release of its
+wait makes (`agentAvailable`'s `enterReady`, `fromAgentWait` true). -/
+def owes (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep) : Stepping :=
+  enterReady { s, effects := [], «at» := at_ } (s.tasks.getD ti default) step start.claim start.movedBack
+    start.report start.reason default true start.failed
+
+/-- No claim of the step's agent holds it and no earlier waiter does: the copy's `agentBusy` is false. -/
+def Free (s : State) (start : Owe) (ti : Nat) (step : LineStep) : Prop :=
+  agentBusy s (s.tasks.getD ti default) step start.claim = false
+
+/-- The core owes this start already: a task owed at that place and role, on the start's claim. -/
+def Owing (s : State) (start : Owe) (ti : Nat) (step : LineStep) : Prop :=
+  (s.owed.any fun o => o.task == (s.tasks.getD ti default).id && o.place == (s.tasks.getD ti default).«at» &&
+    o.role == step.role && o.claim == start.claim) = true
+
 /-- The awaitAgent loop's pass: what the copy's `forIn` body does with one wait. -/
 abbrev pass (s : State) (t : Task) (w : AgentWaiter) (p : Option (State × List Effect) × Core.Time) :
     Id (ForInStep (Option (State × List Effect) × Core.Time)) :=
@@ -74,11 +89,14 @@ theorem pass_none (s : State) (t : Task) :
       simp only [hg, ht, hp, bne_self_eq_false, Bool.or_false, Bool.false_eq_true, ↓reduceIte, h2]
       split <;> exact hl _ hr
 
-/-- An `AwaitAgent` changes nothing, or takes its start along the copy's path, its guard passed. -/
+/-- An `AwaitAgent` changes nothing, owes its start at once where the agent is free and the core owes it no start
+there, or holds it in a wait where the agent is busy; the last two with the guard passed. -/
 theorem awaitAgent_cases (s : State) (at_ : Core.Time) (start : Owe) :
     awaitAgent s at_ start = (s, []) ∨
-      ∃ (ti : Nat) (step : LineStep) (since : Core.Time), Takes s start ti step ∧
-        awaitAgent s at_ start = ((held s at_ start ti step since).s, (held s at_ start ti step since).effects) := by
+      (∃ (ti : Nat) (step : LineStep), Takes s start ti step ∧ Free s start ti step ∧ ¬ Owing s start ti step ∧
+        awaitAgent s at_ start = ((owes s at_ start ti step).s, (owes s at_ start ti step).effects)) ∨
+      (∃ (ti : Nat) (step : LineStep) (since : Core.Time), Takes s start ti step ∧ ¬ Free s start ti step ∧
+        awaitAgent s at_ start = ((held s at_ start ti step since).s, (held s at_ start ti step since).effects)) := by
   unfold awaitAgent
   dsimp only [Id.run, pure, bind]
   generalize hti : taskIndex s.tasks start.task = p
@@ -107,20 +125,38 @@ theorem awaitAgent_cases (s : State) (at_ : Core.Time) (start : Owe) :
     hL.symm
   rw [← hL'] at hP
   rcases hP with h | h
-  · right
-    refine ⟨ti, step, L.2, hT, ?_⟩
-    rw [h]
-    rfl
+  · rw [h]
+    dsimp only
+    by_cases hb : agentBusy s (s.tasks.getD ti default) step start.claim = true
+    · refine Or.inr (Or.inr ⟨ti, step, L.2, hT, ?_, ?_⟩)
+      · unfold Free; rw [hb]; exact Bool.noConfusion
+      · simp only [hb, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+        rfl
+    · simp only [Bool.not_eq_true] at hb
+      simp only [hb, Bool.not_false, ↓reduceIte]
+      by_cases ho : (s.owed.any fun o => o.task == (s.tasks.getD ti default).id &&
+          o.place == (s.tasks.getD ti default).«at» && o.role == step.role && o.claim == start.claim) = true
+      · simp only [ho, ↓reduceIte]
+        exact Or.inl rfl
+      · simp only [Bool.not_eq_true] at ho
+        refine Or.inr (Or.inl ⟨ti, step, hT, hb, ?_, ?_⟩)
+        · unfold Owing; rw [ho]; exact Bool.noConfusion
+        · simp only [ho, Bool.false_eq_true, ↓reduceIte]
+          rfl
   · left
     rw [h]
 
-/-- Where the guard passes and no valid core-owned wait of that task, place and Generation stands, an `AwaitAgent`
-takes its start along the copy's path. -/
+/-- Where the guard passes, no valid core-owned wait of that task, place and Generation stands, and the step's
+agent is busy, an `AwaitAgent` takes its start along the copy's wait path. -/
 theorem awaitAgent_takes (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep)
     (hT : Takes s start ti step)
+    (hb : ¬ Free s start ti step)
     (hn : ∀ w ∈ s.agentWaiters, w.generation = s.generation → w.task = start.task → w.place = start.place →
       w.episode ≠ 0 → invalidAgentWait s w ≠ "") :
     ∃ since, awaitAgent s at_ start = ((held s at_ start ti step since).s, (held s at_ start ti step since).effects) := by
+  have hbusy : agentBusy s (s.tasks.getD ti default) step start.claim = true := by
+    unfold Free at hb
+    exact Bool.not_eq_false _ |>.mp hb
   obtain ⟨hti, hst, hat, hrun, hrole, hph, hcl⟩ := hT
   have hid : (s.tasks.getD ti default).id = start.task := by
     have h := SettleFrame.taskIndex_found (show (taskIndex s.tasks start.task).2 = true by rw [hti])
@@ -145,7 +181,49 @@ theorem awaitAgent_takes (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) 
     hL.symm
   rw [← hL'] at hP
   rw [hP]
+  dsimp only
+  simp only [hbusy, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
   exact ⟨L.2, rfl⟩
+
+/-- Where the guard passes, no valid core-owned wait stands, the agent is free and the core owes no start of that
+task at that place and role on that claim, an `AwaitAgent` owes the start at once. -/
+theorem awaitAgent_owes (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep)
+    (hT : Takes s start ti step) (hf : Free s start ti step) (ho : ¬ Owing s start ti step)
+    (hn : ∀ w ∈ s.agentWaiters, w.generation = s.generation → w.task = start.task → w.place = start.place →
+      w.episode ≠ 0 → invalidAgentWait s w ≠ "") :
+    awaitAgent s at_ start = ((owes s at_ start ti step).s, (owes s at_ start ti step).effects) := by
+  have hfree : agentBusy s (s.tasks.getD ti default) step start.claim = false := hf
+  have howed : (s.owed.any fun o => o.task == (s.tasks.getD ti default).id &&
+      o.place == (s.tasks.getD ti default).«at» && o.role == step.role && o.claim == start.claim) = false := by
+    unfold Owing at ho
+    exact Bool.not_eq_true _ |>.mp ho
+  obtain ⟨hti, hst, hat, hrun, hrole, hph, hcl⟩ := hT
+  have hid : (s.tasks.getD ti default).id = start.task := by
+    have h := SettleFrame.taskIndex_found (show (taskIndex s.tasks start.task).2 = true by rw [hti])
+    rw [hti] at h
+    exact h
+  unfold awaitAgent
+  dsimp only [Id.run, pure, bind]
+  rw [hti]
+  dsimp only
+  split
+  · rename_i hg; simp at hg
+  rw [hst]
+  dsimp only
+  split
+  · rename_i hg
+    simp only [hat, hrun, hrole, hph, hcl, bne_self_eq_false, Bool.not_true, Bool.or_false, Bool.false_eq_true] at hg
+  have hP := pass_none s (s.tasks.getD ti default) s.agentWaiters at_ (fun w hw hg ht hp he =>
+    hn w hw hg (ht.trans hid) (hp.trans hat) he)
+  generalize hL : (forIn s.agentWaiters ((none : Option (State × List Effect)), at_) _ :
+    Id (Option (State × List Effect) × Core.Time)) = L
+  have hL' : L = forIn s.agentWaiters ((none : Option (State × List Effect)), at_) (pass s (s.tasks.getD ti default)) :=
+    hL.symm
+  rw [← hL'] at hP
+  rw [hP]
+  dsimp only
+  simp only [hfree, Bool.not_false, ↓reduceIte, howed, Bool.false_eq_true]
+  rfl
 
 /-! ## The wait a taken start leaves -/
 

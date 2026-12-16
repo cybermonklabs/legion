@@ -77,6 +77,9 @@ import Cores.Workflow.Rows.EnterExact
 import Cores.Workflow.Faults.ReviewReturnWholeSol
 import Cores.Workflow.Faults.ReviewReturnRefused2
 import Cores.Workflow.Faults.ReviewReturnExactRefused
+import Cores.Workflow.StartHandedOff
+import Cores.Workflow.Faults.StartAlwaysWaits
+import Cores.Workflow.Faults.StartWhileBusy
 
 /-!
 # The workflow core's copy, its proofs and its planted faults
