@@ -1,10 +1,25 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
-# The tests that start PostgreSQL and PgBouncer servers with docker, from the images their sources
-# pin by digest (searchpath_test.go). The left-setting matrix is ompsessions_left_settings_test's
-# and the rest ompsessions_docker_test's; ompsessions_test skips them all.
+# The tests that start PostgreSQL and PgBouncer servers with docker: the left-setting matrix is
+# ompsessions_left_settings_test's and the rest ompsessions_docker_test's; ompsessions_test skips
+# them all. Each part is requires-docker (bazel/sh/defs.bzl): it loads the copies //bazel/images
+# pulls by the digests searchpath_test.go pins and starts them by the tags _IMAGE_ENV names
+# (loadedImage), each server on a unix socket in a directory of the test's own that docker mounts,
+# with no network, so it reads no server a job runs and its pass is cached.
 _LEFT_SETTINGS = ["TestTheClientHoldsUnderEveryLeftSetting"]
+
+_IMAGES = [
+    "//bazel/images:ci_pgbouncer_1_25_2",
+    "//bazel/images:ci_pgvector",
+    "//bazel/images:ci_postgres_16",
+]
+
+_IMAGE_ENV = {
+    "OMPSESSIONS_TEST_POOL_IMAGE": "ghcr.io/cybermonklabs/legion/ci:pgbouncer-v1.25.2-p0-7d7a27d9",
+    "OMPSESSIONS_TEST_POSTGRES16_IMAGE": "ghcr.io/cybermonklabs/legion/ci:postgres-3950ad7c",
+    "OMPSESSIONS_TEST_POSTGRES18_IMAGE": "ghcr.io/cybermonklabs/legion/ci:pgvector-2358fcba",
+}
 
 _DOCKER = [
     "TestEveryPoolPinsItsSearchPath",
@@ -84,9 +99,7 @@ go_test(
 )
 
 # The session client under PostgreSQL 16's, PostgreSQL 18's and PgBouncer's left settings, with
-# -test.v for its summary line. Docker starts its servers, outside the sandbox (no-sandbox), whose
-# linux-sandbox blocks /run/docker.sock, so it stays external and starts no server of
-# ompsessions_test's (services = []).
+# -test.v for its summary line.
 # keep
 go_test_part(
     name = "ompsessions_left_settings_test",
@@ -97,17 +110,16 @@ go_test_part(
         "-test.v",
     ],
     deadline = 900,
+    env = _IMAGE_ENV,
+    images = _IMAGES,
     services = [],
     tags = [
-        "no-sandbox",
-        "requires-network",
+        "requires-docker",
         "x86_64",
     ],
 )
 
-# The other tests that start their servers with docker (_DOCKER), external as
-# ompsessions_left_settings_test is; TestEveryPoolPinsItsSearchPath reads the job's Postgres
-# (LEGION_TEST_PG_DSN), which an external test inherits.
+# The other tests that start their servers with docker (_DOCKER).
 # keep
 go_test_part(
     name = "ompsessions_docker_test",
@@ -117,10 +129,11 @@ go_test_part(
         anchored(_DOCKER),
     ],
     deadline = 900,
+    env = _IMAGE_ENV,
+    images = _IMAGES,
     services = [],
     tags = [
-        "no-sandbox",
-        "requires-network",
+        "requires-docker",
         "x86_64",
     ],
 )

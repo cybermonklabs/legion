@@ -83,6 +83,41 @@ oci.pull(
         "linux/arm64",
     ],
 )
+
+# .github/ci-images.yaml's pgbouncer-v1.25.2-p0 row: ompsessions' PoolImage, the pool its
+# Docker tests start in front of their PostgreSQL servers.
+oci.pull(
+    name = "ci_pgbouncer_1_25_2",
+    digest = "sha256:7d7a27d9e90985cab5cf42256f5c13a3120baa4b055b69df37beb272b89b2340",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64",
+    ],
+)
+
+# .github/ci-images.yaml's postgres-3950ad7c row: ompsessions' Postgres16Image. Its index names its
+# arm64 image linux/arm64/v8, which a platform matches whole.
+oci.pull(
+    name = "ci_postgres_16",
+    digest = "sha256:3950ad7c3148ca2175ef1b6c36c9efbf78957ae8fbe8b3a5d7c35af50500382f",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64/v8",
+    ],
+)
+
+# .github/ci-images.yaml's pgvector-2358fcba row: ompsessions' Postgres18Image.
+oci.pull(
+    name = "ci_pgvector",
+    digest = "sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64",
+    ],
+)
 use_repo(
     oci,
     "ci_actionlint_linux_amd64",
@@ -91,8 +126,14 @@ use_repo(
     "ci_busybox_linux_arm64",
     "ci_nats_2_15_1_linux_amd64",
     "ci_nats_2_15_1_linux_arm64",
+    "ci_pgbouncer_1_25_2_linux_amd64",
+    "ci_pgbouncer_1_25_2_linux_arm64",
+    "ci_pgvector_linux_amd64",
+    "ci_pgvector_linux_arm64",
     "ci_pgvector_textsearch_linux_amd64",
     "ci_pgvector_textsearch_linux_arm64",
+    "ci_postgres_16_linux_amd64",
+    "ci_postgres_16_linux_arm64_v8",
 )
 
 # The tools tests run as declared inputs, one repository for each CPU type, which

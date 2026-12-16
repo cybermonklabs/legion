@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -39,17 +40,64 @@ const Postgres16Image = "ghcr.io/cybermonklabs/legion/ci@sha256:3950ad7c3148ca21
 // reads PoolImage and Postgres16Image).
 const Postgres18Image = "ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11"
 
+// The variables that name each image a requires-docker target of this package has already loaded
+// into its Docker (bazel/sh/defs.bzl, images; bazel/images), under the tag .github/ci-images.yaml
+// gives its row: a tarball load records no registry digest, so the digest reference above would
+// make Docker pull it, and such a target's Docker cannot pull. Each tag holds the first eight hex
+// of its digest, so a move of the digest is a new key for every target that names it.
+const (
+	poolImageEnv       = "OMPSESSIONS_TEST_POOL_IMAGE"
+	postgres16ImageEnv = "OMPSESSIONS_TEST_POSTGRES16_IMAGE"
+	postgres18ImageEnv = "OMPSESSIONS_TEST_POSTGRES18_IMAGE"
+)
+
+// loadedImage is what a container of the test starts: the image env names, the one a
+// requires-docker target loaded, and otherwise pinned, the digest reference, which a machine with
+// no such Docker pulls.
+func loadedImage(env, pinned string) string {
+	if loaded := os.Getenv(env); loaded != "" {
+		return loaded
+	}
+	return pinned
+}
+
 // containerReadiness bounds the wait for a server the test started with docker, the pool or
 // PostgreSQL, to answer a connection once docker started it.
 const containerReadiness = 60 * time.Second
 
-// noDocker is what TestEveryPoolPinsItsSearchPath says when LEGION_TEST_PG_DSN names a server and
-// no docker is on PATH (dockerFor): a skip outside CI, and a failure on GitHub Actions, whose runners
-// have docker, so a skip there would take the pooled leg out of the one run that holds it.
-const noDocker = "no docker on PATH, so the pooled leg cannot start the PgBouncer it runs through. The session database's " +
+// mountedDir is a directory of the test's own that docker mounts into a container, with room for
+// longest under it, as its two paths: mount, the one docker's daemon is given, and dir, the one the
+// test reaches it by. Docker's daemon resolves a mount's source on its own machine, outside the
+// test's sandbox, whose /tmp is the sandbox's own; so mount is a directory under $TEST_TMPDIR,
+// which is the same path inside the sandbox and out of it, or t.TempDir's where Bazel runs no test.
+// That path is longer than a unix socket path holds, so dir is a link to mount from a short
+// directory of the test's own (testtmp.Dir): a client connects to a socket the container binds in
+// mount through it, and the kernel holds the path it is given, not the one it resolves, to
+// sockaddr_un's length.
+func mountedDir(t *testing.T, longest string) (mount, dir string) {
+	t.Helper()
+	mount = t.TempDir()
+	if base := os.Getenv("TEST_TMPDIR"); base != "" {
+		var err error
+		if mount, err = os.MkdirTemp(base, "docker"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(mount) })
+	}
+	dir = filepath.Join(testtmp.Dir(t, filepath.Join("m", longest)), "m")
+	if err := os.Symlink(mount, dir); err != nil {
+		t.Fatal(err)
+	}
+	return mount, dir
+}
+
+// noDocker is what TestEveryPoolPinsItsSearchPath says with no docker on PATH (dockerFor): a skip
+// outside CI, and a failure on GitHub Actions, whose runners have docker, so a skip there would take
+// the pooled leg out of the one run that holds it.
+const noDocker = "no docker on PATH, so the test cannot start its PostgreSQL server and the PgBouncer it runs through. The session database's " +
 	"pods reach it through a PgBouncer pool in transaction mode, which refuses search_path as a startup parameter and " +
 	"gives a server connection, with the session settings another client left on it, to the next client, so a pin a " +
-	"direct connection alone holds would pass here and fail there. Run the test where docker is on PATH: it starts the pool itself."
+	"direct connection alone holds would pass here and fail there. Run the test where docker is on PATH: it starts both servers itself."
 
 // dockerFor is the docker on PATH, for a test that starts its servers with it; why is what the test
 // says without one. Outside CI the test skips with why, and under GITHUB_ACTIONS=true it fails with
@@ -313,17 +361,17 @@ type poolEntry struct {
 	size                 int
 }
 
-// poolTarget is the server a pool startPool starts reaches, and who signs in to the pool. host is a
-// TCP host, or the directory of the server's unix socket on this machine, which docker mounts into
-// the container at /server; port is the server's. entries are the pool's [databases] entries, and
-// none is one wildcard entry that serves every database of the server under its own name, as the
-// login that signed in to the pool. auth is its auth_type and users the logins of its auth_file,
-// each with its password; admins is its admin_users, "" for none; lifo writes server_round_robin =
-// 0, PgBouncer's own default, which hands out the server connection released last first, so the
-// file names the order a test rests on. ready is the database through the pool that startPool waits
-// to open a connection to, as the first of users.
+// poolTarget is the server a pool startPool starts reaches, and who signs in to the pool. mount is
+// the directory of the server's unix socket as docker's daemon is given it (mountedDir), which it
+// mounts into the container at /server; port is the server's, which names that socket. entries are
+// the pool's [databases] entries, and none is one wildcard entry that serves every database of the
+// server under its own name, as the login that signed in to the pool. auth is its auth_type and
+// users the logins of its auth_file, each with its password; admins is its admin_users, "" for
+// none; lifo writes server_round_robin = 0, PgBouncer's own default, which hands out the server
+// connection released last first, so the file names the order a test rests on. ready is the
+// database through the pool that startPool waits to open a connection to, as the first of users.
 type poolTarget struct {
-	host    string
+	mount   string
 	port    uint16
 	entries []poolEntry
 	auth    string
@@ -333,31 +381,31 @@ type poolTarget struct {
 	ready   string
 }
 
-// startPool starts PgBouncer 1.25.2 (PoolImage) with docker in front of the server target names,
-// set up as settings says, and answers the directory of the pool's unix socket, once a connection
-// through it has opened (poolURL reaches a database through it). The container is removed when the
-// test ends, and its removal is registered before docker runs (runContainer).
+// startPool starts PgBouncer 1.25.2 (PoolImage, or the copy a requires-docker target loaded,
+// loadedImage) with docker in front of the server target names, set up as settings says, and
+// answers the directory of the pool's unix socket, once a connection through it has opened
+// (poolURL reaches a database through it). The container is removed when the test ends, and its
+// removal is registered before docker runs (runContainer).
 //
-// The pool listens on a unix socket alone, in a directory of the test's own (testtmp.Dir) that
-// docker mounts into the container, and on no TCP port. A port is the machine's: one the test
-// probed and released for PgBouncer to bind by number was taken by another process in between on
-// a shared box (dispatch://INFRA-3904), and a port Docker picks comes from its own record, which
-// picked one already held (docs/testing.md, on the host side of a port Docker publishes). The
-// socket's directory is the test's alone, mode 0700, so no other user's process can bind there
-// before PgBouncer does, and PgBouncer runs as the test's own user (poolUser) so that it can, and so
-// that it can reach a server's socket in another directory of the test's, which docker mounts at
-// /server. The container runs with SELinux labelling off (--security-opt label=disable), so that on
-// a host that enforces SELinux it can make its socket in the mounted directory, which carries no
-// container label; on a host without SELinux the option changes nothing. The mount needs docker's
-// daemon on this machine, as the host network below already does.
+// The pool listens on a unix socket alone, in a directory of the test's own (mountedDir) that
+// docker mounts into the container, and on no TCP port, and it reaches the server through the
+// server's own socket, whose directory docker mounts at /server: the container has no network at
+// all. A port is the machine's: one the test probed and released for PgBouncer to bind by number
+// was taken by another process in between on a shared box (dispatch://INFRA-3904), and a port
+// Docker picks comes from its own record, which picked one already held (docs/testing.md, on the
+// host side of a port Docker publishes). The socket's directory is the test's alone, mode 0700, so
+// no other user's process can bind there before PgBouncer does, and PgBouncer runs as the test's
+// own user (poolUser) so that it can, and so that it can reach the server's socket. The container
+// runs with SELinux labelling off (--security-opt label=disable), so that on a host that enforces
+// SELinux it can make its socket in the mounted directory, which carries no container label; on a
+// host without SELinux the option changes nothing.
 //
-// The container runs on the host's network, so it reaches a TCP server as the test does. Its
-// configuration reaches it through its environment, never its command line, so no process list
+// Its configuration reaches it through its environment, never its command line, so no process list
 // holds a password. It runs with 1 CPU and 256 MiB, as docs/testing.md asks of every container a
 // test starts.
 func startPool(t *testing.T, docker string, target poolTarget, settings pool) string {
 	t.Helper()
-	socketDir := testtmp.Dir(t, ".s.PGSQL."+poolPort)
+	mount, socketDir := mountedDir(t, ".s.PGSQL."+poolPort)
 	address, err := poolURL(target.users[0][0], target.users[0][1], target.ready, socketDir)
 	if err != nil {
 		t.Fatal(err)
@@ -366,17 +414,13 @@ func startPool(t *testing.T, docker string, target poolTarget, settings pool) st
 	if err != nil {
 		t.Fatal(err)
 	}
-	host, mounts := target.host, []string{"--mount", "type=bind,src=" + socketDir + ",dst=/pool"}
-	if strings.HasPrefix(target.host, "/") {
-		host, mounts = "/server", append(mounts, "--mount", "type=bind,src="+target.host+",dst=/server")
-	}
 	lines := []string{"[databases]"}
 	if len(target.entries) == 0 {
-		lines = append(lines, fmt.Sprintf("* = host=%s port=%d", host, target.port))
+		lines = append(lines, fmt.Sprintf("* = host=/server port=%d", target.port))
 	}
 	for _, entry := range target.entries {
-		lines = append(lines, fmt.Sprintf("%s = host=%s port=%d dbname=%s user=%s pool_size=%d",
-			entry.name, host, target.port, entry.database, entry.user, entry.size))
+		lines = append(lines, fmt.Sprintf("%s = host=/server port=%d dbname=%s user=%s pool_size=%d",
+			entry.name, target.port, entry.database, entry.user, entry.size))
 	}
 	lines = append(lines, "", "[pgbouncer]", "listen_port = "+poolPort, "unix_socket_dir = /pool", "auth_type = "+target.auth,
 		"auth_file = /tmp/userlist.txt")
@@ -394,37 +438,25 @@ func startPool(t *testing.T, docker string, target poolTarget, settings pool) st
 	for i, login := range target.users {
 		users[i] = quote(login[0]) + " " + quote(login[1])
 	}
-	args := append([]string{"--network", "host", "--cpus", "1", "--memory", "256m", "--user", user, "--security-opt", "label=disable"}, mounts...)
+	args := []string{"--network", "none", "--cpus", "1", "--memory", "256m", "--user", user, "--security-opt", "label=disable",
+		"--mount", "type=bind,src=" + mount + ",dst=/pool", "--mount", "type=bind,src=" + target.mount + ",dst=/server"}
 	name := runContainer(t, docker, "legion-ompsessions-pool", "the pool", []string{"POOL_CONFIG=" + config, "POOL_USERS=" + strings.Join(users, "\n")},
-		append(args, "-e", "POOL_CONFIG", "-e", "POOL_USERS", "--entrypoint", "sh", PoolImage, "-c",
+		append(args, "-e", "POOL_CONFIG", "-e", "POOL_USERS", "--entrypoint", "sh", loadedImage(poolImageEnv, PoolImage), "-c",
 			`printf "%s\n" "$POOL_USERS" > /tmp/userlist.txt && printf "%s" "$POOL_CONFIG" > /tmp/pgbouncer.ini && exec pgbouncer /tmp/pgbouncer.ini`)...)
 	awaitConnection(t, docker, name, "the pool", address)
 	return socketDir
 }
 
-// poolInFrontOf starts PgBouncer 1.25.2 (startPool) in front of the server direct names, set up as
-// settings says, and answers the URL that reaches direct's database through it. One wildcard
-// [databases] entry serves every database on the server under its own name, and the pool's
-// auth_file holds the one login direct names, so a login that is no superuser, such as a Legion
-// pod's test login, signs in as well as CI's postgres. The pool reaches the server as the test does,
-// with localhost read as 127.0.0.1 (PgBouncer tries every address a name resolves to, and a server
-// published on IPv4 alone refuses the connections it sends to ::1).
-func poolInFrontOf(t *testing.T, docker, direct string, settings pool) string {
+// poolInFrontOf starts PgBouncer 1.25.2 (startPool) in front of server, set up as settings says,
+// and answers the URL that reaches server's postgres database through it, signed in as postgres.
+// One wildcard [databases] entry serves every database on the server under its own name, and the
+// pool's auth_file holds postgres alone, which it trusts, as the server does: both sockets'
+// directories are the test's alone.
+func poolInFrontOf(t *testing.T, docker string, server ownedPostgres, settings pool) string {
 	t.Helper()
-	server, err := pgconn.ParseConfig(direct)
-	if err != nil {
-		t.Fatalf("read the test database's URL: %v", err)
-	}
-	if strings.HasPrefix(server.Host, "/") {
-		t.Fatal("LEGION_TEST_PG_DSN names a unix socket, which a pool in a container cannot reach: name a TCP host")
-	}
-	host := server.Host
-	if host == "localhost" {
-		host = "127.0.0.1"
-	}
-	socketDir := startPool(t, docker, poolTarget{host: host, port: server.Port, auth: "scram-sha-256",
-		users: [][2]string{{server.User, server.Password}}, ready: server.Database}, settings)
-	address, err := poolURL(server.User, server.Password, server.Database, socketDir)
+	socketDir := startPool(t, docker, poolTarget{mount: server.mount, port: leftServerPort, auth: "trust",
+		users: [][2]string{{"postgres", ""}}, ready: "postgres"}, settings)
+	address, err := poolURL("postgres", "", "postgres", socketDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -506,23 +538,23 @@ func awaitConnection(t *testing.T, docker, name, what, address string) {
 //     setting, to the second;
 //   - and the package's own client, which passes every leg.
 //
-// The test starts the pools itself with docker (poolInFrontOf). A pod has no docker, so in a pod the
-// test skips, saying so, and its pooled legs run in CI's daemon-go job, where the test fails
-// rather than skips without docker (dockerFor). The owned-server opening and left-setting proofs
-// use that same rule; the other database tests use LEGION_TEST_PG_DSN.
+// The test starts its PostgreSQL 18 server (startOwnedPostgres) and the pools in front of it
+// (poolInFrontOf) itself with docker, each on a unix socket of the test's own with no network, and
+// reads no LEGION_TEST_* variable. A pod has no docker, so in a pod the test skips, saying so, and
+// it runs in CI's daemon-go job, where the test fails rather than skips without docker
+// (dockerFor). The owned-server opening and left-setting proofs use that same rule; the other
+// database tests use LEGION_TEST_PG_DSN.
 func TestEveryPoolPinsItsSearchPath(t *testing.T) {
-	// The database first: a host with no LEGION_TEST_PG_DSN skips here, as every test that needs
-	// a database does. Where there is one and no docker, the test skips outside CI and fails on
-	// GitHub Actions (dockerFor).
-	direct := testdb.PlainDatabase(t, "legion_ompsessions_pin")
 	docker := dockerFor(t, noDocker)
+	server := startOwnedPostgres(t, docker, postgres18)
+	direct := server.maintenance
 	ctx := context.Background()
-	throughFresh, throughReusing := poolInFrontOf(t, docker, direct, fresh), poolInFrontOf(t, docker, direct, reusing)
+	throughFresh, throughReusing := poolInFrontOf(t, docker, server, fresh), poolInFrontOf(t, docker, server, reusing)
 
 	if failure := modeFailure(ctx, throughFresh); failure != "" {
 		t.Fatalf("the fresh pool: %s", failure)
 	}
-	if failure := modeFailure(ctx, poolInFrontOf(t, docker, direct, sessionMode)); failure == "" {
+	if failure := modeFailure(ctx, poolInFrontOf(t, docker, server, sessionMode)); failure == "" {
 		t.Fatal("control: modeFailure found a pool in session mode in transaction mode, so it cannot tell the fresh pool's mode")
 	} else {
 		t.Logf("control: a pool in session mode: %s", failure)
