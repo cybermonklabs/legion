@@ -21,10 +21,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// freshSessionRecord reads sessionID's selection record through admin, with its revision.
+// freshSessionRecord reads sessionID's selection record through admin, with its revision. The read
+// runs under the test's context (testwait.Context): with no deadline, the store bounds it by 5 s on
+// the machine's clock (consumernames.KVStore), which a loaded machine can pass.
 func freshSessionRecord(t *testing.T, admin *natsgo.Conn, sessionID string) (consumernames.Record, uint64) {
 	t.Helper()
-	record, revision, err := consumernames.NewKVStore(bus.ConnRequester{Conn: admin}).Read(context.Background(), sessionID)
+	record, revision, err := consumernames.NewKVStore(bus.ConnRequester{Conn: admin}).Read(testwait.Context(t), sessionID)
 	if err != nil {
 		t.Fatalf("read the selection record of %s: %v", sessionID, err)
 	}
@@ -151,10 +153,10 @@ func TestARelayInTheFreshModeWritesItsLastFloorAgainOnceALostWritesConnectionIsB
 	url := testnats.URL(t)
 	admin := testnats.Connect(t, url)
 	t.Cleanup(admin.Close)
-	if _, err := consumernames.CreateSessionBucket(context.Background(), admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 		t.Fatal(err)
 	}
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), bus.WithConsumerNames(consumernames.ModeFresh))
+	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1), bus.WithConsumerNames(consumernames.ModeFresh))...)
 	if err != nil {
 		t.Fatalf("connect the listener in the fresh mode: %v", err)
 	}
