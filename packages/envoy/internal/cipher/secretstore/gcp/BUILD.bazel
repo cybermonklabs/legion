@@ -86,6 +86,7 @@ go_test(
         "-test.skip",
         anchored(ALONE),
     ],  # keep
+    check = "//packages/envoy/scripts:database_skips_check",
     data = glob(["testdata/**"]) + [
         "//packages/envoy/internal/cipherclient:all_files",  # keep
     ],
@@ -145,6 +146,7 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
+    check = "//packages/envoy/scripts:database_skips_check",
     deadline = 600,
     tags = ["exclusive"],
 )

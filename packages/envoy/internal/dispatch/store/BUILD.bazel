@@ -299,6 +299,7 @@ go_test(
         "-test.skip",
         anchored(GROUPS[0]),
     ],  # keep
+    check = "//packages/envoy/scripts:database_skips_check",
     data = glob(["testdata/search-corpus/**"]) + [
         "//packages/envoy/deploy/scripts:autodeploy.sh",  # keep
         "//packages/envoy/deploy/scripts:autodeploy_test.sh",  # keep
@@ -381,6 +382,7 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[0]),
     ],
+    check = "//packages/envoy/scripts:database_skips_check",
     deadline = 1800,
     race = "on",
     services = ["postgres"],

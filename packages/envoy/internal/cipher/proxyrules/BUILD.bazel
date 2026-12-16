@@ -15,6 +15,7 @@ go_test(
         "airlock_fuzz_test.go",
         "airlock_test.go",
     ],
+    check = "//packages/envoy/scripts:database_skips_check",
     data = glob(["testdata/**"]),
     embed = [":proxyrules"],
     deps = ["//packages/envoy/internal/fold"],

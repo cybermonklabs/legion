@@ -79,6 +79,7 @@ go_test_part(
         "-test.run",
         anchored(["TestStoretestLinksNoContainerRuntime"]),
     ],
+    check = "//packages/envoy/scripts:database_skips_check",
     data = [
         ":commands_go_srcs",
         "//:go_work",

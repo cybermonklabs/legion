@@ -91,6 +91,7 @@ go_test_part(
         "-test.run",
         anchored(BOUNDARY),
     ],
+    check = "//packages/envoy/scripts:database_skips_check",
     data = [
         "//:go_work",
         "//packages/envoy:tree",

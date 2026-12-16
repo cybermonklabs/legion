@@ -33,6 +33,7 @@ go_test(
         "-test.skip",
         anchored(["TestEachStoreStaysInItsPackage"]),
     ],  # keep
+    check = "//packages/envoy/scripts:database_skips_check",
     deps = [
         ":backends",
         "//packages/envoy/internal/cipher/secretstore",
@@ -66,6 +67,7 @@ go_test_part(
         "-test.run",
         anchored(["TestEachStoreStaysInItsPackage"]),
     ],
+    check = "//packages/envoy/scripts:database_skips_check",
     data = [
         "//:go_work",
         "//packages/envoy:tree",

@@ -135,6 +135,7 @@ go_test_part(
         "-test.run",
         anchored(["TestTheOnePasswordPackageBuildsForEachClientTarget"]),
     ],
+    check = "//packages/envoy/scripts:database_skips_check",
     data = [
         ":build_go_srcs",
         "//:go_work",
