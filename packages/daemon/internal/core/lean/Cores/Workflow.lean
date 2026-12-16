@@ -98,6 +98,8 @@ import Cores.Workflow.Faults.ReviewRerunOwner2H
 import Cores.Workflow.Faults.ReviewRerunOtherWaiter
 import Cores.Workflow.Faults.ReviewRerunNonImplementing
 import Cores.Workflow.Faults.ReviewRerunWords
+import Cores.Workflow.Rows.RerunHeadFailed
+import Cores.Workflow.Faults.RerunHeadFailedIgnored
 
 /-!
 # The workflow core's copy, its proofs and its planted faults
