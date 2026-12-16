@@ -146,7 +146,7 @@ func newEdgeLBRig(t *testing.T, edge bool, trusted ...netip.Prefix) *edgeLBRig {
 		t.Fatalf("write the listener's own account token: %v", err)
 	}
 	tokens := newBrokerTokens(listenerBrokerConfig{BrokerURL: broker.Server.URL, AccountTokenFile: accountFile, Origin: listenerBrokerOrigin})
-	if err := tokens.open(t.Context(), client.Conn, 1); err != nil {
+	if err := tokens.open(t.Context(), client.Conn, 1, withProofsGivenBack(len(trusted) > 0)); err != nil {
 		t.Fatalf("open the spent-proof bucket: %v", err)
 	}
 	busFault := func(w http.ResponseWriter) { writeBusUnavailable(w, errors.New("nats: timeout")) }
@@ -251,6 +251,103 @@ func TestEdgeAndATrustedProxyAloneGiveAProofBackOnA503(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The hub runs its spent-proof bucket with several copies (ENVOY_NATS_REPLICAS), and a copy that
+// has not applied a release yet still holds the record the release deleted. Here the bucket's
+// ordinary reads, the direct gets any copy answers, are held to the record from before the release
+// (staleCopyLegacy, staleCopyJS), while the stream's leader holds the release's marker. A listener
+// that gives proofs back reads its spent-proof bucket from the leader (spentProofHandle), so the
+// balancer's retry of the released proof is admitted, and the proof presented once more after it
+// is still refused, by the leader's answer of the record the retry wrote. Control: the handle of a
+// listener that gives no proof back reads the stale copy and refuses the retry as a replay.
+func TestARetryAfterAReleaseIsJudgedByTheLeaderNotAStaleCopy(t *testing.T) {
+	t.Parallel()
+	client := setupPublishTestClient(t)
+	js, err := client.Conn.JetStream()
+	if err != nil {
+		t.Fatalf("JetStream: %v", err)
+	}
+	kv, err := ensureSpentProofBucket(t.Context(), client.Conn, js, 1)
+	if err != nil {
+		t.Fatalf("open the spent-proof bucket: %v", err)
+	}
+	const jti, htu = "jti-retry-over-a-stale-copy", listenerBrokerOrigin + "/v1/sessions"
+	first := &proofSpend{}
+	if spent, err := (spentProofs{kv: kv}).CheckAndSetDPoPProofUsed(withProofSpend(t.Context(), first), jti, "", "", http.MethodGet, htu, time.Time{}); err != nil || spent {
+		t.Fatalf("the first presentation: spent %v, error %v; want it recorded", spent, err)
+	}
+	legacyRecord, err := kv.Legacy().Get(first.key)
+	if err != nil {
+		t.Fatalf("read the first presentation's record: %v", err)
+	}
+	record, err := kv.WatchHandle().Get(t.Context(), first.key)
+	if err != nil {
+		t.Fatalf("read the first presentation's record: %v", err)
+	}
+	if err := first.release(t.Context()); err != nil {
+		t.Fatalf("give the proof back: %v", err)
+	}
+	stale := bus.NewKeyValue(staleCopyLegacy{KeyValue: kv.Legacy(), record: legacyRecord}, staleCopyJS{KeyValue: kv.WatchHandle(), record: record}, kv.Streams())
+	present := func(givesBack bool) bool {
+		t.Helper()
+		handle, err := spentProofHandle(stale, givesBack)
+		if err != nil {
+			t.Fatalf("the spent-proof handle: %v", err)
+		}
+		spent, err := spentProofs{kv: handle}.CheckAndSetDPoPProofUsed(withProofSpend(t.Context(), &proofSpend{}), jti, "", "", http.MethodGet, htu, time.Time{})
+		if err != nil {
+			t.Fatalf("present the proof again: %v", err)
+		}
+		return spent
+	}
+	if !present(false) {
+		t.Fatal("the control: a create that reads the stale copy admitted the retry, so the copy here is not stale")
+	}
+	if present(true) {
+		t.Fatal("the balancer's retry of a released proof was refused as a replay on a listener that gives proofs back: its create read a copy that had not applied the release")
+	}
+	if !present(true) {
+		t.Fatal("the proof presented once more after its retry was served reads unspent")
+	}
+}
+
+// staleCopyLegacy is a spent-proof bucket's legacy handle whose reads answer record, the key's value
+// before a release, as a copy of a replicated bucket that has not applied the release answers a
+// direct get. Its writes go to the bucket.
+type staleCopyLegacy struct {
+	nats.KeyValue
+	record nats.KeyValueEntry
+}
+
+func (k staleCopyLegacy) Get(string) (nats.KeyValueEntry, error) { return k.record, nil }
+
+// staleCopyJS is staleCopyLegacy's jetstream twin, whose writes go to the bucket too.
+type staleCopyJS struct {
+	jetstream.KeyValue
+	record jetstream.KeyValueEntry
+}
+
+func (k staleCopyJS) Get(context.Context, string) (jetstream.KeyValueEntry, error) {
+	return k.record, nil
+}
+
+// Create is nats.go's Create (kvs.Create, jetstream/kv.go at v1.55.0) over this copy: a write at
+// revision 0, and when the stream refuses it, a read of the key, which this copy answers with the
+// live record, so the refusal stands as a write over a live key.
+func (k staleCopyJS) Create(ctx context.Context, key string, value []byte, _ ...jetstream.KVCreateOpt) (uint64, error) {
+	revision, err := k.Update(ctx, key, value, 0)
+	if err == nil {
+		return revision, nil
+	}
+	if entry, readErr := k.Get(ctx, key); errors.Is(readErr, jetstream.ErrKeyDeleted) {
+		return k.Update(ctx, key, value, entry.Revision())
+	}
+	var apiErr *jetstream.APIError
+	if errors.As(err, &apiErr) && (apiErr.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence || apiErr.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant) {
+		return 0, fmt.Errorf("%w: %w", err, jetstream.ErrKeyExists)
+	}
+	return 0, err
 }
 
 // After a release leaves a delete marker on a proof's key, the edge's create (its bucket handles

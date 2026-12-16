@@ -1817,7 +1817,7 @@ func main() {
 	// finds the one a full listener of this build made; a listener configured to take broker
 	// access tokens on a bus that cannot open it refuses to start, naming the setting, rather than
 	// recording spent proofs where its own replicas cannot see them (brokerTokens.open).
-	if err := brokerTokenAuth.open(starting, client.Conn, cfg.NATSReplicas, withSpentProofRequestWait(storeRequestWait())); err != nil {
+	if err := brokerTokenAuth.open(starting, client.Conn, cfg.NATSReplicas, withSpentProofRequestWait(storeRequestWait()), withProofsGivenBack(len(trustedProxies) > 0)); err != nil {
 		log.Fatalf("open the spent-proof bucket: %v", err)
 	}
 	consumer := bus.ListenerDurable(cfg.MachineID)

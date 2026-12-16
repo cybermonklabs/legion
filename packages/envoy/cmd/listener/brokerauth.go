@@ -212,6 +212,9 @@ type spentProofOpts struct {
 	// requestWait is the JetStream MaxWait open gives the bucket's handle, spentProofRequestWait
 	// unless a test sets it (withSpentProofRequestWait).
 	requestWait time.Duration
+	// givesBack is whether the listener gives a proof back on a 503 (withProofsGivenBack), and so
+	// reads its spent-proof bucket from the stream's leader (spentProofHandle).
+	givesBack bool
 }
 
 // withSpentProofRequestWait sets the JetStream MaxWait open gives the spent-proof bucket's handle,
@@ -229,6 +232,30 @@ func withSpentProofRequestWait(d time.Duration) spentProofOption {
 	}
 }
 
+// withProofsGivenBack tells open that the listener gives a body-less request's proof back on a 503
+// (proofReleasingWriter) to a peer in ENVOY_TRUSTED_PROXY_RANGES, which main.go passes when that
+// setting names any range. An edge listener gives proofs back too, and its client reads every
+// bucket from the stream's leader already (bus.WithStreamMessageReads).
+func withProofsGivenBack(givesBack bool) spentProofOption {
+	return func(o *spentProofOpts) { o.givesBack = givesBack }
+}
+
+// spentProofHandle is the handle the spent-proof store writes through (spentProofs): kv, made to
+// read every key from the bucket's stream leader (bus.KeyValue.ReadingFromLeader) on a listener
+// that gives proofs back. The retry the load balancer sends after such a 503 creates the proof's
+// key again over the release's delete marker, and a copy of a replicated bucket
+// (ENVOY_NATS_REPLICAS) that has not applied the release yet would answer the record it deleted:
+// the create would read the retry as a replay and refuse the request the release was for. The
+// leader answers the marker, the create writes over it at the marker's revision, and a proof
+// presented again after that is still refused, by the leader's answer of the record the retry
+// wrote. A listener that gives no proof back keeps its client's reads.
+func spentProofHandle(kv bus.KeyValue, givesBack bool) (bus.KeyValue, error) {
+	if !givesBack {
+		return kv, nil
+	}
+	return kv.ReadingFromLeader()
+}
+
 // open opens the spent-proof bucket on conn's JetStream (ensureSpentProofBucket) and, on a listener
 // that takes broker tokens, builds the verifier over it. Every listener opens the bucket at its
 // start, whether or not it takes broker tokens: an edge listener's grant creates no bucket
@@ -237,8 +264,9 @@ func withSpentProofRequestWait(d time.Duration) spentProofOption {
 // that takes broker tokens on a bus with no JetStream fails here, naming EnvBrokerURL, rather than
 // falling back to a store in its own memory, which would let one replica accept a proof another
 // replica had already spent. ctx is the start's (bus.EnsureKeyValue), and options are a test's
-// own or main.go's withSpentProofRequestWait(storeRequestWait()), which carries 0 and changes
-// nothing in a deployed build.
+// own or main.go's: withSpentProofRequestWait(storeRequestWait()), which carries 0 and changes
+// nothing in a deployed build, and withProofsGivenBack, which makes the store read the bucket from
+// its leader (spentProofHandle).
 func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, options ...spentProofOption) error {
 	opts := spentProofOpts{requestWait: spentProofRequestWait}
 	for _, o := range options {
@@ -260,6 +288,9 @@ func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, 
 	}
 	if err != nil {
 		return fmt.Errorf("%s needs the spent-proof bucket %s, which this bus did not open: %w", EnvBrokerURL, bus.DPoPProofBucket, err)
+	}
+	if kv, err = spentProofHandle(kv, opts.givesBack); err != nil {
+		return fmt.Errorf("%s: the spent-proof bucket %s: %w", EnvBrokerURL, bus.DPoPProofBucket, err)
 	}
 	verifier, err := ciphertoken.New(ciphertoken.Options{
 		BrokerURL: b.config.BrokerURL,
@@ -383,15 +414,13 @@ type spentProofs struct {
 // Two listeners creating one key at the same moment therefore see one success and one conflict,
 // as two Dispatch pods see one insert and one conflict. A key whose last record is the delete
 // marker a release leaves (proofSpend.release), which an edge listener and a listener behind a
-// trusted proxy make, is created again over that marker. The edge's bucket handles read with
-// stream message gets (bus.WithStreamMessageReads), so its create reads the marker from the
-// stream's leader and writes against the marker's revision, and of two such creates the one that
-// loses gets the server's wrong-last-sequence error, the second write's own answer, 10071 on a
-// bucket of one copy and 10164 on a replicated one; it is the same answer, that another
-// presentation holds the proof (bus.IsCASConflict reads both codes). Any other listener's create
-// reads the marker with a direct get, which a replica of the bucket may answer: one that has not
-// yet applied the release answers the spent record, and the retry is refused as a replay, as it
-// would be with no release. Every write goes to the leader, so no read lets a proof be spent twice.
+// trusted proxy make, is created again over that marker. Both read the bucket from its stream's
+// leader, the edge through its client (bus.WithStreamMessageReads) and the other through its
+// handle (spentProofHandle), so the create reads the marker from the leader, never from a copy
+// that has not applied the release, and writes against the marker's revision. Of two such
+// creates the one that loses gets the server's wrong-last-sequence error, the second write's own
+// answer, 10071 on a bucket of one copy and 10164 on a replicated one; it is the same answer, that
+// another presentation holds the proof (bus.IsCASConflict reads both codes).
 //
 // The key is the proof's 'jti' and normalized target URI hashed together, for the reason
 // Dispatch's store keys on the same two: jkt, nonce and htm only ever widen the key, and this
@@ -522,7 +551,7 @@ func (s *proofSpend) release(ctx context.Context) error {
 //     flight) or the request ran past the backend timeout, so no 503 of this listener released it;
 //   - the retry's create met the release's delete marker and its read of the key from the stream's
 //     leader got no answer, so the create could not tell the marker from a live record and
-//     reported the key held (nats.ErrKeyExists, bus's streamMessageReads.Create): the retry reads
+//     reported the key held (nats.ErrKeyExists, bus's createFromLeader): the retry reads
 //     as a replay, failing closed.
 //
 // A copy of a replicated bucket that has not applied the release's delete marker plays no part:
