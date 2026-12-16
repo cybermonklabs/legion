@@ -11,10 +11,10 @@
  * last "." dropped. A heading's anchor is the one GitHub gives it, with its -1, -2 ... on a repeat.
  *
  * A citation is a path ending in README.md that names a governed document, followed by `#` and an
- * anchor, or by quoted sections: backticks or quotes, or a possessive 's, an optional ")", "," and
- * "(", then a section in double quotes, and each further one after "," or "and", read over the
- * path's line and the next two with their comment marks and Go's `\"` escapes taken off, as in
- * `(cmd/dispatch/README.md, "Tests")`. A path starting ./ or ../ names a file from the citing
+ * anchor, by quoted sections, or by both: backticks or quotes, or a possessive 's, an optional
+ * ")", "," and "(", then a section in double quotes, and each further one after "," or "and", read
+ * over the path's line and the next two with their comment marks and Go's `\"` escapes taken off,
+ * as in `(cmd/dispatch/README.md, "Tests")`. A path starting ./ or ../ names a file from the citing
  * file's directory; any other names the file it names from the citing file's directory or else
  * from the nearest directory above that holds it. A link to this repository on GitHub at main
  * names its path from the root; one at another ref, or to another repository, cites nothing. A
@@ -34,7 +34,9 @@
 import { readFileSync, statSync } from "node:fs";
 import { join, posix } from "node:path";
 import { fromMarkdown } from "mdast-util-from-markdown";
+import { frontmatterFromMarkdown } from "mdast-util-frontmatter";
 import { gfmFromMarkdown } from "mdast-util-gfm";
+import { frontmatter } from "micromark-extension-frontmatter";
 import { gfm } from "micromark-extension-gfm";
 
 const DISPATCH_WEB_README = "packages/dispatch/README.md";
@@ -58,9 +60,11 @@ const UNREAD =
 // GitHub link (its repository and its ref).
 const TOKEN =
   /(?:https?:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(?:blob|tree)\/([^/\s]+)\/|(?<![\w./:-]))((?:[\w.-]+\/)*README\.md)(?![\w-])/g;
-// The whole fragment, up to what ends a link or a code span in prose; no anchor GitHub gives holds
-// any of these characters.
+// In prose, the fragment up to what ends a link or a code span, less a sentence's last mark; no
+// anchor GitHub gives holds any of these characters. In a Markdown link's destination, which ends
+// at its ")" or its title, the whole fragment.
 const ANCHOR = /^#([^\s()[\]<>{}`"'|*,;\\$]+)/;
+const DESTINATION_ANCHOR = /^#([^\s)]+)/;
 const POSSESSIVE = /^`?['’]s(?!\w)/;
 const COMMENT_MARK = /^[ \t]*(?:\/\/|#|\/\*|\*)?/;
 // Backticks and quotes (taken whole, never given back), an optional `)`, `,` and `(`, each perhaps
@@ -122,7 +126,7 @@ function textOf(node: MarkdownNode): string {
   return node.value ?? (node.children ?? []).map(textOf).join("");
 }
 
-/** A link's fragment as the anchor it names: percent escapes decoded. */
+/** The anchor a link's fragment names: a link percent-encodes an anchor's non-ASCII letters. */
 function decoded(fragment: string): string {
   try {
     return decodeURIComponent(fragment);
@@ -170,8 +174,8 @@ function sectionsOf(markdown: string): Sections {
   };
   visit(
     fromMarkdown(markdown, {
-      extensions: [gfm()],
-      mdastExtensions: [gfmFromMarkdown()],
+      extensions: [gfm(), frontmatter(["yaml"])],
+      mdastExtensions: [gfmFromMarkdown(), frontmatterFromMarkdown(["yaml"])],
     }) as MarkdownNode
   );
   return { names, anchors, headings, links };
@@ -220,10 +224,12 @@ function citationsIn(
       const sections = doc === null ? undefined : docs.get(doc);
       if (doc === null || sections === undefined) continue;
       const at = { file, line: index + 1, doc, sections };
-      const anchor = ANCHOR.exec(after)?.[1].replace(/[.:!?]+$/, "");
-      if (anchor) {
-        citations.push({ ...at, cited: decoded(anchor), anchor: true });
-        continue;
+      const destination = line.slice(0, token.index).endsWith("](");
+      const fragment = (destination ? DESTINATION_ANCHOR : ANCHOR).exec(after);
+      if (fragment !== null) {
+        const anchor = destination ? fragment[1] : fragment[1].replace(/[.:!?]+$/, "");
+        if (anchor !== "") citations.push({ ...at, cited: decoded(anchor), anchor: true });
+        after = after.slice(fragment[0].length);
       }
       const next = lines
         .slice(index + 1, index + 3)
