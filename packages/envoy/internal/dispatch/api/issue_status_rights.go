@@ -38,17 +38,17 @@ func writesAsIssueDaemon(writer issueWriter, key string) bool {
 
 // refuseStatusWriteWithoutRight refuses step, a write of one issue, where it moves a child to a
 // status its writer has no right to, with 403 STATUS_WRITE_NOT_PERMITTED under a challenge for
-// person. A child is an issue with a parent before the step or after it. A person, Dispatch's own
-// system actor, a credential that holds person, the child's project's proven controller and the
-// project's Legion daemon (writesAsIssueDaemon), which writes for the controller's and the
-// operator's requests too, write every status. Any other agent session is refused backlog, icebox,
-// triage and done, and todo unless it is the proven architect of an issue above the child
-// (provenArchitectOver) and the child is in triage: in backlog or icebox a person or the controller
-// parked it, since no one else moves a child there, and in any later status it started. A status
-// of work (in_progress, testing, needs_review, retro) is the daemon's to write, and none of these
-// rights judges it. lock holds the controller's binding and the architect's role row through the
-// write that holds q.
-func refuseStatusWriteWithoutRight(ctx context.Context, q queryer, writer issueWriter, step issueWriteStep, lock bool) error {
+// person. A child is an issue with a parent before the step or after it, and the rights judge it
+// only where statusRightsHold says they hold. A person, Dispatch's own system actor, a credential
+// that holds person, the child's project's proven controller and the project's Legion daemon
+// (writesAsIssueDaemon), which writes for the controller's and the operator's requests too, write
+// every status. Any other agent session is refused backlog, icebox, triage and done, and todo
+// unless it is the proven architect of an issue above the child (provenArchitectOver) and the
+// child is in triage: in backlog or icebox a person or the controller parked it, since no one else
+// moves a child there, and in any later status it started. A status of work (in_progress, testing,
+// needs_review, retro) is the daemon's to write, and none of these rights judges it. lock holds the
+// controller's binding and the architect's role row through the write that holds q.
+func (s *server) refuseStatusWriteWithoutRight(ctx context.Context, q queryer, writer issueWriter, step issueWriteStep, lock bool) error {
 	if !step.changesStatus() || !detachNeedsController(writer) {
 		return nil
 	}
@@ -64,6 +64,9 @@ func refuseStatusWriteWithoutRight(ctx context.Context, q queryer, writer issueW
 	}
 	if parent == nil || writesAsIssueDaemon(writer, step.key) {
 		return nil
+	}
+	if hold, err := s.statusRightsHold(ctx, q, step.key, step.project, *parent); err != nil || !hold {
+		return err
 	}
 	statement := controllerP0Select
 	if lock {
@@ -115,8 +118,29 @@ func (s *server) refuseStatusWriteBeforeSettlement(ctx context.Context, writer i
 	if err != nil {
 		return err
 	}
-	return refuseStatusWriteWithoutRight(ctx, pool, writer, step, false)
+	return s.refuseStatusWriteWithoutRight(ctx, pool, writer, step, false)
 }
+
+// statusRightsHold reports whether the rights on a child's status hold for key, a child of project
+// under parent as the write leaves it: Legion runs key, which carries the legion label or has an
+// issue of its own project above it that does (legionManagedUnderSQL), and the parent-status rule
+// holds in project. A deployed architect of a release before these rights ends its children with
+// its own status writes, so the rights hold only in a project whose cutover lists it in the rule.
+func (s *server) statusRightsHold(ctx context.Context, q queryer, key, project, parent string) (bool, error) {
+	if !s.deps.ParentStatusRule.holds(project) {
+		return false, nil
+	}
+	var managed bool
+	if err := q.QueryRow(ctx, legionManagedUnderSQL, key, parent).Scan(&managed); err != nil {
+		return false, fmt.Errorf("resolve whether Legion runs %s: %w", key, err)
+	}
+	return managed, nil
+}
+
+// legionManagedUnderSQL answers whether the issue keyed by $1, its own labels and project read as
+// stored and its parent the one keyed by $2, or an issue of its project above that parent carries
+// the legion label: legionManagedStatusSQL for the parent a write leaves the issue under.
+var legionManagedUnderSQL = legionWalkSQL(`select i.key, $2::text as parent_key, i.labels, i.project_key, 0 as depth from issues i where i.key = $1`)
 
 // refuseLegionLabelRemoval refuses a write that leaves issue with labels, where issue holds the
 // legion label in any case it was typed in and labels holds none, from an agent session that is
@@ -156,14 +180,17 @@ func legionLabelOf(labels []string) string {
 
 // statusRightsText is what each route that writes a status says of refuseStatusWriteWithoutRight,
 // so the routes cannot tell it apart.
-const statusRightsText = "A status write on a child, an issue with a parent, is judged by who writes it. A person, a " +
+const statusRightsText = "A status write on a child that Legion runs, an issue with a parent where it or an issue of " +
+	"its own project above it carries the legion label, in a project the parent-status rule holds in, is judged by who " +
+	"writes it. A person, a " +
 	"credential that holds the person scope, the child's project's registered controller on its own broker credential " +
 	"and the project's Legion daemon write any status. Any other agent session, an issue's architect among them, is " +
 	"refused backlog, icebox, triage and done, and todo unless it is the architect of an issue above the child, on a " +
 	"broker credential that proves its session, and the child is in triage, neither started nor parked: such a write is " +
 	"403 STATUS_WRITE_NOT_PERMITTED under a WWW-Authenticate challenge for person, whatever " +
 	"DISPATCH_ISSUE_CREATE_SCOPE says, and writes nothing, a close's settlement of the issue's documents included. A " +
-	"status of work (in_progress, testing, needs_review, retro), and a root's status, are judged by none of this. "
+	"status of work (in_progress, testing, needs_review, retro), a root's status, and the status of an issue Legion " +
+	"does not run, are judged by none of this. "
 
 // legionLabelRightsText is what each route that writes labels says of refuseLegionLabelRemoval.
 const legionLabelRightsText = "A labels write that leaves out the legion label the issue holds, in any case it was " +

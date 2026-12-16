@@ -59,6 +59,9 @@ type ParentStatusRule struct{ on bool }
 // On reports whether the rule refuses a write that breaks it.
 func (rule ParentStatusRule) On() bool { return rule.on }
 
+// holds reports whether the rule holds in project: in every project while it is on.
+func (rule ParentStatusRule) holds(string) bool { return rule.on }
+
 // parentStatusRuleActor is Dispatch's own system actor for R24 and R25. R25's fix writes as it,
 // and it is the author of the comment that each option of a status change and each change of
 // the fix leaves. A status that an option writes stays the caller's.

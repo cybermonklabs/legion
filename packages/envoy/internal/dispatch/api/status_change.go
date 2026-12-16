@@ -582,7 +582,7 @@ func (s *server) planStatusChangeUnderLocks(
 	// a call one of whose steps its writer has no right to writes no step; each step's writeIssue
 	// judges it again under its own locks.
 	for _, step := range writes.steps {
-		if err := refuseStatusWriteWithoutRight(ctx, tx, writer, step, false); err != nil {
+		if err := s.refuseStatusWriteWithoutRight(ctx, tx, writer, step, false); err != nil {
 			return statusChangePlan{}, nil, err
 		}
 	}

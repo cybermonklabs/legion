@@ -676,7 +676,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if input.Status != nil {
 		// The share locks keep the controller's binding and the architect's role row until this
 		// write commits.
-		if err := refuseStatusWriteWithoutRight(ctx, tx, call.writer, issueWriteStepOfPatch(before, &status, parentProvided, parent), true); err != nil {
+		if err := s.refuseStatusWriteWithoutRight(ctx, tx, call.writer, issueWriteStepOfPatch(before, &status, parentProvided, parent), true); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
