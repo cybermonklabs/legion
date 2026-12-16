@@ -599,19 +599,20 @@ func (m *Machine) adoptPodLoad() {
 // The phase is read only for a start no request raised, since the order reads it of no other
 // (podQueue.next).
 //
-// A try that waits stops the process its launch let go as it parks (stopLetGo), as a try whose
-// start failed stops it: that process is let go and still running (letGo, previous), and what
-// replaces it in the runtime is the grant's start, so a park that something ends before its grant
-// — a suspension, a retirement, a relaunch — would leave it running with no claim recording it,
-// and while the park lasts it would hold what the other role's load needs. A stop the runtime
-// refuses, or that the try's own context cuts short, leaves the try parked all the same, as every
-// caller of stopPrevious goes on: the refusal is recorded (stopUnconfirmed) and logged at Warn,
-// and launchTries returns no error at the park. The launch has not failed — it waits at the gate
-// to start as asked — and an error would fail the request that raised it: an operator's resume or
-// spawn answered as a failure (internal/api's operationFailure), and the decision logged at Error
-// as an event that failed (internal/daemon's supervisor). stopUnconfirmed is what carries the
-// refusal to whoever must hear that the process may be running still: the owner of a stalled
-// worker.
+// A try that waits stops the process its launch let go as it parks (stopLetGo), unless this
+// launch stopped it before the ask and the runtime confirmed that stop (stopped, launchTries), as
+// a try whose start failed stops it: that process is let go and still running (letGo, previous),
+// and what replaces it in the runtime is the grant's start, so a park that something ends before
+// its grant — a suspension, a retirement, a relaunch — would leave it running with no claim
+// recording it, and while the park lasts it would hold what the other role's load needs. A stop
+// the runtime refuses, or that the try's own context cuts short, leaves the try parked all the
+// same, as every caller of stopPrevious goes on: the refusal is recorded (stopUnconfirmed) and
+// logged at Warn, and launchTries returns no error at the park. The launch has not failed — it
+// waits at the gate to start as asked — and an error would fail the request that raised it: an
+// operator's resume or spawn answered as a failure (internal/api's operationFailure), and the
+// decision logged at Error as an event that failed (internal/daemon's supervisor).
+// stopUnconfirmed is what carries the refusal to whoever must hear that the process may be
+// running still: the owner of a stalled worker.
 //
 // A parked try is a wake whose turn is the grant rather than a moment of the pacing's (wake.park):
 // it waits on the machine as a paced wake over no process does (waitOnMachine), holding the
@@ -649,7 +650,7 @@ func (m *Machine) adoptPodLoad() {
 // it launch_uncertain, and relaunchUnfinished, once the boot's reconciliation has proved that no
 // process of it runs, releases it to queued and spawns it again (launchUnfinished), which
 // asks the new daemon's empty gate.
-func (m *Machine) askPod(ctx context.Context, l launchTry, token string) (*podHold, bool) {
+func (m *Machine) askPod(ctx context.Context, l launchTry, token string, stopped bool) (*podHold, bool) {
 	if !m.gated() {
 		return nil, false
 	}
@@ -668,7 +669,9 @@ func (m *Machine) askPod(ctx context.Context, l launchTry, token string) (*podHo
 	m.wake, m.podPark = parked, hold
 	m.log.Info("supervise: the launch waits for its issue pod's start while another role of the pod starts or loads its session",
 		"generation", m.claim.Generation, "pod", m.claim.Issue)
-	m.stopLetGo(ctx, "its issue pod's start")
+	if !stopped {
+		m.stopLetGo(ctx, "its issue pod's start")
+	}
 	return hold, true
 }
 

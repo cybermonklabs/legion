@@ -5207,15 +5207,15 @@ type podGrant struct {
 // after its write, so a write the store refuses stops nothing (tryUnwritten), and before it asks
 // its issue pod's gate and the runtime resumes the session over it (launchNow says why), so the
 // try holds no pod's start while the stop waits: under the Sandbox runtime that stop can wait out
-// a launcher's reconnect. A try a hold meets instead — the pause's, or a park at the pod's gate —
-// has the hold stop it (stopLetGo), and the try the hold later runs stops nothing more
-// (heldTryWake). A park that follows this try's stop sends the stop again (askPod): a stop the
-// runtime already made is answered as one gone, and one it refused is asked once more, within the
-// runtime's own bound. Every try after a failed one stops it too (stopPrevious). A stop the runtime
-// refuses is recorded (stopUnconfirmed) and logged at Warn, and the try goes on to the gate and its
-// start: the runtime's Resume then waits that process out as its contract says, so a process that
-// did stop is resumed over, and one still running fails the start, which is the failed start every
-// launch already has — charged, the process stopped again, and the next try or the failed claim.
+// a launcher's reconnect. A try the pause holds instead has the pause's hold stop it (stopLetGo),
+// and the try the hold later runs stops nothing more (heldTryWake). A park at the pod's gate after
+// this stop stops nothing more where the runtime confirmed the stop, and asks it once more where
+// the runtime refused it (askPod). Every try after a failed one stops it too (stopPrevious). A stop
+// the runtime refuses is recorded (stopUnconfirmed) and logged at Warn, and the try goes on to the
+// gate and its start: the runtime's Resume then waits that process out as its contract says, so a
+// process that did stop is resumed over, and one still running fails the start, which is the
+// failed start every launch already has — charged, the process stopped again, and the next try or
+// the failed claim.
 //
 // The pause is checked after the write because the wake gate's check came before it (reserveWake),
 // and a pause can begin between the two: its catch-up reads the claim's published view
@@ -5264,7 +5264,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 				}
 			}
 			var parked bool
-			if hold, parked = m.askPod(starting, l, token); parked {
+			if hold, parked = m.askPod(starting, l, token, stopAsked && !m.stopUnconfirmed); parked {
 				return nil
 			}
 		}
