@@ -6810,10 +6810,10 @@ want("v156 a lone box with no later content ends the list; a split of two marker
   plainNewlineAt(twoMarkerSplit.plan.spec.text, parse, twoMarkerSplit.plan.items, twoMarkerSplit.spec),
 ], [{ caret: 13, text: "- [ ] Alpha\n\n" }, { caret: 17, text: "- Alpha\n- - \n  - Bravo\n- Charlie" }]);
 // A tab in the blanks a split moves after a quote reaches the next multiple of four columns of the
-// whole new line, quotes included: one that then reaches five columns past the marker would open
-// code and goes, and one that reaches four stays.
+// whole new line, quotes included: blanks that then reach five columns past the marker would open
+// code, so all but one space of them go, and blanks that reach four stay.
 for (const [text, caret, moved] of [
-  ["> - Alpha \tB\n> - Charlie", 9, { caret: 14, text: "> - Alpha\n> - B\n> - Charlie" }],
+  ["> - Alpha \tB\n> - Charlie", 9, { caret: 14, text: "> - Alpha\n> -  B\n> - Charlie" }],
   [">  - Alpha \tB\n>  - Charlie", 10, { caret: 16, text: ">  - Alpha\n>  -  \tB\n>  - Charlie" }],
 ] as const) {
   want(`v156 ${JSON.stringify(text)} at ${caret}: a quoted tab counted from the line's start, and the key moves`, [
@@ -7525,6 +7525,7 @@ await chainLineControls(root);
 await movedWordsControls(root);
 await footnoteListControls(root);
 await listRespellControls(root);
+await codeBlanksControls(root);
 await excuseControls(root);
 console.log(`${rows} fixtures passed (fixtures, not a Go run)`);
 }
@@ -7867,5 +7868,40 @@ export async function listRespellControls(root: string) {
     ["1. a\n2. b\n   1) c\n   5. d\n   7) e\n   9. f", true, null],
     ["- a\n- b\n  * c\n  + d\n  - e\n  + f", true, null],
     ["- a\n- b\n  + c\n  * d", true, null],
+  ]);
+}
+
+// The newline key's split inside words: blanks after the caret that would open code at the new
+// item's content column go, but one space stays as its padding, the caret before it, so a word
+// typed there stays apart from the words after it; past a marker padded to four columns none stays
+// and the caret stands after the padding's first space. Blanks with no words after them are the
+// line's end, and blanks that open no code all stay.
+export async function codeBlanksControls(root: string) {
+  const { isReference, parse } = await fixtureHelpers(root);
+  // The model's move at `caret`, its read-back refusal, and the move with `Zed` typed at its caret.
+  const enter = (text: string, caret: number) => {
+    const places = itemPlaces(text, parse(text), isReference);
+    const spec = { from: { item: places.findLastIndex((each) => each.lineStart <= caret), name: `at-${caret}` }, key: "Enter", scope: "caret" } as const;
+    const moved = plainNewlineAt(text, parse, places, spec);
+    return [moved, readBackRefusalAt(text, parse, places, spec)?.reason ?? null, moved && `${moved.text.slice(0, moved.caret)}Zed${moved.text.slice(moved.caret)}`];
+  };
+  want("code blanks: a split before blanks that would open code keeps one space of padding, or puts the caret in a padding of four columns, so a typed word stays apart", [
+    enter("- a     b", 3),
+    enter("- a\t\tb", 3),
+    enter("- **a     b**", 5),
+    enter("- Bold    text\n  - Kid", 6),
+    enter("-    a b", 6),
+    enter("-    Bold text\n     - Kid", 9),
+    enter("- a     ", 3),
+    enter("- Bold  text\n  - Kid", 6),
+  ], [
+    [{ caret: 6, text: "- a\n-  b" }, null, "- a\n- Zed b"],
+    [{ caret: 6, text: "- a\n-  b" }, null, "- a\n- Zed b"],
+    [{ caret: 10, text: "- **a**\n-  **b**" }, null, "- **a**\n- Zed **b**"],
+    [{ caret: 9, text: "- Bold\n-  text\n   - Kid" }, null, "- Bold\n- Zed text\n   - Kid"],
+    [{ caret: 9, text: "-    a\n-    b" }, null, "-    a\n- Zed   b"],
+    [{ caret: 12, text: "-    Bold\n-    text\n     - Kid" }, null, "-    Bold\n- Zed   text\n     - Kid"],
+    [{ caret: 11, text: "- a     \n- " }, null, "- a     \n- Zed"],
+    [{ caret: 9, text: "- Bold\n-   text\n    - Kid" }, null, "- Bold\n- Zed  text\n    - Kid"],
   ]);
 }

@@ -2296,8 +2296,17 @@ function splitCandidate(
   const restColumn = widthOf(lead) + column + token.length + padding;
   const blankWidth = (blanks: string) => widthOf(`${" ".repeat(restColumn)}${blanks}`) - restColumn;
   const opening = /^[ \t]*/.exec(rest)?.[0] ?? "";
-  const dropped = !kept && box === "" && padding + blankWidth(opening) >= 5 ? opening.length : 0;
-  if (dropped > 0) rest = rest.slice(dropped);
+  // Blanks after the caret that would make five columns of padding or more read as one column and
+  // indented code, so they go. Before words, one space of them stays as the padding, the caret
+  // before it, so a word typed there stays apart from those words; past a marker padded to four
+  // columns even that space would open code, so the caret stands after the padding's first space
+  // instead, the rest of the padding keeping a typed word apart.
+  const opensCode = !kept && box === "" && padding + blankWidth(opening) >= 5;
+  const wordsAfter = opensCode && rest.length > opening.length;
+  const apart = wordsAfter && padding + 1 < 5 ? " " : "";
+  const dropped = opensCode ? opening.length - apart.length : 0;
+  if (opensCode) rest = `${apart}${rest.slice(opening.length)}`;
+  const inPadding = wordsAfter && apart === "" ? padding - 1 : 0;
   // A directive start that opens the new item's words is escaped, as the server's writer
   // (`pmdoc/escape.go`) escapes one at a line's start, so Dispatch's parsers take the words (v32).
   if (!emptied) rest = rest.replace(/^([ \t]*)(?=:{2,}[A-Za-z])/, "$1\\");
@@ -2405,7 +2414,7 @@ function splitCandidate(
     : 0;
   const text = written.join("\n");
   return {
-    caret: pastOpeners(text, parse(text), written.slice(0, at).reduce((sum, line) => sum + line.length + 1, 0) + start.length + keptBox),
+    caret: pastOpeners(text, parse(text), written.slice(0, at).reduce((sum, line) => sum + line.length + 1, 0) + start.length - inPadding + keptBox),
     emptied,
     kept,
     ...(prefix || kept ? { made: { line: at - 1, marker: lead.length + column } } : {}),

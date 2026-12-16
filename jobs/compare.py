@@ -64,7 +64,7 @@ def body(job):
     results.mkdir(parents=True, exist_ok=True)
     job.run('install-head', ['bun', 'install', '--frozen-lockfile'], src)
     job.run('contracts', ['bun', 'run', 'build:contracts'], src / 'packages/dispatch')
-    job.run('preflight', ['bun', TOOL / 'preflight.ts', src, TOOL / 'reviewer-contracts-v44.json'], src / 'packages/proof-editor')
+    job.run('preflight', ['bun', TOOL / 'preflight.ts', src, TOOL / 'reviewer-contracts-v45.json'], src / 'packages/proof-editor')
     references = jobs.WORK / 'tmp/reader-references'
     references.mkdir(parents=True, exist_ok=True)
     for name, commit in [
