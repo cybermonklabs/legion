@@ -431,3 +431,43 @@ func TestTheListAnswerKeyNamesTheViewersSight(t *testing.T) {
 		t.Fatalf("sights: open %q, restricted A,B %q, open A,B %q, open A %q, no viewer %q", open, one, same, other, none)
 	}
 }
+
+// TestADocumentRouteResolvesItsCallerOnce: the document routes #9769 checks read the viewer the
+// sight gate carried (viewerOf, viewerAt), not one they resolve again. With a project private, a
+// full member not on its list reads the public project's document and the owner reads the private
+// one: by its id at each version, through its issue's list, and as a mark, the route where #9769's
+// own check stays (withinSeenDocument). Each request runs the viewer's statement exactly once
+// (withoutViewerResolve).
+func TestADocumentRouteResolvesItsCallerOnce(t *testing.T) {
+	t.Parallel()
+	counter := &roundTrips{}
+	options, _ := tracedIssueReadOptions(t, counter)
+	rig := newPrivateDocumentRig(t, options)
+	for _, read := range []struct {
+		login string
+		place documentPlace
+	}{{unlistedPerson, rig.public}, {brokerTestPerson, rig.private}} {
+		// A mark to read back, written outside the count.
+		marked := dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v2/me/marks",
+			map[string]any{"items": []map[string]any{{"kind": "document", "id": read.place.document, "read_version": 1}}}, read.login)
+		requireTaken(t, read.login+" marks "+read.place.document, marked, http.StatusOK)
+		for _, target := range []string{
+			"/api/v1/artifacts/" + read.place.document + "/text",
+			"/api/v2/artifacts/" + read.place.document,
+			"/api/v2/issues/" + read.place.issue + "/artifacts",
+			"/api/v2/me/marks/document/" + read.place.document,
+		} {
+			t.Run(read.login+" "+target, func(t *testing.T) {
+				counter.take()
+				request := httptest.NewRequestWithContext(context.WithValue(context.Background(), countedRead{}, true), http.MethodGet, target, nil)
+				request.Header.Set("X-Dispatch-User", read.login)
+				response := httptest.NewRecorder()
+				rig.handler.ServeHTTP(response, request)
+				if response.Code != http.StatusOK {
+					t.Fatalf("GET %s as %s: status=%d body=%s, want 200", target, read.login, response.Code, response.Body.String())
+				}
+				withoutViewerResolve(t, counter.take())
+			})
+		}
+	}
+}
