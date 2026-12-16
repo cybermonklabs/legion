@@ -1077,10 +1077,13 @@ const recordNotFound = "RECORD_NOT_FOUND"
 // run and newest after-close retro (completionStanding) share the record's snapshot (recordState).
 // Unknown, foreign and no-issue claims add neither field. The named claim places no caller. An
 // unclaimed record still equals the issue in the whole-project body. The `legion` tool reads both
-// before a handoff_complete, the claim its own. The claim is named by its token in the query
-// rather than by a grant: the route authenticates nobody, a grant is minted by a write and a pane
-// reads the record before it mints the grant of its completion, and a claim's token is no secret,
-// which the whole-project body names for every claim.
+// before a handoff_complete, the claim its own. The route admits only a credential of this daemon
+// (stateReader): the operator's bearer, the read-only bearer of state_token_file, or a registered
+// session's secret as the bearer with its claim token in Legion-Claim, as a pane presents its own.
+// The claim whose completion metadata is added is named by its token in the query rather than by a
+// grant: the query admits no caller, a grant is minted by a write and a pane reads the record
+// before it mints the grant of its completion, and a claim's token is no secret, which the
+// whole-project body names for every claim.
 //
 // An issue the daemon holds no record for is a 404 carrying recordNotFound and the sentence the
 // plugin's own `read_record` answers for an unknown issue today

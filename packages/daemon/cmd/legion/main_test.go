@@ -3605,8 +3605,11 @@ func TestPlainStateCountsTheMemoryLineFromTheMemoryFieldsOfADaemonThatServesNoAs
 // The state body names no claim's suspender — every plugin parses it with the schema of its own
 // contract, and one whose answer side predates INFRA-1048 refuses a key it does not know — so the
 // command reads that from the operator claim list, with the bearer
-// --operator-token-file names (strandedSuspenders). Read without that flag, as a pane reads,
-// there is no bearer and a released claim reads as the suspended worker it is.
+// --operator-token-file names (strandedSuspenders). Read without that flag, the command presents no
+// bearer: a daemon of this release refuses the state read itself, and a daemon of the release
+// before serves the state and refuses the claim list, so a released claim reads as the suspended
+// worker it is. The stand-in serves the state to every caller, as that earlier daemon does, and
+// the claim list to the operator's bearer alone.
 //
 // Each case serves the record its stranded claims stand in: the daemon names a stranded claim
 // only on an issue it records, and every claim of an issue is on that issue's view (projection's
@@ -3684,7 +3687,8 @@ func TestPlainStateNamesTheClaimsNothingWillWake(t *testing.T) {
 		// claims is the record the case serves, which the operator claim list names too.
 		claims []recorded
 		// bearer reads the daemon with --operator-token-file, as an operator does; otherwise the
-		// command reads it as a pane does, with no bearer to name a suspender with.
+		// command presents no bearer, as against a daemon of the release before, and has none to
+		// name a suspender with.
 		bearer bool
 	}{
 		{

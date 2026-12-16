@@ -153,9 +153,10 @@ func TestTheRecordRouteRefusesAnIssueItHoldsNoRecordFor(t *testing.T) {
 	}
 }
 
-// The route is reached with no credential from an address no pod of the project claims — the
-// operator's own command, a pane under the tmux runtime, anything else that reaches the API port
-// — and is answered the body this contract writes, as the state route answers such a caller.
+// The route is reached with the operator's bearer (asked) from an address no pod of the project
+// claims — the operator's own command, a pane under the tmux runtime, anything else that reaches
+// the API port with a credential of this daemon — and is answered the body this contract writes,
+// as the state route answers such a caller.
 func TestTheRecordRouteAnswersACallerNoPodClaims(t *testing.T) {
 	handler := stateServer(t, populatedState(t), podClaims(ServingFloor))
 
