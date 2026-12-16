@@ -170,6 +170,10 @@ test("comments and strings do not become imports", () => {
   );
 });
 
+// The render resolves every import through TypeScript (e2e/browser-imports.ts): 6.4 s on a dev
+// box and 6.8 s in a build-cluster pod, past Bun's 5 s default for a test. The bound is the budget
+// rule's (.github/ci-notes/dispatch-browser.md): that maximum plus 15 per cent, rounded up to the
+// next whole minute.
 test("the checked-in browser import manifest matches the source graph", () => {
   const e2e = fileURLToPath(new URL("..", import.meta.url));
   const checkedIn = readFileSync(`${e2e}/browser-imports.bzl`, "utf8");
@@ -179,4 +183,4 @@ test("the checked-in browser import manifest matches the source graph", () => {
       "added, removed or renamed, or a harness or web module's imports changed. Write it again " +
       "from the repository root with `bun packages/dispatch/e2e/browser-imports.ts` and commit it."
   ).toBe(true);
-});
+}, 60_000);
