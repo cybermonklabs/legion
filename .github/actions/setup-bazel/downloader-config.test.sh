@@ -8,8 +8,8 @@
 # It needs `bazel` on PATH: the declared release .bazelversion pins (the bazel tool of
 # //.github/actions/setup-bazel:downloader_config_test), or setup-bazel's bazelisk, which reads the
 # fixture's .bazelversion. It needs no network beyond its own loopback: the fixture's registry holds
-# a stub of each module the pinned Bazel's bazel_tools names, so no case reads the Bazel Central
-# Registry.
+# a stub of each module the pinned Bazel's built-in modules depend on, so no case reads the Bazel
+# Central Registry.
 # The file-only test imports the standard library alone, so it builds outside every module
 # (GOWORK=off). Its go test bound is under the target's deadline (deadline = 900 in this
 # directory's BUILD.bazel), so a stalled case is named by go's timeout rather than lost with it.
