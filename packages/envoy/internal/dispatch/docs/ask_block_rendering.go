@@ -92,8 +92,9 @@ func (s *Service) AskRenderings(ctx context.Context, artifactID string, blockIDs
 }
 
 // transactionAborted reports whether ctx joins a transaction that can run no further statement:
-// one a failed statement aborted, or whose connection has closed. A read at a cut joins the cut's
-// snapshot, which holds no connection of its own to ask and is no write's, so it is never one.
+// one a failed statement aborted, or whose connection has closed. At a cut it answers no: a cut's
+// transaction (store.cutTx) refuses Conn, and no write, whose failed statement this asks about,
+// runs at a cut.
 func transactionAborted(ctx context.Context) bool {
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		return false
