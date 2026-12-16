@@ -1328,26 +1328,41 @@ step_test(
     ],
 )
 
-# Job test-x86_64: the check that envoy-dispatch links every package that declares an operating
-# limit, run from the root: .github/scripts/check-operating-limits-linked.sh, which lists
-# the tracked operating_limits.go files with git and the packages ./cmd/dispatch links with the host
-# go.
+# What //packages/envoy:operating_limits_linked runs: checkout.sh, which runs
+# .github/scripts/check-operating-limits-linked.sh from the root of the tree of these files: the
+# module's every file (:tree), the script, and the workspace and module files (//:go_work).
 # keep
-step_test(
-    name = "operating_limits_linked",
-    command = [
-        "bash",
-        ".github/scripts/check-operating-limits-linked.sh",
-    ],
+sh_binary(
+    name = "operating_limits_linked_command",
+    srcs = ["//bazel/sh:checkout.sh"],
     data = [
         ":tree",
         "//.github/scripts:check-operating-limits-linked.sh",
+        "//:bazel_pins",
         "//:go_work",
     ],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
+)
+
+# Job test-x86_64: the check that envoy-dispatch links every package that declares an operating
+# limit: .github/scripts/check-operating-limits-linked.sh, run by checkout.sh from the root of the
+# tree of :operating_limits_linked_command's declared files made a git repository of one commit
+# (source_tree_git). The script lists that commit's operating_limits.go files with git ls-files and
+# the packages ./cmd/dispatch links with go list -deps of the declared Go SDK and module proxy (the
+# go tool). A file it does not declare is not in the tree, so it runs in the sandbox and Bazel can
+# reuse its result.
+# keep
+with_tools_test(
+    name = "operating_limits_linked",
+    args = [
+        "--",
+        "bash",
+        ".github/scripts/check-operating-limits-linked.sh",
+    ],
+    tags = ["x86_64"],
+    test = ":operating_limits_linked_command",
+    tools = [
+        "go",
+        "source_tree_git",
     ],
 )
 
