@@ -27,6 +27,7 @@ const REASONS = {
   15: "15. In the reading column or reading view, the row keys select the next or previous row when there is one (`move`). When a step leaves a thread, its box goes off screen and its draft stays at that thread, as in the move to another row and back. With no column or reading view, the keys move focus only, except in the Dismissed view: there a step to a row the window has not drawn scrolls the window to that row first, and then moves the focus to it, a scroll of the window as (16) says.",
   16: "16. The Dismissed view (`DismissedWindow`) draws a window over the loaded rows. A row keeps its own key; scrolling a card out unmounts its box, and scrolling back draws it at the same thread's send name, as the move to another row and back does. The count rules out an index past the loaded rows. Switching to or from Dismissed is the row leaving the list, as in (13). The scroller (list column, drawer or page) and the list's offset in it change where the window is drawn, not the thread any box belongs to.",
   17: "17. A thread of a project document anchored to no text addresses its box to that document (`owner`), whose id the first of two reads to answer names: the thread's own read, whose root carries the document's id (`CommentThreadBody`'s `documentProject`), or the document's own read (`useProjectArtifact`, `ThreadBody`). The thread itself is drawn only once its own read answers (7), so its box is drawn with its turns, and it is the one the move to another row and back draws, at the same thread's send name; a document read that fails before any answer draws no thread at all, as the move to another row does. An answer once read stays through a later refetch, so a drawn box is never taken away by one.",
+  18: "18. Each selection of a row, at every width, mints a new selection generation (`usePaneSelection`), and the thread's timed parts are drawn again under it, Send's words among them; the composer's box itself keeps its key, so its draft, focus and caret stay (`ThreadBody.test.tsx`, a thread selected again under a new generation). The branch that keeps the generation to the row it was minted for draws no box of its own.",
 } as const;
 
 /** The rows and reasons that answer for an Agent row's `read`, and for the reply address made from it. */
@@ -600,7 +601,7 @@ export const coverage: readonly CoverageEntry[] = [
   }),
   ...answers("usePaneSelection | - | form | (columns) ? …", { reason: REASONS[13] }),
   ...answers("usePaneSelection | - | form | if (generation.id !== openId)", {
-    reason: REASONS[13],
+    reason: REASONS[18],
   }),
   ...answers(
     'InboxBody | - | form | if (mode === "list" && handRow()?.kind !== "ask" && owner instanceof HTMLAnchorElement) return …',
