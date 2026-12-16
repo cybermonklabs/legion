@@ -491,19 +491,49 @@ type lockWaitKey struct{}
 type lockWaitHold struct {
 	release <-chan struct{}
 	ranOut  func()
+	// expiry, when set, is read for each bound's expiry in place of a timer of ConnLockWait started
+	// at the release: a row closes it beforehand, so a bound's expiry and its cancel are ready
+	// together (run).
+	expiry <-chan time.Time
+	// starts, when set, holds each bound's wait until it is closed, before the wait reads anything:
+	// a row closes it once it has cancelled its bounds and closed release, so each wait finds its
+	// release, its cancel and its expiry all ready at once.
+	starts <-chan struct{}
+	// ended, when set, runs as the wait of each bound ends (run), so a row can wait for all of them.
+	ended func()
 }
 
-// run ends bounded (cancel) ConnLockWait after h's release, unless bounded ends first.
+// run ends bounded (cancel) ConnLockWait after h's release, unless bounded ends first, and reports
+// that end (ranOut). A bound its call cancelled before its expiry has not run out, and reports
+// nothing: a select picks at random among the cases that are ready, so the release and the cancel,
+// and then the expiry and the cancel, can be ready together, and the cancel is read again before
+// either is taken for the bound's end.
 func (h *lockWaitHold) run(bounded context.Context, cancel context.CancelFunc) {
+	if h.ended != nil {
+		defer h.ended()
+	}
+	if h.starts != nil {
+		<-h.starts
+	}
 	select {
 	case <-h.release:
 	case <-bounded.Done():
 		return
 	}
-	timer := time.NewTimer(ConnLockWait)
-	defer timer.Stop()
+	if bounded.Err() != nil {
+		return
+	}
+	expiry := h.expiry
+	if expiry == nil {
+		timer := time.NewTimer(ConnLockWait)
+		defer timer.Stop()
+		expiry = timer.C
+	}
 	select {
-	case <-timer.C:
+	case <-expiry:
+		if bounded.Err() != nil {
+			return
+		}
 		cancel()
 		if h.ranOut != nil {
 			h.ranOut()

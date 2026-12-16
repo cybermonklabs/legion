@@ -45,6 +45,52 @@ func lockWaitHeldForGood(ctx context.Context) context.Context {
 	return context.WithValue(ctx, lockWaitKey{}, &lockWaitHold{})
 }
 
+// A bound of ConnLockWait that its call cancelled before the bound's expiry reports no run-out,
+// however the cancel, the release and the expiry fall (lockWaitHold.run): the gate row takes the
+// first run-out it is told of for the held send's own, so a call's earlier bound, cancelled once
+// its read answered, must not stand in for it. The row arms many bounds under one hold whose expiry
+// has already come due, cancels each, lets them go, and only then lets their waits start (starts),
+// so each wait finds its release, its cancel and its expiry all ready at once, as a wait the
+// scheduler kept from running past each of them would. It waits until every bound's wait has ended
+// and requires that none reported a run-out. Beside them one bound is left running: it must run
+// out and report it, which shows the row can see a run-out at all.
+//
+// The control is run taking a ready release and a ready expiry for the bound's end without reading
+// the cancel again: a select picks among ready cases at random, so each cancelled bound then
+// reports a run-out one time in four, and the row, which arms enough bounds that none doing so has
+// no chance worth naming, fails.
+func TestALockWaitBoundCancelledBeforeItsExpiryReportsNoRunOut(t *testing.T) {
+	t.Parallel()
+	const cancelled = 256
+	due := make(chan time.Time)
+	close(due)
+	release, starts := make(chan struct{}), make(chan struct{})
+	var ranOut, ended atomic.Int64
+	hold := &lockWaitHold{release: release, expiry: due, starts: starts,
+		ranOut: func() { ranOut.Add(1) },
+		ended:  func() { ended.Add(1) },
+	}
+	ctx := context.WithValue(context.Background(), lockWaitKey{}, hold)
+	for range cancelled {
+		_, cancel := lockWaitContext(ctx)
+		cancel()
+	}
+	live, stop := lockWaitContext(ctx)
+	defer stop()
+	close(release)
+	close(starts)
+	testwait.Until(t, "the wait of every bound to end", func() (int64, bool) {
+		n := ended.Load()
+		return n, n == cancelled+1
+	})
+	if live.Err() == nil {
+		t.Fatal("control: the bound left running did not run out once its expiry was due")
+	}
+	if n := ranOut.Load(); n != 1 {
+		t.Fatalf("%d bound(s) reported a run-out, want 1: the bound left running, and none of the %d cancelled before their expiry", n, cancelled)
+	}
+}
+
 // rowCallKey marks the context of a row's own call, so a seam every confirmed publish of the client
 // runs (beforeConfirmedPublish) acts on that call alone.
 type rowCallKey struct{}

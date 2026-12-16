@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -395,21 +396,34 @@ func TestAHeldSendWhoseSendPanicsAnswersThePanic(t *testing.T) {
 // sender owning the inbox) and once the publish has passed the gate in the other (the caller owning
 // it); in each the sender panics only after the caller has left.
 //
-// The row drives heldSend itself, as the inbox rows do, and reads the log once the sender's
-// goroutine has ended, so whatever it logs it has logged by then.
+// A third form leaves before the publish and holds nats.go's connection lock, as a write that does
+// not drain holds it on a healthy link, before the sender panics. The sender's end of the inbox it
+// owns waits for that lock (Subscription.Unsubscribe), so the line must be logged before that end:
+// the row requires it while the lock is still held, then lets the lock go and waits until the
+// sender has ended the inbox.
 //
-// The control is the sender dropping such a panic with no line: the row finds none.
+// The row drives heldSend itself, as the inbox rows do. The first two forms read the log once the
+// sender's goroutine has ended, so whatever it logs it has logged by then.
+//
+// The controls are the sender dropping such a panic with no line, where every form finds none, and
+// the sender ending its inbox before it logs, where the third form gives up waiting for the line.
 func TestAHeldSendPanicAfterItsCallerLeftIsLoggedWithItsStack(t *testing.T) {
 	t.Parallel()
 	for _, form := range []struct {
-		name    string
-		publish bool
-	}{{name: "left_before_the_gate"}, {name: "left_after_the_gate", publish: true}} {
+		name         string
+		publish      bool
+		natsLockHeld bool
+	}{
+		{name: "left_before_the_gate"},
+		{name: "left_after_the_gate", publish: true},
+		{name: "left_before_the_gate_with_nats_lock_held", natsLockHeld: true},
+	} {
 		t.Run(form.name, func(t *testing.T) {
 			t.Parallel()
 			var logs logtest.Buffer
-			client, _ := proxiedClient(t, withLossAtOnce(), WithLogger(slog.New(slog.NewJSONHandler(&logs, nil))))
+			client, hold := proxiedClient(t, withLossAtOnce(), WithLogger(slog.New(slog.NewJSONHandler(&logs, nil))))
 			conn := client.Connection()
+			before := conn.NumSubscriptions()
 			subject := fmt.Sprintf("held-send.late-panic.%d", time.Now().UnixNano())
 			ready, release := make(chan struct{}), make(chan struct{})
 			var once sync.Once
@@ -438,6 +452,17 @@ func TestAHeldSendPanicAfterItsCallerLeftIsLoggedWithItsStack(t *testing.T) {
 			if answered || unsent == form.publish {
 				t.Fatalf("the caller's wait answered %t (unsent %t), want it left with the publish begun: %t", answered, unsent, form.publish)
 			}
+			const line = "envoy nats a held send panicked after its caller stopped waiting"
+			if form.natsLockHeld {
+				releaseLock := hold.HoldWriteLockUnfrozen(t, conn)
+				letGo()
+				testwait.Until(t, "the late panic's ERROR line while nats.go's connection lock is held", func() (string, bool) {
+					reported := logs.Lines(line)
+					return reported, strings.Contains(reported, line)
+				})
+				testnats.RequireLockHeld(t, conn)
+				releaseLock()
+			}
 			letGo()
 			testwait.Until(t, "the held send's sender goroutine to end", func() (uint64, bool) {
 				id := sender.Load()
@@ -446,11 +471,14 @@ func TestAHeldSendPanicAfterItsCallerLeftIsLoggedWithItsStack(t *testing.T) {
 			if result.inbox != nil {
 				endReplies(result.inbox, false)
 			}
-			const line = "envoy nats a held send panicked after its caller stopped waiting"
 			reported := logs.Lines(line)
 			if strings.Count(reported, line) != 1 || !strings.Contains(reported, `"level":"ERROR"`) ||
 				!strings.Contains(reported, "the row's late panic") || !strings.Contains(reported, "TestAHeldSendPanicAfterItsCallerLeftIsLoggedWithItsStack") {
 				t.Fatalf("the log of a held send that panicked after its caller left reads %q, want one ERROR line naming the panic and carrying the sender's stack, in which frame is this row", reported)
+			}
+			if form.natsLockHeld {
+				testwait.WithinPolling(t, 30*time.Second, 10*time.Millisecond, "the sender to end the inbox it owns once nats.go's lock was let go",
+					func() bool { return conn.NumSubscriptions() == before })
 			}
 		})
 	}
