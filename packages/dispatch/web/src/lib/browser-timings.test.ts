@@ -3169,11 +3169,11 @@ test("a scroll heard before the open's first frame, after its commit replaced wh
   });
 });
 
-// Between the press and the commit that arms the open's watch no frame samples the reading column,
-// so the press's own record samples it after each task that puts boxes into the page or takes them
-// out: what the page draws in the column before the commit, such as a stand-in for a thread still
-// loading, is no growth of the frame a later scroll answers.
-test("a reader's wheel after the reading column's content grew before the open's commit names the reader's scroll and no ambiguous one", async () => {
+// Between the press and the commit that arms the open's watch nothing samples the reading column,
+// so a scroll there is read against what the column showed at the press: where the page drew into
+// the column since, such as a stand-in for a thread still loading, the reader's wheel cannot be
+// told from the browser's anchoring, and is never named the reader's.
+test("a reader's wheel after the reading column's content grew before the open's commit names an ambiguous scroll and no reader's scroll", async () => {
   await withNativeInboxOpen(async ({ timings, press, pane, content, screen, frame, to }) => {
     const lead = readingColumn(pane);
     let top = 900;
@@ -3199,10 +3199,10 @@ test("a reader's wheel after the reading column's content grew before the open's
     expect(screen.mark).toHaveBeenCalledTimes(1);
     const mark = screen.mark.mock.calls[0]?.[1];
     expect(mark).toMatchObject({
-      missed_paint: { reader_scroll: { at_ms: 103 }, unpainted: ["root"] },
+      missed_paint: { ambiguous_scroll: { at_ms: 103 }, unpainted: ["root"] },
       render_source: "frame_bound",
     });
-    expect(mark).not.toHaveProperty("missed_paint.ambiguous_scroll");
+    expect(mark).not.toHaveProperty("missed_paint.reader_scroll");
   });
 });
 

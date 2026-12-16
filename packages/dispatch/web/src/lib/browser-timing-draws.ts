@@ -47,9 +47,10 @@ export interface ElementPaint extends PerformanceEntry {
  *  entry, when each node was last put into the page, the latest of the reader's own scrolls of
  *  each scroller, each reading column's latest scroll the watch could not tell from the page's,
  *  and the reader's latest resize of the window. `sampleColumns` takes again what each reading
- *  column shows, at the result watch's arming and at each of its frames (`watchReaderActs`); until
- *  a watch first does, the record samples the columns itself after each task that puts nodes into
- *  the page or takes them out. `stop` ends the recording. */
+ *  column shows, at the result watch's arming and at each of its frames (`watchReaderActs`). From
+ *  the press to that arming nothing samples a column, since a sample there costs every open a
+ *  layout: a scroll in that window is read against what the column showed at the press, so it can
+ *  read as ambiguous, never as the reader's. `stop` ends the recording. */
 export interface InboxPaintHold {
   readonly entries: ElementPaint[];
   readonly insertions: WeakMap<Node, number>;
@@ -359,9 +360,8 @@ interface ReaderWatch {
  * the page did not take, or press on a scrollbar by less than a smooth scroll lasts.
  *
  * A column's scroll is read against what it showed just before the change that scroll answers,
- * which its callers keep current by sampling the columns (`sampleColumns`): the press's record
- * after each task that puts nodes into the page or takes them out until the open's watch arms, and
- * the watch as it arms and at each of its frames.
+ * which the open's watch keeps current by sampling the columns (`sampleColumns`) as it arms and at
+ * each of its frames; from the press to that arming the sample is the one taken at the press.
  */
 function watchReaderActs(root: ParentNode, acts: ReaderActs): ReaderWatch {
   let inputAt = Number.NEGATIVE_INFINITY;
@@ -614,13 +614,7 @@ export class BrowserDraws {
     const insertions = new WeakMap<Node, number>();
     const acts: ReaderActs = { ambiguous: new Map(), resize: {}, scrolls: new Map() };
     const readerActs = watchReaderActs(root, acts);
-    // Until the result watch arms and samples the columns at its frames, the page can draw into a
-    // column with no frame of the watch's to sample it: a stand-in for the result still loading.
-    let sampledByWatch = false;
-    const observer = new MutationObserver((records) => {
-      noteInsertions(records, insertions);
-      if (!sampledByWatch) readerActs.sampleColumns();
-    });
+    const observer = new MutationObserver((records) => noteInsertions(records, insertions));
     observer.observe(root, { childList: true, subtree: true });
     const hold: InboxPaintHold = {
       ambiguousScrolls: acts.ambiguous,
@@ -628,10 +622,7 @@ export class BrowserDraws {
       insertions,
       readerResize: acts.resize,
       readerScrolls: acts.scrolls,
-      sampleColumns: () => {
-        sampledByWatch = true;
-        readerActs.sampleColumns();
-      },
+      sampleColumns: readerActs.sampleColumns,
       stop: () => {
         observer.disconnect();
         readerActs.stop();
