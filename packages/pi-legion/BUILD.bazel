@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test", "same_test_script")
+load("//bazel/bun:defs.bzl", "GEN_API", "bun_output", "bun_script_test", "bun_test", "same_test_script")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 
@@ -238,6 +238,21 @@ bun_script_test(
     data = _PACK_DATA,
 )
 
+# The plugin's release tarball, packed as the release packs it (scripts/e2e/lib/pack-plugin.sh,
+# with the tree's daemon API contract in its manifest), as a build output: a directory holding the
+# one .tgz. //packages/daemon/internal/daemon's real Oh My Pi tests install it
+# (LEGION_TEST_BUILD_PI_LEGION) rather than pack at run time.
+bun_output(
+    name = "release",
+    srcs = _PACK_DATA + ["//scripts/e2e/lib:pack-plugin.sh"],
+    command = [
+        "bash",
+        "scripts/e2e/lib/pack-plugin.sh",
+        "pi-legion",
+    ],
+    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
+)
+
 # The sources pi-shared's daemon-client.test.ts walks, holding the daemon answer reads to the
 # fields a read in them names.
 filegroup(
@@ -269,6 +284,13 @@ filegroup(
     name = "reads_claude_envoy",
     srcs = glob(["agents/**"]),
     visibility = ["//packages/claude-envoy:__pkg__"],
+)
+
+# The agent definition //packages/daemon/internal/daemon's live chain reads its system line from
+# (deepWorkerSystemLine).
+exports_files(
+    ["agents/deep-worker.md"],
+    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
 )
 
 # The manifests and packaged agent trees community-packages.test.ts reads, besides its sources.

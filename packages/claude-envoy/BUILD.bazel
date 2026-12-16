@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test", "same_test_script")
+load("//bazel/bun:defs.bzl", "bun_output", "bun_script_test", "bun_test", "same_test_script")
 
 _PACKAGE = glob(
     ["**"],
@@ -9,12 +9,8 @@ _PACKAGE = glob(
     ],
 )
 
-# What scripts/verify-build.sh and the scripts/build.ts it runs read: every file the published
-# plugin is built from, and
-# .github/scripts/release-push.sh, whose check-built it runs.
-_BUILD_DATA = _PACKAGE + [
-    "//:reads_claude_envoy_build",
-    "//.github/scripts:reads_claude_envoy_build",
+# What scripts/build.ts reads: every file the published plugin is built from.
+_PLUGIN_DATA = _PACKAGE + [
     "//packages/contracts:daemon_api_fixtures",
     "//packages/envoy-client:dispatch_cli",
     "//packages/envoy-client:srcs",
@@ -23,6 +19,28 @@ _BUILD_DATA = _PACKAGE + [
     "//scripts:third-party-notices.ts",
     "//skills:tree",
 ]
+
+# What scripts/verify-build.sh reads beside the build's inputs: the release workflow that
+# tests/build-inputs.test.ts holds scripts/build-inputs.txt to, and .github/scripts/release-push.sh,
+# whose check-built it runs.
+_BUILD_DATA = _PLUGIN_DATA + [
+    "//:reads_claude_envoy_build",
+    "//.github/scripts:reads_claude_envoy_build",
+]
+
+# The plugin a Claude Code pane loads, built from this tree (`bun scripts/build.ts --out <dir>`) as
+# a build output. //packages/daemon/internal/daemon's live chain hands it to its Claude Code panes
+# (LEGION_TEST_BUILD_CLAUDE_ENVOY) rather than build it at run time.
+bun_output(
+    name = "plugin",
+    srcs = _PLUGIN_DATA,
+    command = [
+        "bun",
+        "packages/claude-envoy/scripts/build.ts",
+        "--out",
+    ],
+    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
+)
 
 # What the tests read beside the build's inputs: the release scripts they copy into roots of their
 # own and run (with scripts/daemon-contract.sh beside them), the marketplace manifests, the Claude
