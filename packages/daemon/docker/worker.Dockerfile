@@ -1252,7 +1252,7 @@ RUN --network=none --mount=type=bind,source=packages/daemon/docker/azure-cli/req
     sha256sum --check --strict "$scratch/SHA256SUMS"; \
     install -D -m 0644 /tmp/fetch-cpython/cpython.tar.gz \
       "/tmp/cpython/${AZURE_CLI_PYTHON_BUILD}/cpython-${AZURE_CLI_PYTHON_VERSION}+${AZURE_CLI_PYTHON_BUILD}-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"; \
-    UV_PYTHON_INSTALL_DIR=/opt/azure-cli/python UV_PYTHON_INSTALL_MIRROR=file:///tmp/cpython UV_OFFLINE=1 \
+    UV_PYTHON_INSTALL_DIR=/opt/azure-cli/python UV_PYTHON_INSTALL_MIRROR=file:///tmp/cpython \
       /out/bin/uv venv --python "cpython-${AZURE_CLI_PYTHON_VERSION}-linux-x86_64-gnu" /opt/azure-cli/env; \
     /out/bin/uv pip install --offline --no-index --find-links /tmp/wheels --python /opt/azure-cli/env/bin/python \
       --require-hashes --only-binary :all: --no-deps --no-compile --no-cache -r /tmp/azure-cli/requirements.txt; \
