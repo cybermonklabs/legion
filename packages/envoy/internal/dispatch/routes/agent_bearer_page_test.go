@@ -3,6 +3,7 @@ package routes
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -226,48 +227,51 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		}
 	})
 
-	t.Run("Narrowed token", func(t *testing.T) {
-		t.Parallel()
-		fake := clocktest.New(time.Now())
-		opened := fake.Now()
-		rig := newAgentBearerRig(t, fake)
-		token := rig.mint(t, "the agent's page", "person", "approve")
-		peer, scope := rig.openDocument(t, bearerHeader(token.Token))
-		if scope != "read-write" {
-			t.Fatalf("the document socket under the bearer answered %q, want read-write", scope)
-		}
-		// The third heartbeat armed proves the socket found its token as admitted at the first
-		// (the Revoke row says why).
-		first := opened.Add(agentBearerHeartbeat)
-		awaitArmed(t, fake, first, 1)
-		fake.Set(first)
-		awaitArmed(t, fake, first.Add(agentBearerHeartbeat), 1)
-		fake.Set(first.Add(agentBearerHeartbeat))
-		next := first.Add(2 * agentBearerHeartbeat)
-		awaitArmed(t, fake, next, 1)
-		select {
-		case <-peer.Ended:
-			t.Fatal("the document socket closed while its token held what admitted it")
-		default:
-		}
-
-		// The person narrows the token in place, as Settings does, to a set without person.
-		if narrowed := rig.cookieRequest(t, http.MethodPatch, "/api/v1/me/agent-tokens/"+token.ID, map[string]any{"scopes": []string{"p0"}}); narrowed.Code != http.StatusOK {
-			t.Fatalf("narrow the token: %d %s", narrowed.Code, narrowed.Body.String())
-		}
-		// A heartbeat already under way may close it; else the heartbeat at next does. Moving
-		// through next and the heartbeat after it, the socket must have ended once the one after
-		// those is armed or the socket is gone.
-		for _, at := range []time.Time{next, next.Add(agentBearerHeartbeat)} {
-			if endedOrArmed(t, fake, peer.Ended, at) {
-				break
+	// A token its person narrows in place closes its socket at the next heartbeat, whether the
+	// narrowing drops the person scope or keeps it: the socket holds the token to the scopes that
+	// admitted it, and the page's reconnect is admitted as the token now stands.
+	for _, narrowing := range []struct {
+		name   string
+		scopes []string
+	}{
+		{"to no person", []string{"p0"}},
+		{"keeping person", []string{"person"}},
+	} {
+		t.Run("Narrowed token/"+narrowing.name, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(time.Now())
+			opened := fake.Now()
+			rig := newAgentBearerRig(t, fake)
+			token := rig.mint(t, "the agent's page", "person", "approve")
+			peer, scope := rig.openDocument(t, bearerHeader(token.Token))
+			if scope != "read-write" {
+				t.Fatalf("the document socket under the bearer answered %q, want read-write", scope)
 			}
-			fake.Set(at)
-		}
-		if !endedOrArmed(t, fake, peer.Ended, next.Add(2*agentBearerHeartbeat)) {
-			t.Fatal("the document socket of a token narrowed to no person scope stayed open through the heartbeat after its narrowing, want it closed at the first heartbeat after it")
-		}
-	})
+			// The third heartbeat armed proves the socket found its token as admitted at the first
+			// (the Revoke row says why).
+			first := opened.Add(agentBearerHeartbeat)
+			awaitArmed(t, fake, first, 1)
+			fake.Set(first)
+			awaitArmed(t, fake, first.Add(agentBearerHeartbeat), 1)
+			fake.Set(first.Add(agentBearerHeartbeat))
+			next := first.Add(2 * agentBearerHeartbeat)
+			awaitArmed(t, fake, next, 1)
+			select {
+			case <-peer.Ended:
+				t.Fatal("the document socket closed while its token held what admitted it")
+			default:
+			}
+
+			// The person narrows the token in place, as Settings does.
+			if narrowed := rig.cookieRequest(t, http.MethodPatch, "/api/v1/me/agent-tokens/"+token.ID, map[string]any{"scopes": narrowing.scopes}); narrowed.Code != http.StatusOK {
+				t.Fatalf("narrow the token to %v: %d %s", narrowing.scopes, narrowed.Code, narrowed.Body.String())
+			}
+			// The fake stands at next and moves no further, so no heartbeat after next runs: the
+			// socket closes at the heartbeat at next, or at the one already under way, or never.
+			fake.Set(next)
+			testwait.Receive(t, fmt.Sprintf("the document socket of a token narrowed from person approve to %v to close at the next heartbeat", narrowing.scopes), peer.Ended)
+		})
+	}
 
 	t.Run("Broker token", func(t *testing.T) {
 		t.Parallel()
@@ -715,20 +719,6 @@ func awaitArmed(t *testing.T, fake *clocktest.Fake, at time.Time, n int) {
 	testwait.Until(t, strconv.Itoa(n)+" sockets to arm their heartbeat at "+at.Format(time.RFC3339Nano)+" (the deadlines armed)", func() ([]time.Time, bool) {
 		armed := fake.Armed()
 		return armed, armedAt(armed, at) >= n
-	})
-}
-
-// endedOrArmed waits until ended closes or a timer of the server's clock is armed for at, and
-// answers whether ended closed.
-func endedOrArmed(t *testing.T, fake *clocktest.Fake, ended <-chan struct{}, at time.Time) bool {
-	t.Helper()
-	return testwait.Until(t, "the socket's end, or its heartbeat armed at "+at.Format(time.RFC3339Nano), func() (bool, bool) {
-		select {
-		case <-ended:
-			return true, true
-		default:
-			return false, armedAt(fake.Armed(), at) > 0
-		}
 	})
 }
 
