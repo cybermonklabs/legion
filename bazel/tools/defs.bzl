@@ -29,7 +29,7 @@ comes from the runner.
 """
 
 load("@rules_itest//:itest.bzl", "service_test")
-load("//bazel/go:services.bzl", "SERVICES", "service_data", "service_env")
+load("//bazel/go:services.bzl", "SANDBOX_EXITS", "SERVICES", "service_data", "service_env", "without")
 load("//bazel/sh:defs.bzl", "deadline_test", "job_url_inherit", "test_tags")
 
 TOOLS = {
@@ -215,6 +215,10 @@ def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, d
         tags = ["manual", "ci-service-inner"],
         **kwargs
     )
+
+    # The owner runs in the sandbox under block-network, without the sandbox exits, as
+    # bazel/sh/defs.bzl's harness_test owner does (bazel/go/services.bzl says why): its servers
+    # answer on its own loopback, and it reaches nothing else.
     service_test(
         name = name,
         test = ":" + name + "_inner",
@@ -223,7 +227,7 @@ def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, d
         data = data,
         env = test_env | given,
         env_inherit = env_inherit,
-        tags = test_tags(tags, cacheable = cacheable),
+        tags = without(test_tags(tags, cacheable = cacheable), SANDBOX_EXITS + ["block-network"]) + ["block-network"],
         **{attr: kwargs[attr] for attr in ["size", "timeout", "shard_count", "flaky", "visibility", "target_compatible_with"] if attr in kwargs}
     )
 
