@@ -44,8 +44,12 @@ structure Issue where
 
 structure State where
   issues : List (Id × Issue)
-  /-- The projects whose issues the parent rule covers. -/
+  /-- The projects whose issues the parent rule covers: Dispatch's
+  `DISPATCH_PARENT_STATUS_RULE_PROJECTS`. -/
   listed : List Nat
+  /-- The projects the Legion deployment runs: the daemon's `projects` in `legion.yaml`, a setting
+  of its own, apart from `listed`. -/
+  runs : List Nat
   deriving DecidableEq, Repr
 
 def find : List (Id × Issue) → Id → Option Issue
@@ -76,8 +80,15 @@ def Open (s : State) (i : Id) : Prop := (get s i).isSome = true ∧ ¬ Closed s 
 
 def Working (s : State) (i : Id) : Prop := (stat s i).map Status.working = some true
 
-/-- An issue that stops everything at and below it: held, or without the `legion` label. -/
-def Blocks (s : State) (a : Id) : Prop := (get s a).map (fun x => x.status.held || !x.label) = some true
+/-- An issue that stops everything at and below it: held, in any project, or without the `legion`
+label in a project the deployment runs. The label of an issue of a project the deployment does not
+run is never read (LEGION, 00:01Z), so a Legion root under such an epic keeps running. -/
+def Blocks (s : State) (a : Id) : Prop :=
+  (get s a).map (fun x => x.status.held || (decide (x.project ∈ s.runs) && !x.label)) = some true
+
+/-- An issue of a project the deployment runs. -/
+def Served (s : State) (i : Id) : Prop :=
+  (get s i).map (fun x => decide (x.project ∈ s.runs)) = some true
 
 /-- An issue of a listed project. -/
 def Listed (s : State) (i : Id) : Prop :=
@@ -90,9 +101,10 @@ def RuleClosed (s : State) (i : Id) : Prop := Listed s i ∧ Closed s i
 project. -/
 def Rule1 (s : State) : Prop := ∀ d a, Anc s d a → RuleClosed s a → ¬ Open s d
 
-/-- Rule 2: Legion runs an issue only when it is in the workflow and no issue at or above it is
-held or lacks the label. -/
-def Runnable (s : State) (i : Id) : Prop := Working s i ∧ ∀ a, AncOrSelf s i a → ¬ Blocks s a
+/-- Rule 2: Legion runs an issue only when it is in the workflow, of a project the deployment runs,
+and no issue at or above it stops it (`Blocks`). -/
+def Runnable (s : State) (i : Id) : Prop :=
+  Working s i ∧ Served s i ∧ ∀ a, AncOrSelf s i a → ¬ Blocks s a
 
 def HasOpenDesc (s : State) (i : Id) : Prop := ∃ d, Anc s d i ∧ Open s d
 
@@ -308,7 +320,11 @@ instance (s : State) (i : Id) : Decidable (Working s i) :=
   inferInstanceAs (Decidable ((stat s i).map Status.working = some true))
 
 instance (s : State) (i : Id) : Decidable (Blocks s i) :=
-  inferInstanceAs (Decidable ((get s i).map (fun x => x.status.held || !x.label) = some true))
+  inferInstanceAs (Decidable
+    ((get s i).map (fun x => x.status.held || (decide (x.project ∈ s.runs) && !x.label)) = some true))
+
+instance (s : State) (i : Id) : Decidable (Served s i) :=
+  inferInstanceAs (Decidable ((get s i).map (fun x => decide (x.project ∈ s.runs)) = some true))
 
 instance (s : State) (i : Id) : Decidable (Listed s i) :=
   inferInstanceAs (Decidable ((get s i).map (fun x => decide (x.project ∈ s.listed)) = some true))
@@ -347,13 +363,14 @@ instance (s : State) (i : Id) : Decidable (Named s i) :=
   inferInstanceAs (Decidable (∃ c, c ∈ keys s ∧ parentOf s c = some i))
 
 theorem runnable_iff (s : State) (i : Id) :
-    Runnable s i ↔ Working s i ∧ ¬ Blocks s i ∧ ∀ a, a ∈ up s (fuel s) i → ¬ Blocks s a := by
+    Runnable s i ↔
+      Working s i ∧ Served s i ∧ ¬ Blocks s i ∧ ∀ a, a ∈ up s (fuel s) i → ¬ Blocks s a := by
   unfold Runnable AncOrSelf
   constructor
-  · rintro ⟨hw, hb⟩
-    exact ⟨hw, hb i (Or.inl rfl), fun a ha => hb a (Or.inr ((anc_iff_mem_up s i a).mpr ha))⟩
-  · rintro ⟨hw, hi, hb⟩
-    refine ⟨hw, ?_⟩
+  · rintro ⟨hw, hs, hb⟩
+    exact ⟨hw, hs, hb i (Or.inl rfl), fun a ha => hb a (Or.inr ((anc_iff_mem_up s i a).mpr ha))⟩
+  · rintro ⟨hw, hs, hi, hb⟩
+    refine ⟨hw, hs, ?_⟩
     rintro a (rfl | ha)
     · exact hi
     · exact hb a ((anc_iff_mem_up s i a).mp ha)

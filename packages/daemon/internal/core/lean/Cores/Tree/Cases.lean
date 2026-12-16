@@ -33,7 +33,7 @@ def today : State := ⟨[
   (14, iss .done (some 13) 2),
   (15, iss .done (some 14) 1),
   (20, iss .todo none 2 1),
-  (21, iss .todo (some 20) 2 1)], [1]⟩
+  (21, iss .todo (some 20) 2 1)], [1], [1, 2]⟩
 
 /-- `today` after the repair: issues 1 and 8 reopened to `inProgress` with their old steps cleared. -/
 def good : State := ⟨[
@@ -52,7 +52,7 @@ def good : State := ⟨[
   (14, iss .done (some 13) 2),
   (15, iss .done (some 14) 1),
   (20, iss .todo none 2 1),
-  (21, iss .todo (some 20) 2 1)], [1]⟩
+  (21, iss .todo (some 20) 2 1)], [1], [1, 2]⟩
 
 /-! ## Theorem 2: the repair, from today's state -/
 
@@ -70,8 +70,8 @@ example : repair good = good := good_eq ▸ repair_idem today
 example : parentOf good 2 = some 1 ∧ parentOf good 10 = some 9 := by decide
 
 /-- With no project listed, rule 1 asks nothing; listing project 1 and starting reaches it. -/
-example : Rule1 ⟨today.issues, []⟩ ∧ ¬ Rule1 ⟨today.issues, [1]⟩ := by decide
-example : Rule1 (start ⟨today.issues, []⟩ [1]) := start_rule1 _ _
+example : Rule1 ⟨today.issues, [], [1, 2]⟩ ∧ ¬ Rule1 ⟨today.issues, [1], [1, 2]⟩ := by decide
+example : Rule1 (start ⟨today.issues, [], [1, 2]⟩ [1]) := start_rule1 _ _
 
 /-- Listing project 2 as well reopens its closed issues with an open issue below them (5 and 9);
 14, with no open issue below it, stays closed. -/
@@ -100,7 +100,7 @@ example : Rule1 (step good (.setStatus 15 .todo)) := rule1_kept good (.setStatus
 example : WF (step good (.setStatus 15 .todo)) := wf_kept good _ good_wf
 
 /-- A create of an id an existing link already names is refused: here issue 1 names absent 7. -/
-def dangling : State := ⟨[(1, iss .todo (some 7) 1 1)], [1]⟩
+def dangling : State := ⟨[(1, iss .todo (some 7) 1 1)], [1], [1]⟩
 example : Rule1 dangling ∧ Acyclic dangling ∧ ¬ Linked dangling := by decide
 example : apply dangling (.create 7 (iss .done none 1)) = none := by decide
 example : apply dangling (.create 7 (iss .done (some 1) 1)) = none := by decide
@@ -161,5 +161,42 @@ example : run good [.setLabel 1 false, .setLabel 1 true] = good := by decide
 
 /-- At Dispatch's start, the engine's step over the repair's rows makes 1 eligible. -/
 example : runnableSet today 1 = false ∧ engineRepair today (runnableSet today) 1 = true := by decide
+
+
+/-! ## Rule 2 and the projects the deployment runs (LEGION, 00:01Z) -/
+
+/-- Project 1 is listed and run; project 3 (SAMI-1's) is neither. 50 is an unlabelled SAMI-1 epic
+above Legion root 51 and its child 52; 53 is a held SAMI-1 epic above Legion root 54; 55 is an
+unlabelled issue of project 1 above 56; 57 is a labelled issue of project 3. -/
+def sami : State := ⟨[
+  (50, ⟨.todo, none, false, 3, 0⟩),
+  (51, iss .todo (some 50) 1 1),
+  (52, iss .todo (some 51) 1 1),
+  (53, ⟨.backlog, none, false, 3, 0⟩),
+  (54, iss .todo (some 53) 1 1),
+  (55, ⟨.todo, none, false, 1, 0⟩),
+  (56, iss .todo (some 55) 1 1),
+  (57, iss .todo none 3 1)], [1], [1]⟩
+
+/-- The SAMI-1 epic's missing label is never read: 51 and 52 run. A held epic stops what is below
+it in any project; a missing label in a project the deployment runs stops what is below it; an
+issue of a project the deployment does not run never runs. -/
+example : Runnable sami 51 ∧ Runnable sami 52 ∧ ¬ Runnable sami 54 ∧ ¬ Runnable sami 56 ∧
+    ¬ Runnable sami 57 := by decide
+
+/-- A label write on the SAMI-1 epic stops and starts nothing; its hold stops 51 and 52 with no
+status change, and its return restarts them. -/
+example : engine sami (.setLabel 50 true) (runnableSet sami) 51 = true ∧
+    engine sami (.setLabel 50 false) (runnableSet sami) 52 = true := by decide
+example : engine sami (.setStatus 50 .backlog) (runnableSet sami) 51 = false ∧
+    engine sami (.setStatus 50 .backlog) (runnableSet sami) 52 = false ∧
+    stat (step sami (.setStatus 50 .backlog)) 52 = some .todo := by decide
+example : run sami [.setStatus 50 .backlog, .setStatus 50 .todo] = sami := by decide
+example : Runnable (step sami (.setLabel 50 true)) 51 ↔ Runnable sami 51 :=
+  unrun_label_keeps (s := sami) (p := 50) (x := ⟨.todo, none, false, 3, 0⟩) (by decide) (by decide) 51
+
+/-- A label removal of Legion root 51, in a project the deployment runs, stops it and 52. -/
+example : engine sami (.setLabel 51 false) (runnableSet sami) 51 = false ∧
+    engine sami (.setLabel 51 false) (runnableSet sami) 52 = false := by decide
 
 end Tree.Cases

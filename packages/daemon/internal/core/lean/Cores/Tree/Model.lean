@@ -132,19 +132,20 @@ def touched (s : State) : Event → List Id
 def repairRows (s : State) : List Id :=
   (keys s).filter fun j => decide (RuleClosed s j ∧ HasOpenDesc s j)
 
-/-- Whether issue `a` stops what is at and below it: held, or without the label. -/
+/-- Whether issue `a` stops what is at and below it: held, or without the label in a project the
+deployment runs. -/
 def blocksB (s : State) (a : Id) : Bool :=
   match get s a with
-  | some x => x.status.held || !x.label
+  | some x => x.status.held || (s.runs.contains x.project && !x.label)
   | none => false
 
 def workingB (s : State) (d : Id) : Bool :=
   match get s d with
-  | some x => x.status.working
+  | some x => x.status.working && s.runs.contains x.project
   | none => false
 
-/-- The engine's check of rule 2 at `d`: `d` is in the workflow, and neither `d` nor any issue on
-the walk from `d` to its root is held or unlabelled. -/
+/-- The engine's check of rule 2 at `d`: `d` is in the workflow and of a project the deployment
+runs, and neither `d` nor any issue on the walk from `d` to its root stops it. -/
 def engineCheck (s : State) (d : Id) : Bool :=
   workingB s d && !blocksB s d && (up s (fuel s) d).all fun a => !blocksB s a
 
