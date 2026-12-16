@@ -230,7 +230,6 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":admit"],
-    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
     # Its pool is the target's nats_jetstream service (testnats), not the job's NATS, which is
     # core-only nats 2.15.1; its Postgres is still the job's (job_services), so it stays external.
     # The row that runs the host's go in the checkout is admit_go_list_test's.
@@ -288,7 +287,6 @@ go_test_part(
         anchored(OPERATION_RACE_TESTS),
     ],
     deadline = 900,
-    env_inherit = [],
     race = "on",
 )
 
