@@ -27,8 +27,6 @@ go_test(
     deps = ["//packages/envoy/internal/countedtest"],
 )
 
-# The counting test (COUNTED), which runs distinct_counted_test_binary, named by
-# DISTINCT_COUNTED_TEST_BINARY, and builds nothing.
 # keep
 go_test_part(
     name = "distinct_counted_test",
@@ -41,10 +39,7 @@ go_test_part(
     env = {"DISTINCT_COUNTED_TEST_BINARY": "$(rlocationpath :distinct_counted_test_binary)"},
 )
 
-# The counted test binary distinct_counted_test runs: this package's tests with coverage counters in
-# this package and in slices (TestAddingCostsAConstantNumberOfStepsAValue, which refuses a profile
-# that counts any other set), built by `go test -c` in a build action from distinct_test's sources
-# (bazel/go/cover_test_binary.bzl).
+# coverpkg is the set TestAddingCostsAConstantNumberOfStepsAValue holds each profile to.
 # keep
 go_cover_test_binary(
     name = "distinct_counted_test_binary",
@@ -59,7 +54,6 @@ go_cover_test_binary(
     ],
 )
 
-# The sources a build of distinct_test reads (bazel/go/srcs.bzl), for distinct_counted_test_binary.
 # keep
 go_srcs(
     name = "distinct_test_go_srcs",

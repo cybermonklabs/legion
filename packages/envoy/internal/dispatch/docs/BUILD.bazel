@@ -669,9 +669,8 @@ go_test_part(
     tags = ["requires-network"],
 )
 
-# BlockPath's visits (COUNTED), on the job's Postgres: the test runs docs_counted_test_binary, named
-# by DOCS_COUNTED_TEST_BINARY, and builds nothing, and finds the visits in the sources of pmdoc
-# and of this package, the ones that binary counts.
+# pmdoc's sources are data because the test parses them, and this package's, for the visit sites
+# its binary counts. It reads the job's Postgres (requires-network).
 # keep
 go_test_part(
     name = "docs_counted_test",
@@ -696,10 +695,7 @@ go_test_part(
     tags = ["requires-network"],
 )
 
-# The counted test binary docs_counted_test runs: this package's tests with coverage counters in
-# pmdoc and in this package (TestBlockPathVisitsInProportionToItsPath, which refuses a profile that
-# counts any other set), built by `go test -c` in a build action from docs_test's sources
-# (bazel/go/cover_test_binary.bzl).
+# coverpkg is blockPathCountedPackages (block_path_visits_test.go), which each profile is held to.
 # keep
 go_cover_test_binary(
     name = "docs_counted_test_binary",
@@ -714,7 +710,6 @@ go_cover_test_binary(
     ],
 )
 
-# The sources a build of docs_test reads (bazel/go/srcs.bzl), for docs_counted_test_binary.
 # keep
 go_srcs(
     name = "docs_test_go_srcs",

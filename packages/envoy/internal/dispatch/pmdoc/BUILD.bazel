@@ -345,9 +345,8 @@ go_test_part(
     tags = ["x86_64"],
 )
 
-# The counting rows and the census (COUNTED), which run pmdoc_counted_test_binary, named by
-# PMDOC_COUNTED_TEST_BINARY, and build nothing. Its tags are its own, without pmdoc_test's
-# native-envoy-go: CI's Bazel legs run this part, and the native envoy-go legs leave COUNTED out.
+# Its tags are its own, without pmdoc_test's native-envoy-go: CI's Bazel legs run this part, and
+# the native envoy-go legs leave COUNTED out.
 # keep
 go_test_part(
     name = "pmdoc_counted_test",
@@ -364,10 +363,8 @@ go_test_part(
     tags = [],
 )
 
-# The counted test binary pmdoc_counted_test runs: this package's tests with coverage counters in
-# count mode in this package and in every package outside the standard library it imports
-# (buildCounted in counted_work_test.go, which holds each profile to the list beside the binary),
-# built by `go test -c` in a build action from pmdoc_test's sources (bazel/go/cover_test_binary.bzl).
+# buildCounted (counted_work_test.go) holds what it counts to exactly its package's imports
+# (countedtest.CountedImports), so it counts with cover_imports and no coverpkg.
 # keep
 go_cover_test_binary(
     name = "pmdoc_counted_test_binary",
@@ -380,7 +377,6 @@ go_cover_test_binary(
     covermode = "count",
 )
 
-# The sources a build of pmdoc_test reads (bazel/go/srcs.bzl), for pmdoc_counted_test_binary.
 # keep
 go_srcs(
     name = "pmdoc_test_go_srcs",

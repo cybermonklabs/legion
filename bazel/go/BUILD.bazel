@@ -106,9 +106,6 @@ cover_test_binary_race_test(
     target_under_test = "//bazel/go/testdata/cover:counted",
 )
 
-# The build's -covermode is the target's covermode, atomic unless it names another, and the action
-# lists what it counts in <name>.packages, which the binary's runfiles hold; with cover_imports the
-# action adds the packages the package imports.
 cover_test_binary_covermode_test(
     name = "cover_test_binary_default_covermode_test",
     cover_imports = False,

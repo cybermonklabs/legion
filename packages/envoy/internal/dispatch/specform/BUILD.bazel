@@ -71,9 +71,8 @@ go_test(
     ],
 )
 
-# The work table (COUNTED), which runs specform_counted_test_binary, named by
-# SPECFORM_COUNTED_TEST_BINARY, and builds nothing. Its tags are its own, without specform_test's
-# native-envoy-go: CI's Bazel legs run this part, and the native envoy-go legs leave COUNTED out.
+# Its tags are its own, without specform_test's native-envoy-go: CI's Bazel legs run this part, and
+# the native envoy-go legs leave COUNTED out.
 # keep
 go_test_part(
     name = "specform_counted_test",
@@ -87,10 +86,8 @@ go_test_part(
     tags = [],
 )
 
-# The counted test binary specform_counted_test runs: this package's tests with coverage counters
-# in this package and in every package outside the standard library it imports (countedPackages in
-# counted_work_test.go, which holds each profile to the list beside the binary), built by
-# `go test -c` in a build action from specform_test's sources (bazel/go/cover_test_binary.bzl).
+# countedBinary (counted_work_test.go) holds what it counts to exactly its package's imports
+# (countedtest.CountedImports), so it counts with cover_imports and no coverpkg.
 # keep
 go_cover_test_binary(
     name = "specform_counted_test_binary",
@@ -102,7 +99,6 @@ go_cover_test_binary(
     cover_imports = True,
 )
 
-# The sources a build of specform_test reads (bazel/go/srcs.bzl), for specform_counted_test_binary.
 # keep
 go_srcs(
     name = "specform_test_go_srcs",
