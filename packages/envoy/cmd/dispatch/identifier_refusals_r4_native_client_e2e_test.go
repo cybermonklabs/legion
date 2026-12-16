@@ -114,6 +114,49 @@ func r4NativeExactStringPerm(ruleID, path string, transform func(bVal string) (s
 	}
 }
 
+// r4NativeComposedCopies permits, in cfg, which compares right's attempt set with left's, H's value
+// wherever transform changes B's: at each attempt row's and receipt's error, resolve_error,
+// payload.error and payload.title, at each copy of one in the rows a window of left changed
+// (r4WindowCopies), and in each notification of that window that carries one at $.payload.error or
+// $.payload.title (r4EffectCopiesOf). Each must be exactly transform of B's value, and H's equal to
+// B's fails, so a change that composes two rules reaches every copy as a single rule's change does
+// (r4NativeAttemptComparison). It answers the error of a window whose two sides hold different
+// numbers of such notifications.
+func r4NativeComposedCopies(cfg *r4ComparisonConfig, left, right r4NativeAttemptSet, ruleID string, transform func(string) string) error {
+	derive := func(bVal string) (string, error) { return transform(bVal), nil }
+	check := r4NativeExactStringPerm(ruleID, "", derive).Check
+	fields := []string{"error", "resolve_error", "payload.error", "payload.title"}
+	for table, rows := range left.obs.Tables {
+		for _, row := range rows {
+			for _, field := range fields {
+				values, name := row.Columns, field
+				if suffix, nested := strings.CutPrefix(field, "payload."); nested {
+					values, _ = row.Columns["payload"].(map[string]any)
+					name = suffix
+				}
+				if value, ok := values[name].(string); ok && transform(value) != value {
+					cfg.TablePermissions = append(cfg.TablePermissions, r4TablePermission{RuleID: ruleID, Location: r4TableLocation(table, row.Key, field), Check: check})
+				}
+			}
+		}
+	}
+	sources := map[string][]r4EffectCopySource{}
+	for _, c := range r4WindowCopies(left.obs, right.obs, []string{"message_deliveries", "events"}, fields...) {
+		if value, _ := c.value.(string); transform(value) != value {
+			cfg.TablePermissions = append(cfg.TablePermissions, r4TablePermission{RuleID: ruleID, Location: c.location(), Check: check})
+			sources[c.answer] = append(sources[c.answer], r4EffectCopySource{RuleID: ruleID, Stored: c.location(), Transform: derive})
+		}
+	}
+	for _, answer := range slices.Sorted(maps.Keys(sources)) {
+		copies, err := r4EffectCopiesOf(left.obs, right.obs, answer, sources[answer], r4EventPayloadError, r4EventPayloadTitle)
+		if err != nil {
+			return err
+		}
+		cfg.EffectCopies = append(cfg.EffectCopies, copies...)
+	}
+	return nil
+}
+
 // r4OutputsCompareAttemptSetsLogged is r4NativeCompareAttemptSets with each side's request logs
 // compared beside its attempt rows, their generated IDs bound through the attempt comparison's
 // binder, and the logs' controls run on the pair the head is compared with: B and H, or in
@@ -2327,38 +2370,8 @@ func r4NativeCaseDeliveryTitleResolveError(t *testing.T, h *identifierRefusalsHa
 			return strings.ReplaceAll(strings.ReplaceAll(bVal, badID, r4NativeLoneCRWords), title, r4NativeLoneCRLineFeeds(title))
 		}
 		bh := r4NativeAttemptComparison(t, left.attempts, hAttempts, "", "", "")
-		for table, rows := range left.attempts.obs.Tables {
-			for _, row := range rows {
-				for _, field := range []string{"error", "resolve_error", "payload.error", "payload.title"} {
-					values, name := row.Columns, field
-					if suffix, nested := strings.CutPrefix(field, "payload."); nested {
-						values, _ = row.Columns["payload"].(map[string]any)
-						name = suffix
-					}
-					value, ok := values[name].(string)
-					if !ok || composed(value) == value {
-						continue
-					}
-					bh.TablePermissions = append(bh.TablePermissions, r4TablePermission{
-						RuleID:   "D28",
-						Location: r4TableLocation(table, row.Key, field),
-						Check: func(left, right any) error {
-							ls, lok := left.(string)
-							rs, rok := right.(string)
-							if !lok || !rok {
-								return fmt.Errorf("expected string values, got left=%T right=%T", left, right)
-							}
-							if rs == ls {
-								return fmt.Errorf("H equals B without session-ID and title protection (sha=%s)", sha256HexString(rs)[:16])
-							}
-							if want := composed(ls); rs != want {
-								return fmt.Errorf("H differs from B with session ID whole-replaced and title lone CR converted (h_sha=%s want_sha=%s)", sha256HexString(rs)[:16], sha256HexString(want)[:16])
-							}
-							return nil
-						},
-					})
-				}
-			}
+		if err := r4NativeComposedCopies(&bh, left.attempts, hAttempts, "D28", composed); err != nil {
+			t.Errorf("r4/delivery-title/resolve-error/lone-cr-session-id D28 copies: %v", err)
 		}
 		r4OutputsSideConfig(t, &bh, left.logs, hOut.logs, true)
 		wObs := r4OutputsWithLogs(wOut.attempts.obs, wOut.logs)

@@ -36,6 +36,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
@@ -13603,7 +13604,7 @@ func (c *identifierEffectContext) bindCall(at, log string, l, r map[string]any, 
 
 // identifierPublishPosition is where a notification stands in its side's window: its source
 // (identifierPublishSource) and its place among that side's notifications of that source, counted
-// from one in stream order.
+// from one in stream order; a wake report's place is counted among its own report's copies alone.
 type identifierPublishPosition struct {
 	source string
 	place  int
@@ -13614,24 +13615,39 @@ type identifierPublishPosition struct {
 // B b8d58194 and H).
 const identifierAnnouncementSubject = "notifications.dispatch.server.started"
 
-// identifierPublishSource is the source of a notification on a window's stream, named by the form
-// each build's code gives its envelope's event_id: dispatch-<events.id> is the outbox's
-// (outbox/publisher.go envelope, :1903 at W 6cece6d2, :1961 at B b8d58194, :1962 at H); sixteen
-// bytes in lowercase hex (identifierEnvelopeDraw) the listener's, which its send and publish routes
-// draw (contracts.MessageEnvelope, internal/contracts/message_envelope.go:45 at W, B and H, from
-// cmd/listener/api.go:1068 and :1773 at W, :1113 and :1864 at B, :1114 and :1865 at H), its GitHub
-// webhook route draws (internal/webhook/github.go:203 at W, :229 at B and H), and its wake reports
-// draw or make of their key (cmd/listener/wake.go:225 and :269 at W; keyedEventID,
-// cmd/listener/role_keep.go:2011 at W, :2406 at B and H); and, on the announcement subject alone,
-// dispatch-server-started-<commit>-<seq> the announcer's (started.go Envelope, :337 at W, B and H),
-// only where its window published the row of server_build_announcements it names (announced,
-// identifierAnnouncementsPublished). Any other form is no source's: "".
-func identifierPublishSource(call map[string]any, announced map[string]identifierWindowAnnouncement) string {
-	data, _ := call["data"].(map[string]any)
-	envelope, _ := data["json"].(map[string]any)
+// identifierPublishSource is the source of a notification on a window's stream in a window of
+// build's (identifierModeRoles), named by the form that build's code gives its envelope's event_id:
+// dispatch-<events.id> is the outbox's (outbox/publisher.go envelope, :1903 at W 6cece6d2, :1961 at
+// B b8d58194, :1962 at H); on a wake subject (bus.IsLegionWakeSubject), the wake reporter's is, at
+// W, sixteen bytes in lowercase hex under the dedupe key legion.wake.<that event id>
+// (cmd/listener/wake.go:225-226 and :269-271 at W), and at any other build the first 32 hex
+// characters of the SHA-256 of the envelope's own dedupe key (keyedEventID,
+// cmd/listener/role_keep.go:2406 at B and H, which publishWakeReport and storeKeyedWake name each
+// report by, cmd/listener/wake.go:475 and :616 at B and H); sixteen bytes in lowercase hex
+// (identifierEnvelopeDraw) is otherwise the listener's, which its send and publish routes draw
+// (contracts.MessageEnvelope, internal/contracts/message_envelope.go:45 at W, B and H, from
+// cmd/listener/api.go:1068 and :1773 at W, :1113 and :1864 at B, :1114 and :1865 at H) and its
+// GitHub webhook route draws (internal/webhook/github.go:203 at W, :229 at B and H); and, on the
+// announcement subject alone, dispatch-server-started-<commit>-<seq> the announcer's (started.go
+// Envelope, :337 at W, B and H), only where its window published the row of
+// server_build_announcements it names (announced, identifierAnnouncementsPublished). Any other form
+// is no source's: "".
+func identifierPublishSource(call map[string]any, announced map[string]identifierWindowAnnouncement, build string) string {
+	envelope := identifierPublishEnvelope(call)
 	event, _ := envelope["event_id"].(string)
 	if id, ok := strings.CutPrefix(event, "dispatch-"); ok && id != "" && strings.Trim(id, "0123456789") == "" {
 		return "outbox"
+	}
+	if subject, _ := call["subject"].(string); bus.IsLegionWakeSubject(subject) {
+		key, _ := envelope["dedupe_key"].(string)
+		wake := identifierEnvelopeDraw(event) && key == "legion.wake."+event
+		if build != "W" {
+			sum := sha256.Sum256([]byte(key))
+			wake = key != "" && event == hex.EncodeToString(sum[:16])
+		}
+		if wake {
+			return "wake"
+		}
 	}
 	if identifierEnvelopeDraw(event) {
 		return "listener"
@@ -13642,11 +13658,19 @@ func identifierPublishSource(call map[string]any, announced map[string]identifie
 	return ""
 }
 
+// identifierPublishEnvelope is the envelope a notification's data holds, nil where it holds none.
+func identifierPublishEnvelope(call map[string]any) map[string]any {
+	data, _ := call["data"].(map[string]any)
+	envelope, _ := data["json"].(map[string]any)
+	return envelope
+}
+
 // assignPublishes assigns every notification of each side's window to its source
 // (identifierPublishSource), whether or not a stream position of any pair needs binding, and
 // records on res each one of no source's form: a publish of a sender no rule names fails even where
 // the two sides' orders agree.
 func (c *identifierEffectContext) assignPublishes(res *identifierComparisonResult) {
+	roles := identifierModeRoles[c.cfg.Mode]
 	for i, side := range []struct {
 		name  string
 		calls map[string][]map[string]any
@@ -13659,7 +13683,7 @@ func (c *identifierEffectContext) assignPublishes(res *identifierComparisonResul
 		announced := identifierAnnouncementsPublished(side.delta)
 		c.sources[i] = make([]string, len(calls))
 		for index, call := range calls {
-			if c.sources[i][index] = identifierPublishSource(call, announced); c.sources[i][index] != "" {
+			if c.sources[i][index] = identifierPublishSource(call, announced, roles[i]); c.sources[i][index] != "" {
 				continue
 			}
 			at := fmt.Sprintf("effect:nats-calls-%s[%d]", side.name, index)
@@ -13669,7 +13693,7 @@ func (c *identifierEffectContext) assignPublishes(res *identifierComparisonResul
 			} else {
 				fact.Right = identifierFactOf(call)
 			}
-			res.differ(at+" has an event id of no source's form: the outbox's dispatch-<events.id>, the listener's sixteen bytes in lowercase hex, or, on the announcement subject, the announcer's dispatch-server-started-<commit>-<seq> of a row its window published", fact)
+			res.differ(at+" has an event id of no source's form: the outbox's dispatch-<events.id>, the listener's sixteen bytes in lowercase hex, on a wake subject the wake reporter's form of its side's build, or, on the announcement subject, the announcer's dispatch-server-started-<commit>-<seq> of a row its window published", fact)
 		}
 	}
 }
@@ -13677,12 +13701,18 @@ func (c *identifierEffectContext) assignPublishes(res *identifierComparisonResul
 // publishOrders is each side's notification positions by stream sequence, left first, through which
 // the stream positions of a pair of notifications bind where the two differ: the outbox, the
 // listener and the announcer publish to one stream at once, so only each source's own order is the
-// order its code sent in, and the interleaving of the sources is set aside. It reads them once and
-// records on res each fault that leaves a side with no such order: a notification with no stream
-// sequence or one outside its window's range, which runs from past its stream head through as many
-// messages as its counter took (as its log holds, where it keeps no counter), and a sequence of that
-// range that no notification, or more than one, holds. A side with such a fault, or with a
-// notification of no source (assignPublishes), has no positions, so no stream position of it binds.
+// order its code sent in, and the interleaving of the sources is set aside. Each wake report is
+// published on a goroutine of its own (wakeReporter.report, cmd/listener/wake.go:686 at B and H,
+// :398 at W; the agent delivery's report, unplaceable_delivery.go:267 at B and H; the sweep's,
+// role_keep_sweep.go:747 at B and H; listener_ready's, wake.go:738 at B and H, :433 at W), so only
+// its shared copy's place before its project copy (storeWakeCopies, wake.go:429 then :447 at B and
+// H) is an order its code fixes, and every other order of a wake is set aside. It reads them once
+// and records on res each fault that leaves a side with no such order: a notification with no
+// stream sequence or one outside its window's range, which runs from past its stream head through
+// as many messages as its counter took (as its log holds, where it keeps no counter), and a
+// sequence of that range that no notification, or more than one, holds. A side with such a fault,
+// or with a notification of no source (assignPublishes), has no positions, so no stream position of
+// it binds.
 func (c *identifierEffectContext) publishOrders(res *identifierComparisonResult) [2]map[int64]identifierPublishPosition {
 	if c.publishes != nil {
 		return *c.publishes
@@ -13742,8 +13772,13 @@ func (c *identifierEffectContext) publishOrders(res *identifierComparisonResult)
 		places := map[string]int{}
 		for seq := head + 1; seq <= last; seq++ {
 			source := sources[held[seq]]
-			places[source]++
-			positions[seq] = identifierPublishPosition{source: source, place: places[source]}
+			counted := source
+			if source == "wake" {
+				event, _ := identifierPublishEnvelope(side.calls[held[seq]])["event_id"].(string)
+				counted += " " + event
+			}
+			places[counted]++
+			positions[seq] = identifierPublishPosition{source: source, place: places[counted]}
 		}
 		orders[i] = positions
 	}
@@ -16920,11 +16955,14 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 			}
 			return delta(win, head, nil, map[string][]map[string]any{"nats": calls}, nil)
 		}
-		compare := func(l, r *identifierRequestEffectDelta) identifierComparisonResult {
+		compareIn := func(mode identifierComparisonMode, l, r *identifierRequestEffectDelta) identifierComparisonResult {
 			answer := func(d *identifierRequestEffectDelta) identifierObservedAnswer {
 				return identifierObservedAnswer{Method: http.MethodPost, Status: http.StatusOK, Header: http.Header{}, Body: []byte("{}"), Window: d.Window, RequestEffects: d}
 			}
-			return compareIdentifierAnswersUnrecorded(answer(l), answer(r), identifierComparisonConfig{Mode: compareWToB})
+			return compareIdentifierAnswersUnrecorded(answer(l), answer(r), identifierComparisonConfig{Mode: mode})
+		}
+		compare := func(l, r *identifierRequestEffectDelta) identifierComparisonResult {
+			return compareIn(compareWToB, l, r)
 		}
 		fails := func(res identifierComparisonResult, named string) bool {
 			return !res.Equal && slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, named) })
@@ -16969,6 +17007,58 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		}
 		if res := compare(b, window(rWin, 40, publish{41, created, "dispatch-3"}, publish{42, copied, "dispatch-3"}, publish{42, sent, draw})); !fails(res, "sequence 42 is also effect:nats-calls-right[1]'s") {
 			t.Fatalf("a sequence two publishes hold must fail, named: %v", res.Differences)
+		}
+
+		const wake, projectWake, kept = "notifications.legion.wake", "notifications.legion.P.wake", "notifications.envoy.kept.role.r"
+		note := func(seq int64, subject, event, key string) map[string]any {
+			data, err := json.Marshal(map[string]string{"event_id": event, "dedupe_key": key, "topic": subject})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return map[string]any{
+				"stream": "S", "sequence": json.Number(strconv.FormatInt(seq, 10)), "subject": subject,
+				"headers": map[string]any{}, "data": identifierEffectPayload(data),
+			}
+		}
+		notes := func(win identifierTimeWindow, head int64, calls ...map[string]any) *identifierRequestEffectDelta {
+			return delta(win, head, nil, map[string][]map[string]any{"nats": calls}, nil)
+		}
+		keyed := func(key string) string {
+			sum := sha256.Sum256([]byte(key))
+			return hex.EncodeToString(sum[:16])
+		}
+		const position = "stream position differs from its place in its source's order"
+		const roleKey, keptKey = "legion.wake.0123456789abcdef0123456789abcdef", "publish.k:role:r:aside"
+		keptEvent, wForm := strings.Repeat("c", 32), strings.Repeat("e", 32)
+		// A role publish with no holder: the left side published the role's wake before the role's
+		// kept copy, the right side after it, since the two run on separate goroutines.
+		swapped := func(mode identifierComparisonMode, lEvent, lKey, rEvent, rKey string) identifierComparisonResult {
+			return compareIn(mode,
+				notes(lWin, 10, note(11, created, "dispatch-3", "dispatch-3"), note(12, wake, lEvent, lKey), note(13, kept, keptEvent, keptKey)),
+				notes(rWin, 40, note(41, created, "dispatch-3", "dispatch-3"), note(42, kept, keptEvent, keptKey), note(43, wake, rEvent, rKey)))
+		}
+		if res := swapped(compareBToH, keyed(roleKey), roleKey, keyed(roleKey), roleKey); !res.Equal {
+			t.Fatalf("a wake report of B's and H's form takes no order against another source: %v", res.Differences)
+		}
+		if res := swapped(compareBToH, strings.Repeat("d", 32), roleKey, strings.Repeat("d", 32), roleKey); !fails(res, position) {
+			t.Fatalf("a wake-subject publish whose event id is not made of its dedupe key must stay the listener's: %v", res.Differences)
+		}
+		if res := swapped(compareBToH, wForm, "legion.wake."+wForm, wForm, "legion.wake."+wForm); !fails(res, position) {
+			t.Fatalf("W's form of a wake on B and H must stay the listener's: %v", res.Differences)
+		}
+		if res := swapped(compareWToB, wForm, "legion.wake."+wForm, keyed(roleKey), roleKey); slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, position) }) {
+			t.Fatalf("W's wake of W's form and B's of B's are each the wake reporter's: %v", res.Differences)
+		}
+		if res := swapped(compareWToB, wForm, "legion.wake."+strings.Repeat("f", 32), keyed(roleKey), roleKey); !fails(res, position) {
+			t.Fatalf("a W wake whose dedupe key names another id must stay the listener's: %v", res.Differences)
+		}
+		const reportKey = "legion.wake.fedcba9876543210fedcba9876543210"
+		report := keyed(reportKey)
+		if res := compareIn(compareBToH,
+			notes(lWin, 10, note(11, created, "dispatch-3", "dispatch-3"), note(12, wake, report, reportKey), note(13, projectWake, report, reportKey)),
+			notes(rWin, 40, note(41, created, "dispatch-3", "dispatch-3"), note(42, projectWake, report, reportKey), note(43, wake, report, reportKey)),
+		); !fails(res, position) {
+			t.Fatalf("a wake report's project copy before its shared copy must fail: %v", res.Differences)
 		}
 	})
 

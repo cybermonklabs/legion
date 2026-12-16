@@ -354,6 +354,89 @@ func TestIdentifierR4BindDrawsBindsTheEnvelopeOfAnAnsweredSend(t *testing.T) {
 	}
 }
 
+// TestIdentifierR4ComposedCopiesHoldEachWindowCopyAndNotification holds a D28 attempt comparison
+// whose change composes two rules, as resolve-error/lone-cr-session-id's does (the session id whole
+// as the placeholder words, the title's lone CRs as LF), to each copy of a value its retry window
+// wrote (r4NativeComposedCopies): each window row and each notification of the receipt must carry
+// exactly that change of B's value.
+func TestIdentifierR4ComposedCopiesHoldEachWindowCopyAndNotification(t *testing.T) {
+	const badID, title, message = "SIDAA\rSIDBB", "TITAA\rTITBB", "0195d1a0-3242-7000-8000-0000000000d3"
+	composed := func(v string) string {
+		return strings.ReplaceAll(strings.ReplaceAll(v, badID, r4NativeLoneCRWords), title, r4NativeLoneCRLineFeeds(title))
+	}
+	start := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	lWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	rWin := identifierTimeWindow{Start: start.Add(time.Minute), End: start.Add(time.Minute + 2*time.Second)}
+	type receipt struct{ err, title string }
+	// side is a retry window whose receipt rows store stored and whose receipt's i-th notification
+	// carries sent[i].
+	side := func(win identifierTimeWindow, stored receipt, sent ...receipt) r4NativeAttemptSet {
+		var calls []map[string]any
+		for i, subject := range []string{"notifications.dispatch.issue.RCP-1.message.delivery", "notifications.dispatch.issue.RCP.RCP-1.message.delivery"} {
+			text, err := json.Marshal(map[string]any{"id": 5, "type": "message.delivery", "payload": map[string]any{
+				"message_id": message, "attempt": 2, "error": sent[i].err, "title": sent[i].title,
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := json.Marshal(map[string]any{"event_id": "dispatch-5", "topic": subject, "payload": string(text)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls = append(calls, map[string]any{
+				"stream": "S", "sequence": json.Number(strconv.Itoa(i + 1)), "subject": subject,
+				"headers": map[string]any{}, "data": identifierEffectPayload(data),
+			})
+		}
+		var set r4NativeAttemptSet
+		r4ObserveWindow(&set.obs, "retry", &identifierRequestEffectDelta{
+			Tables: map[string][]r4TableRow{
+				"events": {{Key: "id=5", Columns: map[string]any{"operation": "added", "after": map[string]any{
+					"id": json.Number("5"), "type": "message.delivery",
+					"payload": map[string]any{"message_id": message, "attempt": json.Number("2"), "error": stored.err, "title": stored.title},
+				}}}},
+				"message_deliveries": {{Key: "message_id=" + message + ",attempt=2", Columns: map[string]any{"operation": "added", "after": map[string]any{
+					"message_id": message, "attempt": json.Number("2"), "error": stored.err,
+				}}}},
+			},
+			Probes: map[string]int64{}, Calls: map[string][]map[string]any{"nats": calls}, Window: win,
+		})
+		return set
+	}
+	bStored := receipt{"session " + badID + " (" + title + ") does not advertise steer", title}
+	hStored := receipt{composed(bStored.err), composed(bStored.title)}
+	b := side(lWin, bStored, bStored, bStored)
+	compare := func(h r4NativeAttemptSet) (r4ComparisonConfig, identifierComparisonResult, error) {
+		cfg := r4NativeAttemptComparison(t, b, h, "", "", "")
+		err := r4NativeComposedCopies(&cfg, b, h, "D28", composed)
+		return cfg, compareR4BToH(b.obs, h.obs, cfg), err
+	}
+	cfg, res, err := compare(side(rWin, hStored, hStored, hStored))
+	if err != nil || !res.Equal {
+		t.Fatalf("each copy of the window's receipt carrying the composed change of B's value must pass: %v %v", err, res.Differences)
+	}
+	copied := map[string]int{}
+	for _, c := range cfg.EffectCopies {
+		copied[c.Location.Member]++
+	}
+	if copied[r4EventPayloadError] != 2 || copied[r4EventPayloadTitle] != 2 {
+		t.Fatalf("each of the receipt's two notifications must take the change at its error and its title: %v", copied)
+	}
+	shownLF := receipt{"session " + r4NativeLoneCRLineFeeds(badID) + " (" + r4NativeLoneCRLineFeeds(title) + ") does not advertise steer", hStored.title}
+	oneByte := receipt{strings.Replace(hStored.err, "advertise", "advertisE", 1), hStored.title}
+	offTitle := receipt{hStored.err, hStored.title[:len(hStored.title)-1] + "X"}
+	for name, h := range map[string]r4NativeAttemptSet{
+		"the-session-id-shown-with-lf":        side(rWin, shownLF, hStored, hStored),
+		"one-other-byte":                      side(rWin, oneByte, hStored, hStored),
+		"h-equal-to-b":                        side(rWin, bStored, hStored, hStored),
+		"a-notification's-title-one-byte-off": side(rWin, hStored, offTitle, hStored),
+	} {
+		if _, res, err := compare(h); err == nil && res.Equal {
+			t.Errorf("%s: compared equal", name)
+		}
+	}
+}
+
 type r4NativeIdentifierForm struct {
 	name, value, left, right string
 }
