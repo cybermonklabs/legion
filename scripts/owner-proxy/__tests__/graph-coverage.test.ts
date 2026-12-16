@@ -147,11 +147,12 @@ test("the same open ask is found again on the next judgement, so it is reused an
   const stubs: Stubs = {
     asks: {
       ACME: [
-        askRow(FIXED, "Review acme/app#1?", { issue: "ACME-5" }),
+        // The newer ask comes first, so only the sort makes the older one win.
         askRow("01930000-0000-7000-8000-000000000002", "Review acme/app#1 again?", {
           issue: "ACME-5",
           created_at: "2026-12-11T00:00:00Z",
         }),
+        askRow(FIXED, "Review acme/app#1?", { issue: "ACME-5" }),
       ],
     },
   };
@@ -167,10 +168,26 @@ test("an ask on another pull request does not cover it", async () => {
         askRow("ask-3", "Review acme/app#12?", { issue: "ACME-5" }),
         askRow("ask-4", "See https://github.com/acme/app/pull/123", { issue: "ACME-5" }),
         askRow("ask-5", "Review acme/web#1?", { issue: "ACME-5" }),
+        askRow("ask-6", "Review big-acme/app#1?", { issue: "ACME-5" }),
+        askRow("ask-7", "Review mirror.acme/app#1?", { issue: "ACME-5" }),
       ],
     },
   });
   expect(c.ask).toBeNull();
+});
+
+test("asks made at the same time are ordered by id, whatever order they come in", async () => {
+  const later = "01930000-0000-7000-8000-000000000003";
+  const rows = (first: string, second: string) => ({
+    asks: {
+      ACME: [
+        askRow(first, "Review acme/app#1?", { issue: "ACME-5" }),
+        askRow(second, "Review acme/app#1?", { issue: "ACME-5" }),
+      ],
+    },
+  });
+  expect((await cover(PR1, rows(later, FIXED))).ask?.id).toBe(FIXED);
+  expect((await cover(PR1, rows(FIXED, later))).ask?.id).toBe(FIXED);
 });
 
 test("an ask about the pull request that waits on another person does not cover it", async () =>

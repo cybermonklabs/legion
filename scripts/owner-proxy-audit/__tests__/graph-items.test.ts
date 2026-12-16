@@ -647,6 +647,75 @@ test("check-shadow reads the judge runs of the window's entries, a second packet
   expect(r.code).toBe(1);
 });
 
+test("check-shadow is unknown for each final entry of the window with no judge run read", async () => {
+  const noRun = (id: string, item: string) => `UNKNOWN: no judge run of entry ${id} on ${item} `;
+  const runA = RUNS[`${E_A}-round-1.json`];
+  // A run whose name places it with no entry is counted apart: it is no entry's judge.
+  const orphan = await run(
+    shadowArgs(
+      writeRuns({ "orphan-round-1.json": judgeRun("questions/c.md", 1, "x") }),
+      writeSnapshot()
+    ),
+    { records: SHADOW }
+  );
+  expect(orphan.output).toContain(noRun(E_A, "questions/a.md"));
+  expect(orphan.output).toContain(noRun(E_B, "questions/b.md"));
+  expect(orphan.output).toContain("judge runs read: 0; failed before any model call: 0");
+  expect(orphan.output).toContain("judge runs that name no entry: 1");
+  expect(orphan.code).toBe(2);
+  // A run that names no entry is still checked: a tool in it is a FAIL.
+  const orphanTool = await run(
+    shadowArgs(
+      writeRuns({
+        ...RUNS,
+        "orphan-round-1.json": judgeRun("questions/c.md", 1, "x", { tools: ["read"] }),
+      }),
+      writeSnapshot()
+    ),
+    { records: SHADOW }
+  );
+  expect(orphanTool.output).toContain("orphan-round-1.json: the judge called read");
+  expect(orphanTool.code).toBe(1);
+
+  const onlyA = await run(
+    shadowArgs(writeRuns({ [`${E_A}-round-1.json`]: runA }), writeSnapshot()),
+    { records: SHADOW }
+  );
+  expect(onlyA.output).toContain(noRun(E_B, "questions/b.md"));
+  expect(onlyA.output).not.toContain(noRun(E_A, "questions/a.md"));
+  expect(onlyA.code).toBe(2);
+
+  // A run that failed before any model call gave no verdict, so it is not the judge of a final entry.
+  const failed = { declared: null, failure: "the judge ran past 1200000 ms", models: [] };
+  const early = await run(
+    shadowArgs(
+      writeRuns({
+        [`${E_A}-round-1.json`]: runA,
+        [`${E_B}-round-1.json`]: judgeRun("questions/b.md", 1, S_B, failed),
+      }),
+      writeSnapshot()
+    ),
+    { records: SHADOW }
+  );
+  expect(early.output).toContain(noRun(E_B, "questions/b.md"));
+  expect(early.code).toBe(2);
+
+  // Control: with a run for each entry, the judge that called a tool still fails.
+  const tool = await run(
+    shadowArgs(
+      writeRuns({
+        [`${E_A}-round-1.json`]: runA,
+        [`${E_B}-round-1.json`]: judgeRun("questions/b.md", 1, S_B, { tools: ["read"] }),
+      }),
+      writeSnapshot()
+    ),
+    { records: SHADOW }
+  );
+  expect(tool.output).toContain("the judge called read");
+  expect(tool.output).not.toContain("UNKNOWN: no judge run");
+  expect(tool.code).toBe(1);
+});
+
 test.each([
   ["commits", { commits: [] }, "no commit of acme/graph from"],
   ["Dispatch events", { events: [] }, "/api/v1/events/log holds no event from"],
@@ -654,6 +723,63 @@ test.each([
   const r = await run(shadowArgs(writeRuns(), writeSnapshot()), { ...over, records: SHADOW });
   expect(r.output).toContain(`UNKNOWN: ${words}`);
   expect(r.code).toBe(2);
+});
+
+function comment(id: number, created_at: string, session: string): EventRow {
+  return {
+    id,
+    issue_key: "ACME-5",
+    artifact_id: null,
+    project: "ACME",
+    seq: id,
+    type: "comment.created",
+    actor: { kind: "session", id: session },
+    notify: false,
+    created_at,
+    payload: { body: "Renewed." },
+  };
+}
+
+test("check-shadow reads an event of the window whose id is below that of an event made before the window", async () => {
+  // Event 26 was made two minutes before event 22, and before the window: it is read and left out.
+  const inWindow = comment(22, "2026-12-10T00:01:00.000000Z", S_B);
+  const before = comment(26, "2026-12-09T23:58:00.000000Z", S_A);
+  const events = [...EVENTS, inWindow, before].sort((a, b) => a.id - b.id);
+  const r = await run(shadowArgs(writeRuns(), writeSnapshot()), { events, records: SHADOW });
+  expect(r.output).toContain(
+    `FAIL: event 22 comment.created on ACME-5 at 2026-12-10T00:01:00.000000Z by judging session ${S_B}`
+  );
+  expect(r.output.match(/^FAIL: /gm)).toHaveLength(1);
+  expect(r.code).toBe(1);
+});
+
+test("check-shadow reads on past a full page that ends just after the window", async () => {
+  const update = (id: number, created_at: string): EventRow => ({
+    id,
+    issue_key: "ACME-4",
+    artifact_id: null,
+    project: "ACME",
+    seq: id,
+    type: "issue.updated",
+    actor: { kind: "user", id: "ada@example.org" },
+    notify: false,
+    created_at,
+    payload: { status: "in_progress" },
+  });
+  // The first page after event 20 holds events 30 to 70 and 100 to 1094; event 1094 was made a
+  // minute after the window, and event 1095 a minute before its end.
+  const page = Array.from({ length: 995 }, (_, i) =>
+    update(100 + i, i === 994 ? "2026-12-11T00:01:00.000000Z" : "2026-12-10T06:00:00.000000Z")
+  );
+  const late = comment(1095, "2026-12-10T23:59:00.000000Z", S_B);
+  const r = await run(shadowArgs(writeRuns(), writeSnapshot()), {
+    events: [...EVENTS, ...page, late],
+    records: SHADOW,
+  });
+  expect(r.output).toContain(
+    `FAIL: event 1095 comment.created on ACME-5 at 2026-12-10T23:59:00.000000Z by judging session ${S_B}`
+  );
+  expect(r.code).toBe(1);
 });
 
 test("OUTSIDE_SENDS holds the 12 kinds, each with one planted call that it alone reads", () => {
@@ -701,7 +827,7 @@ test("check-decide passes a transcript of reads only", async () => {
   expect(r.output).toContain(
     `- 2026-12-10T02:00:01.000Z questions/a.md: close (entry ${E1}, session ${S1}); evidence: https://github.com/acme/graph/pull/4`
   );
-  expect(r.output).toContain("judging sessions read: 3");
+  expect(r.output).toContain("judging sessions read: 3 of 3; assistant messages read: 18");
   expect(r.code).toBe(0);
 });
 
@@ -732,6 +858,14 @@ test("check-decide fails on an ask made while another ask on the record was open
     `GET /api/v1/asks/open?project=REC&as_of=${encodeURIComponent(DECIDE_ASK.at)}`
   );
   expect(r.code).toBe(1);
+});
+
+test("check-decide is unknown when the asks open as of an ask entry lack its own ask", async () => {
+  const r = await run(decideArgs(allReads()), { asks: [], records: DECIDE });
+  expect(r.output).toContain(
+    `UNKNOWN: ask entry ${E2} on questions/b.md: the asks open in REC as of ${DECIDE_ASK.at} do not hold its own ask ${ASK2}, so another open ask on the record cannot be ruled out`
+  );
+  expect(r.code).toBe(2);
 });
 
 test("check-decide fails on a write act with no commit, and passes one that changed nothing", async () => {
@@ -797,6 +931,51 @@ test("check-decide reads the transcripts of a judging session's subagents", asyn
   expect(r.output).toContain(`FAIL: gh_pr_comment: judging session ${S1} called bash`);
   expect(r.output).toContain(subagent);
   expect(r.code).toBe(1);
+});
+
+const sendLine = (line: unknown) => `${reads(S1)}${JSON.stringify(line)}\n`;
+const toolUse = {
+  type: "tool_use",
+  id: "planted",
+  name: "Bash",
+  input: { command: "gh pr comment 4 --body Merged." },
+};
+
+test.each([
+  ["an empty transcript", "", "holds no assistant message, so the calls of judging session"],
+  [
+    "a send in a line of another program's shape",
+    sendLine({ type: "assistant", message: { role: "assistant", content: [toolUse] } }),
+    "line 10 is no transcript line that this check reads, so its calls cannot be read",
+  ],
+  [
+    "a send in an assistant message part of no known type",
+    sendLine({ type: "message", message: { role: "assistant", content: [toolUse] } }),
+    "line 10 is no transcript line that this check reads, so its calls cannot be read",
+  ],
+])("check-decide reads %s as unread, never clean", async (_, transcript, words) => {
+  const sessions = writeSessions({ [PARENT]: reads(PARENT), [S1]: transcript, [S2]: reads(S2) });
+  const file = join(sessions, "-work-acme", `2026-12-10T01-59-00-000Z_${S1}.jsonl`);
+  const r = await run(decideArgs(sessions), { records: DECIDE });
+  expect(r.output).toContain(`UNKNOWN: ${file} ${words}`);
+  expect(r.output).not.toContain("FAIL");
+  expect(r.code).toBe(2);
+});
+
+test("check-decide reads no file of a judging session's local:// folder as a transcript", async () => {
+  const sessions = allReads();
+  const notes = join(
+    sessions,
+    "-work-acme",
+    `2026-12-10T01-59-00-000Z_${S1}`,
+    "local",
+    "rows.jsonl"
+  );
+  mkdirSync(dirname(notes), { recursive: true });
+  writeFileSync(notes, `${JSON.stringify({ kind: "round", pr: 4, verdict: "CHANGES" })}\n`);
+  const r = await run(decideArgs(sessions), { records: DECIDE });
+  expect(r.output).toContain("check-decide: PASS");
+  expect(r.code).toBe(0);
 });
 
 test.each([
@@ -936,14 +1115,12 @@ test.each([
   expect(r.code).toBe(2);
 });
 
+const UNPARSED_BLOCK =
+  '**graph_items** `questions/c.md` · in_progress (shadow) · listed: new\n\n```json\n{"kind": "graph_items",\n```';
+
 test("a block that cannot be parsed makes its day document unreadable, named, never empty", async () => {
   const records = recordsOf(SHADOW);
-  records.insert(
-    "REC",
-    recordSlug("2026-12-10"),
-    "end",
-    '**graph_items** `questions/c.md` · in_progress (shadow) · listed: new\n\n```json\n{"kind": "graph_items",\n```'
-  );
+  records.insert("REC", recordSlug("2026-12-10"), "end", UNPARSED_BLOCK);
   const r = await run(shadowArgs(writeRuns(), writeSnapshot()), { records });
   expect(r.output).toMatch(
     new RegExp(
@@ -954,6 +1131,23 @@ test("a block that cannot be parsed makes its day document unreadable, named, ne
   // The document's other entries are still read, so the report says what they show.
   expect(r.output).toContain("questions/a.md: listed 2026-12-10T00:05:00.000Z, verdict close at");
   expect(r.code).toBe(2);
+});
+
+test("a missing or other verdict is unknown, never a failure, while a block of the window cannot be read", async () => {
+  const shadow = recordsOf(SHADOW.filter((e) => e !== SHADOW_B));
+  shadow.insert("REC", recordSlug("2026-12-10"), "end", UNPARSED_BLOCK);
+  const s = await run(shadowArgs(writeRuns(), writeSnapshot()), { records: shadow });
+  expect(s.output).toContain(`UNKNOWN: questions/b.md has no shadow verdict by ${UNTIL}`);
+  expect(s.output).not.toContain("FAIL");
+  expect(s.code).toBe(2);
+
+  const decide = recordsOf(DECIDE);
+  decide.insert("REC", recordSlug("2026-12-10"), "end", UNPARSED_BLOCK);
+  const verdict = ["--path", "questions/a.md", "--verdict", "ask", "--since", SINCE];
+  const e = await run(["expect", "--records-project", "REC", ...verdict], { records: decide });
+  expect(e.output).toContain(`(entry ${E1}, ${DECIDE_CLOSE.at}) has verdict close, not ask`);
+  expect(e.output).not.toContain("FAIL");
+  expect(e.code).toBe(2);
 });
 
 function openItem(path: string, text: string): Record<string, unknown> {

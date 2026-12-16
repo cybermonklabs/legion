@@ -14,6 +14,7 @@ import {
   type OutcomeEvent,
   outcomeAgreement,
   outcomeEvents,
+  outcomeOf,
   type RecordVersion,
   renderHeader,
   type UndatedOutcome,
@@ -90,13 +91,14 @@ function ownedBy(at: string, name: string, pointer: string): RecordVersion {
 
 function facts(
   messages: Record<string, { ts: string; author: string }>,
-  issues: Record<string, { open: boolean; created_at: string }> = {}
+  issues: Record<string, { open: boolean; created_at: string }> = {},
+  done: Record<string, string> = {}
 ): DatedFacts {
   return {
     message: async (pointer) => messages[pointer] ?? null,
     issueAt: async (url) => issues[url] ?? null,
     answer: async () => null,
-    doneAt: async () => null,
+    doneAt: async (url) => done[url] ?? null,
   };
 }
 
@@ -147,6 +149,72 @@ test("the owner's own message gives ask before it and close after it", async () 
     facts({ "slack:C1/2": { ts: T1, author: "ada" } })
   );
   expect(r.events.map((e) => e.outcome)).toEqual(["ask", "close"]);
+});
+
+test("of two answers in one closing commit, a verdict is scored against the outcome in force at its time", async () => {
+  const beforeT1 = "2026-11-10T12:00:00.000Z";
+  const outcomes = async (answers: Record<string, { ts: string; author: string }>) => {
+    // The commit cites slack:C1/2 first; the two cases date it after and before slack:C1/1, so
+    // neither the first-cited nor the last-cited answer is always the earlier one.
+    const closing = version(T3, {
+      status: "answered",
+      owner: "Ada Lovelace",
+      sources: [OPENING, "slack:C1/2", "slack:C1/1"],
+    });
+    const { events } = await outcomeEvents(
+      "q/a.md",
+      [open("q/a.md", T0), closing],
+      WHO,
+      facts(answers)
+    );
+    return {
+      events,
+      scored: (at: string) =>
+        outcomeOf(shadowFinal("q/a.md", "close", at), events)?.outcome ?? null,
+    };
+  };
+
+  // The owner answered at T1 and Grace Hopper at T2.
+  const ownerFirst = await outcomes({
+    "slack:C1/1": { ts: T1, author: "ada" },
+    "slack:C1/2": { ts: T2, author: "Grace Hopper" },
+  });
+  expect(ownerFirst.scored(T1plus)).toBe("close");
+  expect(ownerFirst.scored(beforeT1)).toBe("ask");
+  // The mirror: Grace Hopper answered at T1, cited first, and the owner at T2, cited last.
+  const otherFirst = await outcomes({
+    "slack:C1/2": { ts: T1, author: "Grace Hopper" },
+    "slack:C1/1": { ts: T2, author: "ada" },
+  });
+  expect(otherFirst.scored(T1plus)).toBe("close");
+  expect(otherFirst.scored(beforeT1)).toBe("hand_on");
+  // No ask or hand_on case reaches past the first answer, so the backtest never judges a packet
+  // that holds that answer against an act no longer in force.
+  for (const { events } of [ownerFirst, otherFirst]) {
+    expect(
+      events.filter((e) => e.outcome !== "close" && Date.parse(e.cut) >= Date.parse(T1))
+    ).toEqual([]);
+  }
+});
+
+test("a pull request merged before another person's answer settles the record from its merge", async () => {
+  const pull = "https://github.com/acme/graph/pull/4";
+  const closing = version(T3, {
+    status: "answered",
+    owner: "Ada Lovelace",
+    sources: [OPENING, "slack:C1/2", pull],
+  });
+  const { events } = await outcomeEvents(
+    "q/a.md",
+    [open("q/a.md", T0), closing],
+    WHO,
+    facts({ "slack:C1/2": { ts: T2, author: "Grace Hopper" } }, {}, { [pull]: T1 })
+  );
+  const scored = (at: string) =>
+    outcomeOf(shadowFinal("q/a.md", "close", at), events)?.outcome ?? null;
+  expect(scored(T1plus)).toBe("close");
+  // Control: before the merge, the answer's hand_on is in force.
+  expect(scored("2026-11-10T12:00:00.000Z")).toBe("hand_on");
 });
 
 test("a tracked_by issue that was open at the cut gives link", async () => {

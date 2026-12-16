@@ -51,7 +51,7 @@ function answerOf(answer: Answer | undefined): CtxResult {
 function run(stubs: {
   owner?: Answer;
   waiting_on?: Answer;
-  /** Each record's status, or its whole frontmatter; by default the record names Ada in both roles. */
+  /** Each record's status, or its whole frontmatter. */
   show?: Record<string, string | Record<string, unknown> | null>;
 }): RunCtx {
   return async (args) => {
@@ -62,10 +62,7 @@ function run(stubs: {
       if (shown === undefined || shown === null) {
         return { code: 1, stdout: "", stderr: "no such record", timedOut: false };
       }
-      const frontmatter =
-        typeof shown === "string"
-          ? { status: shown, owner: "Ada Lovelace", waiting_on: ["Ada Lovelace"] }
-          : shown;
+      const frontmatter = typeof shown === "string" ? { status: shown } : shown;
       const data = { path: args[3], sha256: "b".repeat(64), text: "", frontmatter };
       return {
         code: 0,
@@ -172,7 +169,7 @@ test("zero after nonzero is readable when each previous path is closed", async (
   ).toMatchObject({ ok: true, items: [] });
 });
 
-test("zero after nonzero is readable when each previous record was handed on to someone else", async () => {
+test("zero after nonzero stays unreadable while an earlier record reads open, even one handed on", async () => {
   const handedOn = { status: "open", owner: "unassigned", waiting_on: ["Grace Hopper"] };
   expect(
     await readGraphItems(
@@ -183,19 +180,11 @@ test("zero after nonzero is readable when each previous record was handed on to 
         waiting_on: ["questions/b.md"],
       }
     )
-  ).toMatchObject({ ok: true, items: [] });
-  // Control: the same open record still waiting on Ada keeps the read unreadable.
-  const stillAda = { ...handedOn, waiting_on: ["[[people/ada-lovelace]]"] };
-  expect(
-    await readGraphItems(
-      cfg,
-      run({ owner: [], waiting_on: [], show: { "questions/b.md": stillAda } }),
-      {
-        owner: [],
-        waiting_on: ["questions/b.md"],
-      }
-    )
-  ).toMatchObject({ ok: false });
+  ).toEqual({
+    ok: false,
+    reason:
+      "ctx open --waiting-on read 0 items where it read 1 before, and questions/b.md still reads open",
+  });
 });
 
 test("zero after nonzero is unreadable when a previous record cannot be read", async () => {

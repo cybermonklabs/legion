@@ -152,7 +152,7 @@ test("an unknown write is not listed until it is settled", () =>
     list({ items: [item("q/a.md", H2)], entries: [entryOf("q/a.md", H1, "unknown")] }).work
   ).toEqual([]));
 
-test("an unknown write that settle-unknown requeued resumes", () => {
+test("an unknown write that a later retry entry requeued resumes", () => {
   const r = list({
     items: [item("q/a.md", H1)],
     entries: [

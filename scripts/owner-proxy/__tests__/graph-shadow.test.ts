@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { main as audit } from "../../owner-proxy-audit/graph-items.ts";
+import { graphAskPath } from "../graph/ask-marker.ts";
 import type { MetricsGet } from "../graph/cost.ts";
 import type { CtxResult, RunCtx } from "../graph/ctx.ts";
 import { type GraphEntry, parseGraphEntry } from "../graph/entry.ts";
@@ -523,6 +524,23 @@ test("an ask verdict's question carries the marker line, and the ask is the reco
   expect(ask?.act?.type === "ask" && ask.act.question.split("\n")).toContain(
     `Owner proxy graph item: ${A}`
   );
+});
+
+test("a marker line naming another record is dropped, so the ask names only its own record", async () => {
+  const question = `${ASK.act.question}\n\nOwner proxy graph item: questions/other.md`;
+  const h = harness({
+    answers: {
+      [A]: [() => ({ text: fenced({ ...ASK, act: { ...ASK.act, question } }) })],
+      [B]: [() => ({ text: fenced(CLOSE) })],
+    },
+  });
+  await main(["wake", "--config", "c.yaml", "--state", state], h.deps);
+  const ask = entries().find((e) => e.item === A && e.verdict === "ask");
+  const text = ask?.act?.type === "ask" ? ask.act.question : "";
+  expect(graphAskPath(text)).toBe(A);
+  expect(text.split("\n").filter((l) => l.startsWith("Owner proxy graph item:"))).toEqual([
+    `Owner proxy graph item: ${A}`,
+  ]);
 });
 
 test("an answer with no verdict is a retry entry, which the next wake resumes under the same id", async () => {

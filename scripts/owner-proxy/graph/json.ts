@@ -31,9 +31,3 @@ export function stringsField(value: unknown, key: string): string[] {
 export function isStrings(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((v) => typeof v === "string");
 }
-
-/** The field as a number, or `fallback` when it is not one. */
-export function numberField(value: unknown, key: string, fallback = 0): number {
-  const v = field(value, key);
-  return typeof v === "number" ? v : fallback;
-}

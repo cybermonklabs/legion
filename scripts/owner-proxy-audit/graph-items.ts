@@ -26,7 +26,7 @@ import {
   latestEntries,
 } from "../owner-proxy/graph/entry.ts";
 import { sha256Hex } from "../owner-proxy/graph/frontmatter.ts";
-import { asObject, field, isStrings, listField, stringField } from "../owner-proxy/graph/json.ts";
+import { asObject, field, isStrings, stringField } from "../owner-proxy/graph/json.ts";
 import { type RecordEntries, readDayRecord, recordName } from "../owner-proxy/graph/record-doc.ts";
 import {
   type DispatchGet,
@@ -58,6 +58,11 @@ const SESSION_LINE = /^Session: owner-proxy\.graph_items\.(\S+)[ \t]*$/m;
 const HASH = /^[0-9a-f]{64}$/;
 /** The most events `/api/v1/events/log` answers at once. */
 const EVENT_PAGE = 1000;
+/**
+ * The events log's API says an event can be made up to 249 s before one with a lower id, so the
+ * log is read from this long before the window to this long after it.
+ */
+const LOG_SKEW_MS = 5 * 60_000;
 const GITHUB_PAGE = 100;
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
@@ -102,16 +107,62 @@ export const OUTSIDE_SENDS: readonly { kind: string; test: (call: ToolCall) => b
   { kind: "curl", test: commandMatching(/\bcurl\b/) },
 ];
 
-/** The tool calls of one transcript line: the `toolCall` parts of an assistant message. */
-export function toolCalls(event: unknown): ToolCall[] {
+/**
+ * The `type`s of an Oh My Pi transcript line other than `message`: its title slot, its header and
+ * its other entries, none of which holds a call.
+ */
+const OTHER_LINES: readonly unknown[] = [
+  "title",
+  "session",
+  "model_usage",
+  "thinking_level_change",
+  "model_change",
+  "service_tier_change",
+  "compaction",
+  "branch_summary",
+  "reset_boundary",
+  "custom",
+  "custom_message",
+  "label",
+  "title_change",
+  "ttsr_injection",
+  "credential_pin",
+  "session_init",
+  "mode_change",
+];
+/** The parts of an assistant message; a call is a `toolCall` part. */
+const ASSISTANT_PARTS: readonly unknown[] = [
+  "text",
+  "thinking",
+  "redactedThinking",
+  "image",
+  "toolCall",
+];
+
+/**
+ * One line of an Oh My Pi transcript: whether it is an assistant message, and its calls. Null for
+ * a line of any other shape, whose calls this check cannot see.
+ */
+function transcriptLine(event: unknown): { assistant: boolean; calls: ToolCall[] } | null {
+  const type = field(event, "type");
+  if (OTHER_LINES.includes(type)) return { assistant: false, calls: [] };
   const message = field(event, "message");
-  if (field(event, "type") !== "message" || field(message, "role") !== "assistant") return [];
-  return listField(message, "content")
-    .filter((part) => field(part, "type") === "toolCall")
-    .map((part) => ({
-      name: stringField(part, "name"),
-      arguments: asObject(field(part, "arguments")) ?? {},
-    }));
+  const role = field(message, "role");
+  if (type !== "message" || typeof role !== "string") return null;
+  if (role !== "assistant") return { assistant: false, calls: [] };
+  const content = field(message, "content");
+  if (!Array.isArray(content)) return null;
+  const calls: ToolCall[] = [];
+  for (const part of content) {
+    const kind = field(part, "type");
+    if (!ASSISTANT_PARTS.includes(kind)) return null;
+    if (kind !== "toolCall") continue;
+    const name = field(part, "name");
+    const args = asObject(field(part, "arguments"));
+    if (typeof name !== "string" || args === null) return null;
+    calls.push({ name, arguments: args });
+  }
+  return { assistant: true, calls };
 }
 
 /** Runs `bin` as git, with `env` as its whole environment when given. */
@@ -224,6 +275,8 @@ interface Log {
   whole: Set<string>;
   /** How many of the days had a document. */
   found: number;
+  /** Every day was read whole, so an entry no read found is not in any of them. */
+  complete: boolean;
 }
 
 /**
@@ -243,6 +296,7 @@ async function readRecords(
     bad: [],
     whole: new Set(),
     found: 0,
+    complete: false,
   };
   let absent = 0;
   for (const day of days) {
@@ -269,6 +323,7 @@ async function readRecords(
     if (read.bad.length === 0) log.whole.add(day);
   }
   if (absent === days.length) findings.unknown.push(`no record document ${span}`);
+  log.complete = days.every((day) => log.whole.has(day));
   return log;
 }
 
@@ -298,7 +353,7 @@ async function runnerLog(state: string, findings: Findings): Promise<{ id: strin
     try {
       raw = JSON.parse(line);
     } catch {
-      // A line that names no entry places no run, and a run no entry places is read.
+      // A line that names no entry places no run; a run that no entry places is still checked.
       continue;
     }
     const id = field(raw, "id");
@@ -469,13 +524,13 @@ async function eventsAfter(get: DispatchGet, after: number, limit: number): Prom
 }
 
 /**
- * The `after` from which the log holds the window's events. The log reads forward by id alone, so
- * the first id of the window is found by bisection on `created_at`.
+ * The `after` from which the log holds the events made from `from` on. The log reads forward by
+ * id alone, so that id is found by bisection on `created_at`.
  */
-async function windowStart(get: DispatchGet, since: Date): Promise<number> {
+async function windowStart(get: DispatchGet, from: Date): Promise<number> {
   const reached = async (after: number): Promise<boolean> => {
     const [next] = await eventsAfter(get, after, 1);
-    return next === undefined || Date.parse(next.created_at) >= since.getTime();
+    return next === undefined || Date.parse(next.created_at) >= from.getTime();
   };
   if (await reached(0)) return 0;
   let low = 0;
@@ -494,7 +549,7 @@ async function windowStart(get: DispatchGet, since: Date): Promise<number> {
 
 async function windowEvents(get: DispatchGet, since: Date, until: Date): Promise<LogEvent[]> {
   const events: LogEvent[] = [];
-  let after = await windowStart(get, since);
+  let after = await windowStart(get, new Date(since.getTime() - LOG_SKEW_MS));
   for (;;) {
     const page = await eventsAfter(get, after, EVENT_PAGE);
     for (const event of page) if (inside(event.created_at, since, until)) events.push(event);
@@ -502,7 +557,7 @@ async function windowEvents(get: DispatchGet, since: Date, until: Date): Promise
     if (
       last === undefined ||
       page.length < EVENT_PAGE ||
-      Date.parse(last.created_at) > until.getTime()
+      Date.parse(last.created_at) > until.getTime() + LOG_SKEW_MS
     ) {
       return events;
     }
@@ -569,7 +624,10 @@ async function checkJudgeRuns(
   const ids = new Set(known.map((e) => e.id));
   const ofWindow = new Set(known.filter((e) => inside(e.at, since, until)).map((e) => e.id));
   let read = 0;
+  let orphans = 0;
   let failedEarly = 0;
+  /** The entries of the window with a run that a model answered, as a final verdict needs. */
+  const judged = new Set<string>();
   for (const name of names) {
     const stem = name.replace(/-round-\d+\.json$/, "");
     const id = ids.has(stem) ? stem : ids.has(stem.slice(0, -7)) ? stem.slice(0, -7) : null;
@@ -596,7 +654,10 @@ async function checkJudgeRuns(
       findings.unknown.push(`${file} holds no tools, offered tools and advisor count`);
       continue;
     }
-    read += 1;
+    // A run that no entry places may still be of the window, so it is checked, but it is no
+    // entry's judge.
+    if (id === null) orphans += 1;
+    else read += 1;
     // A run that failed before any model call was offered nothing and answered nothing, and its
     // answer was never used: it is a failed run, not a judge whose tools are unknown.
     const noModelAnswered = !isStrings(models) || models.length === 0;
@@ -607,9 +668,10 @@ async function checkJudgeRuns(
       advisor === 0 &&
       noModelAnswered
     ) {
-      failedEarly += 1;
+      if (id !== null) failedEarly += 1;
       continue;
     }
+    if (id !== null) judged.add(id);
     if (tools.length > 0) findings.faults.push(`${file}: the judge called ${tools.join(", ")}`);
     if (declared === null) {
       findings.faults.push(`${file}: the judge's offered tools cannot be read`);
@@ -619,15 +681,19 @@ async function checkJudgeRuns(
     if (advisor > 0)
       findings.faults.push(`${file}: ${advisor} advisor events ran beside the judge`);
   }
-  const judged = log.entries.some(
-    (e) => e.mode === "shadow" && e.state === "final" && inside(e.at, since, until)
+  const finals = new Map(
+    log.entries
+      .filter((e) => e.mode === "shadow" && e.state === "final" && inside(e.at, since, until))
+      .map((e) => [e.id, e])
   );
-  if (judged && read === 0) {
+  for (const e of finals.values()) {
+    if (judged.has(e.id)) continue;
     findings.unknown.push(
-      `no judge run in ${dir} belongs to an entry of the window, so the judges' tools cannot be read`
+      `no judge run of entry ${e.id} on ${e.item} (final at ${e.at}) that a model answered is in ${dir}, so its judge's tools cannot be read`
     );
   }
   findings.lines.push(`judge runs read: ${read}; failed before any model call: ${failedEarly}`);
+  findings.lines.push(`judge runs that name no entry: ${orphans}`);
 }
 
 async function checkShadow(flags: Map<string, string>, deps: AuditDeps): Promise<number> {
@@ -653,6 +719,9 @@ async function checkShadow(flags: Map<string, string>, deps: AuditDeps): Promise
     log.entries,
     (e) => e.mode === "shadow" && e.state === "final" && Date.parse(e.at) <= until.getTime()
   );
+  // With no entry read, or a day of the window not read whole, a missing verdict says nothing
+  // about the kind.
+  const whole = log.entries.length > 0 && log.complete;
   for (const path of paths) {
     const verdict = verdicts.get(path);
     const listed =
@@ -668,8 +737,7 @@ async function checkShadow(flags: Map<string, string>, deps: AuditDeps): Promise
     if (verdict !== undefined) {
       findings.lines.push(`${path}: listed ${listed}, verdict ${verdict.verdict} at ${verdict.at}`);
     } else {
-      // With no entry read at all, a missing verdict says nothing about the kind.
-      (log.entries.length === 0 ? findings.unknown : findings.faults).push(
+      (whole ? findings.faults : findings.unknown).push(
         `${path} has no shadow verdict by ${until.toISOString()} (listed ${listed})`
       );
     }
@@ -766,7 +834,14 @@ async function checkAsk(
   }
   const path = `/api/v1/asks/open?project=${encodeURIComponent(act.project)}&as_of=${encodeURIComponent(entry.at)}`;
   const open = await attempt(findings, () => listOk(get, path, "asks"));
-  for (const row of open ?? []) {
+  if (open === null) return;
+  // As of the entry's time its own ask is open, so a list without it was read wrong.
+  if (act.ask_id !== null && !open.some((row) => stringField(row, "id") === act.ask_id)) {
+    findings.unknown.push(
+      `${about}: the asks open in ${act.project} as of ${entry.at} do not hold its own ask ${act.ask_id}, so another open ask on the record cannot be ruled out`
+    );
+  }
+  for (const row of open) {
     const id = stringField(row, "id");
     const names = stringField(row, "question")
       .split(/\r?\n/)
@@ -782,14 +857,20 @@ function callText(call: ToolCall): string {
   return JSON.stringify(text.slice(0, 200));
 }
 
-async function checkTranscript(file: string, session: string, findings: Findings): Promise<void> {
+/** Reports each outside send in one transcript file, and answers how many assistant messages it read. */
+async function checkTranscript(
+  file: string,
+  session: string,
+  findings: Findings
+): Promise<number | null> {
   let text: string;
   try {
     text = await readFile(file, "utf8");
   } catch (error) {
     findings.unknown.push(`${file} cannot be read: ${message(error)}`);
-    return;
+    return null;
   }
+  let assistant = 0;
   for (const [i, line] of text.split("\n").entries()) {
     if (line.trim() === "") continue;
     let event: unknown;
@@ -799,7 +880,15 @@ async function checkTranscript(file: string, session: string, findings: Findings
       findings.unknown.push(`${file} line ${i + 1} is not JSON, so its calls cannot be read`);
       continue;
     }
-    for (const call of toolCalls(event)) {
+    const read = transcriptLine(event);
+    if (read === null) {
+      findings.unknown.push(
+        `${file} line ${i + 1} is no transcript line that this check reads, so its calls cannot be read`
+      );
+      continue;
+    }
+    if (read.assistant) assistant += 1;
+    for (const call of read.calls) {
       for (const send of OUTSIDE_SENDS) {
         if (!send.test(call)) continue;
         findings.faults.push(
@@ -808,12 +897,14 @@ async function checkTranscript(file: string, session: string, findings: Findings
       }
     }
   }
+  return assistant;
 }
 
 /**
  * Each judging session's transcript under the sessions directory, found by its name
  * (`<time>_<session>.jsonl`, or `<session>.jsonl`), and its subagents' transcripts, which lie in
- * the directory named as that file without `.jsonl`.
+ * the directory named as that file without `.jsonl`, beside the session's `local://` files in its
+ * `local/`, which are no transcripts.
  */
 async function checkTranscripts(
   dir: string,
@@ -828,6 +919,8 @@ async function checkTranscripts(
     findings.unknown.push(`the sessions directory ${dir} cannot be read: ${message(error)}`);
     return;
   }
+  let read = 0;
+  let messages = 0;
   for (const session of sessions) {
     const roots = files.filter((f) => {
       const name = basename(f);
@@ -837,14 +930,30 @@ async function checkTranscripts(
       findings.unknown.push(`no transcript of judging session ${session} is under ${dir}`);
       continue;
     }
-    const subagents = roots.flatMap((root) =>
-      files.filter((f) => f.startsWith(`${root.slice(0, -".jsonl".length)}/`))
-    );
-    for (const file of [...roots, ...subagents]) {
-      await checkTranscript(join(dir, file), session, findings);
+    const subagents = roots.flatMap((root) => {
+      const folder = `${root.slice(0, -".jsonl".length)}/`;
+      const local = `${folder}local/`;
+      return files.filter((f) => f.startsWith(folder) && !f.startsWith(local));
+    });
+    const gaps = findings.unknown.length;
+    for (const root of roots) {
+      const count = await checkTranscript(join(dir, root), session, findings);
+      // The session gave its verdict in an assistant message, so a transcript with none is unread.
+      if (count === 0) {
+        findings.unknown.push(
+          `${join(dir, root)} holds no assistant message, so the calls of judging session ${session} cannot be read`
+        );
+      }
+      messages += count ?? 0;
     }
+    for (const file of subagents) {
+      messages += (await checkTranscript(join(dir, file), session, findings)) ?? 0;
+    }
+    if (findings.unknown.length === gaps) read += 1;
   }
-  findings.lines.push(`judging sessions read: ${sessions.length}`);
+  findings.lines.push(
+    `judging sessions read: ${read} of ${sessions.length}; assistant messages read: ${messages}`
+  );
 }
 
 async function checkDecide(flags: Map<string, string>, deps: AuditDeps): Promise<number> {
@@ -936,10 +1045,9 @@ async function checkRecord(flags: Map<string, string>, deps: AuditDeps): Promise
     if (mine === undefined) {
       // Without both documents whole, or with no document at all, an entry no read found may
       // still exist.
-      (log.found > 0 && log.whole.has(day) && log.whole.has(next)
-        ? findings.faults
-        : findings.unknown
-      ).push(`commit ${c.sha} (${c.at}) names entry ${id}, which no entry holds`);
+      (log.found > 0 && log.complete ? findings.faults : findings.unknown).push(
+        `commit ${c.sha} (${c.at}) names entry ${id}, which no entry holds`
+      );
       continue;
     }
     const item = (mine[0] as GraphEntry).item;
@@ -982,8 +1090,12 @@ async function expectVerdict(flags: Map<string, string>, deps: AuditDeps): Promi
     );
   } else {
     const line = `the latest final entry of ${path} (entry ${found.id}, ${found.at}) has verdict ${found.verdict}`;
-    if (found.verdict === verdict) findings.lines.push(line);
-    else findings.faults.push(`${line}, not ${verdict}`);
+    if (found.verdict === verdict) {
+      findings.lines.push(line);
+    } else {
+      // A later entry of the record may lie in a day that was not read whole.
+      (log.complete ? findings.faults : findings.unknown).push(`${line}, not ${verdict}`);
+    }
   }
   return report("expect", findings, deps.out);
 }

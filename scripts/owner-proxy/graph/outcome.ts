@@ -456,35 +456,44 @@ export async function outcomeEvents(
     const added = w.sources.filter((source) => !v.sources.includes(source));
 
     if (!isOpen(w.front)) {
+      // Each dated source `w` adds: when it settled the record, and the act it shows was needed
+      // before then (`ask` for the owner's answer, `hand_on` for another's, none for a done link).
+      const settling: {
+        source: string;
+        at: number;
+        before: Extract<Outcome, "ask" | "hand_on"> | null;
+      }[] = [];
       for (const source of added) {
         if (ASK_ID.test(source)) {
           const answer = await facts.answer(source);
-          if (answer === null) {
-            noDate([source]);
-            continue;
+          if (answer === null) noDate([source]);
+          else {
+            const own = answer.user.toLowerCase() === who.email.toLowerCase();
+            settling.push({ source, at: Date.parse(answer.at), before: own ? "ask" : "hand_on" });
           }
-          const at = Date.parse(answer.at);
-          add(
-            answer.user.toLowerCase() === who.email.toLowerCase() ? "ask" : "hand_on",
-            begin,
-            at - SECOND,
-            source
-          );
-          add("close", at, end, source);
         } else if (/^(?:https?|dispatch):\/\//.test(source)) {
           const done = await facts.doneAt(source);
           if (done === null) noDate([source]);
-          else add("close", Date.parse(done), end, source);
+          else settling.push({ source, at: Date.parse(done), before: null });
         } else {
           const message = await facts.message(source);
-          if (message === null) {
-            noDate([source]);
-            continue;
+          if (message === null) noDate([source]);
+          else {
+            const own = isOwner(message.author, who);
+            settling.push({ source, at: Date.parse(message.ts), before: own ? "ask" : "hand_on" });
           }
-          const at = Date.parse(message.ts);
-          add(isOwner(message.author, who) ? "ask" : "hand_on", begin, at - SECOND, source);
-          add("close", at, end, source);
         }
+      }
+      // A verdict is scored against the outcome in force at its time. The record is settled from
+      // its first dated source on, so from then `close` is in force and no ask or hand_on span
+      // reaches past it. Before then the act in force is the one the first answer shows: an answer
+      // after it (another person's after the owner's, or the owner's after another's) came when
+      // the record was already settled, so it gives no ask or hand_on.
+      const settled = Math.min(...settling.map((s) => s.at));
+      const firstAnswer = Math.min(...settling.flatMap((s) => (s.before === null ? [] : [s.at])));
+      for (const { source, at, before } of settling) {
+        if (before !== null && at === firstAnswer) add(before, begin, settled - SECOND, source);
+        add("close", at, end, source);
       }
     }
 
@@ -542,7 +551,9 @@ export function shadowVerdicts(
 
 /**
  * The outcome a verdict is scored against: the event of its record whose span holds the verdict
- * and that showed within 7 days after it, the earliest cut first; null when there is none.
+ * and that showed within 7 days after it, the earliest cut first; null when there is none. Each
+ * ask and hand_on span ends before its record was settled (`outcomeEvents`), so a verdict made
+ * after that is never scored against one.
  */
 export function outcomeOf(entry: GraphEntry, events: readonly OutcomeEvent[]): OutcomeEvent | null {
   const at = Date.parse(entry.at);

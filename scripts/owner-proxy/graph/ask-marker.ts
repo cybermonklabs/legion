@@ -17,20 +17,22 @@ export function graphAskPath(question: string): string | null {
   return MARKER.exec(question)?.[1] ?? null;
 }
 
-/** The question's text other than the item's marker line. */
-function withoutAskLine(question: string, item: string): string {
-  const line = graphAskLine(item);
+const MARKER_START = GRAPH_ASK_PREFIX.trim();
+
+/** The question with every marker line taken out, whichever record a line names. */
+function withoutAskLines(question: string): string {
   return question
     .split(/\r?\n/)
-    .filter((l) => l.trim() !== line)
+    .filter((l) => !l.trim().startsWith(MARKER_START))
     .join("\n");
 }
 
 /**
  * A judge's ask act as shadow records it: no ask made (no id, not reused, tracked by nothing), in
- * the records project, its question carrying the item's marker line on a line of its own. A
- * question that is only the marker line says nothing to the owner, so it is emptied for the entry
- * to refuse.
+ * the records project, its question carrying exactly one marker line, the item's own, on a line of
+ * its own at the end. A marker line naming another record is dropped, or the ask would be filed
+ * under that record. A question that is only marker lines says nothing to the owner, so it is
+ * emptied for the entry to refuse.
  */
 export function shadowAskAct(
   act: unknown,
@@ -38,18 +40,13 @@ export function shadowAskAct(
   recordsProject: string
 ): Record<string, unknown> {
   const question = field(act, "question");
-  const said = typeof question === "string" && withoutAskLine(question, item).trim() !== "";
-  const line = graphAskLine(item);
+  const text = typeof question === "string" ? withoutAskLines(question).trimEnd() : "";
   return {
     ...(asObject(act) ?? {}),
     ask_id: null,
     project: recordsProject,
     reused: false,
     tracked_by: null,
-    question: !said
-      ? ""
-      : question.split(/\r?\n/).includes(line)
-        ? question
-        : `${question.trimEnd()}\n\n${line}`,
+    question: text === "" ? "" : `${text}\n\n${graphAskLine(item)}`,
   };
 }

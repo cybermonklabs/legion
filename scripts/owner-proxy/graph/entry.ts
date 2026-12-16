@@ -217,10 +217,7 @@ export function renderGraphEntry(entry: GraphEntry): string {
   if (entry.reverse !== null) line += ` · reverse: \`${oneLine(entry.reverse)}\``;
   const lines = [line];
   if (entry.state === "unknown") {
-    lines.push(
-      "",
-      `Write not confirmed: the record should read sha256 ${entry.sha_expected}. The kind does not judge the item again until the write is settled.`
-    );
+    lines.push("", `Write not confirmed: the record should read sha256 ${entry.sha_expected}.`);
   }
   lines.push("", "```json", JSON.stringify(entry, null, 2), "```", "");
   return lines.join("\n");

@@ -46,7 +46,7 @@ function byOpened(a: string | null, b: string | null): number {
  * The graph items this wake starts judging. An item is listed when it has no entry, when its
  * record changed since its last verdict (the proxy's own write is not a change), when the ask its
  * last verdict made was answered, or when its judgement stopped (a retry, or a judge past its
- * limit). An unknown write is never listed: only `graph.ts settle-unknown` settles it.
+ * limit). An unknown write is never listed: the item waits until a later entry settles it.
  */
 export function listGraphWork(input: {
   config: GraphConfig;

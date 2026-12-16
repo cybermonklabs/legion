@@ -25,8 +25,8 @@ When a missing or cut read could change the act, answer `verdict: null` and name
 
 ## A reversed act
 
-When the record's body has the line `Reversed at the owner's word: owner proxy entry <id>` for the previous entry's act, never repeat that act.
-If a source dated after the reversal settles the item, choose by the order below with that source as evidence; otherwise answer `verdict: null` with `"reversed": true`.
+When the record's body has the line `Reversed at the owner's word: owner proxy entry <id>` for the previous entry's act, answer `verdict: null` with `"reversed": true`, and stop.
+Never repeat a reversed act.
 
 ## Choose one act, in this order
 

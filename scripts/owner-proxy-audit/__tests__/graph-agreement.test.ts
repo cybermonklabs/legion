@@ -51,13 +51,14 @@ interface Fields {
   sources: string[];
   tracked_by?: string[];
   body?: string;
+  title?: string;
 }
 
 function recordText(fields: Fields): string {
   const lines = [
     "---",
     "type: question",
-    'title: "Does Ada Lovelace review acme/graph#4?"',
+    `title: ${JSON.stringify(fields.title ?? "Does Ada Lovelace review acme/graph#4?")}`,
     `status: ${fields.status}`,
     "owner: unassigned",
     "waiting_on:",
@@ -223,18 +224,46 @@ test("buildPacket keeps only messages dated at or before the cut", async () => {
   expect(packet.excluded).toBeNull();
   expect(readFileSync(join(packet.dir, "record.md"), "utf8")).toBe(OPEN_V1.text);
   expect(headers(readFileSync(join(packet.dir, "thread-0.md"), "utf8"))).toHaveLength(2);
-  expect(await packetViolations(packet.dir, CUT)).toEqual([]);
+  expect(await packetViolations(packet.dir, CUT)).toEqual({ later: [], undated: [] });
 });
 
 test("a packet built without the cut is named by packetViolations", async () => {
-  const root = directories("packets");
-  const packet = await buildPacket(EVENT, [OPEN_V1, CLOSED_V2], packetDeps(), { root, cut: false });
+  // Read as Dispatch stands now, the asks list also holds an ask made after the cut.
+  const dispatchGet: DispatchGet = async (path) =>
+    path === "/api/v1/asks/open?project=ACME"
+      ? {
+          status: 200,
+          body: {
+            asks: [
+              {
+                id: "a1",
+                owner: { issue: { key: "ACME-9" } },
+                waiting_on_person: "ada@example.org",
+                question: "Does Ada renew the acme contract?",
+                created_at: LATER,
+              },
+            ],
+          },
+        }
+      : dispatchGetStub(path);
+  const packet = await buildPacket(EVENT, [OPEN_V1, CLOSED_V2], packetDeps({ dispatchGet }), {
+    root: directories("packets"),
+    cut: false,
+  });
 
   expect(headers(readFileSync(join(packet.dir, "thread-0.md"), "utf8"))).toHaveLength(3);
-  const violations = await packetViolations(packet.dir, CUT);
-  const inThread = violations.filter((v) => v.startsWith("thread-0.md"));
-  expect(inThread).toHaveLength(1);
-  expect(inThread[0]).toContain("2026-11-11T00:00:00");
+  const { later, undated } = await packetViolations(packet.dir, CUT);
+  expect(later).toEqual([
+    "asks-open.json: an ask made at 2026-11-11T00:00:00Z, after the cut",
+    "github-acme-graph-4.json: the merged event of 2026-11-11T06:00:00Z, after the cut",
+    "github-acme-graph-4.json: the closed event of 2026-11-11T06:00:00Z, after the cut",
+    "thread-0.md: a message of 2026-11-11T00:00:00+00:00 by Grace Hopper, after the cut",
+  ]);
+  // A read made as of no time holds no date, so it is undated, never later.
+  expect(undated).toEqual([
+    "asks-open.json: read as of no time, so the asks open now",
+    "dispatch-ACME-3.md: read as of no time, so as Dispatch stands now",
+  ]);
 });
 
 test("a thread whose text no message header dates is refused, since it cannot be held to the cut", async () => {
@@ -247,7 +276,7 @@ test("a thread whose text no message header dates is refused, since it cannot be
     root: directories("packets"),
     cut: true,
   });
-  expect(await packetViolations(packet.dir, CUT)).toContain(
+  expect((await packetViolations(packet.dir, CUT)).undated).toContain(
     "thread-0.md: text with no dated message header, so it cannot be held to the cut"
   );
   // Control: the same packet with every thread dated at or before the cut has no violation.
@@ -255,7 +284,7 @@ test("a thread whose text no message header dates is refused, since it cannot be
     root: directories("packets"),
     cut: true,
   });
-  expect(await packetViolations(dated.dir, CUT)).toEqual([]);
+  expect(await packetViolations(dated.dir, CUT)).toEqual({ later: [], undated: [] });
 });
 
 test("the GitHub state is replayed to the cut", async () => {
@@ -373,7 +402,7 @@ test("the open asks are those that wait on the owner, in each project the item t
     ["ACME", CUT],
     ["GRAPH", CUT],
   ]);
-  expect(await packetViolations(packet.dir, CUT)).toEqual([]);
+  expect(await packetViolations(packet.dir, CUT)).toEqual({ later: [], undated: [] });
 });
 
 test("the packet status names each part the backtest cannot hold to the cut", async () => {
@@ -596,7 +625,7 @@ function tailAtLeast(s: number, n: number, p: number): number {
   return total;
 }
 
-test("scoreBacktest gives 18 of 20 and a lower bound of 0.755", () => {
+test("scoreBacktest gives 18 of 20 and a lower bound of 0.717", () => {
   const rows = Array.from({ length: 20 }, (_, i) => ({
     expected: "close" as const,
     answer: answer(i < 18 ? "close" : "link"),
@@ -606,7 +635,7 @@ test("scoreBacktest gives 18 of 20 and a lower bound of 0.755", () => {
 
   expect(score.overall.agreed).toBe(18);
   expect(score.overall.total).toBe(20);
-  expect(score.overall.lower).toBeCloseTo(0.755, 3);
+  expect(score.overall.lower).toBeCloseTo(0.717, 3);
   const lower = clopperPearsonLower(18, 20, DEFAULT_CONFIDENCE);
   expect(tailAtLeast(18, 20, lower)).toBeCloseTo(1 - DEFAULT_CONFIDENCE, 6);
 });
@@ -671,22 +700,25 @@ interface Run {
   judged: { dir: string; homes: string }[];
 }
 
+/** The record every backtest starts from: questions/a.md, opened at T0 and closed at T2. */
+const BASE: FixtureCommit[] = [
+  { at: T0, message: "open it", files: { "questions/a.md": OPEN_V1.text } },
+  { at: T2, message: "close it", files: { "questions/a.md": CLOSED_V2.text } },
+];
+
 async function backtest(
   extra: string[],
   judge: (dir: string) => JudgeAnswer = () => answer("hand_on"),
   more: FixtureCommit[] = [],
-  over: Partial<AgreementDeps> = {}
+  over: Partial<AgreementDeps> = {},
+  base: FixtureCommit[] = BASE
 ): Promise<Run & { report: string }> {
   const clone = directories("clone");
   // One fast-import stream, in commit-time order whatever the order `more` lists its commits in.
   fixtureClone(
     clone,
     directories("home"),
-    [
-      { at: T0, message: "open it", files: { "questions/a.md": OPEN_V1.text } },
-      { at: T2, message: "close it", files: { "questions/a.md": CLOSED_V2.text } },
-      ...more,
-    ].sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
+    [...base, ...more].sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
   );
   const work = directories("work");
   const reference = join(work, "graph-items.md");
@@ -753,13 +785,56 @@ test("the --no-cut control names each case whose packet holds later evidence, an
   expect(named[0]).toContain("2026-11-11T00:00:00");
 }, 30_000);
 
+test("the --no-cut control names no case whose packet holds nothing dated after its cut, and names one whose thread does", async () => {
+  // A record that names no Dispatch issue and no GitHub item, so only its thread can be dated.
+  const plain = (status: string, sources: string[]) =>
+    recordText({ status, sources, title: "Does Ada Lovelace renew the acme contract?" });
+  const opened = "[2026-11-10T01:00:00+00:00] Grace Hopper [top-level]\nCan Ada renew it?";
+  const run = (thread: string) =>
+    backtest(
+      ["--no-cut"],
+      undefined,
+      [],
+      {
+        ctx: () => async (args, options) =>
+          args.includes("--thread") && args.at(-1) === "slack:C1/5"
+            ? resolved(thread)
+            : ctxStub(args, options),
+      },
+      [
+        { at: T0, message: "open it", files: { "questions/a.md": plain("open", ["slack:C1/5"]) } },
+        {
+          at: T2,
+          message: "close it",
+          files: { "questions/a.md": plain("answered", ["slack:C1/5", "slack:C1/2"]) },
+        },
+      ]
+    );
+  const before = await run(opened);
+  expect(before.code).toBe(0);
+  expect(before.judged).toEqual([]);
+  // A case line names the record; the summary line does not.
+  expect(before.out.filter((line) => line.includes("questions/a.md"))).toEqual([]);
+  // Control: the same record whose thread has a message after the first case's cut is named.
+  const after = await run(
+    `${opened}\n\n[2026-11-11T00:00:00+00:00] Grace Hopper [reply in thread 1700000000.000100]\nRenewed.`
+  );
+  expect(after.code).toBe(1);
+  expect(after.judged).toEqual([]);
+  const named = after.out.filter((line) => line.includes("questions/a.md"));
+  expect(named).toHaveLength(1);
+  expect(named[0]).toContain("thread-0.md: a message of 2026-11-11T00:00:00");
+}, 30_000);
+
 test("the backtest judges each dated case once and writes the report", async () => {
   const run = await backtest([]);
 
   expect(run.code).toBe(0);
   expect(run.judged).toHaveLength(2);
   expect(new Set(run.judged.map((j) => j.dir)).size).toBe(2);
-  expect(readFileSync(run.report, "utf8")).toContain("questions/a.md");
+  const report = readFileSync(run.report, "utf8");
+  expect(report).toContain("questions/a.md");
+  expect(report).toContain("| Outcome | Agreed | Total | 95% lower bound |");
 }, 30_000);
 
 test("no scored case is unknown, never a score", async () => {
@@ -829,6 +904,47 @@ test("the backtest leaves out an answer the runner would refuse, and counts it a
 
   expect(run.code).toBe(2);
   expect(report).toContain("whose answer the runner would refuse 2");
+}, 30_000);
+
+test("the backtest refuses a case whose packet holds a thread it cannot hold to the cut, before its judge runs, and counts it", async () => {
+  // ctx renders slack:C1/8 with no message header, so nothing dates its text by the cut.
+  const ctx: RunCtx = async (args, options) =>
+    args.includes("--thread") && args.at(-1) === "slack:C1/8"
+      ? resolved("The renewal was signed on 2026-11-14, after the cut.")
+      : ctxStub(args, options);
+  const run = await backtest(
+    [],
+    undefined,
+    [
+      {
+        at: "2026-11-13T00:00:00Z",
+        message: "open e",
+        files: { "questions/e.md": recordText({ status: "open", sources: ["slack:C1/8"] }) },
+      },
+      {
+        at: "2026-11-14T00:00:00Z",
+        message: "close e",
+        files: {
+          "questions/e.md": recordText({
+            status: "answered",
+            sources: ["slack:C1/8", "slack:C1/2"],
+          }),
+        },
+      },
+    ],
+    { ctx: () => ctx }
+  );
+  const report = readFileSync(run.report, "utf8");
+  const judgedPaths = run.judged.map(
+    ({ dir }) => JSON.parse(readFileSync(join(dir, "record.json"), "utf8")).path
+  );
+
+  // questions/a.md's two cases are judged in the same run, so the judge was reachable.
+  expect(judgedPaths).toEqual(["questions/a.md", "questions/a.md"]);
+  expect(report).toContain("packets with evidence from after their cut 1.");
+  expect(report).toMatch(
+    /- `questions\/e\.md` at 2026-11-13T23:59:59Z, expected close: refused: thread-0\.md: text with no dated message header/
+  );
 }, 30_000);
 
 test("the report names the model that answered beside the one asked for", async () => {

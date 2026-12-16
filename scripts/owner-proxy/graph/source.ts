@@ -2,7 +2,6 @@ import type { GraphConfig } from "./config.ts";
 import { CTX_READ_TIMEOUT_MS, type CtxResult, type RunCtx } from "./ctx.ts";
 import { type GraphEntry, latestEntries, type Role } from "./entry.ts";
 import { asObject, field, isStrings, stringField, stringsField } from "./json.ts";
-import { rolesOf } from "./roles.ts";
 
 export interface GraphOpenItem {
   path: string;
@@ -167,12 +166,10 @@ export async function showRecord(path: string, run: RunCtx): Promise<ShownRecord
 
 /**
  * An empty answer after a non-empty one is believed only when every record the last read listed
- * now reads as closed, or no longer names the person in that role (it was handed on): a server
- * whose tree has not loaded, or a client that reached another deployment, also answers an empty
- * list.
+ * now reads as closed: a server whose tree has not loaded, or a client that reached another
+ * deployment, also answers an empty list.
  */
 async function checkEmpty(
-  person: string,
   query: { role: Role; flag: string },
   items: GraphOpenItem[],
   previous: GraphPrevious | null,
@@ -182,18 +179,16 @@ async function checkEmpty(
   if (items.length > 0 || before.length === 0) return;
   const lead = `ctx open ${query.flag} read 0 items where it read ${before.length} before, and`;
   for (const path of before) {
-    let frontmatter: Record<string, unknown>;
+    let status: string;
     try {
-      frontmatter = (await showRecord(path, run)).frontmatter;
+      status = stringField((await showRecord(path, run)).frontmatter, "status");
     } catch (error) {
       // A record ctx no longer finds stays unreadable: a server whose tree has not loaded answers
       // the same way for every record, which is the case this check exists to catch.
       if (error instanceof Unreadable) throw new Unreadable(`${lead} ${error.message}`);
       throw error;
     }
-    const status = stringField(frontmatter, "status");
-    const stillNamed = rolesOf(frontmatter, person).includes(query.role);
-    if ((status === "" || OPEN_STATUSES.includes(status)) && stillNamed) {
+    if (status === "" || OPEN_STATUSES.includes(status)) {
       throw new Unreadable(`${lead} ${path} still reads ${status || "with no status"}`);
     }
   }
@@ -210,7 +205,7 @@ export async function readGraphItems(
     const paths: Record<Role, string[]> = { owner: [], waiting_on: [] };
     for (const query of QUERIES) {
       const items = await readQuery(config.person, query, run);
-      await checkEmpty(config.person, query, items, previous, run);
+      await checkEmpty(query, items, previous, run);
       for (const item of items) {
         paths[query.role].push(item.path);
         const known = byPath.get(item.path);

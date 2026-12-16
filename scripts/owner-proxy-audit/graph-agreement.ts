@@ -62,8 +62,11 @@ import { rolesOf } from "../owner-proxy/graph/roles.ts";
 import { flag, readStateEntries } from "../owner-proxy/graph/shadow.ts";
 import { type DispatchGet, envelopeData, getOk, Unreadable } from "../owner-proxy/graph/source.ts";
 
-/** The one-sided confidence of every bound here. */
-export const DEFAULT_CONFIDENCE = 0.9;
+/**
+ * The confidence of every bound here: the one-sided 95% exact (Clopper-Pearson) lower bound, which
+ * is the lower end of the two-sided 90% interval. 18 of 20 gives 0.717.
+ */
+export const DEFAULT_CONFIDENCE = 0.95;
 
 /** Where the continued fraction gives up: it converges in far fewer steps at every count here. */
 const BETA_ITERATIONS = 300;
@@ -421,15 +424,29 @@ export async function buildPacket(
   return { dir, excluded: null };
 }
 
+/** What of a packet is not held to its cut. */
+export interface PacketDating {
+  /** Each item dated after the cut. */
+  later: string[];
+  /** Each item with no date to hold it to the cut: a read made as of no time, undated text. */
+  undated: string[];
+}
+
 /**
- * Each dated item of a packet later than its cut: a thread message, a replayed timeline event, a
- * Dispatch read made as of a later time or of no time, a record version, or the asks list.
+ * Each dated item of a packet later than its cut (a thread message, a replayed timeline event, a
+ * Dispatch read made as of a later time, a record version, an ask made after the cut), and each
+ * item that has no date. A packet built with the cut holds neither. Built without it, every read
+ * is made as of no time, so only `later` tells whether the packet held content past the cut.
  */
-export async function packetViolations(dir: string, cut: string): Promise<string[]> {
+export async function packetViolations(dir: string, cut: string): Promise<PacketDating> {
   const limit = Date.parse(cut);
-  const later = (time: unknown) =>
-    typeof time !== "string" || Number.isNaN(Date.parse(time)) || Date.parse(time) > limit;
-  const violations: string[] = [];
+  const dating: PacketDating = { later: [], undated: [] };
+  /** Files `item` by `time`: nothing at or before the cut. */
+  const check = (time: unknown, item: string) => {
+    const at = typeof time === "string" ? Date.parse(time) : Number.NaN;
+    if (Number.isNaN(at)) dating.undated.push(`${item}, a time that does not parse`);
+    else if (at > limit) dating.later.push(`${item}, after the cut`);
+  };
   for (const name of (await readdir(dir)).sort()) {
     const text = await readFile(join(dir, name), "utf8");
     if (/^thread-\d+\.md$/.test(name)) {
@@ -440,13 +457,9 @@ export async function packetViolations(dir: string, cut: string): Promise<string
         const header = renderHeader(line);
         if (header !== null) {
           dated = true;
-          if (later(header.ts)) {
-            violations.push(
-              `${name}: a message of ${header.ts} by ${header.author}, after the cut`
-            );
-          }
+          check(header.ts, `${name}: a message of ${header.ts} by ${header.author}`);
         } else if (!dated && line.trim() !== "") {
-          violations.push(
+          dating.undated.push(
             `${name}: text with no dated message header, so it cannot be held to the cut`
           );
           break;
@@ -454,36 +467,30 @@ export async function packetViolations(dir: string, cut: string): Promise<string
       }
     } else if (/^github-.+\.json$/.test(name)) {
       for (const event of listField(JSON.parse(text), "events")) {
-        if (later(field(event, "at"))) {
-          violations.push(
-            `${name}: the ${stringField(event, "event")} event of ${stringField(event, "at")}, after the cut`
-          );
-        }
+        const at = field(event, "at");
+        check(at, `${name}: the ${stringField(event, "event")} event of ${String(at)}`);
       }
     } else if (/^dispatch-.+\.md$/.test(name)) {
       const asOf = LEFT_OUT.exec(text)?.[1];
       if (asOf === undefined)
-        violations.push(`${name}: read as of no time, so as Dispatch stands now`);
-      else if (later(asOf)) violations.push(`${name}: read as of ${asOf}, after the cut`);
+        dating.undated.push(`${name}: read as of no time, so as Dispatch stands now`);
+      else check(asOf, `${name}: read as of ${asOf}`);
     } else if (name === "record.json") {
       const at = field(JSON.parse(text), "at");
-      if (later(at)) violations.push(`record.json: the version of ${String(at)}, after the cut`);
+      check(at, `record.json: the version of ${String(at)}`);
     } else if (name === "asks-open.json") {
       const read = JSON.parse(text);
       const asOf = field(read, "as_of");
-      if (asOf === null)
-        violations.push("asks-open.json: read as of no time, so the asks open now");
-      else if (later(asOf))
-        violations.push(`asks-open.json: read as of ${String(asOf)}, after the cut`);
+      if (asOf === null || asOf === undefined)
+        dating.undated.push("asks-open.json: read as of no time, so the asks open now");
+      else check(asOf, `asks-open.json: read as of ${String(asOf)}`);
       for (const ask of listField(read, "asks")) {
         const created = field(ask, "created_at");
-        if (created !== null && later(created)) {
-          violations.push(`asks-open.json: an ask made at ${String(created)}, after the cut`);
-        }
+        if (created !== null) check(created, `asks-open.json: an ask made at ${String(created)}`);
       }
     }
   }
-  return violations;
+  return dating;
 }
 
 /** Why a judge's answer is left out of the score. */
@@ -966,14 +973,17 @@ async function backtest(argv: string[], deps: AgreementDeps): Promise<number> {
       }
       continue;
     }
-    const violations = await packetViolations(packet.dir, event.cut);
+    const dating = await packetViolations(packet.dir, event.cut);
     if (noCut) {
-      if (violations.length > 0) named += 1;
-      for (const violation of violations) {
-        deps.out(`dating control: ${event.path} at ${event.cut} (${event.outcome}): ${violation}`);
+      // Built without the cut, every Dispatch read is made as of no time, so a read of no time
+      // would name each case whatever the threads hold: the control names only later content.
+      if (dating.later.length > 0) named += 1;
+      for (const item of dating.later) {
+        deps.out(`dating control: ${event.path} at ${event.cut} (${event.outcome}): ${item}`);
       }
       continue;
     }
+    const violations = [...dating.later, ...dating.undated];
     if (violations.length > 0) {
       result({ skipped: `refused: ${violations.join("; ")}` });
       continue;

@@ -44,7 +44,9 @@ export function askRef(row: unknown, id: string): string | null {
 
 /**
  * The oldest open ask waiting on the owner whose question names the pull request, by its URL or
- * as `owner/repo#n`, in any case, with no digit after the number (so `#12` is not `#1`).
+ * as `owner/repo#n`, in any case, with no name character before the owner (so `big-acme/app#1`
+ * is not `acme/app#1`) and no digit after the number (so `#12` is not `#1`). Asks made at the
+ * same time are ordered by id.
  */
 export function askCovering(
   pr: PullRequest,
@@ -53,13 +55,17 @@ export function askCovering(
 ): CoveringAsk | null {
   const name = `${regexText(pr.owner)}\\/${regexText(pr.repo)}`;
   const names = new RegExp(
-    `(?:github\\.com\\/${name}\\/pull\\/|\\b${name}#)${pr.number}(?!\\d)`,
+    `(?:github\\.com\\/${name}\\/pull\\/|(?<![\\w/.-])${name}#)${pr.number}(?!\\d)`,
     "i"
   );
+  const order = (a: unknown, b: unknown, key: string) => {
+    const [x, y] = [stringField(a, key), stringField(b, key)];
+    return x < y ? -1 : x > y ? 1 : 0;
+  };
   const matching = rows
     .filter((row) => stringField(row, "waiting_on_person") === ownerEmail)
     .filter((row) => names.test(stringField(row, "question")))
-    .sort((a, b) => (stringField(a, "created_at") < stringField(b, "created_at") ? -1 : 1));
+    .sort((a, b) => order(a, b, "created_at") || order(a, b, "id"));
   for (const row of matching) {
     const id = stringField(row, "id");
     const ref = askRef(row, id);
