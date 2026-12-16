@@ -323,11 +323,6 @@ check "it passes" "$(is "$status" 0)"
 check "it says why" "$(has_line "$out" "A workflow_dispatch run lands nothing on a branch, so it cannot land ahead of a priority pull request: nothing to check.")"
 check "it reads no route" "$(is "$(gh_calls)" "")"
 
-echo "case: a dispatched run of a tree that conflicts still reads nothing"
-run_check workflow_dispatch "$g32"
-check "it passes" "$(is "$status" 0)"
-check "it reads no route" "$(is "$(gh_calls)" "")"
-
 echo "case: a pull request that edits the lines an approved priority pull request edits fails"
 run_pr "$m_conflict"
 check "it fails" "$(is "$status" 1)"

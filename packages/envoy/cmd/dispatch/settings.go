@@ -123,8 +123,6 @@ var retiredSettings = []struct{ Name, Replacement string }{
 	{"DISPATCH_MERGE_BOT_RETRY_RECORD", noMergeBot},
 }
 
-// noMergeBot is why the merge bot's settings are gone: GitHub's merge queue groups, tests and
-// merges pull requests, and Dispatch builds no groups of its own.
 const noMergeBot = "Dispatch has no merge bot; GitHub's merge queue groups, tests and merges pull requests"
 
 // noSharedBrokerBearer is why the secrets broker's shared bearer and its file are gone: the

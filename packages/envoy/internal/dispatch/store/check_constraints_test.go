@@ -379,13 +379,11 @@ var checkKinds = map[string]checkClass{
 }
 
 var (
-	rowInvariant     = onlySQL("the check relates fields of the stored row; no Go predicate rechecks that relation")
-	canonicalText    = onlySQL("the check rejects noncanonical or empty stored text; no Go predicate checks the same storage rule")
-	numericInvariant = onlySQL("the check bounds an internal count, sequence or identifier; no matching Go bound governs the stored value")
-	singleton        = onlySQL("the schema restricts the primary key to one value to keep a single state row")
-	sourceQueueKinds = onlySQL("migrations and their triggers supply the kinds. Go drains the queue")
-	// unusedMergeBotTable is a check of a merge bot table: Dispatch has no merge bot, and no build
-	// reads or writes the table, which the migrations keep until a release drops it.
+	rowInvariant        = onlySQL("the check relates fields of the stored row; no Go predicate rechecks that relation")
+	canonicalText       = onlySQL("the check rejects noncanonical or empty stored text; no Go predicate checks the same storage rule")
+	numericInvariant    = onlySQL("the check bounds an internal count, sequence or identifier; no matching Go bound governs the stored value")
+	singleton           = onlySQL("the schema restricts the primary key to one value to keep a single state row")
+	sourceQueueKinds    = onlySQL("migrations and their triggers supply the kinds. Go drains the queue")
 	unusedMergeBotTable = onlySQL("a merge bot table, which no Go code reads or writes")
 )
 

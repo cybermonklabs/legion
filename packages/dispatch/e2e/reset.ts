@@ -294,7 +294,6 @@ const tablesIfPresent = [
   "merge_bot_outcomes",
   "merge_bot_queue_reads",
   "merge_bot_run_causes",
-  // List dependent staging rows before merge_bot_stagings.
   "merge_bot_staging_prefixes",
   "merge_bot_staging_pushes",
   "merge_bot_staging_cancels",
