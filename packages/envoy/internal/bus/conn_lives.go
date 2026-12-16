@@ -64,12 +64,12 @@ type connLife struct {
 	// checkRead, when set, runs once check has read nats.go's reconnect count and before the drain
 	// acts on it. It is nil outside the row that ends the life and pins the next one in that gap.
 	checkRead atomic.Pointer[func()]
-	// reportTaken, when set, runs when the drain has taken a report of nats.go's that it takes for
-	// the life (RECONNECTING, DISCONNECTED or CLOSED, not CONNECTING or CONNECTED), and before it
-	// ends the life at that report or, for a failed handshake's RECONNECTING, keeps it. It is nil
-	// outside the rows that hold the drain at such a report (BeforeReportEndsLife, export_test.go).
-	// Its cost in production is one atomic load for each status report nats.go sends, which comes
-	// only on a change of the connection's status.
+	// reportTaken, when set, runs when the drain has taken a RECONNECTING, DISCONNECTED or CLOSED
+	// report of nats.go's, and before it ends the life at that report or, for a failed handshake's
+	// RECONNECTING, keeps it. It runs at no CONNECTING or CONNECTED, which end the life only as the
+	// first report after one nats.go dropped (reportReading). It is nil outside the rows that hold
+	// the drain at such a report (BeforeReportEndsLife, export_test.go). Its cost in production is one
+	// atomic load for each such report, which comes only on a change of the connection's status.
 	reportTaken atomic.Pointer[func()]
 }
 
@@ -214,11 +214,10 @@ func (l *connLife) drain() {
 				continue
 			}
 			endsLife := reading.take(status, len(reports), cap(reports))
-			if status == nats.CONNECTING || status == nats.CONNECTED {
-				continue
-			}
-			if taken := l.reportTaken.Load(); taken != nil {
-				(*taken)()
+			if status != nats.CONNECTING && status != nats.CONNECTED {
+				if taken := l.reportTaken.Load(); taken != nil {
+					(*taken)()
+				}
 			}
 			if !endsLife {
 				continue
@@ -251,13 +250,20 @@ func (l *connLife) drain() {
 // and the RECONNECTING is that handshake's. nats.go drops a report when the listener's channel is
 // full (notifyStatusListener, :6888-6899), and only the drain takes from it, so the channel was full
 // at the next take after any drop. take reads that from what is left queued, and marks the place
-// after the reports queued then as one a report may be missing from (gapAfter). The two orders a
-// drop can make:
+// after the reports queued then as one a report may be missing from (gapAfter). The report missing
+// there can be a drop's RECONNECTING, so the first report taken after a marked place ends the life,
+// whatever it is. The orders a drop can make:
 //   - the CONNECTING dropped: the RECONNECTING follows another report and ends the life, as every
 //     RECONNECTING did before, so a request taken on the connection that came back before the drain
 //     reached it may answer ErrRequestLostWithConnection with its connection up;
-//   - the CONNECTED of a handshake that succeeded dropped: the next drop's RECONNECTING follows the
-//     CONNECTING across a marked place, and ends the life at that drop, as it must.
+//   - the CONNECTED of a handshake that succeeded dropped: the report after the marked place, the
+//     next drop's RECONNECTING or whatever came first, ends the life;
+//   - a drop's own RECONNECTING dropped, alone or after a dropped CONNECTED: the next failed
+//     handshake's CONNECTING comes first after the marked place and ends the life, where reading
+//     its RECONNECTING as the failed handshake's would keep a life the drop had cut.
+//
+// Each of these needs the drain a whole channel behind nats.go, and each costs what the first does:
+// a life ended that a request on the connection that came back may have taken.
 type reportReading struct {
 	// taken counts the reports taken; each report is known by its count.
 	taken uint64
@@ -272,7 +278,8 @@ type reportReading struct {
 func (r *reportReading) take(status nats.Status, queued, capacity int) bool {
 	r.taken++
 	n := r.taken
-	afterConnecting := r.connecting != 0 && r.connecting == n-1 && !slices.Contains(r.gapAfter, n-1)
+	acrossGap := slices.Contains(r.gapAfter, n-1)
+	afterConnecting := r.connecting != 0 && r.connecting == n-1
 	r.connecting = 0
 	r.gapAfter = slices.DeleteFunc(r.gapAfter, func(after uint64) bool { return after < n })
 	// The channel was full before this take when at least capacity-1 reports are left: a report
@@ -284,11 +291,14 @@ func (r *reportReading) take(status nats.Status, queued, capacity int) bool {
 			r.gapAfter = append(r.gapAfter, after)
 		}
 	}
-	switch status {
-	case nats.CONNECTING:
+	if status == nats.CONNECTING {
 		r.connecting = n
-		return false
-	case nats.CONNECTED:
+	}
+	if acrossGap {
+		return true
+	}
+	switch status {
+	case nats.CONNECTING, nats.CONNECTED:
 		return false
 	case nats.RECONNECTING:
 		return !afterConnecting

@@ -99,7 +99,10 @@ func TestAFailedHandshakesReconnectingEndsNoLife(t *testing.T) {
 // attempts that follow the drop fill it with the CONNECTING last; the drain reads the channel's
 // capacity and not a number of its own.
 //
-// The control is the CONNECTED that does not fit: the row fails unless the listener was full. The
+// The controls are the CONNECTED that does not fit, which fails the row unless the listener was
+// full, and the life after the drop: the hold records it at the first failed handshake's
+// RECONNECTING, before the drain acts on that report, and the row fails unless it is still the
+// current life once the drain has taken every queued report, so the failed attempts kept it. The
 // negative control is a drain that marks no place a report may be missing from: the life outlives
 // the drop.
 func TestADrainBehindADroppedConnectedEndsTheLifeAtTheNextDrop(t *testing.T) {
@@ -108,12 +111,18 @@ func TestADrainBehindADroppedConnectedEndsTheLifeAtTheNextDrop(t *testing.T) {
 	l := handBuiltLife(t, capacity)
 	release := make(chan struct{})
 	held := make(chan struct{})
-	first := true
+	calls := 0
+	// afterDrop is the life current at the hook's second call, set on the drain's goroutine and read
+	// once taken has had the drain act on a read after it.
+	var afterDrop <-chan struct{}
 	hold := func() {
-		if first {
-			first = false
+		calls++
+		switch calls {
+		case 1:
 			close(held)
 			<-release
+		case 2:
+			afterDrop = l.current()
 		}
 	}
 	l.reportTaken.Store(&hold)
@@ -134,11 +143,60 @@ func TestADrainBehindADroppedConnectedEndsTheLifeAtTheNextDrop(t *testing.T) {
 	}
 	close(release)
 	taken(t, l)
-	reconnected := l.current()
-	if !lifeCurrent(reconnected) {
-		t.Fatal("control: the life after the attempts has ended before the next drop")
+	if afterDrop == nil || l.current() != afterDrop {
+		t.Fatal("control: the life current after the drop is not the current life once the drain took the failed attempts' reports: one of them ended it")
 	}
 	if ended := report(t, l, nats.RECONNECTING); !ended {
 		t.Fatalf("the drop after a reconnect whose CONNECTED nats.go dropped ended no life: the drain read its RECONNECTING, taken right after the CONNECTING %d reports behind, as a failed handshake's", len(queued))
+	}
+}
+
+// A drop whose own RECONNECTING nats.go dropped, because the drain fell a whole listener behind,
+// still ends the life at the next report: the next attempt's CONNECTING, the first report after the
+// place the drop's report is missing from. The drain is held at a failed handshake's RECONNECTING
+// while four attempts fail and a fifth succeeds, eight reports that fill a listener of eight; the
+// connection then drops again, and nats.go's RECONNECTING for that drop finds no room. The next
+// attempt fails, CONNECTING then RECONNECTING. A drain that read that RECONNECTING as the failed
+// handshake's, as it may when no report is missing, would keep the life the drop cut, and a request
+// lost there would wait for a slower path to see the loss. main's listener, which took no CONNECTING
+// or CONNECTED, had room for the drop's report.
+//
+// The control is the RECONNECTING that does not fit: the row fails unless the listener was full.
+// The negative control is a drain that ends the life across a marked place only at a RECONNECTING
+// after no CONNECTING: the life outlives the drop.
+func TestADroppedDropBehindAFullListenerEndsTheLifeAtTheNextFailedHandshake(t *testing.T) {
+	t.Parallel()
+	const capacity = 8
+	l := handBuiltLife(t, capacity)
+	report(t, l, nats.RECONNECTING)
+	release, held := make(chan struct{}), make(chan struct{})
+	first := true
+	hold := func() {
+		if first {
+			first = false
+			close(held)
+			<-release
+		}
+	}
+	l.reportTaken.Store(&hold)
+	l.reports <- nats.CONNECTING
+	l.reports <- nats.RECONNECTING
+	testwait.Receive(t, "the drain to hold at a failed handshake's RECONNECTING", held)
+	queued := []nats.Status{
+		nats.CONNECTING, nats.RECONNECTING, nats.CONNECTING, nats.RECONNECTING,
+		nats.CONNECTING, nats.RECONNECTING, nats.CONNECTING, nats.CONNECTED,
+	}
+	for _, status := range queued {
+		l.reports <- status
+	}
+	select {
+	case l.reports <- nats.RECONNECTING:
+		t.Fatalf("control: the listener of %d took the second drop's RECONNECTING behind %d queued reports, so no report was dropped", capacity, len(queued))
+	default:
+	}
+	close(release)
+	taken(t, l)
+	if ended := report(t, l, nats.CONNECTING, nats.RECONNECTING); !ended {
+		t.Fatal("the drop whose RECONNECTING nats.go dropped ended no life: the drain read the next failed handshake's RECONNECTING as one with no report missing before it")
 	}
 }
