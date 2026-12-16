@@ -71,7 +71,7 @@ func TestATaskCarryingNewsIsSentAsTheRecordReadsAtItsSend(t *testing.T) {
 	if len(answer.asked) != 1 || !bytes.Equal(answer.asked[0].News, []byte(queuedNews)) || answer.asked[0].Task != queuedTask {
 		t.Fatalf("DesignNews was asked about %+v, want once, about the task as the start queued it", answer.asked)
 	}
-	if sent := h.wantPrompts(1)[0]; sent.DeliveryID != "outbox:41" || sent.Message != closed {
+	if sent := h.wantPrompts(1)[0]; sent.DeliveryID != "outbox:41" || sent.Message != sentAs(closed) {
 		t.Fatalf("prompt = %+v, want outbox:41 carrying the text DesignNews rendered at the send, %q", sent, closed)
 	}
 	stored, ok := h.store.delivery(testToken)
@@ -97,7 +97,7 @@ func TestAnItemThatStopsStandingIsGoneFromTheDeliveryItsConfirmationWrites(t *te
 
 	h.must(newsStart("outbox:41", 41))
 
-	if sent := h.wantPrompts(1)[0]; sent.Message != text {
+	if sent := h.wantPrompts(1)[0]; sent.Message != sentAs(text) {
 		t.Fatalf("prompt = %+v, want the text with the dropped item gone, %q", sent, text)
 	}
 	if p := h.pending(); !bytes.Equal(p.News, []byte(narrowed)) || p.Task != text {
@@ -251,7 +251,7 @@ func TestARestartNeverConfirmsANewsTaskNoPromptCarriedByATurnOfTheAgentsOwn(t *t
 			h.mustQuiet(StreamTurnEnd{Claim: testToken})
 
 			sent := h.wantPrompts(tc.refused + 1)[tc.refused]
-			if sent.DeliveryID != h.pending().ID || sent.Message != queuedTask {
+			if sent.DeliveryID != h.pending().ID || sent.Message != sentAs(queuedTask) {
 				t.Fatalf("the send at the end of the agent's own turn = %+v, want the news task %q under its pending id", sent, queuedTask)
 			}
 			h.must(StreamTurnStart{Claim: testToken})
@@ -287,7 +287,7 @@ func TestATaskCarryingNewsQueuedInATurnWaitsForTheTurnsEnd(t *testing.T) {
 	if len(answer.asked) != 1 {
 		t.Fatalf("DesignNews was asked %d times after the turn ended, want once, at the send", len(answer.asked))
 	}
-	if sent := h.wantPrompts(before + 1)[before]; sent.DeliveryID != "outbox:43" || sent.Message != rendered {
+	if sent := h.wantPrompts(before + 1)[before]; sent.DeliveryID != "outbox:43" || sent.Message != sentAs(rendered) {
 		t.Fatalf("prompt = %+v, want outbox:43 carrying the text rendered at the turn's end", sent)
 	}
 }
@@ -303,7 +303,7 @@ func TestATaskCarryingNoNewsIsNeverPutToDesignNews(t *testing.T) {
 	if len(answer.asked) != 0 {
 		t.Fatalf("DesignNews was asked about %+v, want a task carrying no news never put to it", answer.asked)
 	}
-	if sent := h.wantPrompts(1)[0]; sent.Message != "implement the plan" {
+	if sent := h.wantPrompts(1)[0]; sent.Message != sentAs("implement the plan") {
 		t.Fatalf("prompt = %+v, want the task as it was queued", sent)
 	}
 }
@@ -541,7 +541,7 @@ func TestATaskCarryingNewsTakesTheRelaunchDeliverysPlace(t *testing.T) {
 		h.mustQuiet(StreamTurnEnd{Claim: testToken})
 
 		sent := h.prompts()[len(h.prompts())-1]
-		if want := relaunchSentence(h.claim().EndedWork, true) + "\n\n" + queuedTask; sent.DeliveryID != "outbox:47" || sent.Message != want {
+		if want := makeLine + "\n\n" + relaunchSentence(h.claim().EndedWork, true) + "\n\n" + queuedTask; sent.DeliveryID != "outbox:47" || sent.Message != want {
 			t.Fatalf("the task carrying news was sent as %+v, want %q under outbox:47", sent, want)
 		}
 		if len(answer.asked) != 1 {

@@ -23,6 +23,12 @@ func nextChangeTask() RequestDeliver {
 		StartAt: nextChangeAt}
 }
 
+// makeLine is the line every phase task of LEGION-209's own branch opens with, and sentAs is a
+// task as its send carries it: that line, then the task.
+const makeLine = "Make this task's working copy before you change a file: `legion working-copy --branch legion/LEGION-209`."
+
+func sentAs(task string) string { return makeLine + "\n\n" + task }
+
 // opensWith says whether sent's first line names command.
 func opensWith(sent, command string) bool {
 	opening, _, _ := strings.Cut(sent, "\n")

@@ -406,7 +406,6 @@ var rebuildFields = map[string]string{
 	"completedTask":         built + ": a rebuild has no proven result of an outstanding prompt",
 	"workAdvance":           built + ": reread reapplies any later invalidation after rebuilding",
 	"restoredDoubt":         built + ": read off the row, a confirmed delivery with no result recorded, named by the build's event",
-	"confirmingByQuestion":  built,
 	"carryPending":          built,
 	"askFirst":              built,
 	"unansweredAsks":        built,
