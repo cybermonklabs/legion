@@ -20,18 +20,18 @@ import (
 // (dispatchAgentTokenRule). Those rules detect credentials and private keys and nothing else: no
 // private name, no customer, none of the deployment's rules and no shared check. Nobody here keeps
 // a list of gitleaks' credential shapes; the release packages/daemon/go.mod pins, which
-// .github/scripts/check-gitleaks-version.sh holds, decides what the default set holds. Three
+// .github/scripts/check-gitleaks-version.sh holds, decides what the default set holds. Seven
 // allowlist regexes of the release are anchored, wherever it holds them, and every other stays as
 // gitleaks writes it: the global allowlist's regex `(?i)^true|false|null$` anchors only its first
 // and last words, so it lets through any secret that starts with true, holds false or ends with
-// null (anchorGlobalBooleanValue), and curl-auth-user's placeholder and variable passwords have no
-// anchor after the placeholder or the variable (anchorCurlAuthUserPasswords). The global
-// allowlist's stopwords, the lower-case alphabet and a placeholder UUID, and its regexes for
-// placeholders such as $VAR stay. Beside them the set allows three shapes no secret has that a
-// rule matches (credentialAllowlists): a Dispatch document token, a personal token's id in a
-// Dispatch act, and an SSH key's fingerprint. generic-api-key does not match a short or
-// low-entropy password (its length and entropy bounds) or one that holds one of its stopwords,
-// some 1,450 common words such as admin, so the set passes `PGPASSWORD=Admin…`.
+// null (anchorGlobalBooleanValue), and curl-auth-user's six, for a placeholder, a variable or a
+// pair of placeholders as the password, have no anchor at their end
+// (anchorCurlAuthUserPasswords). The global allowlist's stopwords, the lower-case alphabet and a
+// placeholder UUID, and its regexes for placeholders such as $VAR stay. Beside them the set allows
+// three shapes no secret has that a rule matches (credentialAllowlists): a Dispatch document token,
+// a personal token's id in a Dispatch act, and an SSH key's fingerprint. generic-api-key does not
+// match a short or low-entropy password (its length and entropy bounds) or one that holds one of
+// its stopwords, some 1,450 common words such as admin, so the set passes `PGPASSWORD=Admin…`.
 //
 // It is compiled as a deployment's rule file is (LoadRules): through a viper of this package's own,
 // never the process's, and with the engine's inline `gitleaks:allow` escape turned off, so a text
@@ -79,6 +79,10 @@ func credentialCanaries() []credentialCanary {
 		{"an api_key that ends with null", "api_key: " + run("a canary that ends with null") + "null"},
 		{"a curl -u password that starts with x", "curl -u deploy:x" + run("a canary that starts with x") + " https://api.example"},
 		{"a curl -u password that starts like a variable", "curl -u" + " 'admin:$3cr3t" + run("a canary that starts like a variable") + "' https://api.example"},
+		{"a curl -u pair that starts with <user>:<pw>", "curl -u" + ` "<user>:<pw>` + run("a canary after angle brackets") + `" https://api.example`},
+		{"a curl -u pair that starts with user:[password]", "curl -u" + ` "deploy:[password]` + run("a canary after square brackets") + `" https://api.example`},
+		{"a curl -u pair that starts with $(command):$(command)", "curl -u" + ` "$(cat /run/user):$(cat /run/pass)` + run("a canary after command substitutions") + `" https://api.example`},
+		{"a curl -u pair that starts with {{user}}:{{password}}", "curl -u" + ` "{{user}}:{{password}}` + run("a canary after templates") + `" https://api.example`},
 	}
 }
 
@@ -161,20 +165,41 @@ const curlVariablePassword = `['"]?[^:]+['"]?:['"]?\$(?:\d|\w+|\{(?:\d|\w+)})['"
 // positional $1 or ${1}.
 var wholeCurlVariablePassword = regexp.MustCompile(`^['"]?[^:]+['"]?:['"]?\$(?:\d|[A-Za-z_]\w*|\{(?:\d|[A-Za-z_]\w*)\})['"]?$`)
 
+// curlPlaceholderPairs are the other allowlist regexes gitleaks' rule curl-auth-user ships, each for
+// a user and a password that are both placeholders: <user>:<password> or <user:password>,
+// user:[password], $(command):$(command) and {{user}}:{{password}}. None has an anchor at its end,
+// so each allows a password that starts with such a placeholder and goes on with a secret. Each is
+// anchored to the whole secret, the quotes of a quoted pair included.
+var curlPlaceholderPairs = []struct {
+	old   string
+	whole *regexp.Regexp
+}{
+	{`['"]?<[^>]+>['"]?:['"]?<[^>]+>|<[^:]+:[^>]+>['"]?`, regexp.MustCompile(`^(?:['"]?<[^>]+>['"]?:['"]?<[^>]+>['"]?|['"]?<[^:]+:[^>]+>['"]?)$`)},
+	{`[^:]+:\[[^]]+]`, regexp.MustCompile(`^[^:]+:\[[^]]+\]['"]?$`)},
+	{`\$\([^)]+\):\$\([^)]+\)`, regexp.MustCompile(`^['"]?\$\([^)]+\):\$\([^)]+\)['"]?$`)},
+	{`['"]?\$?{{[^}]+}}['"]?:['"]?\$?{{[^}]+}}['"]?`, regexp.MustCompile(`^['"]?\$?{{[^}]+}}['"]?:['"]?\$?{{[^}]+}}['"]?$`)},
+}
+
 // anchorCurlAuthUserPasswords puts wholeCurlPlaceholderPassword and curlTokenWithOAuthPassword in
-// place of curlPlaceholderPassword, and wholeCurlVariablePassword in place of
-// curlVariablePassword, in the allowlists of rules' curl-auth-user. It is an error that the release
-// holds either regex nowhere, so a release that changes one is read before it ships.
+// place of curlPlaceholderPassword, wholeCurlVariablePassword in place of curlVariablePassword,
+// and each of curlPlaceholderPairs' anchored regexes in place of its own, in the allowlists of
+// rules' curl-auth-user. It is an error that the release holds one of those regexes nowhere, so a
+// release that changes one is read before it ships.
 func anchorCurlAuthUserPasswords(rules map[string]config.Rule) error {
 	const id = "curl-auth-user"
-	rule := rules[id]
-	for _, swap := range []struct {
+	type swap struct {
 		old  string
 		with []*regexp.Regexp
-	}{
+	}
+	swaps := []swap{
 		{curlPlaceholderPassword, []*regexp.Regexp{wholeCurlPlaceholderPassword, curlTokenWithOAuthPassword}},
 		{curlVariablePassword, []*regexp.Regexp{wholeCurlVariablePassword}},
-	} {
+	}
+	for _, pair := range curlPlaceholderPairs {
+		swaps = append(swaps, swap{pair.old, []*regexp.Regexp{pair.whole}})
+	}
+	rule := rules[id]
+	for _, swap := range swaps {
 		allowlists, found, err := replaceAllowlistRegex(rule.Allowlists, swap.old, swap.with...)
 		if err != nil {
 			return fmt.Errorf("the allowlists of %s: %w", id, err)
