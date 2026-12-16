@@ -93,6 +93,13 @@ const holdCodes = ["undecided", "take_unrecorded", "frame_unrecorded"];
 const answerWaitMs = 5_000;
 // How long case 2 watches the dropped line held before the fake names it in a prompt_check result.
 const holdMs = 5_000;
+// An undecided line holds the lines behind it for 30 s from when the bridge leaves it undecided,
+// which comes just before its undecided answer, durable first. Case 2's bound path takes the line
+// behind it as written at that bound where the write comes within this span of that answer, and
+// watches each line this long from its first send, past the bound and the line behind it's run.
+const passEarlyMs = 29_000;
+const passLateMs = 40_000;
+const passWatchMs = 50_000;
 
 // Envoy's listener gives a frame the session refused back to the server with the delay
 // relayNakDelayFor(relayNakDelay, delivered) asks for (packages/envoy/cmd/listener/session_relay.go):
@@ -345,7 +352,8 @@ class Launch {
 // same line, after the delay Envoy waits before it delivers a refused frame again, for as long as
 // that delivery's window lasts. A marked line the bridge answers with a hold code is held, as
 // claude-envoy holds its frame, until a receipts line decides it: a refused line rejects the frame,
-// which Envoy then delivers again, and a settled line ends the hold.
+// which Envoy then delivers again, and a settled line ends the hold, as does a transcript_unread
+// line, after which claude-envoy hands the frame over no more.
 class Envoy {
   readonly socket: Socket;
   receipts?: Socket;
@@ -472,7 +480,8 @@ class Envoy {
     });
     record(this.trace, "receipts.in", ack);
     this.receipts?.write(`${ack}\n`);
-    if (!message.held || (receipt.kind !== "refused" && receipt.kind !== "settled")) return;
+    const ends = receipt.kind === "refused" || receipt.kind === "settled" || receipt.kind === "transcript_unread";
+    if (!message.held || !ends) return;
     message.held = false;
     if (receipt.kind === "refused") this.redeliver(message);
   }
@@ -503,12 +512,14 @@ type Seen = {
   transcriptRows: { uuid?: string; type?: string; role?: string; isMeta: boolean | null }[];
 };
 
-function observe(launch: Launch, message: Message): Seen {
+// What the bridge did with message in launch, over the window from its first send: windowMs, or
+// window where given.
+function observe(launch: Launch, message: Message, window = windowMs): Seen {
   const rows = launch
     .rows()
     .map((row, index) => ({ ...row, index, frame: parse<Frame>(row.line) }));
   const start = message.sends[0];
-  const end = start + windowMs;
+  const end = start + window;
   const inputs = rows.filter(
     (row) =>
       row.channel === "claude.in" &&
@@ -697,6 +708,62 @@ function waitedBehind(seen: Seen, promptCheckMs: number): string[] {
   return why;
 }
 
+// Case 2's bound path. The first line, which the fake drops and never names, is answered undecided
+// once and written once, under its own uuid, with no transcript row of it. 30 s after the bridge
+// left it undecided it gets one transcript_unread line, and no settled or refused line, and the
+// line behind it goes: answered undecided while it waited, written once, between passEarlyMs and
+// passLateMs after the first line's undecided answer, and taken. Offered again after its
+// transcript_unread line, the first line is answered undecided and not written.
+function wentPast(first: Seen, second: Seen): string[] {
+  const why: string[] = [];
+  const undecided = first.answers[0];
+  if (undecided?.code !== "undecided")
+    why.push(
+      `${first.name} was first answered ${JSON.stringify(undecided ?? "nothing")}, not undecided`
+    );
+  if (first.writes.length !== 1 || first.writes[0].uuid !== first.uuid)
+    why.push(
+      `the bridge wrote ${first.name} under ${JSON.stringify(first.writes.map((write) => write.uuid))}, not once under its uuid`
+    );
+  if (first.transcriptRows.some((row) => row.uuid === first.uuid))
+    why.push(`the transcript holds a row of ${first.name}'s own uuid`);
+  const kinds = first.receipts.map((receipt) => receipt.kind);
+  if (
+    kinds.filter((kind) => kind === "transcript_unread").length !== 1 ||
+    kinds.some((kind) => kind === "settled" || kind === "refused")
+  )
+    why.push(
+      `${first.name}'s receipts lines are ${JSON.stringify(kinds)}, not one transcript_unread line and no settled or refused line`
+    );
+  if (first.sends.length !== 2)
+    why.push(
+      `the driver delivered ${first.name} ${first.sends.length} times, not once more after its transcript_unread line`
+    );
+  else if (first.answers[1]?.code !== "undecided")
+    why.push(
+      `${first.name} offered again was answered ${JSON.stringify(first.answers[1] ?? "nothing")}, not undecided`
+    );
+  if (second.answers[0]?.code !== "undecided")
+    why.push(
+      `${second.name} was first answered ${JSON.stringify(second.answers[0] ?? "nothing")}, not undecided while it waited`
+    );
+  if (second.writes.length !== 1)
+    why.push(`the bridge wrote ${second.name} to Claude Code ${second.writes.length} times, not once`);
+  else if (undecided) {
+    const after = second.writes[0].ms - undecided.ms;
+    if (after < passEarlyMs || after > passLateMs)
+      why.push(
+        `the bridge wrote ${second.name} ${after} ms after ${first.name}'s undecided answer, not at its 30 s bound`
+      );
+  }
+  if (
+    !second.answers.some((each) => each.ok) &&
+    !second.receipts.some((receipt) => receipt.kind === "settled")
+  )
+    why.push(`${second.name} was never taken`);
+  return why;
+}
+
 function message(name: string, content: string, marked = false): Message {
   return {
     name,
@@ -768,6 +835,48 @@ async function runDropped(
     await launch.stop();
   }
   return { launch, promptCheckMs };
+}
+
+// Case 2's bound path: as runDropped, but the fake never names the dropped first line, so nothing
+// decides it. Once the bridge's transcript_unread line of it comes, the driver, as Envoy, delivers
+// that line once more, as a relay can although claude-envoy then hands the frame over no more. The
+// run lasts passWatchMs from the first line's first send.
+async function runPassed(
+  work: string,
+  legion: string,
+  name: string,
+  messages: Message[],
+  claude: (launch: Launch) => string[]
+): Promise<Launch> {
+  const launch = new Launch(work, legion, name, claude, {});
+  try {
+    const path = await launch.inbox();
+    const envoy = new Envoy(launch.trace, path);
+    await envoy.connected.promise;
+    await envoy.openReceipts(path);
+    for (const each of messages) {
+      envoy.deliver(each);
+      const deadline = performance.now() + answerWaitMs;
+      while (each.answers.length === 0 && performance.now() < deadline) await Bun.sleep(50);
+    }
+    const [first] = messages;
+    const end = first.sends[0] + passWatchMs;
+    while (
+      !first.receipts.some((receipt) => receipt.kind === "transcript_unread") &&
+      Date.now() < end
+    )
+      await Bun.sleep(50);
+    if (first.receipts.some((receipt) => receipt.kind === "transcript_unread")) {
+      record(launch.trace, "driver", JSON.stringify({ offeredAgain: first.uuid }));
+      envoy.deliver(first);
+    }
+    await Bun.sleep(Math.max(end - Date.now(), 0));
+    envoy.close();
+    if (envoy.failure) throw envoy.failure;
+  } finally {
+    await launch.stop();
+  }
+  return launch;
 }
 
 async function main() {
@@ -861,23 +970,39 @@ async function main() {
         "dropped-agent",
         `${dropMark}AGENT-${tag}: an agent's message the fake Claude Code drops the first time.`
       );
+      const untold = message(
+        "untold-send",
+        `${dropMark}UNTOLD-${tag}: a person's Send the fake Claude Code drops and never names.`,
+        true
+      );
+      const past = message(
+        "send-past",
+        `REDELIVERY-PAST-${tag}: the person's Send that goes past it.`,
+        true
+      );
       const persons = await runDropped(work, legion, "case-2", [send, behind], fake);
       const agents = await runDropped(work, legion, "case-2-agent", [agent], fake);
+      const bound = await runPassed(work, legion, "case-2-bound", [untold, past], fake);
       const sendSeen = observe(persons.launch, send);
       const behindSeen = observe(persons.launch, behind);
       const agentSeen = observe(agents.launch, agent);
+      const untoldSeen = observe(bound, untold, passWatchMs);
+      const pastSeen = observe(bound, past, passWatchMs);
       const why = [
         ...heldUndecided(sendSeen, persons.promptCheckMs),
         ...waitedBehind(behindSeen, persons.promptCheckMs),
         ...notTakenThenOnceUnderARow(sendSeen, persons.promptCheckMs),
         ...heldUndecided(agentSeen, agents.promptCheckMs),
         ...notTakenThenOnceUnderARow(agentSeen, agents.promptCheckMs),
+        ...wentPast(untoldSeen, pastSeen),
       ];
-      report(2, persons.launch, [sendSeen, behindSeen, agentSeen], why, {
+      report(2, persons.launch, [sendSeen, behindSeen, agentSeen, untoldSeen, pastSeen], why, {
         promptCheckMs: persons.promptCheckMs,
         agentDir: agents.launch.dir,
         agentReads: reads(agents.launch),
         agentPromptCheckMs: agents.promptCheckMs,
+        boundDir: bound.dir,
+        boundReads: reads(bound),
       });
     });
 

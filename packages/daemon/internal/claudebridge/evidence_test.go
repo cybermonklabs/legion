@@ -2065,6 +2065,7 @@ func TestARestartNeverHandsOverASendThatWentUndecidedPastItsPassBound(t *testing
 	receipts := r.receiptsReading("receipts")
 	c := undecidedBehindSilent(t, r, held, clock, silentScript, "script model,queued,started,init,echo,assistant,completed,result:self:1")
 	clock.advance(unreadBound)
+	within(t, r, "G to go past F at F's pass bound", func() bool { return r.writes(c.gUUID) == 1 })
 	untoldLine(t, r, receipts, "f", dispatchUUID)
 	settledUnder(t, r, receipts, "g", "")
 	loggedWithin(t, r, "the settled line of Envoy delivery g is acknowledged")
