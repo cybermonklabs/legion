@@ -80,6 +80,18 @@ type identifierIDBinder struct {
 	rightToLeft map[string]string
 	leftSource  map[string]string
 	rightSource map[string]string
+	// keys holds, by kind (a table and its integer key column, "post_body_history.id"), each pair
+	// of that key that row pairing bound (identifierBindRowIdentity). Each table draws such numbers
+	// from a sequence of its own, so one number can name a row of one table on the left and a row
+	// of another table on the right, which the value maps above, one pair per value, cannot hold
+	// at once.
+	keys map[string]*identifierKeyPairs
+}
+
+// identifierKeyPairs is one kind's integer key pairs, one to one.
+type identifierKeyPairs struct {
+	leftToRight map[string]string
+	rightToLeft map[string]string
 }
 
 func newIdentifierIDBinder() *identifierIDBinder {
@@ -88,7 +100,70 @@ func newIdentifierIDBinder() *identifierIDBinder {
 		rightToLeft: map[string]string{},
 		leftSource:  map[string]string{},
 		rightSource: map[string]string{},
+		keys:        map[string]*identifierKeyPairs{},
 	}
+}
+
+// keyFree reports whether left may pair with right as kind's key: no pair of that kind, among the
+// key pairs or among the values a source of that kind bound, holds either number with another.
+func (b *identifierIDBinder) keyFree(kind, left, right string) bool {
+	if r, ok := b.leftToRight[left]; ok && r != right && identifierIDKind(b.leftSource[left]) == kind {
+		return false
+	}
+	if l, ok := b.rightToLeft[right]; ok && l != left && identifierIDKind(b.rightSource[right]) == kind {
+		return false
+	}
+	pairs := b.keys[kind]
+	if pairs == nil {
+		return true
+	}
+	r, lHeld := pairs.leftToRight[left]
+	l, rHeld := pairs.rightToLeft[right]
+	return lHeld && rHeld && r == right && l == left || !lHeld && !rHeld
+}
+
+// bindKey records left to right among kind's key pairs, which must be free for it (keyFree), and
+// reports whether the pair is new.
+func (b *identifierIDBinder) bindKey(kind, left, right string) bool {
+	pairs := b.keys[kind]
+	if pairs == nil {
+		pairs = &identifierKeyPairs{leftToRight: map[string]string{}, rightToLeft: map[string]string{}}
+		b.keys[kind] = pairs
+	}
+	if _, held := pairs.leftToRight[left]; held {
+		return false
+	}
+	pairs.leftToRight[left], pairs.rightToLeft[right] = right, left
+	return true
+}
+
+// keyPairFor is the right value of a key pair whose left value is left, an integer under member of
+// a row of table, where member holds an id of the pair's kind (identifierMemberHoldsIDKind): the
+// kind's own key column, or a column that references that table's id. It answers the kind too.
+func (b *identifierIDBinder) keyPairFor(table, member, left string) (string, string, bool) {
+	if b == nil || len(b.keys) == 0 || !identifierDecimalInteger(left) {
+		return "", "", false
+	}
+	for _, kind := range slices.Sorted(maps.Keys(b.keys)) {
+		if right, held := b.keys[kind].leftToRight[left]; held && identifierMemberHoldsIDKind(table, member, kind) {
+			return right, kind, true
+		}
+	}
+	return "", "", false
+}
+
+// keyRightFor reports whether right, an integer under member of a row of table, is the right value
+// of a key pair of a kind member holds (keyPairFor).
+func (b *identifierIDBinder) keyRightFor(table, member, right string) bool {
+	if b == nil || !identifierDecimalInteger(right) {
+		return false
+	}
+	for kind, pairs := range b.keys {
+		if _, held := pairs.rightToLeft[right]; held && identifierMemberHoldsIDKind(table, member, kind) {
+			return true
+		}
+	}
+	return false
 }
 
 // BindPair records a bijective generated-ID pair tied to its database source.
@@ -7681,13 +7756,19 @@ type r4KeyRewrite struct{ column, left, right, source string }
 // pairs written as the right side's value, and each part it wrote. An integer is written so only
 // under a column that holds an id of its pair's kind (identifierMemberHoldsIDKind), as rowSignature
 // writes one: a small integer of one kind is often the value of an unrelated key column too, as an
-// events.id pair 1/2 meets message_deliveries.attempt 1.
+// events.id pair 1/2 meets message_deliveries.attempt 1. Such a column takes first the pair that
+// row pairing bound for its kind (identifierIDBinder.keys), which the value pairs may not hold.
 func r4BoundRowKey(table, leftKey string, binder *identifierIDBinder) (string, []r4KeyRewrite) {
 	parts := strings.Split(leftKey, ",")
 	var rewrites []r4KeyRewrite
 	for i, part := range parts {
 		column, value, hasEq := strings.Cut(part, "=")
 		if !hasEq {
+			continue
+		}
+		if mapped, kind, ok := binder.keyPairFor(table, column, value); ok {
+			parts[i] = column + "=" + mapped
+			rewrites = append(rewrites, r4KeyRewrite{column: column, left: value, right: mapped, source: kind})
 			continue
 		}
 		mapped, ok := binder.leftToRight[value]
@@ -11548,6 +11629,12 @@ func (c *identifierEffectContext) bind(path, member, label string, l, r, lPrev, 
 			ids[path] = source
 			return
 		}
+		if table, _, stored := strings.Cut(label, "."); stored {
+			if right, kind, ok := c.binder.keyPairFor(table, member, ls); ok && right == rs {
+				ids[path] = kind
+				return
+			}
+		}
 		if binding, ok := c.timeBinding(label, l, r, lPrev, rPrev, place); ok {
 			times[path] = binding
 			return
@@ -14920,9 +15007,10 @@ func identifierSortRowsBy(rows []r4TableRow, keys []int64) {
 
 // identifierBindRowIdentity binds each key column whose values differ between two rows pairRows
 // proposes, as its own table and column's pair, and refuses the rows where a pair breaks the
-// binder's one-to-one rule. It reports true only where it bound a pair the binder did not hold:
-// pairRows repeats while a pass binds a new pair, and a pair it held already would repeat it without
-// end.
+// binder's one-to-one rule: a decimal-integer key's within its own table and column (the binder's
+// key pairs), any other key's across every value the binder holds. It reports true only where it
+// bound a pair the binder did not hold: pairRows repeats while a pass binds a new pair, and a pair
+// it held already would repeat it without end.
 func identifierBindRowIdentity(table string, l, r r4TableRow, binder *identifierIDBinder) ([]identifierBindingRecord, bool) {
 	cols := identifierRowKeyColumns(l.Key)
 	if len(cols) == 0 {
@@ -14932,7 +15020,10 @@ func identifierBindRowIdentity(table string, l, r r4TableRow, binder *identifier
 		return nil, false
 	}
 	lImage, rImage := identifierRowImage(l), identifierRowImage(r)
-	type pair struct{ l, r, source string }
+	// An R4 observation names a table it read at an earlier step after that step ("first|events"),
+	// whose key is still that table's (identifierMemberHoldsIDKind).
+	own := table[strings.LastIndexByte(table, '|')+1:]
+	type pair struct{ l, r, source, kind string }
 	var pairs []pair
 	for _, col := range cols {
 		lv, lok := jsonScalarString(lImage[col])
@@ -14941,13 +15032,23 @@ func identifierBindRowIdentity(table string, l, r r4TableRow, binder *identifier
 			return nil, false
 		}
 		if lv != rv {
-			pairs = append(pairs, pair{lv, rv, table + "." + col})
+			p := pair{l: lv, r: rv, source: table + "." + col}
+			if identifierDecimalInteger(lv) && identifierDecimalInteger(rv) {
+				p.kind = own + "." + col
+			}
+			pairs = append(pairs, p)
 		}
 	}
 	probe := newIdentifierIDBinder()
 	maps.Copy(probe.leftToRight, binder.leftToRight)
 	maps.Copy(probe.rightToLeft, binder.rightToLeft)
 	for _, p := range pairs {
+		if p.kind != "" {
+			if !binder.keyFree(p.kind, p.l, p.r) {
+				return nil, false
+			}
+			continue
+		}
 		if err := probe.BindPair(p.l, p.r, p.source); err != nil {
 			return nil, false
 		}
@@ -14955,9 +15056,13 @@ func identifierBindRowIdentity(table string, l, r r4TableRow, binder *identifier
 	var records []identifierBindingRecord
 	fresh := false
 	for _, p := range pairs {
-		if _, held := binder.match(p.l, p.r); !held {
+		if p.kind != "" {
+			fresh = binder.bindKey(p.kind, p.l, p.r) || fresh
+		} else if _, held := binder.match(p.l, p.r); !held {
 			fresh = true
 		}
+		// A key pair is written among the values too where no value there holds either number,
+		// so a reader that looks a value up there finds it.
 		_ = binder.BindPair(p.l, p.r, p.source)
 		records = append(records, identifierBindingRecord{Path: fmt.Sprintf("table:%s[%s]", table, l.Key), Kind: "row-identity", Source: p.source})
 	}
@@ -15086,7 +15191,8 @@ func identifierDecimalInteger(s string) bool {
 // bind reads it (identifierNestedJSON). A bound pair of integers is written so only under a member
 // that holds an id of its kind (identifierMemberHoldsIDKind): a small integer of one kind is often
 // the value of an unrelated column too, as an events.id pair 10/7 meets
-// artifact_versions.renderer_version 10. Any other bound value names its one row wherever it stands.
+// artifact_versions.renderer_version 10. Such a member takes first the pair row pairing bound for
+// its kind (identifierIDBinder.keys). Any other bound value names its one row wherever it stands.
 func (c *identifierEffectContext) rowSignature(table string, row r4TableRow, left bool) string {
 	binder := c.binder
 	keyCols := identifierRowKeyColumns(row.Key)
@@ -15114,9 +15220,14 @@ func (c *identifierEffectContext) rowSignature(table string, row r4TableRow, lef
 		case json.Number:
 			// Both sides write a bound pair's right value: the left its partner, the right its own.
 			if left {
+				if mapped, _, ok := binder.keyPairFor(table, member, tv.String()); ok {
+					return mapped
+				}
 				if mapped, ok := binder.leftToRight[tv.String()]; ok && takes(member, tv.String(), binder.leftSource[tv.String()]) {
 					return mapped
 				}
+			} else if binder.keyRightFor(table, member, tv.String()) {
+				return tv.String()
 			} else if _, ok := binder.rightToLeft[tv.String()]; ok && takes(member, tv.String(), binder.rightSource[tv.String()]) {
 				return tv.String()
 			}
@@ -18197,6 +18308,116 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		}
 		if key, ok := resolveR4RightRowKey("message_deliveries", "message_id=m,attempt=2", map[string]r4TableRow{"message_id=m,attempt=1": {Key: "message_id=m,attempt=1"}}, catalogued); ok {
 			t.Errorf("an attempt must not take a catalogued events id's pair, got %q", key)
+		}
+	})
+
+	t.Run("a-row's-own-integer-key-pairs-within-its-own-table", func(t *testing.T) {
+		const lMsg, rMsg, xMsg = "0195d1a0-3242-7000-8000-0000000000f5", "0195d1a0-3242-7000-8000-0000000000f6", "0195d1a0-3242-7000-8000-0000000000f7"
+		// A message delete writes the message's repair row and its body history row, and each table
+		// draws its id from a sequence of its own: B's earlier writes left both B sequences at 7 and
+		// both H sequences at 4.
+		deleted := func(win identifierTimeWindow, message, repair string, histories ...string) identifierObservedAnswer {
+			at := win.Start.Add(time.Second).Format(time.RFC3339Nano)
+			tables := map[string][]r4TableRow{"meaning_vectors_owner_repairs": {{Key: "id=" + repair, Columns: map[string]any{"operation": "added", "after": map[string]any{
+				"id": json.Number(repair), "kind": "message_block", "owner_id": "message/" + message, "queued_at": at, "seen_at": nil,
+			}}}}}
+			for _, id := range histories {
+				tables["post_body_history"] = append(tables["post_body_history"], r4TableRow{Key: "id=" + id, Columns: map[string]any{"operation": "added", "after": map[string]any{
+					"id": json.Number(id), "message_id": message, "comment_id": nil, "body": "Seeded message body.",
+					"edited_by": map[string]any{"kind": "session", "id": "sess-ord"}, "edited_at": at,
+				}}})
+			}
+			return answerOf(delta(win, 0, nil, map[string][]map[string]any{}, tables))
+		}
+		messages := [3]string{lMsg, rMsg, "messages.id"}
+		if res := within(t, deleted(lWin, lMsg, "7", "7"), deleted(rWin, rMsg, "4", "4"), bindPairs(t, messages)); !res.Equal || rowUnpaired(res, "post_body_history") {
+			t.Fatalf("a history row whose id pair the repair row's table already bound must pair: %v", res.Differences)
+		}
+		queued := func(win identifierTimeWindow, id, item string) identifierObservedAnswer {
+			return oneRow(win, "search_term_queue", "id="+id, map[string]any{
+				"id": json.Number(id), "kind": "message", "item_id": item, "issue_key": "K-1", "artifact_id": nil, "old_search": "'bodi':3",
+			})
+		}
+		// The request's own event took B's number 461 too, bound to H's event 434.
+		if res := within(t, queued(lWin, "461", lMsg), queued(rWin, "452", rMsg), bindPairs(t, [3]string{"461", "434", "events.id"}, messages)); !res.Equal || rowUnpaired(res, "search_term_queue") {
+			t.Fatalf("a queue row whose left id an events.id pair holds must pair as its own table's: %v", res.Differences)
+		}
+		if res := within(t, deleted(lWin, lMsg, "7", "7", "8"), deleted(rWin, rMsg, "4", "4"), bindPairs(t, messages)); res.Equal || !rowUnpaired(res, "post_body_history") {
+			t.Fatalf("two alike left history rows must not share one right row: %v", res.Differences)
+		}
+		if res := within(t, deleted(lWin, lMsg, "7", "7"), deleted(rWin, rMsg, "4", "4"), bindPairs(t, messages, [3]string{"7", "5", "post_body_history.id"})); res.Equal || !rowUnpaired(res, "post_body_history") {
+			t.Fatalf("a history id its own table's pair already binds to another must not pair again: %v", res.Differences)
+		}
+		if res := within(t, deleted(lWin, lMsg, "7", "7"), deleted(rWin, xMsg, "4", "4"), bindPairs(t, messages)); res.Equal || !located(res, "table:post_body_history[id=7].after.message_id") {
+			t.Fatalf("a history row of another message than the bound one must fail at its message: %v", res.Differences)
+		}
+		// An event row pairs by its own table's pair while another kind's pair holds its left number,
+		// and a column that names the event takes that pair: as a key part and as a value.
+		appended := func(win identifierTimeWindow, event, named string) identifierObservedAnswer {
+			return answerOf(delta(win, 0, nil, map[string][]map[string]any{}, map[string][]r4TableRow{
+				"events": {{Key: "id=" + event, Columns: map[string]any{"operation": "added", "after": map[string]any{"id": json.Number(event), "type": "issue.updated"}}}},
+				"outbox_role_undelivered_notes": {{Key: "event_id=" + named + ",role=reviewer", Columns: map[string]any{"operation": "added", "after": map[string]any{
+					"event_id": json.Number(named), "role": "reviewer", "issue_key": "K-1", "event_type": "issue.updated", "keeps": json.Number("1"), "reason": "expired",
+				}}}},
+				"search_text_versions": {{Key: "kind=issue,id=K-1,event_seq=2", Columns: map[string]any{"operation": "added", "after": map[string]any{
+					"kind": "issue", "id": "K-1", "event_seq": json.Number("2"), "event_id": json.Number(named), "body": "Patched", "body_from": "event",
+				}}}},
+			}))
+		}
+		queue := [3]string{"461", "9", "search_term_queue.id"}
+		if res := within(t, appended(lWin, "461", "461"), appended(rWin, "452", "452"), bindPairs(t, queue)); !res.Equal {
+			t.Fatalf("columns that name an event must take its row's own pair: %v", res.Differences)
+		}
+		if res := within(t, appended(lWin, "461", "461"), appended(rWin, "452", "453"), bindPairs(t, queue)); res.Equal || !rowUnpaired(res, "outbox_role_undelivered_notes") || !located(res, "table:search_text_versions[kind=issue,id=K-1,event_seq=2].after.event_id") {
+			t.Fatalf("columns that name another event than the bound one must fail: %v", res.Differences)
+		}
+	})
+
+	t.Run("legion-reads-pair-by-their-columns-not-by-their-ids", func(t *testing.T) {
+		// One settings wake reads every configured project at once, and each side numbers the reads
+		// in the order they finish (identifierKeylessComparedTables).
+		read := func(win identifierTimeWindow, id int, project, reason string, byID bool) r4TableRow {
+			at := win.Start.Add(time.Duration(id) * time.Millisecond).Format(time.RFC3339Nano)
+			image := map[string]any{
+				"id": json.Number(strconv.Itoa(id)), "project": project, "kind": "read", "ok": false, "bytes": json.Number("0"),
+				"error": "the Legion daemon could not be read", "reason": reason, "read_at": at, "recorded_at": at,
+			}
+			key := "id=" + strconv.Itoa(id)
+			if !byID {
+				var err error
+				if key, err = identifierKeylessRowKey(image); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return r4TableRow{Key: key, Columns: map[string]any{"operation": "added", "after": image}}
+		}
+		sweep := func(win identifierTimeWindow, byID bool, reads ...[2]string) identifierObservedAnswer {
+			rows := make([]r4TableRow, 0, len(reads))
+			for i, r := range reads {
+				rows = append(rows, read(win, 7+i, r[0], r[1], byID))
+			}
+			return answerOf(delta(win, 0, nil, map[string][]map[string]any{}, map[string][]r4TableRow{"legion_reads": rows}))
+		}
+		lReads := [][2]string{{"P1", "retry"}, {"P2", "retry"}, {"P3", "start"}}
+		rReads := [][2]string{{"P2", "retry"}, {"P3", "start"}, {"P1", "retry"}}
+		if res := within(t, sweep(lWin, false, lReads...), sweep(rWin, false, rReads...), identifierComparisonConfig{}); !res.Equal {
+			t.Fatalf("one sweep's reads, finished in another order on each side, must pair by project: %v", res.Differences)
+		}
+		if res := within(t, sweep(lWin, true, lReads...), sweep(rWin, true, rReads...), identifierComparisonConfig{}); res.Equal || !located(res, "table:legion_reads[id=7].after.project") {
+			t.Fatalf("reads keyed by their ids must pair by equal ids across other projects: %v", res.Differences)
+		}
+		for name, right := range map[string][][2]string{
+			"a-project-only-one-side-read":   {{"P2", "retry"}, {"P4", "start"}, {"P1", "retry"}},
+			"retry-against-start":            {{"P2", "retry"}, {"P3", "start"}, {"P1", "start"}},
+			"two-alike-reads-of-one-project": {{"P1", "retry"}, {"P1", "retry"}, {"P3", "start"}},
+		} {
+			left := lReads
+			if name == "two-alike-reads-of-one-project" {
+				left = [][2]string{{"P1", "retry"}, {"P1", "retry"}, {"P3", "start"}}
+			}
+			if res := within(t, sweep(lWin, false, left...), sweep(rWin, false, right...), identifierComparisonConfig{}); res.Equal || !rowUnpaired(res, "legion_reads") {
+				t.Errorf("%s: the reads must not all pair: %v", name, res.Differences)
+			}
 		}
 	})
 

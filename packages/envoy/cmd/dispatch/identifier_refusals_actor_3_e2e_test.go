@@ -386,6 +386,8 @@ func (c *actorRowCase) buildIssueClaimRelease(prefix string) identifierBuiltRequ
 		c.seedSQL(`UPDATE issues SET claimed_by = jsonb_set(claimed_by, '{actor}', $1::jsonb) WHERE key = $2`,
 			actorRowMarshal(c.t, c.actorMap()), issue.Key)
 	}
+	// issue.released carries the claim it clears, its time included, as previous_claim.
+	c.recordSeedTime("issues.claimed_at", c.seedRowTime(`SELECT claimed_at FROM issues WHERE key = $1`, issue.Key))
 	return c.built(actorRowReq{
 		path:    prefix + "/issues/" + issue.Key + "/claim",
 		body:    map[string]any{"actor": c.actorMap()},
@@ -408,6 +410,11 @@ func (c *actorRowCase) buildIssueCreate(path string) identifierBuiltRequest {
 
 func (c *actorRowCase) buildIssuePatchPlain(prefix string) identifierBuiltRequest {
 	issue := c.seedIssue()
+	// The patch rewrites the seeded issue's search rows, which name its first event
+	// (search_text_versions.event_id) and its spec's head version (search_coverage_issues.inputs).
+	c.recordSeed("events.id", c.seedRowText(`SELECT id::text FROM events WHERE issue_key = $1 AND seq = 1`, issue.Key))
+	c.recordSeed("artifact_versions.id", c.seedRowText(
+		`SELECT id::text FROM artifact_versions WHERE artifact_id = $1::uuid ORDER BY number DESC LIMIT 1`, issue.PrimaryArtifactID))
 	return c.built(actorRowReq{
 		path:    prefix + "/issues/" + issue.Key,
 		body:    map[string]any{"title": "Patched issue title", "actor": c.actorMap()},

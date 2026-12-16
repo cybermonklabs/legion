@@ -338,6 +338,7 @@ var (
 	idRefWarningSeedHooks []identifierWarningSeedHook
 	idRefStackEnvHooks    []identifierStackEnvContributor
 	idRefGitHubEntries    map[string]bool
+	idRefOwnStackEntries  map[string]bool
 )
 
 func registerIdentifierEntryBuilder(id string, key identifierEntryKey, forms []string, builder identifierEntryBuilder) {
@@ -391,6 +392,23 @@ func registerIdentifierGitHubEntries(ids ...string) {
 			panic("registerIdentifierGitHubEntries requires non-empty entry IDs")
 		}
 		idRefGitHubEntries[id] = true
+	}
+}
+
+// registerIdentifierOwnStackEntries names entries whose warning-build and refusal-build run on
+// stacks of their own, without the GitHub App (startEntryStack): an entry whose accepted forms leave
+// state a later entry's request reads on every stack it runs on, so the state ends with its stacks.
+func registerIdentifierOwnStackEntries(ids ...string) {
+	idRefRegistryMu.Lock()
+	defer idRefRegistryMu.Unlock()
+	if idRefOwnStackEntries == nil {
+		idRefOwnStackEntries = map[string]bool{}
+	}
+	for _, id := range ids {
+		if id == "" {
+			panic("registerIdentifierOwnStackEntries requires non-empty entry IDs")
+		}
+		idRefOwnStackEntries[id] = true
 	}
 }
 
@@ -2364,11 +2382,8 @@ func (s *identifierRoleStack) awaitListenerReadyReport(t *testing.T) {
 
 func (h *identifierRefusalsHarness) startGitHubEntryStack(t *testing.T, id string, input identifierRoleInput, testHook bool) *identifierRoleStack {
 	t.Helper()
-	// W's database must outlive its entry process: later W-to-H callbacks bind
-	// source columns through a read-only pool, never by restarting W.
-	db := storetest.Empty(h.ownerT(t))
 	started := time.Now()
-	s := startIdentifierRoleStackWith(t, input.Role, input, h.Rig, identifierStackOptions{DatabaseURL: db, GitHub: true, DisableNATS: testHook})
+	s := h.startEntryStack(t, input, identifierStackOptions{GitHub: true, DisableNATS: testHook})
 	s.githubWindowStart = started
 	t.Cleanup(func() {
 		elapsed := time.Since(started)
@@ -2376,8 +2391,20 @@ func (h *identifierRefusalsHarness) startGitHubEntryStack(t *testing.T, id strin
 		if elapsed >= 10*time.Minute {
 			t.Errorf("App entry group %s role=%s outlasted its rate-reading window: %s", id, s.Role, elapsed)
 		}
-		s.stop(t)
 	})
+	return s
+}
+
+// startEntryStack starts a stack of the role input names for one entry's warning-build or
+// refusal-build, as every stack starts (startIdentifierRoleStackWith), on a database of its own, and
+// stops it as t ends.
+func (h *identifierRefusalsHarness) startEntryStack(t *testing.T, input identifierRoleInput, opts identifierStackOptions) *identifierRoleStack {
+	t.Helper()
+	// W's database must outlive its entry process: later W-to-H callbacks bind
+	// source columns through a read-only pool, never by restarting W.
+	opts.DatabaseURL = storetest.Empty(h.ownerT(t))
+	s := startIdentifierRoleStackWith(t, input.Role, input, h.Rig, opts)
+	t.Cleanup(func() { s.stop(t) })
 	return s
 }
 
@@ -6773,6 +6800,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 	builders := make(map[string]registeredEntryBuilder, len(idRefEntryBuilders))
 	maps.Copy(builders, idRefEntryBuilders)
 	githubEntries := maps.Clone(idRefGitHubEntries)
+	ownStackEntries := maps.Clone(idRefOwnStackEntries)
 	familyOrder := slices.Clone(idRefFamilyOrder)
 	families := make(map[string]identifierFamilyHook, len(idRefFamilies))
 	maps.Copy(families, idRefFamilies)
@@ -6817,8 +6845,11 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 	t.Run("warning-build", func(t *testing.T) {
 		runWarningEntry := func(t *testing.T, id string, reg registeredEntryBuilder, entry identifierInventoryEntry, applicable bool) {
 			entryStack := w
-			if githubEntries[id] {
+			switch {
+			case githubEntries[id]:
 				entryStack = h.startGitHubEntryStack(t, id, inputs.Warning, entry.TestHook)
+			case ownStackEntries[id]:
+				entryStack = h.startEntryStack(t, inputs.Warning, identifierStackOptions{DisableNATS: entry.TestHook})
 			}
 			for _, form := range reg.Forms {
 				spec := formSpecs[id][form]
@@ -6827,7 +6858,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 					identifierInventoryNoWToB(t, "warning-build runs W alone; refusal-build compares its stored answer with the other builds'")
 					caseStart := time.Now()
 					target := entryStack
-					if entry.TestHook && !githubEntries[id] {
+					if entry.TestHook && entryStack == w {
 						target = h.ensureHookStack(t, "W")
 					}
 					env := &identifierCaseEnv{Stack: target, Project: idRefProjectKey, Form: form, Seq: h.caseSeq(id, form)}
@@ -6989,10 +7020,16 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 				}
 				t.Run(id, func(t *testing.T) {
 					entryHead, entryBase := head, base
-					if githubEntries[id] {
+					switch {
+					case githubEntries[id]:
 						entryHead = h.startGitHubEntryStack(t, id, inputs.Head, entry.TestHook)
 						if inputs.Mode == idRefModeComplete {
 							entryBase = h.startGitHubEntryStack(t, id, inputs.Base, entry.TestHook)
+						}
+					case ownStackEntries[id]:
+						entryHead = h.startEntryStack(t, inputs.Head, identifierStackOptions{DisableNATS: entry.TestHook})
+						if inputs.Mode == idRefModeComplete {
+							entryBase = h.startEntryStack(t, inputs.Base, identifierStackOptions{DisableNATS: entry.TestHook})
 						}
 					}
 					for _, form := range reg.Forms {
@@ -7007,7 +7044,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 							caseStart := time.Now()
 							targetHead := entryHead
 							targetBase := entryBase
-							if entry.TestHook && !githubEntries[id] {
+							if entry.TestHook && entryHead == head {
 								targetHead = h.ensureHookStack(t, h.Inputs.Head.Role)
 								if inputs.Mode == idRefModeComplete {
 									targetBase = h.ensureHookStack(t, "B")

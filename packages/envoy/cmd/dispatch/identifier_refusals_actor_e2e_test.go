@@ -82,6 +82,17 @@ func (c *actorRowCase) seedRowTime(query string, args ...any) time.Time {
 	return at
 }
 
+// seedRowText is the value query reads as text on the case's own stack from a row one of its seeds
+// wrote.
+func (c *actorRowCase) seedRowText(query string, args ...any) string {
+	c.t.Helper()
+	var value string
+	if err := c.stack.Pool.QueryRow(context.Background(), query, args...).Scan(&value); err != nil {
+		c.t.Fatalf("read a seeded value of %s/%s on %s: %v", c.entry.ID, c.form, c.stack.Role, err)
+	}
+	return value
+}
+
 var (
 	actorRowInvOnce sync.Once
 	actorRowInvByID map[string]identifierInventoryEntry
@@ -1701,6 +1712,77 @@ func TestActorRowSeedTimesBindInSeedOrder(t *testing.T) {
 	}
 }
 
+// TestActorRowSeededRowTimesBindWhereAWriteCopiesThem holds a time of a row a case seeded, which a
+// removal or an edit copies into the event it appends and into that event's notification (the
+// document's created_at in artifact.removed, the cleared claim's time in issue.released, the
+// comment's created_at in comment.edited), to the time each program's own seed recorded. No
+// recorded time, the other side's time sent, another row's time sent and another row's time
+// recorded each stay unbound.
+func TestActorRowSeededRowTimesBindWhereAWriteCopiesThem(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	lWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	rWin := identifierTimeWindow{Start: start.Add(time.Minute), End: start.Add(time.Minute + 2*time.Second)}
+	lAt, rAt := lWin.Start.Add(-5*time.Second), rWin.Start.Add(-4*time.Second+7*time.Millisecond)
+	for _, copied := range []struct {
+		source, event string
+		payload       func(at string) map[string]any
+	}{
+		{"artifacts.created_at", "artifact.removed", func(at string) map[string]any {
+			return map[string]any{"artifact": map[string]any{"id": "0195d1a0-3242-7000-8000-0000000000a9", "created_at": at}}
+		}},
+		{"issues.claimed_at", "issue.released", func(at string) map[string]any {
+			return map[string]any{"claim": nil, "previous_claim": map[string]any{"actor": map[string]any{"kind": "session", "id": "sess-ord"}, "at": at}}
+		}},
+		{"comments.created_at", "comment.edited", func(at string) map[string]any {
+			return map[string]any{"id": "0195d1a0-3242-7000-8000-0000000000c9", "created_at": at}
+		}},
+	} {
+		appended := func(win identifierTimeWindow, at time.Time) *identifierRequestEffectDelta {
+			event := map[string]any{
+				"id": json.Number("5"), "type": copied.event, "created_at": win.Start.Add(time.Second).Format(time.RFC3339Nano),
+				"payload": copied.payload(at.Format(time.RFC3339Nano)),
+			}
+			text, _ := json.Marshal(event)
+			data, _ := json.Marshal(map[string]string{"event_id": "dispatch-5", "payload": string(text)})
+			return &identifierRequestEffectDelta{
+				Tables: map[string][]r4TableRow{"events": {{Key: "id=5", Columns: map[string]any{"operation": "added", "after": event}}}},
+				Probes: map[string]int64{},
+				Calls: map[string][]map[string]any{"nats": {{
+					"stream": "S", "sequence": json.Number("1"), "subject": "notifications.dispatch.issue.K-1." + copied.event,
+					"headers": map[string]any{}, "data": identifierEffectPayload(data),
+				}}},
+				Window: win,
+			}
+		}
+		recorded := func(at time.Time) *actorRowRecord {
+			return &actorRowRecord{seedTimes: []actorRowSeedTime{{source: copied.source, at: at}}}
+		}
+		t.Run(copied.source, func(t *testing.T) {
+			if equal, failed := actorRowSeedComparison(t, newIdentifierIDBinder(), recorded(lAt), recorded(rAt), appended(lWin, lAt), appended(rWin, rAt)); !equal || failed > 0 {
+				t.Fatalf("the time each program's own seed recorded must bind in the event and its notification (equal=%t, failed binder checks=%d)", equal, failed)
+			}
+			for _, c := range []struct {
+				name        string
+				left, right *actorRowRecord
+				sent        time.Time
+			}{
+				{"no-time-recorded", &actorRowRecord{}, &actorRowRecord{}, rAt},
+				{"the-other-side's-time-sent", recorded(lAt), recorded(rAt), lAt},
+				{"another-row's-time-sent", recorded(lAt), recorded(rAt), rAt.Add(time.Millisecond)},
+				{"another-row's-time-recorded", recorded(lAt), recorded(rAt.Add(time.Millisecond)), rAt},
+			} {
+				t.Run(c.name, func(t *testing.T) {
+					equal, failed := actorRowSeedComparison(t, newIdentifierIDBinder(), c.left, c.right, appended(lWin, lAt), appended(rWin, c.sent))
+					if equal || failed > 0 {
+						t.Fatalf("the write's effects must differ with every binder check passing (equal=%t, failed binder checks=%d)", equal, failed)
+					}
+				})
+			}
+		})
+	}
+}
+
 // TestActorRowSeedBindingsRejectOtherRows holds a value a case's seed created to its counterpart
 // from the other program's seeds, in seed order: the envelope a seeded mention's attempt 1 went in
 // binds where a reply changes that attempt's row. No recorded envelope, another attempt's
@@ -1775,6 +1857,82 @@ func TestActorRowSeedBindingsRejectOtherRows(t *testing.T) {
 			equal, failed := actorRowSeedComparison(t, binder(t), c.left, c.right, reply(lWin, lA, lA.envelopeID, lReply), reply(rWin, rA, c.envelopeID, rReply))
 			if equal {
 				t.Fatal("the reply's effects must not compare equal")
+			}
+			if (failed > 0) != c.binderFails {
+				t.Fatalf("failed binder checks=%d, want failures: %t", failed, c.binderFails)
+			}
+		})
+	}
+}
+
+// TestActorRowPatchedIssueSeedsBindItsSearchRows holds the ids a patched issue's seeds created,
+// which the patch's rewrite of the issue's search rows names (its first event as
+// search_text_versions.event_id, its spec's head version in search_coverage_issues.inputs), to the
+// other program's ids recorded in the same seed order. No recorded ids, another event, another
+// version and seeds recorded in another order each leave them unbound.
+func TestActorRowPatchedIssueSeedsBindItsSearchRows(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	lWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	rWin := identifierTimeWindow{Start: start.Add(time.Minute), End: start.Add(time.Minute + 2*time.Second)}
+	type seeded struct {
+		artifact, event, version string
+		created                  time.Time
+	}
+	l := seeded{"0195d1a0-3242-7000-8000-0000000000b1", "580", "0195d1a0-3242-7000-8000-0000000000b3", lWin.Start.Add(-time.Hour)}
+	r := seeded{"0195d1a0-3242-7000-8000-0000000000b2", "538", "0195d1a0-3242-7000-8000-0000000000b4", rWin.Start.Add(-time.Hour)}
+	record := func(s seeded, sources ...string) *actorRowRecord {
+		values := map[string]string{"issues.key": "K-1", "artifacts.id": s.artifact, "events.id": s.event, "artifact_versions.id": s.version}
+		c := &actorRowCase{}
+		for _, source := range sources {
+			c.recordSeed(source, values[source])
+		}
+		return &actorRowRecord{seeds: c.seeds}
+	}
+	all := []string{"issues.key", "artifacts.id", "events.id", "artifact_versions.id"}
+	// Both xmin parts of the inputs are written as having no row, so beside each side's own creation
+	// time the inputs differ only by the spec version's id, the one part a binding must explain.
+	patched := func(win identifierTimeWindow, s seeded, event, version string) *identifierRequestEffectDelta {
+		epoch := fmt.Sprintf("%d.%06d", s.created.Unix(), s.created.Nanosecond()/int(time.Microsecond))
+		text := func(search string) map[string]any {
+			return map[string]any{
+				"kind": "issue", "id": "K-1", "event_seq": json.Number("1"), "event_id": json.Number(event), "spec_artifact_id": s.artifact,
+				"spec_version": json.Number("1"), "body": "Actor row seed issue", "body_from": "event", "search": search,
+			}
+		}
+		coverage := func(hash, title string) map[string]any {
+			return map[string]any{"key": "K-1", "has_text": true, "matched": false, "model": "", "dead": false, "inputs": epoch + ":K-1:-:" + version + ":-:" + hash + ":" + title}
+		}
+		return &identifierRequestEffectDelta{
+			Tables: map[string][]r4TableRow{
+				"search_text_versions": {{Key: "kind=issue,id=K-1,event_seq=1", Columns: map[string]any{
+					"operation": "changed", "before": text("'seed':5A"), "after": text("'seed'"),
+				}}},
+				"search_coverage_issues": {{Key: "key=K-1", Columns: map[string]any{
+					"operation": "changed", "before": coverage("cf4b6098", "Actor row seed issue"), "after": coverage("7d1b7014", "Patched issue title"),
+				}}},
+			},
+			Probes: map[string]int64{}, Calls: map[string][]map[string]any{}, Window: win,
+		}
+	}
+	if equal, failed := actorRowSeedComparison(t, newIdentifierIDBinder(), record(l, all...), record(r, all...), patched(lWin, l, l.event, l.version), patched(rWin, r, r.event, r.version)); !equal || failed > 0 {
+		t.Fatalf("the event and the version each program's own seeds created must bind (equal=%t, failed binder checks=%d)", equal, failed)
+	}
+	for _, c := range []struct {
+		name           string
+		left, right    *actorRowRecord
+		event, version string
+		binderFails    bool
+	}{
+		{"no-patched-issue-ids-recorded", record(l, all[:2]...), record(r, all[:2]...), r.event, r.version, false},
+		{"the-patch's-own-event", record(l, all...), record(r, all...), "539", r.version, false},
+		{"another-version", record(l, all...), record(r, all...), r.event, "0195d1a0-3242-7000-8000-0000000000b6", false},
+		{"seeds-recorded-in-another-order", record(l, all...), record(r, "issues.key", "artifacts.id", "artifact_versions.id", "events.id"), r.event, r.version, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			equal, failed := actorRowSeedComparison(t, newIdentifierIDBinder(), c.left, c.right, patched(lWin, l, l.event, l.version), patched(rWin, r, c.event, c.version))
+			if equal {
+				t.Fatal("the patch's effects must not compare equal")
 			}
 			if (failed > 0) != c.binderFails {
 				t.Fatalf("failed binder checks=%d, want failures: %t", failed, c.binderFails)
