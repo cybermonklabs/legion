@@ -46,6 +46,15 @@ var defaultSnapshotTables = []string{
 	"search_coverage_counts",
 }
 
+// identifierKeylessComparedTables are tables whose key is a number drawn in the order concurrent
+// writers commit, so an equal key on two sides names no same row: legion_reads.id is drawn as each
+// project's runner records its read (legion/store.go insertRead), and one settings wake runs every
+// configured project's runner at once (legion/intake.go SettingsChanged). An effect snapshot keys
+// their rows as it keys a keyless table's, so the comparison pairs them one to one by their columns
+// (identifierBindKeylessRows). The table is append-only but for retention deletes, so a row's key
+// stays the same between one side's own snapshots.
+var identifierKeylessComparedTables = map[string]bool{"legion_reads": true}
+
 // compareBeforeAfter is the mode of the table guard's records in the difference inventory: each
 // compares one stack's storage before a request with its storage after it, not two builds.
 const compareBeforeAfter identifierComparisonMode = "before-after"
@@ -129,6 +138,9 @@ func captureEffectTables(ctx context.Context, pool *pgxpool.Pool, extraTables []
 		pkRows.Close()
 		if err := pkRows.Err(); err != nil {
 			return identifierEffectSnapshot{}, fmt.Errorf("iterate primary key columns of %s: %w", tbl, err)
+		}
+		if identifierKeylessComparedTables[tbl] {
+			pkCols = nil
 		}
 
 		query := fmt.Sprintf(`SELECT row_to_json(r)::text, NULL::text FROM %s r ORDER BY 1`, tbl)
@@ -2949,6 +2961,46 @@ func TestIdentifierSnapshotWitnessesEachVersionsRenderStamp(t *testing.T) {
 	exec(t, `alter table artifact_versions drop column head_version`)
 	if unstamped := snapshot(t); unstamped.RenderStamps != nil {
 		t.Fatalf("versions with no render stamp are witnessed %v, want none", unstamped.RenderStamps)
+	}
+}
+
+// TestIdentifierSnapshotKeysLegionReadsByTheirColumns holds a snapshot to key each legion_reads row
+// by its columns, as a table with no primary key (identifierKeylessComparedTables), while another
+// table keyed by the same kind of serial id keeps its key.
+func TestIdentifierSnapshotKeysLegionReadsByTheirColumns(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, storetest.Empty(t))
+	if err != nil {
+		t.Fatalf("open the snapshot's database: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	for _, table := range []string{"legion_reads", "post_body_history"} {
+		if _, err := pool.Exec(ctx, fmt.Sprintf(`create table %s (id bigserial primary key, project text not null, reason text not null)`, table)); err != nil {
+			t.Fatalf("create %s: %v", table, err)
+		}
+		if _, err := pool.Exec(ctx, fmt.Sprintf(`insert into %s (project, reason) values ('P1', 'retry'), ('P2', 'start')`, table)); err != nil {
+			t.Fatalf("fill %s: %v", table, err)
+		}
+	}
+	snap, err := captureEffectTables(ctx, pool, []string{"legion_reads", "post_body_history"})
+	if err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	for table, pk := range map[string][]string{"legion_reads": nil, "post_body_history": {"id"}} {
+		rows := snap.Rows[table]
+		if !slices.Equal(rows.PrimaryKey, pk) || len(rows.Rows) != 2 {
+			t.Fatalf("%s: snapshot keyed by %v with %d rows, want %v and 2 rows", table, rows.PrimaryKey, len(rows.Rows), pk)
+		}
+		for key, row := range rows.Rows {
+			want, err := identifierSnapshotRowKey(pk, row)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if key != want {
+				t.Errorf("%s: row keyed %q, want %q", table, key, want)
+			}
+		}
 	}
 }
 

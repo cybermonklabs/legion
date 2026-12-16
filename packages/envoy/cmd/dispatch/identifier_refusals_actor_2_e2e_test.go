@@ -617,6 +617,8 @@ func (c *actorRowCase) buildMessageDelete(prefix string) identifierBuiltRequest 
 func (c *actorRowCase) buildCommentBodyPutV2() identifierBuiltRequest {
 	issue := c.seedIssue()
 	id := c.seedComment(issue.Key, true)
+	// comment.edited and its notifications carry the comment as stored, its created_at included.
+	c.recordSeedTime("comments.created_at", c.seedRowTime(`SELECT created_at FROM comments WHERE id = $1::uuid`, id))
 	read := c.seedCall(http.MethodGet, "/api/v2/comments/"+id+"/body", nil, credSharedAgent, http.StatusOK)
 	etag := read.header.Get("ETag")
 	if etag == "" {

@@ -20,6 +20,11 @@ func init() {
 		"r01-put-api-v1-settings-delivery-actor-id",
 		"r01-put-api-v2-settings-delivery-actor-id",
 	)
+	// Each project a form of this entry configures stays configured, and every later write of a
+	// Legion setting on the same stack reads each configured project's daemon (legion/intake.go
+	// SettingsChanged): W and B store the lone-CR forms' settings, which H refuses, so those reads
+	// would differ in a later entry's window unless the projects end with this entry's own stacks.
+	registerIdentifierOwnStackEntries("r01-put-api-v1-projects-key-legion-daemon-actor-id")
 	actorRowRegister([]actorRowSpec{
 		{
 			id:      "r01-post-api-v1-issues-key-artifacts-actor-id-json",
@@ -687,6 +692,8 @@ func (c *actorRowCase) buildArtifactRename(prefix string) identifierBuiltRequest
 func (c *actorRowCase) buildArtifactDelete(prefix string) identifierBuiltRequest {
 	issue := c.seedIssue()
 	doc := c.seedIssueDoc(issue.Key, c.docName("del"))
+	// artifact.removed and its notifications carry the document as the seed wrote it.
+	c.recordSeedTime("artifacts.created_at", c.seedRowTime(`SELECT created_at FROM artifacts WHERE id = $1::uuid`, doc.ID))
 	return c.built(actorRowReq{
 		path:    prefix + "/artifacts/" + doc.ID,
 		body:    map[string]any{"actor": c.actorMap()},
