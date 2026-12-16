@@ -189,6 +189,7 @@ import {
   INBOX_VARIABLE,
   InboxDropError,
   InboxGiveUpError,
+  InboxLegacyConflictError,
   InboxUnrecordedSendError,
 } from "./legion-inbox"
 import {
@@ -1585,6 +1586,19 @@ export function createChannelDelivery(input: {
                 startHandoff()
                 input.deliveryWritten?.(deliveryKey)
                 return input.notifier.notification(notification(rendered, rendered.content))
+              }).catch(async (error: unknown) => {
+                // The bridge never wrote a card it answered transcript_unread, and cannot tell
+                // whether Claude Code has the Send: only Dispatch's cannot-tell reply says so.
+                if (
+                  error instanceof InboxLegacyConflictError &&
+                  error.code === "transcript_unread" &&
+                  isUserTurnCandidate(rendered) &&
+                  recipient === input.identity.id &&
+                  (await routing?.router.answerCardUnread?.(rendered.delivery)) === true
+                ) {
+                  return "refused" as const
+                }
+                throw error
               })
             : await write.handoff()
         if (typeof outcome === "object" && outcome.outcome === "held") {

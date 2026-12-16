@@ -240,6 +240,11 @@ class ReplyPosts {
  *  attempt, and Dispatch leaves a failed attempt as it is. */
 const failedAtDispatch = new Map<string, string>()
 
+/** The reason each scratch directory's Send's attempt holds at Dispatch, which an error reply
+ *  with a reason set there while the attempt was unsettled: Dispatch stores only the reason then,
+ *  keeps the attempt's state, and clears the reason when a later error reply fails the attempt. */
+const reasonAtDispatch = new Map<string, string>()
+
 /** The scratch directories whose Send's attempt Dispatch holds accepted: a pane's accept of it,
  *  or an accept a process before it made. */
 const acceptedAtDispatch = new Set<string>()
@@ -314,6 +319,9 @@ async function pane(
             error: failedAtDispatch.get(directory) ?? null,
             reply_id: null,
             accepted_at: acceptedAtDispatch.has(directory) ? "2026-12-15T00:00:00Z" : null,
+            ...(reasonAtDispatch.has(directory)
+              ? { reply_reason: reasonAtDispatch.get(directory) }
+              : {}),
           },
         ],
       },
@@ -363,8 +371,12 @@ async function pane(
             }
             replies.push({ target, result })
             posts.push(["reply", result])
-            if ("error" in result && !("reason" in result) && !failedAtDispatch.has(directory)) {
-              failedAtDispatch.set(directory, result.error)
+            if ("error" in result && !failedAtDispatch.has(directory)) {
+              if (result.reason !== undefined) reasonAtDispatch.set(directory, result.reason)
+              else {
+                failedAtDispatch.set(directory, result.error)
+                reasonAtDispatch.delete(directory)
+              }
             }
             if (replyPosts?.mode === "land, then hang" && "error" in result) {
               return new Promise<undefined>(() => undefined)
@@ -1861,7 +1873,7 @@ test("a card's give-up error reply Dispatch does not answer is owed in the turn 
     expect(await session.deliver(3)).toBe("nak")
     expect(replyPosts.held).toBe(1)
     expect(session.posts).toEqual([])
-    expect((await readUserTurnState(userTurnStateFile(directory, SESSION))).card_given_up).toEqual([
+    expect((await readUserTurnState(userTurnStateFile(directory, SESSION))).card_replies).toEqual([
       [KEY, "hook"],
     ])
     replyPosts.mode = "pass"
@@ -1879,7 +1891,7 @@ test("a card's give-up error reply Dispatch does not answer is owed in the turn 
       error: GIVEN_UP_REPLIES.hook,
     })
     const saved = await readUserTurnState(userTurnStateFile(directory, SESSION))
-    expect(saved.card_given_up).toBeUndefined()
+    expect(saved.card_replies).toBeUndefined()
     expect(saved.receipt_states).toContainEqual([KEY, "confirmed"])
 
     const cards = inbox.cards().length
@@ -1910,8 +1922,133 @@ test("a card of a person's Send whose attempt Dispatch's thread shows accepted g
     expect(session.posts).toEqual([])
     expect(await session.attemptAtDispatch()).toMatchObject({ state: "sent", error: null })
     expect(
-      (await readUserTurnState(userTurnStateFile(directory, SESSION))).card_given_up,
+      (await readUserTurnState(userTurnStateFile(directory, SESSION))).card_replies,
     ).toBeUndefined()
+  } finally {
+    await session.close()
+  }
+})
+
+// The Legion bridge answers a card's line transcript_unread where it cannot tell whether Claude
+// Code has the Send, as its first-start count does for a card whose text its restored rows
+// outnumber, and never writes the card. Where Dispatch's thread shows the attempt never accepted
+// and unsettled, the plugin posts the cannot-tell reply a Send's line answered transcript_unread
+// gets, with that reason, so Dispatch keeps the attempt's state and records the reason, and the
+// person's card reads not yet known rather than sent. The frame is answered done with no notice,
+// and a later frame of it hands the bridge nothing.
+test("a card of a person's Send the bridge answers transcript_unread gets the cannot-tell reply once, which Dispatch records as the attempt's reason", async () => {
+  const directory = scratch()
+  await handledWithNoReservation(directory)
+  const inbox = await bridge(join(directory, "inbox.sock"), "ok", undefined, "transcript_unread")
+  const session = await pane(directory, new Set<string>())
+  try {
+    expect(await session.deliver(1)).toBe("done")
+    expect(session.posts).toEqual([["reply", CANNOT_TELL.result]])
+    expect(await session.attemptAtDispatch()).toMatchObject({
+      state: "sent",
+      error: null,
+      accepted_at: null,
+      reply_reason: "transcript_unread",
+    })
+    expect(inbox.cards()).toHaveLength(1)
+    expect(inbox.notices()).toEqual([])
+    const saved = await readUserTurnState(userTurnStateFile(directory, SESSION))
+    expect(saved.receipt_states).toContainEqual([KEY, "confirmed"])
+
+    expect(await session.deliver(2)).toBe("done")
+    await session.router().recover()
+    expect(inbox.cards()).toHaveLength(1)
+    expect(session.posts).toHaveLength(1)
+    expect(session.dispatchCalls.filter(([call]) => call === "accept")).toEqual([])
+  } finally {
+    await session.close()
+  }
+})
+
+// A card's cannot-tell reply that Dispatch does not answer past the reply route's retries is owed
+// in the session's turn file, and the frame goes back to the stream. The next start's recovery
+// pass reads Dispatch's thread again and posts the reply once where the attempt is still never
+// accepted and unsettled, with no recover or accept call; a later pass and a later frame of it
+// post nothing more.
+test("a card's cannot-tell reply Dispatch does not answer is owed in the turn file, and the next start posts it once with no recover or accept call", async () => {
+  const directory = scratch()
+  await handledWithNoReservation(directory)
+  const inbox = await bridge(join(directory, "inbox.sock"), "ok", undefined, "transcript_unread")
+  const replyPosts = new ReplyPosts()
+  replyPosts.mode = "refuse"
+  let session = await pane(directory, new Set<string>(), { replyPosts })
+  try {
+    expect(await session.deliver(1)).toBe("nak")
+    expect(replyPosts.held).toBe(1)
+    expect(session.posts).toEqual([])
+    expect((await readUserTurnState(userTurnStateFile(directory, SESSION))).card_replies).toEqual([
+      [KEY, "transcript_unread"],
+    ])
+    replyPosts.mode = "pass"
+    await session.close()
+    resetUserTurnAcceptsForTests()
+    session = await pane(directory, new Set<string>(), { replyPosts })
+    await session.router().recover()
+    await session.router().recover()
+    expect(session.posts).toEqual([
+      ["reply", { ...CANNOT_TELL.result, followUp: expect.any(Boolean) }],
+    ])
+    expect(session.dispatchCalls).toEqual([])
+    expect(await session.attemptAtDispatch()).toMatchObject({
+      state: "sent",
+      reply_reason: "transcript_unread",
+    })
+    const saved = await readUserTurnState(userTurnStateFile(directory, SESSION))
+    expect(saved.card_replies).toBeUndefined()
+    expect(saved.receipt_states).toContainEqual([KEY, "confirmed"])
+
+    const cards = inbox.cards().length
+    expect(await session.deliver(2)).toBe("done")
+    expect(inbox.cards()).toHaveLength(cards)
+    expect(session.posts).toHaveLength(1)
+  } finally {
+    await session.close()
+  }
+})
+
+// A card answered transcript_unread whose attempt Dispatch's thread shows accepted is of a Send a
+// process of this session took as its turn: it gets no cannot-tell reply here, and owes none.
+test("a card of a person's Send the bridge answers transcript_unread whose attempt Dispatch's thread shows accepted gets no reply, and owes none", async () => {
+  const directory = scratch()
+  await handledWithNoReservation(directory)
+  acceptedAtDispatch.add(directory)
+  const inbox = await bridge(join(directory, "inbox.sock"), "ok", undefined, "transcript_unread")
+  const session = await pane(directory, new Set<string>())
+  try {
+    expect(await session.deliver(1)).toBe("nak")
+    await session.router().recover()
+    expect(inbox.cards()).toHaveLength(1)
+    expect(session.posts).toEqual([])
+    expect(await session.attemptAtDispatch()).not.toHaveProperty("reply_reason")
+    expect(
+      (await readUserTurnState(userTurnStateFile(directory, SESSION))).card_replies,
+    ).toBeUndefined()
+  } finally {
+    await session.close()
+  }
+})
+
+// A card answered transcript_unread whose attempt Dispatch's thread already shows answered with
+// the cannot-tell reply's code, as a reply an earlier process posted and never recorded leaves it,
+// is recorded answered with no second post, and its frame is answered done.
+test("a card of a person's Send the bridge answers transcript_unread whose attempt Dispatch already holds the cannot-tell reply for is recorded answered with no second post", async () => {
+  const directory = scratch()
+  await handledWithNoReservation(directory)
+  reasonAtDispatch.set(directory, "transcript_unread")
+  const inbox = await bridge(join(directory, "inbox.sock"), "ok", undefined, "transcript_unread")
+  const session = await pane(directory, new Set<string>())
+  try {
+    expect(await session.deliver(1)).toBe("done")
+    expect(session.posts).toEqual([])
+    expect(inbox.cards()).toHaveLength(1)
+    const saved = await readUserTurnState(userTurnStateFile(directory, SESSION))
+    expect(saved.receipt_states).toContainEqual([KEY, "confirmed"])
+    expect(saved.card_replies).toBeUndefined()
   } finally {
     await session.close()
   }
