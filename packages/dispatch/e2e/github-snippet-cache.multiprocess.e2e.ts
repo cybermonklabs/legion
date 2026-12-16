@@ -77,6 +77,7 @@ import {
   watchSnippetAnswers,
   withReads,
 } from "./github-snippet-sources";
+import { isLiveSocket } from "./live-socket-watch";
 import { restoreProcesses, startProcess, stopProcess } from "./process-control";
 import { sql } from "./psql";
 import { expandedComment } from "./reference-surfaces";
@@ -1818,32 +1819,37 @@ async function deliverAndApply(
   return posted.delivery;
 }
 
-/** How long the privatization row watches its open page keep the figure it drew, from the
- *  delivery's application. A page that is sent `github_repository.invalidated` drops the figure in
- *  that frame's own handler (`invalidateGitHubSnippets`, web/src/api/event-feed.ts), so it has
- *  dropped it once its live socket carries the event: the row measures that carriage for an event
- *  committed after the window, on the same socket, and requires it to take less than the window. */
-const keptWindow = seconds(5);
+/** One event a page's live socket carried: its id in the feed (`LiveEventFrame.id`), its type and
+ *  its payload's id (null for a payload with none). */
+interface CarriedEvent {
+  readonly feed: number;
+  readonly id: string | null;
+  readonly type: string;
+}
 
-/** Every event `page`'s live socket carries from its next navigation on, in arrival order: its
- *  type, its payload's id (null for a payload with none) and the moment this process saw it. */
-function liveEvents(
-  page: Page
-): readonly { readonly at: number; readonly id: string | null; readonly type: string }[] {
-  const carried: { at: number; id: string | null; type: string }[] = [];
+/** Every event `page`'s live socket carries from its next navigation on, in arrival order. */
+function liveEvents(page: Page): readonly CarriedEvent[] {
+  const carried: CarriedEvent[] = [];
   page.on("websocket", (socket) => {
-    if (new URL(socket.url()).pathname !== "/ws/live") return;
+    if (!isLiveSocket(socket)) return;
     socket.on("framereceived", ({ payload }) => {
       const frame = JSON.parse(
         typeof payload === "string" ? payload : payload.toString("utf8")
       ) as {
         readonly type?: string;
+        readonly id?: unknown;
         readonly event?: { readonly type?: string; readonly payload?: { readonly id?: unknown } };
       };
-      if (frame.type !== "event" || typeof frame.event?.type !== "string") return;
+      if (
+        frame.type !== "event" ||
+        typeof frame.id !== "string" ||
+        typeof frame.event?.type !== "string"
+      ) {
+        return;
+      }
       const id = frame.event.payload?.id;
       carried.push({
-        at: Date.now(),
+        feed: Number(frame.id),
         id: typeof id === "string" ? id : null,
         type: frame.event.type,
       });
@@ -1852,7 +1858,45 @@ function liveEvents(
   return carried;
 }
 
-// SLOW(>=2s): warms two PUBLIC sources and an open page, privatizes one through the listener, watches the page for 5 s and reloads it.
+/** The control of a row whose open page hears nothing of a delivery: a comment committed in
+ *  `issue`, an issue the page does not show, once the delivery was applied, reaches the page's
+ *  live socket (`carried`, from `liveEvents`). The feed carries a page its events in id order, so
+ *  an event the delivery's application appended, whose id is lower than the comment's, reached
+ *  the page before it. Once the comment's event has arrived, neither the socket nor the log from
+ *  `head`, the events' head read before the delivery, to that event holds a `withheld` event. */
+async function laterEventReaches(
+  carried: readonly CarriedEvent[],
+  issue: string,
+  head: number,
+  withheld: string
+): Promise<void> {
+  const later = await createComment(issue, { body: "Committed after the delivery." });
+  const reached = () =>
+    carried.find((event) => event.type === "comment.created" && event.id === later.id)?.feed;
+  await expect
+    .poll(reached, { message: "the later comment's event on the open page's live socket" })
+    .toBeDefined();
+  const feed = reached() ?? 0;
+  expect(
+    feed,
+    "the later comment's id in the feed, past its head before the delivery"
+  ).toBeGreaterThan(head);
+  expect(
+    carried.map((event) => event.type),
+    "the events the open page's live socket carried"
+  ).not.toContain(withheld);
+  const logged = (
+    await sql(`select type from events where id > ${head} and id <= ${feed} order by id`)
+  ).split("\n");
+  expect(logged, "the events committed from the delivery to the later comment").toContain(
+    "comment.created"
+  );
+  expect(logged, "the events committed from the delivery to the later comment").not.toContain(
+    withheld
+  );
+}
+
+// SLOW(>=2s): warms two PUBLIC sources and an open page, privatizes one through the listener, watches the page until a later event reaches it and reloads it.
 test("signed privatization refuses public previews on both processes, and an open page keeps its drawn one until it reloads", async ({
   page,
 }) => {
@@ -1884,48 +1928,25 @@ test("signed privatization refuses public previews on both processes, and an ope
       if (document.querySelector(selector) === null) slot.__figureLeft = true;
     }).observe(document, { childList: true, subtree: true });
   }, `[data-turn="comment:${open.comment}"] figure[data-github-snippet]`);
-  // An issue the page does not show, whose comment after the window times the live socket.
+  // An issue the page does not show, whose comment after the delivery shows the live socket
+  // carried the page every event before it.
   const elsewhere = await createIssue({ force: true, project, title: "After the privatization" });
   const generation = await githubAuthority({ kind: "generation", repository: changed.repo });
   const head = Number(await sql("select coalesce(max(id), 0) from events"));
 
   await patchFakeGithubRepo(changed.repo, { visibility: "PRIVATE" });
   const delivery = await deliverAndApply("repository", eventFor(changed));
-  const applied = Date.now();
   expect(await appliedEffects(delivery), "the privatization's committed effects").toBeGreaterThan(
     0
   );
 
   // F0 appends no github_repository.invalidated (applyGitHubAuthority,
   // delivery/github_authority.go), the page's only signal to drop a snippet it drew
-  // (web/src/api/event-feed.ts): the open page keeps its figure for the whole window.
-  await sleep(Math.max(0, applied + keptWindow - Date.now()));
+  // (web/src/api/event-feed.ts): a later event reaches the open page with none before it, and the
+  // page keeps its figure.
+  await laterEventReaches(carried, elsewhere.key, head, "github_repository.invalidated");
   await expect(figure).toHaveCount(1);
   await expect(figure.locator(`figcaption a[href="${href}"]`)).toHaveCount(1);
-
-  // The socket carried events all the while: one committed after the window reaches the page in
-  // less than the window, and the feed carries events in id order, so an event the application
-  // had appended would have reached the page before it.
-  const requested = Date.now();
-  const later = await createComment(elsewhere.key, { body: "Committed after the window." });
-  const arrival = () =>
-    carried.find((event) => event.type === "comment.created" && event.id === later.id)?.at;
-  await expect
-    .poll(arrival, { message: "the later comment's event on the open page's live socket" })
-    .toBeDefined();
-  const delivered = (arrival() ?? Number.POSITIVE_INFINITY) - requested;
-  await test.info().attach("privatization-live-socket-delivery", {
-    body: JSON.stringify({ deliveredMs: delivered, windowMs: keptWindow }),
-    contentType: "application/json",
-  });
-  expect(
-    delivered,
-    "ms from the later comment's request to its event on the open page"
-  ).toBeLessThan(keptWindow);
-  expect(
-    carried.map((event) => event.type),
-    "the events the open page's live socket carried"
-  ).not.toContain("github_repository.invalidated");
   expect(
     await page.evaluate(() => {
       const slot = window as unknown as { __figureLeft?: boolean };
@@ -1933,13 +1954,6 @@ test("signed privatization refuses public previews on both processes, and an ope
     }),
     "the open page's figure left at any moment from the delivery to the later event"
   ).toBe(false);
-  // The log holds none either: past the head read before the delivery, the later comment's event
-  // and no invalidation.
-  const logged = (await sql(`select type from events where id > ${head} order by id`)).split("\n");
-  expect(logged, "the events committed since the delivery").toContain("comment.created");
-  expect(logged, "the events committed since the delivery").not.toContain(
-    "github_repository.invalidated"
-  );
 
   // A reload keeps nothing: the page reads the link again, Dispatch refuses the read (200 with
   // a null snippet), and the link draws plain.
@@ -2094,7 +2108,7 @@ test("a held public read cannot restore invalidated authority", async ({ page })
   }
 });
 
-// SLOW(>=2s): holds a page's read of a PUBLIC source across a publicized delivery, two redraws and a reload, through each API version.
+// SLOW(>=2s): holds a page's read of a PUBLIC source across a publicized delivery, a later event on its live socket, two redraws and a reload, through each API version.
 test("an open page keeps its snippets across a publicized delivery, a held read's lines included, until a reload reads GitHub again", async ({
   page,
 }) => {
@@ -2103,11 +2117,20 @@ test("an open page keeps its snippets across a publicized delivery, a held read'
     versions.map((version) => ({ label: `remount-v${version}`, visibility: "PUBLIC" as const }))
   );
   await watchSnippetAnswers(page.context());
+  // From the page's first navigation on: the events its live socket carries.
+  const carried = liveEvents(page);
   for (const [index, source] of sources.entries()) {
     const version = versions[index];
     if (version === undefined) throw new Error("one version per source");
     await test.step(`a read held across a publicized delivery through /api/v${version}`, async () => {
       const project = await projectNaming(source.repo, "alice");
+      // An issue the page does not show, whose comment after the delivery shows the live socket
+      // carried the page every event before it.
+      const elsewhere = await createIssue({
+        force: true,
+        project,
+        title: "After the publicized delivery",
+      });
       const warm = linkOf(source);
       const held = `https://github.com/${source.repo}/blob/${source.commit}/${source.paths[0]}#L13-L15`;
       const figureOf = (scope: Locator, href: string) =>
@@ -2156,13 +2179,16 @@ test("an open page keeps its snippets across a publicized delivery, a held read'
 
         // A publicized delivery ends the repository's authority while GitHub still answers PUBLIC.
         // F0 appends no github_repository.invalidated (applyGitHubAuthority,
-        // delivery/github_authority.go), so the page hears nothing and keeps the warm figure.
+        // delivery/github_authority.go), so a later event reaches the page with none before it,
+        // and the page keeps the warm figure.
         const generation = await githubAuthority({ kind: "generation", repository: source.repo });
+        const head = Number(await sql("select coalesce(max(id), 0) from events"));
         await deliverAndApply("repository", eventFor(source, "publicized"));
         expect(
           BigInt(await githubAuthority({ kind: "generation", repository: source.repo })),
           "the repository's invalidation generation after the event"
         ).toBeGreaterThan(BigInt(generation));
+        await laterEventReaches(carried, elsewhere.key, head, "github_repository.invalidated");
         await expect(figureOf(drawn.scope, warm)).toHaveCount(1);
         expect(
           [readsOf(10), readsOf(13)],
