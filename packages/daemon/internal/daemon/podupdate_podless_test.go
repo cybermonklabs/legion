@@ -460,9 +460,14 @@ func TestALaunchUnderARoundWithNoProcessIsLaunchedOnce(t *testing.T) {
 		heldAsk = podlessMember(claim.RoleImplementer, supervise.StateLaunchUncertain, false)
 	)
 	// launchTurn is a minute past the round's bound, and pastTheBound is the wake pacing of a wave
-	// that gives the launch its turn then, as INFRA-4455's tester waited 1745 s for its turn.
+	// that gives the launch its turn then, as INFRA-4455's tester waited 1745 s for its turn. A start
+	// a claim is owed is let out startOwedBound after it was raised whatever the pacing says
+	// (supervise's boundPlace), and the start of a queued claim is owed, so the paced rows raise their
+	// start five minutes before the round's bound: the pacing, not that bound, decides the launch runs
+	// past the round's bound.
 	launchTurn := podUpdateBound.Add(time.Minute)
 	pastTheBound := pacedUntil(launchTurn)
+	pacedStart := podUpdateBound.Add(-5 * time.Minute)
 	for _, tc := range []struct {
 		name    string
 		members []podUpdateRole
@@ -503,13 +508,13 @@ func TestALaunchUnderARoundWithNoProcessIsLaunchedOnce(t *testing.T) {
 		{
 			name:     "resumed before the bound and launched by the wake pacing after it",
 			members:  []podUpdateRole{answeredThenSuspended(claim.RoleImplementer)},
-			resumeAt: podUpdateStart, pace: pastTheBound, byIssue: true,
+			resumeAt: pacedStart, pace: pastTheBound, byIssue: true,
 			lost: []claim.Role{launching}, answered: []claim.Role{claim.RoleImplementer},
 		},
 		{
 			name:     "the bound is read when the launch runs",
 			members:  []podUpdateRole{heldAsk},
-			resumeAt: podUpdateStart, pace: pastTheBound, bounded: true,
+			resumeAt: pacedStart, pace: pastTheBound, bounded: true,
 			lost: []claim.Role{claim.RoleImplementer, launching},
 		},
 		{

@@ -507,23 +507,29 @@ func TestAStartOfALeftIssueRetiresItsUnstartedClaim(t *testing.T) {
 // the step the issue stands at names for its role (startOnAnotherAgentsSession,
 // workflow.StandingStepAgent): the claim holds that agent's session and waits, queued, for the
 // start of its step's own agent. The boot's rule resume (RuleResume), which names none, finishes
-// without acting. The control is the same claim with no plan step naming another agent: the same
-// resume resumes it. The fault: the no-agent resume resumes the claim on another agent's step,
-// continuing the earlier agent's session for work another agent owns.
+// without acting. The control is the same queued claim whose session is the standing step's own
+// agent's: the same resume resumes it. (Before the suspension went, a claim the daemon itself
+// suspended was let through whatever agent its session was of; with no stored mark of who ended a
+// session, the agent decides.) The fault: the no-agent resume resumes the claim on another agent's
+// step, continuing the earlier agent's session for work another agent owns.
 func TestANoAgentResumeLeavesAClaimOnAnotherAgentsSessionQueued(t *testing.T) {
 	t.Parallel()
+	// standing is the agent of the step the issue stands at with no plan: entry 2 of the default
+	// task, the implementer's run (seedEntryRun).
+	standing := stepplan.AgentOf(stepplan.DefaultTask, 2, stepplan.Step{}).ID()
 	for _, tc := range []struct {
 		name string
-		// otherAgentsStep is whether the issue stands at a step of the role whose agent is not the
-		// one whose session the claim holds (putTwoStepPlan).
+		// agent is the agent whose session the claim holds; otherAgentsStep is whether the issue
+		// stands at a step of the role whose agent is another (putTwoStepPlan).
+		agent           stepplan.AgentID
 		otherAgentsStep bool
 		wantResumed     bool
 	}{
-		{name: "the boot's rule resume leaves a claim on another agent's session queued", otherAgentsStep: true},
-		{name: "control: the boot's rule resume resumes a claim no step of another agent waits for", wantResumed: true},
+		{name: "the boot's rule resume leaves a claim on another agent's session queued", agent: earlierAgent, otherAgentsStep: true},
+		{name: "control: the boot's rule resume resumes a claim on its standing step's own agent's session", agent: standing, wantResumed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newAgentStartRig(t, true)
+			r := newAgentStartRigOf(t, true, tc.agent)
 			if tc.otherAgentsStep {
 				putTwoStepPlan(t, r)
 			}
