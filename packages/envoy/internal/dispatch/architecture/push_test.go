@@ -211,7 +211,7 @@ func TestAPushAfterCloseStartsNothing(t *testing.T) {
 // short, which this test does not need, and which
 // TestCoverPushesLetsNoAnswerCloseMayHaveCutShortCoverAPush holds. The worker, returning on the
 // process's stop, logs one WARN line naming the source, its branch and the one push, which the
-// next process's five-minute import repairs, and no line of a failed import
+// five-minute import repairs, and no line of a failed import
 // (importAfterPushFailedMessage), since the error syncAfter answered it is the stop's own. Close
 // waits for the worker, so the lines are logged once Close has returned. It fails where
 // importPushes logs the failure line of an import the stop cut short.

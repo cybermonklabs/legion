@@ -550,9 +550,12 @@ the same App every 5 minutes, so a GitHub failure of those reads shows there wit
 An attempt is one pass of a loop, on the server that holds the loop's lease. It is recorded when
 the pass ends, in place of the attempt before it. A pass records nothing when it sent GitHub
 nothing and met no failure: for example, the sweep before NATS connects, a CI reconcile with no
-repository to read, an architecture import with no enabled source, or a delivery reconcile with no
-delivery settings and no pull request to read again. A pass that the server's shutdown cut short
-records nothing either. The same reads made by a route or a command record nothing.
+repository to read, an architecture import with no enabled source or whose every source last
+synced successfully within the hour, or a delivery reconcile with no delivery settings and no
+pull request to read again. The architecture import reads a source at most once an hour after a
+successful sync, so on a healthy server its newest attempt can be up to about an hour old. A pass
+that the server's shutdown cut short records nothing either. The same reads made by a route or a
+command record nothing.
 
 An attempt is `failed` when it meets a failure of one of two kinds. The first kind is an answer
 that the GitHub client counts on every request a pass sends:

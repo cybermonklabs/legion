@@ -1258,9 +1258,10 @@ func TestSyncRecordsAReResolvedInstallation(t *testing.T) {
 	}
 }
 
-// ListEnabled names every enabled source as its project and repository, ordered by project and
-// then by the order the project's sources were added (not by repository name).
-func TestListEnabledNamesEveryEnabledSource(t *testing.T) {
+// ListDue names every enabled source no sync has succeeded on as its project and repository,
+// ordered by project and then by the order the project's sources were added (not by repository
+// name).
+func TestListDueNamesEveryEnabledSource(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	importer, database := newImporterFixture(t, &fakeSource{t: t, files: validFiles()})
@@ -1274,9 +1275,9 @@ func TestListEnabledNamesEveryEnabledSource(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("seed sources: %v", err)
 	}
-	sources, err := importer.ListEnabled(ctx)
+	sources, err := importer.ListDue(ctx)
 	if err != nil {
-		t.Fatalf("list enabled: %v", err)
+		t.Fatalf("list the sources due an import: %v", err)
 	}
 	want := []EnabledSource{{"CORE", archRepo}, {"CORE", "acme/infra"}, {"OPS", "legion/ops"}}
 	if !reflect.DeepEqual(sources, want) {

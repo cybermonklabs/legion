@@ -16,10 +16,10 @@ import (
 
 // Every line push.go logs: each message is held once, here, for the code and the tests alike.
 const (
-	pushAfterCloseMessage = "dispatch architecture: a push reached the importer after it began to close; this process imports nothing for it, and a source on that repository and branch, if any, is imported again at its next five-minute pass"
+	pushAfterCloseMessage = "dispatch architecture: a push reached the importer after it began to close; this process imports nothing for it, and a source on that repository and branch, if any, is imported again by the five-minute import once an hour has passed since its last successful sync"
 	// pushRefusedMessage is recordPush's WARN line for a push of a source whose worker the count
 	// refused, because Close had begun.
-	pushRefusedMessage = "dispatch architecture: a push reached the importer after it began to close; this process does not import the source for it, and the source is imported again at its next five-minute pass"
+	pushRefusedMessage = "dispatch architecture: a push reached the importer after it began to close; this process does not import the source for it, and the source is imported again by the five-minute import once an hour has passed since its last successful sync"
 	// importedAfterPushMessage is a push worker's INFO line for each import it made.
 	importedAfterPushMessage = "dispatch architecture: imported after a push"
 	// importAfterPushFailedMessage is a push worker's WARN line for each import that failed while
@@ -27,7 +27,7 @@ const (
 	importAfterPushFailedMessage = "dispatch architecture: import after a push failed"
 	// pushesUncoveredMessage is a push worker's WARN line for the pushes no import covered before
 	// the process stopped.
-	pushesUncoveredMessage = "dispatch architecture: the process stopped before an import covered these pushes; the next process's five-minute import repairs them"
+	pushesUncoveredMessage = "dispatch architecture: the process stopped before an import covered these pushes; the five-minute import repairs them once an hour has passed since the source's last successful sync"
 )
 
 // pushedSource is the pushes of one source that no import has covered yet. Its entry in
@@ -58,12 +58,13 @@ type pushedSource struct {
 // begun starts nothing either and answers nil before it reads a source, and logs one WARN line
 // naming repo and branch (pushAfterCloseMessage). All Pushed knows there is that this process
 // imports nothing for the push: a source on that repository and branch, if there is one, is
-// imported again at its next five-minute pass, by whichever process runs it. Shutdown closes the
-// importer before it waits for the intakes (cmd/dispatch/shutdown.go), so every push of a branch
-// an intake hands over during that wait logs the line, a push to a repository no source is on
-// included. A failed read of the sources is the error. The line and the error show repo and
-// branch as githubapp.ShownBody shows them, because both are GitHub's text. The read is on the
-// pool, so ctx must hold no connection of it.
+// imported again by the five-minute import of whichever process runs it, once syncCover has
+// passed since its last successful sync. Shutdown closes the importer before it waits for the
+// intakes (cmd/dispatch/shutdown.go), so every push of a branch an intake hands over during that
+// wait logs the line, a push to a repository no source is on included. A failed read of the
+// sources is the error. The line and the error show repo and branch as githubapp.ShownBody shows
+// them, because both are GitHub's text. The read is on the pool, so ctx must hold no connection
+// of it.
 func (i *Importer) Pushed(ctx context.Context, repo, branch string) error {
 	if !i.HasApp() {
 		return nil
@@ -95,9 +96,9 @@ func (i *Importer) Pushed(ctx context.Context, repo, branch string) error {
 // when none runs. The worker is counted in i.running before its goroutine starts, so Close waits
 // for it; when the count refuses it, because Close has begun, no worker starts and nothing is
 // recorded, and one WARN line names the source and branch (pushRefusedMessage): this process does
-// not import the source for the push, and the source is imported again at its next five-minute
-// pass, by whichever process runs it. A push that finds the worker running is that worker's,
-// which names it if the process stops first (importPushes).
+// not import the source for the push, and the source is imported again by the five-minute import
+// of whichever process runs it, as Pushed's line says. A push that finds the worker running is
+// that worker's, which names it if the process stops first (importPushes).
 func (i *Importer) recordPush(source EnabledSource, branch string) {
 	key := syncKey(source.Project, source.Repo)
 	i.pushMu.Lock()
@@ -133,7 +134,7 @@ func (i *Importer) recordPush(source EnabledSource, branch string) {
 // already on the source row, as the timer's failures are, so the line is for the operator. A
 // worker that returns because the process is stopping, with pushes no completed import covered
 // (coverPushes says which answers cover none), logs one WARN line naming the source, its branch
-// and how many pushes, which the next process's five-minute import repairs, and no failure line,
+// and how many pushes, which the five-minute import repairs (syncCover), and no failure line,
 // since the error may be the stop's own. Whether the process is stopping is read once, by
 // coverPushes under i.pushMu, and the lines follow that one reading: read again here, a Close
 // that began after coverPushes counted a failed import's pushes as covered would skip the failure

@@ -72,7 +72,9 @@ func TestAnImportPassWhoseLeaseIsHeldElsewhereReadsNothing(t *testing.T) {
 // bucket, so the second is due inside that same five-minute bucket, which a lease whose period
 // were SyncInterval would find served. The gap is worked out from SyncInterval alone, not from the
 // period the loop hands the lease, so this test reads the same against a build that handed it
-// SyncInterval and shows the refusal there.
+// SyncInterval and shows the refusal there. The first tick's sync is made older than syncCover
+// before the second, so the source is due again and only the lease could leave the second tick
+// without an import.
 func TestTwoImportTicksTheShortestWaitApartBothImport(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -88,6 +90,7 @@ func TestTwoImportTicksTheShortestWaitApartBothImport(t *testing.T) {
 	if _, heads := fake.lookups(); heads != 1 {
 		t.Fatalf("the first tick looked the branch head up %d times, want once: the tick imports", heads)
 	}
+	ageSync(t, database, "61 minutes")
 	syncAllLeased(ctx, importer, leases, second)
 	if _, heads := fake.lookups(); heads != 2 {
 		t.Fatalf("two ticks %v apart looked the branch head up %d times, want twice: the second tick is due more than a lease period after the first, in a period no pass has served, and imports too", second.Sub(first), heads)
