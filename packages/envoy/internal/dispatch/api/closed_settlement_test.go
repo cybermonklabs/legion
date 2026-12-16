@@ -168,13 +168,16 @@ func recordedAskAuthor(t *testing.T, database *store.Store, document, blockID st
 	return actor, true
 }
 
-// documentOwesSettlement is whether document has a pending-settlement row. The read ends where
-// the shared wait gives up (testwait.GiveUpAt), so a read the database holds up does not outlast a
-// wait that polls it. It takes no cleanup, since a poll calls it many times.
+// documentOwesSettlement is whether document has a pending-settlement row. A read that starts
+// before the shared wait gives up (testwait.GiveUpAt, on the waits' clock, testwait.Now) ends
+// there, so a read the database holds up does not outlast a wait that polls it. A read that starts
+// once that moment has passed has no deadline: a wait asks once more then, and its own give-up
+// report, not this read's error, is what the test prints. It takes no cleanup, since a poll calls
+// it many times.
 func documentOwesSettlement(t *testing.T, database *store.Store, document string) bool {
 	t.Helper()
 	ctx := context.Background()
-	if end, bounded := testwait.GiveUpAt(t); bounded {
+	if end, bounded := testwait.GiveUpAt(t); bounded && testwait.Now().Before(end) {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithDeadline(ctx, end)
 		defer cancel()
