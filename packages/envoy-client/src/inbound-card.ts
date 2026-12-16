@@ -36,6 +36,9 @@ export interface InboundCard {
    *  where the sender gave none. A text message's card carries it too, except where it is the
    *  head of the message's own words. Undefined on a Dispatch event and on such a text card. */
   readonly summary?: string | undefined;
+  /** The Dispatch message a `message.*` event's card names, its payload's `id`, which a stand-in
+   *  the bus refused whole (`payload_omitted`) carries with no words. Undefined on any other card. */
+  readonly messageId?: string | undefined;
 }
 
 /** The line every card `renderInbound` writes as TOON opens with. */
@@ -86,12 +89,14 @@ export function readInboundCard(text: string): InboundCard | undefined {
   const message = dispatch === undefined ? fieldOf(envoy, "message") : undefined;
   const summary = fieldOf(envoy, "summary");
   let words: InboundCard["words"];
+  let messageId: unknown;
   if (dispatch !== undefined) {
     const type = fieldOf(dispatch, "type");
-    words =
-      typeof type === "string" && type.startsWith("message.")
-        ? wordsAt(3, "body", fieldOf(fieldOf(dispatch, "payload"), "body"))
-        : undefined;
+    if (typeof type === "string" && type.startsWith("message.")) {
+      const payload = fieldOf(dispatch, "payload");
+      words = wordsAt(3, "body", fieldOf(payload, "body"));
+      messageId = fieldOf(payload, "id");
+    }
   } else {
     words = message === undefined ? wordsAt(1, "summary", summary) : wordsAt(1, "message", message);
   }
@@ -108,5 +113,6 @@ export function readInboundCard(text: string): InboundCard | undefined {
         ? (message as Readonly<Record<string, unknown>>)
         : undefined,
     summary: typeof summary === "string" ? summary : undefined,
+    messageId: typeof messageId === "string" && messageId !== "" ? messageId : undefined,
   };
 }

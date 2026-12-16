@@ -282,10 +282,10 @@ export interface HandledSendRecovery {
    *  attempt acts on it again. Its caller holds the attempt's owner. A post or a record that
    *  fails rejects. */
   readonly refuse: (delivery: DispatchDelivery) => Promise<void>;
-  /** Whether the host's own record holds no write of the person's words `body`, which Dispatch
-   *  stored at `createdAt` (milliseconds since the epoch), as a turn or as a card. It resolves
-   *  false where the record holds one, and where the record cannot be read. */
-  readonly unwritten: (body: string, createdAt: number) => Promise<boolean>;
+  /** Whether the host's own record holds no write of the person's words `body` of the message
+   *  `messageId`, which Dispatch stored at `createdAt` (milliseconds since the epoch), as a turn or
+   *  as a card. It resolves false where the record holds one, and where the record cannot be read. */
+  readonly unwritten: (body: string, createdAt: number, messageId: string) => Promise<boolean>;
 }
 
 /** How long before this host process started Dispatch may have opened the attempt of a Send a
@@ -1192,7 +1192,7 @@ async function unreachedAttempt(
     unreached = { answer: "moved" };
   }
   const createdAt = Date.parse(message.created_at);
-  return Number.isFinite(createdAt) && (await recovery.unwritten(body, createdAt))
+  return Number.isFinite(createdAt) && (await recovery.unwritten(body, createdAt, delivery.id))
     ? unreached
     : undefined;
 }

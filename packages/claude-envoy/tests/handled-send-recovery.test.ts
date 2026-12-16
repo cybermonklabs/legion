@@ -95,12 +95,13 @@ interface DispatchFake {
 
 /**
  * Dispatch after the earlier release accepted S2's attempt 1 with no write receipt (`legacy`), or
- * with no acceptance of it at all (`none`). Its thread of S2 holds the attempt, answered by
- * `reply` where one is given.
+ * with no acceptance of it at all (`none`), storing `body` as its words. Its thread of S2 holds
+ * the attempt, answered by `reply` where one is given.
  */
 function dispatchFake(input: {
   readonly acceptance: "legacy" | "none"
   readonly reply?: Reply
+  readonly body?: string
 }): DispatchFake {
   const fake: DispatchFake = {
     requests: [],
@@ -110,7 +111,7 @@ function dispatchFake(input: {
       const stored = (id: string, attempt: number) => ({
         accepted_as: "user_turn",
         attempt,
-        body: STORED,
+        body: input.body ?? STORED,
         delivery: "steer",
         message_id: id,
         reply_id: replyId,
@@ -319,14 +320,18 @@ async function restartedPane(
 }
 
 /** S2's frame, brought back to `pane`, reaches Claude Code once, as the person's own turn: one
- *  line under its attempt's own row id carrying the stored body, whose row is tagged as S2, from
- *  Dispatch's existing acceptance alone, and with nothing posted on the attempt. */
-async function expectPersonTurn(pane: RestartedPane, fake: DispatchFake): Promise<void> {
+ *  line under its attempt's own row id carrying the stored body `body`, whose row is tagged as S2,
+ *  from Dispatch's existing acceptance alone, and with nothing posted on the attempt. */
+async function expectPersonTurn(
+  pane: RestartedPane,
+  fake: DispatchFake,
+  body = STORED,
+): Promise<void> {
   expect(await pane.channel.enqueue(personSend(S2, 1), openDelivery)).toBe(true)
   expect(pane.lines.map(({ uuid, message, content }) => ({ uuid, message, content }))).toEqual([
-    { uuid: OWN_ROW, message: S2, content: STORED },
+    { uuid: OWN_ROW, message: S2, content: body },
   ])
-  pane.router().observe(liveRow(OWN_ROW, STORED))
+  pane.router().observe(liveRow(OWN_ROW, body))
   await waitFor(async () => pane.messageOf(OWN_ROW) === S2, "S2's row tagged as S2")
   expect(fake.requests).toEqual([`recover ${S2}#1`, `thread ${S2}`])
   expect(fake.replies).toEqual([])
@@ -529,6 +534,140 @@ test("a Send the earlier release showed as a card after its moved-Send reply fal
     } finally {
       await pane.close()
     }
+  }
+})
+
+/** A person's Send longer than the 32,000 UTF-16 units of a body a Dispatch event carries
+ *  (`DISPATCH_EVENT_BODY_MAX`), so the event that brought it cut it, inside its line 501. */
+const LONG = Array.from(
+  { length: 600 },
+  (_, index) => `line ${index}: the person wrote a long Send that runs past one event`,
+).join("\n")
+
+/** The card a release before write receipts showed of S2's attempt 1 where Dispatch's event cut
+ *  its body to `cut`, laid out as 7.3.0's renderInbound writes it: the first part, quoted on one
+ *  line, and the note that it is the first part only. */
+function cutCard(cut: string): string {
+  return [
+    "envoy:",
+    "  to: you (ses_claude)",
+    "  from: dispatch",
+    '  at: "2025-10-09T08:53:20Z"',
+    `  id: evt-${S2}-1`,
+    "  reply_with:",
+    `    command: dispatch message --body ... --in-reply-to ${S2}`,
+    "  dispatch:",
+    "    type: message.created",
+    "    actor:",
+    "      kind: user",
+    "      id: alice",
+    "    payload:",
+    `      id: ${S2}`,
+    `      body: ${JSON.stringify(cut)}`,
+    "      body_truncated: true",
+    `  body_note: the body is its first part only; read it whole with GET /api/v1/messages/${S2}`,
+  ].join("\n")
+}
+
+/** The card a release before write receipts showed of message `id`'s event where the bus refused
+ *  it whole and the outbox sent its stand-in (`payload_omitted`), laid out as 7.3.0's
+ *  renderInbound writes it: the message's id, and no words. */
+function standInCard(id: string): string {
+  return [
+    "envoy:",
+    "  to: you (ses_claude)",
+    "  from: dispatch",
+    '  at: "2025-10-09T08:53:20Z"',
+    `  id: evt-${id}-1`,
+    "  dispatch:",
+    "    type: message.created",
+    "    actor:",
+    "      kind: user",
+    "      id: alice",
+    "    payload:",
+    `      id: ${id}`,
+    "      payload_omitted: true",
+    `  body_note: "this event carries no body: it was too large for the bus; read it whole with GET /api/v1/messages/${id}"`,
+  ].join("\n")
+}
+
+// An earlier release's card of a Send whose event cut its body holds the first part alone, ending
+// inside a line. Alone in its row or folded behind another input, it is the Send's write where its
+// lines are the Send's first lines and its last line starts the Send's next one, so the frame of a
+// moved-reply Send falls back to its card at any age, and the model never reads that part twice.
+test("a Send longer than one event that the earlier release showed as a cut card after its moved-Send reply falls back to its card, never the person's own turn", async () => {
+  const card = cutCard(LONG.slice(0, 32_000))
+  for (const row of [card, `an input before it\n${card}`]) {
+    const fake = dispatchFake({
+      acceptance: "legacy",
+      reply: { author: SESSION, body: MOVED_ACCEPTED_SEND_REPLY },
+      body: LONG,
+    })
+    const pane = await restartedPane(fake, [{ text: row, at: CREATED_MS + 60_000 }], {
+      startedAt: CREATED_MS + 30 * 24 * HOUR_MS,
+    })
+    try {
+      await expectCard(pane)
+      expect(fake.requests).toEqual([`recover ${S2}#1`, `thread ${S2}`])
+      expect(fake.replies).toEqual([])
+    } finally {
+      await pane.close()
+    }
+  }
+})
+
+test("a cut card whose first part is not the Send's start lets the Send become the person's own turn", async () => {
+  const fake = dispatchFake({
+    acceptance: "legacy",
+    reply: { author: SESSION, body: MOVED_ACCEPTED_SEND_REPLY },
+    body: LONG,
+  })
+  const other = `an earlier Send's line\n${LONG}`.slice(0, 32_000)
+  const pane = await restartedPane(fake, [{ text: cutCard(other), at: CREATED_MS + 60_000 }], {
+    startedAt: CREATED_MS + 30 * 24 * HOUR_MS,
+  })
+  try {
+    await expectPersonTurn(pane, fake, LONG)
+  } finally {
+    await pane.close()
+  }
+})
+
+// Where the bus refused the event whole, the earlier release showed the outbox's stand-in, a card
+// with no words that names the message. The agent may have read the message through it, so a
+// stand-in of the Send's own message, alone or folded behind another input, makes its frame fall
+// back to its card; a stand-in of another message holds nothing of the Send.
+test("a stand-in card the earlier release showed of the Send's message falls back to its card, and one of another message lets the turn through", async () => {
+  const card = standInCard(S2)
+  for (const row of [card, `an input before it\n${card}`]) {
+    const fake = dispatchFake({
+      acceptance: "legacy",
+      reply: { author: SESSION, body: MOVED_ACCEPTED_SEND_REPLY },
+    })
+    const pane = await restartedPane(fake, [{ text: row, at: CREATED_MS + 60_000 }], {
+      startedAt: CREATED_MS + 30 * 24 * HOUR_MS,
+    })
+    try {
+      await expectCard(pane)
+      expect(fake.requests).toEqual([`recover ${S2}#1`, `thread ${S2}`])
+    } finally {
+      await pane.close()
+    }
+  }
+  const fake = dispatchFake({
+    acceptance: "legacy",
+    reply: { author: SESSION, body: MOVED_ACCEPTED_SEND_REPLY },
+  })
+  const otherMessage = "22222222-2222-4222-8222-222222222222"
+  const pane = await restartedPane(
+    fake,
+    [{ text: standInCard(otherMessage), at: CREATED_MS + 60_000 }],
+    { startedAt: CREATED_MS + 30 * 24 * HOUR_MS },
+  )
+  try {
+    await expectPersonTurn(pane, fake)
+  } finally {
+    await pane.close()
   }
 })
 

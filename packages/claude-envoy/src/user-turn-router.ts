@@ -146,18 +146,41 @@ function holdsLines(row: readonly string[], send: readonly string[]): boolean {
   return false
 }
 
-/** Whether the transcript row text `text` holds the comparable lines `send`: among its own lines
- *  (`holdsLines`), or among the words of a card it holds (`readInboundCard`). A card writes the
- *  message's words on one line of its own (`body`), so no line of the row says them alone, and it
- *  may stand after other inputs Claude Code folded into the row, so each line that opens a card
- *  (`envoy:`) is read as one. */
-function rowHolds(text: string, send: readonly string[]): boolean {
+/** Whether the comparable lines `part` are the first part of the comparable lines `send`, as an
+ *  event that cut a body carries it: every line but the last is the Send's own, and the last
+ *  starts the Send's next line, since the cut can fall inside a line. */
+function opensLines(part: readonly string[], send: readonly string[]): boolean {
+  const last = part.length - 1
+  return (
+    last >= 0 &&
+    last < send.length &&
+    part.every((line, index) =>
+      index === last ? send[index]?.startsWith(line) : send[index] === line,
+    )
+  )
+}
+
+/** Whether the transcript row text `text` holds the comparable lines `send` of the message
+ *  `messageId`: among its own lines (`holdsLines`), or in a card it holds (`readInboundCard`). A
+ *  card writes the message's words on one line of its own (`body`), so no line of the row says them
+ *  alone, and it may stand after other inputs Claude Code folded into the row, so each line that
+ *  opens a card (`envoy:`) is read as one. A card whose event cut the body (`bodyNote`) holds the
+ *  Send where its words are the Send's first part (`opensLines`), and one that carries no words, a
+ *  stand-in of an event the bus refused whole, where it names the Send's message: the agent may
+ *  have read the message through either. */
+function rowHolds(text: string, send: readonly string[], messageId: string): boolean {
   if (holdsLines(comparableLines(text), send)) return true
   const lines = text.split("\n")
   return lines.some((line, index) => {
     if (line !== "envoy:") return false
-    const words = readInboundCard(lines.slice(index).join("\n"))?.words?.text
-    return words !== undefined && holdsLines(comparableLines(words), send)
+    const card = readInboundCard(lines.slice(index).join("\n"))
+    if (card === undefined) return false
+    const words = card.words?.text
+    if (card.bodyNote === undefined)
+      return words !== undefined && holdsLines(comparableLines(words), send)
+    return words === undefined
+      ? card.messageId === messageId
+      : opensLines(comparableLines(words), send)
   })
 }
 
@@ -1305,14 +1328,18 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     return true
   }
 
-  /** Whether Claude Code's transcript holds no row of the person's words `body`, which Dispatch
-   *  stored at `createdAt` (`HandledSendRecovery.unwritten`): a row holds them where its lines
-   *  hold the body's lines, by the shared line rule (`comparableLines`), also among the inputs
-   *  Claude Code folded into the row, or where a card it holds carries them (`rowHolds`). A row
-   *  dated before then, beyond the clocks' allowance, is an earlier message that said the same. A
-   *  message of pictures alone has no words to match, so it never counts unwritten, and nothing
-   *  counts unwritten where the transcript cannot be read. */
-  const sendUnwritten = async (body: string, createdAt: number): Promise<boolean> => {
+  /** Whether Claude Code's transcript holds no row of the person's words `body` of the message
+   *  `messageId`, which Dispatch stored at `createdAt` (`HandledSendRecovery.unwritten`): a row
+   *  holds them where its lines hold the body's lines, by the shared line rule
+   *  (`comparableLines`), also among the inputs Claude Code folded into the row, or where a card it
+   *  holds carries them (`rowHolds`). A row dated before then, beyond the clocks' allowance, is an
+   *  earlier message that said the same. A message of pictures alone has no words to match, so it
+   *  never counts unwritten, and nothing counts unwritten where the transcript cannot be read. */
+  const sendUnwritten = async (
+    body: string,
+    createdAt: number,
+    messageId: string,
+  ): Promise<boolean> => {
     const words = comparableLines(body)
     if (words.length === 0 || options.nativeSends === undefined) return false
     let sends: readonly NativeSendText[]
@@ -1325,7 +1352,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       return false
     }
     const since = createdAt - HANDLED_SEND_CLOCK_ALLOWANCE_MS
-    return !sends.some(({ text, at }) => (at === undefined || at >= since) && rowHolds(text, words))
+    return !sends.some(
+      ({ text, at }) => (at === undefined || at >= since) && rowHolds(text, words, messageId),
+    )
   }
   const processStartedAt = options.processStartedAt ?? performance.timeOrigin
 

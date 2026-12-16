@@ -1944,7 +1944,7 @@ test("a handled attempt an earlier release accepted and answered only with this 
       },
     });
 
-    expect(unwritten).toEqual([["stored words", Date.parse(CREATED_AT)]]);
+    expect(unwritten).toEqual([["stored words", Date.parse(CREATED_AT), MESSAGE]]);
     if (written) {
       expect(accepted).toBeUndefined();
       expect(session.order).toEqual([`recover:${MESSAGE}#1`, `thread:${MESSAGE}`, "warn:handled"]);
@@ -1978,7 +1978,7 @@ test("a handled attempt an earlier release accepted that Dispatch holds no answe
       },
     });
 
-    expect(unwritten).toEqual([["stored words", Date.parse(CREATED_AT)]]);
+    expect(unwritten).toEqual([["stored words", Date.parse(CREATED_AT), MESSAGE]]);
     if (written) {
       expect(accepted).toBeUndefined();
       expect(session.order).toEqual([`recover:${MESSAGE}#1`, `thread:${MESSAGE}`, "warn:handled"]);
