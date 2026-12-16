@@ -1728,7 +1728,10 @@ func (fs *journalFiles) open(name string, flag int, perm os.FileMode) (journalFi
 }
 
 // holdSyncs makes each later sync wait until the test frees it, and frees every one still
-// waiting when the test ends, so a test that fails during a hold still closes its journal.
+// waiting when the test ends, so a test that fails during a hold still closes its journal. The
+// sync of a batch of transcript_read records alone is not held: the bridge appends one once its
+// first read of the transcript ends, before it hands over the frame that read waited for, and the
+// tests that hold syncs free them by the records of frames.
 func (fs *journalFiles) holdSyncs(t *testing.T) {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
@@ -1766,7 +1769,7 @@ func (f *journalTestFile) Sync() error {
 	fs := f.owner
 	fs.mu.Lock()
 	var h journalHeld
-	if fs.hold {
+	if fs.hold && !f.readRecordAlone() {
 		h = journalHeld{release: make(chan struct{}), once: &sync.Once{}}
 		fs.parked = append(fs.parked, h)
 	}
@@ -1806,6 +1809,23 @@ func (f *journalTestFile) Sync() error {
 	f.synced = info.Size()
 	fs.completed++
 	return nil
+}
+
+// readRecordAlone is whether the bytes f's next sync makes durable are transcript_read records
+// alone. The caller holds the owner's lock.
+func (f *journalTestFile) readRecordAlone() bool {
+	info, err := f.File.Stat()
+	if err != nil || info.Size() <= f.synced {
+		return false
+	}
+	unsynced := make([]byte, info.Size()-f.synced)
+	if _, err := f.File.ReadAt(unsynced, f.synced); err != nil {
+		return false
+	}
+	entries, err := parseJournal(unsynced)
+	return err == nil && len(entries) > 0 && !slices.ContainsFunc(entries, func(e journalEntry) bool {
+		return e.record.Kind != JournalTranscriptRead
+	})
 }
 
 func (f *journalTestFile) Close() error {
