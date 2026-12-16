@@ -37,8 +37,11 @@
 #             restore, install and setup step and runs only this script's steps; go-envoy-infra=true
 #             where it holds a test of the infra module (a label under //packages/envoy/infra), else
 #             go-envoy-infra=false, so the leg restores that 1.2 GB entry only where a test reads
-#             it; and dispatch-build-cache, the entry's fact. A leg number the manifest does not
-#             hold fails here, first, as validate says. It runs no Bazel command.
+#             it; go-envoy-darwin-vet=true where it holds //packages/envoy:go_vet_darwin, else
+#             go-envoy-darwin-vet=false, so only the leg that runs that vet restores its own darwin
+#             build cache (about 1 GB, ci.yaml's test-x86_64); and dispatch-build-cache, the entry's
+#             fact. A leg number the manifest does not hold fails here, first, as validate says. It
+#             runs no Bazel command.
 #   validate  Reads selection.json, the part file and base.txt and fails, naming the reason, on: no
 #             manifest; a manifest that is not one JSON object; complete other than true; a manifest
 #             of another run or another head (run_id and head_sha against GITHUB_RUN_ID and
@@ -118,10 +121,12 @@
 #   service   Writes $RUNNER_TEMP/runtime.bazelrc once, after the leg's services started, as
 #             `test:ci --test_env=NAME=value` lines (test:ci, since --config=ci expands .bazelrc's
 #             test:ci --test_env=NAME after every plain test line): LEGION_SERVICE_IMAGES and
-#             LEGION_SERVICE_SETTINGS from `runtime-inputs services` over CI_LEG_SERVICES_JSON
-#             (toJSON(job.services)) and the optional CI_LEG_SERVICE_IMAGES_JSON and
-#             CI_LEG_SERVICE_SETTINGS_JSON (services the job starts itself); in a test-browser
-#             leg whose entry says playwright
+#             LEGION_SERVICE_SETTINGS from `runtime-inputs services` over the job's own container,
+#             which every test of test-browser runs in: BROWSER_IMAGE and
+#             BROWSER_CONTAINER_OPTIONS, which a test-browser leg fails by name without, while a
+#             host leg's are the identities of no service. The job's services (its Postgres, its
+#             NATS) are in neither: a test that reads one is external, so it
+#             executes whatever its key. In a test-browser leg whose entry says playwright
 #             (a Dispatch Playwright target, which starts the service "dispatch-browser" in the
 #             browser container), the two identities of `runtime-inputs browser <lane>` in their
 #             place instead: the bytes those targets run that no target declares (the contracts
@@ -130,9 +135,8 @@
 #             and its PostgreSQL server), as main's dispatch-browser workflow declared them before
 #             each shard, the lane pull-request on the pull_request route and full on every other,
 #             built and run from the checkout's root, which it reads, so they enter the shards'
-#             keys; a browser job starts no service container, and one given services there is
-#             refused, as the browser identities hold none; a failed run, or an output other than
-#             the two assignments, fails the leg by name; in a test-arm64 leg,
+#             keys; a failed run, or an output other than the two assignments, fails the leg by
+#             name. In a test-arm64 leg,
 #             GOCACHE at the one fixed path the go-daemon restore fills; then every
 #             line of $RUNNER_TEMP/runtime.bazelrc.d/*.bazelrc, which a step before this one may
 #             write. Each further line must be a `test:ci --<option>=<value>` line; none may name
@@ -348,12 +352,6 @@ validate_selection() {
   if [ -n "${LEGION_BASE_SHA:-}" ]; then
     export REGISTRY_BASE_SHA="$LEGION_BASE_SHA"
   fi
-  local pin runtime_id
-  for pin in .bazelrc .github/ci-images.yaml .github/ci-tools.yaml; do
-    [ -f "$pin" ] || fail "$pin is missing: it is part of the test runtime identity"
-  done
-  runtime_id=$({ sha256sum -- .github/ci-images.yaml .github/ci-tools.yaml; grep -Ev '^[[:space:]]*(#|$)' .bazelrc || true; } | sha256sum)
-  export LEGION_TEST_RUNTIME_ID="${runtime_id%% *}"
   export LEGION_BROWSER_IDENTITY_FILE="$RUNNER_TEMP/run-identity.env"
 }
 
@@ -625,13 +623,6 @@ export_prepared() {
 # every other. The program reads the checkout from its working directory, which `bazel run` would
 # set to its runfiles, so the step builds it and runs it from the checkout's root.
 browser_identities() {
-  local given
-  for given in "${CI_LEG_SERVICES_JSON:-}" "${CI_LEG_SERVICE_IMAGES_JSON:-}" "${CI_LEG_SERVICE_SETTINGS_JSON:-}"; do
-    case "$given" in
-      '' | null | '{}') ;;
-      *) fail "a test-browser leg takes its service identities from runtime-inputs browser, which holds no job service, but the job gives $given" ;;
-    esac
-  done
   local lane=full
   [ "$(field route)" != pull_request ] || lane=pull-request
   local root files program lines
@@ -652,23 +643,33 @@ browser_identities() {
 
 cmd_service() {
   [ ! -e "$rc" ] || fail "$rc exists already; the service step writes it once"
-  local services=${CI_LEG_SERVICES_JSON:-}
+  # test-browser's container, which every test of that job runs in (its image, and the options it
+  # runs with), is the one service whose identity every test of the leg takes; a host job runs in
+  # none. The job's services are not passed: a test that reads one is external, so it executes
+  # whatever its key holds, and giving their identities to every test would re-key the leg's
+  # cacheable tests, which read none of them, at each change of their image or settings.
+  local images='{}' settings='{}'
+  if [ "$job" = test-browser ]; then
+    [ -n "${BROWSER_IMAGE:-}" ] ||
+      fail "BROWSER_IMAGE is unset: every test of a test-browser leg runs in the job's container, whose image and options key them"
+    images=$(jq -cn --arg image "$BROWSER_IMAGE" '{container: $image}')
+    settings=$(jq -cn --arg options "${BROWSER_CONTAINER_OPTIONS:-}" '{container: {options: $options}}')
+  fi
   if [ "$job" = test-browser ] && [ "$playwright" = true ]; then
     browser_identities
   else
     bazel run --config=ci //tools/bazelci/cmd/runtime-inputs -- services \
-      --services-json "$services" \
-      --images-json "${CI_LEG_SERVICE_IMAGES_JSON:-}" \
-      --settings-json "${CI_LEG_SERVICE_SETTINGS_JSON:-}" \
-      --bazelrc "$rc"
+      --images-json "$images" --settings-json "$settings" --bazelrc "$rc"
     [ -s "$rc" ] || fail "runtime-inputs services wrote no $rc"
   fi
-  # Runner bytes are keyed by runtime-inputs runner, service bytes/settings by the command above
-  # (a Playwright browser leg's by `runtime-inputs browser <lane>`, its container's image and
-  # options, prepared contracts, tools and PostgreSQL server, so the cacheable shards key them),
-  # and target data, tools, arguments and execution configuration by Bazel itself. Do not hash
-  # the caller: an unrelated workflow comment is not a runtime dependency. Uncovered host,
-  # Docker/kernel and test-owned service inputs keep their targets external.
+  # Runner bytes are keyed by runtime-inputs runner, the container by the command above (a
+  # Playwright browser leg's by `runtime-inputs browser <lane>`, its container's image and
+  # options, prepared contracts, tools and PostgreSQL server, so the cacheable shards key them), a
+  # tool a test finds through a LEGION_TEST_* path by that path (its install names the pinned
+  # bytes, and only the targets that read it inherit it), and target data, declared tools,
+  # arguments and execution configuration by Bazel itself. Do not hash the caller: an unrelated
+  # workflow comment is not a runtime dependency. Uncovered host, Docker/kernel and job-service
+  # inputs keep their targets external.
   local lines=()
   if [ "$job" = test-arm64 ]; then
     lines+=("test:ci --test_env=GOCACHE=/home/runner/.cache/go-build")
@@ -936,20 +937,22 @@ cmd_verdict() {
 }
 
 cmd_restores() {
-  local empty=false infra=false label
+  local empty=false infra=false darwin_vet=false label
   [ "${#labels[@]}" -gt 0 ] || empty=true
   for label in "${labels[@]}"; do
     case "$label" in
       //packages/envoy/infra:* | //packages/envoy/infra/*) infra=true ;;
+      //packages/envoy:go_vet_darwin) darwin_vet=true ;;
     esac
   done
   echo "empty=$empty" >> "${GITHUB_OUTPUT:?ci-leg: restores writes its outputs to GITHUB_OUTPUT, which is unset}"
   echo "go-envoy-infra=$infra" >> "$GITHUB_OUTPUT"
+  echo "go-envoy-darwin-vet=$darwin_vet" >> "$GITHUB_OUTPUT"
   echo "dispatch-build-cache=$dispatch_build_cache" >> "$GITHUB_OUTPUT"
   if [ "$empty" = true ]; then
     echo "ci-leg: $job leg $leg: an empty part, so the leg skips its restores, installs and setup (empty=true)"
   fi
-  echo "ci-leg: $job leg $leg: empty=$empty go-envoy-infra=$infra"
+  echo "ci-leg: $job leg $leg: empty=$empty go-envoy-infra=$infra go-envoy-darwin-vet=$darwin_vet"
 }
 
 # evidence validates no manifest: it keeps what a run left, whatever happened before it.
