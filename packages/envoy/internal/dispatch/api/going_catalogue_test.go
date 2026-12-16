@@ -136,8 +136,6 @@ var goingMutatingRoutesWithNoTool = []string{
 	"POST /api/v1/messages/{id}/deliveries",
 	"POST /api/v1/messages/{id}/deliveries/{attempt}/accept",
 	"POST /api/v1/messages/{id}/deliveries/{attempt}/held-reports",
-	"POST /api/v1/messages/{id}/deliveries/{attempt}/recover",
-	"POST /api/v1/messages/{id}/deliveries/{attempt}/written",
 	"POST /api/v1/priorities",
 	"POST /api/v1/projects/{key}/architecture-source/sync",
 	"POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync",

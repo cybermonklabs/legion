@@ -1045,8 +1045,6 @@ var unknownIDRouteProbes = map[string]unknownIDRouteProbe{
 	"PATCH /api/v1/messages/{id}":                                  {body: map[string]any{"body": "A corrected message."}},
 	"POST /api/v1/messages/{id}/deliveries":                        {body: map[string]any{"actor": sessionActor(), "delivery": "btw"}},
 	"POST /api/v1/messages/{id}/deliveries/{attempt}/accept":       {bearer: true},
-	"POST /api/v1/messages/{id}/deliveries/{attempt}/recover":      {bearer: true},
-	"POST /api/v1/messages/{id}/deliveries/{attempt}/written":      {bearer: true},
 	"POST /api/v1/messages/{id}/deliveries/{attempt}/held-reports": {body: map[string]any{"actor": sessionActor(), "held": true, "reason": "record_unsaved"}, bearer: true},
 	"POST /api/v1/messages/{id}/reply":                             {body: map[string]any{"actor": sessionActor(), "attempt": 1, "body": "A reply."}, bearer: true},
 	"POST /api/v1/artifacts/{id}/rebuild":                          {body: map[string]any{}},

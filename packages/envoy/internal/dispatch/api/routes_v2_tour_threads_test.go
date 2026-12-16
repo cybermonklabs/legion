@@ -263,6 +263,32 @@ func threadsTourSteps() []tourStep {
 			},
 		},
 		{
+			Method: http.MethodPost, Pattern: "/messages/{id}/deliveries/{attempt}/recover", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{
+					Path: map[string]string{"id": tour.acceptedDirectMessage(t), "attempt": "1"},
+					Body: map[string]any{"actor": asRecipient}, As: recipient,
+				}
+			},
+			Missing: []tourMissing{
+				{Param: "id", Value: uuid.NewString(), Code: apicode.MessageNotFound},
+				{Param: "attempt", Value: "9", Code: apicode.MessageNotFound},
+			},
+		},
+		{
+			Method: http.MethodPost, Pattern: "/messages/{id}/deliveries/{attempt}/write-receipts", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{
+					Path: map[string]string{"id": tour.acceptedDirectMessage(t), "attempt": "1"},
+					Body: map[string]any{"actor": asRecipient}, As: recipient,
+				}
+			},
+			Missing: []tourMissing{
+				{Param: "id", Value: uuid.NewString(), Code: apicode.MessageNotFound},
+				{Param: "attempt", Value: "9", Code: apicode.MessageNotFound},
+			},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/broadcasts", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				tour.broadcast(t)
@@ -412,6 +438,18 @@ func (tour *routeTour) directMessage(t *testing.T) string {
 	return decodeBody[struct {
 		ID string `json:"id"`
 	}](t, created).ID
+}
+
+// acceptedDirectMessage is directMessage with tourRecipient's accept of its first attempt as its
+// user's turn, asking for a write receipt, answering the message's id.
+func (tour *routeTour) acceptedDirectMessage(t *testing.T) string {
+	t.Helper()
+	id := tour.directMessage(t)
+	if accepted := sessionRequest(t, tour.handler, http.MethodPost, "/api/v1/messages/"+id+"/deliveries/1/accept?write_receipt=required",
+		map[string]any{"actor": map[string]any{"kind": "session", "id": tourRecipient}}); accepted.Code != http.StatusOK {
+		t.Fatalf("accept direct message: %d %s", accepted.Code, accepted.Body.String())
+	}
+	return id
 }
 
 // broadcast sends alice's broadcast to tourRecipient, answering its id once the delivery that runs
