@@ -115,9 +115,11 @@ var detector = sync.OnceValue(func() *detect.Detector {
 // of a name that holds a secret.
 //
 // Two rules get allowlists back. generic-api-key gets hostAfterHostKey: its whole match is a key
-// that names a host (auth host:, api_base=) and a lowercase DNS name, which a result line names and
-// no credential is. A host after a key that names no host (auth: <host>, token=<host>) is still
-// hidden, which costs a line a host name and nothing more. assigned-secret gets two, each
+// that names a host (auth host:, api_base=, token_endpoint:) and a lowercase DNS name, which a
+// result line names and no credential is. A value labelled a host is taken for a host, even after a
+// name that also holds a secret word (secret_manager_host=), which costs a credential written as a
+// host name under such a label. A host after a key that names no host (auth: <host>, token=<host>)
+// is still hidden, which costs a line a host name and nothing more. assigned-secret gets two, each
 // read against its whole match: issueKeyAssignment, a name that names an issue's or a project's key
 // and a value shaped like a Dispatch key (issue_key=INFRA-4192, project_key: INFRA); and
 // repositoryAfterKeyName, a name that ends in key and a value shaped like a GitHub owner and

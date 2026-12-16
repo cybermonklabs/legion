@@ -241,7 +241,6 @@ func TestGitleaksDefaultRulesAloneFindTheseShapes(t *testing.T) {
 		"an ENCRYPTION_KEY of 16 of low entropy",
 		"a signing-key of 10",
 		"an app.key of 10",
-		"a host-shaped value after a name that holds secret",
 		"a password shaped like a Dispatch key",
 		"a --password flag shaped like a Dispatch key",
 		"a DB_PASS shaped like a Dispatch key",

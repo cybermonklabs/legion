@@ -406,7 +406,6 @@ func assignedShapes() []Shape {
 	encryptionKey := join("Dn6b", "Wq2z", "Dn6b", "Wq2z")
 	signingKey := noise(alnum, 10, 33)
 	appKey := noise(alnum, 10, 41)
-	secretHost := join("abc", ".def", ".gh")
 	winter := join("WIN", "TER-", "2025")
 	admin := join("ADM", "IN-", "1234")
 	abcd := join("AB", "CD-", "12345")
@@ -431,8 +430,6 @@ func assignedShapes() []Shape {
 		{"an ENCRYPTION_KEY of 16 of low entropy", join("ENCRYPTION", "_KEY=", encryptionKey, " ok"), []string{encryptionKey}, ""},
 		{"a signing-key of 10", join("signing", "-key=", signingKey, " ok"), []string{signingKey}, ""},
 		{"an app.key of 10", join("app", ".key: ", appKey, " ok"), []string{appKey}, ""},
-		{"a host-shaped value after a name that holds secret", join("secret", "_server=", secretHost, " ok"), []string{secretHost},
-			"api_base=dispatch.theorem.dev"},
 		{"a password shaped like a Dispatch key", join("pass", "word=", winter, " ok"), []string{winter}, "issue_key=INFRA-4192"},
 		{"a --password flag shaped like a Dispatch key", join("mysql --pass", "word=", admin, " -h db.example"), []string{admin}, ""},
 		{"a DB_PASS shaped like a Dispatch key", join("DB_PA", "SS=", abcd, " ok"), []string{abcd}, ""},
@@ -446,8 +443,8 @@ func assignedShapes() []Shape {
 // take no credential; a URL whose query names no credential; links to an issue; Dispatch keys and
 // Theorem names after a label that holds a key's word (issue key:, auth:, credentials:); Dispatch
 // keys after a name that names an issue's or a project's key (issue_key=, --project-key=); and
-// hosts after a label that names a host (auth host:, api_base=). A host after a label that names
-// no host (auth: <host>, token=<host>) is
+// hosts after a label that ends in a host's word (auth host:, api_base=, token_endpoint:,
+// secret_manager_host=). A host after a label that names no host (auth: <host>, token=<host>) is
 // hidden, which costs a result line a host name and nothing more. A rule of any 40 base64
 // characters, which an AWS secret key is, would hide each SHA.
 func Readable() []string {
@@ -496,6 +493,10 @@ func Readable() []string {
 		"project_key: INFRA",
 		"dispatch issue create --project-key=LEGION",
 		"epic-key=LEGION-12",
+		"token_audience=dispatch.theorem.dev",
+		"TOKEN_HOST=auth.theorem.dev",
+		"token_endpoint: oauth2.googleapis.com",
+		"secret_manager_host=secretmanager.googleapis.com",
 		"deploy_key: theorem-labs/agent-infra",
 		"commit " + sha[:12] + " on legion/INFRA-4192",
 	}
