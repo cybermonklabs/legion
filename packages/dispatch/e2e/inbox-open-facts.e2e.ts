@@ -1,24 +1,28 @@
-/** The five Chromium facts the Inbox open's end rule rests on. Each row builds a page of its own,
- *  tags its text holders with `elementtiming` before their first paint, and reads Chromium's own
- *  Element Timing entries: (1) an element removed and inserted again, and one moved with
- *  `moveBefore`, each get a new entry and an insertion record; (2) an element painted below its
- *  scroller's fold gets an entry with an empty intersection, and none when scrolled into view;
- *  (3) a text holder attached whole gets one entry that covers all its lines; (4) a table cell
- *  outside its table's sideways scroller gets an empty entry or none, and the in-view rule calls
- *  it not in view; (5) a keyed inner text box in a focused link or button gets an entry of its
- *  own while the control keeps its element and focus, and draws the base's underline and cut.
- *  A row that cannot decide its fact fails and says why. Each row writes what it saw, with the
- *  Chromium version, to `<fact>.json` in its output directory and prints it.
+/** The five Chromium facts the Inbox open's end rule rests on. Each row tags its text holders with
+ *  `elementtiming` before their first paint and reads Chromium's own Element Timing entries:
+ *  (1) an element removed and inserted again, and one moved with `moveBefore`, each get a new
+ *  entry and an insertion record; (2) an element painted below its scroller's fold gets an entry
+ *  with an empty intersection, and none when scrolled into view; (3) a text holder attached whole
+ *  gets one entry that covers all its lines; (4) a table cell outside its table's sideways
+ *  scroller gets an empty entry or none, and the in-view rule calls it not in view; (5) a keyed
+ *  inner text box in a link or a button gets an entry of its own after a swap and draws as the
+ *  words in the control do, and a byline whose host cuts it draws its row as main draws the line,
+ *  read from element screenshots in the app's own CSS. A row that cannot decide its fact fails and
+ *  says why. Each row writes what it saw, with the Chromium version, to `<fact>.json` in its
+ *  output directory and prints it; the fifth also attaches its screenshots.
  *
- *  @stack real Chromium's own paint entries, which no recording replays; no row reads the server,
- *  and each row's page is answered by a route. */
+ *  @stack real Chromium's own paint entries and drawing, which no recording replays. The first
+ *  four rows' pages are answered by a route; the fifth signs in and draws over the app's own page,
+ *  for the app's built style sheet. */
 import { writeFileSync } from "node:fs";
 
 import { inboxOpenInView } from "../web/src/lib/inbox-open-end";
 import { type Browser, expect, type Page, type TestInfo, test } from "./test";
+import { asUser } from "./users";
 
 test.describe.configure({ retries: 0 });
-// The rows read no server, so the page's context stays signed out.
+// The first four rows read no server, so the page's context stays signed out; the fifth opens a
+// signed-in context of its own.
 test.use({ signedIn: false });
 
 /** The longest a row waits for an entry it expects. Chromium reports a paint within a few frames,
@@ -180,8 +184,9 @@ function installProbe({ inViewSource, waitMs }: { inViewSource: string; waitMs: 
   // Outside the observed stage, so a sentinel makes no record of the fact's own.
   const sentinel = async (identifier: string): Promise<boolean> => {
     const element = make("div", identifier, identifier);
+    // Above fact 5's stage, which covers the app's page.
     element.style.cssText =
-      "position: fixed; right: 8px; bottom: 8px; font-size: 12px; background: #fff;";
+      "position: fixed; right: 8px; bottom: 8px; z-index: 2147483647; font-size: 12px; background: #fff;";
     document.body.append(element);
     return until(() => paints(identifier).length > 0);
   };
@@ -802,281 +807,665 @@ test("fact 4: a table cell outside its table's sideways scroller gets an entry w
     .toBe(true);
 });
 
-/** Each control a timed text box stands in, how the box lays out inside it, and the
- *  `text-decoration-line` both draw. A link's box carries an underline of its own, since a link's
- *  underline does not reach into an inline-block; a button draws none. */
+/** The classes `AskHeader.tsx` and `SessionName.tsx` draw a byline with: the line, the host
+ *  (`TruncatedText`'s `truncate` and `min-w-0`, and on the cut row `CUT_LINE_HOST`), the host's own
+ *  words on the cut row (`CUT_LINE_WORDS`), the session's root (`AGENT_SPAN_CLASS`), its state mark
+ *  (`MARK_CLASS` and a running session's colour), its link (`LINK_CLASS` and an inline link's
+ *  `dispatch-inline-link underline`) and the name's box. The header's own type and colour wrap
+ *  them. They are the app's classes, so the app's style sheet draws them. */
+const BYLINE_CLASSES = {
+  agent: "min-w-0 [overflow-wrap:anywhere]",
+  baseHost: "truncate min-w-0",
+  cutHost:
+    "truncate min-w-0 flex items-center [&>[data-agent-name]]:flex [&>[data-agent-name]]:items-center [&>[data-agent-name]>a]:min-w-0",
+  cutWords: "shrink-0 whitespace-pre",
+  line: "flex min-w-0 items-baseline gap-x-2",
+  link: "rounded outline-none focus-visible:ring-2 focus-visible:ring-focus text-link hover:text-link-hover dispatch-inline-link underline",
+  mark: "mr-1 inline-block h-2 w-2 shrink-0 rounded-full align-middle bg-dot-success",
+  plainLink:
+    "rounded outline-none focus-visible:ring-2 focus-visible:ring-focus text-link hover:text-link-hover dispatch-inline-link",
+  text: "text-sm text-ink-muted-strong",
+  textBox: "inline-block max-w-full overflow-hidden text-ellipsis align-top",
+} as const;
+
+/** The widths, in px, of the line a byline stands in: one that cuts the long name, and one that
+ *  holds it whole. */
+const BYLINE_WIDTHS = { narrow: 260, wide: 900 } as const;
+const WIDTHS = ["narrow", "wide"] as const;
+
+/** A name with no descender, so its underline runs unbroken (an underline skips a descender's
+ *  ink), and long enough that the narrow line cuts it. */
+const LONG_NAME = "reviewer session whose title is much more than the header has room to show";
+
+/** Each control an owner's inner text box stands in, and the box it draws there: a link's box
+ *  carries its own underline (`SessionName.tsx`), a button's draws its words plain
+ *  (`ApprovalRequestReview.tsx`, `MentionComposer.tsx`). */
 const CONTROL_CASES = [
-  {
-    box: "box-inline-block underline",
-    control: "a",
-    decoration: "underline",
-    name: "link-inline-block",
-  },
-  { box: "box-block underline", control: "a", decoration: "underline", name: "link-block" },
-  { box: "box-inline-block", control: "button", decoration: "none", name: "button-inline-block" },
-  { box: "box-block", control: "button", decoration: "none", name: "button-block" },
+  { box: BYLINE_CLASSES.textBox, control: "a", name: "link-inline-block" },
+  { box: "block", control: "a", name: "link-block" },
+  { box: BYLINE_CLASSES.textBox, control: "button", name: "button-inline-block" },
+  { box: "block", control: "button", name: "button-block" },
 ] as const;
+const CONTROL_WORDS = "Approve the plan and its two documents";
 
-/** A name too long for the byline's host at its width, so the host cuts it. */
-const LONG_NAME = "reviewer session with a title much longer than the room the byline gives it";
+/** The element screenshots fact 5 takes: each byline's line, in its base, candidate and control
+ *  form at both widths, and each control's holder in its base and candidate form, and for a link
+ *  in its no-underline form. A button draws no underline, so it has no such form. */
+const SHOT_IDS = [
+  ...WIDTHS.flatMap((width) =>
+    (["base", "candidate", "control"] as const).map((form) => `line-${form}-${width}`)
+  ),
+  ...CONTROL_CASES.flatMap(({ control, name }) =>
+    (control === "a" ? ["base", "candidate", "control"] : ["base", "candidate"]).map(
+      (form) => `${name}-${form}`
+    )
+  ),
+];
 
-test("fact 5: a keyed inner text box in a focused link or button gets its own entry while the control keeps its element and focus, and draws the base's underline and cut", async ({
+/** How two shots are read. A pixel differs where one of its channels differs by more than
+ *  `CHANNEL_TOLERANCE` of 255, and two shots draw the same where they have one size and no more
+ *  than `DIFFERING_PIXELS` pixels differ. One Chromium draws the same words at the same place
+ *  identically; layout places a box to 1/64 px, which moves an edge's coverage by about 4 of 255,
+ *  so the tolerance leaves room for that, and the slack for a few such edge pixels. A missing
+ *  underline differs in a pixel for each column of the name, and an 8 px state mark moved by 1 px
+ *  in about 16. */
+const CHANNEL_TOLERANCE = 32;
+const DIFFERING_PIXELS = 8;
+/** A pixel is ink where one of its channels differs from its shot's background by this much. */
+const INK_CONTRAST = 64;
+
+// SLOW(>=2s): it signs in and loads the app's page for the app's own style sheet, and takes and
+// reads sixteen element screenshots.
+test("fact 5: a keyed inner text box in a link or a button gets an entry of its own and draws as the base form does, and the cut byline's row draws as main's, in the app's own CSS", async ({
   browser,
-  page,
 }, testInfo) => {
-  // The byline as `AskHeader.tsx` draws it: a flex line whose `TruncatedText` host (`truncate
-  // min-w-0`, Tailwind's `truncate`) cuts the line, holding "Asked by " and the session's name
-  // (`SessionName.tsx`: a state mark and the link `dispatch-inline-link underline`), then a `Dot`
-  // and the time. Below 1280 px on a coarse pointer the app's sheet pads `dispatch-inline-link`;
-  // on this desktop page it adds nothing.
-  await openFact(
-    page,
-    "fact-5",
-    [
-      "#controls, #bylines { padding: 16px; }",
-      "#controls p { margin: 0 0 12px; }",
-      ".link { color: #1d4ed8; }",
-      ".underline { text-decoration-line: underline; }",
-      ".box-inline-block { display: inline-block; }",
-      ".box-block { display: block; }",
-      "button { font: inherit; padding: 4px 8px; }",
-      ".row { display: flex; min-width: 0; align-items: baseline; column-gap: 8px; width: 320px;",
-      "  margin: 0 0 12px; white-space: nowrap; }",
-      ".truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }",
-      ".min-w-0 { min-width: 0; }",
-      ".shrink-0 { flex-shrink: 0; }",
-      ".agent { min-width: 0; overflow-wrap: anywhere; }",
-      ".mark { margin-right: 4px; display: inline-block; height: 8px; width: 8px; flex-shrink: 0;",
-      "  border-radius: 9999px; vertical-align: middle; background: #15803d; }",
-      ".cut-box { display: inline-block; text-decoration-line: underline; overflow: hidden;",
-      "  text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }",
-    ].join("\n"),
-    '<div id="controls"></div><div id="bylines"></div>'
-  );
-  const observed = await page.evaluate(
-    async ({ cases, name }) => {
-      const facts = window.__inboxOpenFacts;
-      if (facts === undefined) throw new Error("the fact probe is not on the page");
-
-      facts.step = "build";
-      for (const { box, control: tag, name: label } of cases) {
-        const holder = document.createElement("p");
-        const control = facts.make(tag, null, "", tag === "a" ? "link underline" : undefined);
-        control.id = `fact5-${label}`;
-        if (tag === "a") control.setAttribute("href", `#fact5-${label}`);
-        else control.setAttribute("type", "button");
-        control.append(facts.make("span", `fact5-${label}-1`, "Name shown first", box));
-        holder.append(control);
-        facts.byId("controls").append(holder);
+  const context = await asUser(browser, "alice", { viewport: { height: 720, width: 1280 } });
+  try {
+    const page = await context.newPage();
+    await page.goto("/");
+    // The rows stand over the app in its own document, so its style sheet draws their classes.
+    await page.evaluate(() => {
+      if (document.getElementById("stage") !== null) {
+        throw new Error("the app's page holds a #stage of its own");
       }
-      const byline = (side: "base" | "candidate") => {
-        const row = facts.make("div", null, "", "row");
-        const host = facts.make("span", `fact5-cut-${side}-host`, "Asked by ", "truncate min-w-0");
-        const agent = facts.make("span", null, "", "agent");
-        const mark = facts.make("span", null, "", "mark");
-        mark.setAttribute("role", "img");
-        mark.setAttribute("aria-label", "Running");
-        const link = facts.make("a", null, "", "link dispatch-inline-link underline");
-        link.setAttribute("href", `#byline-${side}`);
-        // The base draws the name as an inline span inside the underlined link; the candidate
-        // draws it inside a box of its own that carries the underline and the cut.
-        const shown =
-          side === "base"
-            ? facts.make("span", null, name)
-            : facts.make("span", "fact5-cut-candidate", name, "cut-box");
-        link.append(shown);
-        agent.append(mark, link);
-        host.append(agent);
-        const dot = facts.make("span", null, "·", "shrink-0");
-        dot.setAttribute("aria-hidden", "true");
-        row.append(host, dot, facts.make("span", null, "5 minutes ago", "shrink-0"));
-        facts.byId("bylines").append(row);
-        return { host, link, shown };
-      };
-      const base = byline("base");
-      const candidate = byline("candidate");
-      facts.take();
-      const built = await facts.settle("fact5-build");
-
-      const replace = async ({ box, name: label }: (typeof cases)[number]) => {
-        const control = facts.byId(`fact5-${label}`);
-        const firstBox = control.firstElementChild;
-        control.focus();
-        const focusedBefore = document.activeElement === control;
-        const next = facts.make(
-          "span",
-          `fact5-${label}-2`,
-          "Name shown after its key changed",
-          box
-        );
-        // A changed key makes React delete the old box and place the new one, in that order,
-        // inside the link or button it keeps.
-        facts.step = `replace ${label}`;
-        const replacedAt = performance.now();
-        firstBox?.remove();
-        control.append(next);
-        facts.take();
-        const focusedAfterReplace = document.activeElement === control;
-        const settled = await facts.settle(`fact5-${label}-replace`);
-        const second = facts.paints(`fact5-${label}-2`);
-        return {
-          decoration: {
-            box: getComputedStyle(next).textDecorationLine,
-            control: getComputedStyle(control).textDecorationLine,
-          },
-          first: facts.paints(`fact5-${label}-1`),
-          focusedAfterPaint: document.activeElement === control,
-          focusedAfterReplace,
-          focusedBefore,
-          newBoxPainted: facts.paintedAs(`fact5-${label}-2`, next),
-          replacedAt,
-          sameControl: document.getElementById(`fact5-${label}`) === control && control.isConnected,
-          second,
-          secondAfterReplace: second.filter((paint) => paint.renderTime > replacedAt).length,
-          settled,
+      const stage = document.createElement("main");
+      stage.id = "stage";
+      stage.style.cssText =
+        "position: fixed; inset: 0; z-index: 2147483646; overflow: hidden; background: var(--color-root-canvas);";
+      document.body.append(stage);
+    });
+    await page.evaluate(installProbe, {
+      inViewSource: inboxOpenInView.toString(),
+      waitMs: ENTRY_WAIT_MS,
+    });
+    const built = await page.evaluate(
+      async ({ cases, classes, name, widths, words }) => {
+        const facts = window.__inboxOpenFacts;
+        if (facts === undefined) throw new Error("the fact probe is not on the page");
+        const stage = facts.byId("stage");
+        const placed = (left: number, top: number, width: number): HTMLElement => {
+          const holder = facts.make("div", null, "", classes.text);
+          holder.style.cssText = `position: absolute; left: ${left}px; top: ${top}px; width: ${width}px;`;
+          stage.append(holder);
+          return holder;
         };
-      };
-      const replaced = [];
-      for (const controlCase of cases) {
-        replaced.push([controlCase.name, await replace(controlCase)] as const);
-      }
-      const controls = Object.fromEntries(replaced);
 
-      const firstLetter = (shown: HTMLElement): Box => {
-        const range = document.createRange();
-        const text = shown.firstChild;
-        if (text === null) throw new Error("the byline's name has no text");
-        range.setStart(text, 0);
-        range.setEnd(text, 1);
-        return facts.box(range);
-      };
-      const baseHost = facts.clip(base.host);
-      const candidateHost = facts.clip(candidate.host);
-      const baseShown = facts.box(base.shown);
-      const candidateClip = facts.clip(candidate.shown);
-      const baseLetter = firstLetter(base.shown);
-      const candidateLetter = firstLetter(candidate.shown);
-      const candidatePaints = facts.paints("fact5-cut-candidate");
-      return {
-        controls,
-        cut: {
-          base: {
-            decoration: {
-              link: getComputedStyle(base.link).textDecorationLine,
-              shown: getComputedStyle(base.shown).textDecorationLine,
+        // The base is the byline as main draws it; the candidate is the cut row; the control is
+        // the cut row whose box holds the name with no underline of its own.
+        const byline = (form: "base" | "candidate" | "control", width: "narrow" | "wide") => {
+          const line = facts.make("span", null, "", classes.line);
+          line.id = `fact5-line-${form}-${width}`;
+          line.setAttribute("data-dispatch-ask-asked", "");
+          const host = facts.make(
+            "span",
+            null,
+            "",
+            form === "base" ? classes.baseHost : classes.cutHost
+          );
+          host.title = name;
+          host.append(
+            form === "base" ? "Asked by " : facts.make("span", null, "Asked by ", classes.cutWords)
+          );
+          const agent = facts.make("span", null, "", classes.agent);
+          agent.setAttribute("data-agent-name", "fact5-session");
+          agent.setAttribute("data-agent-state", "running");
+          const mark = facts.make("span", null, "", classes.mark);
+          mark.setAttribute("role", "img");
+          mark.setAttribute("aria-label", "Running");
+          const link = facts.make("a", null, "", classes.link);
+          link.setAttribute("href", "#fact5-session");
+          const text = document.createTextNode(name);
+          let textBox: HTMLElement | null = null;
+          if (form === "base") {
+            link.append(text);
+          } else {
+            textBox = facts.make(
+              "span",
+              form === "candidate" ? `fact5-cut-${width}` : null,
+              "",
+              classes.textBox
+            );
+            textBox.setAttribute("data-inbox-open-text", "");
+            if (form === "candidate") {
+              const underlined = facts.make("span", null, "", "underline");
+              underlined.append(text);
+              textBox.append(underlined);
+            } else {
+              textBox.append(text);
+            }
+            link.append(textBox);
+          }
+          agent.append(mark, link);
+          host.append(agent);
+          const dot = facts.make("span", null, "·", "shrink-0");
+          dot.setAttribute("aria-hidden", "true");
+          line.append(host, dot, facts.make("span", null, "5 minutes ago", "shrink-0"));
+          return { form, host, line, mark, text, textBox, width };
+        };
+        const boxOf = (tag: string, box: string, identifier: string): HTMLElement => {
+          const element = facts.make("span", identifier, "", box);
+          element.setAttribute("data-inbox-open-text", "");
+          element.append(tag === "a" ? facts.make("span", null, words, "underline") : words);
+          return element;
+        };
+        const controlOf = (tag: string, label: string, underlined: boolean): HTMLElement => {
+          const control = facts.make(tag, null, "");
+          if (tag === "a") {
+            control.className = underlined ? classes.link : classes.plainLink;
+            control.setAttribute("href", `#fact5-${label}`);
+          } else {
+            control.setAttribute("type", "button");
+          }
+          return control;
+        };
+
+        facts.step = "build";
+        const drawnBylines = (["narrow", "wide"] as const).flatMap((width, widthIndex) =>
+          (["base", "candidate", "control"] as const).map((form, formIndex) => {
+            const drawn = byline(form, width);
+            placed(16, 16 + (widthIndex * 3 + formIndex) * 40, widths[width]).append(drawn.line);
+            return drawn;
+          })
+        );
+        // The base form is the words drawn in the control itself, as main draws them.
+        for (const [index, { box, control: tag, name: label }] of cases.entries()) {
+          const top = 280 + index * 48;
+          const base = controlOf(tag, label, true);
+          base.append(words);
+          const candidate = controlOf(tag, label, true);
+          candidate.append(boxOf(tag, box, `fact5-${label}-1`));
+          const forms: [string, number, HTMLElement][] = [
+            ["base", 16, base],
+            ["candidate", 360, candidate],
+          ];
+          if (tag === "a") {
+            const plain = controlOf(tag, label, false);
+            plain.append(facts.make("span", null, words, box));
+            forms.push(["control", 704, plain]);
+          }
+          for (const [form, left, control] of forms) {
+            const holder = placed(left, top, 320);
+            holder.id = `fact5-${label}-${form}`;
+            holder.append(control);
+          }
+        }
+        facts.take();
+        await document.fonts.ready;
+        const builtSettled = await facts.settle("fact5-build");
+
+        // A changed key makes React delete the old box and place a new one in the control it
+        // keeps. The new box holds the same words, so it still draws as the base form does.
+        const controls = [];
+        for (const { box, control: tag, name: label } of cases) {
+          const control = facts.byId(`fact5-${label}-candidate`).firstElementChild;
+          if (control === null) throw new Error(`the ${label} holder holds no control`);
+          const next = boxOf(tag, box, `fact5-${label}-2`);
+          facts.step = `swap ${label}`;
+          const swappedAt = performance.now();
+          control.firstElementChild?.remove();
+          control.append(next);
+          facts.take();
+          const settled = await facts.settle(`fact5-${label}-swap`);
+          const second = facts.paints(`fact5-${label}-2`);
+          controls.push([
+            label,
+            {
+              first: facts.paints(`fact5-${label}-1`),
+              newBoxPainted: facts.paintedAs(`fact5-${label}-2`, next),
+              second,
+              secondAfterSwap: second.filter((paint) => paint.renderTime > swappedAt).length,
+              settled,
+              swappedAt,
             },
-            firstLetter: baseLetter,
-            host: baseHost,
-            hostPaints: facts.paints("fact5-cut-base-host"),
-            // The base's name is an inline span with nothing between it and the host that clips,
-            // so the host cuts it where it passes the host's right edge.
-            overflowsHost: baseShown.right > baseHost.right + 1,
-            shown: baseShown,
-          },
-          candidate: {
-            boxClip: candidateClip,
-            boxClientWidth: candidate.shown.clientWidth,
-            boxScrollWidth: candidate.shown.scrollWidth,
-            cutsItsName: candidate.shown.scrollWidth > candidate.shown.clientWidth,
-            decoration: {
-              link: getComputedStyle(candidate.link).textDecorationLine,
-              shown: getComputedStyle(candidate.shown).textDecorationLine,
-            },
-            firstLetter: candidateLetter,
-            host: candidateHost,
-            hostPaints: facts.paints("fact5-cut-candidate-host"),
-            nonEmptyPaints: candidatePaints.filter((paint) => !facts.empty(paint)).length,
-            paints: candidatePaints,
-            shown: facts.box(candidate.shown),
-            // What shows of the box where the host clips it as well: the cut on the reading in
-            // which the host's edge, and not the box's own, decides it.
-            visibleRight: Math.min(candidateClip.right, candidateHost.right),
-          },
-          // The candidate's box draws its own ellipsis at its own right edge; the base's host
-          // draws one at the host's right edge.
-          cutRightGap: candidateClip.right - baseHost.right,
-          firstLetterGap: candidateLetter.left - baseLetter.left,
-          hostRightGap: candidateHost.right - baseHost.right,
-        },
-        settled: {
-          built,
-          ...Object.fromEntries(
-            Object.entries(controls).map(([label, seen]) => [label, seen.settled] as const)
+          ] as const);
+        }
+
+        const measure = ({ host, line, mark, text, textBox }: (typeof drawnBylines)[number]) => {
+          const holder = text.parentElement;
+          if (holder === null) throw new Error("the byline's name stands in no element");
+          const first = document.createRange();
+          first.setStart(text, 0);
+          first.setEnd(text, 1);
+          const whole = document.createRange();
+          whole.selectNodeContents(text);
+          const ruler = new OffscreenCanvas(1, 1).getContext("2d");
+          if (ruler === null) throw new Error("no 2d context to measure an ellipsis");
+          const style = getComputedStyle(holder);
+          ruler.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+          return {
+            cutsItsName: textBox !== null && textBox.scrollWidth > textBox.clientWidth,
+            ellipsisAdvance: ruler.measureText("…").width,
+            first: facts.box(first),
+            host: facts.clip(host),
+            hostHeight: facts.box(host).height,
+            line: facts.box(line),
+            mark: facts.box(mark),
+            nameEnd: facts.box(whole).right,
+            textBox:
+              textBox === null
+                ? null
+                : {
+                    clientWidth: textBox.clientWidth,
+                    clip: facts.clip(textBox),
+                    scrollWidth: textBox.scrollWidth,
+                  },
+          };
+        };
+
+        // A class no style rule names draws nothing, and the drawing would not be the app's.
+        const selectors: string[] = [];
+        const unreadableSheets: string[] = [];
+        const walk = (rules: CSSRuleList): void => {
+          for (const rule of rules) {
+            if (rule instanceof CSSStyleRule) selectors.push(rule.selectorText);
+            if (rule instanceof CSSGroupingRule) walk(rule.cssRules);
+          }
+        };
+        for (const sheet of document.styleSheets) {
+          try {
+            walk(sheet.cssRules);
+          } catch {
+            unreadableSheets.push(sheet.href ?? "a sheet with no address");
+          }
+        }
+        const ruled = selectors.join("\n");
+        const tokens = new Set(
+          [...stage.querySelectorAll("[class]")].flatMap((element) => [...element.classList])
+        );
+        const cutPaints = (width: "narrow" | "wide") => {
+          const paints = facts.paints(`fact5-cut-${width}`);
+          return { nonEmpty: paints.filter((paint) => !facts.empty(paint)).length, paints };
+        };
+        return {
+          bylines: Object.fromEntries(
+            drawnBylines.map((drawn) => [`${drawn.form}-${drawn.width}`, measure(drawn)] as const)
           ),
-        },
-        supported: facts.supported,
-        window: { height: innerHeight, width: innerWidth },
-      };
-    },
-    { cases: CONTROL_CASES, name: LONG_NAME }
-  );
-  const chromium = await report(testInfo, browser, "fact-5", observed);
-  expectDecidable(chromium, "fact 5", observed);
-  for (const { decoration, name } of CONTROL_CASES) {
-    const seen = observed.controls[name];
-    expect
-      .soft(seen.first.length, `the first box in the ${name} control got no entry`)
-      .toBeGreaterThan(0);
+          controls: Object.fromEntries(controls),
+          cut: { narrow: cutPaints("narrow"), wide: cutPaints("wide") },
+          missingClasses: [...tokens]
+            .filter((token) => !ruled.includes(`.${CSS.escape(token)}`))
+            .sort(),
+          settled: {
+            build: builtSettled,
+            ...Object.fromEntries(controls.map(([label, seen]) => [label, seen.settled] as const)),
+          },
+          supported: facts.supported,
+          unreadableSheets,
+          window: { height: innerHeight, width: innerWidth },
+        };
+      },
+      {
+        cases: CONTROL_CASES,
+        classes: BYLINE_CLASSES,
+        name: LONG_NAME,
+        widths: BYLINE_WIDTHS,
+        words: CONTROL_WORDS,
+      }
+    );
+
+    // Off every row, so no shot draws a hover.
+    await page.mouse.move(1272, 712);
+    const shots: Record<string, string> = {};
+    for (const id of SHOT_IDS) {
+      const shot = await page.locator(`#fact5-${id}`).screenshot({ animations: "disabled" });
+      const path = testInfo.outputPath(`fact-5-${id}.png`);
+      writeFileSync(path, shot);
+      await testInfo.attach(`fact-5-${id}`, { contentType: "image/png", path });
+      shots[id] = shot.toString("base64");
+    }
+    const drawn = await page.evaluate(
+      async ({ built, cases, contrast, shots, slack, tolerance }) => {
+        const decode = async (base64: string): Promise<ImageData> => {
+          const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+          const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+          const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d");
+          if (context === null) throw new Error("no 2d context to decode a shot");
+          context.drawImage(bitmap, 0, 0);
+          return context.getImageData(0, 0, bitmap.width, bitmap.height);
+        };
+        const images = new Map<string, ImageData>();
+        for (const [id, base64] of Object.entries(shots)) images.set(id, await decode(base64));
+        const image = (id: string): ImageData => {
+          const found = images.get(id);
+          if (found === undefined) throw new Error(`no shot ${id}`);
+          return found;
+        };
+        const geometry = (key: string) => {
+          const found = built.bylines[key];
+          if (found === undefined) throw new Error(`no byline ${key}`);
+          return found;
+        };
+
+        type Region = { readonly from: number; readonly name: string; readonly to: number };
+        const compare = (a: string, b: string, regions: readonly Region[]) => {
+          const first = image(a);
+          const second = image(b);
+          const sameSize = first.width === second.width && first.height === second.height;
+          const byRegion: Record<string, number> = {};
+          let differing = 0;
+          let maxDifference = 0;
+          let box: { bottom: number; left: number; right: number; top: number } | null = null;
+          for (let y = 0; sameSize && y < first.height; y += 1) {
+            for (let x = 0; x < first.width; x += 1) {
+              const at = (y * first.width + x) * 4;
+              let difference = 0;
+              for (let channel = 0; channel < 4; channel += 1) {
+                difference = Math.max(
+                  difference,
+                  Math.abs(first.data[at + channel] - second.data[at + channel])
+                );
+              }
+              maxDifference = Math.max(maxDifference, difference);
+              if (difference <= tolerance) continue;
+              differing += 1;
+              box =
+                box === null
+                  ? { bottom: y + 1, left: x, right: x + 1, top: y }
+                  : {
+                      bottom: Math.max(box.bottom, y + 1),
+                      left: Math.min(box.left, x),
+                      right: Math.max(box.right, x + 1),
+                      top: Math.min(box.top, y),
+                    };
+              const region =
+                regions.find((stretch) => x + 0.5 >= stretch.from && x + 0.5 < stretch.to)?.name ??
+                "whole";
+              byRegion[region] = (byRegion[region] ?? 0) + 1;
+            }
+          }
+          return {
+            a,
+            b,
+            differing,
+            differingBox: box,
+            differingByRegion: byRegion,
+            matches: sameSize && differing <= slack,
+            maxDifference,
+            sizes: { a: [first.width, first.height], b: [second.width, second.height] },
+          };
+        };
+        // The stretches of a byline's shot, by the base's boxes: the host's own words, the state
+        // mark, the name with its ellipsis, and what follows the host.
+        const regionsOf = (width: "narrow" | "wide"): Region[] => {
+          const base = geometry(`base-${width}`);
+          const left = base.line.left;
+          return [
+            { from: 0, name: "words", to: base.mark.left - left },
+            { from: base.mark.left - left, name: "mark", to: base.first.left - left },
+            { from: base.first.left - left, name: "name", to: base.host.right - left },
+            { from: base.host.right - left, name: "after", to: base.line.width },
+          ];
+        };
+
+        // Where the cut line's ink ends inside its host, which is the ellipsis' right edge, and
+        // whether the underline under the name reaches under the ellipsis. The background is the
+        // median of the shot's top row, which stands above the words.
+        const readCut = (form: "base" | "candidate" | "control") => {
+          const drawnLine = geometry(`${form}-narrow`);
+          const shot = image(`line-${form}-narrow`);
+          const background = [0, 1, 2].map((channel) => {
+            const values = Array.from(
+              { length: shot.width },
+              (_, x) => shot.data[x * 4 + channel]
+            ).sort((a, b) => a - b);
+            return values[values.length >> 1];
+          });
+          const ink = (x: number, y: number): boolean => {
+            const at = (y * shot.width + x) * 4;
+            return background.some(
+              (value, channel) => Math.abs(shot.data[at + channel] - value) >= contrast
+            );
+          };
+          const left = Math.max(0, Math.floor(drawnLine.host.left - drawnLine.line.left));
+          const right = Math.min(shot.width, Math.ceil(drawnLine.host.right - drawnLine.line.left));
+          let inkRight: number | null = null;
+          for (let x = right - 1; x >= left && inkRight === null; x -= 1) {
+            for (let y = 0; y < shot.height; y += 1) {
+              if (ink(x, y)) {
+                inkRight = x + 1;
+                break;
+              }
+            }
+          }
+          if (inkRight === null) {
+            return {
+              background,
+              ellipsisUnderlineInk: null,
+              inkRight: null,
+              underlineCoverage: 0,
+              underlineRow: null,
+            };
+          }
+          const firstLeft = drawnLine.first.left - drawnLine.line.left;
+          const firstMiddle =
+            (drawnLine.first.top + drawnLine.first.bottom) / 2 - drawnLine.line.top;
+          const from = Math.ceil(firstLeft) + 1;
+          const to = Math.floor(inkRight - drawnLine.ellipsisAdvance) - 1;
+          let coverage = 0;
+          let row = -1;
+          for (let y = Math.ceil(firstMiddle); y < shot.height; y += 1) {
+            let inked = 0;
+            for (let x = from; x < to; x += 1) if (ink(x, y)) inked += 1;
+            const share = inked / Math.max(1, to - from);
+            if (share > coverage) {
+              coverage = share;
+              row = y;
+            }
+          }
+          const underlineRow = coverage >= 0.8 ? row : null;
+          let ellipsisUnderlineInk: number | null = null;
+          if (underlineRow !== null) {
+            ellipsisUnderlineInk = 0;
+            for (
+              let x = Math.round(inkRight - 0.75 * drawnLine.ellipsisAdvance);
+              x < inkRight;
+              x += 1
+            ) {
+              if (ink(x, underlineRow)) ellipsisUnderlineInk += 1;
+            }
+          }
+          return {
+            background,
+            ellipsisUnderlineInk,
+            inkRight: inkRight + drawnLine.line.left,
+            underlineCoverage: coverage,
+            underlineRow,
+          };
+        };
+
+        const base = readCut("base");
+        const candidate = readCut("candidate");
+        const hostRight = geometry("base-narrow").host.right;
+        return {
+          comparisons: Object.fromEntries([
+            ...(["narrow", "wide"] as const).flatMap((width) =>
+              (["candidate", "control"] as const).map(
+                (form) =>
+                  [
+                    `line-${form}-${width}`,
+                    compare(`line-base-${width}`, `line-${form}-${width}`, regionsOf(width)),
+                  ] as const
+              )
+            ),
+            ...cases.flatMap(({ control, name }) =>
+              (control === "a" ? ["candidate", "control"] : ["candidate"]).map(
+                (form) =>
+                  [`${name}-${form}`, compare(`${name}-base`, `${name}-${form}`, [])] as const
+              )
+            ),
+          ]),
+          cuts: {
+            base,
+            candidate,
+            control: readCut("control"),
+            // The candidate's ink end against the base's, and each against its host's right edge.
+            gap:
+              base.inkRight === null || candidate.inkRight === null
+                ? null
+                : candidate.inkRight - base.inkRight,
+            hostRight,
+            withinHost: {
+              base: base.inkRight !== null && base.inkRight <= hostRight + 1,
+              candidate:
+                candidate.inkRight !== null &&
+                candidate.inkRight <= geometry("candidate-narrow").host.right + 1,
+            },
+          },
+        };
+      },
+      {
+        built,
+        cases: CONTROL_CASES,
+        contrast: INK_CONTRAST,
+        shots,
+        slack: DIFFERING_PIXELS,
+        tolerance: CHANNEL_TOLERANCE,
+      }
+    );
+    const chromium = await report(testInfo, browser, "fact-5", { built, drawn });
+
+    expectDecidable(chromium, "fact 5", built);
+    expect(
+      built.unreadableSheets,
+      "these style sheets of the app's page could not be read, so fact 5 cannot tell whether the app's CSS draws every class it uses"
+    ).toEqual([]);
+    expect(
+      built.missingClasses,
+      "the app's style sheet has no rule for these classes, so fact 5 cannot draw the bylines in the app's CSS"
+    ).toEqual([]);
+    const baseNarrow = built.bylines["base-narrow"];
+    const baseWide = built.bylines["base-wide"];
+    expect(
+      baseNarrow.nameEnd,
+      `the narrow line does not cut the long name in the base drawing (the name ends at x ${baseNarrow.nameEnd}, the host at x ${baseNarrow.host.right}), so fact 5 cannot compare a cut`
+    ).toBeGreaterThan(baseNarrow.host.right + 1);
+    expect(
+      baseWide.nameEnd,
+      `the wide line cuts the long name in the base drawing (the name ends at x ${baseWide.nameEnd}, the host at x ${baseWide.host.right}), so fact 5 cannot compare a whole name`
+    ).toBeLessThanOrEqual(baseWide.host.right);
+    expect(
+      drawn.cuts.base.underlineRow,
+      "the base drawing's shot shows no underline under the cut name, so fact 5 cannot read one"
+    ).not.toBeNull();
+
+    for (const width of WIDTHS) {
+      const base = built.bylines[`base-${width}`];
+      const candidate = built.bylines[`candidate-${width}`];
+      expect
+        .soft(
+          drawn.comparisons[`line-candidate-${width}`].matches,
+          `the candidate byline does not draw as the base at the ${width} width: ${JSON.stringify(drawn.comparisons[`line-candidate-${width}`])}`
+        )
+        .toBe(true);
+      expect
+        .soft(
+          drawn.comparisons[`line-control-${width}`].matches,
+          `the byline whose box draws no underline of its own draws as the base at the ${width} width, so the comparison cannot see an underline`
+        )
+        .toBe(false);
+      expect
+        .soft(
+          Math.abs(candidate.hostHeight - base.hostHeight),
+          `the candidate's host is ${candidate.hostHeight} px tall at the ${width} width, the base's ${base.hostHeight} px`
+        )
+        .toBeLessThanOrEqual(1);
+      expect
+        .soft(
+          Math.abs(candidate.first.bottom - base.first.bottom),
+          `the candidate's name stands on y ${candidate.first.bottom} at the ${width} width, the base's on y ${base.first.bottom} (the bottom of each first letter's text box)`
+        )
+        .toBeLessThanOrEqual(1);
+      expect
+        .soft(
+          Math.abs(candidate.first.left - base.first.left),
+          `the candidate's name starts at x ${candidate.first.left} at the ${width} width, the base's at x ${base.first.left}`
+        )
+        .toBeLessThanOrEqual(1);
+      expect
+        .soft(
+          built.cut[width].nonEmpty,
+          `Chromium ${chromium} made no entry with a non-empty intersection for the candidate's name box at the ${width} width`
+        )
+        .toBeGreaterThan(0);
+    }
     expect
       .soft(
-        seen.secondAfterReplace,
-        `Chromium ${chromium} made no entry for the new box in the ${name} control after it replaced the first`
+        built.bylines["candidate-narrow"].cutsItsName,
+        "the candidate's box holds the whole long name at the narrow width, so it cuts nothing"
       )
-      .toBeGreaterThan(0);
-    expect
-      .soft(seen.newBoxPainted, `no entry of the ${name} control names the new box as its element`)
       .toBe(true);
     expect
       .soft(
-        seen.sameControl,
-        `the ${name} control is not the element it was before the replacement`
+        Math.abs(drawn.cuts.gap ?? Number.POSITIVE_INFINITY),
+        `the candidate's cut ends its ink at x ${drawn.cuts.candidate.inkRight}, the base's at x ${drawn.cuts.base.inkRight}; the host ends at x ${drawn.cuts.hostRight}`
       )
-      .toBe(true);
+      .toBeLessThanOrEqual(1);
     expect
-      .soft(
-        [seen.focusedBefore, seen.focusedAfterReplace, seen.focusedAfterPaint],
-        `the ${name} control did not keep focus (before, after the replacement, after its paint)`
-      )
-      .toEqual([true, true, true]);
+      .soft(drawn.cuts.withinHost, `a cut's ink passes its host's right edge`)
+      .toEqual({ base: true, candidate: true });
     expect
-      .soft(
-        seen.decoration,
-        `the box in the ${name} control does not draw the control's text-decoration-line`
-      )
-      .toEqual({ box: decoration, control: decoration });
+      .soft(drawn.cuts.base.ellipsisUnderlineInk, "the base drawing's ellipsis is underlined")
+      .toBe(0);
+    expect
+      .soft(drawn.cuts.candidate.underlineRow, "the candidate's cut name draws no underline")
+      .not.toBeNull();
+    expect
+      .soft(drawn.cuts.candidate.ellipsisUnderlineInk, "the candidate's ellipsis is underlined")
+      .toBe(0);
+
+    for (const { name } of CONTROL_CASES) {
+      const seen = built.controls[name];
+      expect
+        .soft(seen.first.length, `the first box in the ${name} control got no entry`)
+        .toBeGreaterThan(0);
+      expect
+        .soft(
+          seen.secondAfterSwap,
+          `Chromium ${chromium} made no entry for the new box in the ${name} control after the swap`
+        )
+        .toBeGreaterThan(0);
+      expect
+        .soft(
+          seen.newBoxPainted,
+          `no entry of the ${name} control names the new box as its element`
+        )
+        .toBe(true);
+      expect
+        .soft(
+          drawn.comparisons[`${name}-candidate`].matches,
+          `the box in the ${name} control does not draw as the same words in the control do: ${JSON.stringify(drawn.comparisons[`${name}-candidate`])}`
+        )
+        .toBe(true);
+    }
+    for (const { name } of CONTROL_CASES.filter(({ control }) => control === "a")) {
+      expect
+        .soft(
+          drawn.comparisons[`${name}-control`].matches,
+          `the ${name} words drawn with no underline draw as the base form does, so the comparison cannot see an underline`
+        )
+        .toBe(false);
+    }
+  } finally {
+    await context.close();
   }
-  const { base, candidate } = observed.cut;
-  expect
-    .soft(base.overflowsHost, "the long name does not pass the host's edge in the base drawing")
-    .toBe(true);
-  expect
-    .soft(candidate.cutsItsName, "the candidate's box holds the whole long name, so cuts nothing")
-    .toBe(true);
-  expect
-    .soft(
-      Math.abs(observed.cut.hostRightGap),
-      "the base's and the candidate's hosts do not end at the same x"
-    )
-    .toBeLessThanOrEqual(1);
-  expect
-    .soft(candidate.decoration, "the candidate's box does not draw its link's text-decoration-line")
-    .toEqual({ link: "underline", shown: "underline" });
-  expect
-    .soft(
-      Math.abs(observed.cut.cutRightGap),
-      `the candidate's box cuts the name at x ${candidate.boxClip.right}, ${observed.cut.cutRightGap} px from the host's right edge at x ${base.host.right}, where the base drawing cuts it`
-    )
-    .toBeLessThanOrEqual(1);
-  expect
-    .soft(
-      Math.abs(observed.cut.firstLetterGap),
-      `the candidate shows the name's first letter at x ${candidate.firstLetter.left}, the base at x ${base.firstLetter.left}`
-    )
-    .toBeLessThanOrEqual(1);
-  expect
-    .soft(
-      candidate.nonEmptyPaints,
-      `Chromium ${chromium} made no entry with a non-empty intersection for the candidate's box, so its name may not have painted at all`
-    )
-    .toBeGreaterThan(0);
 });
