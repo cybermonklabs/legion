@@ -12613,7 +12613,6 @@ func (c *identifierEffectContext) bindRow(root, table, lKey, rKey string, l, r m
 		c.bindTokenUse(root, table, lBefore, rBefore, lAfter, rAfter, times)
 		c.bindBackoff(root, table, lPrior, rPrior, lAfter, rAfter, times)
 		c.bindRosterExpiry(root, table, lPrior, rPrior, lAfter, rAfter, times)
-		c.bindEditNoticeDue(root, table, lPrior, rPrior, lAfter, rAfter, times)
 	}
 	c.bindTransactionValues(root, table, lPrior, rPrior, lAfter, rAfter, times)
 	c.bindReadHold(root, table, lPrior, rPrior, lAfter, rAfter, times)
