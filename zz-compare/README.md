@@ -32,6 +32,7 @@ Run every bun step from `<root>/packages/proof-editor`, where the editor harness
 - `key-census-reviewer-probe-texts.json`: plan v194's set-2 input, the reviewer's probe-data texts, byte for byte the `reviewer-posted-probe-texts.json` of the reviewer's posted census supplement archive (SHA-256 `2dce24281d1f222b9e56b5fbd3bd71679e8cf98eca11da22a94ab3cdff6f205a`). Set 2 reads its 56,421 entries in their LF forms, leaves out the 158 whose LF form is one of the reviewer's 149 posted texts in set 1, and presses the remaining 56,263 entries as 40,813 LF texts, after `key-census-corpus.ts` checks that digest and those counts.
 - `build-key-census.ts`: the program that wrote `key-census-set1.json.gz`, which reads data files and Markdown only and imports no checkout code: `bun build-key-census.ts --scratch <directory holding l2760-audit/ and tester-*/> --table <intent table v21> --posted <directory of the posted comment exports> --supplement <file>… --out key-census-set1.json.gz`, with the supplements `tester-posted-probe-texts.json`, `tester-posted-probe-texts-v1-to-v2-delta.json`, `tester-posted-probe-texts-v2.json`, `tester-posted-probe-texts-v2-to-v3-delta.json`, `tester-posted-probe-texts-v3.json`, `tester-logged-probe-texts-v3.json`, `audit-probe-program-texts.json` and `reviewer-tierA-posted.json`. It reads a supplement only after its SHA-256 matches one that a plan names, leaves the rest of the supplements' extraction directory unread, writes each text in its LF form, and pipes the compact JSON through `gzip -9 -n`.
 - `key-census-corpus.ts`: set 1's loader and read-count shapes, and set 2's inputs (the audit entries, the generated texts and the reviewer's probe-data texts, with that file's digest) and list-item-line carets.
+- `old-new.ts`: the list keys of two checkouts called on the same inputs, every result compared (Old against new, below).
 - `validation/`: 15 readings of a real browser: the Markdown the server stored after the editor's Enter at the end of the first item's first line, no typing (`before`, the text; `start`, what was stored before the key; `after`, what was stored after it).
 - `browser-sample.ts`, `browser-sample.json` and `browser-sample.test.ts`: the browser sample of a finished run, its cases and the selection's tests (The browser sample, below).
 
@@ -705,3 +706,51 @@ A row names its title as `fixtures.ts` writes it and the line of its `want(`; a 
 | `interlocked-chains` (`fixtures-classifier.ts`) | `B3 the chains and V1's interlock…` (170); `B3 the box writes the model's own result…` (171); `B3 the model's split of…` (196); `B3 the box writes the model's split…` (208) | `B3 control: a box that lifts the third chain…` (172); `B3 control: one difference (2) line, and two whose runs do not interlock…` (178); `B3 control: there a box that writes the model's result is still compared…` (179); `B3 control: a split there whose padding is one space wider keeps no column` (197) |
 
 The gate's refusal of an unnamed case is no class: `compare` fails every `differs`, `path-differs`, `taken-differs`, `no-op-changed` and `render-error` case (The gate, above), and the compare Job's negative controls (`jobs/README.md`, compare) need a failing gate with at least one unnamed case.
+
+## Old against new
+
+`old-new.ts` shows that a change meant to keep the list keys' behaviour, such as a split by module, kept it: it calls the keys of two checkouts on the same inputs and compares every result.
+It reads no Proof editor and judges nothing against a model; the old checkout is the reference.
+
+```sh
+bun <tools>/zz-compare/old-new.ts <old root> <new root> <generated|census1|census2> <i>/<n> <out.jsonl> [--texts <regexp>]
+```
+
+Each root runs in a worker thread of its own.
+The thread finds `listNewlineEdit`, `listTabEdit`, `listSelectionTabEdit` and `listTypingEdit` by their export names in whichever of the root's `textarea-list-*.ts` modules (test files left out) export them, so a checkout that moves an entry to another module is read as well; two modules that export one name must export the same function.
+It reads with the root's own GFM modules, resolved from `packages/dispatch/web/src/__tests__`.
+The two threads share no module, so each root installs its own parser nesting bound on its own copy of micromark.
+The main thread reads the set as `reader-steps.ts` does, with the new root's GFM modules, after loading the new root's entries once so that its nesting bound is in place.
+
+The sets:
+
+| Set | Texts | Carets | Selections |
+| --- | --- | --- | --- |
+| `generated` | `planSet`'s 2,340 texts | 104,342 | each selection a Tab or Shift+Tab case of the text names (`offsetOf` of its two places, the smaller first) |
+| `census1` | set 1's 37,953 frozen texts | 1,757,052 | the line selections below |
+| `census2` | set 2's 41,909 LF texts | 1,670,516 | the line selections below |
+
+A census text's line selections run from each line start to each later line start, and on list item lines (the lines `sampledCarets` reads, as set 2's census defines them) from a line's start to the end of that line or a later one and from a line's end to a later line's start; the two lines stand at most 8 apart, so every pair is taken in all but the longest 1% of texts.
+
+In each text, at both roots and with the same arguments:
+
+- `Enter`: `listNewlineEdit` at every caret, 0 through the text's length;
+- `Tab` and `Shift-Tab`: `listTabEdit` at every caret, `outdent` false and true;
+- `selection Tab` and `selection Shift-Tab`: `listSelectionTabEdit` over each of the text's selections, `outdent` false and true;
+- `typing`: after each `Enter` (its edit, or the browser's own newline where it gives none) and each `Tab` or `Shift-Tab` that changed the text, `listTypingEdit` at the caret the key leaves, once for each word shape `shapesAt` puts there (all fifteen where an item's content opens with its sublist's marker, `Zed` elsewhere).
+  The typed stage is compared where the key's results agree; where they differ, its inputs differ and the key's difference is already counted.
+
+A result is `undefined`, or its JSON with every object's fields in name order and a `map` written as the offsets it maps the caret, or the selection's two ends, to, which is what the box then shows; a throw is `throw <name>: <message>`.
+The two strings must be equal byte for byte.
+
+`<i>/<n>` runs shard i of n.
+The set is cut into units, each a run of at most 256 carets of one text with the text's selections that start in it, so set 1's texts of several thousand units, whose Enter takes up to half a second a caret, spread over the shards.
+A unit costs its carets plus an eighth of its other calls, times 341 plus its text's length (`reader-steps.ts`'s rule for an Enter); costliest first, the earlier on a tie, each unit goes to the shard whose cost is the lowest so far, the lower on a tie.
+The rule reads nothing but the set, so every shard at one tools commit deals the same units, and the shards of one n hold every unit once.
+`--texts` keeps the shard's units whose text id matches, for a small run in the pod.
+
+Every difference is one line of `<out.jsonl>`: `{"key", "new", "old", "place", "set", "textId"}`, where `place` is `{"caret"}` for a caret key, `{"from", "to"}` for a selection key, and for `typing` `{"after", "caret", "at", "words"}`: the key and its caret, the caret it left and the words typed there, or `{"after", "caret"}` with both whole stages where they typed at different carets or different shapes.
+stdout holds the first 20 differences as `DIFFERS <line>`, an `OLD_NEW_PROGRESS` line each minute, and as its last line `OLD_NEW <json>`: `set`, `shard`, `filter`, the shard's `units` and `texts`, the set's `setUnits`, `setTexts` and `setCarets`, `calls` by key (each compares one call at each root), `differences` and `differencesByKey`, `idSums` (`all` and `selected`, the sum modulo 2^256 of the SHA-256 of each unit's `<text id>@<first caret>`, of the set and of the shard), `entries` (the modules each root's entries came from), `linesUnread` (texts whose list item lines could not be read, which keep their line-start selections), the roots and the seconds.
+It exits 0 when every result agrees, 1 when one differs, and 2 on a setup error.
+
+In the pod, run a small slice only, as `--texts` or a shard of a large n; the whole sets run in Jobs, `jobs/README.md` (old-new).

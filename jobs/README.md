@@ -1,20 +1,20 @@
 # jobs: the remote checks of the textarea list keys
 
-Four checks of Dispatch's textarea list keys: `web` and `compare`, each in one Job; `browser`, in one Job per shard of its rows; and `census`, each of the two key censuses of `zz-compare/reader-steps.ts` in one Job per shard of the set's texts.
-At `--shard 1/1`, the default, the browser check or a census set runs in one Job.
+Five checks of Dispatch's textarea list keys: `web` and `compare`, each in one Job; `browser`, in one Job per shard of its rows; `census`, each of the two key censuses of `zz-compare/reader-steps.ts` in one Job per shard of the set's texts; and `old-new`, `zz-compare/old-new.ts`'s comparison of the list keys of two commits, in one Job per shard of one set's texts.
+At `--shard 1/1`, the default, the browser check, a census set or an old-new set runs in one Job.
 The deployment's `legion-remote-test.sh` makes the Job and stores its outputs.
 This directory holds what the Job runs, nothing of the runner: the runner, the namespace and the project are inputs.
 
-`launch.sh` starts one check, or one shard of the browser check or of a census set, from the machine where the runner runs.
+`launch.sh` starts one check, or one shard of the browser check, of a census set or of an old-new set, from the machine where the runner runs.
 It tests an exact pushed commit of the application (`--head`) with the scripts of an exact commit of the tools branch (`--tools`), which holds this directory and `zz-compare/`.
 
 ## Inputs
 
 | Flag | Required | Meaning |
 | --- | --- | --- |
-| `--kind web\|browser\|compare\|census` | yes | the check |
+| `--kind web\|browser\|compare\|census\|old-new` | yes | the check |
 | `--head <sha>` | yes | the pushed application commit to test, 40 hex |
-| `--base <sha>` | yes | the base commit, 40 hex: `web` compares pmdoc's writers against it, and `browser` builds `main`'s client from it, so give the tip of `main` that `--merge-with` names |
+| `--base <sha>` | yes | the base commit, 40 hex: `web` compares pmdoc's writers against it, `browser` builds `main`'s client from it, so give the tip of `main` that `--merge-with` names, and `old-new` takes it as the old commit |
 | `--tools <sha>` | yes | the pushed tools-branch commit, 40 hex |
 | `--runner <path>` | yes | the deployment's `legion-remote-test.sh` |
 | `--namespace <name>` | yes | the namespace the runner makes the Job in |
@@ -23,15 +23,15 @@ It tests an exact pushed commit of the application (`--head`) with the scripts o
 | `--merge-with <sha>` | no | a commit merged into `--head` before the first step, such as the base branch's tip |
 | `--texts <regex>` | no, `compare` only | compare only the generated texts whose id matches |
 | `--shards <n>` | no, `compare` only | collect processes of the head comparison (default 4) |
-| `--set 1\|2` | `census` only, and required there | the census set |
-| `--shard <i>/<n>` | no, `browser` and `census` only | run shard i of n of the browser rows or of the census set's texts, 1 ≤ i ≤ n (default `1/1`, every row or text); [browser](#browser) and [census](#census) say which rows or texts |
+| `--set 1\|2`, `--set generated\|census1\|census2` | `census` and `old-new` only, and required there | the census set; old-new's set of texts |
+| `--shard <i>/<n>` | no, `browser`, `census` and `old-new` only | run shard i of n of the browser rows or of the set's texts, 1 ≤ i ≤ n (default `1/1`, every row or text); [browser](#browser), [census](#census) and [old-new](#old-new) say which rows or texts |
 | `--cpus`, `--mem`, `--work-disk`, `--expect-secs`, `--deadline` | no | the Job's size (below) |
-| `--title <text>`, `--owner <login>` | no | passed to the runner; a census Job adds ` set k` and a shard of n > 1 adds ` shard i/n` to the title, its default `<kind> <head's first 12>` or the one given |
+| `--title <text>`, `--owner <login>` | no | passed to the runner; a census or old-new Job adds ` set <set>` and a shard of n > 1 adds ` shard i/n` to the title, its default `<kind> <head's first 12>` or the one given |
 | `--dry-run` | no | the runner renders and checks the Job and makes none |
 
-`launch.sh` refuses (exit 64) a missing required input, a commit that is not 40 lower-case hex, `--texts` or `--shards` outside `compare`, `--set` outside `census`, a `census` without `--set 1` or `--set 2`, `--shard` outside `browser` and `census` or not `i/n` with 1 ≤ i ≤ n, and an `--expect-secs` above `--deadline`.
+`launch.sh` refuses (exit 64) a missing required input, a commit that is not 40 lower-case hex, `--texts` or `--shards` outside `compare`, `--set` outside `census` and `old-new`, a `census` without `--set 1` or `--set 2`, an `old-new` without `--set generated`, `census1` or `census2`, `--shard` outside `browser`, `census` and `old-new` or not `i/n` with 1 ≤ i ≤ n, and an `--expect-secs` above `--deadline`.
 
-Default sizes, for `browser` and `census` those of each shard's Job; each is a choice for one run, not a limit on what a check covers.
+Default sizes, for `browser`, `census` and `old-new` those of each shard's Job; each is a choice for one run, not a limit on what a check covers.
 A request is the test container's; PostgreSQL's memory request follows it, its CPU request stays 1, and the runner's NATS asks 0.25 CPU and 512Mi.
 A given `--cpus` or `--mem` sets that request to its limit.
 
@@ -42,6 +42,7 @@ A given `--cpus` or `--mem` sets that request to its limit.
 | `compare` | 4 (2) | 20Gi (20Gi) | 1Gi | 16Gi | 14400 | 21600 |
 | `census`, set 1 | 2 (1) | 6Gi (2Gi) | 1Gi | 4Gi | 3600 | 10800 |
 | `census`, set 2 | 2 (1) | 6Gi (1Gi) | 512Mi | 4Gi | 3600 | 10800 |
+| `old-new` | 3 (2) | 6Gi (3Gi) | 512Mi | 8Gi | 3600 | 10800 |
 
 The requests ask at most about twice what the whole pod used in the runs at `43330afc`, as the runner's usage line reads it from the gVisor sandbox, and each work disk about twice what its work directories held when the run ended (`/work/out` not counted but for `compare`, whose output is large):
 
@@ -64,7 +65,7 @@ The runner checks out `--head` at `/work/src` and runs the command there as the 
 `/work` itself is root's; the run writes only to the directories the runner gives the test user: `/work/src`, `/work/tmp`, `/work/cache`, `/work/out` (through `--artifacts`) and `RUNNER_TEMP` (`/work/runner-temp`, set for every step).
 The command:
 
-1. exports the inputs as `JOB_KIND`, `JOB_HEAD`, `JOB_BASE`, `JOB_TOOLS`, `JOB_MERGE_WITH`, `JOB_SHARDS`, `JOB_TEXTS`, `JOB_SHARD` (`1/1` when `--kind browser` or `census` has no `--shard`, empty for the other kinds) and `JOB_SET` (empty outside `census`);
+1. exports the inputs as `JOB_KIND`, `JOB_HEAD`, `JOB_BASE`, `JOB_TOOLS`, `JOB_MERGE_WITH`, `JOB_SHARDS`, `JOB_TEXTS`, `JOB_SHARD` (`1/1` when `--kind browser`, `census` or `old-new` has no `--shard`, empty for the other kinds) and `JOB_SET` (empty outside `census` and `old-new`);
 2. stops unless `RUNNER_TEMP` names a directory;
 3. fetches `--tools` by its SHA from the repository the runner cloned into `$RUNNER_TEMP/tools`, and stops unless that is the exact commit;
 4. runs `python3 -u $RUNNER_TEMP/tools/jobs/<kind>.py`.
@@ -324,11 +325,42 @@ Choose n so that one shard's run takes less than half of `--deadline`, so that t
 By the same costs, set 1 takes about 18,800 s of census in one process and set 2 about 2,900 s; each Job adds about 3 minutes of setup, install, contracts and reading its set, and one f82f2421 Job took 39% longer than its cost.
 Six shards of set 1 and two of set 2 take about 3,300 s and 1,650 s each, under 4,600 s even 40% slower, within half of the default 10,800 s deadline.
 
+### old-new
+
+`zz-compare/old-new.ts` over one shard of one set of texts: it calls the textarea's list keys of `--base`, the old commit, and of the tested tree (`--head`, merged with `--merge-with` where that is given), the new one, on the same inputs, and compares every result; `zz-compare/README.md` (Old against new) says which keys, places and sets.
+It checks that a change meant to keep the keys' behaviour, such as a split by module, kept it.
+Each Job runs one shard of one set, `--set generated|census1|census2 --shard i/n`; the shards of every set can run at the same time.
+Each step must answer as stated; the first that does not ends the run.
+
+1. `install-head`: `bun install --frozen-lockfile` at `/work/src`. Nothing the keys load needs Dispatch's built contracts, so no `contracts` step runs.
+2. `checkout-base`: `--base`, fetched by its SHA, at `/work/tmp/checkouts/base`.
+3. `link-base`, where both commits' `bun.lock` are the same: the old checkout takes the packages installed at `/work/src` without a second install. `node_modules/.bun`, the store, becomes a link to `/work/src`'s, and every other `node_modules` directory of `/work/src` is copied with the links it holds, which are relative, so `@legion/proof-editor`, `@legion/contracts` and every other workspace package resolve to the old checkout's own copy. Where the lockfiles differ, `install-base` installs the old checkout instead.
+4. `old-new-<set>`: `zz-compare/old-new.ts /work/tmp/checkouts/base /work/src <set> <i>/<n> /work/out/old-new/<set>-<i>-of-<n>.jsonl` at `/work/src`, which must exit 0: no result differs. Exit 1 fails the run with the count of differences, each a line of that file.
+
+#### Old-new shards
+
+`old-new.ts` deals the units of the set, runs of at most 256 carets of one text with the selections that start in them, into n shards of about the same cost, by the rule `zz-compare/README.md` gives; every shard at one tools commit deals the same units.
+Its `OLD_NEW` log line holds `set`, `shard`, the set's `setUnits` and `setCarets`, the shard's `units`, `calls` by key and `differences`, and `idSums`: `all` and `selected`, the sum modulo 2^256 of the SHA-256 of each unit's key, of the set and of the shard.
+The old-new check of a set passes when, for one n, each of the n shards `1/n` to `n/n` exits 0, all at the same `--head`, `--base`, `--tools` and `--merge-with`, their `OLD_NEW` lines name the set and the same `setUnits`, `setCarets` and `idSums.all`, and their `units` add up to `setUnits`, their `calls.Enter`, one a caret, to `setCarets`, and their `idSums.selected` to `idSums.all`.
+[Commands](#commands) gives the launches and a check of this rule.
+
+Measured in the issue pod at 810b8d60 against a copy of itself, both roots' threads sharing that pod's 2.5 CPUs: a `generated` shard of 1/60 (38 texts, 1,631 carets) took 15 s; a `census1` shard of 1/200 (200 units, 9,775 carets) 64 s; a `census2` shard of 1/400 (105 texts, 4,184 carets) 47 s, about 29 s of which read the set; peak memory 1.3 GiB.
+Set 1's twelve texts of over 5,000 units cost far more than the rule says, an Enter taking up to 0.56 s on its text of 5,252 units (8 carets sampled on each of the 40 longest texts): about 10,700 s together, of which the rule counts about 6,000 s.
+So the generated set takes about 700 s, set 1 about 17,500 s and set 2 about 8,000 s.
+One shard of `generated`, eight of `census1` and four of `census2` take about 700 s, 2,200 s and 2,000 s each, plus a few minutes of install and checkout: under 3,600 s, the expected seconds, and under half of the 10,800 s deadline even 40% slower.
+
+#### The old-new control
+
+The check must see a change where there is one.
+`cfc4e15f34ee7acbfa2b4fb9eb0525e4ff083184`, a split of the newline key by module, against its parent `53199de10822e42eec5fe647e84988772fb7292c` makes the newline key throw on a footnote definition inside an item, as at carets 23 to 25 of `set1/930ea149066a5f9385c8` (`- P\n  - [^n]: note\n- Q[^n]\n`, where the parent writes a new item), a shape no generated text holds.
+The same commit also changed Tab (`laterParagraph`, `sinkToken`), so Tab, Shift-Tab and selection differences show in every set.
+Run the control at the same `--tools` and shard counts as the real run ([Commands](#commands)); every census shard must exit 1, the census shards together must report `Enter` differences, and the generated shard must report none for `Enter`.
+
 ## Outputs
 
 - `--out`: the runner's copy of the Job's log, with every line above, ending `LEGION_REMOTE_TEST_EXIT=<code>`.
 - The runner stores `/work/out` as the run's `artifacts.tar.gz`; its log names the object and its sha256. It holds:
-  - `results.json`: the inputs, the tested commit, tree and parents, each step's name, command, directory, log, exit, expected exit where that is not 0, and seconds, `failure` where the run failed, and the check's own records: `shard` (the `BROWSER_SHARD` record), `rows` (with required, passed, missing and skipped titles for rows that must pass), `entries` (each built client's entry bundle), `probes` (each probe's sha256, and the browser sample's), `main_client` (the `MAIN_CLIENT` record, where the shard built it) and `key_response` (step 7's verdicts, each with its client, workload, count, key, both readings, ratio, reference, verdict and the verdict it must be) for `browser`, `controls` and `comparison` for `compare`, `census` (the set and slice that ran clean) for `census`;
+  - `results.json`: the inputs, the tested commit, tree and parents, each step's name, command, directory, log, exit, expected exit where that is not 0, and seconds, `failure` where the run failed, and the check's own records: `shard` (the `BROWSER_SHARD` record), `rows` (with required, passed, missing and skipped titles for rows that must pass), `entries` (each built client's entry bundle), `probes` (each probe's sha256, and the browser sample's), `main_client` (the `MAIN_CLIENT` record, where the shard built it) and `key_response` (step 7's verdicts, each with its client, workload, count, key, both readings, ratio, reference, verdict and the verdict it must be) for `browser`, `controls` and `comparison` for `compare`, `census` (the set and slice that ran clean) for `census`, and `old_new` (the `OLD_NEW` record) for `old-new`;
   - `logs/<step>.log`, and `logs/postgres.log` for `browser`;
   - `web/contracts-dist/`, `web/web-dist/` for `web`;
   - `browser/test-results/<row>/` for `browser`: Playwright's output, traces of failed tests among it;
@@ -336,6 +368,7 @@ Six shards of set 1 and two of set 2 take about 3,300 s and 1,650 s each, under 
   - `browser/build/` for `browser`, after the server and the tested tree's client are built: `dispatch-e2e`, `web-dist/`, `contracts-dist/` and `tested.json` (the tested commit, tree and parents), so another run can drive that exact build.
   - `compare/<control>/` and `compare/head/` for `compare`: everything `run-job.sh` wrote, `compare-go/results.jsonl` and `summary.txt` among it, and `compare/reader-steps.json`;
   - `census/reader-steps-set<k>-<i>-of-<n>.json` for `census`: the census output of the slice, which `zz-compare/README.md` describes, with `slice` and `idSums` as in [Slices](#slices);
+  - `old-new/<set>-<i>-of-<n>.jsonl` for `old-new`: each result that differs, one line each, as `zz-compare/README.md` (Old against new) describes;
   - the runner's own files, such as `usage.tsv`.
 
 ## Exit statuses
@@ -471,6 +504,61 @@ EOF
 ```
 
 It exits 0 and prints `CENSUS_SHARDS_PASS` with the set, its size and the shards' common inputs only when the rule holds; check that those inputs are the compare run's and name the tools commit meant.
+
+Compare a change meant to keep the list keys' behaviour with its old commit, here with the shard counts of [Old-new shards](#old-new-shards); `<new>` is the change's pushed commit and `<old>` the one it must agree with, and all thirteen Jobs may run at the same time:
+
+```sh
+bash jobs/launch.sh --kind old-new --set generated --head <new> --base <old> --tools <tools> \
+  --runner <runner> --namespace <namespace> --project <project> --out old-new-generated-1.log &
+for i in 1 2 3 4 5 6 7 8; do
+  bash jobs/launch.sh --kind old-new --set census1 --shard "$i/8" --head <new> --base <old> --tools <tools> \
+    --runner <runner> --namespace <namespace> --project <project> --out "old-new-census1-$i.log" &
+done
+for i in 1 2 3 4; do
+  bash jobs/launch.sh --kind old-new --set census2 --shard "$i/4" --head <new> --base <old> --tools <tools> \
+    --runner <runner> --namespace <namespace> --project <project> --out "old-new-census2-$i.log" &
+done
+wait
+```
+
+The control of [The old-new control](#the-old-new-control) is the same thirteen launches with `--head cfc4e15f34ee7acbfa2b4fb9eb0525e4ff083184 --base 53199de10822e42eec5fe647e84988772fb7292c`, at the same `--tools`, each with its own `--out`.
+
+Check the rule of [Old-new shards](#old-new-shards) once over the logs of each set; this check needs no checkout:
+
+```sh
+python3 - old-new-census1-*.log <<'EOF'
+import json, sys
+
+def last(log, prefix):
+    lines = [line for line in open(log).read().splitlines() if line.startswith(prefix)]
+    assert lines, log + ' has no ' + prefix + 'line'
+    return lines[-1][len(prefix):]
+
+logs = sys.argv[1:]
+inputs = {last(log, 'JOB_INPUTS ') for log in logs}
+assert len(inputs) == 1, 'the shards ran with different inputs'
+assert next(iter(inputs)).startswith('kind=old-new '), 'the logs are not old-new logs'
+assert len({last(log, 'TESTED ') for log in logs}) == 1, 'the shards tested different trees'
+runs = [json.loads(last(log, 'OLD_NEW ')) for log in logs]
+assert len({run['set'] for run in runs}) == 1, 'the shards ran different sets'
+shards = sorted(tuple(map(int, run['shard'].split('/'))) for run in runs)
+assert shards == [(i, len(logs)) for i in range(1, len(logs) + 1)], 'not the shards 1/n to n/n of one n'
+assert len({json.dumps([run['setUnits'], run['setCarets'], run['idSums']['all']]) for run in runs}) == 1, 'the shards dealt different sets'
+assert all(run['filter'] is None for run in runs), 'a shard ran with --texts'
+assert sum(run['units'] for run in runs) == runs[0]['setUnits'], 'the shards do not add up to the set in units'
+assert sum(run['calls']['Enter'] for run in runs) == runs[0]['setCarets'], 'the shards do not press every caret once'
+assert sum(int(run['idSums']['selected'], 16) for run in runs) % 2 ** 256 == int(runs[0]['idSums']['all'], 16), 'the shards do not hold each unit once'
+differences = sum(run['differences'] for run in runs)
+enter = sum(run['differencesByKey'].get('Enter', 0) for run in runs)
+print('OLD_NEW_SHARDS set ' + runs[0]['set'] + ', ' + str(len(logs)) + ' shards, ' + str(runs[0]['setUnits']) + ' units, '
+      + str(runs[0]['setCarets']) + ' carets, ' + str(differences) + ' differences, ' + str(enter) + ' of them Enter, ' + inputs.pop())
+assert differences == 0 and all(json.loads(last(log, 'RESULT '))['exit'] == 0 for log in logs), 'a shard did not pass'
+print('OLD_NEW_SHARDS_PASS')
+EOF
+```
+
+It prints `OLD_NEW_SHARDS` with the set, its size, the differences and the shards' common inputs once the shards hold the set once, and then exits 0 with `OLD_NEW_SHARDS_PASS` only when no result differs; check that those inputs name the commits and the tools commit meant.
+For the control, the `OLD_NEW_SHARDS` lines must show `Enter` differences for the census sets and none for `generated`, and the check then exits 1.
 
 After the checkout's dependencies are installed, run the narrow verdict smoke in a remote runner Job:
 

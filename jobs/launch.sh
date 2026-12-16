@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# launch.sh: one of the checks of the textarea list keys (web, browser, compare or census), or one
-# shard of the browser check's rows or of a census set's texts, in a Job that the deployment's
-# legion-remote-test.sh makes, at an exact pushed commit of the application and an exact commit of
-# the tools branch that holds this directory. It runs where that runner runs, never inside the Job.
+# launch.sh: one of the checks of the textarea list keys (web, browser, compare, census or old-new),
+# or one shard of the browser check's rows or of a census or old-new set's texts, in a Job that the
+# deployment's legion-remote-test.sh makes, at an exact pushed commit of the application and an
+# exact commit of the tools branch that holds this directory. It runs where that runner runs, never
+# inside the Job.
 # README.md beside it says what each check runs, writes and exits.
 #
 # The runner checks out --head at /work/src and runs the command this script writes there, as the
@@ -21,13 +22,14 @@ set -uo pipefail
 
 usage() {
   cat <<'EOF'
-usage: launch.sh --kind web|browser|compare|census --head <40 hex> --base <40 hex> --tools <40 hex>
+usage: launch.sh --kind web|browser|compare|census|old-new --head <40 hex> --base <40 hex> --tools <40 hex>
                  --runner <legion-remote-test.sh> --namespace <namespace> --project <project>
                  --out <log file> [options]
 required:
-  --kind K          web, browser, compare or census
+  --kind K          web, browser, compare, census or old-new
   --head SHA        the pushed application commit to test
-  --base SHA        the base commit: web compares pmdoc's writers against it
+  --base SHA        the base commit: web compares pmdoc's writers against it, and old-new takes
+                    it as the old commit
   --tools SHA       the pushed tools-branch commit that holds jobs/ and zz-compare/
   --runner PATH     the deployment's legion-remote-test.sh
   --namespace NAME  the namespace the runner makes the Job in
@@ -37,15 +39,16 @@ options:
   --merge-with SHA  a commit merged into --head before the first step
   --texts REGEX     compare only: compare these texts of the generated set, not the whole set
   --shards N        compare only: collect processes of the head comparison (default 4)
-  --set 1|2         census only, and required there: the census set
-  --shard I/N       browser and census only: run shard I of N of the browser rows or of the census
-                    set's texts, 1 <= I <= N (default 1/1, every row or text); README.md says
-                    which rows or texts each shard runs
+  --set S           census and old-new only, and required there: the census set, 1 or 2, or
+                    old-new's set of texts, generated, census1 or census2
+  --shard I/N       browser, census and old-new only: run shard I of N of the browser rows or of
+                    the set's texts, 1 <= I <= N (default 1/1, every row or text); README.md
+                    says which rows or texts each shard runs
   --cpus N --mem NGi --work-disk NGi --expect-secs S --deadline S
                     the Job's size; README.md's table gives each kind's defaults, and the
                     requests below the limits that it takes where --cpus or --mem is not given
-  --title T         the Job's title (default: <kind> <head's first 12>); a census Job adds
-                    " set K", and a shard of N > 1 adds " shard I/N"
+  --title T         the Job's title (default: <kind> <head's first 12>); a census or old-new Job
+                    adds " set S", and a shard of N > 1 adds " shard I/N"
   --owner LOGIN     the Job's owner label, where the runner cannot read it from the environment
   --dry-run         the runner renders and checks the Job and makes none
 EOF
@@ -116,8 +119,10 @@ compare) default_cpus=4 default_cpu_request=2 default_mem=20Gi default_mem_reque
   default_work_disk=16Gi default_expect=14400 default_deadline=21600 ;;
 census) default_cpus=2 default_cpu_request=1 default_mem=6Gi default_mem_request=2Gi default_pg_mem_request=1Gi
   default_work_disk=4Gi default_expect=3600 default_deadline=10800 ;;
-"") refuse "no --kind: name web, browser, compare or census" ;;
-*) refuse "--kind $kind is not web, browser, compare or census" ;;
+old-new) default_cpus=3 default_cpu_request=2 default_mem=6Gi default_mem_request=3Gi default_pg_mem_request=512Mi
+  default_work_disk=8Gi default_expect=3600 default_deadline=10800 ;;
+"") refuse "no --kind: name web, browser, compare, census or old-new" ;;
+*) refuse "--kind $kind is not web, browser, compare, census or old-new" ;;
 esac
 sha='^[0-9a-f]{40}$'
 for pair in "head:$head" "base:$base" "tools:$tools"; do
@@ -147,16 +152,20 @@ if [ "$kind" = census ]; then
   [[ $census_set =~ ^[12]$ ]] || refuse "--set $census_set is not 1 or 2"
   label=" set $census_set"
   [ "$census_set" = 1 ] || default_mem_request=1Gi default_pg_mem_request=512Mi
+elif [ "$kind" = old-new ]; then
+  [ -n "$census_set" ] || refuse "no --set: name the set generated, census1 or census2"
+  [[ $census_set =~ ^(generated|census1|census2)$ ]] || refuse "--set $census_set is not generated, census1 or census2"
+  label=" set $census_set"
 else
-  [ -z "$census_set" ] || refuse "--set is for --kind census"
+  [ -z "$census_set" ] || refuse "--set is for --kind census or old-new"
 fi
-if [ "$kind" = browser ] || [ "$kind" = census ]; then
+if [ "$kind" = browser ] || [ "$kind" = census ] || [ "$kind" = old-new ]; then
   shard=${shard:-1/1}
   [[ $shard =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] && [ "${BASH_REMATCH[1]}" -le "${BASH_REMATCH[2]}" ] ||
     refuse "--shard $shard is no I/N with 1 <= I <= N"
   [ "$shard" = 1/1 ] || label+=" shard $shard"
 else
-  [ -z "$shard" ] || refuse "--shard is for --kind browser or census"
+  [ -z "$shard" ] || refuse "--shard is for --kind browser, census or old-new"
 fi
 # A given --cpus or --mem sets that request to its limit, as the runner does.
 [ -z "$cpus" ] || default_cpu_request=$cpus
