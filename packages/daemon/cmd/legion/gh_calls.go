@@ -151,10 +151,6 @@ type ghRequests struct {
 	RESTPaths   map[string]ghRouteCounts `json:"rest_paths,omitempty"`
 }
 
-// First and Repeated count the answered reads of a finished object (ghFinishedObject) whose exact
-// path no call of the pod had read before, and those one had (ghRelayCache.finishedRead). A read
-// the record could not be checked against counts as neither, so a route's reads that carry
-// neither are reads nobody can say were repeated.
 type ghRouteCounts struct {
 	Charged     int `json:"charged,omitempty"`
 	Revalidated int `json:"revalidated,omitempty"`

@@ -40,11 +40,8 @@ const (
 	ghCacheHeaderSize    = ghCacheNonceOffset + 12
 	ghCacheVersion       = 2
 	ghCacheTagSize       = 16
-	// The record of finished objects the pod read (finishedRead): the SHA-256 of each exact path,
-	// least recently read first, beside the entries. Past the bound the least recently read path
-	// is dropped; 32,768 paths is a megabyte of digests.
-	ghCacheReadsFile  = ".reads"
-	ghCacheReadsBound = 32768
+	ghCacheReadsFile     = ".reads"
+	ghCacheReadsBound    = 32768
 )
 
 var errGhCachePrivate = errors.New("the gh cache is not a private regular store")
