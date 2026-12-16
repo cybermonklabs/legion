@@ -949,6 +949,30 @@ test("a session the record names no task of is told to push from its own copy of
   );
 });
 
+test("an agent named for a word the copy layout reserves has no working copy", async () => {
+  const workspace = "/state/workspaces/acme/widgets/legion-208";
+  for (const agent of ["lock", "removing"]) {
+    const pane = { LEGION_ISSUE: ISSUE, LEGION_WORKSPACE: workspace, LEGION_AGENT: agent };
+    const jj: JjRunner = async (args) => {
+      throw new Error(`unexpected jj ${args.join(" ")}`);
+    };
+    const { latestHandoff } = recordingDispatch(PUSHED_RECORD);
+    const report = (async () =>
+      findHandoffReport({
+        phase: "implementing",
+        completionPhase: "implementing",
+        role: "implementer",
+        env: pane,
+        step: stepCopy(pane, { phase: "implementing" }, "LEGION-208-implementer"),
+        latestHandoff,
+        jj,
+      }))();
+    await expect(report).rejects.toThrow(
+      `LEGION_AGENT "${agent}" names no agent session of an issue`
+    );
+  }
+});
+
 test("a task beyond its deleted branch's merged head is told to preserve and move its own working copy", async () => {
   const workspace = "/state/workspaces/acme/widgets/legion-208";
   const pane = { LEGION_ISSUE: ISSUE, LEGION_WORKSPACE: workspace };

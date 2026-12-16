@@ -373,7 +373,12 @@ function taskDir(
       `LEGION_WORKSPACE ${JSON.stringify(workspace)} is not the issue's working copy`
     );
   }
-  if (agent !== "" && (!isStepRole(agent) || agent.includes("."))) {
+  // A copy's name ends in its agent, so an agent named for a word the copy layout reserves beside
+  // the copies, a removal's aside or a copy's lock, has none (workspace's copyAgent).
+  if (
+    agent !== "" &&
+    (!isStepRole(agent) || agent.includes(".") || ["lock", "removing"].includes(agent))
+  ) {
     throw new Error(`LEGION_AGENT ${JSON.stringify(agent)} names no agent session of an issue`);
   }
   if (bookmark === own.bookmark) return `${workspace}${session}`;
