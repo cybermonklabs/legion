@@ -265,7 +265,7 @@ func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(
 // each run.
 //
 // missing is the set of search indexes that are not built. A scan naming a missing bm25 index
-// fails, and a list without its index may scan the whole table, at the measured cost of
+// fails, and a list without its index may scan the whole table, at the cost measured in
 // (cmd/dispatch/README.md, "The search indexes are built after the boot's migrations"). The
 // read uses only valid indexes: each kind's body scan needs its own index, so its body list holds
 // no item of a kind whose index is missing; the title list needs all three name indexes, and the

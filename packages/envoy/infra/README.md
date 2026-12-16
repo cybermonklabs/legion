@@ -1842,7 +1842,7 @@ registers a resource. Each Deployment takes its update strategy from its own cou
 app's and the listener's while `replaceUnderHold` is `true` ([The pods](#the-pods)). The front door
 runs two by default, since with one pod every node drain,
 upgrade or scale-down that moves it takes Dispatch off the tailnet until its replacement is ready.
-Raise `replicas` above 1 only on an envoy image that meets
+Raise `replicas` above 1 only on an envoy image that meets the requirements in
 (`packages/envoy/cmd/dispatch/README.md`, "Running more than one process"), below. Raise
 `listenerReplicas` above 1 only on an envoy image whose listener holds a delivery lease: there a
 standby pod is ready and serves `/v1` and the webhooks while only the lease holder delivers, a
@@ -2021,7 +2021,8 @@ its children's, and at boot it runs the one-time fix of the parents and children
 rule. The fix runs once per database, so turning the input off and on again runs nothing: a
 parent and a child that came to break the rule while it was off still break it once it is on
 again, and each status move of that child is refused until a person takes the child off that
-parent or closes it (`packages/envoy/cmd/dispatch/README.md`, the fix's bullet). Set
+parent or closes it (`packages/envoy/cmd/dispatch/README.md`, "Running more than one process", the
+bullet on the parent status fix). Set
 it only when two conditions hold. First, each Legion daemon that writes to this Dispatch runs
 the releases with the daemon's side of the rule, which send the parent-status options. Second,
 each project's instructions retry a failed root architect with a status write of `todo` alone,

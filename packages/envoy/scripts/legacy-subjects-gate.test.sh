@@ -2084,7 +2084,7 @@ done
 # subject (lib/legacy-subjects-gate-callout-publishers.json) is a publisher too, by the name the
 # service gives its user: the edge listener's among them, since natsgrant.Edge publishes its
 # projects' agent and role subjects. The edge listener's entry is mapped to envoy-cluster, the
-# stack the deployment names the edge listener's replicas under (the scripts README, (a3)).
+# stack the deployment names the edge listener's replicas under (README.md, "(a3) The publishers").
 new_case "(a3) behind an auth callout, the auth service's dispatch, edge listener and listener entries are publishers, and its daemon's, measurement job's, operator's and hold probe's are not"
 hub_configmap "$FAKE" --callout "${clean_users[@]}"
 facts+=(--publisher listener/host-a=envoy-cluster --publisher dispatch/example-dispatch=dispatch-server --publisher edge-listener/edge-a=envoy-cluster)

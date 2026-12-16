@@ -135,7 +135,8 @@ func (s deployStop) fireBehind(t *testing.T, ctx context.Context, holder, waiter
 // does, and then asserts priority on asserted, in tx. The event's insert comes before the assert,
 // whose twin marks the transaction: the order in which a title that took the lock at the insert
 // would take it shared. events_session_title is deferred, so at the commit it reads the mark the
-// later write set (cmd/dispatch/README.md, the paragraphs of the lock of priority_members).
+// later write set (cmd/dispatch/README.md, "Database migrations", its paragraphs on the lock of
+// priority_members).
 func moveAppendAssert(t *testing.T, ctx context.Context, tx pgx.Tx, moved, asserted, priority string) {
 	t.Helper()
 	lockOrderExec(t, ctx, tx, "move the status of "+moved, `update issues set status = 'in_progress', updated_at = now() where key = $1`, moved)

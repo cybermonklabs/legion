@@ -386,7 +386,7 @@ SECRET_VARS=" DISPATCH_AGENT_TOKEN ENVOY_TOKEN ENVOY_API_TOKEN DISPATCH_AZURE_EM
 # Every profile of a step's window is `loadgen run`'s own, in the order it writes them (run.go
 # step.profile): the CPU profile of the window itself, then the three state snapshots it reads
 # at that window's end, heap?debug=1 last because with a heap of tens of GiB it is over 500 MB
-# (README.md, the step directory's table). This driver reads none of them: README.md, "The
+# (README.md, "The step directory"). This driver reads none of them: README.md, "The
 # profiling tunnel", says why. The names are here so that profiles.txt can say of each file
 # whether loadgen wrote it (profiles_keep).
 PPROF_CPU_FILE=cpu.pprof

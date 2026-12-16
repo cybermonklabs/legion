@@ -195,6 +195,12 @@ test("a section the README holds more than once is refused, and a heading named 
       "",
       "## Step 1",
       "",
+      "## Retry",
+      "",
+      "## Retry",
+      "",
+      "## Retry-1",
+      "",
     ].join("\n"),
     "packages/envoy/cmd/cipherd/x.go": [
       "package main",
@@ -203,6 +209,7 @@ test("a section the README holds more than once is refused, and a heading named 
       '// (README.md, "Setup")',
       '// (README.md, "Unique")',
       "// README.md#step-1 is held once.",
+      "// README.md#retry-1-1 is the anchor GitHub gives the heading Retry-1 after two Retry.",
       "",
     ].join("\n"),
   });
@@ -210,6 +217,31 @@ test("a section the README holds more than once is refused, and a heading named 
   expect(lines).toEqual([
     `packages/envoy/cmd/cipherd/x.go:3: cites "Inputs" of ${BROKER}, which holds more than one such section`,
     `packages/envoy/cmd/cipherd/x.go:4: cites "Setup" of ${BROKER}, which holds more than one such section`,
+    `packages/envoy/cmd/cipherd/x.go:8: cites #retry-1-1 of ${BROKER}, which holds more than one such section`,
+    "doc-citations: 5 citations with a section of 1 documents, 3 stale",
+  ]);
+  expect(status).toBe(1);
+});
+
+test("a bare path is refused where a README above the one it names holds the section too", () => {
+  const nearer = "packages/envoy/x/README.md";
+  const root = repository({
+    [ENVOY]: "# envoy\n\n## Development\n",
+    [nearer]: "# x\n\n## Development\n\n## Its own\n",
+    "packages/envoy/x/a.go": [
+      "package x",
+      "",
+      '// (README.md, "Development")',
+      "// README.md#development",
+      '// (./README.md, "Development")',
+      '// (README.md, "Its own")',
+      "",
+    ].join("\n"),
+  });
+  const { status, lines } = check(root);
+  expect(lines).toEqual([
+    `packages/envoy/x/a.go:3: cites "Development" of ${nearer}, which ${ENVOY} above it holds too`,
+    `packages/envoy/x/a.go:4: cites #development of ${nearer}, which ${ENVOY} above it holds too`,
     "doc-citations: 4 citations with a section of 1 documents, 2 stale",
   ]);
   expect(status).toBe(1);

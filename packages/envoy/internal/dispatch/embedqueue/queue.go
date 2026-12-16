@@ -762,8 +762,8 @@ func scanPending(ctx context.Context, deps Deps) (pending []pendingRow, settled 
 // also a graph insert inside this statement, which holds its rows' locks throughout: about 59 ms
 // a vector on the 149,057-row INFRA graph of the production-count prototype, and about 276 ms
 // (median) on a 149,057-row graph of random vectors on a loaded test server, where a full batch
-// of 96 in one statement took 26.5 s and a statement of three rows 0.85 s (p90 0.91 s). The store
-// README's meaning-vector section has the measurement.
+// of 96 in one statement took 26.5 s and a statement of three rows 0.85 s (p90 0.91 s).
+// (../store/README.md, "Meaning vectors") has the measurement.
 const commitChunkRows = 3
 
 // commitEmbeddings bulk-writes every row whose vector is finite, commitChunkRows rows per statement

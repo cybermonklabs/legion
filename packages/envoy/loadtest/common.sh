@@ -39,7 +39,7 @@
 # port range (EPHEMERAL_RANGE_FILE), which an outbound connection may hold when the stack comes
 # to bind it. stack.sh setup runs it over the ports it records.
 #
-# CPU pinning (README.md, Environment): LOADTEST_SERVER_CPUS and LOADTEST_GENERATOR_CPUS are two
+# CPU pinning (README.md, "Environment"): LOADTEST_SERVER_CPUS and LOADTEST_GENERATOR_CPUS are two
 # CPU lists as `taskset -c` reads them, empty by default, and then nothing is pinned. When set,
 # stack.sh starts each server-side process (Postgres, the latency proxies, NATS, the listener and
 # Dispatch) under `taskset -c LOADTEST_SERVER_CPUS` and every loadgen under `taskset -c

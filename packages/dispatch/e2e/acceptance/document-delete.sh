@@ -1529,10 +1529,11 @@ keyword_finds() {
 
 # The search by meaning is a search at a past time, at a cut taken after the row's last write: after
 # the upload's windows are embedded, after the delete, and after the restore.
-# "Meaning search of the present reads no comment or document window"
-# (packages/envoy/cmd/dispatch/README.md): every meaning statement of the present leaves the
-# document arm out, and finds a document by its words alone. "A search at a past time (`as_of`)
-# still reads comment and document windows by meaning", so only a search at a cut can find the
+# (packages/envoy/cmd/dispatch/README.md, "A search of the present finds comments and documents
+# only by their words, and ranks them with the meaning of their own windows"): every meaning
+# statement of the present leaves the document arm out, and finds a document by its words alone.
+# A search at a past time (`as_of`) still reads comment and document windows by meaning, so only a
+# search at a cut can find the
 # document by meaning or leave it out: at a cut after the delete it reads the delete's mark, and at
 # one after the restore it reads none. /api/v1 alone searches at a cut: /api/v2 declares no as_of
 # (400 QUERY_KEY_UNKNOWN), so its search is read at the present.

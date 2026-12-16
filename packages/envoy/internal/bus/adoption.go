@@ -36,7 +36,7 @@ const (
 // here, since the stream's consumer limits or the server's and the account's limits decide them:
 // max ack pending 0, inactive threshold 0, and a pull consumer's max batch 0 (consumer.go
 // :684-713). Every family's create sets the first two, and the deployment sets no max batch limit
-// (consumernames README, stated limits).
+// (consumernames/README.md, "Missing selection state", its stated limits).
 func serverDefaulted(create jetstream.ConsumerConfig) jetstream.ConsumerConfig {
 	if create.MaxDeliver == 0 || create.MaxDeliver < -1 {
 		create.MaxDeliver = -1
