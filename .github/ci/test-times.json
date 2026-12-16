@@ -1,12 +1,13 @@
 {
   "head": "61b3bdad9f8fbb7a1b7ec275b0651d1fa9c52825",
   "runs": {
-    "pack": ["49384048764", "49384059347", "49384068897", "49422519350"],
+    "pack": ["49384048764", "49384059347", "49384068897", "49422519350", "49695417898"],
     "ordinary": [],
     "pair": ["49384048764", "49384059347", "49384068897"]
   },
   "supplemental_heads": {
-    "49422519350": "9442a79a2f26676e4e068e93942725db4b64e98a"
+    "49422519350": "9442a79a2f26676e4e068e93942725db4b64e98a",
+    "49695417898": "f59d734a9df4fbbb9d6e5a6f068790af4e9b34e3"
   },
   "targets": {
     "//.github/actions/architecture-check:check_test": {
@@ -2144,6 +2145,10 @@
     "//packages/pi-envoy:typecheck": {
       "uncached_seconds": 11.9,
       "uncached_runs": ["49384059347"]
+    },
+    "//packages/pi-legion:bun_test": {
+      "uncached_seconds": 510.7,
+      "uncached_runs": ["49695417898"]
     },
     "//packages/pi-legion:bun_test_score": {
       "uncached_seconds": 94.6,
