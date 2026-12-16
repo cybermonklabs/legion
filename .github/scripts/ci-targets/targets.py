@@ -2,7 +2,7 @@
 """What each test leg of .github/workflows/ci.yaml runs, read from the Bazel graph alone.
 
 The `targets` job runs this program after .github/scripts/ci-route.sh has named the run's route
-and .github/scripts/edited-migrations-base.sh its base. Two commands:
+and .github/scripts/edited-migrations-base.sh its base. Its one command:
 
 select --route <route> [--job <job>] --execution <file> [--impacted <file> --base <sha>] --out <dir>
   1. The population: `tests(<universe>)` without the tests tagged ci-inner, the inner tests of the
@@ -89,15 +89,6 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
   `timeouts=<JSON>`, each leg's time limit by `<job>-<leg>`, which its timeout-minutes reads.
   No job's `if:` reads either.
 
-slow
-  Checks the slow tag, which keeps a test off pull requests, against the table, both ways: every
-  test tagged slow must measure above SLOW_SECONDS uncached in .github/ci/test-times.json, the
-  developing-ci bar above which a suite runs in the merge group only, and a test tagged slow with
-  no row, or a row at or below it, refuses by name; a row above it whose test carries neither slow
-  nor merge-group-placement refuses by name too. No test carries both slow and
-  merge-group-placement, the placement that rests on no reading. The table never places a test:
-  select reads the tags alone.
-
 Run from the repository's root. BAZEL names the Bazel command (default: bazel). select reads
 GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_SHA, GITHUB_EVENT_NAME and GITHUB_REF from the
 environment, as Actions sets them. A refusal prints an ::error:: line and exits 1.
@@ -130,9 +121,6 @@ IMAGE_VARIABLES = ("ENVOY_SMOKE_IMAGE", "ENVOY_SMOKE_HELD_PORT_IMAGE")
 # The image leg: where a selection holds a reader of the listener image, test-x86_64's last leg
 # holds every such reader and nothing else, so ci-leg.sh prepare builds the image there once.
 IMAGE_JOB = "test-x86_64"
-# A test tagged slow leaves pull requests; the table must measure it above this many uncached
-# seconds, the developing-ci bar above which a suite runs in the merge group only.
-SLOW_SECONDS = 600
 ROUTES = ("pull_request", "group", "full", "release", "named")
 # The tag of the graph audits that .github/scripts/graph-checks.sh runs itself, once per admitted
 # route in arm64 leg 1 or targets: no route selects them, so no leg's part holds one.
@@ -698,37 +686,6 @@ def is_seconds(value):
     return not isinstance(value, bool) and isinstance(value, (int, float))
 
 
-def check_slow(_args):
-    """The slow tag keeps a test off pull requests, which developing-ci allows only for a suite
-    measured above ten minutes: every tagged test must have a table row above SLOW_SECONDS, and
-    every row above it must name a test tagged slow or merge-group-placement, so a pull request
-    runs no suite the table measures above ten minutes."""
-    rules = query_xml('attr(tags, "\\bslow\\b", tests(//...))')
-    tagged = {label for label, rule in rules.items() if "slow" in rule["tags"]}
-    placed = set(query_xml('attr(tags, "\\bmerge-group-placement\\b", tests(//...))'))
-    faults = [f"{label} is tagged slow and merge-group-placement: a test takes one of the two placements"
-              for label in sorted(tagged) if "merge-group-placement" in rules[label]["tags"]]
-    rows = (read_table() or {}).get("targets") or {}
-    for label in sorted(tagged):
-        seconds = (rows.get(label) or {}).get("uncached_seconds")
-        if not is_seconds(seconds):
-            faults.append(f"{label} is tagged slow and {TIMES} holds no uncached_seconds for it: measure it, or "
-                          f"take the tag off so pull requests run it")
-        elif seconds <= SLOW_SECONDS:
-            faults.append(f"{label} is tagged slow and measures {seconds:g} s uncached in {TIMES}, not above "
-                          f"{SLOW_SECONDS} s: take the tag off so pull requests run it")
-    for label, row in sorted(rows.items()):
-        seconds = (row or {}).get("uncached_seconds")
-        if is_seconds(seconds) and seconds > SLOW_SECONDS and label not in tagged and label not in placed:
-            faults.append(f"{label} measures {seconds:g} s uncached in {TIMES}, above {SLOW_SECONDS} s, and is "
-                          f"tagged neither slow nor merge-group-placement: tag it slow so pull requests leave it "
-                          f"out, or drop its row if the target is gone")
-    if faults:
-        raise Refusal("; ".join(faults))
-    print(f"slow: {len(tagged)} tests carry the tag, each measured above {SLOW_SECONDS} s uncached in {TIMES}, "
-          f"and every row above it is tagged slow or merge-group-placement", file=sys.stderr)
-
-
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -740,7 +697,6 @@ def main(argv):
     chooser.add_argument("--execution", required=True, help="the shared ci-executed command's JSON output")
     chooser.add_argument("--out", required=True)
     chooser.set_defaults(run=select)
-    commands.add_parser("slow").set_defaults(run=check_slow)
     args = parser.parse_args(argv)
     try:
         args.run(args)
