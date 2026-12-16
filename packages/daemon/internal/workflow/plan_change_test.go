@@ -560,9 +560,8 @@ func TestAVersionThatReplacesTheDefaultTaskGivesTheNewTask(t *testing.T) {
 			t.Fatalf("%s after version 1 stands in %s with hold %+v, want implementing, the phase of a's step 1, with no hold", key, after.issue.Phase, after.issue.Hold)
 		}
 		row, run := roleRowOf(t, pool, engine, key, claim.RoleImplementer), roleEntryOf(t, pool, engine, key, claim.RoleImplementer)
-		const told = "Reason: the owner gave version 1 of the plan while task default was stopped."
-		if run.Entry.Entry != 1 || !strings.Contains(run.Entry.Task, told) {
-			t.Fatalf("the implementer's run has entry %d and task %q, want entry 1, raised, whose task holds %q", run.Entry.Entry, run.Entry.Task, told)
+		if run.Entry.Entry != 1 || !strings.Contains(run.Entry.Task, "Task: a. Step 1 of 2: implementer.") {
+			t.Fatalf("the implementer's run has entry %d and task %q, want entry 1, a's step 1", run.Entry.Entry, run.Entry.Task)
 		}
 		if row.StepTask != "a" || row.StepPlace != 1 || run.Ref.Place() != (record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1}) {
 			t.Fatalf("the implementer's row names step %d of task %q and its run %+v, want step 1 of task a, the step its start raised it for",
@@ -580,9 +579,8 @@ func TestAVersionThatReplacesTheDefaultTaskGivesTheNewTask(t *testing.T) {
 			t.Fatalf("version 1 fired %d hook prompts, want none: no step failed", got-prompts)
 		}
 		// The start of a's step 1 is counted at a's own place and recorded as a's: one start of
-		// a/step/1, none of a/step/2, beside the planner's start of default/step/1 the gate's
-		// opening counted.
-		if got, want := stepStartCounts(t, pool, key), []string{"a/step/1=1", "default/step/1=1"}; !slices.Equal(got, want) {
+		// a/step/1, none of a/step/2, and none of the task default, which never started.
+		if got, want := stepStartCounts(t, pool, key), []string{"a/step/1=1"}; !slices.Equal(got, want) {
 			t.Fatalf("the starts of %s after version 1 = %v, want %v", key, got, want)
 		}
 		var startsOfA []record.StepRecord
