@@ -17,12 +17,7 @@ import { whoAmIQuery } from "../../api/queries";
 import type { AskApproval, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { useSending } from "../../hooks/useSending";
-import {
-  InboxOpenBylineContext,
-  InboxOpenPaintScope,
-  renewInboxOpenBodies,
-} from "../../lib/inbox-open-paint";
-import { INBOX_OPEN_BODY_ATTRIBUTE } from "../../lib/timing-contract";
+import { InboxOpenPaintScope } from "../../lib/inbox-open-paint";
 import { borderDefault } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import { type AskAnswered, getAskThread } from "../ask-body/ask-writes";
@@ -47,13 +42,7 @@ import {
 import { AskCard } from "./AskCard";
 import { AskThread, askUploadOwner } from "./AskThread";
 import { isDecisionAsk } from "./ask-decision";
-import {
-  InboxOpenContext,
-  type InboxOpenTiming,
-  inboxOpenResultSelector,
-  useInboxOpenBylines,
-  useInboxOpenResult,
-} from "./inbox-open-timing";
+import { InboxOpenContext, type InboxOpenTiming, useInboxOpenResult } from "./inbox-open-timing";
 import { type InboxListRow, rowId } from "./list-row";
 import {
   artifactQueryOptions,
@@ -362,16 +351,6 @@ function ApprovalBody({
     !artifactQuery.isPending &&
     (!artifactQuery.isError || artifactQuery.fetchStatus === "idle") &&
     (artifact === undefined ? artifactQuery.isError : documentsTerminal);
-  useLayoutEffect(() => {
-    if (!outcomeSettled || content.current === null) return;
-    // A terminal outcome needs a new paint, not a remount that discards selection or focus.
-    const selector = inboxOpenResultSelector(ask.id, "ask");
-    renewInboxOpenBodies(
-      [...content.current.querySelectorAll(`[${INBOX_OPEN_BODY_ATTRIBUTE}]`)].filter(
-        (body) => body.closest(selector) !== null
-      )
-    );
-  }, [ask.id, outcomeSettled]);
   useInboxOpenResult(open, outcomeSettled ? ask : undefined, ask.id, "ask");
   // The baseline the version is marked against, as the answer carried it: Go's reading where it
   // sent one, and the stored text itself where it did not - a pod of the build before this one,
@@ -434,8 +413,11 @@ function ApprovalBody({
    *  not read, each hold no text and write nothing, which leaves the reader where they were. */
   const opened = isText(versionQuery.data) ? ask.id : undefined;
   // One hold for each request, which is what `[ask.id]` is here for: the reader who moved this
-  // column has moved it for the request they moved it in, and the next request is placed.
-  useEffect(() => {
+  // column has moved it for the request they moved it in, and the next request is placed. Armed
+  // in the commit that draws the request, and written in the commit that draws its version, so
+  // the column stands at the start before the browser paints what it shows there: what Chromium
+  // paints out of view, it times as painted out of view, and times no more.
+  useLayoutEffect(() => {
     const column = scroller.current;
     if (column === null) {
       return;
@@ -447,7 +429,7 @@ function ApprovalBody({
       hold.current = undefined;
     };
   }, [ask.id]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const column = scroller.current;
     const held = hold.current;
     if (opened === undefined || column === null || held?.writes() !== true) {
@@ -583,16 +565,20 @@ function ApprovalBody({
     <PaneFrame
       content={content}
       head={
-        <ReadingPaneHead
-          artifact={artifact}
-          ask={ask}
-          key={ask.id}
-          onAnswered={onAnswered}
-          onNextChange={marked ? nextChange : undefined}
-          onSkipToAnswer={undefined}
-          sectionBlockId={undefined}
-          viewer={viewer}
-        />
+        // Approve's words are a timed part of the request's result (`ApprovalRequestReview`),
+        // which the head draws, so the head stands in the result's scope.
+        <InboxOpenPaintScope threadId={ask.id}>
+          <ReadingPaneHead
+            artifact={artifact}
+            ask={ask}
+            key={ask.id}
+            onAnswered={onAnswered}
+            onNextChange={marked ? nextChange : undefined}
+            onSkipToAnswer={undefined}
+            sectionBlockId={undefined}
+            viewer={viewer}
+          />
+        </InboxOpenPaintScope>
       }
       scroller={scroller}
     >
@@ -685,23 +671,15 @@ export function ReadingPane({ onAnswered, openTiming, row, viewer }: ReadingPane
     rowId(row),
     "ask"
   );
-  const bylines = useInboxOpenBylines(
-    row.kind === "ask" ? openTiming : undefined,
-    rowId(row),
-    "ask"
-  );
   // One tree for every row, so the document's owner stays where it is as the reader moves from
   // a thread to a question of the same document. Only a thread's flow reads the open from this
   // context: a card's open is timed above, and an approval's and a decision's by their flows,
-  // from the `open` each is passed. A question's bylines take part in its open here; a thread's
-  // body gives its own (`ThreadBody`).
+  // from the `open` each is passed.
   return (
     <InboxOpenContext value={row.kind === "thread" ? openTiming : undefined}>
-      <InboxOpenBylineContext value={bylines}>
-        <DocumentOwner>
-          <ReadingFlow onAnswered={onAnswered} openTiming={openTiming} row={row} viewer={viewer} />
-        </DocumentOwner>
-      </InboxOpenBylineContext>
+      <DocumentOwner>
+        <ReadingFlow onAnswered={onAnswered} openTiming={openTiming} row={row} viewer={viewer} />
+      </DocumentOwner>
     </InboxOpenContext>
   );
 }

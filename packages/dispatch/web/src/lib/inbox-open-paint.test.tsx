@@ -1,635 +1,662 @@
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { expect, jest, spyOn } from "bun:test";
+import { act, render } from "@testing-library/react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef } from "react";
+import * as ReactDOM from "react-dom";
 
-import type { InboxOpenRenewalEvent } from "./browser-timing-draws";
+import { elementPaint, mockFirstScreen } from "../__tests__/first-screen-timing";
+import { test } from "../__tests__/unmounting-test";
+import type * as BrowserTimings from "./browser-timings";
+import { INBOX_OPEN_TEXT_BOX_ATTRIBUTE, inboxOpenPrefix } from "./inbox-open-end";
 import {
-  claimInboxOpenRenewal,
-  type InboxOpenRenewal,
-  renewInboxOpenBodies,
-  renewInboxOpenContent,
+  InboxOpenGenerationContext,
+  InboxOpenPaintScope,
+  useInboxOpenElementTiming,
 } from "./inbox-open-paint";
+import { INBOX_OPEN_BODY_ATTRIBUTE, INBOX_OPEN_NAMING_ATTRIBUTE } from "./timing-contract";
 
-// Each case renews as it would for an Inbox open that is waiting for its paint.
-let releaseRenewal: (() => void) | undefined;
-beforeEach(() => {
-  releaseRenewal = claimInboxOpenRenewal();
-});
-afterEach(() => releaseRenewal?.());
+/** The modules that time an Inbox open, paths under `web/src/`. */
+const TIMING_MODULES = [
+  "lib/inbox-open-paint.tsx",
+  "lib/browser-timing-draws.ts",
+  "lib/browser-timings.ts",
+  "lib/inbox-open-end.ts",
+  "features/inbox/inbox-open-timing.ts",
+];
+const SOURCE_ROOT = new URL("../", import.meta.url);
 
-/** The element the batch renews `root`'s text in, once the task that queued it has ended. */
-function renewed(
-  root: HTMLElement,
-  portalHosts: readonly HTMLElement[] = []
-): Promise<HTMLElement | undefined> {
-  const { promise, resolve } = Promise.withResolvers<HTMLElement | undefined>();
-  renewInboxOpenContent({
-    current: () => true,
-    done: resolve,
-    identifier: "inbox-open:thread:body",
-    portalHosts,
-    renewed: () => {},
-    root,
-  });
-  return promise;
+/** What a timing module may export of `inbox-open-paint.tsx` to the product: identifiers and the
+ *  contexts that carry them, never a reader of an open's wait, its claims or its marks. */
+const PAINT_EXPORTS = new Set([
+  "InboxOpenGenerationContext",
+  "InboxOpenPaintScope",
+  "useInboxOpenElementTiming",
+  "useInboxOpenGeneration",
+]);
+
+/** `source` without its comments, which may name a call the code does not make. */
+function code(source: string): string {
+  return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
 }
 
-test("completion skips selected text and a focused portal while renewing another real block", async () => {
-  const root = document.createElement("div");
-  root.innerHTML = '<p>Selected words</p><p><a href="#">Focused link</a></p><p>Fresh words</p>';
-  document.body.append(root);
-  const [selected, focused, fresh] = Array.from(root.children);
-  const text = selected.firstChild as Text;
-  const link = focused.firstElementChild as HTMLAnchorElement;
-  const selection = document.getSelection();
-  link.focus();
-  selection?.setBaseAndExtent(text, 2, text, 8);
-  try {
-    const target = await renewed(root, [link]);
-    expect(target?.textContent).toBe("Fresh words");
-    expect(target).not.toBe(fresh);
-    expect(root.children[0]).toBe(selected);
-    expect(root.children[1]).toBe(focused);
-    expect(document.activeElement).toBe(link);
-    expect(selection?.anchorNode).toBe(text);
-    expect(selection?.anchorOffset).toBe(2);
-    expect(selection?.focusOffset).toBe(8);
-  } finally {
-    selection?.removeAllRanges();
-    root.remove();
-  }
-});
+/** Each way code can create, move, replace, restyle, tag or untag an element, scroll, or commit
+ *  React at once. */
+const DOM_WRITES: Readonly<Record<string, RegExp>> = {
+  "a node-changing call": new RegExp(
+    `\\.(?:${[
+      "after",
+      "append",
+      "appendChild",
+      "before",
+      "blur",
+      "cloneNode",
+      "focus",
+      "importNode",
+      "insertAdjacentElement",
+      "insertAdjacentHTML",
+      "insertAdjacentText",
+      "insertBefore",
+      "moveBefore",
+      "normalize",
+      "prepend",
+      "removeAttribute",
+      "removeAttributeNS",
+      "removeChild",
+      "removeProperty",
+      "replaceChild",
+      "replaceChildren",
+      "replaceWith",
+      "scrollBy",
+      "scrollIntoView",
+      "scrollTo",
+      "setAttribute",
+      "setAttributeNS",
+      "setAttributeNode",
+      "setProperty",
+      "toggleAttribute",
+    ].join("|")})\\s*\\(`
+  ),
+  "a removal": /\.remove\(\s*\)/,
+  "a new node": /\bcreate(?:Element|ElementNS|TextNode|DocumentFragment|Comment)\s*\(/,
+  "a written property": new RegExp(
+    `\\.(?:${[
+      "className",
+      "cssText",
+      "innerHTML",
+      "innerText",
+      "nodeValue",
+      "outerHTML",
+      "outerText",
+      "scrollLeft",
+      "scrollTop",
+      "style",
+      "textContent",
+    ].join("|")})\\s*(?:=(?!=)|\\+=)`
+  ),
+  "a style write": /\.style\.[\w-]+\s*=(?!=)|\.style\[/,
+  "a class change": /\.classList\.(?:add|remove|replace|toggle)\s*\(/,
+  "a data attribute write": /\.dataset\.[\w-]+\s*=(?!=)|\.dataset\[[^\]]+\]\s*=(?!=)/,
+  "a commit forced now": /\bflushSync\b/,
+};
 
-test("completion moves reference hosts with their own listeners rather than cloning them", async () => {
-  const root = document.createElement("div");
-  root.innerHTML = '<p><a href="#"><span>Resolved reference</span></a></p>';
-  document.body.append(root);
-  const old = root.firstElementChild;
-  const link = root.querySelector("a") as HTMLAnchorElement;
-  const host = link.firstElementChild as HTMLElement;
-  let clicked = 0;
-  host.addEventListener("click", () => {
-    clicked++;
-  });
-  try {
-    const target = await renewed(root, [link, host]);
-    expect(target).not.toBe(old);
-    expect(target?.firstElementChild).toBe(link);
-    expect(link.firstElementChild).toBe(host);
-    host.click();
-    expect(clicked).toBe(1);
-    expect(target?.textContent).toBe("Resolved reference");
-  } finally {
-    root.remove();
-  }
-});
-
-test("completion never replaces a React-owned paragraph inside a card portal", async () => {
-  const root = document.createElement("div");
-  root.innerHTML = "<section><div><p>Portal text</p></div></section><p>Body text</p>";
-  document.body.append(root);
-  const portal = root.querySelector("section > div") as HTMLElement;
-  const paragraph = portal.firstElementChild;
-  try {
-    const target = await renewed(root, [portal]);
-    expect(target?.textContent).toBe("Body text");
-    expect(portal.firstElementChild).toBe(paragraph);
-    expect(paragraph).not.toHaveAttribute("elementtiming");
-  } finally {
-    root.remove();
-  }
-});
-
-test("a body with no visible words or image gets no fabricated witness", async () => {
-  const root = document.createElement("div");
-  root.innerHTML = "<p> </p><hr>";
-  document.body.append(root);
-  try {
-    expect(await renewed(root)).toBeUndefined();
-    expect(root.querySelector("[elementtiming]")).toBeNull();
-    expect(root.textContent).toBe(" ");
-  } finally {
-    root.remove();
-  }
-});
-
-// Each visibility read lays out a page whose nodes moved since the last one, so a thread whose
-// bodies complete in one task reads every body's target before the first body's text moves.
-test("the bodies completed in one task are all read before any of them is renewed", async () => {
-  const roots = [0, 1, 2].map((index) => {
-    const root = document.createElement("div");
-    root.innerHTML = `<p>Reply ${index} first words</p><p>Reply ${index} second words</p>`;
-    document.body.append(root);
-    return root;
-  });
-  const order: string[] = [];
-  const reads = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: Element
-  ) {
-    order.push("read");
-    return new DOMRect(0, 0, 0, 0);
-  });
-  const replaceWith = Element.prototype.replaceWith;
-  const moves = spyOn(Element.prototype, "replaceWith").mockImplementation(function (
-    this: Element,
-    ...nodes: (Node | string)[]
-  ) {
-    order.push("move");
-    replaceWith.apply(this, nodes);
-  });
-  try {
-    const targets = await Promise.all(roots.map((root) => renewed(root)));
-    expect(targets.map((target) => target?.textContent)).toEqual([
-      "Reply 0 first words",
-      "Reply 1 first words",
-      "Reply 2 first words",
-    ]);
-    expect(order.lastIndexOf("read")).toBeLessThan(order.indexOf("move"));
-    expect(order.filter((step) => step === "move")).toHaveLength(3);
-  } finally {
-    reads.mockRestore();
-    moves.mockRestore();
-    for (const root of roots) root.remove();
-  }
-});
-
-test("bodies whose completion throws leave the rest of the batch renewed, then every failure is thrown", () => {
-  const roots = [0, 1, 2].map((index) => {
-    const root = document.createElement("div");
-    root.innerHTML = `<p>Reply ${index} words</p>`;
-    document.body.append(root);
-    return root;
-  });
-  const batches: (() => void)[] = [];
-  const microtask = spyOn(globalThis, "queueMicrotask").mockImplementation((callback) => {
-    batches.push(callback);
-  });
-  const fresh: (HTMLElement | undefined)[] = [];
-  try {
-    for (const [index, root] of roots.entries()) {
-      renewInboxOpenContent({
-        current: () => true,
-        done: (target) => {
-          fresh.push(target);
-          if (index < 2) throw new Error(`body ${index}'s highlight failed`);
-        },
-        identifier: `inbox-open:thread:body-${index}`,
-        portalHosts: [],
-        renewed: () => {},
-        root,
-      });
+test("the timing modules create, move, replace, restyle, tag and untag no element, and force no commit", async () => {
+  const found: string[] = [];
+  for (const path of TIMING_MODULES) {
+    const source = code(await Bun.file(new URL(path, SOURCE_ROOT)).text());
+    for (const [write, pattern] of Object.entries(DOM_WRITES)) {
+      const match = source.match(pattern);
+      if (match !== null) found.push(`${path}: ${write} (${match[0]})`);
     }
-    expect(batches).toHaveLength(1);
-    let thrown: unknown;
-    try {
-      batches[0]?.();
-    } catch (error) {
-      thrown = error;
-    }
-    expect(thrown instanceof AggregateError).toBe(true);
-    expect((thrown as AggregateError).errors.map((error) => (error as Error).message)).toEqual([
-      "body 0's highlight failed",
-      "body 1's highlight failed",
-    ]);
-    expect(fresh.map((target) => target?.textContent)).toEqual([
-      "Reply 0 words",
-      "Reply 1 words",
-      "Reply 2 words",
-    ]);
-  } finally {
-    microtask.mockRestore();
-    for (const root of roots) root.remove();
   }
+  expect(found).toEqual([]);
 });
 
-test("a completing body whose state cannot be read, or whose nodes cannot be moved, still completes with no target", () => {
-  const roots = [0, 1].map((index) => {
-    const root = document.createElement("div");
-    root.innerHTML = `<p>Reply ${index} words</p>`;
-    document.body.append(root);
-    return root;
-  });
-  const batches: (() => void)[] = [];
-  const microtask = spyOn(globalThis, "queueMicrotask").mockImplementation((callback) => {
-    batches.push(callback);
-  });
-  const completed: [number, HTMLElement | undefined][] = [];
-  try {
-    for (const [index, root] of roots.entries()) {
-      renewInboxOpenContent({
-        current: () => {
-          if (index === 0) throw new Error("body 0's state failed");
-          return true;
-        },
-        done: (target) => completed.push([index, target]),
-        identifier: `inbox-open:thread:body-${index}`,
-        portalHosts: [],
-        renewed: () => {
-          throw new Error(`body ${index}'s move failed`);
-        },
-        root,
-      });
-    }
-    let thrown: unknown;
-    try {
-      batches[0]?.();
-    } catch (error) {
-      thrown = error;
-    }
-    expect((thrown as AggregateError).errors.map((error) => (error as Error).message)).toEqual([
-      "body 0's state failed",
-      "body 1's move failed",
-    ]);
-    expect(completed).toEqual([
-      [0, undefined],
-      [1, undefined],
-    ]);
-  } finally {
-    microtask.mockRestore();
-    for (const root of roots) root.remove();
-  }
+test("inbox-open-paint.tsx exports only identifiers and the contexts that carry them", async () => {
+  const source = code(await Bun.file(new URL("lib/inbox-open-paint.tsx", SOURCE_ROOT)).text());
+  const exported = [
+    ...source.matchAll(/^export\s+(?:const|function|class|let|type|interface)\s+(\w+)/gm),
+  ]
+    .map(([, name]) => name)
+    .filter((name) => name !== undefined && !PAINT_EXPORTS.has(name));
+  expect(exported).toEqual([]);
+  expect(source).not.toMatch(/^export\s*\{|^export\s+default/m);
 });
 
-/** A page laid out by each element's `data-top`: 40 px tall at that top, and not laid out without
- *  one. A renewal's fresh element copies its target's attributes, so it keeps its place. */
-function layOut(): () => void {
-  const reads = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: Element
-  ) {
-    const top = this.getAttribute("data-top");
-    return top === null ? new DOMRect(0, 0, 0, 0) : new DOMRect(0, Number(top), 200, 40);
-  });
-  return () => reads.mockRestore();
-}
-
-/** A renewal of `root` that records each element it was handed, as the Markdown body keeps the
- *  last one (`useRenderedMarkdown`): the element before it loses its identifier. */
-function trackedRenewal(root: HTMLElement, current = () => true) {
-  const handed: (HTMLElement | undefined)[] = [];
-  const renewal: InboxOpenRenewal = {
-    current,
-    done: (fresh) => {
-      if (handed.at(-1) !== fresh) handed.at(-1)?.removeAttribute("elementtiming");
-      handed.push(fresh);
-    },
-    identifier: "inbox-open:thread:body",
-    portalHosts: [],
-    renewed: () => {},
-    root,
-  };
-  return { handed, renewal };
-}
-
-/** The end of the task: every batch queued in it has run. */
-async function batchesRun(): Promise<void> {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  queueMicrotask(resolve);
-  await promise;
-  await Promise.resolve();
-}
-
-// The fresh element and every node moved into it stay inside a selection whose ends are outside
-// the block, so a reader's select-all neither keeps the body from its witness nor changes.
-test("completion renews a block a select-all covers and leaves the selection where it stood", async () => {
-  const root = document.createElement("div");
-  root.innerHTML = "<p>First words</p><p>Second words</p>";
-  document.body.append(root);
-  const selection = document.getSelection();
-  selection?.selectAllChildren(document.body);
-  const ends = [
-    selection?.anchorNode,
-    selection?.anchorOffset,
-    selection?.focusNode,
-    selection?.focusOffset,
-  ];
-  try {
-    const target = await renewed(root);
-    expect(target?.textContent).toBe("First words");
-    expect(target?.getAttribute("elementtiming")).toBe("inbox-open:thread:body");
-    expect([
-      selection?.anchorNode,
-      selection?.anchorOffset,
-      selection?.focusNode,
-      selection?.focusOffset,
-    ]).toEqual(ends);
-    expect(selection?.containsNode(target as HTMLElement)).toBe(true);
-  } finally {
-    selection?.removeAllRanges();
-    root.remove();
-  }
-});
-
-// Replacing a block that a selection ends just after moves that end in front of the fresh block.
-test("completion skips the block a selection ends just after and renews the next one", async () => {
-  const root = document.createElement("div");
-  root.innerHTML = "<p>Selected block</p><p>Next block</p>";
-  document.body.append(root);
-  const [selected] = Array.from(root.children);
-  const selection = document.getSelection();
-  selection?.setBaseAndExtent(root, 0, root, 1);
-  try {
-    const target = await renewed(root);
-    expect(target?.textContent).toBe("Next block");
-    expect(root.firstElementChild).toBe(selected);
-    expect([
-      selection?.anchorNode,
-      selection?.anchorOffset,
-      selection?.focusNode,
-      selection?.focusOffset,
-    ]).toEqual([root, 0, root, 1]);
-  } finally {
-    selection?.removeAllRanges();
-    root.remove();
-  }
-});
-
-test("a renewal whose body was detached when its batch ran renews the body once a watch finds it shown", async () => {
-  const root = document.createElement("div");
-  root.innerHTML = "<p>Words of a body moved while it completed</p>";
-  const { handed, renewal } = trackedRenewal(root);
-  renewInboxOpenContent(renewal);
-  await batchesRun();
-  expect(handed).toEqual([]);
-  document.body.append(root);
-  try {
-    renewInboxOpenBodies([root]);
-    await batchesRun();
-    expect(handed).toHaveLength(1);
-    expect(handed[0]?.isConnected).toBe(true);
-    expect(handed[0]?.textContent).toBe("Words of a body moved while it completed");
-    expect(handed[0]?.getAttribute("elementtiming")).toBe("inbox-open:thread:body");
-  } finally {
-    root.remove();
-  }
-});
-
-// An open's record of renewals tells a body whose completion came while it was off the page from
-// one with nothing to time.
-test("a claim's journal names each renewal's reason and what it did, until the claim ends", async () => {
-  const events: InboxOpenRenewalEvent[] = [];
-  const release = claimInboxOpenRenewal((event) => events.push(event));
-  const named = (root: HTMLElement, name: string): InboxOpenRenewal => ({
-    ...trackedRenewal(root).renewal,
-    identifier: `inbox-open:thread:${name}`,
-  });
-  const detached = document.createElement("div");
-  detached.innerHTML = "<p>Words of a body moved while it completed</p>";
-  const empty = document.createElement("div");
-  empty.innerHTML = "<p> </p><hr>";
-  document.body.append(empty);
-  try {
-    renewInboxOpenContent(named(detached, "detached"));
-    renewInboxOpenContent(named(empty, "empty"));
-    await batchesRun();
-    document.body.append(detached);
-    renewInboxOpenBodies([detached]);
-    await batchesRun();
-    release();
-    renewInboxOpenBodies([detached]);
-    await batchesRun();
-    expect(
-      events.map(({ identifier, outcome, reason }) => ({ identifier, outcome, reason }))
-    ).toEqual([
-      { identifier: "inbox-open:thread:detached", outcome: "detached", reason: "complete" },
-      { identifier: "inbox-open:thread:empty", outcome: "no_target", reason: "complete" },
-      { identifier: "inbox-open:thread:detached", outcome: "moved", reason: "ready" },
-    ]);
-  } finally {
-    release();
-    detached.remove();
-    empty.remove();
-  }
-});
-
-test("a body renewed again takes its first visible block, unless its renewal was superseded", async () => {
-  const restore = layOut();
-  const root = document.createElement("div");
-  root.setAttribute("data-top", "0");
-  root.innerHTML = '<p data-top="0">Opening line</p><p data-top="60">Long paragraph</p>';
-  document.body.append(root);
-  let current = true;
-  const { handed, renewal } = trackedRenewal(root, () => current);
-  try {
-    renewInboxOpenContent(renewal);
-    await batchesRun();
-    const first = handed[0];
-    expect(first?.textContent).toBe("Opening line");
-    // The pane scrolls the opening line out above its top.
-    first?.setAttribute("data-top", "-100");
-    renewInboxOpenBodies([root]);
-    await batchesRun();
-    expect(handed).toHaveLength(2);
-    expect(handed[1]?.textContent).toBe("Long paragraph");
-    expect(handed[1]?.getAttribute("elementtiming")).toBe("inbox-open:thread:body");
-    expect(first?.hasAttribute("elementtiming")).toBe(false);
-    current = false;
-    handed[1]?.setAttribute("data-top", "-100");
-    renewInboxOpenBodies([root]);
-    await batchesRun();
-    expect(handed).toHaveLength(2);
-  } finally {
-    restore();
-    root.remove();
-  }
-});
-
-for (const mode of ["selection", "focused caret"] as const) {
-  test(`completion keeps the only paragraph's target and reader ${mode} unchanged`, async () => {
-    const restore = layOut();
-    const root = document.createElement("div");
-    root.className = "dispatch-markdown";
-    root.setAttribute("data-top", "0");
-    root.innerHTML = `<p tabindex="-1">Selected first words ${"<em>later</em> ".repeat(260)}</p>`;
-    document.body.append(root);
-    const paragraph = root.firstElementChild as HTMLElement;
-    paragraph.setAttribute("data-top", "0");
-    paragraph.style.cssText = "float:none;position:static;display:block !important";
-    const text = paragraph.firstChild as Text;
-    const original = root.innerHTML;
-    const selection = document.getSelection();
-    if (mode === "focused caret") paragraph.focus({ preventScroll: true });
-    selection?.setBaseAndExtent(text, 2, text, mode === "selection" ? 10 : 2);
-    const selected = selection?.toString();
-    const active = document.activeElement;
-    try {
-      const target = await renewed(root);
-      expect(target).toBe(paragraph);
-      expect(target?.textContent).toBe(`Selected first words ${"later ".repeat(260)}`);
-      expect(target?.getAttribute("elementtiming")).toBe("inbox-open:thread:body");
-      target?.removeAttribute("elementtiming");
-      expect(root.innerHTML).toBe(original);
-      expect(root.firstElementChild).toBe(paragraph);
-      expect(paragraph.firstChild).toBe(text);
-      expect(selection?.anchorNode).toBe(text);
-      expect(selection?.anchorOffset).toBe(2);
-      expect(selection?.focusNode).toBe(text);
-      expect(selection?.focusOffset).toBe(mode === "selection" ? 10 : 2);
-      expect(selection?.toString()).toBe(selected);
-      expect(document.activeElement).toBe(active);
-    } finally {
-      restore();
-      selection?.removeAllRanges();
-      root.remove();
-    }
-  });
-}
-
-test("a protected paragraph with an excluded layout keeps its DOM, style and reader state", async () => {
-  const restore = layOut();
-  const root = document.createElement("div");
-  root.className = "dispatch-markdown";
-  root.setAttribute("data-top", "0");
-  root.innerHTML = '<p style="display:inline-block">Selected first words</p>';
-  document.body.append(root);
-  const paragraph = root.firstElementChild as HTMLElement;
-  paragraph.setAttribute("data-top", "0");
-  const text = paragraph.firstChild as Text;
-  const selection = document.getSelection();
-  selection?.setBaseAndExtent(text, 2, text, 10);
-  const original = root.innerHTML;
-  try {
-    expect(root.getBoundingClientRect().height).toBeGreaterThan(0);
-    expect(paragraph.getBoundingClientRect().height).toBeGreaterThan(0);
-    expect(await renewed(root)).toBeUndefined();
-    expect(root.innerHTML).toBe(original);
-    expect(paragraph.firstChild).toBe(text);
-    expect(selection?.anchorNode).toBe(text);
-    expect(selection?.anchorOffset).toBe(2);
-    expect(selection?.focusNode).toBe(text);
-    expect(selection?.focusOffset).toBe(10);
-    expect(selection?.toString()).toBe("lected f");
-  } finally {
-    restore();
-    selection?.removeAllRanges();
-    root.remove();
-  }
-});
-
-for (const shape of [
-  {
-    name: "nested paragraph",
-    html: "<blockquote><p data-protected>Selected first words</p></blockquote>",
-    style: "float:none;position:static",
-  },
-  {
-    name: "list item",
-    html: "<ul><li data-protected>Selected first words</li></ul>",
-    style: "float:none;position:static",
-  },
-  {
-    name: "heading",
-    html: "<h2 data-protected>Selected first words</h2>",
-    style: "float:none;position:static",
-  },
-  {
-    name: "code block",
-    html: "<pre data-protected>Selected first words</pre>",
-    style: "overflow-x:auto",
-  },
-  {
-    name: "table cell",
-    html: "<table><tbody><tr><td data-protected>Selected first words</td></tr></tbody></table>",
-    style: "padding:6px",
-    cell: true,
-  },
-  {
-    name: "table header cell",
-    html: "<table><thead><tr><th data-protected>Selected first words</th></tr></thead></table>",
-    style: "padding:6px",
-    cell: true,
-  },
-]) {
-  for (const protection of ["selection", "focused caret"] as const) {
-    test(`a protected ${shape.name} keeps a real timing target while retaining its ${protection}`, async () => {
-      const restore = layOut();
-      const root = document.createElement("div");
-      root.className = "dispatch-markdown";
-      root.setAttribute("data-top", "0");
-      root.innerHTML = shape.html;
-      document.body.append(root);
-      const holder = root.querySelector<HTMLElement>("[data-protected]") as HTMLElement;
-      holder.setAttribute("data-top", "0");
-      holder.tabIndex = -1;
-      holder.style.cssText = shape.style;
-      // The DOM stand-in drops `display: table-cell`; Chromium computes it for a cell.
-      const computed = window.getComputedStyle.bind(window);
-      const styles =
-        "cell" in shape
-          ? spyOn(window, "getComputedStyle").mockImplementation((element, pseudo) =>
-              element === holder
-                ? ({ display: "table-cell" } as CSSStyleDeclaration)
-                : computed(element, pseudo)
-            )
-          : undefined;
-      const text = holder.firstChild as Text;
-      const selection = document.getSelection();
-      if (protection === "focused caret") holder.focus({ preventScroll: true });
-      selection?.setBaseAndExtent(text, 2, text, protection === "selection" ? 10 : 2);
-      const active = document.activeElement;
-      const selected = selection?.toString();
-      const original = root.innerHTML;
-      try {
-        const target = await renewed(root);
-        expect(target?.isConnected).toBe(true);
-        expect(holder.contains(target as HTMLElement)).toBe(true);
-        expect(target?.textContent).toBe("Selected first words");
-        expect(target?.getAttribute("elementtiming")).toBe("inbox-open:thread:body");
-        target?.removeAttribute("elementtiming");
-        expect(root.innerHTML).toBe(original);
-        expect(selection?.anchorNode).toBe(text);
-        expect(selection?.anchorOffset).toBe(2);
-        expect(selection?.focusNode).toBe(text);
-        expect(selection?.focusOffset).toBe(protection === "selection" ? 10 : 2);
-        expect(selection?.toString()).toBe(selected);
-        expect(document.activeElement).toBe(active);
-      } finally {
-        selection?.removeAllRanges();
-        styles?.mockRestore();
-        restore();
-        root.remove();
+// A product module that read an open's wait, claims or marks could draw differently while an open
+// is timed.
+test("no product module imports anything but identifiers and contexts from inbox-open-paint.tsx", async () => {
+  const found: string[] = [];
+  const glob = new Bun.Glob("**/*.{ts,tsx}");
+  for await (const path of glob.scan({ cwd: Bun.fileURLToPath(SOURCE_ROOT) })) {
+    if (/(?:^|\/)__tests__\/|\.test\.tsx?$|\.fixture\.tsx?$/.test(path)) continue;
+    const source = code(await Bun.file(new URL(path, SOURCE_ROOT)).text());
+    for (const [statement, names = ""] of source.matchAll(
+      /import\s+(?:type\s+)?(?:\{([^}]*)\}|[^;]*?)\s*from\s*["'][^"']*\/inbox-open-paint["']/g
+    )) {
+      if (!statement.includes("{")) {
+        found.push(`${path}: ${statement}`);
+        continue;
       }
-    });
+      for (const name of names.split(",")) {
+        const imported = name
+          .trim()
+          .replace(/^type\s+/, "")
+          .split(/\s+as\s+/)[0];
+        if (imported !== undefined && imported !== "" && !PAINT_EXPORTS.has(imported)) {
+          found.push(`${path}: ${imported}`);
+        }
+      }
+    }
   }
-}
-
-test("only the last claim's release untags the renewal's targets", async () => {
-  const root = document.createElement("div");
-  root.innerHTML = "<p>The completed body.</p>";
-  document.body.append(root);
-  const releaseSecond = claimInboxOpenRenewal();
-  try {
-    const target = await renewed(root);
-    expect(target?.getAttribute("elementtiming")).toBe("inbox-open:thread:body");
-    releaseRenewal?.();
-    releaseRenewal = undefined;
-    expect(target?.getAttribute("elementtiming")).toBe("inbox-open:thread:body");
-    releaseSecond();
-    expect(target?.hasAttribute("elementtiming")).toBe(false);
-    expect(target?.isConnected).toBe(true);
-    expect(target?.textContent).toBe("The completed body.");
-  } finally {
-    releaseSecond();
-    root.remove();
-  }
+  expect(found).toEqual([]);
 });
 
-test("a later wait renews words in no text block through the earlier wrapper, not inside it", async () => {
-  const root = document.createElement("div");
-  root.textContent = "Words in no block.";
-  document.body.append(root);
-  try {
-    const first = await renewed(root);
-    expect(first?.parentElement === root).toBe(true);
-    releaseRenewal?.();
-    releaseRenewal = claimInboxOpenRenewal();
-    renewInboxOpenBodies([root]);
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(root.children.length).toBe(1);
-    const fresh = root.firstElementChild;
-    expect(fresh === first).toBe(false);
-    expect(fresh?.children.length).toBe(0);
-    expect(fresh?.getAttribute("elementtiming")).toBe("inbox-open:thread:body");
-    expect(root.textContent).toBe("Words in no block.");
-  } finally {
-    root.remove();
+test("the end rule's module imports nothing from the app", async () => {
+  const source = code(await Bun.file(new URL("lib/inbox-open-end.ts", SOURCE_ROOT)).text());
+  expect(source).not.toMatch(/^\s*import\b|\brequire\(|\bimport\(/m);
+});
+
+/** A frame of one of the timing modules, wherever it sits in a stack. */
+const TIMING_FRAME =
+  /\/(?:lib\/(?:inbox-open-paint|browser-timing-draws|browser-timings|inbox-open-end)|features\/inbox\/inbox-open-timing)\.tsx?(?:\?[^:\s)]*)?:\d+/;
+
+/** Every page write happy-dom routes a change through: the node-changing calls, the attribute
+ *  calls (a style write sets the `style` attribute), and the properties that replace a node's
+ *  content or class. */
+const WRITE_MEMBERS = [
+  "after",
+  "append",
+  "appendChild",
+  "before",
+  "className",
+  "cloneNode",
+  "createElement",
+  "createElementNS",
+  "createTextNode",
+  "data",
+  "innerHTML",
+  "innerText",
+  "insertAdjacentElement",
+  "insertAdjacentHTML",
+  "insertAdjacentText",
+  "insertBefore",
+  "moveBefore",
+  "nodeValue",
+  "outerHTML",
+  "prepend",
+  "remove",
+  "removeAttribute",
+  "removeAttributeNS",
+  "removeChild",
+  "replaceChild",
+  "replaceChildren",
+  "replaceWith",
+  "scrollBy",
+  "scrollIntoView",
+  "scrollLeft",
+  "scrollTo",
+  "scrollTop",
+  "setAttribute",
+  "setAttributeNS",
+  "setAttributeNode",
+  "textContent",
+  "toggleAttribute",
+];
+
+/** Records each page write, and each forced React commit, made while a timing module runs: its
+ *  frame is on the stack, whether its watcher's callback, its start at the press or its mark called
+ *  the write itself or called something that made it. */
+function spyOnTimingWrites(): { readonly writes: string[]; readonly restore: () => void } {
+  const writes: string[] = [];
+  const limit = Error.stackTraceLimit;
+  Error.stackTraceLimit = Number.POSITIVE_INFINITY;
+  const record = (member: string) => {
+    const { stack = "" } = new Error();
+    if (TIMING_FRAME.test(stack)) writes.push(`${member}\n${stack}`);
+  };
+  const restores: (() => void)[] = [];
+  const patched = new Set<object>();
+  const samples: object[] = [
+    document,
+    document.createElement("div"),
+    document.createElement("img"),
+    document.createTextNode(""),
+  ];
+  for (const sample of samples) {
+    for (
+      let owner = Object.getPrototypeOf(sample);
+      owner !== null && owner !== Object.prototype;
+      owner = Object.getPrototypeOf(owner)
+    ) {
+      if (patched.has(owner)) continue;
+      patched.add(owner);
+      for (const member of WRITE_MEMBERS) {
+        const descriptor = Object.getOwnPropertyDescriptor(owner, member);
+        if (descriptor === undefined) continue;
+        const { set, value } = descriptor;
+        if (typeof value === "function") {
+          Object.defineProperty(owner, member, {
+            ...descriptor,
+            value(this: unknown, ...args: unknown[]) {
+              record(member);
+              return value.apply(this, args);
+            },
+          });
+        } else if (set !== undefined) {
+          Object.defineProperty(owner, member, {
+            ...descriptor,
+            set(this: unknown, next: unknown) {
+              record(member);
+              set.call(this, next);
+            },
+          });
+        } else {
+          continue;
+        }
+        restores.push(() => Object.defineProperty(owner, member, descriptor));
+      }
+    }
   }
+  const flush = ReactDOM.flushSync;
+  const flushing = spyOn(ReactDOM, "flushSync").mockImplementation(<R,>(work: () => R): R => {
+    record("flushSync");
+    return flush(work);
+  });
+  return {
+    restore() {
+      flushing.mockRestore();
+      for (const restore of restores.reverse()) restore();
+      Error.stackTraceLimit = limit;
+    },
+    writes,
+  };
+}
+
+const RESULT = '#inbox-pane [data-inbox-thread="thread-1"]';
+
+/** A body the test's painter builds in slices, a paragraph each task, each tagged as it is built,
+ *  pending until its last slice; drawing other words, or a new identifier, builds it again. */
+function SlicedBody({ words }: { words: readonly string[] }): ReactNode {
+  const identifier = useInboxOpenElementTiming();
+  const body = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const root = body.current;
+    if (root === null) return;
+    root.replaceChildren();
+    root.setAttribute("data-markdown-pending", "true");
+    let built = 0;
+    let task: ReturnType<typeof setTimeout> | undefined;
+    const slice = () => {
+      const paragraph = document.createElement("p");
+      if (identifier !== undefined) paragraph.setAttribute("elementtiming", identifier);
+      paragraph.textContent = words[built] ?? "";
+      root.append(paragraph);
+      built++;
+      if (built < words.length) task = setTimeout(slice, 0);
+      else root.removeAttribute("data-markdown-pending");
+    };
+    slice();
+    return () => clearTimeout(task);
+  }, [identifier, words]);
+  return <div ref={body} {...{ [INBOX_OPEN_BODY_ATTRIBUTE]: "" }} />;
+}
+
+/** A code block whose stub add-on, once React has committed, colours it: it writes an attribute
+ *  and children into its own element. */
+function ColouredCode({ source }: { source: string }): ReactNode {
+  const identifier = useInboxOpenElementTiming();
+  const block = useRef<HTMLPreElement>(null);
+  useEffect(() => {
+    const pre = block.current;
+    if (pre === null) return;
+    const coloured = document.createElement("span");
+    coloured.textContent = source;
+    pre.replaceChildren(coloured);
+    pre.setAttribute("data-coloured", "");
+  }, [source]);
+  return (
+    <div {...{ [INBOX_OPEN_BODY_ATTRIBUTE]: "" }}>
+      <pre elementtiming={identifier} key={`${identifier}\0${source}`} ref={block}>
+        {source}
+      </pre>
+    </div>
+  );
+}
+
+/** A sideways scroller that the page names while its content overflows and gives its own label
+ *  back when it stops (`named`), as the scroller watcher does. */
+function NamedScroller({ named }: { named: boolean }): ReactNode {
+  const scroller = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const box = scroller.current;
+    if (box === null) return;
+    if (named) {
+      box.setAttribute("aria-label", "Wide table");
+      box.setAttribute("role", "region");
+      box.setAttribute("tabindex", "0");
+    } else {
+      box.removeAttribute("aria-label");
+      box.removeAttribute("role");
+      box.removeAttribute("tabindex");
+    }
+  }, [named]);
+  return (
+    <div ref={scroller}>
+      <p>A wide table</p>
+    </div>
+  );
+}
+
+/** A session's byline: its shown name in an inner text box of its link, built again for each name
+ *  and state it shows, and marked as naming while the registry has not settled. */
+function Byline({ name, settled }: { name: string; settled: boolean }): ReactNode {
+  const identifier = useInboxOpenElementTiming();
+  return (
+    <span {...{ [INBOX_OPEN_NAMING_ATTRIBUTE]: settled ? undefined : "" }}>
+      <a href="#session">
+        <span
+          key={`${identifier}\0${name}\0${settled}`}
+          style={{ display: "inline-block" }}
+          {...{ [INBOX_OPEN_TEXT_BOX_ATTRIBUTE]: "", elementtiming: identifier }}
+        >
+          {name}
+        </span>
+      </a>
+    </span>
+  );
+}
+
+/** Shows the identifier its owner draws under (`useInboxOpenElementTiming`). */
+function IdentifierProbe(): ReactNode {
+  return <span data-identifier={useInboxOpenElementTiming() ?? ""} />;
+}
+
+interface PageParts {
+  readonly generation: string;
+  readonly scoped?: boolean;
+  readonly words?: readonly string[];
+  readonly code?: string;
+  readonly named?: boolean;
+  readonly byline?: { readonly name: string; readonly settled: boolean };
+}
+
+function page({
+  byline,
+  code: source,
+  generation,
+  named,
+  scoped = true,
+  words,
+}: PageParts): ReactNode {
+  return (
+    <InboxOpenGenerationContext value={generation}>
+      <section id="inbox-pane">
+        <div data-inbox-thread="thread-1">
+          <InboxOpenPaintScope threadId={scoped ? "thread-1" : undefined}>
+            <IdentifierProbe />
+            {byline === undefined ? null : <Byline {...byline} />}
+            {words === undefined ? null : <SlicedBody words={words} />}
+            {source === undefined ? null : <ColouredCode source={source} />}
+            {named === undefined ? null : <NamedScroller named={named} />}
+          </InboxOpenPaintScope>
+        </div>
+      </section>
+    </InboxOpenGenerationContext>
+  );
+}
+
+interface TimedPage {
+  readonly main: HTMLElement;
+  readonly screen: ReturnType<typeof mockFirstScreen>;
+  /** Draws the result as `parts` say, as a commit of the Inbox does. */
+  readonly draw: (parts: PageParts) => void;
+  /** Moves the clock to `at` and runs the timers due by then. */
+  readonly to: (at: number) => void;
+  /** Runs the page's next animation frame at `at`. */
+  readonly frame: (at: number) => void;
+  /** Has Chromium paint, at `at`, every tagged element not painted since it was put in. */
+  readonly paint: (at: number) => void;
+  /** Presses at `at` to open the thread under `generation` and watches its result; `leave` ends
+   *  the open's selection. */
+  readonly open: (generation: string, at: number) => { readonly leave: () => void };
+  /** The identifier the probe shows. */
+  readonly identifier: () => string | null | undefined;
+}
+
+let pageCase = 0;
+
+/** A timed Inbox page under a stand-in for Chromium's paint observer, with every element in the
+ *  main content laid out in view; answers the page writes the timing modules made while `body`
+ *  ran. Where they made any, those are the answer even if `body` then failed, since a write can
+ *  break what `body` reads next. */
+async function timingWritesOn(body: (page: TimedPage) => void): Promise<string[]> {
+  // Each case needs its own page-lifetime observer and visit.
+  const timings: typeof BrowserTimings = await import(
+    `./browser-timings.ts?class-guard-${pageCase++}`
+  );
+  const main = document.createElement("main");
+  main.id = "main-content";
+  const screen = mockFirstScreen(main);
+  const layout = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    return main.contains(this) ? new DOMRect(0, 0, 200, 20) : new DOMRect(0, 0, 0, 0);
+  });
+  const release = timings.holdFirstScreenWithoutContent("inbox");
+  const spy = spyOnTimingWrites();
+  let view: ReturnType<typeof render> | undefined;
+  let clock = 0;
+  const painted = new WeakSet<Element>();
+  const to = (at: number) => {
+    screen.now.mockReturnValue(at);
+    jest.advanceTimersByTime(at - clock);
+    clock = at;
+  };
+  let failure: unknown;
+  try {
+    screen.observe("/", timings.observeBrowserTimings);
+    timings.startBrowserVisit("/", "/", "inbox", undefined);
+    body({
+      draw: (parts) => {
+        act(() => {
+          if (view === undefined) view = render(page(parts), { container: main });
+          else view.rerender(page(parts));
+        });
+      },
+      frame: (at) => {
+        to(at);
+        screen.runFrame(at);
+      },
+      identifier: () => main.querySelector("[data-identifier]")?.getAttribute("data-identifier"),
+      main,
+      open: (generation, at) => {
+        to(at);
+        const press = timings.beginNamedPress("dispatch.inbox.open", {
+          isTrusted: true,
+          target: main,
+          timeStamp: at,
+          type: "click",
+        });
+        if (press?.name !== "dispatch.inbox.open") throw new Error("The open was not timed");
+        let current = true;
+        timings.armInboxOpenBound(
+          press,
+          () => current,
+          () => undefined
+        );
+        const stop = timings.drawInboxOpenResult(
+          press,
+          RESULT,
+          () => current,
+          false,
+          inboxOpenPrefix(generation, "thread-1")
+        );
+        return {
+          leave: () => {
+            current = false;
+            stop?.();
+          },
+        };
+      },
+      paint: (at) => {
+        to(at + 5);
+        const fresh = [...main.querySelectorAll("[elementtiming]")].filter(
+          (element) => !painted.has(element)
+        );
+        for (const element of fresh) painted.add(element);
+        screen.emit(fresh.map((element) => elementPaint(element, at)));
+      },
+      screen,
+      to,
+    });
+  } catch (error) {
+    failure = error;
+  } finally {
+    spy.restore();
+    act(() => view?.unmount());
+    release();
+    timings.identifyBrowserUser(undefined);
+    layout.mockRestore();
+    screen.restore();
+  }
+  if (spy.writes.length === 0 && failure !== undefined) throw failure;
+  return spy.writes;
+}
+
+/** The open's one mark, which must be its result's own paint. */
+function expectElementMark(screen: ReturnType<typeof mockFirstScreen>): void {
+  expect(screen.mark).toHaveBeenCalledTimes(1);
+  expect(screen.mark.mock.calls[0]?.[1]).toMatchObject({ render_source: "element" });
+}
+
+const SLICES = ["The first slice", "The second slice", "The third slice"];
+
+test("the timing modules write nothing while a body is drawn again as it attaches in slices", async () => {
+  const writes = await timingWritesOn(({ draw, frame, open, paint, screen, to }) => {
+    draw({ generation: "1", words: SLICES });
+    open("1", 100);
+    paint(110);
+    frame(116);
+    to(120);
+    draw({ generation: "1", words: ["Redrawn first", "Redrawn second", "Redrawn third"] });
+    paint(125);
+    frame(132);
+    to(150);
+    paint(160);
+    frame(170);
+    frame(186);
+    expectElementMark(screen);
+  });
+  expect(writes).toEqual([]);
+});
+
+test("the timing modules write nothing while a body is drawn again after its open's mark", async () => {
+  const writes = await timingWritesOn(({ draw, frame, open, paint, screen, to }) => {
+    draw({ generation: "1", words: SLICES });
+    open("1", 100);
+    to(110);
+    paint(120);
+    frame(130);
+    frame(146);
+    expectElementMark(screen);
+    draw({ generation: "1", words: ["A live edit"] });
+    paint(200);
+    frame(216);
+    to(16_000);
+    expectElementMark(screen);
+  });
+  expect(writes).toEqual([]);
+});
+
+test("the timing modules write nothing while an add-on draws into its own element", async () => {
+  const writes = await timingWritesOn(({ draw, frame, open, paint, screen, to }) => {
+    open("1", 100);
+    draw({ code: "const a = 1;", generation: "1", words: ["Above the code"] });
+    paint(110);
+    frame(116);
+    draw({ code: "const a = 2;", generation: "1", words: ["Above the code"] });
+    to(130);
+    paint(140);
+    frame(150);
+    frame(166);
+    expectElementMark(screen);
+  });
+  expect(writes).toEqual([]);
+});
+
+test("the timing modules write nothing while the page names a scroller and gives its label back", async () => {
+  const writes = await timingWritesOn(({ draw, frame, open, paint, screen }) => {
+    open("1", 100);
+    draw({ generation: "1", named: true, words: ["Before the table"] });
+    paint(110);
+    frame(116);
+    draw({ generation: "1", named: false, words: ["Before the table"] });
+    frame(132);
+    frame(148);
+    expectElementMark(screen);
+  });
+  expect(writes).toEqual([]);
+});
+
+test("the timing modules write nothing while the reader selects the result again during its open", async () => {
+  const writes = await timingWritesOn(({ draw, frame, open, paint, screen, to }) => {
+    draw({ generation: "1", words: SLICES });
+    const first = open("1", 100);
+    frame(116);
+    to(120);
+    first.leave();
+    draw({ generation: "3", words: SLICES });
+    open("3", 130);
+    to(160);
+    paint(170);
+    frame(180);
+    frame(196);
+    expectElementMark(screen);
+  });
+  expect(writes).toEqual([]);
+});
+
+test("the timing modules write nothing while a byline settles", async () => {
+  const writes = await timingWritesOn(({ draw, frame, open, paint, screen, to }) => {
+    open("1", 100);
+    draw({ byline: { name: "session-1", settled: false }, generation: "1", words: ["A reply"] });
+    paint(110);
+    frame(116);
+    frame(132);
+    to(200);
+    expect(screen.mark).not.toHaveBeenCalled();
+    draw({ byline: { name: "Ada", settled: true }, generation: "1", words: ["A reply"] });
+    paint(210);
+    frame(220);
+    expectElementMark(screen);
+  });
+  expect(writes).toEqual([]);
+});
+
+test("an owner keeps its identifier when its result leaves the selection and when its open marks", async () => {
+  const writes = await timingWritesOn(({ draw, frame, identifier, open, paint, screen }) => {
+    draw({ generation: "1", words: ["A reply"] });
+    const drawn = identifier();
+    expect(drawn).toStartWith(inboxOpenPrefix("1", "thread-1"));
+    open("1", 100);
+    paint(110);
+    frame(116);
+    frame(132);
+    expectElementMark(screen);
+    expect(identifier()).toBe(drawn);
+    draw({ generation: "2", scoped: false, words: ["A reply"] });
+    expect(identifier()).toBe(drawn);
+  });
+  expect(writes).toEqual([]);
+});
+
+test("an owner selected again under a new generation takes a new identifier", async () => {
+  const writes = await timingWritesOn(({ draw, identifier }) => {
+    draw({ generation: "1", words: ["A reply"] });
+    const first = identifier();
+    draw({ generation: "2", scoped: false, words: ["A reply"] });
+    draw({ generation: "3", words: ["A reply"] });
+    expect(identifier()).toStartWith(inboxOpenPrefix("3", "thread-1"));
+    expect(identifier()).not.toBe(first);
+  });
+  expect(writes).toEqual([]);
 });

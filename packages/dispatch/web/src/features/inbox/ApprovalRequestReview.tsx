@@ -7,6 +7,8 @@ import { heldPress } from "../../components/held-press";
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
+import { INBOX_OPEN_TEXT_BOX_ATTRIBUTE } from "../../lib/inbox-open-end";
+import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import { primaryButtonDisabled, successText, textMutedOnCanvas } from "../../theme/classes";
 import {
   dangerText,
@@ -350,6 +352,11 @@ export function ApprovalRequestReview({
   // Holds Approve while this column's press or any kept Approve of this request is out
   // (`keptPending`), so a press then never sends a second approval under a new key.
   const pending = approve.isPending || approve.keptPending;
+  const approveWords = pending ? APPROVAL_REQUEST_WORDS.approving : APPROVAL_REQUEST_WORDS.approve;
+  // Inside an Inbox result Approve's words are a box of their own, built again for each
+  // generation and each label, so the control the request's outcome draws times its own paint
+  // while the button keeps its element and its focus.
+  const identifier = useInboxOpenElementTiming();
   return (
     <>
       <ul
@@ -390,7 +397,17 @@ export function ApprovalRequestReview({
           )}
           type="button"
         >
-          {pending ? APPROVAL_REQUEST_WORDS.approving : APPROVAL_REQUEST_WORDS.approve}
+          {identifier === undefined ? (
+            approveWords
+          ) : (
+            <span
+              className="block"
+              key={`${identifier}\0${approveWords}`}
+              {...{ [INBOX_OPEN_TEXT_BOX_ATTRIBUTE]: "", elementtiming: identifier }}
+            >
+              {approveWords}
+            </span>
+          )}
         </button>
       ) : null}
       {approve.late === undefined ? null : (

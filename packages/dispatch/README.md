@@ -770,13 +770,15 @@ It names the commit that armed the result watch (`commit_ms`), the completion ch
 A visible picture that has not finished loading stops the pass at `picture_loading`, as pending Markdown does: Chromium makes no entry for an image until it has loaded, so no frame estimate is taken while one loads.
 `names_pending` is a result with a session's byline in view whose session the agent registry has not yet settled (`data-inbox-open-naming`): its bodies' paints are kept, none of them completes the open until that session settles, and no frame estimate is taken while the byline holds (an estimate taken before it began to hold stands).
 A byline out of view, or in a folded reply, holds nothing.
-Where settling changes what a byline in view draws, its name or its state mark, the result's bodies are drawn again, so the open ends at their paint.
+Where settling changes what a byline in view draws, its name or its state mark, the byline draws its name as a new element, whose paint the open's end counts; no body is drawn again.
 An answer always turns the state mark from the dashed unknown to a known state, so a session the registry answers for always repaints its byline in view; a failed read leaves both as drawn until a later read answers.
 `entries` lists each element entry the page's observer received from the press: its identifier after the open's own prefix (`id`), its `renderTime` from the press (`render_ms`), the first check of the result watch it failed or `accepted` (`check`), and `before_watch` where it arrived before the watch armed. `checks` counts every entry by its check.
-`changes` lists the open's timed targets the watch saw put in or taken out of the page, or gain or lose their identifier, `renewals` each body renewal from the press with its reason and outcome, `recover` the bodies the watch asked to renew (`bodies`: shown with no visible target; `clipped`: a visible target whose paint came while it was clipped; `unreported`: a visible target with no accepted paint of its own from a reported frame painted after the target's renewal), and `layout_changes` the page changes the watch counted.
+`changes` lists the open's timed targets the watch saw put in or taken out of the page, or gain or lose their identifier, and `layout_changes` counts the page changes the watch counted.
+`lower_bound` names the time from the press to the release of the last hold that kept the result from being complete (`ms`), that hold (`hold`, one of the completion checks above), and whether it kept that part of the view from being shown (`kept_view: true`) or only delayed the mark (`kept_view: false`).
+`reader_scroll` names the time of the reader's own scroll before completion (`at_ms`) that brought into view elements Chromium had painted out of view: Chromium makes no later entry for them, so the open has no measured time.
 Times are ms from the press. Each list keeps at most 20 items, and its `_more` field counts the rest.
 A native mark, a bound mark and an estimate whose support is `unsupported` or `unknown` carry none.
-`web/src/lib/timing-contract.ts` (`InboxOpenMissedPaint`) names each check, reason and outcome.
+`web/src/lib/timing-contract.ts` (`InboxOpenMissedPaint`) names each check.
 
 Only custom RUM actions contribute timing rows. The Inbox includes `/credentials/*`, but not
 the separate `/credentials/machine` page. The named presses are opening an Inbox row,
@@ -1050,7 +1052,13 @@ They cannot identify the person's platform or establish browser shares, even whe
 Support is measured on the page independently of entry success; absent or invalid support remains unknown and does not invalidate an otherwise valid native time.
 An estimate or browser measurement limitation is never an external latency cause.
 `request_start_ms` and `estimate_ms` have separate diagnostic rows and decide nothing.
-A missing observation keeps its mark's `missed_paint` in the record's event evidence and gives one `Inbox missing observation` line; it decides nothing, and a record out of its shape is left out.
+A missing observation keeps its mark's `missed_paint` in the record's event evidence and gives one `Inbox missing observation` line, and a record out of its shape is left out.
+Only its lower bound decides anything: a missing observation whose `lower_bound` has `kept_view: true` and `ms` over 200 counts above the 200 ms target in the p90 verdict alone, never as a measured time, and stays out of the judged count.
+A lower bound of 200 ms or less, or one whose hold only delayed the mark, leaves the open's time unknown.
+An open that carries `reader_scroll` stays counted with unknown time and is never dropped, so a verdict such opens could change is unknown.
+Each cohort's `lower bounds and reader scrolls` line gives the number of missing observations counted by their lower bound and the share of the cohort's eligible opens that carry `reader_scroll`; the verdict line's `bound` counts only runs over the 15 s bound.
+`--check-record` also reads a `missed_paint` that has `renewals` and `recover`, and the entry check `before_renewal`, in place of `lower_bound`; it decides nothing.
+It also reads a format 6 record without the `lower bounds and reader scrolls` lines.
 An element-sourced mark supplies no draw-estimate width.
 
 A valid repaired whole-press timing survives a missing, ambiguous or mismatched server join.
@@ -1079,11 +1087,11 @@ Unknown timing, measurement limitations and changeable work do not qualify.
 An evidence link is a source to review, not automated proof that the described cause is external.
 
 The reader prints these exact standalone prefixes:
-`Inbox open configured verdict:`, `Inbox open all verdict:` and `Inbox open speed condition:`.
+`Inbox open configured verdict:`, `Inbox open all verdict:`, `Inbox open configured lower bounds and reader scrolls:`, `Inbox open all lower bounds and reader scrolls:` and `Inbox open speed condition:`.
 The speed line is exactly `Inbox open speed condition: pass.`, `Inbox open speed condition: miss.`, `Inbox open speed condition: unknown.` or `Inbox open speed condition: pending.`.
 The reader exits 0 after generating a valid report even for a miss or an unknown result; invalid input or a failed read exits 2.
 An acceptance wrapper must distinguish report generation from a speed pass: pass maps to 0, miss to 1, unknown or pending to 3, and reader failure to 2.
-Format 6 retains event-level verdict evidence so `--check-record` recomputes joint uncertainty and refuses a contradictory verdict, a dropped judged press or an invented server split.
+Format 6 retains event-level verdict evidence so `--check-record` recomputes joint uncertainty and refuses a contradictory verdict, lower-bound count or reader-scroll share, a dropped judged press or an invented server split.
 Formats 3, 4 and 5 retain their original five Inbox server parts, so published records keep their own contracts.
 
 ### Check browser timings before rollout

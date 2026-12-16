@@ -8,7 +8,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { createContext, type RefObject, use, useLayoutEffect, useMemo, useRef } from "react";
+import { createContext, type RefObject, use, useLayoutEffect, useRef } from "react";
 
 import { api } from "../../api/client";
 import {
@@ -28,7 +28,7 @@ import {
   type NamedInboxPress,
 } from "../../lib/browser-timings";
 import { inboxOpenPrefix } from "../../lib/inbox-open-end";
-import { type InboxOpenBylines, useInboxOpenGeneration } from "../../lib/inbox-open-paint";
+import { useInboxOpenGeneration } from "../../lib/inbox-open-paint";
 import { TIMING_MARK } from "../../lib/timing-contract";
 import { startAgentStatesRead } from "../refs/agent-registry";
 import { cancelGatheredFetch, commentQuery, messageQuery } from "../refs/reference-target";
@@ -264,31 +264,10 @@ const askSessions = ({
 
 /** `answer`, once the registry's read of `sessions`, the ones it names, is out: the open's
  *  completion waits for the registry to settle for the sessions its bylines in view draw
- *  (`useInboxOpenByline`), so the read goes out at the answer rather than once the bylines mount. */
+ *  (`SessionName`), so the read goes out at the answer rather than once the bylines mount. */
 function namingSessions<T>(client: QueryClient, answer: T, sessions: readonly string[]): T {
   startAgentStatesRead(client, { sessions });
   return answer;
-}
-
-/** What each byline of `threadId`'s result takes part in `open` by (`InboxOpenBylineContext`):
- *  undefined where no press timed an open, as for a card in the drawer. The open stays the
- *  selection's after its mark, so the bylines ask it whether it still waits. One value for each
- *  open, so a memoized view of the result draws again for none of its renders. */
-export function useInboxOpenBylines(
-  open: InboxOpenTiming | undefined,
-  threadId: string,
-  target: "thread" | "ask" = "thread"
-): InboxOpenBylines | undefined {
-  return useMemo(
-    () =>
-      open === undefined
-        ? undefined
-        : {
-            result: inboxOpenResultSelector(threadId, target),
-            waits: () => open.isCurrent() && !open.press.marked,
-          },
-    [open, target, threadId]
-  );
 }
 
 export const inboxCommentQuery = (threadId: string, read: InboxOpenReader = untimedRead) =>
@@ -494,12 +473,13 @@ export function startInboxRowRead(
 }
 
 /** Where the open's result for `threadId` stands in the reading column. An ask's result is its
- *  card, its record, an approval's question, or a decision: its early form, or its placed block. */
+ *  card, its record, an approval's question with the column's head that holds Approve, or a
+ *  decision: its early form, or its placed block. */
 export function inboxOpenResultSelector(threadId: string, target: "thread" | "ask"): string {
   const id = CSS.escape(threadId);
-  return target === "ask"
-    ? `#inbox-pane :is([data-ask-card="${id}"], [data-ask-record="${id}"], [data-inbox-approval-question="${id}"], [data-inbox-decision="${id}"])`
-    : `#inbox-pane [data-inbox-thread="${id}"]`;
+  if (target === "thread") return `#inbox-pane [data-inbox-thread="${id}"]`;
+  const approval = `[data-inbox-approval-question="${id}"]`;
+  return `#inbox-pane :is([data-ask-card="${id}"], [data-ask-record="${id}"], ${approval}, [data-inbox-decision="${id}"]), #inbox-pane:has(${approval}) > header`;
 }
 
 /** Watches for the draw of the open's result once its data is there. The reading pane also calls

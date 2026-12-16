@@ -14,7 +14,8 @@ export interface PaintOutlet {
 
 export type PaintOutlets = ReadonlyMap<HTMLElement, PaintOutlet>;
 
-// Element Timing instrumentation can mark a node after the Markdown paint.
+// Each text holder carries the identifier the paint that built it tagged it with: no authored
+// attribute, so a kept node keeps its own and never takes a newer one without a new paint.
 const PAINT_TIMING = "elementtiming";
 
 // Scoring every old shell that holds a common child against every new shell is quadratic.
@@ -46,7 +47,7 @@ function* identify(
   ids: Map<Node, number>,
   interned: Map<string, number>,
   ignoreGeneratedBlockIds: boolean,
-  prepareElement?: (source: Element, node: Node) => void
+  rememberDraft?: (source: Element) => void
 ): Generator<SliceYield, number> {
   const source = drawnSources.get(node) ?? node;
   const outlet = outletOf(source, outlets);
@@ -56,13 +57,13 @@ function* identify(
     for (let child = source.firstChild; child !== null; child = child.nextSibling) {
       children ??= [];
       children.push(
-        yield* identify(child, outlets, ids, interned, ignoreGeneratedBlockIds, prepareElement)
+        yield* identify(child, outlets, ids, interned, ignoreGeneratedBlockIds, rememberDraft)
       );
     }
   }
   let attributes: [string, string][] | undefined;
   if (source instanceof Element) {
-    prepareElement?.(source, node);
+    rememberDraft?.(source);
     const authored = authoredAttributes.get(source);
     if (authored !== undefined) {
       // Parsing plain Markdown mints fresh IDs. Stored and typed block IDs can be link targets.
@@ -101,6 +102,61 @@ export function nodeCount(node: Node, limit: number): number {
     count += nodeCount(child, limit - count);
   }
   return count;
+}
+
+/** The elements a painted body draws as blocks: each holds words of its own or other blocks. */
+const BLOCK_ELEMENTS = new Set([
+  "BLOCKQUOTE",
+  "CAPTION",
+  "COL",
+  "COLGROUP",
+  "DD",
+  "DETAILS",
+  "DIV",
+  "DL",
+  "DT",
+  "FIGCAPTION",
+  "FIGURE",
+  "H1",
+  "H2",
+  "H3",
+  "H4",
+  "H5",
+  "H6",
+  "HR",
+  "LI",
+  "OL",
+  "P",
+  "PRE",
+  "SECTION",
+  "SUMMARY",
+  "TABLE",
+  "TBODY",
+  "TD",
+  "TFOOT",
+  "TH",
+  "THEAD",
+  "TR",
+  "UL",
+]);
+
+/**
+ * Whether an attach in batches may put `node` in as its shell first and then its children one at a
+ * time: only a block container whose children are all blocks - a list, a quote, the document, a
+ * list item holding a nested list, a table, its sections and its rows. A text holder's own inline
+ * content, and a table cell, go in whole however many nodes they hold, so the first paint of each
+ * holder shows all its words.
+ */
+export function opensForAttach(node: Node): boolean {
+  if (!(node instanceof Element) || node.nodeName === "TD" || node.nodeName === "TH") return false;
+  for (let child = node.firstChild; child !== null; child = child.nextSibling) {
+    const block =
+      child.nodeType === Node.TEXT_NODE
+        ? (child.nodeValue ?? "").trim() === ""
+        : BLOCK_ELEMENTS.has(child.nodeName);
+    if (!block) return false;
+  }
+  return true;
 }
 
 function kind(node: Node, outlets: PaintOutlets | undefined): string {
@@ -458,7 +514,6 @@ export function* reconcileMarkdown(
 ): Generator<SliceYield, ReadonlyMap<HTMLElement, HTMLElement>> {
   const outlets = new Map<HTMLElement, HTMLElement>();
   const ids = new Map<Node, number>();
-  const timings = new Set<Node>();
   let left = batchLimit;
 
   function* spent(count: number): Generator<SliceYield> {
@@ -477,18 +532,14 @@ export function* reconcileMarkdown(
     }
   }
 
-  function prepareDraftElement(source: Element, node: Node): void {
-    rememberAttributes(source);
-    if (!source.hasAttribute(PAINT_TIMING)) return;
-    // Visit equal subtrees too when the new paint explicitly supplies a timing marker.
-    for (let at: Node | null = node; at !== null && !timings.has(at); at = at.parentNode) {
-      timings.add(at);
-    }
-  }
-
   function* attach(parent: Node, node: ChildNode, before: Node | null): Generator<SliceYield> {
     const size = batchLimit === Infinity ? 1 : nodeCount(node, batchLimit + 1);
-    if (size <= batchLimit) {
+    if (size <= batchLimit || !opensForAttach(node)) {
+      // A holder of more nodes than a batch goes in whole, in a task of its own.
+      if (size > batchLimit && left < batchLimit) {
+        left = batchLimit;
+        yield "page";
+      }
       if (previous === undefined) rememberSubtree(node);
       parent.insertBefore(node, before);
       yield* spent(size);
@@ -553,11 +604,6 @@ export function* reconcileMarkdown(
     }
     if (live instanceof Element && fresh instanceof Element) {
       let writes = 0;
-      const hasTiming = timings.has(fresh);
-      if (hasTiming) {
-        const value = fresh.getAttribute(PAINT_TIMING);
-        if (value !== null) writes += setAttribute(live, PAINT_TIMING, value);
-      }
       if (!equal) {
         const painted = authoredAttributes.get(live);
         const incoming = authoredAttributes.get(fresh);
@@ -585,10 +631,7 @@ export function* reconcileMarkdown(
       }
       if (writes > 0) yield* spent(writes);
       if (source !== undefined && equal) return;
-      if (
-        outlet?.opaque !== true &&
-        (!equal || hasTiming || next.size > 0 || openMermaid !== undefined)
-      ) {
+      if (outlet?.opaque !== true && (!equal || next.size > 0 || openMermaid !== undefined)) {
         yield* patchChildren(live, fresh);
       }
     } else if (live.nodeValue !== fresh.nodeValue) {
@@ -689,7 +732,7 @@ export function* reconcileMarkdown(
       yield* identify(node, previous, ids, interned, ignoreGeneratedBlockIds);
     }
     for (let node = draft.firstChild; node !== null; node = node.nextSibling) {
-      yield* identify(node, next, ids, interned, ignoreGeneratedBlockIds, prepareDraftElement);
+      yield* identify(node, next, ids, interned, ignoreGeneratedBlockIds, rememberAttributes);
     }
     yield* patchChildren(root, draft);
   }

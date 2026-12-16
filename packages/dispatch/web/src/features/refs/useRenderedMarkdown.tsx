@@ -8,21 +8,14 @@ import { replaceEqualDeep } from "@tanstack/react-query";
 import {
   type ReactNode,
   type RefObject,
-  useCallback,
   useContext,
   useLayoutEffect,
   useRef,
   useState,
 } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 
 import type { DisplayTree } from "../../api/types";
-import {
-  continueInboxOpenTarget,
-  inboxOpenWaits,
-  renewInboxOpenContent,
-  withdrawInboxOpenTarget,
-} from "../../lib/inbox-open-paint";
 import { keepTheReadersPlace } from "../doc/readers-place";
 import {
   type AskBlockHost,
@@ -33,8 +26,7 @@ import {
 import { drawCodeHighlights } from "./code-highlighting";
 import { registerBodyReferences } from "./copy-references";
 import { collectPictureAnchors, DispatchPicture, type PictureAnchor } from "./DispatchPicture";
-import { drawnSources } from "./drawn-sources";
-import { drawGitHubSnippets, requestGitHubSnippet } from "./github-snippets";
+import { drawGitHubSnippets } from "./github-snippets";
 import { useHeldMarkdown } from "./held-markdown";
 import { TextAskCard } from "./markdown-cards";
 import {
@@ -57,6 +49,8 @@ import {
   RefLink,
 } from "./RefLink";
 import {
+  nodeCount,
+  opensForAttach,
   type PaintOutlet,
   type PaintOutlets,
   reconcileMarkdown,
@@ -124,16 +118,20 @@ function collectAskHosts(element: HTMLElement, parsed: ProseMirrorNode): readonl
   return paired.map(({ host }) => host);
 }
 
-/** How a surface fills its element from the parsed document: `MarkdownBody` serializes the whole
- *  tree, `MarkdownPreview` one line of inline content. The serializer is the engine's: the
- *  schema's own, except that it writes a Dispatch picture as the placeholder a `DispatchPicture`
- *  portals into (`markdown-engine.ts`). `taskComments` says which of the tree's `<!-- -->` nodes
- *  are the task form's comment, which every paint draws as nothing (`./task-comments.ts`). */
+/** How a surface fills an element that is not yet on the page from the parsed document:
+ *  `MarkdownBody` serializes the whole tree, `MarkdownPreview` one line of inline content. The
+ *  serializer is the engine's: the schema's own, except that it writes a Dispatch picture as the
+ *  placeholder a `DispatchPicture` portals into (`markdown-engine.ts`). `taskComments` says which
+ *  of the tree's `<!-- -->` nodes are the task form's comment, which every paint draws as nothing
+ *  (`./task-comments.ts`). `identifier` is the `elementtiming` value the paint tags each text
+ *  holder it builds with, in an Inbox open's scope (`useInboxOpenElementTiming`); undefined
+ *  elsewhere. */
 export type PaintMarkdown = (
   element: HTMLElement,
   parsed: ProseMirrorNode,
   serializer: DOMSerializer,
-  taskComments: TaskCommentScope
+  taskComments: TaskCommentScope,
+  identifier: string | undefined
 ) => void;
 
 export interface RenderedMarkdown {
@@ -161,20 +159,29 @@ export interface RenderedMarkdown {
  *  element or add to it, and it leaves every anchor where the link pass put it. */
 export type DecorateMarkdown = (element: HTMLElement) => void;
 
-/** Replaces a live body in slices, restoring the previous body if interrupted during attachment. */
+/** Replaces a live body in slices, once `prepare` has readied the built body's portals off the
+ *  page, restoring the previous body if interrupted during attachment. */
 export type PaintMarkdownInSlices = (
   element: HTMLElement,
   parsed: ProseMirrorNode,
   engine: MarkdownEngine,
-  taskComments: TaskCommentScope
+  taskComments: TaskCommentScope,
+  identifier: string | undefined,
+  prepare: (built: HTMLElement) => void
 ) => Generator<SliceYield>;
 
-/** Builds a detached body in slices without touching the live element. */
+/** Builds a detached body in slices without touching the live element, tagging each text holder
+ *  with `identifier` as it builds it. */
 type BuildMarkdownInSlices = (
   parsed: ProseMirrorNode,
   engine: MarkdownEngine,
-  taskComments: TaskCommentScope
+  taskComments: TaskCommentScope,
+  identifier: string | undefined
 ) => Generator<undefined, HTMLElement>;
+
+/** What a paint hands the task runner that drives it: a `SliceYield`, or a wait that holds its
+ *  next task until it settles (a reselection's picture decodes, `decodeLoadedPictures`). */
+type PaintYield = SliceYield | Promise<unknown>;
 
 /** How long one slice of off-page work may hold the page's thread before it hands it back. */
 const SLICE_MS = 50;
@@ -190,9 +197,11 @@ const SLICE_MS = 50;
  * freshly attached nodes whether their boxes are laid out or skipped, so nothing but splitting
  * the attach brings it under the second a reader may wait.
  *
- * `replaceBlockInSlices` and the reconciler's `attach` use this threshold for new nodes.
- * The reconciler moves a kept subtree whole, even if it exceeds the threshold.
- * `paintsAcrossTasks` uses the same threshold to decide which bodies need slices.
+ * `replaceBlockInSlices`, the reconciler's `attach` and a reselection's swap (`swapInBlocks`) use
+ * this threshold for new nodes, and put a text holder in whole however many nodes it holds, in a
+ * task of its own, so its first paint shows all its words (`opensForAttach`). The reconciler
+ * moves a kept subtree whole, even if it exceeds the threshold. `paintsAcrossTasks` uses the
+ * same threshold to decide which bodies need slices.
  */
 export const ATTACH_BATCH = 500;
 
@@ -230,12 +239,13 @@ function paintsAcrossTasks(parsed: ProseMirrorNode): boolean {
   return nodesInDocument(parsed, ATTACH_BATCH + 1) > ATTACH_BATCH;
 }
 
-/** Spend one task's work budget, stopping sooner after a batch the browser must lay out. */
+/** Spend one task's work budget, stopping sooner after a batch the browser must lay out. Answers
+ *  whether the paint is done, or the wait it hands over (`PaintYield`). */
 function paintSlice(
-  slices: Generator<SliceYield>,
+  slices: Generator<PaintYield>,
   afterPageBatch: () => void,
   cancelled?: () => boolean
-): boolean {
+): boolean | Promise<unknown> {
   const until = performance.now() + SLICE_MS;
   do {
     const piece = slices.next();
@@ -244,34 +254,46 @@ function paintSlice(
       afterPageBatch();
       break;
     }
+    if (piece.value !== undefined) return piece.value;
   } while (performance.now() < until);
   return false;
 }
 
 /** Run a replacing paint, starting in this task. Call `onComplete` when the generator finishes.
- *  Cancellation drops the timer and closes the generator, which rolls back unfinished attachment. */
+ *  A wait the paint hands over holds its next task until it settles. Cancellation drops the timer
+ *  and closes the generator, which rolls back unfinished attachment. */
 function paintAcrossTasks(
-  slices: Generator<SliceYield>,
+  slices: Generator<PaintYield>,
   afterPageBatch: () => void,
   onComplete: () => void
 ): () => void {
   let timer: number | undefined;
+  let stopped = false;
   const nextSlice = (): void => {
-    if (paintSlice(slices, afterPageBatch)) {
+    const done = paintSlice(slices, afterPageBatch);
+    if (done === true) {
       onComplete();
       return;
     }
-    timer = window.setTimeout(nextSlice, 0);
+    if (done === false) {
+      timer = window.setTimeout(nextSlice, 0);
+      return;
+    }
+    const resume = (): void => {
+      if (!stopped) timer = window.setTimeout(nextSlice, 0);
+    };
+    void done.then(resume, resume);
   };
   nextSlice();
   return () => {
+    stopped = true;
     window.clearTimeout(timer);
     slices.return(undefined);
   };
 }
 
-/** What a surface tells `useRenderedMarkdown` beyond its element, source and paint.
- *  A detached builder opts into preserving nodes. Without either callback, painting takes one task. */
+/** What a surface tells `useRenderedMarkdown` beyond its element, source and paint. Without a
+ *  slice callback, painting takes one task. */
 export type RenderedMarkdownOptions = {
   /** The shape each Dispatch picture's `DispatchPicture` takes: `block` (the default) at the
    *  column's width, `inline` as a thumbnail beside its caption. */
@@ -280,9 +302,10 @@ export type RenderedMarkdownOptions = {
   decorate?: DecorateMarkdown;
   /** Called after each render lands; none by default. */
   onRendered?: () => void;
-  /** A selected Inbox body's native paint must follow its final attachment and portal commit. */
+  /** The `elementtiming` value each text holder a paint builds carries, and each picture: the
+   *  body's identifier in the selected Inbox result's scope (`useInboxOpenElementTiming`), none
+   *  elsewhere. A new one builds the body again (`useRenderedMarkdown`). */
   inboxOpenTiming?: string | undefined;
-  onCompletedPaint?: (() => void) | undefined;
   /** Whether to report the references each paint drew its portals from (`drawnReferences`), and,
    *  when turned on, those of the last paint at once; off by default. Only a body on a page that
    *  gathers its reads waits on it (`MarkdownBody`). */
@@ -303,8 +326,18 @@ export type RenderedMarkdownOptions = {
    *  paints the body again. */
   taskComments: TaskCommentScope;
 } & (
-  | { readonly paintInSlices?: PaintMarkdownInSlices; readonly buildInSlices?: never }
-  | { readonly paintInSlices?: never; readonly buildInSlices: BuildMarkdownInSlices }
+  | {
+      /** Builds the body off the page in slices for a new `inboxOpenTiming`. */
+      readonly buildInSlices?: BuildMarkdownInSlices;
+      readonly paintInSlices?: PaintMarkdownInSlices;
+      readonly preservePaintedNodes?: false;
+    }
+  | {
+      /** Builds every paint off the page, which the reconciler puts in keeping unchanged nodes. */
+      readonly buildInSlices: BuildMarkdownInSlices;
+      readonly paintInSlices?: never;
+      readonly preservePaintedNodes: true;
+    }
 );
 
 /** Every anchor a paint leaves for a portal: the reference anchors the link pass found, and each
@@ -380,13 +413,113 @@ interface PreparedPaint extends PortalAnchors {
   readonly asks: readonly AskBlockHost[];
 }
 
-/** The nodes a paint's portals own, which a renewal must not move. */
-function portalHosts({ asks, pictures, references }: PreparedPaint): readonly HTMLElement[] {
-  return [
-    ...references.flatMap(({ anchor, host }) => [anchor, host]),
-    ...pictures.map(({ anchor }) => anchor),
-    ...asks.flatMap(({ header, footer }) => [header, footer]),
+/** A paint's portals and the identifier it was built with, which their keys carry. */
+interface PortalSet extends PreparedPaint {
+  readonly timing: string | undefined;
+}
+
+/** Decodes each picture of `next`, a paint not yet on the page, whose counterpart in `shown`,
+ *  the paint of the same body the element shows, had loaded, so the new picture goes on the page
+ *  drawn. Answers the wait for all of them, or undefined where none had loaded. A decode that
+ *  fails holds nothing: that picture goes in as it is. */
+function decodeLoadedPictures(
+  shown: readonly PictureAnchor[],
+  next: readonly PictureAnchor[]
+): Promise<unknown> | undefined {
+  const decodes: Promise<void>[] = [];
+  for (const [at, { anchor }] of next.entries()) {
+    const loaded = shown[at]?.anchor.querySelector("img");
+    const image = anchor.querySelector("img");
+    if (loaded?.complete === true && loaded.naturalWidth > 0 && image !== null) {
+      decodes.push(image.decode());
+    }
+  }
+  return decodes.length === 0 ? undefined : Promise.allSettled(decodes);
+}
+
+/** The elements a paint draws that scroll sideways (`styles.css`): a code block, a table, and a
+ *  drawn diagram's preview. */
+const PAINTED_SCROLLERS = "pre, table, .dispatch-mermaid-preview";
+
+/** Gives each painted scroller of `next` the sideways offset of its counterpart in `prior`, the
+ *  same words drawn before it, matched by their order. */
+function keepSidewaysOffsets(prior: Node, next: Node): void {
+  if (!(prior instanceof Element) || !(next instanceof Element)) return;
+  const scrollers = (block: Element): Element[] => [
+    ...(block.matches(PAINTED_SCROLLERS) ? [block] : []),
+    ...block.querySelectorAll(PAINTED_SCROLLERS),
   ];
+  const offsets = scrollers(prior).map((scroller) => scroller.scrollLeft);
+  for (const [at, scroller] of scrollers(next).entries()) {
+    const offset = offsets[at] ?? 0;
+    if (offset !== 0) scroller.scrollLeft = offset;
+  }
+}
+
+/**
+ * Puts `built`'s blocks into `element` in place of the blocks it shows, in order from the top, a
+ * batch a task: each new block goes in where its counterpart stands, which comes out in the same
+ * task, so no frame shows fewer blocks than before or a block twice. A block container larger
+ * than a batch goes in as its shell, filled the same way from its counterpart
+ * (`opensForAttach`); a text holder goes in whole. Each new block takes the sideways offsets of
+ * the one it replaces. A swap a newer paint interrupts undoes every step, so the element shows
+ * what it showed before.
+ */
+function* swapInBlocks(element: HTMLElement, built: HTMLElement): Generator<SliceYield> {
+  const undo: (() => void)[] = [];
+  const batch = { left: ATTACH_BATCH };
+  function* swap(
+    parent: Node,
+    old: readonly ChildNode[],
+    fresh: readonly ChildNode[]
+  ): Generator<SliceYield> {
+    for (let at = 0; at < Math.max(old.length, fresh.length); at += 1) {
+      const prior = old[at];
+      const next = fresh[at];
+      if (next !== undefined) {
+        const before = prior?.parentNode === parent ? prior : null;
+        const size = nodeCount(next, ATTACH_BATCH + 1);
+        if (size > ATTACH_BATCH && opensForAttach(next)) {
+          const children = [...next.childNodes];
+          next.replaceChildren();
+          parent.insertBefore(next, before);
+          undo.push(() => next.remove());
+          batch.left -= 1;
+          yield* swap(
+            next,
+            prior?.nodeName === next.nodeName ? [...prior.childNodes] : [],
+            children
+          );
+        } else {
+          if (size > ATTACH_BATCH && batch.left < ATTACH_BATCH) {
+            batch.left = ATTACH_BATCH;
+            yield "page";
+          }
+          parent.insertBefore(next, before);
+          undo.push(() => next.remove());
+          batch.left -= size;
+        }
+        if (prior !== undefined) keepSidewaysOffsets(prior, next);
+      }
+      if (prior !== undefined) {
+        const from = prior.parentNode;
+        const after = prior.nextSibling;
+        prior.remove();
+        undo.push(() => from?.insertBefore(prior, after));
+      }
+      if (batch.left <= 0) {
+        batch.left = ATTACH_BATCH;
+        yield "page";
+      }
+    }
+  }
+  let landed = false;
+  try {
+    yield* swap(element, [...element.childNodes], [...built.childNodes]);
+    landed = true;
+  } finally {
+    if (!landed) for (let at = undo.length - 1; at >= 0; at -= 1) undo[at]();
+  }
 }
 
 /** Describe the Markdown portal outlets, whose mounted children are not part of the paint. */
@@ -417,7 +550,9 @@ function paintOutlets({
 const portalKeys = new WeakMap<HTMLElement, number>();
 let nextPortalKey = 0;
 
-/** A retained outlet keeps its React component even if a new sibling changes its ordinal. */
+/** A portal keeps its React component while it mounts into the same element, even if a new
+ *  sibling changes its ordinal, and a portal of another paint, into another element, never shares
+ *  its key. */
 function portalKey(element: HTMLElement): number {
   let key = portalKeys.get(element);
   if (key === undefined) {
@@ -487,7 +622,7 @@ export function onMarkdownLatePaint(listener: LatePaintListener): () => void {
 }
 
 interface PreservingPaintJob {
-  readonly slices: Generator<SliceYield>;
+  readonly slices: Generator<PaintYield>;
   readonly inSlices: boolean;
   readonly afterPageBatch: () => void;
   readonly abandon: (failed: boolean) => void;
@@ -547,7 +682,7 @@ class PreservingPaintRunner {
       return;
     }
 
-    let done: boolean;
+    let done: boolean | Promise<unknown>;
     this.stepping = true;
     try {
       if (job.inSlices) {
@@ -574,6 +709,13 @@ class PreservingPaintRunner {
       this.close(job, false);
       return;
     }
+    if (done instanceof Promise) {
+      const resume = (): void => {
+        if (this.job === job) this.timer = window.setTimeout(this.advance, 0);
+      };
+      void done.then(resume, resume);
+      return;
+    }
     if (done) this.job = undefined;
     if (this.busy) this.timer = window.setTimeout(this.advance, 0);
   };
@@ -584,13 +726,17 @@ class PreservingPaintRunner {
  * (`renderWithEngine`, which says why that phase): `tree`, the reading Go made of a stored
  * text, is drawn and handed to `paint`; a text Dispatch does not store, which carries no tree,
  * has `markdown` parsed here instead and handed to `paint` the same way; and without an engine,
- * a tree the schema refuses or a parse the engine refuses, `markdown` is written into the
- * element as literal text with `isFallback` set. A dispatch:// reference stays literal text to
+ * a tree the schema refuses or a parse the engine refuses, `markdown` is written as literal text
+ * into an element of its own (`data-markdown-source`), tagged as a text holder is, with
+ * `isFallback` set. A dispatch:// reference stays literal text to
  * Markdown (it isn't a scheme GFM autolinks), so bare refs then get wrapped into real links; a
  * Dispatch dashboard URL, at any of its origins, is already a real link by then (GFM autolinked
  * it, or the author wrote it as Markdown link syntax). Either way, every reference anchor gets its
  * href rewritten to the SPA route and its text handed to a portal-mounted `RefLink` for the
- * resolved title.
+ * resolved title. Every paint is built off the page and these passes run on it there; its
+ * portals mount into it before any block of it goes on the page - in the commit's own render, or
+ * with `flushSync` from a later task - so a block that holds a reference shows what its `RefLink`
+ * draws first when it lands, never an emptied link.
  * `decorate` runs last, on the fallback text as on a painted element, so a plain lead it
  * prepends is never read as a reference; it leaves every anchor where the link pass put it. Each
  * Dispatch picture's placeholder is found after it, wherever the paint left one, and gets a
@@ -648,14 +794,26 @@ class PreservingPaintRunner {
  * 16,000 elements of an 8,000-item list and the browser's layout work. The body fills over
  * those tasks, replacing the literal source after a worker parse or starting from nothing for
  * a stored body. It stays pending until the last piece, even for a stored body or a cached
- * parse on mount that did not wait for the worker. The new portals, diagrams and `onRendered`
- * wait for the complete paint. A newer ready answer cancels an unfinished replacement, restoring
+ * parse on mount that did not wait for the worker. The new portals mount into the built body
+ * before its first batch goes in; diagrams and `onRendered` wait for the complete paint. A newer
+ * ready answer cancels an unfinished replacement, restoring
  * the prior body before starting the next paint. A preserving paint keeps unchanged nodes and portal
  * children in place, and finishes before the newest ready answer is allowed to paint.
  * If reconciliation fails, the body shows the failed frame's source as text with its references
  * linked. It stays pending if a newer frame is owed; otherwise the source is the final fallback.
  * A frame whose answer is still owed leaves either paint running. Repainting the same source and tree
  * normally takes one task, but still waits its turn if a preserving paint is running.
+ *
+ * In the selected Inbox result's scope every text holder a paint builds carries the body's
+ * identifier (`inboxOpenTiming`) from the moment it is built, and so does every picture, so
+ * Chromium times each one's first paint; an add-on that replaces a tagged element gives its
+ * drawing the same tag. The paint is the same whether or not an open is timed. A new identifier
+ * (the result selected again) builds the body again off the page in slices, mounts its portals
+ * into the new blocks beside the old blocks' own, draws what the add-ons hold cached on them and
+ * decodes each picture whose old image had loaded, all before the first new block goes in; then
+ * the new blocks replace the old from the top, a batch a task, the reader kept in place
+ * (`swapInBlocks`). The body stays pending until the last batch, and the old portals go with it.
+ * Any other change draws again only as above.
  */
 export function useRenderedMarkdown(
   root: RefObject<HTMLElement | null>,
@@ -667,9 +825,9 @@ export function useRenderedMarkdown(
     decorate,
     onRendered,
     inboxOpenTiming,
-    onCompletedPaint,
     paintInSlices,
     buildInSlices,
+    preservePaintedNodes = false,
     rawHtml = "refuse",
     references,
     softBreaks = "space",
@@ -677,11 +835,8 @@ export function useRenderedMarkdown(
     taskComments,
   }: RenderedMarkdownOptions
 ): RenderedMarkdown {
-  const preserving = buildInSlices !== undefined;
   const onRenderedRef = useRef(onRendered);
   onRenderedRef.current = onRendered;
-  const onCompletedPaintRef = useRef(onCompletedPaint);
-  onCompletedPaintRef.current = onCompletedPaint;
   const tracksDrawn = useRef(tracksDrawnReferences);
   tracksDrawn.current = tracksDrawnReferences;
   const Card = useContext(TextAskCard);
@@ -693,27 +848,22 @@ export function useRenderedMarkdown(
   const anchoredReferences = useRef<ReferenceLinking | undefined>(undefined);
   const [pictureAnchors, setPictureAnchors] = useState<readonly PictureAnchor[]>(NO_PICTURES);
   const [askHosts, setAskHosts] = useState<readonly AskBlockHost[]>(NO_ASK_HOSTS);
+  /** The identifier the element's paint was built with, which its portals' keys carry. */
+  const [portalTiming, setPortalTiming] = useState<string | undefined>(undefined);
+  /** The portals of a paint not yet wholly on the page, mounted beside the element's own until it
+   *  lands (`stage`). */
+  const [staged, setStaged] = useState<PortalSet | undefined>(undefined);
   const [isFallback, setIsFallback] = useState(false);
   const [isPending, setIsPending] = useState(false);
-  const [completedPaint, setCompletedPaint] = useState(0);
-  const [textRenewal, setTextRenewal] = useState(0);
-  const textIdentifier =
-    inboxOpenTiming === undefined
-      ? undefined
-      : `${inboxOpenTiming}:paint:${completedPaint}:text:${textRenewal}`;
-  // A body joins or leaves an Inbox open's scope without painting again: its identifier and tags
-  // reach it only through renewal, never through the painted HTML.
-  const textIdentifierRef = useRef(textIdentifier);
-  textIdentifierRef.current = textIdentifier;
-  const renewText = useCallback(() => setTextRenewal((version) => version + 1), []);
-  const completedTarget = useRef<HTMLElement | undefined>(undefined);
-  const completedIdentifier = useRef<string | undefined>(undefined);
-  const completedRender = useRef(0);
-  const notifiedPaint = useRef(0);
   /** The last complete formatted source in the element. */
   const painted = useRef<string | undefined>(undefined);
   /** The last complete display tree painted in the element. */
   const paintedTree = useRef<DisplayTree | undefined>(undefined);
+  /** The identifier the element's text holders carry, and its pictures, which a paint for a new
+   *  one builds again. */
+  const shownTiming = useRef<string | undefined>(undefined);
+  /** The pictures the element's paint holds, which a new build pairs with its own. */
+  const shownPictures = useRef<readonly PictureAnchor[]>(NO_PICTURES);
   const blockPaint = useRef<
     | {
         readonly element: HTMLElement;
@@ -726,6 +876,9 @@ export function useRenderedMarkdown(
   /** Whether the reader has been shown a pending element, so the paint that formats it replaces
    *  something they are already reading. */
   const wasPending = useRef(false);
+  /** Whether React is running the paint effect now, so a portal state set in it renders before the
+   *  browser paints; a paint in a later task commits its portals itself (`stage`). */
+  const inCommit = useRef(false);
 
   /** An older worker answer may reach the page while a newer one is owed, but never after an
    *  answer for a later render was accepted. */
@@ -735,39 +888,11 @@ export function useRenderedMarkdown(
   /** A running preserving paint and the latest ready answer, if one arrived while it ran. */
   const preservingPaint = useRef<PreservingPaintRunner | undefined>(undefined);
   const drawing = useRef<(() => void) | undefined>(undefined);
-  const afterCompletion = useRef<(() => void) | undefined>(undefined);
   /** The watch of the element's table cells' one-line widths. It outlives a paint, since its own
    *  observer reads the cells a repaint changes and the tables it adds: started by the first
    *  paint that leaves a table in the element, and stopped once the element is gone or another
    *  one takes its place. */
   const cellLines = useRef<CellLineWatch | undefined>(undefined);
-
-  /** Hands the completed text in `element` to renewal under `identifier`: an open waiting now
-   *  times it in a fresh target, and a later open's rescan finds it. */
-  const renewCompletedText = useCallback(
-    (element: HTMLElement, identifier: string, hosts: readonly HTMLElement[]) => {
-      completedIdentifier.current = identifier;
-      renewInboxOpenContent({
-        current: () => completedIdentifier.current === identifier,
-        done: (fresh) => {
-          if (completedTarget.current !== fresh) {
-            completedTarget.current?.removeAttribute("elementtiming");
-          }
-          completedTarget.current = fresh;
-          afterCompletion.current?.();
-          afterCompletion.current = undefined;
-        },
-        identifier,
-        portalHosts: hosts,
-        renewed: (previous, current) => {
-          const source = previous === undefined ? undefined : drawnSources.get(previous);
-          if (source !== undefined) drawnSources.set(current, source);
-        },
-        root: element,
-      });
-    },
-    []
-  );
 
   useLayoutEffect(
     () => () => {
@@ -785,7 +910,7 @@ export function useRenderedMarkdown(
   // A ref can point to a different element even when none of the paint dependencies changed.
   useLayoutEffect(() => {
     const runner = preservingPaint.current;
-    if (runner !== undefined && (runner.element !== root.current || buildInSlices === undefined)) {
+    if (runner !== undefined && (runner.element !== root.current || !preservePaintedNodes)) {
       preservingPaint.current = undefined;
       runner.cancel();
     }
@@ -802,12 +927,12 @@ export function useRenderedMarkdown(
     }
     const element = mounted;
     const retained =
-      buildInSlices === undefined
-        ? undefined
-        : {
+      preservePaintedNodes && buildInSlices !== undefined
+        ? {
             build: buildInSlices,
             runner: preservingPaint.current ?? new PreservingPaintRunner(element),
-          };
+          }
+        : undefined;
     const runner = retained?.runner;
     preservingPaint.current = runner;
     setIsFallback(false);
@@ -824,19 +949,45 @@ export function useRenderedMarkdown(
       if (tracksDrawn.current) setDrawnReferences(references);
     }
 
-    function showSource(): PreparedPaint {
-      element.replaceChildren(document.createTextNode(markdown));
-      const shown = { asks: NO_ASK_HOSTS, ...portalAnchors(element, decorate, references, host) };
-      setAskHosts(shown.asks);
-      setAnchors(shown);
-      return shown;
+    /** Mounts `prepared`'s portals into its anchors, which are not yet on the page, beside the
+     *  element's own: in the paint effect React renders them before the browser paints, and from
+     *  any later task `flushSync` renders them in that task, before a block holding one goes in. */
+    function stage(prepared: PreparedPaint): void {
+      const portals = { ...prepared, timing: inboxOpenTiming };
+      if (inCommit.current) setStaged(portals);
+      else flushSync(() => setStaged(portals));
+    }
+
+    /** Makes `drawn`, now on the page, the element's paint: its portals keep the components
+     *  `stage` mounted for them, and those of the paint it replaced go. */
+    function land(drawn: PreparedPaint): void {
+      setAskHosts(drawn.asks);
+      setAnchors(drawn);
+      setPortalTiming(inboxOpenTiming);
+      setStaged(undefined);
+      shownTiming.current = inboxOpenTiming;
+      shownPictures.current = drawn.pictures;
+    }
+
+    /** The literal source, in an element of its own that is tagged as a text holder is, so a
+     *  paint for a new identifier builds it again. */
+    function showSource(): void {
+      const draft = document.createElement("div");
+      const source = document.createElement(element.localName);
+      source.setAttribute("data-markdown-source", "");
+      if (inboxOpenTiming !== undefined) source.setAttribute("elementtiming", inboxOpenTiming);
+      source.textContent = markdown;
+      draft.append(source);
+      const shown = { asks: NO_ASK_HOSTS, ...portalAnchors(draft, decorate, references, host) };
+      stage(shown);
+      element.replaceChildren(...draft.childNodes);
+      land(shown);
     }
 
     function applyPaint({ engine, openMermaidFence, parsed }: MarkdownRendering): void {
       drawing.current?.();
       drawing.current = undefined;
       const replacesPending = wasPending.current;
-      afterCompletion.current = undefined;
       if (runner === undefined) wasPending.current = owed();
       const first =
         painted.current !== markdown ||
@@ -857,26 +1008,7 @@ export function useRenderedMarkdown(
         setIsPending(pending);
         return pending;
       };
-      const notifyRendered = (drawn: PreparedPaint): void => {
-        if (!owed()) {
-          // Kept for a body that joins an open's scope after it painted, which renews this paint.
-          completedRender.current = render;
-          const identifier = textIdentifierRef.current;
-          if (identifier !== undefined || onCompletedPaintRef.current !== undefined) {
-            if (inboxOpenWaits()) {
-              // The open's renewal moves nodes, so it waits for the commit of this paint's portals.
-              setCompletedPaint((version) => version + 1);
-            } else {
-              // A renewal moves nothing while no open waits: it only keeps this paint and its
-              // portal hosts for a later open's rescan. So the paint completes in the commit that
-              // drew it, and a live refresh adds no commit to its frame.
-              onCompletedPaintRef.current?.();
-              if (identifier !== undefined) {
-                renewCompletedText(element, identifier, portalHosts(drawn));
-              }
-            }
-          }
-        }
+      const notifyRendered = (): void => {
         if (replacesPending) {
           for (const listener of [...latePaintListeners]) {
             if (runner !== undefined && preservingPaint.current !== runner) return;
@@ -891,56 +1023,127 @@ export function useRenderedMarkdown(
         blockPaint.current = undefined;
         setIsFallback(true);
         settlePending();
-        notifyRendered(showSource());
+        showSource();
+        notifyRendered();
         return;
       }
       setIsFallback(false);
       const askDocument = Card === undefined ? undefined : parsed;
-      const finish = (prepared?: PreparedPaint, openFence = openMermaidFence): void => {
+      const reparse = (source: string) => engine.parse(source, softBreaks, rawHtml);
+      /** Runs the link pass, the host's pass over what it linked, `decorate` and the picture pass
+       *  over `draft`, a paint not yet on the page, finds its decision cards' shells, and mounts
+       *  every portal into it (`stage`). */
+      const prepare = (draft: HTMLElement): PreparedPaint => {
+        const prepared = {
+          asks: askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(draft, askDocument),
+          ...portalAnchors(draft, decorate, references, host),
+        };
+        stage(prepared);
+        return prepared;
+      };
+      /** Draws `target`'s code colours, snippets and diagrams, each at once where its add-on holds
+       *  it cached, and answers the cancel of those still owed. */
+      const drawAddOns = (target: HTMLElement, openFence: boolean | undefined): (() => void) => {
+        const stopHighlighting = drawCodeHighlights(target);
+        // After the highlighter's pass, so a snippet that draws from a kept answer here colours
+        // its own lines once (`drawGitHubSnippets`).
+        const stopSnippets = drawGitHubSnippets(target);
+        const stopDiagrams = drawMermaidDiagrams(target, parsed, markdown, reparse, openFence);
+        return () => {
+          stopHighlighting();
+          stopSnippets();
+          stopDiagrams();
+        };
+      };
+      const finish = (prepared: PreparedPaint, openFence = openMermaidFence): void => {
         settlePending();
-        const drawn = prepared ?? {
-          asks: askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(element, askDocument),
-          ...portalAnchors(element, decorate, references, host),
-        };
-        setAskHosts(drawn.asks);
-        setAnchors(drawn);
-        const bindDrawing = (): void => {
-          const continued = (source: HTMLElement, next: HTMLElement, returned?: boolean): void => {
-            if (returned === true) withdrawInboxOpenTarget(source, element);
-            else continueInboxOpenTarget(source, next);
-            // What now draws the words is what leaving the scope, or a newer target, untags.
-            if (completedTarget.current === source) completedTarget.current = next;
-          };
-          const stopHighlighting = drawCodeHighlights(element, continued);
-          // After the highlighter's pass, so a snippet that draws from a kept answer here colours
-          // its own lines once (`drawGitHubSnippets`).
-          const stopSnippets = drawGitHubSnippets(element, requestGitHubSnippet, continued);
-          const stopDiagrams = drawMermaidDiagrams(
-            element,
-            parsed,
-            markdown,
-            (source) => engine.parse(source, softBreaks, rawHtml),
-            openFence,
-            (source) => withdrawInboxOpenTarget(source, element)
-          );
-          if (cellLines.current === undefined && element.querySelector("table") !== null) {
-            cellLines.current = { element, stop: drawCellLineWidths(element) };
-          }
-          drawing.current = () => {
-            stopHighlighting();
-            stopSnippets();
-            stopDiagrams();
-          };
-        };
-        if (textIdentifierRef.current === undefined || owed()) bindDrawing();
-        else afterCompletion.current = bindDrawing;
-        notifyRendered(drawn);
+        land(prepared);
+        drawing.current = drawAddOns(element, openFence);
+        if (cellLines.current === undefined && element.querySelector("table") !== null) {
+          // Each table cell's one-line width, which the table rules make its column's narrowest.
+          cellLines.current = { element, stop: drawCellLineWidths(element) };
+        }
+        notifyRendered();
       };
       const layoutBatch = (): void => {
         // Pay layout for a visible batch, not for all batches on the next geometry read.
         // A folded body owes no layout until it is shown.
         if (element.closest(`[${OUTLINE_HIDDEN_ATTR}]`) === null) element.getBoundingClientRect();
       };
+
+      if (
+        buildInSlices !== undefined &&
+        painted.current !== undefined &&
+        shownTiming.current !== inboxOpenTiming
+      ) {
+        // The result is selected again: every text holder is built again, tagged anew.
+        releaseTheirPlace = keepTheReadersPlace(element);
+        setIsPending(true);
+        const openFence = openMermaidFence ?? endsInOpenMermaidFence(parsed, markdown, reparse);
+        let rebuilt: PreparedPaint | undefined;
+        const rebuild = (function* (): Generator<PaintYield> {
+          const built = yield* buildInSlices(parsed, engine, taskComments, inboxOpenTiming);
+          rebuilt = prepare(built);
+          // Its portals are on the new blocks by the next task: React renders them at the end of
+          // the commit that set them, or `stage` rendered them already.
+          yield "page";
+          // Only what the add-ons hold cached draws here; an answer still owed draws once the
+          // blocks are on the page, as on any paint (`finish`).
+          drawAddOns(built, openFence)();
+          const decoding = decodeLoadedPictures(shownPictures.current, rebuilt.pictures);
+          if (decoding !== undefined) yield decoding;
+          yield* swapInBlocks(element, built);
+        })();
+        const complete = (): void => {
+          if (rebuilt === undefined) throw new Error("A swap landed a body it never prepared.");
+          painted.current = markdown;
+          paintedTree.current = tree;
+          blockPaint.current =
+            retained === undefined
+              ? undefined
+              : {
+                  element,
+                  fromMarkdown: tree === undefined,
+                  large: paintsAcrossTasks(parsed),
+                  outlets: paintOutlets(rebuilt),
+                };
+          finish(rebuilt, openFence);
+        };
+        if (retained === undefined) {
+          let running = true;
+          const stop = paintAcrossTasks(rebuild, layoutBatch, () => {
+            running = false;
+            replacingPaint.current = undefined;
+            complete();
+          });
+          if (running) {
+            replacingPaint.current = () => {
+              stop();
+              releasePlace();
+              setStaged(undefined);
+            };
+          }
+          return;
+        }
+        retained.runner.start({
+          slices: (function* (): Generator<PaintYield> {
+            yield* rebuild;
+            complete();
+          })(),
+          inSlices: true,
+          afterPageBatch: layoutBatch,
+          abandon: (failed) => {
+            try {
+              releasePlace();
+              setStaged(undefined);
+            } finally {
+              if (failed && preservingPaint.current === runner) settlePending();
+            }
+          },
+        });
+        return;
+      }
+
       if (retained === undefined) {
         blockPaint.current = undefined;
         const replaceInSlices =
@@ -951,23 +1154,30 @@ export function useRenderedMarkdown(
           releaseTheirPlace = keepTheReadersPlace(element);
         }
         if (replaceInSlices === undefined) {
-          paint(element, parsed, engine.serializer, taskComments);
+          const draft = document.createElement("div");
+          paint(draft, parsed, engine.serializer, taskComments, inboxOpenTiming);
+          const prepared = prepare(draft);
+          element.replaceChildren(...draft.childNodes);
           painted.current = markdown;
           paintedTree.current = tree;
-          finish();
+          finish(prepared);
           return;
         }
         setIsPending(true);
+        let prepared: PreparedPaint | undefined;
         let running = true;
         const stop = paintAcrossTasks(
-          replaceInSlices(element, parsed, engine, taskComments),
+          replaceInSlices(element, parsed, engine, taskComments, inboxOpenTiming, (built) => {
+            prepared = prepare(built);
+          }),
           layoutBatch,
           () => {
             running = false;
             replacingPaint.current = undefined;
+            if (prepared === undefined) throw new Error("A sliced paint never prepared its body.");
             painted.current = markdown;
             paintedTree.current = tree;
-            finish();
+            finish(prepared);
           }
         );
         // The first slice runs immediately and can be the last one.
@@ -975,6 +1185,7 @@ export function useRenderedMarkdown(
           replacingPaint.current = () => {
             stop();
             releasePlace();
+            setStaged(undefined);
           };
         }
         return;
@@ -990,20 +1201,13 @@ export function useRenderedMarkdown(
         if (replacesPending || inSlices) {
           releaseTheirPlace = keepTheReadersPlace(element);
         }
-        const openFence =
-          openMermaidFence ??
-          endsInOpenMermaidFence(parsed, markdown, (source) =>
-            engine.parse(source, softBreaks, rawHtml)
-          );
+        const openFence = openMermaidFence ?? endsInOpenMermaidFence(parsed, markdown, reparse);
         const draft = inSlices
-          ? yield* retained.build(parsed, engine, taskComments)
+          ? yield* retained.build(parsed, engine, taskComments, inboxOpenTiming)
           : document.createElement("div");
-        if (!inSlices) paint(draft, parsed, engine.serializer, taskComments);
+        if (!inSlices) paint(draft, parsed, engine.serializer, taskComments, inboxOpenTiming);
         // Run the link pass on fresh nodes so it cannot empty a retained portal's host.
-        const prepared = {
-          asks: askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(draft, askDocument),
-          ...portalAnchors(draft, decorate, references, host),
-        };
+        const prepared = prepare(draft);
         const outlets = paintOutlets(prepared);
         yield;
         reconciling = true;
@@ -1026,6 +1230,7 @@ export function useRenderedMarkdown(
       const abandon = (failed: boolean): void => {
         try {
           releasePlace();
+          setStaged(undefined);
         } finally {
           if (failed && preservingPaint.current === runner) {
             const pending = settlePending();
@@ -1045,55 +1250,60 @@ export function useRenderedMarkdown(
       retained.runner.start({ slices, inSlices, afterPageBatch: layoutBatch, abandon });
     }
 
-    const cancelRender = renderWithEngine(
-      markdown,
-      tree,
-      softBreaks,
-      rawHtml,
-      (answer) => {
-        if (
-          root.current !== element ||
-          (runner !== undefined && preservingPaint.current !== runner) ||
-          render < readyRender.current
-        ) {
-          return;
-        }
-        if (answer.pending) {
-          setIsPending(true);
-          wasPending.current = true;
-          const hasPaint =
-            painted.current !== undefined &&
-            (runner === undefined || blockPaint.current?.element === element);
-          if (hasPaint || replacingPaint.current !== undefined || runner?.busy === true) {
-            // Do not put literal text beside the formatted batches already reaching the page.
+    inCommit.current = true;
+    try {
+      return renderWithEngine(
+        markdown,
+        tree,
+        softBreaks,
+        rawHtml,
+        (answer) => {
+          if (
+            root.current !== element ||
+            (runner !== undefined && preservingPaint.current !== runner) ||
+            render < readyRender.current
+          ) {
             return;
           }
-          showSource();
-          return;
-        }
-        readyRender.current = render;
-        replacingPaint.current?.();
-        replacingPaint.current = undefined;
-        if (runner === undefined) applyPaint(answer);
-        else runner.accept(() => applyPaint(answer));
-      },
-      // The frame the worker is holding is the newest parse a streaming turn can be shown
-      // before it pauses, so this element is still given that answer after it has asked for a
-      // newer frame (`markdown-engine.ts`).
-      { keepAPostedParse: true }
-    );
-    return cancelRender;
+          if (answer.pending) {
+            setIsPending(true);
+            wasPending.current = true;
+            const hasPaint =
+              painted.current !== undefined &&
+              (runner === undefined || blockPaint.current?.element === element);
+            if (hasPaint || replacingPaint.current !== undefined || runner?.busy === true) {
+              // Do not put literal text beside the formatted batches already reaching the page.
+              return;
+            }
+            showSource();
+            return;
+          }
+          readyRender.current = render;
+          replacingPaint.current?.();
+          replacingPaint.current = undefined;
+          if (runner === undefined) applyPaint(answer);
+          else runner.accept(() => applyPaint(answer));
+        },
+        // The frame the worker is holding is the newest parse a streaming turn can be shown
+        // before it pauses, so this element is still given that answer after it has asked for a
+        // newer frame (`markdown-engine.ts`).
+        { keepAPostedParse: true }
+      );
+    } finally {
+      inCommit.current = false;
+    }
   }, [
     Card,
     buildInSlices,
     decorate,
     host,
+    inboxOpenTiming,
     markdown,
     paint,
     paintInSlices,
+    preservePaintedNodes,
     rawHtml,
     references,
-    renewCompletedText,
     root,
     softBreaks,
     taskComments,
@@ -1119,83 +1329,56 @@ export function useRenderedMarkdown(
     return registerBodyReferences(element, referenceAnchors);
   }, [referenceAnchors, root]);
 
-  const portals = useHeldMarkdown(referenceAnchors, pictureAnchors);
-  useLayoutEffect(() => {
-    // A body that leaves the selected result's scope drops its open's tag at once, so the tag
-    // never witnesses that result's next open; that open renews the body again.
-    if (textIdentifier === undefined) completedTarget.current?.removeAttribute("elementtiming");
-    const element = root.current;
-    if (
-      element === null ||
-      isPending ||
-      completedRender.current === 0 ||
-      completedRender.current !== renders.current
-    )
-      return;
-    if (notifiedPaint.current !== completedPaint) {
-      notifiedPaint.current = completedPaint;
-      onCompletedPaint?.();
-    }
-    if (textIdentifier === undefined || completedIdentifier.current === textIdentifier) return;
-    renewCompletedText(
-      element,
-      textIdentifier,
-      portalHosts({ asks: askHosts, pictures: pictureAnchors, references: referenceAnchors })
-    );
-  }, [
-    askHosts,
-    completedPaint,
-    textIdentifier,
-    isPending,
-    onCompletedPaint,
-    pictureAnchors,
-    referenceAnchors,
-    renewCompletedText,
-    root,
-  ]);
+  const shown = useHeldMarkdown(referenceAnchors, pictureAnchors);
+  const coming = useHeldMarkdown(staged?.references ?? NO_ANCHORS, staged?.pictures ?? NO_PICTURES);
+  /** One paint's portals, keyed by the identifier it was built with and by the element each
+   *  mounts into, so the portals of two paints mounted at once never share a key. */
+  const portalsOf = (
+    held: PortalAnchors,
+    asks: readonly AskBlockHost[],
+    timing: string | undefined
+  ): ReactNode[] => [
+    ...held.references.map(({ address, anchor, host, marked, reads, route, text, wordsKept }) =>
+      createPortal(
+        <RefLink
+          address={address}
+          anchor={anchor}
+          marked={marked}
+          reads={reads}
+          route={route}
+          text={text}
+          wordsKept={wordsKept}
+        />,
+        host,
+        `${timing ?? ""}:ref-${portalKey(host)}`
+      )
+    ),
+    ...held.pictures.map(({ anchor, caption, route }) =>
+      createPortal(
+        <DispatchPicture
+          caption={caption}
+          inboxOpenTiming={timing}
+          route={route}
+          variant={pictures}
+        />,
+        anchor,
+        `${timing ?? ""}:picture-${portalKey(anchor)}`
+      )
+    ),
+    ...(Card === undefined
+      ? []
+      : asks.map((ask) => (
+          <Card host={ask} key={`${timing ?? ""}:ask-${portalKey(ask.header)}`} />
+        ))),
+  ];
 
   return {
     drawnReferences,
     isFallback,
     isPending,
     portals: [
-      ...portals.references.map(
-        ({ address, anchor, host, key, marked, reads, route, text, wordsKept }) =>
-          createPortal(
-            <RefLink
-              address={address}
-              anchor={anchor}
-              marked={marked}
-              reads={reads}
-              route={route}
-              text={text}
-              wordsKept={wordsKept}
-            />,
-            host,
-            preserving ? `ref-${portalKey(host)}` : key
-          )
-      ),
-      ...portals.pictures.map(({ anchor, caption, key, route }) => {
-        const portal = preserving ? `picture-${portalKey(anchor)}` : key;
-        return createPortal(
-          <DispatchPicture
-            caption={caption}
-            inboxOpenTiming={
-              inboxOpenTiming === undefined ? undefined : `${inboxOpenTiming}:${portal}`
-            }
-            onContentChange={inboxOpenTiming === undefined ? undefined : renewText}
-            route={route}
-            variant={pictures}
-          />,
-          anchor,
-          portal
-        );
-      }),
-      ...(Card === undefined
-        ? []
-        : askHosts.map((host) => (
-            <Card host={host} key={`ask-${preserving ? portalKey(host.header) : host.key}`} />
-          ))),
+      ...portalsOf(shown, askHosts, portalTiming),
+      ...(staged === undefined ? [] : portalsOf(coming, staged.asks, staged.timing)),
     ],
   };
 }

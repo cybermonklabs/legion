@@ -1,6 +1,6 @@
-import { type ReactNode, useEffect, useLayoutEffect } from "react";
+import { type ReactNode, useEffect } from "react";
 
-import { useInboxOpenHolder } from "../../lib/inbox-open-paint";
+import { INBOX_OPEN_TEXT_BOX_ATTRIBUTE } from "../../lib/inbox-open-end";
 import { INBOX_OPEN_BODY_ATTRIBUTE } from "../../lib/timing-contract";
 import { textMutedOnSurface } from "../../theme/shell-classes";
 import { AgentName } from "./AgentName";
@@ -39,6 +39,8 @@ export function DeletedBody({
   actorName?: string;
   className?: string;
   deleted: PostDeletion;
+  /** The `elementtiming` of the line inside an Inbox result (`useInboxOpenElementTiming`): the
+   *  line is then a block of its own, built again for each value. */
   inboxOpenTiming?: string | undefined;
   /** The attributes a host marks its own words with (`own`), which the line carries, and those
    *  it marks words it did not write with (`theirs`), which the actor's name and the time carry
@@ -51,10 +53,6 @@ export function DeletedBody({
   onRendered?: () => void;
 }): ReactNode {
   useEffect(() => onRendered?.(), [onRendered]);
-  const holder = useInboxOpenHolder(inboxOpenTiming);
-  const { renew } = holder;
-  // The line is complete once it is drawn: an open waiting then takes it fresh, before its paint.
-  useLayoutEffect(() => renew(), [renew]);
   const actor =
     deleted.by === null
       ? undefined
@@ -82,7 +80,11 @@ export function DeletedBody({
     <span {...attributes}>{line}</span>
   ) : (
     <div {...{ [INBOX_OPEN_BODY_ATTRIBUTE]: "" }}>
-      <div key={holder.key} ref={holder.ref} {...attributes} {...{ elementtiming: holder.tag }}>
+      <div
+        key={`${inboxOpenTiming}\0${deleted.at}\0${deleted.by?.id ?? ""}\0${actorName ?? ""}`}
+        {...attributes}
+        {...{ [INBOX_OPEN_TEXT_BOX_ATTRIBUTE]: "", elementtiming: inboxOpenTiming }}
+      >
         {line}
       </div>
     </div>

@@ -1,0 +1,65 @@
+import { afterEach, expect, test } from "bun:test";
+
+import { inboxOpenResultSelector } from "./inbox-open-timing";
+
+afterEach(() => {
+  document.body.replaceChildren();
+});
+
+/** The reading column as it shows the approval request `askId`: its head, which holds Approve,
+ *  above the scroller with the request's question and the document under it. */
+function approvalPane(askId: string) {
+  document.body.innerHTML = `
+    <main id="main-content">
+      <section id="inbox-pane">
+        <header><button data-approval-request-approve=""><span id="approve">Approve</span></button></header>
+        <section data-inbox-pane-scroller="">
+          <div data-inbox-pane-content="">
+            <div data-inbox-approval-question="${askId}"><p id="question">May this ship?</p></div>
+            <div data-approval-held=""><p id="document">The document under review</p></div>
+          </div>
+        </section>
+      </section>
+    </main>`;
+  const byId = (id: string) => document.getElementById(id) as HTMLElement;
+  return { approve: byId("approve"), document: byId("document"), question: byId("question") };
+}
+
+test("an approval's result holds its question and the head that holds Approve, and not the document", () => {
+  const { approve, document: version, question } = approvalPane("ask-1");
+  const result = inboxOpenResultSelector("ask-1", "ask");
+  expect(question.closest(result)).not.toBeNull();
+  expect(approve.closest(result)).not.toBeNull();
+  expect(version.closest(result)).toBeNull();
+});
+
+test("another request's result holds nothing of the approval the column shows", () => {
+  const { approve, question } = approvalPane("ask-1");
+  const other = inboxOpenResultSelector("ask-2", "ask");
+  expect(question.closest(other)).toBeNull();
+  expect(approve.closest(other)).toBeNull();
+});
+
+test("a card's, a record's and a decision's result is the element that names the ask, without the head", () => {
+  for (const attribute of ["data-ask-card", "data-ask-record", "data-inbox-decision"]) {
+    document.body.innerHTML = `
+      <section id="inbox-pane">
+        <header><button><span id="head">Snooze</span></button></header>
+        <div ${attribute}="ask-1"><p id="words">What should ship?</p></div>
+      </section>`;
+    const result = inboxOpenResultSelector("ask-1", "ask");
+    expect(document.getElementById("words")?.closest(result)).not.toBeNull();
+    expect(document.getElementById("head")?.closest(result)).toBeNull();
+  }
+});
+
+test("a thread's result is its own element in the reading column", () => {
+  document.body.innerHTML = `
+    <section id="inbox-pane">
+      <header><span id="head">Open page</span></header>
+      <div data-inbox-thread="thread-1"><p id="words">A reply</p></div>
+    </section>`;
+  const result = inboxOpenResultSelector("thread-1", "thread");
+  expect(document.getElementById("words")?.closest(result)).not.toBeNull();
+  expect(document.getElementById("head")?.closest(result)).toBeNull();
+});

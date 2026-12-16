@@ -495,85 +495,82 @@ export function requestGitHubSnippet(
   };
 }
 
-/** What a caller that holds the element drawing a paragraph's words by identity is told
- *  (`drawGitHubSnippets`): `source` no longer draws them, and `next` does. `returned` says `next`
- *  is what a figure was drawn in place of, put back, so it may have drawn them before. */
-type WordsContinued = (source: HTMLElement, next: HTMLElement, returned?: boolean) => void;
-
-/** Puts `source`, what `figure` was drawn in place of, back: the element that draws the
- *  paragraph's words takes over from the figure's lines, or from its header's groups, each of which
- *  draws words of its own (`continued`). */
-function withdrawFigure(figure: HTMLElement, source: HTMLElement, continued?: WordsContinued) {
-  const drawers = figure.querySelectorAll<HTMLElement>("pre, [data-snippet-part]");
-  figure.replaceWith(source);
-  const holder = source.closest<HTMLElement>(PARAGRAPH_HOLDERS);
-  if (holder === null) return;
-  for (const drawer of drawers) continued?.(drawer, holder, true);
-}
-
 /**
  * Draws, once its answer arrives, the figure of the lines of each GitHub line link of `root`, a
  * painted body, that is all the words of its paragraph (`standaloneGitHubLineLink`), and leaves
  * every other paragraph, and one whose link has no snippet, as it was. A paragraph of its own is
  * replaced by the figure, which carries a copy of a task item's box first in its header; in a tight
  * list item, which holds the paragraph's words itself, the link alone is, with the emphasis it is
- * drawn in (`outer`), so the item, its box and the list around it stay as they were. What the
- * figure replaces is found when the answer comes, so the figure stands where the paragraph is
- * then, though a renewal for an Inbox open moved the paragraph's words into a fresh holder
- * meanwhile. Each figure is a drawing of what it replaced (`drawnSources`), so a repaint that
- * keeps that keeps the figure, and its lines are coloured as a code block of the file's language
- * is. `request` is `requestGitHubSnippet`, which a test names a stand-in for. A caller that holds
- * the element that draws a paragraph's words by identity follows it through `continued`: from the
- * paragraph's holder to the figure's lines as the figure is drawn, from those lines to their
- * coloured clone, and back to the holder, from the lines or a group of the header, as the figure
- * is withdrawn. Answers the cancel of every answer and colouring still owed.
+ * drawn in (`outer`), so the item, its box and the list around it stay as they were. The figure
+ * draws the words of the element that held them, so its header's groups and its lines carry that
+ * element's `elementtiming`, as a coloured code block keeps its block's. Each figure
+ * is a drawing of what it replaced (`drawnSources`), so a repaint that keeps that keeps the figure:
+ * it stands, with its scroll and selection, until its link's answer withdraws it, as a figure this
+ * pass draws does. Its lines are coloured as a code block of the file's language is. `request` is
+ * `requestGitHubSnippet`, which a test names a stand-in for. Answers the cancel of every answer and
+ * colouring still owed.
  */
 export function drawGitHubSnippets(
   root: HTMLElement,
-  request: typeof requestGitHubSnippet = requestGitHubSnippet,
-  continued?: WordsContinued
+  request: typeof requestGitHubSnippet = requestGitHubSnippet
 ): () => void {
   const cancels: (() => void)[] = [];
-  // A preserving repaint can retain a figure but cancels its previous subscription.
-  for (const figure of root.querySelectorAll<HTMLElement>("figure[data-github-snippet]")) {
-    const source = drawnSources.get(figure);
-    if (source !== undefined) withdrawFigure(figure, source, continued);
-  }
-  for (const holder of root.querySelectorAll(PARAGRAPH_HOLDERS)) {
-    const standalone = standaloneGitHubLineLink(holder);
-    if (standalone === undefined) continue;
-    const { box, href, link, outer } = standalone;
-    const paragraph = holder.nodeName === "P";
-    let figure: HTMLElement | undefined;
-    let replaced: HTMLElement | undefined;
-    let stopHighlighting: (() => void) | undefined;
+  /** Follows the answer of `link`, written `href`, for `replaced`, the element its figure stands
+   *  in place of; `drawn` is the figure a paint before drew there. */
+  const follow = (
+    link: GitHubLineLink,
+    href: string,
+    replaced: HTMLElement,
+    box: HTMLInputElement | undefined,
+    drawn?: HTMLElement
+  ): void => {
+    let figure = drawn;
+    let stopHighlighting = drawn === undefined ? undefined : drawCodeHighlights(drawn);
     cancels.push(
       request(link, (snippet) => {
         if (snippet === null) {
           stopHighlighting?.();
-          if (figure !== undefined && replaced !== undefined && root.contains(figure)) {
-            withdrawFigure(figure, replaced, continued);
-          }
+          if (figure !== undefined && root.contains(figure)) figure.replaceWith(replaced);
           figure = undefined;
           return;
         }
-        // A renewal moves the paragraph's nodes into its fresh holder rather than copying them, so
-        // the link's parent is what holds the paragraph now.
-        const current = outer.parentElement;
-        if (current === null || !root.contains(current)) return;
-        replaced = paragraph ? current : outer;
+        if (!root.contains(replaced)) return;
         figure = gitHubSnippetFigure(link, href, snippet, root.ownerDocument);
+        const paragraph = replaced.nodeName === "P";
         if (paragraph && box !== undefined) {
           figure.querySelector("figcaption")?.prepend(box.cloneNode(true));
         }
+        const timing = (paragraph ? replaced : replaced.parentElement)?.getAttribute(
+          "elementtiming"
+        );
+        if (timing !== null && timing !== undefined) {
+          for (const part of figure.querySelectorAll("pre, [data-snippet-part]")) {
+            part.setAttribute("elementtiming", timing);
+          }
+        }
         drawnSources.set(figure, replaced);
         replaced.replaceWith(figure);
-        const lines = figure.querySelector<HTMLElement>("pre");
-        if (lines !== null) continued?.(current, lines);
-        stopHighlighting = drawCodeHighlights(figure, continued);
+        stopHighlighting = drawCodeHighlights(figure);
       })
     );
     cancels.push(() => stopHighlighting?.());
+  };
+  for (const figure of root.querySelectorAll<HTMLElement>("figure[data-github-snippet]")) {
+    const source = drawnSources.get(figure);
+    if (!(source instanceof HTMLElement)) continue;
+    const standalone = source.nodeName === "P" ? standaloneGitHubLineLink(source) : undefined;
+    const href =
+      standalone?.href ??
+      (source.nodeName === "A" ? source : source.querySelector("a"))?.getAttribute("href");
+    const link = standalone?.link ?? (href == null ? undefined : parseGitHubLineLink(href));
+    if (href == null || link === undefined) figure.replaceWith(source);
+    else follow(link, href, source, standalone?.box, figure);
+  }
+  for (const holder of root.querySelectorAll(PARAGRAPH_HOLDERS)) {
+    const standalone = standaloneGitHubLineLink(holder);
+    if (standalone === undefined) continue;
+    const { box, href, link } = standalone;
+    follow(link, href, holder.nodeName === "P" ? standalone.holder : standalone.outer, box);
   }
   return () => {
     for (const cancel of cancels) cancel();

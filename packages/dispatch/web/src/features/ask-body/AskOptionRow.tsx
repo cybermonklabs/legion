@@ -1,7 +1,8 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 import type { AskOptionWithTrees } from "../../api/types";
-import { InboxOpenInlinePaintOwner, useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
+import { INBOX_OPEN_TEXT_BOX_ATTRIBUTE } from "../../lib/inbox-open-end";
+import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import { INBOX_OPEN_BODY_ATTRIBUTE } from "../../lib/timing-contract";
 import {
   cardHoverBorder,
@@ -15,6 +16,7 @@ import {
 } from "../../theme/classes";
 import { borderDefault, linkText, pageInkText, pageMutedText } from "../../theme/shell-classes";
 import type { TextSource } from "../refs/text-references";
+import { onMarkdownLatePaint } from "../refs/useRenderedMarkdown";
 import { ASK_RECORD_WORDS } from "./ask-body-words";
 import type { AskPalette, AskTextRenderer } from "./ask-text";
 
@@ -58,7 +60,10 @@ const TONES = {
  *  shrinks to the row and `MarkdownBody`'s own `break-words` folds a long word. The row's parent
  *  `<fieldset>` needs `min-w-0` too: its UA default `min-inline-size: min-content` would let the
  *  longest unbroken word widen the fieldset past a narrow card before anything here applies. The
- *  label and the description are drawn inline through the caller's renderer (R17). */
+ *  label and the description are drawn inline through the caller's renderer (R17). Inside an Inbox
+ *  result the column is the box that holds the row's words, built again for each generation, each
+ *  text and each part that formats after it was drawn, so Chromium times the paint of the words
+ *  as they stand; the row and its input keep their elements. */
 function OptionText({
   option,
   palette,
@@ -71,11 +76,29 @@ function OptionText({
   source?: TextSource;
 }): ReactNode {
   const tones = TONES[palette];
+  const identifier = useInboxOpenElementTiming();
+  const scoped = identifier !== undefined;
+  const box = useRef<HTMLSpanElement>(null);
+  const [formatted, setFormatted] = useState(0);
+  useLayoutEffect(() => {
+    if (!scoped) return;
+    return onMarkdownLatePaint((element) => {
+      if (box.current?.contains(element) === true) setFormatted((count) => count + 1);
+    });
+  }, [scoped]);
   return (
-    <InboxOpenInlinePaintOwner
+    <span
       className="min-w-0"
-      contentKey={`${option.label}\0${option.description ?? ""}`}
-      parts={option.description === undefined ? 1 : 2}
+      key={
+        scoped
+          ? `${identifier}\0${option.label}\0${option.description ?? ""}\0${formatted}`
+          : undefined
+      }
+      ref={box}
+      {...{
+        [INBOX_OPEN_TEXT_BOX_ATTRIBUTE]: scoped ? "" : undefined,
+        elementtiming: identifier,
+      }}
     >
       <span className={`font-medium ${tones.label}`}>
         {renderText({
@@ -97,7 +120,7 @@ function OptionText({
           })}
         </span>
       )}
-    </InboxOpenInlinePaintOwner>
+    </span>
   );
 }
 

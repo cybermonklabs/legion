@@ -1,17 +1,37 @@
-import { beforeAll, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import type { GitHubSnippetRead } from "@legion/contracts";
 import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
-import { waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, waitFor } from "@testing-library/react";
+import type { Window as HappyDOMWindow } from "happy-dom";
 import { type ReactNode, useCallback, useLayoutEffect, useRef } from "react";
 import { MemoryRouter } from "react-router-dom";
+import { displayTree } from "../../__tests__/display-trees";
 import { renderWithQueries } from "../../__tests__/query-provider";
-import { claimInboxOpenRenewal, InboxOpenPaintScope } from "../../lib/inbox-open-paint";
+import { api } from "../../api/client";
+import { inboxOpenPrefix } from "../../lib/inbox-open-end";
+import { InboxOpenGenerationContext, InboxOpenPaintScope } from "../../lib/inbox-open-paint";
 import { TextAskBlockCard } from "../doc/AskBlockCard";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
+import { answeredAsk, thread } from "../inbox/ask-card-fixture";
+import { resetCodeHighlighting } from "./code-highlighting";
 import { drawnSources } from "./drawn-sources";
+import { invalidateGitHubSnippets } from "./github-snippets";
 import { MarkdownBody } from "./MarkdownBody";
 import { TextAskCard } from "./markdown-cards";
 import { warmMarkdownRenderer } from "./markdown-engine";
+import { resetMermaidDiagrams } from "./mermaid-diagrams";
+import {
+  AddOnWorker,
+  described,
+  type PageTasks,
+  pageTasks,
+  paintedHolders,
+  timedInboxOpens,
+  watchPaint,
+} from "./painted-holders-fixture";
 import { type TaskCommentScope, WHOLE_TEXT } from "./task-comments";
+import { ATTACH_BATCH } from "./useRenderedMarkdown";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -347,24 +367,42 @@ for (const [name, [initial, final]] of mutatingCases) {
   });
 }
 
-test("Inbox completion keeps the decision card's portal hosts and recorded options through a repaint", async () => {
-  const markdown = ':::ask{urgency="high"}\nWhich one?\n\n- A: first\n- B: second\n:::\n';
-  const draw = (source: string) => (
+/** A result of the Inbox, selected in `generation` where `selected` says, with the app's decision
+ *  card for an ask a body holds. */
+function SelectedResult({
+  children,
+  generation = "1",
+  selected = true,
+}: {
+  children: ReactNode;
+  generation?: string;
+  selected?: boolean;
+}): ReactNode {
+  return (
     <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
       <TextAskCard.Provider value={TextAskBlockCard}>
-        <InboxOpenPaintScope threadId="thread-1">
-          <MarkdownBody taskComments={WHOLE_TEXT} markdown={source} preservePaintedNodes />
-        </InboxOpenPaintScope>
+        <InboxOpenGenerationContext value={generation}>
+          <section data-inbox-thread="thread-1">
+            <InboxOpenPaintScope threadId={selected ? "thread-1" : undefined}>
+              {children}
+            </InboxOpenPaintScope>
+          </section>
+        </InboxOpenGenerationContext>
       </TextAskCard.Provider>
     </MemoryRouter>
   );
-  // The body draws as the selected result of an Inbox open that waits for its paint.
-  let releaseRenewal: (() => void) | undefined;
-  let unmount: (() => void) | undefined;
+}
+
+const ASK_BLOCK = ':::ask{urgency="high"}\nWhich one?\n\n- A: first\n- B: second\n:::\n';
+
+test("an Inbox body keeps the decision card's portal hosts and recorded options through a repaint", async () => {
+  const draw = (source: string) => (
+    <SelectedResult>
+      <MarkdownBody markdown={source} preservePaintedNodes taskComments={WHOLE_TEXT} />
+    </SelectedResult>
+  );
+  const view = renderWithQueries(draw(ASK_BLOCK));
   try {
-    releaseRenewal = claimInboxOpenRenewal();
-    const view = renderWithQueries(draw(markdown));
-    unmount = () => view.unmount();
     await waitFor(() =>
       expect(view.container.querySelector("[data-dispatch-ask-footer]")?.textContent).toContain(
         "first"
@@ -375,16 +413,354 @@ test("Inbox completion keeps the decision card's portal hosts and recorded optio
     expect(header?.textContent).toContain("Decision");
     expect(footer?.textContent).toContain("second");
     expect(
-      view.container.querySelector('p[elementtiming^="inbox-open:thread-1:"]')?.textContent
+      view.container.querySelector(`p[elementtiming^="${inboxOpenPrefix("1", "thread-1")}"]`)
+        ?.textContent
     ).toBe("Which one?");
-    view.rerender(draw(`${markdown}\nAfter the card.`));
+    view.rerender(draw(`${ASK_BLOCK}\nAfter the card.`));
     await waitFor(() => expect(view.container.textContent).toContain("After the card."));
     expect(view.container.querySelector("[data-dispatch-ask-header]")).toBe(header);
     expect(view.container.querySelector("[data-dispatch-ask-footer]")).toBe(footer);
     expect(footer?.textContent).toContain("first");
     expect(footer?.textContent).toContain("second");
   } finally {
-    releaseRenewal?.();
+    view.unmount();
+  }
+});
+
+const pageWorker = globalThis.Worker;
+afterEach(() => {
+  globalThis.Worker = pageWorker;
+  resetCodeHighlighting();
+  resetMermaidDiagrams();
+  invalidateGitHubSnippets();
+});
+
+/** Draws the code and diagrams of the rows below with the fake add-on worker. */
+function withAddOnWorker(): void {
+  globalThis.Worker = AddOnWorker as unknown as typeof Worker;
+  resetCodeHighlighting();
+  resetMermaidDiagrams();
+}
+
+const LINK = "https://github.com/acme/widgets/blob/main/notes.txt#L1-L2";
+
+/** The route's answer for the lines `LINK` names. */
+function notes(): GitHubSnippetRead {
+  return {
+    metadata: { deadline: Date.now() + 86_400_000, repositoryId: "3130" },
+    snippet: {
+      commit: "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+      lines: ["one", "two"],
+      path: "notes.txt",
+    },
+  };
+}
+
+test("after an open in its scope, a same-text preserving paint keeps its code, diagram and snippet nodes with their attributes, scroll and selection, and tags none of them again", async () => {
+  withAddOnWorker();
+  const route = spyOn(api, "getGitHubSnippet").mockResolvedValue(notes());
+  const markdown = [
+    "```js\nconst wide = 'a line wider than its block';\n```",
+    "```mermaid\nsequenceDiagram\n  Alice->>Bob: Hi\n```",
+    `[notes.txt](${LINK})`,
+    "Words to select.",
+  ].join("\n\n");
+  const main = document.createElement("main");
+  main.id = "main-content";
+  document.body.append(main);
+  const opens = timedInboxOpens(main);
+  const tree = displayTree(markdown);
+  // A live refresh hands the stored text's tree again: equal, not the same object.
+  const draw = () => (
+    <SelectedResult>
+      <MarkdownBody
+        markdown={markdown}
+        preservePaintedNodes
+        taskComments={WHOLE_TEXT}
+        tree={structuredClone(tree)}
+      />
+    </SelectedResult>
+  );
+  let unmount: (() => void) | undefined;
+  try {
+    opens.open(inboxOpenPrefix("1", "thread-1"));
+    const view = renderWithQueries(draw(), { container: main });
+    unmount = view.unmount;
+    const body = main.querySelector(".dispatch-markdown") as HTMLElement;
+    const drawn = await waitFor(() => {
+      const code = body.querySelector<HTMLElement>("pre[data-language='js']");
+      const diagram = body.querySelector<HTMLElement>("figure.dispatch-mermaid");
+      const snippet = body.querySelector<HTMLElement>("figure[data-github-snippet]");
+      if (
+        code?.querySelector(".proof-code-token") == null ||
+        diagram === null ||
+        snippet === null
+      ) {
+        throw new Error("The add-ons have not drawn yet.");
+      }
+      return [code, diagram, snippet];
+    });
+    expect(body).not.toHaveAttribute("data-markdown-pending");
+    const attributes = drawn.map((element) =>
+      Array.from(element.attributes, ({ name, value }) => `${name}=${value}`)
+    );
+    drawn[0].scrollLeft = 30;
+    const words = [...body.querySelectorAll("p")].find(
+      (paragraph) => paragraph.textContent === "Words to select."
+    )?.firstChild as Text;
+    const selection = document.getSelection() as Selection;
+    selection.setBaseAndExtent(words, 2, words, 8);
+    const retagged = new MutationObserver(() => {});
+    retagged.observe(body, { attributeFilter: ["elementtiming"], attributes: true, subtree: true });
+    view.rerender(draw());
+    await act(async () => {});
+    await waitFor(() => expect(body).not.toHaveAttribute("data-markdown-pending"));
+    expect(drawn.map((element) => body.contains(element))).toEqual([true, true, true]);
+    expect(
+      drawn.map((element) =>
+        Array.from(element.attributes, ({ name, value }) => `${name}=${value}`)
+      )
+    ).toEqual(attributes);
+    expect(drawn[0].scrollLeft).toBe(30);
+    expect([selection.anchorNode, selection.anchorOffset, selection.focusOffset]).toEqual([
+      words,
+      2,
+      8,
+    ]);
+    expect(retagged.takeRecords().map((record) => described(record.target))).toEqual([]);
+    retagged.disconnect();
+  } finally {
     unmount?.();
+    opens.restore();
+    main.remove();
+    route.mockRestore();
+  }
+});
+
+/** Pictures are drawn from same-origin bytes routes, so the page has an origin. */
+function onDispatchPage(): () => void {
+  const page = window as unknown as HappyDOMWindow;
+  const originalURL = location.href;
+  page.happyDOM.setURL("https://dispatch.test/");
+  return () => page.happyDOM.setURL(originalURL);
+}
+
+const REF = "dispatch://CORE-1/ask/ask-1";
+
+/** A body of each kind of portal and drawing a reselection carries over, and more nodes than one
+ *  task attaches. */
+const RESELECTED = [
+  "```js\nconst wide = 'a line wider than its block';\n```",
+  `See ${REF} here.`,
+  "![shot.png](dispatch://CORE-1/artifact/shot-png@v1)",
+  ASK_BLOCK,
+  "- x\n".repeat(300),
+].join("\n\n");
+
+/** The reference links of `root`: every link but a picture's placeholder. */
+function referenceLinks(root: Element): HTMLAnchorElement[] {
+  return [...root.querySelectorAll("a")].filter(
+    (link) => !link.hasAttribute("data-dispatch-picture")
+  );
+}
+
+test("a result selected again builds its body again off the page and swaps it in from the top a batch a task, keeping each old block's drawing until its batch, the code's sideways offset, a live reference and a picture", async () => {
+  withAddOnWorker();
+  const leave = onDispatchPage();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const read = spyOn(api, "getAsk").mockResolvedValue(thread(answeredAsk()));
+  const decoded = new Set<HTMLImageElement>();
+  const decode = spyOn(HTMLImageElement.prototype, "decode").mockImplementation(function (
+    this: HTMLImageElement
+  ) {
+    decoded.add(this);
+    return Promise.resolve();
+  });
+  const tree = displayTree(RESELECTED);
+  const draw = (generation: string, selected: boolean) => (
+    <QueryClientProvider client={client}>
+      <SelectedResult generation={generation} selected={selected}>
+        <MarkdownBody markdown={RESELECTED} taskComments={WHOLE_TEXT} tree={tree} />
+      </SelectedResult>
+    </QueryClientProvider>
+  );
+  const view = renderWithQueries(draw("1", true));
+  let tasks: PageTasks | undefined;
+  try {
+    const body = view.container.querySelector(".dispatch-markdown") as HTMLElement;
+    await waitFor(() => {
+      expect(body).not.toHaveAttribute("data-markdown-pending");
+      expect(body.querySelector(".proof-code-token")).not.toBeNull();
+      expect(referenceLinks(body)[0]?.textContent).toContain("by");
+      expect(body.querySelector("[data-dispatch-picture] img")).not.toBeNull();
+      expect(body.querySelector("[data-dispatch-ask-footer]")?.textContent).toContain("first");
+    });
+    const before = [...body.children];
+    const code = body.querySelector("pre") as HTMLElement;
+    code.scrollLeft = 40;
+    const picture = body.querySelector("[data-dispatch-picture] img") as HTMLImageElement;
+    Object.defineProperty(picture, "complete", { configurable: true, value: true });
+    Object.defineProperty(picture, "naturalWidth", { configurable: true, value: 640 });
+
+    // Another result is selected: nothing of this one is drawn again.
+    const changes = new MutationObserver(() => {});
+    changes.observe(body, {
+      attributes: true,
+      characterData: true,
+      childList: true,
+      subtree: true,
+    });
+    view.rerender(draw("2", false));
+    expect(changes.takeRecords().map((record) => record.type)).toEqual([]);
+    changes.disconnect();
+
+    const faults: string[] = [];
+    let ran = 0;
+    let pendingSeen = false;
+    const check = (): void => {
+      ran += 1;
+      pendingSeen ||= body.hasAttribute("data-markdown-pending");
+      const blocks = [...body.children];
+      if (blocks.length < before.length) faults.push(`task ${ran}: ${blocks.length} blocks`);
+      for (const block of blocks) {
+        const kind = before.includes(block) ? "old" : "new";
+        for (const anchor of block.querySelectorAll("[data-dispatch-picture]")) {
+          const image = anchor.querySelector("img");
+          if (image === null) faults.push(`task ${ran}: ${kind} picture undrawn`);
+          else if (kind === "new" && !decoded.has(image)) {
+            faults.push(`task ${ran}: new picture not decoded`);
+          }
+        }
+        for (const link of referenceLinks(block)) {
+          if (!(link.textContent ?? "").includes("by")) {
+            faults.push(`task ${ran}: ${kind} reference shows "${link.textContent}"`);
+          }
+        }
+        if (
+          block.querySelector("pre") !== null &&
+          block.querySelector(".proof-code-token") === null
+        ) {
+          faults.push(`task ${ran}: ${kind} code uncoloured`);
+        }
+        const header = block.querySelector("[data-dispatch-ask-header]");
+        if (header !== null && !(header.textContent ?? "").includes("Decision")) {
+          faults.push(`task ${ran}: ${kind} ask card undrawn`);
+        }
+      }
+    };
+    const reselect = pageTasks(check);
+    tasks = reselect;
+    view.rerender(draw("3", true));
+    check();
+    for (let turn = 0; turn < 200 && body.hasAttribute("data-markdown-pending"); turn += 1) {
+      if (!reselect.step()) await act(async () => {});
+    }
+    // Testing Library reads a spied timer as a fake clock, which a wait below would try to move.
+    reselect.restore();
+    tasks = undefined;
+    expect(body).not.toHaveAttribute("data-markdown-pending");
+    expect(faults).toEqual([]);
+    expect(pendingSeen).toBe(true);
+    expect(ran).toBeGreaterThan(2);
+    expect(before.filter((block) => block.isConnected).map(described)).toEqual([]);
+    const prefix = inboxOpenPrefix("3", "thread-1");
+    // The decision card draws its own header and footer, which are its own to time.
+    expect(
+      paintedHolders(body)
+        .filter(
+          (holder) =>
+            holder.closest("[data-dispatch-ask-header], [data-dispatch-ask-footer]") === null
+        )
+        .filter((holder) => !holder.getAttribute("elementtiming")?.startsWith(prefix))
+        .map(described)
+    ).toEqual([]);
+    expect((body.querySelector("pre") as HTMLElement).scrollLeft).toBe(40);
+    const image = body.querySelector("[data-dispatch-picture] img") as HTMLImageElement;
+    expect([image === picture, image.getAttribute("src")]).toEqual([
+      false,
+      picture.getAttribute("src"),
+    ]);
+    const [link] = referenceLinks(body);
+    expect(link).toHaveAttribute("href", "/issues/CORE-1/asks/ask-1");
+    // The new link's portal is live: a new answer for its target redraws its name.
+    read.mockResolvedValue(thread(answeredAsk({ author: { id: "carol", kind: "user" } })));
+    await act(() => client.invalidateQueries());
+    await waitFor(() => expect(referenceLinks(body)[0]?.textContent).toContain("carol"));
+    expect(referenceLinks(body)[0]).toBe(link);
+  } finally {
+    tasks?.restore();
+    view.unmount();
+    decode.mockRestore();
+    read.mockRestore();
+    leave();
+  }
+});
+
+/** How many nodes `node` holds, itself included. */
+function size(node: Node): number {
+  let count = 1;
+  for (let child = node.firstChild; child !== null; child = child.nextSibling) count += size(child);
+  return count;
+}
+
+test("a reselection's swap puts no more than a batch of new nodes on the page in a task, except one text holder whole in a task of its own", async () => {
+  const markdown = `${"- x\n".repeat(900)}\n\n${"*a* ".repeat(300).trim()}`;
+  const tree = displayTree(markdown);
+  const draw = (generation: string, selected: boolean) => (
+    <SelectedResult generation={generation} selected={selected}>
+      <MarkdownBody markdown={markdown} taskComments={WHOLE_TEXT} tree={tree} />
+    </SelectedResult>
+  );
+  const view = renderWithQueries(draw("1", true));
+  let tasks: PageTasks | undefined;
+  try {
+    const body = view.container.querySelector(".dispatch-markdown") as HTMLElement;
+    await waitFor(() => expect(body).not.toHaveAttribute("data-markdown-pending"));
+    view.rerender(draw("2", false));
+    const added = new MutationObserver(() => {});
+    added.observe(body, { childList: true, subtree: true });
+    const watch = watchPaint(body);
+    /** For each task of the swap, each subtree it put on the page, by its size. */
+    const batches: number[][] = [];
+    const check = (): void => {
+      watch.taskEnded();
+      const nodes = added
+        .takeRecords()
+        .flatMap((record) => [...record.addedNodes])
+        .filter((node) => body.contains(node));
+      // A shell put in and filled in the same task counts once, with what it holds.
+      const sizes = nodes
+        .filter((node) => !nodes.some((other) => other !== node && other.contains(node)))
+        .map(size);
+      if (sizes.length > 0) batches.push(sizes);
+    };
+    tasks = pageTasks(check);
+    view.rerender(draw("3", true));
+    check();
+    tasks.until(() => !body.hasAttribute("data-markdown-pending"));
+    tasks.restore();
+    tasks = undefined;
+    added.disconnect();
+    watch.stop();
+    // The paragraph of more than a batch's nodes showed all its words from its first task.
+    expect(watch.partial()).toEqual([]);
+    const prefix = inboxOpenPrefix("3", "thread-1");
+    expect(
+      paintedHolders(body)
+        .filter((holder) => !holder.getAttribute("elementtiming")?.startsWith(prefix))
+        .map(described)
+    ).toEqual([]);
+    expect(batches.length).toBeGreaterThan(2);
+    // One block a batch has room for may overrun it; a larger holder goes in alone.
+    expect(
+      batches.filter((sizes) => {
+        const total = sizes.reduce((sum, count) => sum + count, 0);
+        return total > 2 * ATTACH_BATCH && sizes.length > 1;
+      })
+    ).toEqual([]);
+    expect(batches.some((sizes) => sizes.length === 1 && sizes[0] > ATTACH_BATCH)).toBe(true);
+  } finally {
+    tasks?.restore();
+    view.unmount();
   }
 });

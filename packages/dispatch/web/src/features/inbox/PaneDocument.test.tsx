@@ -4,6 +4,7 @@ import type { NodeView, ProseMirrorNode } from "@legion/proof-editor/testing";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { type ReactNode, useLayoutEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
@@ -18,7 +19,6 @@ import { answerThreadReads } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { myRepliesOwnerQuery } from "../../api/queries";
 import type { Artifact, Comment, IssueDetails, MyReplyThreadRow } from "../../api/types";
-import { claimInboxOpenRenewal } from "../../lib/inbox-open-paint";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
@@ -219,10 +219,19 @@ function recordScrollWrites(column: HTMLElement): number[] {
   return writes;
 }
 
+/** Reads the page with `read` at the end of each commit that draws it, once every layout effect of
+ *  that commit has run: what the browser paints for that commit, since it paints no sooner, while
+ *  a passive effect can run after that paint. */
+function AtCommitEnd({ children, read }: { children: ReactNode; read: () => void }): ReactNode {
+  useLayoutEffect(() => read());
+  return children;
+}
+
 function renderPane(
   thread: MyReplyThreadRow,
   createEditor?: (inner: CreateEditor) => CreateEditor,
-  seed: (client: QueryClient) => void = () => {}
+  seed: (client: QueryClient) => void = () => {},
+  atCommitEnd: () => void = () => {}
 ) {
   const fake = fakeDocumentRuntime({ text: "The live document" });
   const runtime =
@@ -243,17 +252,19 @@ function renderPane(
   client.setQueryData(["asks", "CORE-1"], []);
   seed(client);
   const tree = (row: MyReplyThreadRow) => (
-    <MemoryRouter>
-      <QueryClientProvider client={client}>
-        <DocumentRuntime.Provider value={runtime}>
-          <MarginProvider>
-            {/* The list beside the pane, which holds the focus while the reader walks it. */}
-            <button type="button">The selected row</button>
-            <ThreadPane thread={row} />
-          </MarginProvider>
-        </DocumentRuntime.Provider>
-      </QueryClientProvider>
-    </MemoryRouter>
+    <AtCommitEnd read={atCommitEnd}>
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <DocumentRuntime.Provider value={runtime}>
+            <MarginProvider>
+              {/* The list beside the pane, which holds the focus while the reader walks it. */}
+              <button type="button">The selected row</button>
+              <ThreadPane thread={row} />
+            </MarginProvider>
+          </DocumentRuntime.Provider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    </AtCommitEnd>
   );
   const view = render(tree(thread));
   return {
@@ -420,15 +431,12 @@ test("a successful document places the already drawn thread without replacing it
   const held = Promise.withResolvers<Artifact>();
   getArtifact.mockImplementation(() => held.promise);
   getComment.mockResolvedValue(THREAD_READ);
-  // The pane draws the thread as the Inbox open that selected it, which waits for its paint.
-  let releaseRenewal: (() => void) | undefined;
   let rendered: ReturnType<typeof renderPane> | undefined;
   try {
-    releaseRenewal = claimInboxOpenRenewal();
     rendered = renderPane(issueThread(), drawAnchoredBlock);
     const { runtime, view } = rendered;
-    // The completed text takes a fresh block once, for Chromium to time its paint: the block the
-    // reader sees is that one, and placement must keep it and its thread.
+    // The selected thread's text is built tagged, and placement must keep that block and its
+    // thread.
     await waitFor(() =>
       expect(screen.getByText("Agreed; keep the lease.")).toHaveAttribute("elementtiming")
     );
@@ -451,7 +459,6 @@ test("a successful document places the already drawn thread without replacing it
       "comment-1"
     );
   } finally {
-    releaseRenewal?.();
     rendered?.view.unmount();
   }
 });
@@ -1211,6 +1218,39 @@ test("a mark that changes for the same thread before the reader acts comes into 
   }
 });
 
+// The placement's pass runs in the commit that changes what it places, so a mark that changes for
+// the same thread is in view when the browser paints that commit: what Chromium paints out of
+// view, it times as painted out of view, and times no more.
+test("a mark that changes for the same thread before the reader acts is in view in the commit that draws the new anchor, before the browser paints it", async () => {
+  jest.useFakeTimers();
+  getComment.mockResolvedValue(THREAD_READ);
+  /** Where the column stood at the end of each commit since the new anchor was drawn. */
+  let painted: number[] | undefined;
+  const { rerender, runtime, view } = renderPane(
+    issueThread(),
+    drawMarkedSection,
+    undefined,
+    () => {
+      const column = document.querySelector<HTMLElement>('[data-testid="inbox-pane-scroller"]');
+      if (column !== null) painted?.push(column.scrollTop);
+    }
+  );
+  const layout = layOutThread(COLUMN_HEIGHT);
+  try {
+    const scroller = screen.getByTestId("inbox-pane-scroller");
+    await waitFor(() => expect(scroller.scrollTop).toBe(EARLY_TURNS["comment-2"]));
+    await placeThread(runtime, view.container);
+    expect(scroller.scrollTop).toBe(MARK_AT);
+    painted = [];
+    anchorAnew(view.container, rerender);
+    expect(painted[0]).toBe(MARK_B_AT);
+  } finally {
+    view.unmount();
+    layout.restore();
+    realClock();
+  }
+});
+
 test("a mark that changes for the same thread after the reader has scrolled scrolls nothing", async () => {
   jest.useFakeTimers();
   getComment.mockResolvedValue(THREAD_READ);
@@ -1918,5 +1958,39 @@ test("a host drawn again draws its document again only where the pane it hands d
   } finally {
     realClock();
     view.unmount();
+  }
+});
+
+// A thread tells the column where it opens in the commit that draws its turns, before the pane
+// arms the placement for the item it selects in the same commit: the opening is made once the
+// placement is armed, still in that commit, so the scroll lands before the browser paints the
+// reply it brings into view.
+test("a thread the reader moves to, its read already held, opens at its first unread reply in the commit that selects it, before the browser paints it", async () => {
+  getComment.mockImplementation(async (id) =>
+    id === "comment-5" ? SECOND_THREAD_READ : THREAD_READ
+  );
+  /** Where the column stood at the end of each commit that held the second thread's reply. */
+  const painted: number[] = [];
+  const { rerender, view } = renderPane(
+    issueThread(),
+    drawMarkedSection,
+    (client) => client.setQueryData(["comment", "comment-5"], SECOND_THREAD_READ),
+    () => {
+      const column = document.querySelector<HTMLElement>('[data-testid="inbox-pane-scroller"]');
+      if (column?.querySelector('[data-inbox-thread-turn="comment-6"]') != null) {
+        painted.push(column.scrollTop);
+      }
+    }
+  );
+  const layout = layOutThread(COLUMN_HEIGHT);
+  try {
+    const scroller = screen.getByTestId("inbox-pane-scroller");
+    await waitFor(() => expect(scroller.scrollTop).toBe(EARLY_TURNS["comment-2"]));
+    rerender(SECOND_THREAD);
+    await waitFor(() => expect(painted.length).toBeGreaterThan(0));
+    expect(painted[0]).toBe(EARLY_TURNS["comment-6"]);
+  } finally {
+    view.unmount();
+    layout.restore();
   }
 });

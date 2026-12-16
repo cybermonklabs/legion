@@ -10,9 +10,8 @@ import {
   INBOX_ENTRY_CHECK,
   INBOX_OPEN_INCOMPLETE,
   INBOX_OPEN_RECORD_LIMIT,
-  INBOX_RENEWAL_OUTCOME,
-  INBOX_RENEWAL_REASONS,
   INBOX_TARGET_CHANGES,
+  type InboxEntryCheck,
   type InboxOpenMissedPaint,
   isDisplayMissingReason,
   NAMED_PRESS_NAMES,
@@ -59,35 +58,54 @@ function projectInboxContext(
 const missedPaintId = /^[^\r\n]{0,200}$/;
 const entryChecks: readonly string[] = Object.values(INBOX_ENTRY_CHECK);
 const incompleteChecks: readonly string[] = Object.values(INBOX_OPEN_INCOMPLETE);
-const renewalOutcomes: readonly string[] = Object.values(INBOX_RENEWAL_OUTCOME);
 type MissedPaint = InboxOpenMissedPaint;
+// A record's event evidence can hold the shape a page wrote when an open renewed its bodies:
+// `before_renewal` for an entry painted before its element's last renewal, and each renewal's
+// reason and outcome. No page writes that shape.
+const renewedEntryChecks = [
+  ...entryChecks.filter((check) => check !== INBOX_ENTRY_CHECK.beforeInsertion),
+  "before_renewal",
+];
+const renewalReasons = ["complete", "ready", "clipped", "unreported", "rescan"];
+const renewalOutcomes = [
+  "moved",
+  "retained",
+  "wrapped",
+  "no_target",
+  "unchanged",
+  "detached",
+  "not_current",
+];
 
-/** A page's record of why an Inbox open ended at a frame estimate, whole and as the page wrote
- *  it, or none: a record with any field out of its shape names nothing. */
-export function projectMissedPaint(value: unknown): MissedPaint | undefined {
-  const raw = record(value);
-  if (raw === undefined) return;
-  const count = (field: unknown) =>
-    typeof field === "number" && Number.isSafeInteger(field) && field >= 0 ? field : undefined;
-  const time = (field: unknown) =>
-    typeof field === "number" && Number.isFinite(field) ? field : undefined;
-  const oneOf = <T extends string>(field: unknown, allowed: readonly string[]) =>
-    typeof field === "string" && allowed.includes(field) ? (field as T) : undefined;
-  const list = <T>(field: unknown, item: (row: Record<string, unknown>) => T | undefined) => {
-    if (!Array.isArray(field) || field.length > INBOX_OPEN_RECORD_LIMIT) return;
-    const rows: T[] = [];
-    for (const each of field) {
-      const row = record(each);
-      const projected = row === undefined ? undefined : item(row);
-      if (projected === undefined) return;
-      rows.push(projected);
-    }
-    return rows;
-  };
+const count = (field: unknown) =>
+  typeof field === "number" && Number.isSafeInteger(field) && field >= 0 ? field : undefined;
+const time = (field: unknown) =>
+  typeof field === "number" && Number.isFinite(field) ? field : undefined;
+const oneOf = <T extends string>(field: unknown, allowed: readonly string[]) =>
+  typeof field === "string" && allowed.includes(field) ? (field as T) : undefined;
+function list<T>(field: unknown, item: (row: Record<string, unknown>) => T | undefined) {
+  if (!Array.isArray(field) || field.length > INBOX_OPEN_RECORD_LIMIT) return;
+  const rows: T[] = [];
+  for (const each of field) {
+    const row = record(each);
+    const projected = row === undefined ? undefined : item(row);
+    if (projected === undefined) return;
+    rows.push(projected);
+  }
+  return rows;
+}
+
+/** The fields every shape of a missed-paint record holds, whole, or none where one is out of its
+ *  shape: each entry checked by one of `allowed`, and a `_more` count for each list and `lists`. */
+function missedPaintFields(
+  raw: Record<string, unknown>,
+  allowed: readonly string[],
+  lists: readonly string[]
+): Omit<MissedPaint, "lower_bound" | "reader_scroll"> | undefined {
   const entries = list(raw.entries, (row) => {
     const id = text(row.id, missedPaintId);
     const renderMs = row.render_ms === undefined ? undefined : time(row.render_ms);
-    const check = oneOf<MissedPaint["entries"][number]["check"]>(row.check, entryChecks);
+    const check = oneOf<InboxEntryCheck>(row.check, allowed);
     if (id === undefined || check === undefined) return;
     if (renderMs === undefined && (row.render_ms !== undefined || check !== "no_render_time")) {
       return;
@@ -110,51 +128,31 @@ export function projectMissedPaint(value: unknown): MissedPaint | undefined {
     if (at === undefined || change === undefined || id === undefined) return;
     return { at_ms: at, change, id };
   });
-  const renewals = list(raw.renewals, (row) => {
-    const at = time(row.at_ms);
-    const id = text(row.id, missedPaintId);
-    const outcome = oneOf<MissedPaint["renewals"][number]["outcome"]>(row.outcome, renewalOutcomes);
-    const reason = oneOf<MissedPaint["renewals"][number]["reason"]>(
-      row.reason,
-      INBOX_RENEWAL_REASONS
-    );
-    if (at === undefined || id === undefined || outcome === undefined || reason === undefined)
-      return;
-    return { at_ms: at, id, outcome, reason };
-  });
   const listed = Array.isArray(raw.unpainted) ? raw.unpainted : [];
   const unpainted = listed.filter((id): id is string => text(id, missedPaintId) !== undefined);
   const checks = record(raw.checks);
   const counts = Object.entries(checks ?? {});
-  const recover = record(raw.recover);
   const incomplete = oneOf<MissedPaint["incomplete"]>(raw.incomplete, incompleteChecks);
   const commit = time(raw.commit_ms);
   const checked = time(raw.checked_ms);
   const targets = count(raw.targets);
   const layout = count(raw.layout_changes);
-  const bodies = count(recover?.bodies);
-  const clipped = count(recover?.clipped);
-  const unreported = count(recover?.unreported);
-  const mores = (["changes_more", "entries_more", "renewals_more", "unpainted_more"] as const).map(
+  const mores = ["changes_more", "entries_more", "unpainted_more", ...lists].map(
     (field) => [field, raw[field] === undefined ? 0 : count(raw[field])] as const
   );
   if (
     entries === undefined ||
     changes === undefined ||
-    renewals === undefined ||
     !Array.isArray(raw.unpainted) ||
     unpainted.length !== listed.length ||
     unpainted.length > INBOX_OPEN_RECORD_LIMIT ||
     checks === undefined ||
-    !counts.every(([check, n]) => entryChecks.includes(check) && count(n) !== undefined) ||
+    !counts.every(([check, n]) => allowed.includes(check) && count(n) !== undefined) ||
     incomplete === undefined ||
     commit === undefined ||
     checked === undefined ||
     targets === undefined ||
     layout === undefined ||
-    bodies === undefined ||
-    clipped === undefined ||
-    unreported === undefined ||
     mores.some(([, n]) => n === undefined)
   )
     return;
@@ -166,12 +164,59 @@ export function projectMissedPaint(value: unknown): MissedPaint | undefined {
     entries,
     incomplete,
     layout_changes: layout,
-    recover: { bodies, clipped, unreported },
-    renewals,
     targets,
     unpainted,
     ...Object.fromEntries(mores.filter(([, n]) => n !== undefined && n > 0)),
   };
+}
+
+/** A page's record of why an Inbox open ended at a frame estimate, whole and as the page wrote
+ *  it, or none: a record with any field out of its shape names nothing. */
+export function projectMissedPaint(value: unknown): MissedPaint | undefined {
+  const raw = record(value);
+  if (raw === undefined) return;
+  const fields = missedPaintFields(raw, entryChecks, []);
+  const bound = record(raw.lower_bound);
+  const ms = time(bound?.ms);
+  const hold = oneOf<MissedPaint["lower_bound"]["hold"]>(bound?.hold, incompleteChecks);
+  const keptView = bound?.kept_view;
+  const scrolled = raw.reader_scroll !== undefined;
+  const scrollAt = time(record(raw.reader_scroll)?.at_ms);
+  if (
+    fields === undefined ||
+    ms === undefined ||
+    hold === undefined ||
+    typeof keptView !== "boolean" ||
+    (scrolled && scrollAt === undefined)
+  )
+    return;
+  return {
+    ...fields,
+    lower_bound: { hold, kept_view: keptView, ms },
+    ...(scrollAt === undefined ? {} : { reader_scroll: { at_ms: scrollAt } }),
+  };
+}
+
+/** Whether `value` is, whole, a missed-paint record of the shape a page wrote when an open renewed
+ *  its bodies: each renewal and recovery request, and no lower bound. */
+export function isRenewedMissedPaint(value: unknown): boolean {
+  const raw = record(value);
+  if (raw === undefined || raw.lower_bound !== undefined || raw.reader_scroll !== undefined)
+    return false;
+  const renewals = list(raw.renewals, (row) =>
+    time(row.at_ms) === undefined ||
+    text(row.id, missedPaintId) === undefined ||
+    oneOf(row.outcome, renewalOutcomes) === undefined ||
+    oneOf(row.reason, renewalReasons) === undefined
+      ? undefined
+      : row
+  );
+  const recover = record(raw.recover);
+  return (
+    renewals !== undefined &&
+    [recover?.bodies, recover?.clipped, recover?.unreported].every((n) => count(n) !== undefined) &&
+    missedPaintFields(raw, renewedEntryChecks, ["renewals_more"]) !== undefined
+  );
 }
 
 const REQUEST = "dispatch: request";

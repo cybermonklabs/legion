@@ -38,6 +38,8 @@ import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useFootInset } from "../../hooks/useFootInset";
 import { useSettled } from "../../hooks/useSettled";
 import { beginNamedPress, registerNamedWrite } from "../../lib/browser-timings";
+import { INBOX_OPEN_TEXT_BOX_ATTRIBUTE } from "../../lib/inbox-open-end";
+import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import { TIMING_ACTION, TIMING_MARK } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
 import {
@@ -2410,6 +2412,22 @@ function ComposerControls({
     writes,
   } = controls;
   const { upload } = homes;
+  // Inside an Inbox result Send's words are a box of their own, built again for each generation,
+  // so the composer that comes once the open's result is drawn times its own paint; the button,
+  // the field and the draft keep their elements.
+  const identifier = useInboxOpenElementTiming();
+  const send =
+    identifier === undefined ? (
+      title
+    ) : (
+      <span
+        className="block"
+        key={`${identifier}\0${title}`}
+        {...{ [INBOX_OPEN_TEXT_BOX_ATTRIBUTE]: "", elementtiming: identifier }}
+      >
+        {title}
+      </span>
+    );
   return (
     <fieldset className={composerFieldsetClass(compact, docked)} {...controls.heldFieldset}>
       {compact || anchor === undefined ? null : (
@@ -2502,7 +2520,7 @@ function ComposerControls({
         sendBusy={controls.sendBusy}
         sendMark={controls.sendMark}
         submitReason={submitReason}
-        title={title}
+        title={send}
       >
         {controls.sendState}
       </ComposerFoot>

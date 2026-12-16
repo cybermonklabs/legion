@@ -142,14 +142,10 @@ function keepSelection(source: HTMLElement): ((colored: HTMLElement) => void) | 
   };
 }
 
-/** Never use this on editable DOM. ProseMirror receives the same tokens as decorations. A caller
- *  that holds a block by identity follows it to its coloured clone through `replaced`. The block
- *  is found when the colours come, so they reach the one on the page then, though a renewal for an
- *  Inbox open moved its code into a fresh block meanwhile. */
-export function drawCodeHighlights(
-  root: HTMLElement,
-  replaced?: (source: HTMLElement, colored: HTMLElement) => void
-): () => void {
+/** Never use this on editable DOM. ProseMirror receives the same tokens as decorations. The
+ *  coloured block is a deep copy of the one it replaces, so it keeps that block's attributes, its
+ *  `elementtiming` among them. */
+export function drawCodeHighlights(root: HTMLElement): () => void {
   const cancels: (() => void)[] = [];
   for (const code of root.querySelectorAll<HTMLElement>(
     "pre[data-language] > code, code[data-language]"
@@ -160,30 +156,26 @@ export function drawCodeHighlights(
     const text = code.textContent ?? "";
     cancels.push(
       requestCodeHighlighting(text, language, (tokens) => {
-        // A renewal moves the code into its fresh block rather than copying it.
-        const block = source === code ? code : code.parentElement;
         if (
           tokens === undefined ||
           tokens.length === 0 ||
           code.textContent !== text ||
-          block === null ||
-          !root.contains(block)
+          !root.contains(source)
         )
           return;
-        const colored = block.cloneNode(true) as HTMLElement;
+        const colored = source.cloneNode(true) as HTMLElement;
         // Proof's block serializer draws pre with one code child; previews draw code alone.
-        colorCode(block === code ? colored : (colored.firstElementChild as HTMLElement), tokens);
-        drawnSources.set(colored, block);
+        colorCode(source === code ? colored : (colored.firstElementChild as HTMLElement), tokens);
+        drawnSources.set(colored, source);
         // The clone starts unscrolled and unselected; the reader's sideways scroll and selection carry over.
-        const { scrollLeft } = block;
-        const putSelectionOn = keepSelection(block);
+        const { scrollLeft } = source;
+        const putSelectionOn = keepSelection(source);
         // A wide block is a Tab stop: a reader on it stays there once its colours arrive.
-        const heldFocus = block.contains(block.ownerDocument.activeElement);
-        block.replaceWith(colored);
+        const heldFocus = source.contains(source.ownerDocument.activeElement);
+        source.replaceWith(colored);
         if (heldFocus) colored.focus({ preventScroll: true });
         putSelectionOn?.(colored);
         if (scrollLeft !== 0) colored.scrollLeft = scrollLeft;
-        replaced?.(block, colored);
       })
     );
   }

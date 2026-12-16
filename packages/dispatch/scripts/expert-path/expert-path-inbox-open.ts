@@ -88,8 +88,8 @@ export interface InboxEvent {
   browser: string;
   hasServer: boolean;
   serverPart?: string | undefined;
-  /** A missing observation's page record of why its mark ended at an estimate. It decides
-   *  nothing. */
+  /** A missing observation's page record of why its mark ended at an estimate. Only its lower
+   *  bound decides anything (`aboveByLowerBound`). */
   missedPaint?: InboxOpenMissedPaint;
 }
 export interface InboxCohort {
@@ -97,6 +97,10 @@ export interface InboxCohort {
   judged: number;
   native: number;
   bound: number;
+  /** Missing observations counted above the target by their lower bound, never as a time. */
+  byLowerBound: number;
+  /** Eligible opens whose reader scrolled before completion, which keep unknown time. */
+  readerScroll: number;
   preRepair: number;
   uncertain: number;
   unknownTime: number;
@@ -208,6 +212,13 @@ export function inboxJudged(event: InboxEvent): boolean {
   );
 }
 
+/** Whether a missing observation's page recorded that a hold kept part of its result from being
+ *  shown until past `target`: its open is then above the target, though its time stays unknown. */
+export function aboveByLowerBound(event: InboxEvent, target: number): boolean {
+  const bound = event.missedPaint?.lower_bound;
+  return bound?.kept_view === true && bound.ms > target;
+}
+
 function time(event: InboxEvent, unknown: number): number {
   return event.observation === "native"
     ? (event.ms ?? unknown)
@@ -259,7 +270,8 @@ function thresholdExtremeP90(
   const values: number[] = [];
   for (const event of events) {
     if (event.provenance === "pre-repair") continue;
-    const value = time(event, unknown);
+    // Above the target with no time: only its side of the target reaches the p90.
+    const value = aboveByLowerBound(event, target) ? Infinity : time(event, unknown);
     if (event.provenance === "repaired" || value <= target === favourable) values.push(value);
   }
   return percentile(values);
@@ -313,6 +325,8 @@ export function judgeInboxCohort(
     judged: known.length,
     native,
     bound: known.length - native,
+    byLowerBound: eligible.filter((event) => aboveByLowerBound(event, target)).length,
+    readerScroll: eligible.filter((event) => event.missedPaint?.reader_scroll !== undefined).length,
     preRepair: events.length - eligible.length,
     uncertain: eligible.filter((event) => event.provenance === "unknown").length,
     unknownTime: eligible.filter(

@@ -28,9 +28,10 @@ export function isInboxOpenIdentifier(identifier: string): boolean {
 export const INBOX_OPEN_TEXT_BOX_ATTRIBUTE = "data-inbox-open-text";
 
 /** The text holders the Markdown painter builds tagged: the text blocks, a GitHub snippet's
- *  header groups, the images, and the element the plain-text fallback writes into. */
+ *  header groups, the images, the element the plain-text fallback writes into, and a Mermaid
+ *  block's disclosure summary and refusal status, which take the tag of the source they replace. */
 export const INBOX_OPEN_PAINTED_HOLDERS =
-  "p, li, pre, h1, h2, h3, h4, h5, h6, td, th, [data-snippet-part], img, [data-markdown-source]";
+  "p, li, pre, h1, h2, h3, h4, h5, h6, td, th, [data-snippet-part], img, [data-markdown-source], .dispatch-mermaid summary, .dispatch-mermaid [role=status]";
 
 /** Where one kind of timed element stands, on the candidate (`candidate`, which carries the
  *  application's tag) and at the frozen base (`base`, the nearest block box that holds the same
@@ -49,33 +50,37 @@ export const INBOX_OPEN_HOLDER_KINDS: readonly InboxOpenHolderKind[] = [
  * Whether some area of `element` is shown: its box, cut by every ancestor box that clips it on
  * that axis (a named scroller, a wide table's or a code block's own sideways scroller, an
  * `overflow: hidden` box) and by the window, keeps a non-zero area, and nothing hides it.
+ * `aria-hidden` hides nothing from paint, only from assistive technology, so it does not count.
  *
  * It refers to nothing outside its own body, so a page script can carry it as source text
  * (`inboxOpenInView.toString()`).
  */
 export function inboxOpenInView(element: Element): boolean {
-  if (element.closest("[hidden], [aria-hidden=true]") !== null) return false;
+  if (element.closest("[hidden]") !== null) return false;
   if (element.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false) {
     return false;
   }
   const view = element.ownerDocument.defaultView;
   if (view === null) return false;
   const rect = element.getBoundingClientRect();
-  let left = rect.left;
-  let top = rect.top;
-  let right = rect.right;
-  let bottom = rect.bottom;
+  // The window's cut comes first: it costs no style read, and most of a long thread's boxes lie
+  // outside it.
+  let left = Math.max(rect.left, 0);
+  let top = Math.max(rect.top, 0);
+  let right = Math.min(rect.right, view.innerWidth);
+  let bottom = Math.min(rect.bottom, view.innerHeight);
   if (right <= left || bottom <= top) return false;
   const root = element.ownerDocument.documentElement;
   const body = element.ownerDocument.body;
   for (let box = element.parentElement; box !== null; box = box.parentElement) {
-    // The root's and the body's overflow clip the window itself, which the last step reads.
+    // The root's and the body's overflow clip the window itself, which the cut above read.
     if (box === root || box === body) break;
     const style = view.getComputedStyle(box);
-    // An inline box or a `display: contents` one has no scrollport of its own to clip with.
+    // An inline box or a `display: contents` one has no scrollport of its own to clip with, and
+    // an overflow no style sheet gives reads as empty and clips nothing.
     if (style.display === "contents" || style.display === "inline") continue;
-    const clipsX = style.overflowX !== "visible";
-    const clipsY = style.overflowY !== "visible";
+    const clipsX = style.overflowX !== "visible" && style.overflowX !== "";
+    const clipsY = style.overflowY !== "visible" && style.overflowY !== "";
     if (!clipsX && !clipsY) continue;
     const outer = box.getBoundingClientRect();
     const boxLeft = outer.left + box.clientLeft;
@@ -90,9 +95,164 @@ export function inboxOpenInView(element: Element): boolean {
     }
     if (right <= left || bottom <= top) return false;
   }
-  left = Math.max(left, 0);
-  top = Math.max(top, 0);
-  right = Math.min(right, view.innerWidth);
-  bottom = Math.min(bottom, view.innerHeight);
-  return right > left && bottom > top;
+  return true;
+}
+
+/**
+ * Whether the open demands an Element Timing entry of `element`: a loaded image, or a box of its
+ * own (a block, a flex item, an owner's inner text box) whose own inline content holds words.
+ * Chromium credits words to the box that paints them, so words inside a block within `element`,
+ * inside a drawing, or inside an owner's inner text box are that box's, not `element`'s: a loose
+ * list item whose words sit in its paragraph, an empty cell, or a task item holding only its
+ * checkbox and a snippet's figure is not demanded.
+ *
+ * It refers to nothing outside its own body, so a page script can carry it as source text
+ * (`inboxOpenDemanded.toString()`).
+ */
+export function inboxOpenDemanded(element: Element): boolean {
+  if (element.localName === "img") {
+    const image = element as HTMLImageElement;
+    return image.complete && image.naturalWidth > 0;
+  }
+  const view = element.ownerDocument.defaultView;
+  if (view === null) return false;
+  const textBox = "data-inbox-open-text";
+  // A display the page never set reads as empty where no style sheet gives one: it lays out inline.
+  const inline = (box: Element): boolean => {
+    const { display } = view.getComputedStyle(box);
+    return display === "" || display === "inline" || display === "contents";
+  };
+  if (!element.hasAttribute(textBox) && inline(element)) return false;
+  const holdsWords = (node: Node): boolean => {
+    for (const child of node.childNodes) {
+      if (child.nodeType === 3) {
+        if ((child.nodeValue ?? "").trim() !== "") return true;
+        continue;
+      }
+      if (child.nodeType !== 1) continue;
+      const inner = child as Element;
+      if (inner.localName === "svg" || inner.hasAttribute(textBox)) continue;
+      if (inline(inner) && holdsWords(inner)) return true;
+    }
+    return false;
+  };
+  return holdsWords(element);
+}
+
+/** An Element Timing entry as the end rule reads it. `element` is whatever names the element: the
+ *  element itself in the page, or a recorded name where the judge reads a record. */
+export interface InboxOpenEntry<E> {
+  readonly identifier: string;
+  readonly element: E | null;
+  readonly renderTime: number;
+  /** When the paint phase of the entry's frame began, where the browser says: a frame is
+   *  presented after its paint phase, so a frame painted before an insertion can be presented
+   *  after it. */
+  readonly paintTime?: number;
+  /** The element's painted area in the viewport, as Chromium took it at the paint. */
+  readonly intersectionRect?: { readonly width: number; readonly height: number };
+}
+
+/** Why an element in view at the decision has no valid entry. */
+export const INBOX_OPEN_MISSING = {
+  noEntry: "no_entry",
+  paintedOutOfView: "painted_out_of_view",
+  beforeInsertion: "before_insertion",
+  otherSelection: "other_selection",
+} as const;
+export type InboxOpenMissing = (typeof INBOX_OPEN_MISSING)[keyof typeof INBOX_OPEN_MISSING];
+/** Which reason names an element whose entries fail in different ways: a paint of it as it stands
+ *  says more than a stale paint, and a stale paint more than another selection's. */
+const MISSING_RANK: Readonly<Record<InboxOpenMissing, number>> = {
+  [INBOX_OPEN_MISSING.noEntry]: 0,
+  [INBOX_OPEN_MISSING.otherSelection]: 1,
+  [INBOX_OPEN_MISSING.beforeInsertion]: 2,
+  [INBOX_OPEN_MISSING.paintedOutOfView]: 3,
+};
+
+export type InboxOpenEnd<E> =
+  | { readonly end: number }
+  | { readonly missing: readonly { readonly element: E; readonly reason: InboxOpenMissing }[] };
+
+/**
+ * The Inbox open's end rule. The open ends at the latest `renderTime` among the valid entries of
+ * the demanded elements in view at the decision moment (`inView`), where a valid entry carries
+ * `prefix` and more, was painted in view (a non-empty `intersectionRect`) and was painted after
+ * the element's latest insertion at that moment (`latestInsertion`). Chromium makes no later entry
+ * for an element it painted out of view, and an element put into the page again gets a new entry
+ * after it. Where an element in view has no valid entry, the answer names each such element and
+ * why instead.
+ *
+ * So an extra tagged element in view can only make the end later, and a missing entry never makes
+ * it earlier: it makes the open a missing observation.
+ */
+export function inboxOpenEnd<E>({
+  entries,
+  inView,
+  latestInsertion,
+  moment,
+  prefix,
+}: {
+  readonly entries: readonly InboxOpenEntry<E>[];
+  readonly inView: readonly E[];
+  /** The latest time the element, or an element around it, was put into the page at or before
+   *  `moment`; undefined where none was recorded. */
+  readonly latestInsertion: (element: E, moment: number) => number | undefined;
+  readonly moment: number;
+  readonly prefix: string;
+}): InboxOpenEnd<E> {
+  const judged = new Map<
+    E,
+    { readonly inserted: number | undefined; end?: number; reason: InboxOpenMissing }
+  >();
+  for (const element of inView) {
+    judged.set(element, {
+      inserted: latestInsertion(element, moment),
+      reason: INBOX_OPEN_MISSING.noEntry,
+    });
+  }
+  for (const entry of entries) {
+    const verdict = entry.element === null ? undefined : judged.get(entry.element);
+    if (verdict === undefined) continue;
+    let reason: InboxOpenMissing | undefined;
+    const rect = entry.intersectionRect;
+    if (!entry.identifier.startsWith(prefix) || entry.identifier.length <= prefix.length) {
+      reason = INBOX_OPEN_MISSING.otherSelection;
+    } else if (
+      verdict.inserted !== undefined &&
+      (entry.paintTime ?? entry.renderTime) <= verdict.inserted
+    ) {
+      reason = INBOX_OPEN_MISSING.beforeInsertion;
+    } else if (rect !== undefined && (rect.width <= 0 || rect.height <= 0)) {
+      reason = INBOX_OPEN_MISSING.paintedOutOfView;
+    }
+    if (reason === undefined) {
+      verdict.end = Math.max(verdict.end ?? Number.NEGATIVE_INFINITY, entry.renderTime);
+    } else if (MISSING_RANK[reason] > MISSING_RANK[verdict.reason]) {
+      verdict.reason = reason;
+    }
+  }
+  let end = Number.NEGATIVE_INFINITY;
+  const missing: { element: E; reason: InboxOpenMissing }[] = [];
+  for (const [element, verdict] of judged) {
+    if (verdict.end === undefined) missing.push({ element, reason: verdict.reason });
+    else end = Math.max(end, verdict.end);
+  }
+  return missing.length > 0 || judged.size === 0 ? { missing } : { end };
+}
+
+/** The latest time `element`, or an element around it, was put into the page at or before
+ *  `moment`, by `insertedAt`'s record of the latest time each node was put in. Moving an element
+ *  puts everything inside it into the page again. */
+export function inboxOpenLatestInsertion(
+  element: Node,
+  insertedAt: (node: Node) => number | undefined,
+  moment: number
+): number | undefined {
+  let latest: number | undefined;
+  for (let node: Node | null = element; node !== null; node = node.parentNode) {
+    const at = insertedAt(node);
+    if (at !== undefined && at <= moment && (latest === undefined || at > latest)) latest = at;
+  }
+  return latest;
 }

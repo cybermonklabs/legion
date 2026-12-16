@@ -1,15 +1,18 @@
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test";
 import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, within } from "@testing-library/react";
+import { act, render, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { api } from "../../api/client";
 import type { Ask } from "../../api/types";
+import { INBOX_OPEN_TEXT_BOX_ATTRIBUTE, inboxOpenPrefix } from "../../lib/inbox-open-end";
+import { InboxOpenGenerationContext, InboxOpenPaintScope } from "../../lib/inbox-open-paint";
 import { AskBlockCard } from "../doc/AskBlockCard";
 import type { AskBlockHost } from "../doc/typed-block-drawing";
 import { relativeTimeLabel } from "../refs/relative-time";
+import { CUT_LINE_HOST, CUT_LINE_WORDS } from "../refs/SessionName";
 import { AskCompletionCard } from "./AskCompletionCard";
 import { AskHeader, askStateLabel } from "./AskHeader";
 
@@ -290,3 +293,91 @@ test("a decision block with no ask row shows one header with the fields its attr
     section.remove();
   }
 });
+
+/** A session whose write's title runs past any line a block's header gives it. */
+const longAsker = {
+  ...asker,
+  origin: { session_title: "Architect for CORE-1 reviewing every decision block of the rollout" },
+} as const;
+
+/** A block's header as an Inbox result draws it, under `generation`, or as any other surface
+ *  does where `generation` is undefined, inside a column `width` wide. */
+function blockHeader(
+  queryClient: QueryClient,
+  generation: string | undefined,
+  width: string
+): ReactNode {
+  const header = <AskHeader ask={{ ...ask, author: longAsker }} place="block" />;
+  return (
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <div style={{ width }}>
+          {generation === undefined ? (
+            header
+          ) : (
+            <InboxOpenGenerationContext value={generation}>
+              <InboxOpenPaintScope threadId="ask-1">{header}</InboxOpenPaintScope>
+            </InboxOpenGenerationContext>
+          )}
+        </div>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+}
+
+// "Asked by" cuts its one line. Inside an Inbox result the name is a box of its own, which the
+// line's ellipsis would hide whole, so the line is a row: its words keep their width and trailing
+// space, and the box cuts the name itself, underlined as the link is. A column's own width picks
+// the block's layout by container queries, which happy-dom does not apply, so each width reads
+// the classes that carry them.
+test.each([
+  ["narrow", "20rem"],
+  ["wide", "60rem"],
+])(
+  'inside an Inbox result a block\'s long "Asked by" name in a %s column is cut in a box of its own, underlined as its link, from the same first letters, and the link keeps its element and focus through a reselection',
+  (_name, width) => {
+    listAgents.mockResolvedValue([]);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const base = render(blockHeader(queryClient, undefined, width));
+    const view = render(blockHeader(queryClient, "1", width));
+    try {
+      const named = (root: HTMLElement) =>
+        within(header(root)).getByRole("link", { name: longAsker.origin.session_title });
+      const baseLink = named(base.container);
+      const link = named(view.container);
+      const baseHost = baseLink.closest<HTMLElement>("[title]");
+      const host = link.closest<HTMLElement>("[title]");
+      // The host keeps its tooltip and its cut, and lays its line out as a row.
+      expect(host?.title).toBe(baseHost?.title ?? "");
+      expect(host?.className).toBe(`truncate min-w-0 ${CUT_LINE_HOST}`);
+      expect(baseHost?.className).toBe("truncate min-w-0");
+      const words = host?.firstElementChild;
+      expect(words?.className).toBe(CUT_LINE_WORDS);
+      expect(words?.textContent).toBe(baseHost?.firstChild?.textContent ?? "");
+      // The box holds the whole name, so it is cut from the same first letters as the base.
+      const box = link.querySelector<HTMLElement>(`[${INBOX_OPEN_TEXT_BOX_ATTRIBUTE}]`);
+      expect(box?.parentElement).toBe(link);
+      expect(box?.className).toBe(
+        "inline-block max-w-full overflow-hidden text-ellipsis align-top"
+      );
+      expect(box?.textContent).toBe(baseLink.textContent);
+      // The underline is the words' own, as the base link's is its own.
+      expect(baseLink.classList.contains("underline")).toBe(true);
+      expect(box?.firstElementChild?.className).toBe("underline");
+      expect(box?.firstElementChild?.textContent).toBe(baseLink.textContent);
+
+      act(() => link.focus());
+      view.rerender(blockHeader(queryClient, "2", width));
+      // A new generation builds the box again, tagged for it, inside the link the reader holds.
+      expect(named(view.container)).toBe(link);
+      expect(document.activeElement).toBe(link);
+      const rebuilt = link.querySelector<HTMLElement>(`[${INBOX_OPEN_TEXT_BOX_ATTRIBUTE}]`);
+      expect(rebuilt === box).toBe(false);
+      expect(rebuilt?.getAttribute("elementtiming")).toStartWith(inboxOpenPrefix("2", "ask-1"));
+    } finally {
+      base.unmount();
+      view.unmount();
+      queryClient.clear();
+    }
+  }
+);

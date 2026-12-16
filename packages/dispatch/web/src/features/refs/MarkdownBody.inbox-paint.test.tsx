@@ -1,41 +1,66 @@
-import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider, skipToken, useQuery } from "@tanstack/react-query";
-import { act, type RenderResult, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import type { GitHubSnippetRead } from "@legion/contracts";
+import { act, type RenderResult, waitFor } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
-import { Profiler, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { displayTree } from "../../__tests__/display-trees";
-import { stepPageTasks } from "../../__tests__/page-tasks";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { api } from "../../api/client";
 import type { DisplayTree } from "../../api/types";
-import {
-  claimInboxOpenRenewal,
-  InboxOpenInlinePaintOwner,
-  InboxOpenPaintScope,
-  recoverInboxOpenBodies,
-  renewInboxOpenBodies,
-} from "../../lib/inbox-open-paint";
-import { AskChoiceRow } from "../ask-body/AskOptionRow";
-import { markdownText } from "../ask-body/ask-text";
+import { inboxOpenPrefix } from "../../lib/inbox-open-end";
+import { InboxOpenGenerationContext, InboxOpenPaintScope } from "../../lib/inbox-open-paint";
+import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { answeredAsk, thread } from "../inbox/ask-card-fixture";
+import { resetCodeHighlighting } from "./code-highlighting";
+import { invalidateGitHubSnippets } from "./github-snippets";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
-import { PostBody, PostPreview } from "./PostBody";
+import { resetMermaidDiagrams } from "./mermaid-diagrams";
+import {
+  AddOnWorker,
+  addOnAnswers,
+  demandsWords,
+  described,
+  type PaintWatch,
+  pageTasks,
+  paintedHolders,
+  timedInboxOpens,
+  watchPaint,
+} from "./painted-holders-fixture";
 import { installFakeParseWorker, restoreParseWorker } from "./parse-worker-fixture";
 import { ReferenceHostIs } from "./reference-host";
 import { WHOLE_TEXT } from "./task-comments";
 
 beforeAll(warmMarkdownRenderer);
 afterEach(restoreParseWorker);
-// Each case renders as it would for an Inbox open that is waiting for its paint.
-let releaseRenewal: (() => void) | undefined;
-beforeEach(() => {
-  releaseRenewal = claimInboxOpenRenewal();
-});
-afterEach(() => releaseRenewal?.());
+// The page keeps each link's answer, so the next row's body would draw this one's at once.
+afterEach(() => invalidateGitHubSnippets());
+
+/** A result selected in generation `generation`, as the Inbox draws the selected thread. */
+function Selected({
+  children,
+  generation = "1",
+  selected = true,
+}: {
+  children: ReactNode;
+  generation?: string;
+  selected?: boolean;
+}): ReactNode {
+  return (
+    <MemoryRouter>
+      <InboxOpenGenerationContext value={generation}>
+        <section data-inbox-thread="thread-1">
+          <InboxOpenPaintScope threadId={selected ? "thread-1" : undefined}>
+            {children}
+          </InboxOpenPaintScope>
+        </section>
+      </InboxOpenGenerationContext>
+    </MemoryRouter>
+  );
+}
 
 function bodyOf(container: HTMLElement): HTMLElement {
   const body = container.querySelector<HTMLElement>(".dispatch-markdown");
@@ -43,187 +68,201 @@ function bodyOf(container: HTMLElement): HTMLElement {
   return body;
 }
 
-function witness(body: HTMLElement): HTMLElement {
-  const text = body.querySelector<HTMLElement>('[elementtiming^="inbox-open:thread-1:"]');
-  expect(text).not.toBeNull();
-  return text as HTMLElement;
+/** A painted body's words as markup, without what an Inbox scope adds to it: the tags, the
+ *  generated block ids and the element the page marks a timed body with. */
+function canonical(node: Node): string {
+  if (node.nodeType === Node.TEXT_NODE) return JSON.stringify(node.nodeValue);
+  if (!(node instanceof Element)) return "";
+  const attributes = Array.from(node.attributes)
+    .filter(({ name }) => name !== BLOCK_ID_ATTRIBUTE && name !== "elementtiming")
+    .map(({ name, value }) => `${name}=${JSON.stringify(value)}`)
+    .sort();
+  return `<${node.nodeName} ${attributes.join(" ")}>${Array.from(node.childNodes, canonical).join("")}</${node.nodeName}>`;
 }
 
-/** The end of the task that completed a body: its text's renewal runs then, with every other
- *  body's that completed in the same task (`renewInboxOpenContent`). */
-function taskEnds(): Promise<void> {
-  return act(async () => {});
+/** Every text holder of `body` carries one identifier, of the selected result's scope, that
+ *  went onto the page with it: none was tagged where it stood, and each that demands an entry
+ *  showed all its words at every task end. Answers that identifier. */
+function expectTaggedAtBuild(body: HTMLElement, watch: PaintWatch, prefix: string): string {
+  const holders = paintedHolders(body);
+  expect(holders.length).toBeGreaterThan(0);
+  const tags = new Set(holders.map((holder) => holder.getAttribute("elementtiming")));
+  expect(holders.filter((holder) => !holder.hasAttribute("elementtiming")).map(described)).toEqual(
+    []
+  );
+  expect(tags.size).toBe(1);
+  const [identifier] = tags;
+  expect(identifier).toStartWith(prefix);
+  expect(body).not.toHaveAttribute("elementtiming");
+  expect(body).toHaveAttribute("data-inbox-open-body", "");
+  expect(watch.retagged()).toEqual([]);
+  expect(watch.partial()).toEqual([]);
+  return identifier as string;
 }
 
-test("a completed Inbox body marks real text, not its boundary", async () => {
+const PREFIX = inboxOpenPrefix("1", "thread-1");
+const REF = "dispatch://CORE-1/ask/ask-1";
+const LINK = "https://github.com/acme/widgets/blob/main/notes.txt#L1-L2";
+
+/** One of each kind of text holder the painter builds. */
+const HOLDERS = [
+  "# A heading holding [a link](https://example.com/a)",
+  "1. First\n2. Second\n   - Nested one\n   - Nested two",
+  "- [x] Done task\n- [ ] Open task",
+  "Words with **strong** ones.",
+  "| Left | Right |\n|:-----|------:|\n| a | b |\n|  | c |",
+  "```js\nconst wide = 'a line wider than its block';\n```",
+  "- Loose item\n\n  Its second paragraph\n\n- Another",
+].join("\n\n");
+
+/** More nodes than one task attaches, so a body holding it is built and attached in slices. */
+const LONG_LIST = "- x\n".repeat(300);
+
+/** The same holders, past the parse worker's threshold and within one batch. */
+const PARSED_IN_THE_WORKER = `${HOLDERS}\n\n${"Filler words. ".repeat(160)}`;
+
+/** The body drawn outside any Inbox scope, for the markup an Inbox body must equal. */
+async function plainPaint(markdown: string, tree: DisplayTree | undefined): Promise<string> {
   const view = render(
-    <InboxOpenPaintScope threadId="thread-1">
-      <MarkdownBody taskComments={WHOLE_TEXT} markdown="Selected **content**." />
-    </InboxOpenPaintScope>
+    <MemoryRouter>
+      <MarkdownBody markdown={markdown} taskComments={WHOLE_TEXT} tree={tree} />
+    </MemoryRouter>
   );
   try {
     const body = bodyOf(view.container);
-    await waitFor(() => expect(body).toHaveAttribute("data-inbox-open-body", ""));
-    expect(body).not.toHaveAttribute("elementtiming");
-    expect(witness(body).textContent).toBe("Selected content.");
-    expect(witness(body).querySelector("strong")?.textContent).toBe("content");
-    expect(body.textContent).toBe("Selected content.");
+    await waitFor(() => expect(body).not.toHaveAttribute("data-markdown-pending"));
+    return Array.from(body.childNodes, canonical).join("");
   } finally {
     view.unmount();
   }
-});
+}
 
-for (const preservePaintedNodes of [false, true]) {
-  test(`a ${preservePaintedNodes ? "preserving" : "replacing"} sliced Inbox body renews actual text only after final attachment`, async () => {
-    const markdown = `First paragraph.\n\n${"- x\n".repeat(300)}`;
+const PATHS = [
+  { name: "a replacing paint in its commit", preserve: false, sliced: false },
+  { name: "a preserving paint in its commit", preserve: true, sliced: false },
+  { name: "a replacing paint in slices", preserve: false, sliced: true },
+  { name: "a preserving paint in slices", preserve: true, sliced: true },
+] as const;
+
+for (const { name, preserve, sliced } of PATHS) {
+  test(`the painter tags every text holder of a body with its identifier as it builds it, in ${name}`, async () => {
+    const markdown = sliced ? `${HOLDERS}\n\n${LONG_LIST}` : HOLDERS;
     const tree = displayTree(markdown);
-    const tasks = stepPageTasks();
-    const view = render(
-      <InboxOpenPaintScope threadId="thread-1">
-        <MarkdownBody
-          taskComments={WHOLE_TEXT}
-          markdown={markdown}
-          preservePaintedNodes={preservePaintedNodes}
-          tree={tree}
-        />
-      </InboxOpenPaintScope>
-    );
+    const want = await plainPaint(markdown, tree);
+    let watch: PaintWatch | undefined;
+    const tasks = pageTasks(() => watch?.taskEnded());
     try {
+      const view = render(
+        <Selected>
+          <MarkdownBody
+            markdown={markdown}
+            preservePaintedNodes={preserve}
+            taskComments={WHOLE_TEXT}
+            tree={tree}
+          />
+        </Selected>
+      );
       const body = bodyOf(view.container);
-      tasks.stepUntil(() => body.querySelector("p") !== null);
-      const prefix = body.querySelector("p");
-      expect(body).toHaveAttribute("data-markdown-pending");
-      expect(body.querySelector("[elementtiming]")).toBeNull();
-      tasks.stepUntil(() => !body.hasAttribute("data-markdown-pending"));
-      await taskEnds();
-      expect(body.querySelectorAll("li")).toHaveLength(300);
-      expect(prefix?.isConnected).toBe(false);
-      expect(witness(body).textContent).toBe("First paragraph.");
-      expect(witness(body)).not.toBe(prefix);
-      expect(body.textContent).toBe(`First paragraph.${"x".repeat(300)}`);
-    } finally {
+      watch = watchPaint(body);
+      watch.taskEnded();
+      tasks.until(() => !body.hasAttribute("data-markdown-pending"));
+      expectTaggedAtBuild(body, watch, PREFIX);
+      // The tags are all an Inbox scope adds: the cell keeps the renderer's own alignment.
+      expect(Array.from(body.childNodes, canonical).join("")).toBe(want);
       view.unmount();
+    } finally {
+      watch?.stop();
       tasks.restore();
     }
   });
 }
 
-test("an Inbox body waits for delayed formatting before attaching its witness", async () => {
+test("the painter tags every text holder of a body the parse worker formats as it builds it", async () => {
   const worker = installFakeParseWorker();
-  const markdown = `Delayed content.\n\n${"body words ".repeat(250)}`;
   const view = render(
-    <InboxOpenPaintScope threadId="thread-1">
-      <MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />
-    </InboxOpenPaintScope>
+    <Selected>
+      <MarkdownBody markdown={PARSED_IN_THE_WORKER} taskComments={WHOLE_TEXT} />
+    </Selected>
   );
   try {
     const body = bodyOf(view.container);
     expect(body).toHaveAttribute("data-markdown-pending");
-    expect(body.querySelector("[elementtiming]")).toBeNull();
-    expect(body.textContent).toBe(markdown);
-    await act(() => worker.answer(0));
+    const watch = watchPaint(body);
+    await act(async () => {
+      await worker.answer(0);
+      watch.taskEnded();
+    });
     await waitFor(() => expect(body).not.toHaveAttribute("data-markdown-pending"));
-    expect(witness(body).textContent).toBe("Delayed content.");
+    expectTaggedAtBuild(body, watch, PREFIX);
+    expect(body.querySelector("table")).not.toBeNull();
+    watch.stop();
   } finally {
     view.unmount();
   }
 });
 
-for (const variant of ["inline", "block"] as const) {
-  test(`an Inbox ${variant} body has a truthful literal fallback for a refused tree`, async () => {
-    quietConsoleError();
-    const view = render(
-      <InboxOpenPaintScope threadId="thread-1">
-        <div className="flex">
-          <InboxOpenInlinePaintOwner className="min-w-0" contentKey="literal" parts={1}>
-            <MarkdownBody
-              taskComments={WHOLE_TEXT}
-              markdown="Literal **source**"
-              tree={{ type: "unknown_node" }}
-              variant={variant}
-            />
-          </InboxOpenInlinePaintOwner>
-        </div>
-      </InboxOpenPaintScope>
-    );
-    try {
-      const body = bodyOf(view.container);
-      await waitFor(() => expect(body).toHaveAttribute("data-markdown-fallback"));
-      expect(body.hasAttribute("data-inbox-open-body")).toBe(variant === "block");
-      expect(body).not.toHaveAttribute("elementtiming");
-      expect(witness(view.container).textContent).toBe("Literal **source**");
-      expect(witness(view.container).tagName).toBe(variant === "block" ? "DIV" : "SPAN");
-      expect(body.textContent).toBe("Literal **source**");
-    } finally {
-      view.unmount();
-    }
-  });
-}
-
-test("an inline Inbox body retains marks and an all-link body retains its live anchor", async () => {
-  const view = render(
-    <InboxOpenPaintScope threadId="thread-1">
-      <div className="flex">
-        <InboxOpenInlinePaintOwner className="min-w-0" contentKey="inline" parts={1}>
-          <MarkdownBody taskComments={WHOLE_TEXT} markdown="Inline **words**" variant="inline" />
-        </InboxOpenInlinePaintOwner>
-      </div>
-      <MarkdownBody taskComments={WHOLE_TEXT} markdown="[Only link](https://example.com/read)" />
-    </InboxOpenPaintScope>
-  );
-  try {
-    const [inline, linked] = view.container.querySelectorAll<HTMLElement>(".dispatch-markdown");
-    await waitFor(() => expect(inline.textContent).toBe("Inline words"));
-    expect(inline).not.toHaveAttribute("data-inbox-open-body");
-    expect(inline.querySelector("strong")?.textContent).toBe("words");
-    expect(inline.parentElement).toHaveAttribute("elementtiming");
-    expect(inline.parentElement?.parentElement?.className).toBe("flex");
-    const link = within(linked).getByRole("link", { name: "Only link" });
-    expect(witness(linked).contains(link)).toBe(true);
-    expect(link).toHaveAttribute("href", "https://example.com/read");
-  } finally {
-    view.unmount();
-  }
-});
-
-test("a deleted Inbox post witnesses only the deletion line", async () => {
-  const view = render(
-    <InboxOpenPaintScope threadId="thread-1">
-      <PostBody
+test("a body's literal fallback goes into a tagged element of its own, which a reselection builds again", async () => {
+  quietConsoleError();
+  const draw = (generation: string) => (
+    <Selected generation={generation}>
+      <MarkdownBody
+        markdown="Literal **source**"
         taskComments={WHOLE_TEXT}
-        deleted={{ at: "2026-12-12T00:00:00Z", by: null }}
-        markdown="Removed secret"
+        tree={{ type: "unknown_node" }}
       />
-    </InboxOpenPaintScope>
+    </Selected>
   );
+  const view = render(draw("1"));
   try {
-    const body = view.container.querySelector<HTMLElement>("[data-inbox-open-body]");
-    expect(body).not.toBeNull();
-    expect(body).toHaveAttribute("data-inbox-open-body", "");
+    const body = bodyOf(view.container);
+    await waitFor(() => expect(body).toHaveAttribute("data-markdown-fallback"));
+    const source = body.querySelector("[data-markdown-source]");
+    expect(source?.textContent).toBe("Literal **source**");
+    expect(source?.getAttribute("elementtiming")).toStartWith(PREFIX);
     expect(body).not.toHaveAttribute("elementtiming");
-    expect(witness(body as HTMLElement).textContent).toContain("Deleted");
-    expect(witness(body as HTMLElement).tagName).toBe("DIV");
-    expect(witness(body as HTMLElement)).toHaveAttribute("data-post-deleted", "");
-    expect(witness(body as HTMLElement).className).toContain("italic");
-    expect(view.container.textContent).not.toContain("Removed secret");
+    expect(body.textContent).toBe("Literal **source**");
+    view.rerender(draw("2"));
+    await waitFor(() =>
+      expect(
+        body.querySelector("[data-markdown-source]")?.getAttribute("elementtiming")
+      ).toStartWith(inboxOpenPrefix("2", "thread-1"))
+    );
+    expect(body.querySelector("[data-markdown-source]")).not.toBe(source);
+    expect(body.textContent).toBe("Literal **source**");
   } finally {
     view.unmount();
   }
 });
 
-test("a no-markup host keeps its literal text and leaves eligibility to its owner", () => {
+test("an inline body in an Inbox scope tags nothing: the part around it times its words", async () => {
   const view = render(
-    <InboxOpenPaintScope threadId="thread-1">
+    <Selected>
+      <MarkdownBody markdown="Inline **words**" taskComments={WHOLE_TEXT} variant="inline" />
+    </Selected>
+  );
+  try {
+    const inline = bodyOf(view.container);
+    await waitFor(() => expect(inline.textContent).toBe("Inline words"));
+    expect(inline.querySelector("strong")?.textContent).toBe("words");
+    expect(inline).not.toHaveAttribute("data-inbox-open-body");
+    expect(view.container.querySelector("[elementtiming]")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a no-markup host keeps its literal text and tags nothing", () => {
+  const view = render(
+    <Selected>
       <ReferenceHostIs host="diff">
-        <MarkdownBody taskComments={WHOLE_TEXT} markdown="**literal**" />
+        <MarkdownBody markdown="**literal**" taskComments={WHOLE_TEXT} />
       </ReferenceHostIs>
-    </InboxOpenPaintScope>
+    </Selected>
   );
   try {
     expect(view.container.querySelector("[data-inbox-open-body]")).toBeNull();
     expect(view.container.querySelector("[elementtiming]")).toBeNull();
     expect(view.container.textContent).toBe("**literal**");
-    expect(view.container.querySelector("strong")).toBeNull();
   } finally {
     view.unmount();
   }
@@ -232,9 +271,9 @@ test("a no-markup host keeps its literal text and leaves eligibility to its owne
 test("a body outside Inbox scope keeps its existing DOM and timing behaviour", async () => {
   const view = render(
     <MarkdownBody
-      taskComments={WHOLE_TEXT}
       elementTiming="existing-surface"
       markdown="Ordinary **body**"
+      taskComments={WHOLE_TEXT}
     />
   );
   try {
@@ -249,923 +288,564 @@ test("a body outside Inbox scope keeps its existing DOM and timing behaviour", a
   }
 });
 
-test("a sliced image-only Inbox body attaches real images only in the final portal commit, and its renewal tags them", async () => {
+/** Words of more nodes than one task attaches: three hundred emphasised words. */
+const MANY = "*a* ".repeat(300).trim();
+
+for (const preserve of [false, true]) {
+  test(`a ${preserve ? "preserving" : "replacing"} paint attaches a paragraph, an item and a cell of more than 500 nodes each whole`, async () => {
+    const markdown = [MANY, `- ${MANY}`, `| Cell |\n|------|\n| ${MANY} |`].join("\n\n");
+    const tree = displayTree(markdown);
+    let watch: PaintWatch | undefined;
+    /** Each holder's words at the end of the task that first put it on the page. */
+    const first = new Map<string, string>();
+    const tasks = pageTasks(() => {
+      watch?.taskEnded();
+      for (const holder of view?.container.querySelectorAll("p, li") ?? []) {
+        const name = holder.closest("td") === null ? holder.nodeName : "TD";
+        if (!first.has(name)) first.set(name, holder.textContent ?? "");
+      }
+    });
+    let view: RenderResult | undefined;
+    try {
+      view = render(
+        <Selected>
+          <MarkdownBody
+            markdown={markdown}
+            preservePaintedNodes={preserve}
+            taskComments={WHOLE_TEXT}
+            tree={tree}
+          />
+        </Selected>
+      );
+      const body = bodyOf(view.container);
+      watch = watchPaint(body);
+      tasks.until(() => !body.hasAttribute("data-markdown-pending"));
+      const words = "a ".repeat(300).trim();
+      expect(Object.fromEntries(first)).toEqual({ LI: words, P: words, TD: words });
+      expect(watch.partial()).toEqual([]);
+      expectTaggedAtBuild(body, watch, PREFIX);
+    } finally {
+      watch?.stop();
+      view?.unmount();
+      tasks.restore();
+    }
+  });
+}
+
+/** The words a reference link showed at the end of the task that put its paragraph on the page,
+ *  read by `read` at each task end. */
+function linkAtAttach(container: () => HTMLElement | undefined) {
+  let shown: string | undefined;
+  return {
+    read() {
+      if (shown !== undefined) return;
+      const paragraph = [...(container()?.querySelectorAll("p") ?? [])].find((p) =>
+        p.textContent?.includes("here.")
+      );
+      if (paragraph !== undefined) shown = paragraph.querySelector("a")?.textContent ?? "";
+    },
+    shown: () => shown,
+  };
+}
+
+/** The reference's link in `container` once its paragraph is drawn. */
+function referenceLink(container: HTMLElement): HTMLAnchorElement | null {
+  const paragraph = [...container.querySelectorAll("p")].find((p) =>
+    p.textContent?.includes("here.")
+  );
+  return paragraph?.querySelector("a") ?? null;
+}
+
+for (const target of ["unread", "named"] as const) {
+  test(`a paragraph holding a reference link whose target is ${target} shows what the link draws first when its last slice attaches it`, async () => {
+    const ask = answeredAsk();
+    const read = spyOn(api, "getAsk").mockImplementation(() =>
+      target === "named" ? Promise.resolve(thread(ask)) : new Promise(() => {})
+    );
+    const markdown = `${LONG_LIST}\nSee ${REF} here.`;
+    const tree = displayTree(markdown);
+    const warm = `See ${REF} warm.`;
+    const draw = (row: boolean) => (
+      <Selected>
+        <MarkdownBody markdown={warm} taskComments={WHOLE_TEXT} tree={displayTreeOnce(warm)} />
+        {row ? <MarkdownBody markdown={markdown} taskComments={WHOLE_TEXT} tree={tree} /> : null}
+      </Selected>
+    );
+    const view = render(draw(false));
+    const attached = linkAtAttach(
+      () => view.container.querySelectorAll<HTMLElement>(".dispatch-markdown")[1]
+    );
+    try {
+      if (target === "named") {
+        await waitFor(() =>
+          expect(bodyOf(view.container).querySelector("a")?.textContent).toContain("by")
+        );
+      }
+      const tasks = pageTasks(() => attached.read());
+      try {
+        view.rerender(draw(true));
+        attached.read();
+        const body = view.container.querySelectorAll<HTMLElement>(".dispatch-markdown")[1];
+        tasks.until(() => !body.hasAttribute("data-markdown-pending"));
+      } finally {
+        tasks.restore();
+      }
+      const body = view.container.querySelectorAll<HTMLElement>(".dispatch-markdown")[1];
+      await waitFor(() => expect(referenceLink(body)?.textContent ?? "").not.toBe(""));
+      const drawn = referenceLink(body)?.textContent;
+      expect(drawn).not.toBe("");
+      if (target === "named") expect(drawn).toContain("by");
+      expect(attached.shown()).toBe(drawn);
+    } finally {
+      view.unmount();
+      read.mockRestore();
+    }
+  });
+
+  test(`a paragraph holding a reference link whose target is ${target} shows what the link draws first when the parse worker's answer attaches it`, async () => {
+    const ask = answeredAsk();
+    const read = spyOn(api, "getAsk").mockImplementation(() =>
+      target === "named" ? Promise.resolve(thread(ask)) : new Promise(() => {})
+    );
+    const worker = installFakeParseWorker();
+    const markdown = `${"Lead words. ".repeat(200)}\n\nSee ${REF} here.`;
+    const warm = `See ${REF} warm.`;
+    const draw = (row: boolean) => (
+      <Selected>
+        <MarkdownBody markdown={warm} taskComments={WHOLE_TEXT} tree={displayTreeOnce(warm)} />
+        {row ? <MarkdownBody markdown={markdown} taskComments={WHOLE_TEXT} /> : null}
+      </Selected>
+    );
+    const view = render(draw(false));
+    const attached = linkAtAttach(
+      () => view.container.querySelectorAll<HTMLElement>(".dispatch-markdown")[1]
+    );
+    try {
+      if (target === "named") {
+        await waitFor(() =>
+          expect(bodyOf(view.container).querySelector("a")?.textContent).toContain("by")
+        );
+      }
+      view.rerender(draw(true));
+      const body = view.container.querySelectorAll<HTMLElement>(".dispatch-markdown")[1];
+      expect(body).toHaveAttribute("data-markdown-pending");
+      await act(async () => {
+        await worker.answer(0);
+        attached.read();
+      });
+      await waitFor(() => expect(body).not.toHaveAttribute("data-markdown-pending"));
+      const drawn = referenceLink(body)?.textContent;
+      expect(drawn).not.toBe("");
+      if (target === "named") expect(drawn).toContain("by");
+      expect(attached.shown()).toBe(drawn);
+    } finally {
+      view.unmount();
+      read.mockRestore();
+    }
+  });
+}
+
+const trees = new Map<string, DisplayTree | undefined>();
+/** One tree for each text, so a rerender hands a body the tree it already drew. */
+function displayTreeOnce(markdown: string): DisplayTree | undefined {
+  if (!trees.has(markdown)) trees.set(markdown, displayTree(markdown));
+  return trees.get(markdown);
+}
+
+/** The route's answer for the lines `LINK` names. */
+function notes(): GitHubSnippetRead {
+  return {
+    metadata: { deadline: Date.now() + 86_400_000, repositoryId: "3130" },
+    snippet: {
+      commit: "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+      lines: ["one", "two"],
+      path: "notes.txt",
+    },
+  };
+}
+
+test("the holders the open demands no entry of are tagged too: a loose item, an empty cell, and a task item holding only its box and a snippet", async () => {
+  const route = spyOn(api, "getGitHubSnippet").mockResolvedValue(notes());
+  const markdown = [
+    "- Loose item\n\n  Its second paragraph\n\n- Another",
+    "| Left | Right |\n|------|-------|\n|  | c |",
+    `- [ ] [notes.txt](${LINK})`,
+  ].join("\n\n");
+  const view = render(
+    <Selected>
+      <MarkdownBody markdown={markdown} taskComments={WHOLE_TEXT} tree={displayTree(markdown)} />
+    </Selected>
+  );
+  try {
+    const body = bodyOf(view.container);
+    await waitFor(() => expect(body.querySelector("figure[data-github-snippet]")).not.toBeNull());
+    const identifier = body.querySelector("p")?.getAttribute("elementtiming");
+    expect(identifier).toStartWith(PREFIX);
+    const loose = body.querySelector("li");
+    const empty = body.querySelector("td");
+    const task = body.querySelector("figure[data-github-snippet]")?.closest("li");
+    for (const holder of [loose, empty, task]) {
+      expect(holder?.getAttribute("elementtiming")).toBe(identifier as string);
+      expect(holder === null || holder === undefined ? true : demandsWords(holder)).toBe(false);
+    }
+    expect(task?.querySelector("input[data-markdown-task-checkbox]")).not.toBeNull();
+    // The snippet's own parts take the tag of the item whose words they replace.
+    const parts = [...(task?.querySelectorAll("[data-snippet-part], pre") ?? [])];
+    expect(parts.length).toBe(4);
+    for (const part of parts) expect(part.getAttribute("elementtiming")).toBe(identifier as string);
+  } finally {
+    view.unmount();
+    route.mockRestore();
+  }
+});
+
+/** A byline beside a body: its shown name is a box its owner builds again, keyed by what it
+ *  shows, when the name settles. */
+function Bylined({ children, settled }: { children: ReactNode; settled: boolean }): ReactNode {
+  return (
+    <>
+      <span data-byline="" key={settled ? "named" : "naming"}>
+        {settled ? "Ada Lovelace" : "session-1"}
+      </span>
+      {children}
+    </>
+  );
+}
+
+for (const preserve of [false, true]) {
+  test(`a byline settling while a long ${preserve ? "preserving" : "replacing"} body still attaches draws none of the body again, and all its words land`, async () => {
+    const markdown = `First paragraph.\n\n${"- x\n".repeat(600)}\nLast paragraph.`;
+    const tree = displayTree(markdown);
+    const draw = (settled: boolean) => (
+      <Selected>
+        <Bylined settled={settled}>
+          <MarkdownBody
+            markdown={markdown}
+            preservePaintedNodes={preserve}
+            taskComments={WHOLE_TEXT}
+            tree={tree}
+          />
+        </Bylined>
+      </Selected>
+    );
+    const tasks = pageTasks(() => {});
+    const view = render(draw(false));
+    try {
+      const body = bodyOf(view.container);
+      const items = () => body.querySelectorAll("li").length;
+      tasks.until(() => items() > 0);
+      tasks.step();
+      expect(body).toHaveAttribute("data-markdown-pending");
+      expect(items()).toBeLessThan(600);
+      const changes = new MutationObserver(() => {});
+      changes.observe(body, {
+        attributeOldValue: true,
+        attributes: true,
+        characterData: true,
+        childList: true,
+        subtree: true,
+      });
+      view.rerender(draw(true));
+      expect(view.container.querySelector("[data-byline]")?.textContent).toBe("Ada Lovelace");
+      tasks.until(() => !body.hasAttribute("data-markdown-pending"));
+      const records = changes.takeRecords();
+      changes.disconnect();
+      expect(
+        records
+          .filter(
+            (record) =>
+              record.removedNodes.length > 0 ||
+              (record.type === "attributes" && record.attributeName !== "data-markdown-pending") ||
+              record.type === "characterData"
+          )
+          .map((record) => `${record.type} on ${described(record.target)}`)
+      ).toEqual([]);
+      expect(items()).toBe(600);
+      expect(body.textContent).toBe(`First paragraph.${"x".repeat(600)}Last paragraph.`);
+    } finally {
+      view.unmount();
+      tasks.restore();
+    }
+  });
+}
+
+test("a live edit of one body draws nothing again in another, which keeps a focused link in its heading", async () => {
+  const kept = "# A heading holding [a link](https://example.com/a)\n\nAnd words.";
+  const draw = (other: string) => (
+    <Selected>
+      <MarkdownBody markdown={kept} taskComments={WHOLE_TEXT} tree={displayTreeOnce(kept)} />
+      <MarkdownBody markdown={other} taskComments={WHOLE_TEXT} tree={displayTreeOnce(other)} />
+    </Selected>
+  );
+  const view = render(draw("Before the edit."));
+  try {
+    const [body, other] = view.container.querySelectorAll<HTMLElement>(".dispatch-markdown");
+    await waitFor(() => expect(other.textContent).toBe("Before the edit."));
+    const link = body.querySelector<HTMLAnchorElement>("h1 a");
+    expect(link?.closest("h1")?.getAttribute("elementtiming")).toStartWith(PREFIX);
+    act(() => link?.focus());
+    expect(document.activeElement).toBe(link);
+    const changes = new MutationObserver(() => {});
+    changes.observe(body, {
+      attributes: true,
+      characterData: true,
+      childList: true,
+      subtree: true,
+    });
+    view.rerender(draw("After the edit."));
+    await waitFor(() => expect(other.textContent).toBe("After the edit."));
+    expect(changes.takeRecords().map((record) => record.type)).toEqual([]);
+    changes.disconnect();
+    expect(document.activeElement).toBe(link);
+  } finally {
+    view.unmount();
+  }
+});
+
+/** Pictures are drawn from same-origin bytes routes, so the page has an origin. */
+function onDispatchPage(): () => void {
   const page = window as unknown as HappyDOMWindow;
   const originalURL = location.href;
   page.happyDOM.setURL("https://dispatch.test/");
-  const markdown = "![shot.png](dispatch://CORE-1/artifact/shot-png@v1)\n\n".repeat(300);
-  const tree = displayTree(markdown);
-  const tasks = stepPageTasks();
-  const view = render(
-    <InboxOpenPaintScope threadId="thread-1">
-      <MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} tree={tree} />
-    </InboxOpenPaintScope>
-  );
-  try {
-    const body = bodyOf(view.container);
-    tasks.stepUntil(() => body.querySelector("[data-dispatch-picture]") !== null);
-    expect(body).toHaveAttribute("data-markdown-pending");
-    expect(body.querySelector("img, [elementtiming]")).toBeNull();
-    tasks.stepUntil(() => !body.hasAttribute("data-markdown-pending"));
-    expect(body.querySelectorAll("img").length).toBe(300);
-    expect(body.textContent).toBe("");
-    // A body with no words to time renews its pictures, at the end of the task it completed in.
-    await taskEnds();
-    const images = body.querySelectorAll("img");
-    expect(images.length).toBe(300);
-    for (const image of images) {
-      expect(image.getAttribute("elementtiming")).toStartWith("inbox-open:thread-1:");
-    }
-    const click = new MouseEvent("click", { bubbles: true, button: 0, cancelable: true });
-    act(() => images[0].dispatchEvent(click));
-    expect(click.defaultPrevented).toBe(true);
-    expect(
-      document.querySelector<HTMLDialogElement>('[data-testid="picture-lightbox"]')?.open
-    ).toBe(true);
-  } finally {
-    view.unmount();
-    tasks.restore();
-    page.happyDOM.setURL(originalURL);
-  }
-});
+  return () => page.happyDOM.setURL(originalURL);
+}
 
-test("a sliced reference-only body renews its prefix and keeps live portal hosts through a later repaint", async () => {
-  const ask = answeredAsk();
-  const read = spyOn(api, "getAsk").mockResolvedValue(thread(ask));
-  const markdown = "dispatch://CORE-1/ask/ask-1\n\n".repeat(260).trim();
-  const tasks = stepPageTasks();
-  const draw = (text: string) => (
-    <MemoryRouter>
-      <InboxOpenPaintScope threadId="thread-1">
-        <MarkdownBody
-          taskComments={WHOLE_TEXT}
-          markdown={text}
-          preservePaintedNodes
-          tree={displayTree(text)}
-        />
-      </InboxOpenPaintScope>
-    </MemoryRouter>
+const PICTURE = "![shot.png](dispatch://CORE-1/artifact/shot-png@v1)";
+
+test("a picture is tagged with its body's identifier by its owner, and one that fails ends on its tagged fallback box", async () => {
+  const leave = onDispatchPage();
+  const summary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    documents: [],
+    key: "CORE-1",
+    project: "CORE",
+    status: "in_progress",
+    title: "Core one",
+  });
+  // The summary leaves the picture's document out, so its link asks the names read whether a
+  // delete marked it; nothing answers to the address, so it is gone.
+  const names = spyOn(api, "getReferenceTargets").mockImplementation(async (refs) => ({
+    targets: refs.map((ref) => ({ gone: true, kind: "artifact", name: "", ref })),
+  }));
+  const view = render(
+    <Selected>
+      <MarkdownBody markdown={PICTURE} taskComments={WHOLE_TEXT} tree={displayTree(PICTURE)} />
+    </Selected>
   );
-  const view = render(draw(markdown));
   try {
     const body = bodyOf(view.container);
-    tasks.stepUntil(() => body.querySelector("p") !== null);
-    const prefix = body.querySelector("p");
-    expect(body).toHaveAttribute("data-markdown-pending");
-    expect(body.querySelector("[elementtiming]")).toBeNull();
-    tasks.stepUntil(() => !body.hasAttribute("data-markdown-pending"));
-    await taskEnds();
-    expect(prefix?.isConnected).toBe(false);
-    tasks.restore();
-    const link = (await within(body).findAllByRole("link", { name: /^CORE-1 · question/ }))[0];
-    await waitFor(() => expect(link.textContent).toContain("by"));
-    expect(witness(body).contains(link)).toBe(true);
-    let clicked = 0;
-    link.addEventListener("click", (event) => {
-      event.preventDefault();
-      clicked++;
+    const image = await waitFor(() => {
+      const found = body.querySelector("img");
+      if (found === null) throw new Error("The picture is not drawn yet.");
+      return found;
     });
-    view.rerender(draw(`${markdown}\n\nA later edit.`));
-    await waitFor(() => expect(body.textContent).toContain("A later edit."));
-    expect(body.querySelector<HTMLElement>("a")).toBe(link);
-    act(() => link.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })));
-    expect(clicked).toBe(1);
-    expect(link).toHaveAttribute("href", "/issues/CORE-1/asks/ask-1");
-    expect(witness(body).contains(link)).toBe(true);
-  } finally {
-    view.unmount();
-    tasks.restore();
-    read.mockRestore();
-  }
-});
-
-test("a different selected result gets newly attached text rather than the prior selection's target", async () => {
-  const draw = (threadId: string) => (
-    <InboxOpenPaintScope threadId={threadId}>
-      <MarkdownBody taskComments={WHOLE_TEXT} markdown="Same cached text." />
-    </InboxOpenPaintScope>
-  );
-  const view = render(draw("thread-1"));
-  try {
-    await taskEnds();
-    const first = witness(bodyOf(view.container));
-    view.rerender(draw("thread-2"));
-    await taskEnds();
-    const body = bodyOf(view.container);
-    expect(body.querySelector('[elementtiming^="inbox-open:thread-1:"]')).toBeNull();
-    expect(body.querySelector('[elementtiming^="inbox-open:thread-2:"]')?.textContent).toBe(
-      "Same cached text."
-    );
-    expect(first.isConnected).toBe(false);
-  } finally {
-    view.unmount();
-  }
-});
-
-test("an inline option renews its blockified text holder after both parts finish without replacing its input", async () => {
-  const worker = installFakeParseWorker();
-  const label = `Delayed option${" words".repeat(400)}`;
-  const view = render(
-    <InboxOpenPaintScope threadId="thread-1">
-      <AskChoiceRow
-        checked={false}
-        multiple={false}
-        name="option"
-        onChange={() => {}}
-        option={{ label, description: "A **formatted** description." }}
-        renderText={markdownText}
-      />
-    </InboxOpenPaintScope>
-  );
-  try {
-    const input = view.getByRole("radio");
-    const prefix = input.nextElementSibling;
-    expect(input.closest("label")).toHaveAttribute("data-inbox-open-body", "");
-    expect(prefix).not.toHaveAttribute("elementtiming");
-    expect(view.container.querySelector("[data-markdown-pending]")).not.toBeNull();
-    await act(() => worker.answer(0));
-    await waitFor(() => expect(view.container.querySelector("[data-markdown-pending]")).toBeNull());
-    expect(view.getByRole("radio")).toBe(input);
-    expect(input.nextElementSibling).not.toBe(prefix);
-    expect(input.nextElementSibling).toHaveAttribute("elementtiming");
-    expect(input.nextElementSibling?.className).toBe("min-w-0");
-    expect(input.nextElementSibling?.textContent).toBe(`${label}A formatted description.`);
-  } finally {
-    view.unmount();
-  }
-});
-
-/** An option whose label waits for the parse worker, drawn as the selected result's. */
-function delayedOption() {
-  const worker = installFakeParseWorker();
-  const view = render(
-    <InboxOpenPaintScope threadId="thread-1">
-      <AskChoiceRow
-        checked={false}
-        multiple={false}
-        name="option"
-        onChange={() => {}}
-        option={{ label: `Delayed option${" words".repeat(400)}` }}
-        renderText={markdownText}
-      />
-    </InboxOpenPaintScope>
-  );
-  const input = view.getByRole("radio");
-  const completes = async () => {
-    await act(() => worker.answer(0));
-    await waitFor(() => expect(view.container.querySelector("[data-markdown-pending]")).toBeNull());
-  };
-  return { completes, input, view };
-}
-
-test("an inline option that completes while no open waits keeps its text holder untagged", async () => {
-  releaseRenewal?.();
-  releaseRenewal = undefined;
-  const { completes, input, view } = delayedOption();
-  try {
-    const holder = input.nextElementSibling;
-    await completes();
-    expect(input.nextElementSibling === holder).toBe(true);
-    expect(view.container.querySelector("[elementtiming]")).toBeNull();
-  } finally {
-    view.unmount();
-  }
-});
-
-test("an inline option's tag ends with the last claim on renewal", async () => {
-  const { completes, input, view } = delayedOption();
-  try {
-    await completes();
-    const holder = input.nextElementSibling;
-    expect(holder?.getAttribute("elementtiming")).toStartWith("inbox-open:thread-1:");
-    releaseRenewal?.();
-    releaseRenewal = undefined;
-    expect(input.nextElementSibling === holder).toBe(true);
-    expect(view.container.querySelector("[elementtiming]")).toBeNull();
-  } finally {
-    view.unmount();
-  }
-});
-
-test("a deleted standalone body keeps its line while previews and unscoped surfaces keep their inline DOM", () => {
-  const deleted = { at: "2026-12-12T00:00:00Z", by: null };
-  const view = render(
-    <>
-      <section data-testid="plain">
-        <div>
-          <PostBody taskComments={WHOLE_TEXT} deleted={deleted} markdown="" />
-        </div>
-      </section>
-      <InboxOpenPaintScope threadId="thread-1">
-        <section data-testid="scoped">
-          <div>
-            <PostBody taskComments={WHOLE_TEXT} deleted={deleted} markdown="" />
-          </div>
-        </section>
-        <section data-testid="preview">
-          <PostPreview taskComments={WHOLE_TEXT} deleted={deleted} lines={1} markdown="" />
-        </section>
-      </InboxOpenPaintScope>
-    </>
-  );
-  try {
-    const plain = view.getByTestId("plain").querySelector("[data-post-deleted]");
-    const scoped = view.getByTestId("scoped").querySelector("[data-post-deleted]");
-    expect(scoped?.textContent).toBe(plain?.textContent);
-    expect(scoped?.className).toBe(plain?.className);
-    expect(scoped?.getAttribute("data-post-deleted")).toBe("");
-    expect(scoped?.tagName).toBe("DIV");
-    expect(plain?.tagName).toBe("SPAN");
-    expect(view.getByTestId("scoped").firstElementChild?.childNodes).toHaveLength(1);
-    expect(view.getByTestId("preview").firstElementChild?.tagName).toBe("SPAN");
+    const identifier = image.getAttribute("elementtiming");
+    expect(identifier).toStartWith(PREFIX);
+    const watch = watchPaint(body);
+    // A load that fails is the browser's own event, which no reader action stands for.
+    act(() => {
+      image.dispatchEvent(new Event("error"));
+    });
+    watch.taskEnded();
+    const box = await waitFor(() => {
+      const found = body.querySelector<HTMLElement>("[data-inbox-open-text]");
+      if (found === null) throw new Error("The fallback box is not drawn yet.");
+      return found;
+    });
+    expect(body.querySelector("img")).toBeNull();
+    expect(box.getAttribute("elementtiming")).toBe(identifier as string);
+    expect(box.textContent?.trim()).not.toBe("");
+    expect(box.closest("a")).not.toBeNull();
+    // The box is the one element of the body the open demands an entry of.
     expect(
-      view.getByTestId("preview").querySelector("[elementtiming], [data-inbox-open-body]")
-    ).toBeNull();
+      [...body.querySelectorAll("[elementtiming]")].filter(demandsWords).map(described)
+    ).toEqual([described(box)]);
+    expect(watch.retagged()).toEqual([]);
+    watch.stop();
   } finally {
     view.unmount();
+    summary.mockRestore();
+    names.mockRestore();
+    leave();
   }
 });
 
-test("a same-element selected renewal keeps its own completed timing attribute", async () => {
-  const view = render(
-    <InboxOpenPaintScope threadId="thread-1">
-      <MarkdownBody taskComments={WHOLE_TEXT} markdown="Selected first words." />
-    </InboxOpenPaintScope>
-  );
-  const selection = document.getSelection();
-  const reads = spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(
-    new DOMRect(0, 0, 200, 40)
-  );
-  try {
-    await taskEnds();
-    const body = bodyOf(view.container);
-    const paragraph = witness(body);
-    const text = paragraph.firstChild as Text;
-    paragraph.style.cssText = "display:block;float:none;position:static";
-    selection?.setBaseAndExtent(text, 2, text, 10);
-    renewInboxOpenBodies([body]);
-    await taskEnds();
-    expect(witness(body)).toBe(paragraph);
-    expect(paragraph.firstChild).toBe(text);
-    expect(selection?.anchorNode).toBe(text);
-    expect(selection?.anchorOffset).toBe(2);
-    expect(selection?.focusNode).toBe(text);
-    expect(selection?.focusOffset).toBe(10);
-    expect(selection?.toString()).toBe("lected f");
-  } finally {
-    selection?.removeAllRanges();
-    reads.mockRestore();
-    view.unmount();
-  }
-});
-
-test("a staged single paragraph keeps its completed target and the reader's already-attached range", async () => {
-  const markdown = `Selected first words. ${"**later** ".repeat(350)}Completed paragraph.`;
-  const tasks = stepPageTasks();
-  const reads = spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(
-    new DOMRect(0, 0, 200, 40)
-  );
-  const view = render(
-    <InboxOpenPaintScope threadId="thread-1">
-      <MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} tree={displayTree(markdown)} />
-    </InboxOpenPaintScope>
-  );
-  const selection = document.getSelection();
-  try {
-    const body = bodyOf(view.container);
-    tasks.stepUntil(() => body.querySelector("p strong") !== null);
-    const paragraph = body.querySelector("p") as HTMLElement;
-    const text = paragraph.firstChild as Text;
-    expect(body).toHaveAttribute("data-markdown-pending");
-    selection?.setBaseAndExtent(text, 2, text, 10);
-    const selected = selection?.toString();
-    const active = document.activeElement;
-    tasks.stepUntil(() => !body.hasAttribute("data-markdown-pending"));
-    await taskEnds();
-    expect(body.querySelectorAll("p")).toHaveLength(1);
-    expect(witness(body)).toBe(paragraph);
-    expect(paragraph.querySelectorAll("strong")).toHaveLength(350);
-    expect(paragraph.firstChild).toBe(text);
-    expect(paragraph.hasAttribute("style")).toBe(false);
-    expect(selection?.anchorNode).toBe(text);
-    expect(selection?.anchorOffset).toBe(2);
-    expect(selection?.focusNode).toBe(text);
-    expect(selection?.focusOffset).toBe(10);
-    expect(selection?.toString()).toBe(selected);
-    expect(document.activeElement).toBe(active);
-  } finally {
-    selection?.removeAllRanges();
-    view.unmount();
-    reads.mockRestore();
-    tasks.restore();
-  }
-});
-
-/** Each added, removed or rewritten element under `root` that carries an Element Timing
- *  identifier, until the returned read. */
-function timedMutations(root: HTMLElement): () => string[] {
-  const seen: string[] = [];
-  const timed = (node: Node) =>
-    node instanceof Element &&
-    (node.hasAttribute("elementtiming") || node.querySelector("[elementtiming]") !== null);
-  const note = (records: MutationRecord[]) => {
-    for (const record of records) {
-      if (record.type === "attributes") seen.push(`changed ${record.oldValue}`);
-      for (const node of record.addedNodes) if (timed(node)) seen.push("added");
-      for (const node of record.removedNodes) if (timed(node)) seen.push("removed");
-    }
-  };
-  const observer = new MutationObserver(note);
-  observer.observe(root, {
-    attributeFilter: ["elementtiming"],
-    attributeOldValue: true,
-    childList: true,
-    subtree: true,
-  });
-  return () => {
-    note(observer.takeRecords());
-    observer.disconnect();
-    return seen;
-  };
+/** `text` without the part id React's `useId` gives the body, which each root it draws in
+ *  numbers anew, so two runs read the same. */
+function sameAcrossRoots(text: string): string {
+  return text.replaceAll(/(inbox-open:1:thread-1:)[^"]*/g, "$1part");
 }
 
-for (const preservePaintedNodes of [false, true]) {
-  test(`a ${preservePaintedNodes ? "preserving" : "replacing"} Inbox body drawn again after its open moves and rewrites no timed element`, async () => {
-    const draw = (reply: string) => (
-      <InboxOpenPaintScope threadId="thread-1">
-        <MarkdownBody
-          taskComments={WHOLE_TEXT}
-          markdown={`The turn opens with its first words.\n\n${reply}`}
-          preservePaintedNodes={preservePaintedNodes}
-        />
-      </InboxOpenPaintScope>
+/** A body holding each add-on: a code block's colours, a GitHub line link's snippet, a Mermaid
+ *  diagram, a Dispatch picture and a reference link. */
+const ADD_ONS = [
+  "```js\nconst coloured = 1;\n```",
+  `[notes.txt](${LINK})`,
+  "```mermaid\nsequenceDiagram\n  Alice->>Bob: Hi\n```",
+  PICTURE,
+  `See ${REF} here.`,
+].join("\n\n");
+
+/** When a timed open starts, against the add-ons' own waits; undefined for no open at all. */
+type OpenMoment = "before" | "slicing" | "during" | "after" | undefined;
+
+/** Where `node` stands under `root`, as the child indices that reach it. */
+function placeOf(root: Node, node: Node): string {
+  const steps: number[] = [];
+  for (let at: Node | null = node; at !== null && at !== root; at = at.parentNode) {
+    steps.unshift(
+      at.parentNode === null ? -1 : [...at.parentNode.childNodes].indexOf(at as ChildNode)
     );
-    const view = render(draw("A reply the refresh changes."));
-    try {
-      await taskEnds();
-      const body = bodyOf(view.container);
-      const target = witness(body);
-      releaseRenewal?.();
-      releaseRenewal = undefined;
-      expect(target.isConnected).toBe(true);
-      const mutations = timedMutations(body);
-      view.rerender(draw("A reply the refresh changed."));
-      await waitFor(() => expect(body.textContent).toContain("refresh changed."));
-      await taskEnds();
-      expect(mutations()).toEqual([]);
-      expect(target.hasAttribute("elementtiming")).toBe(false);
-      expect(body.querySelector("[elementtiming]")).toBeNull();
-    } finally {
-      view.unmount();
+  }
+  return steps.join(".");
+}
+
+/** One mutation record as text: what changed where, with what it added and removed. */
+function recorded(root: Node, record: MutationRecord): string {
+  const nodes = (list: NodeList): string =>
+    Array.from(list, (node) =>
+      node instanceof Element ? node.outerHTML : JSON.stringify(node.textContent)
+    ).join("");
+  const value =
+    record.type === "attributes"
+      ? (record.target as Element).getAttribute(record.attributeName ?? "")
+      : record.type === "characterData"
+        ? record.target.textContent
+        : "";
+  return `${record.type} ${placeOf(root, record.target)} ${record.attributeName ?? ""}=${value} +${nodes(record.addedNodes)} -${nodes(record.removedNodes)}`;
+}
+
+const pageWorker = globalThis.Worker;
+
+/**
+ * The painter's run of `ADD_ONS` in `path`, against a timed open that starts at `moment`, or
+ * against none: every write to the page, task by task, and what the page shows at the end. On
+ * the way it checks what an owner must hold whenever an open starts: every element carrying the
+ * body's identifier went onto the page carrying it, so its owner tagged it in the task that built
+ * it; each holder that demands an entry showed all its words at every task end; and every text
+ * holder is tagged.
+ */
+async function paintAgainstOpen(
+  path: (typeof PATHS)[number],
+  moment: OpenMoment
+): Promise<string[]> {
+  globalThis.Worker = AddOnWorker as unknown as typeof Worker;
+  resetCodeHighlighting();
+  resetMermaidDiagrams();
+  invalidateGitHubSnippets();
+  const colours = Promise.withResolvers<void>();
+  const drawings = Promise.withResolvers<void>();
+  const snippet = Promise.withResolvers<GitHubSnippetRead>();
+  addOnAnswers.colours = colours.promise;
+  addOnAnswers.drawings = drawings.promise;
+  const route = spyOn(api, "getGitHubSnippet").mockReturnValue(snippet.promise);
+  // The reference's target is never read, so its link shows its words throughout.
+  const read = spyOn(api, "getAsk").mockReturnValue(new Promise(() => {}));
+  const leave = onDispatchPage();
+  const main = document.createElement("main");
+  main.id = "main-content";
+  document.body.append(main);
+  const opens = moment === undefined ? undefined : timedInboxOpens(main);
+  const startAt = (at: OpenMoment): void => {
+    if (at === moment) opens?.open(PREFIX);
+  };
+  // A list long enough that the body still draws across several tasks after its first batch.
+  const markdown = path.sliced ? `${ADD_ONS}\n\n${"- x\n".repeat(900)}` : ADD_ONS;
+  const tree = displayTreeOnce(markdown);
+  const log: string[] = [];
+  const changes = new MutationObserver(() => {});
+  changes.observe(main, { attributes: true, characterData: true, childList: true, subtree: true });
+  let watch: PaintWatch | undefined;
+  // A task that writes nothing is left out: how many off-page slices a build takes depends on
+  // the machine's clock, not on the page.
+  const ended = (): void => {
+    watch?.taskEnded();
+    const records = changes.takeRecords();
+    if (records.length === 0) return;
+    log.push(...records.map((record) => sameAcrossRoots(recorded(main, record))), "-- task end");
+  };
+  const tasks = pageTasks(ended);
+  let view: RenderResult | undefined;
+  try {
+    startAt("before");
+    view = render(
+      <Selected>
+        <MarkdownBody
+          markdown={markdown}
+          preservePaintedNodes={path.preserve}
+          taskComments={WHOLE_TEXT}
+          tree={tree}
+        />
+      </Selected>,
+      { container: main }
+    );
+    const body = bodyOf(main);
+    watch = watchPaint(body);
+    ended();
+    if (path.sliced) {
+      tasks.until(() => body.querySelector("li") !== null);
+      expect(body).toHaveAttribute("data-markdown-pending");
+      startAt("slicing");
     }
-  });
-}
-
-/** A reply as the selected thread's read holds it in the query cache: its words and the reading
- *  the server made of them. */
-interface CachedReply {
-  readonly markdown: string;
-  readonly tree: DisplayTree | undefined;
-}
-
-const REPLY_KEY = ["inbox-paint", "reply"];
-
-function cachedReply(markdown: string): CachedReply {
-  return { markdown, tree: displayTree(markdown) };
-}
-
-/** A query cache that holds the selected thread's reply as `markdown`. */
-function replyCache(markdown: string): QueryClient {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(REPLY_KEY, cachedReply(markdown));
-  return client;
-}
-
-/** A live refresh's edit of the reply: it writes the cache, and TanStack Query tells the reply's
- *  observer, whose update React renders at once (`useSyncExternalStore`). */
-function refresh(client: QueryClient, markdown: string): void {
-  act(() => {
-    client.setQueryData(REPLY_KEY, cachedReply(markdown));
-  });
-}
-
-/** The reply drawn from the query cache, as the Inbox draws each reply of the selected thread. */
-function ReplyFromCache({ preservePaintedNodes }: { preservePaintedNodes: boolean }): ReactNode {
-  const { data } = useQuery<CachedReply>({ queryFn: skipToken, queryKey: REPLY_KEY });
-  if (data === undefined) return null;
-  return (
-    <MarkdownBody
-      taskComments={WHOLE_TEXT}
-      markdown={data.markdown}
-      preservePaintedNodes={preservePaintedNodes}
-      tree={data.tree}
-    />
-  );
-}
-
-function selectedReply(client: QueryClient, reply: ReactNode) {
-  return (
-    <QueryClientProvider client={client}>
-      <InboxOpenPaintScope threadId="thread-1">{reply}</InboxOpenPaintScope>
-    </QueryClientProvider>
-  );
-}
-
-for (const preservePaintedNodes of [false, true]) {
-  const paint = preservePaintedNodes ? "preserving" : "replacing";
-
-  test(`a ${paint} Inbox body that a refresh edits while no open waits draws its new words in the refresh's one commit, and the next open renews them`, async () => {
-    releaseRenewal?.();
-    releaseRenewal = undefined;
-    const client = replyCache("A reply before its edit.");
-    const commits: string[] = [];
-    const view = render(
-      selectedReply(
-        client,
-        <Profiler
-          id="reply"
-          onRender={() =>
-            commits.push(document.querySelector(".dispatch-markdown")?.textContent ?? "")
-          }
-        >
-          <ReplyFromCache preservePaintedNodes={preservePaintedNodes} />
-        </Profiler>
+    tasks.until(() => !body.hasAttribute("data-markdown-pending"));
+    startAt("during");
+    await act(async () => {
+      colours.resolve();
+      drawings.resolve();
+      snippet.resolve(notes());
+    });
+    for (let turn = 0; turn < 10; turn += 1) await act(async () => {});
+    tasks.until(() => tasks.pending() === 0);
+    ended();
+    startAt("after");
+    ended();
+    expect(body.querySelector("pre .proof-code-token")).not.toBeNull();
+    expect(body.querySelector("figure[data-github-snippet]")).not.toBeNull();
+    expect(body.querySelector("figure.dispatch-mermaid")).not.toBeNull();
+    expect(body.querySelector("[data-dispatch-picture] img")).not.toBeNull();
+    expect(body.querySelector("a:not([data-dispatch-picture])")?.textContent).not.toBe("");
+    expect(watch.retagged()).toEqual([]);
+    expect(watch.partial()).toEqual([]);
+    expect(
+      paintedHolders(body)
+        .filter((holder) => !holder.hasAttribute("elementtiming"))
+        .map(described)
+    ).toEqual([]);
+    const tags = new Set(
+      [...body.querySelectorAll("[elementtiming]")].map((tagged) =>
+        tagged.getAttribute("elementtiming")
       )
     );
-    try {
-      await taskEnds();
-      const body = bodyOf(view.container);
-      expect(body.textContent).toBe("A reply before its edit.");
-      const before = commits.length;
-      refresh(client, "A reply after its edit.");
-      await taskEnds();
-      expect(commits.slice(before)).toEqual(["A reply after its edit."]);
-      expect(bodyOf(view.container) === body).toBe(true);
-      expect(body.querySelector("[elementtiming]")).toBeNull();
-      releaseRenewal = claimInboxOpenRenewal();
-      await rescan(body);
-      expect(witness(body).textContent).toBe("A reply after its edit.");
-    } finally {
-      view.unmount();
-    }
-  });
+    expect(tags.size).toBe(1);
+    expect([...tags][0]).toStartWith(PREFIX);
+    log.push(sameAcrossRoots(main.innerHTML));
+    return log;
+  } finally {
+    watch?.stop();
+    changes.disconnect();
+    tasks.restore();
+    view?.unmount();
+    opens?.restore();
+    main.remove();
+    leave();
+    read.mockRestore();
+    route.mockRestore();
+    globalThis.Worker = pageWorker;
+    resetCodeHighlighting();
+    resetMermaidDiagrams();
+  }
+}
 
-  test(`a picture that a refresh brings into a ${paint} Inbox body while no open waits stays React's through the next open's renewal, so a later refresh removes it`, async () => {
-    releaseRenewal?.();
-    releaseRenewal = undefined;
-    const page = window as unknown as HappyDOMWindow;
-    const originalURL = location.href;
-    page.happyDOM.setURL("https://dispatch.test/");
-    const client = replyCache("A reply before its picture.");
-    const view = render(
-      selectedReply(client, <ReplyFromCache preservePaintedNodes={preservePaintedNodes} />)
-    );
-    try {
-      await taskEnds();
-      refresh(client, "![shot.png](dispatch://CORE-1/artifact/shot-png@v1)");
-      await taskEnds();
-      const body = bodyOf(view.container);
-      expect(body.querySelectorAll("img").length).toBe(1);
-      releaseRenewal = claimInboxOpenRenewal();
-      await rescan(body);
-      expect(body.querySelector("img")?.getAttribute("elementtiming")).toStartWith(
-        "inbox-open:thread-1:"
-      );
-      releaseRenewal();
-      releaseRenewal = undefined;
-      // React removes the img it drew; a renewal that copied the picture out of its hands leaves
-      // React removing an img that is no longer in the page.
-      refresh(client, "A reply after its picture.");
-      await taskEnds();
-      expect(body.querySelector("img")).toBeNull();
-      expect(body.textContent).toBe("A reply after its picture.");
-    } finally {
-      view.unmount();
-      page.happyDOM.setURL(originalURL);
+for (const path of PATHS) {
+  test(`${path.name} draws each add-on alike, each tag built by its owner, whether an open starts before, during or after the add-ons' waits${path.sliced ? " or while the body still draws" : ""}`, async () => {
+    const unarmed = await paintAgainstOpen(path, undefined);
+    const moments: OpenMoment[] = path.sliced
+      ? ["before", "slicing", "during", "after"]
+      : ["before", "during", "after"];
+    for (const moment of moments) {
+      expect({ log: await paintAgainstOpen(path, moment), moment }).toEqual({
+        log: unarmed,
+        moment,
+      });
     }
   });
 }
-
-/** The next open's wait: the open before it has ended, and a new one claims renewal. */
-function nextWait(): void {
-  releaseRenewal?.();
-  releaseRenewal = claimInboxOpenRenewal();
-}
-
-let layoutChanges = 0;
-/** The rescan a result watch asks for once it has armed and finds `body` shown without a visible
- *  witness, after a page change it counted, run to the end of its batch. */
-function rescan(body: Element): Promise<void> {
-  layoutChanges++;
-  return act(async () => recoverInboxOpenBodies([{ body }], layoutChanges));
-}
-
-const DELETED = { at: "2026-12-12T00:00:00Z", by: null };
-
-function post(deleted: typeof DELETED | null) {
-  return (
-    <InboxOpenPaintScope threadId="thread-1">
-      <PostBody
-        taskComments={WHOLE_TEXT}
-        deleted={deleted}
-        markdown={deleted === null ? "Words before the delete." : ""}
-      />
-    </InboxOpenPaintScope>
-  );
-}
-
-function deletedLine(container: HTMLElement): { body: HTMLElement; line: HTMLElement } {
-  const line = container.querySelector<HTMLElement>("[data-post-deleted]");
-  const body = line?.closest<HTMLElement>("[data-inbox-open-body]");
-  if (line === null || body === null || body === undefined) {
-    throw new Error("The deleted line did not mount in its body.");
-  }
-  return { body, line };
-}
-
-/** How many deleted lines left the page under `root`, until the returned read. */
-function removedLines(root: HTMLElement): () => number {
-  let removed = 0;
-  const count = (records: MutationRecord[]) => {
-    for (const record of records) {
-      for (const node of record.removedNodes) {
-        if (
-          node instanceof Element &&
-          (node.matches("[data-post-deleted]") ||
-            node.querySelector("[data-post-deleted]") !== null)
-        ) {
-          removed++;
-        }
-      }
-    }
-  };
-  const observer = new MutationObserver(count);
-  observer.observe(root, { childList: true, subtree: true });
-  return () => {
-    count(observer.takeRecords());
-    observer.disconnect();
-    return removed;
-  };
-}
-
-test("a deleted line that appears while no open waits carries no tag, and a renewal writes none", async () => {
-  releaseRenewal?.();
-  releaseRenewal = undefined;
-  const view = render(post(null));
-  try {
-    await waitFor(() => expect(view.container.textContent).toBe("Words before the delete."));
-    const timed = timedMutations(view.container);
-    const removed = removedLines(view.container);
-    view.rerender(post(DELETED));
-    const { body, line } = deletedLine(view.container);
-    expect(view.container.querySelector("[elementtiming]")).toBeNull();
-    renewInboxOpenBodies([body]);
-    await rescan(body);
-    expect(deletedLine(view.container).line === line).toBe(true);
-    expect(view.container.querySelector("[elementtiming]")).toBeNull();
-    expect(removed()).toBe(0);
-    expect(timed()).toEqual([]);
-  } finally {
-    view.unmount();
-  }
-});
-
-test("a deleted line tagged while an open waits is untagged in place by the last release", async () => {
-  const view = render(post(DELETED));
-  try {
-    const { line } = deletedLine(view.container);
-    expect(line.getAttribute("elementtiming")).toStartWith("inbox-open:thread-1:");
-    releaseRenewal?.();
-    releaseRenewal = undefined;
-    expect(line.hasAttribute("elementtiming")).toBe(false);
-    expect(deletedLine(view.container).line === line).toBe(true);
-  } finally {
-    view.unmount();
-  }
-});
-
-test("a reopen of a still-mounted deleted line renews it through the rescan, with no stale tag", async () => {
-  const view = render(post(DELETED));
-  try {
-    const { body, line: first } = deletedLine(view.container);
-    nextWait();
-    expect(body.querySelector("[elementtiming]")).toBeNull();
-    await rescan(body);
-    const { body: after, line: fresh } = deletedLine(view.container);
-    expect(after === body).toBe(true);
-    expect(fresh === first).toBe(false);
-    expect(first.isConnected).toBe(false);
-    expect(fresh.getAttribute("elementtiming")).toStartWith("inbox-open:thread-1:");
-    expect(fresh.textContent).toBe(first.textContent);
-  } finally {
-    view.unmount();
-  }
-});
-
-test("repeated waits renew a still-mounted deleted line once each and add no elements", async () => {
-  const view = render(post(DELETED));
-  try {
-    const { body, line } = deletedLine(view.container);
-    const elements = body.querySelectorAll("*").length;
-    let previous = line;
-    for (let wait = 0; wait < 3; wait++) {
-      nextWait();
-      await rescan(body);
-      const fresh = deletedLine(view.container).line;
-      expect(fresh === previous).toBe(false);
-      expect(fresh.hasAttribute("elementtiming")).toBe(true);
-      await rescan(body);
-      expect(deletedLine(view.container).line === fresh).toBe(true);
-      expect(body.querySelectorAll("*").length).toBe(elements);
-      previous = fresh;
-    }
-  } finally {
-    view.unmount();
-  }
-});
-
-function optionRow(label: string) {
-  return (
-    <InboxOpenPaintScope threadId="thread-1">
-      <AskChoiceRow
-        checked={false}
-        multiple={false}
-        name="option"
-        onChange={() => {}}
-        option={{ label }}
-        renderText={markdownText}
-      />
-    </InboxOpenPaintScope>
-  );
-}
-
-/** An open ask's option row, once its text completed while an open waited. */
-async function completedOption(view: RenderResult) {
-  const input = view.getByRole("radio");
-  await waitFor(() =>
-    expect(input.nextElementSibling?.getAttribute("elementtiming")).toStartWith(
-      "inbox-open:thread-1:"
-    )
-  );
-  const row = input.closest<HTMLElement>("[data-inbox-open-body]");
-  if (row === null) throw new Error("The option row is no Inbox body.");
-  return { holder: input.nextElementSibling as HTMLElement, input, row };
-}
-
-test("an option whose words change while no open waits keeps its text holder and writes no tag", async () => {
-  const view = render(optionRow("First choice"));
-  try {
-    const { holder, input } = await completedOption(view);
-    releaseRenewal?.();
-    releaseRenewal = undefined;
-    view.rerender(optionRow("Changed choice"));
-    await waitFor(() => expect(input.nextElementSibling?.textContent).toBe("Changed choice"));
-    await act(async () => {});
-    expect(input.nextElementSibling === holder).toBe(true);
-    expect(view.container.querySelector("[elementtiming]")).toBeNull();
-  } finally {
-    view.unmount();
-  }
-});
-
-test("a reopen of a still-mounted open ask renews its option's text holder through the rescan", async () => {
-  const view = render(optionRow("First choice"));
-  try {
-    const { holder: first, input, row } = await completedOption(view);
-    nextWait();
-    expect(row.querySelector("[elementtiming]")).toBeNull();
-    await rescan(row);
-    const fresh = input.nextElementSibling;
-    expect(fresh === first).toBe(false);
-    expect(first.isConnected).toBe(false);
-    expect(fresh?.getAttribute("elementtiming")).toStartWith("inbox-open:thread-1:");
-    expect(fresh?.textContent).toBe("First choice");
-    expect(view.getByRole("radio") === input).toBe(true);
-  } finally {
-    view.unmount();
-  }
-});
-
-test("repeated waits renew a still-mounted option's text holder once each and add no elements", async () => {
-  const view = render(optionRow("First choice"));
-  try {
-    const { holder, input, row } = await completedOption(view);
-    const elements = row.querySelectorAll("*").length;
-    let previous: Element | null = holder;
-    for (let wait = 0; wait < 3; wait++) {
-      nextWait();
-      await rescan(row);
-      const fresh = input.nextElementSibling;
-      expect(fresh === previous).toBe(false);
-      expect(fresh?.hasAttribute("elementtiming")).toBe(true);
-      await rescan(row);
-      expect(input.nextElementSibling === fresh).toBe(true);
-      expect(row.querySelectorAll("*").length).toBe(elements);
-      previous = fresh;
-    }
-  } finally {
-    view.unmount();
-  }
-});
-
-/** A result that the Inbox's selection holds or has left, as a decision block of a document is
- *  drawn whichever decision is selected: one scope element, with no thread while unselected. */
-function selectable(selected: boolean, result: ReactNode) {
-  return (
-    <InboxOpenPaintScope threadId={selected ? "thread-1" : undefined}>{result}</InboxOpenPaintScope>
-  );
-}
-
-const TWO_PARAGRAPHS = "The question opens here.\n\nIts second paragraph.";
-
-test("a body the selection leaves keeps its painted nodes and loses only its open's marker", async () => {
-  const view = render(
-    selectable(true, <MarkdownBody taskComments={WHOLE_TEXT} markdown={TWO_PARAGRAPHS} />)
-  );
-  try {
-    await taskEnds();
-    const body = bodyOf(view.container);
-    expect(witness(body).textContent).toBe("The question opens here.");
-    const painted = [...body.childNodes];
-    nextWait();
-    view.rerender(
-      selectable(false, <MarkdownBody taskComments={WHOLE_TEXT} markdown={TWO_PARAGRAPHS} />)
-    );
-    await taskEnds();
-    expect(bodyOf(view.container) === body).toBe(true);
-    expect(body.childNodes.length).toBe(painted.length);
-    expect([...body.childNodes].every((node, index) => node === painted[index])).toBe(true);
-    expect(view.container.querySelector("[data-inbox-open-body], [elementtiming]")).toBeNull();
-  } finally {
-    view.unmount();
-  }
-});
-
-test("a body the selection comes back to takes one fresh target and paints nothing again", async () => {
-  const view = render(
-    selectable(true, <MarkdownBody taskComments={WHOLE_TEXT} markdown={TWO_PARAGRAPHS} />)
-  );
-  try {
-    await taskEnds();
-    const body = bodyOf(view.container);
-    const [opening, second] = [...body.querySelectorAll("p")];
-    nextWait();
-    view.rerender(
-      selectable(false, <MarkdownBody taskComments={WHOLE_TEXT} markdown={TWO_PARAGRAPHS} />)
-    );
-    await taskEnds();
-    nextWait();
-    view.rerender(
-      selectable(true, <MarkdownBody taskComments={WHOLE_TEXT} markdown={TWO_PARAGRAPHS} />)
-    );
-    await taskEnds();
-    expect(body.hasAttribute("data-inbox-open-body")).toBe(true);
-    await rescan(body);
-    const targets = body.querySelectorAll('[elementtiming^="inbox-open:thread-1:"]');
-    expect(targets.length).toBe(1);
-    expect(targets[0] === opening).toBe(false);
-    expect(targets[0]?.isConnected).toBe(true);
-    expect(targets[0]?.textContent).toBe("The question opens here.");
-    expect(body.querySelectorAll("p")[1] === second).toBe(true);
-  } finally {
-    view.unmount();
-  }
-});
-
-test("a body painted before the selection first reaches it takes its completion's renewal then", async () => {
-  const view = render(
-    selectable(false, <MarkdownBody taskComments={WHOLE_TEXT} markdown={TWO_PARAGRAPHS} />)
-  );
-  try {
-    await waitFor(() => expect(view.container.querySelectorAll("p").length).toBe(2));
-    const [opening, second] = [...view.container.querySelectorAll("p")];
-    expect(view.container.querySelector("[data-inbox-open-body], [elementtiming]")).toBeNull();
-    view.rerender(
-      selectable(true, <MarkdownBody taskComments={WHOLE_TEXT} markdown={TWO_PARAGRAPHS} />)
-    );
-    await taskEnds();
-    const body = bodyOf(view.container);
-    const targets = body.querySelectorAll('[elementtiming^="inbox-open:thread-1:"]');
-    expect(targets.length).toBe(1);
-    expect(targets[0] === opening).toBe(false);
-    expect(targets[0]?.textContent).toBe("The question opens here.");
-    expect(body.querySelectorAll("p")[1] === second).toBe(true);
-  } finally {
-    view.unmount();
-  }
-});
-
-test("an option the selection leaves and comes back to keeps its row, and its holder renews once", async () => {
-  const row = (selected: boolean) =>
-    selectable(
-      selected,
-      <AskChoiceRow
-        checked={false}
-        multiple={false}
-        name="option"
-        onChange={() => {}}
-        option={{ label: "First choice" }}
-        renderText={markdownText}
-      />
-    );
-  const view = render(row(true));
-  try {
-    const { holder, input, row: label } = await completedOption(view);
-    const words = [...holder.childNodes];
-    nextWait();
-    view.rerender(row(false));
-    await taskEnds();
-    expect(input.closest("label") === label).toBe(true);
-    expect(input.nextElementSibling === holder).toBe(true);
-    expect([...holder.childNodes].every((node, index) => node === words[index])).toBe(true);
-    expect(view.container.querySelector("[data-inbox-open-body], [elementtiming]")).toBeNull();
-    nextWait();
-    view.rerender(row(true));
-    await taskEnds();
-    expect(input.nextElementSibling === holder).toBe(true);
-    expect(holder.hasAttribute("elementtiming")).toBe(false);
-    await rescan(label);
-    const fresh = input.nextElementSibling;
-    expect(input.closest("label") === label).toBe(true);
-    expect(fresh === holder).toBe(false);
-    expect(fresh?.getAttribute("elementtiming")).toStartWith("inbox-open:thread-1:");
-    expect(label.querySelectorAll('[elementtiming^="inbox-open:thread-1:"]').length).toBe(1);
-  } finally {
-    view.unmount();
-  }
-});
-
-// A press claims renewal before the open it replaces lets go, so moving from A to B and back to A
-// overlaps three opens: no moment between them has no claim.
-test("a body the selection leaves while the next open waits drops its tag at once, and its own next open renews it", async () => {
-  const view = render(
-    selectable(true, <MarkdownBody taskComments={WHOLE_TEXT} markdown={TWO_PARAGRAPHS} />)
-  );
-  let releaseB: (() => void) | undefined;
-  try {
-    await taskEnds();
-    const body = bodyOf(view.container);
-    const first = witness(body);
-    releaseB = claimInboxOpenRenewal();
-    view.rerender(
-      selectable(false, <MarkdownBody taskComments={WHOLE_TEXT} markdown={TWO_PARAGRAPHS} />)
-    );
-    await taskEnds();
-    releaseRenewal?.();
-    expect(body.querySelector("[elementtiming]")).toBeNull();
-    releaseRenewal = claimInboxOpenRenewal();
-    view.rerender(
-      selectable(true, <MarkdownBody taskComments={WHOLE_TEXT} markdown={TWO_PARAGRAPHS} />)
-    );
-    await taskEnds();
-    releaseB();
-    releaseB = undefined;
-    expect(body.querySelector("[elementtiming]")).toBeNull();
-    await rescan(body);
-    const targets = body.querySelectorAll('[elementtiming^="inbox-open:thread-1:"]');
-    expect(targets.length).toBe(1);
-    expect(targets[0] === first).toBe(false);
-    expect(targets[0]?.textContent).toBe("The question opens here.");
-  } finally {
-    releaseB?.();
-    view.unmount();
-  }
-});
-
-test("an option the selection leaves and comes back to while the opens overlap renews its holder on its own next open", async () => {
-  const row = (selected: boolean) =>
-    selectable(
-      selected,
-      <AskChoiceRow
-        checked={false}
-        multiple={false}
-        name="option"
-        onChange={() => {}}
-        option={{ label: "First choice" }}
-        renderText={markdownText}
-      />
-    );
-  const view = render(row(true));
-  let releaseB: (() => void) | undefined;
-  try {
-    const { holder, input, row: label } = await completedOption(view);
-    releaseB = claimInboxOpenRenewal();
-    view.rerender(row(false));
-    await taskEnds();
-    releaseRenewal?.();
-    releaseRenewal = claimInboxOpenRenewal();
-    view.rerender(row(true));
-    await taskEnds();
-    releaseB();
-    releaseB = undefined;
-    expect(label.querySelector("[elementtiming]")).toBeNull();
-    await rescan(label);
-    const fresh = input.nextElementSibling;
-    expect(fresh === holder).toBe(false);
-    expect(fresh?.getAttribute("elementtiming")).toStartWith("inbox-open:thread-1:");
-    expect(input.closest("label") === label).toBe(true);
-  } finally {
-    releaseB?.();
-    view.unmount();
-  }
-});

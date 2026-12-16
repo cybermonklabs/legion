@@ -14,7 +14,6 @@ import {
   type ElementPaint,
   elementDraw,
   elementTimingSupport,
-  type InboxOpenRenewalEvent,
   type InboxPaintHold,
   untilBound,
   visible,
@@ -26,11 +25,6 @@ import {
   type SendTiming,
 } from "./browser-timing-live";
 import { DISPATCH_TURN_PREFIX, dispatchId } from "./dispatch-turn-id";
-import {
-  claimInboxOpenRenewal,
-  INBOX_OPEN_CANDIDATES,
-  recoverInboxOpenBodies,
-} from "./inbox-open-paint";
 import { rumMark, rumTracking, setRumUser, startRumView } from "./rum";
 import {
   type AnsweredRequest,
@@ -190,15 +184,11 @@ interface NamedDraw {
   readonly leaveView: () => void;
 }
 const namedDraws = new Set<NamedDraw>();
-/** Collection starts at the press, not at the commit that arms (or re-arms) its result watch. The
- *  press claims renewal for as long as it holds, so a body completed before the arming is renewed. */
+/** Collection starts at the press, not at the commit that arms (or re-arms) its result watch: the
+ *  press's hold records every entry, insertion and reader's scroll from then on. */
 const inboxPaintHolds = new Map<
   NamedInboxPress,
-  {
-    readonly held: InboxPaintHold;
-    readonly timeout: ReturnType<typeof setTimeout>;
-    readonly releaseRenewal: () => void;
-  }
+  { readonly held: InboxPaintHold; readonly timeout: ReturnType<typeof setTimeout> }
 >();
 
 function releaseInboxPaints(press: NamedPress): void {
@@ -207,7 +197,6 @@ function releaseInboxPaints(press: NamedPress): void {
   if (holding === undefined) return;
   inboxPaintHolds.delete(press);
   clearTimeout(holding.timeout);
-  holding.releaseRenewal();
   draws.releaseInboxPaints(holding.held);
 }
 
@@ -490,10 +479,9 @@ export function armInboxOpenBound(
     const oldest =
       inboxPaintHolds.size === PRESS_LIMIT ? inboxPaintHolds.keys().next().value : undefined;
     if (oldest !== undefined) releaseInboxPaints(oldest);
-    const held = draws.holdInboxPaints();
+    const held = draws.holdInboxPaints(document.getElementById("main-content") ?? document);
     inboxPaintHolds.set(press, {
       held,
-      releaseRenewal: claimInboxOpenRenewal((renewal) => held.renewals.push(renewal)),
       timeout: setTimeout(() => releaseInboxPaints(press), untilBound(press.started)),
     });
   }
@@ -651,7 +639,8 @@ function answeredFields(
   if (press.attempts > 1 && !replayed) return { request_route: route };
 }
 
-/** A reused node's paint before this commit belongs to the previous selection or readiness stage. */
+/** Watches the result `selector` names for `press`'s open, whose result's identifiers start with
+ *  `identifierPrefix`, until its mark. */
 export function drawInboxOpenResult(
   press: NamedInboxPress,
   selector: string,
@@ -668,9 +657,6 @@ export function drawInboxOpenResult(
     !press.marked && stillHere(press.visit) && isCurrent() && (estimated || pressInTime(press));
   const committedAt = performance.now();
   makeRoomForNamedDraw();
-  // The watch claims renewal until it stops, past its press's paint hold where that ends first.
-  const renewals: InboxOpenRenewalEvent[] = [];
-  const releaseRenewal = claimInboxOpenRenewal((renewal) => renewals.push(renewal));
   const cancel = draws.waitForDraw(
     current,
     committedAt,
@@ -698,11 +684,8 @@ export function drawInboxOpenResult(
     },
     {
       inboxOpen: {
-        candidates: INBOX_OPEN_CANDIDATES,
         identifierPrefix,
         held: inboxPaintHolds.get(press)?.held,
-        recover: recoverInboxOpenBodies,
-        renewals,
         estimated: () => {
           // Waiting for a saved estimate's native entry must not turn a completed result into a
           // late-content run; the watch itself ends one still incomplete at the bound (`overBound`).
@@ -715,7 +698,6 @@ export function drawInboxOpenResult(
       // The open's bound counts from its press, not from the commit.
       started: press.started,
       stopped: () => {
-        releaseRenewal();
         namedDraws.delete(watcher);
       },
       watchScroll: true,

@@ -23,7 +23,7 @@ function paint(
   }
 }
 
-test("reconcile removes stale authored attributes and writes an explicit timing marker", () => {
+test("reconcile removes stale authored attributes and keeps a kept node's own timing marker", () => {
   const live = document.createElement("div");
   const draft = draftOf('<p data-stale="obsolete">Same text</p>');
   const [paragraph] = draft.children;
@@ -38,15 +38,16 @@ test("reconcile removes stale authored attributes and writes an explicit timing 
   expect(paragraph).not.toHaveAttribute("data-stale");
   expect(paragraph).toHaveAttribute("elementtiming", "measured");
 
+  // A kept node never claims a newer marker without a paint of its own.
   fresh.setAttribute("elementtiming", "new-measurement");
   paint(live, draft, noOutlets);
   expect(live.firstChild).toBe(paragraph);
-  expect(paragraph).toHaveAttribute("elementtiming", "new-measurement");
+  expect(paragraph).toHaveAttribute("elementtiming", "measured");
 });
 
-test("equal coloured code keeps its tokens and receives a new timing marker", () => {
+test("equal coloured code keeps its tokens and its own timing marker", () => {
   const live = document.createElement("div");
-  const html = '<pre data-language="js"><code>const n = 1</code></pre>';
+  const html = '<pre data-language="js" elementtiming="drawn"><code>const n = 1</code></pre>';
   paint(live, draftOf(html));
   const source = live.firstElementChild as HTMLElement;
   const colored = source.cloneNode(true) as HTMLElement;
@@ -61,7 +62,7 @@ test("equal coloured code keeps its tokens and receives a new timing marker", ()
   paint(live, fresh, noOutlets);
   expect(live.firstElementChild).toBe(colored);
   expect(colored.querySelector(".proof-code-token")).toBe(token);
-  expect(colored).toHaveAttribute("elementtiming", "new-code");
+  expect(colored).toHaveAttribute("elementtiming", "drawn");
 
   paint(live, draftOf(html.replace('data-language="js"', 'data-language="py"')), noOutlets);
   expect(live.firstElementChild).not.toBe(colored);

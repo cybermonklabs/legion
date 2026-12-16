@@ -4,11 +4,12 @@ import {
   sessionLabel,
   shortSessionId,
 } from "@legion/contracts/actor-label";
-import { type MouseEventHandler, type ReactNode, useContext } from "react";
+import { type MouseEventHandler, type ReactNode, useState } from "react";
 
 import type { Actor } from "../../api/types";
 import { type PageWords, usePageWords, useTooltips } from "../../components/tooltips";
-import { InboxOpenBylineContext, useInboxOpenByline } from "../../lib/inbox-open-paint";
+import { INBOX_OPEN_TEXT_BOX_ATTRIBUTE } from "../../lib/inbox-open-end";
+import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import { INBOX_OPEN_NAMING_ATTRIBUTE } from "../../lib/timing-contract";
 import {
   focusVisibleRing,
@@ -147,6 +148,16 @@ const MARK_CLASS = "mr-1 inline-block h-2 w-2 shrink-0 rounded-full align-middle
 
 export const AGENT_SPAN_CLASS = "min-w-0 [overflow-wrap:anywhere]";
 
+/** Inside an Inbox result a session's name is a box of its own, an inline-block, whose words a
+ *  host's ellipsis cannot cut: the host would hide the whole box. So a host that cuts its one line
+ *  around such a name lays that line out as a row instead: its own words before the name keep
+ *  their width, trailing space included (`CUT_LINE_WORDS`), and so does the state mark, while the
+ *  name's root and its link shrink, and the box, as wide as the link at most, draws the ellipsis
+ *  itself where the host's line ended. */
+export const CUT_LINE_HOST =
+  "flex items-center [&>[data-agent-name]]:flex [&>[data-agent-name]]:items-center [&>[data-agent-name]>a]:min-w-0";
+export const CUT_LINE_WORDS = "shrink-0 whitespace-pre";
+
 /** Filled, amber-ringed, hollow and dashed: the states read apart without colour. */
 const STATE_MARK_CLASS: Record<AgentState, string> = {
   "not-running": `${MARK_CLASS} border-2 border-solid ${offlineDotBorder}`,
@@ -246,12 +257,19 @@ export function SessionAgentName({
 }): ReactNode {
   const tooltips = useTooltips();
   const page = usePageWords();
-  const bylines = useContext(InboxOpenBylineContext);
+  // Inside an Inbox result a byline says while its registry entry has not settled, so a part of
+  // the result that can still change its name or its state mark is not taken as drawn. Once
+  // settled it stays settled: a new read of its session's chunk - another session named beside
+  // it - starts from no failed attempt, and the name it settled on stays as drawn meanwhile.
+  const identifier = useInboxOpenElementTiming();
   const { registry, settled } = useRegistrySettled(
     { sessions: ["actor" in subject ? subject.actor.id : subject.sessionId] },
-    bylines?.waits() === true
+    identifier !== undefined
   );
   const { attribution, sessionId } = resolveAgent(subject, registry);
+  const [settledFor, setSettledFor] = useState<string | undefined>(undefined);
+  if (identifier !== undefined && settled && settledFor !== sessionId) setSettledFor(sessionId);
+  const naming = identifier !== undefined && !settled && settledFor !== sessionId;
   // Every form names a session by the one rule for a drawn session name, whether the host gave
   // the session's actor or its bare id: inside `NoTooltips` by a title, else the page's word, and
   // never by its short id, an address that names nobody. `data-agent-name` keeps the full id.
@@ -259,13 +277,27 @@ export function SessionAgentName({
   // The page's word for an agent nothing names is the page's own, so inside `NoTooltips` it
   // carries that mark and stands outside the mark of a name somebody was given.
   const fallbackMark = unnamed ? page?.pageChrome : undefined;
-  const shownName = fallbackMark === undefined ? name : <span {...fallbackMark}>{name}</span>;
+  const words = fallbackMark === undefined ? name : <span {...fallbackMark}>{name}</span>;
   const state = registry.state(sessionId);
-  const { naming, ref } = useInboxOpenByline<HTMLSpanElement>(
-    bylines,
-    `${state} ${name}${attribution}`,
-    settled
-  );
+  const underlined =
+    variant.kind !== "static" && variant.kind !== "control" && (inline === true || !tooltips);
+  // Inside an Inbox result the name is a box of its own, built again for each name and state it
+  // shows, so Chromium times the paint of what it shows now. An inline-block takes neither the
+  // link's underline nor its host's ellipsis: the box cuts its own words, and lines up on the
+  // text's top as the words did, and the underline is the words' own, so the box's ellipsis is
+  // drawn plain, as a host's is.
+  const shownName =
+    identifier === undefined ? (
+      words
+    ) : (
+      <span
+        className="inline-block max-w-full overflow-hidden text-ellipsis align-top"
+        key={`${identifier}\0${state}\0${name}`}
+        {...{ [INBOX_OPEN_TEXT_BOX_ATTRIBUTE]: "", elementtiming: identifier }}
+      >
+        {underlined ? <span className="underline">{words}</span> : words}
+      </span>
+    );
   const linkClass = tooltips ? LINK_CLASS : PAGE_LINK_CLASS;
   const to = buildAgentLivePath({ left: sessionId, right: null });
 
@@ -315,7 +347,6 @@ export function SessionAgentName({
       className={className === undefined ? AGENT_SPAN_CLASS : `${AGENT_SPAN_CLASS} ${className}`}
       data-agent-name={sessionId}
       data-agent-state={state}
-      ref={ref}
       {...{ [INBOX_OPEN_NAMING_ATTRIBUTE]: naming ? "" : undefined }}
       title={tooltips && name === shortSessionId(sessionId) ? sessionId : undefined}
       {...(fallbackMark === undefined ? page?.authorText : undefined)}

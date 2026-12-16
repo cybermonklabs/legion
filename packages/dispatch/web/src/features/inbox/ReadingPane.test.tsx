@@ -6,7 +6,7 @@ import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-quer
 // biome-ignore lint/style/noRestrictedImports: a file pasted, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { Profiler, type ReactNode, useEffect } from "react";
+import { Profiler, type ReactNode, useEffect, useLayoutEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
@@ -45,7 +45,6 @@ import type {
   Version,
 } from "../../api/types";
 import { beginNamedPress, identifyBrowserUser, startBrowserVisit } from "../../lib/browser-timings";
-import { claimInboxOpenRenewal } from "../../lib/inbox-open-paint";
 import { INBOX_OPEN_NAMING_ATTRIBUTE, PRESS_LIMIT_MS } from "../../lib/timing-contract";
 import { CHANGED_BLOCK_CLASS, type ChangeBaseline, changeMarksAgainst } from "../doc/change-marks";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
@@ -373,14 +372,25 @@ function PhoneSlots({
   );
 }
 
+/** Reads the page with `read` at the end of each commit that draws it, once every layout effect of
+ *  that commit has run: what the browser paints for that commit, since it paints no sooner, while
+ *  a passive effect can run after that paint. */
+function AtCommitEnd({ children, read }: { children: ReactNode; read: () => void }): ReactNode {
+  useLayoutEffect(() => read());
+  return children;
+}
+
 function renderPane({
   ask,
+  atCommitEnd = () => {},
   createEditor,
   openTiming,
   seed = () => {},
   slots = false,
 }: {
   ask: InboxRow;
+  /** Reads the page at the end of each commit (`AtCommitEnd`). */
+  atCommitEnd?: () => void;
   createEditor?: (inner: CreateEditor) => CreateEditor;
   /** The open of the question the column draws, where a press timed one. */
   openTiming?: InboxOpenTiming;
@@ -433,28 +443,30 @@ function renderPane({
       </Profiler>
     );
     return (
-      <MemoryRouter>
-        <QueryClientProvider client={client}>
-          <DocumentRuntime.Provider value={runtime}>
-            <MarginProvider>
-              <AnswerWrites>
-                <HandOnWrites onOut={recordHandOnsOut}>
-                  <SnoozeWrites onOut={recordOut}>
-                    {/* The head reads the Inbox's Assign to me state for the ask. */}
-                    <AskAssignWritesProvider>
-                      {targets === undefined ? (
-                        pane
-                      ) : (
-                        <PhoneSlots slots={targets}>{pane}</PhoneSlots>
-                      )}
-                    </AskAssignWritesProvider>
-                  </SnoozeWrites>
-                </HandOnWrites>
-              </AnswerWrites>
-            </MarginProvider>
-          </DocumentRuntime.Provider>
-        </QueryClientProvider>
-      </MemoryRouter>
+      <AtCommitEnd read={atCommitEnd}>
+        <MemoryRouter>
+          <QueryClientProvider client={client}>
+            <DocumentRuntime.Provider value={runtime}>
+              <MarginProvider>
+                <AnswerWrites>
+                  <HandOnWrites onOut={recordHandOnsOut}>
+                    <SnoozeWrites onOut={recordOut}>
+                      {/* The head reads the Inbox's Assign to me state for the ask. */}
+                      <AskAssignWritesProvider>
+                        {targets === undefined ? (
+                          pane
+                        ) : (
+                          <PhoneSlots slots={targets}>{pane}</PhoneSlots>
+                        )}
+                      </AskAssignWritesProvider>
+                    </SnoozeWrites>
+                  </HandOnWrites>
+                </AnswerWrites>
+              </MarginProvider>
+            </DocumentRuntime.Provider>
+          </QueryClientProvider>
+        </MemoryRouter>
+      </AtCommitEnd>
     );
   };
   const view = render(tree(ask));
@@ -1630,6 +1642,46 @@ test("a second approval request opens the column at its own start, wherever the 
     );
     // The same element throughout: the column was scrolled, not rebuilt.
     expect(screen.getByTestId("inbox-pane-scroller")).toBe(scroller);
+  } finally {
+    view.unmount();
+  }
+});
+
+// The start is written in the commit that draws the next request's version, so the browser never
+// paints that version at the offset the first request left: what Chromium paints out of view, it
+// times as painted out of view.
+test("a second approval request's column is at its start in the commit that draws it, before the browser paints it", async () => {
+  await warmMarkdownRenderer();
+  const latest = "# Plan\n\nThe plan ships behind a canary today.\n";
+  /** Where the column stood at the end of each commit that drew the second request. */
+  const painted: number[] = [];
+  const { rerender, view } = renderPane({
+    ask: approvalAsk(),
+    atCommitEnd: () => {
+      const question = globalThis.document.querySelector('[data-testid="pane-approval-question"]');
+      const scroller = globalThis.document.querySelector('[data-testid="inbox-pane-scroller"]');
+      if (question?.getAttribute("data-inbox-approval-question") === SECOND_REQUEST.id) {
+        painted.push(scroller?.scrollTop ?? Number.NaN);
+      }
+    },
+    seed: (client) =>
+      seedDocument(
+        client,
+        document({
+          approval: { carries_version: null, latest_version: 4, state: "awaiting" },
+          versions: [version(4)],
+        }),
+        { 4: latest }
+      ),
+  });
+  try {
+    expect(await screen.findByLabelText("Document version 4")).toBeDefined();
+    screen.getByTestId("inbox-pane-scroller").scrollTop = 240;
+
+    rerender(approvalAsk(undefined, SECOND_REQUEST));
+
+    await waitFor(() => expect(painted.length).toBeGreaterThan(0));
+    expect(painted[0]).toBe(0);
   } finally {
     view.unmount();
   }
@@ -4693,61 +4745,45 @@ const REVIEW_IT_DECISION = {
 test("a placed decision's footer stays in its block while another decision of the document is selected, and neither block mounts its card or an option row again", async () => {
   const ship = SHIP_IT_DECISION.ask;
   const hold = HOLD_IT_DECISION.ask;
-  // Each selection is an Inbox open of its own, which waits for its paint from the selection on.
-  let releaseRenewal: (() => void) | undefined;
-  const nextOpen = () => {
-    releaseRenewal?.();
-    releaseRenewal = claimInboxOpenRenewal();
-  };
+  const pane = renderDecisions([SHIP_IT_DECISION, HOLD_IT_DECISION]);
+  const { blockOf, drawnIn, keeps } = pane;
   try {
-    nextOpen();
-    const pane = renderDecisions([SHIP_IT_DECISION, HOLD_IT_DECISION]);
-    const { blockOf, drawnIn, keeps } = pane;
-    try {
-      await pane.place();
-      await userEvent
-        .setup()
-        .click(within(blockOf("ship_it")).getByRole("radio", { name: "Hold" }));
-      const shipIt = drawnIn("ship_it");
-      const holdIt = drawnIn("hold_it");
-      expect(
-        [shipIt, holdIt].every(({ article, header }) => article !== null && header !== null)
-      ).toBe(true);
+    await pane.place();
+    await userEvent.setup().click(within(blockOf("ship_it")).getByRole("radio", { name: "Hold" }));
+    const shipIt = drawnIn("ship_it");
+    const holdIt = drawnIn("hold_it");
+    expect(
+      [shipIt, holdIt].every(({ article, header }) => article !== null && header !== null)
+    ).toBe(true);
 
-      nextOpen();
-      await pane.select(hold);
-      expect(keeps("ship_it", shipIt)).toBe(true);
-      expect(keeps("hold_it", holdIt)).toBe(true);
-      expect(within(blockOf("ship_it")).getByRole("radio", { name: "Hold" })).toBeChecked();
-      // Left behind, the footer carries nothing of the Inbox's open.
-      expect(blockOf("ship_it").hasAttribute("data-inbox-decision")).toBe(false);
-      expect(
-        blockOf("ship_it").querySelector(
-          '[data-inbox-decision-footer], [data-inbox-placed], [data-inbox-open-body], [elementtiming^="inbox-open:"]'
-        )
-      ).toBeNull();
+    await pane.select(hold);
+    expect(keeps("ship_it", shipIt)).toBe(true);
+    expect(keeps("hold_it", holdIt)).toBe(true);
+    expect(within(blockOf("ship_it")).getByRole("radio", { name: "Hold" })).toBeChecked();
+    // Left behind, the footer is no longer the open's: its tags keep the value they were built
+    // with, since nothing draws it again.
+    expect(blockOf("ship_it").hasAttribute("data-inbox-decision")).toBe(false);
+    expect(
+      blockOf("ship_it").querySelector("[data-inbox-decision-footer], [data-inbox-placed]")
+    ).toBeNull();
 
-      nextOpen();
-      await pane.select(ship);
-      await waitFor(() =>
-        expect(blockOf("ship_it").querySelector(`[data-inbox-placed="${ship.id}"]`)).not.toBeNull()
-      );
-      expect(keeps("ship_it", shipIt)).toBe(true);
-      expect(keeps("hold_it", holdIt)).toBe(true);
-      expect(within(blockOf("ship_it")).getByRole("radio", { name: "Hold" })).toBeChecked();
-      expect(blockOf("hold_it").hasAttribute("data-inbox-decision")).toBe(false);
-      // Selected again, the footer is the open's once more.
-      expect(
-        blockOf("ship_it").querySelector(
-          `[data-inbox-decision-footer="${ship.id}"] [data-inbox-open-body]`
-        ) !== null
-      ).toBe(true);
-      expect(pane.view.container.querySelector("[data-inbox-pane-early]")).toBeNull();
-    } finally {
-      pane.restore();
-    }
+    await pane.select(ship);
+    await waitFor(() =>
+      expect(blockOf("ship_it").querySelector(`[data-inbox-placed="${ship.id}"]`)).not.toBeNull()
+    );
+    expect(keeps("ship_it", shipIt)).toBe(true);
+    expect(keeps("hold_it", holdIt)).toBe(true);
+    expect(within(blockOf("ship_it")).getByRole("radio", { name: "Hold" })).toBeChecked();
+    expect(blockOf("hold_it").hasAttribute("data-inbox-decision")).toBe(false);
+    // Selected again, the footer is the open's once more.
+    expect(
+      blockOf("ship_it").querySelector(
+        `[data-inbox-decision-footer="${ship.id}"] [data-inbox-open-body]`
+      ) !== null
+    ).toBe(true);
+    expect(pane.view.container.querySelector("[data-inbox-pane-early]")).toBeNull();
   } finally {
-    releaseRenewal?.();
+    pane.restore();
   }
 });
 
@@ -4989,24 +5025,15 @@ test("the early form holds the selected decision's footer element alone after th
   );
   const asks = mockAskReads([first, next]);
   getArtifact.mockImplementation(() => new Promise(() => {}));
-  // Each selection is an Inbox open of its own, which waits for its paint from the selection on.
-  let releaseRenewal: (() => void) | undefined;
-  const nextOpen = () => {
-    releaseRenewal?.();
-    releaseRenewal = claimInboxOpenRenewal();
-  };
   try {
-    nextOpen();
     const { rerender, view } = renderPane({ ask: first });
     const footerOf = (ask: InboxRow) =>
       view.container.querySelector(`[data-inbox-decision-footer="${ask.id}"]`);
     try {
       await earlyDecision(view.container);
-      nextOpen();
       rerender(next);
       await waitFor(() => expect(footerOf(next)).not.toBeNull());
       const section = await earlyDecision(view.container);
-      nextOpen();
       rerender(first);
       await waitFor(() => expect(footerOf(first)).not.toBeNull());
       expect(await earlyDecision(view.container)).toBe(section);
@@ -5017,7 +5044,6 @@ test("the early form holds the selected decision's footer element alone after th
       view.unmount();
     }
   } finally {
-    releaseRenewal?.();
     readiness.mockRestore();
     asks.mockRestore();
   }
@@ -5383,11 +5409,9 @@ test("a decision's early question is its own open's result, with its painted tex
   );
   const asks = mockAskReads([first, next]);
   getArtifact.mockImplementation(() => new Promise(() => {}));
-  // Each decision draws as the Inbox open that selected it, which waits for its paint.
-  let releaseRenewal: (() => void) | undefined;
+  // Each decision draws as the Inbox result it is, its text built tagged.
   let rendered: ReturnType<typeof renderPane> | undefined;
   try {
-    releaseRenewal = claimInboxOpenRenewal();
     rendered = renderPane({ ask: first });
     const { rerender, view } = rendered;
     const witnessOf = async (question: string) =>
@@ -5409,7 +5433,6 @@ test("a decision's early question is its own open's result, with its painted tex
     expect(firstQuestion.closest(inboxOpenResultSelector(next.id, "ask"))).toBeNull();
     expect(nextQuestion.closest(inboxOpenResultSelector(first.id, "ask"))).toBeNull();
   } finally {
-    releaseRenewal?.();
     rendered?.view.unmount();
     readiness.mockRestore();
     asks.mockRestore();
@@ -5898,8 +5921,8 @@ const ASKER: Agent = {
   title: "Release bot",
 };
 
-/** A timed Inbox open, as a press on the Inbox page makes one: the bylines of the result it opens
- *  take part in it. No first screen is watched, so the open's result arms no paint watch. */
+/** A timed Inbox open, as a press on the Inbox page makes one. No first screen is watched, so the
+ *  open's result arms no paint watch. */
 function timedOpen(): { readonly open: InboxOpenTiming; readonly restore: () => void } {
   const rum = spyOnRum("changed");
   startBrowserVisit("/", "/", "inbox", undefined);

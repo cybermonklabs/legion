@@ -32,7 +32,8 @@ export function ComposerFoot({
   /** The marks Send carries for a timed press (`RefusableButton.wordsMark`), else none. */
   readonly sendMark: ComponentProps<typeof RefusableButton>["wordsMark"];
   readonly submitReason: string | undefined;
-  readonly title: string;
+  /** Send's words: the composer's title, inside an Inbox result in a box of its own. */
+  readonly title: ReactNode;
 }): ReactNode {
   return (
     <>

@@ -112,6 +112,65 @@ function boundOpen(id: string, support = "supported") {
     )
   );
 }
+/** A missing observation's page record, in the shape its page writes. */
+const missedPaint: InboxOpenMissedPaint = {
+  changes: [{ at_ms: 12, change: "added", id: "body" }],
+  checked_ms: 90,
+  checks: { before_insertion: 1, no_render_time: 1, not_visible: 1 },
+  commit_ms: 9,
+  entries: [
+    { check: "before_insertion", id: "body", render_ms: 20 },
+    { check: "not_visible", id: "body", render_ms: 30.5 },
+    { check: "no_render_time", id: "body" },
+  ],
+  incomplete: "target_unpainted",
+  layout_changes: 3,
+  lower_bound: { hold: "pending_markdown", kept_view: true, ms: 80 },
+  targets: 1,
+  unpainted: ["body"],
+};
+/** The record as a page wrote it while the open still renewed its bodies, which a record's event
+ *  evidence can hold. */
+const renewedMissedPaint = {
+  changes: [{ at_ms: 12, change: "added", id: "body" }],
+  checked_ms: 90,
+  checks: { before_renewal: 1, not_visible: 1 },
+  commit_ms: 9,
+  entries: [
+    { check: "before_renewal", id: "body", render_ms: 20 },
+    { check: "not_visible", id: "body", render_ms: 30.5 },
+  ],
+  incomplete: "target_unpainted",
+  layout_changes: 3,
+  recover: { bodies: 0, clipped: 2, unreported: 0 },
+  renewals: [{ at_ms: 10, id: "body", outcome: "moved", reason: "complete" }],
+  renewals_more: 1,
+  targets: 1,
+  unpainted: ["body"],
+};
+const heldPastTarget: Pick<InboxOpenMissedPaint, "lower_bound"> = {
+  lower_bound: { hold: "pending_markdown", kept_view: true, ms: 300 },
+};
+/** An open that ended at a frame estimate 320 ms after its press, with the page's record. */
+function frameEstimate(id: string, record?: unknown) {
+  return open(id, {
+    duration_ms: 320,
+    press_to_mark_ms: 330,
+    render_source: "frame_bound",
+    render_bound_ms: 16,
+    ...(record === undefined ? {} : { missed_paint: record }),
+  });
+}
+/** `markdown` with its Inbox open event evidence changed by `change`. */
+function withEvidence(
+  markdown: string,
+  change: (events: Record<string, unknown>[]) => void
+): string {
+  const json = required(/```inbox-open-evidence\n(.*)\n```/.exec(markdown)?.[1]);
+  const evidence = JSON.parse(json);
+  change(evidence.events);
+  return markdown.replace(json, () => JSON.stringify(evidence));
+}
 function input(marks = fast()) {
   return { ...allSteps(), marks, requests: [], inboxRepair: repair };
 }
@@ -431,29 +490,22 @@ test("request-start and frame-estimate diagnostics never replace native latency 
   ).toBeFalse();
 });
 
-const missedPaint: InboxOpenMissedPaint = {
-  changes: [{ at_ms: 12, change: "added", id: "body" }],
-  checked_ms: 140,
-  checks: { no_render_time: 1, not_visible: 1 },
-  commit_ms: 9,
-  entries: [
-    { check: "not_visible", id: "body", render_ms: 30.5 },
-    { check: "no_render_time", id: "body" },
-  ],
-  incomplete: "target_unpainted",
-  layout_changes: 3,
-  recover: { bodies: 0, clipped: 2, unreported: 0 },
-  renewals: [{ at_ms: 10, id: "body", outcome: "moved", reason: "complete" }],
-  targets: 1,
-  unpainted: ["body"],
-};
-
-test("a missing observation keeps its page's missed-paint record as event evidence that decides nothing", () => {
+test("a missing observation keeps its page's missed-paint record as event evidence, and a record out of its shape is left out", () => {
   const estimate = { render_source: "frame_bound", render_bound_ms: 16 };
+  const scrolled = { ...missedPaint, reader_scroll: { at_ms: 60 } };
+  const garbled = [
+    { ...missedPaint, incomplete: "elsewhere" },
+    { ...missedPaint, lower_bound: undefined },
+    { ...missedPaint, lower_bound: { ...missedPaint.lower_bound, kept_view: "yes" } },
+    { ...missedPaint, lower_bound: { ...missedPaint.lower_bound, hold: "elsewhere" } },
+    { ...missedPaint, reader_scroll: { at_ms: "soon" } },
+    renewedMissedPaint,
+  ];
   const marks = [
     ...fast(),
     open("missed", { ...estimate, missed_paint: missedPaint }),
-    open("garbled", { ...estimate, missed_paint: { ...missedPaint, incomplete: "elsewhere" } }),
+    open("scrolled", { ...estimate, missed_paint: scrolled }),
+    ...garbled.map((record, i) => open(`garbled-${i}`, { ...estimate, missed_paint: record })),
     open("native", { missed_paint: missedPaint }),
     open("unsupported", { ...estimate, element_timing: "unsupported", missed_paint: missedPaint }),
   ];
@@ -461,26 +513,176 @@ test("a missing observation keeps its page's missed-paint record as event eviden
   const result = required(summary.inboxOpen);
   const kept = new Map(result.events.map((event) => [event.id, event.missedPaint]));
   expect(kept.get("missed")).toEqual(missedPaint);
-  expect([kept.get("garbled"), kept.get("native"), kept.get("unsupported")]).toEqual([
-    undefined,
-    undefined,
-    undefined,
-  ]);
-  expect(result.cohorts.configured).toMatchObject({ missing: 2, native: 21, unsupported: 1 });
+  expect(kept.get("scrolled")).toEqual(scrolled);
+  for (const id of [...garbled.map((_, i) => `garbled-${i}`), "native", "unsupported"])
+    expect(kept.get(id)).toBeUndefined();
+  expect(result.cohorts.configured).toMatchObject({ missing: 8, native: 21, unsupported: 1 });
   const markdown = renderReport(summary, [], []);
-  const line = required(
-    markdown.split("\n").find((each) => each.startsWith("Inbox missing observation missed:"))
-  );
-  for (const named of ["target_unpainted", "not_visible 1", "complete moved", "2 clipped"]) {
+  const lines = markdown.split("\n");
+  const line = required(lines.find((each) => each.startsWith("Inbox missing observation missed:")));
+  for (const named of [
+    "target_unpainted",
+    "before_insertion 1",
+    "Lower bound: 80 ms, at the release of pending_markdown",
+  ]) {
     expect(line).toContain(named);
   }
-  expect(
-    markdown.split("\n").some((each) => each.startsWith("Inbox missing observation garbled"))
-  ).toBeFalse();
+  expect(lines.find((each) => each.startsWith("Inbox missing observation scrolled:"))).toContain(
+    "The reader scrolled before completion, 60 ms after the press."
+  );
+  expect(lines.some((each) => each.startsWith("Inbox missing observation garbled"))).toBeFalse();
   checkRecord(markdown);
-  expect(() =>
-    checkRecord(markdown.replace('"incomplete":"target_unpainted"', '"incomplete":"elsewhere"'))
-  ).toThrow(/missed-paint record/);
+  for (const [from, to] of [
+    ['"incomplete":"target_unpainted"', '"incomplete":"elsewhere"'],
+    ['"kept_view":true', '"kept_view":"true"'],
+    ['"reader_scroll":{"at_ms":60}', '"reader_scroll":{"at_ms":"60"}'],
+  ])
+    expect(() => checkRecord(markdown.replace(from, to))).toThrow(/missed-paint record/);
+});
+
+test("a record whose evidence holds a missed-paint record from before the lower bound still checks", async () => {
+  const markdown = renderReport(
+    makeReport(input([...fast(), frameEstimate("renewed", missedPaint)])),
+    [],
+    []
+  );
+  const renewed = (record: unknown) =>
+    withEvidence(
+      // The reader of that record wrote no line of lower bounds and reader scrolls.
+      markdown
+        .split("\n")
+        .filter((line) => !line.includes(" lower bounds and reader scrolls: "))
+        .join("\n"),
+      (events) => {
+        required(events.find((event) => event.id === "renewed")).missedPaint = record;
+      }
+    );
+  const earlier = renewed(renewedMissedPaint);
+  checkRecord(earlier);
+  const record = join(dirs(), "record.md");
+  await Bun.write(record, earlier);
+  expect(await cli(["--check-record", record])).toMatchObject({ status: 0, stderr: "" });
+  const [renewal] = renewedMissedPaint.renewals;
+  for (const garbled of [
+    { ...renewedMissedPaint, renewals: [{ ...renewal, outcome: "elsewhere" }] },
+    { ...renewedMissedPaint, renewals: [{ ...renewal, reason: "elsewhere" }] },
+    { ...renewedMissedPaint, recover: { bodies: 0, clipped: -1, unreported: 0 } },
+    { ...renewedMissedPaint, renewals_more: "one" },
+    { ...renewedMissedPaint, entries: [{ check: "before_insertion", id: "body", render_ms: 20 }] },
+  ])
+    expect(() => checkRecord(renewed(garbled))).toThrow(/missed-paint record/);
+});
+
+test("a missing observation whose hold kept its view past 200 ms counts above the target in the p90 verdict alone, apart from over-the-bound presses", () => {
+  const held = [1, 2, 3].map((i) =>
+    frameEstimate(`held-${i}`, { ...missedPaint, ...heldPastTarget })
+  );
+  const summary = makeReport(input([...fast(), boundOpen("over-bound"), ...held]));
+  for (const cohort of ["configured", "all"] as const)
+    expect(required(summary.inboxOpen).cohorts[cohort]).toMatchObject({
+      verdict: "miss",
+      judged: 21,
+      native: 20,
+      bound: 1,
+      byLowerBound: 3,
+      missing: 3,
+      unknownTime: 3,
+      measuredP90: 100,
+      favourableP90: "unbounded",
+      unfavourableP90: "unbounded",
+    });
+  // Never a measured time: every row and every asset's figures are those the same opens give
+  // with no record.
+  const plain = makeReport(
+    input([...fast(), boundOpen("over-bound"), ...[1, 2, 3].map((i) => frameEstimate(`held-${i}`))])
+  );
+  expect(summary.rows).toEqual(plain.rows);
+  expect(required(summary.inboxOpen).assets).toEqual(required(plain.inboxOpen).assets);
+});
+
+test("a lower bound of 200 ms or less, or one whose hold only delayed the mark, leaves its open's time unknown", () => {
+  for (const lower_bound of [
+    { hold: "pending_markdown", kept_view: true, ms: 200 },
+    { hold: "names_pending", kept_view: false, ms: 300 },
+  ] as const) {
+    const held = [1, 2, 3].map((i) => frameEstimate(`held-${i}`, { ...missedPaint, lower_bound }));
+    expect(judged([...fast(), ...held]).cohorts.configured).toMatchObject({
+      verdict: "unknown",
+      judged: 20,
+      missing: 3,
+      unknownTime: 3,
+      measuredP90: 100,
+    });
+  }
+});
+
+test("opens the reader scrolled before completion stay counted with unknown time, each cohort gives their share, and a verdict they could change is unknown", () => {
+  const scrolled = (n: number, lower_bound = missedPaint.lower_bound) =>
+    Array.from({ length: n }, (_, i) =>
+      frameEstimate(`scrolled-${i}`, { ...missedPaint, lower_bound, reader_scroll: { at_ms: 60 } })
+    );
+  expect(judged([...fast(), ...scrolled(2)]).cohorts.configured).toMatchObject({
+    verdict: "pass",
+    total: 22,
+    readerScroll: 2,
+    missing: 2,
+    unknownTime: 2,
+  });
+  expect(judged([...fast(), ...scrolled(3)]).cohorts.all).toMatchObject({
+    verdict: "unknown",
+    total: 23,
+    readerScroll: 3,
+    missing: 3,
+    unknownTime: 3,
+  });
+  expect(
+    judged([...fast(), ...scrolled(3, heldPastTarget.lower_bound)]).cohorts.configured
+  ).toMatchObject({ verdict: "miss", readerScroll: 3, byLowerBound: 3 });
+});
+
+test("format 6 gives the lower-bound count and the reader-scroll share a line of their own, and no row of formats 3 to 5 changes", () => {
+  const records = [
+    ...[1, 2, 3].map((i) => [`held-${i}`, { ...missedPaint, ...heldPastTarget }] as const),
+    ...[1, 2].map(
+      (i) => [`scrolled-${i}`, { ...missedPaint, reader_scroll: { at_ms: 60 } }] as const
+    ),
+  ];
+  const summary = makeReport(
+    input([...fast(), ...records.map(([id, record]) => frameEstimate(id, record))])
+  );
+  const plain = makeReport(input([...fast(), ...records.map(([id]) => frameEstimate(id))]));
+  expect(summary.rows).toEqual(plain.rows);
+  const markdown = renderReport(summary, [], []);
+  expect(markdown).toContain("Timing report format: 6.");
+  for (const cohort of ["configured", "all"])
+    expect(markdown).toContain(
+      `Inbox open ${cohort} lower bounds and reader scrolls: 3 missing observations over 200 ms by their lower bound, counted above the target in the p90 verdict only; 2 of 25 eligible opens scrolled by the reader before completion, with unknown time.`
+    );
+  checkRecord(markdown);
+  for (const [from, to] of [
+    ["3 missing observations over 200 ms", "2 missing observations over 200 ms"],
+    ["2 of 25 eligible opens", "0 of 25 eligible opens"],
+  ])
+    expect(() => checkRecord(markdown.replace(from, to))).toThrow(/Inbox open lower bounds/);
+});
+
+test("a read without the repair manifest gives the same rows whatever an open's missed-paint record says", () => {
+  const base = allSteps();
+  const records = [
+    { ...missedPaint, ...heldPastTarget },
+    { ...missedPaint, reader_scroll: { at_ms: 60 } },
+  ];
+  const read = (record: (i: number) => unknown) =>
+    makeReport({
+      ...base,
+      marks: [...base.marks, ...records.map((_, i) => frameEstimate(`recorded-${i}`, record(i)))],
+    });
+  const recorded = read((i) => records[i]);
+  expect(recorded.inboxOpen).toBeUndefined();
+  expect(recorded.rows).toEqual(read(() => undefined).rows);
+  const markdown = renderReport(recorded, [], []);
+  expect(markdown).toContain("Timing report format: 5.");
+  checkRecord(markdown);
 });
 
 test("one cohort's external cause cannot excuse another cohort and measurement gaps never qualify", () => {

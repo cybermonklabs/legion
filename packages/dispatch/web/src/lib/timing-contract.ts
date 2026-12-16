@@ -1,5 +1,7 @@
 import { DISPATCH_TIMING_POST_ROUTES } from "@legion/contracts/dispatch-api-limits";
 
+import { isInboxOpenIdentifier } from "./inbox-open-end";
+
 export const TIMING_MARK = {
   firstScreen: "dispatch.first-screen",
   inboxOpen: "dispatch.inbox.open",
@@ -48,30 +50,26 @@ export const INBOX_OPEN_BODY_ATTRIBUTE = "data-inbox-open-body";
 /** Stands in the result for the part of it the page draws after its first frames, so an open is
  *  not complete while it is in view. */
 export const INBOX_OPEN_LATER_ATTRIBUTE = "data-inbox-open-later";
-/** Stands on a session's byline in an Inbox open's result while the agent registry has not
- *  settled for that session (`useInboxOpenByline`), so an open is not complete while a byline in
- *  view can still change what it draws: its name, or its state mark. */
+/** Stands on a session's byline in an Inbox result while the agent registry has not settled for
+ *  that session (`SessionName`), so an open is not complete while a byline in view can still
+ *  change what it draws: its name, or its state mark. */
 export const INBOX_OPEN_NAMING_ATTRIBUTE = "data-inbox-open-naming";
-
-const INBOX_OPEN_TIMING = "inbox-open:";
-
-export function inboxOpenElementTiming(threadId: string, bodyOrControlId: string): string {
-  return `${INBOX_OPEN_TIMING}${threadId}:${bodyOrControlId}`;
-}
 
 /** What a missed-paint record names an identifier by: the part after the open's own prefix,
  *  `other-open` for another open's target, whose thread the record does not name, or a page
  *  target's own name. */
 export function inboxOpenRecordId(prefix: string, identifier: string): string {
   if (identifier.startsWith(prefix)) return identifier.slice(prefix.length);
-  return identifier.startsWith(INBOX_OPEN_TIMING) ? "other-open" : identifier;
+  return isInboxOpenIdentifier(identifier) ? "other-open" : identifier;
 }
 
 /** The checks an Inbox open's result watch makes of each element entry it is offered, in the
- *  order it makes them; `before_renewal` names a paint from a frame before the last renewal in
- *  place under its identifier, `accepted` a paint it kept, `clipped_earlier` an entry of an
- *  element whose paint had already come clipped, and `unjudged` an entry received before the
- *  watch armed that the watch never judged. */
+ *  order it makes them; `before_commit` names a paint at or before the press, `other_identifier`
+ *  an entry that does not carry the open's prefix, which the end rule never counts,
+ *  `before_insertion` a paint from before its element's latest insertion into the page, which
+ *  cannot show that element, `not_visible` a paint made out of view, `clipped_earlier` one made
+ *  out of view that came before the watch armed, `accepted` a paint the end rule can take, and
+ *  `unjudged` an entry received before the watch armed that the watch never judged. */
 export const INBOX_ENTRY_CHECK = {
   notCurrent: "not_current",
   noRenderTime: "no_render_time",
@@ -82,7 +80,7 @@ export const INBOX_ENTRY_CHECK = {
   outsideResult: "outside_result",
   otherIdentifier: "other_identifier",
   identifierChanged: "identifier_changed",
-  beforeRenewal: "before_renewal",
+  beforeInsertion: "before_insertion",
   afterNow: "after_now",
   pastBound: "past_bound",
   notVisible: "not_visible",
@@ -103,31 +101,6 @@ export const INBOX_OPEN_INCOMPLETE = {
 } as const;
 export type InboxOpenIncomplete =
   (typeof INBOX_OPEN_INCOMPLETE)[keyof typeof INBOX_OPEN_INCOMPLETE];
-/** Why a body was renewed: its completion, a readiness change, a visible target whose paint came
- *  clipped, a visible target with no accepted paint of its own from a reported frame painted after
- *  the target's renewal, or a watch's rescan of a shown body without a visible target. */
-export const INBOX_RENEWAL_REASONS = [
-  "complete",
-  "ready",
-  "clipped",
-  "unreported",
-  "rescan",
-] as const;
-export type InboxRenewalReason = (typeof INBOX_RENEWAL_REASONS)[number];
-/** What a renewal did: the target it moved, kept in place or wrapped; no usable holder; a rescan
- *  that found the holder its last decision found; or none, its body off the page or no longer
- *  current. */
-export const INBOX_RENEWAL_OUTCOME = {
-  moved: "moved",
-  retained: "retained",
-  wrapped: "wrapped",
-  noTarget: "no_target",
-  unchanged: "unchanged",
-  detached: "detached",
-  notCurrent: "not_current",
-} as const;
-export type InboxRenewalOutcome =
-  (typeof INBOX_RENEWAL_OUTCOME)[keyof typeof INBOX_RENEWAL_OUTCOME];
 export const INBOX_TARGET_CHANGES = ["added", "removed", "tagged", "untagged"] as const;
 export type InboxTargetChange = (typeof INBOX_TARGET_CHANGES)[number];
 /** The most items each list of a missed-paint record keeps. */
@@ -139,12 +112,12 @@ export const INBOX_OPEN_RECORD_LIMIT = 20;
  *  fewer than it has, it keeps the first and the latest of the items it ranks first. An `id` is
  *  `inboxOpenRecordId`'s. */
 export type InboxOpenMissedPaint = {
-  /** The commit that armed the watch: a paint at or before it is an earlier stage's. */
+  /** The commit that armed the watch. */
   commit_ms: number;
   /** The completion check the watch's last pass stopped at, and that pass. */
   incomplete: InboxOpenIncomplete;
   checked_ms: number;
-  /** The visible timed targets that pass found, and those of them with no accepted paint. */
+  /** The demanded elements in view that pass found, and those of them with no valid entry. */
   targets: number;
   unpainted: readonly string[];
   unpainted_more?: number;
@@ -164,18 +137,13 @@ export type InboxOpenMissedPaint = {
    *  their identifier. */
   changes: readonly { at_ms: number; change: InboxTargetChange; id: string }[];
   changes_more?: number;
-  /** Each renewal of a body from the press, ranking the open's own first. */
-  renewals: readonly {
-    at_ms: number;
-    reason: InboxRenewalReason;
-    outcome: InboxRenewalOutcome;
-    id: string;
-  }[];
-  renewals_more?: number;
-  /** What the watch asked to renew: shown bodies with no visible target, one count per body each
-   *  pass; and visible targets whose paint came clipped, or with no accepted paint from a
-   *  reported frame painted after their renewal, one count per target each pass. */
-  recover: { bodies: number; clipped: number; unreported: number };
+  /** The reader's own scroll before completion, which brought into view elements Chromium had
+   *  painted out of view: Chromium makes no later entry for them, so the open has no time. */
+  reader_scroll?: { at_ms: number };
+  /** The press to the release of the last hold that kept the result from being complete, that
+   *  hold, and whether it kept that part of the view from being shown (`kept_view`) rather than
+   *  only delaying the mark. */
+  lower_bound: { ms: number; hold: InboxOpenIncomplete; kept_view: boolean };
   /** The page changes the watch counted after it armed. */
   layout_changes: number;
 };

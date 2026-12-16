@@ -2,56 +2,20 @@ import { afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
 import { act, waitFor } from "@testing-library/react";
 
 import { renderWithQueries as render } from "../../__tests__/query-provider";
-import { layOut, onTimedInboxPage } from "../../__tests__/timed-inbox-open";
-import {
-  claimInboxOpenRenewal,
-  InboxOpenPaintScope,
-  renewInboxOpenBodies,
-} from "../../lib/inbox-open-paint";
+import { inboxOpenPrefix } from "../../lib/inbox-open-end";
+import { InboxOpenPaintScope } from "../../lib/inbox-open-paint";
 import { resetCodeHighlighting } from "./code-highlighting";
-import type { HighlightReply, HighlightRequest } from "./code-highlighting.worker";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
+import { AddOnWorker, addOnAnswers, watchPaint } from "./painted-holders-fixture";
 import { WHOLE_TEXT } from "./task-comments";
-
-/** What the worker's colours wait for: a row that renews a block before they come holds them. */
-let coloursHeld: Promise<void> = Promise.resolve();
-
-/** A highlighter worker that colours each block whole once `coloursHeld` lets it, at once unless a
- *  row holds them, so a block's coloured clone replaces it while the open that renewed it waits. */
-class ColouringWorker {
-  private listeners: ((event: { data: HighlightReply }) => void)[] = [];
-
-  constructor() {
-    queueMicrotask(() => this.send({ ready: true }));
-  }
-
-  addEventListener(type: string, listener: (event: { data: HighlightReply }) => void): void {
-    if (type === "message") this.listeners.push(listener);
-  }
-
-  postMessage({ id, text }: HighlightRequest): void {
-    void coloursHeld.then(() =>
-      this.send({
-        id,
-        tokens: [{ from: 0, style: "--code-light:#123456;--code-dark:#abcdef", to: text.length }],
-      })
-    );
-  }
-
-  terminate(): void {}
-
-  private send(reply: HighlightReply): void {
-    for (const listener of this.listeners) listener({ data: reply });
-  }
-}
 
 const CODE = "```js\nconst answer = 42;\n```";
 const pageWorker = globalThis.Worker;
 beforeAll(warmMarkdownRenderer);
 beforeEach(() => {
-  globalThis.Worker = ColouringWorker as unknown as typeof Worker;
-  coloursHeld = Promise.resolve();
+  globalThis.Worker = AddOnWorker as unknown as typeof Worker;
+  addOnAnswers.colours = Promise.resolve();
   resetCodeHighlighting();
 });
 afterEach(() => {
@@ -59,88 +23,68 @@ afterEach(() => {
   globalThis.Worker = pageWorker;
 });
 
-const body = (threadId: string | undefined) => (
-  <InboxOpenPaintScope threadId={threadId}>
-    <MarkdownBody taskComments={WHOLE_TEXT} markdown={CODE} />
-  </InboxOpenPaintScope>
-);
-
-/** The coloured block, once it carries the open's tag: the target the open's paint is of. */
-function colouredTarget(container: HTMLElement): Promise<HTMLElement> {
+/** The code block of `container` once its colours have come. */
+function colouredBlock(container: HTMLElement): Promise<HTMLElement> {
   return waitFor(() => {
-    const coloured = container.querySelector<HTMLElement>(
-      'pre[elementtiming^="inbox-open:thread-1:"]'
-    );
+    const coloured = container.querySelector<HTMLElement>("pre");
     if (coloured?.querySelector(".proof-code-token") == null) {
-      throw new Error("No coloured code block carries the open's tag yet.");
+      throw new Error("The code block is not coloured yet.");
     }
     return coloured;
   });
 }
 
-test("a code block coloured while an open waits keeps the open's tag, and gives it back when the open ends", async () => {
-  const release = claimInboxOpenRenewal();
-  let released = false;
-  const view = render(body("thread-1"));
-  try {
-    const coloured = await colouredTarget(view.container);
-    expect(coloured.isConnected).toBe(true);
-    release();
-    released = true;
-    expect(view.container.querySelector("[elementtiming]")).toBeNull();
-  } finally {
-    if (!released) release();
-    view.unmount();
-  }
-});
-
-test("a coloured code block leaving the selection drops its open's tag while another open waits", async () => {
-  const release = claimInboxOpenRenewal();
-  const next = claimInboxOpenRenewal();
-  const view = render(body("thread-1"));
-  try {
-    const coloured = await colouredTarget(view.container);
-    view.rerender(body(undefined));
-    expect(coloured.isConnected).toBe(true);
-    expect(view.container.querySelector("[elementtiming]")).toBeNull();
-  } finally {
-    release();
-    next();
-    view.unmount();
-  }
-});
-
-test("an Inbox open whose code block a renewal moves before its colours come ends at the paint of the coloured block", async () => {
+test("a code block coloured after its body painted is a new block the highlighter builds, carrying the body's identifier", async () => {
   const colours = Promise.withResolvers<void>();
-  coloursHeld = colours.promise;
-  const restore = layOut((element) =>
-    element.closest(".dispatch-markdown") === null ? undefined : [0, 40]
+  addOnAnswers.colours = colours.promise;
+  const view = render(
+    <InboxOpenPaintScope threadId="thread-1">
+      <MarkdownBody markdown={CODE} taskComments={WHOLE_TEXT} />
+    </InboxOpenPaintScope>
   );
   try {
-    await onTimedInboxPage([CODE], async ({ main, open, paint, screen, show, targets }) => {
-      open();
-      show(true);
-      await act(async () => {});
-      const [completed] = targets();
-      // A readiness change renews the body, and moves the block's code, while its colours are out.
-      await act(async () => renewInboxOpenBodies([...main.querySelectorAll(".dispatch-markdown")]));
-      const [moved] = targets();
-      expect([moved === completed, moved?.nodeName]).toEqual([false, "PRE"]);
-      await act(async () => colours.resolve());
-      const drawn = targets();
-      expect(
-        drawn.map((target) => [
-          target.parentElement?.matches(".dispatch-markdown"),
-          target.querySelector(".proof-code-token") !== null,
-        ])
-      ).toEqual([[true, true]]);
-      paint(drawn, 140);
-      expect(screen.mark).toHaveBeenCalledWith(
-        "dispatch.inbox.open",
-        expect.objectContaining({ duration_ms: 40, render_source: "element" })
-      );
-    });
+    const body = view.container.querySelector<HTMLElement>(".dispatch-markdown") as HTMLElement;
+    const plain = body.querySelector("pre");
+    const identifier = plain?.getAttribute("elementtiming");
+    expect(identifier).toStartWith(inboxOpenPrefix("0", "thread-1"));
+    const watch = watchPaint(body);
+    await act(async () => colours.resolve());
+    const coloured = await colouredBlock(view.container);
+    watch.taskEnded();
+    expect(coloured === plain).toBe(false);
+    expect(plain?.isConnected).toBe(false);
+    expect(coloured.getAttribute("elementtiming")).toBe(identifier as string);
+    expect(watch.retagged()).toEqual([]);
+    watch.stop();
   } finally {
-    restore();
+    view.unmount();
+  }
+});
+
+test("a code block whose colours the page holds is coloured in the paint that builds its body", async () => {
+  const warm = render(<MarkdownBody markdown={CODE} taskComments={WHOLE_TEXT} />);
+  await colouredBlock(warm.container);
+  warm.unmount();
+  const view = render(
+    <InboxOpenPaintScope threadId="thread-1">
+      <MarkdownBody markdown={CODE} taskComments={WHOLE_TEXT} />
+    </InboxOpenPaintScope>
+  );
+  try {
+    const coloured = view.container.querySelector("pre");
+    expect(coloured?.querySelector(".proof-code-token")).not.toBeNull();
+    expect(coloured?.getAttribute("elementtiming")).toStartWith(inboxOpenPrefix("0", "thread-1"));
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a code block outside an Inbox scope is coloured as it always was, untagged", async () => {
+  const view = render(<MarkdownBody markdown={CODE} taskComments={WHOLE_TEXT} />);
+  try {
+    const coloured = await colouredBlock(view.container);
+    expect(coloured.hasAttribute("elementtiming")).toBe(false);
+  } finally {
+    view.unmount();
   }
 });

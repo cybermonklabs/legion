@@ -1917,9 +1917,15 @@ function topParagraphs(container: HTMLElement): HTMLElement[] {
 }
 
 /** The text standing in the element beside its blocks: a body's own literal text, which a paint
- *  replaces rather than stands behind. */
+ *  replaces rather than stands behind, in the element of its own the body writes it into
+ *  (`data-markdown-source`). */
 function looseText(container: HTMLElement): string {
   return Array.from(markdownElement(container).childNodes)
+    .flatMap((node) =>
+      node instanceof Element && node.hasAttribute("data-markdown-source")
+        ? Array.from(node.childNodes)
+        : [node]
+    )
     .filter((node) => node.nodeName === "#text")
     .map((node) => node.textContent ?? "")
     .join("");

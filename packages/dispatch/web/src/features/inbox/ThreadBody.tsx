@@ -25,7 +25,6 @@ import { type QueryObserverResult, useQuery, useQueryClient } from "@tanstack/re
 import {
   memo,
   type ReactNode,
-  type RefObject,
   use,
   useCallback,
   useEffect,
@@ -53,12 +52,7 @@ import type {
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { useSending } from "../../hooks/useSending";
 import { useE2EDrawnValue } from "../../lib/e2e-delay";
-import {
-  InboxOpenBylineContext,
-  type InboxOpenBylines,
-  renewInboxOpenResultAround,
-  useInboxOpenByline,
-} from "../../lib/inbox-open-paint";
+import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import { INBOX_OPEN_NAMING_ATTRIBUTE } from "../../lib/timing-contract";
 import {
   badgePrimary,
@@ -117,7 +111,6 @@ import {
   inboxCommentQuery,
   inboxMessageQuery,
   useInboxAskRead,
-  useInboxOpenBylines,
   useInboxOpenRead,
   useInboxOpenResult,
 } from "./inbox-open-timing";
@@ -222,8 +215,8 @@ function ThreadTurnView({
  * to the newest message. `threadLayout` is the only rule here; this draws what it answers.
  */
 function ThreadTurns({
-  bylines,
   composer,
+  composerWaits = false,
   dataAt,
   markNewest,
   openAtFirstUnread,
@@ -233,9 +226,11 @@ function ThreadTurns({
   threadOn,
   unread,
 }: {
-  /** The open the turns' bylines take part in (`useInboxOpenBylines`). */
-  bylines: InboxOpenBylines | undefined;
   composer: ReactNode;
+  /** Whether the composer is still to come, once the agent registry settles for the thread's
+   *  session: the thread, drawn anyway, then says so (`INBOX_OPEN_NAMING_ATTRIBUTE`), so a part
+   *  of the result still to change is not taken as drawn. */
+  composerWaits?: boolean;
   /** When the answer the turns come from was read, so a later answer is drawn whole at once
    *  (`useStagedReplies`). */
   dataAt: number;
@@ -278,8 +273,10 @@ function ThreadTurns({
   const placement = use(DocumentThreadPlacementContext);
   // The document owner is told again each time the thread comes to stand alone, under either
   // order, since it opens a thread standing alone as the pane opens one, and lets the column go
-  // after that.
-  useEffect(() => {
+  // after that. Told in the commit that draws the turns, so the scroll that brings the first
+  // unread one into view comes before the browser paints what it brings: what Chromium paints
+  // out of view, it times as painted out of view, and times no more.
+  useLayoutEffect(() => {
     if (placement !== undefined) {
       placement.opened(
         threadId,
@@ -337,19 +334,21 @@ function ThreadTurns({
     />
   );
   return (
-    <InboxOpenBylineContext value={bylines}>
-      <div className="mt-2 space-y-2" data-inbox-thread={threadId}>
-        {root === undefined ? null : turnView(root)}
-        {composerFirst ? composer : fold}
-        {shown.length === 0 ? null : (
-          <>
-            <div className="space-y-2">{drawn.map(turnView)}</div>
-            <LaterReplies count={shown.length - drawn.length} place={later} />
-          </>
-        )}
-        {composerFirst ? fold : composer}
-      </div>
-    </InboxOpenBylineContext>
+    <div
+      className="mt-2 space-y-2"
+      data-inbox-thread={threadId}
+      {...{ [INBOX_OPEN_NAMING_ATTRIBUTE]: composerWaits ? "" : undefined }}
+    >
+      {root === undefined ? null : turnView(root)}
+      {composerFirst ? composer : fold}
+      {shown.length === 0 ? null : (
+        <>
+          <div className="space-y-2">{drawn.map(turnView)}</div>
+          <LaterReplies count={shown.length - drawn.length} place={later} />
+        </>
+      )}
+      {composerFirst ? fold : composer}
+    </div>
   );
 }
 
@@ -449,7 +448,6 @@ function useAgentThreadRead(
 /** A reply thread's quote target and read marks are the same for comments and issue messages.
  *  Each caller supplies its own composer because message replies can also target an agent. */
 function QuotableReplyThread({
-  bylines,
   composer,
   dataAt,
   markNewest,
@@ -459,7 +457,6 @@ function QuotableReplyThread({
   sending,
   thread,
 }: {
-  bylines: InboxOpenBylines | undefined;
   composer: ReactNode;
   dataAt: number;
   markNewest: DwellRef;
@@ -478,7 +475,6 @@ function QuotableReplyThread({
       }
     >
       <ThreadTurns
-        bylines={bylines}
         composer={composer}
         dataAt={dataAt}
         markNewest={markNewest}
@@ -528,7 +524,6 @@ function CommentThreadBody({
   );
   const issueKey = owner?.kind === "issue" ? owner.issueKey : undefined;
   const issue = useQuery({ ...issueQuery(issueKey), enabled: issueKey !== undefined });
-  const bylines = useInboxOpenBylines(timing.open, thread.thread_id);
   useInboxOpenResult(timing.open, comments.data, thread.thread_id);
   // A document owner waits on this thread's content before it builds its document, but for a read
   // still out past the open's target, which has nothing drawn for the build to delay; a read given
@@ -552,7 +547,6 @@ function CommentThreadBody({
   const rootTurn = commentTurn(root);
   return (
     <QuotableReplyThread
-      bylines={bylines}
       composer={
         postDeletion(root) !== null ? (
           // A root its author deleted takes no reply (`409 POST_DELETED`), so the thread draws no
@@ -645,7 +639,6 @@ function MessageThreadBody({
   const options = inboxMessageQuery(issueKey, thread.thread_id);
   const timing = useInboxOpenRead(options.queryKey, DISPATCH_TIMING_GET_ROUTES.issueMessage);
   const messages = useQuery(inboxMessageQuery(issueKey, thread.thread_id, timing.read));
-  const bylines = useInboxOpenBylines(timing.open, thread.thread_id);
   useInboxOpenResult(timing.open, messages.data, thread.thread_id);
   if (messages.isPending) return <LoadingSkeleton label="Opening the thread" />;
   if (messages.isError) {
@@ -661,7 +654,6 @@ function MessageThreadBody({
   const target = root.target;
   return (
     <QuotableReplyThread
-      bylines={bylines}
       composer={
         postDeletion(root) !== null ? (
           // A deleted root takes no reply, as a comment thread's does (`CommentThreadBody`).
@@ -732,7 +724,6 @@ function AskThreadBody({
         : { artifact: artifactId }
   );
   const { open, thread: read } = useInboxAskRead(thread.thread_id);
-  const bylines = useInboxOpenBylines(open, thread.thread_id);
   useInboxOpenResult(
     open,
     read.isSuccess && read.data.ask.id === thread.thread_id ? read.data : undefined,
@@ -744,23 +735,21 @@ function AskThreadBody({
   }
   return (
     <div className="mt-2" data-inbox-thread={thread.thread_id} ref={markNewest}>
-      <InboxOpenBylineContext value={bylines}>
-        {/* Keyed by the ask: the column draws this body for one ask's thread after another, and
-            the card holds the writes it made - an upload, an unfollow, an unsubscribe - each with
-            its refusal and its Retry, so the next ask is drawn with a card of its own, never under
-            this one's refusal. Its answer, question back, reply, decline and hand-on are the
-            Inbox's, by ask, so the card drawn for an ask shows that ask's own. */}
-        <AskCard
-          ask={read.data.ask}
-          initialThread={read.data}
-          key={read.data.ask.id}
-          owner={thread.document}
-          thread="inline"
-          threadOn={threadOwner(thread)}
-          unread={unreadWrites(thread, read.data.replies ?? [])}
-          variant="full"
-        />
-      </InboxOpenBylineContext>
+      {/* Keyed by the ask: the column draws this body for one ask's thread after another, and
+          the card holds the writes it made - an upload, an unfollow, an unsubscribe - each with
+          its refusal and its Retry, so the next ask is drawn with a card of its own, never under
+          this one's refusal. Its answer, question back, reply, decline and hand-on are the
+          Inbox's, by ask, so the card drawn for an ask shows that ask's own. */}
+      <AskCard
+        ask={read.data.ask}
+        initialThread={read.data}
+        key={read.data.ask.id}
+        owner={thread.document}
+        thread="inline"
+        threadOn={threadOwner(thread)}
+        unread={unreadWrites(thread, read.data.replies ?? [])}
+        variant="full"
+      />
     </div>
   );
 }
@@ -800,7 +789,6 @@ function LiveTurnNote({
  * put the render of the next answer, which does change them, behind that work.
  */
 const AgentThreadView = memo(function AgentThreadView({
-  bylines,
   dataAt,
   live,
   markNewest,
@@ -808,7 +796,6 @@ const AgentThreadView = memo(function AgentThreadView({
   read: answered,
   thread,
 }: {
-  bylines: InboxOpenBylines | undefined;
   dataAt: number;
   live: AgentList<AgentRow>;
   markNewest: DwellRef;
@@ -819,17 +806,12 @@ const AgentThreadView = memo(function AgentThreadView({
   const read = useE2EDrawnValue(answered);
   const sessionId = thread.session.id;
   const agent = registeredAgent(live.agents, sessionId);
-  const placeHeld = useRef(false);
-  // The composer drawn while its place still held the open joins the result after its bodies
-  // painted, so they are drawn again with it.
-  const composerShown = useCallback(
-    (element: HTMLDivElement | null) => {
-      if (element === null || !placeHeld.current) return;
-      placeHeld.current = false;
-      renewInboxOpenResultAround(bylines, element);
-    },
-    [bylines]
-  );
+  // The composer is drawn once the registry knows the session. Inside an Inbox result the thread
+  // says the composer is still to come while the registry has not settled for it.
+  const scoped = useInboxOpenElementTiming() !== undefined;
+  const names = useMemo(() => ({ sessions: [sessionId] }), [sessionId]);
+  const { settled } = useRegistrySettled(names, scoped);
+  const composerWaits = scoped && !settled && agent === undefined;
   const sendKey = threadSendKey(thread.thread_id);
   const hold = useSending(sendKey);
   const newest = read === undefined ? undefined : ((read.replies ?? []).at(-1) ?? read.message);
@@ -864,14 +846,9 @@ const AgentThreadView = memo(function AgentThreadView({
         }
       >
         <ThreadTurns
-          bylines={bylines}
           composer={
-            agent === undefined || read === undefined || newest === undefined ? (
-              bylines?.waits() === true ? (
-                <AgentComposerPlace bylines={bylines} held={placeHeld} sessionId={sessionId} />
-              ) : null
-            ) : (
-              <div data-inbox-agent-composer="" ref={composerShown}>
+            agent === undefined || read === undefined || newest === undefined ? null : (
+              <div data-inbox-agent-composer="">
                 {noDelivery !== undefined ? (
                   <>
                     <p className={`mt-2 text-xs ${textMutedOnCanvas}`}>Takes no messages</p>
@@ -902,6 +879,7 @@ const AgentThreadView = memo(function AgentThreadView({
               </div>
             )
           }
+          composerWaits={composerWaits}
           dataAt={dataAt}
           markNewest={markNewest}
           openAtFirstUnread={openAtFirstUnread}
@@ -930,38 +908,6 @@ const AgentThreadView = memo(function AgentThreadView({
     </>
   );
 });
-
-/**
- * The Agent composer's place while an Inbox open waits and the agent registry has not settled for
- * the thread's session: the composer draws only once it has, so the place holds the open as a
- * byline does (`useInboxOpenByline`). A component of its own, mounted only while the open waits,
- * so the registry it follows draws it alone. `held` says whether it still held the open when it
- * last drew.
- */
-function AgentComposerPlace({
-  bylines,
-  held,
-  sessionId,
-}: {
-  bylines: InboxOpenBylines;
-  held: RefObject<boolean>;
-  sessionId: string;
-}): ReactNode {
-  const names = useMemo(() => ({ sessions: [sessionId] }), [sessionId]);
-  const { settled } = useRegistrySettled(names);
-  const place = useInboxOpenByline<HTMLDivElement>(bylines, "", settled);
-  useLayoutEffect(() => {
-    held.current = place.naming;
-  });
-  return place.naming ? (
-    <div
-      className="my-0! min-h-px"
-      data-inbox-agent-composer-place=""
-      ref={place.ref}
-      {...{ [INBOX_OPEN_NAMING_ATTRIBUTE]: "" }}
-    />
-  ) : null;
-}
 
 /**
  * A one-off message the reader sent an agent session, with every message under it: the reader's
@@ -1095,7 +1041,6 @@ function AgentThreadBody({
     byRoot && !answered
       ? last?.read
       : drawn?.find((candidate) => candidate.message.id === thread.thread_id);
-  const bylines = useInboxOpenBylines(timing.open, thread.thread_id);
   useInboxOpenResult(
     timing.open,
     messages.isSuccess && read !== undefined ? drawn : undefined,
@@ -1133,7 +1078,6 @@ function AgentThreadBody({
   }
   return (
     <AgentThreadView
-      bylines={bylines}
       dataAt={drawnAt}
       live={live}
       markNewest={markNewest}

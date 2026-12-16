@@ -10,7 +10,7 @@ import {
 } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { Profiler, type ReactNode } from "react";
+import { Profiler, type ReactNode, useLayoutEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { appQueryClient } from "../../__tests__/app-query-client";
 import { jump, onFakeClock, onRealTurns } from "../../__tests__/fake-clock";
@@ -53,7 +53,8 @@ import {
   observeBrowserTimings,
   startBrowserVisit,
 } from "../../lib/browser-timings";
-import { InboxOpenPaintScope } from "../../lib/inbox-open-paint";
+import { INBOX_OPEN_TEXT_BOX_ATTRIBUTE, inboxOpenPrefix } from "../../lib/inbox-open-end";
+import { InboxOpenGenerationContext, InboxOpenPaintScope } from "../../lib/inbox-open-paint";
 import { INBOX_OPEN_NAMING_ATTRIBUTE } from "../../lib/timing-contract";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
@@ -312,6 +313,130 @@ test("a thread opened at its first unread message is the page's own move", async
   }
 });
 
+/** Reads the page with `read` at the end of each commit that draws it, once every layout effect of
+ *  that commit has run: what the browser paints for that commit, since it paints no sooner, while
+ *  a passive effect can run after that paint. */
+function AtCommitEnd({ children, read }: { children: ReactNode; read: () => void }): ReactNode {
+  useLayoutEffect(() => read());
+  return children;
+}
+
+test("a thread opened at its first unread message is scrolled there in the commit that draws it, before the browser paints it", async () => {
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  const read = {
+    comment: comment("comment-1", "The retry budget is too small."),
+    replies: [
+      comment("comment-2", "Agreed.", {
+        author: { id: "bob", kind: "user" },
+        created_at: "2026-10-12T01:00:00Z",
+        reply_to: "comment-1",
+      }),
+    ],
+  };
+  spy("getComment", read);
+  const column = readingColumn();
+  restores.push(
+    spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      if (this === column) {
+        return {
+          bottom: COLUMN_TOP + COLUMN_HEIGHT,
+          height: COLUMN_HEIGHT,
+          top: COLUMN_TOP,
+        } as DOMRect;
+      }
+      const holdsUnread = this.querySelector("[data-inbox-thread-first-unread]") !== null;
+      const top = COLUMN_TOP + (holdsUnread ? UNREAD_BELOW : 0) - column.scrollTop;
+      return { bottom: top + 100, height: 100, top } as DOMRect;
+    })
+  );
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  client.setQueryData(issueQuery("CORE-1").queryKey, {
+    closed_at: null,
+  } as unknown as IssueDetails);
+  client.setQueryData(["comment", "comment-1"], read);
+  /** Where the column stood at the end of each commit that held the first unread message. */
+  const painted: number[] = [];
+  try {
+    render(
+      <AtCommitEnd
+        read={() => {
+          if (column.querySelector("[data-inbox-thread-first-unread]") !== null) {
+            painted.push(column.scrollTop);
+          }
+        }}
+      >
+        <MemoryRouter>
+          <QueryClientProvider client={client}>
+            <ThreadBody openAtFirstUnread thread={commentRow()} />
+          </QueryClientProvider>
+        </MemoryRouter>
+      </AtCommitEnd>,
+      { container: column }
+    );
+    await screen.findByTestId("inbox-thread-comment");
+    expect(painted[0]).toBe(UNREAD_BELOW);
+  } finally {
+    cleanup();
+    column.remove();
+  }
+});
+
+test("a thread selected again under a new generation builds Send's words again and keeps the composer's draft, focus and caret", async () => {
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  const client = new QueryClient(NO_RETRY);
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  client.setQueryData(issueQuery("CORE-1").queryKey, {
+    closed_at: null,
+  } as unknown as IssueDetails);
+  client.setQueryData(["comment", "comment-1"], {
+    comment: comment("comment-1", "The retry budget is too small."),
+    replies: [],
+  });
+  const tree = (generation: string) => (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <InboxOpenGenerationContext value={generation}>
+          <InboxOpenPaintScope threadId="comment-1">
+            <ThreadBody thread={commentRow({ unread: false })} />
+          </InboxOpenPaintScope>
+        </InboxOpenGenerationContext>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const view = render(tree("1"));
+  const sendWords = () =>
+    view.container.querySelector<HTMLElement>(
+      `button[type=submit] [${INBOX_OPEN_TEXT_BOX_ATTRIBUTE}]`
+    );
+  try {
+    const field = await screen.findByRole("textbox");
+    const send = view.container.querySelector("button[type=submit]");
+    const drawn = sendWords();
+    expect(drawn?.textContent).toBe("Send");
+    expect(drawn?.getAttribute("elementtiming")).toStartWith(inboxOpenPrefix("1", "comment-1"));
+    await userEvent.setup().type(field, "Keep this draft");
+    (field as HTMLTextAreaElement).setSelectionRange(5, 9);
+
+    view.rerender(tree("2"));
+
+    const again = sendWords();
+    expect(again === drawn).toBe(false);
+    expect(again?.textContent).toBe("Send");
+    expect(again?.getAttribute("elementtiming")).toStartWith(inboxOpenPrefix("2", "comment-1"));
+    expect(view.container.querySelector("button[type=submit]") === send).toBe(true);
+    expect(screen.getByRole("textbox")).toBe(field);
+    expect(field).toHaveValue("Keep this draft");
+    expect(field).toHaveFocus();
+    expect([
+      (field as HTMLTextAreaElement).selectionStart,
+      (field as HTMLTextAreaElement).selectionEnd,
+    ]).toEqual([5, 9]);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("an Agent row's card draws the message, the session's reply and the composer", async () => {
   listed([session]);
   spy("listAgentMessages", [
@@ -542,9 +667,13 @@ for (const outcome of ["paint", "refusal"] as const) {
       ));
       const target = () =>
         main.querySelector<HTMLElement>('[data-inbox-thread-turn="message-1"] [elementtiming]');
-      await onRealTurns(() => target() !== null, "the selected conversation's paint target", {
-        each: () => act(() => jest.advanceTimersByTime(1)),
-      });
+      // The composer comes once the registry answers for the session, so its answer lands inside
+      // this wait rather than in the middle of the eviction below.
+      await onRealTurns(
+        () => target() !== null && main.querySelector("[data-inbox-agent-composer]") !== null,
+        "the selected conversation's paint target and its composer",
+        { each: () => act(() => jest.advanceTimersByTime(1)) }
+      );
       const content = target();
       if (content === null) throw new Error("The selected conversation has no paint target");
       content.getBoundingClientRect = () => new DOMRect(0, 0, 200, 40);
@@ -729,23 +858,14 @@ function openThread(thread: ThreadCase, client: QueryClient) {
   };
   const turn = () => main.querySelector<HTMLElement>(thread.turn);
   const byline = () => turn()?.querySelector<HTMLElement>("[data-agent-name]") ?? null;
-  const targets = () => [
-    ...main.querySelectorAll<HTMLElement>(`[elementtiming^="inbox-open:${thread.threadId}:"]`),
-  ];
+  // The result is drawn under no Inbox list, so in the first selection generation.
+  const prefix = inboxOpenPrefix("0", thread.threadId);
+  const targets = () => [...main.querySelectorAll<HTMLElement>(`[elementtiming^="${prefix}"]`)];
   const placeBylines = (top: number) => {
     for (const drawn of main.querySelectorAll<HTMLElement>("[data-agent-name]")) {
       drawn.getBoundingClientRect = () => new DOMRect(0, top, 200, 16);
     }
   };
-  // What the reader sees when the open completes: the session's reply, byline and all.
-  let atMark: { readonly state: string | null; readonly text: string } | undefined;
-  paint.mark.mockImplementation((name) => {
-    if (name !== "dispatch.inbox.open") return;
-    atMark = {
-      state: byline()?.getAttribute("data-agent-state") ?? null,
-      text: turn()?.textContent ?? "",
-    };
-  });
   paint.now.mockReturnValue(120);
   const { unmount } = render(
     <MemoryRouter>
@@ -763,61 +883,49 @@ function openThread(thread: ThreadCase, client: QueryClient) {
   );
   const advance = () => act(() => jest.advanceTimersByTime(1));
   const naming = () => main.querySelector(`[${INBOX_OPEN_NAMING_ATTRIBUTE}]`);
-  /** Delivers a paint at `at` of every timed target now drawn, each in view. */
-  const paintTargets = (at: number) => {
-    const drawn = targets();
-    for (const target of drawn) {
-      target.getBoundingClientRect = () => new DOMRect(0, 0, 200, 40);
-      const body = target.closest<HTMLElement>("[data-inbox-open-body]");
-      if (body !== null) body.getBoundingClientRect = () => new DOMRect(0, 0, 200, 40);
-    }
-    paint.now.mockReturnValue(at + 10);
-    paint.emit(drawn.map((target) => elementPaint(target, at)));
-  };
   return {
     advance,
-    atMark: () => atMark,
     byline,
     /** Lays every byline now drawn out in view. */
     bylinesInView: () => placeBylines(0),
     /** Lays every byline now drawn out below the window. */
     bylinesBelowView: () => placeBylines(window.innerHeight + 400),
+    /** The box the watched byline draws its name in, inside its link. */
+    nameBox: () => byline()?.querySelector<HTMLElement>(`[${INBOX_OPEN_TEXT_BOX_ATTRIBUTE}]`),
     naming,
     paint,
-    paintTargets,
-    /** Paints the thread's bodies at 160 ms with its bylines in view, holds that the open is not
-     *  complete, and settles the registry's read of them with `settle`. Gives the bodies painted. */
-    async paintThenSettle(settle: () => void): Promise<HTMLElement[]> {
+    /** Delivers a paint at `at` of every timed target now drawn, each in view. */
+    paintTargets(at: number) {
+      const drawn = targets();
+      for (const target of drawn) {
+        target.getBoundingClientRect = () => new DOMRect(0, 0, 200, 40);
+        const body = target.closest<HTMLElement>("[data-inbox-open-body]");
+        if (body !== null) body.getBoundingClientRect = () => new DOMRect(0, 0, 200, 40);
+      }
+      paint.now.mockReturnValue(at + 10);
+      paint.emit(drawn.map((target) => elementPaint(target, at)));
+    },
+    /** The text blocks of the thread's bodies, which no byline draws again. */
+    paragraphs: () => [...main.querySelectorAll(".dispatch-markdown p")],
+    prefix,
+    targets,
+    turn,
+    /** Waits for the thread's bodies to draw, gives what the watched byline and the bodies hold
+     *  then, settles the registry's read with `settle` and waits for the names to settle. */
+    async settleNames(settle: () => void) {
       await onRealTurns(() => targets().length > 0, "the thread's paint targets", {
         each: advance,
       });
-      const earlier = targets();
-      placeBylines(0);
-      paintTargets(160);
-      expect(paint.mark).not.toHaveBeenCalled();
+      const before = {
+        link: byline()?.querySelector("a") ?? null,
+        nameBox: byline()?.querySelector(`[${INBOX_OPEN_TEXT_BOX_ATTRIBUTE}]`) ?? null,
+        paragraphs: [...main.querySelectorAll(".dispatch-markdown p")],
+      };
       await act(async () => settle());
       await onRealTurns(() => naming() === null, "the names settled", { each: advance });
       await act(async () => {});
-      return earlier;
+      return before;
     },
-    /** Holds that the open completes only at the paint of its bodies drawn again, not at the
-     *  `earlier` bodies' paint at 160 ms. */
-    async completesAtBodiesDrawnAgain(earlier: readonly HTMLElement[]): Promise<void> {
-      act(() => paint.runFrame(190));
-      expect(paint.mark).not.toHaveBeenCalled();
-      await onRealTurns(
-        () => targets().length > 0 && targets().every((target) => !earlier.includes(target)),
-        "the bodies drawn again",
-        { each: advance }
-      );
-      paintTargets(200);
-      expect(paint.mark).toHaveBeenCalledWith(
-        "dispatch.inbox.open",
-        expect.objectContaining({ duration_ms: 100, render_source: "element" })
-      );
-    },
-    targets,
-    turn,
     restore() {
       unmount();
       client.clear();
@@ -842,20 +950,25 @@ function heldStates(listed: Agent[]) {
 
 const NO_RETRY = { defaultOptions: { queries: { retry: false, staleTime: Infinity } } };
 
-// A byline in view that the registry names once the bodies have painted is a change of what the
-// reader sees, so the open ends at the paint of the bodies drawn again with it.
+// A byline the registry names once the bodies have drawn draws its new name in a box of its own,
+// built tagged for the open, inside the link it keeps: that box times the paint of what the reader
+// sees now, and no body is drawn again for it.
 for (const thread of sessionThreads) {
-  test(`an Inbox open of a ${thread.kind} thread draws at once, and once the registry titles the session its byline in view drew by a fallback name, completes at the paint of its bodies drawn again`, async () => {
+  test(`an Inbox open of a ${thread.kind} thread draws at once, and once the registry titles the session its byline drew by a fallback name, builds the name's box again inside the same link and draws no body again`, async () => {
     const { states } = heldStates([session]);
     if (thread.kind === "ask") spy("getIssueSubscribers", []);
     const opened = openThread(thread, new QueryClient(NO_RETRY));
     try {
       expect(opened.turn()?.textContent).toContain("session:planner…");
-      expect(opened.naming()).not.toBeNull();
-      const earlier = await opened.paintThenSettle(() => states.resolve());
-      await opened.completesAtBodiesDrawnAgain(earlier);
-      expect(opened.atMark()?.text).toContain("Planner");
-      expect(opened.atMark()?.text).not.toContain("session:planner");
+      expect(opened.byline()?.hasAttribute(INBOX_OPEN_NAMING_ATTRIBUTE)).toBe(true);
+      const before = await opened.settleNames(() => states.resolve());
+      expect(before.nameBox?.textContent).toBe("session:planner…");
+      const named = opened.nameBox();
+      expect(named?.textContent).toBe("Planner");
+      expect(named === before.nameBox).toBe(false);
+      expect(named?.getAttribute("elementtiming")).toStartWith(opened.prefix);
+      expect(opened.byline()?.querySelector("a") === before.link).toBe(true);
+      expect(opened.paragraphs()).toEqual(before.paragraphs);
     } finally {
       opened.restore();
     }
@@ -866,18 +979,17 @@ const commentThread = sessionThreads[0];
 
 // The registry answers that it does not list the session, as it answers for an ended one: the
 // byline keeps its fallback name, but its state mark turns from the dashed "Running state unknown"
-// into the solid "Not running", which the reader sees as much as a name.
-test("an Inbox open whose byline in view keeps its name but turns from an unknown state to not running completes at the paint of its bodies drawn again", async () => {
+// into the solid "Not running", which the reader sees as much as a name, so its box is built again.
+test("an Inbox open whose byline keeps its name but turns from an unknown state to not running builds the name's box again", async () => {
   const { states } = heldStates([]);
   const opened = openThread(commentThread, new QueryClient(NO_RETRY));
   try {
     expect(opened.byline()?.getAttribute("data-agent-state")).toBe("unknown");
-    const earlier = await opened.paintThenSettle(() => states.resolve());
-    await opened.completesAtBodiesDrawnAgain(earlier);
-    expect(opened.atMark()).toEqual({
-      state: "not-running",
-      text: expect.stringContaining("session:planner…"),
-    });
+    const before = await opened.settleNames(() => states.resolve());
+    expect(opened.byline()?.getAttribute("data-agent-state")).toBe("not-running");
+    expect(opened.nameBox()?.textContent).toBe("session:planner…");
+    expect(opened.nameBox() === before.nameBox).toBe(false);
+    expect(opened.paragraphs()).toEqual(before.paragraphs);
   } finally {
     opened.restore();
   }
@@ -901,8 +1013,9 @@ const stampedThread: ThreadCase = {
 
 // A refilling listener answers 503 with a Retry-After of 5 s, which the page's own retries wait
 // out. The byline drew the title its write carries and an unknown state, and a failed read leaves
-// both as drawn, so the open completes at the bodies' earlier paint, waiting for no retry.
-test("an Inbox open whose registry read fails once completes at its bodies' earlier paint, its byline keeping the title its write carries, waiting for no retry", async () => {
+// both as drawn: it stops marking itself at the first failed attempt, waiting for no retry, and
+// keeps the box it drew.
+test("a byline whose registry read fails once stops marking itself at that attempt and keeps the box its write's title drew", async () => {
   const { read, states } = heldStates([session]);
   const client = appQueryClient();
   const opened = openThread(stampedThread, client);
@@ -910,10 +1023,9 @@ test("an Inbox open whose registry read fails once completes at its bodies' earl
     await onRealTurns(() => opened.targets().length > 0, "the thread's paint targets", {
       each: opened.advance,
     });
-    const earlier = opened.targets();
-    opened.bylinesInView();
-    opened.paintTargets(160);
-    expect(opened.paint.mark).not.toHaveBeenCalled();
+    const drawn = opened.nameBox();
+    expect(drawn?.textContent).toBe("Planner");
+    expect(opened.naming()).not.toBeNull();
     await act(async () =>
       states.reject(
         new ApiError(503, { code: "ENVOY_REFILLING", error: "The agent list is refilling" }, 5_000)
@@ -930,13 +1042,8 @@ test("an Inbox open whose registry read fails once completes at its bodies' earl
     );
     await act(async () => {});
     expect(opened.naming()).toBeNull();
-    act(() => opened.paint.runFrame(190));
-    expect(opened.paint.mark).toHaveBeenCalledWith(
-      "dispatch.inbox.open",
-      expect.objectContaining({ duration_ms: 60, render_source: "element" })
-    );
-    expect(opened.targets().every((target) => earlier.includes(target))).toBe(true);
-    expect(opened.atMark()).toEqual({ state: "unknown", text: expect.stringContaining("Planner") });
+    expect(opened.nameBox() === drawn).toBe(true);
+    expect(opened.byline()?.getAttribute("data-agent-state")).toBe("unknown");
     expect(read).toHaveBeenCalledTimes(1);
   } finally {
     opened.restore();
@@ -944,27 +1051,25 @@ test("an Inbox open whose registry read fails once completes at its bodies' earl
 });
 
 // The registry titles the session as its write did, so the byline's name stays as drawn; only its
-// state mark changes, the dashed "Running state unknown" turning into the filled "Running". That
-// change is why a session the registry answers for repaints a byline in view, even one whose name
-// stays as drawn.
-test("an Inbox open whose registry repeats the title the byline's write carries completes at the paint of its bodies drawn again, for its state mark alone", async () => {
+// state mark changes, the dashed "Running state unknown" turning into the filled "Running". The
+// box is keyed by the state too, so it is built again for the state mark alone.
+test("a byline whose registry repeats the title its write carries builds the name's box again for its state mark alone", async () => {
   const { states } = heldStates([session]);
   const opened = openThread(stampedThread, new QueryClient(NO_RETRY));
   try {
-    const drawn = opened.byline()?.textContent;
-    expect(drawn).toBe("Planner");
     expect(opened.byline()?.getAttribute("data-agent-state")).toBe("unknown");
-    const earlier = await opened.paintThenSettle(() => states.resolve());
-    await opened.completesAtBodiesDrawnAgain(earlier);
-    expect(opened.byline()?.textContent).toBe(drawn);
-    expect(opened.atMark()?.state).toBe("running");
+    const before = await opened.settleNames(() => states.resolve());
+    expect(before.nameBox?.textContent).toBe("Planner");
+    expect(opened.nameBox()?.textContent).toBe("Planner");
+    expect(opened.nameBox() === before.nameBox).toBe(false);
+    expect(opened.byline()?.getAttribute("data-agent-state")).toBe("running");
   } finally {
     opened.restore();
   }
 });
 
 // A byline below the fold draws nothing the reader sees yet: the open waits for none of it, and
-// completes at the paint of the bodies in view.
+// completes at the paint of what is in view.
 test("an Inbox open whose only byline the registry has not settled is out of view completes at the paint of its bodies in view", async () => {
   heldStates([session]);
   const opened = openThread(commentThread, new QueryClient(NO_RETRY));
@@ -984,10 +1089,10 @@ test("an Inbox open whose only byline the registry has not settled is out of vie
   }
 });
 
-// Once the open has marked, a byline holds and repaints nothing: one drawn afterwards carries no
-// mark of waiting, and one whose session settles afterwards, even in view, reads no layout to ask
-// whether it is, and renews no body.
-test("a byline whose session settles after the open's mark reads no layout, renews nothing and drops its mark of waiting", async () => {
+// A byline marks itself while its registry entry has not settled whether or not an open still
+// waits: after the open's mark, one whose session settles reads no layout and draws no body
+// again, and one drawn later marks itself until its own session settles.
+test("a byline whose session settles after the open's mark reads no layout and draws no body again, and a later one marks itself as before the mark", async () => {
   const states = Promise.withResolvers<void>();
   const read = spyOn(api, "listAgentStates")
     .mockImplementationOnce(async (sessions, roles) => {
@@ -1008,7 +1113,8 @@ test("a byline whose session settles after the open's mark reads no layout, rene
       "dispatch.inbox.open",
       expect.objectContaining({ duration_ms: 60, render_source: "element" })
     );
-    const earlier = opened.targets();
+    expect(opened.naming()).not.toBeNull();
+    const paragraphs = opened.paragraphs();
     const byline = opened.byline();
     if (byline === null) throw new Error("the reply drew no byline");
     const layout = jest.fn(() => new DOMRect(0, 0, 200, 16));
@@ -1022,7 +1128,7 @@ test("a byline whose session settles after the open's mark reads no layout, rene
     await act(async () => {});
     expect(layout).not.toHaveBeenCalled();
     expect(opened.naming()).toBeNull();
-    expect(opened.targets().every((target) => earlier.includes(target))).toBe(true);
+    expect(opened.paragraphs()).toEqual(paragraphs);
     await act(async () => {
       client.setQueryData<CommentRead>(["comment", "comment-1"], (thread) =>
         thread === undefined
@@ -1045,21 +1151,18 @@ test("a byline whose session settles after the open's mark reads no layout, rene
       "the reply that landed after the mark",
       { each: opened.advance }
     );
-    expect(
-      document
-        .querySelector('[data-inbox-thread-turn="comment-3"] [data-agent-name]')
-        ?.getAttribute("data-agent-state")
-    ).toBe("unknown");
-    expect(opened.naming()).toBeNull();
+    const later = document.querySelector('[data-inbox-thread-turn="comment-3"] [data-agent-name]');
+    expect(later?.getAttribute("data-agent-state")).toBe("unknown");
+    expect(later?.hasAttribute(INBOX_OPEN_NAMING_ATTRIBUTE)).toBe(true);
   } finally {
     opened.restore();
   }
 });
 
-// A first failed attempt settles the byline for the open. A reply by another session then lands,
-// which puts a new chunk of names in the page's set: its read starts with no failed attempt, and
-// the byline settled on the old chunk stays settled - the open does not wait for its session again.
-test("an Inbox open whose byline settled on a failed attempt stays settled when its session's chunk is read again", async () => {
+// A first failed attempt settles the byline. A reply by another session then lands, which puts a
+// new chunk of names in the page's set: its read starts with no failed attempt, and the byline
+// settled on the old chunk stays settled, so the page waits for that session's name no longer.
+test("a byline settled on a failed attempt stays settled when its session's chunk is read again", async () => {
   const read = spyOn(api, "listAgentStates")
     .mockImplementationOnce(async () => {
       throw new ApiError(
@@ -1137,11 +1240,17 @@ const twoSessionThread: ThreadCase = {
     }),
 };
 
-// Two bylines in view that one answer settles change in one commit: the result's bodies are
-// walked and drawn again once for both, not once for each.
-test("an Inbox open whose two bylines in view settle in one answer walks its result's bodies once to draw them again", async () => {
+// Two bylines that one answer settles each build their own name's box again, and no body is drawn
+// again for either.
+test("two bylines one answer settles each build their name's box again, and no body is drawn again", async () => {
   const { states } = heldStates([session, reviewer]);
   const opened = openThread(twoSessionThread, new QueryClient(NO_RETRY));
+  const boxes = () =>
+    ["comment-1", "comment-2"].map((turn) =>
+      document.querySelector(
+        `[data-inbox-thread-turn="${turn}"] [data-agent-name] [${INBOX_OPEN_TEXT_BOX_ATTRIBUTE}]`
+      )
+    );
   try {
     await onRealTurns(() => opened.targets().length > 0, "the thread's paint targets", {
       each: opened.advance,
@@ -1150,16 +1259,12 @@ test("an Inbox open whose two bylines in view settle in one answer walks its res
       const byline = document.querySelector(`[data-inbox-thread-turn="${turn}"] [data-agent-name]`);
       expect(byline?.hasAttribute(INBOX_OPEN_NAMING_ATTRIBUTE)).toBe(true);
     }
-    const result = document.querySelector('[data-inbox-thread="comment-1"]');
-    if (result === null) throw new Error("the thread drew no result");
-    const walks = spyOn(result, "querySelectorAll");
-    restores.push(walks);
-    const earlier = await opened.paintThenSettle(() => states.resolve());
-    expect(
-      walks.mock.calls.filter(([selector]) => selector === "[data-inbox-open-body]")
-    ).toHaveLength(1);
-    await opened.completesAtBodiesDrawnAgain(earlier);
-    expect(opened.atMark()?.text).toContain("Planner");
+    const drawn = boxes();
+    const before = await opened.settleNames(() => states.resolve());
+    const named = boxes();
+    expect(named.map((box) => box?.textContent)).toEqual(["Reviewer", "Planner"]);
+    expect(named.some((box, index) => box === drawn[index])).toBe(false);
+    expect(opened.paragraphs()).toEqual(before.paragraphs);
   } finally {
     opened.restore();
   }
@@ -1167,34 +1272,20 @@ test("an Inbox open whose two bylines in view settle in one answer walks its res
 
 const agentThread = sessionThreads[3];
 
-// The Agent thread's composer is drawn only once the registry has answered for the session, so
-// its place holds the open while that answer is out and the place is in view, even where no byline
-// of the session is: here every byline is below the window.
-test("an Inbox open of an Agent thread waits, while its composer's place is in view, for the registry to answer for the session, and completes at the paint of its bodies drawn again with the composer", async () => {
+// The Agent thread's composer is drawn only once the registry has answered for the session: until
+// then the thread itself, drawn anyway, says the composer is still to come, with no placeholder of
+// its own; the composer then comes with Send's words in a box built tagged.
+test("an Agent thread marks the composer's wait on the thread itself until the registry answers for the session, and the composer then comes with Send's words in a tagged box", async () => {
   const { states } = heldStates([session]);
-  const layout = Element.prototype.getBoundingClientRect;
-  restores.push(
-    spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
-      return this.matches("[data-inbox-agent-composer], [data-inbox-agent-composer-place]")
-        ? new DOMRect(0, 300, 200, 1)
-        : layout.call(this);
-    })
-  );
   const opened = openThread(agentThread, new QueryClient(NO_RETRY));
+  const thread = () => document.querySelector<HTMLElement>('[data-inbox-thread="message-1"]');
   try {
     await onRealTurns(() => opened.targets().length > 0, "the thread's paint targets", {
       each: opened.advance,
     });
     expect(document.querySelector("[data-inbox-agent-composer]")).toBeNull();
-    expect(
-      document
-        .querySelector("[data-inbox-agent-composer-place]")
-        ?.hasAttribute(INBOX_OPEN_NAMING_ATTRIBUTE)
-    ).toBe(true);
-    const earlier = opened.targets();
-    opened.bylinesBelowView();
-    opened.paintTargets(160);
-    expect(opened.paint.mark).not.toHaveBeenCalled();
+    expect(thread()?.hasAttribute(INBOX_OPEN_NAMING_ATTRIBUTE)).toBe(true);
+    const drawn = thread();
     await act(async () => states.resolve());
     await onRealTurns(
       () =>
@@ -1202,8 +1293,12 @@ test("an Inbox open of an Agent thread waits, while its composer's place is in v
       "the composer drawn",
       { each: opened.advance }
     );
-    await act(async () => {});
-    await opened.completesAtBodiesDrawnAgain(earlier);
+    expect(thread() === drawn).toBe(true);
+    const send = document.querySelector<HTMLElement>(
+      `[data-inbox-agent-composer] button[type=submit] [${INBOX_OPEN_TEXT_BOX_ATTRIBUTE}]`
+    );
+    expect(send?.textContent).toBe("Send");
+    expect(send?.getAttribute("elementtiming")).toStartWith(opened.prefix);
   } finally {
     opened.restore();
   }
@@ -1263,9 +1358,9 @@ test("an Inbox open whose only session wrote a folded reply waits for none, and 
   }
 });
 
-// A reply that lands while the open still waits for its paint, by a session the registry has not
-// answered for, draws a byline of its own, and the open waits for it as for any byline in view.
-test("an Inbox open waits for the session of a reply that lands after the thread drew, and completes at the paint of its bodies drawn again once the registry names it", async () => {
+// A reply that lands by a session the registry has not answered for draws a byline that marks
+// itself until that session settles, and then builds its name's box again.
+test("a reply that lands after the thread drew marks its byline until the registry names its session, then builds the name's box again", async () => {
   const { states } = heldStates([session, reviewer]);
   const client = new QueryClient(NO_RETRY);
   client.setQueryData(agentStatesQuery(["session:planner"]).queryKey, [stateRow(session)]);
@@ -1274,9 +1369,11 @@ test("an Inbox open waits for the session of a reply that lands after the thread
     client
   );
   try {
-    await onRealTurns(() => opened.targets().length > 0, "the thread's paint targets", {
-      each: opened.advance,
-    });
+    await onRealTurns(
+      () => document.querySelector('[data-inbox-thread-turn="comment-2"]') !== null,
+      "the thread drawn",
+      { each: opened.advance }
+    );
     expect(opened.naming()).toBeNull();
     // The new byline names its session to the page's set, which tells its readers a microtask
     // later.
@@ -1302,16 +1399,17 @@ test("an Inbox open waits for the session of a reply that lands after the thread
     });
     expect(opened.turn()?.textContent).toContain("session:reviewer…");
     expect(opened.naming()).not.toBeNull();
-    const earlier = await opened.paintThenSettle(() => states.resolve());
-    await opened.completesAtBodiesDrawnAgain(earlier);
-    expect(opened.atMark()?.text).toContain("Reviewer");
+    const before = await opened.settleNames(() => states.resolve());
+    expect(opened.nameBox()?.textContent).toBe("Reviewer");
+    expect(opened.nameBox() === before.nameBox).toBe(false);
+    expect(opened.paragraphs()).toEqual(before.paragraphs);
   } finally {
     opened.restore();
   }
 });
 
-// The common case: the registry has answered for the session before the thread mounts, so the
-// open waits for nothing - no mark of waiting is drawn even in the commit the thread mounts in.
+// The common case: the registry has answered for the session before the thread mounts, so no mark
+// of waiting is drawn even in the commit the thread mounts in.
 test("an Inbox open whose names the registry has already settled waits for none, from the commit it mounts in", async () => {
   heldStates([session]);
   const client = new QueryClient(NO_RETRY);

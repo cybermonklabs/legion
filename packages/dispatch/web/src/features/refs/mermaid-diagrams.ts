@@ -256,16 +256,20 @@ const drawnBlocks = new WeakSet<HTMLPreElement>();
 
 /** Replaces `pre` with its drawn figure, moving `pre` itself into the source disclosure; with no
  *  renderer (`unavailable`) it leaves `pre` as code. `key` is the source's key, under which an
- *  opened disclosure is remembered and read back on a later paint of the same source. */
+ *  opened disclosure is remembered and read back on a later paint of the same source. The
+ *  figure's own words, its disclosure's summary and a refusal's reason, carry `pre`'s
+ *  `elementtiming`: they are what the reader sees in place of the words `pre` showed. */
 function drawBlock(pre: HTMLPreElement, drawn: MermaidDrawing, key: string): void {
   if ("unavailable" in drawn) return;
   const document = pre.ownerDocument;
+  const timing = pre.getAttribute("elementtiming");
   const figure = document.createElement("figure");
   figure.className = "dispatch-mermaid";
   const details = document.createElement("details");
   details.className = "dispatch-mermaid-source";
   const summary = document.createElement("summary");
   summary.textContent = "Mermaid source";
+  if (timing !== null) summary.setAttribute("elementtiming", timing);
   if ("svg" in drawn) {
     const preview = document.createElement("div");
     preview.className = "dispatch-mermaid-preview";
@@ -289,6 +293,7 @@ function drawBlock(pre: HTMLPreElement, drawn: MermaidDrawing, key: string): voi
     status.setAttribute("role", "status");
     status.className = dangerText;
     status.textContent = drawn.error;
+    if (timing !== null) status.setAttribute("elementtiming", timing);
     figure.append(status);
     details.open = true;
   }
@@ -347,18 +352,15 @@ export function lastMermaidCodeBlock(element: HTMLElement): HTMLPreElement | und
  * already made it with the parse (`markdown-parse.worker.ts`). Otherwise the check runs here
  * only when the body ends in a mermaid block. It uses `reparse` with the same engine and
  * soft-break policy that produced `parsed`. A block whose source is cached draws now; every
- * other one draws when the worker answers, in the order the bodies were painted, in place of the
- * block on the page then, though a renewal for an Inbox open moved its code into a fresh block
- * meanwhile. `moved` is told each block it moved into its diagram's figure. Returns the cancel for
- * those late draws, which runs each block's own cancel.
+ * other one draws when the worker answers, in the order the bodies were painted. Returns the
+ * cancel for those late draws, which runs each block's own cancel.
  */
 export function drawMermaidDiagrams(
   element: HTMLElement,
   parsed: ProseMirrorNode,
   markdown: string,
   reparse: Reparse,
-  openFence?: boolean,
-  moved?: (source: HTMLPreElement) => void
+  openFence?: boolean
 ): () => void {
   const blocks = mermaidCodeBlocks(element);
   if (blocks.length > 0 && (openFence ?? endsInOpenMermaidFence(parsed, markdown, reparse))) {
@@ -367,16 +369,8 @@ export function drawMermaidDiagrams(
   const cancels: (() => void)[] = [];
   for (const pre of blocks) {
     if (drawnBlocks.has(pre)) continue;
-    const code = pre.firstElementChild;
     cancels.push(
-      requestMermaidDrawing(pre.textContent ?? "", (drawn, key) => {
-        // A renewal moves the code into its fresh block rather than copying it.
-        const live = code?.parentElement ?? pre;
-        if ("unavailable" in drawn || !(live instanceof HTMLPreElement) || !element.contains(live))
-          return;
-        drawBlock(live, drawn, key);
-        moved?.(live);
-      })
+      requestMermaidDrawing(pre.textContent ?? "", (drawn, key) => drawBlock(pre, drawn, key))
     );
   }
   return () => {

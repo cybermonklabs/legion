@@ -11,27 +11,37 @@
  * directory, with every mark of the reopen and the entries a passive observer saw, and prints one
  * summary line that counts the paths the marks' `missed_paint` records name.
  *
- * `tagged-after-paint` takes the identifier off the reopened root's renewed target for the frame
- * that first paints it, so Chromium makes no entry for it: the case of no entry, which an
- * estimate's record tells from a rejected one by the target's history.
- * `target-scrolled-out` scrolls the pane, before the frame that first paints the reopened root's
- * renewed target, just far enough that the target leaves the pane for good while the root's later
- * words stay shown: its body has a picked target that is never visible again.
+ * Each forced sequence acts when the reopen's painter attaches the first holder it built, tagged,
+ * in A's root body, and expects the outcome the end rule gives: the open ends at an element's paint
+ * made after the element's latest insertion, and an element in view at completion with no such
+ * paint makes it a missing observation, which ends at an estimate.
+ * `scroll-clipped-at-delivery` scrolls the pane past its content after that holder's first paint
+ * and before Chromium delivers it, and back 300 ms later: the paint came in view, so it ends the
+ * open.
+ * `replace-after-paint` replaces that holder, after its first paint, with a copy holding its words:
+ * the copy is a later insertion that paints itself, so the open ends at the copy's paint.
+ * `tagged-after-paint` takes the identifier off that holder for the frame that first paints it, so
+ * Chromium makes no entry for it: a missing observation, never an early end.
+ * `target-scrolled-out` scrolls the pane, before the frame that first paints that holder, just far
+ * enough that it leaves the pane for good while the root's later words stay shown: out of view at
+ * completion, it is not waited for, and the open ends at the paints in view.
  * `watcher-armed-late` needs a build that delays the result watch's arming by
- * `window.__INBOX_OPEN_ARM_DELAY_MS`, keeping the commit's time as the watch's cutoff, and counts
- * each delayed arming in `window.__INBOX_OPEN_ARM_DELAYED`. The product has no such hook, so that
- * row runs only where `INBOX_OPEN_FORCED_ARM_DELAY=on` as well.
+ * `window.__INBOX_OPEN_ARM_DELAY_MS` and counts each delayed arming in
+ * `window.__INBOX_OPEN_ARM_DELAYED`: the watch reads insertions and entries from the press, so the
+ * open still ends at its paint. The product has no such hook, so that row runs only where
+ * `INBOX_OPEN_FORCED_ARM_DELAY=on` as well.
  *
  * It asserts the harness's sanity, that every estimate mark of a supported browser carries a
- * `missed_paint` record and no native mark carries one, and native marks on every iteration of
- * the `none` control.
+ * `missed_paint` record and no native mark carries one, and each sequence's outcome on every
+ * iteration, a native mark for the `none` control.
  */
 
 import { writeFileSync } from "node:fs";
 import type { DatadogRum } from "@datadog/browser-rum-slim";
 import type { Page } from "@playwright/test";
 
-import { inboxOpenElementTiming, PRESS_LIMIT_MS } from "../web/src/lib/timing-contract";
+import { inboxOpenPrefix } from "../web/src/lib/inbox-open-end";
+import { PRESS_LIMIT_MS } from "../web/src/lib/timing-contract";
 import { setLiveSessions } from "./agents";
 import {
   createArtifactComment,
@@ -55,18 +65,16 @@ if (!Number.isInteger(iterations) || iterations < 1) {
   throw new Error(`FORCED_ITERATIONS ${iterations} is not a whole number of iterations`);
 }
 
-const SEQUENCES = [
-  "none",
-  "selection-over-result",
-  "focus-in-body",
-  "scroll-clipped-at-delivery",
-  "detached-at-renewal",
-  "watcher-armed-late",
-  "replace-after-paint",
-  "tagged-after-paint",
-  "target-scrolled-out",
-] as const;
-type Sequence = (typeof SEQUENCES)[number];
+/** Each forced sequence, and how the end rule ends its reopen. */
+const SEQUENCES = {
+  none: "native",
+  "scroll-clipped-at-delivery": "native",
+  "watcher-armed-late": "native",
+  "replace-after-paint": "native",
+  "tagged-after-paint": "estimate",
+  "target-scrolled-out": "native",
+} as const;
+type Sequence = keyof typeof SEQUENCES;
 
 const PROJECT = "FORCED";
 const ARM_DELAY_MS = 200;
@@ -98,31 +106,19 @@ interface Note {
   readonly [field: string]: unknown;
 }
 
-interface ReaderPreservation {
-  selectionKept: boolean;
-  selectedTextKept: boolean;
-  focusKept: boolean;
-  scrollKept: boolean;
-  collapsed: boolean | null;
-  selectedText: string;
-}
-
 /** What the page's first script keeps (`instrument`). */
 interface ForcedState {
   armed: boolean;
   /** Whether the forced sequence acted on the reopen. */
   fired: boolean;
-  seen: boolean;
-  /** The reopened thread's result, the prefix of its Element Timing identifiers, and words of
-   *  its root's body. */
+  /** The reopened thread's result, a selector for its tagged elements in any selection
+   *  generation, and words of its root's body. */
   target: string | null;
-  prefix: string;
+  tagged: string;
   marker: string;
-  /** The reopened thread's tagged targets already on the page when the reopen was armed. */
+  /** The reopened thread's tagged elements already on the page when the reopen was armed. */
   staleTags: WeakSet<Element>;
   lastRequest: number;
-  preservation: (() => ReaderPreservation) | null;
-  preservedAtMark: ReaderPreservation | null;
   readonly entries: SeenEntry[];
   readonly inputs: { at: number; type: string; key: string | null }[];
   readonly marks: SeenMark[];
@@ -141,7 +137,6 @@ declare global {
 /** The page's first script: the marks, the inputs, the entries a passive observer sees, and the
  *  one forced sequence of this row. */
 function instrument(sequence: Sequence): void {
-  const textBlocks = "p, li, pre, h1, h2, h3, h4, h5, h6, td, th";
   const state: ForcedState = {
     armed: false,
     entries: [],
@@ -151,11 +146,8 @@ function instrument(sequence: Sequence): void {
     marker: "",
     marks: [],
     notes: [],
-    preservation: null,
-    preservedAtMark: null,
-    prefix: "",
-    seen: false,
     staleTags: new WeakSet(),
+    tagged: "",
     target: null,
   };
   window.__inboxForced = state;
@@ -164,32 +156,6 @@ function instrument(sequence: Sequence): void {
   };
   const delivered = (identifier: string | null) =>
     state.entries.some((entry) => entry.identifier === identifier);
-  const rememberReader = () => {
-    const selection = getSelection();
-    const anchor = selection?.anchorNode;
-    const anchorOffset = selection?.anchorOffset;
-    const focus = selection?.focusNode;
-    const focusOffset = selection?.focusOffset;
-    const active = document.activeElement;
-    const text = selection?.toString() ?? "";
-    const scroller = document.querySelector("[data-inbox-pane-scroller]");
-    const scrollTop = scroller?.scrollTop;
-    state.preservation = () => {
-      const now = getSelection();
-      return {
-        collapsed: now?.isCollapsed ?? null,
-        focusKept: document.activeElement === active,
-        scrollKept: scroller?.scrollTop === scrollTop,
-        selectedText: text,
-        selectedTextKept: (now?.toString() ?? "") === text,
-        selectionKept:
-          now?.anchorNode === anchor &&
-          now?.anchorOffset === anchorOffset &&
-          now?.focusNode === focus &&
-          now?.focusOffset === focusOffset,
-      };
-    };
-  };
 
   for (const type of ["pointerdown", "keydown"]) {
     addEventListener(
@@ -237,7 +203,6 @@ function instrument(sequence: Sequence): void {
       value.addAction = (name, context) => {
         if (name === "dispatch.inbox.open") {
           const copied: Record<string, unknown> = JSON.parse(JSON.stringify(context ?? {}));
-          if (state.armed) state.preservedAtMark = state.preservation?.() ?? null;
           state.marks.push({
             at: performance.now(),
             context: copied,
@@ -258,72 +223,40 @@ function instrument(sequence: Sequence): void {
     },
   });
 
-  const beforeRenewal =
-    sequence === "selection-over-result" ||
-    sequence === "focus-in-body" ||
-    sequence === "detached-at-renewal";
-  const afterRenewal =
-    sequence === "scroll-clipped-at-delivery" ||
-    sequence === "replace-after-paint" ||
-    sequence === "tagged-after-paint" ||
-    sequence === "target-scrolled-out";
-  // A mutation callback runs in the microtask that the commit's first DOM change queued, before
-  // the renewal's microtask, which the commit's layout effects queue later.
+  const acts = sequence !== "none" && sequence !== "watcher-armed-late";
+  // A mutation callback runs in a microtask of the task that changed the page, before the frame
+  // that first paints what the change attached.
   new MutationObserver(() => {
-    if (!state.armed || state.fired || state.target === null || !(beforeRenewal || afterRenewal)) {
-      return;
-    }
-    // The root's own words, not a body element's identity, pick the reopened thread's body: the
-    // pane can reuse an element of the thread shown before, and keep one of the first open.
-    const body = [...document.querySelectorAll(state.target)]
-      .flatMap((result) => [...result.querySelectorAll<HTMLElement>("[data-inbox-open-body]")])
+    if (!state.armed || state.fired || state.target === null || !acts) return;
+    // The first holder the reopen built, tagged, in A's root body. The root's own words pick the
+    // body, since the pane can keep an element of a thread shown before, and a tag already on the
+    // page when the reopen was armed is an earlier selection's.
+    const tagged = [...document.querySelectorAll(state.target)]
+      .flatMap((result) => [
+        ...result.querySelectorAll<HTMLElement>(`[data-inbox-open-body] ${state.tagged}`),
+      ])
       .find(
-        (candidate) =>
-          candidate.textContent?.includes(state.marker) === true &&
-          ![...candidate.querySelectorAll(`[elementtiming^="${state.prefix}"]`)].some((tag) =>
-            state.staleTags.has(tag)
-          )
+        (holder) =>
+          !state.staleTags.has(holder) &&
+          holder.closest("[data-inbox-open-body]")?.textContent?.includes(state.marker) === true
       );
-    if (body === undefined) return;
-    const complete =
-      body.closest("[data-markdown-pending]") === null &&
-      body.querySelector("[data-markdown-pending]") === null &&
-      body.querySelector(textBlocks) !== null;
-    const tagged = body.querySelector<HTMLElement>(`[elementtiming^="${state.prefix}"]`);
-    if (!state.seen) {
-      state.seen = true;
-      note("first-seen", { complete, renewed: tagged !== null });
-    }
-    if (beforeRenewal ? !complete || tagged !== null : tagged === null) return;
+    const body = tagged?.closest<HTMLElement>("[data-inbox-open-body]");
+    if (tagged === undefined || !body) return;
     state.fired = true;
-    if (sequence === "selection-over-result") {
-      getSelection()?.selectAllChildren(document.body);
-      note("selected", { collapsed: getSelection()?.isCollapsed ?? null });
-      rememberReader();
-    } else if (sequence === "focus-in-body") {
-      const block = body.querySelector<HTMLElement>(textBlocks);
-      if (block === null) return;
-      block.tabIndex = -1;
-      block.focus({ preventScroll: true });
-      const text = document.createTreeWalker(block, NodeFilter.SHOW_TEXT).nextNode();
-      if (text !== null) getSelection()?.collapse(text, Math.min(2, text.textContent?.length ?? 0));
-      rememberReader();
-      note("focused", { focused: document.activeElement === block, tag: block.tagName });
-    } else if (sequence === "detached-at-renewal") {
-      const place = document.createComment("forced detach");
-      body.replaceWith(place);
-      note("detached", { connected: body.isConnected });
-      setTimeout(() => {
-        place.replaceWith(body);
-        note("reattached", { connected: body.isConnected });
-      }, 0);
-    } else if (sequence === "target-scrolled-out" && tagged !== null) {
-      const scroller = body.closest<HTMLElement>("[data-inbox-pane-scroller]");
+    const identifier = tagged.getAttribute("elementtiming") ?? "";
+    note("built", {
+      identifier,
+      pending:
+        body.closest("[data-markdown-pending]") !== null ||
+        body.querySelector("[data-markdown-pending]") !== null,
+    });
+    const scroller = body.closest<HTMLElement>("[data-inbox-pane-scroller]");
+    if (sequence === "target-scrolled-out") {
       if (scroller === null) {
         note("no-scroller");
         return;
       }
-      // Room below, kept, so the scroll is not clamped back; the move is the target's slice in
+      // Room below, kept, so the scroll is not clamped back; the move is the holder's slice in
       // the pane and one pixel more, so the root's later lines stay in it.
       scroller.style.paddingBottom = "200vh";
       const top = scroller.getBoundingClientRect().top;
@@ -331,15 +264,14 @@ function instrument(sequence: Sequence): void {
       scroller.scrollTop += move;
       note("scrolled-out", {
         bodyShown: body.getBoundingClientRect().bottom > top,
-        identifier: tagged.getAttribute("elementtiming"),
+        identifier,
         move,
         targetBottom: tagged.getBoundingClientRect().bottom - top,
       });
-    } else if (sequence === "tagged-after-paint" && tagged !== null) {
-      const identifier = tagged.getAttribute("elementtiming") ?? "";
-      // The page's watch asked for its frame in this same round of mutation callbacks, so a frame
-      // asked for after the round runs after the watch's sample and before the frame's paint. A
-      // task that frame posts runs after the paint.
+    } else if (sequence === "tagged-after-paint") {
+      // Asked for after this round of mutation callbacks, the frame callback runs after any the
+      // page's watch asked for in it and before the frame's paint; a task it posts runs after the
+      // paint.
       queueMicrotask(() =>
         requestAnimationFrame(() => {
           tagged.removeAttribute("elementtiming");
@@ -355,24 +287,21 @@ function instrument(sequence: Sequence): void {
         })
       );
     } else {
-      // The frame after the renewal paints the target first; a task its callback posts runs
+      // The frame after the attachment paints the holder first; a task its callback posts runs
       // after that paint and before Chromium reports it.
       requestAnimationFrame(() => {
         setTimeout(() => {
-          const target = body.querySelector<HTMLElement>(`[elementtiming^="${state.prefix}"]`);
-          if (target === null) {
+          if (!tagged.isConnected) {
             note("no-target");
             return;
           }
-          const identifier = target.getAttribute("elementtiming");
           if (sequence === "replace-after-paint") {
-            const fresh = target.cloneNode(false) as HTMLElement;
-            fresh.append(...target.childNodes);
-            target.replaceWith(fresh);
+            const fresh = tagged.cloneNode(false) as HTMLElement;
+            fresh.append(...tagged.childNodes);
+            tagged.replaceWith(fresh);
             note("replaced", { delivered: delivered(identifier), identifier });
             return;
           }
-          const scroller = body.closest<HTMLElement>("[data-inbox-pane-scroller]");
           if (scroller === null) {
             note("no-scroller");
             return;
@@ -519,28 +448,31 @@ function outcomeOf(mark: SeenMark | null): "native" | "estimate" | "overBound" |
 }
 
 /** The paths a mark's missed-paint record names: the completion check its last pass stopped at,
- *  the check of each of the open's own entries, each renewal's reason and outcome, and the
- *  recovery requests. */
+ *  the check of each of the open's own entries, the hold its lower bound ends at and whether that
+ *  hold kept its part of the view from being shown, and the reader's scroll. */
 function pathsOf(mark: SeenMark | null): string[] {
   const missed = mark?.context.missed_paint;
   if (typeof missed !== "object" || missed === null) return [];
   const record = missed as {
     incomplete?: unknown;
     checks?: Record<string, unknown>;
-    renewals?: { reason?: unknown; outcome?: unknown }[];
-    recover?: { bodies?: unknown; clipped?: unknown; unreported?: unknown };
+    lower_bound?: { hold?: unknown; kept_view?: unknown };
+    reader_scroll?: unknown;
   };
   return [
     `incomplete:${String(record.incomplete)}`,
     ...Object.keys(record.checks ?? {}).map((check) => `entry:${check}`),
-    ...(record.renewals ?? []).map(({ outcome, reason }) => `renewal:${reason} ${outcome}`),
-    ...(record.recover?.bodies ? ["recover:bodies"] : []),
-    ...(record.recover?.clipped ? ["recover:clipped"] : []),
-    ...(record.recover?.unreported ? ["recover:unreported"] : []),
+    ...(record.lower_bound === undefined
+      ? []
+      : [
+          `lower-bound:${String(record.lower_bound.hold)} ${record.lower_bound.kept_view === true ? "kept view" : "delayed mark"}`,
+        ]),
+    ...(record.reader_scroll === undefined ? [] : ["reader-scroll"]),
   ];
 }
 
-for (const sequence of SEQUENCES) {
+for (const sequence of Object.keys(SEQUENCES) as Sequence[]) {
+  const expected = SEQUENCES[sequence];
   // SLOW(>=2s): each iteration loads a fresh context, opens three threads and, after an estimate, reads entries for three more seconds.
   test(`a cached keyboard reopen of an unanchored document comment thread under ${sequence}`, async ({
     browser,
@@ -600,16 +532,16 @@ for (const sequence of SEQUENCES) {
           const openB = await markOf(page, beforeB, rowB);
           await quiet(page);
 
+          // The driver cannot know the selection generation the press will mint, so it matches
+          // the identifier's parts on either side of a stand-in generation.
+          const [head, tail] = inboxOpenPrefix("\n", a.id).split("\n");
           const start = await page.evaluate(
-            ({ armDelayMs, marker, prefix, sequence, target }) => {
+            ({ armDelayMs, marker, sequence, tagged, target }) => {
               const state = window.__inboxForced;
               state.target = target;
-              state.prefix = prefix;
+              state.tagged = tagged;
               state.marker = marker;
-              state.staleTags = new WeakSet(
-                document.querySelectorAll(`[elementtiming^="${prefix}"]`)
-              );
-              state.seen = false;
+              state.staleTags = new WeakSet(document.querySelectorAll(tagged));
               state.fired = sequence === "watcher-armed-late";
               if (state.fired) window.__INBOX_OPEN_ARM_DELAY_MS = armDelayMs;
               state.armed = true;
@@ -625,8 +557,8 @@ for (const sequence of SEQUENCES) {
             {
               armDelayMs: ARM_DELAY_MS,
               marker: a.opening,
-              prefix: inboxOpenElementTiming(a.id, ""),
               sequence,
+              tagged: `[elementtiming^="${head}"][elementtiming*="${tail}"]`,
               target: drawnA,
             }
           );
@@ -650,7 +582,6 @@ for (const sequence of SEQUENCES) {
               marks: state.marks.slice(from.marks),
               notes: state.notes.slice(from.notes),
               now: performance.now(),
-              preservation: state.preservedAtMark,
             };
           }, start);
           const missedPaint = mark?.context.missed_paint;
@@ -672,17 +603,6 @@ for (const sequence of SEQUENCES) {
           if (seen.inputs.at(-1)?.key !== "j") {
             problems.push(`iteration ${iteration}'s last input was not j`);
           }
-          if (
-            seen.preservation !== null &&
-            (!seen.preservation.selectionKept ||
-              !seen.preservation.selectedTextKept ||
-              !seen.preservation.focusKept ||
-              !seen.preservation.scrollKept)
-          ) {
-            problems.push(
-              `iteration ${iteration} changed the reader's selection, focus, caret or scroll`
-            );
-          }
           if (sequence !== "none" && !seen.fired) {
             problems.push(`iteration ${iteration} did not apply ${sequence}`);
           }
@@ -699,8 +619,10 @@ for (const sequence of SEQUENCES) {
           if (outcome !== "estimate" && missedPaint !== undefined) {
             problems.push(`iteration ${iteration}'s ${outcome} mark names a missed paint`);
           }
-          if (sequence === "none" && outcome !== "native") {
-            problems.push(`control iteration ${iteration} ended ${outcome}`);
+          if (outcome !== expected) {
+            problems.push(
+              `iteration ${iteration} ended ${outcome}, where the end rule gives ${expected}`
+            );
           }
         } finally {
           await context.close();
@@ -732,7 +654,7 @@ for (const sequence of SEQUENCES) {
     }
     expect(
       problems,
-      `${sequence}: harness sanity, the missed-paint records and the none control`
+      `${sequence}: harness sanity, the missed-paint records and the outcome the end rule gives`
     ).toEqual([]);
   });
 }

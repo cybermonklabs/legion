@@ -1,4 +1,5 @@
 import {
+  aboveByLowerBound,
   exactBoundObservation,
   type InboxEvent,
   type InboxRepair,
@@ -13,6 +14,7 @@ import {
   DAY,
   fail,
   inWindow,
+  isRenewedMissedPaint,
   parseJSON,
   projectMissedPaint,
   record,
@@ -49,20 +51,28 @@ export function inboxSpeed(report: InboxReport): "pass" | "miss" | "unknown" | "
   return "pass";
 }
 
+const TARGET = STEPS["inbox-open"].target;
+
 /** A missing observation's page record, in one line: the check that kept its open from a native
- *  paint, the entries by the check each stopped at, and what renewal and recovery did. */
+ *  paint, the entries by the check each stopped at, its lower bound and the reader's scroll. */
 function missedPaintLine(event: InboxEvent, md: (text: string) => string): string[] {
   const missed = event.missedPaint;
   if (missed === undefined) return [];
   const checks = Object.entries(missed.checks)
     .map(([check, count]) => `${check} ${count}`)
     .join(", ");
-  const renewals = missed.renewals.map(({ outcome, reason }) => `${reason} ${outcome}`).join(", ");
-  const more = missed.renewals_more === undefined ? "" : ` and ${missed.renewals_more} more`;
   const unpainted = missed.unpainted.length + (missed.unpainted_more ?? 0);
   const changes = missed.changes.length + (missed.changes_more ?? 0);
+  const { ms, hold, kept_view } = missed.lower_bound;
+  const scroll =
+    missed.reader_scroll === undefined
+      ? ""
+      : ` The reader scrolled before completion, ${missed.reader_scroll.at_ms} ms after the press.`;
+  const counted = aboveByLowerBound(event, TARGET)
+    ? `Its lower bound counts it above the ${TARGET} ms target in the p90 verdict only; its time is unknown.`
+    : "Its time is unknown.";
   return [
-    `Inbox missing observation ${md(event.id)}: the watch's last pass, ${missed.checked_ms} ms after the press, stopped at ${missed.incomplete}, with ${missed.targets} visible timed targets, ${unpainted} unpainted. Entries by check: ${checks || "none"}. Renewals: ${renewals || "none"}${more}. Recovery requests: ${missed.recover.bodies} shown bodies without a target, ${missed.recover.clipped} clipped, ${missed.recover.unreported} left out of a reported paint. Target changes: ${changes}. It decides nothing.`,
+    `Inbox missing observation ${md(event.id)}: the watch's last pass, ${missed.checked_ms} ms after the press, stopped at ${missed.incomplete}, with ${missed.targets} visible timed targets, ${unpainted} unpainted. Entries by check: ${checks || "none"}. Lower bound: ${ms} ms, at the release of ${hold}, which ${kept_view ? "kept that part of the view from being shown" : "only delayed the mark"}.${scroll} Target changes: ${changes}. ${counted}`,
   ];
 }
 
@@ -73,12 +83,20 @@ export function inboxVerdictLines(report: InboxReport): string[] {
   });
 }
 
+function lowerBoundLines(report: InboxReport): string[] {
+  return COHORTS.map((cohort) => {
+    const row = report.cohorts[cohort];
+    return `Inbox open ${cohort} lower bounds and reader scrolls: ${row.byLowerBound} missing observations over ${TARGET} ms by their lower bound, counted above the target in the p90 verdict only; ${row.readerScroll} of ${row.total - row.preRepair} eligible opens scrolled by the reader before completion, with unknown time.`;
+  });
+}
+
 export function renderInboxReport(report: InboxReport, md: (text: string) => string): string[] {
   const { repair, window } = report;
   return [
     HEADING,
     "",
     ...inboxVerdictLines(report),
+    ...lowerBoundLines(report),
     `Inbox open speed condition: ${inboxSpeed(report)}.`,
     "",
     `Repair ${repair.commit}; first serving throughout at ${stamp(repair.since)}. [Serving metadata](<${repair.proof}>). Fixed UTC window: ${stamp(window.from)} to ${stamp(window.to)}.`,
@@ -203,6 +221,9 @@ export function readInboxRecord(
     fail("Inbox open record resets the repair's fixed UTC window.");
   const resolvedRepair = repair as unknown as InboxRepair;
   const ids = new Set<string>();
+  // A missed-paint record with no lower bound decides nothing, so its event is summarized without
+  // it.
+  const events: InboxEvent[] = [];
   for (const value of raw.events) {
     const event = record(value);
     if (
@@ -229,15 +250,22 @@ export function readInboxRecord(
       !exactBoundObservation(resolvedRepair.bounds.find((proof) => proof.event === event.id))
     )
       fail("Inbox open bound exception lacks exact visible-before-bound evidence.");
+    const { missedPaint: recorded, ...fields } = event;
+    const missedPaint = projectMissedPaint(recorded);
     if (
-      event.missedPaint !== undefined &&
-      (event.observation !== "missing" || projectMissedPaint(event.missedPaint) === undefined)
+      recorded !== undefined &&
+      (event.observation !== "missing" ||
+        (missedPaint === undefined && !isRenewedMissedPaint(recorded)))
     )
       fail("Inbox open event has an invalid missed-paint record.");
+    events.push({
+      ...(fields as unknown as InboxEvent),
+      ...(missedPaint === undefined ? {} : { missedPaint }),
+    });
     ids.add(event.id);
   }
   const report = summarizeInbox(
-    raw.events as InboxEvent[],
+    events,
     repair as unknown as InboxRepair,
     { from: window.from, to: window.to },
     MINIMUM,
@@ -251,6 +279,13 @@ export function readInboxRecord(
       !lines.includes(line)
     )
       fail("Inbox open verdict disagrees with its joint event evidence.");
+  }
+  for (const line of lowerBoundLines(report)) {
+    const prefix = `${line.split(":")[0]}:`;
+    const stated = lines.filter((each) => each.startsWith(prefix));
+    // A format 6 record can lack the line: its verdict lines carry the decision.
+    if (stated.length > 1 || (stated.length === 1 && stated[0] !== line))
+      fail("Inbox open lower bounds and reader scrolls disagree with their joint event evidence.");
   }
   if (!lines.includes(`Inbox open speed condition: ${inboxSpeed(report)}.`))
     fail("Inbox open speed condition disagrees with its cohort evidence.");

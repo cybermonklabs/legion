@@ -1,7 +1,7 @@
-import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { artifactVersionPath } from "../../api/client";
-import { type InboxOpenHolder, useInboxOpenHolder } from "../../lib/inbox-open-paint";
+import { INBOX_OPEN_TEXT_BOX_ATTRIBUTE } from "../../lib/inbox-open-end";
 import { borderDefault } from "../../theme/shell-classes";
 import { isPlainClick, openPictureLightbox } from "./picture-lightbox";
 import { pictureThumbnailClassName, RefLink } from "./RefLink";
@@ -55,29 +55,16 @@ export function collectPictureAnchors(root: HTMLElement): PictureAnchor[] {
  *  the page (a body re-rendered or gone, another page). */
 function BlockPicture({
   caption,
-  holderRef,
   onError,
   src,
   tag,
 }: {
   caption: string;
-  holderRef: InboxOpenHolder["ref"];
   onError: () => void;
   src: string;
   tag: string | undefined;
 }): ReactNode {
   const picture = useRef<HTMLImageElement>(null);
-  const ref = useCallback(
-    (element: HTMLImageElement | null) => {
-      picture.current = element;
-      const release = holderRef(element);
-      return () => {
-        picture.current = null;
-        release?.();
-      };
-    },
-    [holderRef]
-  );
   useEffect(() => {
     const element = picture.current;
     if (element === null) return;
@@ -100,7 +87,7 @@ function BlockPicture({
       className={pictureClassName}
       loading="lazy"
       onError={onError}
-      ref={ref}
+      ref={picture}
       src={src}
       {...{ elementtiming: tag }}
     />
@@ -118,24 +105,24 @@ function BlockPicture({
  * picture the browser can draw - a document or another file referenced with the picture syntax,
  * a version whose bytes fail - it reads as a plain reference to it, its `RefLink`. A failed load
  * is that version's: a newer latest version draws again.
+ *
+ * In the selected Inbox result's scope the image carries its body's identifier
+ * (`inboxOpenTiming`), and so does the box the reference's words are drawn in where no picture
+ * is: a box of its own inside the placeholder link, so Chromium times those words, which a body
+ * holding only a picture that fails to load holds alone.
  */
 export function DispatchPicture({
   caption,
   inboxOpenTiming,
-  onContentChange,
   route,
   variant,
 }: {
   caption: string;
-  /** The selected Inbox result's identifier for this picture, which keeps no tag of its own:
-   *  the picture takes one where its body's renewal finds nothing else to time. */
+  /** The `elementtiming` value of the body this picture is drawn in, in an Inbox open's scope. */
   inboxOpenTiming?: string | undefined;
-  /** Image/text transitions need a fresh text target without replacing other pictures. */
-  onContentChange?: (() => void) | undefined;
   route: DispatchReferenceRoute;
   variant: "block" | "inline";
 }): ReactNode {
-  const holder = useInboxOpenHolder(inboxOpenTiming);
   const [failedSrc, setFailedSrc] = useState<string>();
   const named = referencedArtifact(route);
   const pinned = named?.version;
@@ -149,45 +136,46 @@ export function DispatchPicture({
       : pinned === undefined
         ? latest.picture
         : artifactVersionPath(named.owner, named.slug, pinned);
-  const fallback = src === undefined || src === failedSrc;
-  const metadataPending =
-    inboxOpenTiming !== undefined && pinned === undefined && latest.artifactPending;
-  const content = metadataPending ? "pending" : fallback ? "text" : "image";
-  const drawnContent = useRef(content);
-  useLayoutEffect(() => {
-    if (content !== drawnContent.current) onContentChange?.();
-    drawnContent.current = content;
-  }, [content, onContentChange]);
-  if (fallback) {
+  if (src === undefined || src === failedSrc) {
     // A picture names its artifact and nothing else - its caption is the alt text, not words
     // standing in for the artifact - so what is left when no picture can be drawn reads as the
     // artifact's own name, with the caption standing until that name resolves. A picture names
     // its artifact by its address.
     const words = <RefLink address reads="name" route={route} text={caption} />;
-    return metadataPending ? <span data-markdown-pending="true">{words}</span> : words;
+    if (inboxOpenTiming === undefined) return words;
+    if (pinned === undefined && latest.artifactPending) {
+      return <span data-markdown-pending="true">{words}</span>;
+    }
+    return (
+      <span
+        className="inline-block [text-decoration:inherit]"
+        key={inboxOpenTiming}
+        {...{ [INBOX_OPEN_TEXT_BOX_ATTRIBUTE]: "", elementtiming: inboxOpenTiming }}
+      >
+        {words}
+      </span>
+    );
   }
   return variant === "inline" ? (
     <>
       <img
         alt=""
         className={pictureThumbnailClassName}
-        key={holder.key}
+        key={src}
         loading="lazy"
         onError={() => setFailedSrc(src)}
-        ref={holder.ref}
         src={src}
-        {...{ elementtiming: holder.tag }}
+        {...{ elementtiming: inboxOpenTiming }}
       />{" "}
       {caption}
     </>
   ) : (
     <BlockPicture
       caption={caption}
-      holderRef={holder.ref}
-      key={holder.key}
+      key={src}
       onError={() => setFailedSrc(src)}
       src={src}
-      tag={holder.tag}
+      tag={inboxOpenTiming}
     />
   );
 }

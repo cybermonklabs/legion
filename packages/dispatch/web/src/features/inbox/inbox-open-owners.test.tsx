@@ -1,0 +1,623 @@
+import { afterEach, beforeAll, expect, jest, spyOn } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render } from "@testing-library/react";
+import type { ComponentProps, ReactNode } from "react";
+import { MemoryRouter } from "react-router-dom";
+
+import { onRealTurns } from "../../__tests__/fake-clock";
+import { mockFirstScreen } from "../../__tests__/first-screen-timing";
+import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { renderWithQueries } from "../../__tests__/query-provider";
+import { statesOf } from "../../__tests__/registry-states";
+import { test } from "../../__tests__/unmounting-test";
+import { userOnFakeClock } from "../../__tests__/user";
+import { api } from "../../api/client";
+import { agentMessagesQuery } from "../../api/queries";
+import type { Agent, Artifact, InboxRow, Message, MessageRead } from "../../api/types";
+import {
+  beginNamedPress,
+  drawInboxOpenResult,
+  holdFirstScreenWithoutContent,
+  identifyBrowserUser,
+  observeBrowserTimings,
+  startBrowserVisit,
+} from "../../lib/browser-timings";
+import { INBOX_OPEN_TEXT_BOX_ATTRIBUTE, inboxOpenPrefix } from "../../lib/inbox-open-end";
+import { InboxOpenGenerationContext, InboxOpenPaintScope } from "../../lib/inbox-open-paint";
+import { INBOX_OPEN_NAMING_ATTRIBUTE } from "../../lib/timing-contract";
+import { AskChoiceRow } from "../ask-body/AskOptionRow";
+import { markdownText } from "../ask-body/ask-text";
+import { AgentName } from "../refs/AgentName";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { PostBody } from "../refs/PostBody";
+import { installFakeParseWorker, restoreParseWorker } from "../refs/parse-worker-fixture";
+import { WHOLE_TEXT } from "../refs/task-comments";
+import { plannerAgentRow } from "../threads/replies-fixture";
+import { ApprovalRequestReview } from "./ApprovalRequestReview";
+import { ThreadBody } from "./ThreadBody";
+
+// Each React part an Inbox open waits on draws its words in an inner box it builds tagged with the
+// open's identifier, in the commit that builds it, whether or not an open is timed: these rows run
+// each such owner with no timed open, and with one that starts before, during and after the
+// owner's own wait, and hold that every run draws the same.
+
+beforeAll(warmMarkdownRenderer);
+
+/** The spies a run installed, restored as it ends. */
+const spies: { mockRestore: () => void }[] = [];
+
+afterEach(() => {
+  for (const spy of spies.splice(0)) spy.mockRestore();
+  restoreParseWorker();
+});
+
+const THREAD = "thread-1";
+const RESULT = `#inbox-pane [data-inbox-thread="${THREAD}"]`;
+
+/** When the timed open, if any, starts against the owner's own wait. */
+type Moment = "untimed" | "before" | "during" | "after";
+const MOMENTS: readonly Moment[] = ["untimed", "before", "during", "after"];
+
+const session: Agent = {
+  capabilities: ["steer", "btw"],
+  dir: "/work",
+  host: "box",
+  last_activity: "2026-10-12T00:00:00Z",
+  last_seen: Date.now(),
+  machine_id: "box",
+  open_asks: 0,
+  roles: [],
+  session_id: "planner",
+  state: "live",
+  title: "Planner",
+};
+
+const PLANNER = { id: "planner", kind: "session" } as const;
+/** What a session's byline draws before the registry names it, and once it has. */
+const UNNAMED = "session:planner…";
+const NAMED = "Planner";
+
+/** The agent registry's read of the sessions the owner names, held until the returned settle. */
+function heldRegistry(): () => Promise<void> {
+  const answer = Promise.withResolvers<void>();
+  spies.push(
+    spyOn(api, "listAgents").mockResolvedValue([session]),
+    spyOn(api, "listAgentStates").mockImplementation(async (sessions, roles) => {
+      await answer.promise;
+      return statesOf([session])(sessions, roles);
+    })
+  );
+  return () => act(async () => answer.resolve());
+}
+
+/** One owner of a timed part, drawn as the selected result's. */
+interface OwnerCase {
+  /** Mocks the reads the owner makes, and gives the client it reads through and what ends its
+   *  wait. */
+  readonly arrange: () => { readonly client: QueryClient; readonly settle: () => Promise<void> };
+  /** The owner as its host draws it before (`settled` false) and after its wait. */
+  readonly draw: (settled: boolean) => ReactNode;
+  /** Whether a text box may show `words` at a task's end. */
+  readonly allowed: (words: string) => boolean;
+  /** Whether the text boxes, in page order, show what the owner shows once its wait is over. */
+  readonly settled: (words: readonly string[]) => boolean;
+  /** The link, control or editable area the reader holds the focus in once the owner settles,
+   *  and what the reader does there before the result is selected again. */
+  readonly focus: (root: HTMLElement) => HTMLElement | null;
+  readonly hold?: (focused: HTMLElement) => Promise<void>;
+  /** What the reader holds: each element that keeps its identity through a reselection, and the
+   *  state it keeps. */
+  readonly kept: (root: HTMLElement) => readonly unknown[];
+  /** Whether the owner marks itself as still waiting, where it does so. */
+  readonly waiting?: (root: HTMLElement) => boolean;
+}
+
+const textBoxes = (root: ParentNode) => [
+  ...root.querySelectorAll<HTMLElement>(`[${INBOX_OPEN_TEXT_BOX_ATTRIBUTE}]`),
+];
+const boxWords = (root: ParentNode) => textBoxes(root).map((box) => box.textContent ?? "");
+
+/**
+ * Watches `root` from before anything is drawn in it: every element that carries an Inbox open's
+ * identifier must have been inserted carrying it, no tag is written onto, or taken off, an element
+ * already on the page, and every text box shows, at each task's end, words its owner may show.
+ */
+function watchTags(root: HTMLElement, allowed: (words: string) => boolean) {
+  const built = new WeakSet<Element>();
+  const retagged = new Set<string>();
+  const shown = new Set<string>();
+  const take = (records: readonly MutationRecord[]) => {
+    for (const record of records) {
+      if (record.type === "attributes") {
+        retagged.add(`${(record.target as Element).localName} was ${record.oldValue}`);
+        continue;
+      }
+      for (const node of record.addedNodes) {
+        if (!(node instanceof Element)) continue;
+        if (node.hasAttribute("elementtiming")) built.add(node);
+        for (const tagged of node.querySelectorAll("[elementtiming]")) built.add(tagged);
+      }
+    }
+    for (const words of boxWords(root)) {
+      if (!allowed(words)) shown.add(words);
+    }
+  };
+  const observer = new MutationObserver(take);
+  observer.observe(root, {
+    attributeFilter: ["elementtiming"],
+    attributeOldValue: true,
+    childList: true,
+    subtree: true,
+  });
+  return {
+    check(prefix: string, moment: Moment) {
+      take(observer.takeRecords());
+      expect([...retagged], moment).toEqual([]);
+      expect([...shown], moment).toEqual([]);
+      const tagged = [...root.querySelectorAll(`[elementtiming^="${prefix}"]`)];
+      expect(tagged.length, moment).toBeGreaterThan(0);
+      for (const element of tagged) expect(built.has(element), moment).toBe(true);
+    },
+    stop: () => observer.disconnect(),
+  };
+}
+
+/** The page as drawn, with React's own ids, the Markdown painter's block ids and the tags' values
+ *  named by their order, so two mounts of the same drawing read the same. */
+function drawn(root: HTMLElement): string {
+  const names = new Map<string, string>();
+  const name = (value: string, kind: string) => {
+    let named = names.get(value);
+    if (named === undefined) {
+      named = `${kind}-${names.size}`;
+      names.set(value, named);
+    }
+    return named;
+  };
+  return root.innerHTML
+    .replace(/elementtiming="([^"]*)"/g, (_, tag: string) => `elementtiming="${name(tag, "tag")}"`)
+    .replace(/data-block-id="([^"]*)"/g, (_, id: string) => `data-block-id="${name(id, "block")}"`)
+    .replace(/«[^»]*»|:r[0-9a-z]+:|_r_[0-9a-z]+_/g, (id) => name(id, "id"));
+}
+
+/**
+ * Draws `owner` as the selected result's on a page whose paints a stand-in observes, times an open
+ * at `moment`, ends the owner's wait, selects the result again under a new generation, and gives
+ * the page as drawn then.
+ */
+async function drawThrough(owner: OwnerCase, moment: Moment): Promise<string> {
+  const main = document.createElement("main");
+  main.id = "main-content";
+  const screen = mockFirstScreen(main);
+  const release = holdFirstScreenWithoutContent("inbox");
+  const stops: (() => void)[] = [];
+  const { client, settle } = owner.arrange();
+  const tags = watchTags(main, owner.allowed);
+  const first = inboxOpenPrefix("1", THREAD);
+  const again = inboxOpenPrefix("2", THREAD);
+  const ui = (settled: boolean, generation: string) => (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <InboxOpenGenerationContext value={generation}>
+          <section id="inbox-pane">
+            <div data-inbox-thread={THREAD}>
+              <InboxOpenPaintScope threadId={THREAD}>{owner.draw(settled)}</InboxOpenPaintScope>
+            </div>
+          </section>
+        </InboxOpenGenerationContext>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const press = () => {
+    screen.now.mockReturnValue(100);
+    const timed = beginNamedPress("dispatch.inbox.open", {
+      isTrusted: true,
+      target: main,
+      timeStamp: 100,
+      type: "click",
+    });
+    if (timed?.name !== "dispatch.inbox.open") throw new Error("The open was not timed");
+    screen.now.mockReturnValue(110);
+    act(() => {
+      const stop = drawInboxOpenResult(timed, RESULT, () => true, false, first);
+      if (stop !== undefined) stops.push(stop);
+    });
+  };
+  const advance = () => act(() => jest.advanceTimersByTime(1));
+  screen.observe("/", observeBrowserTimings);
+  startBrowserVisit("/", "/", "inbox", undefined);
+  if (moment === "before") press();
+  const view = render(ui(false, "1"), { container: main });
+  try {
+    await onRealTurns(() => textBoxes(main).length > 0 || owner.waiting?.(main) === true, "drawn", {
+      each: advance,
+    });
+    if (moment === "during") press();
+    await settle();
+    view.rerender(ui(true, "1"));
+    await onRealTurns(
+      () =>
+        owner.waiting?.(main) !== true &&
+        owner.settled(boxWords(main)) &&
+        owner.focus(main) !== null,
+      "the owner's wait over",
+      { each: advance }
+    );
+    tags.check(first, moment);
+    const focused = owner.focus(main);
+    act(() => focused?.focus());
+    if (focused !== null) await owner.hold?.(focused);
+    const kept = owner.kept(main);
+    const boxes = textBoxes(main);
+    if (moment === "after") press();
+    view.rerender(ui(true, "2"));
+    await onRealTurns(
+      () => textBoxes(main).every((box) => box.getAttribute("elementtiming")?.startsWith(again)),
+      "the boxes built again for the new generation",
+      { each: advance }
+    );
+    tags.check(again, moment);
+    // A new generation builds every text box again, and nothing the reader holds.
+    expect(
+      textBoxes(main).some((box) => boxes.includes(box)),
+      moment
+    ).toBe(false);
+    expect(owner.settled(boxWords(main)), moment).toBe(true);
+    // Compared one by one: a failed `toEqual` would print the elements' whole object graphs.
+    expect(
+      owner.kept(main).map((value, index) => value === kept[index]),
+      moment
+    ).toEqual(kept.map(() => true));
+    expect(document.activeElement === focused, moment).toBe(true);
+    return drawn(main);
+  } finally {
+    tags.stop();
+    for (const stop of stops) stop();
+    view.unmount();
+    client.clear();
+    for (const spy of spies.splice(0)) spy.mockRestore();
+    release();
+    identifyBrowserUser(undefined);
+    screen.restore();
+  }
+}
+
+/** Holds that `owner` draws the same, tags and all, with no timed open and with one at every
+ *  moment of its wait. */
+async function drawsTheSameTimedOrNot(owner: OwnerCase): Promise<void> {
+  const drawings = new Map<Moment, string>();
+  for (const moment of MOMENTS) {
+    drawings.set(moment, await drawThrough(owner, moment));
+  }
+  const untimed = drawings.get("untimed");
+  for (const moment of MOMENTS) expect(drawings.get(moment), moment).toBe(untimed);
+}
+
+const heldClient = () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  return client;
+};
+
+/** A row that draws its owner four times, with no open and with one at each moment of its wait. */
+const FOUR_RUNS_MS = 30_000;
+
+test(
+  "a byline's shown name is built tagged, inside the link it keeps, before and once the registry names it, timed or not",
+  async () => {
+    await drawsTheSameTimedOrNot({
+      allowed: (words) => words === UNNAMED || words === NAMED,
+      arrange: () => ({ client: heldClient(), settle: heldRegistry() }),
+      draw: () => <AgentName actor={PLANNER} inline />,
+      focus: (root) => root.querySelector<HTMLElement>("[data-agent-name] a"),
+      kept: (root) => [
+        root.querySelector("[data-agent-name]"),
+        root.querySelector("[data-agent-name] a"),
+      ],
+      settled: (words) => words.join("|") === NAMED,
+      waiting: (root) =>
+        root.querySelector(`[data-agent-name][${INBOX_OPEN_NAMING_ATTRIBUTE}]`) !== null,
+    });
+  },
+  FOUR_RUNS_MS
+);
+
+const DELETED_LINE = /^Deleted by (session:planner…|Planner) · \S/;
+
+test(
+  "a deleted post's line is built tagged with its words whole, its deleter's name a box of its own, timed or not",
+  async () => {
+    await drawsTheSameTimedOrNot({
+      allowed: (words) => words === UNNAMED || words === NAMED || DELETED_LINE.test(words),
+      arrange: () => ({ client: heldClient(), settle: heldRegistry() }),
+      draw: () => (
+        <PostBody
+          deleted={{ at: "2026-10-12T00:00:00Z", by: PLANNER }}
+          markdown=""
+          surface="inbox-thread-turn"
+          taskComments={WHOLE_TEXT}
+        />
+      ),
+      focus: () => document.body,
+      kept: (root) => [root.querySelector("[data-inbox-open-body]")],
+      settled: ([line, name, ...rest]) =>
+        line?.startsWith(`Deleted by ${NAMED} · `) === true && name === NAMED && rest.length === 0,
+      waiting: (root) => root.querySelector(`[${INBOX_OPEN_NAMING_ATTRIBUTE}]`) !== null,
+    });
+  },
+  FOUR_RUNS_MS
+);
+
+const LONG_LABEL = `Delayed option${" words".repeat(400)}`;
+const OPTION_WORDS = `${LONG_LABEL}A formatted description.`;
+
+test(
+  "an option row's text is built tagged inside the row that keeps its input, and built again once its pending part completes, timed or not",
+  async () => {
+    await drawsTheSameTimedOrNot({
+      allowed: (words) => words === OPTION_WORDS,
+      arrange: () => {
+        const worker = installFakeParseWorker();
+        return {
+          client: heldClient(),
+          settle: async () => {
+            await onRealTurns(() => worker.requests.length > 0, "the label's parse asked", {
+              each: () => act(() => jest.advanceTimersByTime(1)),
+            });
+            void worker.answer(0);
+          },
+        };
+      },
+      draw: () => (
+        <AskChoiceRow
+          checked={false}
+          multiple={false}
+          name="option"
+          onChange={() => {}}
+          option={{ description: "A **formatted** description.", label: LONG_LABEL }}
+          renderText={markdownText}
+        />
+      ),
+      focus: (root) =>
+        root.querySelector("[data-markdown-pending]") === null
+          ? root.querySelector<HTMLElement>("input[type=radio]")
+          : null,
+      kept: (root) => [root.querySelector("label"), root.querySelector("input[type=radio]")],
+      settled: (words) => words.join("|") === OPTION_WORDS,
+    });
+  },
+  FOUR_RUNS_MS
+);
+
+test("an option row's text box is built again when its pending part completes, though no open is timed", async () => {
+  const worker = installFakeParseWorker();
+  const view = renderWithQueries(
+    <InboxOpenPaintScope threadId={THREAD}>
+      <AskChoiceRow
+        checked={false}
+        multiple={false}
+        name="option"
+        onChange={() => {}}
+        option={{ label: LONG_LABEL }}
+        renderText={markdownText}
+      />
+    </InboxOpenPaintScope>
+  );
+  try {
+    const input = view.getByRole("radio");
+    const [pending] = textBoxes(view.container);
+    expect(pending?.querySelector("[data-markdown-pending]")).not.toBeNull();
+    await worker.waitForRequests(1);
+    await act(() => worker.answer(0));
+    await onRealTurns(
+      () => view.container.querySelector("[data-markdown-pending]") === null,
+      "the label parsed"
+    );
+    const [completed] = textBoxes(view.container);
+    expect(completed === undefined || completed === pending).toBe(false);
+    expect(completed?.textContent).toBe(LONG_LABEL);
+    expect(view.getByRole("radio")).toBe(input);
+    expect(input.nextElementSibling === completed).toBe(true);
+  } finally {
+    view.unmount();
+  }
+});
+
+function message(id: string, body: string, overrides: Partial<Message> = {}): Message {
+  return {
+    author: { id: "alice", kind: "user" },
+    body,
+    broadcast_id: null,
+    created_at: "2026-10-12T00:00:00Z",
+    deliveries: [],
+    ...messageCorrectionFields(),
+    id,
+    in_reply_to: null,
+    issue_key: null,
+    reply_block: null,
+    target: "session:planner",
+    ...overrides,
+  };
+}
+
+const SEND = "Send";
+const DRAFT = "A draft kept";
+const composerField = (root: HTMLElement) =>
+  root.querySelector<HTMLTextAreaElement>("[data-inbox-agent-composer] textarea");
+const sendButton = (root: HTMLElement) =>
+  root.querySelector<HTMLButtonElement>("[data-inbox-agent-composer] button[type=submit]");
+
+test(
+  "an Agent thread's composer, drawn once the registry answers for its session, builds its Send label tagged, and a reselection keeps its draft, focus and caret, timed or not",
+  async () => {
+    await drawsTheSameTimedOrNot({
+      allowed: (words) => words === UNNAMED || words === NAMED || words === SEND,
+      arrange: () => {
+        const client = heldClient();
+        client.setQueryData(agentMessagesQuery("planner").queryKey, [
+          {
+            message: message("message-1", "Have a look at the build"),
+            replies: [
+              message("reply-1", "Looked at it.", {
+                author: PLANNER,
+                created_at: "2026-10-12T01:00:00Z",
+                in_reply_to: "message-1",
+              }),
+            ],
+          } satisfies MessageRead,
+        ]);
+        return { client, settle: heldRegistry() };
+      },
+      draw: () => <ThreadBody thread={plannerAgentRow({ unread_reply_ids: [] })} />,
+      focus: (root) => (sendButton(root) === null ? null : composerField(root)),
+      hold: async (field) => {
+        await userOnFakeClock().type(field, DRAFT);
+        (field as HTMLTextAreaElement).setSelectionRange(2, 7);
+      },
+      kept: (root) => {
+        const field = composerField(root);
+        return [field, sendButton(root), field?.value, field?.selectionStart, field?.selectionEnd];
+      },
+      // The reply's byline, the composer's "Replying to" name, and Send's words.
+      settled: (words) => words.join("|") === [NAMED, NAMED, SEND].join("|"),
+      waiting: (root) =>
+        root.querySelector(`[data-inbox-thread="message-1"][${INBOX_OPEN_NAMING_ATTRIBUTE}]`) !==
+        null,
+    });
+  },
+  FOUR_RUNS_MS
+);
+
+function leadDocument(): Artifact {
+  return {
+    approval: { ask_id: "ask-a", carries_version: null, latest_version: 4, state: "awaiting" },
+    created_at: "2026-10-01T00:00:00Z",
+    created_by: { id: "alice", kind: "user" },
+    id: "artifact-1",
+    issue_key: "CORE-1",
+    kind: "doc",
+    name: "spec.md",
+    primary: true,
+    project: "CORE",
+    ref_key: "CORE-1/spec",
+    session_id: null,
+    slug: "spec",
+    versions: [],
+  };
+}
+
+const SPEC = { artifact_id: "artifact-1", name: "spec.md", requested_version: 4, version: 4 };
+
+function approvalRow(): InboxRow {
+  return {
+    answer: null,
+    approval: {
+      artifact_id: "artifact-1",
+      documents: [SPEC],
+      name: "spec.md",
+      requested_version: 4,
+      version: 4,
+    },
+    asked_by: { id: "alice", kind: "user" },
+    body: "Approve spec.md at version 4?",
+    created_at: "2026-10-02T09:00:00Z",
+    edited_at: "2026-10-02T09:00:00Z",
+    id: "ask-a",
+    issue_key: "CORE-1",
+    kind: "approval",
+    options: [{ label: "Approve" }, { label: "Request changes" }],
+    owner: { issue_key: "CORE-1", kind: "issue", title: "Ship it" },
+    project: "CORE",
+    ref: "/issues/CORE-1/docs/spec",
+    state: "open",
+    urgency: "normal",
+  } as unknown as InboxRow;
+}
+
+const APPROVE = "Approve";
+const approveButton = (root: HTMLElement) =>
+  root.querySelector<HTMLElement>("[data-approval-request-approve]");
+
+test(
+  "an approval request's Approve, drawn once its document's read says it waits, builds its label tagged inside the button it keeps, timed or not",
+  async () => {
+    const ask = approvalRow();
+    const documents = (
+      settled: boolean
+    ): ComponentProps<typeof ApprovalRequestReview>["documents"] => [
+      { document: SPEC, state: settled ? "awaiting" : "pending" },
+    ];
+    await drawsTheSameTimedOrNot({
+      allowed: (words) => words === APPROVE,
+      arrange: () => ({ client: heldClient(), settle: async () => {} }),
+      draw: (settled) => (
+        <ApprovalRequestReview
+          artifact={leadDocument()}
+          ask={ask}
+          documents={documents(settled)}
+          onAnswered={() => {}}
+        />
+      ),
+      focus: approveButton,
+      kept: (root) => [approveButton(root)],
+      settled: (words) => words.join("|") === APPROVE,
+      waiting: (root) => approveButton(root) === null,
+    });
+  },
+  FOUR_RUNS_MS
+);
+
+test("outside an Inbox result each owner draws its words with no text box, no tag and no mark of waiting", async () => {
+  const settle = heldRegistry();
+  const client = heldClient();
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <AgentName actor={PLANNER} inline />
+        <PostBody
+          deleted={{ at: "2026-10-12T00:00:00Z", by: null }}
+          markdown=""
+          surface="inbox-thread-turn"
+          taskComments={WHOLE_TEXT}
+        />
+        <AskChoiceRow
+          checked={false}
+          multiple={false}
+          name="option"
+          onChange={() => {}}
+          option={{ label: "Ship it" }}
+          renderText={markdownText}
+        />
+        <ApprovalRequestReview
+          artifact={leadDocument()}
+          ask={approvalRow()}
+          documents={[{ document: SPEC, state: "awaiting" }]}
+          onAnswered={() => {}}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    expect(view.container.querySelector(`[${INBOX_OPEN_NAMING_ATTRIBUTE}]`)).toBeNull();
+    await settle();
+    await onRealTurns(
+      () => view.container.querySelector("[data-agent-name] a")?.textContent === NAMED,
+      "the byline named"
+    );
+    expect(textBoxes(view.container)).toEqual([]);
+    expect(view.container.querySelector("[elementtiming]")).toBeNull();
+    expect(view.container.querySelector(`[${INBOX_OPEN_NAMING_ATTRIBUTE}]`)).toBeNull();
+    expect(view.container.querySelector("[data-agent-name] a")?.firstChild?.nodeType).toBe(
+      Node.TEXT_NODE
+    );
+    expect(approveButton(view.container)?.firstChild?.nodeType).toBe(Node.TEXT_NODE);
+    expect(
+      view.container.querySelector("[data-post-deleted]")?.closest("[data-inbox-open-body]")
+    ).toBeNull();
+  } finally {
+    view.unmount();
+    client.clear();
+  }
+});

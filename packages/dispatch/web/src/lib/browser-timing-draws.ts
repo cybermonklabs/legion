@@ -1,4 +1,12 @@
 import {
+  INBOX_OPEN_MISSING,
+  inboxOpenDemanded,
+  inboxOpenEnd,
+  inboxOpenInView,
+  inboxOpenLatestInsertion,
+  isInboxOpenIdentifier,
+} from "./inbox-open-end";
+import {
   type ElementTimingSupport,
   INBOX_ENTRY_CHECK,
   INBOX_OPEN_BODY_ATTRIBUTE,
@@ -6,12 +14,9 @@ import {
   INBOX_OPEN_LATER_ATTRIBUTE,
   INBOX_OPEN_NAMING_ATTRIBUTE,
   INBOX_OPEN_RECORD_LIMIT,
-  INBOX_RENEWAL_OUTCOME,
   type InboxEntryCheck,
   type InboxOpenIncomplete,
   type InboxOpenMissedPaint,
-  type InboxRenewalOutcome,
-  type InboxRenewalReason,
   type InboxTargetChange,
   inboxOpenRecordId,
   PRESS_LIMIT_MS,
@@ -32,52 +37,14 @@ export interface ElementPaint extends PerformanceEntry {
   readonly intersectionRect?: DOMRectReadOnly;
 }
 
-export interface InboxPaint {
-  readonly at: number;
-  readonly identifier: string;
-}
-
-/** Entries collected from an Inbox press, before its result watch can arm. A clipped paint is
- *  never replayed as a visible one: its body needs a fresh target and a new native paint. Each
- *  clipped element keeps the render time of its latest clipped paint. `renewals` are the body
- *  renewals made from the press, which a missed-paint record names. */
+/** What an Inbox press records from the press, before its result watch can arm: every element
+ *  entry, when each node was last put into the page, and the latest of the reader's own scrolls
+ *  of each scroller. `stop` ends the recording. */
 export interface InboxPaintHold {
   readonly entries: ElementPaint[];
-  readonly clipped: WeakMap<Element, number>;
-  readonly renewals: InboxOpenRenewalEvent[];
-  watchers: number;
-}
-
-/** One renewal of a body while an open waited for its paint (`inbox-open-paint.tsx`). */
-export interface InboxOpenRenewalEvent {
-  readonly at: number;
-  readonly identifier: string;
-  readonly reason: InboxRenewalReason;
-  readonly outcome: InboxRenewalOutcome;
-}
-
-/** A shown Inbox body without a visible witness; one whose visible target's latest paint was
- *  clipped; or one whose visible target has no accepted paint although the browser reported a
- *  paint of the result from a frame whose paint phase started at `paintTime`: its renewal owner
- *  decides whether the page changed enough to renew it. */
-export interface InboxOpenRecovery {
-  readonly body: Element;
-  readonly clipped?: { readonly target: Element; readonly renderTime: number };
-  readonly unreported?: { readonly target: Element; readonly paintTime: number };
-}
-
-export function latestInboxPaint(
-  visibleTargets: ReadonlyMap<Element, string>,
-  paints: ReadonlyMap<Element, InboxPaint>
-): number | undefined {
-  if (visibleTargets.size === 0) return;
-  let latest = 0;
-  for (const [element, identifier] of visibleTargets) {
-    const paint = paints.get(element);
-    if (paint === undefined || paint.identifier !== identifier) return;
-    latest = Math.max(latest, paint.at);
-  }
-  return latest;
+  readonly insertions: WeakMap<Node, number>;
+  readonly readerScrolls: Map<EventTarget, number>;
+  readonly stop: () => void;
 }
 
 /** At most `INBOX_OPEN_RECORD_LIMIT` of `items`, in their order, taken by rank, lowest first: the
@@ -146,9 +113,110 @@ const INBOX_OPEN_BODIES = `[${INBOX_OPEN_BODY_ATTRIBUTE}]`;
 // The live view's targets sit in its front view (`data-front`). No other screen's target reads it,
 // so there a change of it only queues a sample like any other change of the page.
 const FIRST_SCREEN_ATTRIBUTES = [...DRAW_ATTRIBUTES, "data-front"];
-/** The ratios at which the visibility observer reports: a holder entering or leaving view, and one
- *  only touching an edge starting or stopping to overlap it, which `boxInView` tells apart. */
-const VIEW_CROSSINGS = [0, 1e-6];
+
+/** Whether a pass stopped at each completion check keeps that part of the result from being shown,
+ *  rather than only delaying the mark: a body still formatting, a picture still loading and a
+ *  stand-in in view show less than the result will; a byline its registry may still rename, a body
+ *  with no timed element in view and no body in view show, as far as the watch can tell, what the
+ *  result will. */
+const KEPT_VIEW: Readonly<Record<InboxOpenIncomplete, boolean>> = {
+  [INBOX_OPEN_INCOMPLETE.pendingMarkdown]: true,
+  [INBOX_OPEN_INCOMPLETE.pictureLoading]: true,
+  [INBOX_OPEN_INCOMPLETE.laterShown]: true,
+  [INBOX_OPEN_INCOMPLETE.namesPending]: false,
+  [INBOX_OPEN_INCOMPLETE.bodyWithoutTarget]: false,
+  [INBOX_OPEN_INCOMPLETE.noBody]: false,
+  [INBOX_OPEN_INCOMPLETE.targetUnpainted]: false,
+};
+
+/** The keys that scroll the scroller holding the focus where the page does not take them. */
+const SCROLL_KEYS: Readonly<Record<string, true>> = {
+  " ": true,
+  ArrowDown: true,
+  ArrowLeft: true,
+  ArrowRight: true,
+  ArrowUp: true,
+  End: true,
+  Home: true,
+  PageDown: true,
+  PageUp: true,
+};
+/** How long a smooth scroll the reader started runs on after the input that started it, at most. */
+const READER_SCROLL_MS = 1_000;
+
+/**
+ * Records in `scrolls` when the reader last scrolled each scroller (the document, for the window):
+ * a scroll that follows the reader's wheel, touch, scroll key the page did not take, or press on a
+ * scrollbar by less than a smooth scroll lasts. The page's own scroll writes follow none of those,
+ * so its placement is never taken for the reader's. Answers what stops the recording.
+ */
+function watchReaderScrolls(scrolls: Map<EventTarget, number>): () => void {
+  let inputAt = Number.NEGATIVE_INFINITY;
+  let dragging = false;
+  const input = () => {
+    inputAt = performance.now();
+  };
+  const key = (event: KeyboardEvent) => {
+    if (!event.defaultPrevented && SCROLL_KEYS[event.key] === true) input();
+  };
+  const pressed = (event: PointerEvent) => {
+    const box = event.target;
+    if (
+      !(box instanceof Element) ||
+      (box.scrollHeight <= box.clientHeight && box.scrollWidth <= box.clientWidth)
+    ) {
+      return;
+    }
+    const rect = box.getBoundingClientRect();
+    const x = event.clientX - rect.left - box.clientLeft;
+    const y = event.clientY - rect.top - box.clientTop;
+    // Inside the scroller's border box and outside its client area: on its scrollbar.
+    if (x < box.clientWidth && y < box.clientHeight) return;
+    dragging = true;
+    input();
+  };
+  const released = () => {
+    dragging = false;
+  };
+  const scrolled = (event: Event) => {
+    const at = performance.now();
+    if (event.target !== null && (dragging || at - inputAt <= READER_SCROLL_MS)) {
+      scrolls.set(event.target, at);
+    }
+  };
+  const captured = [
+    ["wheel", input],
+    ["touchmove", input],
+    ["pointerdown", pressed],
+    ["pointerup", released],
+    ["pointercancel", released],
+    ["scroll", scrolled],
+  ] as const;
+  for (const [type, listener] of captured) {
+    window.addEventListener(type, listener as EventListener, { capture: true, passive: true });
+  }
+  // Heard as it bubbles out, once the page has taken the key or let it scroll.
+  window.addEventListener("keydown", key);
+  return () => {
+    for (const [type, listener] of captured) {
+      window.removeEventListener(type, listener as EventListener, true);
+    }
+    window.removeEventListener("keydown", key);
+  };
+}
+
+/** Records when each element `records` put into the page was put in. An observer gets its records
+ *  at the end of the task that made them, before any frame paints what they put in. */
+function noteInsertions(records: readonly MutationRecord[], insertions: WeakMap<Node, number>) {
+  let at: number | undefined;
+  for (const record of records) {
+    for (const node of record.addedNodes) {
+      if (node.nodeType !== Node.ELEMENT_NODE) continue;
+      at ??= performance.now();
+      insertions.set(node, at);
+    }
+  }
+}
 
 export function visible(element: Element, allowPendingMarkdown = false): boolean {
   const hidden = allowPendingMarkdown
@@ -262,21 +330,35 @@ export class BrowserDraws {
   /** Each watcher's per-entry callback, and what it runs once a batch of entries has passed. */
   readonly #drawings = new Map<(entry: ElementPaint) => void, (() => void) | undefined>();
   readonly #inboxHolds = new Set<InboxPaintHold>();
-  /** Page changes any Inbox result watch saw: mutations, armings, candidate holders crossing into
-   *  or out of view, image loads and ended opacity or visibility changes. A watch armed again for
-   *  the same body never reuses a count an earlier watch gave its renewal owner. */
+  /** Page changes any Inbox result watch saw: mutations, armings, image loads and ended opacity
+   *  or visibility changes. */
   #layoutChanges = 0;
 
-  holdInboxPaints(): InboxPaintHold {
-    const hold: InboxPaintHold = { clipped: new WeakMap(), entries: [], renewals: [], watchers: 0 };
+  /** Starts recording an Inbox press's entries, the elements put into `root` and the reader's own
+   *  scrolls, until `releaseInboxPaints`. */
+  holdInboxPaints(root: Node): InboxPaintHold {
+    const insertions = new WeakMap<Node, number>();
+    const readerScrolls = new Map<EventTarget, number>();
+    const observer = new MutationObserver((records) => noteInsertions(records, insertions));
+    observer.observe(root, { childList: true, subtree: true });
+    const stopReaderScrolls = watchReaderScrolls(readerScrolls);
+    const hold: InboxPaintHold = {
+      entries: [],
+      insertions,
+      readerScrolls,
+      stop: () => {
+        observer.disconnect();
+        stopReaderScrolls();
+      },
+    };
     this.#inboxHolds.add(hold);
     return hold;
   }
 
   releaseInboxPaints(hold: InboxPaintHold): void {
     this.#inboxHolds.delete(hold);
+    hold.stop();
     hold.entries.length = 0;
-    hold.renewals.length = 0;
   }
 
   observe(): void {
@@ -289,18 +371,7 @@ export class BrowserDraws {
     // Every watcher gets every entry and its pass, whichever of them throws.
     const { attempt, rethrow } = failuresCollected("Element Timing watchers failed");
     for (const entry of entries as ElementPaint[]) {
-      for (const hold of this.#inboxHolds) {
-        // Once the result watch is armed it makes this same check, and saves its rejections in
-        // the hold's map. Before then the collector must not keep a clipped paint as visible.
-        if (
-          hold.watchers === 0 &&
-          entry.element !== null &&
-          (paintedOutOfView(entry) || !visible(entry.element))
-        ) {
-          hold.clipped.set(entry.element, entry.renderTime);
-        }
-        hold.entries.push(entry);
-      }
+      for (const hold of this.#inboxHolds) hold.entries.push(entry);
       for (const draw of this.#drawings.keys()) attempt(() => draw(entry));
     }
     for (const settled of this.#drawings.values()) {
@@ -378,12 +449,11 @@ export class BrowserDraws {
   }
 
   /** Chromium can deliver the Inbox's body paints after the frames that estimated its draw.
-   *  An Inbox open ends at a native paint only while the Inbox's styles keep three premises this
-   *  code cannot check: no box stands between a text block and its words unless renewal names it a
-   *  holder of words (`INBOX_OPEN_CANDIDATES`), no result fades in from opacity 0, and the Inbox
-   *  loads no web font. Break one and Chromium makes no Element Timing entry for the target in
-   *  time (it credits text to the box that paints it, and records nothing painted at opacity 0 or
-   *  before its font), so the open ends at a frame estimate. */
+   *  An Inbox open ends at a native paint only while the Inbox keeps three premises this code
+   *  cannot check: each box of the result that holds words of its own carries its owner's tag,
+   *  no result fades in from opacity 0, and the Inbox loads no web font. Break one and the watch
+   *  awaits no entry for those words, or Chromium makes none in time (it records nothing painted
+   *  at opacity 0 or before its font), so the open ends early or at a frame estimate. */
   waitForDraw(
     isCurrent: () => boolean,
     since: number,
@@ -405,53 +475,43 @@ export class BrowserDraws {
         readonly estimated: () => void;
         /** Ends the open as over its bound: its result was still incomplete there. */
         readonly overBound: () => void;
+        /** What the open's press has recorded since the press. */
         readonly held?: InboxPaintHold;
-        /** The selector of a body's candidate holders, whose visibility the watch observes. */
-        readonly candidates: string;
-        readonly recover: (requests: readonly InboxOpenRecovery[], layout: number) => void;
-        /** The renewals reported to the watch's own claim on renewal, from its arming. */
-        readonly renewals: readonly InboxOpenRenewalEvent[];
       };
     }
   ): () => void {
     let frameBound: Draw | undefined;
     let painted = false;
-    const paints = inboxOpen === undefined ? undefined : new Map<Element, InboxPaint>();
-    // A renewal that keeps its element asks the browser for a new paint of that same element, so
-    // the element's paint from a frame before it no longer stands for the body: only a later
-    // frame's does. A frame is judged by when its paint phase began, where the browser says. The
-    // press's hold has every renewal since the press, so a watch armed again knows those made
-    // before it.
-    const retainedAt = new Map<string, number>();
-    const paintPhases = new Map<Element, number>();
-    let retainedFolded = 0;
-    const foldRetained = (): void => {
-      const renewals = inboxOpen?.held?.renewals ?? inboxOpen?.renewals ?? [];
-      for (; retainedFolded < renewals.length; retainedFolded++) {
-        const renewal = renewals[retainedFolded];
-        if (renewal?.outcome !== INBOX_RENEWAL_OUTCOME.retained || paints === undefined) continue;
-        retainedAt.set(renewal.identifier, renewal.at);
-        for (const [element, paint] of paints) {
-          const phase = paintPhases.get(element) ?? paint.at;
-          if (paint.identifier === renewal.identifier && phase < renewal.at) paints.delete(element);
-        }
-      }
-    };
-    const visibleTargets = inboxOpen === undefined ? undefined : new Map<Element, string>();
-    const clipped =
-      inboxOpen === undefined
+    const own = (identifier: string | null | undefined): identifier is string =>
+      inboxOpen !== undefined &&
+      identifier?.startsWith(inboxOpen.identifierPrefix) === true &&
+      identifier.length > inboxOpen.identifierPrefix.length;
+    // The end rule reads when each element was put into the page and the entries this watch was
+    // offered, from the press where the press holds the page, else from this arming; a missed
+    // paint's record reads the reader's own scrolls.
+    const insertions = inboxOpen?.held?.insertions ?? new WeakMap<Node, number>();
+    const readerScrolls = inboxOpen?.held?.readerScrolls ?? new Map<EventTarget, number>();
+    const stopReaderScrolls =
+      inboxOpen === undefined || inboxOpen.held !== undefined
         ? undefined
-        : (inboxOpen.held?.clipped ?? new WeakMap<Element, number>());
-    // The latest paint phase of a frame that painted part of the result and that the browser
-    // reported to this watch, taken or clipped. A frame reports every element it first painted
-    // together, so a visible target renewed before that paint phase that still has no accepted
-    // paint got none the watch could take from that frame, and is renewed once. `renderTime`
-    // cannot say this: a frame painted before the renewal can be presented after it.
-    let reported = Number.NEGATIVE_INFINITY;
-    const owner = root.ownerDocument ?? document;
+        : watchReaderScrolls(readerScrolls);
+    const offered: ElementPaint[] = [];
+    const offeredOwn = new WeakSet<ElementPaint>();
+    const latestInsertion = (element: Element, moment: number) =>
+      inboxOpenLatestInsertion(element, (node) => insertions.get(node), moment);
+    // The demanded elements in view the last pass found once its first checks passed.
+    let demanded: Element[] = [];
+    const endAt = (moment: number) =>
+      inboxOpenEnd({
+        entries: offered,
+        inView: demanded,
+        latestInsertion,
+        moment,
+        prefix: inboxOpen?.identifierPrefix ?? "",
+      });
     // What an estimate's missed-paint record names, kept only for an Inbox open: every entry from
-    // the press with the check it stopped at, the target changes and recoveries the watch saw, and
-    // the check its last pass stopped at.
+    // the press with the check it stopped at, the target changes the watch saw, and the check its
+    // last pass stopped at.
     const journal =
       inboxOpen === undefined
         ? undefined
@@ -459,27 +519,19 @@ export class BrowserDraws {
             checks: new Map<ElementPaint, InboxEntryCheck>(),
             received: [...(inboxOpen.held?.entries ?? [])],
             held: inboxOpen.held?.entries.length ?? 0,
-            renewals: [...(inboxOpen.held?.renewals ?? [])],
             changes: [] as { at: number; change: InboxTargetChange; identifier: string }[],
-            recover: { bodies: 0, clipped: 0, unreported: 0 },
             layoutFrom: 0,
             last: undefined as { at: number; check: InboxOpenIncomplete } | undefined,
           };
-    const ownTarget = (identifier: string | null | undefined): string | undefined =>
-      inboxOpen !== undefined &&
-      identifier?.startsWith(inboxOpen.identifierPrefix) === true &&
-      identifier.length > inboxOpen.identifierPrefix.length
-        ? identifier
-        : undefined;
     const targetsIn = (node: Node): string[] => {
       if (!(node instanceof Element)) return [];
       const found: string[] = [];
-      const own = ownTarget(node.getAttribute("elementtiming"));
-      if (own !== undefined) found.push(own);
+      const identifier = node.getAttribute("elementtiming");
+      if (own(identifier)) found.push(identifier);
       if (node.childElementCount === 0) return found;
       for (const element of node.querySelectorAll("[elementtiming]")) {
-        const inside = ownTarget(element.getAttribute("elementtiming"));
-        if (inside !== undefined) found.push(inside);
+        const inside = element.getAttribute("elementtiming");
+        if (own(inside)) found.push(inside);
       }
       return found;
     };
@@ -512,17 +564,14 @@ export class BrowserDraws {
           continue;
         }
         if (!after.has(record)) continue;
-        const was = ownTarget(record.oldValue);
-        const now = ownTarget(after.get(record));
+        const was = own(record.oldValue) ? record.oldValue : undefined;
+        const value = after.get(record);
+        const now = own(value) ? value : undefined;
         if (was === now) continue;
         if (was !== undefined) note("untagged", was);
         if (now !== undefined) note("tagged", now);
       }
     };
-    // Mutations, a candidate holder crossing into or out of view, an image loading, and an opacity
-    // or visibility transition or animation ending can each change which holder is usable;
-    // selection and focus changes only queue a sample, whose renewal owner judges them against the
-    // body itself.
     const relayout = () => {
       this.#layoutChanges++;
     };
@@ -530,85 +579,33 @@ export class BrowserDraws {
       relayout();
       watch.queue();
     };
-    const inBody = (target: EventTarget | null) =>
+    const inResult = (target: EventTarget | null) =>
       target instanceof Element &&
-      (target.closest(INBOX_OPEN_BODIES) !== null ||
-        target.querySelector(INBOX_OPEN_BODIES) !== null);
-    // The observer reports a box crossing the edge of the view; an image growing from nothing where
-    // it lies, a picture ending its load either way, or an opacity or visibility that a transition
-    // or an animation ends, crosses none.
+      (target.closest(selector) !== null || target.querySelector(selector) !== null);
+    // A picture ending its load either way, or an opacity or visibility that a transition or an
+    // animation ends, changes what the result shows with no mutation or scroll.
     const loaded = (event: Event) => {
-      if (event.target instanceof HTMLImageElement && inBody(event.target)) pageChanged();
+      if (event.target instanceof HTMLImageElement && inResult(event.target)) pageChanged();
     };
     const restyled = (event: Event) => {
       const property = "propertyName" in event ? event.propertyName : undefined;
       if (
         (property === undefined || property === "opacity" || property === "visibility") &&
-        inBody(event.target)
+        inResult(event.target)
       ) {
         pageChanged();
       }
     };
-    // A scroll, a resize, or a font or an image above a holder can each move it into or out of
-    // view, so the watch observes the visibility itself rather than each of those causes.
-    let sight: IntersectionObserver | undefined;
-    let answers: WeakMap<Element, boolean> | undefined;
-    const observeCandidates = (body: Element) => {
-      if (inboxOpen === undefined) return;
-      if (sight === undefined || answers === undefined) {
-        const known = new WeakMap<Element, boolean>();
-        const observer = new IntersectionObserver(
-          (entries) => {
-            let changed = false;
-            for (const { intersectionRect, isIntersecting, target } of entries) {
-              // A holder's removal is a mutation the watch already counts.
-              if (!target.isConnected) {
-                observer.unobserve(target);
-                known.delete(target);
-                continue;
-              }
-              const inView =
-                isIntersecting && intersectionRect.width > 0 && intersectionRect.height > 0;
-              if (known.get(target) === inView) continue;
-              known.set(target, inView);
-              changed = true;
-            }
-            if (changed) pageChanged();
-          },
-          { threshold: VIEW_CROSSINGS }
-        );
-        sight = observer;
-        answers = known;
-        root.addEventListener("load", loaded, true);
-        root.addEventListener("error", loaded, true);
-        root.addEventListener("transitionend", restyled, true);
-        root.addEventListener("animationend", restyled, true);
-      }
-      for (const holder of body.querySelectorAll(inboxOpen.candidates)) {
-        if (answers.has(holder)) continue;
-        // The answer this decision's layout gives: any report that differs, the first included,
-        // is a change the decision did not see.
-        answers.set(holder, boxInView(holder));
-        sight.observe(holder);
-      }
-    };
-    if (inboxOpen?.held !== undefined) inboxOpen.held.watchers++;
     const finish = (): boolean => {
       if (!watch.stop()) return false;
       clearTimeout(timeout);
       if (inboxOpen !== undefined) {
-        owner.removeEventListener("selectionchange", watch.queue);
-        owner.removeEventListener("focusin", watch.queue, true);
-        owner.removeEventListener("focusout", watch.queue, true);
-      }
-      if (sight !== undefined) {
-        sight.disconnect();
         root.removeEventListener("load", loaded, true);
         root.removeEventListener("error", loaded, true);
         root.removeEventListener("transitionend", restyled, true);
         root.removeEventListener("animationend", restyled, true);
+        stopReaderScrolls?.();
       }
-      if (inboxOpen?.held !== undefined) inboxOpen.held.watchers--;
       stopped();
       return true;
     };
@@ -622,22 +619,27 @@ export class BrowserDraws {
     let drawing = false;
     const laterInView = (): boolean => {
       for (const later of root.querySelectorAll(`[${INBOX_OPEN_LATER_ATTRIBUTE}]`)) {
-        if (later.closest(selector) !== null && visible(later, true)) return true;
+        if (later.closest(selector) !== null && inboxOpenInView(later)) return true;
       }
       return false;
     };
     const namesPending = (): boolean => {
       for (const byline of root.querySelectorAll(`[${INBOX_OPEN_NAMING_ATTRIBUTE}]`)) {
-        if (byline.closest(selector) !== null && visible(byline)) return true;
+        if (byline.closest(selector) !== null && inboxOpenInView(byline)) return true;
       }
       return false;
     };
     // When a pass last found the result drawn after one that found it drawing: the one-second wait
     // for its native paint counts from then.
     let drawnAt: number | undefined;
+    // The hold the last pass stopped at, until a pass gets past every hold; and the last hold so
+    // released with when, or, before any pass stopped at a hold, when a pass first got past them.
+    let holding: InboxOpenIncomplete | undefined;
+    let released: { readonly at: number; readonly hold: InboxOpenIncomplete } | undefined;
     const stopAt = (check: InboxOpenIncomplete): false => {
       const at = performance.now();
       if (journal !== undefined) journal.last = { at, check };
+      if (check !== INBOX_OPEN_INCOMPLETE.targetUnpainted) holding = check;
       const wasDrawing = drawing;
       // A pass that stops at a body before it reaches the stand-ins or the bylines still finds the
       // result drawing while a stand-in, or a byline the registry has not settled, is in view.
@@ -652,53 +654,50 @@ export class BrowserDraws {
       if (wasDrawing && !drawing) drawnAt = at;
       return false;
     };
-    /** `recover` is false for the estimate timer's pass: where the watch ends there, a renewal it
-     *  asked for could not paint first, and its record names only the renewals the wait had;
-     *  where the wait goes on, the next frame's pass asks for them. */
-    const completeContent = (recover = true): boolean => {
-      foldRetained();
-      if (inboxOpen === undefined || paints === undefined || visibleTargets === undefined) {
-        return false;
-      }
-      visibleTargets.clear();
-      // Each visibility read lays the page out, so a body's answer is kept for this pass and a
-      // target in a body that is not shown takes none of its own: a long thread holds thousands
-      // of targets, nearly all of them below the fold.
+    const completeContent = (): boolean => {
+      if (inboxOpen === undefined) return false;
+      const at = performance.now();
+      demanded = [];
+      // Each visibility read lays the page out, so a body's answer is kept for this pass and an
+      // element in a body that is not shown takes none of its own: a long thread holds thousands
+      // of tagged elements, nearly all of them below the fold.
       const shown = new Map<Element, boolean>();
       const bodyShown = (body: Element): boolean => {
         let answer = shown.get(body);
         if (answer === undefined) {
-          answer = body.closest(selector) !== null && visible(body, true);
+          answer = body.closest(selector) !== null && inboxOpenInView(body);
           shown.set(body, answer);
         }
         return answer;
       };
+      const witnesses: Element[] = [];
+      const inView: Element[] = [];
       for (const element of root.querySelectorAll("[elementtiming]")) {
         const identifier = element.getAttribute("elementtiming");
         if (
           identifier === null ||
-          !identifier.startsWith(inboxOpen.identifierPrefix) ||
-          identifier.length === inboxOpen.identifierPrefix.length ||
+          !isInboxOpenIdentifier(identifier) ||
           element.closest(selector) === null
         ) {
           continue;
         }
         const body = element.closest(INBOX_OPEN_BODIES);
-        if ((body !== null && !bodyShown(body)) || !visible(element, true)) continue;
+        if ((body !== null && !bodyShown(body)) || !inboxOpenInView(element)) continue;
         if (element.closest("[data-markdown-pending]") !== null) {
           return stopAt(INBOX_OPEN_INCOMPLETE.pendingMarkdown);
         }
         // Chromium makes no entry for an image until it has fully loaded, though its box can
         // stand on the page from its first byte; a failed load ends the wait as a loaded one does.
         if (element instanceof HTMLImageElement && !element.complete) {
-          if (body !== null) observeCandidates(body);
           return stopAt(INBOX_OPEN_INCOMPLETE.pictureLoading);
         }
-        visibleTargets.set(element, identifier);
+        if (own(identifier)) witnesses.push(element);
+        if (inboxOpenDemanded(element)) inView.push(element);
       }
+      demanded = inView;
       // A visible body can precede the final text that Chromium is allowed to time.
       let bodies = 0;
-      const unwitnessed: Element[] = [];
+      let unwitnessed = false;
       for (const body of root.querySelectorAll(INBOX_OPEN_BODIES)) {
         if (!bodyShown(body)) continue;
         bodies++;
@@ -706,71 +705,37 @@ export class BrowserDraws {
           return stopAt(INBOX_OPEN_INCOMPLETE.pendingMarkdown);
         }
         for (const pending of body.querySelectorAll("[data-markdown-pending]")) {
-          if (visible(pending, true)) return stopAt(INBOX_OPEN_INCOMPLETE.pendingMarkdown);
+          if (inboxOpenInView(pending)) return stopAt(INBOX_OPEN_INCOMPLETE.pendingMarkdown);
         }
-        let witnessed = false;
-        for (const element of visibleTargets.keys()) {
-          if (body.contains(element)) {
-            witnessed = true;
-            break;
-          }
-        }
-        if (!witnessed) unwitnessed.push(body);
+        if (!witnesses.some((witness) => body.contains(witness))) unwitnessed = true;
       }
-      if (unwitnessed.length > 0) {
-        if (recover) {
-          for (const body of unwitnessed) observeCandidates(body);
-          inboxOpen.recover(
-            unwitnessed.map((body) => ({ body })),
-            this.#layoutChanges
-          );
-          if (journal !== undefined) journal.recover.bodies += unwitnessed.length;
-        }
-        return stopAt(INBOX_OPEN_INCOMPLETE.bodyWithoutTarget);
-      }
+      if (unwitnessed) return stopAt(INBOX_OPEN_INCOMPLETE.bodyWithoutTarget);
       if (bodies === 0) return stopAt(INBOX_OPEN_INCOMPLETE.noBody);
       if (laterInView()) return stopAt(INBOX_OPEN_INCOMPLETE.laterShown);
       // The bodies may all have painted, and a byline in view beside them still change its name or
       // its state mark once the registry settles; their paints are kept meanwhile.
       if (namesPending()) return stopAt(INBOX_OPEN_INCOMPLETE.namesPending);
-      const at = latestInboxPaint(visibleTargets, paints);
-      if (at === undefined) {
-        const rejected: InboxOpenRecovery[] = [];
-        for (const [element, identifier] of visibleTargets) {
-          const renderTime = clipped?.get(element);
-          const body = element.closest(INBOX_OPEN_BODIES);
-          if (body === null) continue;
-          if (renderTime !== undefined) {
-            observeCandidates(body);
-            rejected.push({ body, clipped: { renderTime, target: element } });
-          } else if (
-            reported !== Number.NEGATIVE_INFINITY &&
-            paints.get(element)?.identifier !== identifier
-          ) {
-            observeCandidates(body);
-            rejected.push({ body, unreported: { paintTime: reported, target: element } });
-          }
-        }
-        if (recover && rejected.length > 0) {
-          inboxOpen.recover(rejected, this.#layoutChanges);
-          if (journal !== undefined) {
-            for (const { clipped: paint } of rejected) {
-              journal.recover[paint === undefined ? "unreported" : "clipped"]++;
-            }
-          }
-        }
-        return stopAt(INBOX_OPEN_INCOMPLETE.targetUnpainted);
+      if (holding !== undefined) {
+        released = { at, hold: holding };
+        holding = undefined;
       }
-      output({ at, context: { render_source: RENDER_SOURCE.element } });
+      released ??= { at, hold: INBOX_OPEN_INCOMPLETE.targetUnpainted };
+      const answer = endAt(at);
+      if (!("end" in answer)) return stopAt(INBOX_OPEN_INCOMPLETE.targetUnpainted);
+      output({ at: answer.end, context: { render_source: RENDER_SOURCE.element } });
       return true;
     };
     /** The first check `entry` fails, in the order the watch makes them; none for a paint of the
-     *  result that the watch may take once it is visible. */
+     *  result that the end rule may take. */
     const rejection = (entry: ElementPaint): InboxEntryCheck | undefined => {
       const { element, renderTime } = entry;
       if (!isCurrent()) return INBOX_ENTRY_CHECK.notCurrent;
       if (!Number.isFinite(renderTime)) return INBOX_ENTRY_CHECK.noRenderTime;
-      if (renderTime <= since) return INBOX_ENTRY_CHECK.beforeCommit;
+      // An Inbox open's prefix names its selection, minted at its press, so its result's paint can
+      // come between the press and the commit that armed this watch.
+      if (renderTime <= (inboxOpen === undefined ? since : started)) {
+        return INBOX_ENTRY_CHECK.beforeCommit;
+      }
       if (!element?.isConnected) {
         return element ? INBOX_ENTRY_CHECK.disconnected : INBOX_ENTRY_CHECK.noElement;
       }
@@ -779,84 +744,80 @@ export class BrowserDraws {
         return element.matches(selector) ? undefined : INBOX_ENTRY_CHECK.outsideResult;
       }
       if (element.closest(selector) === null) return INBOX_ENTRY_CHECK.outsideResult;
-      if (
-        !entry.identifier.startsWith(inboxOpen.identifierPrefix) ||
-        entry.identifier.length <= inboxOpen.identifierPrefix.length
-      ) {
-        return INBOX_ENTRY_CHECK.otherIdentifier;
-      }
+      if (!own(entry.identifier)) return INBOX_ENTRY_CHECK.otherIdentifier;
       if (entry.identifier !== element.getAttribute("elementtiming")) {
         return INBOX_ENTRY_CHECK.identifierChanged;
       }
-      foldRetained();
-      const retained = retainedAt.get(entry.identifier) ?? Number.NEGATIVE_INFINITY;
-      if ((entry.paintTime ?? renderTime) < retained) return INBOX_ENTRY_CHECK.beforeRenewal;
       if (renderTime > performance.now()) return INBOX_ENTRY_CHECK.afterNow;
       if (renderTime - started >= PRESS_LIMIT_MS) return INBOX_ENTRY_CHECK.pastBound;
     };
     const drawn = (entry: ElementPaint) => {
       const check = rejection(entry);
-      const { element, renderTime } = entry;
-      if (check !== undefined || element === null) {
-        journal?.checks.set(entry, check ?? INBOX_ENTRY_CHECK.noElement);
-        return;
-      }
-      reported = Math.max(reported, entry.paintTime ?? Number.NEGATIVE_INFINITY);
-      const outOfView = inboxOpen !== undefined && paintedOutOfView(entry);
-      if (outOfView || !visible(element)) {
-        clipped?.set(element, renderTime);
-        journal?.checks.set(entry, INBOX_ENTRY_CHECK.notVisible);
-        // A target in view now is answered once the batch has passed, while it is still in view;
-        // one out of view waits for the page change that brings it back.
-        if (outOfView && visible(element)) painted = true;
-        return;
-      }
-      journal?.checks.set(entry, INBOX_ENTRY_CHECK.accepted);
-      if (paints === undefined) {
-        output(elementDraw(entry));
-      } else {
-        const prior = paints.get(element);
-        if (prior === undefined || prior.identifier !== entry.identifier || renderTime < prior.at) {
-          paints.set(element, { at: renderTime, identifier: entry.identifier });
-          paintPhases.set(element, entry.paintTime ?? renderTime);
+      if (inboxOpen === undefined) {
+        if (check === undefined && entry.element !== null && visible(entry.element)) {
+          output(elementDraw(entry));
         }
-        // The content is checked once the batch has passed, not per entry: Chromium hands over
-        // a long thread's paints in batches of thousands.
-        painted = true;
+        return;
       }
+      if (check !== undefined) journal?.checks.set(entry, check);
+      // Another selection's entry goes to the end rule too, which never counts it and names it as
+      // the reason an element of that selection in view has no valid entry.
+      if (check !== undefined && check !== INBOX_ENTRY_CHECK.otherIdentifier) return;
+      offered.push(entry);
+      if (check === undefined) offeredOwn.add(entry);
+      // The content is checked once the batch has passed, not per entry: Chromium hands over a
+      // long thread's paints in batches of thousands.
+      painted = true;
+    };
+    /** What the end rule made of an entry of the open's own, judged at the last pass. */
+    const judged = (entry: ElementPaint, held: boolean, moment: number): InboxEntryCheck => {
+      if (!offeredOwn.has(entry)) return INBOX_ENTRY_CHECK.unjudged;
+      const inserted = entry.element === null ? undefined : latestInsertion(entry.element, moment);
+      if (inserted !== undefined && (entry.paintTime ?? entry.renderTime) <= inserted) {
+        return INBOX_ENTRY_CHECK.beforeInsertion;
+      }
+      if (paintedOutOfView(entry)) {
+        return held ? INBOX_ENTRY_CHECK.clippedEarlier : INBOX_ENTRY_CHECK.notVisible;
+      }
+      return INBOX_ENTRY_CHECK.accepted;
     };
     const missedPaint = (): InboxOpenMissedPaint | undefined => {
       const last = journal?.last;
-      if (
-        journal === undefined ||
-        last === undefined ||
-        inboxOpen === undefined ||
-        paints === undefined ||
-        visibleTargets === undefined
-      ) {
-        return;
-      }
-      const prefix = inboxOpen.identifierPrefix;
-      const id = (identifier: string) => inboxOpenRecordId(prefix, identifier);
+      if (journal === undefined || last === undefined || inboxOpen === undefined) return;
+      const now = performance.now();
+      const id = (identifier: string) => inboxOpenRecordId(inboxOpen.identifierPrefix, identifier);
       const ms = (at: number) => Math.round((at - started) * 10) / 10;
       const checks: Partial<Record<InboxEntryCheck, number>> = {};
-      const judged = journal.received.map((entry, index) => {
-        const check = journal.checks.get(entry) ?? INBOX_ENTRY_CHECK.unjudged;
+      const received = journal.received.map((entry, index) => {
+        const held = index < journal.held;
+        const check = journal.checks.get(entry) ?? judged(entry, held, last.at);
         checks[check] = (checks[check] ?? 0) + 1;
-        return { check, entry, held: index < journal.held };
+        return { check, entry, held };
       });
-      const entries = keepRecords(judged, ({ check, entry }) =>
-        !entry.identifier.startsWith(prefix) ? 2 : check === INBOX_ENTRY_CHECK.accepted ? 1 : 0
+      const entries = keepRecords(received, ({ check, entry }) =>
+        !own(entry.identifier) ? 2 : check === INBOX_ENTRY_CHECK.accepted ? 1 : 0
       );
-      const unpainted: string[] = [];
-      for (const [element, identifier] of visibleTargets) {
-        if (paints.get(element)?.identifier !== identifier) unpainted.push(id(identifier));
+      const answer = endAt(last.at);
+      const missing = "end" in answer ? [] : answer.missing;
+      const unpainted = keepRecords(
+        missing.map(({ element }) => id(element.getAttribute("elementtiming") ?? "")),
+        () => 0
+      );
+      // The reader's latest own scroll before the last pass of a scroller around an element in
+      // view whose only paint came out of view: the scroll that brought it into view.
+      let scrolledAt: number | undefined;
+      for (const { element, reason } of missing) {
+        if (reason !== INBOX_OPEN_MISSING.paintedOutOfView) continue;
+        for (const [scroller, at] of readerScrolls) {
+          if (at > last.at || (scroller instanceof Node && !scroller.contains(element))) continue;
+          if (scrolledAt === undefined || at > scrolledAt) scrolledAt = at;
+        }
       }
-      const unpaintedKept = keepRecords(unpainted, () => 0);
+      const bound =
+        holding !== undefined
+          ? { at: now, hold: holding }
+          : (released ?? { at: now, hold: INBOX_OPEN_INCOMPLETE.targetUnpainted });
       const changes = keepRecords(journal.changes, () => 0);
-      const renewals = keepRecords([...journal.renewals, ...inboxOpen.renewals], (renewal) =>
-        renewal.identifier.startsWith(prefix) ? 0 : 1
-      );
       return {
         changes: changes.kept.map(({ at, change, identifier }) => ({
           at_ms: ms(at),
@@ -876,17 +837,11 @@ export class BrowserDraws {
         ...(entries.more > 0 ? { entries_more: entries.more } : {}),
         incomplete: last.check,
         layout_changes: this.#layoutChanges - journal.layoutFrom,
-        recover: { ...journal.recover },
-        renewals: renewals.kept.map(({ at, identifier, outcome, reason }) => ({
-          at_ms: ms(at),
-          id: id(identifier),
-          outcome,
-          reason,
-        })),
-        ...(renewals.more > 0 ? { renewals_more: renewals.more } : {}),
-        targets: visibleTargets.size,
-        unpainted: unpaintedKept.kept,
-        ...(unpaintedKept.more > 0 ? { unpainted_more: unpaintedKept.more } : {}),
+        lower_bound: { hold: bound.hold, kept_view: KEPT_VIEW[bound.hold], ms: ms(bound.at) },
+        ...(scrolledAt === undefined ? {} : { reader_scroll: { at_ms: ms(scrolledAt) } }),
+        targets: demanded.length,
+        unpainted: unpainted.kept,
+        ...(unpainted.more > 0 ? { unpainted_more: unpainted.more } : {}),
       };
     };
     const bound = twoFrameBound(since);
@@ -924,9 +879,8 @@ export class BrowserDraws {
             // A change no watch counted can have completed the result, or set it drawing again,
             // since the last pass, so this pass decides. A result still drawing, or drawn again
             // less than the wait ago, waits until a whole wait has passed since it was drawn, up
-            // to the open's bound, and the next frame's pass asks for the renewals this one did
-            // not.
-            if (completeContent(false)) {
+            // to the open's bound.
+            if (completeContent()) {
               decided = true;
               return;
             }
@@ -983,6 +937,7 @@ export class BrowserDraws {
         : (records) => {
             relayout();
             noteChanges(records);
+            noteInsertions(records, insertions);
           },
       () => {
         if (!painted) return;
@@ -999,19 +954,14 @@ export class BrowserDraws {
       // The page may have changed while no watch observed it.
       relayout();
       if (journal !== undefined) journal.layoutFrom = this.#layoutChanges;
-      owner.addEventListener("selectionchange", watch.queue);
-      owner.addEventListener("focusin", watch.queue, true);
-      owner.addEventListener("focusout", watch.queue, true);
+      root.addEventListener("load", loaded, true);
+      root.addEventListener("error", loaded, true);
+      root.addEventListener("transitionend", restyled, true);
+      root.addEventListener("animationend", restyled, true);
     }
     // No completion runs synchronously from replay: the first sample judges completeness, once
-    // the caller has the watch's cancel handle. The commit's lower bound and all live checks apply.
-    for (const entry of inboxOpen?.held?.entries ?? []) {
-      if (entry.element !== null && clipped?.has(entry.element)) {
-        journal?.checks.set(entry, INBOX_ENTRY_CHECK.clippedEarlier);
-        continue;
-      }
-      drawn(entry);
-    }
+    // the caller has the watch's cancel handle. All live checks apply.
+    for (const entry of inboxOpen?.held?.entries ?? []) drawn(entry);
     return finish;
   }
 

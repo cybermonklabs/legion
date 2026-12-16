@@ -22,7 +22,7 @@ import { queryRetry } from "../../api/query-client";
 import type { Artifact, AskRead, Comment, InboxRow, Message, MyReplyRow } from "../../api/types";
 import type { ElementPaint } from "../../lib/browser-timing-draws";
 import * as timings from "../../lib/browser-timings";
-import * as paint from "../../lib/inbox-open-paint";
+import { INBOX_OPEN_TEXT_BOX_ATTRIBUTE } from "../../lib/inbox-open-end";
 import { PRESS_LIMIT_MS } from "../../lib/timing-contract";
 import { getAskThread } from "../ask-body/ask-writes";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -289,11 +289,13 @@ for (const width of [1440, 1024, 390]) {
           expect.any(String),
           expect.any(Function),
           true,
-          root
+          expect.stringMatching(new RegExp(`^inbox-open:[^:]+:${root}:$`))
         );
         const targets = await waitFor(() => {
           const drawn = [
-            ...document.querySelectorAll<HTMLElement>(`[elementtiming^="inbox-open:${root}:"]`),
+            ...document.querySelectorAll<HTMLElement>(
+              `[elementtiming^="inbox-open:"][elementtiming*=":${root}:"]`
+            ),
           ];
           expect(drawn.length).toBeGreaterThan(0);
           return drawn;
@@ -568,7 +570,7 @@ test("repeated presses and a return to a still-out read keep only the original r
       expect.any(String),
       expect.any(Function),
       false,
-      root
+      expect.stringMatching(new RegExp(`^inbox-open:[^:]+:${root}:$`))
     );
   } finally {
     unmount();
@@ -1009,11 +1011,13 @@ test("a pressed approval request's open completes only once each document's read
       const question = screen.getByTestId("pane-approval-question");
       await waitFor(() =>
         expect(
-          question.querySelector(`[elementtiming^="inbox-open:${approvalId}:"]`)
+          question.querySelector(`[elementtiming^="inbox-open:"][elementtiming*=":${approvalId}:"]`)
         ).not.toBeNull()
       );
       const targets = [
-        ...question.querySelectorAll<HTMLElement>(`[elementtiming^="inbox-open:${approvalId}:"]`),
+        ...question.querySelectorAll<HTMLElement>(
+          `[elementtiming^="inbox-open:"][elementtiming*=":${approvalId}:"]`
+        ),
       ];
       screen.getByTestId("inbox-pane-scroller").getBoundingClientRect = () =>
         new DOMRect(0, 0, 400, 600);
@@ -1051,7 +1055,7 @@ test("a pressed approval request's open completes only once each document's read
   }
 });
 
-test("an approval's final fact read keeps the question's exact selection and focus and requires its new paint", async () => {
+test("an approval's final fact read keeps the question's exact selection and focus and ends at the paint of its new control's label", async () => {
   restores.push(movableReadingPaneWidth(1440).restore);
   const reads = serveApproval(
     approvalRows.map((row) =>
@@ -1087,6 +1091,9 @@ test("an approval's final fact read keeps the question's exact selection and foc
       const targets = () => [...question.querySelectorAll<HTMLElement>("[elementtiming]")];
       await onRealTurns(() => targets().length > 0, "the question's initial paint target");
       const before = targets();
+      // A paint comes a frame after the press and after its holders were put in, so the held
+      // clock moves on before the question paints.
+      await tick(1);
       const earlierPaints = before.map((target) => elementPaint(target, performance.now()));
       act(() => {
         link.focus();
@@ -1101,27 +1108,39 @@ test("an approval's final fact read keeps the question's exact selection and foc
           true,
         "the final approval fact"
       );
-      await onRealTurns(
-        () => targets().length > 0 && targets().every((target) => !before.includes(target)),
-        "the controls-complete question's fresh paint target"
-      );
+      // The question is not drawn again for the controls: its holders keep their elements and
+      // paints, and the label Approve draws when the facts complete is a new element of its own.
+      const approveLabel = () =>
+        screen
+          .getByRole("button", { name: "Approve" })
+          .querySelector<HTMLElement>(`[${INBOX_OPEN_TEXT_BOX_ATTRIBUTE}][elementtiming]`);
+      await onRealTurns(() => approveLabel() !== null, "the Approve label's timed box");
+      expect(targets()).toEqual(before);
       act(() => visit.paint(earlierPaints));
       expect(visit.mark).not.toHaveBeenCalled();
       // A native render time must follow the commit, even on the held performance clock.
       await tick(1);
       screen.getByTestId("inbox-pane-scroller").getBoundingClientRect = () =>
         new DOMRect(0, 0, 400, 600);
+      const label = approveLabel();
+      if (label === null) throw new Error("The Approve label lost its timed box.");
       for (const element of [
         ...targets(),
+        label,
         ...question.querySelectorAll<HTMLElement>("[data-inbox-open-body]"),
       ]) {
         element.getBoundingClientRect = () => new DOMRect(0, 0, 200, 20);
       }
-      const paintedAt = performance.now();
-      act(() => visit.paint(targets().map((target) => elementPaint(target, paintedAt))));
+      const labelPaintedAt = performance.now();
+      act(() => visit.paint([elementPaint(label, labelPaintedAt)]));
+      const opened = visit.lastPress();
+      if (opened === undefined) throw new Error("The approval's open was not timed.");
       expect(visit.mark).toHaveBeenCalledWith(
         "dispatch.inbox.open",
-        expect.objectContaining({ render_source: "element" })
+        expect.objectContaining({
+          duration_ms: labelPaintedAt - opened.started,
+          render_source: "element",
+        })
       );
       expect(text.isConnected).toBe(true);
       expect(selection?.anchorNode).toBe(text);
@@ -1255,45 +1274,6 @@ for (const failure of ["lead", "nonlead"] as const) {
               expect.objectContaining({ over_bound_ms: PRESS_LIMIT_MS })
             );
           }
-
-          const completions: {
-            readonly root: HTMLElement;
-            readonly done: (HTMLElement | undefined)[];
-            renewed: number;
-          }[] = [];
-          const readied: Element[] = [];
-          const taggedBefore = new Set(pane.querySelectorAll("[elementtiming]"));
-          if (afterBound) {
-            const register = paint.renewInboxOpenContent;
-            const registering = spyOn(paint, "renewInboxOpenContent").mockImplementation(
-              (renewal) => {
-                const completion = {
-                  done: [] as (HTMLElement | undefined)[],
-                  renewed: 0,
-                  root: renewal.root,
-                };
-                completions.push(completion);
-                register({
-                  ...renewal,
-                  done: (fresh) => {
-                    completion.done.push(fresh);
-                    renewal.done(fresh);
-                  },
-                  renewed: (previous, current) => {
-                    completion.renewed++;
-                    renewal.renewed(previous, current);
-                  },
-                });
-              }
-            );
-            restores.push(() => registering.mockRestore());
-            const ready = paint.renewInboxOpenBodies;
-            const readying = spyOn(paint, "renewInboxOpenBodies").mockImplementation((bodies) => {
-              readied.push(...bodies);
-              ready(bodies);
-            });
-            restores.push(() => readying.mockRestore());
-          }
           await reads.refuse(
             failedId,
             attempts === 3
@@ -1318,31 +1298,12 @@ for (const failure of ["lead", "nonlead"] as const) {
           }
           let result: HTMLElement;
           if (afterBound) {
-            // The press and its watch ended at the bound, so no open waits for this result's
-            // paint: a body it completes, or whose readiness changes, is neither renewed nor tagged.
+            // The press and its watch ended at the bound: the result completes as a live update,
+            // and the open sends no second mark for it.
             result =
               within(pane).queryByTestId(`ask-${approvalId}`) ??
               within(pane).getByTestId("pane-approval-question");
-            // The lead failure completes its question card's body; the nonlead one's documents
-            // change its result's readiness.
-            await onRealTurns(
-              () =>
-                failure === "lead"
-                  ? completions.some(
-                      (completion) => result.contains(completion.root) && completion.done.length > 0
-                    )
-                  : readied.some((body) => result.contains(body)),
-              "the terminal result's body completed or changed readiness"
-            );
             await tick(1);
-            const finished = completions.flatMap((completion) => completion.done);
-            expect(finished.filter((fresh) => fresh !== undefined).length).toBe(0);
-            expect(completions.every((completion) => completion.renewed === 0)).toBe(true);
-            expect(
-              [...pane.querySelectorAll("[elementtiming]")].filter(
-                (element) => !taggedBefore.has(element)
-              ).length
-            ).toBe(0);
           } else {
             result = await paintApprovalResult(pane, visit.paint);
           }

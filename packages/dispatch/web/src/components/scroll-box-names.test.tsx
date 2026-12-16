@@ -1,4 +1,4 @@
-import { beforeAll, expect, test } from "bun:test";
+import { beforeAll, expect, jest, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 import { type ReactNode, useRef } from "react";
@@ -6,6 +6,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { codeHighlightsSettled } from "../__tests__/code-highlights";
 import { displayTree } from "../__tests__/display-trees";
+import { mockFirstScreen } from "../__tests__/first-screen-timing";
 import { installResizeObserver } from "../__tests__/scroll-box";
 import type { DisplayTree } from "../api/types";
 import { RowText, useOutOfTabOrder } from "../features/issue-page/RowText";
@@ -14,8 +15,26 @@ import { MarkdownBody } from "../features/refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { ReferenceNamesProvider } from "../features/refs/reference-names";
 import { WHOLE_TEXT } from "../features/refs/task-comments";
-import { claimInboxOpenRenewal, renewInboxOpenContent } from "../lib/inbox-open-paint";
-import { PARKED_SCROLLER, type RowFocus, useNamedScrollers } from "./scroll-box-names";
+import {
+  beginNamedPress,
+  drawInboxOpenResult,
+  holdFirstScreenWithoutContent,
+  identifyBrowserUser,
+  observeBrowserTimings,
+  startBrowserVisit,
+} from "../lib/browser-timings";
+import { inboxOpenPrefix } from "../lib/inbox-open-end";
+import {
+  InboxOpenGenerationContext,
+  InboxOpenPaintScope,
+  useInboxOpenElementTiming,
+} from "../lib/inbox-open-paint";
+import {
+  observeScrollers,
+  PARKED_SCROLLER,
+  type RowFocus,
+  useNamedScrollers,
+} from "./scroll-box-names";
 import { SCROLLER_LABELS } from "./scroller-labels";
 
 beforeAll(async () => {
@@ -130,50 +149,185 @@ test("useNamedScrollers names overflowing scrollers without writing tabindex or 
   }
 });
 
-test("a code block an Inbox open's renewal copies, names and all, carries none of those names once it fits", async () => {
+/** A scroller with a name and role of its own, drawn by React as a part of the selected result:
+ *  its element is keyed by the part's identifier, so a selection under a new generation builds it
+ *  again, and `text` changes in place, as a live edit's does. */
+function LabelledLog({ text }: { readonly text: string }): ReactNode {
+  const box = useRef<HTMLDivElement>(null);
+  useNamedScrollers(box);
+  const identifier = useInboxOpenElementTiming();
+  return (
+    <div ref={box}>
+      <pre
+        aria-label="Build log"
+        data-log=""
+        key={identifier}
+        role="log"
+        style={{ overflowX: "auto" }}
+        {...{ elementtiming: identifier }}
+      >
+        {text}
+      </pre>
+    </div>
+  );
+}
+
+const OWN_LOG: ScrollerReading = { kept: false, label: "Build log", role: "log", tabIndex: null };
+const NAMED_CODE: ScrollerReading = {
+  kept: false,
+  label: SCROLLER_LABELS.code,
+  role: "region",
+  tabIndex: null,
+};
+
+test("a scroller with a name and role of its own gets them back once it fits, through an open, a reselection's paint and a live edit", async () => {
   const sizes = installResizeObserver();
-  let restore = overflowing("[data-code]");
-  const release = claimInboxOpenRenewal();
-  try {
-    const view = render(<NamedBox />);
-    try {
-      await act(async () => {});
-      const box = view.container.firstElementChild;
-      if (!(box instanceof HTMLElement)) throw new Error("box missing");
-      expect(readScroller(box.querySelector("[data-code]")).label).toBe(SCROLLER_LABELS.code);
-      // The renewal moves the block's words into a shallow copy of it, which keeps its attributes.
-      const renewed = Promise.withResolvers<HTMLElement | undefined>();
-      renewInboxOpenContent({
-        current: () => true,
-        done: renewed.resolve,
-        identifier: "inbox-open:thread:body",
-        portalHosts: [],
-        renewed: () => {},
-        root: box,
-      });
-      const fresh = await act(() => renewed.promise);
-      expect([fresh?.matches("[data-code]"), fresh?.getAttribute("aria-label")]).toEqual([
-        true,
-        SCROLLER_LABELS.code,
-      ]);
-      restore();
-      restore = () => {};
-      sizes.resize(box);
-      expect(readScroller(fresh ?? null)).toEqual({
-        kept: false,
-        label: null,
-        role: null,
-        tabIndex: null,
-      });
-    } finally {
-      view.unmount();
-    }
-  } finally {
-    release();
+  const main = document.createElement("main");
+  main.id = "main-content";
+  const screen = mockFirstScreen(main);
+  const release = holdFirstScreenWithoutContent("inbox");
+  const stops: (() => void)[] = [];
+  let restore = overflowing("[data-log]");
+  const ui = (generation: string, text: string) => (
+    <InboxOpenGenerationContext value={generation}>
+      <section id="inbox-pane">
+        <div data-inbox-thread="thread-1">
+          <InboxOpenPaintScope threadId="thread-1">
+            <LabelledLog text={text} />
+          </InboxOpenPaintScope>
+        </div>
+      </section>
+    </InboxOpenGenerationContext>
+  );
+  // The page's clock is held, so every wait runs its timers one step at a time.
+  const flush = () =>
+    act(async () => {
+      jest.advanceTimersByTime(1);
+    });
+  const log = () => main.querySelector("[data-log]");
+  const box = () => log()?.parentElement ?? null;
+  /** Lets the log fit and reads its name and role given back, then runs it past its box again
+   *  and reads it named. */
+  const fitThenOverflow = async (when: string) => {
     restore();
+    sizes.resize(box() ?? undefined);
+    await flush();
+    expect(readScroller(log()), `${when}, fitting`).toEqual(OWN_LOG);
+    restore = overflowing("[data-log]");
+    sizes.resize(box() ?? undefined);
+    await flush();
+    expect(readScroller(log()), `${when}, overflowing`).toEqual(NAMED_CODE);
+  };
+  screen.observe("/", observeBrowserTimings);
+  startBrowserVisit("/", "/", "inbox", undefined);
+  const view = render(ui("1", "first line"), { container: main });
+  try {
+    await flush();
+    expect(readScroller(log())).toEqual(NAMED_CODE);
+    await fitThenOverflow("first drawn");
+
+    screen.now.mockReturnValue(100);
+    const timed = beginNamedPress("dispatch.inbox.open", {
+      isTrusted: true,
+      target: main,
+      timeStamp: 100,
+      type: "click",
+    });
+    if (timed?.name !== "dispatch.inbox.open") throw new Error("The open was not timed");
+    act(() => {
+      const stop = drawInboxOpenResult(
+        timed,
+        '#inbox-pane [data-inbox-thread="thread-1"]',
+        () => true,
+        false,
+        inboxOpenPrefix("1", "thread-1")
+      );
+      if (stop !== undefined) stops.push(stop);
+    });
+    await flush();
+    expect(readScroller(log()), "through an open").toEqual(NAMED_CODE);
+    await fitThenOverflow("through an open");
+
+    const before = log();
+    view.rerender(ui("2", "first line"));
+    await flush();
+    expect(log() === before, "a reselection builds the log again").toBe(false);
+    expect(readScroller(log()), "after a reselection's paint").toEqual(NAMED_CODE);
+    await fitThenOverflow("after a reselection's paint");
+
+    view.rerender(ui("2", "first line\nsecond line"));
+    await flush();
+    expect(readScroller(log()), "after a live edit").toEqual(NAMED_CODE);
+    await fitThenOverflow("after a live edit");
+  } finally {
+    for (const stop of stops) stop();
+    view.unmount();
+    restore();
+    release();
+    identifyBrowserUser(undefined);
+    screen.restore();
     sizes.restore();
   }
 });
+
+/** A box of words its owner drew outside React, as the Markdown painter does, watched by the
+ *  shared rule: `own` is the name its code block was drawn with, if any. */
+function paintedBox(own: string | undefined): HTMLElement {
+  const box = document.createElement("div");
+  const pre = document.createElement("pre");
+  pre.setAttribute("data-code", "");
+  pre.style.overflowX = "auto";
+  if (own !== undefined) {
+    pre.setAttribute("aria-label", own);
+    pre.setAttribute("role", "figure");
+  }
+  pre.append(document.createElement("code"));
+  pre.firstElementChild?.append("long line of code");
+  box.append(pre);
+  document.body.append(box);
+  return box;
+}
+
+// The highlighter colours a code block in a deep copy of it (`code-highlighting.ts`), which takes
+// the block's place once the block is named. The copy gives back what the block had of its own,
+// as the block itself does.
+test.each([
+  { name: "with a name and role of its own", own: "Install steps", given: "figure" },
+  { name: "with none of its own", own: undefined, given: null },
+])(
+  "a highlighted copy of a named code block $name gives back what the block had once it fits",
+  async ({ given, own }) => {
+    const sizes = installResizeObserver();
+    let restore = overflowing("[data-code]");
+    const box = paintedBox(own);
+    const stop = observeScrollers(box, { mode: "name-only" });
+    try {
+      await act(async () => {});
+      const block = box.querySelector("[data-code]");
+      if (!(block instanceof HTMLElement)) throw new Error("block missing");
+      expect(readScroller(block)).toEqual(NAMED_CODE);
+
+      const colored = block.cloneNode(true) as HTMLElement;
+      act(() => block.replaceWith(colored));
+      await waitFor(() => expect(readScroller(colored)).toEqual(NAMED_CODE));
+
+      restore();
+      restore = () => {};
+      sizes.resize(box);
+      expect(readScroller(colored)).toEqual({
+        kept: false,
+        label: own ?? null,
+        role: given,
+        tabIndex: null,
+      });
+    } finally {
+      stop();
+      box.remove();
+      restore();
+      sizes.restore();
+    }
+  }
+);
 
 test("useNamedScrollers gives a selfOnly box the name it is handed, in place of the shared rule's", async () => {
   const restore = overflowing("[data-box]");

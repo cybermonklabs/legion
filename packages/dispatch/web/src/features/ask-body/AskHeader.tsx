@@ -4,6 +4,7 @@ import type { Ask, AskResolution, AskUrgency } from "../../api/types";
 import { Dot } from "../../components/RowMarks";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
+import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import {
   askBlockPill,
   badgeHigh,
@@ -29,6 +30,7 @@ import { AgentName, useAgentText } from "../refs/AgentName";
 import { askResolutionBadge } from "../refs/actor";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/routes";
+import { CUT_LINE_HOST, CUT_LINE_WORDS } from "../refs/SessionName";
 import { Timestamp } from "../refs/Timestamp";
 import { AskAnchorHeader } from "./AskAnchorLink";
 import { AskAgent } from "./ask-agent";
@@ -409,6 +411,9 @@ function DrawnAskHeader(props: AskHeaderProps & { asker: AskHeaderAsker | undefi
  *  stand up to 2 px apart. */
 function BlockAskHeader({ ask, asker, facts, leading, tooltips, trailing }: PlaceProps): ReactNode {
   const author = ask?.author;
+  // Inside an Inbox result a session's name is a box the line's ellipsis cannot cut, so the line
+  // is a row whose name cuts itself (`CUT_LINE_HOST`).
+  const cutsName = useInboxOpenElementTiming() !== undefined && author?.kind === "session";
   // A failed copy's words take the header's last row, under "Answered by" too.
   const { copy, failureLine } = useCopyControl(
     facts,
@@ -443,8 +448,15 @@ function BlockAskHeader({ ask, asker, facts, leading, tooltips, trailing }: Plac
                 <span className="shrink-0">{ASK_RECORD_WORDS.asked}</span>
               ) : (
                 <>
-                  <TruncatedText className="min-w-0" title={asker.title}>
-                    {`${ASK_LINE_WORDS.asked_by} `}
+                  <TruncatedText
+                    className={cutsName ? `min-w-0 ${CUT_LINE_HOST}` : "min-w-0"}
+                    title={asker.title}
+                  >
+                    {cutsName ? (
+                      <span className={CUT_LINE_WORDS}>{`${ASK_LINE_WORDS.asked_by} `}</span>
+                    ) : (
+                      `${ASK_LINE_WORDS.asked_by} `
+                    )}
                     <AgentName actor={author} inline />
                   </TruncatedText>
                   <Dot />
@@ -514,6 +526,12 @@ const SEPARATOR = "-ml-2 mr-1 w-1 shrink-0 text-center";
 /** Words on one line of their own text's height, centred on the copy control's height
  *  (`--copy-box`). */
 const LINE_WORDS = "leading-6 my-[calc((var(--copy-box)_-_1.5rem)/2)]";
+
+/** The asker's clamped name (`askerName`) around a session's name box in an Inbox result, where
+ *  the box is all the clamp holds, as in a host's control: the box, as wide as the clamp, wraps
+ *  and clamps its own words at one line as the name did. */
+const CLAMPED_SESSION_NAME =
+  "[&>[data-inbox-open-text]]:block [&>[data-inbox-open-text]]:line-clamp-1";
 
 /** The kind's first text line, centred on the copy control's height. */
 const LEADING_WORDS = "leading-6 mt-[calc((var(--copy-box)_-_1.5rem)/2)]";
@@ -680,12 +698,16 @@ function CardAskHeader({
   // text floor (`min-w-4`), where `truncate` would ask for the whole name, so the name gives up
   // width first without making the whole name its minimum. Inside it no title gives back what
   // a clamp cut, so the name is a value that breaks anywhere and wraps inside its own element.
+  // Inside an Inbox result a session's name is a box of its own, one atomic piece of the clamped
+  // line that the clamp cannot cut, so the box takes the clamp itself, beside the state mark
+  // (`CLAMPED_SESSION_NAME`).
+  const clampsBox = useInboxOpenElementTiming() !== undefined && session !== undefined;
   const askerPart = `max-w-max ${lines.asker[slot]}`;
   const askerName = (name: ReactNode, part = "") => (
     <span
       className={
         tooltips
-          ? `min-w-4 line-clamp-1 whitespace-normal text-start [overflow-wrap:anywhere] ${LINE_WORDS} ${part}`
+          ? `min-w-4 line-clamp-1 whitespace-normal text-start [overflow-wrap:anywhere] ${LINE_WORDS} ${part}${clampsBox ? ` ${CLAMPED_SESSION_NAME}` : ""}`
           : `min-w-0 text-start [overflow-wrap:anywhere] ${LINE_WORDS}`
       }
       data-ask-asker-name=""

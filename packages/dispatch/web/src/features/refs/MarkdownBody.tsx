@@ -1,14 +1,15 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
-import { type ReactNode, useCallback, useContext, useRef } from "react";
+import { type ReactNode, useCallback, useRef } from "react";
 
 import type { DisplayTree } from "../../api/types";
 import { useNamedScrollers } from "../../components/scroll-box-names";
-import { InboxOpenInlinePaintContext, useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
+import { INBOX_OPEN_PAINTED_HOLDERS } from "../../lib/inbox-open-end";
+import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import { INBOX_OPEN_BODY_ATTRIBUTE } from "../../lib/timing-contract";
 import { type MarkdownEngine, markdownClassName, type SoftBreaks } from "./markdown-engine";
 import { paintInlineMarkdown } from "./paint-inline-markdown";
-import { nodeCount, type SliceYield } from "./reconcile-markdown";
+import { nodeCount, opensForAttach, type SliceYield } from "./reconcile-markdown";
 import { hostDrawsMarkup, hostLinksReferences, useReferenceHost } from "./reference-host";
 import { useHoldReadsTogether, useReadsTogether } from "./reference-reads-together";
 import { RecordIssue } from "./role-holders";
@@ -33,18 +34,27 @@ export function finishBlock(element: HTMLElement): void {
 
 // Chromium reports text paint for a layout container, not every ancestor of the text.
 // Use the first rendered Markdown block as well as the root (plain-text fallback).
-function markFirstTextBlock(root: HTMLElement, marker: string | null): void {
-  if (marker !== null) {
-    root.querySelector("p, li, pre, h1, h2, h3, h4, h5, h6")?.setAttribute("elementtiming", marker);
+function markFirstTextBlock(root: HTMLElement, marker: string): void {
+  root.querySelector("p, li, pre, h1, h2, h3, h4, h5, h6")?.setAttribute("elementtiming", marker);
+}
+
+/** Tags `built`, a piece of a paint not yet on the page, and every text holder in it with the
+ *  body's identifier (`INBOX_OPEN_PAINTED_HOLDERS`), so each holder's first paint is timed. */
+function tagHolders(built: Node, identifier: string | undefined): void {
+  if (identifier === undefined || !(built instanceof Element)) return;
+  if (built.matches(INBOX_OPEN_PAINTED_HOLDERS)) built.setAttribute("elementtiming", identifier);
+  for (const holder of built.querySelectorAll(INBOX_OPEN_PAINTED_HOLDERS)) {
+    holder.setAttribute("elementtiming", identifier);
   }
 }
 
-/** The body whole. A task form's comment draws as nothing: the tree serialized is the one
- *  `drawnTree` answers, which is `parsed` itself where nothing of it is hidden. */
-const paintBlock: PaintMarkdown = (element, parsed, serializer, taskComments) => {
+/** The body whole, into `element`, which is not yet on the page. A task form's comment draws as
+ *  nothing: the tree serialized is the one `drawnTree` answers, which is `parsed` itself where
+ *  nothing of it is hidden. */
+const paintBlock: PaintMarkdown = (element, parsed, serializer, taskComments, identifier) => {
   element.replaceChildren(serializer.serializeFragment(drawnTree(parsed, taskComments).content));
   finishBlock(element);
-  markFirstTextBlock(element, element.getAttribute("elementtiming"));
+  for (const block of element.children) tagHolders(block, identifier);
 };
 
 /**
@@ -54,7 +64,7 @@ const paintBlock: PaintMarkdown = (element, parsed, serializer, taskComments) =>
  * textblock and its marks do, since splitting inline content would split a mark across
  * elements, and so does a node holding one child or none, which has no second child to cut
  * between - a quote around an 8,000-item list is one such node, and serialises in the one piece
- * its own child is.
+ * its own child is. Each piece is tagged with `identifier` as it is built (`tagHolders`).
  *
  * An opened node is opened exactly as `DOMSerializer.serializeNode` opens it: its attributes go
  * to `renderSpec` as the guard wants them, and its own marks wrap what comes back, outermost
@@ -65,16 +75,20 @@ const paintBlock: PaintMarkdown = (element, parsed, serializer, taskComments) =>
 function* appendNode(
   parent: Node,
   node: ProseMirrorNode,
-  engine: MarkdownEngine
+  engine: MarkdownEngine,
+  identifier: string | undefined
 ): Generator<undefined> {
   const { renderSpec, serializer } = engine;
   const toDOM = serializer.nodes[node.type.name];
   if (node.isTextblock || node.childCount <= 1 || toDOM === undefined) {
-    parent.appendChild(serializer.serializeNode(node));
+    const piece = serializer.serializeNode(node);
+    tagHolders(piece, identifier);
+    parent.appendChild(piece);
     yield;
     return;
   }
   const { contentDOM, dom } = renderSpec(document, toDOM(node), null, node.attrs);
+  tagHolders(dom, identifier);
   let outermost: HTMLElement = dom;
   for (let at = node.marks.length - 1; at >= 0; at -= 1) {
     const mark = node.marks[at];
@@ -92,7 +106,7 @@ function* appendNode(
     return;
   }
   for (let child = 0; child < node.childCount; child += 1) {
-    yield* appendNode(contentDOM, node.child(child), engine);
+    yield* appendNode(contentDOM, node.child(child), engine, identifier);
   }
 }
 
@@ -102,21 +116,27 @@ function* appendNode(
 function* buildBlockInSlices(
   parsed: ProseMirrorNode,
   engine: MarkdownEngine,
-  taskComments: TaskCommentScope
+  taskComments: TaskCommentScope,
+  identifier: string | undefined
 ): Generator<undefined, HTMLElement> {
   const element = document.createElement("div");
   const drawn = drawnTree(parsed, taskComments);
   for (let block = 0; block < drawn.childCount; block += 1) {
-    yield* appendNode(element, drawn.child(block), engine);
+    yield* appendNode(element, drawn.child(block), engine, identifier);
   }
   finishBlock(element);
   return element;
 }
 
-/** Attach a small subtree whole. Attach a larger subtree's shell first, then its children. */
+/** Attach a small subtree whole, and a text holder whole however large, in a task of its own.
+ *  Attach a larger block container's shell first, then its children (`opensForAttach`). */
 function* attachNode(parent: Node, node: Node, batch: { left: number }): Generator<SliceYield> {
   const size = nodeCount(node, ATTACH_BATCH + 1);
-  if (size <= ATTACH_BATCH) {
+  if (size <= ATTACH_BATCH || !opensForAttach(node)) {
+    if (size > ATTACH_BATCH && batch.left < ATTACH_BATCH) {
+      batch.left = ATTACH_BATCH;
+      yield "page";
+    }
     parent.appendChild(node);
     batch.left -= size;
     if (batch.left <= 0) {
@@ -140,16 +160,19 @@ function* attachNode(parent: Node, node: Node, batch: { left: number }): Generat
   }
 }
 
-/** Replace the body in batches. If a newer paint interrupts the attach, restore the whole
- *  body that was there before it, not the partially attached replacement. */
+/** Replace the body in batches, after `prepare` has readied the built body's portals off the
+ *  page. If a newer paint interrupts the attach, restore the whole body that was there before
+ *  it, not the partially attached replacement. */
 function* replaceBlockInSlices(
   element: HTMLElement,
   parsed: ProseMirrorNode,
   engine: MarkdownEngine,
-  taskComments: TaskCommentScope
+  taskComments: TaskCommentScope,
+  identifier: string | undefined,
+  prepare: (built: HTMLElement) => void
 ): Generator<SliceYield> {
-  const built = yield* buildBlockInSlices(parsed, engine, taskComments);
-  markFirstTextBlock(built, element.getAttribute("elementtiming"));
+  const built = yield* buildBlockInSlices(parsed, engine, taskComments, identifier);
+  prepare(built);
   yield;
   const held = document.createDocumentFragment();
   while (element.firstChild !== null) {
@@ -314,22 +337,19 @@ function PaintedBody({
   const blockRoot = useRef<HTMLDivElement>(null);
   const inlineRoot = useRef<HTMLSpanElement>(null);
   const inline = variant === "inline";
+  // An inline body's words are timed by the part around it, which builds its own text box.
   const inboxOpenTiming = inline ? undefined : scopedTiming;
-  const inlinePaintOwner = useContext(InboxOpenInlinePaintContext);
-  const completeInlinePaint = useCallback(() => {
-    if (scopedTiming !== undefined) inlinePaintOwner?.(scopedTiming);
-  }, [inlinePaintOwner, scopedTiming]);
-  // Preserving paints build off-page, without the live root's timing attribute. Mark the built
-  // text block before reconciliation attaches it, on both the small and sliced build paths.
-  const markPreservedBlock = useCallback(
-    (element: HTMLElement) => markFirstTextBlock(element, elementTiming ?? null),
+  const markFirstBlock = useCallback(
+    (element: HTMLElement) => {
+      if (elementTiming !== undefined) markFirstTextBlock(element, elementTiming);
+    },
     [elementTiming]
   );
   const sliceOptions = inline
     ? {}
     : preservePaintedNodes
-      ? { buildInSlices: buildBlockInSlices }
-      : { paintInSlices: replaceBlockInSlices };
+      ? { buildInSlices: buildBlockInSlices, preservePaintedNodes: true as const }
+      : { buildInSlices: buildBlockInSlices, paintInSlices: replaceBlockInSlices };
   const references = useTextReferences(referenceText, source, { wholeText });
   // A link's title is read by the `RefLink` its portal mounts, so on a page that gathers its
   // reads the page's reads wait until this body has drawn the links of its current references -
@@ -343,11 +363,15 @@ function PaintedBody({
     tree,
     inline ? paintInlineMarkdown : paintBlock,
     {
-      decorate: !inline && preservePaintedNodes ? markPreservedBlock : undefined,
+      // A body outside an Inbox scope marks the first text block it builds with its root's
+      // `elementTiming`; a body inside one tags every text holder with its identifier instead.
+      decorate:
+        inline || inboxOpenTiming !== undefined || elementTiming === undefined
+          ? undefined
+          : markFirstBlock,
       pictures: variant,
       onRendered,
       inboxOpenTiming,
-      onCompletedPaint: inline && inlinePaintOwner !== undefined ? completeInlinePaint : undefined,
       ...sliceOptions,
       rawHtml: "text",
       references,
@@ -370,10 +394,7 @@ function PaintedBody({
         className={markdownClassName}
         data-markdown-fallback={isFallback || undefined}
         data-markdown-pending={isPending || undefined}
-        {...{
-          [INBOX_OPEN_BODY_ATTRIBUTE]: inboxOpenTiming === undefined ? undefined : "",
-          elementtiming: inboxOpenTiming === undefined ? elementTiming : undefined,
-        }}
+        {...{ elementtiming: elementTiming }}
         ref={inlineRoot}
       >
         {links}
@@ -388,7 +409,7 @@ function PaintedBody({
         data-markdown-pending={isPending || undefined}
         {...{
           [INBOX_OPEN_BODY_ATTRIBUTE]: inboxOpenTiming === undefined ? undefined : "",
-          elementtiming: inboxOpenTiming === undefined ? elementTiming : undefined,
+          elementtiming: elementTiming,
         }}
         ref={blockRoot}
       >
