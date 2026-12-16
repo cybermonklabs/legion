@@ -287,9 +287,9 @@ for (const [before, after, caret, items] of [
 
 // GFM reads `[\t]` as a task's box only where its tab takes one column, so a wider number that
 // moves a later line opening an item's words with one would make words a task or a task words.
-// The key writes the box so the item keeps the reading GFM gave it, as the editor writes it: a
-// backslash before words, `[ ]` for a task. GFM reads the items after the key and after `Zed`
-// typed at its caret.
+// R2 keeps the box's bytes: where the box was words, a backslash before it keeps them words, as the
+// editor escapes them; a `[ ]` box, and a `[\t]` box whose line keeps its column, move as they
+// stand. GFM reads the items after the key and after `Zed` typed at its caret.
 for (const [before, at, after, caret, items, typed] of [
   [
     "9. a\n   - [\t] b",
@@ -324,7 +324,7 @@ for (const [before, at, after, caret, items, typed] of [
     ],
   ],
   [
-    "99. a\n    - [\t] b",
+    "99. a\n    - [ ] b",
     0,
     "99. \n100. a\n     - [ ] b",
     10,
@@ -340,19 +340,19 @@ for (const [before, at, after, caret, items, typed] of [
     ],
   ],
   [
-    "99. a\n    - [\t] b",
+    "- a\n  - [\t] b",
+    0,
+    "- \n- a\n  - [\t] b",
     5,
-    "99. a\n100. \n     - [ ] b",
-    11,
     [
-      ["a", null, 1, null],
       ["", null, 1, null],
-      ["b", "", 2, false],
+      ["a", null, 1, null],
+      ["[\t] b", "a", 2, null],
     ],
     [
-      ["a", null, 1, null],
-      ["Zed", null, 1, null],
-      ["b", "Zed", 2, false],
+      ["", null, 1, null],
+      ["Zeda", null, 1, null],
+      ["[\t] b", "Zeda", 2, null],
     ],
   ],
 ] as const) {
@@ -360,6 +360,17 @@ for (const [before, at, after, caret, items, typed] of [
     expect(pressNewline(before, at)).toEqual({ caret, text: after });
     expect(gfmItems(after)).toEqual(items);
     expect(gfmItems(typeZed(after, caret))).toEqual(typed);
+  });
+}
+
+// Where the move would make a `[\t]` task's box words, no form keeps the task with the box's bytes,
+// which R2 keeps, so the key changes nothing.
+for (const [before, at] of [
+  ["99. a\n    - [\t] b", 0],
+  ["99. a\n    - [\t] b", 5],
+] as const) {
+  test(`the newline key changes nothing where a wider number would make a tab box's task words: ${JSON.stringify(before)} at ${at}`, () => {
+    expect(pressNewline(before, at)).toEqual({ caret: at, text: before });
   });
 }
 

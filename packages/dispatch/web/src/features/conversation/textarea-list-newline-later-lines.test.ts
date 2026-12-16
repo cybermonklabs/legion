@@ -767,3 +767,66 @@ for (const [before, after, items, typed] of [
     expect(gfmItems(typeZed(text, caret))).toEqual(typed);
   });
 }
+
+// In a later paragraph of a task whose box two or more blanks follow, the new item's task box
+// takes one space, as the editor writes a new task: the box's blanks opened only the item's first
+// words, so copied into the new item they would open its words with a blank. `|` marks the caret,
+// before the key and after it.
+for (const [before, after, items, typed] of [
+  [
+    "- [ ]  a b\n\n|  para",
+    "- [ ]  a b\n\n- [ ] |para",
+    [
+      [" a b", null, 1, false],
+      ["para", null, 1, false],
+    ],
+    [
+      [" a b", null, 1, false],
+      ["Zedpara", null, 1, false],
+    ],
+  ],
+  [
+    "- [ ]  a b\n\n  |para",
+    "- [ ]  a b\n\n- [ ] |para",
+    [
+      [" a b", null, 1, false],
+      ["para", null, 1, false],
+    ],
+    [
+      [" a b", null, 1, false],
+      ["Zedpara", null, 1, false],
+    ],
+  ],
+  [
+    "- [ ]  a b\n\n  pa|ra",
+    "- [ ]  a b\n\n  pa\n- [ ] |ra",
+    [
+      [" a b", null, 1, false],
+      ["ra", null, 1, false],
+    ],
+    [
+      [" a b", null, 1, false],
+      ["Zedra", null, 1, false],
+    ],
+  ],
+  [
+    "- [x]   a b\n\n  |para",
+    "- [x]   a b\n\n- [ ] |para",
+    [
+      ["  a b", null, 1, true],
+      ["para", null, 1, false],
+    ],
+    [
+      ["  a b", null, 1, true],
+      ["Zedpara", null, 1, false],
+    ],
+  ],
+] as const) {
+  test(`the newline key gives a task's new item in a later paragraph a box with one space: ${JSON.stringify(before)}`, () => {
+    const caret = after.indexOf("|");
+    const text = after.replace("|", "");
+    expect(pressNewline(before.replace("|", ""), before.indexOf("|"))).toEqual({ caret, text });
+    expect(gfmItems(text)).toEqual(items);
+    expect(gfmItems(typeZed(text, caret))).toEqual(typed);
+  });
+}

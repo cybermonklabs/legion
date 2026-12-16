@@ -31,7 +31,8 @@ import { holdsBlocks, type Located } from "./textarea-list-tree";
  *  definitions that end there, ends at that line because the marker closes its container. Blank
  *  separators would instead become code content, so close the fence at its holder's content
  *  column before writing those separators: the item's, or that of the innermost footnote
- *  definition inside it that holds the fence. */
+ *  definition inside it that holds the fence, or of the definition that holds it where the walk
+ *  meets no item. */
 function removedFenceClosure(text: string, start: number, found: Located): string | undefined {
   let holder: Item | undefined = found.previous;
   let block: Block | undefined =
@@ -54,7 +55,7 @@ function removedFenceClosure(text: string, start: number, found: Located): strin
       break;
     }
   }
-  if (holder === undefined) return undefined;
+  if (holder === undefined && definitions === 0) return undefined;
   const at = block?.position?.start.offset;
   const end = block?.position?.end.offset;
   if (
@@ -67,13 +68,14 @@ function removedFenceClosure(text: string, start: number, found: Located): strin
     return undefined;
   }
   const fence = codeFence(text, at);
-  const itemAt = holder.position?.start.offset;
+  const itemAt = holder?.position?.start.offset;
   const head = itemAt === undefined ? undefined : markerAt(text, itemAt, quotes);
-  if (fence === undefined || head === undefined) return undefined;
+  if (fence === undefined || (holder !== undefined && head === undefined)) return undefined;
   const line = sourceLine(text, at);
   const lead = sourceLead(line, at);
-  const base = lineView(line, quotes, head.definitions + definitions).baseColumn;
-  const indent = line.contentColumn - base - (definitions > 0 ? 0 : contentIndent(head));
+  const base = lineView(line, quotes, (head?.definitions ?? 0) + definitions).baseColumn;
+  const indent =
+    line.contentColumn - base - (definitions > 0 || head === undefined ? 0 : contentIndent(head));
   return `${lead.slice(0, lead.length - indent)}${fence}`;
 }
 

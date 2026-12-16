@@ -6,6 +6,7 @@ import {
   holdsWords,
   interruptsParagraph,
   type ListMarker,
+  lineColumn,
   marker,
   markerLine,
   newMarkerColumns,
@@ -79,9 +80,14 @@ export function splitAboveWords(text: string, context: SplitContext): SplitOutco
   const prefix = ownLine && !labeled ? text.slice(start, head.at) : lead;
   const kept = text.slice(tokenEnd, words);
   // A task's box on the line after a bare marker comes up onto the new marker line, as the editor
-  // writes a task, so the line break before it is no padding to keep.
+  // writes a task, so the line break before it is no padding to keep. Past four columns, as a tab
+  // can reach after a number that gains a digit, CommonMark puts the content one column after the
+  // marker, and the words would stand as indented code, so the padding is written anew there.
+  const opened = `${prefix}${token}`;
+  const columns =
+    lineColumn(`${opened}${kept}`, opened.length + kept.length) - lineColumn(opened, opened.length);
   const keepsPadding =
-    !kept.includes("\n") && newMarkerColumns(lead, token, kept).width === oldWidth;
+    !kept.includes("\n") && columns <= 4 && newMarkerColumns(lead, token, kept).width === oldWidth;
   if (keepsPadding) writtenWidth = oldWidth;
   const written = keepsPadding ? kept : padding;
   const above = ` ${emptyBox}\n${prefix}${token}${written}`;
@@ -225,13 +231,14 @@ function newItemPlace(
 /** The newline key at the end of a link's words on a line of an item's words, the marker line or
  *  a later one, where two or more spaces end the line, a hard break, with the caret before them
  *  or among them, and the link goes on past it with nothing but blanks: from `from`, where its
- *  words end, to `closer`, where its closing delimiter starts. Only a link or a full reference
- *  link holds such words, which a flanking mark cannot end with. The editor's caret stands before
- *  the break there, and its Enter leaves the new item the hard break alone, which GFM reads as no
- *  words, so the link's words end at `from`, with `backslash` and its closing delimiter right
- *  after them, and the key splits after the link, on the line it now closes on: the new item
- *  starts after the link and takes what follows it there. A browser's newline at the caret would
- *  leave a blank line inside the link, and with it the link's delimiters as words. */
+ *  words end, to `closer`, where its closing delimiter starts, and nothing but blanks follows the
+ *  link in the paragraph. Only a link or a full reference link holds such words, which a flanking
+ *  mark cannot end with. The editor's caret stands before the break there, and its Enter leaves
+ *  the new item the hard break alone, which GFM reads as no words and Markdown cannot write, so
+ *  the link's words end at `from`, with `backslash` and its closing delimiter right after them,
+ *  and the key splits after the link, on the line it now closes on: the new item starts after the
+ *  link and holds nothing. A browser's newline at the caret would leave a blank line inside the
+ *  link, and with it the link's delimiters as words. */
 function endWordsAt(from: number, backslash: string, closer: number): NonNullable<SplitOutcome> {
   return {
     at: from + backslash.length,
@@ -381,8 +388,11 @@ function closeMarksAtEnd(text: string, context: SplitContext): MarksAtEnd {
  *  link's closing delimiter: the link's words take in its line break, so its `close` takes in that
  *  line's quotes and indent, and the caret ends before that space. The item's later lines move
  *  after that delimiter's line. Where two or more spaces that the caret stands before or among are
- *  a hard break, the editor's new item holds the break alone, which GFM reads as no words: the
- *  link's words end at the caret and the new item starts after the link (`endWordsAt`). */
+ *  a hard break, the editor's new item opens with the break: where words follow the link in the
+ *  paragraph, the key writes the break as a backslash, `backslash` before it, which a marker line
+ *  can hold, and splits right before it, as before a break written so, and the link opens again
+ *  in the new item around it (`join`); where nothing follows the link, the break alone is no words
+ *  GFM reads, and the new item starts after the link (`endWordsAt`). */
 function linkOverLineBreak(
   text: string,
   context: SplitContext,
@@ -393,7 +403,13 @@ function linkOverLineBreak(
 ): NonNullable<SplitOutcome> {
   const { closers, closing, emptyBox, intent, leftLine, lineEnd, newMarker, newWidth, openers } =
     context;
-  if (/^ {2,}$/.test(text.slice(cut, lineEnd))) return endWordsAt(cut, backslash, next);
+  if (/^ {2,}$/.test(text.slice(cut, lineEnd))) {
+    if (/^\s*$/u.test(text.slice(inner.end, context.paragraphEnd))) {
+      return endWordsAt(cut, backslash, next);
+    }
+    const join = { end: lineEnd, start: cut, text: `${backslash}\\` };
+    return { at: cut + backslash.length, join, kind: "join" };
+  }
   const close = `${text.slice(next, inner.end)}${closers.slice(closing[0].length)}`;
   const line = `${backslash}${close}${newMarker}${emptyBox}${openers} `;
   return {

@@ -12,13 +12,20 @@ import { itemRuns, pressNewline, typeZed } from "./textarea-list-fixture";
 // At the start of the item's words, the split item's own line keeps its bytes, its tabs among
 // them, but for a number that counts on, and the new empty item's line above it is its indent as
 // spaces, its marker, one space, and for a task an unchecked box and one space; so is the line
-// above a kept task box, before later content or before the item's words on the next line.
+// above a kept task box, before later content or before the item's words on the next line. A
+// padding the number's new digit would take past four columns, where CommonMark reads the words
+// as indented code, is written anew as one space, as the editor writes it.
 for (const [before, caret, after, placed] of [
   ["1.\tAlpha", 0, "1. \n2.\tAlpha", 7],
   ["9.\tAlpha", 0, "9. \n10.\tAlpha", 8],
   ["-\t[ ] b\n\n\t    code", 0, "- [ ] \n-\t[ ] b\n\n\t    code", 13],
   ["- z\n\t- [ ]\n\t  more", 4, "- z\n    - [ ] \n\t- [ ]\n\t  more", 25],
   ["- z\n\t- [x]\n\n\t  more", 4, "- z\n    - [ ] \n\t- [x] \n\n\t  more", 22],
+  ["9. \ta b", 0, "9. \n10. a b", 8],
+  ["9. \ta b", 3, "9. \n10. a b", 8],
+  ["9. \ta b", 4, "9. \n10. a b", 8],
+  ["9) \ta b", 4, "9) \n10) a b", 8],
+  ["8. \ta b", 4, "8. \n9. \ta b", 8],
 ] as const) {
   test(`the newline key keeps the split item's own line under the new empty item: ${JSON.stringify(before)} at ${caret}`, () => {
     expect(pressNewline(before, caret)).toEqual({ caret: placed, text: after });

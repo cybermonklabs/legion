@@ -696,46 +696,52 @@ test("the newline contract throws where the word typed at the caret takes in the
 
 // GFM reads `[\t]` as a task's box only where its tab takes one column, so a wider number that
 // moves a later line opening an item's words with one makes words a task, or a task words. Check 1
-// compares every item's task state, so a plan that moves such a line as it stands, as the key
-// wrote these before it wrote the box anew, fails, and with no other form the contract throws.
-for (const [text, edits, caret, words] of [
-  [
-    "9. a\n   - [\t] b",
-    [
-      { end: 3, start: 3, text: "\n10. " },
-      { end: 8, start: 5, text: "    " },
-    ],
-    8,
-    3,
-  ],
-  [
-    "99. a\n    - [\t] b",
-    [
+// compares every item's task state. A plan that moves words a task's box as they stand, with no
+// backslash before them, fails, and with no other form the contract throws, naming it; a task's
+// box that R2 keeps as it stands and the move makes words fails in every form as `keptTabBox`, and
+// the key changes nothing.
+const TAB_BOX_MOVES = {
+  task: {
+    edits: [
       { end: 4, start: 4, text: "\n100. " },
       { end: 10, start: 6, text: "     " },
     ],
-    10,
-    4,
-  ],
-] as const) {
-  test(`the newline contract refuses a move that changes a tab box's task state: ${JSON.stringify(text)}`, () => {
-    const plan: NewlinePlan = {
-      caret,
-      edits,
-      intent: {
-        bare: false,
-        box: false,
-        cut: words,
-        item: 0,
-        kind: "split",
-        lead: 0,
-        start: true,
-        words,
-      },
-    };
-    expect(() => checkedNewline(text, plan, 0)).toThrow("task state");
-  });
+    plan: 10,
+    text: "99. a\n    - [\t] b",
+    words: 4,
+  },
+  words: {
+    edits: [
+      { end: 3, start: 3, text: "\n10. " },
+      { end: 8, start: 5, text: "    " },
+    ],
+    plan: 8,
+    text: "9. a\n   - [\t] b",
+    words: 3,
+  },
+} as const;
+
+/** The split at the start of the words of the item at 0 in `move`, its plain form as `edits`. */
+function tabBoxPlan(move: (typeof TAB_BOX_MOVES)[keyof typeof TAB_BOX_MOVES]): NewlinePlan {
+  const { edits, plan, words } = move;
+  const intent = { bare: false, box: false, cut: words, item: 0, lead: 0, start: true, words };
+  return { caret: plan, edits, intent: { ...intent, kind: "split" } };
 }
+
+test("the newline contract throws on a move that makes words a task's box", () => {
+  const move = TAB_BOX_MOVES.words;
+  expect(() => checkedNewline(move.text, tabBoxPlan(move), 0)).toThrow("task state");
+});
+
+test("the newline contract changes nothing where a move would make a kept tab box's task words", () => {
+  const move = TAB_BOX_MOVES.task;
+  expect(checkedNewline(move.text, tabBoxPlan(move), 0)).toEqual({
+    caret: 0,
+    end: 0,
+    start: 0,
+    text: "",
+  });
+});
 
 /** A split of the item whose marker starts at `item`, whose words start at `words`, at `cut`, by
  *  `edits` that write its new marker `lead` characters into its line, with the caret at `caret`;

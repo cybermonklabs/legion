@@ -64,15 +64,16 @@ function itemOpening(check: CaretForm, item: ReadBlock): number {
  *  that the split item's content column gives (`newMarkerOf`), and which a link keeps inside its
  *  brackets past its opening delimiters; past the new box and the opening delimiters of the marks
  *  the words open with (`afterOpeners`) where the key keeps no blank. The new box is the split
- *  item's box unchecked with the blanks between it and words on its line (`uncheckedBox`), or with
- *  one space where it ends its line, as a box does that a hard break or the next line's words
- *  follow; only that box is skipped, so a link whose words look like a box, as `[ ](address)`,
- *  opens the words. Where spaces or tabs that the key drops followed the cut outside code, not the
- *  hard break of spaces it writes as a backslash that opens the new words (`trailingBreakAt`), and
- *  the padding is wider than one space, so that those blanks would have widened it past where a
- *  marker's padding ends, the key keeps none of them, and the caret stands after the padding's
- *  first space, the rest of the padding before the words. Undefined where the new item opens with
- *  no words. */
+ *  item's box unchecked with the blanks between it and words on its line (`uncheckedBox`), but
+ *  only the one blank that ends the box where the split stands in a later paragraph of the item,
+ *  or with one space where it ends its line, as a box does that a hard break or the next line's
+ *  words follow; only that box is skipped, so a link whose words look like a box, as
+ *  `[ ](address)`, opens the words. Where spaces or tabs that the key drops followed the cut
+ *  outside code, not the hard break of spaces it writes as a backslash that opens the new words
+ *  (`trailingBreakAt`), and the padding is wider than one space, so that those blanks would have
+ *  widened it past where a marker's padding ends, the key keeps none of them, and the caret stands
+ *  after the padding's first space, the rest of the padding before the words. Undefined where the
+ *  new item opens with no words. */
 function newWordsCaret(check: CaretForm, fresh: ReadBlock, split: SplitIntent): number | undefined {
   const { after, before, leafOf, names, text, written } = check;
   const opening = after.find((each) => each.holder === fresh);
@@ -86,7 +87,8 @@ function newWordsCaret(check: CaretForm, fresh: ReadBlock, split: SplitIntent): 
   if (split.box && box !== undefined) {
     const line = text.slice(box.at + TASK_BOX_WIDTH, lineEndAt(text, box.at));
     const blanks = /^[ \t]*/.exec(line)?.[0].length ?? 0;
-    const width = TASK_BOX_WIDTH + (blanks < line.length ? blanks : 0);
+    const boxBlanks = names.paragraph === box ? blanks : Math.min(blanks, 1);
+    const width = TASK_BOX_WIDTH + (blanks < line.length ? boxBlanks : 0);
     start += uncheckedBox(text.slice(box.at, box.at + width)).length;
   }
   const words = afterOpeners(written, own.children, start);

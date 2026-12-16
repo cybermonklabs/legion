@@ -5,7 +5,7 @@
 
 import { expect, test } from "bun:test";
 
-import { itemRuns, pressNewline } from "./textarea-list-fixture";
+import { itemRuns, pressNewline, typeZed } from "./textarea-list-fixture";
 
 // At the end of a line, the browser's line break would leave a blank line in a link that goes on
 // past it, and GFM would read the link's brackets as words, so the key splits as the editor's
@@ -481,5 +481,88 @@ for (const [before, after, runs] of [
       text: after.replace("|", ""),
     });
     expect(itemRuns(after.replace("|", ""))).toEqual(runs);
+  });
+}
+
+// At the end of a link's words before a hard break of spaces that the link holds, the editor's new
+// item opens with the break: where words follow the link, the key writes the break as a backslash,
+// which a marker line can hold, the link open again around it, and the caret before it; where
+// nothing follows the link, the break alone is no words to GFM, which Markdown cannot write, so
+// the new item starts after the link and holds nothing. `|` marks the caret, before the key and
+// after it.
+for (const [before, after, runs, typed] of [
+  [
+    "- [a|  \n  ](u) b",
+    "- [a](u)\n- [|\\\n  ](u) b",
+    [
+      [null, [["a", "link u"]]],
+      [null, [[" b", ""]]],
+    ],
+    [
+      [null, [["a", "link u"]]],
+      [
+        null,
+        [
+          ["Zed", "link u"],
+          [" b", ""],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- [a | \n  ](u) b",
+    "- [a](u)\n- [|\\\n  ](u) b",
+    [
+      [null, [["a", "link u"]]],
+      [null, [[" b", ""]]],
+    ],
+    [
+      [null, [["a", "link u"]]],
+      [
+        null,
+        [
+          ["Zed", "link u"],
+          [" b", ""],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- [a b|  \n  ](u) c",
+    "- [a b](u)\n- [|\\\n  ](u) c",
+    [
+      [null, [["a b", "link u"]]],
+      [null, [[" c", ""]]],
+    ],
+    [
+      [null, [["a b", "link u"]]],
+      [
+        null,
+        [
+          ["Zed", "link u"],
+          [" c", ""],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- [a|  \n  ](u)",
+    "- [a](u)\n- |",
+    [
+      [null, [["a", "link u"]]],
+      [null, []],
+    ],
+    [
+      [null, [["a", "link u"]]],
+      [null, [["Zed", ""]]],
+    ],
+  ],
+] as const) {
+  test(`the newline key at the end of a link's words before a hard break it holds: ${JSON.stringify(before)}`, () => {
+    const caret = after.indexOf("|");
+    const text = after.replace("|", "");
+    expect(pressNewline(before.replace("|", ""), before.indexOf("|"))).toEqual({ caret, text });
+    expect(itemRuns(text)).toEqual(runs);
+    expect(itemRuns(typeZed(text, caret))).toEqual(typed);
   });
 }

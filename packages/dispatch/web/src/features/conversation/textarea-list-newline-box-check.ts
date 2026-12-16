@@ -113,9 +113,7 @@ function moveOf({ before, edits, names, place, result, text }: ByteRule, block: 
  *  in its columns before its content: by a backslash, or where it moves the line's content, or the
  *  first of what stands after it on a line that holds none, as an empty item's marker, as far as
  *  the innermost affected block that holds the line moves (`moveOf`). An edit with only blanks
- *  after it on such a line moves no column. A `[\t]` box that opens the line's content takes a
- *  space for its tab where the move would change the tab's width (`tabBoxSpellings`), which check
- *  1's readings then judge. */
+ *  after it on such a line moves no column. */
 function inPrefix(rule: ByteRule, edit: SourceEdit, line: number): boolean {
   const { affected, edits, place, result, text } = rule;
   const content = sourceLine(text, line).contentStart;
@@ -124,12 +122,7 @@ function inPrefix(rule: ByteRule, edit: SourceEdit, line: number): boolean {
   // The editor's writer escapes an ordered marker's `.` or `)` after its number, as `1\)`.
   const delimiter =
     token !== undefined && numberedMarker(token) && edit.start === content + token.length - 1;
-  const tab =
-    text.startsWith("[\t]", content) &&
-    edit.start === content + 1 &&
-    edit.end === content + 2 &&
-    edit.text === " ";
-  if (edit.start < line || (edit.end > content && !delimiter && !tab)) return false;
+  if (edit.start < line || (edit.end > content && !delimiter)) return false;
   const innermost = affected
     .filter((block) => lineStart(text, block.at) <= line && line <= lineStart(text, block.end))
     .reduce<ReadBlock | undefined>(
@@ -137,7 +130,7 @@ function inPrefix(rule: ByteRule, edit: SourceEdit, line: number): boolean {
       undefined
     );
   if (innermost === undefined) return false;
-  if (backslash || tab) return true;
+  if (backslash) return true;
   const move = moveOf(rule, innermost);
   const lineEnd = lineEndAt(text, line);
   const rest = /[^ \t]/.test(text.slice(content, lineEnd))
@@ -352,20 +345,6 @@ function wordsOf(check: CheckOne, block: ReadBlock): Run[] {
   return node?.type === "paragraph" || node?.type === "heading" ? inlineRuns(node.children) : [];
 }
 
-/** Whether `found`, a block of the form, holds the words of `block`, an item's first block before
- *  the key, but for the task's box each opens with at its item's first content, which GFM reads
- *  as the same state in both (`taskState`), as a `[\t]` box the key writes as `[ ]` where the line
- *  it moves would change its tab's width (`tabBoxSpellings`). */
-function sameTask(check: CheckOne, block: ReadBlock, found: ReadBlock): boolean {
-  const state = taskState(check.text, block);
-  const words = (each: ReadBlock) => wordsOf(check, each).slice(TASK_BOX_WIDTH);
-  return (
-    state !== undefined &&
-    taskState(check.written, found) === state &&
-    sameRuns(words(found), words(block))
-  );
-}
-
 /** Whether a split keeps `whole`, the runs of `block`, the paragraph it cuts, the first `cut` of
  *  them in `left`, the split item's block on that paragraph's first line, where one stands there,
  *  and the others in `rest`, the new item's words: across the split (`keptAcross`), or with the
@@ -408,13 +387,13 @@ function splitWordsKept(
 }
 
 /** Check 1 on `block`, the paragraph a split cuts (`SplitIntent`). In a split at the start the
- *  split item keeps it whole, as its first block, its task's box read by its state (`sameTask`).
- *  In any other, its words with their marks, links and atoms stand across the split item and the
- *  item the split adds, those before the intent's `cut` in the split item and the others in the
- *  new item, a new item's unchecked box aside (`wordsAfterNewBox`, `splitWordsKept`). The new
- *  item's own words stand on lines before the first block that stood after the paragraph: a block
- *  the split moves into the new item, or a later one it would take in. They need not stand before
- *  where the paragraph's end goes, as a task's new box after blank lines does not. */
+ *  split item keeps it whole, as its first block. In any other, its words with their marks, links
+ *  and atoms stand across the split item and the item the split adds, those before the intent's
+ *  `cut` in the split item and the others in the new item, a new item's unchecked box aside
+ *  (`wordsAfterNewBox`, `splitWordsKept`). The new item's own words stand on lines before the
+ *  first block that stood after the paragraph: a block the split moves into the new item, or a
+ *  later one it would take in. They need not stand before where the paragraph's end goes, as a
+ *  task's new box after blank lines does not. */
 function matchSplitWords(
   check: CheckOne,
   matched: Matched,
@@ -432,7 +411,7 @@ function matchSplitWords(
     if (
       first === undefined ||
       first.kind !== block.kind ||
-      (!sameRuns(wordsOf(check, first), wordsOf(check, block)) && !sameTask(check, block, first)) ||
+      !sameRuns(wordsOf(check, first), wordsOf(check, block)) ||
       !take(matched, first)
     ) {
       return failure(names.item, "the split item does not keep its words", block);
@@ -473,11 +452,10 @@ function matchSplitWords(
  *  holder's image `expected` holds: its image stands right in `expected` and matches no other
  *  block, and reads as it did, but for an item a lift moves, which reads as an item of the kind
  *  of the marker the intent names for it and has that marker, the paragraph of a box intent,
- *  which takes one space after the task's box and changes no other run, the box of a lifted
- *  empty task, which may become unchecked, and a task's box read by its state (`sameTask`). An
- *  affected item, one that `moves` into the new item or the item the intent names, is one of the
- *  items whose images check 2 compares. Every item holds the task state it held, or, for the item
- *  of a box intent, the state of the box it spaces. */
+ *  which takes one space after the task's box and changes no other run, and the box of a lifted
+ *  empty task, which may become unchecked. An affected item, one that `moves` into the new item or
+ *  the item the intent names, is one of the items whose images check 2 compares. Every item holds
+ *  the task state it held, or, for the item of a box intent, the state of the box it spaces. */
 function matchBlock(
   check: CheckOne,
   matched: Matched,
@@ -499,10 +477,9 @@ function matchBlock(
     ...whole.slice(TASK_BOX_WIDTH),
   ];
   const relaxed =
-    (block === paragraph
+    block === paragraph
       ? found.kind === block.kind && sameRuns(wordsOf(check, found), spaced(wordsOf(check, block)))
-      : block === respelled && found.kind === "paragraph" && found.words === EMPTY_BOX) ||
-    sameTask(check, block, found);
+      : block === respelled && found.kind === "paragraph" && found.words === EMPTY_BOX;
   if (found.reading !== reading && !relaxed) return failure(item, "a block reads otherwise", block);
   if (marker !== undefined && markerToken(written, found.at) !== marker) {
     return failure(item, "a moved item's marker is not the one the intent names", block);
@@ -600,17 +577,25 @@ function noExtraBlock(check: CheckOne, matched: Matched): Failure | undefined {
 
 /** Each item holds the task state GFM reads that the intent gives it (`tasks`), so no move of its
  *  line makes a task's box words or words a task's box, but no state is compared for a box alone
- *  where the intent gives one, which GFM reads as words (`boxAlone`). */
+ *  where the intent gives one, which GFM reads as words (`boxAlone`). A task whose `[\t]` box the
+ *  form keeps as it stood, on a line it moves to a column where GFM reads the box as words, fails
+ *  as `keptTabBox`. */
 function taskStatesKept(check: CheckOne, matched: Matched): Failure | undefined {
   const { after, names, written } = check;
   for (const [image, state] of matched.tasks) {
     const first = firstIn(after, image);
     if (state !== undefined && boxAlone(written, first)) continue;
-    if (taskState(written, first) !== state) {
-      return failure(
-        names.item,
-        `an item's task state is not the intent's: the listItem at ${image.at}`
-      );
+    const now = taskState(written, first);
+    if (now !== state) {
+      const keptTabBox =
+        state !== undefined &&
+        now === undefined &&
+        first !== undefined &&
+        written.startsWith("[\t]", first.at);
+      const reason = `an item's task state is not the intent's: the listItem at ${image.at}`;
+      return keptTabBox
+        ? { ...failure(names.item, reason), keptTabBox }
+        : failure(names.item, reason);
     }
   }
   return undefined;

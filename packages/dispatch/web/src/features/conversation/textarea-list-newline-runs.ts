@@ -96,25 +96,27 @@ function droppable(run: Run): boolean {
 }
 
 /** Whether `kept`, the blanks a split writes, are `lost`, the blanks that stood at its cut, in
- *  their order, but for spaces and tabs it drops (`droppable`): each kept blank is a lost one of
- *  the same reading on its side of the cut (`side`, true before it), or a space or a tab that may
- *  cross it, as a line break the paragraph read as one space with the blanks before it can. */
+ *  their order, but for those it drops (`drops`, by their place in `lost`): each kept blank is a
+ *  lost one of the same reading on its side of the cut (`side`, true before it), or a space or a
+ *  tab that may cross it, as a line break the paragraph read as one space with the blanks before
+ *  it can. */
 function blanksKept(
   lost: readonly Run[],
   kept: readonly Run[],
-  side: (index: number, of: "lost" | "kept") => boolean
+  side: (index: number, of: "lost" | "kept") => boolean,
+  drops: (run: Run, at: number) => boolean
 ): boolean {
   let at = 0;
   for (const [index, run] of kept.entries()) {
     while (at < lost.length && runReading(lost[at]) !== runReading(run)) {
-      if (!droppable(lost[at])) return false;
+      if (!drops(lost[at], at)) return false;
       at++;
     }
     if (at === lost.length) return false;
     if (side(at, "lost") !== side(index, "kept") && !droppable(lost[at])) return false;
     at++;
   }
-  return lost.slice(at).every(droppable);
+  return lost.slice(at).every((run, index) => drops(run, at + index));
 }
 
 /** Whether `left` and `rest`, the runs of the words a split leaves in the split item and writes in
@@ -122,7 +124,9 @@ function blanksKept(
  *  split item and the others in the new item, but for the blanks at the cut (`blankRun`): there
  *  the split may drop spaces and tabs (`droppable`) and write the blanks it keeps outside their
  *  marks, in their order, a blank that is words on the side of the cut it stood on
- *  (`blanksKept`). Every other run keeps its character or atom and its marks. */
+ *  (`blanksKept`). A hard break with nothing but blanks after it in the paragraph goes too, as the
+ *  editor's split leaves it alone at the end of an item's words, where GFM reads it as no words
+ *  and Markdown cannot write it. Every other run keeps its character or atom and its marks. */
 export function keptAcross(
   whole: readonly Run[],
   left: readonly Run[],
@@ -150,7 +154,12 @@ export function keptAcross(
   const kept = split.slice(head, split.length - tail);
   const side = (index: number, of: "lost" | "kept") =>
     head + index < (of === "lost" ? cut : left.length);
-  return lost.every(blankRun) && kept.every(blankRun) && blanksKept(lost, kept, side);
+  const drops = (run: Run, at: number) =>
+    droppable(run) ||
+    (run.kind === "atom" &&
+      run.node.type === "break" &&
+      whole.slice(head + at + 1).every(blankRun));
+  return lost.every(blankRun) && kept.every(blankRun) && blanksKept(lost, kept, side, drops);
 }
 
 /** Whether a split that leaves `html`, an HTML block, on a line of the split item and writes

@@ -176,24 +176,35 @@ for (const [before, at, after] of [
 // A split at the start of an item on a definition's first line moves that item to the
 // definition's four columns, and the item's later lines keep theirs, so a number that gains a
 // digit moves them by that digit alone. GFM reads `[\t]` as a task's box only where its tab takes
-// one column, so where that move changes the tab's width, the key writes the box so the item keeps
-// the reading GFM gave it, as the editor writes it: a backslash before words, `[ ]` for a task.
+// one column, and R2 keeps the box's bytes: where the move makes words a task's box, a backslash
+// before it keeps them words, as the editor escapes them; a `[\t]` task whose tab keeps its width
+// at the new column stays a task.
 for (const [before, at, after] of [
   ["[^1]: - [\t] a", 0, "[^1]: - \n    - |\\[\t] a"],
   ["[^1]: - [\t] a", 8, "[^1]: - \n    - |\\[\t] a"],
   ["[^1]: - [\t] a\n    - b", 0, "[^1]: - \n    - |\\[\t] a\n    - b"],
-  ["- P\n  [^1]: - [\t] a", 4, "- P\n  [^1]: - [ ] \n      - [ ] |a"],
-  ["- P\n\n  [^1]: - [\t] a", 5, "- P\n\n  [^1]: - [ ] \n      - [ ] |a"],
   ["[^1]: 9. a\n       - [\t] b", 0, "[^1]: 9. \n    10. |a\n        - \\[\t] b"],
-  ["[^1]: 99. a\n        - [\t] b", 0, "[^1]: 99. \n    100. |a\n         - [ ] b"],
   ["[^1]: 9. a\n       b", 0, "[^1]: 9. \n    10. |a\n        b"],
-  ["> [^1]: - [\t] a", 0, "> [^1]: - [ ] \n>     - [ ] |a"],
+  ["[^1]:\t- [\t] a", 0, "[^1]:\t- [ ] \n    - [\t] |a"],
 ] as const) {
   test(`the newline key at the start of a definition's first-line item keeps its lines' reading: ${JSON.stringify(before)} at ${at}`, () => {
     expect(pressedNewline(before, at)).toEqual({
       caret: after.indexOf("|"),
       text: after.replace("|", ""),
     });
+  });
+}
+
+// Where that move would make a `[\t]` task's box words, no form keeps the task with the box's
+// bytes, which R2 keeps, so the key changes nothing.
+for (const [before, at] of [
+  ["- P\n  [^1]: - [\t] a", 4],
+  ["- P\n\n  [^1]: - [\t] a", 5],
+  ["[^1]: 99. a\n        - [\t] b", 0],
+  ["> [^1]: - [\t] a", 0],
+] as const) {
+  test(`the newline key changes nothing where a definition's first line would make a tab box's task words: ${JSON.stringify(before)} at ${at}`, () => {
+    expect(pressedNewline(before, at)).toEqual({ caret: at, text: before });
   });
 }
 

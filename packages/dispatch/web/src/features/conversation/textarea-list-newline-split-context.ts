@@ -5,6 +5,7 @@ import {
   type ListMarker,
   newMarkerColumns,
   nextMarker,
+  TASK_BOX_WIDTH,
   uncheckedBox,
 } from "./textarea-list-marker";
 import type { SplitIntent } from "./textarea-list-newline-contract";
@@ -90,6 +91,11 @@ export interface SplitContext extends NewlineItem {
    *  line, the line where the mark ends, so the mark stays whole in the item. */
   readonly lineEnd: number;
   readonly atEnd: boolean;
+  /** The task's box the new item takes, with the blanks after it: those of the split item's box
+   *  where the split stands inside the words that box opens, which the new item's words then open
+   *  with in GFM's reading too; only the one blank that ends the box where the split stands in a
+   *  later paragraph of the item, whose words the box's other blanks never opened, as the editor
+   *  writes a new task; and one space anywhere else. */
   readonly emptyBox: string;
   readonly paragraphEnd: number;
   /** Whether the words the key splits, a paragraph's or a heading's, go on past the split's line. */
@@ -364,7 +370,9 @@ export function splitContext(
         ? ""
         : atEnd || keptBox || breakOpens || place <= boxEnd
           ? "[ ] "
-          : uncheckedBox(box),
+          : uncheckedBox(
+              paragraph === found.item.children[0] ? box : box.slice(0, TASK_BOX_WIDTH + 1)
+            ),
     end,
     intent,
     laterStart:

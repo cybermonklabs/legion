@@ -21,6 +21,7 @@ import { blankForms, type Form } from "./textarea-list-newline-forms";
 import {
   agreedBefore,
   changesLaterBlocks,
+  followsOpenHtml,
   holdsCodeOpen,
   rawKeepsAgreed,
   rawReadsNamed,
@@ -132,7 +133,7 @@ function formFailure(
     read.kind === "failed"
       ? read.failure
       : (rawReadsNamed(text, written, edits, before, after, read.compared, read.priors) ??
-        rawKeepsAgreed(text, written, before, after, place, names, read.gone, agreed));
+        rawKeepsAgreed(written, before, after, place, names, read.gone, agreed));
   if (failure !== undefined) {
     return failure.later || !changesLaterBlocks(written, before, after, place, names, agreed)
       ? failure
@@ -146,30 +147,38 @@ function formFailure(
 }
 
 /** Why the key changes nothing where no form passes, from `failed`, the check each form failed:
- *  none where a form errs in its caret, the marker the key writes or the line a removal leaves
+ *  `laterBlock` where `intent` changes an empty item right after an HTML block of kinds 1 to 5
+ *  that stays open there (`afterOpenHtml`), where no form is tried: only the marker ends that
+ *  block, and the blank lines or the line a form leaves there would join it. Otherwise none where
+ *  a form errs in its caret, the marker the key writes or the line a removal leaves
  *  (`misplaced`), the plan's own error; `typedWord` where a form that passed the first three
  *  checks failed the typed word, a later block it changes; `heldCode`
  *  where micromark's reading of `plain`, the plain form (`raw`), still holds indented code open at
  *  one of `empties`, the places of the empty items the plain form writes or leaves, where no blank
- *  line or other form can end it; `laterBlock`
+ *  line or other form can end it; `keptTabBox` where every form fails only by a task whose `[\t]`
+ *  box keeps its bytes on a line the form moves to a column where GFM reads it as words, which R2
+ *  keeps, so no form keeps that task; `laterBlock`
  *  where `intent` changes an empty item or adds an item whose marker line holds no words, and
  *  every form changes a block that stood after the item it names, even where an earlier block
- *  supplied its first failure. For the split of an empty item that holds a sublist
- *  (`sublistSplit`), `laterBlock` also takes a form that fails check 1 or 2, the readings of the
- *  items the intent names, where some form changes such a later block: the new empty item right
- *  before the split item can take in its holder's next block. Undefined for any other case, which
- *  is no reason to change nothing. */
+ *  supplied its first failure. For the split of an empty item that
+ *  holds a sublist (`sublistSplit`), `laterBlock` also takes a form that fails check 1 or 2, the
+ *  readings of the items the intent names, where some form changes such a later block: the new
+ *  empty item right before the split item can take in its holder's next block. Undefined for any
+ *  other case, which is no reason to change nothing. */
 function refusal(
   intent: NewlineIntent,
   sublistSplit: boolean,
+  afterOpenHtml: boolean,
   failed: readonly { readonly failure: Failure }[],
   plain: string,
   raw: readonly ReadBlock[],
   empties: readonly (number | undefined)[]
-): "laterBlock" | "typedWord" | "heldCode" | undefined {
+): "laterBlock" | "typedWord" | "heldCode" | "keptTabBox" | undefined {
+  if (afterOpenHtml) return "laterBlock";
   if (failed.some(({ failure }) => failure.misplaced)) return undefined;
   if (failed.some(({ failure }) => failure.check === 4)) return "typedWord";
   if (empties.some((at) => at !== undefined && holdsCodeOpen(plain, raw, at))) return "heldCode";
+  if (failed.every(({ failure }) => failure.keptTabBox)) return "keptTabBox";
   const emptyOrBare =
     intent.kind === "lift" || intent.kind === "remove" || (intent.kind === "split" && intent.bare);
   if (emptyOrBare && failed.every(({ failure }) => failure.later)) return "laterBlock";
@@ -334,10 +343,17 @@ export function checkedNewline(text: string, plan: NewlinePlan, caret: number): 
     }
     return undefined;
   };
+  // Right after an open HTML block of kinds 1 to 5 only the empty item's marker ends that block,
+  // so the key tries no form there and changes nothing (`refusal`), even where a form would pass.
+  const afterOpenHtml =
+    (intent.kind === "lift" || intent.kind === "remove") &&
+    followsOpenHtml(text, before.raw, intent.item);
   const ownLine = plan.ownLine;
-  const edit = tryForms(plan.edits, plan.caret, plain, first, ownLine === undefined, false);
-  if (edit !== undefined) return edit;
-  if (ownLine !== undefined) {
+  if (!afterOpenHtml) {
+    const edit = tryForms(plan.edits, plan.caret, plain, first, ownLine === undefined, false);
+    if (edit !== undefined) return edit;
+  }
+  if (ownLine !== undefined && !afterOpenHtml) {
     const ownPlain = editedText(text, ownLine.edits);
     const ownRead = readings(ownPlain);
     const ownEdit =
@@ -354,7 +370,10 @@ export function checkedNewline(text: string, plan: NewlinePlan, caret: number): 
     intent.start &&
     intent.words === undefined &&
     before.box.find((block) => block.holder === names.item)?.kind === "listItem";
-  if (refusal(intent, sublistSplit, failed, plain, first.raw, [empty, left]) !== undefined) {
+  const empties = [empty, left];
+  if (
+    refusal(intent, sublistSplit, afterOpenHtml, failed, plain, first.raw, empties) !== undefined
+  ) {
     return { caret, end: caret, start: caret, text: "" };
   }
   throw unlisted(

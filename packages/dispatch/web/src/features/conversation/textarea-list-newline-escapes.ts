@@ -452,12 +452,12 @@ function covered(edits: readonly SourceEdit[], at: number, last = at): boolean {
  *  (`shiftLaterLines`) and a split at the start moves a footnote definition's first line to the
  *  definition's indent, can make that box words or words that box. Where such a box opens the
  *  first words of an item that holds words after it, the item `found` holds or that item itself,
- *  and its reading changes once `edits` are made, it is written to keep that reading among
- *  `edits`: as `[ ]` where it was a task's unchecked box, as the editor writes it, and with a
- *  backslash before it where it was words, as the editor escapes it. A box an edit already
- *  rewrites or escapes stays as that edit writes it. Returns where the caret, at `caret`, ends once
- *  the backslashes go in. */
-function tabBoxSpellings(
+ *  and was words that the move makes a task's box, a backslash goes before it among `edits`, as
+ *  the editor escapes it, which keeps the box's bytes. A task's box the move makes words keeps its
+ *  bytes too, which the line's content holds: no form keeps that task, and the contract changes
+ *  nothing (`checkedNewline`). A box an edit already rewrites or escapes stays as that edit writes
+ *  it. Returns where the caret, at `caret`, ends once the backslashes go in. */
+function tabBoxEscapes(
   text: string,
   { found, leftLine }: SplitContext,
   edits: SourceEdit[],
@@ -474,13 +474,8 @@ function tabBoxSpellings(
     const itemAt = item.position?.start.offset;
     if (at === undefined || end === undefined || itemAt === undefined) continue;
     if (!text.startsWith("[\t]", at) || !opensTaskWords(text, itemAt, at, end)) continue;
-    if (covered(edits, at, at + 1)) continue;
-    const task = taskBoxAt(text, at, "gfm");
-    if (task === taskBoxAt(written, placed(at), "gfm")) continue;
-    if (task) {
-      putEdit(edits, { end: at + 2, start: at + 1, text: " " });
-      continue;
-    }
+    if (covered(edits, at, at + 1) || taskBoxAt(text, at, "gfm")) continue;
+    if (!taskBoxAt(written, placed(at), "gfm")) continue;
     if (placed(at) < lineCaret + leftLine.shift) lineCaret++;
     putEdit(edits, { end: at, start: at, text: "\\" });
   }
@@ -563,7 +558,7 @@ function tableRowEscapes(text: string, form: SplitForm, edits: SourceEdit[]): vo
  *  the written item is judged by its own rule, in this order, and one that a rule escapes is not
  *  escaped again: the words the split moves (`movedWordsEscapes`), the line it leaves
  *  (`leftLineEscapes`), the items it moves (`shiftedItemEscapes`), the `[\t]` boxes whose lines it
- *  moves (`tabBoxSpellings`), every other opening of a paragraph line of the item
+ *  moves (`tabBoxEscapes`), every other opening of a paragraph line of the item
  *  (`paragraphOpeningEscapes`), and the rows of the new item's words that would read as a table's
  *  (`tableRowEscapes`). */
 export function escapeLineOpenings(
@@ -584,7 +579,7 @@ export function escapeLineOpenings(
       : undefined;
   const lineCaret = caret + leftLineEscapes(text, form, tagAt, edits);
   shiftedItemEscapes(text, context, form, edits);
-  const boxed = tabBoxSpellings(text, context, edits, lineCaret);
+  const boxed = tabBoxEscapes(text, context, edits, lineCaret);
   const ended = paragraphOpeningEscapes(text, context, tagAt, edits, boxed);
   tableRowEscapes(text, form, edits);
   return ended;

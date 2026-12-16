@@ -1,4 +1,9 @@
-import { boxBlocks, isEmptyItemChain, micromarkBlocks } from "./textarea-list-box-reading";
+import {
+  boxBlocks,
+  isEmptyItemChain,
+  micromarkBlocks,
+  sourceLine,
+} from "./textarea-list-box-reading";
 import { editedText, placeAfter, placeBefore, type SourceEdit } from "./textarea-list-edits";
 import type { Failure, Named, Readings } from "./textarea-list-newline-contract";
 import {
@@ -13,7 +18,13 @@ import {
   sibling,
   taskState,
 } from "./textarea-list-readback";
-import { codeFence, lineBreakAfter, lineEndAt, lineStart } from "./textarea-list-reading";
+import {
+  codeFence,
+  lineBreakAfter,
+  lineEndAt,
+  lineStart,
+  linesBetween,
+} from "./textarea-list-reading";
 import { quoteCounts } from "./textarea-list-tree";
 import { listTypingEdit } from "./textarea-list-typing";
 
@@ -273,13 +284,8 @@ export function agreedBefore(
 
 /** Check 3 protects only pre-key agreement, including an item's own words and holder, and
  *  excludes unaffected supplied subtrees (`agreedBefore`). The split paragraph's words, a
- *  respelled task box and removed blocks are already judged by their intent in checks 1 and 2. An
- *  item's first paragraph whose task's box the key writes otherwise for the same state, as `[ ]`
- *  for a `[\t]` box whose line it moves, which check 1 judged in the box's reading, is kept where
- *  micromark reads it as the box does and reads the same state (`taskState`) in `text`, the text
- *  before the key, and in `written`. */
+ *  respelled task box and removed blocks are already judged by their intent in checks 1 and 2. */
 export function rawKeepsAgreed(
-  text: string,
   written: string,
   before: Readings,
   after: Readings,
@@ -289,7 +295,6 @@ export function rawKeepsAgreed(
   agreed: ReadonlyMap<ReadBlock, ReadBlock>
 ): Failure | undefined {
   const read = identities(written, after.raw);
-  const box = identities(written, after.box);
   const lost = before.raw.find((block) => {
     const kept = agreed.get(block);
     if (
@@ -304,15 +309,7 @@ export function rawKeepsAgreed(
       return read.holders.get(place(block.at))?.kind !== "listItem";
     }
     if (block.holds) return false;
-    const line = lineStart(written, place(block.at));
-    const now = read.leaves.get(line);
-    if (now?.reading === block.reading) return false;
-    const state = taskState(text, block);
-    return (
-      state === undefined ||
-      taskState(written, now) !== state ||
-      box.leaves.get(line)?.reading !== now?.reading
-    );
+    return read.leaves.get(lineStart(written, place(block.at)))?.reading !== block.reading;
   });
   return lost === undefined
     ? undefined
@@ -414,6 +411,41 @@ export function holdsCodeOpen(plain: string, raw: readonly ReadBlock[], at: numb
   const line = lineStart(plain, at);
   const last = raw.filter((block) => !block.holds && block.at < line).at(-1);
   return last?.kind === "code" && codeFence(plain, last.at) === undefined;
+}
+
+/** CommonMark's HTML blocks of kinds 1 to 5, by how each opens and the condition that ends it,
+ *  past which the block goes on over blank lines until its container ends: a `script`, `pre`,
+ *  `style` or `textarea` tag, a comment, a processing instruction, a declaration and CDATA. */
+const ENDED_HTML: readonly (readonly [RegExp, RegExp])[] = [
+  [/^<(?:script|pre|style|textarea)(?=[\s>]|$)/i, /<\/(?:script|pre|style|textarea)>/i],
+  [/^<!--/, /-->/],
+  [/^<\?/, /\?>/],
+  [/^<![A-Za-z]/, />/],
+  [/^<!\[CDATA\[/, /\]\]>/],
+];
+
+/** Whether micromark's reading of `text` (`raw`) holds an HTML block of kinds 1 to 5 whose last
+ *  line is the one right before the line of `at`, with its end condition unmet (`ENDED_HTML`) in
+ *  the block's content, its later lines' quote prefixes and indents left out, so only the end of
+ *  its container, the marker at `at`, ends it there. */
+export function followsOpenHtml(text: string, raw: readonly ReadBlock[], at: number): boolean {
+  const line = lineStart(text, at);
+  return raw.some((block) => {
+    if (block.kind !== "html" || text.indexOf("\n", block.end - 1) + 1 !== line) return false;
+    const source = linesBetween(text, block.at, block.end - 1)
+      .map((start, index) =>
+        text.slice(
+          index === 0 ? block.at : sourceLine(text, start).contentStart,
+          lineEndAt(text, start)
+        )
+      )
+      .join("\n")
+      .replace(/^[ \t]+/, "");
+    return ENDED_HTML.some(([open, end]) => {
+      const opener = open.exec(source);
+      return opener !== null && !end.test(source.slice(opener[0].length));
+    });
+  });
 }
 
 /** Whether a protected block that stood after the named item, outside it, changes in either
