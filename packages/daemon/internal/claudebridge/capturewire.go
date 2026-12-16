@@ -144,22 +144,23 @@ func (cfg Config) captureRoute() (captureRoute, error) {
 	if !ok {
 		return route, nil
 	}
-	text := []byte(flag)
+	text, name := []byte(flag), "the --settings JSON"
 	if !strings.HasPrefix(strings.TrimSpace(flag), "{") {
 		var err error
 		if text, err = os.ReadFile(flag); err != nil {
 			return route, err
 		}
+		name = flag
 	}
 	// Numbers stay as written: a float64 would round a large one.
 	decoder := json.NewDecoder(bytes.NewReader(text))
 	decoder.UseNumber()
 	if err := decoder.Decode(&route.settings); err != nil || route.settings == nil {
-		return route, fmt.Errorf("the --settings argument %q holds no JSON object: %v", flag, err)
+		return route, fmt.Errorf("%s holds no JSON object: %v", name, err)
 	}
 	if env, ok := route.settings["env"]; ok {
 		if _, isObject := env.(map[string]any); !isObject {
-			return route, fmt.Errorf("the env of the --settings argument %q is no JSON object", flag)
+			return route, fmt.Errorf("the env of %s is no JSON object", name)
 		}
 	}
 	return route, nil
