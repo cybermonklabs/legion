@@ -161,8 +161,10 @@ finish() {
     [ "$check_status" -eq 0 ] || cleanup_status=$check_status
     printf 'collection=dispatch-e2e-objects\nstatus=%s\n' "$check_status" \
       > "$RUNNER_TEMP/dispatch-e2e-record/file-store-check.txt" || cleanup_status=$?
-    # The server is svcinit's: it stops it after this test, and its log is the service's own,
-    # kept here beside the run's other diagnostics.
+  fi
+  # The server is svcinit's: it stops it after this test. Its log is the service's own, kept
+  # beside the run's other diagnostics whether or not preparation got as far as the store.
+  if [ -n "${TESTS3_LOG:-}" ] && [ -d "$RUNNER_TEMP/dispatch-e2e-record" ]; then
     cp "$TESTS3_LOG" "$RUNNER_TEMP/dispatch-e2e-record/weed.log" 2>/dev/null || cleanup_status=$?
   fi
   "$scripts/dispatch-browser-shard-record.sh" || cleanup_status=$?
@@ -281,15 +283,25 @@ if [ "$stack" = real ]; then
   : "${TESTS3_LOG:?the seaweedfs service gives the log of the server}"
   export DISPATCH_E2E_FILE_STORE_ENDPOINT="$TESTS3_ENDPOINT"
   export DISPATCH_E2E_FILE_STORE_BUCKET=dispatch-e2e-files
-  # The collection rule and the lane's bucket, in a session of its own so a deadline that stops
-  # its tree reaches none of this wrapper's own process group.
+  # The collection rule and the lane's bucket, in a session of its own: stopping its tree at the
+  # deadline freezes and kills only that session's processes, never a member of this wrapper's
+  # own process group.
   (cd "$GITHUB_WORKSPACE" && exec setsid "$scripts/dispatch-browser-store-prepare.sh") &
   readiness=$!
   prepare_status=0
-  wait "$readiness" || prepare_status=$?
+  prepare_deadline=$((SECONDS + 180))
+  while [ -n "$(proc_start "$readiness")" ] && [ "$SECONDS" -lt "$prepare_deadline" ]; do sleep 0.1; done
+  if [ -n "$(proc_start "$readiness")" ]; then
+    prepare_status=124
+    stop_tree "$readiness" || true
+    wait "$readiness" 2>/dev/null || true
+  else
+    wait "$readiness" || prepare_status=$?
+  fi
   readiness=
   if [ "$prepare_status" -ne 0 ]; then
-    echo "::error::the target's file-store preparation failed (exit $prepare_status)"
+    echo "::error::the target's file-store preparation failed (exit $prepare_status; 124 is the 180 s bound)"
+    cat "$TESTS3_LOG"
     exit "$prepare_status"
   fi
 fi
