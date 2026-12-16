@@ -162,15 +162,16 @@ class Expressions(unittest.TestCase):
             Evaluator({}).evaluate("unmodelled.context")
 
     def test_starts_with_as_github_reads_it(self):
-        evaluator = Evaluator({"github": {"ref": "refs/heads/force-march/train-7"}})
+        evaluator = Evaluator({"github": {"ref": "refs/heads/automation/merge-bot/intent-7"}})
         # A match, and the same match whatever the case of either side.
-        self.assertIs(evaluator.evaluate("startsWith(github.ref, 'refs/heads/force-march/')"), True)
-        self.assertIs(evaluator.evaluate("startsWith(github.ref, 'REFS/Heads/Force-March/')"), True)
-        self.assertIs(Evaluator({"github": {"ref": "REFS/HEADS/FORCE-MARCH/x"}}).evaluate(
-            "startsWith(github.ref, 'refs/heads/force-march/')"), True)
+        self.assertIs(evaluator.evaluate("startsWith(github.ref, 'refs/heads/automation/merge-bot/')"), True)
+        self.assertIs(evaluator.evaluate("startsWith(github.ref, 'REFS/Heads/Automation/Merge-Bot/')"), True)
+        self.assertIs(Evaluator({"github": {"ref": "REFS/HEADS/AUTOMATION/MERGE-BOT/x"}}).evaluate(
+            "startsWith(github.ref, 'refs/heads/automation/merge-bot/')"), True)
         # A non-match: a prefix of the prefix is not enough, and neither is the text elsewhere.
-        self.assertIs(evaluator.evaluate("startsWith(github.ref, 'refs/heads/force-march/train-7/')"), False)
-        self.assertIs(evaluator.evaluate("startsWith('refs/heads/x-force-march/', 'refs/heads/force-march/')"), False)
+        self.assertIs(evaluator.evaluate("startsWith(github.ref, 'refs/heads/automation/merge-bot/intent-7/')"), False)
+        self.assertIs(evaluator.evaluate(
+            "startsWith('refs/heads/x-automation/merge-bot/', 'refs/heads/automation/merge-bot/')"), False)
         # Primitives are cast as GitHub writes them: null as nothing, a number with no fraction
         # as its digits, a boolean as true or false.
         self.assertIs(evaluator.evaluate("startsWith(null, '')"), True)
@@ -186,20 +187,6 @@ class Expressions(unittest.TestCase):
         for expression in ("startsWith(github.ref)", "startsWith(github.ref, 'a', 'b')"):
             with self.assertRaises(Refused):
                 evaluator.evaluate(expression)
-
-    def test_triggering_actor_is_read_and_compared(self):
-        allowed = "github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]'"
-        for actor, expected in (("sjawhar", True), ("sjawhar-agent[bot]", True), ("SJAWHAR", True),
-                                ("someone-else", False), ("sjawhar-agent", False), ("", False)):
-            evaluator = Evaluator({"github": {"triggering_actor": actor}})
-            self.assertEqual(evaluator.evaluate("github.triggering_actor"), actor)
-            self.assertIs(evaluator.evaluate(allowed), expected, actor)
-        # The context is modelled: a fixture that leaves it out is unresolved, not empty.
-        with self.assertRaises(Refused):
-            Evaluator({"github": {}}).evaluate("github.triggering_actor == 'sjawhar'")
-        # Its neighbours stay outside the modelled contexts.
-        with self.assertRaises(Refused):
-            Evaluator({"github": {"actor": "sjawhar"}}).evaluate("github.actor == 'sjawhar'")
 
 
 class RealCiWorkflowBehaviors(unittest.TestCase):
@@ -237,7 +224,7 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
         # GitHub expression comparison is case-insensitive on refs/heads/Main.
         self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref="refs/heads/Main", sha=OLD_SHA),
                          (f"ci-{OLD_SHA}", False))
-        for ref in ("refs/heads/feature", "refs/heads/force-march/train", "refs/tags/v1"):
+        for ref in ("refs/heads/feature", "refs/tags/v1"):
             for sha in (OLD_SHA, NEW_SHA):
                 self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref=ref, sha=sha), (f"ci-{ref}", True))
         self.assertEqual(eval_concurrency(CI_DOC, "schedule", sha=OLD_SHA, run_id="46000000001"),
