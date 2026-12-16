@@ -77,8 +77,8 @@ oci_context(
         "//tools/moves/internal/transform:context_files",
         "//tools/moves/internal/tsbridge:context_files",
         "//tools/moves/internal/vcs:context_files",
-        # tools/proxyreplay and its proxy-replay command, which the proxy-replay stage copies and
-        # builds for the webkit-check stage.
+        # tools/proxyreplay and its proxy-replay command, which the proxy-replay stage copies
+        # and builds for the webkit-check stage and the Go module stages.
         "//tools/proxyreplay:context_files",
         "//tools/proxyreplay/cmd/proxy-replay:context_files",
     ],

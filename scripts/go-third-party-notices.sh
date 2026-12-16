@@ -16,6 +16,11 @@
 # repository's code. The script adds separate notices for the ste-lint rules and the NATS Helm
 # chart when the named packages include them.
 #
+# The download reads proxy.golang.org, or the module proxy GO_LICENSES_PROXY names when it is set:
+# the worker image's go-licenses stage sets it to proxy-replay's loopback address, which serves only
+# the answers recorded in go-licenses/proxy.lock.json. Only this variable moves the download; an
+# ambient GOPROXY does not.
+#
 # POSIX sh, so it runs in the golang:*-alpine build stages as well as on a runner.
 set -eu
 
@@ -101,7 +106,7 @@ check_tool_module() {
 }
 
 download_tool() {
-  GOMODCACHE="$tool_dir/mod" GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org \
+  GOMODCACHE="$tool_dir/mod" GOPROXY="${GO_LICENSES_PROXY:-https://proxy.golang.org}" GOSUMDB=sum.golang.org \
     tool_go mod download
   check_tool_module
 }

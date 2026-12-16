@@ -1,0 +1,1083 @@
+{
+  "responses": [
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/cloud.google.com/go/@v/v0.26.0.mod",
+      "sha256": "2218a34f20b971bc195216d4195f57520a2acbd85de7fc31acfc440266704c11",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/%21burnt%21sushi/toml/@v/v0.3.1.mod",
+      "sha256": "28021b4180a59c3993607a95b18e230dd0bc6bea5242ffe8ea8bbfb4f4f7b4d7",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/census-instrumentation/opencensus-proto/@v/v0.2.1.mod",
+      "sha256": "dae64639296402235b55587d14d2640615eb3736fa840e4327d3c15db63cc345",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/client9/misspell/@v/v0.3.4.mod",
+      "sha256": "d1bc362dddd96fb3a43ed4b92aaab70aa6c7ef5a500d7f09564e3eb24abcf0b8",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/cncf/udpa/go/@v/v0.0.0-20191209042840-269d4d468f6f.mod",
+      "sha256": "05f5d4a77a84be45dedc80ebac5a38ef2fd1c6ff3faedad9c00eb31231181218",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/cpuguy83/go-md2man/v2/@v/v2.0.2.mod",
+      "sha256": "14c3afa2ef623555c1b4834d1f88b14df77549afee85e5750c19102465b78aba",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/davecgh/go-spew/@v/v1.1.0.mod",
+      "sha256": "bcb29393251237b79a17b6c19bf29134f43e8f438c3198988fcd461a1cdf05cc",
+      "status": 200
+    },
+    {
+      "content_type": "application/json",
+      "file": "",
+      "path": "/github.com/davecgh/go-spew/@v/v1.1.1.info",
+      "sha256": "73de263267a4545708302d807be60fdb649c5c7b981d25302a638145fba0ec47",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/davecgh/go-spew/@v/v1.1.1.mod",
+      "sha256": "bcb29393251237b79a17b6c19bf29134f43e8f438c3198988fcd461a1cdf05cc",
+      "status": 200
+    },
+    {
+      "content_type": "application/zip",
+      "file": "",
+      "path": "/github.com/davecgh/go-spew/@v/v1.1.1.zip",
+      "sha256": "6b44a843951f371b7010c754ecc3cabefe815d5ced1c5b9409fb2d697e8a890d",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/envoyproxy/go-control-plane/@v/v0.9.0.mod",
+      "sha256": "2e0f3c5940c6930bce03f0c8cd1724dd93d4d30c6b1c5ae2ee4e3039f0215c07",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/envoyproxy/go-control-plane/@v/v0.9.1-0.20191026205805-5f8ba28d4473.mod",
+      "sha256": "2e0f3c5940c6930bce03f0c8cd1724dd93d4d30c6b1c5ae2ee4e3039f0215c07",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/envoyproxy/go-control-plane/@v/v0.9.4.mod",
+      "sha256": "6309f752f7d45b74c97e3f8e0e54fc47e604d965b528e60fa68a46317ecb44dc",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/envoyproxy/protoc-gen-validate/@v/v0.1.0.mod",
+      "sha256": "c8e2e1bf931ad31ab4a5a32673eff764398fbf9cbc6c31bbf005c7c904fc69aa",
+      "status": 200
+    },
+    {
+      "content_type": "application/json",
+      "file": "",
+      "path": "/github.com/go-logr/logr/@v/v1.2.0.info",
+      "sha256": "49a63142ab234259a29a1dd537e702958b0d9d37c3e8ad0731dbb279493b7d6f",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/go-logr/logr/@v/v1.2.0.mod",
+      "sha256": "519b1d6da5eeef675b4a1857d628f05f110a2b8cb3c423b715fea80d0975a518",
+      "status": 200
+    },
+    {
+      "content_type": "application/zip",
+      "file": "",
+      "path": "/github.com/go-logr/logr/@v/v1.2.0.zip",
+      "sha256": "7f8cc48328e8c38bcc1ea071b2d7c218e5c84cbb74a36bab3344bd347832d3cf",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/golang/glog/@v/v0.0.0-20160126235308-23def4e6c14b.mod",
+      "sha256": "9c9bafc0f52905afaa7164858b3a01a0cc3dc07da23030177ce487f727438958",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/golang/groupcache/@v/v0.0.0-20200121045136-8c9f03a8e57e.mod",
+      "sha256": "5117e2bb86f1cc7cc7489f9f2580fa17b2ef1e3a0a346bf64ed8063ca7b87663",
+      "status": 200
+    },
+    {
+      "content_type": "application/json",
+      "file": "",
+      "path": "/github.com/golang/groupcache/@v/v0.0.0-20210331224755-41bb18bfe9da.info",
+      "sha256": "60cabb4fc645dea11262673b5fb7ae3e3fcfa392457bf9f3f2306906634ad878",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/golang/groupcache/@v/v0.0.0-20210331224755-41bb18bfe9da.mod",
+      "sha256": "5117e2bb86f1cc7cc7489f9f2580fa17b2ef1e3a0a346bf64ed8063ca7b87663",
+      "status": 200
+    },
+    {
+      "content_type": "application/zip",
+      "file": "",
+      "path": "/github.com/golang/groupcache/@v/v0.0.0-20210331224755-41bb18bfe9da.zip",
+      "sha256": "b27034e8fc013627543e1ad098cfc65329f2896df3da5cf3266cc9166f93f3a5",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/golang/mock/@v/v1.1.1.mod",
+      "sha256": "5c47c4f981ac63d37f1308647a20d75a148eb2a8f9cc0e7531f030afd0b229e0",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/golang/protobuf/@v/v1.2.0.mod",
+      "sha256": "c0a2031bf277087749d8ccc432449f6b1375787eac8641dd2f930074231aafb4",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/golang/protobuf/@v/v1.3.2.mod",
+      "sha256": "c0a2031bf277087749d8ccc432449f6b1375787eac8641dd2f930074231aafb4",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/golang/protobuf/@v/v1.4.0-rc.1.0.20200221234624-67d41d38c208.mod",
+      "sha256": "78c95913aee9dfebd1e84f8b862e98bb1848d1d3e9f22aaf909c4ef4f7e7293d",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/golang/protobuf/@v/v1.4.0-rc.1.mod",
+      "sha256": "eb386ed18bb8d6092974524bd0cda610ad87bee1a4485c9f01bccb713e7dab1e",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/golang/protobuf/@v/v1.4.0-rc.2.mod",
+      "sha256": "e2622048b96cd87173bd9aeb801a1010807a412e89529509e9a5099f1fc69ab4",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/golang/protobuf/@v/v1.4.0-rc.4.0.20200313231945-b860323f09d0.mod",
+      "sha256": "1edf9512236391b88764083bde0391fc49864738432acfdcdd3229572dc71be1",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/golang/protobuf/@v/v1.4.0.mod",
+      "sha256": "0d092f7aa2877feb9e55aee2668286ebbf7e3d0711b1702d84c9225e4cca73f8",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/golang/protobuf/@v/v1.4.1.mod",
+      "sha256": "b7ebbef0f2166a73c7ab79ec37a01b25206b6327e684e3898ba7cb75ecd6ec00",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/golang/protobuf/@v/v1.4.3.mod",
+      "sha256": "4bf5885d1ebdc6d270958379a741cd3b4f7aca016e874d8e8b1059110dfe9e15",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/google/go-cmp/@v/v0.2.0.mod",
+      "sha256": "9c2736ea2c03fb1d94b2a1d496aa1a51726c764f158b9f6cde1d7465fc90f412",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/google/go-cmp/@v/v0.3.0.mod",
+      "sha256": "81df7917c225a9da7604b230d952fa278c60a8832c10d799385d134b05d5b087",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/google/go-cmp/@v/v0.3.1.mod",
+      "sha256": "81df7917c225a9da7604b230d952fa278c60a8832c10d799385d134b05d5b087",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/google/go-cmp/@v/v0.4.0.mod",
+      "sha256": "4036ab5636aa42bd313296cd3bfcb4c88912760c56a9e6655ae422d8767c80da",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/google/go-cmp/@v/v0.5.0.mod",
+      "sha256": "4036ab5636aa42bd313296cd3bfcb4c88912760c56a9e6655ae422d8767c80da",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/google/go-cmp/@v/v0.5.2.mod",
+      "sha256": "4036ab5636aa42bd313296cd3bfcb4c88912760c56a9e6655ae422d8767c80da",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/google/go-cmp/@v/v0.5.3.mod",
+      "sha256": "4036ab5636aa42bd313296cd3bfcb4c88912760c56a9e6655ae422d8767c80da",
+      "status": 200
+    },
+    {
+      "content_type": "application/json",
+      "file": "",
+      "path": "/github.com/google/go-licenses/v2/@v/v2.0.1.info",
+      "sha256": "e46d2577a4cf4dd573050f717b35c88d1ade0b51c8dbd712f9d92d2e557fa33c",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/google/go-licenses/v2/@v/v2.0.1.mod",
+      "sha256": "ad6ff77a42d1c2d1c6e7967dc36f0828c47a2eab3ef253054c011dfb1e9c817c",
+      "status": 200
+    },
+    {
+      "content_type": "application/zip",
+      "file": "",
+      "path": "/github.com/google/go-licenses/v2/@v/v2.0.1.zip",
+      "sha256": "caa4e1930299b96430f3b3fc98296b008cb38e0909caaaebdee270595c30b9ec",
+      "status": 200
+    },
+    {
+      "content_type": "application/json",
+      "file": "",
+      "path": "/github.com/google/licenseclassifier/v2/@v/v2.0.0.info",
+      "sha256": "fec68a09f98aab2c9d3e587fa97922e3caa10bc1b5d031a84b98a82565c66517",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/google/licenseclassifier/v2/@v/v2.0.0.mod",
+      "sha256": "fdb21bebab3ce2f7e7d960d8c7595a96595d5d9f9214a04e9da44e30daa23265",
+      "status": 200
+    },
+    {
+      "content_type": "application/zip",
+      "file": "",
+      "path": "/github.com/google/licenseclassifier/v2/@v/v2.0.0.zip",
+      "sha256": "070809c99db54b9bd8dee18fa6d8618c19fffcbdc05c635419c24266de8391e9",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/google/uuid/@v/v1.1.2.mod",
+      "sha256": "73da47b6338b00a082fd451aa35a3273d3adc09b8e9bba98dab01091e402af6e",
+      "status": 200
+    },
+    {
+      "content_type": "application/json",
+      "file": "",
+      "path": "/github.com/inconshreveable/mousetrap/@v/v1.1.0.info",
+      "sha256": "4d6a0f1d4020ca646872e96bed75fb77da24c756b1bf36d39f240a3d3c272fd9",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/inconshreveable/mousetrap/@v/v1.1.0.mod",
+      "sha256": "1c1b15911aa8a0bd5cd0f6670ec23d1086496f3615fdf53306aff2b476ce9be1",
+      "status": 200
+    },
+    {
+      "content_type": "application/zip",
+      "file": "",
+      "path": "/github.com/inconshreveable/mousetrap/@v/v1.1.0.zip",
+      "sha256": "526674de624d7db108cfe7653ef110ccdfd97bc85026254224815567928ed243",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/kr/pretty/@v/v0.1.0.mod",
+      "sha256": "e3d5d46d2f6ac94a666a54b5e867ec16bf199d9f4b700827cd731607efdd109a",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/kr/pty/@v/v1.1.1.mod",
+      "sha256": "6da4c9c7364446894e5ef877e19f985cd51d671ce6e8f4ca87862b449f6dd7f6",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/kr/text/@v/v0.1.0.mod",
+      "sha256": "2fba9529e5c13dde62f371ef7383baf04d7132501dac6aa08e910f9ec0bf85c5",
+      "status": 200
+    },
+    {
+      "content_type": "application/json",
+      "file": "",
+      "path": "/github.com/otiai10/copy/@v/v1.10.0.info",
+      "sha256": "e29b8b10846ae186e03bac1c3e10a7e97b65b382efa760dc5d8c2c277d6d837f",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/otiai10/copy/@v/v1.10.0.mod",
+      "sha256": "672fa37630c2d4d4d3776fe90325e3f3dcfaf187cac96af59c27ad13d3be73d3",
+      "status": 200
+    },
+    {
+      "content_type": "application/zip",
+      "file": "",
+      "path": "/github.com/otiai10/copy/@v/v1.10.0.zip",
+      "sha256": "fe51be03ac484eb9c25a9838ff6a948cb8fc5e4c6f67f594676f43b8d201b6c6",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/pmezard/go-difflib/@v/v1.0.0.mod",
+      "sha256": "74b2e766eb215377864d587badf57e95521f692d2a7860b3c7759093f9c9bec2",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/prometheus/client_model/@v/v0.0.0-20190812154241-14fe0d1b01d4.mod",
+      "sha256": "8ae247f8b1ced742fbc4aa7ebc6b6c935172eaafa61a2be52ba0bd41286db031",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/russross/blackfriday/v2/@v/v2.1.0.mod",
+      "sha256": "c39547cce6e866e8cfa395d2937bce30801cd07f0b901c2133248f1fba12f58d",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/sergi/go-diff/@v/v1.1.0.mod",
+      "sha256": "20e6ecdff77b84693835b978b8a16f6c22b7855962b234103d5eb74818be441f",
+      "status": 200
+    },
+    {
+      "content_type": "application/json",
+      "file": "",
+      "path": "/github.com/sergi/go-diff/@v/v1.2.0.info",
+      "sha256": "15623cb9560872a7a81f300c453326abeeefc52efdbe5a815da18506f6cd574f",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/sergi/go-diff/@v/v1.2.0.mod",
+      "sha256": "20e6ecdff77b84693835b978b8a16f6c22b7855962b234103d5eb74818be441f",
+      "status": 200
+    },
+    {
+      "content_type": "application/zip",
+      "file": "",
+      "path": "/github.com/sergi/go-diff/@v/v1.2.0.zip",
+      "sha256": "da1accb73e9ac304a805eb59fba2c50d0089f9206a2574b8812af7e75e8ec105",
+      "status": 200
+    },
+    {
+      "content_type": "application/json",
+      "file": "",
+      "path": "/github.com/spf13/cobra/@v/v1.7.0.info",
+      "sha256": "efe4ef6920f1b58ab42aaafaa651929b7dc1c90c58cff5a8f59cb47bb38031b2",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/spf13/cobra/@v/v1.7.0.mod",
+      "sha256": "89791ecf37f8e107534b759530be9a252a6a50108bd4569af8b6cf80b9bc19c1",
+      "status": 200
+    },
+    {
+      "content_type": "application/zip",
+      "file": "",
+      "path": "/github.com/spf13/cobra/@v/v1.7.0.zip",
+      "sha256": "9c16bb89286a9360eee6ba2c2393c38977db76ebd9a7f5d6439f3ff980315052",
+      "status": 200
+    },
+    {
+      "content_type": "application/json",
+      "file": "",
+      "path": "/github.com/spf13/pflag/@v/v1.0.5.info",
+      "sha256": "712a021b2bdd074d2e88a74975237fe0332e22f7135c1e969dd6ab2fab01a6a2",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/spf13/pflag/@v/v1.0.5.mod",
+      "sha256": "16c6dfc0eb58eb3c9113ce197d460c6725c647e4688ac26d31c8ed69f1ebbc68",
+      "status": 200
+    },
+    {
+      "content_type": "application/zip",
+      "file": "",
+      "path": "/github.com/spf13/pflag/@v/v1.0.5.zip",
+      "sha256": "fc6e704f2f6a84ddcdce6de0404e5340fa20c8676181bf5d381b17888107ba84",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/stretchr/objx/@v/v0.1.0.mod",
+      "sha256": "1350354d52d2287a62336ecc0d56232d4c47699af9bba49c67c2b48254da98f1",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/stretchr/objx/@v/v0.4.0.mod",
+      "sha256": "31b2fdcdee870f0f61bffafafb96220967e5bca08a76a920d574216fc1f91355",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/stretchr/objx/@v/v0.5.0.mod",
+      "sha256": "cb326540efcb1274a6e4e970d7fc9de2e8062f08a058fc296d859025e62e807a",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/stretchr/testify/@v/v1.4.0.mod",
+      "sha256": "6b0c7b71030d4fc55d4e6e6e24c0bfc025621341f76141e3aec0044c4ce89950",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/stretchr/testify/@v/v1.7.1.mod",
+      "sha256": "fff8168d98e6a07156c454a1b6e925509f3177e96c155516d7f96b4079cca3bf",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/stretchr/testify/@v/v1.8.0.mod",
+      "sha256": "e076074c1560ad1dda98b8b00fea6308c4b6ccd06ddd088d22db4626ed68f738",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/github.com/stretchr/testify/@v/v1.8.1.mod",
+      "sha256": "af1a5dcb331ace7a3f9fc1b5d7eee9c0bc82b4a2a182fe4cec2add217e2853d6",
+      "status": 200
+    },
+    {
+      "content_type": "application/json",
+      "file": "",
+      "path": "/go.opencensus.io/@v/v0.24.0.info",
+      "sha256": "f612ee8601402602a2747a4e4123ac3e3bbef60347466e283d0e933a3b638bb5",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/go.opencensus.io/@v/v0.24.0.mod",
+      "sha256": "0dc9ccc660ad21cebaffd548f2cc6efa27891c68b4fbc1f8a3893b00f1acec96",
+      "status": 200
+    },
+    {
+      "content_type": "application/zip",
+      "file": "",
+      "path": "/go.opencensus.io/@v/v0.24.0.zip",
+      "sha256": "203a767d7f8e7c1ebe5588220ad168d1e15b14ae70a636de7ca9a4a88a7e0d0c",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/golang.org/x/crypto/@v/v0.0.0-20190308221718-c2843e01d9a2.mod",
+      "sha256": "33ed070a5a66e0960685ac5386440e1b59899e74d8a38a1180685e72a2195ded",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/golang.org/x/crypto/@v/v0.0.0-20200622213623-75b288015ac9.mod",
+      "sha256": "b2b12d09f81915fbcf4226009e50f9efda8bd3757d2055d8ec07977e65bc6618",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/golang.org/x/exp/@v/v0.0.0-20190121172915-509febef88a4.mod",
+      "sha256": "9ff1d07ca8c09458450eb5f4076aa0390ef5c7db0c7a942150e88258a78b5383",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/golang.org/x/lint/@v/v0.0.0-20181026193005-c67002cb31c3.mod",
+      "sha256": "169b05225c8e2729727e0679ae3911918dfe1c4b18bed5ee0fae29f9ed77b207",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/golang.org/x/lint/@v/v0.0.0-20190227174305-5b3e6a55c961.mod",
+      "sha256": "8e86b5869db58a7659e485b07dbce3beb1170a153631579e50f4cbf544bb1342",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/golang.org/x/lint/@v/v0.0.0-20190313153728-d0100b6bd8b3.mod",
+      "sha256": "79df4350b922a8d193782e5600f88280a2b9d41781bfb3760c09bf52ad3023bf",
+      "status": 200
+    },
+    {
+      "content_type": "application/json",
+      "file": "",
+      "path": "/golang.org/x/mod/@v/v0.27.0.info",
+      "sha256": "04349209629977dda443e3693aac2e1fe69e4ec11f9e2394abd7964562081f77",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/golang.org/x/mod/@v/v0.27.0.mod",
+      "sha256": "b20d6c1f4b46742e6af828327160346aeb3e622ab1780ad51b80e1d67adfe95b",
+      "status": 200
+    },
+    {
+      "content_type": "application/zip",
+      "file": "",
+      "path": "/golang.org/x/mod/@v/v0.27.0.zip",
+      "sha256": "19fb241d46e4397d3193b5fa899e2a9d62bb5d1c41f73d09d29c17c3c0d3953c",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/golang.org/x/net/@v/v0.0.0-20180724234803-3673e40ba225.mod",
+      "sha256": "3e08f487ddda1851b891df5b1d04bb1a01b84d6d702aa82d9efbccde0aa7df81",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/golang.org/x/net/@v/v0.0.0-20180826012351-8a410e7b638d.mod",
+      "sha256": "3e08f487ddda1851b891df5b1d04bb1a01b84d6d702aa82d9efbccde0aa7df81",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/golang.org/x/net/@v/v0.0.0-20190213061140-3a22650c66bd.mod",
+      "sha256": "3e08f487ddda1851b891df5b1d04bb1a01b84d6d702aa82d9efbccde0aa7df81",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/golang.org/x/net/@v/v0.0.0-20190311183353-d8887717615a.mod",
+      "sha256": "f7046769daac02beb57cbcc481280df59fb403c96fe8262282aba858c7f7fa4d",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/golang.org/x/net/@v/v0.0.0-20190404232315-eb5bcb51f2a3.mod",
+      "sha256": "f7046769daac02beb57cbcc481280df59fb403c96fe8262282aba858c7f7fa4d",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/golang.org/x/net/@v/v0.0.0-20201110031124-69a78807bb2b.mod",
+      "sha256": "66fc44a0644a506da780f7a22a5d73dd025d44a6e58740b62d27f74d7c3a4948",
+      "status": 200
+    },
+    {
+      "content_type": "application/json",
+      "file": "",
+      "path": "/golang.org/x/net/@v/v0.43.0.info",
+      "sha256": "812a8b10039a769334bd87a11cf33cccd16dd9348d9d365ba1e69bf3ee94215b",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/golang.org/x/net/@v/v0.43.0.mod",
+      "sha256": "4a24c4398df8c261eae7ba52cdb4b01691725cdc46e4ad497811aad357c25832",
+      "status": 200
+    },
+    {
+      "content_type": "application/zip",
+      "file": "",
+      "path": "/golang.org/x/net/@v/v0.43.0.zip",
+      "sha256": "24d4f49b7e781763942533d5a5acc49ebd054e05c50bf4402b264695ef8d10c5",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/golang.org/x/oauth2/@v/v0.0.0-20180821212333-d2e6202438be.mod",
+      "sha256": "cbbb618da87d4f943b54bfd4f4d3a2fff3610298f04fbeeb3db388cb075f351a",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/golang.org/x/sync/@v/v0.0.0-20180314180146-1d60e4601c6f.mod",
+      "sha256": "421f6139686d5891f3dc5a563d0995780d3279f65cad4d225cea52686794161c",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/golang.org/x/sync/@v/v0.0.0-20181108010431-42b317875d0f.mod",
+      "sha256": "421f6139686d5891f3dc5a563d0995780d3279f65cad4d225cea52686794161c",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/golang.org/x/sync/@v/v0.0.0-20190423024810-112230192c58.mod",
+      "sha256": "421f6139686d5891f3dc5a563d0995780d3279f65cad4d225cea52686794161c",
+      "status": 200
+    },
+    {
+      "content_type": "application/json",
+      "file": "",
+      "path": "/golang.org/x/sync/@v/v0.16.0.info",
+      "sha256": "fd24e5454141026609d9f4fc219860cf6b35ba6755d18fea1bb0f8c57a5c21a7",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/golang.org/x/sync/@v/v0.16.0.mod",
+      "sha256": "720b98f1bf033d6b64a454ca8c29cdca6e9265ab7d70db3b834dff49560f1587",
+      "status": 200
+    },
+    {
+      "content_type": "application/zip",
+      "file": "",
+      "path": "/golang.org/x/sync/@v/v0.16.0.zip",
+      "sha256": "ca43984183eb14f7f50d33da350312fed1c42e106dceac2437bfd5084b497dcd",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/golang.org/x/sys/@v/v0.0.0-20180830151530-49385e6e1522.mod",
+      "sha256": "8969115e4a39108848324e79a1bd8a8445230e6e3aaccbe9f8057fb50fffc8c1",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/golang.org/x/sys/@v/v0.0.0-20190215142949-d0b11bdaac8a.mod",
+      "sha256": "8969115e4a39108848324e79a1bd8a8445230e6e3aaccbe9f8057fb50fffc8c1",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/golang.org/x/sys/@v/v0.0.0-20190412213103-97732733099d.mod",
+      "sha256": "181979e8bd57d2d9e064182da86c9a6111aa69755e888f08431ece4742aec343",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/golang.org/x/sys/@v/v0.0.0-20200930185726-fdedc70b468f.mod",
+      "sha256": "181979e8bd57d2d9e064182da86c9a6111aa69755e888f08431ece4742aec343",
+      "status": 200
+    },
+    {
+      "content_type": "application/json",
+      "file": "",
+      "path": "/golang.org/x/sys/@v/v0.35.0.info",
+      "sha256": "629c51c87e17eb316cdb749c8a1136d9efe5bcff9f1297644f93d0d97049073a",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/golang.org/x/sys/@v/v0.35.0.mod",
+      "sha256": "f67e3e18f4c08e60a7e80726ab36b691fdcea5b81ae1c696ff64caf518bcfe3d",
+      "status": 200
+    },
+    {
+      "content_type": "application/zip",
+      "file": "",
+      "path": "/golang.org/x/sys/@v/v0.35.0.zip",
+      "sha256": "dc3c20611168aaa8fda0d71999be1a5222a0ba57bc767c978a590e41ff2ede35",
+      "status": 200
+    },
+    {
+      "content_type": "application/json",
+      "file": "",
+      "path": "/golang.org/x/text/@v/v0.28.0.info",
+      "sha256": "aff3b5b51801143bdf9dd42b63db12c462b83b0687ac0a43560e8c13cc4ad245",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/golang.org/x/text/@v/v0.28.0.mod",
+      "sha256": "5114acdbfab7e7a097808d0bd4cdf06e3a3043e4bc5e4e4974715d664502698a",
+      "status": 200
+    },
+    {
+      "content_type": "application/zip",
+      "file": "",
+      "path": "/golang.org/x/text/@v/v0.28.0.zip",
+      "sha256": "46259e1416ae7ec6adf1867c5f9fab32af0476a148e3c95f1dfbb134f4acf48d",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/golang.org/x/text/@v/v0.3.0.mod",
+      "sha256": "36879d586fd8001e84da8787190a11e4f78749e2a81dfe8b9b6931899fff31cf",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/golang.org/x/text/@v/v0.3.3.mod",
+      "sha256": "fbb7a88ed140515e790eca7a10ffd319c9786b11c6a6c7e59f80f7fb37bb4542",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/golang.org/x/tools/@v/v0.0.0-20180917221912-90fa682c2a6e.mod",
+      "sha256": "a0e02f0678fe62dc3c4b4bc77fa912c9b70de10fa9f7cf2f7aad0337392b52af",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/golang.org/x/tools/@v/v0.0.0-20190114222345-bf090417da8b.mod",
+      "sha256": "a0e02f0678fe62dc3c4b4bc77fa912c9b70de10fa9f7cf2f7aad0337392b52af",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/golang.org/x/tools/@v/v0.0.0-20190226205152-f727befe758c.mod",
+      "sha256": "2503823869125550d3f88bdef72820024fe27b141f44b81fc3b4f59ef78370eb",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/golang.org/x/tools/@v/v0.0.0-20190311212946-11955173bddd.mod",
+      "sha256": "029638674bdf4fce7437ebc25cda0c8172674ec534b1d2edeb0b474c7d618f00",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/golang.org/x/tools/@v/v0.0.0-20190524140312-2c0ae7006135.mod",
+      "sha256": "135189df02315d75d62e27551d1accad1db5bd3c1a2a8756f63a69f73b1b5217",
+      "status": 200
+    },
+    {
+      "content_type": "application/json",
+      "file": "",
+      "path": "/golang.org/x/tools/@v/v0.36.0.info",
+      "sha256": "e216832347c36cd14aef42dc5fc33f5a1cc8715533297beec84806513c697f2a",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/golang.org/x/tools/@v/v0.36.0.mod",
+      "sha256": "53792e623827ef40be8f1af36dcf12790e82780b3d33b4b0944f56a3584bc429",
+      "status": 200
+    },
+    {
+      "content_type": "application/zip",
+      "file": "",
+      "path": "/golang.org/x/tools/@v/v0.36.0.zip",
+      "sha256": "85b486030e995cd5b4d56dea92f247b32bf4e0ae2fe6816b29d4514b5a43fec8",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/golang.org/x/xerrors/@v/v0.0.0-20191204190536-9bdfabe68543.mod",
+      "sha256": "aa5e3ec9bb7b9f681609efac019d9de1a7ba7719248ff1eaa27e78882db3d7f5",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/google.golang.org/appengine/@v/v1.1.0.mod",
+      "sha256": "d0fb3f328a95259ddeeb7ef934f2abae0327c6a052ff1ab05a2b882178a953b8",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/google.golang.org/appengine/@v/v1.4.0.mod",
+      "sha256": "f95b808fed2c6febb23a8d11e92743583b37861584d302349ada5ae02a3874dd",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/google.golang.org/genproto/@v/v0.0.0-20180817151627-c66870c02cf8.mod",
+      "sha256": "4379a64312660353b2dadb20fd55d9968674bbc2bbcf09d50c0aba80111a64b2",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/google.golang.org/genproto/@v/v0.0.0-20190819201941-24fa4b261c55.mod",
+      "sha256": "4b8edb9554439c665a29e584eda81870cbb699092227d97ba8fa9641538d541d",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/google.golang.org/genproto/@v/v0.0.0-20200526211855-cb27e3aa2013.mod",
+      "sha256": "4ec394d3eca73687d111a3e0e88808b100687302b463b17869bcd026016748bd",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/google.golang.org/grpc/@v/v1.19.0.mod",
+      "sha256": "71de2597fd082e882ef08965ba0c3ee19d38f2df25920733cd434cf80a27ac35",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/google.golang.org/grpc/@v/v1.23.0.mod",
+      "sha256": "587c9b854d7f5f0181487c854a24fc4c01982e5641d302ce1d0f3d041951cb8b",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/google.golang.org/grpc/@v/v1.25.1.mod",
+      "sha256": "3c4690179945744ec5b01279df99be86153fd386d6fa6b8ef9888ace428cb182",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/google.golang.org/grpc/@v/v1.27.0.mod",
+      "sha256": "8ad8b97a2a43c2c76572c43a01c469a6e8ec3b049e739a8d3353c9c2ee4cd3d6",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/google.golang.org/grpc/@v/v1.33.2.mod",
+      "sha256": "74c09c930b5587527ec7bedb25986cce9589e76f0676096abad1a03565b3cff2",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/google.golang.org/protobuf/@v/v0.0.0-20200109180630-ec00e32a8dfd.mod",
+      "sha256": "a23990efb67ee10bb16d1d1936109cefa4e4262ae3da8d0748efb691614dbb78",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/google.golang.org/protobuf/@v/v0.0.0-20200221191635-4d8936d0db64.mod",
+      "sha256": "a6d950dd2a7eb82e51cf459d3f61f614b09d730adb9e8094d5bf96b043f38174",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/google.golang.org/protobuf/@v/v0.0.0-20200228230310-ab0ca4ff8a60.mod",
+      "sha256": "3b808d19947fb29e4db24ed5cb88941afc1927f538d80ad6f880ae4664a5d016",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/google.golang.org/protobuf/@v/v1.20.1-0.20200309200217-e05f789c0967.mod",
+      "sha256": "420ec9fba7793b96dff1c5ae9983656e72e1c0bd1d14dda2398aec1b294780ff",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/google.golang.org/protobuf/@v/v1.21.0.mod",
+      "sha256": "a532d488ff1097b330ff2e2929f39ecff8c2fa09dc7650b66ca5430c2d8303fb",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/google.golang.org/protobuf/@v/v1.22.0.mod",
+      "sha256": "394a49462cbf6dca4dd86f3cf0e8ddcbb9adc9397f73e82fecae54c79e9e4d53",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/google.golang.org/protobuf/@v/v1.23.0.mod",
+      "sha256": "394a49462cbf6dca4dd86f3cf0e8ddcbb9adc9397f73e82fecae54c79e9e4d53",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/google.golang.org/protobuf/@v/v1.23.1-0.20200526195155-81db48ad09cc.mod",
+      "sha256": "394a49462cbf6dca4dd86f3cf0e8ddcbb9adc9397f73e82fecae54c79e9e4d53",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/google.golang.org/protobuf/@v/v1.25.0.mod",
+      "sha256": "6dea80873d2758a81de6d16bcf6a7f45a27f2ad4c047b7b4da1e88481a974903",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/gopkg.in/check.v1/@v/v0.0.0-20161208181325-20d25e280405.mod",
+      "sha256": "5c306e0d633cd66a11b40e2e5fbbc6da42110db7d72ea3c1524ceb45ee40c33f",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/gopkg.in/check.v1/@v/v1.0.0-20190902080502-41f04d3bba15.mod",
+      "sha256": "5c306e0d633cd66a11b40e2e5fbbc6da42110db7d72ea3c1524ceb45ee40c33f",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/gopkg.in/yaml.v2/@v/v2.2.2.mod",
+      "sha256": "88d979d2f093d2397f756bc86efa2ca03f73a60d668ceb391b3510029f3f7cfc",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/gopkg.in/yaml.v2/@v/v2.2.4.mod",
+      "sha256": "88d979d2f093d2397f756bc86efa2ca03f73a60d668ceb391b3510029f3f7cfc",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/gopkg.in/yaml.v3/@v/v3.0.0-20200313102051-9f266ea9e77c.mod",
+      "sha256": "21579860a20306fcf43b1bd234d1fba319499c77611b71c05f9bf3ba90dab939",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/gopkg.in/yaml.v3/@v/v3.0.1.mod",
+      "sha256": "21579860a20306fcf43b1bd234d1fba319499c77611b71c05f9bf3ba90dab939",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/honnef.co/go/tools/@v/v0.0.0-20190102054323-c2f93a96b099.mod",
+      "sha256": "b1c60837ea61335f14df64f3194c3cd92e0f628f6064806718950f0d7a1dbe9e",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/honnef.co/go/tools/@v/v0.0.0-20190523083050-ea95bdfd59fc.mod",
+      "sha256": "b1c60837ea61335f14df64f3194c3cd92e0f628f6064806718950f0d7a1dbe9e",
+      "status": 200
+    },
+    {
+      "content_type": "application/json",
+      "file": "",
+      "path": "/k8s.io/klog/v2/@v/v2.90.1.info",
+      "sha256": "08c00c8e18f95aa37f16f7086ad423c709ec5107fbede3e225490dd2a952d6be",
+      "status": 200
+    },
+    {
+      "content_type": "text/plain; charset=UTF-8",
+      "file": "",
+      "path": "/k8s.io/klog/v2/@v/v2.90.1.mod",
+      "sha256": "b604118380d6a15b6fb1a00ca0360a37732bb3717e03d0bd7b62febd1a3b2f44",
+      "status": 200
+    },
+    {
+      "content_type": "application/zip",
+      "file": "",
+      "path": "/k8s.io/klog/v2/@v/v2.90.1.zip",
+      "sha256": "73f9da873c79b331e5b9d70a56ca89bda33f42b04564bf8f848807f60e3232e5",
+      "status": 200
+    }
+  ],
+  "upstream": "https://proxy.golang.org"
+}

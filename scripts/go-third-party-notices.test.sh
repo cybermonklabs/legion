@@ -67,6 +67,17 @@ run_notices() {
   if [ -n "$output" ]; then printf '%s\n' "$output"; fi
 }
 
+# The worker image's go-licenses stage points the download at proxy-replay with GO_LICENSES_PROXY.
+# Set to off, it must reach no proxy: the download fails, naming GOPROXY=off. The case after this
+# one downloads with GOPROXY=off in the environment, which the download must not read.
+echo 'case: --download reads the module proxy GO_LICENSES_PROXY names'
+status=0
+output=$(XDG_CACHE_HOME="$work/proxy-cache" GO_LICENSES_PROXY=off sh "$helper" --download 2>&1) || status=$?
+if [ -n "$output" ]; then printf '%s\n' "$output"; fi
+check 'exits non-zero' "$([ "$status" -ne 0 ] && echo true || echo false)"
+check 'names GOPROXY=off' "$(contains "$output" 'GOPROXY=off')"
+assert_locked
+
 echo 'case: --download acquires the complete locked graph without building a tool'
 run_helper --download
 check 'exits 0' "$(is "$status" 0)"

@@ -25,6 +25,9 @@ WORKER_IMAGE_CONTEXTS = {
     # -- apt (Part A Task 3)
 
     # -- go modules (Part A Task 4)
+    "gomod-go-licenses": "@worker_gomod_go_licenses//:context",
+    "gomod-gopls": "@worker_gomod_gopls//:context",
+    "gomod-workspace": "@worker_gomod_workspace//:context",
 
     # -- pinned downloads (Part A Task 6)
 
@@ -33,5 +36,6 @@ WORKER_IMAGE_CONTEXTS = {
     # -- azure-cli wheels (Part A Task 8)
 
     # -- notices (Part A Task 9)
+    "fetch-notices": "@worker_fetch_notices//:context",
 
 }
