@@ -26,8 +26,9 @@ const (
 	envoyRoot   = "../.."
 )
 
-// containerRigs are the packages of this module that may reach testcontainers in an untagged build:
-// the two whose containers are not NATS (internal/testpg runs pgvector, internal/tests3 SeaweedFS).
+// containerRigs are the packages of this module that may reach a container runtime: the three whose
+// containers are not NATS (internal/testpg runs pgvector, internal/tests3 SeaweedFS, and
+// internal/testclickhouse drives the event store's ClickHouse compose stack, behind eventstorelive).
 // The NATS rig, internal/testnats, is not among them: its container half (image.go,
 // callout_image.go and their tests) is built only under natslive, so the untagged walk reads no
 // testcontainers import of it, and one there means that half lost its tag. Every other package is
@@ -35,6 +36,7 @@ const (
 // a NATS container, and testcontainers.Run(ctx, testnats.Image) is the one that needs no such
 // import.
 var containerRigs = []string{
+	envoyModule + "/internal/testclickhouse",
 	envoyModule + "/internal/testpg",
 	envoyModule + "/internal/tests3",
 }
@@ -59,7 +61,7 @@ var dockerDriver = regexp.MustCompile(
 // as cmd/listener's tests do through testpg.URL whenever DISPATCH_TEST_DATABASE_URL is unset.
 // internal/smoke's containers are behind the smoke build tag and the NATS rig's own behind natslive,
 // so the untagged build reads neither import. The docker walk does not go by tag: it reads every
-// .go file, those included, and passes them because none drives docker by hand.
+// .go file, those included, and passes them because none outside the rigs drives docker by hand.
 func TestNoPackageOutsideTheRigsImportsOrDrivesAContainerRuntime(t *testing.T) {
 	t.Parallel()
 	t.Run("imports", func(t *testing.T) {
@@ -77,6 +79,9 @@ func TestNoPackageOutsideTheRigsImportsOrDrivesAContainerRuntime(t *testing.T) {
 			t.Fatalf("read no Go file under %s", envoyRoot)
 		}
 		for _, file := range files {
+			if slices.Contains(containerRigs, envoyModule+"/"+path.Dir(file)) {
+				continue
+			}
 			t.Errorf("%s drives a container runtime itself; a test that has to stop a server's traffic uses testnats.Server.Freeze, and one that has to stop the server, Server.Stop", file)
 		}
 	})

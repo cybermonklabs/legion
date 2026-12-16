@@ -634,6 +634,27 @@ func TestOSSVFindConsumersIsExactly(t *testing.T) {
 	}, natsgrant.OSSVFindConsumers(), "OSSVFindConsumers()")
 }
 
+// The event store's grant is exactly the list its kind's specification writes, entry for entry
+// and in order: for its one durable, event-store, the durable's create (the subject with no filter
+// token), its info, its pull and its acknowledgements, then the notification stream's info and
+// stored-message get, and a subscribe of its own inbox prefix alone, with no deny list. So an entry
+// added to either list or dropped from it, another durable's entry, a create with a filter token,
+// the direct get or _INBOX.> fails here. EventStoreDurable is event-store.
+func TestEventStoreIsExactly(t *testing.T) {
+	require.Equal(t, "event-store", natsgrant.EventStoreDurable)
+	require.Equal(t, natsgrant.Permissions{
+		Publish: []string{
+			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.event-store",
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.event-store",
+			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.event-store",
+			"$JS.ACK.ENVOY_NOTIFICATIONS.event-store.>",
+			"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
+			"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
+		},
+		Subscribe: []string{"_INBOX_envoy._event_store.>"},
+	}, natsgrant.EventStore(), "EventStore()")
+}
+
 // The OSS Verify find-index runner sets its inbox prefix to OSSVFindInbox (nats.CustomInboxPrefix),
 // and its grant admits replies under that prefix alone. Each row is a subscription a client makes:
 // the runner's request mux, the prefix, a nuid and * (nats.go's createNewRequestAndSend), and a
@@ -845,8 +866,10 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		// connects with, outside the root. The Job only sends requests, and a request's reply comes
 		// back through the service import's response mapping, which needs no export (ReplyRoot).
 		{"ossv-find-consumers", natsgrant.OSSVFindConsumers(), "", []string{"_INBOX_ossv_find_consumers.>"}},
-		// The topology service's prefix is under the root from its start.
+		// The topology service's and the event store's prefixes are under the root from their
+		// start.
 		{"topology", natsgrant.Topology(), natsgrant.TopologyInbox, nil},
+		{"event-store", natsgrant.EventStore(), natsgrant.EventStoreInbox, nil},
 		// The edge listener's own machine's prefix shares the root's characters but not its token,
 		// so a render with JetStream in an account of its own exports it once per edge machine
 		// until the edge listener moves under the root.
@@ -1241,6 +1264,7 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 		"StepDown()":          natsgrant.StepDown(),
 		"OSSVFind()":          natsgrant.OSSVFind(),
 		"OSSVFindConsumers()": natsgrant.OSSVFindConsumers(),
+		"EventStore()":        natsgrant.EventStore(),
 		"Topology()":          natsgrant.Topology(),
 		"HoldProbe()":         natsgrant.HoldProbe(),
 		"Operator(released)":  natsgrant.Operator(natsgrant.OperatorPhaseReleased),

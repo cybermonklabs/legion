@@ -24,9 +24,9 @@ type NATSServiceKind string
 // The kinds of entry. Dispatch, a listener, the webhook listener, a Legion daemon, the measurement
 // job, the JetStream reader (natsgrant.JSRead), the leader step-down service (natsgrant.StepDown),
 // the OSS Verify find-index runner (natsgrant.OSSVFind), the Job that makes that runner's
-// durable (natsgrant.OSSVFindConsumers), the provisioning Job that applies topology's public
-// table (natsgrant.Topology), an edge listener, the deployment's one operator identity
-// (natsgrant.Operator, of the writer hold's phase) and the writer hold's probe
+// durable (natsgrant.OSSVFindConsumers), the event store (natsgrant.EventStore), the provisioning
+// Job that applies topology's public table (natsgrant.Topology), an edge listener, the deployment's
+// one operator identity (natsgrant.Operator, of the writer hold's phase) and the writer hold's probe
 // (natsgrant.HoldProbe) are services the NATS auth service admits by their platform identity, each
 // answered with its kind's grant of natsgrant, an edge listener's built for the projects its entry
 // lists (natsgrant.Edge). The webhook listener is the listener that receives GitHub's webhook (its
@@ -43,7 +43,9 @@ type NATSServiceKind string
 // and acknowledges them, and creates no consumer; the Job that makes that durable creates or
 // updates it and reads its info, and a create can read every message a filter subject it names
 // admits, and deliver each to a subject of its choosing, so the deployment runs an
-// ossv-find-consumers entry's account only in the Job of its apply. The proof-frontier service
+// ossv-find-consumers entry's account only in the Job of its apply. The event store makes, reads,
+// pulls and acknowledges its one durable and reads the stream's info and stored messages. The
+// proof-frontier service
 // (natsgrant.ProofFrontier) reads only the Dispatch consumer for each project its entry names. A
 // client asks for a stepdown entry with the CONNECT user natscred.StepDownUser, and for every other
 // kind with natscred.ServiceUser (User), so an account may hold one stepdown entry beside one entry
@@ -59,6 +61,7 @@ const (
 	NATSStepDown          NATSServiceKind = "stepdown"
 	NATSOSSVFind          NATSServiceKind = "ossv-find"
 	NATSOSSVFindConsumers NATSServiceKind = "ossv-find-consumers"
+	NATSEventStore        NATSServiceKind = "event-store"
 	NATSOperator          NATSServiceKind = "operator"
 	NATSProbe             NATSServiceKind = "probe"
 	NATSEdgeListener      NATSServiceKind = "edge-listener"
@@ -145,8 +148,9 @@ const (
 // the entry: an entry of none of these forms or of an unknown kind, one ending in "=" with no
 // issuer name after it among them; a dispatch, listener, webhook-listener or edge-listener entry
 // with no machine id, and a daemon, measure, jsread, proof-frontier, stepdown, ossv-find,
-// ossv-find-consumers, topology, operator or probe entry with one; an empty machine id, one holding a
-// wildcard, a space or a control character (natsgrant.ServiceMachineID), and one the listener
+// ossv-find-consumers, event-store, topology, operator or probe entry with one; an empty machine
+// id, one holding a wildcard, a space or a control character (natsgrant.ServiceMachineID), and one
+// the listener
 // refuses (bus.CheckListenerMachineID: one holding the escape character '%', or whose durable name
 // is too long), so the auth service takes every machine id a listener starts with, a dotted one
 // among them, whose names the grant escapes as the listener does (bus.ListenerSpelling), an edge
@@ -156,7 +160,9 @@ const (
 // -, since its grant holds the leader step-down of the notification stream, which serves every
 // project, and cannot be held to projects; an ossv-find or ossv-find-consumers entry with -, since
 // its grant names a consumer of the notification stream, which serves every project, and cannot be
-// held to projects; a topology entry with -, since its grant creates and updates streams, which no
+// held to projects; an event-store entry with -, since its grant reads every message of the
+// notification stream, which serves every project, and cannot be held to projects; a topology
+// entry with -, since its grant creates and updates streams, which no
 // project scope can hold; an operator or probe entry with -, since the writer hold and the buckets
 // command reach no project's messages and no project scope can hold a stream create; a
 // proof-frontier entry with *, -, an empty scope, or a non-Kubernetes account; a second operator,
@@ -196,7 +202,7 @@ func ParseNATSServices(raw string, identities boot.Settings) ([]NATSService, err
 
 func parseNATSService(text string, identities boot.Settings) (NATSService, error) {
 	form := func() error {
-		return fmt.Errorf("%s must be <kind>/<machine id or ->/<scope>=<account> entries, scope * or - where allowed, or <KEY>[,<KEY>…] for edge-listener and proof-frontier, the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, operator or probe and the account system:serviceaccount:<namespace>:<name> or google:<service account email>, got %q", NATSServicesVariable, text)
+		return fmt.Errorf("%s must be <kind>/<machine id or ->/<scope>=<account> entries, scope * or - where allowed, or <KEY>[,<KEY>…] for edge-listener and proof-frontier, the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, event-store, topology, operator or probe and the account system:serviceaccount:<namespace>:<name> or google:<service account email>, got %q", NATSServicesVariable, text)
 	}
 	withAccount, names, named := cutIssuerNames(text)
 	head, account, ok := strings.Cut(withAccount, "=")
@@ -221,7 +227,7 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 			return NATSService{}, fmt.Errorf("%s entry %q names a machine id that %w", NATSServicesVariable, text, err)
 		}
 		entry.MachineID = machineID
-	case NATSDaemon, NATSMeasure, NATSJSRead, NATSProofFrontier, NATSStepDown, NATSOSSVFind, NATSOSSVFindConsumers, NATSTopology, NATSOperator, NATSProbe:
+	case NATSDaemon, NATSMeasure, NATSJSRead, NATSProofFrontier, NATSStepDown, NATSOSSVFind, NATSOSSVFindConsumers, NATSEventStore, NATSTopology, NATSOperator, NATSProbe:
 		if machineID != noMachineID {
 			return NATSService{}, fmt.Errorf("%s entry %q names a machine id, which a %s's grant does not take; write -", NATSServicesVariable, text, entry.Kind)
 		}
@@ -251,6 +257,8 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 			return NATSService{}, fmt.Errorf("%s entry %q holds the OSS Verify find-index runner to its exchange projects, which its grant cannot be held to: it names a consumer of the notification stream, which serves every project, so write *", NATSServicesVariable, text)
 		case NATSOSSVFindConsumers:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the Job that makes the OSS Verify find-index runner's durable to its exchange projects, which its grant cannot be held to: it names a consumer of the notification stream, which serves every project, so write *", NATSServicesVariable, text)
+		case NATSEventStore:
+			return NATSService{}, fmt.Errorf("%s entry %q holds the event store to its exchange projects, which its grant cannot be held to: it reads every message of the notification stream, which serves every project, so write *", NATSServicesVariable, text)
 		case NATSTopology:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the topology service to its exchange projects, which its grant cannot be held to: it creates and updates streams, and no project scope can hold a stream create, so write *", NATSServicesVariable, text)
 		case NATSOperator, NATSProbe:

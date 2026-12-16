@@ -203,12 +203,16 @@ func credentialKind(req Request) string {
 // natsgrant.OSSVFindConsumers, which creates or updates it and reads its info. Each names a
 // consumer of the notification stream, which serves every project, and is held to no project:
 // config.ParseNATSServices takes an ossv-find or ossv-find-consumers entry only with *, so
-// scopeGrant passes it whole. The topology service's is natsgrant.Topology, which creates and
-// updates only the streams and consumers the public topology table declares, and is held to no project:
-// config.ParseNATSServices takes a topology entry only with *, so scopeGrant passes it whole. The
-// proof-frontier grant reaches only Dispatch consumers for the entry's validated project list. A
-// proof-frontier entry with any other scope returns zero Permissions for the guard to refuse. The
-// operator's grant is the hold row's phase's, which decideOperator reads.
+// scopeGrant passes it whole. The event store's is natsgrant.EventStore, which makes, reads, pulls
+// and acknowledges its one durable of the notification stream and reads the stream's info and
+// stored messages of every subject, and is held to no project: config.ParseNATSServices takes an
+// event-store entry only with *, so scopeGrant passes it whole. The topology service's is
+// natsgrant.Topology, which creates and updates only the streams and consumers the public
+// topology table declares, and is held to no project: config.ParseNATSServices takes a topology
+// entry only with *, so scopeGrant passes it whole. The proof-frontier grant reaches only
+// Dispatch consumers for the entry's validated project list. A proof-frontier entry with any other
+// scope returns zero Permissions for the guard to refuse. The operator's grant is the hold row's
+// phase's, which decideOperator reads.
 func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 	switch entry.Kind {
 	case config.NATSDispatch:
@@ -238,6 +242,8 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.OSSVFind()
 	case config.NATSOSSVFindConsumers:
 		return natsgrant.OSSVFindConsumers()
+	case config.NATSEventStore:
+		return natsgrant.EventStore()
 	case config.NATSTopology:
 		return natsgrant.Topology()
 	case config.NATSProbe:

@@ -1,0 +1,91 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")  # keep
+
+go_library(
+    name = "event-store_lib",
+    srcs = [
+        "clickhouse.go",
+        "lossread.go",
+        "main.go",
+        "metrics.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/cmd/event-store",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/streamsink",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_binary(
+    name = "event-store",
+    embed = [":event-store_lib"],
+    visibility = ["//visibility:public"],
+)
+
+# acceptance_test.go builds only with the eventstorelive tag, so gazelle reads no import of it: the
+# embed and deps below are kept by hand, so live_go_srcs holds every package the live run compiles;
+# internal/testclickhouse, also tagged, declares no library, and the live target takes its files
+# through its all_files. config_test.go builds untagged.
+go_test(
+    name = "event-store_test",
+    srcs = [
+        "acceptance_test.go",  # keep: selected only with the eventstorelive Go build tag
+        "config_test.go",
+        "lossread_test.go",
+    ],
+    data = glob(["testdata/**"]),  # keep
+    embed = [":event-store_lib"],  # keep
+    deps = [
+        "//packages/envoy/internal/bus",  # keep
+        "//packages/envoy/internal/testnats",  # keep
+        "//packages/envoy/natsgrant",  # keep
+        "//packages/envoy/streamsink",  # keep
+        "@com_github_nats_io_nats_go//:nats_go",  # keep
+        "@com_github_nats_io_nats_go//jetstream",  # keep
+    ],
+)
+
+# The live acceptance (acceptance_test.go, Go build tag eventstorelive): testdata/run-live.sh starts
+# compose.yaml's ClickHouse stack with docker compose, runs the host go's
+# `go test -tags eventstorelive -run ^TestLive$` of this package in the checkout (no-sandbox;
+# requires-network for the images and modules it pulls), fails when that go test fails, and removes
+# its compose project when it exits. Exclusive: one stack's containers are limited to 5 CPUs and
+# 9 GB between them (compose.yaml), so two stacks on one runner would take each other's CPUs and
+# stretch the cases' time bounds. Its throughput case skips here: it needs a file of
+# production-shaped messages (EVENTSTORE_THROUGHPUT_FILE), which this repository does not hold.
+# The deadline is three times the slowest whole run seen, rounded up to a minute: 304 s through
+# run-live.sh on 2026-12-16, on a host with a load average near 1,000 on 288 CPUs.
+# keep
+harness_test(
+    name = "live_test",
+    src = "testdata/run-live.sh",
+    checkout = True,
+    data = [
+        ":all_files",
+        ":live_go_srcs",
+        "//:go_work",
+        "//packages/envoy/internal/testclickhouse:all_files",
+    ],
+    deadline = 960,
+    tags = [
+        "exclusive",
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
+)
+
+# The repository's Go sources the live target's host go test compiles: this package's and those of
+# every package of this repository its tests import (bazel/go/srcs.bzl).
+# keep
+go_srcs(
+    name = "live_go_srcs",
+    testonly = True,
+    deps = [":event-store_test"],
+)
