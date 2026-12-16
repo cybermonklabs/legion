@@ -39,7 +39,7 @@ import (
 // statements of its own: searchAsOfQuery, searchAsOfMeaningQuery and searchAsOfMeaningScopedQuery.
 // They were frozen at main's commit 5b6049e0, after main made their document keyword arms leave
 // out a document its delete marked at the cut, and frozen again at main's commit 88530c67, with the
-// prefix mainAt8853 (mainAt8853AsOfText, mainAt8853AsOfStatement): main's #8471 changed the page
+// prefix mainAt8853 (mainAt8853AsOfText, mainAt8853AsOfStatement): main had changed the page
 // those three statements share, which now selects the headline window's start and, from a lateral
 // of its own, the whole text behind a snippet and an ask's authored pieces, under two parameters
 // after the caller's viewer (whether the search reads display trees, and its cut). Every other
