@@ -8263,7 +8263,8 @@ Each item below names a status and code, then its meaning.
 - `409 ID_AMBIGUOUS`
 
   The id in a route's path is written short
-  — 8 or more characters of the hex digits and hyphens an id starts with, read without case — and two items or more carry it.
+  — 8 or more characters of the hex digits and hyphens an id starts with, read without case — and two items or more that the caller may read carry it.
+  An item of a project the caller cannot see is no candidate: a short id it shares with one other item names that item, and one it alone carries answers as one nothing carries; so do `?to=` on the references read and `?id=` on the question map.
   The body carries `candidates`, each with its `kind`, its whole `id`, its `ref` (the whole `dispatch://` reference), the issue key or project document that owns it, and its `first_line`, which is left out for a direct conversation the caller is not in.
   Write more of the id.
   An id written short that names one item is resolved before the route's handler runs, so the handler, the project-scope check and the response all read the whole id;
@@ -8315,6 +8316,12 @@ The [reference reads](../../internal/dispatch/api/references.go) check that the 
   Who can see a project is `access.Resolve`'s one rule: the project's owner and the people its access list names, every full member for a public project, and for an agent credential what its person sees and its list covers, so a personal token, whose list names no project, sees no private project.
   The document socket (`GET /ws/doc/{room}`) answers such a room `404` as it answers a room no document has.
   A file of an agent's conversation belongs to no project and is not held to this check.
+
+- `404 ISSUE_NOT_FOUND`, `404 NOT_FOUND`, `404 ASK_NOT_FOUND`, `404 COMMENT_NOT_FOUND`, `404 MESSAGE_NOT_FOUND`
+
+  A route whose path names an issue (`/issues/{key}` and every route under it, `/me/issues/{key}` among them), an ask, a comment or a message by its id answers one of a project its caller cannot see as it answers one that does not exist, before it decodes the request's body or runs its handler (`withinSeenItem`, `internal/dispatch/api/item_project.go`), by the rule the document routes keep.
+  A `/api/v1` read that answers a missing issue with an empty list answers such an issue with that empty list.
+  A direct message and an item of an agent's conversation file belong to no project and are not held to this check.
 
 - `404 TARGET_NOT_FOUND`
 

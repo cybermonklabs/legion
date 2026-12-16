@@ -337,7 +337,7 @@ func TestResolvePrefixesAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *tes
 		{privateAuthor, map[int]string{1: privateID, 2: privateBlock, 3: privateBlock}, []int{0}},
 	} {
 		who := read.who
-		whole, ambiguous, err := ResolvePrefixes(ctx, tx, &who, ids, text.Origins{})
+		whole, ambiguous, err := ResolvePrefixes(ctx, tx, &who, nil, ids, text.Origins{})
 		if err != nil {
 			t.Fatalf("ResolvePrefixes as %s: %v", who.ID, err)
 		}

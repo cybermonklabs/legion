@@ -203,7 +203,7 @@ func (s *server) resolvePathValue(
 	viewer refs.Viewer,
 	notFound prefixNotFound,
 ) bool {
-	whole, err := s.wholeID(r.Context(), kind, scope, prefix, who, viewer)
+	whole, err := s.wholeID(r, kind, scope, prefix, who, viewer)
 	if err != nil {
 		s.writeIDPrefixError(w, r, err)
 		return false
@@ -219,21 +219,29 @@ func (s *server) resolvePathValue(
 	return true
 }
 
-// wholeID is the whole id prefix names within scope, among the items who may see, and "" for a
-// prefix none of them carries, which each caller answers for itself: the prefix layer with the
-// 404 its route answers for a whole id of that kind (resolvePathValue), and the reference reads
-// by leaving the reference as written. An error is the answer the caller has to write rather than
-// one it can go on from, and writeIDPrefixError writes it: the 409 of a prefix two items or more
-// carry, or a database that could not be read.
+// wholeID is the whole id prefix names within scope, among the items who may see of the projects
+// the caller of r reads now (callerViewer, refs.Viewer.Projects), and "" for a prefix none of them
+// carries, which each caller answers for itself: the prefix layer with the 404 its route answers
+// for a whole id of that kind (resolvePathValue), and the reference reads by leaving the
+// reference as written. So an item of a project the caller does not read makes no prefix
+// ambiguous and is named by none, and a prefix it alone carries answers as one nothing carries.
+// An error is the answer the caller has to write rather than one it can go on from, and
+// writeIDPrefixError writes it: the 409 of a prefix two items or more carry, or a database that
+// could not be read.
 func (s *server) wholeID(
-	ctx context.Context,
+	r *http.Request,
 	kind string,
 	scope refs.Scope,
 	prefix string,
 	who model.Actor,
 	viewer refs.Viewer,
 ) (string, error) {
-	candidate, err := refs.ResolvePrefix(ctx, s.deps.Store.Pool, who, kind, scope, prefix, viewer)
+	projects, err := s.callerViewer(r)
+	if err != nil {
+		return "", err
+	}
+	viewer.Projects = &projects
+	candidate, err := refs.ResolvePrefix(r.Context(), s.deps.Store.Pool, who, kind, scope, prefix, viewer)
 	switch {
 	case err == nil:
 		return candidate.ID, nil

@@ -270,7 +270,7 @@ func (s *server) wholeReferences(ctx context.Context, who model.Actor, reference
 	if len(asked) == 0 {
 		return nil, nil
 	}
-	whole, many, err := refs.ResolvePrefixes(ctx, s.deps.Store.Pool, &who, asked, s.deps.Origins)
+	whole, many, err := refs.ResolvePrefixes(ctx, s.deps.Store.Pool, &who, nil, asked, s.deps.Origins)
 	if err != nil {
 		return nil, err
 	}

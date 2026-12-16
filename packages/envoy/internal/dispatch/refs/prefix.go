@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -100,10 +101,17 @@ func (e *ErrPrefixAmbiguous) Error() string {
 // Origins are the server's origins the caller reads with, whose dashboard URLs a candidate's first
 // line is cut around as references (FirstLine); an index-time resolver, which keeps no first line,
 // has none.
+//
+// Projects are the projects the caller reads now (access.Resolve), and an item of a project they
+// do not name is no candidate (queryArgs.andReads): so a prefix such an item alone carries names
+// nothing, and one it shares with an item the caller reads names that item. An item of no project
+// is held to its kind's own rule alone. Nil holds no project, which is the index-time resolver's
+// read: it resolves for the writer of the text it indexes, by the author rule alone (Reader.Items).
 type Viewer struct {
-	Human   bool
-	Session string
-	Origins text.Origins
+	Human    bool
+	Session  string
+	Origins  text.Origins
+	Projects *model.Viewer
 }
 
 // Scope is where ResolvePrefix looks.
@@ -145,8 +153,9 @@ type Scope struct {
 //
 // It answers for who: an item who may not see is no candidate, so a prefix it alone carries
 // matches nothing and one it shares with a visible item names that item, and neither its id nor
-// its first line is answered (VisibleKind, each kind's own predicate bound into the read). The
-// resolver answers for the writer of the text it indexes (Reader.Items), so what a short id
+// its first line is answered (VisibleKind, each kind's own predicate bound into the read). An item
+// of a project viewer does not read is no candidate either, by the same rule (Viewer.Projects).
+// The resolver answers for the writer of the text it indexes (Reader.Items), so what a short id
 // resolves to, and whether it stays ambiguous, tells that writer nothing of an item they may not
 // see.
 //
@@ -195,13 +204,13 @@ func readPrefixCandidates(ctx context.Context, q store.Queryer, who model.Actor,
 	}
 	switch kind {
 	case "ask", "comment":
-		return itemPrefixCandidates(ctx, q, &who, kind, scope, prefix, viewer.Origins)
+		return itemPrefixCandidates(ctx, q, &who, kind, scope, prefix, viewer)
 	case "message":
 		return messagePrefixCandidates(ctx, q, &who, scope, prefix, viewer)
 	case "artifact":
-		return artifactPrefixCandidates(ctx, q, &who, scope, prefix, viewer.Origins)
+		return artifactPrefixCandidates(ctx, q, &who, scope, prefix, viewer)
 	case "block":
-		return blockPrefixCandidates(ctx, q, &who, scope, prefix, viewer.Origins)
+		return blockPrefixCandidates(ctx, q, &who, scope, prefix, viewer)
 	}
 	return nil, nil
 }
@@ -244,10 +253,10 @@ func pickPrefixCandidate(kind, prefix string, found []Candidate) (Candidate, boo
 
 // itemPrefixCandidates is the asks or comments prefix names, oldest id first. An ask and a
 // comment are owned by an issue or by a document (asks_one_owner, comments_one_owner), so either
-// scope narrows the uuid range by the column that owns the row. An item who may not see is none
-// of them. Its errors name the table it reads, which kind chooses and does not spell
-// (ResolvePrefix).
-func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, kind string, scope Scope, prefix string, origins text.Origins) ([]Candidate, error) {
+// scope narrows the uuid range by the column that owns the row. An item who may not see, or of a
+// project viewer does not read, is none of them. Its errors name the table it reads, which kind
+// chooses and does not spell (ResolvePrefix).
+func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, kind string, scope Scope, prefix string, viewer Viewer) ([]Candidate, error) {
 	lower, upper, ok := uuidRange(prefix)
 	if !ok || scope.Version != 0 || scope.IssueKey != "" && scope.Document != "" {
 		return nil, nil
@@ -269,7 +278,8 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 	case scope.Document != "":
 		query += ` and item.artifact_id = (select id from artifacts where ref_key = ` + args.param(scope.Document) + `)`
 	}
-	query += args.andVisible(who, kind, `item.id::text`) + ` order by item.id limit ` + prefixLimit
+	query += args.andVisible(who, kind, `item.id::text`) + args.andReads(viewer.Projects, `coalesce(issue.project_key, doc.project_key)`) +
+		` order by item.id limit ` + prefixLimit
 	rows, err := q.Query(ctx, query, args.values...)
 	if err != nil {
 		return nil, fmt.Errorf("read the %s an id prefix names: %w", table, err)
@@ -283,7 +293,7 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 		if err := rows.Scan(append([]any{&id, &issueKey, &project, &slug, &body}, marks.targets()...)...); err != nil {
 			return nil, fmt.Errorf("scan the %s an id prefix names: %w", table, err)
 		}
-		candidate, err := itemCandidate(kind, id, issueKey, project, slug, body, origins, marks)
+		candidate, err := itemCandidate(kind, id, issueKey, project, slug, body, viewer.Origins, marks)
 		if err != nil {
 			return nil, err
 		}
@@ -293,7 +303,8 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 }
 
 // messagePrefixCandidates is the messages prefix names, oldest id first. A message is owned by an
-// issue alone, so a document scope names nothing. A message who may not see is none of them.
+// issue alone, so a document scope names nothing. A message who may not see, or of an issue of a
+// project viewer does not read, is none of them.
 //
 // A direct message's first line is the one a caller may not read, so for a session viewer the
 // same query reports, for each direct message among the candidates, whether that session is in
@@ -313,7 +324,8 @@ func messagePrefixCandidates(ctx context.Context, q store.Queryer, who *model.Ac
 	if scope.IssueKey != "" {
 		candidates += ` and m.issue_key = ` + args.param(scope.IssueKey)
 	}
-	candidates += args.andVisible(who, "message", `m.id::text`) + ` order by m.id limit ` + prefixLimit
+	candidates += args.andVisible(who, "message", `m.id::text`) + args.andReads(viewer.Projects, messageProjectSQL) +
+		` order by m.id limit ` + prefixLimit
 	threads, inConversation := "", "false"
 	if !viewer.Human && viewer.Session != "" {
 		threads = `,
@@ -396,8 +408,8 @@ func itemCandidate(kind, id string, issueKey *string, project, slug, body string
 
 // artifactPrefixCandidates is the documents and files prefix names, oldest id first. A document
 // is owned by an issue or by a project, never by a document, so a document scope names nothing.
-// A document who may not see is none of them.
-func artifactPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, scope Scope, prefix string, origins text.Origins) ([]Candidate, error) {
+// A document who may not see, or of a project viewer does not read, is none of them.
+func artifactPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, scope Scope, prefix string, viewer Viewer) ([]Candidate, error) {
 	lower, upper, ok := uuidRange(prefix)
 	if !ok || scope.Version != 0 || scope.Document != "" {
 		return nil, nil
@@ -409,7 +421,7 @@ func artifactPrefixCandidates(ctx context.Context, q store.Queryer, who *model.A
 	if scope.IssueKey != "" {
 		query += ` and a.issue_key = ` + args.param(scope.IssueKey)
 	}
-	query += args.andVisible(who, "artifact", `a.ref_key`) + ` order by a.id limit ` + prefixLimit
+	query += args.andVisible(who, "artifact", `a.ref_key`) + args.andReads(viewer.Projects, `a.project_key`) + ` order by a.id limit ` + prefixLimit
 	rows, err := q.Query(ctx, query, args.values...)
 	if err != nil {
 		return nil, fmt.Errorf("read the documents an id prefix names: %w", err)
@@ -422,7 +434,7 @@ func artifactPrefixCandidates(ctx context.Context, q store.Queryer, who *model.A
 		if err := rows.Scan(append(document.targets(), &name)...); err != nil {
 			return nil, fmt.Errorf("scan the documents an id prefix names: %w", err)
 		}
-		found = append(found, artifactCandidate(document, name, origins))
+		found = append(found, artifactCandidate(document, name, viewer.Origins))
 	}
 	return found, rows.Err()
 }
@@ -447,8 +459,9 @@ func artifactCandidate(document documentParent, name string, origins text.Origin
 // version (BlockTextAt reads one block the same way). A block id is text, not a uuid, so the
 // prefix is matched on it, which is a read of the one document's blocks and not a scan. A block
 // who may not see is none of them, at its node's id, the document's ref_key, '#' and the block
-// id, whichever version names it.
-func blockPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, scope Scope, prefix string, origins text.Origins) ([]Candidate, error) {
+// id, whichever version names it, and so is every block of a document of a project viewer does
+// not read.
+func blockPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, scope Scope, prefix string, viewer Viewer) ([]Candidate, error) {
 	if scope.Document == "" || scope.IssueKey != "" || scope.Version < 0 || scope.Version > math.MaxInt32 {
 		return nil, nil
 	}
@@ -458,7 +471,7 @@ func blockPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 		from document_blocks d
 		join artifacts a on a.id = d.artifact_id
 		where a.ref_key = ` + document + ` and starts_with(lower(d.block_id), ` + written + `)` +
-		args.andVisible(who, "block", `d.node_id`) + `
+		args.andVisible(who, "block", `d.node_id`) + args.andReads(viewer.Projects, `a.project_key`) + `
 		order by d.block_id limit ` + prefixLimit
 	if scope.Version > 0 {
 		version := args.param(scope.Version)
@@ -472,7 +485,7 @@ func blockPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 			) t
 			where a.ref_key = ` + document + ` and t.text is not null
 			  and exists (select 1 from document_indexed_versions i where i.artifact_id = a.id and i.version = ` + version + `)` +
-			args.andVisible(who, "block", `a.ref_key || '#' || t.block_id`) + `
+			args.andVisible(who, "block", `a.ref_key || '#' || t.block_id`) + args.andReads(viewer.Projects, `a.project_key`) + `
 			order by t.block_id limit ` + prefixLimit
 	}
 	rows, err := q.Query(ctx, query, args.values...)
@@ -487,7 +500,7 @@ func blockPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 		if err := rows.Scan(append([]any{&blockID, &body}, document.targets()...)...); err != nil {
 			return nil, fmt.Errorf("scan the blocks an id prefix names in one document version: %w", err)
 		}
-		found = append(found, blockCandidate(blockID, body, document, origins))
+		found = append(found, blockCandidate(blockID, body, document, viewer.Origins))
 	}
 	return found, rows.Err()
 }
@@ -521,6 +534,9 @@ type queryArgs struct {
 	// seen is the placeholder the acting credential is bound at, once the query binds a
 	// predicate (andVisible), and "" until then.
 	seen string
+	// reads is the placeholder the projects the reader reads are bound at, once the query binds
+	// them (andReads), and "" until then.
+	reads string
 }
 
 func (a *queryArgs) param(value any) string {
@@ -551,6 +567,24 @@ func (a *queryArgs) andVisible(who *model.Actor, kind, address string) string {
 	}
 	return ` and ` + a.visible(who, kind, address)
 }
+
+// andReads holds a row to the projects its reader reads now, projects (Viewer.Projects): a row of
+// the project projectExpr names passes where access.ProjectClause passes that project, the rule
+// every read of a project's object answers by (api's viewerReads), and a row of no project, where
+// projectExpr is null, is left to the predicate of its kind. Nil projects binds nothing.
+func (a *queryArgs) andReads(projects *model.Viewer, projectExpr string) string {
+	if projects == nil {
+		return ""
+	}
+	if a.reads == "" {
+		a.reads = a.param(access.VisibilityArgument(*projects))
+	}
+	return ` and (` + projectExpr + ` is null or ` + access.ProjectClause(projectExpr, a.reads) + `)`
+}
+
+// messageProjectSQL is the project of the issue the message m hangs from, null for a message on no
+// issue.
+const messageProjectSQL = `(select message_issue.project_key from issues message_issue where message_issue.key = m.issue_key)`
 
 // uuidRange is the range of uuids prefix names: the prefix, lowercased, with its remaining hex
 // digits filled with `0` and with `f` and its remaining hyphens where a uuid writes them, so a

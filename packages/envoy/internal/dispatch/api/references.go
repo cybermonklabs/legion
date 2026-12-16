@@ -483,8 +483,8 @@ func graphDocumentBlock(node model.GraphNode, blockID string) (refs.DocumentBloc
 
 // wholeReference is ref with its item id, or its block id, written whole where the request
 // wrote it short: the one item of the owner the reference names that carries the prefix, among
-// the items who may see. ok is false once it has written the answer itself, the 409 of a prefix
-// two items or more carry.
+// the items who may see of the projects the caller reads (wholeID). ok is false once it has
+// written the answer itself, the 409 of a prefix two items or more carry.
 //
 // Which owner, and so which set the prefix names one of, is read from the reference by the one
 // rule the index-time resolver reads it by (refs.PrefixScope): an ask's, a comment's or a
@@ -501,7 +501,7 @@ func (s *server) wholeReference(w http.ResponseWriter, r *http.Request, ref text
 		return ref, true
 	}
 	// A prefix nothing carries is "" and no error, which this route leaves as written.
-	whole, err := s.wholeID(r.Context(), kind, scope, written, who, viewer)
+	whole, err := s.wholeID(r, kind, scope, written, who, viewer)
 	if err != nil {
 		s.writeIDPrefixError(w, r, err)
 		return ref, false
@@ -661,7 +661,7 @@ func (s *server) readQuestionMapWithTag(w http.ResponseWriter, r *http.Request, 
 	if isPrefix {
 		// A prefix nothing carries is left as written, and the read below answers this route's
 		// own 404 for a source whose text belongs to no document.
-		whole, err := s.wholeID(ctx, kind, refs.Scope{}, id, who, refs.Viewer{Human: human, Origins: s.deps.Origins})
+		whole, err := s.wholeID(r, kind, refs.Scope{}, id, who, refs.Viewer{Human: human, Origins: s.deps.Origins})
 		if err != nil {
 			s.writeIDPrefixError(w, r, err)
 			return referenceQuestions{}, nil, false

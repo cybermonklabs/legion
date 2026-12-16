@@ -602,7 +602,7 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 			{Kind: "block", Scope: Scope{Document: "CORE-1/spec", Version: 1}, Prefix: "00000000"},
 		} {
 			record("ResolvePrefixes", fmt.Sprintf("ResolvePrefixes of kind %s in %+v", asked.Kind, asked.Scope), func() error {
-				_, _, err := ResolvePrefixes(ctx, recorder, &who, []ShortID{asked}, text.Origins{})
+				_, _, err := ResolvePrefixes(ctx, recorder, &who, nil, []ShortID{asked}, text.Origins{})
 				return err
 			})
 		}

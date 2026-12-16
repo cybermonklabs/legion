@@ -305,7 +305,9 @@ func (d *v2Request) stateOutside(allowed []string) (string, bool) {
 // refusals the engine already gave it, an answered ask's conflict on /api/v1 included. The ask's
 // kind is read alone, not the ask. An id no ask has, a kind that cannot be read, and a database
 // that cannot be reached refuse the request: it is refused for the ask it names or as an error of
-// the server, never let through to a key it cannot judge.
+// the server, never let through to a key it cannot judge. An ask of a project the caller does not
+// read is refused as an id no ask has, as the handler's own check refuses it (withinSeenItem), so
+// the refusal tells nothing of its kind.
 func (s *server) gateApproveOnlyAskAnswer(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	if !route.ApproveApprovalAsks {
 		return next
@@ -319,16 +321,29 @@ func (s *server) gateApproveOnlyAskAnswer(route apiRoute, next http.HandlerFunc)
 		if route.Version != apiV2 && !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
 			return
 		}
+		// The route's own 404, as the handler answers it: on /api/v2 its ASK_NOT_FOUND, and on
+		// /api/v1 writeHandlerError's answer of pgx.ErrNoRows, as the handler's.
+		missing := func(w http.ResponseWriter, r *http.Request) {
+			if route.Version == apiV2 {
+				s.writeHandlerError(w, r, askNotFoundV2(id))
+				return
+			}
+			s.writeHandlerError(w, r, pgx.ErrNoRows)
+		}
 		kind, err := s.askKind(r.Context(), id)
 		switch {
-		case errors.Is(err, pgx.ErrNoRows) && route.Version == apiV2:
-			// The route's own 404, as the handler answers it. On /api/v1 writeHandlerError answers
-			// pgx.ErrNoRows as the handler does.
-			err = askNotFoundV2(id)
-		case err == nil:
-			err = approveOnlyAnswerRefusal(true, kind)
+		case errors.Is(err, pgx.ErrNoRows):
+			missing(w, r)
+			return
+		case err != nil:
+			s.writeHandlerError(w, r, err)
+			return
 		}
-		if err != nil {
+		r, seen := s.readsDocumentProjectOf(w, r, s.projectOfAsk, missing)
+		if !seen {
+			return
+		}
+		if err := approveOnlyAnswerRefusal(true, kind); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

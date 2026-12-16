@@ -1327,7 +1327,11 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	if route.decoded() {
 		decoder = mustV2Decoder(route)
 	}
-	handler := route.Handler
+	// Just around the handler, where the handler would look the issue, the ask, the comment or the
+	// message its path names up, so a request for one of a project its caller does not read meets
+	// every layer a request for one that does not exist meets - the decoder, the gates, the keyed
+	// layer and its headers - and is answered as that one is (withinSeenItem).
+	handler := s.withinSeenItem(route, route.Handler)
 	if reportsWriteRecipients(route) {
 		handler = s.nameWriteRecipients(handler)
 	}
