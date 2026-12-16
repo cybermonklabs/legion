@@ -856,7 +856,9 @@ func queryRuns(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]Run
 // obligation needs no run: an earlier release may have counted no start of that acceptance. Its
 // own row keeps it without creating a run or changing any historical run. A sign-off the place
 // already holds of the same generation keeps its first moment, so a replay of the sign-off moves
-// no time; one of another generation takes at.
+// no time; one of another generation takes at. It keeps its issue among the writes of ctx
+// (noteIssueWrite), so the fact that applies the sign-off settles the issue (workflow's
+// SettleFact), as every writer of an input of a run's end does.
 func (s *Postgres) MarkSignedOff(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, at time.Time) error {
 	if task.zero() {
 		return fmt.Errorf("mark a sign-off: %w", errNoTask)
@@ -869,6 +871,7 @@ func (s *Postgres) MarkSignedOff(ctx context.Context, tx pgx.Tx, task TaskID, pl
 		task.issue, task.id, place.Kind, place.Position, int64(task.generation), at.UTC()); err != nil {
 		return fmt.Errorf("mark the sign-off of %s %s/%s/%d: %w", task.issue, task.id, place.Kind, place.Position, err)
 	}
+	noteIssueWrite(ctx, task.issue)
 	return nil
 }
 
