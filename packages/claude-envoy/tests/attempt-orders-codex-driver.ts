@@ -76,6 +76,7 @@ import {
   type CodexAdmission,
   claimAdmission,
   type NativeClaimant,
+  nativeMessageRows,
 } from "../src/codex/codex-admission"
 import { type CodexAgentStream, startCodexAgentStream } from "../src/codex/codex-agent-stream"
 import { createCodexDelivery } from "../src/codex/codex-delivery"
@@ -290,6 +291,7 @@ export class CodexOrderDriver implements HostDriver {
       // The marker-framed text `codex queue` is given (`queuedPrompt`).
       queue: (item) => native.queue(item.content),
       sessionId: () => SESSION,
+      nativeRow: async (_sessionId, messageId) => nativeMessageRows(this.#rollout).has(messageId),
       taken: (item) => stream.delivered(item.content, item.dispatchMessageId),
       warn,
     })

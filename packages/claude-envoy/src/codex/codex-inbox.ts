@@ -1,9 +1,10 @@
 import { randomBytes } from "node:crypto"
-import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises"
+import { existsSync } from "node:fs"
+import { mkdir, readdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { z } from "zod"
 import type { TakenMessage } from "../taken-messages"
-import { hookContextEntry } from "./codex-message-id"
+import { escapeMarkers, hookContextEntry } from "./codex-message-id"
 
 /**
  * The Codex plugin's inbox: messages waiting for the running turn of one session.
@@ -18,7 +19,8 @@ import { hookContextEntry } from "./codex-message-id"
  *
  * Layout under the session's directory: `waiting/<order>-<random>.json` is a message nobody took,
  * `checking/` holds an undecided admission, `taken/` what the hook took and `queued/` what the
- * server handed to `codex queue`. An undecided admission is never a taken marker.
+ * server handed to `codex queue`. An undecided admission is never a taken marker, and one whose
+ * hook died undecided goes back to `waiting/` (`returnUndecided`).
  */
 export interface CodexInboxItem {
   readonly content: string
@@ -89,6 +91,12 @@ export async function takenBy(
   return undefined
 }
 
+/** Whether a hook took the line `name` of `directory`: moved it to `taken/`, the step it takes
+ *  only once it decided the line, and before it hands Codex any text. */
+export function hookTook(directory: string, name: string): boolean {
+  return existsSync(join(directory, TAKEN_DIRECTORY.hook, name))
+}
+
 /**
  * Takes the one line `name` out of `directory`'s waiting lines, where nothing took it yet: answers
  * whether it was still waiting, so a caller refuses its write only when no taker can deliver it.
@@ -151,12 +159,15 @@ export const HOOK_CONTEXT_MAX_BYTES = 8_000
  * With `maxContextBytes`, it stops at the first message that would take `inboxContext`'s text past
  * that many bytes, and leaves it and every later one waiting, in order, for `codex queue` at the
  * turn's end, which takes a message of any length.
+ *
+ * `admit` decides each marked line, by its item and its file's name, while the line is in
+ * `checking/`.
  */
 export async function takeInbox(
   directory: string,
   taker: CodexInboxTaker,
   maxContextBytes?: number,
-  admit?: (item: CodexInboxItem) => InboxAdmission,
+  admit?: (item: CodexInboxItem, name: string) => InboxAdmission,
 ): Promise<{ readonly name: string; readonly item: CodexInboxItem }[]> {
   const waiting = join(directory, "waiting")
   let names: string[]
@@ -187,6 +198,14 @@ export async function takeInbox(
       if (admit !== undefined && waitingItem.dispatchMessageId !== undefined) {
         destination = join(directory, "checking")
         await mkdir(destination, { recursive: true, mode: 0o700 })
+        // A rename keeps the file's times, and `returnUndecided` reads the line's time in
+        // checking/ from this one.
+        const now = new Date()
+        try {
+          await utimes(join(waiting, name), now, now)
+        } catch {
+          continue
+        }
       }
     }
     try {
@@ -202,7 +221,7 @@ export async function takeInbox(
       continue
     }
     const admission =
-      admit !== undefined && item.dispatchMessageId !== undefined ? admit(item) : "take"
+      admit !== undefined && item.dispatchMessageId !== undefined ? admit(item, name) : "take"
     if (admission === "retry") {
       // An undecided admission is no delivery: the server may still queue it, and order holds.
       await rename(join(destination, name), join(waiting, name))
@@ -214,15 +233,55 @@ export async function takeInbox(
   return taken
 }
 
+/**
+ * How long a line stays in `checking/` before the server's sweep returns it (`returnUndecided`).
+ * Codex kills a `PostToolUse` hook 10 s after it starts it (`timeout` in `codex/hooks/hooks.json`),
+ * and the hook dates a line it moves there once it runs, so past this, with a margin for the kill
+ * itself, no hook decides the line any more.
+ */
+const UNDECIDED_ADMISSION_MS = 15_000
+
+/**
+ * Returns the line `name` that a hook moved into `directory`'s `checking/` more than
+ * `UNDECIDED_ADMISSION_MS` ago and never decided: to `taken/` where `written` says a native row
+ * names its Send, as the hook's own `skip` does, else to `waiting/`, in its place in the order,
+ * where the next hook or the server's sweep takes it.
+ */
+export async function returnUndecided(
+  directory: string,
+  name: string,
+  written: (messageId: string) => Promise<boolean>,
+): Promise<void> {
+  const checking = join(directory, "checking", name)
+  let item: CodexInboxItem
+  try {
+    if (Date.now() - (await stat(checking)).mtimeMs <= UNDECIDED_ADMISSION_MS) return
+    item = InboxItemSchema.parse(JSON.parse(await readFile(checking, "utf8")))
+  } catch {
+    return
+  }
+  const to =
+    item.dispatchMessageId !== undefined && (await written(item.dispatchMessageId))
+      ? TAKEN_DIRECTORY.hook
+      : "waiting"
+  await mkdir(join(directory, to), { recursive: true, mode: 0o700 })
+  try {
+    await rename(checking, join(directory, to, name))
+  } catch {
+    // A hook still running past Codex's timeout, whose Codex died and so never killed it, moved it.
+  }
+}
+
 /** The text a `PostToolUse` hook hands Codex for messages it took: each message whole, in order,
  *  under one line saying where they came from. A person's own message says it is theirs, since
- *  Codex frames hook text as an instruction rather than as something a person typed. */
+ *  Codex frames hook text as an instruction rather than as something a person typed. A message's
+ *  marker lines are escaped (`escapeMarkers`), so only the hook's own frames name a receipt. */
 export function inboxContext(items: readonly CodexInboxItem[]): string {
   return [
     "Messages delivered to this session while it worked (Envoy, through the Envoy plugin):",
     ...items.map((item) =>
       item.dispatchMessageId === undefined
-        ? item.content
+        ? escapeMarkers(item.content)
         : hookContextEntry(item.dispatchMessageId, item.content),
     ),
   ].join("\n\n")

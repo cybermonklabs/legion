@@ -291,6 +291,7 @@ writeFileSync(${JSON.stringify(queued)}, JSON.stringify({argument, pending}));
     const delivery = createCodexDelivery({
       inboxDirectory: () => inbox,
       sessionId: () => "thread",
+      nativeRow: async () => false,
       queue: (item) =>
         takes.queue({ executable: binary, codexHome: directory, env: {} }, "thread", item, journal),
       warn: (warning) => {
