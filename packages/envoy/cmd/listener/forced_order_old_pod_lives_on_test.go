@@ -32,6 +32,10 @@ const (
 	// (testdata/hooked/v<version>/server.patch, loopAndGatherMsgs). It is reported under the
 	// consumer's lock, so the row awaits it and holds nothing there.
 	consumerRequeued = testnats.Point("consumer.requeued")
+	// ackProcess is the hooked server's point where a consumer takes one acknowledgement off its
+	// queue, before it applies it (testdata/hooked/v<version>/server.patch, processAck): held
+	// there, the consumer applies no acknowledgement until the hold lets go.
+	ackProcess = testnats.Point("ack.process")
 	// takeOverConnection names the next owner's session-consumer connection, so the hooks tell its
 	// publishes from the old pod's, whose connection keeps the default name.
 	takeOverConnection = "take-over-session-consumers"
@@ -70,14 +74,25 @@ const (
 // waits until its relay holds every message as a frame, sent to the session, so its hand-over naks
 // every one. Then it ends the old pod's term and waits for its run's hand-over line before it reads
 // whether the old pod pulled, so that reading comes after the last thing the old pod can send.
+//
+// The "late_hand_back" row is the one in which the old pod refuses its restart and its term's end
+// then hands its 16 frames back after the next owner's deliveries. The recreated consumer keeps
+// the deleted one's name in the fixed naming mode and counts its deliveries from 1 again, so a nak
+// of the deleted consumer's delivery of seq 1 that it applies after it delivered seq 1 to the next
+// owner falls within its own deliveries and names a message pending there, and nats-server's
+// processNak sends seq 1 to the next owner again, as delivery 2, behind seq 16. The row holds the
+// consumer's acknowledgements (ackProcess) from before the old pod's term ends until the next owner
+// has been sent every message, then lets them go and waits until each is applied, so a repeat a
+// hand-back makes reaches the session before the marker that ends the row.
 func TestForcedOrderATakeOverWhoseOldPodLivesOnSendsTheNextOwnerEveryMessageOnceInStreamOrder(t *testing.T) {
 	// Not parallel: each row installs the server's forced-order hook (testnats.Hook), a
 	// process-wide CompareAndSwap that refuses a second test hooking the server at once.
-	t.Run("held", func(t *testing.T) { oldPodLivesOnPastTheTakeOver(t, true) })
-	t.Run("natural", func(t *testing.T) { oldPodLivesOnPastTheTakeOver(t, false) })
+	t.Run("held", func(t *testing.T) { oldPodLivesOnPastTheTakeOver(t, true, false) })
+	t.Run("natural", func(t *testing.T) { oldPodLivesOnPastTheTakeOver(t, false, false) })
+	t.Run("late_hand_back", func(t *testing.T) { oldPodLivesOnPastTheTakeOver(t, false, true) })
 }
 
-func oldPodLivesOnPastTheTakeOver(t *testing.T, holdLoop bool) {
+func oldPodLivesOnPastTheTakeOver(t *testing.T, holdLoop, lateHandBack bool) {
 	old := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 	fake := clocktest.New(time.Unix(0, 0))
 	old.relays.clock = fake
@@ -166,17 +181,35 @@ func oldPodLivesOnPastTheTakeOver(t *testing.T, holdLoop bool) {
 		}
 	}
 
+	acks := "$JS.ACK." + bus.Stream + "." + consumer + "."
 	var loop *testnats.Hold
 	if holdLoop {
 		loop = hooks.Hold(consumerGather, testnats.Consumer(consumer))
 	}
+	// The next owner's stand-in answers nothing, so every acknowledgement of the consumer from
+	// here on is the old pod's. Held at the first, the server applies none of them until the next
+	// owner has been sent every message.
+	var lateAcks *testnats.Hold
+	if lateHandBack && !rePulled {
+		lateAcks = hooks.Hold(ackProcess, testnats.Stream(bus.Stream),
+			testnats.Where("an acknowledgement of the session's consumer", func(e testnats.Event) bool {
+				return strings.HasPrefix(e.Subject, acks)
+			}))
+	}
 	naks := hooks.Mark()
 	oldPodsTermEnds(t, old)
 	awaitLogLine(t, old, "session relay stopped;")
+	if lateAcks != nil {
+		// The old pod writes its hand-back naks on its session-consumer connection before that
+		// line, and the server reads a connection's messages in order: once it has answered a
+		// request made on that connection after the line, it has read every nak.
+		if _, err := old.deps.consumers.consumers.Info(testwait.Context(t), sessionID); err != nil {
+			t.Fatalf("read the session's consumer through the old pod's session-consumer connection: %v", err)
+		}
+	}
 	if rePulled {
 		// The old pod's hand-over naks the deliveries of the recreated consumer it took; the next
 		// owner's pull request goes on only once the server has applied every one.
-		acks := "$JS.ACK." + bus.Stream + "." + consumer + "."
 		for _, seq := range stored {
 			hooks.Await(t, ackProcessed, testnats.After(naks), testnats.Stream(bus.Stream),
 				testnats.Where("the old pod's hand-over nak of seq "+strconv.FormatUint(seq, 10), func(e testnats.Event) bool {
@@ -205,6 +238,21 @@ func oldPodLivesOnPastTheTakeOver(t *testing.T, holdLoop bool) {
 		}
 		back = append(back, frame)
 	}
+	if lateAcks != nil {
+		// Every acknowledgement the old pod's connection published after the take-over: each
+		// reached the server before the next owner's pull request went on (the read above), and
+		// none is applied before the hold lets the first go. Let go now, each is applied after the
+		// next owner's deliveries, and the row waits until every one is.
+		late := hooks.Events(testnats.ClientPublish, testnats.After(afterTakeOver),
+			testnats.Where("an acknowledgement the old pod's connection published to the session's consumer", func(e testnats.Event) bool {
+				return strings.HasPrefix(e.Subject, acks) && !strings.HasPrefix(e.Client, takeOverConnection)
+			}))
+		lateAcks.Release()
+		for _, e := range late {
+			hooks.Await(t, ackProcessed, testnats.After(naks), testnats.Stream(bus.Stream), testnats.Subject(e.Subject))
+		}
+		t.Logf("the old pod's connection published %d acknowledgement(s) to the consumer the next owner recreated after the take-over, applied after the next owner's deliveries", len(late))
+	}
 	order := make([]string, len(back))
 	for i, frame := range back {
 		order[i] = strconv.FormatUint(frame.seq, 10) + "/" + frame.msg.Header.Get(relayHeaderDelivered)
@@ -226,5 +274,17 @@ func oldPodLivesOnPastTheTakeOver(t *testing.T, holdLoop bool) {
 			t.Fatalf("the next owner was sent seq %d as delivery %s, want its first: its restart created the consumer again at its ack floor, and no other pull took the message from it; it was sent %v", stored[i], delivered, order)
 		}
 	}
-	next.noneThroughMarker(t, standIn, sessionID)
+	marker := next.noneThroughMarker(t, standIn, sessionID)
+	if lateAcks != nil {
+		// The session answers the marker, so the next owner acknowledges it: an acknowledgement
+		// of the consumer that reaches the hold the row armed, as testnats requires of every hold,
+		// also when the old pod handed nothing back.
+		for _, word := range answerDone(marker) {
+			standIn.reply(marker, word)
+		}
+		hooks.Await(t, ackProcess, testnats.After(naks), testnats.Stream(bus.Stream),
+			testnats.Where("the next owner's acknowledgement of the marker, seq "+strconv.FormatUint(marker.seq, 10), func(e testnats.Event) bool {
+				return strings.HasPrefix(e.Subject, acks) && e.Seq == marker.seq
+			}))
+	}
 }
