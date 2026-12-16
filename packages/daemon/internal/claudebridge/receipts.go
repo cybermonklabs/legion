@@ -922,7 +922,7 @@ func (b *bridge) lastingDrop(d delivery) string {
 //     more of d is written, and d waits for that line's evidence, held undecided (awaitRead).
 //   - Where it left it and d's line is not marked rehand_uuid, d goes to Claude Code again under
 //     a new row id of the bridge's own with no announcement: such a client never acknowledges a
-//     rehand line, and keys nothing by the line's uuid. claude-envoy 7.3.0 and 9.0.x link a
+//     rehand line, and keys nothing by the line's uuid. claude-envoy 7.3.0 to 10.0.6 link a
 //     person's row by its words and no card's row, and answer a line by its id; the current
 //     claude-envoy marks every person's Send, so its unmarked line is an agent's message or a
 //     relay's notice, whose answer and receipts lines name its own uuid alone (namedRow).
@@ -1075,7 +1075,7 @@ func (b *bridge) underRow(d delivery) delivery {
 
 // namedRow is the row id of the bridge's own that attempt a went to Claude Code under, where a's
 // newest handover names a Dispatch message, and "" otherwise. A client that marks rehand_uuid was
-// told of the row (announceRehand); claude-envoy 7.3.0 and 9.0.x, which mark none, read no
+// told of the row (announceRehand); claude-envoy 7.3.0 to 10.0.6, which mark none, read no
 // row_uuid; the current claude-envoy's agent's message names no Dispatch message and goes under a
 // row id no client is told of, so its answer and receipts lines name its own uuid alone.
 func (b *bridge) namedRow(a JournalAttempt) string {
