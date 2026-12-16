@@ -233,6 +233,36 @@ func (b *bridge) reportAwaitingTake() {
 	}
 }
 
+// endUnsavedHolds re-reports, once the journal records again after an outage (journaled), each
+// hold the outage left record_unsaved as the hold its frame has now: a frame in the bridge's queue
+// while a frame Claude Code may still hold keeps that queue waits behind it, HeldBehindUndecided,
+// and any other, a kept frame no frame holds back or a marked person's Send refused
+// frame_unrecorded that its client has not offered again, waits for its own durable take,
+// HeldAwaitingTake, which only that take ends (unhold). The hold is never dropped there: a line
+// whose client takes no receipts would read delivered before its take.
+func (b *bridge) endUnsavedHolds() {
+	if b.cfg.Held == nil {
+		return
+	}
+	behind := b.framesHold()
+	moved := false
+	for key, s := range b.heldSends {
+		if s.reason != HeldRecordUnsaved {
+			continue
+		}
+		s.reason = HeldAwaitingTake
+		if behind && slices.ContainsFunc(b.queue, func(q delivery) bool { return q.id == key.ID && q.uuid == key.UUID }) {
+			s.reason = HeldBehindUndecided
+		}
+		b.heldSends[key] = s
+		b.reportHeld(s, s.reason)
+		moved = true
+	}
+	if moved {
+		b.reportSession()
+	}
+}
+
 // retireHeld removes d from this process's active count without clearing its Dispatch attempt.
 func (b *bridge) retireHeld(d delivery) {
 	if b.cfg.Held == nil {

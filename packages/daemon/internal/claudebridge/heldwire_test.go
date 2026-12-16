@@ -684,11 +684,15 @@ func TestHeldAgentFramesCountWithoutAttemptReportsAndKeepALaterSendPending(t *te
 			clock.raise(rereadDelay)
 			heldSync(t, files, "the journal's reopened sync").free()
 			heldSyncOf(t, r, files, JournalHandover, settledUUID).free()
+			// The journal records again, and no frame holds the queue: each held frame, and the
+			// refused Send's attempt, waits for its own take, out of the session's count.
+			r.reported(held, heldCall{method: "Session", count: 0, reason: HeldNone})
+			r.reported(held, heldCall{method: "Attempt", attempt: refusedAttempt, reason: HeldAwaitingTake})
+			r.reported(held, heldCall{method: "Message", message: "dispatch-send", reason: HeldAwaitingTake})
 			take := heldSyncOf(t, r, files, JournalTake, settledUUID)
 			second.noAnswer()
 			send.noAnswer()
 			take.free()
-			r.reported(held, heldCall{method: "Session", count: 3, reason: HeldRecordUnsaved})
 			heldSyncOf(t, r, files, JournalHandover, otherUUID).free()
 			if taken {
 				heldSyncOf(t, r, files, JournalTake, otherUUID).free()
@@ -701,7 +705,6 @@ func TestHeldAgentFramesCountWithoutAttemptReportsAndKeepALaterSendPending(t *te
 			if got := second.answer(); got != want {
 				t.Fatalf("the second agent got %+v, want %+v", got, want)
 			}
-			r.reported(held, heldCall{method: "Session", count: 2, reason: HeldRecordUnsaved})
 			personHandover.free()
 			take = heldSyncOf(t, r, files, JournalTake, dispatchUUID)
 			send.noAnswer()
@@ -712,8 +715,18 @@ func TestHeldAgentFramesCountWithoutAttemptReportsAndKeepALaterSendPending(t *te
 			if got := send.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
 				t.Fatalf("the person's Send got %+v, want taken after its own durable take", got)
 			}
-			// The refused Send, which its plugin has not offered again, stays held on its attempt.
-			calls := r.reported(held, heldCall{method: "Session", count: 1, reason: HeldRecordUnsaved})
+			// The refused Send, which its plugin has not offered again, keeps its hold on its
+			// attempt, awaiting its take.
+			calls := held.taken()
+			var last heldCall
+			for _, c := range calls {
+				if c.method == "Attempt" && c.attempt == refusedAttempt {
+					last = c
+				}
+			}
+			if last.reason != HeldAwaitingTake {
+				t.Fatalf("the refused Send's attempt was last reported %+v, want held awaiting_take:\n%s", last, heldCallsString(calls))
+			}
 			var counts []int
 			for _, c := range calls {
 				switch {
@@ -721,12 +734,13 @@ func TestHeldAgentFramesCountWithoutAttemptReportsAndKeepALaterSendPending(t *te
 					counts = append(counts, c.count)
 				case c.method == "Message" && c.message == "dispatch-send":
 				case c == heldCall{method: "Attempt", attempt: refusedAttempt, reason: HeldRecordUnsaved}:
+				case c == heldCall{method: "Attempt", attempt: refusedAttempt, reason: HeldAwaitingTake}:
 				default:
 					t.Fatalf("an agent frame produced a targeted report, or a held Send another: %+v", c)
 				}
 			}
-			if !slices.Equal(slices.Compact(counts), []int{1, 2, 3, 4, 3, 2, 1}) {
-				t.Fatalf("session counts = %v, want 1,2,3,4,3,2,1:\n%s", counts, heldCallsString(calls))
+			if !slices.Equal(slices.Compact(counts), []int{1, 2, 3, 4, 0}) {
+				t.Fatalf("session counts = %v, want 1,2,3,4,0:\n%s", counts, heldCallsString(calls))
 			}
 			for _, uuid := range []string{settledUUID, otherUUID, dispatchUUID} {
 				if n := r.writes(uuid); n != 1 {
@@ -837,6 +851,140 @@ func TestAPersonsSendRefusedUnrecordedIsHeldOnItsOwnAttemptUntilItsTake(t *testi
 	}
 	if n := r.writes(uuid); n != 1 {
 		t.Fatalf("Claude Code read the Send %d times, want once", n)
+	}
+}
+
+// While the journal cannot record, each marked agent frame the bridge keeps, and a marked person's
+// Send it refuses frame_unrecorded, is held record_unsaved, the Send on its own attempt. Once the
+// journal records again, each is held as its frame waits, before any of them is taken: with no
+// frame holding the queue, each kept frame and the refused Send's attempt wait for their own
+// takes, awaiting_take, outside the session's count, which reads 0; with a frame Claude Code may
+// still hold keeping the queue, the kept frames wait behind it, behind_undecided, the count reads
+// them and that frame, and the refused Send's attempt waits for its take as before. Each frame is
+// handed over once, and the Send, offered again, once after them, its take clearing its attempt's
+// hold. A bridge that keeps each hold record_unsaved until its frame's take has the session's line
+// say the record cannot be saved long after the journal records.
+func TestTheJournalsRecoveryHoldsEachUnsavedFrameAsItWaits(t *testing.T) {
+	for _, row := range []struct {
+		name    string
+		holding bool
+	}{
+		{name: "no frame holds the queue"},
+		{name: "a frame Claude Code may still hold keeps the queue", holding: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			held, files, clock := &fakeHeld{}, &journalFiles{}, &stopClock{}
+			var r *rig
+			recovery, counted := rereadDelay, 0
+			if row.holding {
+				r = heldRig(t, held, files, clock, nil, nil)
+				first := r.dialInbox()
+				first.writeLine(marked("first", exactUUID, "script queued,init,assistant,result:none:1,gate:start,started,init,echo,gate:end,result:self:1,completed"))
+				r.anotherTurnsResult()
+				clock.raise(unreadBound)
+				r.logged("Envoy delivery first is undecided")
+				files.mu.Lock()
+				files.failSync = errors.New("the store stopped")
+				files.mu.Unlock()
+				recovery, counted = unreadBound+rereadDelay, 1
+			} else {
+				files.holdSyncs(t)
+				r = heldRig(t, held, files, clock, nil, nil)
+				opening := heldSync(t, files, "the journal's open")
+				files.mu.Lock()
+				files.failSync, files.hold = errors.New("the store stopped"), false
+				files.mu.Unlock()
+				opening.free()
+			}
+			agents := []string{settledUUID, otherUUID}
+			for i, uuid := range agents {
+				r.dialInbox().writeLine(InboxDelivery{ID: fmt.Sprintf("agent-%d", i), UUID: uuid, Content: sendScript, TakeReceipts: true})
+				r.logged("the journal cannot record")
+			}
+			r.waitFor("each agent frame to be held", func() bool {
+				return slices.ContainsFunc(held.taken(), func(c heldCall) bool { return c.method == "Session" && c.count == counted+len(agents) })
+			})
+			line, attempt := guardedSend(t, "send", "dispatch-send", 3, sendScript)
+			uuid := line["uuid"].(string)
+			send := r.dialInbox()
+			send.writeLine(line)
+			send.refusedAs("send", codeFrameUnrecorded)
+			r.reported(held, heldCall{method: "Attempt", attempt: attempt, reason: HeldRecordUnsaved})
+			r.reported(held, heldCall{method: "Session", count: counted + len(agents) + 1, reason: HeldRecordUnsaved})
+
+			clock.raise(recovery)
+			awaiting := heldCall{method: "Attempt", attempt: attempt, reason: HeldAwaitingTake}
+			now := heldCall{method: "Session", count: 0, reason: HeldNone}
+			if row.holding {
+				now = heldCall{method: "Session", count: counted + len(agents), reason: HeldBehindUndecided}
+			}
+			r.waitFor(fmt.Sprintf("the refused Send's attempt held awaiting_take, then the session's count %+v", now), func() bool {
+				calls := held.taken()
+				at := slices.Index(calls, awaiting)
+				return at >= 0 && slices.Contains(calls[at:], now)
+			})
+			calls := held.taken()
+			for _, c := range calls[slices.Index(calls, awaiting):] {
+				if c.reason == HeldRecordUnsaved {
+					t.Fatalf("a hold still reads record_unsaved once the journal records again: %+v\n%s", c, heldCallsString(calls))
+				}
+			}
+			if row.holding {
+				if n := r.writes(settledUUID) + r.writes(otherUUID); n != 0 {
+					t.Fatalf("Claude Code read %d agent frames while the frame ahead of them held the queue", n)
+				}
+				r.release("start")
+				r.release("end")
+			}
+			r.waitFor("each agent frame to reach Claude Code", func() bool { return r.writes(settledUUID) == 1 && r.writes(otherUUID) == 1 })
+			if slices.Contains(held.taken(), heldCall{method: "Attempt", attempt: attempt, reason: HeldNone}) {
+				t.Fatalf("the refused Send's hold was cleared before its take:\n%s", heldCallsString(held.taken()))
+			}
+			send.writeLine(line)
+			r.takenOnceSynced(send, "send")
+			r.reported(held, heldCall{method: "Attempt", attempt: attempt, reason: HeldNone})
+			recorded := r.recorded()
+			for _, frame := range append(agents, uuid) {
+				if n := r.writes(frame); n != 1 {
+					t.Fatalf("frame %s was written %d times, want once:\n%s", frame, n, claudeRead(recorded))
+				}
+			}
+			if strings.Index(recorded, uuid) < max(strings.Index(recorded, settledUUID), strings.Index(recorded, otherUUID)) {
+				t.Fatalf("the Send reached Claude Code before the agent frames:\n%s", claudeRead(recorded))
+			}
+		})
+	}
+}
+
+// A marked person's Send refused frame_unrecorded while the journal could not record holds its own
+// attempt record_unsaved. Once the journal records again (journaled), that attempt is held
+// awaiting_take, out of the session's count, and so is a kept agent frame: the Send's client offers
+// it again, and only that offer's durable take ends the hold (unhold); the take of the agent frame
+// leaves it held. A bridge that keeps it record_unsaved has the session's line say the record
+// cannot be saved until that take.
+func TestARefusedSendsHoldAwaitsItsTakeOnceTheJournalRecordsAgain(t *testing.T) {
+	held := &fakeHeld{}
+	b := &bridge{cfg: Config{Held: held}, log: log.New(io.Discard, "", 0)}
+	withTestJournal(t, b)
+	line, attempt := guardedSend(t, "send", "dispatch-send", 2, sendScript)
+	send := delivery{id: "send", uuid: line["uuid"].(string), legacy: line["legacy_uuid"].(string), message: "dispatch-send", receipts: true}
+	agent := delivery{id: "agent", uuid: otherUUID, content: sendScript, receipts: true}
+	b.hold(send, HeldRecordUnsaved)
+	b.hold(agent, HeldRecordUnsaved)
+	b.journalOutageSince = time.Now()
+	b.journaled(nil)
+	b.unhold(agent)
+	b.unhold(send)
+	want := []heldCall{
+		{method: "Attempt", attempt: attempt, reason: HeldRecordUnsaved},
+		{method: "Session", count: 1, reason: HeldRecordUnsaved},
+		{method: "Session", count: 2, reason: HeldRecordUnsaved},
+		{method: "Attempt", attempt: attempt, reason: HeldAwaitingTake},
+		{method: "Session", count: 0, reason: HeldNone},
+		{method: "Attempt", attempt: attempt, reason: HeldNone},
+	}
+	if calls := held.taken(); !slices.Equal(calls, want) {
+		t.Fatalf("held reports:\n%s\nwant:\n%s", heldCallsString(calls), heldCallsString(want))
 	}
 }
 

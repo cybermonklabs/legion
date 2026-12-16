@@ -179,6 +179,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - The bridge is Dispatch's one writer of held state for its Claude Code session (`internal/claudebridge/heldreport.go`): as that session, with the pane's Dispatch credential, it reports each person's Send it holds and the session's held count.
   A report decides nothing about a delivery.
   The bridge clears an attempt's hold only once that attempt's take is durable, and Dispatch clears every other hold in the transaction that settles the attempt.
+  A hold that a journal outage left reading that the record cannot be saved becomes, once the journal records again, the hold its frame has then: behind undecided input while a frame Claude Code may still hold keeps the queue, else awaiting its own durable take.
+  It is not dropped there, since a line whose client takes no receipts would then read delivered before its take.
   A plugin that takes no receipts (every claude-envoy from 7.3.0 to 10.0.6) accepts a person's Send at Dispatch before it writes the line and posts no written receipt, so Dispatch would show the Send delivered from that acceptance on.
   The bridge therefore holds each such line `awaiting_take` from the moment its queue holds it, behind a running turn or at its handover, until its take is durable and an fsync covers its row; that hold shows the waiting line alone and counts in no session's holds.
   A restart keeps the hold of such a take an earlier bridge recorded until an fsync covers its row, as the live path does, and keeps it for Dispatch's settlement where the restored transcript holds no row of it.

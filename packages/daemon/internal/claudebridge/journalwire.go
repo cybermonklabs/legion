@@ -983,17 +983,21 @@ func (b *bridge) journaled(err error) {
 	switch {
 	case err == nil:
 		b.journalFlushing = false
+		recovered := !b.journalOutageSince.IsZero()
 		if b.journalDown {
 			b.journalDown, b.journalErr, b.outputHeldLogged = false, nil, false
 			b.log.Printf("the journal records again")
 		}
-		if !b.journalOutageSince.IsZero() {
+		if recovered {
 			b.log.Printf("bridge: journal outage ended: duration_ms=%d", time.Since(b.journalOutageSince).Milliseconds())
 			b.journalOutageSince = time.Time{}
 		}
 		b.journalDurable(append(b.unconfirmed, ops...))
 		b.unconfirmed = nil
 		b.rows.recordsAgain()
+		if recovered {
+			b.endUnsavedHolds()
+		}
 	case errors.Is(err, ErrJournalUnconfirmed):
 		// The records are in the file and the store may hold them: the journal sends that batch
 		// again before any later record, so they are made durable with Flush, never appended again.
