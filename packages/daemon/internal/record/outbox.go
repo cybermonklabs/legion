@@ -588,7 +588,8 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // podlessWaitNotice). Its Role is the first waiting role, and its Reason says who lifts the hold.
 // The controller notices of both kinds are rows an earlier release queued, which still decode and
 // are delivered (ControllerNotice). No earlier release decodes either kind as an architect's
-// notice, so the way back of migration 20261216061847 deletes their unsent notice rows.
+// notice, so the way back of migration 20261216061847 makes each unsent one a controller notice
+// of the same kind, which that release delivers to the controller.
 //
 // `hook-prompt-undelivered` is a hook's prompt to a role of the issue that ended with no session of
 // that role handed it: the role's claim failed or was retired, or no session of it held the role
