@@ -76,16 +76,18 @@
 #
 # A deeper fetch that only checks history around a base the checkout already holds with its files
 # takes commits and trees and leaves the files out (--filter=blob:none): the question it answers
-# reads commits alone. Those are the dispatch's migration-base, which the first fetch of that
-# route brings with its files, and the merge-group dispatch's ancestry check under a merge base
-# already found. A merge train's batch merges main as a second parent, so its migration-base is
-# off its first-parent line, and the range the registry reads runs down to the batch's fork point:
-# the checkout holds it whole only with HEAD hundreds of commits deep, on every parent, and with
-# their files that fetch took minutes. The filter makes the checkout a partial clone of origin,
-# so a check that reads a file those fetches left out makes git fetch that file as it reads it.
-# The deeper fetches that search for a merge base keep the files: the base they find is one of
-# those commits, and a check that copies the checkout's objects without its remote
-# (packages/dispatch/scripts/check-clones-ci.sh) reads the base's files with no fetch.
+# reads commits alone. Those are the dispatch's migration-base, whose own first fetch brings its
+# files in a checkout that is not yet a partial clone, and the merge-group dispatch's ancestry
+# check under a merge base already found. A merge train's batch merges main as a second parent, so
+# its migration-base is off its first-parent line, and the range the registry reads runs down to
+# the batch's fork point: the checkout holds it whole only with HEAD hundreds of commits deep, on
+# every parent, and with their files that fetch took minutes. The filter makes the checkout a
+# partial clone of origin: git stores the filter and applies it to each later fetch in the
+# checkout that names none, and a check that reads a file a filtered fetch left out makes git
+# fetch that file as it reads it. The deeper fetches that search for a merge base keep the files
+# in a checkout that is not yet a partial clone: the base they find is one of those commits, and
+# a check that reads the checkout's objects through objects/info/alternates, without its remote
+# (packages/dispatch/scripts/check-clones-ci.sh), reads the base's files with no fetch.
 #
 # Run inside the checkout: .github/scripts/edited-migrations-base.sh [--require-ancestor].
 # On a dispatch with migration-base, --require-ancestor requires that commit to be an
