@@ -100,6 +100,7 @@ func wantNoReason(t *testing.T, line string) {
 // a tester's claim fails the tester's row and the pace; and a share that lets four first-queue
 // wakes out in a row (wakepace's firstRun at 4) fails the pace.
 func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
+	t.Parallel()
 	t.Run("a claim with no mark waits in the second queue whatever its role", func(t *testing.T) {
 		for _, role := range []claim.Role{claim.RoleImplementer, claim.RolePlanner, claim.RoleTester, claim.RoleReviewer,
 			claim.RoleArchitect, claim.RoleMerger} {
@@ -420,6 +421,7 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 // control: a mark that moves no waiting wake leaves the merger behind the tester, and the message
 // wake goes first.
 func TestASignOffMarkMovesAWaitingWakeToTheFirstQueueAndItsLineNamesTheReason(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	tester := h.machineFor(wakeClaim(secondToken, StateQueued))
 	merger := h.machineFor(mergerClaim(mergerToken, StateQueued))

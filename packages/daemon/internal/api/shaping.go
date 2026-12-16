@@ -2864,7 +2864,9 @@ func (s *server) claimsOfPod(ctx context.Context, pod runtime.CallerPod) ([]supe
 //
 // It is the one writer of a response body in this package: the encoding and the write are its
 // own, and no other function of the package writes a body, so a body written around it is one
-// a route writes by hand, which is a body no contract shaped.
+// a route writes by hand, which is a body no contract shaped. A stale registration's early
+// refusal is written by it too, into a heldAnswer, and registration passes those bytes on
+// unchanged with their length stated.
 //
 // It is also where the pair a write makes — the route's own pattern and the answer id it writes
 // under — is told to answerWritten, so that the package's own census can hold each pair to the

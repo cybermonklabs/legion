@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "rolefile",
     srcs = [
+        "rename.go",
         "rename_darwin.go",
         "rename_linux.go",
         "rename_other.go",
@@ -15,7 +16,10 @@ go_library(
 
 go_test(
     name = "rolefile_test",
-    srcs = ["rolefile_test.go"],
+    srcs = [
+        "rename_test.go",
+        "rolefile_test.go",
+    ],
     deadline = 900,  # keep
     embed = [":rolefile"],
     env_inherit = ["LEGION_E2E_PG_DSN"],  # keep

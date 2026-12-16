@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -415,6 +416,29 @@ func TestUndecodableRegisterBodyReachesRegistration(t *testing.T) {
 	}
 	if stored := h.stored(token); stored.PluginContract != 23 {
 		t.Fatalf("stored pluginContract = %d, want 23 recorded despite the unknown field", stored.PluginContract)
+	}
+}
+
+// A stale registration's refusal is written out before its decision goes on to the relaunch's stop
+// of the process that registered (registration): the route flushes it with its length stated, so
+// the whole answer is on the wire at the flush, and no chunked tail is left to follow when the
+// handler returns, by then racing that stop.
+func TestAStaleRegistrationsRefusalIsFlushedWholeBeforeItsStop(t *testing.T) {
+	h := newHarness(t)
+	_, boot := h.launch("LEGION-208", claim.RoleImplementer)
+	stale := DaemonAPIVersion() - 1
+
+	recorder := h.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
+		BootToken: boot, SessionID: "ses_implementer", OmpSessionFile: "/sessions/ses_implementer.jsonl",
+		AgentID: "agent-ses_implementer", PluginContract: stale,
+	}, nil)
+
+	wantRefusal(t, recorder, http.StatusConflict, claim.StalePluginContract(stale, DaemonAPIVersion()).Message)
+	if !recorder.Flushed {
+		t.Fatal("the refusal was not flushed before the route returned")
+	}
+	if got, want := recorder.Result().Header.Get("Content-Length"), strconv.Itoa(recorder.Body.Len()); got != want {
+		t.Fatalf("the refusal states Content-Length %q, want %s, its body's length", got, want)
 	}
 }
 

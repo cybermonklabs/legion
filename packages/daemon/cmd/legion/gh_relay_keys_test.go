@@ -248,10 +248,14 @@ func ghRelayJournalAttempt(t *testing.T, env map[string]string) ghKeyedAttempt {
 }
 
 // ghRelayAgeJournal moves every attempt of the session's journal back by age, as time passing
-// would: a run of a write again waits until its latest send is a settle old before it looks.
+// would: a run of a write again waits until its latest send is a settle old before it looks. A
+// session with no journal has nothing to move.
 func ghRelayAgeJournal(t *testing.T, env map[string]string, age time.Duration) {
 	t.Helper()
 	data, err := os.ReadFile(ghRelayJournalPath(env))
+	if os.IsNotExist(err) {
+		return
+	}
 	if err != nil {
 		t.Fatalf("read the session's journal: %v", err)
 	}

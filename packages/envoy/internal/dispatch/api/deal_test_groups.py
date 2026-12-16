@@ -34,8 +34,9 @@ PINNED = {
 }
 
 # The heaviest tests, one to three a group, so that no leg holds two of the long chains: the
-# search-at-a-cut oracle, the search oracle and the merge-base priority lists each hold their leg
-# for minutes, and two in one leg end it last.
+# search-at-a-cut oracle and the merge-base priority lists each hold their leg for minutes, and
+# the search oracle, whose five kinds run beside each other for about a minute each, adds four to
+# five minutes of the leg's slots; two in one leg end it last.
 PLACED = {
     "TestASearchAtACutKeepsMainsWindowsAndAnswers": 1,
     "TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill": 1,

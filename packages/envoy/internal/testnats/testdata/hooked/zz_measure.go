@@ -139,6 +139,27 @@ func (s *Server) MeasureObserveConsumer(account, stream, consumer string) bool {
 	return true
 }
 
+// MeasureStepDownMeta has s, while it leads the JetStream meta group, hand the group to the member
+// whose node name is preferred (Server.NodeName), as $JS.API.META.LEADER.STEPDOWN with a preferred
+// server does (jsLeaderStepDownRequest), without the system account's connection that request
+// needs. It answers the step down's error: errNotLeader when s does not lead the group. A preferred
+// member the leader does not hear from is passed over for another (raft StepDown). The group is read
+// under the JetStream lock, as jsLeaderStepDownRequest reads it, since a shutdown clears it under
+// that lock (shutdownJetStream).
+func (s *Server) MeasureStepDownMeta(preferred string) error {
+	js, cc := s.getJetStreamCluster()
+	if js == nil || cc == nil {
+		return errNotLeader
+	}
+	js.mu.RLock()
+	meta := cc.meta
+	js.mu.RUnlock()
+	if meta == nil {
+		return errNotLeader
+	}
+	return meta.StepDown(preferred)
+}
+
 func (o *consumerFileStore) mev(point string, buf []byte, seq uint64, err error) *MeasureEvent {
 	var store string
 	if o.fs != nil {

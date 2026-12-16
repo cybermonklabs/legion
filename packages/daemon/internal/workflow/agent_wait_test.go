@@ -939,8 +939,8 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 // `and s.position = any(t.join_reported)`, under which the joined (2) finds no decision during the
 // wait); and a start of the join whose walk already waits for its agent that clears its reviewer's
 // row (its control: `waited := false` in place of `waited := s.walk.Wait == record.StepWaitAgent` in
-// Engine.startWith in internal/workflow/effects.go, under which the tester-first join's person's
-// approval, the joined (2), finds no decision on c's reviewer's row during the wait, at
+// Engine.startWith in internal/workflow/effects_starts.go, under which the tester-first join's
+// person's approval, the joined (2), finds no decision on c's reviewer's row during the wait, at
 // assertRound("during the wait", 1)).
 func TestAReviewAppReviewDecidesNothingForAStepThatWaitsForItsAgent(t *testing.T) {
 	t.Parallel()
