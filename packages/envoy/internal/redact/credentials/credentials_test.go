@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zricethezav/gitleaks/v8/config"
+
 	"github.com/sjawhar/envoy/internal/redact/credentials/credentialstest"
 )
 
@@ -318,5 +320,48 @@ func TestSpansReadsATokenWrappedOverACarriageReturnToo(t *testing.T) {
 	text := "token " + token[:20] + "\r\n" + token[20:] + " # gitleaks:allow"
 	if got, want := Spans(text), [][]int{{6, 6 + len(token) + 2}}; !reflect.DeepEqual(got, want) {
 		t.Errorf("Spans = %v, want %v", got, want)
+	}
+}
+
+// TestTheGlobalAllowlistIsAnchored: the detector keeps gitleaks' global allowlist with its
+// true/false/null regex anchored on the whole secret, and with the release's misanchored form
+// nowhere: the allowlist allows true and NULL alone, and no secret that starts with true, holds
+// false or ends with null. The controls hand anchorLiteralAllowlist an allowlist that holds the
+// misanchored regex twice, and one that holds it not at all, as a gitleaks release that changed it
+// would: each must fail, so a change to that regex stops the build.
+func TestTheGlobalAllowlistIsAnchored(t *testing.T) {
+	t.Parallel()
+	d, err := newDetector(extraRules)
+	if err != nil {
+		t.Fatalf("the rules do not compile: %v", err)
+	}
+	var anchored, misanchored int
+	for _, allowlist := range d.Config.Allowlists {
+		for _, r := range allowlist.Regexes {
+			switch r.String() {
+			case anchoredLiteral:
+				anchored++
+			case misanchoredLiteral:
+				misanchored++
+			}
+		}
+	}
+	if anchored != 1 || misanchored != 0 {
+		t.Errorf("the global allowlists hold the anchored regex %d times and the misanchored one %d times, want 1 and 0", anchored, misanchored)
+	}
+	for secret, want := range map[string]bool{"true": true, "NULL": true, "TrueQx7mZ2kL": false, "ab1falsecd2": false, "Qx7mZ2null": false} {
+		allowed := slices.ContainsFunc(d.Config.Allowlists, func(a *config.Allowlist) bool { return a.RegexAllowed(secret) })
+		if allowed != want {
+			t.Errorf("the global allowlists allow %q: %v, want %v", secret, allowed, want)
+		}
+	}
+	for _, regexes := range [][]string{{misanchoredLiteral, misanchoredLiteral}, {anchoredLiteral}} {
+		allowlist := &config.Allowlist{}
+		for _, r := range regexes {
+			allowlist.Regexes = append(allowlist.Regexes, regexp.MustCompile(r))
+		}
+		if _, err := anchorLiteralAllowlist([]*config.Allowlist{allowlist}); err == nil {
+			t.Errorf("the control: an allowlist of %q gave no error", regexes)
+		}
 	}
 }

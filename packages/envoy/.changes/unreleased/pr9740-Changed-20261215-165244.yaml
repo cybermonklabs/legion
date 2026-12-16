@@ -3,37 +3,38 @@ body: |-
   The pull-request body line Dispatch writes for a recorded result, for its dry run and for a
   check that CI proves carries the reading, or the check's words, as written, joined by single
   spaces and cut to 80 runes with `…` at the cut, but for each word that holds part of a
-  credential gitleaks finds, by its default rules (v8.30.1) with none of their allowlists but one
-  for generic-api-key that spares a lowercase DNS name after a key that names a host (`auth host:`,
-  `api_base=`), and the rules Dispatch adds to them in
+  credential gitleaks finds, by its default rules (v8.30.1) with their global allowlist, its
+  `true|false|null` regex anchored on the whole value, with none of each rule's own allowlists but
+  one for generic-api-key that spares a lowercase DNS name after a key that names a host
+  (`auth host:`, `api_base=`), and the rules Dispatch adds to them in
   `internal/redact/credentials/credentials.toml`: a Dispatch personal agent token, an Anthropic
   OAuth token, an OpenAI key that ends in or before a `-`, a Google OAuth access token or client
   secret, a Tailscale key, a Slack client token (`xoxc-`) or `d` cookie (`xoxd-`, plain or
   URL-encoded), a URL's user and password, a Go database DSN's user and password, a value of any
   length assigned to a name that holds a secret (`api_key`, `client_secret`, `private_key_id`, a
   name ending in `SECRET`, `PASSWORD`, `PASSPHRASE` or `_PASS`, or in `TOKEN` after a prefix such
-  as `GITHUB_TOKEN`), a URL query parameter
-  that holds a key, a token, a password or a signature whatever its entropy, an `Authorization`
-  or `Cookie` header, the value of a curl option that takes a cookie, a password, a proxy, a
-  client certificate, a passphrase or a bearer token, an AWS secret access key or Azure account
-  key after its name, and a private key cut before its END line. A token a terminal wrapped across
-  two lines is found too. A Dispatch key or a Theorem name after a label such as `issue key:` or
-  `auth:` stays readable. Each run of such words leaves one `…` in its place. The detector reads
-  the first 4 KiB of a text and hides the rest from the word that limit runs
-  through. Dispatch no longer leaves out a word that holds an issue key, a `dispatch://`
-  address, a URL without a credential, a host below or ending in `.internal`, a Tailscale MagicDNS
-  host, one of this Dispatch's own hosts, markup, a mention or any punctuation outside a short
-  list, and no longer reads its projects' keys to write the line. A CI run is named by every word
-  of its name, and `the CI run the check names` where the name holds a credential or is longer
-  than 4 KiB. A check's text and a requirement's text, which `dispatch results`, the coverage
-  report and the Spec tab show, now keep each bare URL and autolink as written; a Markdown link
-  still keeps its text alone. The secrets broker's log of the command a release starts redacts
-  each credential the same detector finds, in place of its own list of token shapes, the argument
-  a curl reads as a cookie, a password, a proxy, a client certificate, a passphrase or a bearer
-  token (after `-b`, `--cookie`, `-u`, `--user`, `-U`, `--proxy-user`, `-x`, `--proxy`,
-  `--preproxy`, `-E`, `--cert`, `--proxy-cert`, `--pass`, `--proxy-pass`, `--tlspassword`,
-  `--proxy-tlspassword` or `--oauth2-bearer`, or a prefix curl reads as one of them), and the last
-  word of an argument 253 bytes or longer, which the client's 256-byte cut may have run through.
+  as `GITHUB_TOKEN`), a URL query parameter that holds a key, a token, a password or a signature
+  whatever its entropy, an `Authorization` or `Cookie` header, the value of a curl option that
+  takes a cookie, a password, a proxy, a client certificate, a passphrase or a bearer token, an
+  AWS secret access key or Azure account key after its name, and a private key cut before its END
+  line. A token a terminal wrapped across two lines is found too. A Dispatch key or a Theorem name
+  after a label such as `issue key:`, `auth:` or `token:` stays readable. Each run of such words
+  leaves one `…` in its place. The detector reads the first 4 KiB of a text and hides the rest
+  from the word that limit runs through. Dispatch no longer leaves out a word that holds an issue
+  key, a `dispatch://` address, a URL without a credential, a host below or ending in
+  `.internal`, a Tailscale MagicDNS host, one of this Dispatch's own hosts, markup, a mention or
+  any punctuation outside a short list, and no longer reads its projects' keys to write the line.
+  A CI run is named by every word of its name, and `the CI run the check names` where the name
+  holds a credential or is longer than 4 KiB. A check's text and a requirement's text, which
+  `dispatch results`, the coverage report and the Spec tab show, now keep each bare URL and
+  autolink as written; a Markdown link still keeps its text alone. The secrets broker's log of
+  the command a release starts redacts each credential the same detector finds, in place of its
+  own list of token shapes, the argument a curl reads as a cookie, a password, a proxy, a client
+  certificate, a passphrase or a bearer token (after `-b`, `--cookie`, `-u`, `--user`, `-U`,
+  `--proxy-user`, `-x`, `--proxy`, `--preproxy`, `-E`, `--cert`, `--proxy-cert`, `--pass`,
+  `--proxy-pass`, `--tlspassword`, `--proxy-tlspassword` or `--oauth2-bearer`, or a prefix curl
+  reads as one of them), and the last word of an argument 253 bytes or longer, which the client's
+  256-byte cut may have run through.
 time: 2026-12-15T16:52:44Z
 custom:
     Issue: pr9740
