@@ -29,10 +29,10 @@ import { createRunEnds, turnGoesOn } from "./turn-end";
  * no reply of its own, no provider request since its `agent_start` (`before_provider_request`),
  * and no abort. The host gives an abort's end neither
  * a `session_stop` pass nor a wait on a background job (`AgentSession.#settleStoppedAgentEnd` and
- * `#emitSessionStopEvent`, `agent-session.ts:8860-8874, 8991-8999` there), so an end with either
+ * `#emitSessionStopEvent`, `agent-session.ts:8837-8853, 8970-8978` there), so an end with either
  * is no abort's. Its message is this plugin's own (`STOPPED_BEFORE_REQUEST`) and it
  * carries no code: the pinned host gives an extension no stop of its router (the stop stays on
- * the agent's own `agent_end`, and `#emitAgentEndNotification`, `:8851-8858`, sends no `stop`).
+ * the agent's own `agent_end`, and `#emitAgentEndNotification`, `:8828-8835`, sends no `stop`).
  * The daemon reads the stop's class from the result of its own prompt, which carries the stop's
  * code. The transcript of a run with no reply can still contain an earlier refusal, which must not
  * give this run that refusal's code or status.
@@ -61,10 +61,9 @@ import { createRunEnds, turnGoesOn } from "./turn-end";
  * The class is the host's own: its `isCyberPolicyRefusal` (`@oh-my-pi/pi-ai/error`), handed the
  * assistant message that ended the turn, as the host hands it the same message to set a
  * `prompt_result`'s `code`; this plugin reads none of the provider's words itself. The status says
- * nothing the daemon can act on there — a gateway relays the refusal as a 503, and a request the
- * host held after one has none — so the class is what fails the claim, under its own cause, before
- * the daemon's next prompt, input from outside the session, ends the host's hold and sends the
- * refused content to OpenAI again. A report and the stream's end of its turn reach the daemon in no
+ * nothing the daemon can act on there — a gateway relays the refusal as a 503 — so the class is
+ * what fails the claim, under its own cause, before the daemon's next prompt sends the refused
+ * content to OpenAI again. A report and the stream's end of its turn reach the daemon in no
  * fixed order, so one prompt can still go before this report lands; that prompt's own result then
  * names the class and fails the claim, so the race costs one send at most
  * (`packages/daemon/internal/supervise/providererror.go`'s codeCyberPolicy). A prompt's turn

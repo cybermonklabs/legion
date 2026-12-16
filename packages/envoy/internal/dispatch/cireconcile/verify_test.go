@@ -777,6 +777,7 @@ const (
 	verifyRetired        = "ci verify retired an obsolete episode"
 	verifyFormerEnded    = "ci verify ended the episode of a former head"
 	verifyStillWaiting   = "checks verify still unanswered; the listener keeps the head's claim until Dispatch answers"
+	listenerVerifyHeld   = "checks verify request held; Dispatch read that GitHub still runs a check suite of the head"
 	listenerVerifyGaveUp = "checks verify gave up; the head is not announced until Dispatch answers a later episode"
 	namedPullPath        = "/repos/" + gitHubRepository + "/pulls/" + pullNumber
 )
@@ -999,6 +1000,82 @@ func TestAClaimlessVerifyRequestKeepsItsRunningSuiteHold(t *testing.T) {
 	checkHeldRunningSuite(t, true)
 }
 
+// A failed read of a head writes no hold, so a head Dispatch held and then cannot read still
+// alerts: the listener's ten-minute ERROR comes ten to twelve minutes after the last hold it found.
+// Dispatch holds the head on its running suite until minute five, when GitHub starts to answer 502
+// to the head's check-suite listing.
+func TestAHeadDispatchCannotReadAlertsTenMinutesAfterItsLastHold(t *testing.T) {
+	t.Parallel()
+	h, settlements, _ := runningSuiteHarness(t)
+	h.github.setPull(gitHubRepository, 7, "open", headSHA)
+	request := h.waitForRequest(0)
+	started := h.ciClock.Now()
+	var errorMinutes, holdMinutes []int
+	errorLines, holdLines := 0, 0
+	for minute := 0; minute <= 30; minute++ {
+		h.advanceSummaryTo(started.Add(time.Duration(minute) * time.Minute))
+		if minute == 5 {
+			h.github.answerStatus(checkSuitesPath, http.StatusBadGateway)
+		}
+		h.verifyPass()
+		h.noSettlement(settlements, "while the head is held, then unreadable")
+		if got := strings.Count(h.loopLogs.String(), verifyStillWaiting); got > errorLines {
+			errorMinutes, errorLines = append(errorMinutes, minute), got
+		}
+		if got := h.proofEpisodeHolds(request.Revision); got > holdLines {
+			holdMinutes, holdLines = append(holdMinutes, minute), got
+		}
+	}
+	if len(h.lines(verifyHeld)) == 0 || !h.logged("ci verify did not answer a verify request") || len(holdMinutes) == 0 {
+		t.Fatalf("Dispatch held %d times, failed a read %v, and the listener found its hold at minutes %v; want each:\n%s",
+			len(h.lines(verifyHeld)), h.logged("ci verify did not answer a verify request"), holdMinutes, h.logs.String())
+	}
+	lastHold := holdMinutes[len(holdMinutes)-1]
+	if lastHold > 6 || len(errorMinutes) == 0 || errorMinutes[0] < lastHold+10 || errorMinutes[0] > lastHold+12 {
+		t.Fatalf("the listener found Dispatch's hold at minutes %v and logged its ten-minute ERROR at minutes %v; want no hold found after minute 6 and the first ERROR 10 to 12 minutes after the last:\n%s",
+			holdMinutes, errorMinutes, h.loopLogs.String())
+	}
+}
+
+// verifyHoldUnwritten is the WARN of a held answer whose hold changed no record
+// (cistore.Writer.MarkHeld answered false), which the listener then counts as no answer.
+const verifyHoldUnwritten = "ci verify wrote no hold of its held answer: the bucket holds no record of the head, or a hold of a later request"
+
+// A hold that changes no record is logged at WARN. The record already carries a hold of a later
+// request of the head's stream, so Dispatch's hold of the listener's request writes nothing; in
+// the control row the record carries no hold, and Dispatch's lands with no WARN.
+func TestAHoldThatChangesNoRecordIsLogged(t *testing.T) {
+	t.Parallel()
+	for _, later := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the record holds a later request's hold: %v", later), func(t *testing.T) {
+			t.Parallel()
+			h, settlements, _ := runningSuiteHarness(t)
+			h.github.setPull(gitHubRepository, 7, "open", headSHA)
+			request := h.waitForRequest(0)
+			want := request.Revision
+			if later {
+				writer, err := h.reconciler.Open()
+				if err != nil {
+					t.Fatalf("bind a writer: %v", err)
+				}
+				want = request.Revision + 1000
+				if marked, err := writer.MarkHeld(h.ctx, request.Head, want, request.Stream); err != nil || !marked {
+					t.Fatalf("hold the later request %d: marked %v, %v", want, marked, err)
+				}
+			}
+			h.verifyPass()
+			h.noSettlement(settlements, "while the head is held")
+			if len(h.lines(verifyHeld)) != 1 || h.logged(verifyHoldUnwritten) != later {
+				t.Fatalf("Dispatch held %d times and logged the unwritten hold %v, want once and %v:\n%s",
+					len(h.lines(verifyHeld)), h.logged(verifyHoldUnwritten), later, h.logs.String())
+			}
+			if state, _, _ := h.record(); state.VerifyHeldRev != want || state.VerifyHeldStream != request.Stream {
+				t.Fatalf("the record holds request %d of stream %d, want %d of %d", state.VerifyHeldRev, state.VerifyHeldStream, want, request.Stream)
+			}
+		})
+	}
+}
+
 // Each process remembers its own attempts. A replacement over the same store makes one read
 // at its first pass, then preserves the thirty-minute bound while the same request remains held.
 func TestARestartedDispatchBoundsItsRunningSuiteCurrentnessReads(t *testing.T) {
@@ -1073,8 +1150,10 @@ func TestAStaggeredHandoverStartsItsOwnCurrentnessReadBound(t *testing.T) {
 }
 
 // Current heads keep the same request past the earlier ten-minute give-up, with the existing
-// whole reads each minute and ERROR each ten minutes. An old request with no claim ID keeps that
-// same behavior even when GitHub says closed, and spends no named-pull read on a stop it cannot make.
+// whole reads each minute. Each read holds the answer and writes the hold on the record, so the
+// listener logs held lines and no ten-minute ERROR: GitHub still running the head's suite is no
+// failure of Dispatch's. An old request with no claim ID keeps that same behavior even when GitHub
+// says closed, and spends no named-pull read on a stop it cannot make.
 func checkHeldRunningSuite(t *testing.T, claimless bool) {
 	t.Helper()
 	h, settlements, writes := runningSuiteHarness(t)
@@ -1118,8 +1197,11 @@ func checkHeldRunningSuite(t *testing.T, claimless bool) {
 	if got := h.verifyRequestWrites(writes); got != wantWrites {
 		t.Fatalf("the listener and legacy fixture wrote %d verify requests, want %d with no rewrites", got, wantWrites)
 	}
-	if got := strings.Count(h.loopLogs.String(), verifyStillWaiting); got != 3 {
-		t.Fatalf("the held request logged %d ten-minute errors, want three:\n%s", got, h.loopLogs.String())
+	if got := strings.Count(h.loopLogs.String(), verifyStillWaiting); got != 0 {
+		t.Fatalf("the held request logged %d ten-minute errors, want none:\n%s", got, h.loopLogs.String())
+	}
+	if got := strings.Count(h.loopLogs.String(), listenerVerifyHeld); got == 0 {
+		t.Fatalf("the listener logged no look at the request that found Dispatch's hold:\n%s", h.loopLogs.String())
 	}
 	if strings.Contains(h.loopLogs.String(), listenerVerifyGaveUp) || len(h.lines(verifyRetired)) != 0 {
 		t.Fatalf("a held episode was given up or retired:\n%s\n%s", h.loopLogs.String(), h.logs.String())

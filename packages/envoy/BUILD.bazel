@@ -1211,10 +1211,19 @@ step_test(
 )
 
 # Job test-x86_64: "Vet envoy for darwin, its tagged tests included", as the step runs it
-# (bazel/go/defs.bzl, go_vet_darwin). The unit passes the step's own GOCACHE (--test_env=GOCACHE).
+# (bazel/go/defs.bzl, go_vet_darwin). Its GOCACHE is LEGION_DARWIN_VET_GOCACHE, which the leg sets
+# after restoring go-envoy-darwin-vet, else the unit's own (--test_env=GOCACHE).
 # exclusive: its go vet compiles the module's packages for darwin several at once, the dispatch
 # API's among them, and held 11.5 GB in two compiles in a test-x86_64 leg, so it runs alone, as
 # //packages/envoy/infra:go_vet_darwin does.
+# deadline: over a line below internal/dispatch/api, the two tag sets took 243.3 s and 251.5 s on
+# go-envoy-darwin-vet (run 49643268094, jobs 152895658012 and 152895658132), and cold, with no
+# darwin objects, 384.8 s, 506.6 s (jobs 152895658103, 152895658425) and 545.8 s (run 49611523548,
+# job 152793902218). Cold still happens: after a Go bump, or when GitHub evicts the entry. A runner
+# of ubuntu-24.04-arm that ran leg 3 of run 49582773724 (job 152680636316) took 2.08 to 2.16 times
+# the time of three runs of the same leg that day (49556314839, 49559487974, 49560278571), summed
+# over the packages of 5 s or more they share. At 1.15 times a 2.16-times-slower run, 1,800 s
+# covers a vet of up to 724 s, so the cold vet with room.
 # keep
 go_vet_darwin(
     name = "go_vet_darwin",
@@ -1396,8 +1405,12 @@ static_binaries(
 # directory under the names the stacks run them by, as `go build` names each but cipher, which the
 # CI results stack runs as agent-secrets. A CI leg whose part holds a test that inherits
 # LEGION_ENVOY_STACK_BIN builds this bundle once and names its copy there (.github/scripts/ci-leg.sh
-# prepare), so no such test builds a stack with the host go. Declaring this bundle in those tests'
-# data makes their keys depend on the executable bytes.
+# prepare), so no such test builds a stack with the host go. The names are STACK_COMMANDS in
+# packages/envoy-client/test/envoy-stack.ts, the only commands the TypeScript stack helpers start
+# from it (packages/pi-envoy/scripts/smoke-role-takeover.sh reads natsd, fixturebuckets and the
+# listener from it itself), and //packages/envoy-client:stack_commands_bundle fails when this
+# bundle lacks one of them or holds another. Declaring this bundle in those tests' data makes their
+# keys depend on the executable bytes.
 static_binaries(
     name = "envoy_stack_binaries",
     binaries = {
