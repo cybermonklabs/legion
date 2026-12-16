@@ -1157,6 +1157,10 @@ func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, 
 		if sentNothingWhileDown(ctx, got.err) {
 			return got.value, got.err
 		}
+		// Mutant raw-close: nats.go's answer for a close of the connection is returned as it is.
+		if closeAnswer(got.err) {
+			return got.value, got.err
+		}
 		named, ok := watch.lossOf(ctx, requestCtx, got.err)
 		if !ok {
 			return got.value, got.err
