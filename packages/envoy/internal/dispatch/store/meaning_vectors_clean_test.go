@@ -716,3 +716,112 @@ func TestACopyDeleteInFlightKeepsItsOwnersRepairUnswept(t *testing.T) {
 		}
 	}
 }
+
+// meaningVectorWritesSQL answers, in the transaction that runs it, how many rows that transaction
+// has deleted, updated and inserted in the partitions of meaning_vectors, and inserted in
+// meaning_vectors_dirty (pg_stat_get_xact_*, exact and current within the transaction).
+const meaningVectorWritesSQL = `select coalesce(sum(pg_stat_get_xact_tuples_deleted(h.inhrelid) + pg_stat_get_xact_tuples_updated(h.inhrelid)), 0)::bigint,
+	       coalesce(sum(pg_stat_get_xact_tuples_inserted(h.inhrelid)), 0)::bigint,
+	       pg_stat_get_xact_tuples_inserted('public.meaning_vectors_dirty'::regclass)
+	  from pg_inherits h where h.inhparent = 'public.meaning_vectors'::regclass`
+
+// TestAWriteAfterTheSweepDeletesNoCopyOfAHiddenOwner holds why a copy delete outside the repair needs
+// no dirty row once the hiding write's repair has swept, the case the five dirty-row inserts of an
+// earlier round covered: H soft-deletes a comment and queues its repair, the repair sweeps the
+// comment's copy out of LABL, and a pass cleans LABL, which a search then walks. Then, while
+// another login holds a snapshot taken before it, a write W to the comment's window runs: a
+// re-embed through meaning_vectors_sync, the windows' delete (meaning_vectors_embedding_delete_stmt)
+// or the vector's clear (meaning_vectors_embedding_clear_stmt). No partition holds a copy of the
+// comment after the sweep, in the other login's snapshot or in W's view; W deletes, replaces and
+// inserts no copy, in any partition, and writes no dirty row; and after W commits LABL is still
+// clean. So W leaves no dead graph entry for that snapshot to keep, and nothing to mark. The test
+// fails where a copy of the hidden owner survives the sweep or W writes one. The control, before H:
+// a re-embed of the readable comment through the same sync replaces its copy, and the counters W
+// reads count that write.
+func TestAWriteAfterTheSweepDeletesNoCopyOfAHiddenOwner(t *testing.T) {
+	t.Parallel()
+	for _, path := range []struct{ name, write string }{
+		{"sync", `update embeddings set embedding = ` + firstAxisVector("0.5") + `, embedded_at = now() where kind = 'comment_block' and id = $1`},
+		{"delete_stmt", `delete from embeddings where kind = 'comment_block' and id = $1`},
+		{"clear_stmt", `update embeddings set embedding = null, model = null where kind = 'comment_block' and id = $1`},
+	} {
+		t.Run(path.name, func(t *testing.T) {
+			t.Parallel()
+			db := openLabelTestStore(t)
+			ctx := context.Background()
+			comment, window := commentWithAWindow(t, db, "1")
+			copies := func(q interface {
+				QueryRow(context.Context, string, ...any) pgx.Row
+			}) int {
+				t.Helper()
+				var n int
+				if err := q.QueryRow(ctx, `select count(*) from meaning_vectors where kind = 'comment_block' and owner_id = $1`, comment).Scan(&n); err != nil {
+					t.Fatal(err)
+				}
+				return n
+			}
+			// writes runs statement in a transaction and answers what it wrote to the partitions and
+			// to meaning_vectors_dirty, with the comment's copies in its own view, then commits.
+			writes := func(statement string) (changed, inserted, dirty int64, seen int) {
+				t.Helper()
+				tx, err := db.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback(ctx)
+				if _, err := tx.Exec(ctx, statement, window); err != nil {
+					t.Fatalf("the write: %v", err)
+				}
+				if err := tx.QueryRow(ctx, meaningVectorWritesSQL).Scan(&changed, &inserted, &dirty); err != nil {
+					t.Fatal(err)
+				}
+				seen = copies(tx)
+				if err := tx.Commit(ctx); err != nil {
+					t.Fatal(err)
+				}
+				return changed, inserted, dirty, seen
+			}
+			if changed, inserted, _, seen := writes(`update embeddings set embedding = ` + firstAxisVector("0.9") + `, embedded_at = now() where kind = 'comment_block' and id = $1`); changed+inserted == 0 || seen != 1 {
+				t.Fatalf("control: a re-embed of the readable comment changed %d and inserted %d copies and left %d in its view; want its copy replaced", changed, inserted, seen)
+			}
+			execFixture(t, ctx, db, "hide the comment", `update comments set deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id = $1::uuid`, comment)
+			repairAll(t, db)
+			if n := copies(db.Pool); n != 0 {
+				t.Fatalf("after the hide's repair %d copies of the comment survive the sweep", n)
+			}
+			for deadline := time.Now().Add(10 * time.Second); deadRows(t, db) == 0; time.Sleep(100 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatal("the statistics never counted the swept copy as a dead row")
+				}
+			}
+			index := labelIndex(t, db)
+			if clean, err := db.CleanMeaningVectorPartition(ctx, index, MeaningVectorCleanWait); err != nil || clean.Outcome != MeaningVectorCleaned {
+				t.Fatalf("the clean after the sweep answered %+v, %v; want MeaningVectorCleaned", clean, err)
+			}
+			if err := db.ForgetMeaningVectorDirtyRows(ctx, index); err != nil {
+				t.Fatal(err)
+			}
+			if after := labelIndex(t, db); len(after.Dirty) != 0 {
+				t.Fatalf("after the pass LABL reads dirty rows %v, so no search walks it", after.Dirty)
+			}
+			other := otherLogin(t, db)
+			execFixture(t, ctx, db, "let the other login read", `grant select on all tables in schema public to `+other.Config().User)
+			held := snapshotOf(t, other)
+			defer held.Rollback(ctx)
+			if n := copies(held); n != 0 {
+				t.Fatalf("the other login's snapshot from before the write sees %d copies of the comment", n)
+			}
+			changed, inserted, dirty, seen := writes(path.write)
+			if changed != 0 || inserted != 0 || dirty != 0 || seen != 0 {
+				t.Errorf("the write after the sweep deleted or replaced %d copies, inserted %d and %d dirty rows, and left %d copies of the hidden comment in its view; want none of each",
+					changed, inserted, dirty, seen)
+			}
+			if n := copies(db.Pool); n != 0 {
+				t.Errorf("after the write %d copies of the hidden comment stand", n)
+			}
+			if after := labelIndex(t, db); len(after.Dirty) != 0 || after.RepairsPending {
+				t.Errorf("after the write LABL reads dirty rows %v and a repair pending %t; want it still clean", after.Dirty, after.RepairsPending)
+			}
+		})
+	}
+}
