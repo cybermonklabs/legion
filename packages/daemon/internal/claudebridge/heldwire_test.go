@@ -1,16 +1,25 @@
 package claudebridge
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // heldCall is one call a fakeHeld took: Attempt, Message, Session, Withdrawal, WithdrawalReply or
@@ -66,7 +75,7 @@ func (f *fakeHeld) WithdrawalReply(message, reason string) <-chan WithdrawalRepl
 	answer <- WithdrawalReplied{}
 	return answer
 }
-func (f *fakeHeld) Close() { f.add(heldCall{method: "Close"}) }
+func (f *fakeHeld) Close(<-chan time.Time) { f.add(heldCall{method: "Close"}) }
 
 func (f *fakeHeld) taken() []heldCall {
 	f.mu.Lock()
@@ -786,4 +795,161 @@ func TestAPersonsSendRefusedUnrecordedIsHeldOnItsOwnAttemptUntilItsTake(t *testi
 	if n := r.writes(uuid); n != 1 {
 		t.Fatalf("Claude Code read the Send %d times, want once", n)
 	}
+}
+
+// Once Claude Code has ended, the session's held count stays 0: no process of the session holds a
+// Send any more. A hold reported after it, as of a take whose record failed while the bridge
+// waited for the shim, still reaches its attempt, and the count says nothing of it.
+func TestTheSessionsCountStays0OnceClaudeCodeHasEnded(t *testing.T) {
+	held := &fakeHeld{}
+	b := &bridge{cfg: Config{Held: held}, log: log.New(io.Discard, "", 0)}
+	line, attempt := guardedSend(t, "send", "dispatch-send", 6, sendScript)
+	d := delivery{id: "send", uuid: line["uuid"].(string), legacy: line["legacy_uuid"].(string), message: "dispatch-send"}
+	b.endHeld()
+	b.hold(d, HeldRecordUnsaved)
+	b.endHeld()
+	want := []heldCall{
+		{method: "Session", count: 0, reason: HeldNone},
+		{method: "Attempt", attempt: attempt, reason: HeldRecordUnsaved},
+	}
+	if calls := held.taken(); !slices.Equal(calls, want) {
+		t.Fatalf("the reporter took:\n%s\nwant:\n%s", heldCallsString(calls), heldCallsString(want))
+	}
+}
+
+// isSessionCount0 is whether wire is the session's held count of 0, as the reporter posts it.
+func isSessionCount0(wire heldWire) bool {
+	var body heldSessionBody
+	return wire.path == "/api/v2/agents/"+sessionID+"/held-reports" && json.Unmarshal([]byte(wire.body), &body) == nil &&
+		body.Count == 0 && body.Reason == HeldNone
+}
+
+// exitStore is the journal's store under an exit row: while hold is set, each batch that holds a
+// capture's response record waits for release, or, where heedsContext, for the end of its call's
+// context, whichever comes first.
+type exitStore struct {
+	journalStore
+	heedsContext     bool
+	hold             atomic.Bool
+	once             sync.Once
+	entered, release chan struct{}
+}
+
+func (s *exitStore) Append(ctx context.Context, data []byte) error {
+	if s.hold.Load() && bytes.Contains(data, []byte(`"kind":"response"`)) {
+		s.once.Do(func() { close(s.entered) })
+		ended := ctx.Done()
+		if !s.heedsContext {
+			ended = nil
+		}
+		select {
+		case <-s.release:
+		case <-ended:
+			return ctx.Err()
+		}
+	}
+	return s.journalStore.Append(ctx, data)
+}
+
+// The bridge sets the session's held count to 0 once Claude Code has ended, beside its inbox's
+// removal and before it closes its journal. It closes its journal before it stops the capture,
+// whose stop waits for each request's journal append. So a store append that hangs as the bridge
+// exits keeps neither the count of 0 from Dispatch nor the bridge from ending. In the first row
+// the store ends the call once its context ends, as the journal's Close ends it. In the second
+// the store ignores that end, and the row releases it only once the count of 0 has reached
+// Dispatch, which a count sent after the journal's Close would never do. The bridge runs on a
+// stopClock raised, as it is told to stop, to just under its stop bound, Grace + drainTimeout +
+// inboxFlushTimeout + flushTimeout: every bound of its exit can pass but that whole one, and a
+// wait of the bridge's on that bound would end only past it.
+func TestAStoreAppendHungAtExitKeepsNeitherTheCountOf0NorTheExit(t *testing.T) {
+	for _, row := range []struct {
+		name         string
+		heedsContext bool
+	}{
+		{name: "a store that ends a call with its context", heedsContext: true},
+		{name: "a store that ignores its context"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"ok":true}`)
+			}))
+			t.Cleanup(upstream.Close)
+			dispatch, requests := heldDispatch(t, nil)
+			clock := &stopClock{}
+			sink := &exitStore{heedsContext: row.heedsContext, entered: make(chan struct{}), release: make(chan struct{})}
+			var reporter *heldReports
+			r := startRigWith(t, append([]string{"ANTHROPIC_BASE_URL=" + upstream.URL}, readAhead...), clock, func(cfg *Config) {
+				cfg.JournalSink = sink
+				cfg.Held = NewHeldReporter(HeldReporterConfig{DispatchURL: dispatch.URL, SessionID: sessionID, HTTP: dispatch.Client(), Clock: clock})
+				reporter = cfg.Held.(*heldReports)
+			}, "-p", "--resume", sessionID)
+			// The release lets a bridge that waits on the store for ever end once the row is over.
+			release := sync.OnceFunc(func() { close(sink.release) })
+			t.Cleanup(release)
+			inbox := r.dialInbox()
+			inbox.writeLine(marked("send", dispatchUUID, "script queued,started,init,gate:model,model,echo,assistant,completed,result:self:1"))
+			r.waitFor("the hand-over to reach Claude Code", func() bool { return r.writes(dispatchUUID) == 1 })
+			sink.hold.Store(true)
+			r.release("model")
+			testwait.Receive(t, "the store's append of the capture's answer", sink.entered)
+			untilHeldIdle(t, reporter)
+			for len(requests) > 0 {
+				<-requests
+			}
+			clock.raise(Grace + drainTimeout + inboxFlushTimeout + flushTimeout - time.Nanosecond)
+			r.stopped()
+			for !isSessionCount0(testwait.Receive(t, "the session's held count of 0 while the store's append hangs", requests)) {
+			}
+			if !row.heedsContext {
+				release()
+			}
+			r.done <- testwait.Receive(t, "Run to return", r.done)
+		})
+	}
+}
+
+// Told to stop, the bridge waits for the session's held count of 0 to reach Dispatch only until
+// its stop bound, Grace + drainTimeout + inboxFlushTimeout + flushTimeout, counted from the stop,
+// has passed on its clock, so a Dispatch that takes the count and never answers keeps the bridge
+// no longer than the shim's kill leaves it, however late Claude Code ended. The bridge runs on a
+// stopClock: once the bridge has taken its stop's bound, the row lets Grace pass, then all of the
+// bound but its end, and the bridge still waits for the count; at the bound's end it returns.
+func TestADispatchThatNeverAnswersTheCountOf0HoldsTheExitOnlyUntilTheStopBound(t *testing.T) {
+	var hang atomic.Bool
+	dispatch, requests := heldDispatch(t, func(w http.ResponseWriter, r *http.Request) {
+		if hang.Load() {
+			<-r.Context().Done()
+		}
+	})
+	clock := &stopClock{}
+	var reporter *heldReports
+	r := startRigWith(t, readAhead, clock, func(cfg *Config) {
+		cfg.Held = NewHeldReporter(HeldReporterConfig{DispatchURL: dispatch.URL, SessionID: sessionID, HTTP: dispatch.Client(), Clock: clock})
+		reporter = cfg.Held.(*heldReports)
+	}, "-p", "--resume", sessionID)
+	r.prompt("p1", "say WAITING for CI")
+	r.expect("agent_start", nil)
+	r.expect("agent_end", nil)
+	untilHeldIdle(t, reporter)
+	for len(requests) > 0 {
+		<-requests
+	}
+	hang.Store(true)
+	bound := Grace + drainTimeout + inboxFlushTimeout + flushTimeout
+	r.stopped()
+	r.waitFor("the bridge to take its stop's bound on its clock", func() bool {
+		clock.mu.Lock()
+		defer clock.mu.Unlock()
+		return slices.ContainsFunc(clock.waiting, func(timer stopTimer) bool { return timer.length == bound })
+	})
+	clock.raise(Grace)
+	for !isSessionCount0(testwait.Receive(t, "the session's held count of 0 that Dispatch holds", requests)) {
+	}
+	clock.raise(bound - time.Nanosecond)
+	if testwait.Holds(300*time.Millisecond, testwait.Poll, func() bool { return len(r.done) > 0 }) {
+		t.Fatal("the bridge returned before its stop bound passed, while Dispatch held the count of 0: it gave the count less than the time it had")
+	}
+	clock.raise(bound)
+	r.done <- testwait.Receive(t, "Run to return once its stop bound passed", r.done)
 }
