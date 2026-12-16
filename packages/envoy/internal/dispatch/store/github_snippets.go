@@ -118,25 +118,42 @@ func GitHubCacheKey(parts ...string) string {
 
 // Claim attempts one finite lease, gitHubSnippetClaimLease long.
 // No renewal or transaction survives this call. Expired leases can be replaced immediately.
+// Its two writes are tries (TryWrite) in a transaction of their own: a generation row another
+// claim is inserting, and a claim row a publication or a release holds, are waited for outside it,
+// in tries that roll back, before it is made again (Pool.RunHolding).
 func (s GitHubSnippets) Claim(ctx context.Context, repository, key string) (GitHubReadClaim, bool, error) {
 	c := GitHubReadClaim{Key: key, Repository: repository, ID: uuid.NewString()}
-	_, err := s.Pool.Exec(ctx, `insert into github_repository_generations (repository) values ($1) on conflict do nothing`, repository)
+	var won bool
+	err := s.Pool.RunHolding(ctx, pgx.TxOptions{}, nil, func(tx pgx.Tx) error {
+		won = false
+		if _, err := TryWrite(ctx, tx, `insert into github_repository_generations (repository) values ($1) on conflict do nothing`, repository); err != nil {
+			return err
+		}
+		return TryWriteRows(ctx, tx, func(rows pgx.Rows) error {
+			started, err := pgx.CollectRows(rows, pgx.RowTo[time.Time])
+			if len(started) == 1 {
+				c.StartedAt, won = started[0], true
+			}
+			return err
+		}, `insert into github_read_claims as c (read_key, repository, claimant, lease_until)
+		values ($1, $2, $3::uuid, clock_timestamp() + make_interval(secs => $4))
+		on conflict (read_key) do update set claimant = excluded.claimant, lease_until = excluded.lease_until
+		where c.lease_until <= clock_timestamp() returning clock_timestamp()`, key, repository, c.ID, gitHubSnippetClaimLease.Seconds())
+	})
 	if err != nil {
 		return c, false, err
 	}
-	err = s.Pool.QueryRow(ctx, `insert into github_read_claims as c (read_key, repository, claimant, lease_until)
-		values ($1, $2, $3::uuid, clock_timestamp() + make_interval(secs => $4))
-		on conflict (read_key) do update set claimant = excluded.claimant, lease_until = excluded.lease_until
-		where c.lease_until <= clock_timestamp() returning clock_timestamp()`, key, repository, c.ID, gitHubSnippetClaimLease.Seconds()).Scan(&c.StartedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return c, false, nil
-	}
-	return c, err == nil, err
+	return c, won, nil
 }
 
+// Release gives c's claim back where c still holds it. Its delete is a try (TryWrite) in a
+// transaction of its own: a claim row a replacing claim holds is waited for outside it, in tries
+// that roll back, before it is made again (Pool.RunHolding).
 func (s GitHubSnippets) Release(ctx context.Context, c GitHubReadClaim) error {
-	_, err := s.Pool.Exec(ctx, `delete from github_read_claims where read_key = $1 and claimant = $2::uuid`, c.Key, c.ID)
-	return err
+	return s.Pool.RunHolding(ctx, pgx.TxOptions{}, nil, func(tx pgx.Tx) error {
+		_, err := TryWrite(ctx, tx, `delete from github_read_claims where read_key = $1 and claimant = $2::uuid`, c.Key, c.ID)
+		return err
+	})
 }
 
 // GitHubFile is immutable bytes or an immutable missing-file fact. Neither grants read access.
@@ -145,11 +162,21 @@ type GitHubFile struct {
 	Undrawable            bool
 }
 
+// File reads the cached file of repository at commit and path, and marks it read now (used_at),
+// which orders the cache's prune. The mark is a try (Pool.TryQueryRow): where a publication holds
+// the file's row, which marks it read itself or prunes it, the file is read with no mark, so a
+// cache hit waits for no publication.
 func (s GitHubSnippets) File(ctx context.Context, repository, commit, path string) (GitHubFile, bool, error) {
 	f := GitHubFile{Commit: commit, Path: path}
-	err := s.Pool.QueryRow(ctx, `update github_snippet_files set used_at = clock_timestamp()
+	key := GitHubCacheKey(repository, commit, path)
+	scan := func(row pgx.Row) error { return row.Scan(&f.Content, &f.Undrawable) }
+	err := s.Pool.TryQueryRow(ctx, scan, `update github_snippet_files set used_at = clock_timestamp()
 		where cache_key = $1 and repository = $2 and commit_sha = $3 and path = $4 returning content, undrawable`,
-		GitHubCacheKey(repository, commit, path), repository, commit, path).Scan(&f.Content, &f.Undrawable)
+		key, repository, commit, path)
+	if IsLockNotAvailable(err) {
+		err = scan(s.Pool.QueryRow(ctx, `select content, undrawable from github_snippet_files
+			where cache_key = $1 and repository = $2 and commit_sha = $3 and path = $4`, key, repository, commit, path))
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return f, false, nil
 	}
@@ -189,14 +216,46 @@ type GitHubPublication struct {
 
 // Publish conditionally commits the result and releases the claim. The generation and connection
 // locks last only for this transaction, after HTTP. A stale result cannot restore authority.
+//
+// The transaction waits for no lock another transaction holds: it holds, from before it begins
+// (Pool.RunHolding), the cache's lock (GitHubSnippetCacheKey) where it writes files, then the
+// claim's row, the repository's generation row and, for a reader's proof, the reader's connection
+// row, each waited for on the held connection outside it and taken NOWAIT in its first round
+// trip; and it writes the proofs and the files by tries (TryWrite), so a row an unlink, an
+// authority event or a cache hit holds is waited for outside it too, in tries that roll back,
+// before the transaction is made again. The cache's lock comes first and is taken by publications
+// alone, so no holder of these rows waits for it.
 func (s GitHubSnippets) Publish(ctx context.Context, c GitHubReadClaim, result GitHubPublication) (bool, error) {
-	tx, err := s.Pool.Begin(ctx)
-	if err != nil {
-		return false, err
+	step := HoldKeys()
+	if len(result.Files) > 0 {
+		step = HoldKeys(GitHubSnippetCacheKey())
 	}
-	defer tx.Rollback(ctx)
+	step = step.AwaitingRows(snippetClaimRow, snippetClaimRow+` nowait`, c.Key, c.ID).
+		AwaitingRows(snippetGenerationRow, snippetGenerationRow+` nowait`, c.Repository)
+	if result.Reader != nil && result.Proof != nil {
+		step = step.AwaitingRows(snippetConnectionRow, snippetConnectionRow+` nowait`, result.Reader.Issuer, result.Reader.Subject)
+	}
+	var published bool
+	err := s.Pool.RunHolding(ctx, pgx.TxOptions{}, []HoldStep{step}, func(tx pgx.Tx) error {
+		var err error
+		published, err = s.publishIn(ctx, tx, c, result)
+		return err
+	})
+	return published, err
+}
+
+// The rows a publication takes from before its transaction begins (Publish): its claim's, the
+// repository's generation row, and a reader's connection row.
+const (
+	snippetClaimRow      = `select 1 from github_read_claims where read_key = $1 and claimant = $2::uuid for update`
+	snippetGenerationRow = `select 1 from github_repository_generations where repository = $1 for update`
+	snippetConnectionRow = `select 1 from github_connections where issuer = $1 and subject = $2 for share`
+)
+
+// publishIn is Publish's writes in tx, one attempt of its transaction.
+func (s GitHubSnippets) publishIn(ctx context.Context, tx pgx.Tx, c GitHubReadClaim, result GitHubPublication) (bool, error) {
 	var live bool
-	err = tx.QueryRow(ctx, `select lease_until > clock_timestamp() from github_read_claims
+	err := tx.QueryRow(ctx, `select lease_until > clock_timestamp() from github_read_claims
 		where read_key = $1 and claimant = $2::uuid for update`, c.Key, c.ID).Scan(&live)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
@@ -243,7 +302,7 @@ func (s GitHubSnippets) Publish(ctx context.Context, c GitHubReadClaim, result G
 				// rather than wait for it, so it joins no deadlock with another publication, an
 				// unlink or a revocation that takes the same rows in another order: the holder
 				// deletes or rewrites the row, and a later publication deletes one a rollback leaves.
-				_, err = tx.Exec(ctx, `delete from github_reader_proofs where issuer = $1 and subject = $2 and repository = $3
+				_, err = TryWrite(ctx, tx, `delete from github_reader_proofs where issuer = $1 and subject = $2 and repository = $3
 					and (connection_generation, token_generation, repository_generation) < ($4, $5, $6)`,
 					k.Issuer, k.Subject, c.Repository, k.ConnectionGeneration, k.TokenGeneration, generation)
 				if err != nil {
@@ -255,7 +314,7 @@ func (s GitHubSnippets) Publish(ctx context.Context, c GitHubReadClaim, result G
 				if err != nil {
 					return false, err
 				}
-				_, err = tx.Exec(ctx, `insert into github_reader_proofs as p
+				_, err = TryWrite(ctx, tx, `insert into github_reader_proofs as p
 					(issuer, subject, github_user_id, connection_generation, token_generation, repository, repository_generation, granted, validated_at)
 					values ($1,$2,$3,$4,$5,$6,$7,$8,$9) on conflict (issuer, subject, github_user_id, connection_generation, token_generation, repository, repository_generation)
 					do update set granted = excluded.granted, validated_at = excluded.validated_at where p.validated_at <= excluded.validated_at`,
@@ -267,20 +326,16 @@ func (s GitHubSnippets) Publish(ctx context.Context, c GitHubReadClaim, result G
 		}
 	}
 	if len(result.Files) > 0 {
-		// Serialize only cache publication and pruning, never an HTTP read or a cache hit.
-		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('dispatch-github-snippet-cache'), 0)`); err != nil {
-			return false, err
-		}
 		for _, f := range result.Files {
 			charge := len(c.Repository) + len(f.Commit) + len(f.Path) + len(f.Content) + GitHubSnippetEntryBytes
-			_, err = tx.Exec(ctx, `insert into github_snippet_files (cache_key, repository, commit_sha, path, content, undrawable, charge)
+			_, err = TryWrite(ctx, tx, `insert into github_snippet_files (cache_key, repository, commit_sha, path, content, undrawable, charge)
 				values ($1,$2,$3,$4,$5,$6,$7) on conflict (cache_key) do update set used_at = clock_timestamp()`,
 				GitHubCacheKey(c.Repository, f.Commit, f.Path), c.Repository, f.Commit, f.Path, f.Content, f.Undrawable, charge)
 			if err != nil {
 				return false, err
 			}
 		}
-		_, err = tx.Exec(ctx, `delete from github_snippet_files where cache_key in (
+		_, err = TryWrite(ctx, tx, `delete from github_snippet_files where cache_key in (
 			select cache_key from (select cache_key, undrawable,
 			 sum(charge) over (partition by undrawable order by used_at desc, cache_key) as bytes
 			 from github_snippet_files) ranked where bytes > case when undrawable then $1::bigint else $2::bigint end)`,
@@ -306,5 +361,5 @@ func (s GitHubSnippets) Publish(ctx context.Context, c GitHubReadClaim, result G
 	if _, err := tx.Exec(ctx, `delete from github_read_claims where read_key = $1 and claimant = $2::uuid`, c.Key, c.ID); err != nil {
 		return false, err
 	}
-	return true, tx.Commit(ctx)
+	return true, nil
 }

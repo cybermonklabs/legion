@@ -620,6 +620,12 @@ func TestEveryHoldKeySpellsItsLockInFull(t *testing.T) {
 			Xact:    `select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies-deployment'), 0)`,
 			Unlock:  `select pg_advisory_unlock(hashtext('dispatch-issue-dependencies-deployment'), 0)`,
 		}},
+		{GitHubSnippetCacheKey(), AdvisoryKey{
+			What:    "the GitHub snippet cache",
+			Session: `select pg_advisory_lock(hashtext('dispatch-github-snippet-cache'), 0)`,
+			Xact:    `select pg_advisory_xact_lock(hashtext('dispatch-github-snippet-cache'), 0)`,
+			Unlock:  `select pg_advisory_unlock(hashtext('dispatch-github-snippet-cache'), 0)`,
+		}},
 		{PersonMarksKey("alice@example.com", false), AdvisoryKey{
 			What:    "marks of alice@example.com",
 			Session: `select pg_advisory_lock($1, hashtext($2::text))`,
@@ -667,6 +673,7 @@ func TestEveryHoldKeyIsTheLockItsTransactionTakes(t *testing.T) {
 		"a project's rank allocation":         IssueRankKey("HLD"),
 		"a project's issue dependencies":      ProjectDependenciesKey("HLD"),
 		"the deployment's issue dependencies": DeploymentDependenciesKey(),
+		"the GitHub snippet cache":            GitHubSnippetCacheKey(),
 		"a person's marks":                    PersonMarksKey("alice@example.com", false),
 		"a person's marks shared":             PersonMarksKey("alice@example.com", true),
 		"a meaning vector owner":              MeaningVectorOwnerKey("issue", "HLD-1"),

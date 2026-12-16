@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -88,34 +90,37 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *contracts.
 }
 
 // endGitHubAuthority runs applyGitHubAuthority's one transaction for change, and answers whether
-// it applied the delivery (false for a delivery its record already holds) and what it ended.
+// it applied the delivery (false for a delivery its record already holds) and what it ended. A row
+// one of its writes finds held is waited for outside it, in tries that roll back, and the whole
+// transaction made again (store.Pool.RunHolding, store.EndGitHubAuthority's tries).
 func (in *Intake) endGitHubAuthority(ctx context.Context, change store.GitHubAuthorityChange) (bool, store.GitHubAuthorityEnded, error) {
 	var ended store.GitHubAuthorityEnded
-	tx, err := in.pool.Begin(ctx)
+	var applied bool
+	err := in.pool.RunHolding(ctx, pgx.TxOptions{}, nil, func(tx pgx.Tx) error {
+		applied, ended = false, store.GitHubAuthorityEnded{}
+		claimed, err := claimEffect(ctx, tx, effectGitHubAuthority)
+		if err != nil || !claimed {
+			return err
+		}
+		if ended, err = store.EndGitHubAuthority(ctx, tx, change); err != nil {
+			return err
+		}
+		if len(change.RepositoryIDs) > 0 || change.EveryRepository {
+			payload := model.GitHubRepositoryInvalidatedEventPayload{RepositoryIDs: []string{}, EveryRepository: change.EveryRepository}
+			if !change.EveryRepository {
+				for _, id := range change.RepositoryIDs {
+					payload.RepositoryIDs = append(payload.RepositoryIDs, strconv.FormatInt(id, 10))
+				}
+			}
+			if _, err := in.events.Append(ctx, tx, model.Event{Type: model.GitHubRepositoryInvalidatedEvent, Actor: gitHubAuthorityActor, Payload: payload}); err != nil {
+				return fmt.Errorf("append %s: %w", model.GitHubRepositoryInvalidatedEvent, err)
+			}
+		}
+		applied = true
+		return nil
+	})
 	if err != nil {
 		return false, ended, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	claimed, err := claimEffect(ctx, tx, effectGitHubAuthority)
-	if err != nil || !claimed {
-		return false, ended, err
-	}
-	if ended, err = store.EndGitHubAuthority(ctx, tx, change); err != nil {
-		return false, ended, err
-	}
-	if len(change.RepositoryIDs) > 0 || change.EveryRepository {
-		payload := model.GitHubRepositoryInvalidatedEventPayload{RepositoryIDs: []string{}, EveryRepository: change.EveryRepository}
-		if !change.EveryRepository {
-			for _, id := range change.RepositoryIDs {
-				payload.RepositoryIDs = append(payload.RepositoryIDs, strconv.FormatInt(id, 10))
-			}
-		}
-		if _, err := in.events.Append(ctx, tx, model.Event{Type: model.GitHubRepositoryInvalidatedEvent, Actor: gitHubAuthorityActor, Payload: payload}); err != nil {
-			return false, ended, fmt.Errorf("append %s: %w", model.GitHubRepositoryInvalidatedEvent, err)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return false, ended, err
-	}
-	return true, ended, nil
+	return applied, ended, nil
 }

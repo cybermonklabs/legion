@@ -978,6 +978,40 @@ func TryWriteRows(ctx context.Context, tx pgx.Tx, read func(pgx.Rows) error, sta
 	return tryStatement(ctx, tx, func(queued *pgx.QueuedQuery) { queued.Query(read) }, statement, args...)
 }
 
+// tryRow is TryWrite of a write that answers one row, which scan reads; no row is pgx.ErrNoRows.
+func tryRow(ctx context.Context, tx pgx.Tx, scan func(pgx.Row) error, statement string, args ...any) error {
+	return tryStatement(ctx, tx, func(queued *pgx.QueuedQuery) { queued.QueryRow(scan) }, statement, args...)
+}
+
+// aloneTryBound is the lock_timeout of a statement sent as a try of its own (Pool.TryExec), local
+// to the batch's one implicit transaction, so the connection goes back to its pool as it came.
+const aloneTryBound = `select set_config('lock_timeout', '1ms', true)`
+
+// TryExec sends statement with args as a transaction of its own under a lock_timeout of 1 ms: one
+// batch whose first statement sets that bound for the batch's implicit transaction alone. A lock
+// another transaction holds is refused at once with the server's own error (IsLockNotAvailable),
+// and the statement writes nothing: a writer that leaves a held row for its next pass, rather
+// than wait for it inside the statement.
+func (p *Pool) TryExec(ctx context.Context, statement string, args ...any) (pgconn.CommandTag, error) {
+	var tag pgconn.CommandTag
+	batch := &pgx.Batch{}
+	batch.Queue(aloneTryBound)
+	batch.Queue(statement, args...).Exec(func(got pgconn.CommandTag) error {
+		tag = got
+		return nil
+	})
+	return tag, p.SendBatch(ctx, batch).Close()
+}
+
+// TryQueryRow is TryExec of a statement that answers one row, which scan reads; no row is
+// pgx.ErrNoRows.
+func (p *Pool) TryQueryRow(ctx context.Context, scan func(pgx.Row) error, statement string, args ...any) error {
+	batch := &pgx.Batch{}
+	batch.Queue(aloneTryBound)
+	batch.Queue(statement, args...).QueryRow(scan)
+	return p.SendBatch(ctx, batch).Close()
+}
+
 // tryStatement sends statement with args in tx under a lock_timeout of 1 ms, restoring the
 // transaction's own after it, and answers a lock it was refused as a *busyInsert (ErrRowsBusy).
 // answer sets what reads the statement's answer.

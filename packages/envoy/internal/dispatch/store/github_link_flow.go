@@ -18,6 +18,11 @@ import (
 // between (Unlink). The browser's signed flow cookie keeps the PKCE verifier; the row keeps the
 // flow's expiry, its single use and the connection generation it started from, on the database's
 // clock, which every process reads alike.
+//
+// Every write of these rows and of the connection's is a try (TryWrite) in a transaction of its
+// own: a row the same principal's other link, refresh or unlink, an authority event or a snippet
+// publication holds is waited for outside the transaction, in tries that roll back, and the
+// transaction is made again (Pool.RunHolding), so none of them waits inside a transaction.
 
 var (
 	// ErrGitHubLinkNotPending is a completion whose flow no pending row names for its person and
@@ -50,25 +55,19 @@ type GitHubLinkClaim struct {
 // never linked one) and dated by the database's clock. It first deletes the principal's flows
 // older than lifetime, which no completion can take any more.
 func (s *GitHubConnections) StartLink(ctx context.Context, nonce, person string, principal auth.Principal, lifetime time.Duration) error {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("begin the GitHub link start: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `delete from github_pending_links where issuer = $1 and subject = $2
-		and created_at <= clock_timestamp() - make_interval(secs => $3)`,
-		principal.Issuer, principal.Subject, lifetime.Seconds()); err != nil {
-		return fmt.Errorf("delete the principal's lapsed GitHub link flows: %w", err)
-	}
-	if _, err := tx.Exec(ctx, `insert into github_pending_links (nonce, person, issuer, subject, connection_generation)
-		values ($1, $2, $3, $4, coalesce((select connection_generation from github_connections where issuer = $3 and subject = $4), 0))`,
-		nonce, person, principal.Issuer, principal.Subject); err != nil {
-		return fmt.Errorf("record the GitHub link flow: %w", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit the GitHub link start: %w", err)
-	}
-	return nil
+	return s.pool.RunHolding(ctx, pgx.TxOptions{}, nil, func(tx pgx.Tx) error {
+		if _, err := TryWrite(ctx, tx, `delete from github_pending_links where issuer = $1 and subject = $2
+			and created_at <= clock_timestamp() - make_interval(secs => $3)`,
+			principal.Issuer, principal.Subject, lifetime.Seconds()); err != nil {
+			return fmt.Errorf("delete the principal's lapsed GitHub link flows: %w", err)
+		}
+		if _, err := TryWrite(ctx, tx, `insert into github_pending_links (nonce, person, issuer, subject, connection_generation)
+			values ($1, $2, $3, $4, coalesce((select connection_generation from github_connections where issuer = $3 and subject = $4), 0))`,
+			nonce, person, principal.Issuer, principal.Subject); err != nil {
+			return fmt.Errorf("record the GitHub link flow: %w", err)
+		}
+		return nil
+	})
 }
 
 // ClaimLink takes the link flow nonce for its completion by person's principal: one statement
@@ -77,11 +76,14 @@ func (s *GitHubConnections) StartLink(ctx context.Context, nonce, person string,
 // and one an unlink deleted are not taken (ErrGitHubLinkNotPending).
 func (s *GitHubConnections) ClaimLink(ctx context.Context, nonce, person string, principal auth.Principal, lifetime time.Duration) (GitHubLinkClaim, error) {
 	claim := GitHubLinkClaim{Nonce: nonce, Principal: principal}
-	err := s.pool.QueryRow(ctx, `update github_pending_links set consumed_at = clock_timestamp()
-		where nonce = $1 and person = $2 and issuer = $3 and subject = $4 and consumed_at is null
-		and created_at > clock_timestamp() - make_interval(secs => $5)
-		returning connection_generation, consumed_at`,
-		nonce, person, principal.Issuer, principal.Subject, lifetime.Seconds()).Scan(&claim.ConnectionGeneration, &claim.ClaimedAt)
+	err := s.pool.RunHolding(ctx, pgx.TxOptions{}, nil, func(tx pgx.Tx) error {
+		return tryRow(ctx, tx, func(row pgx.Row) error { return row.Scan(&claim.ConnectionGeneration, &claim.ClaimedAt) },
+			`update github_pending_links set consumed_at = clock_timestamp()
+			where nonce = $1 and person = $2 and issuer = $3 and subject = $4 and consumed_at is null
+			and created_at > clock_timestamp() - make_interval(secs => $5)
+			returning connection_generation, consumed_at`,
+			nonce, person, principal.Issuer, principal.Subject, lifetime.Seconds())
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return GitHubLinkClaim{}, ErrGitHubLinkNotPending
 	}
@@ -120,59 +122,71 @@ func (s *GitHubConnections) CompleteLink(ctx context.Context, claim GitHubLinkCl
 	key := githubauthority.ReaderKey{Issuer: claim.Principal.Issuer, Subject: claim.Principal.Subject, GitHubUserID: user.ID}
 	access, refresh := s.sealTokens(githubConnectionOwner(key), tokens)
 	accessExpires, refreshExpires := expiresAfter(claim.ClaimedAt, tokens.AccessExpiresIn), expiresAfter(claim.ClaimedAt, tokens.RefreshExpiresIn)
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("begin the GitHub link completion: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	taken, err := tx.Exec(ctx, `delete from github_pending_links where nonce = $1 and issuer = $2 and subject = $3 and consumed_at is not null`,
-		claim.Nonce, key.Issuer, key.Subject)
-	if err != nil {
-		return fmt.Errorf("end the GitHub link flow: %w", err)
-	}
-	if taken.RowsAffected() == 0 {
-		return ErrGitHubLinkEnded
-	}
 	// The connected row a relink replaces, whose access token is revoked once the write commits.
 	var replaced *string
 	var replacedUserID *int64
-	args := []any{key.Issuer, key.Subject, user.ID, user.Login, access, refresh, accessExpires, refreshExpires}
-	statement := `update github_connections set state = 'connected', github_user_id = $3, github_login = $4,
-		access_token = $5, refresh_token = $6, access_expires_at = $7, refresh_expires_at = $8,
-		connection_generation = connection_generation + 1, token_generation = token_generation + 1,
-		refresh_claimant = null, refresh_claim_until = null, updated_at = clock_timestamp()
-		where issuer = $1 and subject = $2 and connection_generation = $9`
-	if claim.ConnectionGeneration == 0 {
-		// No row stood when the flow started: the first connection of the principal, unless
-		// another completion wrote one meanwhile.
-		statement = `insert into github_connections (issuer, subject, state, github_user_id, github_login,
-			access_token, refresh_token, access_expires_at, refresh_expires_at, connection_generation, token_generation)
-			values ($1, $2, 'connected', $3, $4, $5, $6, $7, $8, 1, 1)
-			on conflict (issuer, subject) do nothing`
-	} else {
-		args = append(args, claim.ConnectionGeneration)
-		err = tx.QueryRow(ctx, `select access_token, github_user_id from github_connections
-			where issuer = $1 and subject = $2 and state = 'connected' and connection_generation = $3 for update`,
-			key.Issuer, key.Subject, claim.ConnectionGeneration).Scan(&replaced, &replacedUserID)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("read the GitHub connection the link replaces: %w", err)
+	var commitErr error
+	err := s.pool.RunHolding(ctx, pgx.TxOptions{}, nil, func(tx pgx.Tx) error {
+		replaced, replacedUserID, commitErr = nil, nil, nil
+		taken, err := TryWrite(ctx, tx, `delete from github_pending_links where nonce = $1 and issuer = $2 and subject = $3 and consumed_at is not null`,
+			claim.Nonce, key.Issuer, key.Subject)
+		if err != nil {
+			return fmt.Errorf("end the GitHub link flow: %w", err)
 		}
-	}
-	written, err := tx.Exec(ctx, statement, args...)
-	if err != nil {
-		return fmt.Errorf("write the GitHub connection: %w", err)
-	}
-	if written.RowsAffected() == 0 {
-		return ErrGitHubLinkEnded
-	}
-	if err := tx.Commit(ctx); err != nil {
+		if taken.RowsAffected() == 0 {
+			return ErrGitHubLinkEnded
+		}
+		args := []any{key.Issuer, key.Subject, user.ID, user.Login, access, refresh, accessExpires, refreshExpires}
+		statement := `update github_connections set state = 'connected', github_user_id = $3, github_login = $4,
+			access_token = $5, refresh_token = $6, access_expires_at = $7, refresh_expires_at = $8,
+			connection_generation = connection_generation + 1, token_generation = token_generation + 1,
+			refresh_claimant = null, refresh_claim_until = null, updated_at = clock_timestamp()
+			where issuer = $1 and subject = $2 and connection_generation = $9`
+		if claim.ConnectionGeneration == 0 {
+			// No row stood when the flow started: the first connection of the principal, unless
+			// another completion wrote one meanwhile.
+			statement = `insert into github_connections (issuer, subject, state, github_user_id, github_login,
+				access_token, refresh_token, access_expires_at, refresh_expires_at, connection_generation, token_generation)
+				values ($1, $2, 'connected', $3, $4, $5, $6, $7, $8, 1, 1)
+				on conflict (issuer, subject) do nothing`
+		} else {
+			args = append(args, claim.ConnectionGeneration)
+			if err := TryWriteRows(ctx, tx, func(rows pgx.Rows) error {
+				for rows.Next() {
+					if err := rows.Scan(&replaced, &replacedUserID); err != nil {
+						return err
+					}
+				}
+				return rows.Err()
+			}, `select access_token, github_user_id from github_connections
+				where issuer = $1 and subject = $2 and state = 'connected' and connection_generation = $3 for update`,
+				key.Issuer, key.Subject, claim.ConnectionGeneration); err != nil {
+				return fmt.Errorf("read the GitHub connection the link replaces: %w", err)
+			}
+		}
+		written, err := TryWrite(ctx, tx, statement, args...)
+		if err != nil {
+			return fmt.Errorf("write the GitHub connection: %w", err)
+		}
+		if written.RowsAffected() == 0 {
+			return ErrGitHubLinkEnded
+		}
+		if err := tx.Commit(ctx); err != nil {
+			commitErr = err
+			return err
+		}
+		return nil
+	})
+	if commitErr != nil {
 		stands, readErr := s.completionStands(ctx, claim, access)
 		if readErr != nil {
-			return fmt.Errorf("%w: commit the GitHub link completion: %w; read its outcome: %w", ErrGitHubLinkOutcomeUnknown, err, readErr)
+			return fmt.Errorf("%w: commit the GitHub link completion: %w; read its outcome: %w", ErrGitHubLinkOutcomeUnknown, commitErr, readErr)
 		}
 		if !stands {
-			return fmt.Errorf("commit the GitHub link completion: %w", err)
+			return fmt.Errorf("commit the GitHub link completion: %w", commitErr)
 		}
+	} else if err != nil {
+		return err
 	}
 	s.revoke(ctx, provider, claim.Principal, replacedUserID, replaced, "the token a GitHub relink replaced")
 	return nil
@@ -183,26 +197,22 @@ func (s *GitHubConnections) CompleteLink(ctx context.Context, claim GitHubLinkCl
 // token the completion wrote, which no other write ever holds, at the connection generation it
 // wrote, one past claim's. The completion's transaction deleted claim's pending row first and holds
 // that row's lock until it commits or aborts, and a COMMIT whose answer was lost can still be
-// committing, so the read waits on that lock: only once the transaction has ended does the
-// connection row tell its outcome. An unlink or relink after the commit leaves another row, which
-// is no write of this completion's. The error is the database's where it could not be read within
-// ctx.
+// committing, so it waits for that lock first, in tries outside any transaction (Pool.RunHolding's
+// wait for its step's rows), and reads the connection in a transaction of its own once a try took
+// the row or found it gone: only once the completion's transaction has ended does the connection
+// row tell its outcome. An unlink or relink after the commit leaves another row, which is no write
+// of this completion's. The error is the database's where it could not be read within ctx.
 func (s *GitHubConnections) completionStands(ctx context.Context, claim GitHubLinkClaim, access string) (bool, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return false, fmt.Errorf("begin: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `select 1 from github_pending_links where nonce = $1 and issuer = $2 and subject = $3 for update`,
-		claim.Nonce, claim.Principal.Issuer, claim.Principal.Subject); err != nil {
-		return false, fmt.Errorf("wait for the completion's transaction: %w", err)
-	}
+	wait := HoldKeys().AwaitingRows(`select 1 from github_pending_links where nonce = $1 and issuer = $2 and subject = $3 for update`, "",
+		claim.Nonce, claim.Principal.Issuer, claim.Principal.Subject)
 	var held int
-	err = tx.QueryRow(ctx, `select count(*) from github_connections
-		where issuer = $1 and subject = $2 and state = 'connected' and access_token = $3 and connection_generation = $4`,
-		claim.Principal.Issuer, claim.Principal.Subject, access, claim.ConnectionGeneration+1).Scan(&held)
+	err := s.pool.RunHolding(ctx, pgx.TxOptions{}, []HoldStep{wait}, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `select count(*) from github_connections
+			where issuer = $1 and subject = $2 and state = 'connected' and access_token = $3 and connection_generation = $4`,
+			claim.Principal.Issuer, claim.Principal.Subject, access, claim.ConnectionGeneration+1).Scan(&held)
+	})
 	if err != nil {
-		return false, fmt.Errorf("read the principal's connection: %w", err)
+		return false, fmt.Errorf("wait for the completion's transaction and read the principal's connection: %w", err)
 	}
 	return held == 1, nil
 }

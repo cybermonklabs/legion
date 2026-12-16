@@ -41,6 +41,7 @@ var (
 	issueRankLock              = statementsOf(`hashtext('issue-rank:' || $1)`, false)
 	projectDependenciesLock    = statementsOf(`hashtext('dispatch-issue-dependencies'), hashtext($1)`, false)
 	deploymentDependenciesLock = statementsOf(`hashtext('dispatch-issue-dependencies-deployment'), 0`, false)
+	gitHubSnippetCacheLock     = statementsOf(`hashtext('dispatch-github-snippet-cache'), 0`, false)
 	personMarksLock            = statementsOf(`$1, hashtext($2::text)`, false)
 	personMarksSharedLock      = statementsOf(`$1, hashtext($2::text)`, true)
 	meaningVectorOwnerLock     = statementsOf(meaningVectorOwnerHash(`$1::text`, `$2::text`), true)
@@ -117,6 +118,13 @@ func ProjectDependenciesKey(project string) AdvisoryKey {
 // lockDeploymentIssueDependencies).
 func DeploymentDependenciesKey() AdvisoryKey {
 	return deploymentDependenciesLock.key("issue dependencies of the deployment")
+}
+
+// GitHubSnippetCacheKey is the lock of the GitHub snippets' shared cache of files, which a
+// publication that writes files holds while it writes them and prunes the cache
+// (GitHubSnippets.Publish).
+func GitHubSnippetCacheKey() AdvisoryKey {
+	return gitHubSnippetCacheLock.key("the GitHub snippet cache")
 }
 
 // PersonMarksKey is the marks lock of the person login names (api's lockPersonMarks), shared for

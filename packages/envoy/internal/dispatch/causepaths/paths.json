@@ -114,6 +114,7 @@
         "api.rebuildDocument",
         "api.recordCommentDeliveryResolution",
         "api.recordHandoff",
+        "api.checkStatesSettler.publishHeld",
         "api.recordPendingMessageDelivery",
         "api.recordPlanReview",
         "api.recordResultUnderOwnerLocks",
@@ -469,12 +470,12 @@
     },
     {
       "id": "head-link-read-lock",
-      "title": "a pull request's head link read lock (refs.PullRequestHeadLockKey: lockParkableLinkReads inside the park at the base, the head's refs.PullRequestHeadKey hold)",
+      "title": "a pull request's head link read lock (refs.PullRequestHeadLockKey: lockParkableLinkReads inside the park at the base, and main's CI reconcile write of what GitHub answered and drop of a second spelling's row inside their transactions; the head's refs.PullRequestHeadKey hold, at session level with no transaction open for the reconcile's write)",
       "role": "moved-wait",
       "wait": "head-link-read",
       "kinds": [],
       "statements": ["hashtextextended\\s*\\(\\s*'pull-request-link-read:'"],
-      "frames": ["delivery.WindowReconcile.parkLinkReads", "mergebotstore.Store.RetireStagingHalf"]
+      "frames": ["delivery.WindowReconcile.parkLinkReads", "mergebotstore.Store.RetireStagingHalf", "cireconcile.Reconciler.writeUnderHeadLock", "delivery.dropSecondHeadRow"]
     },
     {
       "id": "post-budget-lock",
@@ -758,6 +759,70 @@
       "frames": ["store.Store.FillMeaningVectorsBatch", "store.repairMeaningVectorOwnerBatch"]
     },
     {
+      "id": "ci-expiry-head-row",
+      "role": "moved-wait",
+      "wait": "head-row",
+      "title": "a pull request's head row (pull_request_heads), which main's CI expiry writes wait for in their statement or transaction: the CI reconcile's stamps and the record watch's write, tries at the head (lock_timeout 1 ms) that leave a held row for the next pass, and the check states settler's expiry write, a try waited for in rolled-back tries outside it",
+      "kinds": [],
+      "statements": ["\\bupdate\\s+pull_request_heads\\s+(?:h\\s+)?set\\s+ci_"],
+      "frames": [
+        "api.checkStatesSettler.recordCIExpiry",
+        "cireconcile.Reconciler.stampRead",
+        "cireconcile.Reconciler.keepExpiry",
+        "cireconcile.Reconciler.clearExpiry",
+        "cireconcile.Reconciler.advanceExpiry",
+        "cireconcile.Reconciler.leaveExpired",
+        "cireconcile.Reconciler.leaveUnread",
+        "cireconcile.Reconciler.stampGivenUp",
+        "cireconcile.Reconciler.markDueWithoutBucket",
+        "delivery.recordWatch.writeRecord"
+      ]
+    },
+    {
+      "id": "github-snippet-cache",
+      "role": "moved-wait",
+      "wait": "github-snippet-cache",
+      "title": "the GitHub snippets' cache lock (store.GitHubSnippetCacheKey: inside the publication's transaction at main; held before BEGIN at the head)",
+      "kinds": [],
+      "statements": ["pg_advisory_(?:xact_)?lock\\s*\\(\\s*hashtext\\s*\\(\\s*'dispatch-github-snippet-cache'"],
+      "frames": ["store.GitHubSnippets.Publish"]
+    },
+    {
+      "id": "github-snippet-row",
+      "role": "moved-wait",
+      "wait": "github-snippet-row",
+      "title": "a GitHub snippet publication's, claim's, cache hit's or authority event's row (github_read_claims, github_repository_generations, github_reader_proofs, github_snippet_files: inside their transactions or statements at main; held before BEGIN, or tries waited for outside, at the head, and a cache hit reads a held file unmarked)",
+      "kinds": [],
+      "statements": ["\\b(?:github_read_claims|github_repository_generations|github_reader_proofs|github_snippet_files)\\b"],
+      "frames": [
+        "store.GitHubSnippets.Publish",
+        "store.GitHubSnippets.Claim",
+        "store.GitHubSnippets.Release",
+        "store.GitHubSnippets.File",
+        "delivery.Intake.endGitHubAuthority"
+      ]
+    },
+    {
+      "id": "github-account-row",
+      "role": "moved-wait",
+      "wait": "github-account-row",
+      "title": "a GitHub account link's pending row or connection row (github_pending_links, github_connections: inside the link, unlink and refresh writes' transactions or statements at main; tries waited for outside them at the head, and the reads that settle a lost COMMIT wait outside too)",
+      "kinds": [],
+      "statements": ["\\b(?:github_pending_links|github_connections)\\b"],
+      "frames": [
+        "store.GitHubConnections.StartLink",
+        "store.GitHubConnections.ClaimLink",
+        "store.GitHubConnections.CompleteLink",
+        "store.GitHubConnections.completionStands",
+        "store.GitHubConnections.Unlink",
+        "store.GitHubConnections.Refresh",
+        "store.GitHubConnections.writeRefresh",
+        "store.GitHubConnections.refreshStands",
+        "store.GitHubConnections.endRefresh",
+        "store.GitHubConnections.releaseRefresh"
+      ]
+    },
+    {
       "id": "meaning-fill",
       "title": "the meaning vector fill's batch (store.FillMeaningVectorsBatch, 3.5 s statement bound)",
       "role": "census",
@@ -857,6 +922,14 @@
       ]
     },
     {
+      "id": "check-states-marks",
+      "title": "the check states' marks (check_states_owed, check_states_owe, check_states_owe_pull_request): inserts with no unique key, which wait for no other writer",
+      "role": "census",
+      "kinds": [],
+      "statements": ["\\bcheck_states_owe(?:d|_pull_request)?\\b"],
+      "frames": []
+    },
+    {
       "id": "other",
       "title": "every other transaction of the server",
       "role": "census",
@@ -871,6 +944,8 @@
     "title": "any other transaction that opens holding its first locks, which it waited for before it began (store.Pool.BeginHolding)",
     "frames": [
       "access.transferProjectOnce",
+      "api.checkStatesSettler.publishHeld",
+      "api.checkStatesSettler.recordCIExpiry",
       "api.MergeBotTeller.Tell",
       "api.addLensFinding",
       "api.applyEditsIn",
@@ -955,6 +1030,8 @@
       "delivery.recordWindowObservation",
       "delivery.runWindowWrite",
       "delivery.writeWindowFacts",
+      "delivery.dropSecondHeadRow",
+      "delivery.Intake.endGitHubAuthority",
       "docs.DecisionStep.beginRestore",
       "docs.Service.admitConditionalEdit",
       "docs.Service.backfillBlockIDs",
@@ -1001,7 +1078,20 @@
       "store.Store.fillBM25CountsBatch",
       "store.Store.fillSearchItemsBatch",
       "store.WaitForSessionOwners",
-      "store.giveOnce"
+      "store.giveOnce",
+      "store.GitHubSnippets.Publish",
+      "store.GitHubSnippets.Claim",
+      "store.GitHubSnippets.Release",
+      "store.GitHubConnections.StartLink",
+      "store.GitHubConnections.ClaimLink",
+      "store.GitHubConnections.CompleteLink",
+      "store.GitHubConnections.completionStands",
+      "store.GitHubConnections.Unlink",
+      "store.GitHubConnections.Refresh",
+      "store.GitHubConnections.writeRefresh",
+      "store.GitHubConnections.refreshStands",
+      "store.GitHubConnections.endRefresh",
+      "store.GitHubConnections.releaseRefresh"
     ]
   }
 }
