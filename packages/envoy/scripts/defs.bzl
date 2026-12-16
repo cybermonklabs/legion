@@ -298,7 +298,7 @@ tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf "$out/node_mo
 # The commit's Go modules, through this repository's one downloader (bazel/go/module-proxy.sh),
 # which go_module_proxy runs over this tree: every zip pinned by an h1: line of the commit's own
 # sums, read before the download.
-bash "$downloader" "$go" "$pinned" "$work/src" "$out/goproxy" dispatch_release_source
+bash "$downloader" "$go" "$pinned" "$work/src" "$out/goproxy" dispatch_release_source no
 """
 
 def _is_commit(text):

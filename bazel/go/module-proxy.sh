@@ -4,19 +4,23 @@
 # (bazel/go/module_proxy.bzl) runs it over the workspace's module files, and dispatch_release_source
 # (packages/envoy/scripts/defs.bzl) over a release commit's whole tree.
 #
-#   bazel/go/module-proxy.sh <go> <go-module-pinned.sh> <tree> <out> <who>
+#   bazel/go/module-proxy.sh <go> <go-module-pinned.sh> <tree> <out> <who> [<refuse-sum-writes>]
 #
 # <tree> is a writable directory holding go.work, go.work.sum and each go.mod and go.sum at their
 # paths from the repository's root; the download runs there, and the caller may delete it after.
 # <out> is the directory the proxy tree is written into. <who> names the caller in each refusal.
+# <refuse-sum-writes> is yes, the default, where a download that changes a sums file is a defect of
+# a tree the caller can fix (go_module_proxy, over this repository's own files), and no where the
+# tree is a commit already released, whose sums nobody can change now (dispatch_release_source):
+# there the change is printed and the run goes on.
 #
 # It takes the sums as the tree holds them before the download: `go mod download` in workspace mode
 # writes a sum to go.work.sum for every module it downloads that no sums file records
 # (cmd/go/internal/modcmd/download.go, "If we're in workspace mode, update go.work.sum"), so sums
-# read after the download would pin whatever was downloaded. The run fails where the download
-# changed a sums file, and where a module zip it kept has no `h1:` line in those sums: go in module
-# mode verifies such a zip against sum.golang.org and writes no sum, so the sums diff alone cannot
-# see it.
+# read after the download would pin whatever was downloaded. Whatever <refuse-sum-writes> says, the
+# run fails where a module zip it kept has no `h1:` line in the sums as they stood before the
+# download: go in module mode verifies such a zip against sum.golang.org and writes no sum, so the
+# sums diff alone cannot see it, and that check is what holds the tree to the commit's own pins.
 set -euo pipefail
 
 go=$1
@@ -24,6 +28,7 @@ pinned=$2
 tree=$3
 out=$4
 who=$5
+refuse_sum_writes=${6:-yes}
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/go-module-proxy.XXXXXX")
 # Go's module cache holds directories without their write bit, which rm needs.
@@ -52,8 +57,13 @@ done < <(find . -name node_modules -prune -o -name go.mod -print | LC_ALL=C sort
 
 sums_of > "$work/sums-after"
 if ! diff "$work/sums-before" "$work/sums-after" >&2; then
-  echo "$who: go mod download added or changed the sums above; the tree holds only modules the checked-in go.sum and go.work.sum files pin, so run go mod tidy and commit them" >&2
-  exit 1
+  if [ "$refuse_sum_writes" = yes ]; then
+    echo "$who: go mod download added or changed the sums above; the tree holds only modules the checked-in go.sum and go.work.sum files pin, so run go mod tidy and commit them" >&2
+    exit 1
+  fi
+  # The tree is a commit already released: the sums it carries are what they are, and the check
+  # below holds every kept zip to them as they stood before this download.
+  echo "$who: go mod download wrote the sums above; this tree is a released commit, so the sums it carries are the pins, and the zips are held to those" >&2
 fi
 
 download=$GOMODCACHE/cache/download
