@@ -92,7 +92,6 @@ func TestARetryAfterIsCappedAtAMinute(t *testing.T) {
 func TestARetryAfterIsReadByTheOneBound(t *testing.T) {
 	t.Parallel()
 	const rowsToDrive = 5
-	now := time.Now()
 	limited := func(header http.Header) error {
 		return &oauth2.RetrieveError{Response: &http.Response{StatusCode: http.StatusTooManyRequests, Header: header}, ErrorCode: "invalid_request"}
 	}
@@ -100,27 +99,35 @@ func TestARetryAfterIsReadByTheOneBound(t *testing.T) {
 		return http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {reset}}
 	}
 	rows := []struct {
-		name     string
-		header   http.Header
+		name   string
+		header http.Header
+		// resetIn, when set, stands for header: an X-RateLimit-Reset this far past the moment the
+		// row builds it, with no requests left. The row builds it just before retryAfter reads it,
+		// so the time a loaded runner takes to reach the row is not read as part of the wait.
+		resetIn  time.Duration
 		min, max time.Duration
 		// waits is the schedule's wait after the 429: its read held to 15 s at least and a minute
 		// at most.
 		waits time.Duration
 	}{
-		{"a Retry-After of 9999999999 seconds", http.Header{"Retry-After": {"9999999999"}}, time.Hour, time.Hour, maxRetryAfter},
-		{"an X-RateLimit-Reset of math.MaxInt64 with no requests left", exhausted(strconv.FormatInt(math.MaxInt64, 10)), time.Hour, time.Hour, maxRetryAfter},
-		{"a negative Retry-After", http.Header{"Retry-After": {"-30"}}, 0, 0, defaultRefreshRetry},
-		{"a Retry-After of 30 seconds", http.Header{"Retry-After": {"30"}}, 30 * time.Second, 30 * time.Second, 30 * time.Second},
+		{"a Retry-After of 9999999999 seconds", http.Header{"Retry-After": {"9999999999"}}, 0, time.Hour, time.Hour, maxRetryAfter},
+		{"an X-RateLimit-Reset of math.MaxInt64 with no requests left", exhausted(strconv.FormatInt(math.MaxInt64, 10)), 0, time.Hour, time.Hour, maxRetryAfter},
+		{"a negative Retry-After", http.Header{"Retry-After": {"-30"}}, 0, 0, 0, defaultRefreshRetry},
+		{"a Retry-After of 30 seconds", http.Header{"Retry-After": {"30"}}, 0, 30 * time.Second, 30 * time.Second, 30 * time.Second},
 		// The reset is whole seconds, and retryAfter reads it against its own clock a moment
 		// later, so the wait is up to two seconds short of the 90 it names, and the schedule
 		// waits its cap.
-		{"an X-RateLimit-Reset 90 seconds out with no requests left", exhausted(strconv.FormatInt(now.Add(90*time.Second).Unix(), 10)), 88 * time.Second, 90 * time.Second, maxRetryAfter},
+		{"an X-RateLimit-Reset 90 seconds out with no requests left", nil, 90 * time.Second, 88 * time.Second, 90 * time.Second, maxRetryAfter},
 	}
 	driven := 0
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			driven++
-			err := limited(row.header)
+			header := row.header
+			if row.resetIn != 0 {
+				header = exhausted(strconv.FormatInt(time.Now().Add(row.resetIn).Unix(), 10))
+			}
+			err := limited(header)
 			if read := retryAfter(err); read < row.min || read > row.max {
 				t.Errorf("retryAfter = %s, want %s to %s", read, row.min, row.max)
 			}
