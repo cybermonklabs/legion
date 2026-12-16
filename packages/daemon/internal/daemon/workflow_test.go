@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -193,7 +194,7 @@ func TestOpenWorkflowRefusesAReviewLoginItCannotTellFromTheImplementers(t *testi
 // An App that names no login is refused, since an empty login is no one's. The whole boot of each
 // file shape, through the key proof and a mint of the review role's lease, is
 // bootAndMintTheReviewSet's.
-func TestOpenWorkflowTakesOneAppForBothRolesUnderTheTestSetting(t *testing.T) {
+func TestOpenWorkflowTakesOneAppForBothRolesUnderTheSetting(t *testing.T) {
 	t.Parallel()
 	twoApps := config.GitHubApps{Implement: config.GitHubApp{AppID: "1"}, Review: config.GitHubApp{AppID: "2"}}
 	oneApp := config.GitHubApps{Implement: config.GitHubApp{AppID: "1"}, Review: config.GitHubApp{AppID: "1"}, OneAppForBothRoles: true}
@@ -201,34 +202,58 @@ func TestOpenWorkflowTakesOneAppForBothRolesUnderTheTestSetting(t *testing.T) {
 		apps   config.GitHubApps
 		tokens loginTokens
 		// refusal is the logins read's words; "" is a boot past the logins read, whose boot line
-		// holds line.
-		refusal, line string
+		// holds fields.
+		refusal string
+		fields  map[string]any
 	}{
 		"the setting off, two Apps": {apps: twoApps, tokens: loginTokens{appauth.Implement: "legion-implementer[bot]", appauth.Review: "legion-reviewer[bot]"},
-			line: `msg="legion daemon: github apps" project=demo one_app_for_both_roles=false implement_app_id=1 review_app_id=2 review_login=legion-reviewer[bot]`},
+			fields: map[string]any{"project": "demo", "one_app_for_both_roles": false, "implement_app_id": "1", "review_app_id": "2", "review_login": "legion-reviewer[bot]"}},
 		"the setting off, one login for both roles": {apps: twoApps, tokens: loginTokens{appauth.Implement: "legion-bot[bot]", appauth.Review: "legion-bot[bot]"},
 			refusal: "the workflow needs two different Apps"},
 		"the setting on, the one App's login": {apps: oneApp, tokens: loginTokens{appauth.Implement: "legion-bot[bot]"},
-			line: `msg="legion daemon: github apps" project=demo one_app_for_both_roles=true implement_app_id=1 review_app_id=1 review_login=legion-bot[bot]`},
+			fields: map[string]any{"project": "demo", "one_app_for_both_roles": true, "implement_app_id": "1", "review_app_id": "1", "review_login": "legion-bot[bot]"}},
 		"the setting on, an App that names no login": {apps: oneApp, tokens: loginTokens{},
 			refusal: `the implement App names no bot login: github_apps.one_app_for_both_roles runs it in both roles`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var logged strings.Builder
-			err := openWorkflowLoggedOnLogins(t, tc.apps, tc.tokens, slog.New(slog.NewTextHandler(&logged, nil)))
+			err := openWorkflowLoggedOnLogins(t, tc.apps, tc.tokens, slog.New(slog.NewJSONHandler(&logged, nil)))
 			switch {
 			case tc.refusal == "" && !errors.Is(err, errKeyProofStops):
 				t.Fatalf("openWorkflow = %v, want the boot past the logins read, ended at the key proof: %v", err, errKeyProofStops)
-			case tc.refusal == "" && !strings.Contains(logged.String(), tc.line):
-				t.Errorf("the boot logged\n%s\nwant a line holding %s", logged.String(), tc.line)
 			case tc.refusal != "" && (err == nil || errors.Is(err, errKeyProofStops) || !strings.Contains(err.Error(), tc.refusal)):
 				t.Fatalf("openWorkflow = %v, want the logins read's refusal %q", err, tc.refusal)
 			case tc.apps.OneAppForBothRoles && strings.Contains(err.Error(), "the workflow needs two different Apps"):
 				t.Fatalf("openWorkflow = %v, which says the workflow needs two different Apps under the setting that runs one", err)
 			}
+			if tc.refusal != "" {
+				return
+			}
+			record := bootLine(t, logged.String())
+			for field, want := range tc.fields {
+				if record[field] != want {
+					t.Errorf("the boot line's %s = %v, want %v (the line: %v)", field, record[field], want, record)
+				}
+			}
 		})
 	}
 	t.Run("a whole boot of each file and a mint of the review role's lease", bootAndMintTheReviewSet)
+}
+
+// bootLine is the fields of the `legion daemon: github apps` record in logged, which a slog JSON
+// handler wrote, or nil where the boot logged none.
+func bootLine(t *testing.T, logged string) map[string]any {
+	t.Helper()
+	for line := range strings.Lines(logged) {
+		var record map[string]any
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatalf("a log line is no JSON record: %q: %v", line, err)
+		}
+		if record["msg"] == "legion daemon: github apps" {
+			return record
+		}
+	}
+	return nil
 }
 
 // The boot reads the review App's bot login, the login the engine reads every push and review

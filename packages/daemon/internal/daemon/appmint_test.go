@@ -330,7 +330,7 @@ func githubAppsOf(t *testing.T, block string) config.GitHubApps {
 	return cfg.GitHubApps
 }
 
-// bootAndMintTheReviewSet is TestOpenWorkflowTakesOneAppForBothRolesUnderTheTestSetting's whole
+// bootAndMintTheReviewSet is TestOpenWorkflowTakesOneAppForBothRolesUnderTheSetting's whole
 // boot. A file that turns github_apps.one_app_for_both_roles on and leaves the review role out
 // boots on that one App: the boot reads the App's installations once, its boot line says that one
 // App works both roles of the project, and the review role's lease is that App's installation
@@ -382,9 +382,8 @@ func bootAndMintTheReviewSet(t *testing.T) {
 			if got := standIn.Discoveries(); !maps.Equal(got, tc.discoveries) {
 				t.Errorf("installation discoveries by App = %v, want %v", got, tc.discoveries)
 			}
-			bootLine := fmt.Sprintf(`"msg":"legion daemon: github apps","project":%q,"one_app_for_both_roles":%t`, cfg.Project, tc.oneApp)
-			if !strings.Contains(logged.String(), bootLine) {
-				t.Errorf("the boot logged no line holding %s", bootLine)
+			if record := bootLine(t, logged.String()); record["project"] != cfg.Project || record["one_app_for_both_roles"] != tc.oneApp {
+				t.Errorf("the boot line = %v, want project %s and one_app_for_both_roles %t", record, cfg.Project, tc.oneApp)
 			}
 			if _, err := tokens.Token(context.Background(), appauth.Review, "acme"); err != nil {
 				t.Fatalf("mint the review role's lease on acme: %v", err)

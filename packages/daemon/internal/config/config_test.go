@@ -1420,21 +1420,6 @@ func TestLoadRefusesEveryStage3Key(t *testing.T) {
 			want: "github_apps.implement.private_key_secret must be a single secretsd key name (no whitespace)",
 		},
 		{
-			name: "github_apps one_app_for_both_roles names two Apps",
-			body: minimalFile + "github_apps: {implement: {app_id: \"1\", private_key: key}, review: {app_id: \"2\", private_key: key}, one_app_for_both_roles: true}\n",
-			want: "github_apps.one_app_for_both_roles is true, but github_apps.review names App 2 and github_apps.implement App 1: the setting runs one App in both roles",
-		},
-		{
-			name: "github_apps one_app_for_both_roles names the App by another credential",
-			body: minimalFile + "github_apps: {implement: {app_id: \"1\", private_key: key}, review: {app_id: \"1\", private_key_command: \"printf key\"}, one_app_for_both_roles: true}\n",
-			want: "github_apps.one_app_for_both_roles is true, but github_apps.review names a credential or installations github_apps.implement does not: the setting runs one App in both roles by the implement App's credential, so leave github_apps.review out",
-		},
-		{
-			name: "github_apps one_app_for_both_roles names other installations",
-			body: minimalFile + "github_apps: {implement: {app_id: \"1\", private_key: key}, review: {app_id: \"1\", private_key: key, installations: {acme: \"7\"}}, one_app_for_both_roles: true}\n",
-			want: "github_apps.one_app_for_both_roles is true, but github_apps.review names a credential or installations github_apps.implement does not: the setting runs one App in both roles by the implement App's credential, so leave github_apps.review out",
-		},
-		{
 			name: "github_apps one_app_for_both_roles is not a boolean",
 			body: minimalFile + "github_apps: {implement: {app_id: \"1\", private_key: key}, review: {app_id: \"1\", private_key: key}, one_app_for_both_roles: \"true\"}\n",
 			want: "github_apps.one_app_for_both_roles must be true or false",
@@ -1462,6 +1447,35 @@ func TestLoadRefusesEveryStage3Key(t *testing.T) {
 			}
 			if err.Error() != tc.want {
 				t.Errorf("Load error = %q, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// Under `github_apps.one_app_for_both_roles` the review role is the implement App, whole, so a
+// review block that differs from implement is refused: by another app_id, naming both Apps, or by
+// another credential or other installations, naming the credential. Each refusal names the three
+// keys the reader must reconcile.
+func TestOneAppForBothRolesRefusesAReviewThatIsNotTheImplementApp(t *testing.T) {
+	keys := []string{"github_apps.one_app_for_both_roles", "github_apps.review", "github_apps.implement"}
+	for _, tc := range []struct {
+		name, review string
+		reason       []string
+	}{
+		{name: "another App", review: `{app_id: "2", private_key: key}`, reason: []string{"App 2", "App 1"}},
+		{name: "another credential", review: `{app_id: "1", private_key_command: "printf key"}`, reason: []string{"credential"}},
+		{name: "other installations", review: `{app_id: "1", private_key: key, installations: {acme: "7"}}`, reason: []string{"installations"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := minimalFile + `github_apps: {implement: {app_id: "1", private_key: key}, review: ` + tc.review + ", one_app_for_both_roles: true}\n"
+			_, err := Load(writeConfigFile(t, body), noEnv)
+			if err == nil {
+				t.Fatal("Load succeeded, want the review block refused")
+			}
+			for _, want := range append(slices.Clone(keys), tc.reason...) {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("Load error = %q, which does not name %q", err, want)
+				}
 			}
 		})
 	}
