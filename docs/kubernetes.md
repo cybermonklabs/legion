@@ -6883,6 +6883,14 @@ Both checks share the boot timeout.
 A launch whose cache cannot be made fails, naming why.
 The cache of a repository no live record names, and no launch worked since the last read of the live records, is annotated `legion.dev/cache-unused-at` at the sweep that finds it so, kept for `runtime.kubernetes.repository_cache.retain_hours` (168 by default), and then deleted with its volume and Secret;
 named by a live record again before that, it loses the annotation and stays.
+While the project is paused ([Pausing a project](#pausing-a-project)), the sweep keeps no cache: it makes none, and it deletes each cache it made with its volume and Secret, whatever its annotation and its retention, and logs `retired a repository cache while the project is paused` with the repository and the pause.
+An issue pod of the cache's repository that has not finished setting up keeps the cache: a pod whose launch passed the pause's gate just before the pause, still waiting to be scheduled, pulling its image, or in a `workspace-init` that waits for the cache or that the kubelet restarts inside its grace, since that `workspace-init` would otherwise wait out its whole cache wait for a cache that is gone.
+The cache is deleted at the first sweep that finds no such pod: once the pod's `workspace-init` has ended 0, its init has failed past the grace, the pod is gone or being deleted, or the pod is stuck before it starts, placed on a node that has not made it ready to start its containers for longer than a launch waits for it (`worker_boot_timeout_seconds`, and at least seven minutes where its Sandbox keeps the issue's volume), as `FailedMount` holds a pod.
+Until then each sweep logs `repository cache of a paused project is retired once no issue pod sets up from it` with the pod.
+Two pods that never start still keep the cache for the whole pause, since the daemon's reading of a stuck pod (`neverStarted`) judges neither: a pod the scheduler never places, and a pod whose init container the kubelet cannot start for its image (`ImagePullBackOff`) or its configuration (`CreateContainerConfigError`).
+A launch between its ensure of the cache and its pod's arrival in the daemon's pod store has no pod for the sweep to find, so a sweep in those seconds can still delete the cache that launch's `workspace-init` will wait for.
+A cache whose pod still sends a tar, to an issue pod whose fill began before the pause, is deleted at the first sweep that finds it serving no stream, and until then each sweep logs `repository cache of a paused project is retired once it serves no stream`.
+The first sweep after the resume makes the cache of each repository a live record names again, and an issue pod's launch that comes first makes its own repository's cache, as it does whenever there is none.
 A cache that an earlier release marked under the annotation's old name keeps the time of its first mark, the earlier of its marks that is a time:
 at the first sweep after the upgrade, one whose first mark is less than one retention old has that time written under `legion.dev/cache-unused-at` and the old annotation removed, so it retires one retention after its first mark, and one whose first mark is one retention old or more is deleted at that sweep;
 one none of whose marks is a time is annotated with that sweep's time and loses the old annotation, so it is kept one retention, and the sweep logs a warning naming the cache and each value (`repository cache carries no mark that is a time`).
@@ -10304,7 +10312,7 @@ It writes the claim and the stop's record, and with them:
 Every other stopped role stays stopped until its next wake, as the role of an idle-released pod does.
 
 **The pods.**
-The pause deletes no pod and saves no workspace.
+The pause deletes no issue pod and saves no workspace.
 From the moment the pause stops one role of a pod, it holds that pod (`project_pause_pod_holds`), although another role of the pod may still run its turn.
 A held pod keeps its disk, with the work that its roles did not push.
 These rules pass over it:
@@ -10370,6 +10378,8 @@ A hold ends in one of three ways, and its record says which (`project_pause_pod_
 
 So a pod whose roles were all stopped stays after the resume, and holds its reservation, until one of its roles becomes ready, a round replaces it, or the release of a pod no claim owns takes it.
 Once its hold has ended, the idle release decides the pod as it decides any other.
+
+The pause keeps none of the project's repository caches, since no role that reads one runs while it stands: the orphan sweep makes no cache and deletes each one with its volume, and the first sweep after the resume makes them again ([The repository cache](#the-repository-cache)).
 
 **Wakes and messages while the project is paused.**
 A wake for a stopped role is taken as it is for a released role.

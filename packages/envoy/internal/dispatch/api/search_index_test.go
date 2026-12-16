@@ -205,9 +205,7 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 			}
 		}
 	})
-	if _, err := database.Pool.Exec(ctx, "analyze"); err != nil {
-		t.Fatal(err)
-	}
+	drainThenAnalyze(t, ctx, database, "analyze")
 	var fixture string
 	if err := database.Pool.QueryRow(ctx, `select jsonb_build_object(
 	  'settings', (select jsonb_object_agg(name, setting) from pg_settings where name in
@@ -1018,16 +1016,24 @@ type searchStatementPlan struct {
 // searchPlanSettings on connection: the generic plan a prepared statement settles on
 // (explaintest.GenericPlan, prepared under name with the parameter types Postgres gives the
 // statement and executed with arguments as literals of those types, statementLiterals), and the
-// plan Postgres builds knowing the values bound, under force_custom_plan.
+// plan Postgres builds knowing the values bound (searchStatementPlanWithValues).
 func searchStatementPlans(t *testing.T, connection *pgxpool.Conn, name, statement string, arguments []any) []searchStatementPlan {
 	t.Helper()
 	ctx := context.Background()
 	types, literals := statementLiterals(t, connection, statement, arguments)
 	generic := explaintest.GenericPlan(t, ctx, connection, name, statement, types, literals, searchPlanSettings...)
+	return []searchStatementPlan{{"generic", generic}, {"with values", searchStatementPlanWithValues(t, connection, statement, arguments)}}
+}
 
+// searchStatementPlanWithValues is the plan Postgres builds for statement knowing the values of
+// arguments, under searchPlanSettings and force_custom_plan, the plan mode every meaning search
+// runs in (searchMeaningScan), in a transaction on connection that it rolls back.
+func searchStatementPlanWithValues(t *testing.T, connection *pgxpool.Conn, statement string, arguments []any) json.RawMessage {
+	t.Helper()
+	ctx := context.Background()
 	tx, err := connection.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin the transaction %s is explained with its values in: %v", name, err)
+		t.Fatalf("begin the transaction a statement is explained with its values in: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	for _, setting := range append(slices.Clone(searchPlanSettings), "set local plan_cache_mode = force_custom_plan") {
@@ -1037,9 +1043,9 @@ func searchStatementPlans(t *testing.T, connection *pgxpool.Conn, name, statemen
 	}
 	var raw []byte
 	if err := tx.QueryRow(ctx, "explain (format json) "+statement, arguments...).Scan(&raw); err != nil {
-		t.Fatalf("explain %s with its values: %v", name, err)
+		t.Fatalf("explain the statement with its values: %v", err)
 	}
-	return []searchStatementPlan{{"generic", generic}, {"with values", explaintest.OnePlan(t, raw)}}
+	return explaintest.OnePlan(t, raw)
 }
 
 // statementLiterals is what explaintest.GenericPlan prepares statement under and executes it
@@ -1400,6 +1406,23 @@ var searchIndexScanTypes = []string{"Index Scan", "Index Only Scan", "Bitmap Ind
 // (`set 5 meaningScoped`). The control is set 0's meaningEvery, which reads own windows, with its
 // issue arm taken out of the union: the check must find the issue arm missing, so it reads the
 // union the statement ranks by and not the own-window reads beside it.
+//
+// A meaning statement tests each meaning candidate against the conditions the query writes, one
+// search_items row by the candidate's kind and id (searchBM25MeaningPage), and only for a query
+// that writes an operator: for documentSearchWord the conditions are empty, and the plan with
+// values folds the test away. Every meaning search runs its plan with values (searchMeaningScan
+// sets force_custom_plan), so each meaning statement this test reads (meaningEvery, meaningScoped
+// and meaningJoined) is also planned with its values bound, as a custom plan, for a query of each
+// operator (searchOperatorQueries), and so is its BM25 read. These plans are read under
+// searchPlanSettings, as the test's other plans are, not under searchMeaningScan's settings, and
+// held to the checks of each read's index (requireKeyed, requireSearchItemsReadThroughTheCount,
+// requireBM25ReadThroughItsIndexes).
+// meaningScoped and meaningJoined search one project and bind the same BM25 read and answer for a
+// query, so a set's read for a project and query is checked and run once. Their control is set
+// 0's meaningEvery for each of searchOperatorQueries, with the test planted on an expression no
+// index holds (searchMeaningConditionTest): for each query the check must find search_items read
+// without its key, so a query that stops writing its operator fails here rather than passing as a
+// plain word does.
 func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 	t.Parallel()
 	fixture := newDocumentSearchFixture(t)
@@ -1474,6 +1497,22 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 				})
 		}
 	}
+	{
+		text := searchKinds(0).statements().meaningEvery
+		if planted := len(searchMeaningConditionTest.FindAllStringIndex(text, -1)); planted != 1 {
+			t.Fatalf("set 0's meaningEvery holds %d tests of a meaning candidate against the query's conditions, want 1 for the control to plant", planted)
+		}
+		control := searchMeaningConditionTest.ReplaceAllString(text, `s.kind || '/' || s.id = k.kind || '/' || k.id${1}and to_tsvector('english', s.text) @@ ${2}::tsquery`)
+		for _, query := range searchOperatorQueries {
+			parameters := searchParameters{text: query, limit: searchDefaultLimit, viewer: everyProjectViewer}
+			plan := searchStatementPlanWithValues(t, connection, control, presentSearchArguments(t, ctx, fixture.database, parameters,
+				searchMeaningQueryArguments(ctx, parameters, queryVector(), fixture.embedder.Identity())))
+			explaintest.RequireControlFails(t, fmt.Sprintf("set 0 meaningEvery for %s with its condition test planted unindexed, with values plan", query),
+				"the control", "a condition test read by its key from one that reads search_items whole", plan, func(tb testing.TB) {
+					requireSearchItemsReadThroughTheCount(tb, "the control", plan)
+				})
+		}
+	}
 	for set := range searchKinds(len(searchStatementsByKinds)) {
 		// The kinds whose meaning arm the set's statements hold: each the set ranks but the ones
 		// the present leaves out.
@@ -1482,6 +1521,9 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 			ranked = append(ranked, searchMeaningArmKinds[kind])
 		}
 		number := 0
+		// operatorArguments are the arguments of the meaning statements for each project and
+		// operator query, keyed by both: the statements of one project bind the same BM25 read.
+		operatorArguments := map[[2]string][]any{}
 		run := func(field searchStatementField, form, project string, meaning bool) {
 			name := searchSetStatementName(set, field.name) + form
 			parameters := searchParameters{text: documentSearchWord, project: project, limit: searchDefaultLimit, kinds: set, viewer: everyProjectViewer}
@@ -1513,6 +1555,26 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 						}
 					}
 				}
+				if !meaning {
+					return
+				}
+				for _, query := range searchOperatorQueries {
+					operator := parameters
+					operator.text = query
+					mode := fmt.Sprintf("with values for %s", query)
+					arguments, cached := operatorArguments[[2]string{project, query}]
+					if !cached {
+						read := bm25ReadPlan(t, ctx, fixture.database, operator, searchPlanSettings...)
+						requireKeyed(t, name+", its bm25 read", mode, read, true)
+						requireBM25ReadThroughItsIndexes(t, name+" for "+query, read, set.candidateKinds())
+						arguments = presentSearchArguments(t, ctx, fixture.database, operator,
+							searchMeaningQueryArguments(ctx, operator, queryVector(), fixture.embedder.Identity()))
+						operatorArguments[[2]string{project, query}] = arguments
+					}
+					plan := searchStatementPlanWithValues(t, connection, field.text, arguments)
+					requireKeyed(t, name, mode, plan, false)
+					requireSearchItemsReadThroughTheCount(t, name+", "+mode+" plan", plan)
+				}
 			})
 			number++
 		}
@@ -1536,22 +1598,23 @@ var searchMeaningArmKinds = map[string]string{
 	"issue": "issue", "document": "document_block", "comment": "comment_block", "ask": "ask_part", "message": "message_block",
 }
 
+// searchOperatorQueries are queries that write each operator a search reads (searchEngine): a
+// quoted phrase, an excluded word and an OR. Each gives the query conditions, so a meaning
+// statement's test of each meaning candidate against them stays in the plan with values.
+var searchOperatorQueries = []string{`"zebra census"`, documentSearchWord + " -" + documentSearchOldWord, documentSearchWord + " OR herd"}
+
+// searchMeaningConditionTest is a meaning statement's test of a meaning candidate against the
+// query's conditions (searchBM25MeaningPage): the candidate's search_items row by its kind and id,
+// and the row's vector against the conditions, the parameter it captures.
+var searchMeaningConditionTest = regexp.MustCompile(`s\.kind = k\.kind and s\.id = k\.id(\s+)and s\.search @@ (\$[0-9]+)::tsquery`)
+
 // growWithTheData adds to fixture two thousand issues of its project and two thousand each of
 // comments, asks and messages on them, none holding documentSearchWord, and five blocks of each of
-// its two thousand documents, and analyzes the database once search_items holds them, so each of
-// those tables holds as many rows as its documents do or more and the planner's statistics say
-// so. They are written as SQL, as newDocumentSearchFixture writes its documents, and the tables'
-// own triggers fill each row's search vector. A block written so names no graph node, which the
-// ask arms' test of a block (askBlockNodeSQL) does not read.
-//
-// These writes reach search_items through search_items_queue, which the fixture's test server
-// runs no worker to drain, so the queue is drained before the analyze and the analyze sees every
-// row (drainSearchItems). Analyzed before the drain, search_items kept an empty table's statistics
-// until an autovacuum pass analyzed it again, and a pass part way through the drain, with the
-// documents and issues in and the comments not yet, records almost no comment. Under those
-// statistics the generic plan of a statement for comments alone (set 27) reads search_items
-// through a hashed scan of every comment's row in search_items_kind_written_at, not one row by its
-// key in search_items_pkey, which requireSearchItemsReadThroughTheCount refuses.
+// its two thousand documents, and analyzes the database once search_items holds them
+// (drainThenAnalyze), so each of those tables holds as many rows as its documents do or more and
+// the planner's statistics say so. They are written as SQL, as newDocumentSearchFixture writes its
+// documents, and the tables' own triggers fill each row's search vector. A block written so names
+// no graph node, which the ask arms' test of a block (askBlockNodeSQL) does not read.
 func growWithTheData(t *testing.T, fixture documentSearchFixture) {
 	t.Helper()
 	ctx := context.Background()
@@ -1587,8 +1650,5 @@ func growWithTheData(t *testing.T, fixture documentSearchFixture) {
 			t.Fatalf("seed %s: %v", bulk.what, err)
 		}
 	}
-	drainSearchItems(t, ctx, fixture.database)
-	if _, err := fixture.database.Pool.Exec(ctx, "analyze"); err != nil {
-		t.Fatalf("analyze the grown fixture: %v", err)
-	}
+	drainThenAnalyze(t, ctx, fixture.database, "analyze")
 }
