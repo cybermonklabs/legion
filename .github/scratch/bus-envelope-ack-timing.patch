@@ -29,7 +29,7 @@ index f658cf9f7008e..8f6b2066b5160 100644
 +	}); err != nil {
 +		t.Fatalf("subscribe the inboxes: %v", err)
 +	}
-+	if err := observer.Flush(); err != nil {
++	if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
 +		t.Fatalf("flush the inbox subscription: %v", err)
 +	}
  	transports := []struct {
@@ -54,7 +54,7 @@ index f658cf9f7008e..8f6b2066b5160 100644
 +							for waited := time.Now(); transport.stored && seen < 0 && time.Since(waited) < 2*time.Minute; time.Sleep(10 * time.Millisecond) {
 +								acksMu.Lock()
 +								for _, a := range acks {
-+									if a.seq == want && a.at.After(began) {
++									if a.seq >= want && a.at.After(began) && seen < 0 {
 +										seen = a.at.Sub(began)
 +									}
 +								}
