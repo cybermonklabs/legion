@@ -14,7 +14,6 @@ symptoms:
   - "a new test never runs in CI"
   - "a test runs in CI on the wrong machine"
   - "a slow test holds up every pull request"
-  - "the targets job refuses a slow tag on a test the times table measures at 600 s or less"
 ---
 
 # Join a Test to CI: Make It a Bazel Test Target

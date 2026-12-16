@@ -119,7 +119,7 @@ The repository-cache fill still fetches it, and no target carries it yet.
 Every admitted route runs `.github/scripts/graph-checks.sh` exactly once, using the same command and arguments.
 The last step of `test-arm64` leg 1 runs it on `pull_request`, `group` and `full` routes, plus a dispatch naming `test-arm64`; every such route starts leg 1, since each class takes at least one leg, and an empty leg 1 sets up Go and Bazel for the checks first.
 That placement runs after the leg's tests, beside the other legs, so the graph checks do not hold every leg back.
-On `release` and dispatches naming `test-x86_64`, `test-browser`, `envoy-go-legs` or `envoy-go-race-docs`, no arm64 leg is admitted, so `targets` runs the command after selection and the slow-tag check instead.
+On `release` and dispatches naming `test-x86_64`, `test-browser`, `envoy-go-legs` or `envoy-go-race-docs`, no arm64 leg is admitted, so `targets` runs the command after selection instead.
 The `targets` step reads the validator's route output and `inputs.job`, not another event selector.
 Refused routes invoke no graph check.
 A local caller runs the same command with no list of its own.
@@ -201,7 +201,7 @@ Its legacy-run reader remains for comparing records made before graph selection.
 
 ## Whole-graph checks and other targets steps
 
-The slow-tag check asks about the whole graph, so it runs in `targets`, which already has a Bazel server; the graph checks use the exclusive placements described above.
+The graph checks use the exclusive placements described above.
 Ordinary lint and harness checks are test targets instead.
 The inventory holds every test file to a target and each `ci-inner` target to its wrapper.
 
