@@ -1255,7 +1255,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		// since what the socket relays is held to no viewer yet; E3 replaces both checks.
 		pattern := documentSocketPath.Pattern()
 		documentSocketPath.Handle(mux, accesslog.HandlerOn(pattern, s.whileCallerResolves(s.signInStillReadsRoom,
-			trackTransactions(s.holdUntilPrivate("GET "+pattern, s.browserViewer,
+			trackTransactions(s.holdUntilPrivate("GET "+pattern, s.browserViewer, s.refuseDocumentSocket(websocket),
 				s.refuseUnstorableParameters(pattern, s.seenDocumentSocket(websocket))))), s.clock(), s.deps.Logger))
 	}
 	liveSocketPath.Handle(mux, s.liveSocketHandler(s.serveLiveSocket))
@@ -1505,7 +1505,7 @@ const liveSocketPattern = accesslog.LiveSocketRoute
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 	return accesslog.HandlerOn(liveSocketPattern, s.whileCallerResolves(s.callerStillResolves, s.decideBrokerToken(
 		s.refuseLimitedToken(apiRoute{},
-			trackTransactions(s.holdUntilPrivate("GET "+liveSocketPattern, s.requestViewer,
+			trackTransactions(s.holdUntilPrivate("GET "+liveSocketPattern, s.requestViewer, s.writeAuthenticationError,
 				s.refuseUnstorableParameters(liveSocketPattern, serve)))))), s.clock(), s.deps.Logger)
 }
 
