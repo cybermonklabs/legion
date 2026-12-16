@@ -105,8 +105,16 @@
 #             and is recorded with those tests in leg/envoy-stack, one
 #             `LEGION_ENVOY_STACK_BIN=<dir> <label>...` line, which every later subcommand exports
 #             as it exports leg/images, so the ordinary run passes the directory to the
-#             tests that inherit it and to no other; where a target of the part, or the inner test
-#             of a wrapper it holds, links the daemon API's contract order (x_defs
+#             tests that inherit it and to no other; where a test of the part inherits
+#             DISPATCH_MODULES_MODE (the same query), the boundary check's choice of check or
+#             check --exact, which only the change's history decides and its sandboxed tree does
+#             not hold: dispatch-modules-mode.sh's answer in this checkout, which validate made
+#             hold the change base, as exact for `check --exact` and check for `check`, a failure
+#             or any other answer failing the leg by name, recorded with those tests in
+#             leg/dispatch-modules-mode, one `DISPATCH_MODULES_MODE=<mode> <label>...` line, which
+#             every later subcommand exports as it exports leg/images, so the ordinary run passes
+#             the mode to the tests that inherit it, in their keys; where a target of the part,
+#             or the inner test of a wrapper it holds, links the daemon API's contract order (x_defs
 #             naming STABLE_DAEMON_CONTRACT_ORDER, a bazel query), or the part holds
 #             //packages/daemon:worker_image, whose wrapper sets the build's
 #             LEGION_CONTRACT_ORDER, the whole history of HEAD without its files, fetched once and
@@ -179,10 +187,10 @@
 #
 # Every subcommand but evidence validates the manifest first, so each acts on the same validated
 # entry, and none acts on a manifest validate refused; on a validated empty part, prepare,
-# service and ordinary do nothing. Then each exports the variables leg/images and
-# leg/envoy-stack record (export_prepared), which a subcommand before prepare finds none of. Bazel
-# records its client's environment in its build events, so the script unsets the token-request
-# variables before any Bazel command.
+# service and ordinary do nothing. Then each exports the variables leg/images, leg/envoy-stack and
+# leg/dispatch-modules-mode record (export_prepared), which a subcommand before prepare finds none
+# of. Bazel records its client's environment in its build events, so the script unsets the
+# token-request variables before any Bazel command.
 #
 # Exit codes: 0 done, 1 a failure (each reason a GitHub error annotation on stderr), 2 a usage
 # error.
@@ -429,6 +437,14 @@ cmd_prepare() {
   if [ -n "$stack" ]; then
     build_envoy_stack "$stack"
   fi
+  # The boundary check (//.github/scripts:dispatch_boundary) runs check or check --exact by the
+  # change's history, which its sandboxed tree does not hold: dispatch-modules-mode.sh reads it
+  # here, once, before any test runs, and the check takes the answer from DISPATCH_MODULES_MODE.
+  local modes
+  modes=$(inheritors DISPATCH_MODULES_MODE)
+  if [ -n "$modes" ]; then
+    dispatch_modules_mode "$modes"
+  fi
   # The targets that read HEAD's whole history through scripts/daemon-contract-order.sh: those
   # that link the daemon API's contract order (x_defs naming STABLE_DAEMON_CONTRACT_ORDER), a test
   # of the part or the inner test a wrapper holds in its data, whose stamp's status command runs
@@ -580,12 +596,34 @@ build_envoy_stack() {
   printf 'LEGION_ENVOY_STACK_BIN=%s %s\n' "$dir" "$named" > "$legdir/envoy-stack"
 }
 
-# export_prepared: exports each variable leg/images and leg/envoy-stack record, so this
-# subcommand's Bazel commands pass what prepare readied, an image's tag or the Envoy stack's
-# directory, to the tests that inherit its variable.
+# dispatch_modules_mode <labels, one a line>: dispatch-modules-mode.sh's choice for the boundary
+# check, in this checkout, which validate made hold the change base: DISPATCH_MODULES_MODE=exact for
+# its `check --exact` and check for its `check`. It fails the leg by name when the script fails or
+# answers anything else, and records the variable with the labels in leg/dispatch-modules-mode,
+# from which each later subcommand exports it (export_prepared).
+dispatch_modules_mode() {
+  local readers=$1 named chosen mode
+  named=$(paste -sd ' ' - <<<"$readers")
+  chosen=$("$script_dir/dispatch-modules-mode.sh") ||
+    fail "dispatch-modules-mode.sh failed, so whether $named runs check or check --exact is unknown (its reason is above)"
+  case $chosen in
+    check) mode=check ;;
+    "check --exact") mode=exact ;;
+    *) fail "dispatch-modules-mode.sh printed \"$chosen\", neither check nor check --exact, for $named" ;;
+  esac
+  echo "ci-leg: $job leg $leg: DISPATCH_MODULES_MODE=$mode (dispatch-modules-mode.sh chose $chosen), for:"
+  sed 's/^/  /' <<<"$readers"
+  export "DISPATCH_MODULES_MODE=$mode"
+  mkdir -p "$legdir"
+  printf 'DISPATCH_MODULES_MODE=%s %s\n' "$mode" "$named" > "$legdir/dispatch-modules-mode"
+}
+
+# export_prepared: exports each variable leg/images, leg/envoy-stack and leg/dispatch-modules-mode
+# record, so this subcommand's Bazel commands pass what prepare readied, an image's tag, the Envoy
+# stack's directory or the boundary check's mode, to the tests that inherit its variable.
 export_prepared() {
   local record assignment
-  for record in "$legdir/images" "$legdir/envoy-stack"; do
+  for record in "$legdir/images" "$legdir/envoy-stack" "$legdir/dispatch-modules-mode"; do
     [ -f "$record" ] || continue
     while read -r assignment _; do
       export "${assignment?}"
