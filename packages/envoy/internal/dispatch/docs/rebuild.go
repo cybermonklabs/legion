@@ -134,8 +134,8 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	}
 	// The rebuild replaces the whole history rather than forking the document, so it reaches no
 	// read that judges an earlier page's text (headUnderDocumentLock): the count of deletes is
-	// read here instead, under the owner's lock above, which the delete and the restore each take
-	// before they write, and before this transaction has written anything.
+	// read here instead, under the owner's lock above, which a delete takes before it raises the
+	// count, and before this transaction has written anything.
 	if err := refuseEarlierPageText(ctx, tx, artifactID); err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}

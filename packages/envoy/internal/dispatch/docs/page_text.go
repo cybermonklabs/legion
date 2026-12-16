@@ -49,9 +49,8 @@ func refuseEarlierPageTextAt(ctx context.Context, deletes int64) error {
 
 // refuseEarlierPageText is refuseEarlierPageTextAt for a write that has not read the document's
 // count of deletes, the rebuild from a caller's markdown (RebuildDocument): it reads the count in
-// tx, which holds the document owner's lock, the lock a delete and a restore each take before
-// they write. It reads nothing for a write no page's text reached, which is every write but the
-// five that take it.
+// tx, which holds the document owner's lock, the lock a delete takes before it raises the count.
+// It reads nothing for a write no earlier page's text reached (withPageText).
 func refuseEarlierPageText(ctx context.Context, tx pgx.Tx, room string) error {
 	if _, sent := ctx.Value(pageTextKey{}).(pageText); !sent {
 		return nil
