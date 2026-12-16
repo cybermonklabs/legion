@@ -143,6 +143,28 @@ func TestLean_Faults_ReviewReturnSol_duplicate_keeps(t *testing.T) {
 	mrFaultsReviewReturnSol.Check(t, "Workflow.Faults.ReviewReturnSol.duplicate_keeps")
 }
 
+var mrFaultsReviewModelSol = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ReviewModelSol",
+	"Workflow.Faults.ReviewModelSol.copy_returns",
+	"Workflow.Faults.ReviewModelSol.endOnly_refused",
+	"Workflow.Faults.ReviewModelSol.noOp_refused",
+	"Workflow.Faults.ReviewModelSol.ignoreNonFix_refused")
+
+func TestLean_Faults_ReviewModelSol_copy_returns(t *testing.T) {
+	mrFaultsReviewModelSol.Check(t, "Workflow.Faults.ReviewModelSol.copy_returns")
+}
+
+func TestLean_Faults_ReviewModelSol_endOnly_refused(t *testing.T) {
+	mrFaultsReviewModelSol.Check(t, "Workflow.Faults.ReviewModelSol.endOnly_refused")
+}
+
+func TestLean_Faults_ReviewModelSol_noOp_refused(t *testing.T) {
+	mrFaultsReviewModelSol.Check(t, "Workflow.Faults.ReviewModelSol.noOp_refused")
+}
+
+func TestLean_Faults_ReviewModelSol_ignoreNonFix_refused(t *testing.T) {
+	mrFaultsReviewModelSol.Check(t, "Workflow.Faults.ReviewModelSol.ignoreNonFix_refused")
+}
+
 var mrFaultsReviewReturnWholeSol = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ReviewReturnWholeSol",
 	"Workflow.Faults.ReviewReturnWholeSol.corrupt_open_payload_present",
 	"Workflow.Faults.ReviewReturnWholeSol.poison_ends",

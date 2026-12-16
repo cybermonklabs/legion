@@ -118,14 +118,14 @@ def ExistingFailedAttestedPlaceCandidate (s : State) (r : Report) (task : String
   let source := Case.task s r
   let entry := (entryRun s.runs source.id source.«at» (stepAt source source.«at»).1.role).1.entry
   task ∈ failedInputs { s with evidence := reportEvidence s r } source source.«at» entry ∧
-    ∃ input ∈ s.tasks, input.id = task ∧ input.state = TaskPassed ∧ place = lastImplementation input
+    ∃ input ∈ s.tasks, input.id = task ∧ revocable input = true ∧ place = lastImplementation input
 
 def RejectedAttestationPlaceCandidate (s : State) (r : Report) (task : String) (place : Int64) : Prop :=
   let source := Case.task s r
   let inputs := attestedInputs s source source.«at»
   s.attests = true ∧ implements source = false ∧ inputs.length = 1 ∧ task = inputs.headD "" ∧
     decisionHeld (Case.row s r).decision = true ∧
-    ∃ input ∈ s.tasks, input.id = task ∧ input.state = TaskPassed ∧ place = lastImplementation input
+    ∃ input ∈ s.tasks, input.id = task ∧ revocable input = true ∧ place = lastImplementation input
 
 def PullRequestPlaceCandidate (s : State) (p : PullRequestEvent) (task : String) (place : Int64) : Prop :=
   let selected := taskIndex s.tasks p.task
