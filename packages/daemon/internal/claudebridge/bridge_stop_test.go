@@ -129,9 +129,16 @@ func (r *rig) expectInterrupts(n int) {
 	}
 }
 
+// interruptBound is how long waitInterrupts waits. An interrupt the bridge owes reaches Claude
+// Code within seconds of the Stop, so a missing one fails its own test within this bound, rather
+// than at the test binary's deadline, which every test after it would then fail at too.
+const interruptBound = 20 * time.Second
+
 func (r *rig) waitInterrupts(n int) {
 	r.t.Helper()
-	r.waitFor(fmt.Sprintf("Claude Code to read %d interrupts", n), func() bool { return r.interruptCount() >= n })
+	if !testwait.Holds(interruptBound, 5*time.Millisecond, func() bool { return r.interruptCount() >= n }) {
+		r.t.Fatalf("Claude Code read %d interrupts in %v, want %d; the bridge logged:\n%s\nClaude Code recorded:\n%s", r.interruptCount(), interruptBound, n, r.log, r.recorded())
+	}
 	r.expectInterrupts(n)
 }
 
@@ -986,7 +993,7 @@ func TestAResumedSessionHoldsItsFirstLineUntilClaudeCodeAnswersInitialize(t *tes
 			}
 			r.send(shimwire.Prompt{ID: "held", DeliveryID: "held-prompt", Message: "held held-prompt"})
 			inbox.person("queued", "dispatch-queued", "say after hold")
-			r.logged("Envoy delivery queued waits")
+			r.queued("queued")
 			r.requestStop("during-hold", "none").stopAnswer("during-hold", "nothing")
 			if r.state("startup") || strings.Contains(r.recorded(), "held held-prompt") || strings.Contains(r.recorded(), "say after hold") {
 				t.Fatal("a turn ran during startup")
