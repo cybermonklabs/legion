@@ -547,8 +547,10 @@ func TestTheGateRefusesACallerWhoseLookupFails(t *testing.T) {
 // (resolvedCallerKey), and whose actor carries no credential, is what access.Resolve refuses
 // before it reads a row (access.ErrUnresolvedActor). No credential of the server resolves to such
 // an actor today, so the case is reached here through that decided caller, as a layer that
-// resolves its own would hand it on. Every row whose class reads the viewer answers it
-// 401 NO_IDENTITY and runs no handler: the gate passes no request on with a viewer nobody read.
+// resolves its own would hand it on. No row whose class reads the viewer runs its handler for it,
+// and the gate answers 401 NO_IDENTITY on rows of each such class: the gate passes no request on
+// with a viewer nobody read. A row whose OAuth scopes a credential holding none cannot meet
+// answers 403 OAUTH_SCOPE_REQUIRED at the layer in front of the gate, and runs no handler either.
 func TestTheGateRefusesACallerThatCarriesNoCredential(t *testing.T) {
 	t.Parallel()
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
@@ -580,15 +582,23 @@ func TestTheGateRefusesACallerThatCarriesNoCredential(t *testing.T) {
 		request.Header.Set("X-Dispatch-User", "alice")
 		response := httptest.NewRecorder()
 		alone.ServeHTTP(response, request)
-		if ran.Load() != 0 || response.Code != http.StatusUnauthorized || !strings.Contains(response.Body.String(), apicode.NoIdentity.Name()) {
-			t.Errorf("%s (%s) at %s with a caller that carries no credential: ran %d times and answered %d %s, want 401 %s and no run",
-				name, route.Sight, path, ran.Load(), response.Code, response.Body.String(), apicode.NoIdentity.Name())
+		switch {
+		case ran.Load() != 0:
+			t.Errorf("%s (%s) at %s with a caller that carries no credential: the handler ran %d times (answered %d %s), want no run",
+				name, route.Sight, path, ran.Load(), response.Code, response.Body.String())
+		case response.Code == http.StatusUnauthorized && strings.Contains(response.Body.String(), apicode.NoIdentity.Name()):
+			classes[route.Sight]++
+		case response.Code == http.StatusForbidden && strings.Contains(response.Body.String(), apicode.OAuthScopeRequired.Name()):
+			// The route's scopes, which a credential holding none cannot meet, are read before
+			// the gate: that refusal stands in front of this one, and runs no handler either.
+		default:
+			t.Errorf("%s (%s) at %s with a caller that carries no credential: answered %d %s, want 401 %s or the scope layer's 403 %s",
+				name, route.Sight, path, response.Code, response.Body.String(), apicode.NoIdentity.Name(), apicode.OAuthScopeRequired.Name())
 		}
-		classes[route.Sight]++
 	}
 	for _, class := range []sightClass{sightPath, sightFiltered, sightOpenOnly, sightUntilPrivate} {
 		if classes[class] == 0 {
-			t.Errorf("no %s row was walked, so the walk shows nothing of that arm: %v", class, classes)
+			t.Errorf("no %s row answered the gate's 401 NO_IDENTITY, so the walk shows nothing of that arm: %v", class, classes)
 		}
 	}
 	t.Logf("rows the gate refused 401 NO_IDENTITY for a caller that carries no credential, by class: %v", classes)
