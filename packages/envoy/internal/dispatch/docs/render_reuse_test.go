@@ -17,6 +17,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	ygws "github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
@@ -723,10 +724,17 @@ func newRenderReuseService(t *testing.T) (*Service, string, *renderShadow) {
 
 // newRenderReuseServiceTo is newRenderReuseService writing its lines to logger
 // (newTestServiceTo).
+//
+// Its Shutdown drains under a deadline already past (Deps.ShutdownDrainDeadline): the document a
+// test leaves owes the settlement its hour-long settle delay kept from running, and Shutdown
+// settling a 400 KB document is seconds of work no render-reuse test reads, since the shadow has
+// closed before the service shuts down (watchRenders). Cut short, the settlement is left to
+// resume, as Shutdown leaves one its budget ends; the shutdown tests hold that path.
 func newRenderReuseServiceTo(t *testing.T, logger *slog.Logger) (*Service, string, *renderShadow) {
 	t.Helper()
 	service, artifactID := newTestServiceTo(t, logger)
 	service.settle = time.Hour
+	service.shutdownDrain = clock.DeadlineAt(time.Unix(1, 0), true)
 	holdRoomsResident(t, service)
 	sh := watchRenders(t, service, artifactID)
 	seedServiceText(t, service, artifactID, renderReuseDocument())

@@ -282,11 +282,12 @@ func requireStoreNeverTorn(t *testing.T, database *store.Store, artifactID, afte
 // the store held the agent's row ahead of the updates it edits, which every reader of the store - a
 // cold fork, a read, the other process's catch-up - took for the document.
 //
-// Peers on both processes and agent writes on both interleave, 200 rounds: each round a peer on one
-// process rewrites a paragraph, the other process catches up, and there a peer rewrites another
-// paragraph, whose appends are held while an agent edits it. The paragraphs are rewritten rather
-// than added, and the history is compacted every few rounds as rooms' persistence compacts it, so a
-// round costs the same at the end as at the start.
+// Peers on both processes and agent writes on both interleave: each round a peer on one process
+// rewrites a paragraph, the other process catches up, and there a peer rewrites another paragraph,
+// whose appends are held while an agent edits it. The history is compacted every second round as
+// rooms' persistence compacts it, so the four rounds run every step on each process before a
+// compaction and after one, and compact a history already compacted. Each round's steps are
+// gated, not timed, so a further round repeats them.
 func TestStoredHistoryIsNeverTorn(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -321,7 +322,7 @@ func TestStoredHistoryIsNeverTorn(t *testing.T) {
 		}
 	}
 
-	const rounds, compactEvery = 200, 10
+	const rounds, compactEvery = 4, 2
 	otherText, typedText := "Other-start.", "Typed-start."
 	for round := range rounds {
 		writer, other := processes[round%2], processes[(round+1)%2]
