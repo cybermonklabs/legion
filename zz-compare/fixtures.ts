@@ -5698,7 +5698,7 @@ for (const [name, text, caret, operation, form, after, afterCaret] of [
   ["B-C a tab after a moved line's marker is written as spaces", "9. a\n   -\tb\n\n\t\t```\n\t\tcode\n\t\t```", 0, "O3", 1, "9. \n10. a\n    -    b\n\n         ```\n         code\n         ```", 8],
   ["B-D a moved empty item's tab after its marker becomes one space", "9. a\n\n   -\t\n     kid", 0, "O3", 1, "9. \n10. a\n\n    - \n      kid", 8],
   ["B-E a tab after a moved quote's > is written as spaces", "9. a\n   >\tb\n   >\n   >\tkid", 0, "O3", 1, "9. \n10. a\n    >    b\n    >\n    >    kid", 8],
-  ["B-F the caret, not the place's item, picks the item of a tab-indented two-marker line", "- A\n\t1. -", 9, "O5", 3, "- A\n\n\t1.\n    - ", 15],
+  ["B-F the caret, not the place's item, picks the item of a tab-indented two-marker line", "- A\n\t1. -", 9, "O5", 3, "- A\n\n\t1.\n    1. ", 16],
   ["C-1 a split before strong words puts the caret past the opener", "- Alpha **Bold text**\n  - Bravo\n- Charlie", 8, "O2", 1, "- Alpha \n- **Bold text**\n  - Bravo\n- Charlie", 13],
   ["C-2 a split before an inline link puts the caret past its bracket", "- Alpha [link text](https://example.com)\n  - Bravo\n- Charlie", 8, "O2", 1, "- Alpha \n- [link text](https://example.com)\n  - Bravo\n- Charlie", 12],
   ["C-3 a split before a full reference puts the caret past its bracket", "- Alpha [ref text][r]\n  - Bravo\n- Charlie\n\n[r]: https://example.com", 8, "O2", 1, "- Alpha \n- [ref text][r]\n  - Bravo\n- Charlie\n\n[r]: https://example.com", 12],
@@ -5792,7 +5792,7 @@ for (const [name, text, caret, operation, form, after, afterCaret] of [
   ["v36 line 37: form 3 puts a blank line before the marker line that a lift leaves under words", "- Parent\n- First\n  - - [ ] \n  - Tail", 23, "O5", 3, "- Parent\n- First\n\n  -\n  - [ ] \n  - Tail", 30],
   ["v36 line 12: a split at the start of alternating chains leaves their markers unescaped", alternatingChains, 0, "O3", 1, `- \n${alternatingChains}`, 5],
   ["v36 line 12: a split before the paragraph after the first chain gives each later chain a blank line", alternatingChains, 23, "O2", 3, "- - a\n  - - \n    - -\n- a\n  a\n      -\n\n  - - \n    - -\n  a\n  a\n      -\n\n  - - \n    - -\n  a\n  a\n      -\n- end 8ae57144-c018-4a7c-af0e-454ec738a79b", 23],
-  ["v36 line 12: a split before the paragraph after the second chain", alternatingChains, 54, "O2", 3, "- - a\n  - - \n    - -\n  a\n  a\n      -\n  - - \n    - -\n- a\n  a\n      -\n\n  - - \n    - -\n  a\n  a\n      -\n- end 8ae57144-c018-4a7c-af0e-454ec738a79b", 54],
+  ["v36 line 12: a split before the paragraph after the second chain gives that chain and the later one a blank line", alternatingChains, 54, "O2", 3, "- - a\n  - - \n    - -\n  a\n  a\n      -\n\n  - - \n    - -\n- a\n  a\n      -\n\n  - - \n    - -\n  a\n  a\n      -\n- end 8ae57144-c018-4a7c-af0e-454ec738a79b", 55],
   ["v36 line 12: a caret at the start of a chain's second line splits its outer item", alternatingChains, 79, "O3", 1, "- - a\n  - - \n    - -\n  a\n  a\n      -\n  - - \n    - -\n  a\n  a\n      -\n  - - \n    - \n    - -\n  a\n  a\n      -\n- end 8ae57144-c018-4a7c-af0e-454ec738a79b", 88],
   ...[48, 49, 50].map((caret) => [
     `v39 line 37 (plan v242): splitting chain 2's second line at ${caret}, form 3 also spaces chain 3, under the paragraph Dispatch took into item 48's heading`,
@@ -5807,16 +5807,16 @@ for (const [name, text, caret, operation, form, after, afterCaret] of [
   ["v40 line 54: a joined item's lazy line gives up the shift from its blanks on a move left", "- Zed\n\n    2. Kid\n  lazy\n- Charlie", 5, "O1", 1, "- Zed\n\n- 2. Kid\nlazy\n- Charlie", 9],
   ["v40 line 54: a joined item's lazy line gains the shift as spaces on a move right", "9. Zed\n\n   2. Kid\n lazy\n10. x", 6, "O1", 1, "9. Zed\n\n10. 2. Kid\n  lazy\n10. x", 12],
   ["v40 line 37: a lift counts the holder its item leaves, not the one it enters (audit/256)", "  - 1.\n-\n* a\n    1.\n        -\n      - [ ]\n   - -", 48, "O5", 3, "  - 1.\n-\n* a\n    1.\n        -\n      - [ ]\n\n   -\n   - ", 53],
-  ["v40 line 37: a destination's run holds the lifted item's new place", "- Z\n  - \n    1. A\n       1. ", 28, "O5", 3, "- Z\n\n  - \n    1. A\n    1. ", 26],
+  ["v40 line 37: a destination's run holds the lifted item's new place", "- Z\n  - \n    1. A\n       1. ", 28, "O5", 3, "- Z\n\n  - \n    1. A\n    2. ", 26],
   ["v251: the empty 1. that holds C splits as O3, where table v40 line 37 lifted it", "- Z\n  - \n    1. A\n       1. \n          1. C", 27, "O3", 2, "- Z\n  - \n    1. A\n\n       1. \n       2. \n          1. C", 40],
   ["v251: the chain's empty outer item that holds the chain splits where its holder holds a paragraph after its sublist, where X2 refused its lift", alternatingChains, 70, "O3", 4, "- - a\n  - - \n    - -\n  a\n  a\n      -\n\n  - - \n    - -\n  a\n  a\n      -\n\n  - \n  - - \n    - -\n  a\n  a\n      -\n- end 8ae57144-c018-4a7c-af0e-454ec738a79b", 79],
   ["v41 line 37: no blank line under the empty item the lift leaves markers in", "- A\n   2. \n       - - \n   1. ", 22, "O5", 3, "- A\n\n   2. \n       -\n       - \n   1. ", 30],
   ["v41 line 37: no blank line under an empty item that Dispatch reads as words (audit/219)", "- a\n   1. -\n        - -\n2.\n    b\n   a", 23, "O5", 3, "- a\n\n   1. -\n        -\n        - \n2.\n    b\n   a", 33],
-  ["v42 line 37: the line a lift leaves is a run wherever it stands (audit/334)", "      +\n* a\n\t- \n        b\n  - 1.", 31, "O5", 3, "      +\n* a\n\n\t- \n        b\n\n  -\n  1. ", 37],
+  ["v42 line 37: the line a lift leaves is a run wherever it stands (audit/334)", "      +\n* a\n\t- \n        b\n  - 1.", 31, "O5", 3, "      +\n* a\n\n\t- \n        b\n\n  -\n  - ", 36],
   ["v42 line 37: the line a lift leaves keeps a tab after a quote's marker", "> 1. A\n>   - - \n>     * b\n>        2. \n>        \t- -\n>       1. -\n>", 52, "O5", 3, "> 1. A\n>   - - \n>     * b\n>\n>        2. \n>        \t-\n>           - \n>       1. -\n>", 67],
   ["v42 line 37: the run an item stands right after holds a lift's place", ">- A\n>    1. -\n>        - -\n>            - - \n>          - [ ] ", 45, "O5", 3, ">- A\n>\n>    1. -\n>        - -\n>            -\n>            - \n>          - [ ] ", 60],
   ["v41 line 37: the same lift with the caret before the line's last blank (census set 1)", "- A\n   2. \n       - - \n       1. ", 21, "O5", 3, "- A\n\n   2. \n       -\n       - \n       1. ", 30],
-  ["v41 line 37: a quoted lift that form 3 writes, so the indented-code refusal does not apply (census set 1)", ">+ A\n>\t- \n>\t    1. -\n>\t  * \n>\t  \t1. -", 20, "O5", 3, ">+ A\n>\n>\t- \n>\t    1.\n>       - \n>\t  * \n>\t  \t1. -", 31],
+  ["v41 line 37: a quoted lift that form 3 writes, so the indented-code refusal does not apply (census set 1)", ">+ A\n>\t- \n>\t    1. -\n>\t  * \n>\t  \t1. -", 20, "O5", 3, ">+ A\n>\n>\t- \n>\t    1.\n>       1. \n>\t  * \n>\t  \t1. -", 32],
 ] as const) {
   const plan = adHoc(text);
   const spec = enterAt(text, caret);
