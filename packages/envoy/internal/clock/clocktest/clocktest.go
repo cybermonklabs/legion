@@ -228,28 +228,42 @@ func (c *Fake) SetWhen(to func(now time.Time, armed []time.Time) (time.Time, boo
 }
 
 // MoveAtEachArm moves the fake to each deadline as it is armed, earliest first, on a goroutine of
-// its own, until t's cleanup: at each change of what is armed (armedReading), as the waits on what
-// is armed read it, it moves the fake by SetWhen to the earliest deadline pending, so no arm or
-// move of another goroutine lands between its reading and its move. Each wait on the fake therefore
-// ends at its arm, with the fake at the moment the wait named. A move waits for each timer's
-// function as Set's does, so the fake must hold no timer whose function waits for the test. The
-// cleanup stops the goroutine and returns once it has.
+// its own, until t's cleanup: under one hold of the fake's lock it reads what is armed and the
+// channel the next change closes (armedReading's), and moves to the earliest deadline pending, so
+// no arm or move of another goroutine lands between its reading and its move; with nothing armed it
+// waits for that change. Each wait on the fake therefore ends at its arm, with the fake at the
+// moment the wait named. It waits for a timer's function until the function returns or t's cleanup
+// begins, never past it, and it reads the cleanup before each move: a function that never returns,
+// or one that arms its timer again each time it runs, holds no cleanup of t's, in whatever order the
+// cleanups were registered, and fails nothing from the goroutine. The cleanup stops the goroutine
+// and returns once it has.
 func (c *Fake) MoveAtEachArm(t testing.TB) {
 	t.Helper()
 	stop, stopped := make(chan struct{}), make(chan struct{})
+	wait := func(_ string, done <-chan struct{}) {
+		select {
+		case <-done:
+		case <-stop:
+		}
+	}
 	go func() {
 		defer close(stopped)
 		for {
-			// The channel is read before the move, so an arm after the move closes the one waited on.
-			_, _, changed := c.armedReading()
-			if _, moved := c.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) {
-				if len(armed) == 0 {
-					return time.Time{}, false
-				}
-				return armed[0], true
-			}); moved {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			c.mu.Lock()
+			if c.changed == nil {
+				c.changed = make(chan struct{})
+			}
+			changed, armed := c.changed, c.armedLocked()
+			if len(armed) > 0 {
+				c.moveLocked(armed[0], true, wait)
 				continue
 			}
+			c.mu.Unlock()
 			select {
 			case <-changed:
 			case <-stop:

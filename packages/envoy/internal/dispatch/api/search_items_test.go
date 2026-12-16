@@ -323,7 +323,7 @@ func startSearchItemsWorker(t *testing.T, database *store.Store) {
 // Negative controls: a kind's trigger dropped (comments_search_items_queue) fails that kind's
 // rows, with no queue row and a row that never comes; a trigger function that also inserts into
 // search_items fails its kind's first write on the lock; and a node the row does not name (a
-// document row naming its uuid) fails the visibility row. Each seen failing so.
+// document row naming its uuid) fails the visibility row.
 //
 // The latency the worker is held to is TestTheSearchWorkerBringsEachWriteToTheTableWithinItsLatency's.
 func TestSearchTableFollowsWritesOffTheWritePath(t *testing.T) {
@@ -430,8 +430,8 @@ func TestSearchTableFollowsWritesOffTheWritePath(t *testing.T) {
 // deletion of each item, each timed from its commit to the moment a read of the table every 10 ms
 // shows it (followWritesWithinTheLatency). The 95th percentile, nearest rank, is at most 2 s.
 //
-// Negative control: a worker that drained every 5 s (searchItemsWorkerInterval) fails the latency,
-// its p95 near 5 s. Seen failing so.
+// Negative control: a worker that drains every 5 s (searchItemsWorkerInterval) fails the latency,
+// its p95 near 5 s.
 func TestTheSearchWorkerBringsEachWriteToTheTableWithinItsLatency(t *testing.T) {
 	// Not parallel: the latency is the two seconds at p95 the worker is held to, and a parallel
 	// test's load would be in it.

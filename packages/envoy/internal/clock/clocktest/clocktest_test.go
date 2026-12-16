@@ -75,6 +75,41 @@ func TestAFakeThatMovesAtEachArmEndsEachWaitAtItsArm(t *testing.T) {
 	}
 }
 
+// A fake that moves at each arm stops at the test's cleanup though a timer keeps it moving: one
+// whose function arms the timer again each time it runs, with the cleanup that stops the timer
+// registered before the fake's, so the fake's cleanup runs first; and one whose function holds
+// until the test lets it go, which the test does only after the subtest's cleanups. Each subtest's
+// cleanups return, and nothing panics.
+func TestAFakeThatMovesAtEachArmStopsAtTheCleanup(t *testing.T) {
+	t.Run("a timer that arms itself again", func(t *testing.T) {
+		c := clocktest.New(epoch)
+		fired := make(chan struct{}, 1)
+		var timer clock.Timer
+		timer = c.AfterFunc(time.Second, func() {
+			select {
+			case fired <- struct{}{}:
+			default:
+			}
+			timer.Reset(time.Second)
+		})
+		t.Cleanup(func() { timer.Stop() })
+		c.MoveAtEachArm(t)
+		testwait.Receive(t, "the timer that arms itself again to fire", fired)
+	})
+	release := make(chan struct{})
+	t.Run("a timer whose function holds", func(t *testing.T) {
+		c := clocktest.New(epoch)
+		entered := make(chan struct{})
+		c.AfterFunc(time.Second, func() {
+			close(entered)
+			<-release
+		})
+		c.MoveAtEachArm(t)
+		testwait.Receive(t, "the timer whose function holds to fire", entered)
+	})
+	close(release)
+}
+
 // A move waits for each AfterFunc's function to return before it returns: the function here holds
 // until the test lets it go, and the move is still in progress while it holds, however long the
 // machine takes, and returns once it is let go.
