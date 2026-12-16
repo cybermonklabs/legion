@@ -53,7 +53,7 @@ const (
 	// drainOthers is the events of pull requests and workflows that are not Legion's.
 	drainOthers = drainLegion * drainStride
 	// drainKept is the events of other pull requests the daemon keeps, each in a transaction of its
-	// own that runs no handler: of each stride, the review and the checks settlement
+	// own that calls no handler's Apply: of each stride, the review and the checks settlement
 	// (drainBacklog).
 	drainKept = drainOthers * 2 / drainStride
 	// lagMessage is the message of lagWatch's warn line (consume.go), word for word: a consumer
@@ -106,11 +106,11 @@ type warnings = testlog.Buffer
 // Here a project runs drainRunning trees and keeps finished records beside them, and each Legion
 // event waits on the stream behind one event of each kind that is not Legion's. The daemon's
 // consumer, with the handlers the daemon runs, drains them: every Legion event is applied, every
-// review and checks settlement of another pull request is kept in a transaction that runs no
-// handler, and every other event is acknowledged with no read-write transaction. The backlog is
-// the size those checks need, every kind of event before every Legion event, and no larger: how
-// long a larger one takes to drain is a measurement, which a pass or a failure here would not
-// make. The drain's time is logged.
+// review and checks settlement of another pull request is kept in a transaction that calls no
+// handler's Apply, and every other event is acknowledged with no read-write transaction. The
+// backlog is the size those checks need, every kind of event before every Legion event, and no
+// larger: how long a larger one takes to drain is a measurement, which a pass or a failure here
+// would not make. The drain's time is logged.
 func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -221,8 +221,8 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 		}
 		// Each Legion event costs its fact's transaction, and each review or checks settlement of
 		// a pull request the daemon does not record costs the transaction that keeps it (kept.go),
-		// which runs no handler. Every other event of another pull request, and every workflow run,
-		// still costs none.
+		// which calls no handler's Apply. Every other event of another pull request, and every
+		// workflow run, still costs none.
 		if begun := counter.begun.Load(); begun > drainLegion+drainKept {
 			t.Fatalf("%d transactions begun with %d messages still waiting, want one for each of the %d Legion events, one for each of the %d kept facts, and none for any other",
 				begun, waiting, drainLegion, drainKept)
@@ -281,8 +281,8 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 	}
 
 	// Only the Legion events and the kept facts took a transaction, and each Legion event was
-	// applied. A kept fact's transaction writes its mark and its kept row and runs no handler
-	// (kept.go), so the marks hold the Legion events and the kept reviews and settlements.
+	// applied. A kept fact's transaction writes its mark and its kept row and calls no handler's
+	// Apply (kept.go), so the marks hold the Legion events and the kept reviews and settlements.
 	if begun := counter.begun.Load(); begun != drainLegion+drainKept {
 		t.Errorf("%d transactions begun, want %d: one for each Legion event, one for each kept fact and none for any other", begun, drainLegion+drainKept)
 	}
@@ -561,7 +561,7 @@ func drainPool(t *testing.T, dsn string) *pgxpool.Pool {
 // both are reported at WARN, which is what these tests read. No daemon leaves either behind —
 // admission opens the lifecycle when it promotes the root, and a worker at work holds its claim
 // — and a pre-release store, the one place a running tree ever stood without a lifecycle row,
-// gets that row from the migration this change carries.
+// gets that row from the backfill of store/migrations/0033_tree_lifecycle.up.sql.
 func seedDrainProject(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	admitted := time.Date(2026, 10, 28, 8, 0, 0, 0, time.UTC)
