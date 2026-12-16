@@ -58,10 +58,11 @@ import (
 // itself: claude-envoy 7.3.0's card names its Send only in its envelope, so its handover names no
 // message a withdrawal of that Send could match (recoverAttempt). intentOf is the stop of this
 // bridge whose intent stopTarget is (holdIntents), which decides nothing until that stop answers
-// stopped (intentWaits). unsynced is whether its take is recorded unsynced, or that record is
-// queued (recordUnsynced). owedMark is whether an owed record marks it, and refusedUnread whether a
-// refused record of it follows one: the refused line of a Send answered transcript_unread
-// (decideLate), whose client takes it as final (recoverAttempt).
+// stopped (intentWaits). unsynced is whether a transcript_unread line is owed to its client, for
+// a take whose row no sync covered or for a Send undecided past its pass bound, or that record is
+// queued (recordUnsynced, recordUntold). owedMark is whether an owed record marks it, and
+// refusedUnread whether a refused record of it follows one: the refused line of a Send answered
+// transcript_unread (decideLate), whose client takes it as final (recoverAttempt).
 type attemptState struct {
 	handover      *JournalRecord
 	held          *JournalRecord

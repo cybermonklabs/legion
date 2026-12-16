@@ -34,8 +34,9 @@ const (
 	// the Sends that wait behind it.
 	HeldUndecidedInput HeldReason = "undecided_input"
 	// HeldAwaitingTake is the hold of a Send that waited behind an input whose take is now
-	// durable: it waits in the bridge's own queue behind that input's running turn. It replaces
-	// the attempt's stale HeldBehindUndecided, and no session count counts it.
+	// durable, or that went past an input still undecided at its pass bound: it waits in the
+	// bridge's own queue, behind a running turn at most. It replaces the attempt's stale
+	// HeldBehindUndecided, and no session count counts it.
 	HeldAwaitingTake HeldReason = "awaiting_take"
 	// HeldOutputUnsaved and HeldOutputAndMessages are valid only for the session's count: output
 	// alone, and output while deliveries are held too.

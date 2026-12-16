@@ -306,10 +306,13 @@ type bridge struct {
 	// handed is the evidence of each frame with a native UUID the bridge wrote, until it is
 	// decided (evidence.go); lifecycleSeen is this Claude Code having reported a lifecycle state of
 	// one. pending is the deliveries whose step ended and whose read found no row, which wait for
-	// the stream's evidence, and undecided those the evidence rule left undecided.
+	// the stream's evidence, and undecided those the evidence rule left undecided. untold is each
+	// person's Send's frame that went past its pass bound undecided, whose person was told that
+	// whether it arrived cannot be told (tellUntold).
 	handed             map[string]*handedFrame
 	lifecycleSeen      bool
 	pending, undecided []delivery
+	untold             map[string]struct{}
 	// retryRead receives once rereadDelay has passed after a read that failed left a delivery or a
 	// stop waiting for another (reconciled, readAgain), and is nil when no read is put off so.
 	// readWanted is a frame having become undecided while a read was under way: the next read
@@ -1193,7 +1196,8 @@ func (b *bridge) endLaunch() <-chan struct{} {
 // outcome (withholds) waits on that frame, as one of a frame queued or being recorded does: the
 // stop either withdraws the frame, and the line with it, or gives the frame back to run once. Any
 // other line whose client saw Claude Code's row of it (row_seen) is never queued either:
-// answerSeen answers it.
+// answerSeen answers it. Nor is a line of a person's Send told that whether it arrived cannot be
+// told, once evidence decided Claude Code did not take it (answeredUntold).
 //
 // Once a snapshot of the transcript is loaded, a delivery with a native UUID is reconciled first:
 // one the session's transcript records, or one of a UUID already waiting, is answered and never
@@ -1241,6 +1245,9 @@ func (b *bridge) deliver(d delivery) {
 			b.pending = append(b.pending, d)
 			return
 		}
+	}
+	if b.answeredUntold(d) {
+		return
 	}
 	if d.uuid != "" {
 		if b.native != nil {

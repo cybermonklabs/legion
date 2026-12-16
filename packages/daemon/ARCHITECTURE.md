@@ -157,7 +157,11 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - Claude Code skips a stdin line whose uuid it has read, answering with its echo alone, so the bridge never writes one uuid twice to the Claude Code process that read it, on any path that brings a line back.
   It hands a line over again under a row id of its own only once Claude Code can no longer take the line it has, which only Claude Code's report of a lasting drop shows: a cancel Claude Code confirmed, a prompt check's error, or a hook's removal or block of the line.
   This rests on Claude Code never running such a line again in that process.
-  A read that finds no row, or a Stop that ends without the echo, shows no drop, since the line may still run: the line is held undecided, and the queue behind it waits.
+  A read that finds no row, or a Stop that ends without the echo, shows no drop, since the line may still run: the line is held undecided, and the queue behind it waits, for 30 s at most.
+  Past those 30 s the queue goes on past it, since a line Claude Code may never decide would otherwise hold every later frame of the session until its next start, whatever a Stop withdraws.
+  The line stays owned and is never written to that Claude Code again, and a model answer its capture recorded after its hand-over keeps the next start from replaying it.
+  A person's Send passed so is told that whether it arrived cannot be told: a marked one gets a `transcript_unread` line, with which its plugin posts the cannot-tell reply, and one of claude-envoy 7.3.0 or 9.0.x keeps its held line, which says the same.
+  Neither is handed over again, a later line of it or a lasting drop of it included, since its person may have sent it again.
   A line marked `rehand_uuid` goes again only once its plugin acknowledges that it saved the new row id, so no row reaches a plugin that cannot map it, and the queue waits for that acknowledgement too.
   A line without the mark goes again with no announcement, since its client never acknowledges one: claude-envoy 7.3.0 and 9.0.x mark no line and need no line's uuid, and the current claude-envoy marks every person's Send.
   Answered not taken, those two clients send a person's Send again only as a card, which runs as an Envoy card rather than as the person's own turn, so where Claude Code drops such a Send's own line for good while the line waits for its answer, the bridge hands the line over again itself and answers it only once that offer is decided.

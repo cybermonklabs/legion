@@ -332,6 +332,24 @@ func (b *bridge) recordUnsynced(a JournalAttempt, why string) {
 	b.record(&journalOp{records: []JournalRecord{{Kind: JournalUnsynced, ID: a.ID, UUID: a.UUID, Reason: why}}, durable: func() {}, unwritable: keepTrying})
 }
 
+// recordUntold records that whether Claude Code took d, a marked person's Send whose frame went
+// past its pass bound undecided (tellUntold), cannot be told, once for its attempt: its owed mark,
+// which a Send answered transcript_unread keeps (markUnread), so a later refusal of it is the
+// final word to its client and no later start hands it over again (recoverAttempt), and an
+// unsynced record, whose transcript_unread line goes out on each receipts connection that reads
+// it (publishReceipts) and stays owed until its client acknowledges it. Neither is a take.
+func (b *bridge) recordUntold(d delivery) {
+	a := JournalAttempt{ID: d.id, UUID: d.uuid}
+	s := b.stateOf(a)
+	if s.unsynced || s.handover == nil {
+		return
+	}
+	s.unsynced = true
+	b.log.Printf("Envoy delivery %s stays undecided past %v: a receipts connection that reads it is sent a %s line", d.id, unreadBound, JournalAckUnsynced)
+	b.record(&journalOp{records: []JournalRecord{markRecord(JournalOwed, d), {Kind: JournalUnsynced, ID: a.ID, UUID: a.UUID, Reason: untoldReason}},
+		durable: b.rereadOwed, unwritable: keepTrying})
+}
+
 // syncedTakeWaits is whether a person's Send held for its row's sync (holdUnsynced), or a settled
 // line the journal owes (publishReceipts), waits for a read to find its row or a sync to cover it.
 func (b *bridge) syncedTakeWaits() bool {
@@ -964,9 +982,10 @@ func (b *bridge) announceRehand() {
 // nothing more of d is written. d is that line's delivery again, its frame undecided, with no final
 // state, so the evidence rule decides it as it decides any undecided frame, by an echo after a
 // started state, the line's row or a result naming it alone, and every later frame waits for that
-// (framesHold), or for the next start, which decides it from the restored transcript.
+// (framesHold) until its pass bound (passUndecided), or for the next start, which decides it from
+// the restored transcript.
 func (b *bridge) awaitRead(d delivery) {
-	b.log.Printf("Envoy delivery %s is held undecided: the bridge wrote Claude Code a line of it that did not leave Claude Code's queue unrun and may still run, so nothing more of it is written until its evidence or the next start decides it", d.id)
+	b.log.Printf("Envoy delivery %s is held undecided: the bridge wrote Claude Code a line of it that did not leave Claude Code's queue unrun and may still run, so nothing more of it is written, and later frames wait for its evidence for %v at most", d.id, unreadBound)
 	if b.handed == nil {
 		b.handed = make(map[string]*handedFrame)
 	}
@@ -975,7 +994,7 @@ func (b *bridge) awaitRead(d delivery) {
 		h = &handedFrame{row: b.rowUUIDs[JournalAttempt{ID: d.id, UUID: d.uuid}], mark: d.mark}
 		b.handed[d.uuid] = h
 	}
-	h.stepEnded, h.undecided, h.bound = true, true, nil
+	b.markUndecided(d.uuid, h)
 	b.holdUndecided(d)
 	b.readFromNow()
 }

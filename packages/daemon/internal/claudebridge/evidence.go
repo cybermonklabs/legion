@@ -2,6 +2,7 @@ package claudebridge
 
 import (
 	"cmp"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -35,6 +36,10 @@ import (
 // that step was still open (readStepUndecided).
 // While one frame of an ended step is still in Claude Code's queue, or an undecided one has no
 // final state, no later frame is written: Claude Code would put it into the same model request.
+// An undecided frame holds them so for unreadBound at most (passUndecided): one Claude Code may
+// never decide would otherwise hold every later frame of the session until the next start, past
+// any Stop. Later frames then go past it; it stays owned, is never written to this Claude Code
+// again, and a person's Send of it is told that whether it arrived cannot be told (tellUntold).
 
 const (
 	// codeUndecided answers a marked line whose frame Claude Code neither took nor refused by
@@ -66,6 +71,10 @@ type handedFrame struct {
 	// (ownTurnStarts), which that turn's result ends (ownTurnEnds), as the end of the step does.
 	behind    bool
 	undecided bool
+	// pass is the bound, unreadBound from its becoming undecided, after which it holds later
+	// frames no more (passUndecided), and passed that this bound has passed.
+	pass   <-chan time.Time
+	passed bool
 	// readAtStepEnd is its having been undecided while its step was still open: Claude Code may
 	// write its row by that step's end, so the step's end reads the transcript for it
 	// (readStepUndecided).
@@ -267,11 +276,12 @@ func (b *bridge) forget(ds []delivery) {
 
 // framesHold is whether a frame Claude Code may still hold in its queue keeps every later frame
 // from being written: one whose step ended while it waited there unstarted, until its final state
-// or evidence, and one undecided with no final state. A Claude Code that reports no lifecycle
-// state gives no final state, so its undecided frame holds them until evidence decides it.
+// or evidence, and one undecided with no final state, until its pass bound (passUndecided). A
+// Claude Code that reports no lifecycle state gives no final state, so its undecided frame holds
+// them until evidence decides it or that bound passes.
 func (b *bridge) framesHold() bool {
 	for _, h := range b.handed {
-		if h.stepEnded && !h.final && (h.waiting || h.undecided) {
+		if h.stepEnded && !h.final && !h.passed && (h.waiting || h.undecided) {
 			return true
 		}
 	}
@@ -335,19 +345,23 @@ func (b *bridge) paceQueued() {
 	}
 }
 
-// frameExpiry is the end of one bound of a frame (armFrame): the loop acts on it only while it is
-// still the frame's newest.
+// frameExpiry is the end of one bound of a frame (armFrame, markUndecided): the loop acts on it
+// only while it is still the frame's newest of its kind.
 type frameExpiry struct {
 	uuid  string
 	bound <-chan time.Time
 }
 
-// armFrame starts the frame's bound anew. Each frame's bound starts at a time of its own, so its
-// end reaches the loop as an input of its own rather than as one channel among several the loop
-// could wait on in the wrong order.
+// armFrame starts the frame's bound anew.
 func (b *bridge) armFrame(uuid string, h *handedFrame) {
-	bound := b.cfg.clock().After(unreadBound)
-	h.bound = bound
+	h.bound = b.cfg.clock().After(unreadBound)
+	b.expireAt(uuid, h.bound)
+}
+
+// expireAt has the end of bound, a bound of uuid's frame, reach the loop (expireFrame). Each
+// frame's bound starts at a time of its own, so its end reaches the loop as an input of its own
+// rather than as one channel among several the loop could wait on in the wrong order.
+func (b *bridge) expireAt(uuid string, bound <-chan time.Time) {
 	expiries, stop := b.expiries, b.stop
 	go func() {
 		select {
@@ -366,9 +380,17 @@ func (b *bridge) armFrame(uuid string, h *handedFrame) {
 // all, or is still queued with no turn running, after a result or, its step open, with no turn of
 // Claude Code's ahead of it (turnRuns); a started frame waits for its final state, and a queued one
 // behind a running turn waits another bound, or, its step open, for that turn's end (paceQueued).
+// The end of an undecided frame's pass bound lets later frames go past it (passUndecided).
 func (b *bridge) expireFrame(e frameExpiry) {
 	h := b.handed[e.uuid]
-	if h == nil || h.bound != e.bound || h.undecided || b.claudeExited {
+	if h == nil || b.claudeExited {
+		return
+	}
+	if h.pass != nil && h.pass == e.bound {
+		b.passUndecided(e.uuid, h)
+		return
+	}
+	if h.bound != e.bound || h.undecided {
 		return
 	}
 	h.bound = nil
@@ -387,6 +409,91 @@ func (b *bridge) expireFrame(e frameExpiry) {
 	case h.state == "queued":
 		b.armFrame(e.uuid, h)
 	}
+}
+
+// markUndecided marks h, uuid's frame, undecided, its step ended, and starts its pass bound where
+// none ran since it became undecided: from now on it holds later frames for unreadBound at most
+// (passUndecided).
+func (b *bridge) markUndecided(uuid string, h *handedFrame) {
+	if !h.undecided && !h.passed {
+		h.pass = b.cfg.clock().After(unreadBound)
+		b.expireAt(uuid, h.pass)
+	}
+	h.undecided, h.stepEnded, h.bound = true, true, nil
+}
+
+// passUndecided lets later frames go past uuid's frame, undecided for unreadBound: a frame Claude
+// Code may never decide would otherwise hold every later frame of the session, whatever a Stop
+// withdraws, until the next start. No bound hands the frame over again: it stays owned and
+// undecided, is never written to this Claude Code again, and its evidence still decides it; at
+// the next start, a model response its capture recorded after its hand-over bars its replay
+// (replayBar). Each person's Send of it is told that whether it arrived cannot be told
+// (tellUntold), and each Send that waited behind it now waits in the bridge's own queue
+// (reportAwaitingTake). Where its own step is still open, as for a frame Claude Code reported no
+// state of, that step ends here, as at its final row, since no result of it may come; a stop
+// pending on that step ends it itself.
+func (b *bridge) passUndecided(uuid string, h *handedFrame) {
+	h.pass, h.passed = nil, true
+	b.log.Printf("Envoy frame %s has been undecided for %v: later frames go past it, and it stays owned, never written to this Claude Code again", uuid, unreadBound)
+	for _, d := range b.undecided {
+		if d.uuid == uuid {
+			b.tellUntold(d)
+		}
+	}
+	b.reportAwaitingTake()
+	if b.input.uuid == uuid && b.pendingStop == nil {
+		b.finishStep(b.input.deferred, true, b.reads)
+		return
+	}
+	b.startQueued()
+}
+
+// tellUntold tells the person of d, where d is a line of a person's Send whose frame went past
+// its pass bound undecided (passUndecided), that whether Claude Code took it cannot be told, and
+// keeps that told for the bridge's life (untold), so neither a later drop of it nor a later line
+// of it hands it over again (goesAgain, answeredUntold): its person may have sent it again. A
+// marked line, which its client holds on its undecided answer, gets a transcript_unread receipts
+// line, with which its client posts the cannot-tell reply (recordUntold). claude-envoy 7.3.0 and
+// 9.0.x post no such reply: their Send keeps the undecided input's held line, which says the
+// same. An agent's message or a notice has no card to tell, and stays owed.
+func (b *bridge) tellUntold(d delivery) {
+	if d.message == "" {
+		return
+	}
+	if b.untold == nil {
+		b.untold = make(map[string]struct{})
+	}
+	b.untold[d.uuid] = struct{}{}
+	if d.receipts {
+		b.recordUntold(d)
+	}
+}
+
+// untoldReason is the error of the transcript_unread answers of a Send told that whether it
+// arrived cannot be told (tellUntold).
+var untoldReason = fmt.Sprintf("whether Claude Code took this Send was not known within %v of its becoming undecided, so later deliveries went past it; it is not written again, and this answer proves no write", unreadBound)
+
+// answeredUntold answers d, a later line of a person's Send told that whether it arrived cannot
+// be told (untold), where no frame of it waits undecided and Claude Code took none: evidence
+// decided Claude Code did not take it, and it is never written again, since its person may have
+// sent it again. A marked line is answered codeTranscriptUnread, as the receipts line of its frame
+// was, and a line of claude-envoy 7.3.0 or 9.0.x is refused plainly, as each of its lines was
+// while its frame was undecided (refuseHeld).
+func (b *bridge) answeredUntold(d delivery) bool {
+	if _, told := b.untold[d.uuid]; !told || b.native == nil {
+		return false
+	}
+	if _, taken := b.native[d.uuid]; taken || slices.ContainsFunc(b.undecided, func(u delivery) bool { return u.uuid == d.uuid }) {
+		return false
+	}
+	b.log.Printf("Envoy delivery %s is not written: its person was told that whether Claude Code took it cannot be told, and Claude Code did not take it", d.id)
+	if d.receipts {
+		b.refusedLine(d, false)
+		d.refuse(codeTranscriptUnread, untoldReason)
+		return true
+	}
+	b.refuseHeld(d)
+	return true
 }
 
 // nativeTurnRunning is whether Claude Code runs a turn: the bridge's own or one it started, or a
@@ -481,7 +588,7 @@ func (b *bridge) undecide(uuid, why string, taken ...delivery) {
 	if h == nil || h.undecided {
 		return
 	}
-	h.undecided, h.stepEnded, h.bound = true, true, nil
+	b.markUndecided(uuid, h)
 	h.readAtStepEnd = slices.ContainsFunc(b.taking, func(d delivery) bool { return d.uuid == uuid })
 	for _, d := range append(taken, b.takeEach(uuid)...) {
 		b.log.Printf("Envoy delivery %s is undecided: %s", d.id, why)
@@ -609,10 +716,12 @@ func (b *bridge) answerNotTaken(d delivery, drop string) {
 // sends no other line of it, and where its client still waits for its answer and Claude Code
 // dropped it for good (drop): that answer then waits for the new offer's evidence. Answered not
 // taken, that client sends the Send again only as a card, which runs as an Envoy card and not as
-// the person's own turn, and which that client links to no row of the Send.
+// the person's own turn, and which that client links to no row of the Send. A Send whose person
+// was told that whether it arrived cannot be told (untold) goes again no more.
 func (b *bridge) goesAgain(d delivery, drop string) bool {
+	_, untold := b.untold[d.uuid]
 	switch {
-	case d.receipts || b.givenUp(d):
+	case d.receipts || untold || b.givenUp(d):
 		return false
 	case d.answer == nil:
 		return d.owned
