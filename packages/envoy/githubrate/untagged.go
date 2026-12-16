@@ -83,15 +83,16 @@ func logOf(log *slog.Logger) *slog.Logger {
 	return log
 }
 
-// callerFrames is the frames of stack from the first that is neither the runtime's, net/http's
-// nor this package's transport and Counter, at most untaggedShown of them, each as
-// "function file:line", leaving out the runtime's own frames wherever they are.
+// callerFrames is the frames of stack that run no transport, at most untaggedShown of them from
+// the innermost out, each as "function file:line". A transport frame is left out wherever it falls
+// (transportFrame, or any RoundTrip method), since a program may wrap the Counter's transport in
+// its own, which runs above it with net/http's frames between.
 func callerFrames(stack []uintptr) []string {
 	frames := runtime.CallersFrames(stack)
 	var shown []string
 	for {
 		frame, more := frames.Next()
-		if (len(shown) > 0 || !transportFrame(frame.Function)) && !strings.HasPrefix(frame.Function, "runtime.") {
+		if !transportFrame(frame.Function) && !strings.HasSuffix(frame.Function, ".RoundTrip") {
 			shown = append(shown, fmt.Sprintf("%s %s:%d", frame.Function, filepath.Base(frame.File), frame.Line))
 		}
 		if !more || len(shown) == untaggedShown {

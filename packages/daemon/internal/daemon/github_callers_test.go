@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -135,4 +136,19 @@ func TestTheBootsAppReadsCountUnderTheirOwnKinds(t *testing.T) {
 		t.Fatalf("proveAppKeys: %v", err)
 	}
 	proof.seen.wantOnly(t, "the boot's key proof", "app_key_proof")
+}
+
+// The boot's rename pass (renameAtBoot) reads both role Apps' installations on a configured pair
+// whose `from` a stored row still names on a context tagged boot_rename, so none of its calls
+// counts under other.
+func TestTheBootsRenamePassCountsUnderItsOwnKind(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	seedRenameRecords(t, pool, "LEGION", renameSeed{key: "LEGION-1", repo: renameFrom})
+	installs := &installations{}
+	var logged syncBuffer
+	w := renameRuntime(t, pool, installs, newNamedGitHub(t, map[string]string{renameTo: renameTo + "@main"}).url, &logged)
+
+	w.renameAtBoot(t.Context(), fake.NewRuntime())
+	wantOnlyKind(t, "the boot's rename pass", installs.callerKinds(), "boot_rename")
 }

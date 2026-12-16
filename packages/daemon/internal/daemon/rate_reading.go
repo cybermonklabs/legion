@@ -36,10 +36,11 @@ import (
 // The caller kinds of the daemon's code paths that call GitHub, each a githubrate.WithCaller on the
 // context of that path's calls, so the reading counts the daemon's own calls on an installation
 // by the path that made them. A call no path tagged counts as githubrate.Other, and the first call
-// of each such path logs a github_call_untagged line naming it (githubrate.UntaggedMsg). Seven are
+// of each such path logs a github_call_untagged line naming it (githubrate.UntaggedMsg). Eight are
 // tagged in their own packages: the handoff route's read of a pull request (internal/api,
 // handoff_pull_request), the review assignment's (internal/api, review_assign), an attesting
-// completion's ancestry reads (internal/api, attestation), token mode's check of a released token
+// completion's ancestry reads (internal/api, attestation), the controller's credential route
+// (internal/api, controller_credential), token mode's check of a released token
 // (internal/appauth, token_identity), the read of the shared leak check (internal/leakguard,
 // leak_check), a launch's spec and credentials (internal/supervise, launch) and the runtimes'
 // refresh of their processes' credentials (internal/runtime, credential_refresh).
@@ -78,6 +79,9 @@ const (
 	// callerIntakePrepare is an intake fact's preparation (prepareIssue): what admission and a
 	// repository correction read of the repository Dispatch resolves the issue to.
 	callerIntakePrepare = "intake_prepare"
+	// callerBootRename is the boot's rename pass (renameAtBoot): its reads of a configured pair's
+	// names and installations.
+	callerBootRename = "boot_rename"
 	// callerRateReading is the rate reading's own calls (rateReader.pass).
 	callerRateReading = "rate_reading"
 )

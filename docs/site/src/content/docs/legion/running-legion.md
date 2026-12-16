@@ -321,10 +321,13 @@ the running issues link), `launch` (a launch's spec and its credentials, a revie
 among them), `project_visibility` (a repository's visibility read), `attestation` (a completion's
 read of its inputs' ancestry), `repository_refresh` (the refresher's jobs), `intake_prepare` (an
 intake fact's preparation, which reads the repository Dispatch resolves its issue to), `app_logins` and
-`app_key_proof` (the boot's two reads under each App's own credential), `credential_refresh` (the
-runtime's refresh of the pods' and panes' credentials), `handoff_pull_request`, `review_assign`,
+`app_key_proof` (the boot's two reads under each App's own credential), `boot_rename` (the boot's
+rename pass, which reads a configured pair's installations), `credential_refresh` (the
+runtime's refresh of the pods' and panes' credentials), `controller_credential` (the API's build of
+an operator-run controller's GitHub credential), `handoff_pull_request`, `review_assign`,
 `token_identity`, `leak_check`, `rate_reading`, and
-`other` for a call no code path names, which none makes). An App on `token_command` is not read
+`other` for a call no code path names; each code path that calls GitHub names one, so a call
+under `other` is a path still to be named, and the first one of each path logs the line below). An App on `token_command` is not read
 (below), so `token_identity`, the kind of the checks a released token is held to, shows on no line
 today. A read inside a code path that names a narrower kind keeps it: a launch's role file read
 counts as `role_file`. Only the calls made with an installation's token reach `core_own` and

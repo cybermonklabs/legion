@@ -65,12 +65,47 @@ func wantUntaggedLine(t *testing.T, record map[string]any, path, installation, f
 		t.Fatalf("untagged-path line names the stack %q; want a frame of %s", frames, frame)
 	}
 	for _, text := range frames {
+		function, _, _ := strings.Cut(text, " ")
 		for _, hidden := range []string{"net/http.", "runtime.", "(*Counter).", "countingTransport."} {
-			if strings.Contains(text, hidden) {
+			if strings.Contains(function, hidden) || strings.HasSuffix(function, ".RoundTrip") {
 				t.Fatalf("untagged-path line's stack holds %q, a frame of the transport and not of the caller: %q", text, frames)
 			}
 		}
 	}
+}
+
+// observingTransport is a transport around another, as a program wraps the Counter's transport
+// to watch each request (Dispatch's githubapp client does).
+type observingTransport struct{ next http.RoundTripper }
+
+func (o observingTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	return o.next.RoundTrip(request)
+}
+
+// readPullThroughAWrapper calls GitHub with no caller kind through a transport that wraps the
+// Counter's.
+func readPullThroughAWrapper(t *testing.T, client *http.Client, base string) {
+	t.Helper()
+	call(t, client, base+"/repos/acme/widgets/pulls/3", "Bearer ghs_first", "")
+}
+
+// Where the Counter's transport is not the outermost one, the untagged-path line still leaves out
+// every transport frame, the wrapper's RoundTrip and net/http's frames above it as well as the
+// Counter's own, so its frames start at the code that made the call.
+func TestAnUntaggedLineSkipsAWrappingTransport(t *testing.T) {
+	reset := time.Now().Add(time.Hour).Truncate(time.Second)
+	_, server := newLimitServer(t, byPath(reset))
+	counter := NewCounter()
+	counter.Register("ghs_first", "101")
+	lines := untaggedLines(t, counter)
+	client := &http.Client{Transport: observingTransport{next: counter.Transport(nil)}}
+
+	readPullThroughAWrapper(t, client, server.URL)
+	got := lines()
+	if len(got) != 1 {
+		t.Fatalf("an untagged call through a wrapping transport logged %d lines, want 1: %v", len(got), got)
+	}
+	wantUntaggedLine(t, got[0], "/repos/acme/widgets/pulls/3", "101", "readPullThroughAWrapper")
 }
 
 // A call that carries no caller kind still counts under Other, and the Counter logs one WARN line
