@@ -1153,9 +1153,15 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 			}
 		}
 
-		// The person sets the closed root back to todo. It is a queued root again
-		// (record.QueuedRoot), and its promotion opens the tree and starts its members.
+		// The person sets the closed root back to todo, having confirmed that its work never
+		// merged: without that, a closed root's todo whose record holds no merge waits for the read
+		// of its merge and re-admits nothing (D17, workflow's RouteRequest). It is a queued root
+		// again (record.QueuedRoot), and its promotion opens the tree and starts its members.
+		confirmOutboxNeverMerged(t, pool, root.Key)
 		applyFact(t, pool, "dispatch", "root-todo", intake.DispatchIssue{Key: root.Key, ResolvedRepo: root.Repo, Seq: 7, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: true}, engine, admission)
+		if back := readIssue(t, pool, root.Key); back == nil || back.Generation != root.Generation+1 {
+			t.Fatalf("the root after its todo = %+v, want it re-admitted at generation %d", back, root.Generation+1)
+		}
 		carried := readIssue(t, pool, member.Key)
 		if carried == nil {
 			t.Fatalf("the member %s is gone from the records after the re-admission", member.Key)

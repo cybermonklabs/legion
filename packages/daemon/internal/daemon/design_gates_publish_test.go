@@ -414,7 +414,7 @@ func TestGateChangeQueuesItsDispatchPublication(t *testing.T) {
 	r.wantPublished("the seeded records of the finished tree", r.published())
 
 	r.apply("child-handed-over", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 3,
-		Type: "issue.updated", Status: "todo", Title: child, Rank: "C", HandedOver: true})
+		Type: "issue.updated", Status: "todo", Title: child, Rank: "C", HandedOver: true, PersonActor: "a-person"})
 	admitted := readIssue(t, r.pool, child)
 	if admitted == nil || admitted.Tree != child {
 		t.Fatalf("%s = %+v after its hand-over, want a root of its own: the carry this row is about never happened", child, admitted)

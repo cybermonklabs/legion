@@ -1671,10 +1671,11 @@ func (r *keptRun) orphanErr(member *keptTree, carry bool) error {
 	}
 	seq := member.issue.LastDispatchSeq + 1
 	// The observation names no parent: a member Dispatch still shows under one is never admitted
-	// as a root of its own.
+	// as a root of its own. It is the person's own event (PersonActor): admission admits a member's
+	// unlink only where a person or the controller made it (admit's applyObservation).
 	if _, err := intake.ApplyFact(r.ctx, r.pool, "dispatch", fmt.Sprintf("orphan:%s:%d", member.key, seq),
 		intake.DispatchIssue{Key: member.key, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: "todo",
-			Title: member.issue.Title, Rank: member.issue.Rank, HandedOver: true},
+			Title: member.issue.Title, Rank: member.issue.Rank, HandedOver: true, PersonActor: "a-person"},
 		r.engine, r.admission); err != nil {
 		return fmt.Errorf("apply the person's todo that orphans %s: %w", member.key, err)
 	}

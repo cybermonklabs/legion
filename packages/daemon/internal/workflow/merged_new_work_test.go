@@ -900,16 +900,16 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 	// verifying as at done (leave): the look finishes in the kept pod, and the check's close then
 	// retires the claim and frees the pod. The other claims are suspended as at any park. A park
 	// reads no path the check takes (checkPathsAtClose), so a merge recorded into another issue's
-	// branch with no merge time, whose stacked merges the close could not follow
-	// (stackedMergePath), keeps the running check the same way.
+	// branch, for which no read has proved a carrier (provenCarrier) and whose close path waits for
+	// that branch to merge, keeps the running check the same way.
 	for _, tc := range []struct {
 		name string
-		// unfollowable rewrites the child's merged row as a merge into the root's branch whose
-		// merge time was not recorded.
-		unfollowable bool
+		// uncarried rewrites the child's merged row as a merge into the root's branch whose merge
+		// time was not recorded, with no carrier proof read for it.
+		uncarried bool
 	}{
 		{name: "a merged child parked in verifying while its check runs keeps its checking role and its pod"},
-		{name: "a merged child parked in verifying while its check runs keeps them where its stacked merge cannot be followed", unfollowable: true},
+		{name: "a merged child parked in verifying while its check runs keeps them where no read proved its stacked merge's carrier", uncarried: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -919,7 +919,7 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 			rig.mergeChild()
 			rig.stands(waitChild, phase.Verifying, "testing")
 			rig.seedCheck(waitChild, waitGeneration, waitChildMerge, "")
-			if tc.unfollowable {
+			if tc.uncarried {
 				stacked := recordedPR(t, rig.pool, waitChild)
 				stacked.Base, stacked.MergedIntoIssueBase, stacked.MergedAt = "legion/"+waitRoot, true, time.Time{}
 				seedPR(t, rig.pool, stacked)
@@ -938,9 +938,9 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 					path = paths[0]
 					return nil
 				})
-				if merged == nil || merged.State != record.PullRequestMerged || !merged.MergedIntoIssueBase || path.carrier != nil || path.waitFor != "" {
-					t.Fatalf("%s's merge pull request = %+v with the close's path %+v, want a merge into another issue's branch whose recorded merges cannot be followed",
-						waitChild, merged, path)
+				if merged == nil || merged.State != record.PullRequestMerged || !merged.MergedIntoIssueBase || path.carrier != nil || path.waitFor != stacked.Base {
+					t.Fatalf("%s's merge pull request = %+v with the close's path %+v, want a merge into another issue's branch that waits for %s with no proven carrier",
+						waitChild, merged, path, stacked.Base)
 				}
 			}
 			// suspends is the number of suspends queued on the child, of the checking role or of the rest.

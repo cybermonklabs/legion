@@ -720,7 +720,7 @@ func movedCarriedRole(t *testing.T, afterMove bool) {
 	// only on a person's confirmation that its work never merged (D17).
 	confirmOutboxNeverMerged(t, pool, childKey)
 	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "person-sets-the-child-todo", intake.DispatchIssue{Key: childKey, ResolvedRepo: "acme/widgets",
-		Seq: 2, Type: "issue.updated", Status: "todo", Title: "child", Rank: "B", HandedOver: true, Blockers: []string{blockerKey}},
+		Seq: 2, Type: "issue.updated", Status: "todo", Title: "child", Rank: "B", HandedOver: true, Blockers: []string{blockerKey}, PersonActor: "a-person"},
 		engine, admission); err != nil {
 		t.Fatalf("apply the child's todo: %v", err)
 	}

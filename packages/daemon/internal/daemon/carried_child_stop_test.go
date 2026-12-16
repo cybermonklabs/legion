@@ -40,7 +40,7 @@ func TestACarriedChildsRoleStillInATurnStopsBeforeItsNewTreeLaunches(t *testing.
 	// A person takes the child's parent off and hands it to Legion.
 	carry := func(apply func(string, intake.Fact)) {
 		apply("person-labels-the-child", intake.DispatchIssue{Key: childKey, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
-			Title: "child", Rank: "B", HandedOver: true})
+			Title: "child", Rank: "B", HandedOver: true, PersonActor: "a-person"})
 	}
 	for _, sc := range []struct {
 		name string

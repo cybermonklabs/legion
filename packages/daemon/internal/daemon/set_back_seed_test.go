@@ -525,9 +525,7 @@ func TestASetBackWithoutReadableEventsFinishesAndQueuesNoSeed(t *testing.T) {
 func TestUnrecordedChildSetBackReadsPriorStatusFromDispatchHistory(t *testing.T) {
 	t.Parallel()
 	rig := unrecordedChildSetBackRig(t, false)
-	if drained, _ := rig.runner.drain(t.Context(), "LEGION-209", []record.OutboxKind{record.OutboxKindDispatchStatus}); !drained {
-		t.Fatal("status lane did not drain")
-	}
+	rig.drainSetBack(t)
 	if !slices.Equal(rig.client.statuses, []string{"triage"}) {
 		t.Fatalf("status writes = %v, want triage from Dispatch's immediately preceding event, not the mirror's backlog", rig.client.statuses)
 	}
@@ -536,18 +534,32 @@ func TestUnrecordedChildSetBackReadsPriorStatusFromDispatchHistory(t *testing.T)
 func TestUnrecordedChildSetBackLeavesLaterPersonStatus(t *testing.T) {
 	t.Parallel()
 	rig := unrecordedChildSetBackRig(t, true)
-	if drained, _ := rig.runner.drain(t.Context(), "LEGION-209", []record.OutboxKind{record.OutboxKindDispatchStatus}); !drained {
-		t.Fatal("status lane did not drain")
-	}
+	rig.drainSetBack(t)
 	if len(rig.client.statuses) != 0 || rig.client.issues["LEGION-209"].Status != "todo" {
 		t.Fatalf("status writes = %v, Dispatch status = %s; want no write over the person's later todo", rig.client.statuses, rig.client.issues["LEGION-209"].Status)
 	}
 }
 
 type unrecordedChildRig struct {
-	pool *store.Pool
+	pool   *store.Pool
 	client *chainDispatch
 	runner *outbox
+}
+
+// drainSetBack runs the child's status lane and fails t unless the lane ran the set-back the rig
+// queued: a lane that lists none of it writes nothing, which would pass either test unexamined.
+func (rig *unrecordedChildRig) drainSetBack(t *testing.T) {
+	t.Helper()
+	if drained, _ := rig.runner.drain(t.Context(), "LEGION-209", []record.OutboxKind{record.OutboxKindDispatchStatus}); !drained {
+		t.Fatal("status lane did not drain")
+	}
+	var left int
+	if err := rig.pool.QueryRow(t.Context(), `select count(*) from outbox where issue = 'LEGION-209' and kind = 'dispatch_status'`).Scan(&left); err != nil {
+		t.Fatal(err)
+	}
+	if left != 0 {
+		t.Fatalf("status rows left = %d, want the set-back run and finished by the drain", left)
+	}
 }
 
 func unrecordedChildSetBackRig(t *testing.T, laterPerson bool) *unrecordedChildRig {
@@ -555,7 +567,7 @@ func unrecordedChildSetBackRig(t *testing.T, laterPerson bool) *unrecordedChildR
 	const child = "LEGION-209"
 	line := newAncestryLine(t, basisSeedRoot)
 	rig := &unrecordedChildRig{pool: line.pool, client: line.client,
-		runner: &outbox{pool: line.pool, records: line.records, dispatch: line.client, log: quietLogger(), now: time.Now}}
+		runner: &outbox{pool: line.pool, records: line.records, dispatch: line.client, dispatchProject: "LEGION", log: quietLogger(), now: time.Now}}
 	if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return line.records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: child, Project: "LEGION", Seq: 1,
 			Status: record.Carry("backlog"), Parent: record.Carry(basisSeedRoot)})
@@ -794,12 +806,12 @@ func TestUnrecordedChildSetBackPayloadIsReadableByOldDecoder(t *testing.T) {
 		t.Fatal(err)
 	}
 	var old struct {
-		Kind string `json:"kind"`
-		Status string `json:"status"`
-		ObservedStatus string `json:"observedStatus"`
-		Reason string `json:"reason"`
+		Kind            string `json:"kind"`
+		Status          string `json:"status"`
+		ObservedStatus  string `json:"observedStatus"`
+		Reason          string `json:"reason"`
 		CloseGeneration uint64 `json:"closeGeneration"`
-		ObservedSeq int64 `json:"observedSeq"`
+		ObservedSeq     int64  `json:"observedSeq"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
