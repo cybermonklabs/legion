@@ -1049,10 +1049,11 @@ export function oldPluginRefusals(
 
 /**
  * The step's refusals in Dispatch's log (`oldPluginRefusals`), read with `readLog` only once the
- * page has recorded what it owes of every history probe its document sent (`historyProbesOwed`):
- * Dispatch logs a probe's 409 as it answers it, before the page records that answer and the
- * console error that follows, and only those records excuse the line. What the page still owes
- * at the bound, `ms`, is `owed`, which fails the step, and excuses nothing.
+ * page has recorded all of its history probes (`historyProbesOwed`): each one its document sent
+ * that is still in flight, and the console error of each answer of 400 or more. Dispatch logs a
+ * probe's 409 as it answers it, before the page records that answer and the console error that
+ * follows, and only those records excuse the line. What the page still owes at the bound, `ms`,
+ * is `owed`, which fails the step, and excuses nothing.
  */
 export async function settledOldPluginRefusals(
   readLog: () => Promise<string>,

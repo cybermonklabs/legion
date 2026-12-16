@@ -309,11 +309,11 @@ export class ConversationPage {
   }
 
   /**
-   * What the page has not yet recorded of the history probes its document sent
-   * (`historyProbesOwed`). A probe an earlier document sent, which the page's own navigation
-   * abandoned, is owed no answer, since the page may get neither an answer nor a failure of it; an
-   * answer that does come is recorded all the same, and one of 400 or more still owes its console
-   * error.
+   * What the page has not yet recorded of its history probes (`historyProbesOwed`): each one its
+   * document sent that is still in flight, and the console error of each answer of 400 or more.
+   * A probe an earlier document sent, which the page's own navigation abandoned, is owed no
+   * answer, since the page may get neither an answer nor a failure of it; an answer that does come
+   * is recorded all the same, and one of 400 or more still owes its console error.
    */
   historyProbesOwed(): string[] {
     const inFlight = [...this.probesInFlight]

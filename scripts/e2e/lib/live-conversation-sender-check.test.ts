@@ -48,6 +48,7 @@ import { blocks, type Fields, fields, type TranscriptRow, text } from "./live-co
 import { taskReminder } from "./live-conversation-scenarios";
 import {
   bridgeWaiting,
+  cardTakeJournal,
   cardTakeReloaded,
   enteredConversation,
   namedOrder,
@@ -1519,7 +1520,7 @@ test("The older Codex host's step reads Dispatch's log only once the page record
     return { record, arrive };
   };
   const signal = new AbortController().signal;
-  // The log line is there before the page records the probe's answer and, after it, its console
+  // The 409 line is there before the page records the probe's answer and, after it, its console
   // error: the step reads the log once both are recorded.
   const early = page(["answer", "console error"]);
   expect(await settledOldPluginRefusals(async () => log, true, early.record, 5000, signal)).toEqual(
@@ -1533,8 +1534,8 @@ test("The older Codex host's step reads Dispatch's log only once the page record
     refused: [],
     owed: [],
   });
-  // A probe still unanswered at the bound, here one already past, or an answer whose console error
-  // never came, fails the step by name, and the 409 it would excuse stays refused.
+  // At the bound, here one already past, the step names a probe still unanswered and counts the
+  // answers whose console error never came; each fails it, and the 409 it would excuse stays refused.
   const silent = page([]);
   expect(await settledOldPluginRefusals(async () => log, true, silent.record, 0, signal)).toEqual({
     refused: [line(409)],
@@ -2004,18 +2005,26 @@ test("After a reload, case 2's Send stands below the peer's Envoy message, at it
     },
   };
   const send = row(`dispatch:${stored.id}`, stored.body);
-  const answer = { ...reply("a:card-reply"), text: ["CONVERSATION-PI-ORDER-CASE2-ACK"] };
+  // The card the driver writes after the card's turn, with no model turn.
+  const after = row(
+    "c1796614356001:019b2c4e-0000-7000-8000-00000000cafe",
+    "CONVERSATION-PI-ORDER-CASE2-AFTER-1"
+  );
   const judge = (drawn: Row[]) =>
     namedOrder(
       "after a reload",
       drawn,
-      cardTakeReloaded(stored, peer, "CONVERSATION-PI-ORDER-CASE2-ACK")
+      cardTakeReloaded(stored, peer, (shown) => shown.id === after.id)
     );
   // The Send at its card, which the session took after the peer's message.
-  expect(judge([held, card, send, answer]).failures).toEqual([]);
+  expect(judge([held, card, send, after]).failures).toEqual([]);
   // A Send drawn at its press time stands above the peer's message.
-  expect(judge([held, send, card, answer]).failures).toEqual([
+  expect(judge([held, send, card, after]).failures).toEqual([
     "after a reload: the Send is drawn above the peer's Envoy message",
+  ]);
+  // A Send that still waits stays the last row, below what the session wrote after its card.
+  expect(judge([held, card, after, send]).failures).toEqual([
+    "after a reload: the row written after the card is drawn above the Send",
   ]);
 });
 
@@ -2028,6 +2037,49 @@ test("Case 2's peer message must land in the journal between the press and the c
   expect(peerLanding(9, 10, 15)).toEqual([
     "the peer's Envoy message landed at journal line 9, before the press after line 10, so the reload cannot tell the card's place from the press time",
   ]);
+});
+
+test("Case 2 reads the Send's take from its card in the journal and waits on no reply, whichever message the model answers", () => {
+  const stored = {
+    id: "019b2c4e-7a10-7d3e-9c55-0d1f2e3a4b5c",
+    body: "Reply CONVERSATION-PI-ORDER-CASE2-ACK. Do not call tools.",
+  };
+  const peer = "CONVERSATION-PI-ORDER-CASE2-PEER";
+  const card = (line: number, content: string, details: Fields): TranscriptRow => ({
+    line,
+    type: "custom_message",
+    customType: "envoy-message",
+    content,
+    display: true,
+    details,
+  });
+  // After the restart (line 280), Oh My Pi takes the peer's message and the Send's card together,
+  // wakes itself to read them, and the model answers only the peer's message.
+  const peerCard = card(283, `Envoy message from conversation-driver:\n\nReply ${peer}-ACK.`, {});
+  const sendCard = card(284, `Envoy message from a person in Dispatch:\n\n${stored.body}`, {
+    dispatchMessageId: stored.id,
+  });
+  const wake: TranscriptRow = {
+    ...card(
+      291,
+      "2 Envoy messages above arrived with no turn to read them: read them and act on them.",
+      { localNotice: true }
+    ),
+    display: false,
+  };
+  const peerAck: TranscriptRow = {
+    line: 293,
+    type: "message",
+    message: { role: "assistant", content: [{ type: "text", text: `${peer}-ACK` }] },
+  };
+  const journal = [peerCard, sendCard, wake, peerAck];
+  expect(cardTakeJournal("pi", journal, stored, peer, 280)).toEqual({
+    card: sendCard,
+    peer: peerCard,
+  });
+  // Until the session writes the Send's card after the restart, the case has no take to judge.
+  expect(cardTakeJournal("pi", [peerCard, wake, peerAck], stored, peer, 280)).toBeUndefined();
+  expect(cardTakeJournal("pi", journal, stored, peer, 284)).toBeUndefined();
 });
 
 test("Each reply a held turn asked for and the session never gave is owed before the next case's hold", () => {

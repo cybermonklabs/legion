@@ -46,6 +46,7 @@ import {
   includes,
   messageBody,
   only,
+  padWhenIdle,
   promptWhenIdle,
   roleOf,
   steeringQueue,
@@ -135,26 +136,20 @@ type Held = {
   close: () => Promise<void>;
 };
 
-/** Starts a turn whose foreground Bash call holds on FIFO `gate` and then replies `reply`. With
- *  `newerFirst`, Oh My Pi's prompt also asks it to answer first a newer request delivered after
- *  the call is interrupted. */
+/** Starts a turn whose foreground Bash call holds on FIFO `gate` and then replies `reply`. */
 async function holdTurn(
   runner: Runner,
   view: ConversationPage,
   gate: string,
   output: string,
-  reply: string,
-  newerFirst = false
+  reply: string
 ): Promise<Held> {
   const { signal } = view;
   const { path, handle } = await holdGate(join(runner.runtime.home, "cwd"), gate);
   const command = `read -r _ < ./${gate}; printf ${output}`;
-  const newer = newerFirst
-    ? " If the call is interrupted and a newer request is delivered after it, answer that newer request first."
-    : "";
   const message =
     runner.label === "pi"
-      ? `Call the bash tool once with exact command \`${command}\`. Do not reply before it returns. Then reply ${reply} only.${newer}`
+      ? `Call the bash tool once with exact command \`${command}\`. Do not reply before it returns. Then reply ${reply} only.`
       : `Use Bash once in the foreground (run_in_background false) with \`${command}\`. Wait for it to finish, then reply ${reply}. Do not run another tool.`;
   const after = (await runner.journal.read()).length;
   const completion = new AbortController();
@@ -593,15 +588,19 @@ export function namedOrder(
 /**
  * The rows case 2 names after a reload, top to bottom: the held turn's prompt, the peer's Envoy
  * message (`peer`, its marker), which the session wrote after the press and before the card, the
- * Send, at the card's place, and the card's reply (`reply`). A Send drawn at its press time stands
- * above the peer's message.
+ * Send, at the card's place, and the row the driver wrote after the card's turn (`after`). A Send
+ * drawn at its press time stands above the peer's message.
  */
-export function cardTakeReloaded(stored: StoredSend, peer: string, reply: string): Named[] {
+export function cardTakeReloaded(
+  stored: StoredSend,
+  peer: string,
+  after: (row: Row) => boolean
+): Named[] {
   return [
     ["the held turn's prompt", holding(`read -r _ < ./local-order-case2`)],
     ["the peer's Envoy message", holding(peer)],
     ["the Send", sendRow(stored)],
-    ["the card's reply", replyRow(reply)],
+    ["the row written after the card", after],
   ];
 }
 
@@ -623,6 +622,72 @@ export function peerLanding(peer: number, pressed: number, card: number): string
     ];
   }
   return [];
+}
+
+/**
+ * What case 2 reads of the session's journal rows `rows` from its held call on: the card that
+ * delivers the Send (`stored`), written after the restart, at line `restart`, and the peer's
+ * Envoy message (`peer`, its marker), or undefined until `rows` hold both. The take is the card
+ * the session's transcript records, Oh My Pi's `envoy-message` naming the stored message or the
+ * pane's card row holding the Send's words, and no reply is read: the session can take the
+ * peer's message and the card in one turn, and which of them the model answers is its own choice.
+ */
+export function cardTakeJournal(
+  label: Runner["label"],
+  rows: readonly TranscriptRow[],
+  stored: StoredSend,
+  peer: string,
+  restart: number
+): { card: TranscriptRow; peer: TranscriptRow } | undefined {
+  const card = rows.find(
+    (row) =>
+      row.line > restart &&
+      (label === "pi"
+        ? custom("envoy-message")(row) && fields(row.details).dispatchMessageId === stored.id
+        : roleOf(row) === "user" &&
+          !exactUserText(row, stored.body) &&
+          messageBody(row).join("\n").includes(stored.body))
+  );
+  const peerRow = rows.find((row) => roleOf(row) !== "assistant" && includes(row, peer));
+  return card === undefined || peerRow === undefined ? undefined : { card, peer: peerRow };
+}
+
+/**
+ * A row the driver writes once the session has settled after case 2's card, with no model turn:
+ * one visible Envoy card of Oh My Pi's test extension holding `marker`, or the echo of a local
+ * `/effort` on Claude Code's pane. Its journal line follows the card's, so a Send at the card's
+ * place stands above it. Answers its line, what wrote it, and how a drawn row of it is known.
+ */
+async function rowAfterCard(
+  runner: Runner,
+  view: ConversationPage,
+  marker: string
+): Promise<{ line: number; written: string; drawn: (row: Row) => boolean }> {
+  const after = (await runner.journal.read()).length;
+  if (runner.label === "pi") {
+    const written = `/conversation-history-cards 1 ${marker}`;
+    const content = `${marker}-1`;
+    await padWhenIdle(runner.runtime, written, view.signal);
+    const card = await seenAfter(
+      runner,
+      view,
+      after,
+      "the card written after the card that took the Send",
+      (row) => custom("envoy-message")(row) && text(row.content) === content
+    );
+    return { line: card.line, written, drawn: holding(content) };
+  }
+  const written = "/effort high";
+  await padWhenIdle(runner.runtime, written, view.signal);
+  const echo = await seenAfter(
+    runner,
+    view,
+    after,
+    "the /effort echo written after the card that took the Send",
+    (row) => includes(row, "<command-name>/effort</command-name>")
+  );
+  const id = `u:${text(echo.uuid)}`;
+  return { line: echo.line, written, drawn: (row) => row.id === id };
 }
 
 /**
@@ -960,11 +1025,13 @@ async function laterAside(
  * then killed and resumed under the same id, which closes the relay before the session took the
  * Send. The listener sends the frame again, the plugin finds the attempt already handled, and the
  * session takes it as a card that names the Dispatch message. Live and after a reload, the Send
- * stands where that card is, below the turn it was pressed in and above the card's reply, and does
- * not wait. A peer's Envoy message, sent once the held call runs and before the press, waits ahead
- * of the Send, so the session writes it after the restart and before the card. It must land in the
- * journal between the press and the card (`peerLanding`), and after the reload the Send stands
- * below it, at the card (`cardTakeReloaded`).
+ * stands where that card is, below the turn it was pressed in and above a row the driver writes
+ * after the card's turn (`rowAfterCard`), and does not wait. A peer's Envoy message, sent once the
+ * held call runs and before the press, waits ahead of the Send, so the session writes it after the
+ * restart and before the card. It must land in the journal between the press and the card
+ * (`peerLanding`), and after the reload the Send stands below it, at the card
+ * (`cardTakeReloaded`). The take is the card the journal records (`cardTakeJournal`), and the case
+ * waits on no reply of the model's.
  */
 async function cardTake(view: ConversationPage, rig: Rig, runner: Runner): Promise<Report> {
   const { signal } = view;
@@ -979,15 +1046,12 @@ async function cardTake(view: ConversationPage, rig: Rig, runner: Runner): Promi
   let restarted = false;
   let held: Held | undefined;
   try {
-    // The Send's card comes after the restart interrupts the held call, so Oh My Pi's prompt asks
-    // it to answer that newer request before the held turn's own reply.
     held = await holdTurn(
       runner,
       view,
       "local-order-case2",
       `${prefix}-HELD`,
-      `${prefix}-HELD-ACK`,
-      true
+      `${prefix}-HELD-ACK`
     );
     const heldLine = held.call.line;
     // A peer's Envoy message, through the listener as any peer's, which the session can take only
@@ -1048,53 +1112,48 @@ async function cardTake(view: ConversationPage, rig: Rig, runner: Runner): Promi
     restarted = true;
     await held.close();
     held = undefined;
-    const card = await seenAfter(
-      runner,
-      view,
-      beforeRestart,
-      "the card that delivers the Send",
-      (row) =>
-        runner.label === "pi"
-          ? custom("envoy-message")(row) && fields(row.details).dispatchMessageId === send.stored.id
-          : roleOf(row) === "user" &&
-            !exactUserText(row, send.stored.body) &&
-            messageBody(row).join("\n").includes(send.stored.body),
-      180000
+    const taken = await waitFor(
+      "the card that delivers the Send and the peer's Envoy message",
+      async () =>
+        cardTakeJournal(
+          runner.label,
+          await rowsAfter(runner, heldLine),
+          send.stored,
+          peer,
+          beforeRestart
+        ),
+      180000,
+      signal
     );
-    const replied = await replyAfter(runner, view, card.line, reply);
-    const peerRow = await seenAfter(
-      runner,
-      view,
-      heldLine,
-      "the peer's Envoy message in the journal",
-      (row) => roleOf(row) !== "assistant" && includes(row, peer)
-    );
+    const { card } = taken;
     await waitIdle(runner.runtime, signal);
     failures.push(...(await bindingOrder(runner, send, card.line)));
     const turns = (await rowsAfter(runner, 0)).filter((row) => takenRow(runner, row, send.stored));
     if (turns.length > 0) failures.push("the session also took the Send as its own turn");
+    const after = await rowAfterCard(runner, view, `${prefix}-AFTER`);
     evidence.journal = {
       heldCall: heldLine,
       pressed,
-      peer: peerRow.line,
+      peer: taken.peer.line,
       card: card.line,
-      reply: replied.line,
+      after: after.line,
     };
+    evidence.afterCard = after.written;
     const named: Named[] = [
       ["the held turn's prompt", holding(`read -r _ < ./local-order-case2`)],
       ["the Send", sendRow(send.stored)],
-      ["the card's reply", replyRow(reply)],
+      ["the row written after the card", after.drawn],
     ];
     const live = await drawnOrder(view, "live", named);
     failures.push(...live.failures);
-    const landing = peerLanding(peerRow.line, pressed, card.line);
+    const landing = peerLanding(taken.peer.line, pressed, card.line);
     failures.push(...landing);
     if (landing.length === 0) {
       await view.reload();
       const reloaded = await drawnOrder(
         view,
         "after a reload",
-        cardTakeReloaded(send.stored, peer, reply)
+        cardTakeReloaded(send.stored, peer, after.drawn)
       );
       failures.push(...reloaded.failures);
       evidence.order = { live: live.at, reload: reloaded.at };
