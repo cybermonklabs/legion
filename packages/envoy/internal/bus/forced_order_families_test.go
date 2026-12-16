@@ -71,36 +71,6 @@ func (r *forcedRig) pendingSession(t *testing.T, id string) *pendingSession {
 	return s
 }
 
-// removeFromOutside deletes consumer name as the server's inactivity removal would, and confirms it
-// is gone: every row that removes a consumer reads its control here. On a cluster the delete answers
-// before every server has applied it, and for a moment the consumer's own replicas still answer its
-// info (the R3 topology of the lost-state row read one so at a load of 900), so the read is repeated
-// until the cluster answers that the consumer is gone, within removalApplied. Each read is sent
-// again while no member answers it (consumerInfoWithin), so one send the server leaves unanswered
-// does not take the rest of removalApplied.
-func (r *forcedRig) removeFromOutside(t *testing.T, name string) {
-	t.Helper()
-	js, err := r.conn.JetStream()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := js.DeleteConsumer(Stream, name); err != nil {
-		t.Fatalf("remove %s from outside: %v", name, err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), removalApplied)
-	defer cancel()
-	reads := testnats.NewReadLimit()
-	var last error
-	for ; ; time.Sleep(20 * time.Millisecond) {
-		if _, last = consumerInfoWithin(ctx, js, reads, name); errors.Is(last, natsgo.ErrConsumerNotFound) {
-			return
-		}
-		if ctx.Err() != nil {
-			t.Fatalf("control: %s read %v %s after its removal, want no consumer", name, last, removalApplied)
-		}
-	}
-}
-
 // consumerInfoWithin reads consumer name of Stream on js within ctx, each send bounded by reads' run
 // and sent again while no member answers it (testnats.ReadAgain), so a send the server leaves
 // unanswered costs one bound of the run rather than the rest of the caller's window.
@@ -109,9 +79,6 @@ func consumerInfoWithin(ctx context.Context, js natsgo.JetStreamContext, reads *
 		return js.ConsumerInfo(Stream, name, natsgo.Context(ctx))
 	})
 }
-
-// removalApplied bounds how long a consumer's removal may take to reach every server of a cluster.
-const removalApplied = 10 * time.Second
 
 // streamConsumerNames is every consumer name of the stream.
 func (r *forcedRig) streamConsumerNames(t *testing.T) []string {
@@ -321,7 +288,7 @@ func aReplacementLostRightAfterItsPublish(t *testing.T, topo forcedTopology) {
 	if err != nil {
 		t.Fatalf("restart: %v", err)
 	}
-	r.removeFromOutside(t, forcedName(restarted, s.id))
+	r.RemoveFromOutside(t, r.conn, Stream, forcedName(restarted, s.id))
 	other := forcedProcess(t, r.urls)
 	again, err := other.Ensure(context.Background(), s.id, []string{s.agent}, 0)
 	if err != nil {
@@ -354,7 +321,7 @@ func TestForcedOrderARegistrationAnsweredBeforeItsConsumerIsLedIsReadOnceItIs(t 
 	if err != nil {
 		t.Fatalf("restart: %v", err)
 	}
-	r.removeFromOutside(t, forcedName(restarted, s.id))
+	r.RemoveFromOutside(t, r.conn, Stream, forcedName(restarted, s.id))
 	other := forcedProcess(t, r.urls)
 	replacement := testnats.Where("another consumer than the removed one", func(e testnats.Event) bool {
 		return e.Consumer != "" && e.Consumer != forcedName(restarted, s.id)
@@ -501,7 +468,7 @@ func TestForcedOrderADeleteOfAConsumerAlreadyGoneKeepsEveryUnacknowledgedMessage
 func aDeleteOfAConsumerAlreadyGone(t *testing.T, topo forcedTopology) {
 	r := newForcedRig(t, topo)
 	s := r.pendingSession(t, "ses_forced_delete_absent")
-	r.removeFromOutside(t, forcedName(s.start, s.id))
+	r.RemoveFromOutside(t, r.conn, Stream, forcedName(s.start, s.id))
 	floor, err := r.consumers.Delete(context.Background(), s.id, nil)
 	t.Logf("the delete of the absent consumer answered floor %d, %v", floor, err)
 	other := forcedProcess(t, r.urls)
@@ -565,7 +532,7 @@ func lostSelectionStateRefusesToCreate(t *testing.T, topo forcedTopology) {
 				t.Fatal(err)
 			}
 			lose(t, js, id)
-			r.removeFromOutside(t, forcedName(start, id))
+			r.RemoveFromOutside(t, r.conn, Stream, forcedName(start, id))
 			other := forcedProcess(t, r.urls)
 			_, err = other.Ensure(ctx, id, []string{agent}, 0)
 			if err == nil || !forcedLostState(err) {

@@ -1119,6 +1119,14 @@ html:has([data-issue-page])
   min-height: 6rem;
 }
 
+/* A link preview (`@legion/proof-editor`'s link-previews.ts, a GitHub line link's snippet) is a
+   widget the editor places just after its paragraph, outside it, so a paragraph hidden through the
+   standard `hidden` attribute, an outline fold's `hidden="until-found"` among them, hides its
+   preview too, and the preview shows again once the paragraph does. */
+.milkdown [hidden] + [data-link-preview] {
+  display: none;
+}
+
 /* A document's own headings are content, not the page's identity. `@legion/proof-editor` sizes
    `h1` at 2em, so an issue specification that opens with a heading repeating the issue title
    printed that title twice, the second time at nearly twice the size of the page title 40px

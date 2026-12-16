@@ -523,19 +523,19 @@ func watchUnowned(conn *nats.Conn) connWatch {
 }
 
 // requestConfirmedOn is request's request of msg on the connection watch follows, once that
-// connection can take it, with its wait for the reply ended by that connection's loss
-// (connWatch.bound), and when gated is set it is refused with ErrMarkerUnread, unsent, unless the
-// marker gate (GateOnMarker) admits that connection. Its error is left for request to name. A nil
-// c is a connection no client owns (RequestConfirmedOnConn), whose watch has no client either. A
-// send nats.go refuses while the connection is down is retried there within ctx
-// (sentNothingWhileDown). Its reply subscription ends with the wait (endReplies). The request
-// unsubscribes on the caller's goroutine only for a reply it took while the connection was still
-// in the life the watch took before the subscribe (connWatch.life). Once nats.go reports the
-// connection lost, a reconnect's handshake can hold nats.go's connection lock, which the
-// unsubscribe waits for. So a reply taken then, also one that was waiting in the inbox, ends the
-// inbox off the caller's goroutine. A responder message already queued in the inbox when the loss
-// ends the wait is the server's answer, and the request answers it rather than the loss
-// (readyReply).
+// connection can take it, with its publish's flush and its wait for the reply ended by that
+// connection's loss (connWatch.bound, publishConfirmedOn), and when gated is set it is refused
+// with ErrMarkerUnread, unsent, unless the marker gate (GateOnMarker) admits that connection. Its
+// error is left for request to name. A nil c is a connection no client owns
+// (RequestConfirmedOnConn), whose watch has no client either. A send nats.go refuses while the
+// connection is down is retried there within ctx (sentNothingWhileDown). Its reply subscription
+// ends with the wait (endReplies). The request unsubscribes on the caller's goroutine only for a
+// reply it took while the connection was still in the life the watch took before the subscribe
+// (connWatch.life). Once nats.go reports the connection lost, a reconnect's handshake can hold
+// nats.go's connection lock, which the unsubscribe waits for. So a reply taken then, also one that
+// was waiting in the inbox, ends the inbox off the caller's goroutine. A responder message already
+// queued in the inbox when the loss ends the wait is the server's answer, and the request answers
+// it rather than the loss (readyReply).
 func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *nats.Msg, gated bool) (*nats.Msg, error) {
 	conn, life := watch.conn, watch.life
 	if !lifeCurrent(life) {
@@ -553,7 +553,9 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 			return nil, err
 		}
 	}
-	err = c.publishConfirmedOn(ctx, watch, &nats.Msg{Subject: msg.Subject, Reply: inbox, Header: msg.Header, Data: msg.Data})
+	requestCtx, stopWatching := watch.bound(ctx)
+	defer stopWatching()
+	err = c.publishConfirmedOn(ctx, requestCtx, watch, &nats.Msg{Subject: msg.Subject, Reply: inbox, Header: msg.Header, Data: msg.Data})
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		// A reply already queued answers a request the connection's loss cut off in its flush.
 		// replied stays false: the connection was lost, so the inbox ends off the caller's
@@ -565,19 +567,17 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 		}
 		return nil, err
 	}
-	waitCtx, stopWatching := watch.bound(ctx)
-	defer stopWatching()
 	if c != nil {
 		if begins := c.replyWaitBegins.Load(); begins != nil {
 			(*begins)()
 		}
 	}
-	reply, waitErr := replies.NextMsgWithContext(waitCtx)
+	reply, waitErr := replies.NextMsgWithContext(requestCtx)
 	if waitErr != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, cmp.Or(err, ctxErr)
 		}
-		lost, named := watch.lossOf(ctx, waitCtx, waitErr)
+		lost, named := watch.lossOf(ctx, requestCtx, waitErr)
 		if !named {
 			return nil, waitErr
 		}
@@ -675,7 +675,9 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 	}
 	replied := false
 	defer func() { endReplies(subscription, replied && lifeCurrent(life)) }()
-	err = c.publishConfirmedOn(ctx, watch, &nats.Msg{Subject: subject, Reply: reply, Header: header})
+	requestCtx, stopWatching := watch.bound(ctx)
+	defer stopWatching()
+	err = c.publishConfirmedOn(ctx, requestCtx, watch, &nats.Msg{Subject: subject, Reply: reply, Header: header})
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		// A reply already queued answers a request the connection's loss cut off in its flush, as
 		// requestConfirmedOn's does.
@@ -691,20 +693,18 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 		}
 		return nil, err
 	}
-	waitCtx, stopWatching := watch.bound(ctx)
-	defer stopWatching()
 	if begins := c.replyWaitBegins.Load(); begins != nil {
 		(*begins)()
 	}
 	var answer *nats.Msg
 	select {
 	case answer = <-replies:
-	case <-waitCtx.Done():
+	case <-requestCtx.Done():
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, cmp.Or(err, ctxErr)
 		}
-		if !lostWithConnection(waitCtx) {
-			return nil, waitCtx.Err()
+		if !lostWithConnection(requestCtx) {
+			return nil, requestCtx.Err()
 		}
 		select {
 		case answer = <-replies:
