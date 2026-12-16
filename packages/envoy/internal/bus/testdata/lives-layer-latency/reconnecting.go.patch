@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/bus/reconnecting.go
++++ b/packages/envoy/internal/bus/reconnecting.go
+@@ -207,7 +207,7 @@
+ // been read: call as it is when no client owns it. watchedOn reads the owner itself, since it
+ // compares it with the client its handle was built on.
+ func watchedBy[T any](j namedRequests, ctx context.Context, owner *Client, call func() (T, error)) (T, error) {
+-	if owner == nil {
++	if owner == nil || livesOff { // MEASUREMENT (overlay only): livesOff waits for the call's own bound.
+ 		return call()
+ 	}
+ 	life := followedLife(j.conn)

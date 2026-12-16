@@ -1,0 +1,52 @@
+== on-prod-1s (exit 0)
+RESULT lives_off=false deadline=production (10 s) outage=1s trials=5 workers=32 calls=87985 failed=0
+RESULT reconnect (stop to connected) n=5 p50=2.077s p90=2.122s p99=2.122s max=2.122s
+RESULT in flight at the drop n=160 p50=15ms p90=2.154s p99=2.157s max=2.157s
+RESULT overlapping the outage n=287 p50=1.097s p90=2.152s p99=2.157s max=2.157s
+== off-prod-1s (exit 0)
+RESULT lives_off=true deadline=production (10 s) outage=1s trials=5 workers=32 calls=77175 failed=0
+RESULT reconnect (stop to connected) n=5 p50=1.08s p90=2.057s p99=2.057s max=2.057s
+RESULT in flight at the drop n=160 p50=2ms p90=10.002s p99=10.027s max=10.042s
+RESULT overlapping the outage n=299 p50=2.06s p90=10.04s p99=10.041s max=10.042s
+== off-2s-1s (exit 0)
+RESULT lives_off=true deadline=2s outage=1s trials=5 workers=32 calls=113919 failed=0
+RESULT reconnect (stop to connected) n=5 p50=1.095s p90=2.04s p99=2.04s max=2.04s
+RESULT in flight at the drop n=160 p50=2.004s p90=2.045s p99=2.047s max=2.048s
+RESULT overlapping the outage n=232 p50=2.004s p90=2.044s p99=2.046s max=2.048s
+== off-1s-1s (exit 0)
+RESULT lives_off=true deadline=1s outage=1s trials=5 workers=32 calls=197915 failed=0
+RESULT reconnect (stop to connected) n=5 p50=1.04s p90=1.071s p99=1.071s max=1.071s
+RESULT in flight at the drop n=160 p50=2ms p90=1.041s p99=1.086s max=1.087s
+RESULT overlapping the outage n=303 p50=1.03s p90=1.071s p99=1.087s max=1.091s
+== on-prod-5s (exit 0)
+RESULT lives_off=false deadline=production (10 s) outage=5s trials=5 workers=32 calls=138459 failed=0
+RESULT reconnect (stop to connected) n=5 p50=5.364s p90=5.448s p99=5.448s max=5.448s
+RESULT in flight at the drop n=159 p50=11ms p90=5.38s p99=5.461s max=5.462s
+RESULT overlapping the outage n=255 p50=5.317s p90=5.459s p99=5.462s max=5.463s
+== off-prod-5s (exit 0)
+RESULT lives_off=true deadline=production (10 s) outage=5s trials=5 workers=32 calls=132844 failed=0
+RESULT reconnect (stop to connected) n=5 p50=5.263s p90=5.388s p99=5.388s max=5.388s
+RESULT in flight at the drop n=159 p50=11ms p90=10.015s p99=10.021s max=10.021s
+RESULT overlapping the outage n=291 p50=5.266s p90=10.018s p99=10.021s max=10.021s
+== off-2s-5s (exit 0)
+RESULT lives_off=true deadline=2s outage=5s trials=5 workers=32 calls=181366 failed=0
+RESULT reconnect (stop to connected) n=5 p50=5.26s p90=5.33s p99=5.33s max=5.33s
+RESULT in flight at the drop n=160 p50=5ms p90=5.265s p99=5.277s max=5.277s
+RESULT overlapping the outage n=310 p50=5.174s p90=5.327s p99=5.332s max=5.333s
+== off-1s-5s (exit 0)
+RESULT lives_off=true deadline=1s outage=5s trials=5 workers=32 calls=212977 failed=0
+RESULT reconnect (stop to connected) n=5 p50=5.23s p90=5.385s p99=5.385s max=5.385s
+RESULT in flight at the drop n=160 p50=33ms p90=5.343s p99=5.343s max=5.343s
+RESULT overlapping the outage n=258 p50=5.213s p90=5.361s p99=5.361s max=5.361s
+== calm-1s (exit 0)
+RESULT lives_off=false deadline=1s outage=0s trials=3 workers=32 calls=656738 failed=0
+RESULT no restart n=656738 p50=1ms p90=3ms p99=9ms max=67ms; calls sent more than once: 0
+== calm-250ms (exit 0)
+RESULT lives_off=false deadline=250ms outage=0s trials=3 workers=32 calls=745542 failed=0
+RESULT no restart n=745542 p50=1ms p90=2ms p99=7ms max=51ms; calls sent more than once: 0
+== calm-100ms (exit 0)
+RESULT lives_off=false deadline=100ms outage=0s trials=3 workers=32 calls=512584 failed=0
+RESULT no restart n=512584 p50=1ms p90=4ms p99=12ms max=531ms; calls sent more than once: 95
+== calm-prod (exit 0)
+RESULT lives_off=false deadline=production (10 s) outage=0s trials=3 workers=32 calls=664540 failed=0
+RESULT no restart n=664540 p50=1ms p90=3ms p99=8ms max=43ms; calls sent more than once: 0
