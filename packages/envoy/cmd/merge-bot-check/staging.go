@@ -13,18 +13,15 @@ import (
 
 var stagingRef = regexp.MustCompile(`^automation/merge-bot/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/[1-9][0-9]*$`)
 
-// A merge-bot staging dispatch runs ci.yaml by workflow_dispatch on the staging ref with
-// merge-bot-staging true and the bot's intent, so ci.yaml's run-name titles it
-// `merge-bot check <intent>`, and its verdict jobs carry the `(dispatch)` names.
-const stagingWorkflow = ".github/workflows/ci.yaml"
-
-var stagingTitle = regexp.MustCompile(`^merge-bot check [0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
-
-// stagingVerdicts are the jobs a staging dispatch must pass, the verdict jobs ci.yaml runs on it,
-// by the names it gives them there (workflow-expressions.test.sh, StagingVerdictNames); pr-title
-// skips every dispatch. ci-ok (dispatch) is ci.yaml's own verdict over every job the graph route
-// started, so no list of other jobs is kept here.
-var stagingVerdicts = []string{"ci-ok (dispatch)", "private-names (dispatch)"}
+// The merge bot's staging push starts ci.yaml's push run on the staging's own branch, and ci-ok,
+// ci.yaml's verdict over every job the run's graph route started, decides it, as main's ruleset
+// decides a merge group (mergebot's judgeRun); the run's private-names decides nothing and pr-title
+// does not run there. So no list of other jobs is kept here.
+const (
+	stagingWorkflow = ".github/workflows/ci.yaml"
+	stagingEvent    = "push"
+	stagingVerdict  = "ci-ok"
+)
 
 // cacheArtifact names the artifact each test leg of ci.yaml uploads from its leg directory:
 // bazel-bep-<job>-<leg>.
@@ -116,14 +113,11 @@ func checkStaging(r *stagingRecord, o options) result {
 	} else if cievidence.Conclusion(r.Run.Conclusion).Class() != cievidence.ClassPass {
 		out.fail("run %d completed with %s, not success", r.Run.ID, r.Run.Conclusion)
 	}
-	if r.Run.Event != "workflow_dispatch" {
-		out.fail("run %d event is %q, not workflow_dispatch", r.Run.ID, r.Run.Event)
+	if r.Run.Event != stagingEvent {
+		out.fail("run %d event is %q, not %s", r.Run.ID, r.Run.Event, stagingEvent)
 	}
 	if r.Run.Path != stagingWorkflow {
 		out.fail("run %d is of workflow %q, not %s", r.Run.ID, r.Run.Path, stagingWorkflow)
-	}
-	if !stagingTitle.MatchString(r.Run.DisplayTitle) {
-		out.fail("run %d is titled %q, not a merge-bot staging dispatch (merge-bot check <intent>)", r.Run.ID, r.Run.DisplayTitle)
 	}
 	if !stagingRef.MatchString(r.Run.HeadBranch) {
 		out.fail("head_branch %q is not a two-level staging ref", r.Run.HeadBranch)
@@ -140,21 +134,17 @@ func checkStaging(r *stagingRecord, o options) result {
 		}
 		present[j.Name] = j
 		switch j.Name {
-		case "ci-ok", "pr-title", "private-names":
-			out.fail("job %s is not a staging job", j.Name)
+		case "pr-title", "ci-ok (dispatch)", "private-names (dispatch)", "ci-ok (staging)", "private-names (staging)":
+			out.fail("job %s is not a job of the merge bot's push run", j.Name)
 		}
 	}
-	for _, name := range stagingVerdicts {
-		j, ok := present[name]
-		if !ok {
-			out.fail("missing job %s", name)
-			continue
-		}
-		if j.Status != "completed" || j.Conclusion == "" {
-			out.unread("required job %s (%d) is not completed with a conclusion", j.Name, j.ID)
-		} else if cievidence.Conclusion(j.Conclusion).Class() != cievidence.ClassPass {
-			out.fail("required job %s (%d) completed with %s, not success", j.Name, j.ID, j.Conclusion)
-		}
+	j, ok := present[stagingVerdict]
+	if !ok {
+		out.fail("missing job %s", stagingVerdict)
+	} else if j.Status != "completed" || j.Conclusion == "" {
+		out.unread("required job %s (%d) is not completed with a conclusion", j.Name, j.ID)
+	} else if cievidence.Conclusion(j.Conclusion).Class() != cievidence.ClassPass {
+		out.fail("required job %s (%d) completed with %s, not success", j.Name, j.ID, j.Conclusion)
 	}
 	if len(r.Caches) == 0 {
 		out.unread("run %d uploaded no %s<job>-<leg> artifact, so its native cache use is unread", r.Run.ID, cacheArtifact)

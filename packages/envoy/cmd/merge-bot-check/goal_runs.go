@@ -18,9 +18,9 @@ func (c *apiClient) goalRuns(ctx context.Context, repo string, from, end time.Ti
 		if until.After(end) {
 			until = end
 		}
-		// A staging tree's CI is a merge-bot staging dispatch of ci.yaml on its staging ref; ci.yaml
-		// runs on no push, so a push slice would hold none.
-		for _, event := range []string{"workflow_dispatch", "merge_group"} {
+		// The bot's CI is ci.yaml's push run on its own automation/merge-bot/ branches: a staging's
+		// and an untested final tree's. A push of any other branch is no bot run.
+		for _, event := range []string{"push", "merge_group"} {
 			rows, err := c.goalRunSlice(ctx, repo, event, start, until)
 			if err != nil {
 				return nil, err
@@ -29,7 +29,7 @@ func (c *apiClient) goalRuns(ctx context.Context, repo string, from, end time.Ti
 				if run.Event != event {
 					return nil, fmt.Errorf("ci.yaml %s slice returned another event", event)
 				}
-				if event == "workflow_dispatch" && !stagingRef.MatchString(run.HeadBranch) {
+				if event == "push" && !stagingRef.MatchString(run.HeadBranch) {
 					continue
 				}
 				if seen[run.ID] {

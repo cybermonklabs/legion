@@ -4,9 +4,9 @@
   "expected_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   "run": {
     "id": 101,
-    "event": "workflow_dispatch",
+    "event": "push",
     "path": ".github/workflows/ci.yaml",
-    "display_title": "merge-bot check 019b0234-1234-7000-8000-000000000001",
+    "display_title": "merge bot staging",
     "head_branch": "automation/merge-bot/019b0234-1234-7000-8000-000000000001/1",
     "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "run_attempt": 1,
@@ -24,17 +24,10 @@
     },
     {
       "id": 3,
-      "name": "private-names (dispatch)",
+      "name": "private-names",
       "status": "completed",
       "conclusion": "success",
       "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/103"
-    },
-    {
-      "id": 4,
-      "name": "ci-ok (dispatch)",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/104"
     },
     {
       "id": 5,
@@ -60,13 +53,6 @@
     {
       "id": 8,
       "name": "test-x86_64 (1)",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/108"
-    },
-    {
-      "id": 8,
-      "name": "ci-ok",
       "status": "completed",
       "conclusion": "success",
       "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/108"

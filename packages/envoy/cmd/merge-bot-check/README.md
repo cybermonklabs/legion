@@ -19,17 +19,17 @@ Use `merge-bot-check --help` to list the checks. Use
 `merge-bot-check <subcommand> --help` for its purpose, evidence, exits and flags.
 Both help forms accept `-h` and exit successfully without reading an API.
 
-- `staging` checks a merge-bot staging dispatch of `.github/workflows/ci.yaml`: a
-  `workflow_dispatch` run titled `merge-bot check <intent>` on a two-level staging ref, at the
-  staging's SHA. It reads attempt 1 only. The run and the jobs `ci-ok (dispatch)` and
-  `private-names (dispatch)` must pass, the verdict jobs ci.yaml runs on such a dispatch, by the
-  names it gives them there (pr-title skips every dispatch); `ci-ok (dispatch)` is ci.yaml's own
-  verdict over every job the graph route started. A plain `ci-ok`, `pr-title` or `private-names`
-  job fails the check. Each `bazel-bep-<job>-<leg>` artifact the run's test legs uploaded must be
-  this run's at this head, as GitHub's artifact listing names them, and the run must have no
-  later attempt, whose legs would replace the artifacts. Each holds the leg's ordinary Bazel run's
-  BEP at `ordinary/bep.json`, from which the checker reads invocation options only, or
-  `empty-part` for a leg that ran no test. Each invocation must name a remote cache and enable
+- `staging` checks the merge bot's staging push run of `.github/workflows/ci.yaml`: a `push`
+  run on a two-level staging ref `automation/merge-bot/<staging>/<n>`, at the staging's SHA. It
+  reads attempt 1 only. The run and its job `ci-ok` must pass: `ci-ok` is ci.yaml's own verdict
+  over every job the run's graph route started, and it decides a staging as main's ruleset decides
+  a merge group. A `pr-title` job, which does not run on that push, or a verdict job under a
+  `(dispatch)` or `(staging)` name fails the check. Each `bazel-bep-<job>-<leg>` artifact the
+  run's test legs uploaded must be this run's at this head, as GitHub's artifact listing names
+  them, and the run must have no later attempt, whose legs would replace the artifacts. Each
+  holds the leg's ordinary Bazel run's BEP at `ordinary/bep.json`, from which the checker reads
+  invocation options only, or `empty-part` for a leg that ran no test. Each invocation must name
+  a remote cache and enable
   `--remote_upload_local_results`. Disabled cache reads or test-result reuse fail the check. A run
   with no such artifact, or unreadable or replaced evidence, gives UNKNOWN. Recorded cache
   endpoints retain only scheme and host, not credentials or URL suffixes.
