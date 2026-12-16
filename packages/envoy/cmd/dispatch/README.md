@@ -3707,6 +3707,25 @@ The caller must read the committed resource, not repeat the write under another 
 A migration that adds such a column names it, in its pull request, to whoever keeps that list, so that it is on the list by then.
 That login reads each table a later migration adds from the moment the table exists, so a column that is not on the list is readable through it from the first deploy of the release that adds it.
 
+**A migration that makes a table classes it in `store.RowSecurityClasses`, and unless its class is N it enables row security on the table and makes the table's three policies.**
+The class says which rule decides the rows of the table that the request role, `dispatch_app`, and the read login see; class N is for a table none of whose rows names a project's row, and keeps row security off with no policy.
+A table of any other class gets `alter table public.<t> enable row level security`, not forced, and three policies, each calling its class's rule wrapper with the columns its entry names (`store.RowSecurityRuleOf`):
+
+- `viewer`, for all commands to `dispatch_app`, using and checking `public.dispatch_rule_<rule>(…)`.
+
+- `other_roles`, for all commands to `public`, using and checking `not public.dispatch_request_role()`, so the table's owner, the release before and the read login read and write as they did.
+
+- `limited_reader`, restrictive and for `select` alone, to `dispatch_row_limited`, the role the read login is a member of, using `public.dispatch_limited_rule_<rule>(…)`.
+
+`store.TestEveryTableIsClassedForRowSecurity` holds the rule over a migrated database: every table in exactly one class, every table but class N's with row security on and exactly those three policies, and class N's with neither.
+A table that already exists gets its row security in a migration of its own, one table per migration, since `enable row level security` and `create policy` each take `ACCESS EXCLUSIVE` on the table;
+`store.TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation` admits that lock on a table that long reads hold only to a migration whose every statement enables row security on that one table or makes or alters a policy on it.
+A partition of `meaning_vectors` that Dispatch makes at run time gets row security and the same three policies from `store.EnsureMeaningVectorPartitions`: the attach gives them to the new table before it attaches it, and each pass gives them to an attached partition that lacks them.
+
+**A migration that makes a `security definer` function, or alters a function into one, revokes `EXECUTE` on it from `PUBLIC` and grants it to `dispatch_app`.**
+Such a function runs as its owner, past every policy, so a role that may run it reads what it returns, and `PUBLIC`, which the read login is part of, holds `EXECUTE` on every new function by default.
+`store.TestNoOwnerRunFunctionIsOpenToTheReadLogin` holds the rule: no `security definer` function of schema `public` that no extension owns is open to `PUBLIC`, but those `store.ReadLoginHelpers` lists.
+
 A migration added from now on is named `<UTC timestamp>_<name>.up.sql`, the timestamp the moment its author created it, `YYYYMMDDHHMMSS` (`date -u +%Y%m%d%H%M%S`).
 The numbered versions are the sequence the set grew up with;
 every one of those files keeps the number it landed with, and no number is added again:
