@@ -14,12 +14,10 @@
 # release-comparison test outside x86_64, a browser test with no identity or two, an arm64 test with a
 # leg-prepare tag, and on pull_request an empty answer: an impacted file naming no target of this
 # repository, and a change whose impacted targets hold no test, where an empty change passes; a
-# failed bazel query, which carries every ERROR line of Bazel's but its closing summary, each once,
-# continuation lines and a Starlark traceback's closing `Error in` line joined; the data walk's
-# `<rule> lists <label> in its data`; where Bazel names no missing label, the query over no label,
-# whose failure means the fault is outside the set, a query that does not change with its set left
-# unsearched, and the one impacted label whose query alone fails, all of the search within its
-# 300 s budget, past which every process of the killed query ends), the
+# failed bazel query, run with --keep_going so Bazel names every missing label and its partial result
+# is refused, which carries every ERROR line of Bazel's but its closing summary, each once,
+# continuation lines and a Starlark traceback's closing `Error in` line joined, and on the data walk
+# `<rule> lists <label> in its data`, replayed on targets job 153098762465's own stderr), the
 # legs each class needs (one per LEG_SECONDS of estimated work or per its longest test, at least one,
 # never more than the job's maximum, so a tiny selection starts one leg a class and an empty class
 # one empty leg), the bootstrap's dealt partition and the table's packed one, each leg's flags and
@@ -44,12 +42,10 @@ import math
 import os
 from pathlib import Path
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
 import textwrap
-import time
 import unittest
 
 HERE = Path(sys.argv[1])
@@ -59,8 +55,9 @@ IMPACTED = HERE / "impacted.sh"
 FAKE_BAZEL = textwrap.dedent(r'''
     #!/usr/bin/env python3
     """A `bazel query --output=xml --query_file=<file>` over the fixture graph in FAKE_GRAPH,
-    answering the shapes targets.py sends, and logging each query to FAKE_LOG."""
-    import json, os, re, sys, time
+    answering the shapes targets.py sends, and logging each query to FAKE_LOG. Where FAKE_STDERR
+    names a file, it prints that file and exits FAKE_EXIT, as a real job's query did."""
+    import json, os, re, sys
     from xml.sax.saxutils import quoteattr
     args = sys.argv[1:]
     graph = json.load(open(os.environ["FAKE_GRAPH"]))
@@ -69,6 +66,13 @@ FAKE_BAZEL = textwrap.dedent(r'''
     text = open(next(a.split("=", 1)[1] for a in args if a.startswith("--query_file="))).read().strip()
     with open(os.environ["FAKE_LOG"], "a") as log:
         log.write(text + "\n")
+    if os.environ.get("FAKE_STDERR"):
+        sys.stderr.write(open(os.environ["FAKE_STDERR"]).read())
+        sys.exit(int(os.environ["FAKE_EXIT"]))
+    # Bazel's exit for a query whose errors leave the result partial: 3 with --keep_going, which
+    # reports every error; 7 without, which stops at the first (QueryEnvironmentBasedCommand).
+    keep_going = "--keep_going" in args
+    failed = 3 if keep_going else 7
     def is_test(label):
         return graph[label]["kind"].endswith("_test")
     def listed(expression):
@@ -98,16 +102,6 @@ FAKE_BAZEL = textwrap.dedent(r'''
     else:
         sys.exit(f"fake bazel: unexpected query {text!r}")
     answered = [label for label in labels if label in graph]
-    # A rule marked stubborn_child makes the query start a child that ignores SIGTERM, as a Bazel
-    # client starts processes bazelisk does not wait on; its pid goes to FAKE_LOG.children.
-    if any(graph[label].get("stubborn_child") for label in answered):
-        import subprocess
-        child = subprocess.Popen([sys.executable, "-c", "import signal, time; "
-                                  "signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)"],
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        with open(os.environ["FAKE_LOG"] + ".children", "a") as children:
-            children.write(f"{child.pid}\n")
-    time.sleep(max([graph[label].get("sleep_seconds", 0) for label in answered], default=0))
     summary = "ERROR: Evaluation of query failed: errors were encountered while computing transitive closure\n"
     # A package that fails to load fails every query that reads //..., naming the package, not a label.
     if "//..." in text and any(rule.get("breaks_graph") for rule in graph.values()):
@@ -115,22 +109,23 @@ FAKE_BAZEL = textwrap.dedent(r'''
         sys.stderr.write("ERROR: /work/broken/BUILD.bazel:3:1: name 'oops' is not defined\n")
         sys.stderr.write("ERROR: error loading package 'broken': Package 'broken' contains errors\n")
         sys.stderr.write(summary)
-        sys.exit(7)
+        sys.exit(failed)
     # A data label a rule lists that the graph does not hold (missing_data) fails the data walk's
-    # set(...) query as Bazel did in targets job 153098762465: one line naming the first such label,
-    # and no rule, since the query names the label itself.
+    # set(...) query as Bazel did in targets job 153098762465, naming the label and no rule, since
+    # the query names the label itself: each such label with --keep_going, the first without.
     gone = sorted({label for label in labels if label not in graph
                    and any(label in rule.get("missing_data", []) for rule in graph.values())})
     if text.startswith("set(") and gone:
-        package, name = gone[0][2:].split(":")
-        sys.stderr.write(f"ERROR: no such target '{gone[0]}': target '{name}' not declared in package '{package}' "
-                         f"defined by /work/{package}/BUILD.bazel\n")
-        sys.exit(7)
+        for label in gone if keep_going else gone[:1]:
+            package, name = label[2:].split(":")
+            sys.stderr.write(f"ERROR: no such target '{label}': target '{name}' not declared in package '{package}' "
+                             f"defined by /work/{package}/BUILD.bazel\n")
+        sys.exit(failed)
     # A rule marked silent fails any query that answers it, naming nothing.
     if any(graph[label].get("silent_failure") for label in answered):
         sys.stderr.write("Loading: 0 packages loaded\n")
         sys.stderr.write(summary)
-        sys.exit(7)
+        sys.exit(failed)
     print('<?xml version="1.1" encoding="UTF-8" standalone="no"?>')
     print('<query version="2">')
     for label in sorted(set(labels)):
@@ -671,28 +666,40 @@ class Routes(unittest.TestCase):
         self.assertIn("route 'train' is none of", graph.stderr)
 
 
-class QueryFailures(unittest.TestCase):
-    """A failed bazel query refuses with what broke it, not only its exit status."""
+# Targets job 153098762465's query stderr, word for word (its log lines 745-747): the data walk's
+# set(...) query, run without --keep_going, named the first of delivery_test's five deleted data
+# labels and no rule, and exited 7.
+REAL_DATA_WALK_STDERR = (
+    "INFO: Invocation ID: 248d70dc-8958-4326-8c4a-8e4ab16e846e\n"
+    "Loading: 0 packages loaded\n"
+    "ERROR: no such target '//packages/envoy/internal/dispatch/githubapp:testdata/compare-ahead.json': target "
+    "'testdata/compare-ahead.json' not declared in package 'packages/envoy/internal/dispatch/githubapp' defined by "
+    "/home/runner/work/legion/legion/packages/envoy/internal/dispatch/githubapp/BUILD.bazel\n")
+# delivery_test's data at b1308d64, the head of that job (delivery/BUILD.bazel lines 265-269): the
+# five labels the change had deleted.
+REAL_DELETED = [f"//packages/envoy/internal/dispatch/githubapp:testdata/compare-{name}.json"
+                for name in ("ahead", "behind", "diverged", "identical", "not-available")]
 
-    IMPACTED = ["//a:arm_test", "//b:wrapped_test", "//p:broken_test", "//x:x86_test", "//a:api_test"]
+
+class QueryFailures(unittest.TestCase):
+    """A failed bazel query refuses with what broke it, not only its exit status. Every query runs
+    with --keep_going, so Bazel names every missing label at once, and its partial result (exit 3)
+    is refused."""
 
     def error_line(self, graph):
         return next(line for line in graph.stderr.splitlines() if line.startswith("::error::"))
 
-    def module(self, **settings):
-        """targets.py as a module, each of settings set on it (DIAGNOSIS_SECONDS=2, say)."""
+    def module(self):
         spec = importlib.util.spec_from_file_location("targets", TARGETS)
         targets = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(targets)
-        for name, value in settings.items():
-            setattr(targets, name, value)
         return targets
 
-    def refusal(self, graph, call, **settings):
-        """The refusal text of call(targets), run against graph's stand-in bazel."""
-        targets = self.module(**settings)
+    def refusal(self, graph, call, **env):
+        """The refusal text of call(targets), run against graph's stand-in bazel with env added."""
+        targets = self.module()
         saved = dict(os.environ)
-        os.environ.update({key: graph.env()[key] for key in ("BAZEL", "FAKE_GRAPH", "FAKE_LOG")})
+        os.environ.update({key: graph.env()[key] for key in ("BAZEL", "FAKE_GRAPH", "FAKE_LOG")}, **env)
         try:
             with self.assertRaises(targets.Refusal) as refused:
                 call(targets)
@@ -701,10 +708,11 @@ class QueryFailures(unittest.TestCase):
             os.environ.update(saved)
         return str(refused.exception)
 
-    def test_a_deleted_data_label_is_named_with_the_rule_that_lists_it(self):
-        # Targets job 153098762465: delivery_test's data listed labels a change deleted. The
-        # population query passed; the data walk's set(...) query failed, and Bazel named the first
-        # missing label and no rule. The refusal names the rule whose data lists it.
+    def test_every_deleted_data_label_is_named_with_the_rule_that_lists_it(self):
+        # A planted case of job 153098762465: delivery_test's data lists two labels a change
+        # deleted. The selection query passes; the data walk's set(...) query fails. --keep_going
+        # makes Bazel name both labels, not only the first, and the refusal adds the rule whose data
+        # lists each, which Bazel does not name, and refuses the partial result.
         fixture = dict(GRAPH)
         gone = ["//gone:fixture_a", "//gone:fixture_b"]
         fixture["//p:delivery_test"] = {"kind": "go_test", "data": gone, "missing_data": gone}
@@ -712,99 +720,55 @@ class QueryFailures(unittest.TestCase):
         result = graph.select("pull_request", impacted=["//p:delivery_test", "//a:arm_test"])
         self.assertEqual(result.returncode, 1, graph.stderr)
         line = self.error_line(graph)
-        self.assertIn('bazel query exited 7 on set(', line)
-        self.assertIn("no such target '//gone:fixture_a'", line)
-        self.assertIn("; //p:delivery_test lists //gone:fixture_a in its data", line)
+        self.assertIn("bazel query exited 3 on set(", line)
+        for label in gone:
+            self.assertIn(f"no such target '{label}'", line)
+            self.assertIn(f"; //p:delivery_test lists {label} in its data", line)
+        self.assertIn("Bazel's result is partial, so it is refused", line)
         # The control: the same test whose data the graph holds selects.
         fixture["//p:delivery_test"] = {"kind": "go_test", "data": gone}
         control = Graph(fixture)
         self.assertEqual(control.select("pull_request", impacted=["//p:delivery_test", "//a:arm_test"]).returncode, 0,
                          control.stderr)
 
-    def test_a_failure_that_names_no_label_is_found_by_halving_the_set(self):
-        # Bazel's stderr names no label, and the query over no label passes: the query is run again
-        # over halves of the impacted set until the one label whose query alone fails is left.
+    def test_the_real_jobs_stderr_names_the_rule_that_lists_the_label(self):
+        # Job 153098762465's stderr, replayed through the data walk over delivery_test's data at
+        # b1308d64: the refusal names the label Bazel named and delivery_test, which Bazel did not.
+        graph = Graph()
+        stderr = Path(f"{graph.log}.stderr")
+        stderr.write_text(REAL_DATA_WALK_STDERR)
+        test = "//packages/envoy/internal/dispatch/delivery:delivery_test"
+        rules = {test: {"kind": "go_test", "tags": [], "data": REAL_DELETED + ["//packages/envoy/scripts:fixtures/github/push.json"]}}
+        message = self.refusal(graph, lambda targets: targets.data_reach([test], rules),
+                               FAKE_STDERR=str(stderr), FAKE_EXIT="7")
+        self.assertIn(f"no such target '{REAL_DELETED[0]}'", message)
+        self.assertTrue(message.endswith(f"; {test} lists {REAL_DELETED[0]} in its data"), message)
+        self.assertNotIn("names no missing label", message)
+
+    def test_a_package_that_fails_to_load_is_named(self):
+        # Bazel names the package and the BUILD line, not a label; its closing summary is dropped.
+        fixture = dict(GRAPH)
+        fixture["//broken:lib"] = {"kind": "go_library", "breaks_graph": True}
+        graph = Graph(fixture)
+        self.assertEqual(graph.select("pull_request", impacted=["//a:arm_test", "//x:x86_test"]).returncode, 1,
+                         graph.stderr)
+        line = self.error_line(graph)
+        self.assertIn("ERROR: /work/broken/BUILD.bazel:3:1: name 'oops' is not defined; "
+                      "ERROR: error loading package 'broken': Package 'broken' contains errors", line)
+        self.assertNotIn("Evaluation of query failed", line)
+        self.assertIn("Bazel's result is partial, so it is refused", line)
+        self.assertEqual(len(graph.queries()), 1)
+
+    def test_a_failure_that_names_nothing_says_so(self):
+        # Bazel prints only its closing summary: the refusal carries it and says no label is named.
         fixture = dict(GRAPH)
         fixture["//p:broken_test"] = {"kind": "go_test", "silent_failure": True}
         graph = Graph(fixture)
-        self.assertEqual(graph.select("pull_request", impacted=self.IMPACTED).returncode, 1, graph.stderr)
-        self.assertIn("the query fails on //p:broken_test alone", self.error_line(graph))
-        # Over //..., with no set to halve, the refusal says that Bazel named nothing.
-        whole = Graph(fixture)
-        self.assertEqual(whole.select("group", event="merge_group").returncode, 1, whole.stderr)
-        self.assertIn("Bazel's stderr names no missing label", self.error_line(whole))
-
-    def test_a_failure_outside_the_set_blames_no_label(self):
-        # A package that fails to load fails every query that reads //..., the population query
-        # over any set and over no label alike, naming no label: the query over no label fails too,
-        # so no label is searched for or blamed, and Bazel's lines name the package.
-        fixture = dict(GRAPH)
-        fixture["//broken:lib"] = {"kind": "go_library", "breaks_graph": True}
-        impacted = [label for label in self.IMPACTED if label in fixture]
-        graph = Graph(fixture)
-        message = self.refusal(graph, lambda targets: targets.population(impacted))
-        self.assertIn("the query fails with no label of its set too, so the fault is outside the set", message)
-        self.assertIn("ERROR: error loading package 'broken': Package 'broken' contains errors", message)
-        self.assertIn("ERROR: /work/broken/BUILD.bazel:3:1: name 'oops' is not defined", message)
-        self.assertNotIn("alone", message)
-        self.assertNotIn("Evaluation of query failed", message)
-        self.assertEqual(len(graph.queries()), 2)
-        # Through select, whichever query meets the broken package first, no label is blamed.
-        routed = Graph(fixture)
-        self.assertEqual(routed.select("pull_request", impacted=impacted).returncode, 1, routed.stderr)
-        self.assertIn("error loading package 'broken'", self.error_line(routed))
-        self.assertNotIn("alone", self.error_line(routed))
-
-    def test_a_query_that_does_not_depend_on_its_set_is_not_searched(self):
-        # A render that does not use its labels gives the same query over no label: nothing to halve.
-        fixture = dict(GRAPH)
-        fixture["//broken:lib"] = {"kind": "go_library", "breaks_graph": True}
-        graph = Graph(fixture)
-        message = self.refusal(graph, lambda targets: targets.query_xml(
-            lambda labels: 'attr(tags, "\\bslow\\b", tests(//...))', ["//a:arm_test", "//x:x86_test"]))
-        self.assertIn("the query does not depend on its set of labels", message)
-        self.assertEqual(len(graph.queries()), 1)
-
-    def test_the_search_stops_at_its_budget_and_ends_every_process_of_the_query(self):
-        # Each query that holds the broken test takes 8 s and starts a child that ignores SIGTERM, as
-        # a Bazel client starts processes bazelisk does not wait on. The search may take 5 s in all,
-        # enough for the quick queries before it, so it stops on the narrowed query that holds the
-        # broken test, refuses with Bazel's own ERROR line, and ends that query's child too: SIGTERM
-        # to its process group, then SIGKILL.
-        fixture = dict(GRAPH)
-        fixture["//p:broken_test"] = {"kind": "go_test", "silent_failure": True, "sleep_seconds": 8,
-                                      "stubborn_child": True}
-        graph = Graph(fixture)
-        children = Path(f"{graph.log}.children")
-        try:
-            message = self.refusal(graph, lambda targets: targets.population(self.IMPACTED),
-                                   DIAGNOSIS_SECONDS=5, QUERY_TERM_SECONDS=1)
-            self.assertIn("the search for the failing label stopped at its budget of 5 s", message)
-            self.assertIn("ERROR: Evaluation of query failed: errors were encountered while computing transitive closure",
-                          message)
-            # The first query, which had no budget, ended on its own; the narrowed one was killed.
-            pids = [int(line) for line in children.read_text().split()]
-            self.assertEqual(len(pids), 2, pids)
-            self.assertTrue(self.ends(pids[-1]), f"the killed query's child {pids[-1]} is still running")
-        finally:
-            for pid in (int(line) for line in (children.read_text().split() if children.exists() else [])):
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-
-    def ends(self, pid, seconds=5):
-        """Whether the process pid ends (or is left a zombie) within seconds."""
-        deadline = time.monotonic() + seconds
-        while time.monotonic() < deadline:
-            try:
-                state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
-            except (FileNotFoundError, ProcessLookupError):
-                return True
-            if state == "Z":
-                return True
-            time.sleep(0.1)
-        return False
+        self.assertEqual(graph.select("group", event="merge_group").returncode, 1, graph.stderr)
+        line = self.error_line(graph)
+        self.assertIn("ERROR: Evaluation of query failed", line)
+        self.assertIn("Bazel's stderr names no missing label", line)
+        self.assertIn("bazel query exited 3 on", line)
 
     def test_bazels_continuation_lines_join_the_line_before(self):
         # Targets job 152127360538: a deleted package's message breaks before the rule that names it.
