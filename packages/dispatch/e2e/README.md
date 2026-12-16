@@ -223,12 +223,10 @@ from it; a spec it does not name yet runs in its group with the whole harness as
 A SIGTERM stops the stacks this suite starts and no more. A run that holds a stubbed row also
 starts Playwright's own `webServer` (`e2e/stub/static-server.ts`), which Playwright stops on a
 SIGINT and leaves running on a SIGTERM: measured on playwright 1.64.1, a signalled mixed run
-exited 143 with every stack of this suite gone and that static server still serving its fixed
-port, so the
-next run holding a stubbed row was refused with
-`http://127.0.0.1:4319/index.html is already used`. It is Playwright's own leak, not this
-suite's - a run of the stubbed layer alone, which installs no signal handler here, leaks the
-same server - so `kill` that process, or use a Ctrl-C, which stops everything.
+exited 143 with every stack of this suite gone and that static server still serving. It is
+Playwright's own leak, not this suite's - a run of the stubbed layer alone, which installs no
+signal handler here, leaks the same server. The server binds port 0, so a leaked one blocks no
+later run; `kill` it, or use a Ctrl-C, which stops everything.
 
 Playwright's UI mode starts the stacks itself. The UI server runs `globalSetup`
 when a client connects rather than when it begins listening, so a session
