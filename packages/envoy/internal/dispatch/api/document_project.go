@@ -37,16 +37,23 @@ func holdsSegments(pattern, part string) bool {
 }
 
 // withinSeenDocument holds the document a route's path names to the projects its caller reads
-// (readsDocumentProjectOf). A route whose handler reads the document by the id its path names
-// (readsDocumentByID) reaches its handler for a document of a project the caller does not read
-// too, marked with that document's id (markDocumentHidden), and the handler's read of the document
-// by its id answers the marked id as an id no document has (loadArtifactRowByID): so every refusal
-// the handler makes before that read, of the credential, the body or the input, is the one a
-// missing id gets, and the 404 is the missing id's own. Every other route is refused here as
-// documents that do not exist are answered (missingDocumentAnswer): a path that names the
-// document by its issue's or its project's key, which the handlers read through the issue's or
-// the project's loaders and no read by id, and a test hook's live room, which its handler reads in
-// this process's memory and not as a stored document.
+// (readsDocumentProjectOf), which is the hidden-document rule: a document of a project the caller
+// does not read now answers as a document that does not exist, and on a route that names it by its
+// id exactly so - the status, every byte of the body and every header - by construction. Such a
+// route, whose handler reads the document by the id its path names (readsDocumentByID), reaches its
+// handler for a hidden document too, marked with that document's id (markDocumentHidden), and the
+// handler's read of the document by its id answers the marked id as an id no document has
+// (loadArtifactRowByID): so every refusal the handler makes before that read, of the credential,
+// the body or the input, is the one a missing id gets, and the 404 is the missing id's own. Every
+// other route is refused here as documents that do not exist are answered (missingDocumentAnswer):
+// a path that names the document by its issue's or its project's key, which the handlers read
+// through the issue's or the project's loaders and no read by id, so a refusal of its input that a
+// handler makes before that read can still tell a missing key from a hidden one, as for every read
+// of a private project's issue by its key; and a test hook's live room, which its handler reads in
+// this process's memory and not as a stored document. The layers outside keep to the rule too: a
+// short id names no item of a project the caller does not read (resolveIDPrefixes), and a
+// project-scoped write of a hidden document is refused as one that resolves to nothing
+// (projectScopeCovers).
 func (s *server) withinSeenDocument(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	of := documentPathOf(route)
 	resolve, named := s.resolverOf(of)

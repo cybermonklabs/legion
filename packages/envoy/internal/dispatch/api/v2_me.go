@@ -814,8 +814,8 @@ func (stale *markStale) Error() string { return (&userStateStale{}).Error() }
 // read before anything is written, and then every write runs in one transaction (writeMarksIn), so
 // a refusal of any of them - one the database makes among them, a reply id that is no message of
 // the session or a snooze already past by the database's clock - leaves every mark as it was. A
-// document of a project the caller does not read is held as one that does not exist
-// (hiddenMarkedDocuments).
+// document hidden from the caller is held as one that does not exist (hiddenMarkedDocuments, by the
+// rule withinSeenDocument states).
 func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.Actor, writes []markWrite) (int, bool) {
 	hidden, err := s.hiddenMarkedDocuments(r, writes)
 	if err != nil {
@@ -825,7 +825,7 @@ func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 	for _, write := range writes {
 		if write.kind == "document" && len(hidden) != 0 {
 			if canonical, ok := postgresUUID(write.id); ok && hidden[canonical] {
-				s.writeHandlerError(w, r, errorf(apicode.ArtifactNotFound, "artifact not found"))
+				s.writeHandlerError(w, r, artifactNotFound())
 				return 0, false
 			}
 		}
@@ -863,10 +863,9 @@ func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 
 // hiddenMarkedDocuments is the documents writes mark whose project the request's credential does
 // not read now (documentsHiddenFrom), for PATCH /api/v2/me/marks, whose body names each mark's
-// target. A route whose path names the mark's target, PATCH /api/v2/me/marks/{kind}/{id}, reads its
-// document by its id (requireMarkTarget), which answers a document of a project the caller does not
-// read as one that does not exist (withinSeenDocument), so this reads nothing for it, nor for writes
-// that mark no document whose id is a whole uuid.
+// target. A route whose path names the mark's target, PATCH /api/v2/me/marks/{kind}/{id}, is held
+// to the rule by the document check in front of it (withinSeenDocument), so this reads nothing for
+// it, nor for writes that mark no document whose id is a whole uuid.
 func (s *server) hiddenMarkedDocuments(r *http.Request, writes []markWrite) (map[string]bool, error) {
 	if r.PathValue("kind") != "" {
 		return nil, nil

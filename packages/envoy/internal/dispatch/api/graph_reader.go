@@ -96,14 +96,12 @@ func (s *server) readsProjectOf(w http.ResponseWriter, r *http.Request, resolve 
 
 // readsDocumentProjectOf holds the documents r's path names to the rule readsProjectOf holds a
 // comment to: where resolve answers the project they belong to and the caller of r does not read it
-// now, it hands the request to hidden, which answers it as documents that do not exist are
-// answered (withinSeenDocument: their handler, marked so that its read by id finds no document, or
-// the missing documents' own refusal), and answers false. The caller is the request's own
-// credential as optionalActor resolves it, whose projects are the request's (requestViewer, read
-// through access.Resolve where no layer outside read them): a personal token or a broker token is
-// held to what it reads, never to what its person reads at a browser. A
-// credential that does not resolve is refused first, as actingViewer refuses
-// it, before anything of the path is read: so it gets the same 401 or 503 whether the document,
+// now, it hands the request to hidden, the answer of a hidden document (withinSeenDocument), and
+// answers false. The caller is the request's own credential as optionalActor resolves it, whose
+// projects are the request's (requestViewer, read through access.Resolve where no layer outside read
+// them): a personal token or a broker token is held to what it reads, never to what its person reads
+// at a browser. A credential that does not resolve is refused first, as actingViewer refuses it,
+// before anything of the path is read: so it gets the same 401 or 503 whether the document,
 // issue or project the path names exists or not, and never a handler's refusal of its input that a
 // missing target would get and an existing one would not. A path that resolves to no project - a
 // file of an agent's conversation, which no project owns, or a document, an issue or a project that
