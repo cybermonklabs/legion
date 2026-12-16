@@ -943,6 +943,7 @@ NORACE_COUNTED = [
 # packages/envoy: run in api_source_guards_test beside the //go:build !race source guards so
 # api_test and its race legs do not carry //packages/envoy:tree.
 MODULE_SOURCE_GUARDS = [
+    "TestEveryTextOriginIsOnTheGrammarCensus",
     "TestEveryWriterOfAnItemRowIsOnTheOwnerLockCensus",
     "TestNoTableOutsideARouteFileIsKeyedByAV2Route",
 ]
@@ -1532,6 +1533,7 @@ go_test(
         "openapi_project_scope_codes_test.go",
         "openapi_serve_test.go",
         "openapi_test.go",
+        "origin_census_test.go",
         "own_dismiss_rule_test.go",
         "own_dismiss_test.go",
         "own_dismiss_wait_test.go",
