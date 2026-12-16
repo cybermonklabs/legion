@@ -174,8 +174,8 @@ func TestAFixtureHeldPastTheEvidenceThresholdHasItsEvidenceUnderTheIdentityItRea
 				attributes[longtx.PIDKey], attributes[longtx.BackendStartKey], attributes[longtx.VXIDKey], identity.PID, stamp(identity.BackendStart), identity.VXID)
 		}
 		if !strings.HasPrefix(attributes[longtx.PathKey], "dispatch/store."+function+" transaction_fixture.go:") ||
-			!strings.HasPrefix(attributes[initiatingPathKey], "dispatch/store."+function+" < ") {
-			t.Errorf("%s: path %q and initiating_path %q, want each to start with %s", way, attributes[longtx.PathKey], attributes[initiatingPathKey], function)
+			!strings.HasPrefix(attributes[longtx.InitiatingPathKey], "dispatch/store."+function+" < ") {
+			t.Errorf("%s: path %q and initiating_path %q, want each to start with %s", way, attributes[longtx.PathKey], attributes[longtx.InitiatingPathKey], function)
 		}
 		for _, fault := range evidenceFaults(named[0], threshold) {
 			t.Errorf("%s: %s", way, fault)

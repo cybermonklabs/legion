@@ -343,10 +343,31 @@ A read that took longer than 10 ms lets the next start at once and makes up no m
 A process past that rate reads late, which writes coverage, never a looser verdict or another connection.
 
 The observer never reads a backend through that backend's own connection: its own read still open at 4.5 s writes `own read` coverage and counts incomplete until it ends.
-Each own connection reads its backend's start as it connects (`watchedConn.identify`), before the watch follows it, and fails to connect where it cannot.
+Each own connection reads its backend's start as it connects (`watchedConn.identify`), before the watch follows it unless the span threshold below is set, and fails to connect where it cannot.
 When pgx closes an own connection with a read open, a FATAL answer of the server among the causes, which closes it with no Terminate, the candidate is retired (`watchedConn.retire`): it stays open and incomplete, and the observer reads the old backend through the replacement connection the pool opens.
 The candidate ends only once a read finds that backend's pid gone or held by a backend of another start; a failed read, or the same backend still there, idle or not, keeps it incomplete and reads it again 250 ms later.
 Its `own read` and `failed` records stay, it writes unresolved coverage where it ended past 5 s, and an acknowledgement after its end counts nothing incomplete.
+
+**While the span threshold is set, the watch writes a record of each client span that reaches it.**
+`DISPATCH_TRANSACTION_SPANS_AFTER` (`WithTransactionSpansAfter`, a duration under 5 s that only a measured run sets) gives every candidate a span, an exempt one (`withoutTransactionWatch`: the migration runner's statements, a concurrent index build's call) and the observer's own included (`transaction_spans.go`).
+A span runs from the start of the traced call that opened its candidate, or else its first write that can open a transaction, to the ReadyForQuery that says no transaction is open and answers the client's last message, which Postgres sends only once the commit has ended and its locks are released.
+A timer of the span's own writes `dispatch: transaction span open` once the span reaches the threshold, and its end writes `dispatch: transaction span ended`, with `end` `commit`, `rollback` or `unknown` at that answer, `closed` where the client wrote Terminate or its call's context ended, and `transport_error` with `error` where a read or a write of the connection failed, the server ended the session with a FATAL answer, or a read of the observer found the backend gone first.
+Each record says whether its span is exempt (`exempt`), and the stop record names each span still open (`open_spans`, `open_span_ids`); a span under the threshold writes nothing, and `longtx`'s reader skips both records.
+Each connection then reads its backend's start as it connects (`watchedConn.identify`), and that read is a candidate too: its own records name its pid and no backend start, which it is still reading.
+
+The search by meaning is a path left out of the 5 s, which its spans leave out by `initiating_path`: it is held to its own statement bound instead.
+Its meaning transaction, at the present and at a cut, and the transaction of each related-item check, which opens through the same `beginMeaningScan`, sets `transaction_timeout` to 0 (`api`'s `searchMeaningTransactionTimeout`), so a login's or a database's default ends none of them with 25P04.
+At the present that setting goes in the one Exec of settings the transaction already sends; at a cut each setting is an Exec of its own, so there it costs one round trip.
+Its keyword fallback and a hedged keyword read are keyword transactions, under the keyword half's 4.5 s, and set nothing either.
+
+A serving connection sends these before the watch follows it, so no candidate covers them:
+
+- With the span threshold unset, the observer's own connection's backend-start read (`transaction_spans.go:69`), sent from the pgconn AfterConnect the watch chains (`transaction_watch.go:162`).
+
+- pgconn's `ValidateConnect`, which pgx sets only where the DSN names a `target_session_attrs` other than `any`: `show transaction_read_only` or `select pg_is_in_recovery()` (pgx v5.13.0, `pgconn/config.go:1291-1351`); no code of Dispatch's sets one.
+
+The startup message's settings (`sessionSettings`, and the observer's and the text trees' timeouts) are no statement, and the pool's `AfterConnect` (`scanTimestampsInUTC`, `store.go:344`) registers codecs on the connection and sends nothing, once the watch follows it.
+Once it follows a connection, the watch's writer still misses a batch on a connection whose `DefaultQueryExecMode` is `QueryExecModeExec`, which pgconn's `ExecBatch` writes past it; no pool of Dispatch's sets that mode, and only a DSN's `default_query_exec_mode` would.
 
 **BM25 word counts.**
 `search_items_bm25_counts` holds the BM25 word counts of each search item whose text exceeds `search_items_bm25_min_bytes()` (4096 bytes): one vector and one length per chunk of the text, cut as pg_textsearch 1.5.1 cuts it (`search_items_bm25_chunks`), and the fingerprint they were computed under, keyed as `search_items` is and deleted with its row (on delete cascade).

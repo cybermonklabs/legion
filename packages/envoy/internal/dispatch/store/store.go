@@ -117,6 +117,8 @@ type openOptions struct {
 	hasMaxConnIdleTime bool
 	evidenceAfter      time.Duration
 	hasEvidenceAfter   bool
+	spansAfter         time.Duration
+	hasSpansAfter      bool
 }
 
 // WithPoolBudget scales the pools Open creates so a test process opens no more than budget
@@ -158,6 +160,22 @@ func WithTransactionEvidenceAfter(after time.Duration) OpenOption {
 	}
 }
 
+// WithTransactionSpansAfter has OpenServer's transaction watch write a span's open record
+// (longtx.SpanOpenMessage) for each candidate whose client span reaches after, by a timer of its
+// own, and its end record (longtx.SpanEndMessage) when that span ends, for every candidate of every
+// connection, an exempt one and the observer's own among them, and name each span still open on
+// the stop record (transactionWatch). Each connection then reads its backend's start as it
+// connects, a statement the watch follows. It changes no record the transaction log reads, nor any
+// request. cmd/dispatch passes it where DISPATCH_TRANSACTION_SPANS_AFTER is set, which no
+// deployment sets. Open, which no watch follows, does nothing with it. A duration at or below 0, or
+// at or past longtx.After, is refused.
+func WithTransactionSpansAfter(after time.Duration) OpenOption {
+	return func(options *openOptions) {
+		options.spansAfter = after
+		options.hasSpansAfter = true
+	}
+}
+
 // Open connects to databaseURL and verifies the database is reachable. The pool's size is
 // sharedPoolSize: how many connections Dispatch may hold is a property of Dispatch, not of the
 // string that names its database, unless WithPoolBudget scales a test process's pools. Its pool is
@@ -188,7 +206,8 @@ func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, 
 // to the default logger. It takes Open's options: every operator command passes none and opens
 // each pool at production's size, and cmd/dispatch's server passes WithPoolBudget and
 // WithMaxConnIdleTime only under DISPATCH_TEST_HOOKS=1 with their settings set, and
-// WithTransactionEvidenceAfter only with DISPATCH_TRANSACTION_EVIDENCE_AFTER set.
+// WithTransactionEvidenceAfter only with DISPATCH_TRANSACTION_EVIDENCE_AFTER set, and
+// WithTransactionSpansAfter only with DISPATCH_TRANSACTION_SPANS_AFTER set.
 func OpenServer(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, error) {
 	return openWith(ctx, databaseURL, opts, newTransactionWatch(nil, longtx.CoverageInterval))
 }
@@ -196,7 +215,8 @@ func OpenServer(ctx context.Context, databaseURL string, opts ...OpenOption) (*S
 // openWith is Open with opts applied: each pool PoolSizes names at production's size, or at the
 // size WithPoolBudget's budget scales it to, and idle retirement applied before the shared pool is
 // created when WithMaxConnIdleTime sets it, followed by watch where it is not nil, with the
-// evidence threshold WithTransactionEvidenceAfter sets.
+// evidence threshold WithTransactionEvidenceAfter sets and the span threshold
+// WithTransactionSpansAfter sets.
 func openWith(ctx context.Context, databaseURL string, opts []OpenOption, watch *transactionWatch) (*Store, error) {
 	var options openOptions
 	for _, opt := range opts {
@@ -217,6 +237,9 @@ func openWith(ctx context.Context, databaseURL string, opts []OpenOption, watch 
 	}
 	if options.hasEvidenceAfter && (options.evidenceAfter <= 0 || options.evidenceAfter >= longtx.After) {
 		return nil, fmt.Errorf("transaction evidence threshold %v (expected a positive Go duration below %v)", options.evidenceAfter, longtx.After)
+	}
+	if options.hasSpansAfter && (options.spansAfter <= 0 || options.spansAfter >= longtx.After) {
+		return nil, fmt.Errorf("transaction span threshold %v (expected a positive Go duration below %v)", options.spansAfter, longtx.After)
 	}
 	maxConnIdleTime := options.maxConnIdleTime
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
@@ -243,6 +266,7 @@ func openWith(ctx context.Context, databaseURL string, opts []OpenOption, watch 
 	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
 	if watch != nil {
 		watch.evidenceAfter = options.evidenceAfter
+		watch.spansAfter = options.spansAfter
 		watch.install(config.ConnConfig)
 	}
 	pool, err := pgxpool.NewWithConfig(ctx, config)

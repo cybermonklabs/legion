@@ -13,6 +13,10 @@ body: |-
   `envoy-dispatch long-transactions --from <RFC 3339> --to <RFC 3339> [--process <source>]...`
   judges a span of a local stderr log or a Cloud Logging export and exits 0 only when the
   processes' coverage holds the whole span with no gap, no long transaction and no coverage line.
+  With `DISPATCH_TRANSACTION_SPANS_AFTER` set, which only a measured run sets, the process also logs
+  each client span of its database work that stays open that long, exempt work and the observer's
+  own included, and the span's end; and a search by meaning sets `transaction_timeout` to 0 for its
+  own transaction.
 time: 2026-12-08T21:56:01Z
 custom:
     Issue: LINUX-2878

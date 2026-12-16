@@ -824,11 +824,11 @@ func evidenceFaults(entry longtx.Entry, threshold time.Duration) []string {
 	if age, err := strconv.ParseInt(attributes[longtx.AgeKey], 10, 64); err != nil || age < threshold.Milliseconds() {
 		faults = append(faults, fmt.Sprintf("age_ms %q, want at least %d", attributes[longtx.AgeKey], threshold.Milliseconds()))
 	}
-	if want := strconv.FormatInt(threshold.Milliseconds(), 10); attributes[evidenceThresholdKey] != want {
-		faults = append(faults, fmt.Sprintf("threshold_ms %q, want %s", attributes[evidenceThresholdKey], want))
+	if want := strconv.FormatInt(threshold.Milliseconds(), 10); attributes[longtx.ThresholdKey] != want {
+		faults = append(faults, fmt.Sprintf("threshold_ms %q, want %s", attributes[longtx.ThresholdKey], want))
 	}
-	if opener, _, _ := strings.Cut(attributes[longtx.PathKey], " "); opener == "" || !strings.HasPrefix(attributes[initiatingPathKey], opener) {
-		faults = append(faults, fmt.Sprintf("initiating_path %q does not start with the first frame of path %q", attributes[initiatingPathKey], attributes[longtx.PathKey]))
+	if opener, _, _ := strings.Cut(attributes[longtx.PathKey], " "); opener == "" || !strings.HasPrefix(attributes[longtx.InitiatingPathKey], opener) {
+		faults = append(faults, fmt.Sprintf("initiating_path %q does not start with the first frame of path %q", attributes[longtx.InitiatingPathKey], attributes[longtx.PathKey]))
 	}
 	return faults
 }

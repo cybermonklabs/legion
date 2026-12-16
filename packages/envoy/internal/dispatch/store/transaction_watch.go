@@ -7,8 +7,6 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/hex"
-	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"maps"
@@ -47,27 +45,44 @@ import (
 //
 // One state, one reusable timer and a fixed array of program counters belong to each connection,
 // in its CustomData, so a short statement allocates nothing: the opening stack is symbolized only
-// when a record is written. A call on a context withoutTransactionWatch has marked opens no
-// candidate: the migration runner's, and the search index build's call that sends its concurrent
-// statements. The shared pool's configuration holds the tracer, so each configuration copied from
-// it, the separate pools', the observer's and the process registry's among them, keeps it.
+// when a record is written. A call on a context withoutTransactionWatch has marked opens an exempt
+// candidate, which the observer never reads: the migration runner's, and the search index build's
+// call that sends its concurrent statements. The shared pool's configuration holds the tracer, so
+// each configuration copied from it, the separate pools', the observer's and the process
+// registry's among them, keeps it.
+//
+// While the span threshold is set (WithTransactionSpansAfter), every candidate, an exempt one and
+// the observer's own among them, also writes span records (transaction_spans.go): its span's open
+// record once a timer of its own finds the span at the threshold, and its end record when the span
+// ends. Each connection then reads its backend's start as it connects (identify), a candidate like
+// any other.
 type transactionWatch struct {
 	// log is where records go; nil is slog.Default at each write, so a later SetDefault takes
 	// effect. A test passes a logger of its own.
 	log *slog.Logger
-	// frontend is the configuration's own frontend builder, which the watch's wraps.
-	frontend pgconn.BuildFrontendFunc
-	observer *transactionObserver
+	// frontend and afterConnect are the configuration's own frontend builder and pgconn
+	// AfterConnect, which the watch's wrap. A connection's configuration holds the watch's
+	// wrappers of them, bound to that connection's state, so a connection dialed from a copy of it
+	// (pgx.Conn.Config, as the migration runner's lock watch dials) is wrapped from these instead.
+	frontend     pgconn.BuildFrontendFunc
+	afterConnect pgconn.AfterConnectFunc
+	observer     *transactionObserver
 	// process is this watch's random id, on every record it writes.
 	process string
 	// unresolved counts the candidates open and not exempt, which the stop record names.
 	unresolved atomic.Int64
 	// incomplete is each candidate whose latest observation failed or left it unsettled
 	// (setIncomplete), by its name on the lifecycle records.
-	incomplete incompleteCandidates
+	incomplete candidateNames
 	// evidenceAfter is the evidence threshold (WithTransactionEvidenceAfter): the age at which a
 	// transaction gets its evidence record (evidenceRead), zero for none and no evidence look.
 	evidenceAfter time.Duration
+	// spansAfter is the span threshold (WithTransactionSpansAfter): the length at which a
+	// candidate's span writes its records, zero for none. spans is each span that wrote its open
+	// record and no end record, by its id, and spanSeq numbers the spans that write records.
+	spansAfter time.Duration
+	spans      candidateNames
+	spanSeq    atomic.Uint64
 }
 
 // newTransactionWatch is a watch writing to log (nil: slog.Default at each write) whose observer
@@ -80,21 +95,22 @@ func newTransactionWatch(log *slog.Logger, coverage time.Duration) *transactionW
 	return watch
 }
 
-// incompleteCandidates is each incomplete candidate and its name. A candidate's mu is taken before
-// mu here, never after.
-type incompleteCandidates struct {
+// candidateNames is a set of candidates, each by a name: the incomplete ones
+// (transactionWatch.incomplete), or the spans open (transactionWatch.spans). A candidate's mu is
+// taken before mu here, never after.
+type candidateNames struct {
 	mu    sync.Mutex
 	names map[*watchedConn]string
 }
 
-// Load is how many candidates are incomplete.
-func (s *incompleteCandidates) Load() int64 {
+// Load is how many candidates the set holds.
+func (s *candidateNames) Load() int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return int64(len(s.names))
 }
 
-func (s *incompleteCandidates) name(c *watchedConn, name string) {
+func (s *candidateNames) name(c *watchedConn, name string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.names == nil {
@@ -103,14 +119,14 @@ func (s *incompleteCandidates) name(c *watchedConn, name string) {
 	s.names[c] = name
 }
 
-func (s *incompleteCandidates) drop(c *watchedConn) {
+func (s *candidateNames) drop(c *watchedConn) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.names, c)
 }
 
-// named is how many candidates are incomplete, and their names in order, "; " between two.
-func (s *incompleteCandidates) named() (int64, string) {
+// named is how many candidates the set holds, and their names in order, "; " between two.
+func (s *candidateNames) named() (int64, string) {
 	s.mu.Lock()
 	names := slices.Sorted(maps.Values(s.names))
 	s.mu.Unlock()
@@ -119,7 +135,7 @@ func (s *incompleteCandidates) named() (int64, string) {
 
 // install puts the watch on config's tracer, beside what config already traces.
 func (w *transactionWatch) install(config *pgx.ConnConfig) {
-	w.frontend = config.BuildFrontend
+	w.frontend, w.afterConnect = config.BuildFrontend, config.AfterConnect
 	if config.Tracer == nil {
 		config.Tracer = w
 	} else {
@@ -131,8 +147,9 @@ type connectingWatchKey struct{}
 
 // TraceConnectStart wraps the frontend of the configuration pgx owns for this connection
 // (pgx.connect takes ownership of it before calling here), allocating the connection's state once.
-// On the observer's own connection it also chains identify after the configuration's pgconn
-// AfterConnect, so the connection reads its backend's start before anything watches it.
+// On the observer's own connection, and on every connection while the span threshold is set, it
+// also chains identify after the configuration's pgconn AfterConnect, so the connection reads its
+// backend's start before the pool hands it out.
 func (w *transactionWatch) TraceConnectStart(ctx context.Context, data pgx.TraceConnectStartData) context.Context {
 	// pgx writes a batch of QueryExecModeExec past the frontend (pgconn.ExecBatch), so the watch
 	// never sees every message of a connection that defaults to it.
@@ -141,8 +158,8 @@ func (w *transactionWatch) TraceConnectStart(ctx context.Context, data pgx.Trace
 	data.ConnConfig.BuildFrontend = func(r io.Reader, out io.Writer) *pgproto3.Frontend {
 		return w.frontend(&protocolReader{Reader: r, conn: state}, &protocolWriter{Writer: out, conn: state, headerFilled: 1})
 	}
-	if state.own {
-		next := data.ConnConfig.AfterConnect
+	if state.own || w.spansAfter > 0 {
+		next := w.afterConnect
 		data.ConnConfig.AfterConnect = func(ctx context.Context, pg *pgconn.PgConn) error {
 			if next != nil {
 				if err := next(ctx, pg); err != nil {
@@ -155,52 +172,28 @@ func (w *transactionWatch) TraceConnectStart(ctx context.Context, data pgx.Trace
 	return context.WithValue(ctx, connectingWatchKey{}, state)
 }
 
-// identify reads the backend start of pg, the observer's own connection, as it connects
-// (observerIdentity), within observerReadTimeout. TraceConnectEnd has not yet marked the
-// connection connected, so the read opens no candidate. A connection whose start it cannot read
-// fails to connect: a backend of no known start could not be told apart from a later one that
-// takes its pid, so a retired candidate on it could never be proven gone (retire).
-func (c *watchedConn) identify(ctx context.Context, pg *pgconn.PgConn) error {
-	ctx, cancel := context.WithTimeout(ctx, observerReadTimeout)
-	defer cancel()
-	results, err := pg.Exec(ctx, observerIdentity).ReadAll()
-	if err == nil && (len(results) != 1 || len(results[0].Rows) != 1 || len(results[0].Rows[0]) != 1) {
-		err = errors.New("the read answered no single value")
-	}
-	var micros int64
-	if err == nil {
-		micros, err = strconv.ParseInt(string(results[0].Rows[0][0]), 10, 64)
-	}
-	if err != nil {
-		return fmt.Errorf("read the transaction observer's own backend start: %w", err)
-	}
-	c.mu.Lock()
-	c.backendStart = time.UnixMicro(micros)
-	c.mu.Unlock()
-	return nil
-}
-
-// TraceConnectEnd records the connected backend's pid and starts watching its protocol. Writes
-// and reads before it (the startup, authentication and the connection's own validation) open no
-// candidate.
+// TraceConnectEnd records the connected backend's pid and starts watching its protocol, where
+// identify has not already, as it does while the span threshold is set. Writes and reads before
+// that (the startup, authentication and the connection's own validation) open no candidate.
 func (w *transactionWatch) TraceConnectEnd(ctx context.Context, data pgx.TraceConnectEndData) {
 	if data.Err != nil || data.Conn == nil {
 		return
 	}
 	state := ctx.Value(connectingWatchKey{}).(*watchedConn)
 	pg := data.Conn.PgConn()
-	state.pid = pg.PID()
-	state.application = pg.ParameterStatus("application_name")
-	state.pending.Store(0)
+	if !state.connected.Load() {
+		state.connect(pg)
+	}
 	pg.CustomData()[transactionWatchKey] = state
-	state.connected.Store(true)
 }
 
 type unwatchedKey struct{}
 
-// withoutTransactionWatch marks ctx so that no call on it, or on a context derived from it, opens
-// a candidate: it marks the work the transaction log leaves out, which may run past longtx.After
-// and bounds its own lock waits rather than its whole run.
+// withoutTransactionWatch marks ctx so that a candidate a call on it, or on a context derived from
+// it, opens is exempt: no read of the observer and no record of the transaction log, only its span
+// records while the span threshold is set, each marked exempt. It marks the work the transaction
+// log leaves out, which may run past longtx.After and bounds its own lock waits rather than its
+// whole run.
 //   - The migration runner's (Store.migrateSet), its lock watch's included: each migration bounds
 //     its own statements and lock waits.
 //   - A concurrent index build, outside the transactions the log covers as autovacuum and the
@@ -232,13 +225,19 @@ func (w *transactionWatch) traced(ctx context.Context, conn *pgx.Conn) {
 	state.calledAt = time.Now()
 }
 
-// untraced is a traced call's end. A call that leaves the observer's own connection closed retires
-// it (watchedConn.retire): pgx sends nothing on it again, and a FATAL answer closes it with no
+// untraced is a traced call's end, on ctx with err. A call that leaves its connection closed ends
+// the candidate's span there (lost), and retires the observer's own connection
+// (watchedConn.retire): pgx sends nothing on it again, and a FATAL answer closes it with no
 // Terminate for terminating to see.
-func (w *transactionWatch) untraced(conn *pgx.Conn) {
-	if state, _ := conn.PgConn().CustomData()[transactionWatchKey].(*watchedConn); state != nil {
-		state.calledAt = time.Time{}
-		if state.own && conn.IsClosed() {
+func (w *transactionWatch) untraced(ctx context.Context, conn *pgx.Conn, err error) {
+	state, _ := conn.PgConn().CustomData()[transactionWatchKey].(*watchedConn)
+	if state == nil {
+		return
+	}
+	state.calledAt = time.Time{}
+	if (state.own || w.spansAfter > 0) && conn.IsClosed() {
+		state.lost(ctx, err)
+		if state.own {
 			state.retire()
 		}
 	}
@@ -249,8 +248,8 @@ func (w *transactionWatch) TraceQueryStart(ctx context.Context, conn *pgx.Conn, 
 	return ctx
 }
 
-func (w *transactionWatch) TraceQueryEnd(_ context.Context, conn *pgx.Conn, _ pgx.TraceQueryEndData) {
-	w.untraced(conn)
+func (w *transactionWatch) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	w.untraced(ctx, conn, data.Err)
 }
 
 func (w *transactionWatch) TraceBatchStart(ctx context.Context, conn *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
@@ -260,8 +259,8 @@ func (w *transactionWatch) TraceBatchStart(ctx context.Context, conn *pgx.Conn, 
 
 func (w *transactionWatch) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
 
-func (w *transactionWatch) TraceBatchEnd(_ context.Context, conn *pgx.Conn, _ pgx.TraceBatchEndData) {
-	w.untraced(conn)
+func (w *transactionWatch) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchEndData) {
+	w.untraced(ctx, conn, data.Err)
 }
 
 func (w *transactionWatch) TraceCopyFromStart(ctx context.Context, conn *pgx.Conn, _ pgx.TraceCopyFromStartData) context.Context {
@@ -269,8 +268,8 @@ func (w *transactionWatch) TraceCopyFromStart(ctx context.Context, conn *pgx.Con
 	return ctx
 }
 
-func (w *transactionWatch) TraceCopyFromEnd(_ context.Context, conn *pgx.Conn, _ pgx.TraceCopyFromEndData) {
-	w.untraced(conn)
+func (w *transactionWatch) TraceCopyFromEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceCopyFromEndData) {
+	w.untraced(ctx, conn, data.Err)
 }
 
 func (w *transactionWatch) logger() *slog.Logger {
@@ -320,15 +319,6 @@ const (
 // evidenceBefore is how long before the evidence threshold (transactionWatch.evidenceAfter) a
 // transaction's evidence look before it is due, as beforeLook is before longtx.After.
 const evidenceBefore = longtx.After - beforeLook
-
-// The attributes an evidence record (longtx.EvidenceMessage) carries beside its transaction's.
-const (
-	// evidenceThresholdKey is the evidence threshold, in whole milliseconds.
-	evidenceThresholdKey = "threshold_ms"
-	// initiatingPathKey is the stack that opened the client's work, every frame of it from the
-	// path's first on (watchedConn.initiatingPath).
-	initiatingPathKey = "initiating_path"
-)
 
 // The command tags whose CommandComplete the reader tells apart.
 const (
@@ -390,8 +380,11 @@ type watchedConn struct {
 	evidenceTimer     *time.Timer
 	evidenceQueued    bool
 	evidenceQueuedFor uint64
-	// backendStart is the backend's start: on the observer's own connection read as it connects
-	// (identify), on any other from the first read that finds the backend.
+	// spanTimer is the span threshold's timer (fireSpan), used only where it is set.
+	spanTimer *time.Timer
+	// backendStart is the backend's start: read as the connection connects (identify) on the
+	// observer's own connection and, while the span threshold is set, on every connection; on any
+	// other from the first read that finds the backend.
 	backendStart time.Time
 	seq          uint64
 	// evidenceBackend is the backend's start as the first evidence look found it where none of the
@@ -461,6 +454,12 @@ type candidate struct {
 	evidenceDue   time.Time
 	evidenceEpoch time.Time
 	evidenced     string
+	// spanStart is the epoch the candidate opened at, which no later read moves; spanID is its
+	// span's id once the span wrote its open record, and spanEnded whether the span has ended: at
+	// the server's answer, a close or a failure (endSpan).
+	spanStart time.Time
+	spanID    string
+	spanEnded bool
 }
 
 // tracked is the transaction an observation found on the candidate's backend.
@@ -514,6 +513,10 @@ func (c *watchedConn) begin() {
 	c.lastTag.Store(0)
 	c.quiet.Store(false)
 	c.active.Store(true)
+	if c.watch.spansAfter > 0 {
+		c.cand.spanStart = epoch
+		c.scheduleSpan()
+	}
 	if c.cand.exempt {
 		return
 	}
@@ -545,6 +548,9 @@ func (c *watchedConn) finish() {
 	}
 	if c.evidenceTimer != nil {
 		c.evidenceTimer.Stop()
+	}
+	if c.spanTimer != nil {
+		c.spanTimer.Stop()
 	}
 	c.settle()
 	if !c.cand.exempt {
@@ -621,36 +627,48 @@ func (c *watchedConn) ready(status byte, at time.Time) {
 		c.answered()
 		return
 	}
-	// No transaction is open on the server: every one the candidate ran has ended. The last one's
-	// outcome is read from the answers since the previous ReadyForQuery, which all come now: each
-	// COMMIT or ROLLBACK answered belongs to a transaction in the order they ran, and each one the
-	// observer saw end came before the last. A COMMIT or ROLLBACK answered right before this one
-	// ended the last transaction, when no more answers came than transactions the observer saw end
-	// before it, plus that one; with no answer of its own, the last transaction ran with no BEGIN,
-	// and Postgres committed it unless an error came. Any other count leaves the outcome unknown.
-	if !c.cand.exempt && !c.own {
-		answers, ended := int(c.tags.Load()), c.cand.endedSince
-		outcome := longtx.Unknown
-		switch {
-		case answers > ended+1:
-		case c.quiet.Load():
-			outcome = longtx.Commit
-			if c.lastTag.Load() == tagRollback {
-				outcome = longtx.Rollback
-			}
-		case answers > ended:
-		case c.errored.Load():
-			outcome = longtx.Rollback
-		default:
-			outcome = longtx.Commit
+	// No transaction is open on the server: every one the candidate ran has ended, and with the
+	// last of the client's groups answered, so has its span.
+	if (!c.cand.exempt && !c.own) || c.watch.spansAfter > 0 {
+		outcome := c.readyOutcome()
+		if !c.cand.exempt && !c.own {
+			c.ended(at, outcome, longtx.SeenReady, false, time.Time{})
 		}
-		c.ended(at, outcome, longtx.SeenReady, false, time.Time{})
+		if left == 0 {
+			c.endSpan(at, outcome, "")
+		}
 	}
 	c.errored.Store(false)
 	c.answered()
 	if left == 0 {
 		c.finish()
 	}
+}
+
+// readyOutcome is how the last transaction the candidate ran ended, read at a ReadyForQuery that
+// says none is open from the answers since the previous ReadyForQuery, which all come now: each
+// COMMIT or ROLLBACK answered belongs to a transaction in the order they ran, and each one the
+// observer saw end came before the last. A COMMIT or ROLLBACK answered right before this one ended
+// the last transaction, when no more answers came than transactions the observer saw end before
+// it, plus that one; with no answer of its own, the last transaction ran with no BEGIN, and
+// Postgres committed it unless an error came. Any other count leaves the outcome unknown. The
+// caller holds mu.
+func (c *watchedConn) readyOutcome() string {
+	answers, ended := int(c.tags.Load()), c.cand.endedSince
+	switch {
+	case answers > ended+1:
+	case c.quiet.Load():
+		if c.lastTag.Load() == tagRollback {
+			return longtx.Rollback
+		}
+		return longtx.Commit
+	case answers > ended:
+	case c.errored.Load():
+		return longtx.Rollback
+	default:
+		return longtx.Commit
+	}
+	return longtx.Unknown
 }
 
 // answered starts the count of answers and observed ends of the next group of messages, which the
@@ -673,10 +691,11 @@ func (c *watchedConn) tag(tag uint32) {
 	c.quiet.Store(true)
 }
 
-// terminating is the client writing Terminate.
+// terminating is the client writing Terminate, which ends the candidate's span closed.
 func (c *watchedConn) terminating() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.endSpan(time.Now(), longtx.SpanClosed, "")
 	if !c.cand.open || c.cand.exempt || c.cand.closing {
 		return
 	}
@@ -904,6 +923,7 @@ func (c *watchedConn) observed(view backendView, sent, answered time.Time, readE
 			c.schedule(answered.Add(retryLook))
 			return
 		}
+		c.endSpan(answered, longtx.SpanTransportError, spanBackendGone)
 		outcome := longtx.Unknown
 		if c.cand.closing {
 			outcome = c.cand.closeOutcome
@@ -918,8 +938,10 @@ func (c *watchedConn) observed(view backendView, sent, answered time.Time, readE
 	}
 	switch {
 	case !view.found || !view.backendStart.Equal(c.backendStart):
-		// The backend is gone: its connection closed, and Postgres ended what it held.
+		// The backend is gone: its connection closed, and Postgres ended what it held. A span the
+		// client has seen no end of ends here.
 		c.settle()
+		c.endSpan(answered, longtx.SpanTransportError, spanBackendGone)
 		outcome := longtx.Unknown
 		if c.cand.closing {
 			outcome = c.cand.closeOutcome
@@ -1226,8 +1248,8 @@ func (c *watchedConn) stopEvidence() {
 // (initiatingPath). The caller holds mu.
 func (c *watchedConn) writeEvidence(backendStart time.Time, age time.Duration) {
 	attrs := append(c.transactionAttrs(&c.cand.evidence, backendStart, longtx.AgeKey, age.Milliseconds()),
-		slog.Int64(evidenceThresholdKey, c.watch.evidenceAfter.Milliseconds()),
-		slog.String(initiatingPathKey, c.initiatingPath()))
+		slog.Int64(longtx.ThresholdKey, c.watch.evidenceAfter.Milliseconds()),
+		slog.String(longtx.InitiatingPathKey, c.initiatingPath()))
 	c.watch.logger().LogAttrs(context.Background(), slog.LevelInfo, longtx.EvidenceMessage, attrs...)
 }
 
@@ -1277,7 +1299,8 @@ func minTime(a, b time.Time) time.Time {
 }
 
 // storePlumbing is the store's files whose frames a path skips: they open and run a caller's
-// transaction, so the caller's own frame comes first.
+// transaction, so the caller's own frame comes first. transaction_spans.go is not one: the only
+// candidate it opens is its own backend-start read at connect (identify), which a path names.
 var storePlumbing = []string{"pool.go", "pool_cut.go", "hold.go", "session_lock.go", "request_time.go", "large_arguments.go", "transaction_watch.go", "transaction_observer.go"}
 
 const (
@@ -1343,6 +1366,9 @@ func (r *protocolReader) Read(b []byte) (int, error) {
 	n, err := r.Reader.Read(b)
 	if n > 0 && r.conn.connected.Load() {
 		r.scan(b[:n])
+	}
+	if err != nil {
+		r.conn.failed(err)
 	}
 	return n, err
 }
@@ -1415,7 +1441,11 @@ type protocolWriter struct {
 
 func (w *protocolWriter) Write(b []byte) (int, error) {
 	w.scan(b)
-	return w.Writer.Write(b)
+	n, err := w.Writer.Write(b)
+	if err != nil {
+		w.conn.failed(err)
+	}
+	return n, err
 }
 
 func (w *protocolWriter) scan(b []byte) {
