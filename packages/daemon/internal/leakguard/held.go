@@ -28,14 +28,15 @@ func init() {
 	programbound.Register(&heldReadBound)
 }
 
-// heldReadBound is the bound each held read of this guard takes: Options.heldReadBound where a
-// test set one, else the package's heldReadBound through programbound, the registered variable
-// itself, so that cmd/legion's tests can still give it their deadline.
-func (g *Guard) heldReadBound() time.Duration {
-	if g.opts.heldReadBound != 0 {
-		return g.opts.heldReadBound
+// ownBound is a guard's bound for one read: own where a test of this package set one for its
+// guard (Guard.heldReadBound, Guard.ghReadBound, Guard.lsRemoteBound), else the package's
+// registered bound through programbound, the registered variable itself, so that cmd/legion's
+// tests can still give it their deadline.
+func ownBound(own time.Duration, registered *time.Duration) time.Duration {
+	if own != 0 {
+		return own
 	}
-	return programbound.Of(&heldReadBound)
+	return programbound.Of(registered)
 }
 
 // fetchesNothing makes object checks report a missing object rather than fetch it from a promisor.
@@ -88,7 +89,7 @@ func (g *Guard) destinationTips(ctx context.Context, dir, url string) ([]string,
 	if pair, ok := origin.CAPair(); ok {
 		args = slices.Concat(heldReadCredential, []string{"-c", pair[0] + "=" + pair[1]})
 	}
-	bounded, cancel := context.WithTimeout(ctx, g.heldReadBound())
+	bounded, cancel := context.WithTimeout(ctx, ownBound(g.heldReadBound, &heldReadBound))
 	defer cancel()
 	var stderr strings.Builder
 	status, out, err := g.run(bounded, child{

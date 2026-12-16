@@ -18,7 +18,7 @@ func TestAShortenedBoundsStopOfAGhThatHeardGitHubGoesOnToCurl(t *testing.T) {
 	caller := 12 * time.Second
 	rig := newTransportRig(t, "printf 'HTTP/2.0 200 OK\\r\\ncontent-type: application/json; charset=utf-8\\r\\n\\r\\n'\nexec sleep 30\n",
 		noGraphQL, curlAnswers("private"), answersTheRefs)
-	rig.guard.opts.ghReadBound, rig.guard.opts.curlReserve = time.Minute, 9*time.Second
+	rig.guard.ghReadBound, rig.guard.curlReserve = time.Minute, 9*time.Second
 	ctx, cancel := context.WithTimeout(context.Background(), caller)
 	t.Cleanup(cancel)
 	began := time.Now()

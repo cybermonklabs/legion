@@ -91,9 +91,8 @@ func TestAReviewerPanesPathIsPaneEnvsBehindTheLauncherDirectory(t *testing.T) {
 // When the process's PATH differs from the pane's own PATH (an environment override or a test rig),
 // the reviewer's launch still puts only the launcher directory in front of the pane's own PATH;
 // none of the process's own PATH directories land in the pane's.
-//
-// Not parallel: it sets the process's PATH (t.Setenv).
 func TestAReviewerPanesPathTakesNothingOfTheProcessPath(t *testing.T) {
+	// Not parallel: it sets the process's PATH (t.Setenv).
 	stateDir := t.TempDir()
 	launcher := workerbin.LauncherDir(stateDir)
 	t.Setenv("PATH", strings.Join([]string{"/process/only/bin", "/usr/bin"}, string(filepath.ListSeparator)))

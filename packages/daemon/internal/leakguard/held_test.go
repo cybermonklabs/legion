@@ -566,7 +566,7 @@ func TestAReadOfWhatTheDestinationHoldsThatDoesNotAnswerEndsAtItsBound(t *testin
 esac
 exec `+shQuote(fixturegit.CompiledGit(t))+` "$@"
 `)
-	guard.opts.heldReadBound = 2 * time.Second
+	guard.heldReadBound = 2 * time.Second
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	var err error
@@ -577,8 +577,8 @@ exec `+shQuote(fixturegit.CompiledGit(t))+` "$@"
 	want := (&SetupFailure{What: PushName(req.Remote), Why: heldReadWhy,
 		Err: errors.New("git ls-remote " + redact.URLCredentials(req.URL) + ": git ran ")}).Error()
 	says(t, failed, strings.TrimSpace(want), "and was stopped by its bound")
-	if got := stopBound(t, err); got > guard.opts.heldReadBound {
-		t.Errorf("git was stopped by a bound of %s, want at most %s", spoken(got), guard.opts.heldReadBound)
+	if got := stopBound(t, err); got > guard.heldReadBound {
+		t.Errorf("git was stopped by a bound of %s, want at most %s", spoken(got), guard.heldReadBound)
 	}
 	wantNoHeldCredential(t, failed)
 }

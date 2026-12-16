@@ -198,7 +198,7 @@ func TestLsRemoteThatHangsEndsAtItsOwnBound(t *testing.T) {
 			return "", &rateLimitError{reset: reset}
 		},
 	})
-	guard.opts.lsRemoteBound = 2 * time.Second
+	guard.lsRemoteBound = 2 * time.Second
 	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
 	t.Cleanup(cancel)
 	var err error
@@ -214,8 +214,8 @@ func TestLsRemoteThatHangsEndsAtItsOwnBound(t *testing.T) {
 			t.Errorf("the failure %q does not say %q", err, want)
 		}
 	}
-	if got := stopBound(t, err); got > guard.opts.lsRemoteBound {
-		t.Errorf("git was stopped by a bound of %s, want the read's own %s, not the caller's", spoken(got), guard.opts.lsRemoteBound)
+	if got := stopBound(t, err); got > guard.lsRemoteBound {
+		t.Errorf("git was stopped by a bound of %s, want the read's own %s, not the caller's", spoken(got), guard.lsRemoteBound)
 	}
 }
 

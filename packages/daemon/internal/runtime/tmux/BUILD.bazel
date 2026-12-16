@@ -137,6 +137,7 @@ go_test(
         "//packages/daemon/internal/runtime/workerbin",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/testbin",
+        "//packages/daemon/internal/testbuild",
         "//packages/daemon/internal/testfifo",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",

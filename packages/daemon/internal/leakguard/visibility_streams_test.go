@@ -315,7 +315,7 @@ func TestAGhReadStoppedByItsBoundNamesWhatGhSaid(t *testing.T) {
 	t.Parallel()
 	const line = "invented: the TLS handshake with api.github.com has not finished"
 	rig := newTransportRig(t, printsToStderr(line)+"exec sleep 86400\n", noGraphQL, curlAnswers("private"), answersTheRefs)
-	rig.guard.opts.ghReadBound = time.Second
+	rig.guard.ghReadBound = time.Second
 	var err error
 	answered(t, "the REST read whose gh never answers", func() { _, err = rig.guard.ghVisibility(bound(t), theRepo) })
 	var unreached *transportError

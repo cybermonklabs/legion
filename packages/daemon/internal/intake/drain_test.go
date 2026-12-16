@@ -113,10 +113,8 @@ type warnings = testlog.Buffer
 //
 // The round trip is the measure's alone. The consumer handles one event at a time and pays the
 // round trip once for each statement it sends, about 22,700 statements for this backlog, so at
-// 3 ms the round trip alone was about 68 s: it set the row's time (a drain of 63.4 s of its 64.4 s
-// under the race detector in CI run 49587526865) while every count the row asserts is a count of
-// statements, deliveries and acknowledgements, which a slower network does not change, and the
-// time it bought was only logged.
+// 3 ms the round trip alone is about 68 s, while every count the row asserts is a count of
+// statements, deliveries and acknowledgements, which a slower network does not change.
 func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.T) {
 	t.Parallel()
 	measure := os.Getenv("LEGION_TEST_DRAIN_MEASURE") == "1"

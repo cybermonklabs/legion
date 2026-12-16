@@ -1066,7 +1066,7 @@ func TestTransportBoundStopsAHangingGhAndCurlAnswers(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newTransportRig(t, "sleep 30\n", noGraphQL, curlAnswers("private"), answersTheRefs)
-			rig.guard.opts.ghReadBound, rig.guard.opts.curlReserve = tc.ghBound, tc.reserve
+			rig.guard.ghReadBound, rig.guard.curlReserve = tc.ghBound, tc.reserve
 			ctx, cancel := context.WithTimeout(context.Background(), tc.caller)
 			t.Cleanup(cancel)
 			began := time.Now()
@@ -1102,7 +1102,8 @@ func TestTransportBoundStopsAHangingGhAndCurlAnswers(t *testing.T) {
 }
 
 // postStopAllowance is how long TestTransportBoundStopsAHangingGhAndCurlAnswers allows from the
-// guard's stop of gh to curl's start: about twice the 3.185 s a loaded daemon-go leg took.
+// guard's stop of gh to curl's start: about twice the post-stop time of the loaded leg its comment
+// names, so a runner that slow still passes and a guard that stopped gh seconds late does not.
 const postStopAllowance = 6 * time.Second
 
 // A gh REST read that heard GitHub's status line and then hung is no transport failure when the
@@ -1111,7 +1112,7 @@ const postStopAllowance = 6 * time.Second
 func TestTransportBoundRefusesAGhThatHeardGitHub(t *testing.T) {
 	t.Parallel()
 	rig := newTransportRig(t, "printf 'HTTP/2.0 200 OK\\r\\n'\nexec sleep 86400\n", noGraphQL, curlAnswers("private"), answersTheRefs)
-	rig.guard.opts.ghReadBound = time.Second
+	rig.guard.ghReadBound = time.Second
 	ctx := bound(t)
 	var visibility Visibility
 	var err error
@@ -1119,8 +1120,8 @@ func TestTransportBoundRefusesAGhThatHeardGitHub(t *testing.T) {
 	if err == nil {
 		t.Fatalf("read %q, want the call refused", visibility)
 	}
-	if got := stopBound(t, err); got > rig.guard.opts.ghReadBound {
-		t.Errorf("gh was stopped by a bound of %s, want the guard's own %s", spoken(got), spoken(rig.guard.opts.ghReadBound))
+	if got := stopBound(t, err); got > rig.guard.ghReadBound {
+		t.Errorf("gh was stopped by a bound of %s, want the guard's own %s", spoken(got), spoken(rig.guard.ghReadBound))
 	}
 	if _, graphql, curl, git := rig.runs(t); curl != 0 || graphql != 0 || git != 0 {
 		t.Errorf("curl ran %d times, GraphQL %d and git %d, want none", curl, graphql, git)
@@ -1156,7 +1157,7 @@ func TestARefusalAfterAShortenedBoundsStopSaysGitHubAnswered(t *testing.T) {
 			t.Parallel()
 			caller := 12 * time.Second
 			rig := newTransportRig(t, tc.rest, noGraphQL, curlTimesOut, cannotConnect)
-			rig.guard.opts.ghReadBound, rig.guard.opts.curlReserve = time.Minute, 9*time.Second
+			rig.guard.ghReadBound, rig.guard.curlReserve = time.Minute, 9*time.Second
 			ctx, cancel := context.WithTimeout(context.Background(), caller)
 			t.Cleanup(cancel)
 			began := time.Now()

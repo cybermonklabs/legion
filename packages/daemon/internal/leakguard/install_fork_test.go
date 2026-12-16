@@ -16,8 +16,8 @@ import (
 // that start its roles, so a refused run refuses the install. Each run installs the check into a
 // directory of its own and removes it.
 func TestAServedCheckInstalledWhileTheProcessForksRuns(t *testing.T) {
-	// Not parallel: its 300 installs share one bound (bound(t), a minute), and the load of the tests
-	// beside it ran that bound out at run 218 and 234 of 300 in two whole-package runs.
+	// Not parallel: its 300 installs share one bound (bound(t), a minute), which the load of tests
+	// running beside it can run out before the last install.
 	body := served(t, wholeCheck(t, answersItsHelp))
 	parent, build := t.TempDir(), t.TempDir()
 	ctx := bound(t)

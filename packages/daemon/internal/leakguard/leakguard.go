@@ -180,16 +180,6 @@ type Options struct {
 	// image's root-owned, empty PrivateCopyBase and bind nothing writable there must. The copy is
 	// made in it and nowhere else.
 	PrivateCopyBase string
-	// heldReadBound, ghReadBound, curlReserve and lsRemoteBound, where one is not 0, stand in for
-	// the package's bound of the same name in this guard's reads alone (Guard.heldReadBound,
-	// Guard.ghReadBound, Guard.curlReserve, Guard.lsRemoteBound); 0 is the package's, read through
-	// programbound where the package registers it. processTempDir, where it is not empty, stands
-	// in for os.TempDir() as the directory of the fork parent's scratch repository when Env names
-	// no TMPDIR (Guard.parentScratch). No shipped caller sets them: this package's tests do, so
-	// that a test that shortens a bound or moves the process's temporary directory does so for
-	// its own guard and not for the tests that run beside it.
-	heldReadBound, ghReadBound, curlReserve, lsRemoteBound time.Duration
-	processTempDir                                         string
 }
 
 // Guard runs the two checks. Each call site builds a guard for one write; visibility answers can
@@ -216,6 +206,15 @@ type Guard struct {
 	// it is written (Guard.readOutput) and what that child's Wait answered. This package's own
 	// tests set it, to see which error a child's exit gave the read's end (readEndDelay).
 	onWait func(argv []string, waitErr error)
+	// heldReadBound, ghReadBound, curlReserve and lsRemoteBound, where one is not 0, stand in for
+	// the package's bound of the same name in this guard's reads alone (ownBound, and
+	// Guard.ghReadContext for curlReserve). processTempDir, where it is not empty, stands in for
+	// os.TempDir() as the directory of the fork parent's scratch repository when Env names no
+	// TMPDIR (Guard.parentScratch). This package's own tests set them, so that a test that shortens
+	// a bound or moves the process's temporary directory does so for its own guard and not for the
+	// tests that run beside it.
+	heldReadBound, ghReadBound, curlReserve, lsRemoteBound time.Duration
+	processTempDir                                         string
 	// blobBound is the largest text file the read of a commit's files takes (Guard.fileLines),
 	// the commit's own or the one it is compared with: 32 MiB, which New sets and a test lowers.
 	// A text file above it refuses the push: a file passed over, or read in part, would publish

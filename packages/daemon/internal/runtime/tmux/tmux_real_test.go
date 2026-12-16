@@ -51,6 +51,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -142,19 +143,15 @@ func standins(t *testing.T) (legion, omp string) {
 	return standinLegion, standinOMP
 }
 
-// bazelStandin is the executable runfile under root that the variable names.
+// bazelStandin is the executable runfile under root that the variable names (testbuild.Runfile).
 func bazelStandin(root, variable string) (string, error) {
 	relative := os.Getenv(variable)
 	if relative == "" {
 		return "", fmt.Errorf("this Bazel run (TEST_SRCDIR %s) names no stand-in in %s: BUILD.bazel's go_test env declares it as a runfile", root, variable)
 	}
-	binary := filepath.Join(root, filepath.FromSlash(relative))
-	info, err := os.Stat(binary)
+	binary, err := testbuild.Runfile(root, relative)
 	if err != nil {
 		return "", fmt.Errorf("the stand-in runfile %s names: %w", variable, err)
-	}
-	if !info.Mode().IsRegular() || info.Mode()&0o111 == 0 {
-		return "", fmt.Errorf("the stand-in runfile %s names is not an executable file: %s", variable, binary)
 	}
 	return binary, nil
 }

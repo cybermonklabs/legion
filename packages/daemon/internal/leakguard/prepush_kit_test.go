@@ -340,10 +340,8 @@ func buildKit(t *testing.T, dir string, b kitBuild) *prepushKit {
 // legionCompiled holds every build of legion behind the first one that succeeds: that build
 // compiles the packages legion is built from into the go command's build cache, so each build after
 // it, which differs in its link flags alone, compiles package main and links. Two first builds at
-// once each compile all of those packages, since the go command shares no compile between
-// processes: harnessKit's and TestPushStepBoundsItsRefReads's ran side by side for 62 s of a
-// four-CPU runner in job 152698849724, while every test of the binary waited on one or the other,
-// where each later build, a link, took 21 to 25 s.
+// once would each compile all of those packages, since the go command shares no compile between
+// processes, and every test of the binary that needs a kit would wait on both.
 var legionCompiled struct {
 	mu   sync.Mutex
 	done bool
