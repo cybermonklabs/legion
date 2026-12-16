@@ -582,9 +582,13 @@ func coverageCases() []coverageCase {
 		{
 			// The shape of the login the next case stores: Claude Code started with it sends its
 			// model calls to the gateway, and the bridge starts no capture.
-			name:    "a gateway login stored before Claude Code starts",
-			prepare: func(run *coverageRun) (args, env []string) { run.startGateway(); run.storeGatewayLogin(); return nil, nil },
-			inbox:   true,
+			name: "a gateway login stored before Claude Code starts",
+			prepare: func(run *coverageRun) (args, env []string) {
+				run.startGateway()
+				run.storeGatewayLogin()
+				return nil, nil
+			},
+			inbox: true,
 			drive: func(run *coverageRun) {
 				run.deliver(run.marker)
 				run.waitWithin("a request at the stored gateway", 2*time.Minute, func() bool {
@@ -640,10 +644,10 @@ type coverageRun struct {
 	cancel             context.CancelFunc
 	done               chan struct{}
 
-	mu       sync.Mutex
-	requests []*coverageRequest
-	inFlight int
-	last     time.Time
+	mu        sync.Mutex
+	requests  []*coverageRequest
+	inFlight  int
+	last      time.Time
 	egress    []string
 	decoyed   []string
 	gatewayed []string
