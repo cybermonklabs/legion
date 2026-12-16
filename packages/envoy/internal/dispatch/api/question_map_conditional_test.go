@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -161,6 +162,29 @@ func requireOnlyRevisionTablesSQL(t *testing.T, stmts []storetest.SentStatement,
 			t.Fatalf("%s: 304 SQL named table %q outside the three revision tables: %s", what, tbl, stmts[0].SQL)
 		}
 	}
+}
+
+// settledTag is a tag of this caller that opens its own 304: a tag taken between a write that
+// moves what the caller sees and the moment this process reads that write binds the sight the
+// caller had before it, and is answered the map anew once (questionMapSightAAD). It takes a tag
+// and polls with it until one holds, so a test that means to read a later write does not read
+// this one. It fails where no tag ever holds, which is the fault a sight bound wrongly would show.
+func settledTag(t *testing.T, s conditionalQuestionMapServer, login, kind, id, what string) string {
+	t.Helper()
+	last := 0
+	for attempt := range 50 {
+		tag, _ := requireFreshTag(t, s, login, kind, id, what)
+		res, _ := s.poll(t, login, kind, id, tag)
+		if res.Code == http.StatusNotModified {
+			return tag
+		}
+		last = res.Code
+		if attempt < 49 {
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	t.Fatalf("%s: no tag of %s held its own read after 50 tries, the last answering %d", what, login, last)
+	return ""
 }
 
 func require304(t *testing.T, s conditionalQuestionMapServer, login, kind, id, tag, what string) {
@@ -799,10 +823,12 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		// 3b. Another project's project_access row added, while that project is private. The map's
 		// reader keeps reading it (sightFiltered), and a row of a project that is not this map's
 		// moves nothing its tag binds: alice owns STAY2, so her own sight does not move either.
-		// The tag is taken after STAY2 is private, since the first private project of a deployment
-		// moves what every tag binds (questionMapSightAAD binds a sight only while one stands).
+		// The tag is taken once this process has learned STAY2 is private: the deployment's first
+		// private project moves what every tag binds (questionMapSightAAD binds a sight only while
+		// one stands), and a tag given before this process reads that write binds the sight alice
+		// had before it, which is answered 200 once (settledTag).
 		seedExec(t, db, "other project visibility", `update projects set visibility = 'private', owner = 'alice' where key = 'STAY2'`)
-		tagSpecA, _ = requireFreshTag(t, srv, "alice", "artifact", issueStayA.PrimaryArtifactID, "stay before other project access")
+		tagSpecA = settledTag(t, srv, "alice", "artifact", issueStayA.PrimaryArtifactID, "stay before other project access")
 		seedExec(t, db, "other project access", `insert into project_access (project_key, principal_kind, principal, added_by) values ('STAY2', 'person', 'bob', '{"kind":"user","id":"alice"}'::jsonb)`)
 		require304(t, srv, "alice", "artifact", issueStayA.PrimaryArtifactID, tagSpecA, "other project access while that project is private")
 
