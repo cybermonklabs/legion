@@ -187,6 +187,7 @@ go_test(
         "anchor_refreshed_ask_test.go",
         "anchored_write_bench_test.go",
         "answer_parties_test.go",
+        "api_move_test.go",
         "append_author_overlays_test.go",
         "append_gate_test.go",
         "append_round_trips_test.go",

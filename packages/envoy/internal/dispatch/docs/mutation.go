@@ -2565,42 +2565,61 @@ func (s *Service) finishBatch(ctx context.Context, artifactID string, tree *pmdo
 // page's dispatchMove does. Every step is on applyLive's private fork in the caller's one Yjs
 // transaction, judged against the document the batch started from (beforeTree), which carries the
 // ids the stamp minted. The batch's final validation and pre-write refusals run first; no observer
-// sees a cut state.
+// sees a cut state, and an error leaves the fork for its operation to drop (liveOperation.abandon).
+//
+// The trees on either side of each such move are read off a run of the batch again (rerun),
+// which keeps only the tree it stands at, rather than kept from the batch's first run. The fork
+// is brought to the tree a move starts from unless it holds that tree already, and to the tree
+// the move leaves once a later operation changes it; where none does, the batch's final tree is
+// what the fork takes next.
 func (b editBatch) write(transaction *crdt.Transaction, fragment *crdt.YXmlFragment, written pmdoc.ValidDocument) error {
 	if len(b.moves) == 0 || b.tree.EqualWithBlockIDs(b.beforeTree) {
 		return pmdoc.UpdateDocument(transaction, fragment, written, b.beforeTree)
 	}
-	held := b.beforeTree
-	for _, move := range b.moves {
-		before, err := move.from.validated("BlockRemoval")
-		if err != nil {
-			return err
-		}
-		if held != move.from.node {
-			if err := pmdoc.UpdateDocumentHolding(transaction, fragment, before, b.beforeTree); err != nil {
-				return err
+	held, moves := b.beforeTree, b.moves
+	var pasted *batchTree
+	err := b.rerun(func(index int, prior, next *batchTree) (bool, error) {
+		if pasted != nil && next.node != pasted.node {
+			after, err := pasted.validated("UpdateDocument")
+			if err != nil {
+				return false, err
 			}
+			if err := pmdoc.UpdateDocument(transaction, fragment, after, b.beforeTree); err != nil {
+				return false, err
+			}
+			held, pasted = pasted.node, nil
 		}
-		path, err := before.BlockRemoval(move.block, nil)
-		if err != nil {
-			return err
+		if len(moves) > 0 && moves[0] == index {
+			moves = moves[1:]
+			before, err := prior.validated("BlockRemoval")
+			if err != nil {
+				return false, err
+			}
+			if held != prior.node {
+				if err := pmdoc.UpdateDocument(transaction, fragment, before, b.beforeTree); err != nil {
+					return false, err
+				}
+			}
+			path, err := before.BlockRemoval(b.ops[index].Block, nil)
+			if err != nil {
+				return false, err
+			}
+			if err := cutBatchMove(transaction, fragment, path); err != nil {
+				return false, err
+			}
+			pasted = next
 		}
-		if err := cutBatchMove(transaction, fragment, path); err != nil {
-			return err
+		// No later tree of the run is one it has moved past, so the write keeps no tree for the
+		// fork's sake once the run leaves it.
+		if held != next.node {
+			held = nil
 		}
-		if move.to.node == b.tree {
-			return pmdoc.UpdateDocumentHolding(transaction, fragment, written, b.beforeTree)
-		}
-		after, err := move.to.validated("UpdateDocument")
-		if err != nil {
-			return err
-		}
-		if err := pmdoc.UpdateDocumentHolding(transaction, fragment, after, b.beforeTree); err != nil {
-			return err
-		}
-		held = move.to.node
+		return len(moves) > 0 || pasted != nil, nil
+	})
+	if err != nil {
+		return err
 	}
-	return pmdoc.UpdateDocumentHolding(transaction, fragment, written, b.beforeTree)
+	return pmdoc.UpdateDocument(transaction, fragment, written, b.beforeTree)
 }
 
 // cutBatchMove removes the element at BlockRemoval's path, including any list, item or quote the

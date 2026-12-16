@@ -1104,7 +1104,7 @@ func requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, preconditi
 			rewritten[id] = struct{}{}
 		}
 		return nil
-	}, before, nil); err != nil {
+	}, before, nil, nil); err != nil {
 		return nil, err
 	}
 	if missing := unnamedBlocks(required, covered); len(missing) > 0 {
@@ -1394,18 +1394,20 @@ type editBatch struct {
 	// (blockReadBacks), which the batch's settlement of derived attributes reads again rather than
 	// rendering and parsing a changed list or table once more (finishBatch, pmdoc.SettleDerived).
 	// It is set for every batch a route writes (applyBatch), and nil only for a run that judges
-	// nothing (requirePreconditionCoverage), whose batch is never written.
+	// nothing (requirePreconditionCoverage, rerun), whose batch is never written.
 	backs blockReadBacks
-	// moves keeps the trees on either side of each move that keeps a list item a list item
-	// (movesAListItem).
-	// The writer cuts and pastes these separately inside its one transaction; a final-tree diff
-	// can relabel live Yjs types.
-	moves []batchMove
-}
-
-type batchMove struct {
-	from, to *batchTree
-	block    string
+	// ops is the batch's operations, which its write runs again over beforeTree (rerun) for the
+	// trees on either side of each move it cuts and pastes.
+	ops []model.EditOp
+	// moves is the index of each operation that moves a list item and leaves it one
+	// (movesAListItem), in order. The writer cuts and pastes each such move inside its one
+	// transaction; a final-tree diff can relabel live Yjs types.
+	moves []int
+	// minted is, for each operation up to the batch's last move, the ids of the blocks it minted
+	// (mintedBlockIDs), which rerun gives the blocks its own run of that operation mints, so the
+	// rerun makes the very trees this run made. It is nil for a batch of one operation, whose
+	// write reads no tree but the one it started from, and for a batch that records no move.
+	minted [][]string
 }
 
 // movesAListItem says whether a move of block from tree from to tree to keeps a list item a list
@@ -2023,7 +2025,7 @@ func (t *batchTree) finder() (*pmdoc.QuoteFinder, error) {
 // refused naming that delete (removedBlockError); one whose block, quote or heading is gone
 // otherwise is refused as a target the document does not hold.
 func applyBatch(start *batchTree, ops []model.EditOp, validate operationValidator, before string) (editBatch, error) {
-	return runBatch(start, ops, validate, before, blockReadBacks{})
+	return runBatch(start, ops, validate, before, blockReadBacks{}, nil)
 }
 
 // runBatch is applyBatch with backs, the read-back of each document-level block the run's checks
@@ -2031,8 +2033,13 @@ func applyBatch(start *batchTree, ops []model.EditOp, validate operationValidato
 // (editBatch.backs): the block an operation lands in is the very node the operation before it left
 // there, so n replaces in one block read it back n+1 times rather than twice each. A nil backs
 // runs none of the checks that read what an operation wrote back, for a run over trees a run of the
-// same batch has judged already (requirePreconditionCoverage).
-func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator, before string, backs blockReadBacks) (editBatch, error) {
+// same batch has judged already (requirePreconditionCoverage, rerun). replay is nil but for
+// rerun's run (batchReplay).
+//
+// An operation reads nothing but the tree before it and the operation itself: no clock, and no
+// random input but the ids it mints for the blocks it makes (pmdoc.EnsureBlockIDs). So a run whose
+// minted blocks take the ids an earlier run of the batch minted makes every tree that run made.
+func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator, before string, backs blockReadBacks, replay *batchReplay) (editBatch, error) {
 	tree := start
 	beforeTree := start.node
 	budget := pmdoc.NewWriteBudget()
@@ -2047,7 +2054,7 @@ func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator,
 	}
 	removed := make(map[string]batchRemoval)
 	var unchanged []int
-	var moves []batchMove
+	var moves []int
 	written := make([]operationWrite, len(ops))
 	// Which blocks each operation wrote, told apart only when there is more than one operation to
 	// tell apart: blockText is every block's own inline content, carried forward operation by
@@ -2058,6 +2065,20 @@ func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator,
 	var blockText map[string]string
 	if tellOperationsApart {
 		blockText = pmdoc.BlockText(tree.node)
+	}
+	// The ids each operation up to the last move mints, for a batch a route writes, which its
+	// write's rerun gives the blocks its own operations mint (editBatch.minted).
+	var minted [][]string
+	if backs != nil && tellOperationsApart {
+		last := -1
+		for index, op := range ops {
+			if op.Op == "move" {
+				last = index
+			}
+		}
+		if last >= 0 {
+			minted = make([][]string, last+1)
+		}
 	}
 	for index, op := range ops {
 		// validate and the write read one operation: the one whose text is in line feeds alone.
@@ -2082,6 +2103,17 @@ func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator,
 		}
 		if err != nil {
 			return editBatch{}, stampOperation(index, err)
+		}
+		// The ids an operation minted are read, and in a rerun given the ids the first run minted,
+		// before anything else reads its output, so the blocks it wrote, the ones a later delete
+		// removes and every later operation name the ids the first run named.
+		switch {
+		case replay != nil && index < len(replay.minted):
+			if err := renameMinted(next, blockText, replay.minted[index]); err != nil {
+				return editBatch{}, stampOperation(index, err)
+			}
+		case index < len(minted):
+			minted[index] = mintedBlockIDs(next, blockText)
 		}
 		if next.Equal(tree.node) {
 			unchanged = append(unchanged, index)
@@ -2126,15 +2158,25 @@ func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator,
 		}
 		prior := tree
 		tree = tree.next(next, wrote)
+		if replay != nil {
+			more, err := replay.step(index, prior, tree)
+			if err != nil || !more {
+				return editBatch{}, err
+			}
+			continue
+		}
 		if op.Op == "move" && !next.EqualWithBlockIDs(prior.node) {
 			item, err := movesAListItem(prior, tree, op.Block)
 			if err != nil {
 				return editBatch{}, stampOperation(index, err)
 			}
 			if item {
-				moves = append(moves, batchMove{from: prior, to: tree, block: op.Block})
+				moves = append(moves, index)
 			}
 		}
+	}
+	if len(moves) == 0 {
+		minted = nil
 	}
 	return editBatch{
 		tree:       tree.node,
@@ -2144,8 +2186,107 @@ func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator,
 		operations: len(ops),
 		written:    written,
 		backs:      backs,
+		ops:        ops,
 		moves:      moves,
+		minted:     minted,
 	}, nil
+}
+
+// batchReplay is what rerun's run of a batch takes from the batch's first run: minted, the ids
+// each operation minted there (editBatch.minted), and step, which the run calls after each
+// operation with the trees on either side of it, and which ends the run where it answers false.
+type batchReplay struct {
+	minted [][]string
+	step   func(index int, prior, next *batchTree) (bool, error)
+}
+
+// rerun runs the batch again over the tree it started from, judging nothing, as its write does
+// for the trees on either side of each move it cuts and pastes (editBatch.write): the blocks each
+// operation mints take the ids the batch's first run minted (renameMinted), so every tree is the
+// one that run made, and step is handed each, as batchReplay says. The run keeps no tree but the
+// one it stands at and the one its operation makes.
+func (b editBatch) rerun(step func(index int, prior, next *batchTree) (bool, error)) error {
+	_, err := runBatch(newBatchTree(b.beforeTree), b.ops, nil, b.before, nil, &batchReplay{minted: b.minted, step: step})
+	return err
+}
+
+// mintedBlockIDs is the id of each block of next, an operation's output, that held, the blocks of
+// the tree the operation read (pmdoc.BlockText), does not name, once each in document order: the
+// ids the operation minted, and any its markdown named.
+func mintedBlockIDs(next *pmdoc.Node, held map[string]string) []string {
+	var minted []string
+	var seen map[string]struct{}
+	var walk func(*pmdoc.Node)
+	walk = func(node *pmdoc.Node) {
+		if node.Type == "text" {
+			return
+		}
+		if id := node.ID(); id != "" {
+			_, old := held[id]
+			_, again := seen[id]
+			if !old && !again {
+				if seen == nil {
+					seen = make(map[string]struct{})
+				}
+				seen[id] = struct{}{}
+				minted = append(minted, id)
+			}
+		}
+		for _, child := range node.Children {
+			walk(child)
+		}
+	}
+	walk(next)
+	return minted
+}
+
+// renameMinted gives each block of next, an operation's output in a rerun of its batch, whose id
+// the operation minted (mintedBlockIDs over held) the id recorded holds at the same place, the id
+// the batch's first run of that operation minted for it. An id both runs hold at that place, one
+// the operation's markdown named, stays. Every block it renames is one the operation made, since
+// no tree before it holds a fresh id. Ids that do not pair one for one, another count of them or
+// an id both runs hold at different places, are an error: the rerun no longer makes the first
+// run's trees.
+func renameMinted(next *pmdoc.Node, held map[string]string, recorded []string) error {
+	fresh := mintedBlockIDs(next, held)
+	if len(fresh) != len(recorded) {
+		return fmt.Errorf("the batch's rerun minted %d block ids where its first run minted %d", len(fresh), len(recorded))
+	}
+	renamed := make(map[string]string, len(fresh))
+	for index, id := range fresh {
+		if id != recorded[index] {
+			renamed[id] = recorded[index]
+		}
+	}
+	if len(renamed) == 0 {
+		return nil
+	}
+	first := make(map[string]struct{}, len(recorded))
+	for _, id := range recorded {
+		first[id] = struct{}{}
+	}
+	rerun := make(map[string]struct{}, len(fresh))
+	for _, id := range fresh {
+		rerun[id] = struct{}{}
+	}
+	for from, to := range renamed {
+		_, firstHolds := first[from]
+		_, rerunHolds := rerun[to]
+		if firstHolds || rerunHolds {
+			return fmt.Errorf("the batch's rerun minted block id %q where its first run minted %q, and the two runs hold one of them at another place", from, to)
+		}
+	}
+	var walk func(*pmdoc.Node)
+	walk = func(node *pmdoc.Node) {
+		if to, mint := renamed[node.ID()]; mint {
+			node.SetID(to)
+		}
+		for _, child := range node.Children {
+			walk(child)
+		}
+	}
+	walk(next)
+	return nil
 }
 
 func hasTableAnchorMutation(ops []model.EditOp) bool {
