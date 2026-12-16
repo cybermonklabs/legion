@@ -217,7 +217,7 @@ export const STATE_PHRASES: Record<PairState, string> = {
  *  later than base/base beyond chance, `witness` a kind whose candidate/base pages drew
  *  different content in the frame both had painted in more often than base/base's beyond
  *  chance, and `seats` pairs not balanced by seat. */
-export const VERDICT_STEPS = [
+const VERDICT_STEPS = [
   { step: "harness", verdict: "no pass" },
   { step: "content", verdict: "fail" },
   { step: "instrument", verdict: "no pass" },
@@ -225,13 +225,13 @@ export const VERDICT_STEPS = [
   { step: "witness", verdict: "fail" },
   { step: "seats", verdict: "no pass" },
 ] as const;
-export type VerdictStep = (typeof VERDICT_STEPS)[number]["step"];
+type VerdictStep = (typeof VERDICT_STEPS)[number]["step"];
 
 /** What one pair counts as: later or not later in its pairing's frame count, left out of it, a
  *  failure of the candidate's kind (at the `content` step), or a run that does not count at the
  *  step named. `cap` counts the pair toward its pairing's caps. `lag` marks a chosen seeded pair
  *  that counts toward the exact-lag share (`exact`), or toward the record-only count beside it. */
-export type Cell =
+type Cell =
   | { outcome: "later" | "not later"; cap: boolean; lag?: "exact" | "two or more" }
   | { outcome: "excluded"; cap: boolean }
   | { outcome: "fail"; cap: boolean }
@@ -264,7 +264,7 @@ function row(...cells: [Cell, Cell, Cell, Cell, Cell, Cell]): Record<Column, Cel
  *  frame measurement ends the run. A hook count the build
  *  does not explain is a build fault in the candidate's pairings and a control that does not do
  *  what it claims in the controls'. */
-export const SCORING: Record<PairState, Record<Column, Cell>> = {
+const SCORING: Record<PairState, Record<Column, Cell>> = {
   "no record": row(LATER_CAPPED, EXCLUDED, EXCLUDED, EXCLUDED, INSTRUMENT, EXCLUDED),
   "hook count wrong": row(HARNESS, HARNESS, HARNESS, INSTRUMENT, INSTRUMENT, INSTRUMENT),
   "content differs": row(FAIL, HARNESS, FAIL, EXCLUDED, INSTRUMENT, EXCLUDED),
@@ -319,7 +319,7 @@ export interface JobBuilds {
 }
 
 /** The seeded positive control's `1 / rate`: one delayed pair in each run of that many. */
-export function seededOneIn(control: PositiveControl): number {
+function seededOneIn(control: PositiveControl): number {
   return Math.round(1 / control.rate);
 }
 
@@ -654,11 +654,11 @@ export interface PairingCounts {
   unavailable: Partial<Record<PairState, number>>;
 }
 
-export function allPairs(counts: PairingCounts): number {
+function allPairs(counts: PairingCounts): number {
   return counts.later + counts.notLater + counts.excluded + counts.failing + counts.noPass;
 }
 
-export interface KindJudgement {
+interface KindJudgement {
   kind: string;
   pairings: Partial<Record<Pairing, PairingCounts>>;
   /** The test of the arm's `ab` later count against the candidate arm's base/base count; null
@@ -673,7 +673,7 @@ export interface KindJudgement {
   witness: { p: number | null; rank: number; threshold: number; differs: boolean };
 }
 
-export interface PositionJudgement {
+interface PositionJudgement {
   kind: string;
   firstLater: number;
   secondLater: number;
@@ -684,7 +684,7 @@ export interface PositionJudgement {
 }
 
 /** A pair in a state the frame count does not measure, with what its record gives as reasons. */
-export interface ListedPair {
+interface ListedPair {
   arm: Arm;
   pairing: Pairing;
   column: Column;
@@ -698,7 +698,7 @@ export interface ListedPair {
   reasons: string[];
 }
 
-export interface Finding {
+interface Finding {
   step: VerdictStep;
   reason: string;
 }
@@ -828,7 +828,7 @@ const MEASURED_STATES: readonly PairState[] = [
 ];
 
 /** The states with no usable answer, which count toward the caps in every pairing. */
-export const UNAVAILABLE_STATES: readonly PairState[] = [
+const UNAVAILABLE_STATES: readonly PairState[] = [
   "no record",
   "unsettled",
   "oracle unread",
@@ -1581,7 +1581,7 @@ async function readJson<T>(path: string): Promise<T> {
 }
 
 /** The fixed pair counts, or `override` pairs for every pairing in a smoke launch. */
-export function smokePairs(
+function smokePairs(
   config: ParityLaunchConfig,
   override: string | undefined
 ): Record<PairingKey, number> {

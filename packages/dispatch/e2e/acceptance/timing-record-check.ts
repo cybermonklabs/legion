@@ -34,9 +34,9 @@ export const TIMING_LABEL_VALUE = readFileSync(
   "utf8"
 ).trim();
 /** The CPU request, in thousandths of a CPU, that a timed Job's record must show. */
-export const TIMING_CPU_REQUEST_MILLIS = 6000;
+const TIMING_CPU_REQUEST_MILLIS = 6000;
 /** No timed run that started before the build cluster kept held requests counts. */
-export const TIMED_RUNS_AFTER = "2026-12-16T04:14:04Z";
+const TIMED_RUNS_AFTER = "2026-12-16T04:14:04Z";
 
 /** Where and with what one Job ran, as `timing-placement.sh` writes it; `endedFrom` names the
  *  manager's time that `timing-job-launch.sh` took as the end of a command that never ended. */

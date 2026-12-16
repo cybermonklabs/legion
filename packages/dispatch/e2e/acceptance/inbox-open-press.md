@@ -156,7 +156,7 @@ Only measured completed-result marks count; an over-bound mark is a candidate fa
 At the mark, only a missing decision action named `Skip to the answer` is exempt.
 In `ReadingPane.tsx` at both `625b499ceb67b9ceb056545301d98329fe9e18f9` and `ce0c57e0723078811d0b3fb1d9a6105733d411c8`, `onSkipToAnswer={document.showsDocument ? document.skipToBlock : undefined}` draws it only with the document shown.
 `PaneDocument.tsx`'s `skipToBlock` calls `scrollBlockToTop` in `features/doc/scroll-block.ts` to scroll the document column to the answer block.
-The source-named exemption is in `inbox-thread-parity-stages.ts`; it never exempts thread content, ask actions or ask state, and the same action must be present after placement.
+The source-named exemption is in `inbox-thread-parity-stage-rules.ts`; it never exempts thread content, ask actions or ask state, and the same action must be present after placement.
 After placement, only the comparison's named content corrections may differ.
 
 The `issue-comment: replies holding only a GitHub line link, in a paragraph and in a list item, open again with the snippets' lines drawn, and the open ends at a native paint` row draws GitHub line links' snippets in an Inbox thread.

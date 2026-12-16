@@ -30,7 +30,7 @@ export function armE2EDelay(type: string): void {
  *  in the page's `__dispatchE2EDelays`, the hook's own record of the pairs it delayed, which the
  *  harness reads; it is also the marker string by which a candidate bundle is shown to hold no
  *  hook. */
-export function useE2EDelayedValue<T>(value: T): T {
+function useE2EDelayedValue<T>(value: T): T {
   const [shown, setShown] = useState(value);
   const latest = useRef(value);
   const pending = useRef(false);

@@ -1,5 +1,5 @@
 import { parseArgs } from "node:util";
-import { type InboxRepair, readInboxRepair } from "./expert-path-inbox-open";
+import { readInboxRepair } from "./expert-path-inbox-open";
 import {
   assetPattern,
   commitPattern,
@@ -29,6 +29,7 @@ import { makeAdmittedReport } from "./expert-path-report";
 import {
   type Deployment,
   HISTORICAL_MODE,
+  type InboxRepair,
   type ListenerImage,
   MINIMUM,
   type Selection,

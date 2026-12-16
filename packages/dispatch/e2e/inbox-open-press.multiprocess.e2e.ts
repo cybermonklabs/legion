@@ -86,7 +86,11 @@ import {
   type Mode,
   PANE_HEAD,
   PANE_HEAD_TIMED,
+  PRESS_KINDS,
+  type PressKind,
   type PressRecord,
+  type PressRow,
+  type PressSeed,
   type ProbeRecord,
   type ProbeSetting,
   pressPath,
@@ -107,10 +111,6 @@ import {
   threadRowOf,
 } from "./inbox-open-press-record";
 import {
-  PRESS_KINDS,
-  type PressKind,
-  type PressRow,
-  type PressSeed,
   type ReaderMarks,
   readerMarks,
   restoreReaderMarks,

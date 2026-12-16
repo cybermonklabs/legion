@@ -15,12 +15,8 @@ import {
   putAgentState,
 } from "./api";
 import type { DispatchProcess } from "./harness-processes";
-import {
-  PRESS_KINDS,
-  type PressKind,
-  type PressSeed,
-  seedInboxOpenPress,
-} from "./inbox-open-press-seed";
+import { PRESS_KINDS, type PressKind, type PressSeed } from "./inbox-open-press-record";
+import { seedInboxOpenPress } from "./inbox-open-press-seed";
 import { decisionBlock } from "./inbox-reading-pane";
 import { agentRowId, asSession, replyRowId, THREAD_SESSION } from "./inbox-threads";
 import { sql } from "./psql";
@@ -59,7 +55,6 @@ export const PARITY_KINDS = PRESS_KINDS.filter(
   (kind): kind is Exclude<PressKind, "decision-reply" | "retired-decision"> =>
     kind !== "decision-reply" && kind !== "retired-decision"
 );
-export type ParityKind = (typeof PARITY_KINDS)[number];
 const SEED_KINDS = [...PARITY_KINDS, "decision-reply", "retired-decision"] as const;
 type SeedKind = (typeof SEED_KINDS)[number];
 function parityText(kind: PressKind, name: string): string {

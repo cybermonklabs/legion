@@ -48,7 +48,7 @@ usage() {
 verdict_sources=(
   "packages/dispatch/$judge"
   packages/dispatch/e2e/acceptance/inbox-thread-parity-compare.ts
-  packages/dispatch/e2e/acceptance/inbox-thread-parity-stages.ts
+  packages/dispatch/e2e/acceptance/inbox-thread-parity-stage-rules.ts
   packages/dispatch/e2e/acceptance/inbox-thread-parity-launch.json
   packages/dispatch/e2e/inbox-thread-pair-observations.ts
   packages/dispatch/web/src/lib/seeded-delay.ts

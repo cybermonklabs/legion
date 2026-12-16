@@ -289,7 +289,7 @@ export function pageTasks(ended: () => void): PageTasks {
 }
 
 /** Where a timed open's result is: the thread `thread-1` in the page's main content. */
-export const TIMED_RESULT = '#main-content [data-inbox-thread="thread-1"]';
+const TIMED_RESULT = '#main-content [data-inbox-thread="thread-1"]';
 
 /**
  * Timed Inbox opens of the thread `thread-1` on a shown page whose main content is `main`, under

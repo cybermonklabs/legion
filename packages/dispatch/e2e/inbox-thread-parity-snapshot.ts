@@ -76,7 +76,7 @@ import { settledState } from "./settled";
 import { expect } from "./test";
 
 /** Which build this run records. A base captures each open once, after its placement settles; a
- *  candidate also captures it at its completed-result mark (`inbox-thread-parity-stages.ts`). */
+ *  candidate also captures it at its completed-result mark (`inbox-thread-parity-stage-rules.ts`). */
 const build = process.env.DISPATCH_E2E_THREAD_PARITY_BUILD || "candidate";
 if (build !== "base" && build !== "candidate")
   throw new Error(`DISPATCH_E2E_THREAD_PARITY_BUILD must be base or candidate, not ${build}`);
@@ -2625,7 +2625,7 @@ export async function registryResponsePair(
  *  `_webSocketRoutes` of the page and its context, playwright-core 1.64.1): while either request
  *  list is nonempty, Playwright pauses every request of the page until its handler decides. A
  *  WebSocket route mocks the socket inside the page and pauses no request. */
-export function routeCensus(page: Page): { page: number; context: number; webSockets: number } {
+function routeCensus(page: Page): { page: number; context: number; webSockets: number } {
   const count = (owner: Page | BrowserContext, list: "_routes" | "_webSocketRoutes") => {
     const routes: unknown = Reflect.get(owner, list);
     if (!Array.isArray(routes)) throw new Error(`Playwright's ${list} list cannot be read`);

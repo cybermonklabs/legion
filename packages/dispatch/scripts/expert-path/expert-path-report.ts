@@ -1,7 +1,7 @@
 import { PRESS_LIMIT_MS, TIMING_MARK } from "../../web/src/lib/timing-contract";
 import { collectDisplay, collectFirstScreens } from "./expert-path-browser";
 import { collectDeliveryLogs, collectJournalDelivery, collectSend } from "./expert-path-delivery";
-import { type InboxEvent, inboxWindowEnd, summarizeInbox } from "./expert-path-inbox-open";
+import { inboxWindowEnd, summarizeInbox } from "./expert-path-inbox-open";
 import {
   DAY,
   fail,
@@ -25,6 +25,7 @@ import {
   type Collect,
   figureRank,
   type HasPart,
+  type InboxEvent,
   type Inputs,
   MINIMUM,
   OVER_BOUND,

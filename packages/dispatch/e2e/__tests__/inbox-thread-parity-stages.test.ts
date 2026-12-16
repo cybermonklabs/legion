@@ -3,13 +3,15 @@ import type { Surface } from "../acceptance/inbox-thread-parity-compare";
 import {
   assertBaseStages,
   compareStages,
+  stageKey,
+  withMarkStages,
+} from "../acceptance/inbox-thread-parity-stage-rules";
+import {
   type OpenStages,
   pressRecords,
   type StagedParityRecord,
   type StagedSnapshot,
   setupRecords,
-  stageKey,
-  withMarkStages,
 } from "../acceptance/inbox-thread-parity-stages";
 
 const decision = (actions: string[]): Surface => ({

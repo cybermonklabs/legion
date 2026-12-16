@@ -64,7 +64,15 @@ import {
   requestApproval,
   withOpenedAsk,
 } from "./api";
-import { pressResultSelector, type SeedSize } from "./inbox-open-press-record";
+import {
+  type ListSize,
+  type ListTarget,
+  type PressKind,
+  type PressRow,
+  type PressSeed,
+  pressResultSelector,
+  type SeedSize,
+} from "./inbox-open-press-record";
 import { decisionBlock } from "./inbox-reading-pane";
 import {
   agentRowId,
@@ -83,23 +91,6 @@ import { sqlLiteral } from "./seed";
 import { signIn } from "./users";
 
 const PROJECT = "PRESS";
-
-/** A list as one read answers it: `wire`, its body as it goes on the wire to the browser, gzip
- *  with display trees (`Dispatch-Trees: 1`), the bytes production's request log counts for a
- *  browser read; `decoded`, that body decompressed, the bytes the page parses; `plain`, the body
- *  read with neither display trees nor gzip, the bytes the request log counted for a browser read
- *  before display trees and counts for a client that takes neither; `items`, the comments or
- *  messages it holds; and `roots`, the threads it holds. */
-export interface ListSize {
-  readonly wire: number;
-  readonly decoded: number;
-  readonly plain: number;
-  readonly items: number;
-  readonly roots: number;
-}
-
-/** What one list grows to: in each unit it names, at least production's largest. */
-export type ListTarget = Partial<ListSize>;
 
 interface Shape {
   /** The sections of each generated document: a heading, a paragraph and a three-item list. */
@@ -151,64 +142,6 @@ const SHAPES: Readonly<Record<SeedSize, Shape>> = {
 
 /** No list takes more rounds of filler than this to reach its target. */
 const ROUNDS = 60;
-
-export const PRESS_KINDS = [
-  "issue-comment",
-  "spec-comment",
-  "document-comment",
-  "unanchored-document-comment",
-  "answered-ask",
-  "issue-message",
-  "agent",
-  "open-ask",
-  "approval",
-  "decision",
-  "retired-decision",
-  "decision-reply",
-] as const;
-export type PressKind = (typeof PRESS_KINDS)[number];
-
-/** Whether a kind's result is a comment thread, whose comment reads must hold no other thread's
- *  comments. */
-export const COMMENT_KINDS: Readonly<Record<PressKind, boolean>> = {
-  agent: false,
-  "answered-ask": false,
-  approval: false,
-  decision: false,
-  "decision-reply": false,
-  "document-comment": true,
-  "issue-comment": true,
-  "issue-message": false,
-  "open-ask": false,
-  "retired-decision": false,
-  "spec-comment": true,
-  "unanchored-document-comment": true,
-};
-
-/** One pressable row: its Inbox row id and the selector its drawn result matches in the pane. */
-export interface PressRow {
-  readonly row: string;
-  readonly drawn: string;
-}
-
-export interface PressSeed {
-  readonly size: SeedSize;
-  readonly issue: string;
-  readonly documentId: string;
-  /** The decoy row the page opens at. */
-  readonly decoy: PressRow;
-  readonly rows: Readonly<Record<PressKind, readonly [PressRow, PressRow]>>;
-  /** For each row whose result is a thread (the decoy's included): the ID of every comment or
-   *  message the thread holds, its root first, each as its result's `data-inbox-thread-turn`. */
-  readonly members: Readonly<Record<string, readonly string[]>>;
-  /** Each list the seed grew, as it measured it once grown, beside what it grew it to. */
-  readonly lists: Readonly<
-    Record<
-      "issueComments" | "documentComments" | "messages" | "agents" | "ask",
-      { readonly size: ListSize; readonly target: ListTarget }
-    >
-  >;
-}
 
 const SENTENCES = [
   "The first reading took the whole list at once, and the second keeps only what the page draws.",

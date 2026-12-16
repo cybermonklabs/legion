@@ -844,7 +844,7 @@ export interface PaneThread {
 
 /** A question written as a decision block: drawn at its press from the block's readiness
  *  (`decisionReadinessQuery`), and its footer moved into the block once the editor draws it. */
-export interface PaneDecision {
+interface PaneDecision {
   readonly ask: Ask & Pick<AskWithTrees, "question_tree">;
   /** The Inbox's own read of the ask's thread, which the card under the block is seeded from;
    *  undefined where the column's own read of it already holds it. */

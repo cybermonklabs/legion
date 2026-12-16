@@ -4,12 +4,7 @@ import {
   RENDER_SOURCE,
   TIMING_MARK,
 } from "../../web/src/lib/timing-contract";
-import {
-  INBOX_DIAGNOSTICS,
-  type InboxEvent,
-  inboxEvent,
-  validInboxTiming,
-} from "./expert-path-inbox-open";
+import { INBOX_DIAGNOSTICS, inboxEvent, validInboxTiming } from "./expert-path-inbox-open";
 import {
   inWindow,
   type Mark,
@@ -30,6 +25,7 @@ import {
   DRAW_BOUND_PART,
   type HasPart,
   HISTORICAL_PRESS_ENDPOINT,
+  type InboxEvent,
   type Inputs,
   LEGACY_INBOX_SERVER_PARTS,
   markServer,

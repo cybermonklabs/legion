@@ -164,7 +164,7 @@ const parityTree = {
     [
       "packages/dispatch/e2e/acceptance/inbox-thread-parity-judge.ts",
       "packages/dispatch/e2e/acceptance/inbox-thread-parity-compare.ts",
-      "packages/dispatch/e2e/acceptance/inbox-thread-parity-stages.ts",
+      "packages/dispatch/e2e/acceptance/inbox-thread-parity-stage-rules.ts",
       "packages/dispatch/e2e/inbox-thread-pair-observations.ts",
       "packages/dispatch/web/src/lib/seeded-delay.ts",
     ].map((path) => [path, "export {};\n"])

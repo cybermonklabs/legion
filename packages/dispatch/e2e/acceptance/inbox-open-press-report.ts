@@ -100,14 +100,19 @@ import {
 } from "../../web/src/lib/timing-contract";
 import {
   BOUND_MS,
+  COMMENT_KINDS,
   COMMENT_READ,
   expectedThread,
   GATE_P90_MS,
   insertionProbeEnd,
   LAYOUT_NAMES,
   type Layout,
+  type ListSize,
   type Mode,
+  PRESS_KINDS,
+  type PressKind,
   type PressRecord,
+  type PressSeed,
   type PressureFile,
   type PressureLine,
   REQUIRED_PRESSES,
@@ -120,30 +125,23 @@ import {
   type Sequence,
   threadViewProblems,
 } from "../inbox-open-press-record";
-import {
-  COMMENT_KINDS,
-  type ListSize,
-  PRESS_KINDS,
-  type PressKind,
-  type PressSeed,
-} from "../inbox-open-press-seed";
 import type { Placement } from "./timing-record-check";
 
 // --- the gates ---------------------------------------------------------------------------------
 
-export type GateName = "marks" | "native" | "bound" | "membership" | "driver" | "scroll" | "p90";
+type GateName = "marks" | "native" | "bound" | "membership" | "driver" | "scroll" | "p90";
 /** `not gating`: a profile run's percentile, which holds the profiler's and the trace's own work,
  *  or a probe run's, whose times are figures beside the candidate's; neither decides anything,
  *  and only a gate run's percentile without the probe is the qualifying one. */
-export type Decision = "pass" | "fail" | "not decided" | "not gating";
-export type BoundClass = "late content" | "missing paint observation" | "unknown";
+type Decision = "pass" | "fail" | "not decided" | "not gating";
+type BoundClass = "late content" | "missing paint observation" | "unknown";
 /** How the production reader reads the receiver's copy of a mark: `native` a duration to the
  *  result's element paint, `estimate` a duration to a frame estimate, `bound` a run over the
  *  bound, `invalid` no timing. */
-export type MarkClass = "native" | "estimate" | "bound" | "invalid";
-export type Readiness = "ready" | "mark before the complete result" | "no element paint";
+type MarkClass = "native" | "estimate" | "bound" | "invalid";
+type Readiness = "ready" | "mark before the complete result" | "no element paint";
 
-export interface PressJudgement {
+interface PressJudgement {
   readonly layout: Layout;
   readonly kind: PressKind;
   readonly sequence: Sequence;
@@ -190,7 +188,7 @@ export interface PressJudgement {
 }
 
 /** A press of a probe run, read from the insertion probe's record through the shared end rule. */
-export interface ProbeJudgement {
+interface ProbeJudgement {
   /** The press to the probe's end, where the end rule gives one. */
   readonly ms: number | null;
   /** The press to the page's own mark, the moment the end rule reads the view at: all that the
@@ -205,7 +203,7 @@ export interface ProbeJudgement {
   readonly cause: string | null;
 }
 
-export interface SequenceJudgement {
+interface SequenceJudgement {
   readonly layout: Layout;
   readonly kind: PressKind;
   readonly sequence: Sequence;
@@ -237,7 +235,7 @@ export interface SequenceJudgement {
   };
 }
 
-export interface GateFailure {
+interface GateFailure {
   readonly gate: GateName;
   readonly layout: Layout;
   readonly kind: PressKind;
@@ -246,7 +244,7 @@ export interface GateFailure {
 }
 
 /** A list the production seed left under its target in one unit. */
-export interface CoverageShortfall {
+interface CoverageShortfall {
   readonly list: string;
   readonly unit: keyof ListSize;
   readonly size: number;
@@ -937,12 +935,12 @@ export function judgeRun({ presses, rum, run, seed }: RunInput): Judgement {
 
 /** A pressure file the run read: the node's, which every pod on the node adds to, or the run's own
  *  container's. */
-export type PressureSource = "node io" | "node cpu" | "cgroup io" | "cgroup cpu";
+type PressureSource = "node io" | "node cpu" | "cgroup io" | "cgroup cpu";
 
 /** One line of one pressure file over the timed presses: the stall it counted between the reading
  *  before the first press and the one after the last, in microseconds and as a share of the time
  *  between them, and its 10 s and 60 s averages, in percent, at each end. */
-export interface PressureSpan {
+interface PressureSpan {
   readonly source: PressureSource;
   readonly line: "some" | "full";
   readonly stallUs: number;
@@ -1747,10 +1745,10 @@ function probeLines(stored: StoredRun, judgement: Judgement): string[] {
 /** How far apart the eligibility control's probe ends and the candidate gates' application ends
  *  may be at a cell's 90th percentile before the base-against-candidate figures are not like for
  *  like. */
-export const LIKE_FOR_LIKE_MS = 5;
+const LIKE_FOR_LIKE_MS = 5;
 
 /** One cell's figures: its presses, and the median and the 90th percentile of its times. */
-export interface CellFigures {
+interface CellFigures {
   readonly n: number;
   readonly p50: number | null;
   readonly p90: number | null;

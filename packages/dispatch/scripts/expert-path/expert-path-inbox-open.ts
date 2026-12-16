@@ -1,5 +1,5 @@
 import { dirname, resolve } from "node:path";
-import { type InboxOpenMissedPaint, PRESS_LIMIT_MS } from "../../web/src/lib/timing-contract";
+import { PRESS_LIMIT_MS } from "../../web/src/lib/timing-contract";
 import {
   assetPattern,
   commitPattern,
@@ -16,114 +16,26 @@ import {
   timestamp,
   type Window,
 } from "./expert-path-inputs";
-import type { Cohort, Figure, Selection } from "./expert-path-schema";
+import type {
+  BoundEvidence,
+  ClientAsset,
+  ClientFigures,
+  Cohort,
+  EarlierWindow,
+  ExternalCause,
+  InboxCohort,
+  InboxEvent,
+  InboxObservation,
+  InboxRepair,
+  InboxReport,
+  InboxVerdict,
+  Selection,
+} from "./expert-path-schema";
 
 export const INBOX_DIAGNOSTICS = {
   "Press to request start": "requestStart",
   "Press to frame estimate": "estimate",
 } as const;
-export type InboxVerdict = "pass" | "miss" | "unknown" | "pending";
-type Observation =
-  | "native"
-  | "bound"
-  | "missing"
-  | "unsupported"
-  | "unusable"
-  | "visible-before-bound";
-export interface ClientAsset {
-  browser: string;
-  commit?: string | undefined;
-  containsRepair?: boolean | undefined;
-  buildEvidence?: string | undefined;
-  buildRecordSha256?: string | undefined;
-}
-export interface EarlierWindow {
-  repair: string;
-  from: number;
-  to: number;
-  verdict: string;
-  record: string;
-}
-export interface BoundEvidence {
-  event: string;
-  classification: string;
-  visibleBeforeBound?: boolean | undefined;
-  visibleAtMs?: number | undefined;
-  evidence: string;
-}
-export interface ExternalCause {
-  cohort: string;
-  kind: string;
-  cause: string;
-  owner: string;
-  evidence: string;
-  whyUnchangeable: string;
-  unchangeableEvidence: string;
-}
-export interface InboxRepair {
-  commit: string;
-  since: number;
-  proof: string;
-  cause: { record: string; cause: string; evidence: string };
-  assets: readonly ClientAsset[];
-  previous: readonly EarlierWindow[];
-  bounds: readonly BoundEvidence[];
-  external: readonly ExternalCause[];
-}
-export interface ClientFigures {
-  count: number;
-  median: Figure | undefined;
-  p90: number | "over the bound" | undefined;
-  max: number | "over the bound" | undefined;
-}
-export interface InboxEvent {
-  id: string;
-  at: number;
-  configured: boolean;
-  asset: string;
-  provenance: "repaired" | "pre-repair" | "unknown";
-  observation: Observation;
-  ms?: number | undefined;
-  support: "supported" | "unsupported" | "unknown";
-  browser: string;
-  hasServer: boolean;
-  serverPart?: string | undefined;
-  /** A missing observation's page record of why its mark ended at an estimate. Only its lower
-   *  bound decides anything (`aboveByLowerBound`). */
-  missedPaint?: InboxOpenMissedPaint;
-}
-export interface InboxCohort {
-  total: number;
-  judged: number;
-  native: number;
-  bound: number;
-  /** Missing observations counted above the target by their lower bound, never as a time. */
-  byLowerBound: number;
-  /** Eligible opens whose reader scrolled before completion, which keep unknown time. */
-  readerScroll: number;
-  preRepair: number;
-  uncertain: number;
-  unknownTime: number;
-  missing: number;
-  unsupported: number;
-  unusable: number;
-  withoutServer: number;
-  unexplainedBounds: number;
-  ownerListReads: number;
-  measuredP90?: number | "over the bound" | undefined;
-  favourableP90: number | "unbounded" | undefined;
-  unfavourableP90: number | "unbounded" | undefined;
-  verdict: InboxVerdict;
-  speed: InboxVerdict | "external";
-}
-export interface InboxReport {
-  repair: InboxRepair;
-  window: Window;
-  events: readonly InboxEvent[];
-  cohorts: Record<Cohort, InboxCohort>;
-  assets: ({ browser: string; cohorts: Record<Cohort, ClientFigures> } & ClientFigures)[];
-  browsers: { browser: string; support: string; count: number }[];
-}
 
 export function inboxProvenance(repair: InboxRepair, asset: string): InboxEvent["provenance"] {
   const entry = repair.assets.find(({ browser }) => browser === asset);
@@ -176,7 +88,7 @@ export function inboxEvent(
   serverPart?: string
 ): InboxEvent {
   const exact = repair.bounds.find(({ event }) => event === mark.id);
-  const observation: Observation = !validInboxTiming(mark)
+  const observation: InboxObservation = !validInboxTiming(mark)
     ? "unusable"
     : mark.overBound
       ? exactBoundObservation(exact)
@@ -277,7 +189,7 @@ function thresholdExtremeP90(
   return percentile(values);
 }
 
-export function judgeInboxCohort(
+function judgeInboxCohort(
   events: readonly InboxEvent[],
   repair: InboxRepair,
   cohort: Cohort,
@@ -318,7 +230,7 @@ export function judgeInboxCohort(
       : verdict === "miss" && external
         ? "external"
         : verdict;
-  const count = (kind: Observation) =>
+  const count = (kind: InboxObservation) =>
     eligible.filter((event) => event.observation === kind).length;
   return {
     total: events.length,

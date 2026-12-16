@@ -17,7 +17,9 @@ import {
   LAYOUTS,
   type Layout,
   type Mode,
+  type PressKind,
   type PressRecord,
+  type PressSeed,
   type ProbeSetting,
   parsePressure,
   REQUIRED_PRESSES,
@@ -32,7 +34,6 @@ import {
   type ThreadRowSeen,
   type ThreadView,
 } from "../inbox-open-press-record";
-import type { PressKind, PressSeed } from "../inbox-open-press-seed";
 
 const application = "00000000-0000-4000-8000-0000000000a1";
 const build = "/assets/index-Example.js";

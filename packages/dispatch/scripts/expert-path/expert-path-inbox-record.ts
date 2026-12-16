@@ -1,9 +1,6 @@
 import {
   aboveByLowerBound,
   exactBoundObservation,
-  type InboxEvent,
-  type InboxRepair,
-  type InboxReport,
   inboxJudged,
   inboxProvenance,
   summarizeInbox,
@@ -22,6 +19,9 @@ import {
 } from "./expert-path-inputs";
 import {
   COHORTS,
+  type InboxEvent,
+  type InboxRepair,
+  type InboxReport,
   MINIMUM,
   PER_BUILD_LABEL,
   PRIMARY,
@@ -43,7 +43,7 @@ const figure = (value: unknown) =>
           ? `at least ${value.atLeast} ms`
           : `${value} ms`;
 
-export function inboxSpeed(report: InboxReport): "pass" | "miss" | "unknown" | "pending" {
+function inboxSpeed(report: InboxReport): "pass" | "miss" | "unknown" | "pending" {
   const speeds = COHORTS.map((cohort) => report.cohorts[cohort].speed);
   if (speeds.includes("miss")) return "miss";
   if (speeds.includes("unknown")) return "unknown";
@@ -76,7 +76,7 @@ function missedPaintLine(event: InboxEvent, md: (text: string) => string): strin
   ];
 }
 
-export function inboxVerdictLines(report: InboxReport): string[] {
+function inboxVerdictLines(report: InboxReport): string[] {
   return COHORTS.map((cohort) => {
     const row = report.cohorts[cohort];
     return `Inbox open ${cohort} verdict: ${row.verdict}. Judged: ${row.judged}; native: ${row.native}; bound: ${row.bound}; measured p90: ${figure(row.measuredP90)}; pass-favouring p90: ${figure(row.favourableP90)}; miss-favouring p90: ${figure(row.unfavourableP90)}; speed condition: ${row.speed}.`;

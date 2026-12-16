@@ -6,8 +6,8 @@
  *   it ran on (`RunHead`);
  * - `run.json`, written by the spec: the mode, the seed, the cases, the browser and the node's and
  *   the run's own disk and processor pressure at each end of the timed presses (`RunShape`);
- * - `seed.json`: the seed (`PressSeed`, `inbox-open-press-seed.ts`), with the reply IDs of each
- *   answered ask as the API read them once seeded (`RecordedSeed`);
+ * - `seed.json`: the seed (`PressSeed`), as `inbox-open-press-seed.ts` wrote it, with the reply IDs
+ *   of each answered ask as the API read them once seeded (`RecordedSeed`);
  * - `rum.json`: every custom RUM action the proxy's receiver took, as the SDK sent it
  *   (`RumActionEvent`);
  * - `<layout>/<kind>/<sequence>-<index>.json`, one per press (`PressRecord`), with a screenshot
@@ -37,7 +37,6 @@ import {
 } from "../web/src/lib/inbox-open-end";
 import { compareTimestamps } from "../web/src/lib/timestamps";
 import { PRESS_LIMIT_MS } from "../web/src/lib/timing-contract";
-import type { PressKind, PressRow, PressSeed } from "./inbox-open-press-seed";
 
 /** Each layout of the Inbox the Verification names: the reading column beside the list from 1280
  *  px, the reading view below it, and the phone's own view below 768 px. */
@@ -86,7 +85,7 @@ export const PANE_HEAD_TIMED = "[data-approval-request-approve]";
  *
  * Serialized into the page (`RESULT_SHOWN_SCRIPT`), so it names nothing outside its arguments.
  */
-export function resultShown(
+function resultShown(
   results: readonly Element[],
   visible: (element: Element) => boolean,
   head: string
@@ -105,6 +104,81 @@ export type ProbeSetting = "off" | "insertion";
 /** `production`: owners as large as production's largest; `small`: a seed for loop runs, which no
  *  percentile gate is decided on. */
 export type SeedSize = "production" | "small";
+
+/** A list as one read answers it: `wire`, its body as it goes on the wire to the browser, gzip
+ *  with display trees (`Dispatch-Trees: 1`), the bytes production's request log counts for a
+ *  browser read; `decoded`, that body decompressed, the bytes the page parses; `plain`, the body
+ *  read with neither display trees nor gzip, the bytes the request log counted for a browser read
+ *  before display trees and counts for a client that takes neither; `items`, the comments or
+ *  messages it holds; and `roots`, the threads it holds. */
+export interface ListSize {
+  readonly wire: number;
+  readonly decoded: number;
+  readonly plain: number;
+  readonly items: number;
+  readonly roots: number;
+}
+
+/** What one list grows to: in each unit it names, at least production's largest. */
+export type ListTarget = Partial<ListSize>;
+
+export const PRESS_KINDS = [
+  "issue-comment",
+  "spec-comment",
+  "document-comment",
+  "unanchored-document-comment",
+  "answered-ask",
+  "issue-message",
+  "agent",
+  "open-ask",
+  "approval",
+  "decision",
+  "retired-decision",
+  "decision-reply",
+] as const;
+export type PressKind = (typeof PRESS_KINDS)[number];
+
+/** Whether a kind's result is a comment thread, whose comment reads must hold no other thread's
+ *  comments. */
+export const COMMENT_KINDS: Readonly<Record<PressKind, boolean>> = {
+  agent: false,
+  "answered-ask": false,
+  approval: false,
+  decision: false,
+  "decision-reply": false,
+  "document-comment": true,
+  "issue-comment": true,
+  "issue-message": false,
+  "open-ask": false,
+  "retired-decision": false,
+  "spec-comment": true,
+  "unanchored-document-comment": true,
+};
+
+/** One pressable row: its Inbox row id and the selector its drawn result matches in the pane. */
+export interface PressRow {
+  readonly row: string;
+  readonly drawn: string;
+}
+
+export interface PressSeed {
+  readonly size: SeedSize;
+  readonly issue: string;
+  readonly documentId: string;
+  /** The decoy row the page opens at. */
+  readonly decoy: PressRow;
+  readonly rows: Readonly<Record<PressKind, readonly [PressRow, PressRow]>>;
+  /** For each row whose result is a thread (the decoy's included): the ID of every comment or
+   *  message the thread holds, its root first, each as its result's `data-inbox-thread-turn`. */
+  readonly members: Readonly<Record<string, readonly string[]>>;
+  /** Each list the seed grew, as it measured it once grown, beside what it grew it to. */
+  readonly lists: Readonly<
+    Record<
+      "issueComments" | "documentComments" | "messages" | "agents" | "ask",
+      { readonly size: ListSize; readonly target: ListTarget }
+    >
+  >;
+}
 
 /** The presses of each sequence of a case that the Verification's `c-open` counts. */
 export const REQUIRED_PRESSES = 20;
@@ -474,7 +548,7 @@ export type RecordedSeed = PressSeed & {
 
 /** What starts every identifier the insertion probe writes. No Inbox open's identifier starts so
  *  (`isInboxOpenIdentifier`), so the application's own watcher never takes a probe's tag. */
-export const INSERTION_PROBE_IDENTIFIER = "inbox-open-probe:";
+const INSERTION_PROBE_IDENTIFIER = "inbox-open-probe:";
 
 /** The prefix of the identifiers the insertion probe writes in one press: that press's own, so an
  *  element an earlier press tagged reads as another selection's. */
@@ -489,7 +563,7 @@ export function insertionProbePrefix(
 
 /** An element entry of an element inside the result, as the probe took it (page clock). The
  *  probe names each element it records by a number of its own. */
-export interface InsertionProbeEntry {
+interface InsertionProbeEntry {
   readonly element: number;
   readonly identifier: string;
   readonly renderTime: number;
@@ -501,7 +575,7 @@ export interface InsertionProbeEntry {
 /** The page's own mark of a press as the probe saw it: its moment (page clock), and each element
  *  of the result that carried an `elementtiming` then and was in view (`inboxOpenInView`) and
  *  demanded (`inboxOpenDemanded`), with that identifier, its tag and its first words. */
-export interface InsertionProbeDecision {
+interface InsertionProbeDecision {
   readonly moment: number;
   readonly inView: readonly {
     readonly element: number;
@@ -551,7 +625,7 @@ export interface InsertionProbe {
  * tagged element inside the result was put in, observes element paints and nothing else, and reads
  * the view at each mark of the page.
  */
-export function installInsertionProbe(
+function installInsertionProbe(
   page: Window & typeof globalThis,
   kinds: readonly InboxOpenHolderKind[],
   shown: (element: Element) => boolean,
@@ -823,7 +897,7 @@ export interface ThreadRowSeen {
 }
 
 /** `index` counts turns outside the normal fold, including a comment or message root. */
-export interface DrawnReply {
+interface DrawnReply {
   readonly index: number;
   readonly id: string | null;
   readonly text: string;
@@ -933,7 +1007,7 @@ export function threadRowOf(body: unknown, threadId: string): ThreadRowSeen | nu
 }
 
 /** Serialized into the page, so this reader must name nothing outside itself. */
-export function drawnThread(result: Element, every: boolean, standIn: string): ThreadView | null {
+function drawnThread(result: Element, every: boolean, standIn: string): ThreadView | null {
   const ask = result.querySelector("[data-ask-thread]");
   const section =
     ask ??
@@ -1015,7 +1089,7 @@ export const DRAWN_THREAD_SCRIPT = `{
 
 /** A text's letters and digits alone, in lower case: a drawn reply and the read's words of it are
  *  compared so, whatever spaces, marks and punctuation each puts between its words. */
-export function wordKey(text: string): string {
+function wordKey(text: string): string {
   return text
     .normalize("NFKC")
     .toLowerCase()
@@ -1188,7 +1262,7 @@ export interface ReadTarget {
 }
 
 /** The watch is on the turn's parent; measuring only the body would omit its head and actions. */
-export function readTargetOf(result: Element, id: string): ReadTarget | null {
+function readTargetOf(result: Element, id: string): ReadTarget | null {
   const turn = [...result.querySelectorAll("[data-inbox-thread-turn]")].find(
     (element) => element.getAttribute("data-inbox-thread-turn") === id
   );

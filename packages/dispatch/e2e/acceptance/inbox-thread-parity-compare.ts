@@ -4,6 +4,7 @@ import { createInflate, deflateSync, inflateSync } from "node:zlib";
 import {
   eventReceipt,
   type PairBrowserObservation,
+  type PairReceipt,
   type RegistryAnswer,
   SETTLE_BOUND_MS,
 } from "../inbox-thread-pair-observations";
@@ -13,7 +14,7 @@ import {
   differences,
   stageKey,
   withMarkStages,
-} from "./inbox-thread-parity-stages";
+} from "./inbox-thread-parity-stage-rules";
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export const FROZEN_THREAD_BASE = "625b499ceb67b9ceb056545301d98329fe9e18f9";
@@ -203,11 +204,6 @@ export interface StaleConversationResponse {
   expectedParent: string;
   actualParent: string;
   observations: ConversationObservation[];
-}
-export interface PairReceipt {
-  at: number;
-  kind: "websocket-message" | "fetch-promise";
-  ids: string[];
 }
 export interface PaintedApplication {
   releasedAt: number;

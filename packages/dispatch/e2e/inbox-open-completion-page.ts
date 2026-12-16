@@ -44,7 +44,7 @@ const MARK_GRACE_MS = 3_000;
 const FRAMES_AFTER_MARK = 10;
 
 /** A rectangle in the window's coordinates, as Chromium measured it. */
-export interface Rect {
+interface Rect {
   readonly x: number;
   readonly y: number;
   readonly width: number;
@@ -52,7 +52,7 @@ export interface Rect {
 }
 
 /** Where an element painted with no area stood when its entry arrived (`SeenEntry.clip`). */
-export interface Clip {
+interface Clip {
   readonly element: Rect;
   readonly scroller: (Rect & { readonly top: number }) | null;
   readonly window: { readonly width: number; readonly height: number };
@@ -67,14 +67,14 @@ export interface Clip {
 }
 
 /** A scroll of the pane's scroller: when, to where, and how tall its scrollport stood. */
-export interface Scroll {
+interface Scroll {
   readonly at: number;
   readonly top: number;
   readonly height: number;
 }
 
 /** One Element Timing entry as the page's own observer received it. */
-export interface SeenEntry {
+interface SeenEntry {
   readonly identifier: string;
   /** The record's number for the entry's element (`CompletionState.elements`), null where
    *  Chromium named none. */
@@ -125,20 +125,20 @@ export interface Decision {
   readonly sidewaysOut: readonly number[];
 }
 
-export interface SeenMark {
+interface SeenMark {
   readonly at: number;
   readonly item: string | null;
   readonly context: Record<string, unknown>;
   readonly decision: Decision | null;
 }
 
-export interface SeenInput {
+interface SeenInput {
   readonly type: string;
   readonly at: number;
 }
 
 /** A write of an `elementtiming` value to an element that was in the page. */
-export interface TagWrite {
+interface TagWrite {
   readonly at: number;
   readonly element: number;
   readonly old: string | null;
@@ -147,7 +147,7 @@ export interface TagWrite {
 
 /** An element of `OpenTarget.firstWords` as it stood when the record saw it put into the page,
  *  before the paint that showed it, and as it stands when the record is read. */
-export interface Words {
+interface Words {
   readonly element: number;
   readonly first: string;
   readonly now: string;
@@ -856,7 +856,7 @@ function pngChunk(type: string, data: Buffer): Buffer {
 }
 
 /** A PNG of one colour, `width` by `height`: a picture Chromium paints at a size of its own. */
-export function solidPng(width: number, height: number): Uint8Array<ArrayBuffer> {
+function solidPng(width: number, height: number): Uint8Array<ArrayBuffer> {
   const header = Buffer.alloc(13);
   header.writeUInt32BE(width, 0);
   header.writeUInt32BE(height, 4);
@@ -904,7 +904,7 @@ export async function seedPicture(
 }
 
 /** The public repository and commit a snippet's line link names, answered by the fake GitHub. */
-export const SNIPPET_REPO = "acme/inbox-completion";
+const SNIPPET_REPO = "acme/inbox-completion";
 const SNIPPET_COMMIT = "3826c0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7";
 const SNIPPET_PATH = "src/first.go";
 

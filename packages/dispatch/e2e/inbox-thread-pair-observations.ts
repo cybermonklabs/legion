@@ -1,9 +1,8 @@
 import { setTimeout as pause } from "node:timers/promises";
 import type { Page } from "@playwright/test";
-import type { PairReceipt } from "./acceptance/inbox-thread-parity-compare";
 
 /** How long both pages must have had no API read in flight before a pair's content is read. */
-export const SETTLE_QUIET_MS = 1_200;
+const SETTLE_QUIET_MS = 1_200;
 /** The least time after the release before a pair's content is read: past the app's one-second
  *  floor between two fetches of one query, so a read held by that floor has run. */
 export const SETTLE_AFTER_RELEASE_MS = 3_000;
@@ -12,7 +11,7 @@ export const SETTLE_BOUND_MS = 15_000;
 /** The agent registry poll's reads, which the retention row's pages start every second
  *  (`pollAgentListEvery`), so they never leave `SETTLE_QUIET_MS` free: one in flight keeps a page
  *  from settling, but its end does not restart the quiet time. */
-export const REGISTRY_POLL_PATHS: readonly string[] = ["/api/v1/agents", "/api/v1/agents/states"];
+const REGISTRY_POLL_PATHS: readonly string[] = ["/api/v1/agents", "/api/v1/agents/states"];
 
 /** One page's API reads: how many are in flight, and when the last read outside
  *  `REGISTRY_POLL_PATHS` ended. */
@@ -78,6 +77,11 @@ export interface PairBrowserObservation {
     fetchFulfilledAt: number | null;
     registryTitles: { session: string; title: string }[];
   }[];
+}
+export interface PairReceipt {
+  at: number;
+  kind: "websocket-message" | "fetch-promise";
+  ids: string[];
 }
 export interface PairReceiptReading {
   observation: PairBrowserObservation;

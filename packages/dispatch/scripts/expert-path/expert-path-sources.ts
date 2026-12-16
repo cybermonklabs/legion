@@ -12,7 +12,7 @@ import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limit
 import { RUM_MARKS } from "../../web/src/lib/timing-contract";
 import { shellQuote } from "../shell-quote";
 import { matchDeliveryRequests } from "./expert-path-delivery";
-import { type InboxRepair, qualifyInboxServers } from "./expert-path-inbox-open";
+import { qualifyInboxServers } from "./expert-path-inbox-open";
 import {
   ACCEPT_WINDOW,
   addIssueAskAttribution,
@@ -56,6 +56,7 @@ import {
   deploymentSpan,
   type Evidence,
   type EvidenceSources,
+  type InboxRepair,
   type Inputs,
   type RequestDelivery,
   type ReviewedCause,
