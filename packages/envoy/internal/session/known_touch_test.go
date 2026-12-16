@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
 	"sync"
@@ -82,6 +83,29 @@ func (r knownTouchRig) requireTouched(t *testing.T, id string, revision uint64) 
 		t.Fatalf("%s after the sweep: last_seen %d, revision %d; want last_seen %d and revision past %d", id, record.LastSeen, entry.Revision(), r.clock.Now().UnixMilli(), revision)
 	}
 	return record
+}
+
+// passUntilTouched drives the hourly pass, one pass at a time, until id's record is touched past
+// revision (the reading requireTouched requires), through the shared wait. The pass's touch runs
+// under the store's own context, which holds no deadline, so each of its bucket calls takes the
+// bound the code under it arms for such a caller, nats.go's five seconds for a write and the bus's
+// RequestTimeout for a read from the stream's leader; a loaded runner can outlast either with
+// nothing wrong (CI run 49662016669: "read key =chunk.….0 of KV bucket envoy_known_sessions from
+// its stream's leader: context deadline exceeded"). A touch that failed is the store's to try again
+// at its next pass (touchDue), so the next pass is the wait for it, and a touch that never lands
+// fails the wait naming the last record read.
+func (r knownTouchRig) passUntilTouched(t *testing.T, id string, revision uint64) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("a pass of the sweep to touch %s past revision %d at last_seen %d", id, revision, r.clock.Now().UnixMilli()), func() (string, bool) {
+		r.pass(t)
+		record := r.read(t, id)
+		entry, err := r.kv.Get(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprintf("last_seen %d, revision %d", record.LastSeen, entry.Revision()),
+			record.LastSeen == r.clock.Now().UnixMilli() && entry.Revision() > revision
+	})
 }
 
 func TestTheSweepTouchesOnlyTheDueRecordsOfSessionsOfItsMachineThatAreNotGone(t *testing.T) {
@@ -492,8 +516,7 @@ func TestATouchOfARecordInChunksKeepsEveryTopic(t *testing.T) {
 	r.known.records.Put(watcher, epoch, "ses_touch_chunks", newKnownRow(KnownSession{SessionID: "ses_touch_chunks", Topics: []string{"notifications.team.copy"}, LastSeen: r.clock.Now().UnixMilli()}, kvchunk.Layout{}), entry.Revision()+10000)
 	r.known.mu.Unlock()
 	r.clock.set(r.clock.Now().Add(25 * time.Hour))
-	r.pass(t)
-	r.requireTouched(t, "ses_touch_chunks", entry.Revision())
+	r.passUntilTouched(t, "ses_touch_chunks", entry.Revision())
 	// Read answers a record in chunks from its manifest, which leaves out the topics it could not
 	// fit, so the topics are read from the record the leader stores: its head and each chunk.
 	kv := r.known.watch().KV()

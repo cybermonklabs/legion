@@ -17,15 +17,18 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // freshSessionConsumersOnStream is the shared server's stream in the test's own account, the
 // selection bucket with its sentinel saying the cutover is done (consumernames.CreateSessionBucket,
 // as the operator's create-bucket writes it), and SessionConsumers in the fresh mode beside it.
+// The create is made under the shared wait's context (testwait.Context): with no deadline its
+// requests take nats.go's five seconds and its wait for the new stream createBucketWait's thirty.
 func freshSessionConsumersOnStream(t *testing.T) (*Client, *SessionConsumers, *consumernames.KVStore) {
 	t.Helper()
 	owner, consumers, conn := freshSessionConsumersWithoutBucket(t)
-	store, err := consumernames.CreateSessionBucket(context.Background(), conn, ConnRequester{Conn: conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1})
+	store, err := consumernames.CreateSessionBucket(testwait.Context(t), conn, ConnRequester{Conn: conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1})
 	if err != nil {
 		t.Fatalf("create the selection bucket: %v", err)
 	}
@@ -33,16 +36,18 @@ func freshSessionConsumersOnStream(t *testing.T) (*Client, *SessionConsumers, *c
 }
 
 // freshSessionConsumersWithoutBucket is freshSessionConsumersOnStream with no selection bucket, and
-// a plain connection of the test's own to the server.
+// a plain connection of the test's own to the server. Both clients are built through answered, as
+// sessionConsumersOnStream's are, so their JetStream requests wait to the test's give-up and not
+// the bus's ten seconds: a request a loaded runner answers after those ten seconds is answered.
 func freshSessionConsumersWithoutBucket(t *testing.T) (*Client, *SessionConsumers, *natsgo.Conn) {
 	t.Helper()
 	uri := testnats.URL(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, WithConsumerNames(consumernames.ModeFresh))
+	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t, WithConsumerNames(consumernames.ModeFresh))...)
 	if err != nil {
 		t.Fatalf("connect session consumers in the fresh mode: %v", err)
 	}
@@ -62,10 +67,11 @@ func streamConsumers(t *testing.T, owner *Client) []string {
 	return names
 }
 
-// selectionRecord reads sessionID's selection record.
+// selectionRecord reads sessionID's selection record, under the shared wait's context
+// (testwait.Context) rather than the five seconds the store bounds a read with no deadline by.
 func selectionRecord(t *testing.T, store *consumernames.KVStore, sessionID string) consumernames.Record {
 	t.Helper()
-	record, _, err := store.Read(context.Background(), sessionID)
+	record, _, err := store.Read(testwait.Context(t), sessionID)
 	if err != nil {
 		t.Fatalf("read the selection record of %s: %v", sessionID, err)
 	}
@@ -307,11 +313,17 @@ func TestAFreshRestartThatNarrowsTheFilterReportsWhatItPassesOver(t *testing.T) 
 	}
 }
 
-// pullSessionNamed starts a pull of sessionID's consumer name, stopped when the test ends.
+// pullSessionNamed starts a pull of sessionID's consumer name, stopped when the test ends. A pull
+// started while the session consumers' client reads its connection down sends nothing and answers
+// the loss at once (Pull), which a loaded runner can read for a connection that is up
+// (connForRequest), so the pull is started again once the connection is back (madeAgainOnceBack).
 func pullSessionNamed(t *testing.T, consumers *SessionConsumers, sessionID, name string) *SessionPull {
 	t.Helper()
-	pull, err := consumers.Pull(context.Background(), sessionID, name)
-	if err != nil {
+	var pull *SessionPull
+	if err := madeAgainOnceBack(testwait.Context(t), func() (err error) {
+		pull, err = consumers.Pull(testwait.Context(t), sessionID, name)
+		return err
+	}); err != nil {
 		t.Fatalf("pull %s: %v", name, err)
 	}
 	t.Cleanup(pull.Stop)

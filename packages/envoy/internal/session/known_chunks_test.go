@@ -25,10 +25,11 @@ import (
 )
 
 // chunkSubjects is how many subjects under the chunk keys the known-session bucket's stream holds a
-// message on: live chunks and the markers replaced chunks left, read from the stream itself.
+// message on: live chunks and the markers replaced chunks left, read from the stream itself. The
+// read waits to the test's give-up (testnats.MaxWait), not nats.go's own five seconds.
 func chunkSubjects(t *testing.T, conn *nats.Conn) int {
 	t.Helper()
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -48,6 +49,12 @@ func chunkSubjects(t *testing.T, conn *nats.Conn) int {
 // after the day, and requires after each pass that the bucket hold the live chunks alone. The
 // connection is a fixture's (bustest.Fixture), so the store creates its bucket, since no listener
 // creates one.
+//
+// Each write and pass is made under the shared wait's context (testwait.Context): a call with no
+// deadline of its own takes nats.go's five seconds for each request of the bucket's jetstream
+// handle, and the bus's RequestTimeout for a read from the stream's leader, which a loaded runner
+// can outlast with nothing wrong (CI run 49662016669, heartbeats 32 and 35). The watcher's
+// deliveries are waited for through the shared wait too, not a span of the test's own.
 func heartbeatDay(t *testing.T, purge bool) (int, int) {
 	t.Helper()
 	_, uri := testnats.StartConfig(t, "jetstream {}\n", []string{"-js"}, true)
@@ -55,12 +62,13 @@ func heartbeatDay(t *testing.T, purge bool) (int, int) {
 	t.Cleanup(conn.Close)
 	clock := &knownClock{at: time.Now()}
 	known := openKnownOn(t, conn, clock.Now, WithKnownSessionTimers(clocktest.New(clock.Now())))
+	ctx := testwait.Context(t)
 	topics := []string{"notifications.dispatch.issue.K-0.>"}
 	for i := range 300 {
 		topics = append(topics, fmt.Sprintf("notifications.dispatch.issue.K-0.t%04d-%s", i, strings.Repeat("x", 3900)))
 	}
 	record := KnownSession{SessionID: "ses_known_day", Topics: topics}
-	if err := known.RecordWithin(t.Context(), record); err != nil {
+	if err := known.RecordWithin(ctx, record); err != nil {
 		t.Fatalf("record the session: %v", err)
 	}
 	row, ok := known.cached("ses_known_day")
@@ -70,19 +78,20 @@ func heartbeatDay(t *testing.T, purge bool) (int, int) {
 	chunks := row.stored().Chunks
 	for beat := range 144 {
 		clock.set(clock.Now().Add(KnownSessionRefreshAge))
-		if err := known.RecordWithin(t.Context(), record); err != nil {
+		if err := known.RecordWithin(ctx, record); err != nil {
 			t.Fatalf("heartbeat %d: %v", beat, err)
 		}
-		testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the watcher to deliver the deletes of the replaced chunks", func() bool {
+		testwait.Until(t, fmt.Sprintf("heartbeat %d: the watcher to deliver the deletes of the %d replaced chunks", beat, chunks), func() (int, bool) {
 			known.mu.RLock()
 			defer known.mu.RUnlock()
-			return len(known.markers.Due(clock.Now())) >= chunks
+			due := len(known.markers.Due(clock.Now()))
+			return due, due >= chunks
 		})
 		if !purge {
 			continue
 		}
 		clock.set(clock.Now().Add(kvchunk.MarkerGrace))
-		purged, err := known.purgeChunkMarkers(t.Context())
+		purged, err := known.purgeChunkMarkers(ctx)
 		if err != nil || purged < chunks {
 			t.Fatalf("heartbeat %d: the marker pass purged %d markers (%v), want the %d chunks the rewrite replaced", beat, purged, err, chunks)
 		}
@@ -390,10 +399,11 @@ func openKnownOn(t *testing.T, conn *nats.Conn, now func() time.Time, extra ...K
 }
 
 // rawKnown is the known-session bucket on conn as a raw handle, which reads what is stored with no
-// reassembly of its own.
+// reassembly of its own. Its requests wait to the test's give-up (testnats.MaxWait), not nats.go's
+// own five seconds.
 func rawKnown(t *testing.T, conn *nats.Conn) nats.KeyValue {
 	t.Helper()
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}

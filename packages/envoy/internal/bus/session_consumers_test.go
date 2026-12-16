@@ -1003,12 +1003,21 @@ func untilAnAttemptDecides(t *testing.T, want, prefix string, attempt func(sessi
 }
 
 // waitForAckFloor waits for the server to have taken the acks that bring sessionID's ack floor to
-// floor.
+// floor. Each read is made under the shared wait's context (testwait.Context): with no deadline of
+// its own a read takes the bound the code under it arms for such a caller, five seconds for the
+// fresh mode's selection store (consumernames.KVStore) and RequestTimeout for a client that set no
+// request wait, which a loaded runner can outlast with nothing wrong. A read that sent nothing,
+// its connection read down (connForRequest), is made again once the connection is back
+// (madeAgainOnceBack), as the listener makes it.
 func waitForAckFloor(t *testing.T, consumers *SessionConsumers, sessionID string, floor uint64) {
 	t.Helper()
+	ctx := testwait.Context(t)
 	waitUntil(t, fmt.Sprintf("the ack floor of %s to reach %d", sessionID, floor), func() (bool, string) {
-		info, err := consumers.Info(context.Background(), sessionID)
-		if err != nil {
+		var info *jetstream.ConsumerInfo
+		if err := madeAgainOnceBack(ctx, func() (err error) {
+			info, err = consumers.Info(ctx, sessionID)
+			return err
+		}); err != nil {
 			t.Fatalf("info: %v", err)
 		}
 		return info.AckFloor.Stream == floor, fmt.Sprintf("it stayed %d", info.AckFloor.Stream)
