@@ -25,6 +25,8 @@ The theorems, each over every state the statement reads:
   effect allocator, its one effect the refusal.
 - `doneState_passed`, `returnedInput_running`: a revoked input runs, and a move past its line leaves a task that does
   not merge passed on an attesting plan, so the settle's `finishAttested` is what makes it done (`settle_moves_frame`).
+  Over every event, `done_only_through_attestation` (`DoneOnlyStep.lean`) states it whole: a task that does not merge,
+  done in a step's output and not in its input, holds a pass from every attester that reads it.
 - `entry_keeps`, `entry_others`: an entry writes only the entered task, keeping its pass count and line, and its wait
   unless its agent is busy. The faults `RevokeLoop` and `RevokeOnMain` read them.
 

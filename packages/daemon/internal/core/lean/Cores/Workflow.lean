@@ -66,6 +66,10 @@ import Cores.Workflow.Witnesses.RevokeInputs
 import Cores.Workflow.Faults.RevokeLoop
 import Cores.Workflow.Faults.RevokeOnMain
 import Cores.Workflow.Faults.OnMainRefusalSpends
+import Cores.Workflow.DoneOnly
+import Cores.Workflow.DoneOnlyWalk
+import Cores.Workflow.DoneOnlyStep
+import Cores.Workflow.Faults.DoneByPass
 import Cores.Workflow.Witnesses.StationaryMove
 import Cores.Workflow.Faults.RoundStuckOpened
 import Cores.Workflow.Faults.AttestNamesOnly

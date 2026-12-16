@@ -639,6 +639,36 @@
       "test": "TestLean_Witnesses_RevokeInputs_done_again_through_finishAttested"
     },
     {
+      "name": "Workflow.DoneOnly.attested_of_taskAttested",
+      "module": "Cores.Workflow.DoneOnly",
+      "test": "TestLean_DoneOnly_attested_of_taskAttested"
+    },
+    {
+      "name": "Workflow.DoneOnly.attested_congr",
+      "module": "Cores.Workflow.DoneOnly",
+      "test": "TestLean_DoneOnly_attested_congr"
+    },
+    {
+      "name": "Workflow.KeepsDone.finishPass",
+      "module": "Cores.Workflow.DoneOnlyWalk",
+      "test": "TestLean_DoneOnlyWalk_KeepsDone_finishPass"
+    },
+    {
+      "name": "Workflow.KeepsDone.settleAttestations",
+      "module": "Cores.Workflow.DoneOnlyWalk",
+      "test": "TestLean_DoneOnlyWalk_KeepsDone_settleAttestations"
+    },
+    {
+      "name": "Workflow.done_only_through_attestation",
+      "module": "Cores.Workflow.DoneOnlyStep",
+      "test": "TestLean_DoneOnlyStep_done_only_through_attestation"
+    },
+    {
+      "name": "Workflow.done_only_through_attestation_coverage",
+      "module": "Cores.Workflow.DoneOnlyStep",
+      "test": "TestLean_DoneOnlyStep_done_only_through_attestation_coverage"
+    },
+    {
       "name": "Workflow.Witnesses.NoFailedInputs.own_step_runs_again",
       "module": "Cores.Workflow.Witnesses.NoFailedInputs",
       "test": "TestLean_Witnesses_NoFailedInputs_own_step_runs_again"
@@ -5631,6 +5661,16 @@
       "test": "TestLean_Faults_OnMainRefusalSpends_refutes",
       "valid": "Workflow.Faults.OnMainRefusalSpends.spend_differs",
       "valid_test": "TestLean_Faults_OnMainRefusalSpends_spend_differs"
+    },
+    {
+      "id": "done-by-pass",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.DoneByPass",
+      "refutes": "Workflow.done_only_through_attestation",
+      "witness": "Workflow.Faults.DoneByPass.refutes",
+      "test": "TestLean_Faults_DoneByPass_refutes",
+      "valid": "Workflow.Faults.DoneByPass.marks_differs",
+      "valid_test": "TestLean_Faults_DoneByPass_marks_differs"
     },
     {
       "id": "mr-review-report-bad-input",
