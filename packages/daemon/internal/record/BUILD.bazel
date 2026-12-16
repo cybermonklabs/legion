@@ -67,6 +67,7 @@ go_library(
         "status_write_ids.go",
         "step_agent.go",
         "step_starts.go",
+        "stopped_task_backlog.go",
         "store.go",
         "todo_wake.go",
         "update_ask_key.go",

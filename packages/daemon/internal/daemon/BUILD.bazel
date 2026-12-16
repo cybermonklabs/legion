@@ -618,6 +618,7 @@ go_test(
         "omphome_other_test.go",
         "open_issue_never_suspended_test.go",
         "open_step_fixture_test.go",
+        "open_step_sessions_test.go",
         "outbox_bound_daemon_test.go",
         "outbox_branch_pod_wait_test.go",
         "outbox_check_backoff_test.go",
