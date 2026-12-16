@@ -637,7 +637,7 @@ describe("consumer delivery", () => {
         const taken = session.relay(2, peer("taken-back"));
         await clock.hold("the next frame's done", () => session.replies(taken).includes("done"));
 
-        expect(session.replies(refused)).toEqual(["received", "nak"]);
+        expect(session.replies(refused)).toEqual(["received", "refused:switch", "nak"]);
         expect(session.replies(taken)).toEqual(["received", "refusal:taken:0:0:1:switch", "done"]);
       });
     })
@@ -668,7 +668,12 @@ describe("consumer delivery", () => {
         rowProbe(() => session.replies(held).includes("nak"))
       );
 
-      expect(session.replies(held)).toEqual(["received", "refusal:closed:0:0:1:switch", "nak"]);
+      expect(session.replies(held)).toEqual([
+        "received",
+        "refusal:closed:0:0:1:switch",
+        "refused:switch",
+        "nak",
+      ]);
     })
   );
 
@@ -686,7 +691,12 @@ describe("consumer delivery", () => {
       });
       await session.stop();
 
-      expect(session.replies(held)).toEqual(["received", "refusal:closed:0:0:1:shutdown", "nak"]);
+      expect(session.replies(held)).toEqual([
+        "received",
+        "refusal:closed:0:0:1:shutdown",
+        "refused:shutdown",
+        "nak",
+      ]);
     })
   );
 
@@ -724,7 +734,7 @@ describe("consumer delivery", () => {
         const taken = session.relay(2, peer("after-startup"));
         await clock.hold("the next frame's done", () => session.replies(taken).includes("done"));
 
-        expect(session.replies(deferred)).toEqual(["received", "nak"]);
+        expect(session.replies(deferred)).toEqual(["received", "refused:startup_deferral", "nak"]);
         expect(session.replies(taken)).toEqual([
           "received",
           "refusal:taken:0:0:1:startup_deferral",
@@ -764,7 +774,7 @@ describe("consumer delivery", () => {
         const taken = session.relay(2, peer("after-claim"));
         await clock.hold("the next frame's done", () => session.replies(taken).includes("done"));
 
-        expect(session.replies(released)).toEqual(["received", "nak"]);
+        expect(session.replies(released)).toEqual(["received", "refused:claim_release", "nak"]);
         expect(session.replies(taken)).toEqual([
           "received",
           "refusal:taken:0:0:1:claim_release",

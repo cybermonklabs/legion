@@ -149,7 +149,7 @@ test("a relay frame that reaches the session after it moved to another id is ref
     held.pending[0]?.resolve()
     await waitFor(async () => nats.repliesOn("_INBOX.taken").includes("done"), "the taken done")
 
-    expect(nats.repliesOn("_INBOX.moved")).toEqual(["received", "nak"])
+    expect(nats.repliesOn("_INBOX.moved")).toEqual(["received", "refused:switch", "nak"])
     expect(nats.repliesOn("_INBOX.taken")).toEqual([
       "received",
       expect.stringMatching(/^refusal:taken:\d+:\d+:1:switch$/),
@@ -189,7 +189,7 @@ test("a relay frame that reaches the session once its stop began is refused as s
     held.pending[0]?.resolve()
     await waitFor(async () => nats.repliesOn("_INBOX.writing").includes("done"), "the first done")
 
-    expect(nats.repliesOn("_INBOX.late")).toEqual(["received", "nak"])
+    expect(nats.repliesOn("_INBOX.late")).toEqual(["received", "refused:shutdown", "nak"])
     expect(nats.repliesOn("_INBOX.writing")).toEqual([
       "received",
       expect.stringMatching(/^refusal:taken:\d+:\d+:1:shutdown$/),
@@ -198,6 +198,37 @@ test("a relay frame that reaches the session once its stop began is refused as s
   } finally {
     for (const write of held.pending) write.resolve()
     await session.shutdown()
+  }
+})
+
+// The shutdown closes the relay while the session still writes a frame: the frame goes back to
+// the stream for whoever takes the session next, its class just before its nak, and the write
+// that ends after the close answers nothing more.
+test("a shutdown that closes the relay under a frame the session still writes sends refused:shutdown, then nak", async () => {
+  const directory = scratchState()
+  const nats = new FakeNats()
+  const held = heldNotifier()
+  const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats,
+      notifier: held.notifier,
+      client,
+    }),
+  )
+  const writing = peerMessage("writing-at-stop")
+  nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw: writing.raw, reply: "_INBOX.writing" })
+  await waitFor(async () => held.written.length === 1, "the frame's write")
+  const stopping = session.shutdown()
+  try {
+    await waitFor(async () => nats.repliesOn("_INBOX.writing").includes("nak"), "the nak")
+    held.pending[0]?.resolve()
+    await stopping
+
+    expect(nats.repliesOn("_INBOX.writing")).toEqual(["received", "refused:shutdown", "nak"])
+  } finally {
+    for (const write of held.pending) write.resolve()
+    await stopping
   }
 })
 
@@ -291,8 +322,9 @@ test("bridge mode answers done once the inbox says Claude Code took the message,
     nats.emitRelay(SESSION, { subject: DIRECT, seq: 2, raw: refused.raw, reply: "_INBOX.refused" })
     await waitFor(async () => inbox.lines.length === 2, "the second inbox line")
     inbox.lines[1]?.answer(false)
-    await waitFor(async () => nats.repliesOn("_INBOX.refused").length === 2, "nak")
-    expect(nats.repliesOn("_INBOX.refused")).toEqual(["received", "nak"])
+    await waitFor(async () => nats.repliesOn("_INBOX.refused").includes("nak"), "nak")
+    // The inbox error is a failed write: a throw that comes again, sent with its class.
+    expect(nats.repliesOn("_INBOX.refused")).toEqual(["received", "refused:busy", "nak"])
 
     nats.emitRelay(SESSION, {
       subject: DIRECT,

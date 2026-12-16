@@ -5,21 +5,36 @@ body: |-
   for each stored message the session answered nak at least once: when a later
   frame of it is answered done (end `done`), or when the session leaves this
   listener's relay (end names the reason: `session_not_ours`, `session_gone`,
-  `binding_lost` or `listener_stopping`). A new epoch is no end: the naks on
-  both sides of it count toward one line. The line names the stream sequence,
-  the naks, the milliseconds from the first nak to the end on the relay's
-  clock, and the delivery count. A refused message the relay takes from the
-  session itself (a role message copied to its role's kept lane or given back,
-  an edge frame acknowledged undelivered), or that the consumer no longer holds
-  at a restart at the ack floor, is dropped without a line. A session's client
-  may now send one more reply on a frame's reply
-  subject, a refusal summary `refusal:<end>:<refused_ms>:<last_refusal_ms>:<refusals>:<classes>`,
-  at most 128 bytes. The relay checks it strictly and logs the first summary of
-  a frame it awaits for the session the subject names, as
-  `session relay heard how long the session's host could not take frames`;
-  a summary changes nothing about the frame. A relay socket forwards a summary
-  that parses and refuses one that does not. Delivery is unchanged: the same
-  answers, in the same order.
+  `binding_lost` or `listener_stopping`). End `done` is the listener's view: the
+  client also answers done when it gives up on a frame itself, and once it has
+  placed a frame whose work runs after the answer, so end `done` does not say
+  the host finished the message. A new epoch is no end: the message comes back
+  to the same session, and the naks on both sides of it count toward one line.
+  The line names the stream sequence, the naks, the milliseconds from the first
+  refusal to the end on the relay's clock, the delivery count, and `classes`:
+  each refusal class the
+  client named for the message, in the order busy, switch, shutdown,
+  claim_release, startup_deferral, other, joined by `+`, empty when it named
+  none. A session's refused messages are capped at its consumer's 1024
+  unacknowledged messages, the lowest sequence dropped first without a line. A
+  refused message the relay ends itself (a role message copied to its role's
+  kept lane, an edge frame or a frame too large to relay acknowledged
+  undelivered), or that the consumer no longer holds at a restart at the ack
+  floor, is dropped without a line; a role message given back for a retry
+  keeps its refusals.
+  A session's client may now send two more replies on a frame's reply subject.
+  `refused:<class>`, right before a nak, names why the host refused the frame;
+  the relay keeps the class on the frame's stored message. A refusal summary,
+  `refusal:<end>:<refused_ms>:<last_refusal_ms>:<refusals>:<classes>`, at most
+  128 bytes, measures a refusal episode the client saw; the relay logs the
+  first summary of a frame as
+  `session relay heard how long the session's host could not take frames`.
+  The relay checks both strictly and honours them only on a frame it awaits for
+  the session the subject names; neither changes anything about the frame. The
+  relay writes these lines off its reply callback, so a slow log holds no
+  receipt. A relay socket forwards a class or a summary that parses and refuses
+  one that does not. Delivery is unchanged: the same answers, in the same
+  order.
 time: 2026-12-16T21:39:54Z
 custom:
     Issue: relay-refusal-measure

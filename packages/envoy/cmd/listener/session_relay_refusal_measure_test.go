@@ -1,20 +1,27 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"maps"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -37,13 +44,20 @@ const (
 // binding starts the first relay.
 func newRefusalRig(t *testing.T, receipt time.Duration) (*relayRig, *clocktest.Fake) {
 	t.Helper()
+	rig, fake := newRefusalRigUnowned(t, receipt)
+	rig.relays.setOwned(true)
+	return rig, fake
+}
+
+// newRefusalRigUnowned is newRefusalRig before the binding, for a row that sets a seam first.
+func newRefusalRigUnowned(t *testing.T, receipt time.Duration) (*relayRig, *clocktest.Fake) {
+	t.Helper()
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 	fake := clocktest.New(time.Unix(0, 0))
 	rig.relays.clock = fake
 	rig.relays.nakDelay = time.Millisecond
 	rig.relays.receiptWait = receipt
 	holdRouteBounds(rig.deps)
-	rig.relays.setOwned(true)
 	return rig, fake
 }
 
@@ -53,7 +67,17 @@ func newRefusalRig(t *testing.T, receipt time.Duration) (*relayRig, *clocktest.F
 // arrival orders the row's next move of the clock after that note.
 func refuseOnce(t *testing.T, standIn *sessionStandIn, frame relayedFrame) relayedFrame {
 	t.Helper()
+	return refuseOnceAs(t, standIn, frame, "")
+}
+
+// refuseOnceAs is refuseOnce with the class the client names right before its nak, as
+// refused:<class>, when class is not empty.
+func refuseOnceAs(t *testing.T, standIn *sessionStandIn, frame relayedFrame, class string) relayedFrame {
+	t.Helper()
 	standIn.reply(frame, relayReplyReceived)
+	if class != "" {
+		standIn.reply(frame, "refused:"+class)
+	}
 	standIn.reply(frame, relayReplyNak)
 	again := standIn.receive(t, 1)[0]
 	if again.seq != frame.seq || again.item.EventID != frame.item.EventID {
@@ -62,13 +86,44 @@ func refuseOnce(t *testing.T, standIn *sessionStandIn, frame relayedFrame) relay
 	return again
 }
 
-// awaitLines waits for at least n records named name for sessionID, and returns every one.
+// forwardCounts counts the answers a countingForwarder passed on.
+type forwardCounts struct{ acks, naks, inProgress atomic.Int32 }
+
+// countingForwarder counts each answer to a pulled message and passes it on to the real one.
+type countingForwarder struct {
+	bus.SessionAcker
+	counts *forwardCounts
+}
+
+func (a countingForwarder) Ack() error {
+	a.counts.acks.Add(1)
+	return a.SessionAcker.Ack()
+}
+
+func (a countingForwarder) InProgress() error {
+	a.counts.inProgress.Add(1)
+	return a.SessionAcker.InProgress()
+}
+
+func (a countingForwarder) NakWithDelay(delay time.Duration) error {
+	a.counts.naks.Add(1)
+	return a.SessionAcker.NakWithDelay(delay)
+}
+
+// awaitLines waits for at least n records named name for sessionID, then for every line the relay
+// writes off its reply callback to be written (sessionRelays.lines), and returns every record. A
+// line onReply started before the one awaited is written by then, so a row that counts after it
+// counts them all.
 func awaitLines(t *testing.T, rig *relayRig, name, sessionID string, n int) []map[string]any {
 	t.Helper()
-	return testwait.Until(t, fmt.Sprintf("%d %q records naming session %s", n, name, sessionID), func() ([]map[string]any, bool) {
+	testwait.Until(t, fmt.Sprintf("%d %q records naming session %s", n, name, sessionID), func() (int, bool) {
 		lines := linesIn(rig.harness.logs.String(), name, map[string]any{"session_id": sessionID})
-		return lines, len(lines) >= n
+		return len(lines), len(lines) >= n
 	})
+	if !rig.relays.lines.wait(testwait.Context(t)) {
+		t.Fatalf("the relay of session %s is still writing lines off its reply callback", sessionID)
+	}
+	return linesIn(rig.harness.logs.String(), name, map[string]any{"session_id": sessionID})
 }
 
 // requireRecord fails the test unless record holds each value of want as JSON decodes it: a string,
@@ -126,6 +181,7 @@ func TestARefusedFrameTakenOnALaterDeliveryIsLoggedOnceWithItsNaks(t *testing.T)
 				"refused_ms":       float64((time.Duration(naks) * step).Milliseconds()),
 				"delivered":        float64(naks + 1),
 				"end":              "done",
+				"classes":          "",
 			})
 		})
 	}
@@ -185,6 +241,7 @@ func TestARefusedFrameWhoseSessionIsHandedOverIsLoggedWithTheReason(t *testing.T
 		"refused_ms":       float64(1200),
 		"delivered":        float64(1),
 		"end":              "binding_lost",
+		"classes":          "",
 	})
 	// The run writes its hand-over line before it returns, and the refused-frame line as it returns.
 	logs := rig.harness.logs.String()
@@ -283,8 +340,9 @@ func TestARefusedFrameOfARelayThatEndedOnItsOwnIsLoggedWhenTheSessionLeaves(t *t
 // drops the passed ones (relayPassedSet.prune): those of another stream, and those at or below the
 // floor, which the consumer holds acknowledged by a path this relay did not see. No answer of the
 // session's would end them, and each would wait for the session to leave and then be logged with
-// every second since its nak. The messages above the floor stay, and so does every other session's;
-// a session left with none keeps no empty set.
+// every second since its nak. The messages above the floor stay, adopted by the run that restarted
+// (relayRefused.owner), and so does every other session's; a session left with none keeps no empty
+// set.
 func TestARestartAtTheAckFloorDropsTheRefusedMessagesItsConsumerNoLongerHolds(t *testing.T) {
 	t.Parallel()
 	refused := relayRefused{naks: 1, delivered: 1}
@@ -298,11 +356,15 @@ func TestARestartAtTheAckFloorDropsTheRefusedMessagesItsConsumerNoLongerHolds(t 
 		"ses_b": {{streamID: "stream-1", seq: 2}: refused},
 		"ses_c": {{streamID: "stream-1", seq: 3}: refused},
 	}}
-	m.pruneRefusals("ses_a", bus.SessionConsumerStart{StreamID: "stream-1", AckFloor: 5})
-	m.pruneRefusals("ses_c", bus.SessionConsumerStart{StreamID: "stream-1", AckFloor: 3})
+	restarted := &relayRun{sessionID: "ses_a"}
+	m.pruneRefusals(restarted, bus.SessionConsumerStart{StreamID: "stream-1", AckFloor: 5})
+	m.pruneRefusals(&relayRun{sessionID: "ses_c"}, bus.SessionConsumerStart{StreamID: "stream-1", AckFloor: 3})
 
 	if got, want := slices.Collect(maps.Keys(m.refusals["ses_a"])), []relayRefusal{{streamID: "stream-1", seq: 6}}; !slices.Equal(got, want) {
 		t.Fatalf("session ses_a keeps refused messages %v, want %v", got, want)
+	}
+	if owner := m.refusals["ses_a"][relayRefusal{streamID: "stream-1", seq: 6}].owner; owner != restarted {
+		t.Fatalf("the message ses_a keeps is owned by %p, want the run that restarted, %p", owner, restarted)
 	}
 	if got := len(m.refusals["ses_b"]); got != 1 {
 		t.Fatalf("session ses_b, whose consumer no restart read, keeps %d refused messages, want 1", got)
@@ -395,8 +457,10 @@ func TestARefusedMessageTheEdgeWithholdsAndAcknowledgesLeavesNoEntry(t *testing.
 
 // A new epoch is no end of a refused message: the run it replaces hands the message back, and the
 // session's next run delivers it to the same session again. The relay writes one line, at the done
-// after the epoch, counting the naks on both sides of it and the time from the first. The delivery
-// count is the one the taken frame carries, since the next run recreates the consumer at its floor.
+// after the epoch, counting the naks on both sides of it and the time from the first, and naming
+// the class the client sent before each nak, as a process that refused at its shutdown and whose
+// successor takes the message does. The delivery count is the one the taken frame carries, since
+// the next run recreates the consumer at its floor.
 func TestARefusedMessageKeepsItsRefusalsAcrossANewEpoch(t *testing.T) {
 	t.Parallel()
 	rig, fake := newRefusalRig(t, time.Hour)
@@ -404,14 +468,14 @@ func TestARefusedMessageKeepsItsRefusalsAcrossANewEpoch(t *testing.T) {
 	stored, seq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
 	frame := standIn.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{frame}, stored)
-	refuseOnce(t, standIn, frame)
+	refuseOnceAs(t, standIn, frame, "shutdown")
 	fake.Advance(500 * time.Millisecond)
 
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
 	awaitLines(t, rig, "session relay stopped; it gave the server back the messages it held, so they are delivered again at once rather than after the consumer's ack wait", sessionID, 1)
 	again := standIn.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{again}, stored)
-	taken := refuseOnce(t, standIn, again)
+	taken := refuseOnceAs(t, standIn, again, "busy")
 	fake.Advance(500 * time.Millisecond)
 	standIn.reply(taken, relayReplyReceived)
 	standIn.reply(taken, relayReplyDone)
@@ -430,11 +494,14 @@ func TestARefusedMessageKeepsItsRefusalsAcrossANewEpoch(t *testing.T) {
 		"refused_ms": float64(1000),
 		"delivered":  float64(delivered),
 		"end":        "done",
+		"classes":    "busy+shutdown",
 	})
 }
 
 // A refusal summary the session's client sends on a frame the relay awaits is logged once, with
-// every field it carries, and leaves the frame as it was: still awaited and unanswered.
+// every field it carries, and leaves the frame as it was: still awaited and unanswered, and its
+// message neither acknowledged, nor given back, nor its ack wait started again. The done the client
+// sends after it then acknowledges the message once and ends the frame.
 func TestARefusalSummaryOnAFrameTheRelayAwaitsIsLoggedWithEveryField(t *testing.T) {
 	t.Parallel()
 	rig, _ := newRefusalRig(t, time.Hour)
@@ -442,6 +509,10 @@ func TestARefusalSummaryOnAFrameTheRelayAwaitsIsLoggedWithEveryField(t *testing.
 	stored, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
 	frame := standIn.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{frame}, stored)
+	counts := &forwardCounts{}
+	withHeldRelayFrame(t, rig, frame, func(held *relayFrame) {
+		held.acker = countingForwarder{SessionAcker: held.acker, counts: counts}
+	})
 
 	standIn.reply(frame, "refusal:taken:4200:3900:3:busy+switch+other")
 
@@ -462,6 +533,21 @@ func TestARefusalSummaryOnAFrameTheRelayAwaitsIsLoggedWithEveryField(t *testing.
 			t.Fatalf("the frame at %d reads answered after a refusal summary, want it as it was", frame.seq)
 		}
 	})
+	if acks, naks, inProgress := counts.acks.Load(), counts.naks.Load(), counts.inProgress.Load(); acks+naks+inProgress != 0 {
+		t.Fatalf("after a refusal summary the relay answered the consumer %d acks, %d naks and %d in-progress, want none", acks, naks, inProgress)
+	}
+
+	standIn.reply(frame, relayReplyDone)
+	token := frame.msg.Reply[strings.LastIndexByte(frame.msg.Reply, '.')+1:]
+	testwait.Until(t, "the done after the summary to acknowledge the message and end the frame", func() (string, bool) {
+		rig.relays.framesMu.Lock()
+		_, held := rig.relays.frames[token]
+		rig.relays.framesMu.Unlock()
+		return fmt.Sprintf("frame held %t, %d acks", held, counts.acks.Load()), !held && counts.acks.Load() == 1
+	})
+	if naks, inProgress := counts.naks.Load(), counts.inProgress.Load(); naks+inProgress != 0 || counts.acks.Load() != 1 {
+		t.Fatalf("the done answered the consumer %d acks, %d naks and %d in-progress, want 1 ack alone", counts.acks.Load(), naks, inProgress)
+	}
 }
 
 // A summary the relay cannot tie to a frame it awaits for the session the reply subject names is
@@ -509,7 +595,8 @@ func TestARefusalSummaryTheRelayCannotTieToOneAwaitedFrameWritesNoLine(t *testin
 	if err := standIn.conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the summaries: %v", err)
 	}
-	standIn.reply(marker, "refusal:taken:500:500:1:claim_release")
+	const markerSummary = "refusal:taken:777:333:2:claim_release+other"
+	standIn.reply(marker, markerSummary)
 
 	awaitLines(t, rig, refusalHeardLine, sessionID, 2)
 	logs := rig.harness.logs.String()
@@ -518,9 +605,18 @@ func TestARefusalSummaryTheRelayCannotTieToOneAwaitedFrameWritesNoLine(t *testin
 	for _, line := range lines {
 		heard = append(heard, line["refused_ms"])
 	}
-	if !slices.Equal(heard, []any{float64(100), float64(500)}) {
-		t.Fatalf("the relay logged summaries with refused_ms %v, want [100 500]: the first summary of the held frame and the marker alone:\n%v", heard, lines)
+	if !slices.Equal(heard, []any{float64(100), float64(777)}) {
+		t.Fatalf("the relay logged summaries with refused_ms %v, want [100 777]: the first summary of the held frame and the marker alone:\n%v", heard, lines)
 	}
+	requireRecord(t, lines[1], map[string]any{
+		"session_id":       sessionID,
+		"relay_machine_id": rig.relays.machineID,
+		"end":              "taken",
+		"refused_ms":       float64(777),
+		"last_refusal_ms":  float64(333),
+		"refusals":         float64(2),
+		"classes":          "claim_release+other",
+	})
 	warned := linesIn(logs, "session relay refused a reply naming another session than the one its frame was sent to; the frame is unchanged",
 		map[string]any{"session_id": sessionID, "reply_session_id": otherSession})
 	if len(warned) != 1 || warned[0]["reply"] != another {
@@ -528,9 +624,10 @@ func TestARefusalSummaryTheRelayCannotTieToOneAwaitedFrameWritesNoLine(t *testin
 	}
 }
 
-// A relay socket forwards a refusal summary that parses, as the owning relay reads it (onReply),
-// and refuses one that does not, as it refuses every body that is no receipt: the socket publishes
-// nothing for its client but receipts, and a summary that parses is at most 128 bytes.
+// A relay socket forwards a refusal summary or a refusal's class that parses, as the owning relay
+// reads it (onReply), and refuses one that does not, as it refuses every body that is no receipt:
+// the socket publishes nothing for its client but receipts, and a summary that parses is at most
+// 128 bytes.
 func TestARelaySocketForwardsARefusalSummaryOnlyWhenItParses(t *testing.T) {
 	t.Parallel()
 	for _, body := range []string{
@@ -539,6 +636,12 @@ func TestARelaySocketForwardsARefusalSummaryOnlyWhenItParses(t *testing.T) {
 		"refusal:taken:3500:1200:4:switch+other",
 		"refusal:closed:9999999999:9999999999:9999999999:busy+switch+shutdown+claim_release+startup_deferral+other",
 		"refusal:closed:0000000012:0000000003:2:startup_deferral",
+		"refused:busy",
+		"refused:switch",
+		"refused:shutdown",
+		"refused:claim_release",
+		"refused:startup_deferral",
+		"refused:other",
 	} {
 		if !relayReceiptBody([]byte(body)) {
 			t.Errorf("the relay socket refuses %q, want it forwarded", body)
@@ -567,9 +670,326 @@ func TestARelaySocketForwardsARefusalSummaryOnlyWhenItParses(t *testing.T) {
 		"refusal: taken:1:1:1:busy",
 		"REFUSAL:taken:1:1:1:busy",
 		"refusal:taken:1:1:1:busy" + strings.Repeat("+other", 20),
+		"refused:",
+		"refused:idle",
+		"refused:Busy",
+		"refused:busy ",
+		" refused:busy",
+		"refused:busy\n",
+		"refused:busy+switch",
+		"refused:busy:",
+		"refused: busy",
+		"REFUSED:busy",
+		"refused",
+		"refusedbusy",
 	} {
 		if relayReceiptBody([]byte(body)) {
 			t.Errorf("the relay socket forwards %q, want it refused", body)
 		}
 	}
+}
+
+// heldUnitFrame puts a frame of run, carrying the stored message at seq on streamID, among the frames
+// m awaits under token, as publishFrame does, and answers its acker, which counts what it is told.
+func heldUnitFrame(m *sessionRelays, run *relayRun, token, streamID string, seq, delivered uint64) *countingAcker {
+	acker := &countingAcker{}
+	frame := &relayFrame{run: run, acker: acker, sentAt: m.clk().Now(), delivered: delivered, streamID: streamID, streamSeq: seq}
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	if run.outstanding == nil {
+		run.outstanding = map[string]*relayFrame{}
+	}
+	run.outstanding[token] = frame
+	m.frames[token] = frame
+	return acker
+}
+
+// replyUnit sends body as sessionID's reply on token straight to m's reply callback.
+func replyUnit(m *sessionRelays, sessionID, token, body string) {
+	m.onReply(&natsgo.Msg{Subject: m.replyPrefix + sessionID + "." + token, Data: []byte(body)})
+}
+
+// newUnitRelays is a relay set with no NATS behind it, on clk, whose lines go to the buffer it
+// answers, for rows that drive onReply and the settles directly.
+func newUnitRelays(clk clock.Clock) (*sessionRelays, *logtest.Buffer) {
+	logs := &logtest.Buffer{}
+	return &sessionRelays{replyPrefix: "relay.reply.", frames: map[string]*relayFrame{}, logger: logging.NewWithWriter("test", logs), clock: clk}, logs
+}
+
+// A refused:<class> reply on a frame the relay awaits for the session its subject names records the
+// class on the frame's stored message, and moves nothing of the frame: still awaited, unanswered,
+// its message neither acknowledged, nor given back, nor its ack wait started again. The entry is
+// made at the class if none stands, and the nak that follows sets the first nak's time to its own.
+// A class on a token no frame holds, on a subject naming another session, or that does not parse,
+// records nothing.
+func TestARefusedClassReplyMarksItsMessageAndLeavesItsFrame(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Unix(0, 0))
+	m, _ := newUnitRelays(fake)
+	const sessionID, token = "ses_refused_class", "TOKENOFTHECLASSFRAME00000001"
+	run := &relayRun{sessionID: sessionID}
+	acker := heldUnitFrame(m, run, token, "stream-1", 7, 1)
+	key := relayRefusal{streamID: "stream-1", seq: 7}
+
+	replyUnit(m, sessionID, token, "refused:shutdown")
+	replyUnit(m, sessionID, "TOKENNOFRAMEHOLDS00000000001", "refused:busy")
+	replyUnit(m, "ses_someone_else", token, "refused:busy")
+	replyUnit(m, sessionID, token, "refused:idle")
+	replyUnit(m, sessionID, token, "refused:busy ")
+
+	m.framesMu.Lock()
+	frame, held := m.frames[token]
+	refused, noted := m.refusals[sessionID][key]
+	m.framesMu.Unlock()
+	if !held || frame.answered {
+		t.Fatalf("after its class the frame is held %t, answered %t; want it held and unanswered", held, held && frame.answered)
+	}
+	if acks, naks, inProgress := acker.acks.Load(), acker.naks.Load(), acker.inProgress.Load(); acks+naks+inProgress != 0 {
+		t.Fatalf("a class answered the consumer %d acks, %d naks and %d in-progress, want none", acks, naks, inProgress)
+	}
+	if !noted || relayRefusalClassNames(refused.classes) != "shutdown" || refused.naks != 0 || refused.owner != run {
+		t.Fatalf("the message at 7 holds %+v (noted %t), want an entry of run's with class shutdown alone and no nak", refused, noted)
+	}
+
+	fake.Advance(250 * time.Millisecond)
+	replyUnit(m, sessionID, token, relayReplyNak)
+	m.framesMu.Lock()
+	refused = m.refusals[sessionID][key]
+	m.framesMu.Unlock()
+	if !refused.firstNak.Equal(fake.Now()) || refused.naks != 1 || relayRefusalClassNames(refused.classes) != "shutdown" {
+		t.Fatalf("after the nak the message at 7 holds %+v, want its first nak at the nak's time %v, one nak and class shutdown", refused, fake.Now())
+	}
+}
+
+// A session's refused messages are capped at what its consumer can hold delivered and unacked
+// (bus.SessionConsumerMaxAckPending): a refusal of a further message, by a nak or by its class,
+// drops the entry of the lowest sequence, with no line. A refusal of a message already held drops
+// nothing.
+func TestASessionsRefusedMessagesAreCappedAtItsConsumersPendingBound(t *testing.T) {
+	t.Parallel()
+	m := &sessionRelays{}
+	run := &relayRun{sessionID: "ses_refused_cap"}
+	frame := func(seq uint64) *relayFrame {
+		return &relayFrame{run: run, streamID: "stream-1", streamSeq: seq, delivered: 1}
+	}
+	now := time.Unix(0, 0)
+	m.framesMu.Lock()
+	for seq := uint64(1); seq <= bus.SessionConsumerMaxAckPending; seq++ {
+		m.noteRefusalLocked(frame(seq), now)
+	}
+	m.noteRefusalLocked(frame(3), now)
+	m.noteRefusalLocked(frame(5000), now)
+	m.noteRefusalClassLocked(frame(6000), 0, now)
+	refusals := maps.Clone(m.refusals[run.sessionID])
+	m.framesMu.Unlock()
+
+	if len(refusals) != bus.SessionConsumerMaxAckPending {
+		t.Fatalf("the session holds %d refused messages, want the cap %d", len(refusals), bus.SessionConsumerMaxAckPending)
+	}
+	for seq, want := range map[uint64]bool{1: false, 2: false, 3: true, 4: true, 5000: true, 6000: true} {
+		if _, held := refusals[relayRefusal{streamID: "stream-1", seq: seq}]; held != want {
+			t.Errorf("the refused message at %d is held %t, want %t", seq, held, want)
+		}
+	}
+	if got := refusals[relayRefusal{streamID: "stream-1", seq: 3}].naks; got != 2 {
+		t.Errorf("the message at 3 counts %d naks, want 2", got)
+	}
+}
+
+// A run's settle ends only the refused messages it owns, or that a run which has returned owns: a
+// replacement run adopts the session's refused messages as it restarts the consumer
+// (pruneRefusals), and a nak takes the entry over for the run of the frame naked. So an old run that
+// settles after its replacement restarted ends nothing of the session's, and the messages are logged
+// by the replacement: the one it took at its done, the other as it settles itself. A run whose
+// restart never adopted the entries ends, as it settles, those a returned run left.
+func TestAnOldRunsSettleLeavesTheRefusedMessagesItsReplacementOwns(t *testing.T) {
+	t.Parallel()
+	t.Run("an old run that settles after its replacement restarted", func(t *testing.T) {
+		t.Parallel()
+		fake := clocktest.New(time.Unix(0, 0))
+		m, logs := newUnitRelays(fake)
+		const sessionID = "ses_refused_owner"
+		old, replacement := &relayRun{sessionID: sessionID}, &relayRun{sessionID: sessionID}
+		heldUnitFrame(m, old, "TOKENOFTHEOLDRUNSFRAME000010", "stream-1", 10, 1)
+		heldUnitFrame(m, old, "TOKENOFTHEOLDRUNSFRAME000011", "stream-1", 11, 1)
+		replyUnit(m, sessionID, "TOKENOFTHEOLDRUNSFRAME000010", relayReplyNak)
+		replyUnit(m, sessionID, "TOKENOFTHEOLDRUNSFRAME000011", relayReplyNak)
+
+		m.pruneRefusals(replacement, bus.SessionConsumerStart{StreamID: "stream-1"})
+		fake.Advance(time.Second)
+		heldUnitFrame(m, replacement, "TOKENOFTHENEWRUNSFRAME000010", "stream-1", 10, 1)
+		replyUnit(m, sessionID, "TOKENOFTHENEWRUNSFRAME000010", relayReplyNak)
+		gone, cancel := context.WithCancelCause(context.Background())
+		cancel(relayCancelNotOurs)
+		m.settleRefusals(gone, old, false, relayCancelUnknown)
+		if lines := linesIn(logs.String(), refusedFrameEndLine, nil); len(lines) != 0 {
+			t.Fatalf("the old run's settle wrote %v, want nothing: its replacement owns the session's refused messages", lines)
+		}
+
+		heldUnitFrame(m, replacement, "TOKENOFTHENEWRUNSFRAMETAKEN0", "stream-1", 10, 1)
+		replyUnit(m, sessionID, "TOKENOFTHENEWRUNSFRAMETAKEN0", relayReplyDone)
+		lost, cancelLost := context.WithCancelCause(context.Background())
+		cancelLost(relayCancelBindingLost)
+		if !m.lines.wait(testwait.Context(t)) {
+			t.Fatal("the relay is still writing its lines off the reply callback")
+		}
+		m.settleRefusals(lost, replacement, false, relayCancelUnknown)
+		lines := linesIn(logs.String(), refusedFrameEndLine, nil)
+		if len(lines) != 2 {
+			t.Fatalf("%d refused-frame lines, want 2, both the replacement's:\n%v", len(lines), lines)
+		}
+		requireRecord(t, lines[0], map[string]any{"stream_seq": float64(10), "naks": float64(2), "end": "done"})
+		requireRecord(t, lines[1], map[string]any{"stream_seq": float64(11), "naks": float64(1), "end": "binding_lost"})
+	})
+	t.Run("a run whose restart never adopted", func(t *testing.T) {
+		t.Parallel()
+		m, logs := newUnitRelays(clocktest.New(time.Unix(0, 0)))
+		const sessionID = "ses_refused_unadopted"
+		old, replacement := &relayRun{sessionID: sessionID}, &relayRun{sessionID: sessionID}
+		heldUnitFrame(m, old, "TOKENOFTHEOLDRUNSFRAME000020", "stream-1", 20, 1)
+		replyUnit(m, sessionID, "TOKENOFTHEOLDRUNSFRAME000020", relayReplyNak)
+		epoch, cancel := context.WithCancelCause(context.Background())
+		cancel(relayCancelNewEpoch)
+		m.settleRefusals(epoch, old, false, relayCancelUnknown)
+		gone, cancelGone := context.WithCancelCause(context.Background())
+		cancelGone(relayCancelSessionGone)
+		m.settleRefusals(gone, replacement, false, relayCancelUnknown)
+		lines := linesIn(logs.String(), refusedFrameEndLine, nil)
+		if len(lines) != 1 {
+			t.Fatalf("%d refused-frame lines, want 1, the replacement's at its settle:\n%v", len(lines), lines)
+		}
+		requireRecord(t, lines[0], map[string]any{"stream_seq": float64(20), "end": "session_gone"})
+	})
+}
+
+// A refused message the relay acknowledges because its frame is too large to relay
+// (passTooLarge) leaves no entry: no answer of the session's ends it. An acknowledgement that fails
+// leaves the entry, since the restart it brings hands the message back.
+func TestARefusedMessageTooLargeToRelayIsDroppedOnceAcknowledged(t *testing.T) {
+	t.Parallel()
+	const sessionID, streamID = "ses_refused_too_large", "stream-1"
+	refused := relayRefused{naks: 1, delivered: 1}
+	m := &sessionRelays{logger: logging.New("test"), refusals: map[string]map[relayRefusal]relayRefused{sessionID: {
+		{streamID: streamID, seq: 7}: refused,
+		{streamID: streamID, seq: 8}: refused,
+	}}}
+	run := &relayRun{sessionID: sessionID}
+	acked, refusedAck := &countingAcker{}, &failingAcker{}
+	if !m.passTooLarge(run, bus.SessionMessage{SessionAcker: acked, StreamSeq: 7, Data: []byte(`{}`)}, streamID, bus.ErrTooLarge) {
+		t.Fatal("passTooLarge reports its acknowledgement failed, want it passed")
+	}
+	if m.passTooLarge(run, bus.SessionMessage{SessionAcker: refusedAck, StreamSeq: 8, Data: []byte(`{}`)}, streamID, bus.ErrTooLarge) {
+		t.Fatal("passTooLarge reports a failed acknowledgement passed")
+	}
+	if got, want := slices.Collect(maps.Keys(m.refusals[sessionID])), []relayRefusal{{streamID: streamID, seq: 8}}; !slices.Equal(got, want) {
+		t.Fatalf("session %s keeps refused messages %v, want %v: the message at 7 was acknowledged, the one at 8 was not", sessionID, got, want)
+	}
+}
+
+// heldWriter is a log writer whose every write waits until it is let go, and says when one began.
+type heldWriter struct {
+	began   chan struct{}
+	release chan struct{}
+	mu      sync.Mutex
+	written bytes.Buffer
+}
+
+func (w *heldWriter) Write(p []byte) (int, error) {
+	select {
+	case w.began <- struct{}{}:
+	default:
+	}
+	<-w.release
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.written.Write(p)
+}
+
+func (w *heldWriter) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.written.String()
+}
+
+// The reply callback carries every session's receipts on the relay's connection, one at a time
+// (nats.go), so the two lines it causes, a refused frame's end and a refusal summary, are written
+// off it: a log writer that stalls holds up no receipt. Each reply returns while its line waits on
+// the writer, and each line is written once the writer is let go.
+func TestTheRelaysMeasurementLinesDoNotHoldTheReplyCallback(t *testing.T) {
+	t.Parallel()
+	writer := &heldWriter{began: make(chan struct{}, 2), release: make(chan struct{})}
+	released := sync.OnceFunc(func() { close(writer.release) })
+	t.Cleanup(released)
+	m := &sessionRelays{replyPrefix: "relay.reply.", frames: map[string]*relayFrame{}, logger: logging.NewWithWriter("test", writer)}
+	const sessionID = "ses_refused_held_log"
+	run := &relayRun{sessionID: sessionID}
+	heldUnitFrame(m, run, "TOKENOFTHEFRAMETAKEN00000001", "stream-1", 7, 2)
+	heldUnitFrame(m, run, "TOKENOFTHEFRAMESUMMED0000001", "stream-1", 8, 1)
+	m.refusals = map[string]map[relayRefusal]relayRefused{sessionID: {{streamID: "stream-1", seq: 7}: {owner: run, naks: 1, delivered: 1}}}
+
+	for _, reply := range []struct{ token, body string }{
+		{"TOKENOFTHEFRAMETAKEN00000001", relayReplyDone},
+		{"TOKENOFTHEFRAMESUMMED0000001", "refusal:taken:10:5:2:busy"},
+	} {
+		returned := make(chan struct{})
+		go func() {
+			replyUnit(m, sessionID, reply.token, reply.body)
+			close(returned)
+		}()
+		testwait.Receive(t, fmt.Sprintf("onReply of %q to return while the log writer is held", reply.body), returned)
+	}
+	testwait.Receive(t, "a measurement line to reach the held log writer", writer.began)
+	released()
+	if !m.lines.wait(testwait.Context(t)) {
+		t.Fatal("the relay's lines were not written once the writer was let go")
+	}
+	if ended, heard := linesIn(writer.String(), refusedFrameEndLine, nil), linesIn(writer.String(), refusalHeardLine, nil); len(ended) != 1 || len(heard) != 1 {
+		t.Fatalf("the writer holds %d refused-frame lines and %d summary lines, want one each:\n%s", len(ended), len(heard), writer.String())
+	}
+}
+
+// A refused role message the relay gives back to the server, rather than end, keeps its entry:
+// its claim read fails (takeoverFaultSet.relayClaimRead), so takeOverFrame naks it for a later
+// delivery, which may still reach the session. When the session leaves, the message is logged with
+// the reason.
+func TestARefusedRoleMessageTheRelayGivesBackKeepsItsEntry(t *testing.T) {
+	t.Parallel()
+	rig, fake := newRefusalRigUnowned(t, time.Hour)
+	var refuseClaimReads atomic.Bool
+	setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{relayClaimRead: func(string) error {
+		if refuseClaimReads.Load() {
+			return errors.New("the row refuses the claim read")
+		}
+		return nil
+	}})
+	rig.relays.setOwned(true)
+	sessionID, standIn := startRefusalSession(t, rig, "ses_refused_given_back_")
+	role := "refused-role-" + id.New()
+	claimRoles(t, rig.relays.registry, sessionID, role)
+	agent := contracts.LegacyAgentSubject(sessionID)
+	roleMessage := listenerTestEnvelope(agent, "relay-test-"+id.New())
+	roleMessage.Role = role
+	ack, err := rig.harness.client.JS().Publish(agent, marshalListenerEnvelope(t, roleMessage))
+	if err != nil {
+		t.Fatalf("store the role message on %s: %v", agent, err)
+	}
+	frame := standIn.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{frame}, roleMessage)
+	refuseClaimReads.Store(true)
+	standIn.reply(frame, relayReplyReceived)
+	standIn.reply(frame, relayReplyNak)
+	awaitLines(t, rig, "listener session relay gave a role message back to the server: its role's claim could not be read", sessionID, 1)
+	fake.Advance(600 * time.Millisecond)
+	rig.relays.setOwned(false)
+
+	lines := awaitLines(t, rig, refusedFrameEndLine, sessionID, 1)
+	if len(lines) != 1 {
+		t.Fatalf("%d refused-frame lines name session %s, want 1, the role message's:\n%v", len(lines), sessionID, lines)
+	}
+	requireRecord(t, lines[0], map[string]any{
+		"stream_seq": float64(ack.Sequence),
+		"naks":       float64(1),
+		"refused_ms": float64(600),
+		"end":        "binding_lost",
+	})
 }

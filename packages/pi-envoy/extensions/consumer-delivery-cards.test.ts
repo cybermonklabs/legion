@@ -122,10 +122,11 @@ describe("consumer delivery", () => {
             "envoy: a card was not shown here; the session it names is closed"
           );
           // The switch closed the relay before the claim went back: the close naks the frame,
-          // its refusal summary just before.
+          // its refusal summary and its class just before.
           expect(session.replies(inbox)).toEqual([
             "received",
             "refusal:closed:0:0:1:switch",
+            "refused:switch",
             "nak",
           ]);
         });
@@ -201,6 +202,7 @@ describe("consumer delivery", () => {
           expect(await givenUp(10, "notice-moved")).toEqual([
             "received",
             "refusal:closed:0:0:7:busy+switch",
+            "refused:switch",
             "nak",
           ]);
 

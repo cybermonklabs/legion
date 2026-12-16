@@ -1717,18 +1717,23 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     })
   }
 
-  /** Returns a frame, or settles a command or BTW once Dispatch has its refusal. */
-  const finishClosedHandoff = (handoff: RelayHandoff): Promise<void> | undefined => {
+  /**
+   * Returns a frame, or settles a command or BTW once Dispatch has its refusal. `refusal` is read
+   * when the relay closed, so a frame answered after Dispatch's reply goes back for why its relay
+   * closed, whatever began since.
+   */
+  const finishClosedHandoff = (
+    handoff: RelayHandoff,
+    refusal: CloseRefusal,
+  ): Promise<void> | undefined => {
     if (!handoff.handed) handoff.claim.release()
     if (handoff.replyOnClose === undefined) {
-      handoff.frame.nak(closedRelayRefusal())
+      handoff.frame.nak(refusal)
       return undefined
     }
     handoff.closing ??= handoff
       .replyOnClose()
-      .then((answer) =>
-        answer === "nak" ? handoff.frame.nak(closedRelayRefusal()) : handoff.frame.done(),
-      )
+      .then((answer) => (answer === "nak" ? handoff.frame.nak(refusal) : handoff.frame.done()))
     return handoff.closing
   }
 
@@ -1788,7 +1793,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       outcome = typeof result === "object" ? await result.settlement : result
     } catch (error) {
       if (error instanceof ClosedRelayError) {
-        await finishClosedHandoff(handoff)
+        await finishClosedHandoff(handoff, closedRelayRefusal())
         return
       }
       claim.release()
@@ -1962,14 +1967,15 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   function closeRelay(): void {
     const owner = relay
     if (owner === undefined) return
-    // Read now: a close that waits on Dispatch's replies below closes for why the relay closed.
+    // Read now: the frames answered after Dispatch's replies below, and a close that waits for
+    // them, go back for why the relay closed.
     const refusal = closedRelayRefusal()
     relay = undefined
     owner.subscription?.unsubscribe()
     owner.subscription = undefined
     const settling: Promise<void>[] = []
     for (const handoff of owner.handoffs) {
-      const pending = finishClosedHandoff(handoff)
+      const pending = finishClosedHandoff(handoff, refusal)
       if (pending !== undefined) settling.push(pending)
     }
     if (settling.length === 0) {

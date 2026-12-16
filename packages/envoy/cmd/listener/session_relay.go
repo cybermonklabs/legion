@@ -58,7 +58,8 @@ const (
 )
 
 // The replies a session sends on a frame's reply subject, each exactly one ASCII word, beside the
-// one that is no word, a refusal summary (parseRelayRefusalSummary).
+// two that are no word, a refusal's class (parseRelayRefusedClass) and a refusal summary
+// (parseRelayRefusalSummary).
 const (
 	// relayReplyReceived: the frame decoded, before any host work. The receipt.
 	relayReplyReceived = "received"
@@ -71,15 +72,23 @@ const (
 	relayReplyNak = "nak"
 )
 
-// A session's client may send one more reply on a frame's reply subject: a summary of a refusal
-// episode it measured, refusal:<end>:<refused_ms>:<last_refusal_ms>:<refusals>:<classes>. The client
-// knows why each refusal happened and the relay does not, and the logs of a client in a Legion pod
-// stay in the pod, so the relay writes the summary to the listener's log for it (onReply). end is
-// taken, at the host's next accepted frame, or closed, at the client's close; refused_ms and
-// last_refusal_ms are whole milliseconds from the episode's first refusal to its end and to its last
-// refusal; refusals counts the refusals; classes names each kind the episode held, once each, in
-// relayRefusalClasses' order, joined by +.
+// A session's client may send two more replies on a frame's reply subject, each a measurement of
+// how long its host could not take frames. The client knows why each refusal happened and the relay
+// does not, and the logs of a client in a Legion pod stay in the pod, so the relay keeps and writes
+// them to the listener's log for it (onReply).
+//
+// refused:<class>, one of relayRefusalClasses and no other byte, comes right before each nak the
+// client sends as a refusal, and names why its host refused the frame; the relay keeps the class on
+// the frame's stored message (sessionRelays.refusals). An episode the client ends with no frame held
+// sends no summary, so the stored message's own line carries the classes.
+//
+// A summary, refusal:<end>:<refused_ms>:<last_refusal_ms>:<refusals>:<classes>, measures a refusal
+// episode. end is taken, at the host's next accepted frame, or closed, at the client's close;
+// refused_ms and last_refusal_ms are whole milliseconds from the episode's first refusal to its end
+// and to its last refusal; refusals counts the refusals; classes names each kind the episode held,
+// once each, in relayRefusalClasses' order, joined by +.
 const (
+	relayRefusedClassPrefix   = "refused:"
 	relayRefusalSummaryPrefix = "refusal:"
 	// relayRefusalSummaryMax bounds a summary's body. The longest one that parses, every class
 	// named and every count at relayRefusalCountDigits, is 105 bytes.
@@ -88,11 +97,44 @@ const (
 	relayRefusalCountDigits = 10
 )
 
-// relayRefusalClasses is every kind of refusal a summary may name, in the order it names them:
-// the host's deliver threw (busy), the host is no longer on the session (switch), its process is
-// shutting down (shutdown), it released the frame's delivery claim (claim_release), it held a
-// person's request back during its startup turn (startup_deferral), and any other refusal (other).
+// relayRefusalClasses is every kind of refusal a client may name, in the order a summary and a
+// refused message's line name them: the host's deliver threw (busy), the host is no longer on the
+// session (switch), its process is shutting down (shutdown), it released the frame's delivery claim
+// (claim_release), it held a person's request back during its startup turn (startup_deferral), and
+// any other refusal (other). A refused message keeps its classes as a set of bits, one for each
+// place here (relayRefused.classes).
 var relayRefusalClasses = []string{"busy", "switch", "shutdown", "claim_release", "startup_deferral", "other"}
+
+// relayRefusalClassIndex is class's place in relayRefusalClasses, -1 for a word that is none. A
+// refused:<class> reply and a summary's classes both read a class by it.
+func relayRefusalClassIndex(class string) int {
+	return slices.Index(relayRefusalClasses, class)
+}
+
+// relayRefusalClassNames names the classes set in classes, one bit for each place of
+// relayRefusalClasses, in that order joined by +, "" for none.
+func relayRefusalClassNames(classes uint8) string {
+	var names []string
+	for at, class := range relayRefusalClasses {
+		if classes&(1<<at) != 0 {
+			names = append(names, class)
+		}
+	}
+	return strings.Join(names, "+")
+}
+
+// parseRelayRefusedClass reads data, a reply's whole body, as a refusal's class, strictly: the
+// prefix and one class, no byte around them, and answers the class's place in relayRefusalClasses.
+// onReply and the relay socket (relayReceiptBody) read a body by this one function, so a socket
+// forwards exactly the classes the owning relay reads.
+func parseRelayRefusedClass(data []byte) (int, bool) {
+	class, ok := bytes.CutPrefix(data, []byte(relayRefusedClassPrefix))
+	if !ok {
+		return 0, false
+	}
+	at := relayRefusalClassIndex(string(class))
+	return at, at >= 0
+}
 
 // relayRefusalSummary is a refusal summary that parsed (parseRelayRefusalSummary).
 type relayRefusalSummary struct {
@@ -144,11 +186,12 @@ func parseRelayRefusalSummary(data []byte) (relayRefusalSummary, bool) {
 func relayRefusalClassesValid(field string) bool {
 	next := 0
 	for class := range strings.SplitSeq(field, "+") {
-		at := slices.Index(relayRefusalClasses[next:], class)
-		if at < 0 {
+		// A class that is none reads -1, below every place, so it fails as one out of order does.
+		at := relayRefusalClassIndex(class)
+		if at < next {
 			return false
 		}
-		next += at + 1
+		next = at + 1
 	}
 	return true
 }
@@ -450,20 +493,24 @@ type sessionRelays struct {
 	refusedLoggedAt time.Time
 	refusedHeld     int
 	// refusals holds, by session, each stored message of the session's consumer that the session
-	// answered nak at least once and of which no frame has been answered done since, with when the
-	// first nak came on the relay's clock (relayRefused). A redelivery is another frame with
-	// another token, so the stored message is the key (relayRefusal, which each frame carries).
-	// The session's client measures the refusals it makes, but gives up on a frame after a few, so
-	// how long a message stays refused past that is the relay's to see. Each entry ends with one
-	// line (logRefusedFrameEnd): when a later frame of the message is answered done (onReply), or
-	// when the session leaves this listener's relay, moved, gone, the binding lost or the listener
-	// stopping (settleRefusals, endReturnedRefusals). A pause, a restart at the ack floor and a new
-	// epoch keep the session and end nothing: the message is still pending, and comes back to the
-	// same session. An entry whose message the relay takes from the session itself ends with no
-	// line (dropRefusal), and so does one a restart finds its consumer no longer holds
-	// unacknowledged (pruneRefusals). So it holds only refused messages still awaiting an ack, of
-	// sessions this listener relays.
+	// refused, by a nak or a refusal's class, and of which no frame has been answered done since
+	// (relayRefused). A redelivery is another frame with another token, so the stored message is
+	// the key (relayRefusal, which each frame carries). The session's client measures the refusals
+	// it makes, but gives up on a frame after a few, so how long a message stays refused past that
+	// is the relay's to see. Each entry ends with one line (logRefusedFrameEnd): when a later frame
+	// of the message is answered done (onReply), or when the session leaves this listener's relay,
+	// moved, gone, the binding lost or the listener stopping (settleRefusals,
+	// endReturnedRefusals). A pause, a restart at the ack floor and a new epoch keep the session and
+	// end nothing: the message is still pending, and comes back to the same session. An entry whose
+	// message the relay ends itself ends with no line (dropRefusal), and so does one a restart finds
+	// its consumer no longer holds unacknowledged (pruneRefusals). So it holds only refused messages
+	// still awaiting an ack, of sessions this listener relays, and at most relayRefusalsMax of each.
 	refusals map[string]map[relayRefusal]relayRefused
+	// lines counts the measurement lines onReply has started off its own goroutine (the refused
+	// frame's end and the refusal summary): the callback carries every session's receipts on the
+	// relay's connection, one at a time, so a log write that stalls must hold up none of them. A
+	// stop waits for them, so a line onReply started before it is written.
+	lines inflight
 
 	// passed is the stored messages each relay acknowledged without a frame because the frame was
 	// too large to relay (passTooLarge), which each get one WARN (relayPassedSet).
@@ -545,19 +592,34 @@ type relayRefusal struct {
 	seq      uint64
 }
 
-// relayRefused is what the relay keeps of a stored message the session refused: when the first
-// nak of a frame of it came, on the relay's clock, how many naks its frames drew, and the delivery
-// count of the last frame the session answered nak (relayFrame.delivered).
+// relayRefused is what the relay keeps of a stored message the session refused: the run whose frame
+// of it the session refused last, or which adopted it at its restart (owner); when the first nak of a
+// frame of it came, on the relay's clock, or when the first refusal's class came while no nak has
+// yet; how many naks its frames drew; the delivery count of the last frame the session answered nak
+// (relayFrame.delivered); and the classes the client named for it, one bit for each place of
+// relayRefusalClasses.
+//
+// The owner is what lets a run end only what it holds: a run that leaves its session ends the
+// entries it owns, or that a run which has returned owns (takeOwnedRefusalsLocked), so a run that
+// settles after its replacement restarted the session's consumer, which adopts every entry
+// (pruneRefusals), ends nothing its replacement relays. Under sessionRelays.framesMu.
 type relayRefused struct {
+	owner     *relayRun
 	firstNak  time.Time
 	naks      int
 	delivered uint64
+	classes   uint8
 }
 
-// noteRefusalLocked records that the session answered frame nak at now (sessionRelays.refusals).
-// The caller holds framesMu.
-func (m *sessionRelays) noteRefusalLocked(frame *relayFrame, now time.Time) {
-	sessionID := frame.run.sessionID
+// relayRefusalsMax bounds the refused messages the relay keeps for one session: its consumer can
+// hold no more delivered and unacknowledged (bus.SessionConsumerMaxAckPending), so an entry past it
+// is of a message the relay did not see end. A refusal of a further message drops the entry of the
+// lowest sequence with no line (makeRefusalRoom).
+const relayRefusalsMax = bus.SessionConsumerMaxAckPending
+
+// sessionRefusalsLocked answers sessionID's refused messages, an empty set made for it when it has
+// none. The caller holds framesMu.
+func (m *sessionRelays) sessionRefusalsLocked(sessionID string) map[relayRefusal]relayRefused {
 	refusals := m.refusals[sessionID]
 	if refusals == nil {
 		if m.refusals == nil {
@@ -566,13 +628,53 @@ func (m *sessionRelays) noteRefusalLocked(frame *relayFrame, now time.Time) {
 		refusals = map[relayRefusal]relayRefused{}
 		m.refusals[sessionID] = refusals
 	}
+	return refusals
+}
+
+// makeRefusalRoom drops, with no line, the entry of refusals with the lowest sequence when the set
+// holds relayRefusalsMax, so one more fits.
+func makeRefusalRoom(refusals map[relayRefusal]relayRefused) {
+	if len(refusals) < relayRefusalsMax {
+		return
+	}
+	lowest := slices.MinFunc(slices.Collect(maps.Keys(refusals)), func(a, b relayRefusal) int {
+		return cmp.Or(cmp.Compare(a.seq, b.seq), strings.Compare(a.streamID, b.streamID))
+	})
+	delete(refusals, lowest)
+}
+
+// noteRefusalLocked records that the session answered frame nak at now (sessionRelays.refusals),
+// for frame's run. The first nak sets the first nak's time, also over that of a class that came
+// before it. The caller holds framesMu.
+func (m *sessionRelays) noteRefusalLocked(frame *relayFrame, now time.Time) {
+	refusals := m.sessionRefusalsLocked(frame.run.sessionID)
 	key := relayRefusal{streamID: frame.streamID, seq: frame.streamSeq}
 	refused, noted := refusals[key]
 	if !noted {
+		makeRefusalRoom(refusals)
+	}
+	if refused.naks == 0 {
 		refused.firstNak = now
 	}
 	refused.naks++
 	refused.delivered = frame.delivered
+	refused.owner = frame.run
+	refusals[key] = refused
+}
+
+// noteRefusalClassLocked records class, a place of relayRefusalClasses, on the stored message frame
+// carries, for frame's run: the client names it right before the nak it refuses frame with. An
+// entry made here takes now as its first refusal's time until that nak. The caller holds framesMu.
+func (m *sessionRelays) noteRefusalClassLocked(frame *relayFrame, class int, now time.Time) {
+	refusals := m.sessionRefusalsLocked(frame.run.sessionID)
+	key := relayRefusal{streamID: frame.streamID, seq: frame.streamSeq}
+	refused, noted := refusals[key]
+	if !noted {
+		makeRefusalRoom(refusals)
+		refused.firstNak = now
+	}
+	refused.classes |= 1 << class
+	refused.owner = frame.run
 	refusals[key] = refused
 }
 
@@ -594,18 +696,32 @@ func (m *sessionRelays) takeRefusalLocked(frame *relayFrame) (relayRefusal, rela
 	return key, refused, true
 }
 
-// takeRefusalsLocked removes every refused message of sessionID and returns them. The caller holds
-// framesMu.
-func (m *sessionRelays) takeRefusalsLocked(sessionID string) map[relayRefusal]relayRefused {
-	refusals := m.refusals[sessionID]
-	delete(m.refusals, sessionID)
-	return refusals
+// takeOwnedRefusalsLocked removes the refused messages of run's session that run owns, or that a
+// run which has returned owns (relayRefused.owner), and returns them: a returned run settles nothing
+// more, so what it owns is the next run's to end. The caller holds framesMu.
+func (m *sessionRelays) takeOwnedRefusalsLocked(run *relayRun) map[relayRefusal]relayRefused {
+	refusals := m.refusals[run.sessionID]
+	var taken map[relayRefusal]relayRefused
+	for key, refused := range refusals {
+		if refused.owner != nil && refused.owner != run && !refused.owner.returned {
+			continue
+		}
+		if taken == nil {
+			taken = map[relayRefusal]relayRefused{}
+		}
+		taken[key] = refused
+		delete(refusals, key)
+	}
+	if len(refusals) == 0 {
+		delete(m.refusals, run.sessionID)
+	}
+	return taken
 }
 
 // dropRefusal drops, with no line, the refused message of sessionID at seq on the stream streamID,
-// which the relay took from the session itself rather than send it a frame (takeOverFrame,
-// acknowledgeWithheld): no answer of the session's can end it now, and the session leaving would
-// otherwise log it with the whole time since its first nak.
+// which the relay ended itself rather than send it a frame (takeOverFrame, acknowledgeWithheld,
+// passTooLarge): no answer of the session's can end it now, and the session leaving would otherwise
+// log it with the whole time since its first nak.
 func (m *sessionRelays) dropRefusal(sessionID, streamID string, seq uint64) {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
@@ -616,20 +732,25 @@ func (m *sessionRelays) dropRefusal(sessionID, streamID string, seq uint64) {
 	}
 }
 
-// pruneRefusals drops the refused messages of sessionID that its consumer, started at start, no
-// longer holds unacknowledged: those of another stream than start.StreamID, and those at or below
-// start.AckFloor, which the consumer has every message acknowledged through, by a path this relay
-// did not see. No answer of the session's can end them, so each would otherwise wait for the
+// pruneRefusals drops the refused messages of run's session that its consumer, started at start,
+// no longer holds unacknowledged: those of another stream than start.StreamID, and those at or
+// below start.AckFloor, which the consumer has every message acknowledged through, by a path this
+// relay did not see. No answer of the session's can end them, so each would otherwise wait for the
 // session to leave the relay and then be logged with the whole time since its first nak. They are
-// dropped with no line, since the relay did not see how they ended.
-func (m *sessionRelays) pruneRefusals(sessionID string, start bus.SessionConsumerStart) {
+// dropped with no line, since the relay did not see how they ended. run, whose restart started the
+// consumer and whose pull delivers every message left, adopts the entries left (relayRefused.owner).
+func (m *sessionRelays) pruneRefusals(run *relayRun, start bus.SessionConsumerStart) {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
+	sessionID := run.sessionID
 	refusals := m.refusals[sessionID]
-	for key := range refusals {
+	for key, refused := range refusals {
 		if key.streamID != start.StreamID || key.seq <= start.AckFloor {
 			delete(refusals, key)
+			continue
 		}
+		refused.owner = run
+		refusals[key] = refused
 	}
 	if len(refusals) == 0 {
 		delete(m.refusals, sessionID)
@@ -637,14 +758,15 @@ func (m *sessionRelays) pruneRefusals(sessionID string, start bus.SessionConsume
 }
 
 // settleRefusals settles the refused messages of run's session as the run returns, after anything
-// it handed over (handOver): a run whose session left this listener's relay ends them, naming why,
-// and one that returned with the session still this listener's leaves them for the session's next
-// run. The session left when the run was cancelled for any reason but a new epoch
-// (relayCancelledFor), or when the run's own lookup found it no longer this listener's, which lost
-// reports with that lookup's reason. A new epoch replaces the run with one of the same session,
-// which the message the run hands back goes to, so it ends nothing. A refused message ends on
-// every path the session leaves by, a paused run's among them, which holds no pull and hands
-// nothing over. It marks the run returned under the same lock, for the loop (endReturnedRefusals).
+// it handed over (handOver): a run whose session left this listener's relay ends those it owns, or
+// that a returned run owns (takeOwnedRefusalsLocked), naming why, and one that returned with the
+// session still this listener's leaves them for the session's next run. The session left when the
+// run was cancelled for any reason but a new epoch (relayCancelledFor), or when the run's own lookup
+// found it no longer this listener's, which lost reports with that lookup's reason. A new epoch
+// replaces the run with one of the same session, which the message the run hands back goes to, so
+// it ends nothing. A refused message ends on every path the session leaves by, a paused run's among
+// them, which holds no pull and hands nothing over. It marks the run returned under the same lock,
+// for the loop (endReturnedRefusals).
 func (m *sessionRelays) settleRefusals(ctx context.Context, run *relayRun, lost bool, reason relayCancelReason) {
 	m.framesMu.Lock()
 	run.returned = true
@@ -654,22 +776,22 @@ func (m *sessionRelays) settleRefusals(ctx context.Context, run *relayRun, lost 
 	}
 	var refusals map[relayRefusal]relayRefused
 	if lost {
-		refusals = m.takeRefusalsLocked(run.sessionID)
+		refusals = m.takeOwnedRefusalsLocked(run)
 	}
 	m.framesMu.Unlock()
 	m.logRefusalsEnded(run.sessionID, refusals, reason)
 }
 
-// endReturnedRefusals ends the refused messages of run's session for reason, once the loop has
-// cancelled run because the session left the relay, when run had already returned
-// (relayRun.returned): it returned with the session still this listener's and left them, and
-// nothing else ends them now. A run still going ends them itself as it returns (settleRefusals),
-// and the cancellation hands it the same reason.
+// endReturnedRefusals ends the refused messages of run's session that run owns, or that a returned
+// run owns, for reason, once the loop has cancelled run because the session left the relay, when
+// run had already returned (relayRun.returned): it returned with the session still this
+// listener's and left them, and nothing else ends them now. A run still going ends them itself as
+// it returns (settleRefusals), and the cancellation hands it the same reason.
 func (m *sessionRelays) endReturnedRefusals(run *relayRun, reason relayCancelReason) {
 	m.framesMu.Lock()
 	var refusals map[relayRefusal]relayRefused
 	if run.returned {
-		refusals = m.takeRefusalsLocked(run.sessionID)
+		refusals = m.takeOwnedRefusalsLocked(run)
 	}
 	m.framesMu.Unlock()
 	m.logRefusalsEnded(run.sessionID, refusals, reason)
@@ -695,8 +817,10 @@ func (m *sessionRelays) logRefusalsEnded(sessionID string, refusals map[relayRef
 // logRefusedFrameEnd writes the one line of key, a stored message of sessionID the session
 // refused, ended at now: end is done when a later frame of it was answered done, and otherwise the
 // reason the relay lost the session (relayCancelReason). delivered is the delivery count of the
-// message's last frame the session answered. refused_ms runs from the first nak to now on the
-// relay's clock. relay_machine_id is the relay set's own, as on the hand-over line (handOver).
+// message's last frame the session answered. refused_ms runs from the first refusal to now on the
+// relay's clock, and classes names the classes the client sent for the message
+// (relayRefusalClassNames), "" for none. relay_machine_id is the relay set's own, as on the
+// hand-over line (handOver).
 func (m *sessionRelays) logRefusedFrameEnd(sessionID string, key relayRefusal, refused relayRefused, delivered uint64, end string, now time.Time) {
 	m.logger.Info("session relay saw a refused frame end",
 		slog.String("session_id", sessionID),
@@ -705,7 +829,8 @@ func (m *sessionRelays) logRefusedFrameEnd(sessionID string, key relayRefusal, r
 		slog.Int("naks", refused.naks),
 		slog.Int64("refused_ms", now.Sub(refused.firstNak).Milliseconds()),
 		slog.Uint64("delivered", delivered),
-		slog.String("end", end))
+		slog.String("end", end),
+		slog.String("classes", relayRefusalClassNames(refused.classes)))
 }
 
 // relayCancelReason is why the loop cancelled a run. It is the cause the cancellation carries
@@ -1035,8 +1160,9 @@ type relayFrame struct {
 	// count is the message's and not the reply's, so the frame carries it from publishFrame to
 	// the nak onReply sends (relayNakDelayFor).
 	delivered uint64
-	// answered is set once the session sent any reply word for the frame (a refusal summary is
-	// none), or once NATS refused the frame as too large to relay (publishFrame), under framesMu.
+	// answered is set once the session sent any reply word for the frame (a refusal's class or
+	// summary is none), or once NATS refused the frame as too large to relay (publishFrame), under
+	// framesMu.
 	answered bool
 	// streamID and streamSeq name the stored message the frame carries (publishFrame). A redelivery
 	// of it is another frame with another token, so the message's refusals are kept by these
@@ -1188,7 +1314,8 @@ func (m *sessionRelays) signal() {
 	}
 }
 
-// stop stops every relay and waits, within ctx, for the relay loop and every run to return; a run
+// stop stops every relay and waits, within ctx, for the relay loop and every run to return, and for
+// every line onReply started off its callback (lines) to be written; a run
 // stopped while it pulls returns the messages it holds with a nak before it ends (release). The
 // hand-overs' one wait ends handOverWait after the stop began, or when stop returns, so a stop on a
 // hub that answers nothing spends no longer on them than that. When ctx ends first, stop warns and
@@ -1216,6 +1343,9 @@ func (m *sessionRelays) stop(ctx context.Context) {
 	}
 	if !m.runs.wait(ctx) {
 		m.logger.Warn("session relays still running at shutdown")
+	}
+	if !m.lines.wait(ctx) {
+		m.logger.Warn("session relay lines still being written at shutdown")
 	}
 }
 
@@ -2044,7 +2174,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 	// The start read the consumer's ack floor, so the passed and refused messages the consumer
 	// cannot hand back any more leave their sets here (relayPassedSet.prune, pruneRefusals).
 	m.passed.prune(sessionID, start)
-	m.pruneRefusals(sessionID, start)
+	m.pruneRefusals(run, start)
 	for {
 		next := ctx
 		cancelNext := context.CancelFunc(func() {})
@@ -2104,11 +2234,13 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		}
 		// A role message whose role another session holds, or none does, is copied to the role's
 		// kept lane rather than sent (takeOverFrame); a gap the restart named stays on the next
-		// frame this run sends. A message taken so, or given back for a claim read or a copy that
-		// failed, which takeOverFrame does not tell apart, was not sent to the session, so a refusal
-		// of it the relay holds ends unseen (dropRefusal).
-		if m.takeOverFrame(ctx, sessionID, msg) {
-			m.dropRefusal(sessionID, streamID, msg.StreamSeq)
+		// frame this run sends. A message it ended, copied and acknowledged, was not sent to the
+		// session, so a refusal of it the relay holds ends unseen (dropRefusal); one it gave back
+		// for a retry, or whose acknowledgement failed, comes back and keeps its refusals.
+		if taken, ended := m.takeOverFrame(ctx, sessionID, msg); taken {
+			if ended {
+				m.dropRefusal(sessionID, streamID, msg.StreamSeq)
+			}
 			continue
 		}
 		if owed == "" {
@@ -2493,7 +2625,8 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 // WARN for the message and the session in this listener process (sessionRelays.passed). The
 // session does not receive the message, and nothing tells it: no delivery_failed notice is
 // published. The WARN names the event by the stored message's event_id field alone, and by an
-// empty event_id when that field does not decode.
+// empty event_id when that field does not decode. A refusal of the message the relay holds ends
+// unseen with the acknowledgement (dropRefusal); streamID is the stream msg was pulled from.
 //
 // It reports false when the acknowledgement could not be sent, which it logs: the caller then
 // restarts at the ack floor, which hands the message back, and the next pass writes the WARN.
@@ -2505,6 +2638,7 @@ func (m *sessionRelays) passTooLarge(run *relayRun, msg bus.SessionMessage, stre
 			slog.String("error", err.Error()))
 		return false
 	}
+	m.dropRefusal(run.sessionID, streamID, msg.StreamSeq)
 	if !m.passed.first(run.sessionID, streamID, msg.StreamSeq) {
 		return true
 	}
@@ -2629,9 +2763,12 @@ func relayNakDelayFor(first time.Duration, delivered uint64) time.Duration {
 // frame awaits, or with any other body, is ignored.
 //
 // A nak notes the frame's stored message as refused, before the nak goes to the server, and a done
-// of a later frame of that message writes its refused-frame line (sessionRelays.refusals). The one
-// reply that is no word is a refusal summary (parseRelayRefusalSummary): it is logged once per frame
-// and moves nothing of the frame, since the client sends it before the answer that ends the frame.
+// of a later frame of that message writes its refused-frame line (sessionRelays.refusals). The two
+// replies that are no word move nothing of the frame and do not mark it answered, since the client
+// sends each before the answer that ends the frame: a refusal's class (parseRelayRefusedClass) adds
+// the class to the frame's stored message, and a refusal summary (parseRelayRefusalSummary) is
+// logged once per frame. Both lines a reply causes are written off this callback
+// (sessionRelays.lines).
 //
 // A reply names its frame only by the token of its subject, looked up exactly: NATS gives the
 // handler no sender to check, so the token is the proof that the reply comes from a reader of
@@ -2655,13 +2792,19 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		return
 	}
 	reply := string(bytes.TrimSpace(msg.Data))
-	var summary relayRefusalSummary
-	isSummary := false
+	var (
+		summary   relayRefusalSummary
+		isSummary bool
+		class     int
+		isClass   bool
+	)
 	switch reply {
 	case relayReplyReceived, relayReplyProgress, relayReplyDone, relayReplyNak:
 	default:
 		if summary, isSummary = parseRelayRefusalSummary(msg.Data); !isSummary {
-			return
+			if class, isClass = parseRelayRefusedClass(msg.Data); !isClass {
+				return
+			}
 		}
 	}
 	m.framesMu.Lock()
@@ -2687,12 +2830,17 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		}
 		return
 	}
+	if isClass {
+		m.noteRefusalClassLocked(frame, class, m.clk().Now())
+		m.framesMu.Unlock()
+		return
+	}
 	if isSummary {
 		first := !frame.summaryHeard
 		frame.summaryHeard = true
 		m.framesMu.Unlock()
 		if first {
-			m.logRefusalSummary(sessionID, summary)
+			m.lines.Go(func() { m.logRefusalSummary(sessionID, summary) })
 		}
 		return
 	}
@@ -2741,7 +2889,9 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		m.logger.Warn("session relay could not answer the consumer for a frame", slog.String("session_id", frame.run.sessionID), slog.String("reply", reply), slog.String("error", err.Error()))
 	}
 	if taken {
-		m.logRefusedFrameEnd(sessionID, takenKey, takenRefused, frame.delivered, relayReplyDone, takenAt)
+		m.lines.Go(func() {
+			m.logRefusedFrameEnd(sessionID, takenKey, takenRefused, frame.delivered, relayReplyDone, takenAt)
+		})
 	}
 }
 
