@@ -72,7 +72,7 @@ func observedSeed(t *testing.T) []rawRecord {
 	}
 	turn := []JournalAttempt{{ID: "send", UUID: dispatchUUID}}
 	observed := func(uuid, row, reason string, data []byte) rawRecord {
-		return rawRecord{"kind": observedRowKind, "handovers": turn, "row_uuid": uuid, "row": row, "line": data, "reason": reason, "launch": "earlier"}
+		return rawRecord{"kind": observedRowKind, "handovers": turn, "row_uuid": uuid, "row": row, "line": data, "reason": reason}
 	}
 	return []rawRecord{
 		{"kind": JournalCaptureStart, "capture_id": "capture", "claude_version": fakeClaudeVersion},

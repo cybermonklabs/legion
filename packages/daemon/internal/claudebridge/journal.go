@@ -283,10 +283,10 @@ const (
 	// Handovers, the turn's frames; RowUUID, the uuid the line carries, Claude Code's own for an
 	// answer or a tool result, the delivery's for an echo, and the source uuid of a fold, ""
 	// where the line carries none; Row, the uuid of the conversation row Claude Code showed before
-	// it in the same launch, "" for the launch's first, which is no native parent but the source
-	// of the parent a repair gives the row; Line, the exact line; Reason, what the line shows
-	// (observedAssistant, observedToolResult, observedEcho, observedFold); and Launch, the launch
-	// of the bridge whose Claude Code wrote it. It is appended before the line is acted on.
+	// it, or for its first row the transcript's last row as Claude Code started, "" where it held
+	// none, which is no native parent but the source of the parent a repair gives the row; Line,
+	// the exact line; Reason, what the line shows (observedAssistant, observedToolResult,
+	// observedEcho, observedFold). It is appended before the line is acted on.
 	JournalObservedRow JournalKind = "observed_row"
 	// JournalRepairOwed is the repair a start owes before Claude Code starts: Rows, the RowUUID of
 	// each observed row a read of the transcript found missing, in the order Claude Code showed

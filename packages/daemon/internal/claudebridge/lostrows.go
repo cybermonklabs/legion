@@ -107,7 +107,7 @@ func (b *bridge) observeRow(l *heldOutput, data []byte) []JournalRecord {
 	if row.Type != "assistant" && row.Type != "user" || row.UUID == "" || row.ParentToolUseID != nil && *row.ParentToolUseID != "" {
 		return nil
 	}
-	record := JournalRecord{Kind: JournalObservedRow, RowUUID: row.UUID, Row: b.observedLast, Line: bytes.Clone(data), Launch: b.launch.id}
+	record := JournalRecord{Kind: JournalObservedRow, RowUUID: row.UUID, Row: b.observedLast, Line: bytes.Clone(data)}
 	b.observedLast = row.UUID
 	switch {
 	case row.Type == "assistant":
