@@ -152,13 +152,21 @@ func (s *shim) restoreAtLaunch() error {
 // (workspace.HoldSession) for the shim's life, before its restore and its agent make any copy, and
 // returns the function that lets it go: the removal of the generation before of the same agent
 // (removeOwnCopies) removes nothing while it is held, and one that is running is waited for, as
-// long as the shim's ctx lasts. A shim told no workspace, issue or agent has no copies to lease.
+// long as the shim's ctx lasts. A shim told no workspace, issue or agent has no copies to lease. A
+// lease it cannot take, where LEGION_WORKSPACE is no issue's workspace or is not there, is logged
+// and the agent starts without it: that removal opens the same file and fails too, so it removes
+// nothing. Only ctx's end during the wait ends the launch.
 func (s *shim) holdSession(ctx context.Context) (func(), error) {
 	dir, agent := shimwire.EnvValue(s.cfg.Env, "LEGION_WORKSPACE"), shimwire.EnvValue(s.cfg.Env, workspace.AgentEnv)
 	if dir == "" || agent == "" {
 		return func() {}, nil
 	}
-	return workspace.HoldSession(ctx, dir, claim.Agent(agent), func(line string) { s.log.Printf("[worker-shim] %s", line) })
+	held, err := workspace.HoldSession(ctx, dir, claim.Agent(agent), func(line string) { s.log.Printf("[worker-shim] %s", line) })
+	if err != nil && ctx.Err() == nil {
+		s.log.Printf("[worker-shim] hold no lease on the working copies of %s: %v; the agent starts without it", agent, err)
+		return func() {}, nil
+	}
+	return held, err
 }
 
 // removeOwnCopies removes each working copy of the shim's agent session (workspace.AgentEnv)

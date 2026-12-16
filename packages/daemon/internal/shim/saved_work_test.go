@@ -285,3 +285,27 @@ func TestAPanesShimRemovesItsSessionsPushedCopiesWhenItsAgentEnds(t *testing.T) 
 		t.Fatalf("the session's copy %s of task d holds unpushed.txt as %q, %v after its agent ended; want it kept with its edit", task, body, err)
 	}
 }
+
+// A pane's shim whose LEGION_WORKSPACE is no issue's workspace, or one whose directory is not
+// there, has no working copies and no lease to hold on them: it starts its agent, says why it holds
+// no lease, and removes nothing when the agent ends.
+func TestAPanesShimWithNoIssueWorkspaceStartsItsAgent(t *testing.T) {
+	for name, dir := range map[string]string{
+		"no issue's workspace":         t.TempDir(),
+		"an issue workspace not there": filepath.Join(t.TempDir(), "state", "workspaces", "acme", "widgets", "infra-1"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := socketPath(t)
+			daemon := listen(t, path)
+			child := newOMP(t)
+			cfg := config(t, path, child)
+			cfg.Env = append(cfg.Env, "LEGION_WORKSPACE="+dir, "LEGION_ISSUE=INFRA-1", workspace.AgentEnv+"=tester")
+			cfg.RemoveOwnCopies = true
+			sh := run(t, cfg, newClock())
+			p := daemon.accept(t)
+			p.open(t)
+			p.send(t, shimwire.Shutdown{})
+			sh.wait(t)
+		})
+	}
+}

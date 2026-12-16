@@ -180,9 +180,9 @@ func issueLocation(dir, issue string) (Workspace, error) {
 
 // sessionLeaseSuffix follows the name of agent's copy of the issue's own branch (CopyName of the
 // issue's key) in the name of the file whose flock is the lease of that agent's live session on
-// all its working copies (HoldSession). No copy is at that name: an agent's name holds no dot, so
-// the part after the last agentCopyMarker of a copy's name never ends in this suffix.
-const sessionLeaseSuffix = ".session"
+// all its working copies (HoldSession). No copy is at that name: it ends in `.lock`, which ends no
+// task's branch (claim's notSlugs) and no agent (copyAgent), and an agent's name holds no dot.
+const sessionLeaseSuffix = ".session.lock"
 
 // sessionLease is the file of agent's session lease beside the issue's workspace issue.
 func sessionLease(issue Workspace, agent claim.Agent) string {

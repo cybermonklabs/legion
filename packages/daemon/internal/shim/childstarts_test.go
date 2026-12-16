@@ -88,11 +88,11 @@ func TestEveryChildTheShimWaitsForStartsThroughItsGuard(t *testing.T) {
 	})
 }
 
-// plantShim is startwalk.Plant in this package's files and the workspace's, importing os/exec and
-// procgroup where the file does not.
+// plantShim is startwalk.Plant in this package's files, importing os/exec where the file does not:
+// each planted start uses no other package its file does not import already.
 func plantShim(t *testing.T, overlay map[string][]byte, file, anchor, replacement string) {
 	t.Helper()
-	startwalk.Plant(t, overlay, filepath.FromSlash(file), anchor, replacement, "os/exec", "github.com/sjawhar/legion/daemon/internal/procgroup")
+	startwalk.Plant(t, overlay, filepath.FromSlash(file), anchor, replacement, "os/exec")
 }
 
 // shimProcessStarts walks the shim's process from shim.Run, with overlay, and answers every call outside the standard library of a process start it reaches.
