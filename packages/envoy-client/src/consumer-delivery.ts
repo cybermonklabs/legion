@@ -333,6 +333,8 @@ interface Entry {
   readonly key: string;
   stopProgress: () => void;
   settled: boolean;
+  /** The host placed the frame (`placed`): its later `done` ends no refusal episode. */
+  placed: boolean;
 }
 
 /**
@@ -517,9 +519,12 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
 
   // The host placed `entry`: it answered it `done`, or its `deliver` returned without a throw.
   // That ends the open episode `taken`, on the reply subjects of a frame the relay still awaits,
-  // so a `done` that comes later carries no summary.
+  // so a `done` that comes later carries no summary. It counts once a frame: a `done` after the
+  // placement must not end an episode that a later frame's refusal opened meanwhile.
   const placed = (entry: Entry) => {
-    if (!entry.settled) endEpisode("taken", entry.replies);
+    if (entry.settled || entry.placed) return;
+    entry.placed = true;
+    endEpisode("taken", entry.replies);
   };
 
   // The next frame goes at once: inside a hand-off the running pump takes it, else this call does.
@@ -744,6 +749,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       key,
       stopProgress: () => undefined,
       settled: false,
+      placed: false,
     };
     entry.stopProgress = repeat(RELAY_PROGRESS_INTERVAL_MS, () => {
       if (entry.settled) return;

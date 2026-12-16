@@ -814,6 +814,29 @@ describe("refusal episodes", () => {
     ]);
   });
 
+  // A frame the host placed and answers `done` only later (a command that runs, a side question)
+  // ended its own episode at its placement. A refusal of a later frame meanwhile opens another
+  // episode, which that late `done` must not end.
+  test("a placed frame's later done ends no episode a later refusal opened", async () => {
+    const { delivery, handed, replies, state, settled, timers } = setup();
+    state.deliver = () => undefined;
+    delivery.receive(relay({ seq: 1, reply: "_INBOX.placed" }));
+    const placedFrame = handed.at(-1);
+    state.deliver = () => Promise.reject(new Error("the host is busy"));
+    delivery.receive(relay({ seq: 2, reply: "_INBOX.refused" }));
+    await settled();
+    timers.advance(1_000);
+    placedFrame?.done();
+    expect(summaries(replies)).toEqual([]);
+
+    timers.advance(2_000);
+    state.deliver = () => undefined;
+    delivery.receive(relay({ seq: 2, delivered: 2, reply: "_INBOX.taken" }));
+
+    expect(repliesTo(replies, "_INBOX.placed")).toEqual(["received", "done"]);
+    expect(summaries(replies)).toEqual([["_INBOX.taken", "refusal:taken:3000:0:1:busy"]]);
+  });
+
   // The third failure's `done` is the client giving up, not the host taking the frame: the host
   // is still unable, so the episode goes on past it, which is what a listener-only time cannot see.
   test("the give-up's own done ends nothing and sends no refused body; the next frame the host places ends the episode", async () => {
