@@ -109,6 +109,12 @@ type causalRouteCall struct {
 	request      *workflow.Request
 	readingSeq   int64
 	closedAtCall bool
+
+	// stopMu is held by the route's own preparation while it runs, and by its schedule's cleanup
+	// while that marks the call stopped: once stopped, the route prepares nothing on the rig, which
+	// the next schedule resets even where the cleanup gave up waiting for the route.
+	stopMu  sync.Mutex
+	stopped bool
 }
 
 // causalRig is one schedule's daemon: the merged-new-work rig over a store, its child closed with
@@ -216,6 +222,11 @@ func (r *causalRig) beginCausalRoute(t *testing.T, role claim.Role, outcome caus
 			call.milestones <- causalRouteStop{fact: &fact}
 			select {
 			case <-call.release:
+				call.stopMu.Lock()
+				defer call.stopMu.Unlock()
+				if call.stopped {
+					return fact, errCausalScheduleEnded
+				}
 				return r.w.prepareObserved(ctx, fact)
 			case <-ctx.Done():
 				return fact, ctx.Err()
@@ -230,12 +241,17 @@ func (r *causalRig) beginCausalRoute(t *testing.T, role claim.Role, outcome caus
 	start := func() {
 		go func() {
 			answer := httptest.NewRecorder()
-			handler.ServeHTTP(answer, httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body)))
+			handler.ServeHTTP(answer, httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, bytes.NewReader(body)))
 			call.milestones <- causalRouteStop{answer: answer}
 			call.done <- answer
 		}()
 	}
+	// The route's request ends with the schedule (t.Context), and the cleanup marks it stopped before
+	// it lets a held route go, so a route still running when the wait below gives up prepares nothing.
 	t.Cleanup(func() {
+		call.stopMu.Lock()
+		call.stopped = true
+		call.stopMu.Unlock()
 		call.releaseOnce.Do(func() { close(call.release) })
 		if !call.finished {
 			testwait.Receive(t, "the held status route to finish during cleanup", call.done)
@@ -304,6 +320,9 @@ func (r *causalRig) beginCausalRoute(t *testing.T, role claim.Role, outcome caus
 	}
 	return call
 }
+
+// errCausalScheduleEnded is a route's preparation once the schedule that started it has ended.
+var errCausalScheduleEnded = errors.New("the schedule that started this route has ended, and its rig prepares nothing more")
 
 // operatorPersonOfRoute is the person a write through the operator's grant names (api's
 // operatorPerson).
