@@ -132,10 +132,13 @@ func firstRequest(r *http.Request) *http.Request {
 
 // ListIssues reads GET /api/v1/issues?project=<project>: every issue of the project, in the order
 // Dispatch lists them (by lifecycle status, then rank). It keeps those whose status is one of
-// statuses, every issue where statuses is empty, and keeps that order.
+// statuses, every issue where statuses is empty, and keeps that order. It asks for each row's chain
+// (`ancestor_states=true`), which the boot's reconcile applies rule 2 over again with the projects
+// the deployment runs now.
 func (c *HTTPClient) ListIssues(ctx context.Context, project string, statuses []string) ([]IssueSummary, error) {
 	query := url.Values{}
 	query.Set("project", project)
+	query.Set("ancestor_states", "true")
 	return c.listIssues(ctx, query, statuses)
 }
 

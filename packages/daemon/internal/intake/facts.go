@@ -403,9 +403,17 @@ func ListedIssue(issue dispatch.IssueSummary) DispatchIssue {
 	if issue.Parent != nil {
 		parent = *issue.Parent
 	}
+	var chain []record.AncestorState
+	if issue.AncestorStates != nil {
+		chain = make([]record.AncestorState, 0, len(issue.AncestorStates))
+		for _, above := range issue.AncestorStates {
+			chain = append(chain, record.AncestorState{Key: above.Key, Project: above.Project, Held: above.Held, Labelled: above.Labelled})
+		}
+	}
 	return DispatchIssue{Key: issue.Key, Seq: issue.LastSeq, Status: issue.Status, Title: issue.Title, Parent: parent,
 		Rank: issue.Rank, Priority: dispatchPriority(issue.Priority), Resolved: dispatchResolved(issue.Resolved), HandedOver: issue.HandedOver,
-		ResolvedRepo: issue.ResolvedRepo, Blockers: issue.BlockedBy, ClaimedBy: issue.ClaimedBy, ClaimKnown: !issue.ClaimUnread}
+		ResolvedRepo: issue.ResolvedRepo, Blockers: issue.BlockedBy, ClaimedBy: issue.ClaimedBy, ClaimKnown: !issue.ClaimUnread,
+		AncestorStates: chain, AncestorStatesKnown: chain != nil}
 }
 
 // dispatchPriority is level, the priority a Dispatch read serves, as the record keeps it. The

@@ -13,7 +13,7 @@ import (
 )
 
 // sliceRoundTripVersions are the migrations the p-agents slice adds (20261214120100 to
-// 20261215144843) and, of the earlier migrations whose tests that slice's change moved, each whose
+// 20261216013105) and, of the earlier migrations whose tests that slice's change moved, each whose
 // header carries a way back that gives back the schema before it.
 // TestEachWayBackRestoresTheDatabaseBeforeItsMigration holds each of them to going up, back and up
 // again with nothing lost.
@@ -26,7 +26,7 @@ import (
 var sliceRoundTripVersions = []int{
 	ownerStepsVersion, taskHeldVersion, stepRunWaitsVersion, 20261211130303, savedStartPullVersion,
 	heldCatchUpsDroppedVersion, backlogPauseVersion, idleReleaseRemovedVersion, suspensionRemovedVersion,
-	deliveryShimRecordVersion, stoppedTaskHoldsNothingVersion, backstopWakesRemovedVersion,
+	deliveryShimRecordVersion, stoppedTaskHoldsNothingVersion, backstopWakesRemovedVersion, chainStoppedVersion,
 }
 
 // The versions of the p-agents slice's migrations that tests outside their own files name.
@@ -37,6 +37,7 @@ const (
 	deliveryShimRecordVersion      = 20261214120500
 	stoppedTaskHoldsNothingVersion = 20261214120600
 	backstopWakesRemovedVersion    = 20261215144843
+	chainStoppedVersion            = 20261216013105
 )
 
 // databaseState is what a round trip of a migration must give back: the schema as schemaShape

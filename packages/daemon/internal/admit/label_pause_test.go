@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // labelRoot is a root handed to Legion that runs in implementing on its slot, its tree open.
@@ -272,5 +273,37 @@ func TestAnIssueIsStoppedByAHeldOrUnlabelledAncestorOfAnyProjectAndNeverByAClose
 		if got := issue(t, pool, key).AncestorStopped; got != want {
 			t.Errorf("%s AncestorStopped = %t, want %t", key, got, want)
 		}
+	}
+}
+
+// The chain verdict is a cache of rule 2 over Dispatch's ancestor_states with the projects the
+// deployment runs, which change only at a start: the boot listing writes it again for each issue it
+// lists, whatever else the listing leaves (here a todo echo of the running root, which writes
+// nothing else). A root under an unlabelled SAMI-1 epic runs while the deployment does not run SAMI;
+// a start whose `projects` names SAMI reads the epic's missing label and stops the root, and a start
+// that drops SAMI again runs it.
+func TestABootAfterAProjectsChangeRewritesEachIssuesChainVerdict(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	runningLabelledRoot(t, pool)
+	listed := []dispatch.IssueSummary{{Key: labelRoot, ResolvedRepo: "acme/widgets", Title: "run", Status: "todo", Rank: "A", HandedOver: true,
+		LastSeq: 5, Parent: new("SAMI-1"), AncestorStates: []dispatch.AncestorState{{Key: "SAMI-1", Project: "SAMI"}}}}
+	boot := func(runs ...string) bool {
+		t.Helper()
+		engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, RunProjects: runs, Repositories: testRepositories,
+			Clock: func() time.Time { return fixedNow }}, nil)
+		admission := New(record.NewStore(), engine, 1, testProject, nil)
+		admission.now = func() time.Time { return fixedNow }
+		reconcileWithPosition(t, pool, admission, listed, 10, 10, true)
+		return issue(t, pool, labelRoot).AncestorStopped
+	}
+	if boot(testProject) {
+		t.Fatalf("%s under an unlabelled epic of a project the deployment does not run is stopped, want it running", labelRoot)
+	}
+	if !boot(testProject, "SAMI") {
+		t.Fatalf("after a start that runs SAMI, %s under SAMI-1's missing label is not stopped", labelRoot)
+	}
+	if boot(testProject) {
+		t.Fatalf("after a start that drops SAMI again, %s is still stopped", labelRoot)
 	}
 }

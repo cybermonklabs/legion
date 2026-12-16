@@ -81,3 +81,44 @@ func TestAncestorStatesFollowAParentOfAnotherProject(t *testing.T) {
 		}
 	}
 }
+
+// GET /api/v1/issues?ancestor_states=true answers each row's chain as an issue event carries it,
+// a root's as [], which a Legion daemon's boot listing reads to apply rule 2 again with the
+// projects it runs; a listing without the key carries no chain.
+func TestTheListingAnswersAncestorStatesOnlyWhenAsked(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	createTestProject(t, handler, "ACME", "OTHER")
+	names := issueNames{}
+	parent := fileNamed(t, handler, names, "P", "OTHER", "", nil)
+	child := fileNamed(t, handler, names, "C", "ACME", parent, nil)
+	read := func(query string) map[string]json.RawMessage {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?"+query, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("list %s: %d %s", query, response.Code, response.Body.String())
+		}
+		var rows []map[string]json.RawMessage
+		if err := json.Unmarshal(response.Body.Bytes(), &rows); err != nil {
+			t.Fatalf("decode the listing: %v", err)
+		}
+		byKey := map[string]json.RawMessage{}
+		for _, row := range rows {
+			var key string
+			_ = json.Unmarshal(row["key"], &key)
+			byKey[key] = row["ancestor_states"]
+		}
+		return byKey
+	}
+	asked := read("ancestor_states=true")
+	var childStates, parentStates []model.AncestorState
+	if json.Unmarshal(asked[child], &childStates) != nil || !slices.Equal(childStates, []model.AncestorState{{Key: parent, Project: "OTHER", Held: true}}) {
+		t.Fatalf("C's listed ancestor_states = %s, want P held (a new issue stands in triage)", asked[child])
+	}
+	if json.Unmarshal(asked[parent], &parentStates) != nil || parentStates == nil || len(parentStates) != 0 {
+		t.Fatalf("P's listed ancestor_states = %s, want [] for a root", asked[parent])
+	}
+	if unasked := read(""); unasked[child] != nil || unasked[parent] != nil {
+		t.Fatalf("a listing without ancestor_states=true carries %s and %s, want neither", unasked[child], unasked[parent])
+	}
+}

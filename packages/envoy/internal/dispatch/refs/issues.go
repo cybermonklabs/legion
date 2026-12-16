@@ -97,6 +97,43 @@ func IssueAncestorRows(ctx context.Context, q store.Queryer, key string) ([]Issu
 	return ancestors, nil
 }
 
+// IssueAncestorRowsOf is IssueAncestorRows for each of keys in one statement, by key: the same walk,
+// bounded by IssueDepthCap, seeded with every key at once, so a listing pays one query however
+// many rows it answers. A root, and a key no issue holds, has no entry.
+func IssueAncestorRowsOf(ctx context.Context, q store.Queryer, keys []string) (map[string][]IssueAncestorRow, error) {
+	chains := make(map[string][]IssueAncestorRow, len(keys))
+	if len(keys) == 0 {
+		return chains, nil
+	}
+	rows, err := q.Query(ctx, `
+		with recursive ancestors as (
+			select i.key as start, p.key, p.parent_key, p.project_key, p.status, p.labels, 1 as depth
+			from issues i join issues p on p.key = i.parent_key where i.key = any($1)
+			union
+			select a.start, i.key, i.parent_key, i.project_key, i.status, i.labels, a.depth + 1
+			from issues i join ancestors a on i.key = a.parent_key
+			where a.depth < $2
+		)
+		select start, key, project_key, status, coalesce(labels, '{}') from ancestors order by start, depth
+	`, keys, IssueDepthCap)
+	if err != nil {
+		return nil, fmt.Errorf("read the ancestors of %d issues: %w", len(keys), err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var start string
+		var row IssueAncestorRow
+		if err := rows.Scan(&start, &row.Key, &row.Project, &row.Status, &row.Labels); err != nil {
+			return nil, fmt.Errorf("read the ancestors of %d issues: %w", len(keys), err)
+		}
+		chains[start] = append(chains[start], row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the ancestors of %d issues: %w", len(keys), err)
+	}
+	return chains, nil
+}
+
 // IssueDescendants is every issue below the issue key on `child_of`, at any status, read through
 // q: its children, their children, and so on, bounded by IssueDepthCap like the ancestor walk
 // above, so the query terminates even if a raced reparent ever commits a cycle. The key itself is

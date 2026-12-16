@@ -1785,6 +1785,14 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	if stored.Outdates(record.ReadSeq, summary.Seq) {
 		return nil
 	}
+	// The verdict of rule 2 over the chain the listing shows, with the projects the deployment runs
+	// now: the boot listing writes it for every recorded issue it lists, whatever else the listing
+	// leaves, so a start after a change of the run projects rewrites each cached verdict.
+	if summary.AncestorStatesKnown {
+		if err := a.store.PutChainStopped(ctx, tx, stored.Key, record.ChainStops(summary.AncestorStates, a.engine.RunsProject)); err != nil {
+			return err
+		}
+	}
 	// The record's repository follows the one Dispatch resolves the issue to, as it does for a
 	// live event (the engine's ApplyRepositoryChange). A recorded issue reaches this from the boot
 	// listing, and from the retry after the boot of an issue the boot's listing left out (the
