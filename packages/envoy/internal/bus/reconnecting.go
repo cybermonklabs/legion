@@ -204,7 +204,10 @@ func watchedBy[T any](j namedRequests, ctx context.Context, owner *Client, call 
 	early := earlyWatchOf(owner, j.conn)
 	life := followedLife(j.conn)
 	value, _, err := boundedBeside(ctx, owner.log, early, func() connWatch {
-		if connecting(j.conn) {
+		owner.besideWatchBeginsForTest()
+		down := connecting(j.conn)
+		owner.besideWatchReadForTest(down)
+		if down {
 			return connWatch{}
 		}
 		watch, _ := watchOwnedConnection(j.conn)

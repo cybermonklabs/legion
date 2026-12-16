@@ -698,8 +698,9 @@ func BoundedOn[T any](ctx context.Context, kv KeyValue, call func() (T, error)) 
 	// The early signals are taken before the admission, so an admission that reads the connection up
 	// leaves any later reconnect attempt behind a close the epoch sees. A connection no client owns
 	// follows nothing, as before.
+	owner := clientOwning(conn)
 	var early earlyWatch
-	if owner := clientOwning(conn); owner != nil {
+	if owner != nil {
 		early = earlyWatchOf(owner, conn)
 	}
 	if ctx.Done() != nil {
@@ -712,6 +713,7 @@ func BoundedOn[T any](ctx context.Context, kv KeyValue, call func() (T, error)) 
 		}
 	}
 	value, answered, err := boundedBeside(ctx, func() *slog.Logger { return loggerOwning(conn) }, early, func() connWatch {
+		owner.besideWatchBeginsForTest()
 		// A connection no client serves with gets the zero watch, which follows none.
 		watch, _ := watchOwnedConnection(conn)
 		if watch.conn == conn && early.epoch != nil {
@@ -802,6 +804,7 @@ func BoundedOnConnection[T any](ctx context.Context, client *Client, call func()
 		}
 	}
 	return boundedBeside(ctx, client.log, early, func() connWatch {
+		client.besideWatchBeginsForTest()
 		watch := client.watchConnection()
 		if watch.conn == conn && conn != nil {
 			watch.epoch = early.epoch
@@ -886,6 +889,7 @@ func boundedBeside[T any](ctx context.Context, log func() *slog.Logger, early ea
 			return zero, false, got.err
 		}
 		if pending != nil && ctx.Err() == nil && closeAnswer(got.err) {
+			closeAnswerWaitBeginsForTest(ctx)
 			for waiting := true; waiting; {
 				select {
 				case followed = <-pending:
@@ -1004,6 +1008,7 @@ func earlyWatchOf(client *Client, conn *nats.Conn) earlyWatch {
 	publication := make(chan (<-chan struct{}), 1)
 	early.publication = publication
 	go func() {
+		client.terminalWorkerBeginsForTest()
 		life := lifeOf(conn)
 		if conn.IsClosed() {
 			closed := make(chan struct{})
@@ -1127,6 +1132,7 @@ func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, 
 	if !read {
 		return zero, namedJetStreamCall(client.unreadBeforeSend(ctx))
 	}
+	client.downReadTakenForTest(down)
 	if down {
 		if held {
 			return zero, namedJetStreamCall(client.lostOrClosed(nil, true))
@@ -1160,6 +1166,7 @@ func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, 
 		}
 		return zero, fmt.Errorf("bus: a JetStream call: %w", named)
 	}
+	client.answerWaitBeginsForTest(requestCtx)
 	select {
 	case got := <-answers:
 		return answered(got)

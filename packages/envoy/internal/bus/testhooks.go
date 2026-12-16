@@ -1,6 +1,9 @@
 package bus
 
-import "sync/atomic"
+import (
+	"context"
+	"sync/atomic"
+)
 
 // firstConnectGate holds the channel the first-connect callback of a client that connects in the
 // background waits on, once it has recorded the connection's report for the connected flag
@@ -51,3 +54,59 @@ const (
 // streamReadStepHook runs before the stream read and connection wait take a lock. Only tests set
 // it so they can end a live context at that step while holding the lock themselves.
 var streamReadStepHook atomic.Pointer[func(*Client, streamReadStep)]
+
+// closeAnswerWaitBegins, when set, runs in a generic watched call's wait (boundedBeside) when the
+// call answered nats.go's close before the call's watch was taken, right before the wait for that
+// watch begins, with the call's ctx. Only tests set it; it is nil otherwise. Every boundedBeside of
+// the process runs it, so a row marks its own call's ctx and acts on that call alone.
+var closeAnswerWaitBegins atomic.Pointer[func(ctx context.Context)]
+
+// besideWatchBeginsForTest runs c's besideWatchBegins seam, when c is a client and the seam is
+// set; it does nothing otherwise.
+func (c *Client) besideWatchBeginsForTest() {
+	if c == nil {
+		return
+	}
+	if begins := c.besideWatchBegins.Load(); begins != nil {
+		(*begins)()
+	}
+}
+
+// besideWatchReadForTest runs c's besideWatchRead seam with down, when the seam is set.
+func (c *Client) besideWatchReadForTest(down bool) {
+	if read := c.besideWatchRead.Load(); read != nil {
+		(*read)(down)
+	}
+}
+
+// downReadTakenForTest runs c's downReadTaken seam with down, when the seam is set.
+func (c *Client) downReadTakenForTest(down bool) {
+	if taken := c.downReadTaken.Load(); taken != nil {
+		(*taken)(down)
+	}
+}
+
+// terminalWorkerBeginsForTest runs c's terminalWorkerBegins seam, when c is a client and the seam
+// is set.
+func (c *Client) terminalWorkerBeginsForTest() {
+	if c == nil {
+		return
+	}
+	if begins := c.terminalWorkerBegins.Load(); begins != nil {
+		(*begins)()
+	}
+}
+
+// answerWaitBeginsForTest runs c's answerWaitBegins seam with requestCtx, when the seam is set.
+func (c *Client) answerWaitBeginsForTest(requestCtx context.Context) {
+	if begins := c.answerWaitBegins.Load(); begins != nil {
+		(*begins)(requestCtx)
+	}
+}
+
+// closeAnswerWaitBeginsForTest runs the closeAnswerWaitBegins seam with ctx, when it is set.
+func closeAnswerWaitBeginsForTest(ctx context.Context) {
+	if begins := closeAnswerWaitBegins.Load(); begins != nil {
+		(*begins)(ctx)
+	}
+}
