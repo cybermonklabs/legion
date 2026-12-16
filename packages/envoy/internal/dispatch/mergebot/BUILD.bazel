@@ -195,12 +195,13 @@ exports_files(
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
-# .github/scripts/workflow-expressions.test.sh holds the staging gate names to ci.yaml's job names,
-# and .github/scripts/ci-route.test.sh holds the setup steps to the steps ci.yaml's dispatch runs.
+# .github/scripts/workflow-expressions.test.sh holds the bot's verdict names (ready.go) to ci.yaml's
+# job names, and .github/scripts/ci-route.test.sh holds the setup steps to the steps ci.yaml's push
+# run runs.
 # keep
 exports_files(
     [
-        "staging_judge.go",
+        "ready.go",
         "staging_recovery.go",
     ],
     visibility = ["//.github/scripts:__pkg__"],

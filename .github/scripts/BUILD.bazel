@@ -1121,8 +1121,8 @@ harness_test(
 
 # Retained expression/matrix reader regressions and real ci.yaml concurrency, scope, and
 # comparison/MIGRATION_BASE handoff checks (running edited-migrations-base.sh over a fixture git remote).
-# Its verdict-name case reads the merge bot's staging gates, merge-bot-check's staging verdicts and
-# the merge bot runtime stand-in's job list.
+# Its verdict-name case reads the merge bot's verdict names (ready.go), merge-bot-check's staging
+# verdict and the merge bot runtime stand-in's job list.
 harness_test(
     name = "workflow_expressions_test",
     src = "workflow-expressions.test.sh",
@@ -1134,7 +1134,7 @@ harness_test(
         "//:.github/workflows/ci.yaml",
         "//packages/envoy/cmd/dispatch:testdata/merge-bot-runtime/jobs.json",
         "//packages/envoy/cmd/merge-bot-check:staging.go",
-        "//packages/envoy/internal/dispatch/mergebot:staging_judge.go",
+        "//packages/envoy/internal/dispatch/mergebot:ready.go",
     ],
 )
 

@@ -420,11 +420,15 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
 
 class StagingVerdictNames(unittest.TestCase):
     """The verdict jobs ci.yaml runs on the merge bot's staging push, by the names GitHub gives
-    them there: the merge bot reads ci-ok by the name its judge holds (ready.go's CIOKCheck), and
-    skips the run's private-names by the name it holds (PrivateNamesCheck), so neither can read a
-    job ci.yaml does not run on that push (pr-title skips it)."""
+    them there: the merge bot reads ci-ok by the name its judge holds (ready.go's CIOKCheck) and
+    skips the run's private-names by the name it holds (PrivateNamesCheck); merge-bot-check's
+    staging check reads ci-ok by its stagingVerdict; and the runtime stand-in's jobs.json lists them
+    as ci.yaml names them. None can read a job ci.yaml does not run on that push (pr-title skips
+    it)."""
 
     BOT = REPO / "packages/envoy/internal/dispatch/mergebot/ready.go"
+    CHECKER = REPO / "packages/envoy/cmd/merge-bot-check/staging.go"
+    STAND_IN = REPO / "packages/envoy/cmd/dispatch/testdata/merge-bot-runtime/jobs.json"
     # The bot pushes a staging, and a final merge group's untested tree, to its own branches.
     REF = "refs/heads/automation/merge-bot/019b0234-1234-7000-8000-000000000001/1"
     VERDICTS = ("ci-ok", "pr-title", "private-names")
@@ -448,10 +452,20 @@ class StagingVerdictNames(unittest.TestCase):
                 gates[job] = found.group(1)
         return gates
 
+    def checker(self):
+        found = re.search(r'^\s*stagingVerdict\s*=\s*"([^"]+)"', self.CHECKER.read_text(), re.M)
+        return found.group(1) if found else None
+
+    def stand_in(self):
+        return set(json.loads(self.STAND_IN.read_text()))
+
     def test_the_bot_reads_ci_yamls_verdict_jobs_by_their_names_on_its_push(self):
         named = self.named(CI_DOC)
         self.assertEqual(set(named), {"ci-ok", "private-names"})
         self.assertEqual(self.bot(), named, "the bot's judge")
+        self.assertEqual(self.checker(), named["ci-ok"], "merge-bot-check's staging verdict")
+        self.assertLessEqual(set(named.values()), self.stand_in(), "the runtime stand-in's jobs")
+        self.assertNotIn("pr-title", self.stand_in(), "the runtime stand-in lists a job ci.yaml skips on the push")
 
     def test_a_verdict_job_ci_yaml_changes_is_caught(self):
         # A verdict renamed on the push.
