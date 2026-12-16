@@ -150,6 +150,16 @@ In `ReadingPane.tsx` at both `625b499ceb67b9ceb056545301d98329fe9e18f9` and `ce0
 The source-named exemption is in `inbox-thread-parity-stages.ts`; it never exempts thread content, ask actions or ask state, and the same action must be present after placement.
 After placement, only the comparison's named content corrections may differ.
 
+The `issue-comment: a reply holding only a GitHub line link opens again with the snippet's lines drawn, and the open ends at a native paint` row draws a GitHub line link's snippet in an Inbox thread.
+It adds to the `issue-comment` thread a reply from Bob that is one paragraph holding only a link to lines 10 to 12 of `src/first.go` at a fixed commit of `acme/inbox-parity`.
+The fake GitHub holds that public repository, and a project every person sees names it, so the snippet route answers Alice its lines through the App alone, with no linked account; `e2e/github-line-snippets.e2e.ts` holds what the route answers each reader.
+Alice's read mark leaves the reply the thread's only unread one, so each open places it in view.
+The row's first open reads the snippet and draws its figure in place of the paragraph.
+The row then opens the thread again from the list, and the page draws the figure from the answer it kept before the reopened body first paints: in a candidate, just after the open's renewal of that body, so the renewal's target moves onto the figure.
+Both builds record that open as `issue-comment/github-snippet`, and the figure's link, file, lines, commit, language and code as `issue-comment/github-snippet/figure`; the row fails where the reply draws no such figure.
+A candidate's open must hold the lines at its completed-result mark, and the mark must be timed by an element's native paint (`render_source` `element`), not by a frame estimate.
+The row attaches the context of each such mark, read inside the page's own `addAction` call (`watchOpenMarks`), as `github-snippet-open-marks.json`.
+
 The agent conversation exercises a live session reply and separately probes the issue-only `PATCH` and `DELETE /api/v1/messages/{id}` routes with that reply's author.
 Their observed refusals must preserve both stored and drawn content.
 Its withdrawal row stops turns through `POST /api/v2/agents/{session_id}/interrupts`, with the session's answer set through the `as=interrupt` test-hook arm of `POST /api/v1/agents/{session_id}/stream/_test/publish`.

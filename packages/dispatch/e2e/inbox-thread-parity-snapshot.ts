@@ -871,6 +871,38 @@ export async function installElementTimingCensus(
   return () => page.evaluate(() => (Reflect.get(window, "__elementTimingCensus") as () => Json)());
 }
 
+/** The context the app gave an Inbox open's completed-result mark, as `watchOpenMarks` read it. */
+export type OpenMarkContext = { [key: string]: Json };
+
+/** Records the context of each Inbox open's completed-result mark (`TIMING_MARK.inboxOpen`)
+ *  `page` makes from now on while `row` is selected, read inside the page's own `addAction` call
+ *  as `watchThreadSurface` reads its capture. Answers the read of the contexts recorded so far. */
+export async function watchOpenMarks(
+  page: Page,
+  row: string
+): Promise<() => Promise<OpenMarkContext[]>> {
+  await page.waitForFunction(
+    () => (window as SnapshotWindow).DD_RUM?.getInitConfiguration() !== undefined
+  );
+  await page.evaluate(
+    ({ mark, row }) => {
+      const rum = (window as SnapshotWindow).DD_RUM;
+      if (rum === undefined) throw new Error("the page's RUM has not loaded");
+      const marks: OpenMarkContext[] = [];
+      const addAction = rum.addAction.bind(rum);
+      rum.addAction = (name, context) => {
+        const selected = document.querySelector('[data-inbox-selected="true"]');
+        if (name === mark && selected?.getAttribute("data-inbox-row") === row)
+          marks.push(JSON.parse(JSON.stringify(context ?? {})));
+        addAction(name, context);
+      };
+      Reflect.set(window, "__openMarks", marks);
+    },
+    { mark: TIMING_MARK.inboxOpen, row }
+  );
+  return () => page.evaluate(() => Reflect.get(window, "__openMarks") as OpenMarkContext[]);
+}
+
 export async function showReplyBox(page: Page): Promise<Locator> {
   const pane = inboxPane(page);
   const box = pane.getByRole("textbox", { name: /^(Reply|Comment)$/ }).first();

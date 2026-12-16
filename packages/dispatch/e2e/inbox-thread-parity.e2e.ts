@@ -20,6 +20,7 @@ import {
   createArtifactComment,
   createComment,
   createMessage,
+  createProject,
   deleteComment,
   deleteMessage,
   editComment,
@@ -29,9 +30,12 @@ import {
   listAgentMessages,
   listMyReplies,
   patchIssue,
+  putProjectDefaultRepository,
   replyToMessageDelivery,
 } from "./api";
-import { inboxList, inboxPane } from "./inbox-pane";
+import { seedFakeGithub } from "./fake-github-helpers";
+import { goFile, linesOf } from "./github-snippet-sources";
+import { inboxList, inboxPane, selectedRow, selectRow } from "./inbox-pane";
 import {
   focusedThread,
   PARITY_KINDS,
@@ -40,6 +44,7 @@ import {
 } from "./inbox-thread-parity-seed";
 import {
   anchoredOpenGeometry,
+  attachJson,
   enableOpenMarks,
   expandThread,
   expectNoCandidateFailures,
@@ -53,6 +58,7 @@ import {
   showReplyBox,
   threadSelector,
   updateDelay,
+  watchOpenMarks,
   watchReplyView,
   watchUpdate,
   writeParity,
@@ -278,6 +284,112 @@ for (const kind of ["spec-comment", "document-comment"] as const) {
     });
   }
 }
+
+/** The public repository, commit and file whose lines the snippet row's link names. They are
+ *  fixed, so that both builds' recordings draw the same header. */
+const SNIPPET_REPO = "acme/inbox-parity";
+const SNIPPET_COMMIT = "3826a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7";
+const SNIPPET_PATH = "src/first.go";
+const SNIPPET_LINK = `https://github.com/${SNIPPET_REPO}/blob/${SNIPPET_COMMIT}/${SNIPPET_PATH}#L10-L12`;
+const SNIPPET_LINES = linesOf(10, 12);
+
+// SLOW(>=2s): the thread fixtures are seeded, the snippet is read from the fake GitHub, and the thread opens twice.
+test("issue-comment: a reply holding only a GitHub line link opens again with the snippet's lines drawn, and the open ends at a native paint", async ({
+  page,
+  context,
+}, info) => {
+  const seed = await seedThreadParity(context, baseUrl);
+  const thread = seed.threads["issue-comment"];
+  await seedFakeGithub({
+    [SNIPPET_REPO]: {
+      branches: ["main"],
+      commits: [SNIPPET_COMMIT],
+      contents: "read",
+      installation_id: 4900,
+      source_files: { [SNIPPET_PATH]: goFile(30) },
+      visibility: "PUBLIC",
+    },
+  });
+  // The snippet route answers lines only to a reader who sees a project naming the repository.
+  await createProject({ key: "SNIP", name: "Snippet source" });
+  await putProjectDefaultRepository("SNIP", SNIPPET_REPO);
+  const reply = await writeReply(thread, SNIPPET_LINK);
+  const key = "issue-comment/github-snippet";
+  seed.aliases[reply.id] = key;
+  // After every seeded reply, and the only one Alice has not read, so each open places it in view.
+  await sql(
+    `update comments set created_at = '2026-01-01T00:11:00Z' where id = ${sqlLiteral(reply.id)}::uuid`,
+    `update user_threads set read_through = '2026-01-01T00:10:30Z', replied_at = '2026-01-01T00:11:00Z', last_reply_id = ${sqlLiteral(reply.id)}::uuid where thread_id = ${sqlLiteral(thread.id)}::uuid and login = 'alice'`
+  );
+  const query = new URLSearchParams({
+    blob: `${SNIPPET_COMMIT}/${SNIPPET_PATH}`,
+    from: "10",
+    to: "12",
+  });
+  const answer = await context.request.get(`/api/v2/repositories/${SNIPPET_REPO}/snippet?${query}`);
+  expect(await answer.json(), "the snippet route's answer to Alice").toMatchObject({
+    snippet: { lines: SNIPPET_LINES },
+  });
+  const figure = inboxPane(page).locator(
+    `[data-inbox-thread-turn="${reply.id}"] figure[data-github-snippet]`
+  );
+  const records: StagedParityRecord[] = [];
+  try {
+    await holdReadMarks(page);
+    await enableOpenMarks(page);
+    await page.goto("/?assignee=everyone");
+    await expect(selectedRow(page)).toHaveCount(1);
+    if ((await selectedRow(page).getAttribute("data-inbox-row")) !== thread.row)
+      await selectRow(page, thread.row);
+    // The first open reads the snippet, and the page keeps the answer: the recorded open draws the
+    // figure from it before the reopened body first paints (in a candidate, just after the open's
+    // renewal of that body), so the open completes with the lines drawn.
+    await expect(figure.locator("pre code")).toHaveText(SNIPPET_LINES.join("\n"));
+    const marks = PARITY_BUILD === "candidate" ? await watchOpenMarks(page, thread.row) : undefined;
+    const opened = await openThreadStages(page, seed, thread);
+    records.push(...pressRecords(key, opened));
+    expectNoCandidateFailures(records);
+    const drawn = await figure.evaluateAll((figures) =>
+      figures.map((element) => {
+        const part = (name: string) =>
+          element.querySelector(`[data-snippet-part="${name}"]`)?.textContent ?? null;
+        return {
+          href: element.querySelector("figcaption a")?.getAttribute("href") ?? null,
+          file: part("file"),
+          lines: part("lines"),
+          commit: part("commit"),
+          language: element.querySelector("pre")?.getAttribute("data-language") ?? null,
+          code: element.querySelector("pre code")?.textContent ?? null,
+        };
+      })
+    );
+    records.push({ key: `${key}/figure`, evidence: { figures: drawn } });
+    expect(drawn, "the reopened reply's snippet figures").toEqual([
+      {
+        href: SNIPPET_LINK,
+        file: `${SNIPPET_REPO}/${SNIPPET_PATH}`,
+        lines: "Lines 10 to 12",
+        commit: SNIPPET_COMMIT.slice(0, 7),
+        language: "go",
+        code: SNIPPET_LINES.join("\n"),
+      },
+    ]);
+    if (marks !== undefined) {
+      const made = await marks();
+      await attachJson(info, "github-snippet-open-marks", made);
+      expect(
+        made.map((context) => context.render_source),
+        "the reopen's completed-result marks, by what timed them"
+      ).toEqual(["element"]);
+      expect(
+        opened.mark?.surface?.turns.find((each) => each.id === key)?.text,
+        "the snippet's turn at the open's mark"
+      ).toContain(SNIPPET_LINES.join(" "));
+    }
+  } finally {
+    await writeParity(info, records);
+  }
+});
 
 for (const kind of [
   "issue-comment",
