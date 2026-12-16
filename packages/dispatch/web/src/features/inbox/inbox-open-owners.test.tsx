@@ -2,6 +2,7 @@ import { afterEach, beforeAll, expect, jest, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render } from "@testing-library/react";
 import { type ComponentProps, type ReactNode, useLayoutEffect, useState } from "react";
+import { flushSync } from "react-dom";
 import { MemoryRouter } from "react-router-dom";
 
 import { onRealTurns } from "../../__tests__/fake-clock";
@@ -482,6 +483,49 @@ test("an option row's text box drawn before its words is built again once they c
     expect(view.getByRole("radio")).toBe(input);
     expect(input.nextElementSibling === completed).toBe(true);
   } finally {
+    view.unmount();
+  }
+});
+
+const reactGlobals = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+
+// The box is built again in the microtask that sees its words attach, so no later task, and no
+// frame between the two, can paint the complete words in the box drawn without them: Chromium
+// would time that paint, the box's first, and never the new box's. Outside `act`, React puts an
+// update it is not made to commit at once into a task of its scheduler's.
+test("an option row's text box drawn before its words is built again in the microtasks of the task its words attach in", async () => {
+  const words = lateWords();
+  const view = renderWithQueries(
+    <InboxOpenPaintScope threadId={THREAD}>
+      <AskChoiceRow
+        checked={false}
+        multiple={false}
+        name="option"
+        onChange={() => {}}
+        option={{ label: "Ship the first reading" }}
+        renderText={words.renderText}
+      />
+    </InboxOpenPaintScope>
+  );
+  const acting = reactGlobals.IS_REACT_ACT_ENVIRONMENT;
+  try {
+    const input = view.getByRole("radio");
+    const [empty] = textBoxes(view.container);
+    expect(empty?.textContent).toBe("");
+    reactGlobals.IS_REACT_ACT_ENVIRONMENT = false;
+    flushSync(() => words.load());
+    expect(empty?.textContent, "cannot decide: the words did not attach").toBe(
+      "Ship the first reading"
+    );
+    for (let turn = 0; turn < 5; turn += 1) await Promise.resolve();
+    const atTheOption = input.nextElementSibling;
+    expect(atTheOption === empty, "the box the words attached in").toBe(false);
+    expect(atTheOption?.hasAttribute(INBOX_OPEN_TEXT_BOX_ATTRIBUTE)).toBe(true);
+    expect(atTheOption?.textContent).toBe("Ship the first reading");
+    expect(atTheOption?.getAttribute("elementtiming")).toStartWith(inboxOpenPrefix("0", THREAD));
+  } finally {
+    reactGlobals.IS_REACT_ACT_ENVIRONMENT = acting;
+    await act(async () => {});
     view.unmount();
   }
 });
