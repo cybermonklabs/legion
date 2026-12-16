@@ -876,7 +876,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	// /api/v2 answer (readBack) carries no spec_form, so it reads none.
 	var formSummary *specFormSummary
 	if readBack == nil {
-		if formSummary, err = form.summaryFor(r.Context(), tx, artifact.ID); err != nil {
+		if formSummary = form.summary(artifact.ID); formSummary == nil && err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

@@ -579,7 +579,8 @@ func (f SpecForm) refuseSpecForm(ctx context.Context, tx pgx.Tx, documents []mod
 		if err != nil {
 			return specFormResult{}, err
 		}
-		return result, held
+		_ = held
+		return result, refusal
 	}
 	return result, nil
 }
