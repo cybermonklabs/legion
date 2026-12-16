@@ -3,9 +3,10 @@
 # so no case reaches the network. Each check uses GOTOOLCHAIN=local and a cold module cache.
 #
 # Each workspace uses ./packages/envoy/infra and holds packages/daemon/docker/worker.Dockerfile, a
-# fixture of the worker image's go-modules stage in the real stage's shape: a `go work edit
-# -dropuse` that drops that module, then a RUN with a bind mount that runs go mod download through
-# a shell script; its comments name another module to drop, which the check must not read.
+# fixture of the worker image's go-modules stage in the real stage's shape: built FROM a go-base
+# stage whose WORKDIR is /src, a `go work edit -dropuse` that drops that module, then a RUN with a
+# bind mount that runs go mod download through /tmp/retry-fetch.sh; its comments name another
+# module to drop, which the check must not read.
 # With every hash committed and each go.mod at the workspace's resolution, the check passes. It
 # names a missing content hash, once, for the root workspace alone, a missing go.mod hash of an
 # unselected version, a hash held only outside the workspace, and a go.mod that requires a version
@@ -16,18 +17,21 @@
 # Where only infra raises a module's version, the worker image's workspace selects the lower one:
 # the check names that version's content hash, which a download in the root workspace never
 # writes, and passes once go.work.sum holds it. It fails, naming the Dockerfile's line, when the
-# Dockerfile drops a module go.work does not use. With a second `-dropuse`, on a continued RUN,
-# also past a blank line inside the continuation, the check drops that module too: it names the
-# second module and the content hash the smaller workspace needs, where the same tree with the
-# real stage's one drop passes. With no `-dropuse` before the download it fails, naming the
-# Dockerfile. The same text in a RUN that prints it (echo), in a LABEL, in a `go work edit` after
-# the download and in a `go work edit` of an earlier or a later stage drops nothing, and so does a
-# `go work edit` that writes no go.work. It fails, naming the Dockerfile, when no stage is named
-# go-modules or that stage runs no go mod download, and naming the line, when a RUN of that stage
-# holds a heredoc or a `go work edit` there changes go.work with another flag (-use, -replace,
-# -dropreplace, -go, -toolchain).
+# Dockerfile drops a module go.work does not use. A second `-dropuse` of b drops b too, and the
+# check names b and the content hash the smaller workspace needs: on a continued RUN, past a blank
+# line inside the continuation, with -print or -json given false, with the stage's go.work named
+# as the file (resolved against the WORKDIR), and in an exec-form RUN, also inside its `sh -c`.
+# The same text drops nothing in a RUN that prints it (echo), in a LABEL, after the download, in an
+# earlier or a later stage, or in a `go work edit` that writes no go.work (-print or -json true).
+# It fails, naming the Dockerfile, when there is no `-dropuse` before the download, no stage is
+# named go-modules or that stage runs no go mod download, and naming the line, on a heredoc RUN,
+# another `go work edit` flag (-use, -replace, -dropreplace, -go, -toolchain), a boolean value Go
+# refuses, another file or two files, a go work subcommand other than edit (use, sync), a script
+# other than the retry wrapper (handed the edit, the download or nothing), the wrapper handed
+# anything but the download, and another program handed a go command.
 # Each case checks that the checkout's sum files stay unchanged. The fifth case kills the check
-# with SIGKILL while a stand-in Go is writing to the copy.
+# with SIGKILL while a stand-in Go is writing to the copy, which it waits for up to the test's own
+# time limit.
 #
 # Run from anywhere: .github/scripts/check-go-work-sum.test.sh
 # CI runs it in ci.yaml's test job.
@@ -77,13 +81,16 @@ DOWNLOAD_RUN='RUN --mount=type=bind,source=retry-fetch.sh,target=/tmp/retry-fetc
     && echo downloaded'
 
 # write_dockerfile <root> <drop> <between> <download>: write <root>'s fixture of the worker
-# image's Dockerfile: a comment, the go-modules stage's FROM and COPY (the drop starts on line 5),
-# then each of <drop>, <between> and <download> that is not empty, one after another.
+# image's Dockerfile: a comment, a go-base stage whose WORKDIR is /src, and the go-modules stage
+# built FROM it, as the real one is, with its COPY (the drop starts on line 7); then each of
+# <drop>, <between> and <download> that is not empty, one after another.
+DROP_LINE=7
 write_dockerfile() {
   local part
   {
     printf '%s\n' "# A fixture of the worker image's go-modules stage. A comment is no instruction, so the check" \
-      '# reads no flag here: RUN go work edit -dropuse=./a' 'FROM golang:1.21 AS go-modules' 'COPY go.work go.work.sum ./'
+      '# reads no flag here: RUN go work edit -dropuse=./a' 'FROM golang:1.21 AS go-base' 'WORKDIR /src' \
+      'FROM go-base AS go-modules' 'COPY go.work go.work.sum ./'
     for part in "$2" "$3" "$4"; do
       [[ -z "$part" ]] || printf '%s\n' "$part"
     done
@@ -245,8 +252,12 @@ set -m
   exec .github/scripts/check-go-work-sum.sh > /dev/null 2>&1) &
 pid=$!
 set +m
-for ((i = 0; i < 100; i++)); do
-  [[ -e "$work/killed.wrote" ]] && break
+# Wait for the stand-in to write for as long as the test may run: Bazel's TEST_TIMEOUT, the test's
+# own limit, or, run by hand, the 120 s run_check gives each check. The check reads the Dockerfile
+# with python3 before it reaches the stand-in, which takes seconds on a loaded box, so a fixed wait
+# can end first. A check that exits before the stand-in writes ends the wait too.
+limit=${TEST_TIMEOUT:-120}
+until [[ -e "$work/killed.wrote" ]] || ((SECONDS >= limit)) || ! kill -0 "$pid" 2> /dev/null; do
   sleep 0.1
 done
 check "the stand-in wrote a checksum before SIGKILL" "$([[ -e "$work/killed.wrote" ]] && echo true || echo false)"
@@ -465,7 +476,7 @@ passes_dropping_infra_alone "$root"
 echo "  in an earlier stage"
 root=$(dropuse_tree earlier-stage-drop)
 {
-  printf '%s\n' 'FROM golang:1.21 AS go-base' 'COPY go.work ./' 'RUN go work edit -dropuse=./b'
+  printf '%s\n' 'FROM golang:1.21 AS go-prep' 'COPY go.work ./' 'RUN go work edit -dropuse=./b'
   cat "$root/packages/daemon/docker/worker.Dockerfile"
 } > "$root/Dockerfile.edited"
 mv "$root/Dockerfile.edited" "$root/packages/daemon/docker/worker.Dockerfile"
@@ -490,14 +501,15 @@ for flag in '-use=./b' '-use ./b' '-replace=example.com/dep=example.com/dep@v1.0
   write_dockerfile "$root" "RUN go work edit -dropuse=./packages/envoy/infra $flag" '' "$DOWNLOAD_RUN"
   run_check "$root"
   check "$flag: exits 1 (got $status)" "$(is "$status" 1)"
-  check "$flag: names the Dockerfile's line 5 and ${flag%%[= ]*}" \
-    "$(contains "$out" "^::error file=packages/daemon/docker/worker\.Dockerfile,line=5::go work edit ${flag%%[= ]*}, in this RUN of stage go-modules, changes go\.work")"
+  check "$flag: names the Dockerfile's line $DROP_LINE and ${flag%%[= ]*}" \
+    "$(contains "$out" "^::error file=packages/daemon/docker/worker\.Dockerfile,line=$DROP_LINE::go work edit ${flag%%[= ]*}, in this RUN of stage go-modules, changes go\.work")"
   assert_unchanged "$root"
 done
 
 echo "case 22: a go work edit -dropuse=./b that writes no go.work drops nothing"
 n=0
-for form in '-print -dropuse=./b' '-json -dropuse=./b' '-dropuse=./b other.work'; do
+for form in '-print -dropuse=./b' '-json -dropuse=./b' '-print=true -dropuse=./b' '--json -dropuse=./b' \
+  '-dropuse=./b -json=T'; do
   n=$((n + 1))
   root=$(dropuse_tree "no-write-$n")
   write_dockerfile "$root" "$DROP_RUN" "RUN go work edit $form" "$DOWNLOAD_RUN"
@@ -532,5 +544,99 @@ check "exits 1 (got $status)" "$(is "$status" 1)"
 check "names the Dockerfile's line $heredoc_line" \
   "$(contains "$out" "^::error file=packages/daemon/docker/worker\.Dockerfile,line=$heredoc_line::this RUN of stage go-modules holds a heredoc")"
 assert_unchanged "$root"
+
+# refused_at <root> <line> <message>: run the check on <root> and check that it fails, naming the
+# Dockerfile's <line> and <message>, a basic regular expression.
+refused_at() {
+  run_check "$1"
+  check "exits 1 (got $status)" "$(is "$status" 1)"
+  check "names the Dockerfile's line $2" \
+    "$(contains "$out" "^::error file=packages/daemon/docker/worker\.Dockerfile,line=$2::$3")"
+  assert_unchanged "$1"
+}
+
+echo "case 26: a script other than the retry wrapper, before the download, is refused"
+echo "  /tmp/noop.sh handed go work edit -dropuse=./b"
+root=$(dropuse_tree script-edit)
+write_dockerfile "$root" "$DROP_RUN" 'RUN /tmp/noop.sh go work edit -dropuse=./b' "$DOWNLOAD_RUN"
+refused_at "$root" $((DROP_LINE + 1)) 'this RUN of stage go-modules runs the script /tmp/noop\.sh'
+echo "  sh ./setup.sh, handed nothing"
+root=$(dropuse_tree script-alone)
+write_dockerfile "$root" "$DROP_RUN" 'RUN sh ./setup.sh' "$DOWNLOAD_RUN"
+refused_at "$root" $((DROP_LINE + 1)) 'this RUN of stage go-modules runs the script \./setup\.sh'
+
+echo "case 27: a script other than the retry wrapper handed go mod download, before a real drop, is refused"
+root=$(dropuse_tree script-download)
+write_dockerfile "$root" "$DROP_RUN" $'RUN /tmp/noop.sh go mod download\nRUN go work edit -dropuse=./b' "$DOWNLOAD_RUN"
+refused_at "$root" $((DROP_LINE + 1)) 'this RUN of stage go-modules runs the script /tmp/noop\.sh'
+
+echo "case 28: the retry wrapper handed anything but go mod download is refused"
+root=$(dropuse_tree wrapper-edit)
+write_dockerfile "$root" "$DROP_RUN" 'RUN sh /tmp/retry-fetch.sh go work edit -dropuse=./b' "$DOWNLOAD_RUN"
+refused_at "$root" $((DROP_LINE + 1)) '/tmp/retry-fetch\.sh, in this RUN of stage go-modules, runs `go work edit -dropuse=\./b`'
+
+echo "case 29: another program handed a go command is refused"
+root=$(dropuse_tree handed-edit)
+write_dockerfile "$root" "$DROP_RUN" 'RUN timeout 60 go work edit -dropuse=./b' "$DOWNLOAD_RUN"
+refused_at "$root" $((DROP_LINE + 1)) 'this RUN of stage go-modules hands a go command to timeout'
+
+echo "case 30: -print or -json given false writes go.work, so its -dropuse=./b drops b"
+n=0
+for form in '-dropuse=./b -print=false' '-dropuse=./b -json=false' '--print=0 -dropuse=./b'; do
+  n=$((n + 1))
+  root=$(dropuse_tree "false-output-$n")
+  write_dockerfile "$root" "$DROP_RUN" "RUN go work edit $form" "$DOWNLOAD_RUN"
+  echo "  go work edit $form"
+  fails_dropping_b "$root"
+done
+
+echo "case 31: a boolean flag given a value strconv.ParseBool does not read is refused"
+root=$(dropuse_tree bad-bool)
+write_dockerfile "$root" "$DROP_RUN" 'RUN go work edit -dropuse=./b -print=maybe' "$DOWNLOAD_RUN"
+refused_at "$root" $((DROP_LINE + 1)) 'go work edit -print=maybe, in this RUN of stage go-modules, gives -print a value'
+
+echo "case 32: the stage's go.work named as the file, against its WORKDIR /src, drops b"
+n=0
+for file in ./go.work /src/go.work ../src/go.work; do
+  n=$((n + 1))
+  root=$(dropuse_tree "workspace-file-$n")
+  write_dockerfile "$root" "$DROP_RUN" "RUN go work edit -dropuse=./b $file" "$DOWNLOAD_RUN"
+  echo "  go work edit -dropuse=./b $file"
+  fails_dropping_b "$root"
+done
+
+echo "case 33: any other file is refused"
+n=0
+for file in other.work /go.work; do
+  n=$((n + 1))
+  root=$(dropuse_tree "other-file-$n")
+  write_dockerfile "$root" "$DROP_RUN" "RUN go work edit -dropuse=./b $file" "$DOWNLOAD_RUN"
+  echo "  go work edit -dropuse=./b $file"
+  refused_at "$root" $((DROP_LINE + 1)) "go work edit, in this RUN of stage go-modules, edits $file, which is not the stage's go\.work (/src/go\.work"
+done
+echo "  go work edit -dropuse=./b go.work extra"
+root=$(dropuse_tree two-files)
+write_dockerfile "$root" "$DROP_RUN" 'RUN go work edit -dropuse=./b go.work extra' "$DOWNLOAD_RUN"
+refused_at "$root" $((DROP_LINE + 1)) 'go work edit, in this RUN of stage go-modules, is given 2 files (go\.work extra)'
+
+echo "case 34: a go work subcommand other than edit is refused"
+n=0
+for form in 'use ./b' 'use -r ./b' 'sync'; do
+  n=$((n + 1))
+  root=$(dropuse_tree "work-subcommand-$n")
+  write_dockerfile "$root" "$DROP_RUN" "RUN go work $form" "$DOWNLOAD_RUN"
+  echo "  go work $form"
+  refused_at "$root" $((DROP_LINE + 1)) "go work ${form%% *}, in this RUN of stage go-modules, changes the workspace"
+done
+
+echo "case 35: an exec-form RUN is read, also an interpreter's -c script in it"
+n=0
+for array in '["go", "work", "edit", "-dropuse=./b"]' '["sh", "-c", "go work edit -dropuse=./b"]'; do
+  n=$((n + 1))
+  root=$(dropuse_tree "exec-form-$n")
+  write_dockerfile "$root" "$DROP_RUN" "RUN $array" "$DOWNLOAD_RUN"
+  echo "  RUN $array"
+  fails_dropping_b "$root"
+done
 
 summary "check-go-work-sum.sh and the checkout's unchanged sum files"

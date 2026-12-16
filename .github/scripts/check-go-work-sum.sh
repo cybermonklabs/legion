@@ -27,18 +27,24 @@
 # The edit is read from the Dockerfile, not written here: the -dropuse flags of each `go work edit`
 # command in the RUN instructions of the go-modules stage (the stage `FROM … AS go-modules`
 # names) of packages/daemon/docker/worker.Dockerfile, up to the command that runs its go mod
-# download, applied in the Dockerfile's order, so a flag the stage gains or loses changes the
-# second copy too. The instructions are read as the image checks read them
-# (workflow_paths.dockerfile_instructions, which skips comment and blank lines inside a
-# continuation, as Docker does), each RUN's simple commands as shell_commands.py reads a shell
-# line, and a command's flags as Go's flag package reads its words: so a word another command
-# prints or is handed, a LABEL, a comment, an edit after the download and an edit in another stage
-# count for nothing. The check fails, naming the Dockerfile, when that stage holds no -dropuse
-# before its download, since the second download would then only repeat the first, when no stage
-# is named go-modules, or when that stage runs no go mod download; and naming the line, when a
-# flag drops no module go.work uses, when a `go work edit` there changes go.work with a flag other
-# than -dropuse, which the second copy would not make, or when a RUN there holds a heredoc, whose
-# lines the instruction reader does not join.
+# download (directly, or through the stage's retry wrapper /tmp/retry-fetch.sh), applied in the
+# Dockerfile's order, so a flag the stage gains or loses changes the second copy too. The
+# instructions are read as the image checks read them (workflow_paths.dockerfile_instructions,
+# which skips comment and blank lines inside a continuation, as Docker does), each RUN's simple
+# commands as shell_commands.py reads a shell line or an exec-form array, and a command's flags as
+# Go's flag package reads its words, a boolean's value as strconv.ParseBool reads it: so a word
+# echo or printf prints, a LABEL, a comment, an edit after the download, an edit in another stage
+# and an edit that writes no go.work (-print or -json true) count for nothing. The check fails,
+# naming the Dockerfile, when that stage holds no -dropuse before its download, since the second
+# download would then only repeat the first, when no stage is named go-modules, or when that stage
+# runs no go mod download. It fails, naming the line, on what it cannot copy or cannot read: a
+# flag that drops no module go.work uses; a `go work edit` flag other than -dropuse, or a go work
+# subcommand other than edit (use, sync, …), which the second copy would not make; a go.work file
+# other than the stage's own (`go.work` resolved against the stage's WORKDIR); a script other than
+# the retry wrapper, or the wrapper running anything but go mod download; another program handed a
+# go command; and a heredoc, whose lines the instruction reader does not join. It reads no other
+# way of changing the workspace before the download, such as a COPY onto go.work, an ENV GOWORK, a
+# sed of go.work, or a go command that changes a module's go.mod.
 #
 # Why each module's go.sum: those module-mode builds read one module's go.mod and go.sum alone,
 # and with -mod=readonly a hash missing there, such as a raised version's go.mod hash, fails them
@@ -144,10 +150,11 @@ read_status=0
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 - "$dockerfile" "$image_stage" \
   > "$scratch/image-drops" 2> "$scratch/image.err" <<'PY' || read_status=$?
 import json
+import posixpath
 import re
 import sys
 
-from shell_commands import commands_of
+from shell_commands import command_of, commands_of
 from workflow_paths import dockerfile_instructions, read_docker_file
 
 path, stage_name = sys.argv[1], sys.argv[2]
@@ -155,9 +162,18 @@ path, stage_name = sys.argv[1], sys.argv[2]
 RUN_FLAGS = re.compile(r"^(?:--[A-Za-z][\w-]*(?:=\S*)?\s+)*")
 # A heredoc's start, `<<WORD` or `<<-WORD`, quoted or not, and no here-string (`<<<`).
 HEREDOC = re.compile(r"(?<!<)<<(?!<)-?[\"']?[A-Za-z_]")
-# go work edit's flags that take no value. -print and -json print the edited go.work and write
-# nothing; -fmt only reformats it.
+# go work edit's flags that take no value but `=<bool>`. -print and -json print the edited go.work
+# and write nothing while they are true; -fmt only reformats it.
 BOOLEAN_FLAGS = {"fmt", "print", "json"}
+# The words strconv.ParseBool reads, which Go's flag package reads a boolean flag's value with.
+TRUE_WORDS = {"1", "t", "T", "TRUE", "true", "True"}
+FALSE_WORDS = {"0", "f", "F", "FALSE", "false", "False"}
+# The stage's retry wrapper (packages/daemon/docker/retry-fetch.sh, bind-mounted there): it runs
+# its arguments as a command, and once more if they fail. This check reads it only as the stage's
+# `go mod download`; any other script, and the wrapper running anything else, is refused.
+RETRY_WRAPPER = "/tmp/retry-fetch.sh"
+# Commands that print their words and run none of them.
+PRINTERS = {"echo", "printf"}
 
 
 def refuse(line, message):
@@ -166,88 +182,141 @@ def refuse(line, message):
     sys.exit(3)
 
 
-def runs(words):
-    """The command words run: the words themselves, or, when the first is a shell script handed
-    a command (the stage's `sh /tmp/retry-fetch.sh go mod download`, which shell_commands has
-    already looked through `sh` for), the words after it."""
-    return words[1:] if words and words[0].endswith(".sh") else words
+def go_args(words):
+    """The words after `go` when the command is go (by that name or a path to it), else None."""
+    return words[1:] if words and (words[0] == "go" or words[0].endswith("/go")) else None
 
 
-def is_go(words, subcommand):
-    return len(words) >= 3 and (words[0] == "go" or words[0].endswith("/go")) and words[1:3] == subcommand
+def runs_go(words):
+    """Whether a word after the command is a go that runs `work` or `mod download`: the command
+    hands a go command to another program."""
+    return any((go_args(words[i:]) or [None])[0] == "work" or (go_args(words[i:]) or [])[:2] == ["mod", "download"]
+               for i in range(1, len(words)))
 
 
-def dropuse_values(line, words):
+def dropuse_values(line, words, workdir):
     """The -dropuse values of one `go work edit` command, whose words after `edit` are words, read
-    as Go's flag package reads them: flags up to `--` or the first word that is no flag, each value
-    after `=` or in the next word. Any flag that changes go.work other than -dropuse is refused,
-    since the second download would not make that change. A command that writes no go.work
-    (-print or -json), or writes a file other than go.work, drops nothing."""
-    values, writes, i = [], True, 0
+    as Go's flag package reads them: flags up to `--` or the first word that is no flag, a value
+    after `=` or in the next word, but a boolean flag's only after `=`, read as strconv.ParseBool
+    reads it. Any flag that changes go.work other than -dropuse is refused, since the second
+    download would not make that change, and so is a file other than the stage's go.work (the
+    operand, resolved against the stage's WORKDIR). A command with -print or -json true writes no
+    go.work and drops nothing."""
+    values, output, i = [], {"print": False, "json": False}, 0
     while i < len(words) and words[i] != "--" and words[i].startswith("-") and words[i] != "-":
         flag, has_value, value = words[i].partition("=")
         name = flag.lstrip("-")
-        if not has_value and name not in BOOLEAN_FLAGS:
-            i += 1
-            value = words[i] if i < len(words) else ""
-        if name == "dropuse":
+        if name in BOOLEAN_FLAGS:
+            if has_value and value not in TRUE_WORDS | FALSE_WORDS:
+                refuse(line, f"go work edit {words[i]}, in this RUN of stage {stage_name}, gives {flag} a value "
+                             f"strconv.ParseBool does not read, so Go refuses the command; write {flag}, "
+                             f"{flag}=true or {flag}=false")
+            if name in output:
+                output[name] = not has_value or value in TRUE_WORDS
+        elif name == "dropuse":
+            if not has_value:
+                i += 1
+                value = words[i] if i < len(words) else ""
             values.append(value)
-        elif name in ("print", "json"):
-            writes = False
-        elif name != "fmt":
+        else:
             refuse(line, f"go work edit {flag}, in this RUN of stage {stage_name}, changes go.work in a way "
                          f"this check does not make in its copy of the worker image's workspace, which it "
                          f"edits with the stage's -dropuse flags alone; teach "
                          f".github/scripts/check-go-work-sum.sh the flag, or make the edit with -dropuse")
         i += 1
-    if words[i:] and words[i:] != ["--"] and words[i:][-1] != "go.work":
-        writes = False
-    return values if writes else []
+    operands = words[i + 1:] if words[i:i + 1] == ["--"] else words[i:]
+    workspace = posixpath.join(workdir, "go.work")
+    if len(operands) > 1:
+        refuse(line, f"go work edit, in this RUN of stage {stage_name}, is given {len(operands)} files "
+                     f"({' '.join(operands)}), and Go takes one at most; edit go.work, by no file name or "
+                     f"by its own")
+    for operand in operands:
+        if posixpath.normpath(posixpath.join(workdir, operand)) != workspace:
+            refuse(line, f"go work edit, in this RUN of stage {stage_name}, edits {operand}, which is not the "
+                         f"stage's go.work ({workspace}, from its WORKDIR), so this check cannot tell what "
+                         f"it does to the workspace the stage downloads; edit go.work, by no file name or "
+                         f"by its own")
+    return [] if output["print"] or output["json"] else values
 
 
-# Each RUN of the stage, up to the command that runs its go mod download, in order.
+# Each RUN of the stage, up to the command that runs its go mod download, in order, with the WORKDIR
+# it runs under: a stage built FROM an earlier stage starts in that stage's last WORKDIR, any
+# other in `/`, as check-image-build-inputs.sh reads them.
 stage, found, downloaded = None, False, False
+workdir, finals = "/", {}
 for line, command, arguments in dockerfile_instructions(read_docker_file(path)):
     if command == "FROM":
+        if stage is not None:
+            finals[stage] = workdir
         words = [word for word in arguments.split() if not word.startswith("--")]
         stage = words[2].lower() if len(words) >= 3 and words[1].upper() == "AS" else None
+        workdir = finals.get(words[0].lower(), "/") if words else "/"
         found = found or stage == stage_name
+        continue
+    if command == "WORKDIR":
+        workdir = posixpath.normpath(posixpath.join(workdir, arguments))
         continue
     if stage != stage_name or command != "RUN" or downloaded:
         continue
     body = RUN_FLAGS.sub("", arguments, count=1)
     if body.startswith("["):
         try:
-            commands = [json.loads(body)]
+            words = json.loads(body)
         except json.JSONDecodeError as error:
             refuse(line, f"this RUN of stage {stage_name} is a malformed JSON array ({error.msg}), so this "
                          f"check cannot read its go work edit flags; write it as valid JSON")
-        if not all(isinstance(word, str) for word in commands[0]):
-            refuse(line, f"this RUN of stage {stage_name} is a JSON array of other than strings; write "
-                         f"each word as a string")
+        if not isinstance(words, list) or not all(isinstance(word, str) for word in words):
+            refuse(line, f"this RUN of stage {stage_name} is a JSON value other than an array of strings; "
+                         f"write each word as a string")
+        # The exec form runs its words with no shell; an interpreter's -c script among them is read
+        # as shell, as shell_commands reads one.
+        commands = command_of(list(words))
     elif HEREDOC.search(body):
         refuse(line, f"this RUN of stage {stage_name} holds a heredoc, whose lines this check does not "
                      f"read as the RUN's, so it cannot tell whether they run go work edit; write the "
                      f"commands on the RUN's own lines")
     else:
         commands = commands_of(body)
-    for words in map(runs, commands):
-        if is_go(words, ["mod", "download"]):
+    for words in commands:
+        if words[0] == RETRY_WRAPPER:
+            if (go_args(words[1:]) or [])[:2] != ["mod", "download"]:
+                refuse(line, f"{RETRY_WRAPPER}, in this RUN of stage {stage_name}, runs `{' '.join(words[1:])}`; this "
+                             f"check reads that wrapper only as the stage's `go mod download`, so it cannot tell "
+                             f"what this does to the workspace. Run the command directly")
             downloaded = True
             break
-        if is_go(words, ["work", "edit"]):
-            for value in dropuse_values(line, words[3:]):
+        if words[0].endswith(".sh"):
+            refuse(line, f"this RUN of stage {stage_name} runs the script {words[0]}, which this check cannot "
+                         f"read, so it cannot tell whether the script edits go.work or runs the download. Run "
+                         f"go work edit and go mod download directly, the download also through {RETRY_WRAPPER}")
+        args = go_args(words)
+        if args is not None and args[:2] == ["mod", "download"]:
+            downloaded = True
+            break
+        if args is not None and args[:1] == ["work"]:
+            if args[1:2] != ["edit"]:
+                refuse(line, f"go {' '.join(args[:2])}, in this RUN of stage {stage_name}, changes the workspace "
+                             f"in a way this check does not make in its copy of the worker image's workspace, "
+                             f"which it edits with the stage's go work edit -dropuse flags alone; make the "
+                             f"change with go work edit -dropuse, or teach .github/scripts/check-go-work-sum.sh "
+                             f"the command")
+            for value in dropuse_values(line, args[2:], workdir):
                 print(f"{line}\t{value}")
+            continue
+        if words[0] not in PRINTERS and runs_go(words):
+            refuse(line, f"this RUN of stage {stage_name} hands a go command to {words[0]}, whose effect "
+                         f"this check cannot tell; run go work edit and go mod download directly, the "
+                         f"download also through {RETRY_WRAPPER}")
 if not found:
     refuse(None, f"no stage of this Dockerfile is named {stage_name} (FROM … AS {stage_name}), the "
                  f"stage whose go mod download the worker image ships, so this check cannot read the "
                  f"edit that stage makes to go.work. Make this check's image_stage the stage that "
                  f"downloads the image's Go modules now")
 if not downloaded:
-    refuse(None, f"no RUN of stage {stage_name} runs go mod download, directly or through a shell "
-                 f"script it hands the command, so this check cannot tell which of the stage's go work "
-                 f"edit flags apply to the download the worker image ships. Make this check's "
-                 f"image_stage the stage that downloads the image's Go modules now")
+    refuse(None, f"no RUN of stage {stage_name} runs go mod download, directly or through "
+                 f"{RETRY_WRAPPER}, so this check cannot tell which of the stage's go work edit flags "
+                 f"apply to the download the worker image ships. Make this check's image_stage the "
+                 f"stage that downloads the image's Go modules now")
 PY
 if ((read_status == 3)); then
   cat -- "$scratch/image.err" >&2
