@@ -313,9 +313,7 @@ func namedHeldOn(ctx context.Context, held bool, conn *nats.Conn, err error) err
 	if ended := ctx.Err(); ended != nil && errors.Is(err, ended) {
 		return err
 	}
-	bounded, cancel := context.WithTimeout(ctx, ConnLockWait)
-	defer cancel()
-	return namedOn(bounded, conn, err)
+	return namedOn(ctx, conn, err)
 }
 
 func (j namedRequests) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
