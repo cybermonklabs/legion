@@ -1079,7 +1079,7 @@ A Send with no answer becomes the turn only where Dispatch opened its attempt, b
 An older one is neither handed over nor shown as a card: it gets the cannot-tell reply ("Claude Code cannot tell whether this message reached the session. …") with reason `transcript_unread`, which keeps the attempt held at Dispatch, and the turn file records that answer, so a later frame of it asks Dispatch nothing.
 A Send the moved Send's reply answered becomes the turn at any age, for as long as Envoy still sends its frame: that reply told the person the message can reach the agent if this session resumes, so running it when the session resumes keeps the reply true.
 The words check above keeps that from being a second run: where a later process of that release showed the Send as a card, the card in the transcript holds its words, so the frame falls back to its card, whose line names the attempt's own row id with the message's tag beside it, and the Legion bridge answers it taken, writing nothing, where the transcript holds that earlier card's row under the message's tag.
-A person who typed the Send's words into the pane after the Send gets it as a card rather than as their own turn, and that card runs once.
+A person who typed the Send's words into the pane after the Send gets it as a card rather than as their own turn, and that card runs once, except after a run of a bridge that kept no journal: there the bridge's first-start rule may take the card on the typed row and write nothing, so the words run once, as the typed row.
 
 For receipt-aware accepts, Claude records each native write before posting its receipt.
 If a process dies after the bridge's native write but before that record, the host's own transcript still proves that the session has the Send.
