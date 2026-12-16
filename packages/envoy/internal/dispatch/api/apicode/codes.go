@@ -753,6 +753,10 @@ var (
 	// slots of the reads one process runs at once within its wait, or whose read of the store, in a
 	// slot, did not end within its bound while its caller still waited. It carries Retry-After.
 	SourceMapsBusy = v2Only("SOURCE_MAPS_BUSY", http.StatusServiceUnavailable)
+	// RecoverNoAcceptance means the calling session has no stored acceptance of the attempt
+	// named by POST /api/v2/messages/{id}/deliveries/{attempt}/recover.
+	// Another accepted attempt remains AcceptAlreadyAccepted.
+	RecoverNoAcceptance = v2Only("RECOVER_NO_ACCEPTANCE", http.StatusConflict)
 )
 
 // The codes of the secrets broker's refusals on the routes Dispatch's /api/v2 credential routes
@@ -863,11 +867,6 @@ var (
 var (
 	// APIV1Ended is a /api/v1 path once the deployment's end of /api/v1 has passed (R3.4).
 	APIV1Ended = v1Only("API_V1_ENDED", http.StatusGone)
-
-	// RecoverNoAcceptance means the calling session has no stored acceptance of the attempt
-	// named by POST /api/v1/messages/{id}/deliveries/{attempt}/recover.
-	// Another accepted attempt remains AcceptAlreadyAccepted.
-	RecoverNoAcceptance = v1Only("RECOVER_NO_ACCEPTANCE", http.StatusConflict)
 
 	// The refusals of a read at a past time that answers as_of, which only a /api/v1 route is:
 	// /api/v2 stands at main's freeze

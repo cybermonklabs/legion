@@ -197,8 +197,7 @@ func (input *acceptDeliveryInput) logTiming() (time.Time, float64) {
 	return storedAt, elapsedMs
 }
 
-// deliveryKeyedAuthText is what the accept, recover and written routes say of a request with no
-// Authorization header.
+// deliveryKeyedAuthText is what the accept route says of a request with no Authorization header.
 const deliveryKeyedAuthText = "Without an Authorization header, the handler answers 403 ACCEPT_FORBIDDEN before it decodes the JSON body. " +
 	"With a valid Idempotency-Key and no valid sign-in, the keyed layer answers such a request 401 NO_IDENTITY before the handler runs. " +
 	"With a valid Idempotency-Key and a sign-in cookie, the keyed layer can fingerprint the body before the handler's 403. " +
@@ -262,19 +261,16 @@ func (s *server) acceptDelivery(w http.ResponseWriter, r *http.Request) {
 	s.acceptDeliveryAs(w, r, actor, mode, storedAt, elapsedMs)
 }
 
-// recoverDelivery is POST /api/v1/messages/{id}/deliveries/{attempt}/recover: it reads only the
+// recoverDelivery is POST /api/v2/messages/{id}/deliveries/{attempt}/recover: it reads only the
 // calling session's existing acceptance, even after freshness expires, and never accepts a new
 // attempt. It answers 200 the attempt, stored body and settled flag, or the accept's refusal;
 // 409 RECOVER_NO_ACCEPTANCE means this session has no acceptance of this attempt to recover.
 func (s *server) recoverDelivery(w http.ResponseWriter, r *http.Request) {
-	if !requireBearerCaller(w, r, apicode.AcceptForbidden, "recovery requires an agent bearer token") {
+	if !s.requireAuthenticated(w, r) ||
+		!requireBearerCaller(w, r, apicode.AcceptForbidden, "recovery requires an agent bearer token") {
 		return
 	}
-	var input actorInput
-	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
+	input := v2Body[actorInput](r)
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
 		return
@@ -284,7 +280,7 @@ func (s *server) recoverDelivery(w http.ResponseWriter, r *http.Request) {
 
 // acceptDeliveryAs is the accept's compare-and-set for the attempt the path's {attempt} names of
 // the message its {id} names, by the session actor, once the route has read its body and resolved
-// who acts and supplied a typed mode: v1 accept or recover, or v2's legacy accepted state.
+// who acts and supplied a typed mode: the v1 accept, the v2 recovery, or v2's legacy accepted state.
 // storedAt and elapsedMs are the v1 accept's optional log timing (acceptDeliveryInput.logTiming),
 // which only a fresh acceptance records; recovery and v2 pass a zero storedAt, which logs none.
 // It answers the attempt with the stored body and settled flag, or the refusal naming the check.
