@@ -725,7 +725,7 @@ type Client struct {
 	// error. It stays true for this client's lifetime (SessionConsumers.ConsumerCallAnswered).
 	consumerAnswered atomic.Bool
 	// sessionReaderHandle is the SessionConsumers handle this client's own consumer reads are
-	// made through (SessionConsumerTook), built once under sessionReaderOnce (sessionReader).
+	// made through (SessionReadFloor), built once under sessionReaderOnce (sessionReader).
 	sessionReaderHandle *SessionConsumers
 	sessionReaderOnce   sync.Once
 	// beforeRequestWait, when not nil, runs on a Request's wait for its answer each time the wait
