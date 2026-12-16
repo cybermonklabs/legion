@@ -65,7 +65,8 @@ func TestTypedUpdatesBesideAStructuralEditCostWhatTheyCostAtMain(t *testing.T) {
 	const paragraphs = "PFIRST\n\nPTARGET\n\nPLAST\n"
 	// closing stands after the table or the list a whole delete takes, so the document keeps a
 	// second block: the room renders a document of one block whole on each typed update, whatever
-	// edit came before, and the row would count that render rather than the delete's cost.
+	// edit came before (the one-block-paragraph row), and the row would count that render rather
+	// than the delete's cost.
 	const closing = "Closing paragraph.\n"
 	atMain := carryCostAtMain(t)
 
@@ -74,7 +75,9 @@ func TestTypedUpdatesBesideAStructuralEditCostWhatTheyCostAtMain(t *testing.T) {
 		// moved is the text of the list item, or of the top-level paragraph, whose blockId a
 		// browser's move, or the API move, must keep.
 		moved string
-		edit  func(*testing.T, *roomPeer)
+		// renders is the document renders each typed update makes.
+		renders int
+		edit    func(*testing.T, *roomPeer)
 	}{
 		{
 			name: "table-menu-delete-header-row", seed: table, want: promotedTable,
@@ -250,6 +253,12 @@ func TestTypedUpdatesBesideAStructuralEditCostWhatTheyCostAtMain(t *testing.T) {
 			name: "api-markers-ordered-to-bullet", seed: orderedList, want: flatList,
 			edit: func(t *testing.T, page *roomPeer) { carryCostMarkerRetype(t, page, false) },
 		},
+		{
+			// A document of the typed paragraph alone, beside no structural edit: the room renders
+			// a document of one block whole on each typed update, and main renders it as often.
+			name: "one-block-paragraph", renders: 1,
+			edit: func(*testing.T, *roomPeer) {},
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			database := storetest.Open(t)
@@ -286,18 +295,23 @@ func TestTypedUpdatesBesideAStructuralEditCostWhatTheyCostAtMain(t *testing.T) {
 				waitForLandedAppends(t, service, artifactID)
 				rendered, statements := len(renders())-beforeRenders, counter.Count()-beforeStatements
 				t.Logf("COST case=%s phase=%s renders=%d statements=%d", row.name, phase, rendered, statements)
-				if rendered != 0 {
-					t.Errorf("%s typing %s the structural edit rendered %d documents, want 0", row.name, phase, rendered)
+				if rendered != row.renders {
+					t.Errorf("%s typing %s the structural edit rendered %d documents, want %d", row.name, phase, rendered, row.renders)
 				}
-				if atMain != nil {
-					want, measured := atMain[row.name+" "+phase]
-					switch {
-					case !measured:
-						t.Errorf("%s typing %s the structural edit has no count at main in %s",
-							row.name, phase, os.Getenv(carryCostAtMainEnv))
-					case statements > want:
+				count, measured := atMain[row.name+" "+phase]
+				switch {
+				case atMain == nil:
+				case !measured:
+					t.Errorf("%s typing %s the structural edit has no count at main in %s",
+						row.name, phase, os.Getenv(carryCostAtMainEnv))
+				default:
+					if rendered != count.renders {
+						t.Errorf("%s typing %s the structural edit rendered %d documents, main rendered %d",
+							row.name, phase, rendered, count.renders)
+					}
+					if statements > count.statements {
 						t.Errorf("%s typing %s the structural edit sent %d statements, want at most the %d main sent",
-							row.name, phase, statements, want)
+							row.name, phase, statements, count.statements)
 					}
 				}
 				if got := storedHead(t, database, artifactID); got != head+1 {
@@ -347,9 +361,15 @@ func carryCostBlock(t *testing.T, tree *pmdoc.Node, typ string) *pmdoc.Node {
 	return nil
 }
 
-// carryCostAtMain is the statements each row's typed update sent at main, keyed "<case> <phase>",
-// read from the file carryCostAtMainEnv names, and nil where it names none.
-func carryCostAtMain(t *testing.T) map[string]int64 {
+// carryCostCount is what one row's typed update cost at main.
+type carryCostCount struct {
+	renders    int
+	statements int64
+}
+
+// carryCostAtMain is what each row's typed update cost at main, keyed "<case> <phase>", read from
+// the file carryCostAtMainEnv names, and nil where it names none.
+func carryCostAtMain(t *testing.T) map[string]carryCostCount {
 	t.Helper()
 	path := os.Getenv(carryCostAtMainEnv)
 	if path == "" {
@@ -359,19 +379,23 @@ func carryCostAtMain(t *testing.T) map[string]int64 {
 	if err != nil {
 		t.Fatalf("read main's counts: %v", err)
 	}
-	statements := map[string]int64{}
+	counts := map[string]carryCostCount{}
 	for _, match := range carryCostLine.FindAllStringSubmatch(string(output), -1) {
-		count, err := strconv.ParseInt(match[4], 10, 64)
+		renders, err := strconv.Atoi(match[3])
 		if err != nil {
 			t.Fatalf("main's count %q: %v", match[0], err)
 		}
-		statements[match[1]+" "+match[2]] = count
+		statements, err := strconv.ParseInt(match[4], 10, 64)
+		if err != nil {
+			t.Fatalf("main's count %q: %v", match[0], err)
+		}
+		counts[match[1]+" "+match[2]] = carryCostCount{renders: renders, statements: statements}
 	}
-	if len(statements) == 0 {
+	if len(counts) == 0 {
 		t.Fatalf("%s names %s, which holds no COST line", carryCostAtMainEnv, path)
 	}
-	t.Logf("COST-MAIN counts=%d from %s", len(statements), path)
-	return statements
+	t.Logf("COST-MAIN counts=%d from %s", len(counts), path)
+	return counts
 }
 
 // carryCostMovedID is the block ID a move must keep: the list item holding text, or the top-level
