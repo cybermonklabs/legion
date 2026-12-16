@@ -12,11 +12,12 @@
 #
 # The adapter's cases run bazel/go/contract-order-status.sh, the status command of a manual
 # stamped run, as Bazel runs it: from the root of a fixture that holds copies of it and of the
-# script at their repository paths. In a clone of the repository it prints one line, the key
-# STABLE_DAEMON_CONTRACT_ORDER and the stamp the script prints there. Outside a git checkout, in
-# a clone without refs/remotes/origin/main and in a shallow clone, where the script fails, it
-# exits nonzero and prints no line of the key, so Bazel fails the build rather than link an empty
-# order.
+# script at their repository paths. In a clone of the repository it prints three lines: the key
+# STABLE_DAEMON_CONTRACT_ORDER and the stamp the script prints there, then BUILD_HOST ci and
+# BUILD_USER ci, which replace Bazel's host and user in stable-status.txt so the stamped link's
+# cache key is the same on every machine. Outside a git checkout, in a clone without
+# refs/remotes/origin/main and in a shallow clone, where the script fails, it exits nonzero and
+# prints no line of the key, so Bazel fails the build rather than link an empty order.
 #
 # Run from the repository root: bash scripts/daemon-contract-order.test.sh
 set -euo pipefail
@@ -201,7 +202,7 @@ refused() {
   fi
 }
 
-case_name='the adapter in a clone prints one line, its key and the stamp the script prints there'
+case_name='the adapter in a clone prints its key and the stamp the script prints there, then a fixed host and user'
 readonly full="${temporary_dir}/full"
 git clone -q --no-local "$origin" "$full"
 fixture "$full"
@@ -211,7 +212,7 @@ if [[ $status != 0 || $output != v1:* ]]; then
 else
   stamp=$output
   run_adapter "$full"
-  expect "${key} ${stamp}"
+  expect "${key} ${stamp}" 'BUILD_HOST ci' 'BUILD_USER ci'
 fi
 
 case_name='the adapter outside a git checkout fails and prints no line of its key'
