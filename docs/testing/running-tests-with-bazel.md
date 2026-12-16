@@ -22,10 +22,14 @@ The envoy-go legs and the document service's race legs still run natively, in th
 Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports:
 the target `//:gazelle_test` fails on drift, and `.github/scripts/graph-checks.sh` runs `bazel/test-inventory.sh` once in each run that selects tests.
 Every test target declares its non-source reads in `data` (a Bun target copies its declared files into `$TEST_TMPDIR` before running, so an undeclared read fails);
-targets that cannot run sandboxed carry `tags = ["no-sandbox"]` (and `requires-network` where they pull) and still list all inputs in `data`.
+CI runs every sandboxed action under the hermetic linux-sandbox, which shows a test its declared inputs and the runner's system and tool directories and nothing of the checkout, so there any undeclared read fails.
+Targets that cannot run sandboxed carry `tags = ["no-sandbox"]` (and `requires-network` where they pull) and still list all inputs in `data`.
 For a Bun or shell test that invokes the host Go tool, use `go_srcs` (`bazel/go/srcs.bzl`) for its repository sources.
 Include its overlay sources and `//:go_work` in the test's `data` too.
-A test that invokes the host `go` and inherits CI's `GOCACHE` needs `no-sandbox` when that cache is outside the sandbox's writable directories.
+CI's sandbox mounts the job's `GOROOT`, `GOCACHE` and `GOMODCACHE`, so a test that invokes the host `go` finds them there.
+A Bun target holds the install in its runfiles (`@bun_deps//:install`: each file of the install, and each of its links as a declared link).
+Under CI's hermetic sandbox the runner reads it there; outside that sandbox, where each runfile is a link into the install's repository, the runner follows the `package.json` runfile's link and reads the same declared tree where it lies.
+A Go test that runs the pinned Bun over the repository's TypeScript sources takes `@bun_deps//:node_modules`, which links the declared install's `node_modules` beside those sources in its runfiles.
 The worker image carries Bazel:
 `bazel` and `bazelisk` on its `PATH` are the bazelisk of the `bazelisk` row of `.github/ci-tools.yaml`, and its `~/.bazeliskrc` points bazelisk at `/opt/bazelisk`, which holds the Bazel `.bazelversion` pins, so bazelisk runs that version with no download.
 A Bazel at another version is not there and cannot be downloaded there:
@@ -50,12 +54,12 @@ This requires a sandbox implementation that isolates the network, such as CI's l
 Under gVisor, such as a build-cluster pod, a linux-sandbox action that gets a network namespace of its own fails (`"ioctl": Inappropriate ioctl for device`): gVisor refuses the loopback ioctl that namespace needs.
 `.bazelrc` gives every action without `requires-network` such a namespace, so there add `build --sandbox_default_allow_network` to `~/.bazelrc`, which Bazel reads after the workspace's `.bazelrc`.
 An action tagged `block-network`, which every target that names `services` is, still gets the namespace with that line, so run those targets on a host whose kernel gives linux-sandbox its namespaces.
-Every CI job that builds or tests runs its sandboxed actions under linux-sandbox, a container job's included, and refuses to run without it: `setup-bazel` adds the option lines of `.github/actions/setup-bazel/sandbox.bazelrc` to `~/.bazelrc` once it has a user namespace (`.github/ci-notes/ci-caches.md#the-sandbox`).
+Every CI job that builds or tests runs its sandboxed actions under the hermetic linux-sandbox, a container job's included, and refuses to run without it: `setup-bazel` adds the lines `.github/actions/setup-bazel/sandbox-rc.sh` prints (the options of `sandbox.bazelrc` and the mounts of the runner's system and tool directories) to `~/.bazelrc` once it has a user namespace (`.github/ci-notes/ci-caches.md#the-sandbox`).
 `--config=ci` pins no sandbox, so it runs on machines without that CI sandbox configuration.
-`bazel --bazelrc=.github/actions/setup-bazel/sandbox.bazelrc test --config=ci //tools/testservices/sandboxcanary:sandboxcanary_test` runs the canary under CI's sandbox options; it is tagged `manual` so that no wildcard runs it, those options stop Bazel at its start on a machine without unprivileged user namespaces (macOS, a host that restricts them), and without them, since they block the host's sockets inside the sandbox, the canary fails on a host that has those sockets.
-A service owner that reads no job's server carries `block-network`, and reuses results like any other test unless it is tagged `external`, `no-sandbox`, `requires-network` or `local`: a sandbox exit keeps it `external`, which `cacheable` lifts only for `no-sandbox` and `local`.
+`rc=$(mktemp -d)/sandbox.bazelrc && GITHUB_WORKSPACE="$PWD" bash .github/actions/setup-bazel/sandbox-rc.sh > "$rc"`, then `bazel --bazelrc="$rc" test --config=ci --test_env=GITHUB_WORKSPACE="$PWD" //tools/testservices/sandboxcanary:sandboxcanary_test`, runs the canary under CI's sandbox options, with the checkout kept out of every mount as CI keeps it; it is tagged `manual` so that no wildcard runs it, those options stop Bazel at its start on a machine without unprivileged user namespaces (macOS, a host that restricts them), and without them the canary fails, since it then reads the checkout and the host's sockets.
+A service owner that reads no job's server carries `block-network`, and reuses results like any other test unless it is tagged `external`, `no-sandbox`, `requires-network` or `local`: a sandbox exit keeps it `external`.
 One that also reads a job's server names it in `job_services`, carries `job-service=<name>`, receives `requires-network` and stays `external`.
-Any target that uses `no-sandbox`, `requires-network` or `local` is also external by default.
+Any target that uses `no-sandbox`, `requires-network` or `local` is also external.
 
 `bazel/postgres` supplies checksum-pinned PostgreSQL 18, PostgreSQL 16 and PgBouncer archives.
 The PostgreSQL 18 service starts with pinned `en_US.utf8` and `C.utf8` locale data, lists only those locales when it initializes its catalog, and uses the pinned UTC timezone.
@@ -125,9 +129,8 @@ Both ordinary and fresh test invocations read that file's `test:ci --test_env=NA
 A target whose `env_inherit` names a service key takes the client's value over the file's, so targets must not inherit those keys.
 Service connection addresses remain ordinary connection settings, never proof that a job-owned service belongs to a target.
 
-The Go macros, shell `harness_test` and `step_test`, and `with_tools_test` accept the per-target `cacheable` opt-out of the `external` that `no-sandbox` or `local` adds.
-The full-lane and pull-request browser shards use it; it never lifts the `external` of a target tagged `requires-network` or one that names `job_services`, whose parts take its `job_services` too.
-An opt-out requires declared inputs and target-owned services where the test uses services.
+A target tagged `no-sandbox` or `local` is `external` and no argument lifts that: outside the sandbox nothing holds it to its declared inputs, so it runs on every invocation.
+A target that names `job_services` or is tagged `requires-network` is `external` too, and a part takes its target's `job_services`.
 The job's server URLs (`bazel/go/services.bzl#JOB_URLS`) reach only an `external` target, which inherits all of them, and a Go service owner, which inherits those of its `job_services` (a `harness_test` service owner, always `block-network`, takes none): `go_test`, `go_test_part`, `harness_test`, `step_test`, `job_steps_test`, `bun_test` and `bun_script_test` add them to its `env_inherit`, and neither `.bazelrc` nor a configuration's flags pass them to a test.
 Neither a test's duration nor a comparison of its own results decides whether its result is reused (`.github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence`).
-An explicit `external` tag supplied on that target still wins; a part's opt-out is its own and is not inherited from the base target.
+An explicit `external` tag supplied on a target always wins.

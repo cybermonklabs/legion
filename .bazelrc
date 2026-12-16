@@ -40,9 +40,9 @@ test --test_env=LEGION_GH_PATH
 # test-setup.sh sets HOME to $TEST_TMPDIR only when the test's environment holds a HOME that is not
 # an absolute path, and exports it only if that HOME came in the environment, so the empty value
 # puts it there; without one a Go test finds no $HOME at all (os.UserCacheDir, testcontainers).
-# The runner's own HOME is no answer: the sandbox mounts it read-only. A unit whose tests need the
-# runner's HOME passes --test_env=HOME on its own command line; a target that runs outside the
-# sandbox and needs it whoever runs it inherits it (env_inherit, as the launcher's tests do).
+# The runner's own HOME is no answer: CI's hermetic sandbox does not show it. A unit whose tests
+# need the runner's HOME passes --test_env=HOME on its own command line; a target that runs outside
+# the sandbox and needs it whoever runs it inherits it (env_inherit, as the launcher's tests do).
 test --test_env=HOME=
 test --test_output=errors
 
@@ -72,10 +72,11 @@ build:ci --rewind_lost_inputs
 # larger still runs, alone.
 # why: .github/ci-notes/ci-job-test-arm64.md#memory-what-bazel-reserves-for-the-largest-actions
 build:ci --local_resources=memory=8000
-# CI's sandbox (linux-sandbox, the host's sockets blocked) is not part of --config=ci: setup-bazel
-# adds the option lines of .github/actions/setup-bazel/sandbox.bazelrc to a job's ~/.bazelrc, so
-# that --config=ci runs on a machine without linux-sandbox, and a Bazel command over an older tree
-# takes them too (.github/ci-notes/ci-caches.md#the-sandbox).
+# CI's sandbox (the hermetic linux-sandbox, which shows an action its declared inputs and the
+# runner's system and tool directories alone) is not part of --config=ci: setup-bazel adds the
+# lines of .github/actions/setup-bazel/sandbox-rc.sh to a job's ~/.bazelrc, so that --config=ci
+# runs on a machine without linux-sandbox, and a Bazel command over an older tree takes them too
+# (.github/ci-notes/ci-caches.md#the-sandbox).
 # Reuse Bazel's test results when their action inputs match. The test macros add external to
 # no-sandbox and requires-network targets, whose undeclared inputs cannot justify a cached pass.
 # A failing test's whole log in the job's log, and not only in its job's bazel-bep-* artifact:

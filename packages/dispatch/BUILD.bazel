@@ -570,7 +570,8 @@ _CI_IDENTITY = ["LEGION_BROWSER_IDENTITY_FILE"]
 # Playwright workers, whose own --shard=<shard>/<legs> splits the lane's rows, so a spec added
 # later lands in some leg with no edit here. The loop below builds two lanes, full and
 # pull-request; the references lane has no target of its own, since the full lane's rows cover it
-# (and the pull-request lane's) on merge groups.
+# (and the pull-request lane's) on merge groups. Each runs from the checkout, outside the sandbox
+# (no-sandbox), where it can read any file of the runner, so no result of it is reused.
 _SHARDS = 6
 
 sh_binary(
@@ -610,10 +611,6 @@ sh_binary(
             lane,
             str(_SHARDS),
         ]],
-        cacheable = lane in [
-            "full",
-            "pull-request",
-        ],
         data = _FULL_BUILT_DATA if lane == "full" else _BUILT_DATA,
         deadline = 3600,
         env_inherit = _CI_IDENTITY + [

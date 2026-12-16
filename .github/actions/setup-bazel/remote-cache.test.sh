@@ -6,8 +6,8 @@
 # uploads bazel-remote's log shows queued, its bound, its warning and its count of the job's remote
 # hits; and the stop of only the process the start owns.
 # The file-only test imports the standard library alone, so it builds outside every module
-# (GOWORK=off). Under Bazel it keeps a build cache in its own TEST_TMPDIR, since the sandbox mounts
-# the job's GOCACHE read-only.
+# (GOWORK=off). Under Bazel it keeps a build cache in its own TEST_TMPDIR, which no other test
+# writes, rather than the job's GOCACHE.
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 if [ -n "${TEST_TMPDIR:-}" ]; then

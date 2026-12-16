@@ -164,7 +164,7 @@ def merge_data(data, extra):
             merged.append(label)
     return merged
 
-def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, deadline = None, data = [], **kwargs):
+def with_tools_test(name, test, tools, env = {}, tags = [], deadline = None, data = [], **kwargs):
     """The public test name: with-tools.sh resolves the tools' runfiles and execs test, the label
     of the wrapped executable, with this target's args. test can be an inner test or the script
     that runs it and checks its output. The wrapped test's own env and args are not read; this
@@ -185,11 +185,10 @@ def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, d
         data = merge_data(merge_data([test], data), declared.data),
         env = test_env,
         tags = tags,
-        cacheable = cacheable,
         **kwargs
     )
 
-def tool_harness_test(name, src, tools, data = [], args = [], tags = [], cacheable = False, **kwargs):
+def tool_harness_test(name, src, tools, data = [], args = [], tags = [], **kwargs):
     """A shell harness that runs tools: harness_test's default runner, //bazel/sh:harness.sh (the
     runfiles' main tree copied into real files, the harness run there by its own path), under
     with-tools.sh, which puts the tools first on PATH and sets their variables before the copy.
@@ -202,9 +201,8 @@ def tool_harness_test(name, src, tools, data = [], args = [], tags = [], cacheab
         tools = tools,
         args = [package + "/" + src if package else src] + args,
         data = [src] + data + ["//:bazel_pins"],
-        env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable)),
+        env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags)),
         tags = tags,
-        cacheable = cacheable,
         **kwargs
     )
 

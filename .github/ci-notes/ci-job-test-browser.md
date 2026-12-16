@@ -22,7 +22,8 @@ The repository-cache path stays `/tmp/legion-bazel`, which bare and container jo
 
 A Dispatch browser shard runs bytes that no target declares: the contracts bundle the leg's preparation builds, the generated API types and OpenAPI document, the leg's tools, the container's image and options, and the container's PostgreSQL server.
 `runtime-inputs browser <lane>` (`tools/bazelci/cmd/runtime-inputs`) reads them into the identities `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS` of the one service `dispatch-browser`, as main's dispatch-browser workflow did before each shard.
-In a leg whose manifest entry says `playwright`, the service step (`ci-leg.sh service`) writes those two identities into the frozen `runtime.bazelrc` in place of `runtime-inputs services`' identities, so a change to any of those bytes reaches the shards' cache keys.
+In a leg whose manifest entry says `playwright`, the service step (`ci-leg.sh service`) writes those two identities into the frozen `runtime.bazelrc` in place of `runtime-inputs services`' identities, so a change to any of those bytes reaches the keys of the leg's tests.
+The shards themselves run outside the sandbox and are `external`, so no run reuses their results; the identities stay for the shards' keys once they run sandboxed.
 The lane is `pull-request` on the pull_request route and `full` on every other route.
 The step builds the program and runs it from the checkout's root, which it reads; under `bazel run` its working directory would be its runfiles.
 The job's `env` gives it the container's image and options, `BROWSER_IMAGE` and `BROWSER_CONTAINER_OPTIONS`, by YAML anchors on the `container:` keys, so the two cannot drift.
