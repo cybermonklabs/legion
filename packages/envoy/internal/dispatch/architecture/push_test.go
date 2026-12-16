@@ -8,9 +8,11 @@ import (
 	"net/http"
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -228,6 +231,72 @@ func TestAPushAfterCloseLeavesItsSourceDueAtTheNextPass(t *testing.T) {
 	syncAll(ctx, next)
 	if moreInstallations, moreHeads := fake.lookups(); moreInstallations-installations != 1 || moreHeads-heads != 1 {
 		t.Fatalf("the next process's pass looked up %d installations and %d heads; want 1 of each: the push this importer dropped as it closed is not one the source's last sync covers",
+			moreInstallations-installations, moreHeads-heads)
+	}
+}
+
+// pushedSourcesRead is Pushed's read of the enabled sources on a pushed repository and branch.
+var pushedSourcesRead = regexp.MustCompile(`(?s)^\s*select project_key, repo from architecture_sources\s+where enabled and lower\(repo\) = lower\(\$1\)`)
+
+// closeAfterSourcesRead is a pgx.QueryTracer that begins importer's Close once Pushed's read of the
+// sources has ended (pushedSourcesRead), and records that it did, so the Pushed that read them
+// finds the count of its workers closed when it records the push (recordPush).
+type closeAfterSourcesRead struct {
+	importer *Importer
+	closed   atomic.Bool
+}
+
+// tracedSQL is the context key under which TraceQueryStart hands TraceQueryEnd its statement.
+type tracedSQL struct{}
+
+func (c *closeAfterSourcesRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	return context.WithValue(ctx, tracedSQL{}, data.SQL)
+}
+
+func (c *closeAfterSourcesRead) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if sql, _ := ctx.Value(tracedSQL{}).(string); pushedSourcesRead.MatchString(sql) && c.closed.CompareAndSwap(false, true) {
+		c.importer.Close()
+	}
+}
+
+// A push whose worker the count refuses, because Close began after Pushed read the sources, leaves
+// its source due at the next pass of any process, although the source's last sync succeeded a
+// moment before and a delivery intake holds its durable: Pushed marks the source, as it does for
+// a push that finds Close already begun. The importer reads through a pool of its own whose tracer
+// begins Close as Pushed's read of the sources ends (closeAfterSourcesRead), so recordPush finds
+// the count closed, starts no worker and imports nothing. A second process's pass then reads the
+// source. It fails where Pushed leaves the source covered after a push it refused.
+func TestAPushWhoseWorkerCloseRefusedLeavesItsSourceDue(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fake := &fakeSource{t: t, files: validFiles()}
+	next, database := newImporterFixture(t, fake)
+	holdPushIntake(t, database, false)
+	syncAll(ctx, next)
+	closing := &closeAfterSourcesRead{}
+	importer := NewImporter(&store.Store{Pool: storetest.Traced(t, database.Pool, closing, nil)}, next.github, events.NewBroker())
+	closing.importer = importer
+	t.Cleanup(importer.Close)
+	installations, heads := fake.lookups()
+
+	if err := importer.Pushed(ctx, archRepo, "main"); err != nil {
+		t.Fatalf("Pushed answered %v; want nil", err)
+	}
+	if !closing.closed.Load() {
+		t.Fatal("Close did not begin as Pushed's read of the sources ended; the test reaches no refused push")
+	}
+	waitForPushWorkers(t, importer)
+	if left := pendingPushes(importer); left != 0 {
+		t.Fatalf("%d sources hold pushes after a push Close refused; want none", left)
+	}
+	if moreInstallations, moreHeads := fake.lookups(); moreInstallations != installations || moreHeads != heads {
+		t.Fatalf("a push Close refused cost %d installation lookups and %d head lookups; want none: no worker starts",
+			moreInstallations-installations, moreHeads-heads)
+	}
+
+	syncAll(ctx, next)
+	if moreInstallations, moreHeads := fake.lookups(); moreInstallations-installations != 1 || moreHeads-heads != 1 {
+		t.Fatalf("the next process's pass looked up %d installations and %d heads; want 1 of each: the push Close refused is not one the source's last sync covers",
 			moreInstallations-installations, moreHeads-heads)
 	}
 }

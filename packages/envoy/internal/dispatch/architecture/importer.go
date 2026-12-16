@@ -222,9 +222,11 @@ type EnabledSource struct {
 // save write last_sync_at alone, and a push the importer dropped clears succeeded_at
 // (readAtNextPass), so the pass reads such a source at its next pass. The hold is read in the same
 // statement, by the database's clock, and whichever process the pass's lease is on: where no
-// process holds it live -- no NATS, no intake that has connected and taken it, or one that stopped
-// and released it or died and let it lapse -- no push reaches an importer, and ListDue names every
-// enabled source.
+// process holds it live -- no NATS, so no intake runs, or a holder that stopped and released it or
+// died and let it lapse -- no push can reach an importer, and ListDue names every enabled source.
+// A holder takes the hold before its NATS client connects and keeps it while the database answers
+// (delivery.PushIntakeHold), so while its NATS is out of reach a covered source waits for
+// syncCover, which bounds the lag.
 func (i *Importer) ListDue(ctx context.Context) ([]EnabledSource, error) {
 	rows, err := i.store.Pool.Query(ctx, `
 		select project_key, repo from architecture_sources

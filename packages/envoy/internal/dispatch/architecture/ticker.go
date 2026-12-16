@@ -28,7 +28,9 @@ const SyncInterval = 5 * time.Minute
 // sooner by Dispatch's webhook redelivery sweep where GitHub's delivery of it failed; an
 // importer's read of the sources that fails hands the push back to the intake (delivery's
 // errPushNotHandedOver), and a push that reached an importer and that no import covered marks its
-// source for the next pass (Importer.readAtNextPass).
+// source for the next pass (Importer.readAtNextPass). The intake takes its hold before it reaches
+// NATS and keeps it while the database answers (delivery.PushIntakeHold), so syncCover also bounds
+// the lag while that NATS is out of reach.
 const syncCover = time.Hour
 
 // architectureImportLease names the lease one import pass runs under. Every pass reads each source

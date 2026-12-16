@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  While a Dispatch process's delivery intake holds its NATS consumer, the five-minute architecture
+  While a Dispatch process runs the delivery intake, the five-minute architecture
   import reads a component source from GitHub at most once an hour after a successful sync of it,
   whatever started that sync: the import itself, a push of the source's branch, the Settings
   Refresh button or `dispatch architecture-sync`. A push still imports its source at once, so the
@@ -10,7 +10,9 @@ body: |-
   that reached the importer and that no import covered, because the process stopped or the import
   failed, marks its source for the next pass of any process. A source whose latest import failed,
   one saved again in Settings, and one never synced are read at the next pass, as before, and where
-  no intake holds its consumer, as without NATS, every pass reads every enabled source, as before.
+  no process runs the intake, as without NATS, every pass reads every enabled source, as before.
+  The intake counts as running from its start, before it reaches NATS, so while NATS is out of
+  reach a source is read once that hour has passed.
   Migration `20261216090829_architecture_sources_succeeded_at` adds the nullable
   `architecture_sources.succeeded_at`, which each successful sync writes beside `last_sync_at`;
   the release before neither reads nor writes it. The Architecture page calls a source stale once
