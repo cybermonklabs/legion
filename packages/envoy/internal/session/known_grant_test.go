@@ -50,9 +50,10 @@ func TestAKnownBucketOpenWhileNATSReconnectsFailsByName(t *testing.T) {
 	}
 	t.Cleanup(client.Close)
 	srv.Stop(t)
-	if !testwait.Holds(10*time.Second, 10*time.Millisecond, func() bool { return client.Conn.Status() == nats.RECONNECTING }) {
-		t.Fatalf("the connection reads %v 10s after its server stopped, want RECONNECTING", client.Conn.Status())
-	}
+	testwait.Until(t, "the connection to read RECONNECTING after its server stopped", func() (nats.Status, bool) {
+		status := client.Conn.Status()
+		return status, status == nats.RECONNECTING
+	})
 
 	if _, err := openKnownBucket(context.Background(), client.Conn, 1, knownBucketOpenWait, knownBucketServeWait); !errors.Is(err, bus.ErrReconnecting) {
 		t.Fatalf("the open while NATS reconnects failed with %v, want bus.ErrReconnecting", err)
@@ -190,15 +191,10 @@ func TestABucketOpenedAfterTheStartAnswersTheRecordsItHolds(t *testing.T) {
 	// whole question, and a handful of records would be filled whether it waits or not.
 	const records = 2000
 	const topic = "notifications.team.late-open"
-	// The filling store opens under the test's deadline with both bucket lookups waiting until the
-	// give-up, as the late-open row's does (known_test.go), and its writes and cache wait run under
-	// the test's deadline: on this raw connection a write with no deadline would wait
-	// bus.RequestTimeout's 10 s on the wall clock for its leader read.
-	filling, err := OpenKnownSessions(testwait.Context(t), conn, WithKnownSessionReplicas(1),
-		WithKnownSessionOpenWait(testwait.UntilGiveUp(t)), WithKnownSessionServeWait(testwait.UntilGiveUp(t)))
-	if err != nil {
-		t.Fatalf("open the store that fills the bucket: %v", err)
-	}
+	// The filling store opens through openKnownOn, as the late-open row's does (known_test.go),
+	// and its writes and cache wait run under the test's deadline: on this raw connection a write
+	// with no deadline would wait bus.RequestTimeout's 10 s on the wall clock for its leader read.
+	filling := openKnownOn(t, conn, time.Now)
 	for index := range records {
 		id := fmt.Sprintf("ses_late_open_%04d", index)
 		if err := filling.RecordWithin(testwait.Context(t), KnownSession{SessionID: id, Topics: []string{topic}}); err != nil {

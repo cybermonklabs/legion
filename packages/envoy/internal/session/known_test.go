@@ -135,9 +135,10 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 		if _, err := kv.Put(sessionID, []byte(raw)); err != nil {
 			t.Fatalf("put the newer build's record: %v", err)
 		}
-		awaitKnown(t, 5*time.Second, "the store's copy held the newer build's record", func() bool {
+		testwait.Until(t, "the store's copy to hold the newer build's record", func() (bool, bool) {
 			record, ok := known.Get(sessionID)
-			return ok && record.Title == title
+			held := ok && record.Title == title
+			return held, held
 		})
 	}
 	// requireKept reads the record the rewrite stored, from the bucket, and fails unless the
@@ -391,15 +392,11 @@ func TestAStoreWhoseFirstScanTimedOutOpensOnlyOnceItsRescanCompletes(t *testing.
 	t.Cleanup(client.Close)
 	const topic = "notifications.team.timed-out-scan"
 	ids := []string{"ses_timeout_1", "ses_timeout_2", "ses_timeout_3"}
-	// The filling store opens under the test's deadline, and its bucket lookups, the first and the
-	// serving one, wait until the test's give-up, not knownBucketOpenWait's 2 s and
-	// knownBucketServeWait's 10 s on the wall clock, past which the store would open with no bucket
-	// and its writes store nothing.
-	filling, err := OpenKnownSessions(testwait.Context(t), client.Conn, WithKnownSessionReplicas(1),
-		WithKnownSessionOpenWait(testwait.UntilGiveUp(t)), WithKnownSessionServeWait(testwait.UntilGiveUp(t)))
-	if err != nil {
-		t.Fatalf("open the store that fills the bucket: %v", err)
-	}
+	// The filling store opens through openKnownOn, under the test's deadline with its bucket
+	// lookups waiting until the give-up, not knownBucketOpenWait's 2 s and knownBucketServeWait's
+	// 10 s on the wall clock, past which the store would open with no bucket and its writes store
+	// nothing.
+	filling := openKnownOn(t, client.Conn, time.Now)
 	for _, id := range ids {
 		if err := filling.RecordWithin(testwait.Context(t), KnownSession{SessionID: id, Topics: []string{topic}}); err != nil {
 			t.Fatalf("write the record of %s: %v", id, err)
@@ -741,13 +738,9 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 	// The records the late open is to answer once the store is repaired.
 	const topic = "notifications.team.late-open-repair"
 	held := []string{"ses_late_repair_1", "ses_late_repair_2", "ses_late_repair_3"}
-	// The filling store opens as the timed-out-scan row's does: under the test's deadline, with
-	// both bucket lookups waiting until the give-up. The grant is in place while it opens and writes.
-	filling, err := OpenKnownSessions(testwait.Context(t), conn, WithKnownSessionReplicas(1),
-		WithKnownSessionOpenWait(testwait.UntilGiveUp(t)), WithKnownSessionServeWait(testwait.UntilGiveUp(t)))
-	if err != nil {
-		t.Fatalf("open the store that fills the bucket: %v", err)
-	}
+	// The filling store opens as the timed-out-scan row's does (openKnownOn). The grant is in place
+	// while it opens and writes.
+	filling := openKnownOn(t, conn, time.Now)
 	// Each write runs under the test's deadline (testwait.Context). Without one, only its leader
 	// read would keep a fixed limit: on this raw connection, which no bus client owns, that read
 	// waits bus.RequestTimeout's 10 s on the wall clock. Its publishes wait this store's serve wait,

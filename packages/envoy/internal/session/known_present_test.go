@@ -22,14 +22,9 @@ import (
 func TestAStoreWhoseBucketWasMissingOpensWhenToldItIsThere(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
-	conn := testnats.Connect(t, uri)
-	// Its bucket lookups wait until the test's give-up (presentWaits): a lookup answered past
-	// knownBucketOpenWait's 2 s on the wall clock would read as a failed open, not a missing bucket.
-	known, err := OpenKnownSessions(testwait.Context(t), conn, presentWaits(t, withKnownSessionRetry(time.Hour, time.Hour))...)
-	if err != nil {
-		t.Fatalf("open the known-session store: %v", err)
-	}
-	t.Cleanup(known.StopWatch)
+	// The store opens through openKnownOn on a held client (presentStore), with no fixture, so
+	// the bucket it finds missing stays missing.
+	known := presentStore(t, uri)
 	if known.Opened() || !known.bucketMissing.Load() {
 		t.Fatalf("control: the store did not find its bucket missing (opened %t, missing %t), so this test says nothing", known.Opened(), known.bucketMissing.Load())
 	}
@@ -57,12 +52,14 @@ func TestAStoreWhoseBucketWasMissingOpensWhenToldItIsThere(t *testing.T) {
 	}
 }
 
-// presentWaits is the options of this file's stores on their raw connections: one copy, the
-// bucket lookups (WithKnownSessionOpenWait) and the serving open's (WithKnownSessionServeWait)
-// waiting until the test's give-up rather than 2 s and 10 s on the wall clock, and extra.
-func presentWaits(t *testing.T, extra ...KnownSessionsOption) []KnownSessionsOption {
-	return append([]KnownSessionsOption{WithKnownSessionReplicas(1),
-		WithKnownSessionOpenWait(testwait.UntilGiveUp(t)), WithKnownSessionServeWait(testwait.UntilGiveUp(t))}, extra...)
+// presentStore is a store of this file's: opened through openKnownOn, whose bucket lookups wait
+// until the test's give-up, on a held client's connection (bustest.HeldClient), so each bound the
+// bus arms itself for a bucket call, the serving open's STREAM.INFO among them, runs on a clock
+// nothing moves before then, with its retry's waits an hour so nothing but the row moves it. The
+// connection is no fixture's: the store creates no bucket.
+func presentStore(t *testing.T, uri string) *KnownSessions {
+	t.Helper()
+	return openKnownOn(t, bustest.HeldClient(t, uri).Connection(), time.Now, withKnownSessionRetry(time.Hour, time.Hour))
 }
 
 // A store that opened its bucket needs no word from the listener when the bucket is deleted under
@@ -73,19 +70,14 @@ func TestAnOpenStoreFollowsItsBucketCreatedAgainWithNoWord(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
 	bustest.ProvisionURL(t, uri, 1)
-	conn := testnats.Connect(t, uri)
-	known, err := OpenKnownSessions(testwait.Context(t), conn, presentWaits(t, withKnownSessionRetry(time.Hour, time.Hour))...)
-	if err != nil {
-		t.Fatalf("open the known-session store: %v", err)
-	}
-	t.Cleanup(known.StopWatch)
+	known := presentStore(t, uri)
 	testwait.Until(t, "the store to open its provisioned bucket", func() (bool, bool) {
 		opened := known.Opened()
 		return opened, opened
 	})
 	ended := func() bool { w := known.watch(); return w != nil && w.Err() != nil }
 	operator := testnats.Connect(t, uri)
-	js, err := operator.JetStream()
+	js, err := operator.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -129,19 +121,13 @@ func TestAStoreWhoseBucketWasDeletedUnderItAnswersAsNotOpen(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
 	bustest.ProvisionURL(t, uri, 1)
-	conn := testnats.Connect(t, uri)
-	known, err := OpenKnownSessions(testwait.Context(t), conn, presentWaits(t, withKnownSessionRetry(time.Hour, time.Hour))...)
-	if err != nil {
-		t.Fatalf("open the known-session store: %v", err)
-	}
-	t.Cleanup(known.StopWatch)
+	known := presentStore(t, uri)
 	testwait.Until(t, "the store to open its provisioned bucket", func() (bool, bool) {
 		opened := known.Opened()
 		return opened, opened
 	})
-	// The calls below run under the test's deadline: on this raw connection, one with no deadline of
-	// its own waits bus.RequestTimeout's 10 s on the wall clock for a leader read. Those after the
-	// delete answer from the store's state, which a deadline does not change.
+	// The calls below run under the test's deadline. Those after the delete answer from the store's
+	// state, which a deadline does not change.
 	ctx := testwait.Context(t)
 	admission, err := known.AdmitRegistration(ctx, "ses_before_delete", "principal-a")
 	if err != nil {
@@ -159,7 +145,7 @@ func TestAStoreWhoseBucketWasDeletedUnderItAnswersAsNotOpen(t *testing.T) {
 	}
 
 	operator := testnats.Connect(t, uri)
-	js, err := operator.JetStream()
+	js, err := operator.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
