@@ -87,10 +87,10 @@ func lostStagingRunner(job RunJob) bool {
 
 // These are workflow step identities, not words searched in a failure message.
 // Unnamed actions use GitHub's "Run <uses>" name, with the pinned ref removed.
-// Each is a step the bot's dispatch of ci.yaml runs, in ci.yaml or a workflow it calls, that
+// Each is a step the bot's push run of ci.yaml runs, in ci.yaml or a workflow it calls, that
 // prepares the runner, its tools, caches, images or service, or reads what the run already
 // selected: its failure comes from outside the members' change. ci-route.test.sh
-// (StagingSetupSteps) places every step that dispatch runs here or in its own work.
+// (StagingSetupSteps) places every step that push run runs here or in its own work.
 var stagingSetupSteps = [...]string{
 	// GitHub's own steps; it starts a job's services in Initialize containers.
 	"Set up job",

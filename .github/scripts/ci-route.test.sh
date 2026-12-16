@@ -1266,7 +1266,7 @@ def listed_name(step, context):
     return "Run " + str(step.get("run", "")).strip().splitlines()[0]
 
 
-def dispatched_steps(document, case):
+def started_steps(document, case):
     """The step names GitHub lists in the jobs the case's attempt 1 starts, in ci.yaml and in each
     workflow it calls: each step that runs on some matrix row, or whose `if:` reads what the
     fixture does not hold, such as an earlier step's output. GitHub adds Set up job to every job,
@@ -1315,7 +1315,7 @@ class StagingSetupSteps(unittest.TestCase):
     when it prepares the runner, its tools, caches, images or service, or reads what the run
     already selected, so its failure comes from outside the members' change; else in WORK. A step
     added to ci.yaml or to a workflow it calls fails here until it is placed, and a list entry
-    that names no step the dispatch runs fails too."""
+    that names no step the push runs fails too."""
 
     WORK = {
         # targets: the route, the base, the priority check and the selection.
@@ -1343,21 +1343,21 @@ class StagingSetupSteps(unittest.TestCase):
     def placement(self, document, setup):
         ran = set()
         for name in self.BOT:
-            ran |= dispatched_steps(document, next(case for case in CASES if case.name == name))
+            ran |= started_steps(document, next(case for case in CASES if case.name == name))
         setup = set(setup)
         return {"unplaced": sorted(ran - setup - self.WORK), "in both": sorted(setup & self.WORK),
-                "setup the dispatch never runs": sorted(setup - ran), "work the dispatch never runs": sorted(self.WORK - ran)}
+                "setup the push never runs": sorted(setup - ran), "work the push never runs": sorted(self.WORK - ran)}
 
-    def test_every_dispatched_step_is_setup_or_work(self):
+    def test_every_step_of_the_push_is_setup_or_work(self):
         setup = setup_steps(RECOVERY.read_text())
         # An instrument that read nothing proves nothing: the list parsed, and the walk reached
         # the test legs, a called workflow's steps and GitHub's service start.
         self.assertGreater(len(setup), 20, setup)
         self.assertEqual(len(setup), len(set(setup)), "stagingSetupSteps repeats an entry")
-        ran = dispatched_steps(load(CI_TEXT), next(case for case in CASES if case.name == self.BOT[0]))
+        ran = started_steps(load(CI_TEXT), next(case for case in CASES if case.name == self.BOT[0]))
         self.assertTrue({"Validate this leg's selection", "Unit test envoy Go package", "Initialize containers"} <= ran, ran)
         self.assertEqual(self.placement(load(CI_TEXT), setup),
-                         {"unplaced": [], "in both": [], "setup the dispatch never runs": [], "work the dispatch never runs": []})
+                         {"unplaced": [], "in both": [], "setup the push never runs": [], "work the push never runs": []})
 
     def test_a_new_step_a_dead_entry_and_a_doubly_placed_step_are_named(self):
         setup = setup_steps(RECOVERY.read_text())
@@ -1365,7 +1365,7 @@ class StagingSetupSteps(unittest.TestCase):
                           "      - name: Install the planted tool\n        run: \"true\"\n      - &validate\n"))
         self.assertEqual(self.placement(planted, setup)["unplaced"], ["Install the planted tool"])
         faults = self.placement(load(CI_TEXT), [*setup, "Install Playwright Chromium", "Judge this leg"])
-        self.assertEqual(faults["setup the dispatch never runs"], ["Install Playwright Chromium"])
+        self.assertEqual(faults["setup the push never runs"], ["Install Playwright Chromium"])
         self.assertEqual(faults["in both"], ["Judge this leg"])
 
 

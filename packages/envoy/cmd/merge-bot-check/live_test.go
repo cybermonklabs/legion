@@ -48,7 +48,7 @@ func zipJSON(t *testing.T, w http.ResponseWriter, name string, value any) {
 	}
 }
 
-// stagingLiveHandler serves a staging dispatch's run, its latest attempt, jobs and artifacts from a
+// stagingLiveHandler serves a staging push run, its latest attempt, jobs and artifacts from a
 // fixture, each bazel-bep artifact as a test leg of ci.yaml uploads its leg directory: the
 // ordinary run's BEP at ordinary/bep.json among files the checker does not read, or empty-part for
 // a leg that ran no test, listed with the run and head that uploaded it.

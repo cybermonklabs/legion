@@ -102,7 +102,7 @@ func TestMergeBotRecoveryPushesTheNextRefWithinFifteenMinutes(t *testing.T) {
 	}
 }
 
-// An outside cancel of one job while the gates conclude leaves ci-ok (dispatch) failed, so the run
+// An outside cancel of one job while the gates conclude leaves ci-ok failed, so the run
 // is red rather than incomplete. Its restart must not wait for the window to judge the current
 // input: readiness is read again when the restarted run ends, and the 15-minute bound holds even
 // when the window does not judge (a held token mint, for example).

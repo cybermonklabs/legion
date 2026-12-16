@@ -196,8 +196,10 @@ func (c *apiClient) recordPublications(ctx context.Context, repo string) ([]reco
 	return publications, err
 }
 
+// verdictJob is ci.yaml's verdict job on the runs goal reads: the bot's push runs and merge
+// groups, where ci-ok keeps its plain name.
 func verdictJob(name string) bool {
-	return name == "ci-ok" || name == "ci-ok (dispatch)"
+	return name == "ci-ok"
 }
 
 func (c *apiClient) evidence(ctx context.Context, repo string, run int64) (runEvidence, error) {
