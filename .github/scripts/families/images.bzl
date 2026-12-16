@@ -1,0 +1,368 @@
+"""The pins CI runs from: the tool versions, CI images and tool copies, action pins, the Azure CLI
+lock, the Go workspace sums, the testcontainers links, the worker image and the proof SDK.
+
+Each is a target of //.github/scripts: its BUILD.bazel calls images_targets()."""
+
+load("//bazel/sh:defs.bzl", "harness_test", "step_test")
+
+def images_targets():
+    """Declares the targets."""
+    # Job test-arm64: the Bun pin check.
+    harness_test(
+        name = "check_bun_version_test",
+        src = "check-bun-version.test.sh",
+        data = [
+            "check-bun-version.sh",
+            "ci_images.py",
+            "test-lib.sh",
+        ],
+    )
+
+    # Job test-arm64: the Playwright version check. A case runs the check over this repository's own
+    # lock, browser image and image list.
+    harness_test(
+        name = "check_playwright_version_test",
+        src = "check-playwright-version.test.sh",
+        data = [
+            "check-playwright-version.sh",
+            "ci_images.py",
+            "test-lib.sh",
+            "//:.github/ci-images.yaml",
+            "//:.github/docker/browser.Dockerfile",
+            "//:bun.lock",
+        ],
+    )
+
+    # Job test-arm64: the frozen Bun workspace manifest check.
+    harness_test(
+        name = "check_bun_workspace_manifests_test",
+        src = "check-bun-workspace-manifests.test.sh",
+        data = [
+            "check-bun-workspace-manifests.sh",
+            "test-lib.sh",
+        ],
+    )
+
+    # Job test-arm64: the zod version check.
+    harness_test(
+        name = "check_zod_version_test",
+        src = "check-zod-version.test.sh",
+        data = [
+            "check-zod-version.sh",
+            "test-lib.sh",
+        ],
+    )
+
+    # Job test-arm64: the gh version check.
+    harness_test(
+        name = "check_gh_version_test",
+        src = "check-gh-version.test.sh",
+        data = [
+            "check-gh-version.sh",
+            "test-lib.sh",
+        ],
+    )
+
+    # Job test-arm64: the gitleaks version check.
+    harness_test(
+        name = "check_gitleaks_version_test",
+        src = "check-gitleaks-version.test.sh",
+        data = [
+            "check-gitleaks-version.sh",
+            "test-lib.sh",
+        ],
+    )
+
+    # Job test-arm64: the image trigger path check. Its fixtures link the two files the check reads
+    # its context trees from, bazel/tree-aggregates.sh and bazel/go/defs.bzl.
+    harness_test(
+        name = "check_image_trigger_paths_test",
+        src = "check-image-trigger-paths.test.sh",
+        data = [
+            "check-image-trigger-paths.sh",
+            "test-lib.sh",
+            "workflow_paths.py",
+            "//bazel:bazel_patterns.py",
+            "//bazel:tree-aggregates.sh",
+            "//bazel/go:defs.bzl",
+        ],
+    )
+
+    # Job test-arm64: the image build input check.
+    harness_test(
+        name = "check_image_build_inputs_test",
+        src = "check-image-build-inputs.test.sh",
+        data = [
+            "check-image-build-inputs.sh",
+            "image_build_entries.py",
+            "test-lib.sh",
+            "workflow_paths.py",
+        ],
+    )
+
+    # Job test-arm64: the CI image check. Its last case runs the package mode over this repository's
+    # own image list, whose built rows it holds each to the recipe ci_images.recipe_sha256 hashes:
+    # every file of that row's Dockerfile directory (.github/docker for the browser image,
+    # .github/pgvector-textsearch for the pgvector-textsearch image) and
+    # .github/workflows/ci-image-build.yaml, the build workflow.
+    harness_test(
+        name = "check_ci_images_test",
+        src = "check-ci-images.test.sh",
+        data = [
+            "check-ci-images.sh",
+            "ci_images.py",
+            "test-lib.sh",
+            "workflow_paths.py",
+            "//:.github/ci-images.yaml",
+            "//:.github/workflows/ci-image-build.yaml",
+            "//:github_docker",
+            "//:github_pgvector_textsearch",
+        ],
+    )
+
+    # Job test-arm64: the CI image mirror. A case hashes this repository's recipes as the check
+    # above does: both Dockerfile directories and the build workflow.
+    harness_test(
+        name = "mirror_ci_images_test",
+        src = "mirror-ci-images.test.sh",
+        data = [
+            "check-ci-images.sh",
+            "ci_images.py",
+            "mirror-ci-images.sh",
+            "test-lib.sh",
+            "workflow_paths.py",
+            "//:.github/ci-images.yaml",
+            "//:.github/workflows/ci-image-build.yaml",
+            "//:github_docker",
+            "//:github_pgvector_textsearch",
+        ],
+    )
+
+    # Job test-arm64: the tool fetch helper. A stand-in origin on 127.0.0.1 serves the fetches; a
+    # case reads this repository's own tool list.
+    harness_test(
+        name = "ci_tools_test",
+        src = "ci-tools.test.sh",
+        data = [
+            "ci-tools.sh",
+            "test-lib.sh",
+            "//:.github/ci-tools.yaml",
+        ],
+    )
+
+    # Job test-arm64: the tool copy filler. A stand-in registry on 127.0.0.1 takes the copies.
+    harness_test(
+        name = "mirror_ci_tools_test",
+        src = "mirror-ci-tools.test.sh",
+        data = [
+            "ci-tools.sh",
+            "mirror-ci-tools.sh",
+            "test-lib.sh",
+        ],
+    )
+
+    # Job test-arm64: the tool manifest check. Cases link the model tools' installer into their
+    # trees.
+    harness_test(
+        name = "check_ci_tools_test",
+        src = "check-ci-tools.test.sh",
+        data = [
+            "check-ci-tools.sh",
+            "ci-tools.sh",
+            "repo-paths.sh",
+            "test-lib.sh",
+            "//.github/actions/install-model-tools:install.sh",
+        ],
+    )
+
+    # Job test-arm64: the tool fallback rig.
+    harness_test(
+        name = "ci_tools_proof_test",
+        src = "ci-tools-proof.test.sh",
+        data = [
+            "ci-tools.sh",
+            "ci-tools-proof.sh",
+            "test-lib.sh",
+        ],
+    )
+
+    # Job test-arm64: the action pin check, and its rule that every buildx step skips the builder's
+    # teardown.
+    harness_test(
+        name = "check_action_pins_test",
+        src = "check-action-pins.test.sh",
+        data = [
+            "check-action-pins.sh",
+            "test-lib.sh",
+        ],
+    )
+
+    # Job test-arm64: the Azure CLI lock check, which lint runs on every change. Every case copies
+    # the worker image's requirements.in and its lock into a fixture of its own, and the first
+    # passes over the two as they stand; stand-ins for uv, pip, pip3, curl and wget first on PATH
+    # hold that the check runs none of them.
+    harness_test(
+        name = "check_azure_cli_lock_test",
+        src = "check-azure-cli-lock.test.sh",
+        data = [
+            "check-azure-cli-lock.sh",
+            "test-lib.sh",
+            "//packages/daemon:docker/azure-cli/requirements.in",
+            "//packages/daemon:docker/azure-cli/requirements.txt",
+        ],
+    )
+
+    # Job test-arm64: the worker image's contract order step (a scratch repository). It reads the
+    # step out of the worker image's workflow.
+    harness_test(
+        name = "worker_image_contract_order_test",
+        src = "worker-image-contract-order.test.sh",
+        data = ["//:.github/workflows/worker-image.yaml"],
+    )
+
+    # Job test-arm64: the worker image's kept step, which keeps or replaces the image its commit's
+    # tag names (a stand-in docker and gh).
+    harness_test(
+        name = "worker_image_keep_tag_test",
+        src = "worker-image-keep-tag.test.sh",
+        data = [
+            "test-lib.sh",
+            "worker-image-keep-tag.sh",
+        ],
+    )
+
+    # Job test-arm64: e2e.yaml's head-worker-image job, which dispatches the worker image's build of
+    # the run's commit or waits on one that runs (a stand-in gh). The stand-in answers with GitHub's
+    # captured answers under testdata/dispatch-worker-image. The script sources gh-read.sh and
+    # includes workflow-run-pages.jq.
+    harness_test(
+        name = "dispatch_worker_image_test",
+        src = "dispatch-worker-image.test.sh",
+        data = native.glob(["testdata/dispatch-worker-image/**"]) + [
+            "dispatch-worker-image.sh",
+            "gh-read.sh",
+            "test-lib.sh",
+            "workflow-run-pages.jq",
+            "testdata/gh-read/api-401.stderr",
+            "testdata/gh-read/api-403.stderr",
+            "testdata/gh-read/api-404.stderr",
+            "testdata/gh-read/api-410.stderr",
+            "testdata/gh-read/api-502.stderr",
+        ],
+    )
+
+    # Job test-arm64: the testcontainers link check. The check runs go list over fixture modules
+    # with the host go, GOPROXY=off and GOWORK=off, which writes the job's build cache (GOCACHE):
+    # the sandbox mounts that read-only, so no-sandbox.
+    harness_test(
+        name = "testcontainers_links_test",
+        src = "testcontainers_links.test.sh",
+        data = [
+            "go_build_tags.py",
+            "test-lib.sh",
+            "testcontainers_links.py",
+        ],
+        tags = ["no-sandbox"],
+    )
+
+    # Job test-arm64: the go.work.sum check over fixture workspaces and a file proxy. The host go,
+    # which the job installs from the daemon's go.mod, fetches from a file:// proxy of the harness's
+    # own.
+    harness_test(
+        name = "check_go_work_sum_test",
+        src = "check-go-work-sum.test.sh",
+        data = [
+            "check-go-work-sum.sh",
+            "test-lib.sh",
+            "//packages/daemon:go.mod",
+        ],
+    )
+
+    # Job test-arm64: the check that every checksum a root workspace download needs is committed,
+    # that go work sync changes no go.mod of the modules go.work uses, and that go mod tidy with no
+    # workspace changes nothing in each of those modules that commits a go.sum. Not a harness: the
+    # check itself, over a copy of the root workspace's go.work, go.work.sum and the go.mod and
+    # go.sum of each module go.work uses (//:go_work), with the other files of those modules linked
+    # in, since go work sync and go mod tidy read their packages: each module's tree
+    # (//packages/envoy:tree holds packages/envoy/infra), so a new import reaches the check too. It
+    # runs in the checkout, so no runner copies those trees. The host go downloads every module, and
+    # the go.mod of each version a module's own graph names, from the proxy into the job's module
+    # cache: no-sandbox, requires-network.
+    harness_test(
+        name = "check_go_work_sum",
+        src = "check-go-work-sum.sh",
+        checkout = True,
+        data = [
+            "//:go_work",
+            "//packages/daemon:tree",
+            "//packages/envoy:tree",
+            "//tools:tree",
+        ],
+        tags = [
+            "no-sandbox",
+            "requires-network",
+        ],
+    )
+
+    # Job test-arm64: every row of .github/ci-images.yaml is in the package
+    # (`.github/scripts/check-ci-images.sh package`). It asks the package (ghcr.io) for each row
+    # with the crane on PATH (.github/actions/install-crane), and holds each built row to the recipe
+    # ci_images.recipe_sha256 hashes: every file of that row's Dockerfile directory (.github/docker
+    # for the browser image, .github/pgvector-textsearch for the pgvector-textsearch image) and
+    # .github/workflows/ci-image-build.yaml, the build workflow. The copies into the package run
+    # outside Bazel, in .github/workflows/image-publish.yaml.
+    harness_test(
+        name = "check_ci_images_package",
+        src = "check-ci-images.sh",
+        args = ["package"],
+        data = [
+            "ci_images.py",
+            "workflow_paths.py",
+            "//:.github/ci-images.yaml",
+            "//:.github/workflows/ci-image-build.yaml",
+            "//:github_docker",
+            "//:github_pgvector_textsearch",
+        ],
+        tags = ["requires-network"],
+    )
+
+    # Job test-arm64: no command or self-starting test binary links testcontainers-go, by go list
+    # over the envoy and daemon modules of the checkout (the script finds the repository from its
+    # own path), with the module cache go fills as it needs, so it runs in the checkout. Not
+    # testcontainers_links_test, which is its harness's target.
+    harness_test(
+        name = "testcontainers_links",
+        src = "testcontainers_links.py",
+        checkout = True,
+        data = [
+            "go_build_tags.py",
+            "//:go_work",
+            "//packages/daemon:tree",
+            "//packages/envoy:tree",
+        ],
+        tags = [
+            "no-sandbox",
+            "requires-network",
+        ],
+    )
+
+    # The cold and warm frozen installs, with only the community skill packages seeded, behind the
+    # proxy that refuses the proof SDK's old GitHub route. Both installs and the proxy-log verdict
+    # are part of this test; its workspace and cache are private.
+    step_test(
+        name = "proof_sdk_offline",
+        timeout = "long",
+        command = [
+            "bash",
+            ".github/scripts/proof-sdk-offline.sh",
+        ],
+        data = [
+            "ci-fault-proxy.py",
+            "proof-sdk-offline.sh",
+            "//:bun_install_inputs",
+        ],
+        tags = [
+            "no-sandbox",
+            "requires-network",
+        ],
+    )
