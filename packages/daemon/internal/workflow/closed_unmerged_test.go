@@ -273,7 +273,7 @@ func TestCloseNoticesNameTheClosedPullRequestsTaskPhase(t *testing.T) {
 			engine := noCheckEngine()
 			root := stepRoot(t, pool, phase.Implementing)
 			seedTasks(t, pool, root.Key, root.Generation,
-				planTask{id: "a", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer"}, needs: []string{"b"}, state: record.TaskRunning, place: stepPlace(1)},
+				planTask{id: "a", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer"}, state: record.TaskRunning, place: stepPlace(1)},
 				planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: stepPlace(1)})
 			seedTaskBranch(t, pool, root.Key, "a", claim.IssueBranch(root.Key))
 			seedTaskBranch(t, pool, root.Key, "b", claim.IssueBranch(root.Key)+".b")

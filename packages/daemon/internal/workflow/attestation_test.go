@@ -22,33 +22,24 @@ func TestFailedAttestedInputReturnsOnceToItsLastImplementationAndRejoins(t *test
 	t.Parallel()
 	pool, engine := attestationPool(t), returnEngine()
 	root := stepRoot(t, pool, phase.Testing)
+	records := record.NewStore()
+	// The run takes task attestations from its start, before any of its tasks starts: c starts on
+	// its passed needs.
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return records.MarkRunStarted(t.Context(), tx, root.Key, 1, root.Key, stepClock, true)
+	})
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"planner", "implementer"}, agents: []claim.Agent{"planner", "implementer"}, state: record.TaskPassed, place: stepPlace(2)},
 		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskPassed, place: stepPlace(1)},
 		planTask{id: "c", steps: []string{"tester", "reviewer"}, agents: []claim.Agent{"tester", "reviewer"}, needs: []string{"a", "b"}, state: record.TaskRunning, place: stepPlace(1)})
-	records := record.NewStore()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		ctx := t.Context()
-		if err := records.MarkRunStarted(ctx, tx, root.Key, 1, root.Key, stepClock, true); err != nil {
-			return err
-		}
-		for _, id := range []string{"a", "b", "c"} {
-			if _, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, root.Key, 1, id)); err != nil {
-				return err
-			}
-		}
 		stored, err := records.Plan(ctx, tx, root.Key, 1)
 		if err != nil {
 			return err
 		}
 		inputs, _ := stored.JoinInputs("c")
-		if err := records.SetJoinedHeads(ctx, tx, root.Key, 1, "c", "joined-1", inputs); err != nil {
-			return err
-		}
-		if _, err := records.WaitForJoin(ctx, tx, root.Key, 1, "c", stepClock); err != nil {
-			return err
-		}
-		return records.SetStepWait(ctx, tx, root.Key, 1, "c", record.StepWaitNone, nil)
+		return records.SetJoinedHeads(ctx, tx, root.Key, 1, "c", "joined-1", inputs)
 	})
 	assertAttestationRun(t, pool, root.Key, root.Generation)
 	// The issue branch must hold only the task's pull request, not the generic root #42.
@@ -484,6 +475,11 @@ func newAttestationFixture(t *testing.T, tasks ...planTask) *attestationFixture 
 	t.Helper()
 	f := &attestationFixture{t: t, pool: attestationPool(t), engine: returnEngine(), pulls: map[string]record.PullRequest{}}
 	f.issue = stepRoot(t, f.pool, phase.Testing)
+	// The run takes task attestations from its start, before any of its tasks starts: a task
+	// starts on its passed needs.
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		return record.NewStore().MarkRunStarted(t.Context(), tx, f.issue.Key, 1, f.issue.Key, stepClock, true)
+	})
 	seedTasks(t, f.pool, f.issue.Key, 1, tasks...)
 	// The issue branch must hold only the task's pull request, not the generic root #42.
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
@@ -500,9 +496,6 @@ func newAttestationFixture(t *testing.T, tasks ...planTask) *attestationFixture 
 	}
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
 		ctx, records := t.Context(), record.NewStore()
-		if err := records.MarkRunStarted(ctx, tx, f.issue.Key, 1, f.issue.Key, stepClock, true); err != nil {
-			return err
-		}
 		stored, err := records.Plan(ctx, tx, f.issue.Key, 1)
 		if err != nil {
 			return err

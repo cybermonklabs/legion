@@ -276,16 +276,24 @@ func TestAJoinThatWaitedAtAReadmissionStartsAgain(t *testing.T) {
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, state: record.TaskDone, place: stepPlace(1)},
-		planTask{id: "d", steps: []string{"implementer"}, agents: []claim.Agent{"impl-d"}, needs: []string{"c"}, state: record.TaskRunning, place: stepPlace(1)})
+		planTask{id: "d", steps: []string{"implementer"}, agents: []claim.Agent{"impl-d"}, needs: []string{"c"}, state: record.TaskRunning, place: stepPlace(1),
+			joins: true})
 	branch := "legion/" + root.Key + ".d"
 	seedTaskBranch(t, pool, root.Key, "d", branch)
-	attempt := joinWaits(t, pool, root.Key, root.Generation, "d")
+	var attempt int
 	seedRecord(t, pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		stored, err := records.Plan(t.Context(), tx, root.Key, root.Generation)
+		if err != nil {
+			return err
+		}
+		d, _ := stored.TaskOf("d")
+		attempt = d.JoinAttempt
 		row, err := record.NewOutboxRow(root.Key, record.TaskBranch{Generation: root.Generation, Task: "d", Attempt: attempt}, stepClock)
 		if err != nil {
 			return err
 		}
-		return record.NewStore().Enqueue(t.Context(), tx, row)
+		return records.Enqueue(t.Context(), tx, row)
 	})
 
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {

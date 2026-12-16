@@ -58,14 +58,10 @@ func TestARemovedTaskQueuesTheRemovalOfItsWorkingCopy(t *testing.T) {
 		planTask{id: "k", steps: []string{"tester:k"}, agents: []claim.Agent{"test-k"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "w", steps: []string{"implementer:w"}, agents: []claim.Agent{"impl-w"}, state: record.TaskWaiting},
 		planTask{id: "z", steps: []string{"reviewer:z"}, agents: []claim.Agent{"rev-z"}, needs: []string{"k"}, state: record.TaskWaiting})
-	// Each task holds its branch, and the generation records each name it gave (plan_branches), as
-	// the starts of a, b and k left them (record.Store.AssignTaskBranch).
+	// The starts of a, b and k gave each its branch, and the generation records each name it gave
+	// (plan_branches, record.Store.AssignTaskBranch).
 	for _, task := range []struct{ id, branch string }{{"a", "legion/LEGION-208"}, {"b", "legion/LEGION-208.b"}, {"k", "legion/LEGION-208.k"}} {
 		seedTaskBranch(t, pool, root.Key, task.id, task.branch)
-		if _, err := pool.Exec(t.Context(), `insert into plan_branches (issue, generation, branch) values ($1, $2, $3)`,
-			root.Key, int64(root.Generation), task.branch); err != nil {
-			t.Fatalf("record that the generation gave %s: %v", task.branch, err)
-		}
 	}
 	apply := applyFacts(t, pool, engine)
 	kBlock, zBlock := keyed(t, "k", "", []string{"tester:k"}), keyed(t, "z", "", []string{"reviewer:z"}, "k")

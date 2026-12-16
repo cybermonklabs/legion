@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -19,10 +20,10 @@ import (
 
 // planTask is one task of a plan these tests write through the store: its id, each of its steps
 // as `role` or `role:key`, with a leading `+` (plan.JoinMark) on a step that runs together with
-// the step before it, the name of the step's agent beside it, the tasks it needs, and where it
-// stands. The agents are named as given, not by record.NameAgents: seedTasks writes each step's
-// Agent exactly as the test gives it (recordtest.PutPlan), so a plan of several tasks of one role
-// names each agent as the test needs.
+// the step before it, the name of the step's agent beside it, the tasks it needs, where it stands,
+// and whether its first step still waits for the join its start queued. The agents are named as
+// given, not by record.NameAgents: seedTasks writes each step's Agent exactly as the test gives it
+// (recordtest.PutPlan), so a plan of several tasks of one role names each agent as the test needs.
 type planTask struct {
 	id     string
 	steps  []string
@@ -30,13 +31,17 @@ type planTask struct {
 	needs  []string
 	state  record.TaskState
 	place  record.TaskPlace
+	joins  bool
 }
 
 // seedTasks writes version 1 of the owner's plan of key at generation, holding tasks: each task's
 // block is "Do <id>.", and each step takes the type its role has among Legion's own roles. A task
 // whose own steps passed keeps their head, "head-<id>". The store's own writes put each task at the
-// case's state and place (recordtest.PutPlan), a stopped task stopped by its owner, then it updates
-// the issue's copy from those rows (standAsRows). The issue must be recorded.
+// case's state and place (recordtest.PutPlan), a stopped task stopped by its owner, each after the
+// tasks it needs (needsFirst), then it updates the issue's copy from those rows (standAsRows). A
+// task that joins keeps its step's wait for the join of its first start (record.StepWaitJoin), with
+// what a first start keeps for after the wait (record.WaitedStart.StartFirst). The issue must be
+// recorded.
 func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...planTask) {
 	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -50,6 +55,9 @@ func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 		if task.state == record.TaskStopped {
 			row.StoppedReason = "the owner stopped it"
 		}
+		if task.joins {
+			row.StepWait, row.WaitedStart = record.StepWaitJoin, record.WaitedStart{StartFirst: true}
+		}
 		rows = append(rows, row)
 		for i, word := range task.steps {
 			role, agentKey, joined := stepWord(word)
@@ -59,7 +67,7 @@ func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 	}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		ctx, records := t.Context(), record.NewStore()
-		if err := recordtest.PutPlan(ctx, tx, records, v, rows, steps); err != nil {
+		if err := recordtest.PutPlan(ctx, tx, records, v, needsFirst(rows), steps); err != nil {
 			return err
 		}
 		for _, task := range tasks {
@@ -77,6 +85,34 @@ func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 		return nil
 	})
 	standAsRows(t, pool, key)
+}
+
+// needsFirst is rows with each task after every task of rows it needs, and otherwise in rows'
+// order: the order in which recordtest.PutPlan takes them where they stand, since a start is refused
+// before its needs finished, and the first task to start takes the issue's branch. Tasks that need
+// each other are left in rows' order for the plan's write to refuse.
+func needsFirst(rows []record.PlanTask) []record.PlanTask {
+	placed := map[string]bool{}
+	unplaced := func(need string) bool {
+		return !placed[need] && slices.ContainsFunc(rows, func(row record.PlanTask) bool { return row.Task == need })
+	}
+	ordered := make([]record.PlanTask, 0, len(rows))
+	for len(ordered) < len(rows) {
+		next := slices.IndexFunc(rows, func(row record.PlanTask) bool {
+			return !placed[row.Task] && !slices.ContainsFunc(row.Needs, unplaced)
+		})
+		if next < 0 {
+			for _, row := range rows {
+				if !placed[row.Task] {
+					ordered = append(ordered, row)
+				}
+			}
+			return ordered
+		}
+		placed[rows[next].Task] = true
+		ordered = append(ordered, rows[next])
+	}
+	return ordered
 }
 
 // stepWord is one step word of a planTask or a keyedTask: its role, its agent key ("" for none),

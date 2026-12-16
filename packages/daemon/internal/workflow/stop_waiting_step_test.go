@@ -14,10 +14,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// waitingSteps is a plan whose tasks y and d wait at their steps: task m runs its step of the
-// implementer keyed k; task y's step, of agent k too, waits for k, and task d's step, which needs c,
-// waits for its join. It answers the pool, the engine, the issue and the function that applies a
-// fact.
+// waitingSteps is a plan whose tasks y and d wait at their steps: task m, the first to start, runs
+// its step of the implementer keyed k on the issue's branch; task y's step, of agent k too, waits
+// for k, and task d's step, which needs c, waits for its join. It answers the pool, the engine, the
+// issue and the function that applies a fact.
 func waitingSteps(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue, func(string, intake.Fact) intake.Result) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -25,10 +25,10 @@ func waitingSteps(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue, func(stri
 	root := stepRoot(t, pool, phase.Implementing)
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	seedKeyed(t, pool, root.Key, root.Generation,
-		keyedTask{id: "c", steps: []string{"reviewer"}, state: record.TaskDone, place: stepPlace(1)},
 		keyedTask{id: "m", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
+		keyedTask{id: "c", steps: []string{"reviewer"}, state: record.TaskDone, place: stepPlace(1)},
 		keyedTask{id: "y", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
-		keyedTask{id: "d", steps: []string{"tester"}, needs: []string{"c"}, state: record.TaskRunning, place: stepPlace(1)})
+		keyedTask{id: "d", steps: []string{"tester"}, needs: []string{"c"}, state: record.TaskRunning, place: stepPlace(1), joins: true})
 	seedTaskBranch(t, pool, root.Key, "m", "legion/"+root.Key)
 	seedTaskBranch(t, pool, root.Key, "y", "legion/"+root.Key+".y")
 	seedTaskBranch(t, pool, root.Key, "d", "legion/"+root.Key+".d")
@@ -36,7 +36,6 @@ func waitingSteps(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue, func(stri
 		since := stepClock.Add(time.Second)
 		return record.NewStore().SetStepWait(t.Context(), tx, root.Key, root.Generation, "y", record.StepWaitAgent, &since)
 	})
-	joinWaits(t, pool, root.Key, root.Generation, "d")
 	return pool, engine, root, applyFactsRaw(t, pool, engine)
 }
 

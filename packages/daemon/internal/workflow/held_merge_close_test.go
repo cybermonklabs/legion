@@ -17,11 +17,12 @@ import (
 )
 
 // heldChild is the wait rig's tree, in a project that runs no production check, with its child
-// LEGION-209 held from admitted with its task stopped, holding tasks, and its pull request #43 open
-// on its own branch: the root stands in implementing, and the root's architect holds its claim as
-// session-architect. Task a is the plan's task that merges, stopped at no act, as the owner's stop
-// leaves a task that never ran, on the child's own branch, so #43 is its own pull request; any
-// other task stands on legion/LEGION-209.<id>.
+// LEGION-209 held from admitted with its task stopped, holding tasks, and its pull request #43 open:
+// the root stands in implementing, and the root's architect holds its claim as session-architect.
+// Task a is the plan's task that merges, stopped at no act, as the owner's stop leaves a task that
+// never ran. Each task takes the branch the daemon gives it (record.Store.AssignTaskBranch), a
+// task that started the one its start gave it, so a holds the child's own branch where no task
+// started before it, and #43 is on a's branch, its own pull request.
 func heldChild(t *testing.T, tasks ...planTask) *waitRig {
 	t.Helper()
 	rig := newWaitRig(t, "")
@@ -31,15 +32,22 @@ func heldChild(t *testing.T, tasks ...planTask) *waitRig {
 		Title: waitChild, Parent: &parent, Phase: phase.Held, Hold: &record.Hold{From: phase.Admitted, Reason: record.HoldTaskStopped},
 		Generation: waitGeneration, Status: "todo", DispatchStatus: "todo", Rank: "V", LastDispatchSeq: 1})
 	seedTasks(t, rig.pool, waitChild, waitGeneration, tasks...)
-	for _, task := range tasks {
-		branch := claim.IssueBranch(waitChild)
-		if task.id != "a" {
-			branch += "." + task.id
+	var merges string
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		for _, task := range tasks {
+			branch, err := records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, waitChild, waitGeneration, task.id))
+			if err != nil {
+				return err
+			}
+			if task.id == "a" {
+				merges = branch
+			}
 		}
-		seedTaskBranch(t, rig.pool, waitChild, task.id, branch)
-	}
+		return nil
+	})
 	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitChild, Repo: waitRepo, Number: waitChildNumber,
-		Branch: claim.IssueBranch(waitChild), Base: "main", HeadSHA: headTwo, Failing: []string{}})
+		Branch: merges, Base: "main", HeadSHA: headTwo, Failing: []string{}})
 	seedArchitectClaim(t, rig.pool, waitRoot)
 	return rig
 }

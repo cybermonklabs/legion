@@ -1371,15 +1371,11 @@ func TestABackwardMoveOfOneTaskReadsTheRoleOfItsOwnStep(t *testing.T) {
 			root := stepRoot(t, pool, tc.at)
 			seedTasks(t, pool, root.Key, root.Generation, tc.a, tc.b,
 				planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
-			for _, task := range []struct {
-				id, head string
-				number   int
-			}{{"a", "head-a", 44}, {"b", "head-b", 45}} {
-				own := "legion/LEGION-208." + task.id
-				seedTaskBranch(t, pool, root.Key, task.id, own)
-				seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: task.number,
-					Branch: own, HeadSHA: task.head, Failing: []string{}})
-			}
+			seedTaskBranch(t, pool, root.Key, "a", claim.IssueBranch(root.Key))
+			own := claim.TaskBranch(root.Key, "b")
+			seedTaskBranch(t, pool, root.Key, "b", own)
+			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 45,
+				Branch: own, HeadSHA: "head-b", Failing: []string{}})
 
 			result := applyFacts(t, pool, engine)("move-back-of-b", intake.BackwardMove{Issue: root.Key, Requester: tc.by, To: tc.to,
 				Reason: "the check missed a case", Task: "b"})

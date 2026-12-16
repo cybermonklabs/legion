@@ -50,7 +50,7 @@ func TestAMissingPullRequestNamesTheTopicOfItsOwnTasksImplementer(t *testing.T) 
 			seedTasks(t, pool, root.Key, root.Generation,
 				running("a", []string{"implementer", "tester"}, []claim.Agent{"impl-a", "tester-a"}),
 				running("b", []string{"implementer", "reviewer"}, []claim.Agent{"impl-b", "reviewer-b"}))
-			seedTaskBranch(t, pool, root.Key, "a", "legion/LEGION-208.a")
+			seedTaskBranch(t, pool, root.Key, "a", claim.IssueBranch(root.Key))
 			seedTaskBranch(t, pool, root.Key, "b", branch)
 			implA, implB := agentClaim(t, root.Key, "impl-a"), agentClaim(t, root.Key, "impl-b")
 			seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 1},

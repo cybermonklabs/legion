@@ -142,33 +142,22 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 			if kind == "first start" || kind == "task joined" {
 				steps, agents = []string{"reviewer"}, []claim.Agent{"reviewer"}
 			}
-			seedTasks(t, pool, key, 1,
-				planTask{id: "a", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, state: record.TaskWaiting},
-				planTask{id: "b", steps: steps, agents: agents, state: record.TaskWaiting})
+			b := planTask{id: "b", steps: steps, agents: agents, state: record.TaskRunning, place: stepPlace(position)}
+			switch kind {
+			case "first start":
+				b.state, b.place = record.TaskWaiting, record.TaskPlace{}
+			case "task joined":
+				b.joins = true
+			}
+			seedTasks(t, pool, key, 1, planTask{id: "a", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, state: record.TaskRunning, place: stepPlace(1)}, b)
 			records := record.NewStore()
-			seedRecord(t, pool, func(tx pgx.Tx) error {
-				for _, id := range []string{"a", "b"} {
-					if _, err := records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, key, 1, id)); err != nil {
-						return err
-					}
-					if id == "b" && kind == "first start" {
-						continue
-					}
-					place := stepPlace(position)
-					if id == "a" {
-						place = stepPlace(1)
-					}
-					if err := records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, key, 1, id), place, record.TaskRunning); err != nil {
-						return err
-					}
-				}
-				if kind == "hand-on" {
+			if kind == "hand-on" {
+				seedRecord(t, pool, func(tx pgx.Tx) error {
 					since := stepClock.Add(-time.Hour)
 					return records.SetStepWait(t.Context(), tx, key, 1, "b", record.StepWaitAgent, &since)
-				}
-				return nil
-			})
-			standAsRows(t, pool, key)
+				})
+				standAsRows(t, pool, key)
+			}
 			if kind == "claim ready" || kind == "relaunch" {
 				seedRunAt(t, pool, key, 1, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: position},
 					wakeTokenOf(t, key, role), record.RunEntry{Entry: 1}, stepClock, true)
@@ -192,10 +181,9 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "task joined":
-				// The join of b ended: b's step, at its first place, waited for it. The end names the
-				// attempt, branch and needs that wait recorded, and is applied raw (joinEnds), so no
-				// other end of the join starts the step.
-				joinWaits(t, pool, key, 1, "b")
+				// The join of b ended: b's step, at its first place, waited for the join its start
+				// queued. The end names the attempt, branch and needs that wait recorded, and is
+				// applied raw (joinEnds), so no other end of the join starts the step.
 				joinEnds(t, pool, engine, key, "b")
 			default:
 				onTask(t, pool, engine, key, "b", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {

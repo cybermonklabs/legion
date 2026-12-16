@@ -541,8 +541,7 @@ func TestAFoldedRowCountsTheTaskOfTheRunThatChoseIt(t *testing.T) {
 		putTaskPlan(t, tx, records, member, now, []claim.Role{claim.RoleImplementer, claim.RoleTester},
 			record.PlanTask{Task: "a", State: record.TaskRunning, Place: stepAt(1),
 				Counts: record.ReturnCounts{Pass: 4, Rounds: 3, BackwardMoves: map[string]int{"testing-implementing": 2}}},
-			record.PlanTask{Task: "b", Needs: []string{"a"}, Merges: true, State: record.TaskWaiting,
-				Counts: record.ReturnCounts{Pass: 9, Rounds: 8}})
+			record.PlanTask{Task: "b", Needs: []string{"a"}, Merges: true, State: record.TaskWaiting})
 		startStepRun(t, tx, records, child, 1, "a", 1, implementer, 2, now)
 		mustTaskWrite(t, records.PutPhase(ctx, tx, record.PhaseRow{Issue: child, Role: claim.RoleImplementer, Claim: implementer,
 			StepTask: "a", StepPlace: 1, HandoffRecord: "implement-a", HandoffVersion: 1}))
@@ -626,9 +625,10 @@ func TestARowAHigherEntryChoseKeepsItsOwnCounts(t *testing.T) {
 // A run of an earlier generation is a run of that generation's task, whatever id it shares with a
 // task of the plan in force. The issue's implementer ran task a at generation 1, raising entry 2;
 // the issue's next generation folded the implementer's rows into one of no step
-// (record.Store.ClearGeneration) and was given a plan whose one task is named a again, which has
-// not started. The run of generation 1 still chooses the folded row (record.RoleRowNowRun), and the
-// view keeps the row's own counts.
+// (record.Store.ClearGeneration) and was given a plan whose one task is named a again, which
+// started, was stopped before any run of it, and waits at no act again with the counts it holds,
+// as a start again that waits leaves it. The run of generation 1 still chooses the folded row
+// (record.RoleRowNowRun), and the view keeps the row's own counts.
 //
 // The fault it catches is a run matched to the plan in force by its task's id alone, or the plan's
 // one task read into a row of no step: either would serve generation 2's task a's counts.
@@ -655,8 +655,9 @@ func TestARunOfAnEarlierGenerationCountsNoTaskOfThePlanInForce(t *testing.T) {
 		}
 		second := taskIssue(key, key, 2)
 		mustTaskWrite(t, recordtest.WriteIssue(ctx, tx, records, second))
-		putTaskPlan(t, tx, records, second, now.Add(time.Minute), line, record.PlanTask{Task: "a", Merges: true, State: record.TaskWaiting,
-			Counts: record.ReturnCounts{Pass: 7, Rounds: 6, BackwardMoves: map[string]int{"testing-implementing": 4}}})
+		putTaskPlan(t, tx, records, second, now.Add(time.Minute), line, record.PlanTask{Task: "a", Merges: true, State: record.TaskStopped,
+			Place: stepAt(1), StoppedReason: "its owner stopped it", Counts: record.ReturnCounts{Pass: 7, Rounds: 6, BackwardMoves: map[string]int{"testing-implementing": 4}}})
+		mustTaskWrite(t, records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 2, "a"), record.TaskPlace{}, record.TaskWaiting))
 		_, err = recordtest.SeedAt(ctx, tx, records, second, phase.Admitted)
 		return err
 	}); err != nil {

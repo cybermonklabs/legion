@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -18,15 +19,24 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// seedTaskBranch writes branch on the row of task of key's plan at the issue's generation, as the
-// task's first start gives it one (record.Store.AssignTaskBranch), and fails the test where the
-// plan holds no such task.
+// seedTaskBranch gives task of key's plan at the issue's generation its branch as the daemon gives
+// it (record.Store.AssignTaskBranch): the branch its start gave it, else the first name the
+// generation has not given. It fails the test unless that branch is branch, or where the plan
+// holds no such task.
 func seedTaskBranch(t *testing.T, pool *pgxpool.Pool, key, task, branch string) {
 	t.Helper()
-	tag, err := pool.Exec(t.Context(), `update plan_tasks t set branch = $3 from issues i
-		where i.key = t.issue and t.generation = i.generation and t.issue = $1 and t.task = $2`, key, task, branch)
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("give task %s of %s the branch %s: %d rows, %v", task, key, branch, tag.RowsAffected(), err)
+	var given string
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		issue, err := records.Issue(t.Context(), tx, key)
+		if err != nil || issue == nil {
+			return fmt.Errorf("read %s to give task %s its branch: %v", key, task, err)
+		}
+		given, err = records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, key, issue.Generation, task))
+		return err
+	})
+	if given != branch {
+		t.Fatalf("the daemon gives task %s of %s the branch %s, not %s", task, key, given, branch)
 	}
 }
 
@@ -92,10 +102,16 @@ func TestAFactOfThePullRequestOnTheIssuesBranchReachesTheTaskThatHoldsIt(t *test
 				planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
 				planTask{id: "b", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, state: record.TaskRunning, place: stepPlace(1)},
 				planTask{id: "z", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
-			if tc.branch != "" {
-				seedTaskBranch(t, pool, root.Key, "a", tc.branch)
-			}
+			seedTaskBranch(t, pool, root.Key, "a", "legion/LEGION-208")
 			seedTaskBranch(t, pool, root.Key, "b", "legion/LEGION-208.b")
+			if tc.branch == "" {
+				// The row an older release left for a task it started: no branch on it. No write of
+				// this release makes it, and no migration fills it in.
+				if _, err := pool.Exec(t.Context(), `update plan_tasks set branch = '' where issue = $1 and generation = $2 and task = 'a'`,
+					root.Key, int64(root.Generation)); err != nil {
+					t.Fatalf("leave task a of %s with no branch on its row: %v", root.Key, err)
+				}
+			}
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 45,
 				Branch: "legion/LEGION-208.b", HeadSHA: "head-b", Failing: []string{}})
 			apply := applyFacts(t, pool, engine)
@@ -130,12 +146,13 @@ func TestAFactOfThePullRequestOnTheIssuesBranchReachesTheTaskThatHoldsIt(t *test
 // Each fact of a task's pull request reaches that task, and a fact of a done task's pull request
 // moves no task. Task a stands at its tester's step and b at its reviewer's, each with its own pull
 // request on its own branch (a's #44, b's #45); c is done and keeps its pull request #46 open, on
-// the issue's branch, which it took; z needs all three and waits. The issue stands in reviewing, b's
-// phase. A CI settlement of a's head is told to a's tester, the implementer whose code it ran on and
-// the architect, each message naming a's pull request and head, and never to b's reviewer. A
-// person's request for changes on b's pull request returns b to its implementer's step and leaves
-// a testing. A request for changes on c's pull request is recorded on c's row and moves no task.
-// Each fact writes its own pull request's row and leaves the other two as they were.
+// the issue's branch, which it took as the first task to start; z needs all three and waits. The
+// issue stands in reviewing, b's phase. A CI settlement of a's head is told to a's tester, the
+// implementer whose code it ran on and the architect, each message naming a's pull request and
+// head, and never to b's reviewer. A person's request for changes on b's pull request returns b to
+// its implementer's step and leaves a testing. A request for changes on c's pull request is
+// recorded on c's row and moves no task. Each fact writes its own pull request's row and leaves the
+// other two as they were.
 //
 // Each of a and b runs a step of its own role: two tasks whose steps share a role share that
 // role's phases row, which is keyed by the issue and the role.
@@ -151,9 +168,9 @@ func TestAReviewOfOneTasksPullRequestMovesThatTask(t *testing.T) {
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Reviewing)
 	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, state: record.TaskDone, place: stepPlace(1)},
 		planTask{id: "a", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer", "tester"}, state: record.TaskRunning, place: stepPlace(2)},
 		planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
-		planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, state: record.TaskDone, place: stepPlace(1)},
 		planTask{id: "z", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
 	seedTaskPRs(t, pool, root.Key, "a", "b", "c")
 	apply := applyFacts(t, pool, engine)
@@ -212,12 +229,13 @@ func assertOpen(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, after str
 // task that merges is the issue's merge even where that task was stopped at its merge: the merge is
 // the one fact GitHub never sends again, and it puts the work on main. So a is done and the issue
 // stands in verifying, where its close waits as after any merge (closeMerged), not in merging. Task
-// a needs b, so a is the plan's one task that merges (record.StoredPlan.MergingTask); a's pull
-// request is #42 on the issue's branch and b's is #45 on legion/LEGION-208.b.
-//   - b stopped at its review while a waits on it: a person's request for changes on #45, a push
+// a needs b, so a is the plan's one task that merges (record.StoredPlan.MergingTask). b, the first
+// task to start, holds the issue's branch and its pull request #42; a, which starts once b is done,
+// holds legion/LEGION-208.a and its pull request #45.
+//   - b stopped at its review while a waits on it: a person's request for changes on #42, a push
 //     to its head and its merge each leave a waiting and b stopped at its review, and the issue
 //     open.
-//   - a stopped at its merge, b done: the merge of #42 moves the issue into verifying, at status
+//   - a stopped at its merge, b done: the merge of #45 moves the issue into verifying, at status
 //     testing, and a is done.
 //
 // The fault it catches is a merge handler that drops the merge of a stopped task, so an issue whose
@@ -231,10 +249,7 @@ func TestAStoppedTasksPullRequestMovesNoTaskAndItsMergeIsTheIssuesMerge(t *testi
 		engine := returnEngine()
 		root := stepRoot(t, pool, standing)
 		seedTasks(t, pool, root.Key, root.Generation, a, b)
-		seedTaskBranch(t, pool, root.Key, "a", claim.IssueBranch(root.Key))
-		seedTaskBranch(t, pool, root.Key, "b", "legion/LEGION-208.b")
-		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 45,
-			Branch: "legion/LEGION-208.b", HeadSHA: "head-b", Failing: []string{}})
+		seedTaskBranch(t, pool, root.Key, "b", claim.IssueBranch(root.Key))
 		return pool, engine, applyFacts(t, pool, engine)
 	}
 	aMerges := planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, needs: []string{"b"}}
@@ -249,11 +264,11 @@ func TestAStoppedTasksPullRequestMovesNoTaskAndItsMergeIsTheIssuesMerge(t *testi
 			what string
 			fact intake.Fact
 		}{
-			{"a person's request for changes on #45", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 45, ID: 1, State: "changes_requested",
-				CommitID: "head-b", Author: "a-writer", AuthorCanWrite: true, Body: "rename it", SubmittedAt: at}},
-			{"a push to #45's head", intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208.b", Before: "head-b", After: "head-b2",
+			{"a person's request for changes on #42", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "changes_requested",
+				CommitID: "head", Author: "a-writer", AuthorCanWrite: true, Body: "rename it", SubmittedAt: at}},
+			{"a push to #42's head", intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: "head", After: "head2",
 				Pusher: "a-writer", Sender: "a-writer"}},
-			{"the merge of #45", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 45, MergeSHA: "merge-b", HeadSHA: "head-b"}},
+			{"the merge of #42", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-b", HeadSHA: "head2"}},
 		} {
 			mustTake(t, fact.what, apply(fact.what, fact.fact))
 			tasks := tasksOf(t, pool, engine, "LEGION-208")
@@ -268,13 +283,16 @@ func TestAStoppedTasksPullRequestMovesNoTaskAndItsMergeIsTheIssuesMerge(t *testi
 		a, b := aMerges, bReviews
 		a.state, a.place, b.state = record.TaskStopped, record.TaskPlace{Kind: record.PlaceMerge}, record.TaskDone
 		pool, engine, apply := seed(t, a, b, phase.Merging)
-		mustTake(t, "the merge of #42", apply("merged-42", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-a", HeadSHA: "head"}))
+		seedTaskBranch(t, pool, "LEGION-208", "a", "legion/LEGION-208.a")
+		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 45,
+			Branch: "legion/LEGION-208.a", HeadSHA: "head-a", Failing: []string{}})
+		mustTake(t, "the merge of #45", apply("merged-45", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 45, MergeSHA: "merge-a", HeadSHA: "head-a"}))
 		if issue := issueOf(t, pool, engine, "LEGION-208"); issue.Phase != phase.Verifying || issue.Status != "testing" {
-			t.Fatalf("after the merge of #42 LEGION-208 stands in %s at status %s, want verifying at status testing: the merge of the task that merges is the issue's merge though the task was stopped at its merge, and its close waits",
+			t.Fatalf("after the merge of #45 LEGION-208 stands in %s at status %s, want verifying at status testing: the merge of the task that merges is the issue's merge though the task was stopped at its merge, and its close waits",
 				issue.Phase, issue.Status)
 		}
 		if got := tasksOf(t, pool, engine, "LEGION-208")["a"]; got.State != record.TaskDone {
-			t.Fatalf("after the merge of #42 task a is %s at %+v, want done", got.State, got.Place)
+			t.Fatalf("after the merge of #45 task a is %s at %+v, want done", got.State, got.Place)
 		}
 	})
 }
