@@ -18,13 +18,13 @@ import (
 )
 
 // The page of one priority's issues that the priorities page sends for its first rows, and the
-// limit of it: `advances=<id>&open=true&limit=200&offset=0`. priorityPageIndexes are the indexes
-// of each priority's members in the listing's order: priority_members_order (migration
-// 20261206095645) and priority_members_page_order (20261216074806), which has its key and carries
-// every column a page tests.
+// limit of it: `advances=<id>&open=true&limit=200&offset=0`. priorityPageIndexes are the indexes a
+// page may read a priority's members from: priority_members_order (migration 20261206095645), in
+// the listing's order, and priority_members_seen (20261216074806), which carries every column the
+// count tests.
 const priorityPageRows = 200
 
-var priorityPageIndexes = []string{"priority_members_order", "priority_members_page_order"}
+var priorityPageIndexes = []string{"priority_members_order", "priority_members_seen"}
 
 // TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex holds a page of one priority's issues to
 // two requirements, each held apart from the other: it reads only its own rows, and it counts its

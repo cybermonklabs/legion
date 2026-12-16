@@ -39,24 +39,24 @@ func TestPriorityMembersInheritedViaMigrationsLockOneTableEach(t *testing.T) {
 		[]string{"issues", "priority_tuples", "issue_components"})
 }
 
-// priorityMembersPageOrderIndexVersion is 20261216074806_priority_members_page_order, the
-// concurrent build of the index of each priority's members in the listing's order that carries
-// every column a page held to its caller tests.
-const priorityMembersPageOrderIndexVersion = 20261216074806
+// priorityMembersSeenIndexVersion is 20261216074806_priority_members_seen, the concurrent build of
+// the index of each priority's members that carries every column the test of a member a caller
+// reaches reads.
+const priorityMembersSeenIndexVersion = 20261216074806
 
-// TestThePriorityPageCoveringIndexBuildHoldsOffNoWriteOfPriorityMembers holds the build of
-// priority_members_page_order to what TestThePriorityPageIndexBuildHoldsOffNoWriteOfPriorityMembers
-// holds of the build of priority_members_order (requireTheConcurrentBuildHoldsOffNoWrite): it waits
-// behind a request's open write of priority_members holding SHARE UPDATE EXCLUSIVE and nothing
-// above it, a write beside it commits while it waits, and once the open write commits the index is
-// valid and ready.
+// TestTheVisibleMemberIndexBuildHoldsOffNoWriteOfPriorityMembers holds the build of
+// priority_members_seen to what TestThePriorityPageIndexBuildHoldsOffNoWriteOfPriorityMembers holds
+// of the build of priority_members_order (requireTheConcurrentBuildHoldsOffNoWrite): it waits behind
+// a request's open write of priority_members holding SHARE UPDATE EXCLUSIVE and nothing above it, a
+// write beside it commits while it waits, and once the open write commits the index is valid and
+// ready.
 //
 // Negative control: the same statement without `concurrently` and without the marker asks SHARE on
 // priority_members behind the open write, and the test fails naming ShareLock (granted false).
-func TestThePriorityPageCoveringIndexBuildHoldsOffNoWriteOfPriorityMembers(t *testing.T) {
+func TestTheVisibleMemberIndexBuildHoldsOffNoWriteOfPriorityMembers(t *testing.T) {
 	t.Parallel()
 	requireTheConcurrentBuildHoldsOffNoWrite(t, concurrentBuild{
-		version: priorityMembersPageOrderIndexVersion, index: "priority_members_page_order", table: "priority_members",
+		version: priorityMembersSeenIndexVersion, index: "priority_members_seen", table: "priority_members",
 		seed: []string{
 			`insert into projects (key, name, default_assignee) values ('PMPO', 'Priority page covering index build', 'alice@d.example')`,
 			`insert into issues (key, project_key, number, title, status, created_by, rank)

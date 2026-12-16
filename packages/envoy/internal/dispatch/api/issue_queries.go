@@ -33,7 +33,7 @@ import (
 // other null, which sorts last, or, where placeOutside, issueStatusOutsidePlace, which sorts last
 // too. The listing writes it over the issue aliased `i` with no place outside (issueStatusCase),
 // and a page of one priority's issues over the status priority_members stores with one
-// (priorityPageStatusOrder), the expression priority_members_page_order (migration 20261216074806)
+// (priorityPageStatusOrder), the expression priority_members_order (migration 20261206095645)
 // indexes: there a status outside the lifecycle has a place a cursor can name and a row comparison
 // can order, where a null place compares as unknown.
 func issueStatusOrderSQL(column string, placeOutside bool) string {
@@ -1853,10 +1853,14 @@ var advancesSeenClimbStatement = `with recursive subjects as (
 // advancesSeenStoredStatement reads what advancesSeenClimbStatement reads from priority_members:
 // for each issue of $1, the priorities of its rows that it inherits through issues the viewer bound
 // at $2 sees alone (priorityMemberInheritedSeen), live or gone, as the table keeps both and the
-// climb reads both. An issue's rows are one range of priority_members_issue.
+// climb reads both. An issue's rows are one range of priority_members_issue. The keys are a value
+// Postgres reads once, so the plan it keeps probes that index for them as the plan made for them
+// does (refs.blockNodesKeptPlanPredicate): written as `= any($1)`, the kept plan for the 500 issues
+// of a page of the event log took 15.9 ms against 5.0 with lagging statistics (run
+// measure-e2cprio-4).
 var advancesSeenStoredStatement = `select m.issue_key, array_agg(m.priority_id)
 	from priority_members m
-	where m.issue_key = any($1::text[]) and ` + priorityMemberInheritedSeen("m", "$2") + `
+	where m.issue_key = any((select $1::text[])::text[]) and ` + priorityMemberInheritedSeen("m", "$2") + `
 	group by m.issue_key`
 
 // holdInheritedAdvances leaves out of each list in advances, the `advances` entries of the issue at

@@ -1,0 +1,34 @@
+-- pgmigrate:non-transactional
+-- 20261216074806_priority_members_seen.up.sql
+--
+-- `priority_members_seen` on `priority_members (priority_id) include (project_key, own, inherited,
+-- inherited_via, closed_at)`: each priority's members with every column the test of a member a
+-- caller reaches reads, so that test over one priority's members is a range of this index read
+-- alone.
+--
+-- A caller who does not see every project reads the priority's members it reaches through issues
+-- it sees (api/issue_queries.go, priorityMemberSeen): a test of the row's `project_key`, `own`,
+-- `inherited` and `inherited_via` (20261216054449). The count of a page of one priority's issues
+-- (api/priority_page.go, priorityPageQuery), the complete listing's members, and the held `advances`
+-- filter of the listing (issueAdvancesFilterTermsStoredSeen) each make that test over a priority's
+-- members, a page of open issues alone with `closed_at` too. No index of priority_members carried
+-- those columns, so each read the table, and Postgres priced the read of a priority's 7,530 members
+-- through the one index that did carry them in another form, priority_members_order's 14 MB,
+-- above a scan of the whole table: the held page's count scanned priority_members's 1,928 pages in
+-- 3.4 ms where a caller who sees every row counted from priority_members_pkey's 100 in 1.0 ms
+-- (cmd/dispatch-seed at --scale 1, run measure-e2cprio-5). This index's entries are narrow, near the
+-- primary key's width, so the range of one priority's members is a small share of a small index.
+--
+-- The page's rows still read priority_members_order in the listing's order and stop one entry past
+-- the page; they read the table's row of each entry they pass, a page's worth.
+--
+-- The triggers that keep priority_members (20261206010101) and its one writer of rows
+-- (priority_members_recompute) write every column this index holds.
+--
+-- It is built `concurrently`, outside the runner's transaction, for the reason 20261206095645
+-- gives: priority_members is the table every member issue's write writes at its commit, and a
+-- plain build holds SHARE on it for one read of the table, which blocks each such commit until it
+-- ends. A failed build leaves an INVALID index of this name on priority_members, which the runner
+-- drops with DROP INDEX CONCURRENTLY and builds again on its next attempt or boot.
+create index concurrently if not exists priority_members_seen on priority_members (priority_id)
+  include (project_key, own, inherited, inherited_via, closed_at);

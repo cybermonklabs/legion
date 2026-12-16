@@ -28,8 +28,8 @@ import (
 // read and sorted the 2,977. Once the fills of priority_members, of the fields it stores and of the
 // order it stores have recorded themselves done (priorityPageSource), such a request sends a
 // statement of its own (priorityPageQuery), which reads the priority's entries of
-// priority_members_page_order (migration 20261216074806), an index of the priority's members in
-// the listing's order, in that order, sorts none of them and stops one row past the page
+// priority_members_order (migration 20261206095645), an index of the priority's members in the
+// listing's order, in that order, sorts none of them and stops one row past the page
 // (priorityPageQuery says which other entries it can read), and answers what the listing's text
 // answers: the same issues, in the same order, with the same columns and the same total
 // (TestAPriorityPageAnswersAsTheGeneralListing). A paged answer of it carries next_after, the
@@ -98,11 +98,11 @@ const (
 )
 
 // priorityPageCursor is where a page of one priority's issues resumes: the place in the listing's
-// order of the last row the page before it answered, which is the key of
-// priority_members_page_order after the priority: the status's place (priorityPageStatusOrder), 1
-// to 9 in the lifecycle and issueStatusOutsidePlace for a status outside it, the rank, the creation
-// time and the key. The answer carries it as an opaque URL-safe string (priorityPageCursorOf),
-// base64 of its JSON, which only this route reads.
+// order of the last row the page before it answered, which is the key of priority_members_order
+// after the priority: the status's place (priorityPageStatusOrder), 1 to 9 in the lifecycle and
+// issueStatusOutsidePlace for a status outside it, the rank, the creation time and the key. The
+// answer carries it as an opaque URL-safe string (priorityPageCursorOf), base64 of its JSON, which
+// only this route reads.
 type priorityPageCursor struct {
 	Status    int       `json:"s"`
 	Rank      string    `json:"r"`
@@ -154,11 +154,11 @@ func parsePriorityPageCursor(values []string) (*priorityPageCursor, error) {
 
 // priorityPageStatusOrder is the listing's status order over the status priority_members stores,
 // with issueStatusOutsidePlace for a status outside the lifecycle, the expression
-// priority_members_page_order indexes, and priorityPageOrder the whole of the listing's order over
-// the stored row: the status, the rank, the creation time and the key, in the collations the index
-// holds them in, which are the listing's (migrations 20261206095645, 20261216074806). The
-// listing's own order leaves a status outside the lifecycle null (issueStatusCase), which sorts
-// after every place of it as issueStatusOutsidePlace does, so the two order every row alike.
+// priority_members_order indexes, and priorityPageOrder the whole of the listing's order over the
+// stored row: the status, the rank, the creation time and the key, in the collations the index
+// holds them in, which are the listing's (migration 20261206095645). The listing's own order leaves
+// a status outside the lifecycle null (issueStatusCase), which sorts after every place of it as
+// issueStatusOutsidePlace does, so the two order every row alike.
 var (
 	priorityPageStatusOrder = issueStatusOrderSQL("m.status", true)
 	priorityPageOrder       = priorityPageStatusOrder + `, m.rank, m.created_at, m.issue_key`
@@ -218,19 +218,19 @@ const (
 // its inherited ids only where the caller reaches it so (priorityMemberInheritedSeen), and each
 // row's other priorities as issueAdvancesTermsStoredSeen holds them, so the answer's advances need
 // no hold after it (advancesHoldDone); and each row's count of its children counts the children of
-// projects the caller sees alone (issueChildrenSeen). The test reads the project and the projects a
-// row inherits through from priority_members_page_order's entry, which carries them (migration
-// 20261216074806), so the scan is still the index's alone, in its order, stopping one entry past
-// the page, and the count reads the same entries.
+// projects the caller sees alone (issueChildrenSeen). The count reads the project and the projects
+// a member inherits through from priority_members_seen (migration 20261216074806), which carries
+// them, so it is a range of that index read alone.
 //
 // The held rows are numbered by a running count of the members the caller reaches, over a scan of
-// the priority's members that the test does not filter, and kept after it (priorityPageRead.seen):
-// Postgres cannot tell how many members the test keeps, which is nearly all of them, and estimated
-// 27% where it kept 98.5%. A scan filtered by the test was sized for that share, so with lagging
-// statistics Postgres sorted the priority's 7,421 members rather than read the index in its order
-// (offset 100: 27.6 ms against a bound of 24.3 ms, run measure-e2cprio-4), and planned the complete
-// listing's joins for 113 rows. Over the unfiltered scan its estimates are a caller's who sees every
-// row, and the page asks for $3 + 1 kept rows after the offset's, not for the offset's too.
+// the priority's members in priority_members_order that the test does not filter, and kept after it
+// (priorityPageRead.seen): Postgres cannot tell how many members the test keeps, which is nearly
+// all of them, and estimated 27% where it kept 98.5%. A scan filtered by the test was sized for that
+// share, so with lagging statistics Postgres sorted the priority's 7,421 members rather than read
+// the index in its order (offset 100: 27.6 ms against a bound of 24.3 ms, run measure-e2cprio-4),
+// and planned the complete listing's joins for 113 rows. Over the unfiltered scan its estimates are
+// a caller's who sees every row, and the page asks for $3 + 1 kept rows after the offset's, not for
+// the offset's too.
 func priorityPageQuery(source issueListingSource, from priorityPageFrom, held bool) string {
 	read, reads := priorityPageWhole, listingReadsOf(source, listingPageSeed)
 	if held {

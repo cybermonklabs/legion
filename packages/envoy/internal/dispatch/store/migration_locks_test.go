@@ -81,7 +81,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	// same lock. The last three hold issues to SHARE UPDATE EXCLUSIVE, which no read or write
 	// of an issue waits on: the fillfactor change, the concurrent build of
 	// issues_in_flight_projects, and the concurrent drop of issues_in_flight. The concurrent build
-	// of priority_members_page_order holds priority_members to the same lock.
+	// of priority_members_seen holds priority_members to the same lock.
 	wantAboveAccessRead := map[string]map[string][]string{
 		"20261116081010_block_pointer_targets_present": {},
 		"20261116172615_graph_nodes_proposed_index": {
@@ -135,7 +135,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261207080201_drop_issues_in_flight": {
 			"issues": {"ShareUpdateExclusiveLock"},
 		},
-		"20261216074806_priority_members_page_order": {
+		"20261216074806_priority_members_seen": {
 			"priority_members": {"ShareUpdateExclusiveLock"},
 		},
 		"20261211035406_agent_token_scopes_issue_create": {

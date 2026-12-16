@@ -10,10 +10,10 @@ body: |-
   priority_members inherited_via fill began` and `… finished`; until it is done the held reads walk
   as before. A trigger on `issues` recomputes the rows below an issue moved to another project. A
   rollback leaves the column, its triggers and the fill's progress row, which the triggers keep.
-  The index `priority_members_page_order` (migration `20261216074806`) has the key of
-  `priority_members_order` and carries every column a held page tests, so such a page reads the
-  index alone and stops one entry past the page. A held answer that names more than 1,000 issues
-  reads which of them the caller cannot see with a plan made for those keys.
+  The index `priority_members_seen` (migration `20261216074806`) carries, for each priority's
+  members, every column of that test, so a held page's count, the complete listing's members and the
+  held `advances` filter read one range of it alone. A held answer that names more than 1,000
+  issues reads which of them the caller cannot see with a plan made for those keys.
 time: 2026-12-16T06:39:51Z
 custom:
   Issue: INFRA-7414
