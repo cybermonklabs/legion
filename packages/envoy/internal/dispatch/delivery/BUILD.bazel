@@ -261,12 +261,6 @@ go_test(
         "//packages/contracts:fixtures/github-envelopes/pull-request-closed-merged.json",  # keep
         "//packages/contracts:fixtures/github-envelopes/pull-request-opened.json",  # keep
         "//packages/contracts:fixtures/github-envelopes/pull-request-synchronize.json",  # keep
-        # GitHub's captured compare answers, which the deploy attribution tests serve.
-        "//packages/envoy/internal/dispatch/githubapp:testdata/compare-ahead.json",  # keep
-        "//packages/envoy/internal/dispatch/githubapp:testdata/compare-behind.json",  # keep
-        "//packages/envoy/internal/dispatch/githubapp:testdata/compare-diverged.json",  # keep
-        "//packages/envoy/internal/dispatch/githubapp:testdata/compare-identical.json",  # keep
-        "//packages/envoy/internal/dispatch/githubapp:testdata/compare-not-available.json",  # keep
         "//packages/envoy/scripts:fixtures/github/push.json",  # keep
     ],
     deadline = 1800,  # keep
