@@ -91,6 +91,7 @@ go_test(
         "facts_test.go",
         "giveup_consume_test.go",
         "giveup_inventory_test.go",
+        "giveup_reconcile_test.go",
         "giveup_records_test.go",
         "giveup_sweep_test.go",
         "giveup_test.go",
