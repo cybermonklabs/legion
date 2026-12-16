@@ -687,9 +687,8 @@ func (st *stepping) waitAttestation(ti int) {
 
 // returnAttested returns, for the task at index ti that implements nothing and attests inputs, the
 // work of each input its failure failed to that input's last implementation step, telling the tasks
-// that need the input and counting a review round on the input where round says the return counts
-// one, and holds the task in its attestation wait until the inputs pass again; false where the task
-// returns as any step does.
+// that need the input, and holds the task in its attestation wait until the inputs pass again; false
+// where the task returns as any step does.
 //
 // A failure every one of whose failed inputs is done claims nothing (false): no return takes a done
 // input's work back, so a wait that returns nothing would wait for a pass that never comes. The
@@ -697,7 +696,7 @@ func (st *stepping) waitAttestation(ti int) {
 // 2026-12-16, INFRA-3570, under the owner's rule that no run reaches a dead end). A failure that
 // names an input that passed returns it as before, and one that names an input still at work holds
 // the wait, which that input's own pass releases.
-func (st *stepping) returnAttested(ti int, carried Handoff, round bool) bool {
+func (st *stepping) returnAttested(ti int, carried Handoff) bool {
 	t := st.s.Tasks[ti]
 	if !st.s.Attests || implements(t) || len(attestedInputs(st.s, t, t.At)) == 0 {
 		return false
@@ -725,12 +724,7 @@ func (st *stepping) returnAttested(ti int, carried Handoff, round bool) bool {
 			continue
 		}
 		why := FailedInput{Task: t.ID, Place: t.At, Input: id, Head: input.PassedHead, ReviewHead: row.Decision.Head, ReviewBody: row.Decision.Body}
-		from := input.At
 		input.At, input.State, input.Wait, input.Pass = place, TaskRunning, "", input.Pass+1
-		var tells []Effect
-		if round {
-			input, tells = countRound(st.s, input, ownPull(input), from)
-		}
 		st.s.Tasks = putTask(st.s.Tasks, ii, input)
 		owed := len(st.effects)
 		st.enter(input, true, carried, "", Notice{})
@@ -742,9 +736,6 @@ func (st *stepping) returnAttested(ti int, carried Handoff, round bool) bool {
 				}
 				break
 			}
-		}
-		for _, e := range tells {
-			st.emit(e)
 		}
 	}
 	return true
@@ -759,11 +750,6 @@ func allDone(tasks []Task, ids []string) bool {
 		}
 	}
 	return len(ids) > 0
-}
-
-// ownPull is the pull request of t's own branch, which a review round counted on t reads.
-func ownPull(t Task) PullRequest {
-	return PullRequest{State: t.PullState, Head: t.PullHead, MergeForward: t.PullMergeForward}
 }
 
 // tellInputHead tells the worker of each task that implements and needs input, directly or through

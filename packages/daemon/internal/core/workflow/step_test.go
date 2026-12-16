@@ -1518,7 +1518,7 @@ func sequences() []sequence {
 					s.Applied = []Applied{{Key: "reviewer", Report: reviewBody}}
 					s.MovedAt = 200
 					s.Tasks[0].At = 2
-					s.Tasks[0].Pass, s.Tasks[0].Rounds = 1, 1
+					s.Tasks[0].Pass = 1
 					back := run(2, Implementer, cImplementer, 2)
 					back.MovedBack = true
 					s.Runs = []Run{run(1, Planner, cPlanner, 1), run(2, Implementer, cImplementer, 1), back, run(3, Tester, cTester, 1), run(4, Reviewer, cReviewer, 1)}

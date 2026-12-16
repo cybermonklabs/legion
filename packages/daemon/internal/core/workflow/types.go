@@ -161,9 +161,6 @@ type Task struct {
 	PullHead         string
 	PullMergeForward MergeForward
 
-	Rounds         int64
-	ConflictRounds int64
-
 	AgentHeldByChildren bool
 }
 

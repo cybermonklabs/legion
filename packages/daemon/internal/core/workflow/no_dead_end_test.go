@@ -65,13 +65,13 @@ func failsAt1(key, role, claim, summary string) Report {
 }
 
 // againAt1 is start once role's failure at 200, under key, ran task b's step 1 again: its entry 2
-// given, moved back, owed by effect owed, the return counted, last the last effect.
+// given, moved back, owed by effect owed, its Pass raised, last the last effect.
 func againAt1(start State, key, role, claim string, owed, last core.EffectID) State {
 	return with(start, func(s *State) {
 		s.Applied = []Applied{{Key: key}}
 		s.Rows = []Row{{Task: "b", Place: 1, Role: role, Claim: claim}}
 		s.MovedAt = 200
-		s.Tasks[0].Pass, s.Tasks[0].Rounds = 1, 1
+		s.Tasks[0].Pass = 1
 		s.Runs = append(s.Runs, Run{Task: "b", Place: 1, Role: role, Claim: claim, Entry: 2, MovedBack: true, Given: true})
 		s.Owed = append(s.Owed, Owed{Effect: owed, Claim: claim, Task: "b", Place: 1, Role: role, Entry: 2})
 		s.LastEffect = last
@@ -221,14 +221,14 @@ func noDeadEndSequences() []sequence {
 				append(againAt1Owed("auditor", cAuditor, "audited", 2), againAt1End(5, "auditor", cAuditor))}},
 		},
 		{
-			name:    "a review's request for changes with no step of the type implementation before the reviewer runs the review again, one counted round",
-			control: "the rejected round stops its task; or the review does not run again; or the round is counted twice",
+			name:    "a review's request for changes with no step of the type implementation before the reviewer runs the review again",
+			control: "the rejected round stops its task; or the review does not run again",
 			start:   reviewingFirst(),
 			steps: []step{{NewReport(200, reviewerReport()), with(reviewingFirst(), func(s *State) {
 				s.Applied = []Applied{{Key: "reviewer", Report: reviewBody}}
 				s.Rows = []Row{{Task: "a", Place: 1, Role: Reviewer, Claim: cReviewer}}
 				s.MovedAt = 200
-				s.Tasks[0].Pass, s.Tasks[0].Rounds = 1, 1
+				s.Tasks[0].Pass = 1
 				s.Runs = append(s.Runs, Run{Task: "a", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 2, MovedBack: true, Given: true})
 				s.Owed = []Owed{{Effect: 1, Claim: cReviewer, Task: "a", Place: 1, Role: Reviewer, Entry: 2}}
 				s.LastEffect = 4
@@ -250,7 +250,7 @@ func noDeadEndSequences() []sequence {
 				s.Rows = []Row{{Task: "c", Place: 1, Role: Tester, Claim: cTester}}
 				s.MovedAt = 200
 				s.Tasks[0].State, s.Tasks[1].State = TaskDone, TaskDone
-				s.Tasks[2].Pass, s.Tasks[2].Rounds = 1, 1
+				s.Tasks[2].Pass = 1
 				s.Runs = append(s.Runs, Run{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 2, MovedBack: true, Given: true})
 				s.Owed = []Owed{{Effect: 1, Claim: cTester, Task: "c", Place: 1, Role: Tester, Entry: 2}}
 				s.LastEffect = 4
@@ -270,7 +270,7 @@ func noDeadEndSequences() []sequence {
 				s.Applied = []Applied{{Key: "c-fail", Report: failBody}}
 				s.Rows = []Row{{Task: "c", Place: 1, Role: Tester, Claim: cTester}}
 				s.MovedAt = 200
-				s.Tasks[2].Pass, s.Tasks[2].Rounds = 1, 1
+				s.Tasks[2].Pass = 1
 				s.Runs = append(s.Runs, Run{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 2, MovedBack: true, Given: true})
 				s.Owed = []Owed{{Effect: 1, Claim: cTester, Task: "c", Place: 1, Role: Tester, Entry: 2}}
 				s.LastEffect = 4

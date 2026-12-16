@@ -139,8 +139,6 @@
 //     run GitHub reported on the head (workflow's headChecks), "" for none; and, for a linked pull
 //     request, Decision, the round's decision it holds of its own. Times are the runner's
 //     milliseconds since the Unix epoch.
-//   - Each task's Rounds and ConflictRounds (record.Store.ReturnCounts: its plan_tasks row, or the
-//     implementer's phases row for a run with no plan rows).
 //   - Each LineStep's Type, the plan step's type ("" for the retro and the merge), and Owner,
 //     whether the owner works the step.
 //   - Each run's Reviewed: the head its ended run is proven to have reviewed (the run ended at that
@@ -267,7 +265,7 @@
 //   - owe_entry: the task of the entry the reporting claim is behind, the run's own given task, is
 //     owed to that claim again: Owe names the run (Role, Task, Place, Phase, Entry, MovedBack) and
 //     carries no Report; Resent marks one Owed still holds, which opens no wait.
-//   - notice: Notice tells To of Kind "pull-request-missing", "review-stuck" or "pr-blocked" why. A
+//   - notice: Notice tells To of Kind "pull-request-missing" or "review-stuck" why. A
 //     review-stuck notice's Summary names the fact that wrote it (the reviewer's completion) and its
 //     Topic the reviewer's role topic, "" for a round stuck on a merge state. Of Kind
 //     "phase-finished", it tells that a move ended the step at Place of Task: the step's Role, the
@@ -293,9 +291,8 @@
 //   - post: Message.Body is posted on the issue (record.MessagePost).
 //   - role_message: Message.Body is sent to the claim Message.To (record.RoleMessage).
 //   - tell: Tell.Why is told, kept, to the claim Tell.Claim of an agent of Tell.Role on Tell.Task
-//     (record.CapPrompt): the round cap's prompt to an agent of the task's steps, or, to the worker
-//     of a step of another task than the report's, the head at which an input of its work passed or
-//     failed its attestation.
+//     (record.CapPrompt): to the worker of a step of another task than the report's, the head at
+//     which an input of its work passed or failed its attestation.
 //   - open: Open tells the composed step a wait began: Kind "step" for an owed task, Subject
 //     "<issue>/<task>/<place>/<role>/<entry>" of the run it is for, Episode the owe effect's id,
 //     WorkLimit core.DeliverBound; or Kind "start" for a busy agent's held start, Subject
@@ -347,9 +344,8 @@
 // each owe with its open; then the move's phase-finished notice (a held
 // retro's before its retro-held notice,
 // await_children with its awaiting-children notice in its place, and take_merge after it); then the
-// round's tells (a return that counts a review round posts the cap's message, tells the owner
-// pr-blocked and prompts the agents; a round stuck on a merge state messages the reviewer, then
-// tells the owner); then end_step; then rate_retro; then read_merge_state; then the answer to the
+// round's tells (a round stuck on a merge state messages the reviewer, then tells the owner); then
+// end_step; then rate_retro; then read_merge_state; then the answer to the
 // caller, where there is one. A report that is not current emits, after its closes, its judge_close,
 // then its report_step, and a late review its late_review effects. On an attesting plan the merge's
 // gate tells input heads and asks reads before the moots of the move it gates, a return of the inputs
@@ -531,8 +527,7 @@
 //     than into another issue's branch), but where GitHubUnread and it is open at another head than
 //     r.Commit, T is held: notice (pull-request-missing) to Owner, and a pull request event moves it
 //     on;
-//     testing and step move on at pass and return at fail, a fail at step, of a step of the type
-//     review of a task of the plan, not the architect's, counting a review round;
+//     testing and step move on at pass and return at fail;
 //     reviewing settles the round (below);
 //     any other phase moves nothing.
 //     Current at reviewing, a technical read is owed where OutOfWorkflow is false, the PullRequest
@@ -570,17 +565,17 @@
 // To return: where Attests, T implements nothing and its step attests inputs, the work goes back to
 // the inputs instead (below). Otherwise to place
 // ReturnTo; else to the first step place before T's whose step Implements; else, where no such step
-// stands before it, to T's place itself: the step runs again, which counts a review round. A failed
-// fix, or a failed first step, with no step of the type implementation before it so runs again. T
-// stands at the place, Pass rises by one, the place is entered moved back with the move's reason, a
-// return that counts a review round counts it (below), and notice (phase-finished) tells Owner as a
-// move on does. So every fail has a place to return to, and no task stops.
+// stands before it, to T's place itself: the step runs again. A failed fix, or a failed first step,
+// with no step of the type implementation before it so runs again. T stands at the place, Pass
+// rises by one, the place is entered moved back with the move's reason, and notice
+// (phase-finished) tells Owner as a move on does. So every fail has a place to return to, and no
+// task stops. The core counts no review round: the record's counts are the engine's (Main's
+// decision of 2026-12-16).
 // To return the inputs: T waits for attestation, and for each input its evidence of the step's
 // entry failed, the tasks that need that input are told its failed head (tell, marked in Told under
 // "attestation-input-told" so it is told once), and an input that stands passed is moved to its last
-// implementing place, running, its Pass raised, a review round counted on it where the return
-// counts one (To count a review round, ended at the place it left, read on its own pull request),
-// and that place entered moved back, with no phase-finished notice and its owe_task carrying why it
+// implementing place, running, its Pass raised, and that place entered moved back, with no
+// phase-finished notice and its owe_task carrying why it
 // failed. A failure that failed no input returns nothing. A failure every one of whose failed
 // inputs is done returns the inputs not at all and waits for nothing: no return takes a done
 // input's work back, so it goes back as any failed step does (To return), which runs T's own step
@@ -732,7 +727,7 @@
 // round ends.
 //
 // Settled by the reviewer's completion: rejected returns the work (To return, naming no ReturnTo)
-// with the round's reason, as a return that counts a review round, and approved moves on, each
+// with the round's reason, and approved moves on, each
 // only where what the round attests lets it (below), else nothing moves; stuck on a merge state,
 // unless the decision it is stuck on (the row's, or the linked pull request's) was told the same
 // finding at that head, role_message to the reviewer's claim where the issue's key is an issue
@@ -744,12 +739,6 @@
 // else is dropped first, with the decision where it held no State and no Refused; else notice
 // (review-stuck) to Owner, with the reviewer's role topic where the issue's key is an issue key.
 // Open moves nothing.
-//
-// To count a review round of T, ended at place p: Rounds rises; with an open, unwithdrawn merge
-// forward of the head of T's own pull request (PullRequest; for an input a return of the inputs
-// counts it on, its PullState, PullHead and PullMergeForward) ConflictRounds rises instead. The
-// count tells nothing and moves nothing: the round cap is the engine's (its recordRound), and the
-// prompts carry what a task that keeps coming back needs (Main's decision of 2026-12-16).
 //
 // What the round attests, where the step at T's place attests work (attestedInputs, rule 14): an
 // approval moves on only once it attests each input — the approval names a head, T waits for
