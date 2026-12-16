@@ -295,33 +295,53 @@ function instrument({
   addListener.call(window, "wheel", moved, { capture: true, passive: true });
 
   if (!control) return;
-  // Only staging registers cancellable capture listeners on the scroller and window in this order.
-  let afterKey = false;
+  // Staging registers capture listeners for a press, a touch and a wheel on the scroller in this
+  // order, then one for keys on the window, then a scroll listener on the scroller. The opening
+  // hold takes the same options for a press, a wheel, a touch and a key, in another order, so a
+  // run is held back until its order shows whose it is, and given back when it is not staging's.
+  const stagingRun = ["pointerdown", "touchstart", "wheel"];
+  let pending: { target: EventTarget; args: Parameters<EventTarget["addEventListener"]> }[] = [];
+  let awaiting: "run" | "keydown" | "scroll" = "run";
+  const giveBack = () => {
+    for (const { target, args } of pending) addListener.apply(target, args);
+    pending = [];
+  };
   EventTarget.prototype.addEventListener = function (
     this: EventTarget,
     type: string,
     listener: EventListenerOrEventListenerObject | null,
     options?: boolean | AddEventListenerOptions
   ) {
-    const follows = afterKey;
-    afterKey = false;
+    const expected = awaiting;
+    awaiting = "run";
     const scroller =
       this === window ||
       (this instanceof Element && this.matches("[data-inbox-pane-scroller], [data-margin-sheet]"));
     const given: AddEventListenerOptions =
       typeof options === "object" && options !== null ? options : {};
-    const taking = given.capture === true && given.passive === false;
-    if (scroller && taking && ["pointerdown", "touchstart", "wheel"].includes(type)) {
-      state.dropped.push(type);
+    const taking = given.capture === true && given.passive === true;
+    if (
+      scroller &&
+      taking &&
+      type === stagingRun[pending.length] &&
+      (pending.length === 0 || pending[0].target === this)
+    ) {
+      if (pending.length === 0) queueMicrotask(giveBack);
+      pending.push({ args: [type, listener, options], target: this });
+      if (pending.length < stagingRun.length) return;
+      for (const { args } of pending) state.dropped.push(args[0]);
+      pending = [];
+      awaiting = "keydown";
       return;
     }
-    if (this === window && taking && type === "keydown") {
+    giveBack();
+    if (expected === "keydown" && this === window && taking && type === "keydown") {
       state.dropped.push(type);
-      afterKey = true;
+      awaiting = "scroll";
       return;
     }
     if (
-      follows &&
+      expected === "scroll" &&
       scroller &&
       type === "scroll" &&
       given.passive === true &&
