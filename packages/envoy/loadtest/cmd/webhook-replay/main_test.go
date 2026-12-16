@@ -90,9 +90,10 @@ func TestTheReplaySignsEachDeliveryAgainUnderAnIDOfItsOwn(t *testing.T) {
 	}
 	listener.mu.Lock()
 	defer listener.mu.Unlock()
+	// 50 a second over 300 ms schedules 15 arrivals in each class, and an exit 0 says each was sent.
 	pushes, jobIDs := listener.ids["push"], listener.ids["workflow_job"]
-	if len(pushes) == 0 || len(jobIDs) == 0 || len(jobIDs)%2 != 0 || len(listener.ids) != 2 {
-		t.Fatalf("the listener took %v, want pushes and workflow_jobs alone, each job twice", listener.ids)
+	if len(pushes) != 15 || len(jobIDs) != 30 || len(listener.ids) != 2 {
+		t.Fatalf("the listener took %d pushes and %d workflow_jobs (%v), want 15 pushes and 30 workflow_jobs alone, each job twice", len(pushes), len(jobIDs), listener.ids)
 	}
 	seen := map[string]int{}
 	for _, id := range append(pushes, jobIDs...) {

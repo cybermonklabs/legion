@@ -132,13 +132,16 @@ func (c *Client) publishCICopy(ctx context.Context, item contracts.Envelope, dat
 }
 
 // heldCopyIsOwn reads the record CIEventsStream holds at seq and reports whether it is the client's
-// own signed copy of item's delivery on item's topic. A read that fails wraps ErrCINotStored.
+// own signed copy of item's delivery on item's topic. A read that fails wraps ErrCINotStored. The
+// read is Bounded with no conn, as a legacy JetStream read is: its subscribe, publish and flush
+// take nats.go's connection lock before they look at ctx, which a stalled write can hold past the
+// call's bound.
 func (c *Client) heldCopyIsOwn(ctx context.Context, item contracts.Envelope, seq uint64) (bool, error) {
 	request, err := json.Marshal(map[string]uint64{"seq": seq})
 	if err != nil {
 		return false, err
 	}
-	reply, err := c.requestConfirmed(ctx, ciCopyAPI, request)
+	reply, _, err := Bounded(ctx, nil, func() (*nats.Msg, error) { return c.requestConfirmed(ctx, ciCopyAPI, request) })
 	if err != nil {
 		return false, fmt.Errorf("%w: read the record at %d: %w", ErrCINotStored, seq, err)
 	}
