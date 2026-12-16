@@ -7,10 +7,12 @@
 -- controller's row it names, and the daemon still records how that row ends (store's
 -- EndNoReaderNoticeTx).
 --
--- The daemon's update rounds queue the architect's notices of kind update-stalled and pod-wait-held
--- (outbox rows of kind notice), where an earlier release queued controller notices of those kinds
--- (internal/daemon's tellUpdateStalled, recordPodKept and tellWaitOnce). The controller rows an
--- earlier release queued still decode. The keep of a held pod that a waiting launch needs keeps its
+-- The daemon queues the architect's notices of kind update-stalled and pod-wait-held (outbox rows of
+-- kind notice), where an earlier release queued controller notices of those kinds (internal/daemon's
+-- tellUpdateStalled, recordPodKept and tellWaitOnce, the release of a pod no claim owns,
+-- releaseUnownedPod, and the fence of a start that waits on its pod, podlessWaitNotice). The
+-- controller rows an earlier release queued still decode. The keep of a held pod that a waiting
+-- launch needs keeps its
 -- decline row's role, controller, as the mark that its notice was queued, so this migration changes
 -- no decline row.
 --

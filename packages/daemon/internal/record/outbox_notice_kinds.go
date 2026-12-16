@@ -80,21 +80,21 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // architect is the role that would be, and each arm is a reading that it did not take, cannot be
 // reached, or has not moved.
 //
-// A pod-wait-held notice names an issue whose pod was built before the deployment defined a role
-// that waits for it — a start (the outbox's roleWaitsForItsPod) or a claim whose launch the runtime
-// refused for the pod's update round — where something holds back what would end that wait. The
-// controller is told where the idle release decides the pod: the idle rule keeps the pod because a
+// A pod-wait-held controller notice is a row an earlier release queued, which still decodes and is
+// delivered: the daemon tells the issue's architect of such a wait instead, in an architect's
+// notice of the same kind (validNoticeKinds). That notice names an issue whose pod was built
+// before the deployment defined a role that waits for it — a start (the outbox's
+// roleWaitsForItsPod) or a claim whose launch the runtime refused for the pod's update round —
+// where something holds back what would end that wait: the idle rule keeps the pod because a
 // suspension the operator or the controller holds keeps a claim of it (the daemon's
-// releaseUnownedPod, told once per streak of that hold); or no claim records the pod, no update
-// round is open over it and no pause's hold keeps it, so no round can open, and the deployment's
-// idle release is off or a decline of the pod stands (told once per wait by the start's fence).
-// Where the daemon's walk holds back the pod's update round — the hold of a pause that has ended
-// keeps the pod, or a claim records the pod and a decline of it or a limit of the project on its
-// update rounds holds that round back — the issue's architect is told instead, once per holder, in
-// an architect's notice of the same kind (validNoticeKinds); a controller row of that case that an
-// earlier release queued still decodes and is delivered. Its Role is the first waiting role, and
-// its Reason what its reader is told, in words built from structured fields alone. It tells nobody
-// to delete the pod: the pod's disk can hold work a role did not push.
+// releaseUnownedPod, told once per streak of that hold); no claim records the pod, no update round
+// is open over it and no pause's hold keeps it, so no round can open, and the deployment's idle
+// release is off or a decline of the pod stands (told once per wait by the start's fence); or the
+// daemon's walk holds back the pod's update round, because the hold of a pause that has ended keeps
+// the pod, or a claim records the pod and a decline of it or a limit of the project on its update
+// rounds holds that round back (told once per holder). Its Role is the first waiting role, and its
+// Reason what its reader is told, in words built from structured fields alone, with who lifts each
+// hold. It tells nobody to delete the pod: the pod's disk can hold work a role did not push.
 //
 // A memory-guard-kill notice names one of the controller's own programs that the memory guard of
 // the controller's pod ended with SIGKILL because the pod was near its memory limit. Its issue is

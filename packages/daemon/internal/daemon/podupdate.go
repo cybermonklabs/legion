@@ -5414,7 +5414,7 @@ const (
 // (the walk's roundClock.held; the start's fence reads it over store.Store.PausePodHoldOf), and
 // the pod the claims record, "" for any ownership but walkOwnsRecordedPod. Where it owns the pod,
 // reconcileIssuePodUpdate decides what becomes of a wait on the pod and is the one that tells the
-// controller of it. It is the one statement of that rule, and the walk and the fence of a start
+// issue's architect of it. It is the one statement of that rule, and the walk and the fence of a start
 // that waits on its pod (the outbox's podlessWaitNotice) both read it, so that no wait is told
 // twice and no notice of the fence names an end the walk does not make. Where more than one case
 // holds, the first of these decides: two pods, a pod a claim records, a round open over a pod no
