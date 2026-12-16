@@ -19,6 +19,7 @@ const DISPATCH_SERVER = "packages/envoy/cmd/dispatch/README.md";
 const BROKER = "packages/envoy/cmd/cipherd/README.md";
 const DISPATCH_WEB = "packages/dispatch/README.md";
 const GITHUB = "https://github.com";
+const FROM_DOCS_INFRA = `../${INFRA}`;
 
 const home = temporaryDirectory("doc-citations-home");
 const scratch = temporaryDirectories("doc-citations");
@@ -132,15 +133,15 @@ test("an anchor carries GitHub's suffix on a repeat and is read whole", () => {
       "",
     ].join("\n"),
     "docs/guide.md": [
-      "[inputs](../packages/envoy/infra/README.md#inputs-1)",
-      "[deploys](../packages/envoy/infra/README.md#gcpdispatch.)",
-      "[elsewhere](../packages/envoy/infra/README.md#gcpdispatch,nowhere)",
-      "[angle](<../packages/envoy/infra/README.md#gcpdispatch.>)",
-      "[spaced]( ../packages/envoy/infra/README.md#gcpdispatch.)",
-      "[ref]: ../packages/envoy/infra/README.md#gcpdispatch.",
-      '[titled](../packages/envoy/infra/README.md#inputs-1 "The inputs of the component")',
-      "[parens](<../packages/envoy/infra/README.md#gcpdispatch)nowhere>)",
-      "[spaces](<../packages/envoy/infra/README.md#gcpdispatch nowhere>)",
+      `[inputs](${FROM_DOCS_INFRA}#inputs-1)`,
+      `[deploys](${FROM_DOCS_INFRA}#gcpdispatch.)`,
+      `[elsewhere](${FROM_DOCS_INFRA}#gcpdispatch,nowhere)`,
+      `[angle](<${FROM_DOCS_INFRA}#gcpdispatch.>)`,
+      `[spaced]( ${FROM_DOCS_INFRA}#gcpdispatch.)`,
+      `[ref]: ${FROM_DOCS_INFRA}#gcpdispatch.`,
+      `[titled](${FROM_DOCS_INFRA}#inputs-1 "The inputs of the component")`,
+      `[parens](<${FROM_DOCS_INFRA}#gcpdispatch)nowhere>)`,
+      `[spaces](<${FROM_DOCS_INFRA}#gcpdispatch nowhere>)`,
       "",
     ].join("\n"),
   });
@@ -225,7 +226,8 @@ test("backticks and inline HTML in a heading do not count", () => {
 
 test("a heading inside a code fence or YAML front matter is no section", () => {
   const root = repository({
-    [ENVOY]: "---\nname: Metadata\n---\n\n# envoy\n\n```sh\n## Not a heading\n```\n\n## Development\n",
+    [ENVOY]:
+      "---\nname: Metadata\n---\n\n# envoy\n\n```sh\n## Not a heading\n```\n\n## Development\n",
     "packages/envoy/x.go": [
       "package envoy",
       "",
