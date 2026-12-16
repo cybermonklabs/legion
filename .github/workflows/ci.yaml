@@ -70,6 +70,13 @@ jobs:
           status=0
           bazel test --config=ci --test_output=errors --build_event_json_file="$out/bep.json" $(cat "$out/part.txt") || status=$?
           jq -rs '.[] | select(.id.testResult) | "\(.id.testResult.label) status=\(.testResult.status) cachedRemotely=\(.testResult.executionInfo.cachedRemotely // false) strategy=\(.testResult.executionInfo.strategy // "-") seconds=\((.testResult.testAttemptDurationMillis // "0" | tonumber) / 1000)"' "$out/bep.json" | tee "$out/results.txt"
+          # A failed target's undeclared outputs (its traces and screenshots) and its log, for reading.
+          logs="$(bazel info --config=ci bazel-testlogs)"
+          for label in $(awk '/status=(FAILED|TIMEOUT)/{print $1}' "$out/results.txt" | sort -u); do
+            target=${label#//packages/dispatch:}
+            cp "$logs/packages/dispatch/$target/test.outputs/outputs.zip" "$out/$target-outputs.zip" 2>/dev/null || true
+            cp "$logs/packages/dispatch/$target/test.log" "$out/$target-test.log" 2>/dev/null || true
+          done
           echo "bazel test exit $status"
           exit "$status"
       - &upload
