@@ -35,9 +35,10 @@ const Env = "LEGION_MEMORY_GUARD_LIVE"
 // The program runs once whatever filter flag the command gives. A -test.run or -test.skip that
 // leaves its name out, a -test.list, or a -test.count of 0 would have testing.Main run nothing,
 // print PASS and exit 0, a pass with no verdict, as an old Job script's
-// -test.run=^TestControllerPodMemoryGuardLiveSandbox$ would. So Run parses the flags, sets those
-// four back to running every test once (filters), and hands testing.Main a match function that
-// takes every name.
+// -test.run=^TestControllerPodMemoryGuardLiveSandbox$ would. A -test.cpu that names more than one
+// count would run it once for each, outside -test.count, and a second run of a live program
+// measures a pod the first one has already filled. So Run parses the flags, sets those five back to
+// running every test once (filters), and hands testing.Main a match function that takes every name.
 func Run(programs map[string]func(*testing.T)) {
 	name := os.Getenv(Env)
 	if name == "" {
@@ -59,13 +60,14 @@ func Run(programs map[string]func(*testing.T)) {
 	flag.Parse()
 	for _, setting := range filters {
 		if err := flag.Set(setting[0], setting[1]); err != nil {
-			fmt.Fprintf(os.Stderr, "liveprogram: set -%s=%s, so no filter flag drops the program: %v\n", setting[0], setting[1], err)
+			fmt.Fprintf(os.Stderr, "liveprogram: set -%s=%s, so no flag drops the program or runs it again: %v\n", setting[0], setting[1], err)
 			os.Exit(2)
 		}
 	}
 	testing.Main(func(string, string) (bool, error) { return true, nil }, []testing.InternalTest{{Name: name, F: program}}, nil, nil)
 }
 
-// filters are the testing package's flags that can drop a test from a run, each with the value
-// that runs every test once.
-var filters = [][2]string{{"test.run", ""}, {"test.skip", ""}, {"test.list", ""}, {"test.count", "1"}}
+// filters are the testing package's flags that can drop a test from a run or run it more than once,
+// each with the value that runs every test once: -test.cpu empty runs at the process's GOMAXPROCS
+// alone.
+var filters = [][2]string{{"test.run", ""}, {"test.skip", ""}, {"test.list", ""}, {"test.count", "1"}, {"test.cpu", ""}}
