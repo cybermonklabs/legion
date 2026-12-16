@@ -1,0 +1,26 @@
+-- 20261216065522_handoffs_step_session.up.sql
+--
+-- Gives a handoff the session of the step it reports. The Legion daemon of an issue's own project
+-- writes the handoff a step's completion carries once that step's own session is gone, and it
+-- writes it as itself: the record's author is the daemon's session, proven by its broker token, and
+-- step_session is the session that held the step (api/handoffs.go, recordHandoffInput). Null on
+-- every handoff an agent writes of its own step, since there the author is that session, and null
+-- on every handoff written before this column.
+--
+-- A nullable column with no default, so the alter writes no row, and the release before this one,
+-- which neither reads nor writes it, keeps inserting handoffs beside this one unchanged
+-- (cmd/dispatch/README.md, "Database migrations"). The column and its check are two statements:
+-- an inline check is validated at once, which reads every row of the table under the alter's
+-- ACCESS EXCLUSIVE lock, while a check added `not valid` writes the catalog alone and still
+-- refuses every row written or updated after it. No stored row breaks it, since every one holds
+-- null.
+--
+-- The way back is an image rollback alone: the release before reads neither the column nor the
+-- check, and a handoff it writes leaves the column null. To drop them by hand, after no serving
+-- release writes the column:
+--   alter table handoffs drop constraint handoffs_step_session_check;
+--   alter table handoffs drop column step_session;
+-- That loses which session each daemon-written handoff reports, which nothing else holds, so a
+-- release that carries this migration would read those handoffs as an agent's own.
+alter table handoffs add column step_session text;
+alter table handoffs add constraint handoffs_step_session_check check (step_session is null or btrim(step_session) <> '') not valid;

@@ -763,7 +763,7 @@ func TestATestHandoffWhoseCallerIsCancelledWhileItWaitsRecordsNothing(t *testing
 	actor := model.Actor{Kind: "session", ID: sessionActor()["id"].(string)}
 	ended := make(chan error, 1)
 	go func() {
-		_, err := rig.writer.recordHandoff(ctx, rig.issue, "test", `{"tested":"H1"}`, actor)
+		_, err := rig.writer.recordHandoff(ctx, rig.issue, "test", `{"tested":"H1"}`, actor, nil)
 		ended <- err
 	}()
 	select {

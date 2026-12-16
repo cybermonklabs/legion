@@ -497,15 +497,15 @@ func TestAnEarlyHandoffAnswerDrainsUpToTheHandoffWritesLimit(t *testing.T) {
 	}
 }
 
-// The Legion daemon of an issue's own project writes a step's handoff under the session that holds
-// the step, which its own broker token cannot prove: the record's author is the session the body
-// names, not marked proven, on both routes, and the access-log line names the daemon as the caller
-// that sent it. Every other caller that proves a session and names another is 403
-// ACTOR_SESSION_MISMATCH and records nothing: the daemon of another project (which may write this
-// issue's other records as itself), a token that proves the daemon's session but holds no
-// legion-status, and one that holds legion-status but proves another session. The issue's daemon
-// naming a blank session id is that same refusal, naming the blank id.
-func TestTheIssuesDaemonWritesAHandoffUnderTheStepsSession(t *testing.T) {
+// The Legion daemon of an issue's own project writes the handoff a step's completion carries as
+// itself, its broker token proving legion-daemon:<the project>: the record's author is the daemon,
+// proven, and step_session is the session that held the step, stored and read back on both routes.
+// The access-log line names the daemon as the caller. Every other caller naming step_session is
+// refused and records nothing: the daemon of another project (which may write this issue's other
+// records as itself), a token that proves the daemon's session but holds no legion-status, one
+// that holds legion-status but proves another session, and an ordinary session writing its own
+// handoff. A blank step_session names no session and is refused the same way.
+func TestTheIssuesDaemonWritesAStepsHandoffAsItselfNamingTheStepsSession(t *testing.T) {
 	t.Parallel()
 	logged, logger := serverLog()
 	rig := newBrokerTokenRigOn(t, testServerOptions{logger: logger})
@@ -530,33 +530,38 @@ func TestTheIssuesDaemonWritesAHandoffUnderTheStepsSession(t *testing.T) {
 	role := liveNamedToken(caller.jkt)
 	role.Scope = ciphertoken.ScopeLegionStatus
 	rig.broker.Says(roleToken, role)
-	tester := map[string]any{"kind": "session", "id": "ses-tester"}
-	write := func(token, version string, actor map[string]any) *httptest.ResponseRecorder {
+	write := func(token, version string, body map[string]any) *httptest.ResponseRecorder {
 		if version == "v2" {
-			return rig.serve(caller.presenting(t, http.MethodPost, "/api/v2/issues/"+issue+"/handoffs", token, map[string]any{
-				"actor": actor, "phase": "test", "body": `{"head":"abc"}`,
-			}))
+			sent := map[string]any{"phase": "test", "body": `{"head":"abc"}`}
+			for key, value := range body {
+				sent[key] = value
+			}
+			return rig.serve(caller.presenting(t, http.MethodPost, "/api/v2/issues/"+issue+"/handoffs", token, sent))
 		}
-		return rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/issues/"+issue+"/handoffs/test", token, map[string]any{
-			"actor": actor, "body": `{"head":"abc"}`,
-		}))
+		sent := map[string]any{"body": `{"head":"abc"}`}
+		for key, value := range body {
+			sent[key] = value
+		}
+		return rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/issues/"+issue+"/handoffs/test", token, sent))
 	}
 
 	for _, refused := range []struct {
-		name, token, version string
-		actor                map[string]any
-		says                 string
+		name, token, version, code string
+		status                     int
+		body                       map[string]any
+		says                       string
 	}{
-		{"another project's daemon", otherDaemonToken, "v1", tester, "another writer"},
-		{"another project's daemon on v2", otherDaemonToken, "v2", tester, "another writer"},
-		{"the daemon's session without legion-status", unscopedDaemonToken, "v1", tester, "another writer"},
-		{"legion-status on another session", roleToken, "v1", tester, "another writer"},
-		{"the issue's daemon naming a blank session id", daemonToken, "v1", map[string]any{"kind": "session", "id": " "}, "blank id"},
+		{"another project's daemon", otherDaemonToken, "v1", "HANDOFF_FORBIDDEN", http.StatusForbidden, map[string]any{"step_session": "ses-tester"}, legionDaemonSessionPrefix + brokerTestProject},
+		{"another project's daemon on v2", otherDaemonToken, "v2", "HANDOFF_FORBIDDEN", http.StatusForbidden, map[string]any{"step_session": "ses-tester"}, legionDaemonSessionPrefix + brokerTestProject},
+		{"the daemon's session without legion-status", unscopedDaemonToken, "v1", "HANDOFF_FORBIDDEN", http.StatusForbidden, map[string]any{"step_session": "ses-tester"}, "legion-status"},
+		{"legion-status on another session", roleToken, "v1", "HANDOFF_FORBIDDEN", http.StatusForbidden, map[string]any{"step_session": "ses-tester"}, "the Legion daemon of the issue's own project"},
+		{"an ordinary session naming a step", roleToken, "v2", "HANDOFF_FORBIDDEN", http.StatusForbidden, map[string]any{"step_session": "ses-tester"}, "the Legion daemon of the issue's own project"},
+		{"the issue's daemon naming a blank step", daemonToken, "v1", "HANDOFF_INPUT", http.StatusBadRequest, map[string]any{"step_session": " "}, "step_session is blank"},
 	} {
-		answer := write(refused.token, refused.version, refused.actor)
+		answer := write(refused.token, refused.version, refused.body)
 		body := decodeBody[refusalAnswer](t, answer)
-		if answer.Code != http.StatusForbidden || body.Code != "ACTOR_SESSION_MISMATCH" || !strings.Contains(body.Error, refused.says) {
-			t.Errorf("%s: status=%d body=%s, want 403 ACTOR_SESSION_MISMATCH saying %q", refused.name, answer.Code, answer.Body.String(), refused.says)
+		if answer.Code != refused.status || body.Code != refused.code || !strings.Contains(body.Error, refused.says) {
+			t.Errorf("%s: status=%d body=%s, want %d %s saying %q", refused.name, answer.Code, answer.Body.String(), refused.status, refused.code, refused.says)
 		}
 	}
 	if got := countRows(t, rig.database, "select count(*) from handoffs where issue_key = $1", issue); got != 0 {
@@ -565,22 +570,39 @@ func TestTheIssuesDaemonWritesAHandoffUnderTheStepsSession(t *testing.T) {
 
 	for i, version := range []string{"v1", "v2"} {
 		before := len(accessLines(t, logged))
-		written := write(daemonToken, version, tester)
+		written := write(daemonToken, version, map[string]any{"step_session": "ses-tester"})
 		if written.Code != http.StatusCreated {
 			t.Fatalf("the daemon's %s write: status=%d body=%s, want 201", version, written.Code, written.Body.String())
 		}
 		handoff := decodeBody[model.HandoffSummary](t, written)
-		if handoff.Version != i+1 || handoff.Author.Kind != "session" || handoff.Author.ID != "ses-tester" || handoff.Author.Proven {
-			t.Fatalf("the daemon's %s write = %+v, want version %d by the session ses-tester, not proven", version, handoff, i+1)
+		daemonSession := legionDaemonSessionPrefix + brokerTestProject
+		if handoff.Version != i+1 || handoff.Author.Kind != "session" || handoff.Author.ID != daemonSession || !handoff.Author.Proven {
+			t.Fatalf("the daemon's %s write = %+v, want version %d by the proven session %s", version, handoff, i+1, daemonSession)
+		}
+		if handoff.StepSession == nil || *handoff.StepSession != "ses-tester" {
+			t.Fatalf("the daemon's %s write stored step_session %v, want ses-tester", version, handoff.StepSession)
+		}
+		read := decodeBody[model.Handoff](t, rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/handoffs/"+handoff.ID, daemonToken, nil)))
+		if read.StepSession == nil || *read.StepSession != "ses-tester" || read.Author.ID != daemonSession {
+			t.Fatalf("the %s handoff read back = %+v, want step_session ses-tester by %s", version, read.HandoffSummary, daemonSession)
 		}
 		lines := accessLines(t, logged)[before:]
-		if len(lines) != 1 {
-			t.Fatalf("the daemon's %s write wrote %d access-log lines:\n%s", version, len(lines), strings.Join(lines, "\n"))
+		if len(lines) == 0 {
+			t.Fatalf("the daemon's %s write wrote no access-log line", version)
 		}
-		for _, want := range []string{`caller_kind=session`, `caller=` + legionDaemonSessionPrefix + brokerTestProject + ` `, `credential=broker-token:` + brokerTestPerson} {
+		for _, want := range []string{`caller_kind=session`, `caller=` + daemonSession + ` `, `credential=broker-token:` + brokerTestPerson} {
 			if !strings.Contains(lines[0]+" ", want) {
 				t.Errorf("the daemon's %s write's access-log line %q does not carry %q", version, lines[0], want)
 			}
 		}
+	}
+
+	// An agent writing its own step's handoff names no step_session, and the record holds none.
+	own := write(roleToken, "v1", nil)
+	if own.Code != http.StatusCreated {
+		t.Fatalf("a session's own handoff: status=%d body=%s, want 201", own.Code, own.Body.String())
+	}
+	if handoff := decodeBody[model.HandoffSummary](t, own); handoff.StepSession != nil {
+		t.Fatalf("a session's own handoff stored step_session %q, want none", *handoff.StepSession)
 	}
 }

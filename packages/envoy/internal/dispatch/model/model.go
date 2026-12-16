@@ -4489,7 +4489,11 @@ type MessageWithdrawnEventPayload struct {
 // session that wrote it. CheckStatesSerial is the serial of the issue's newest
 // check.state_changed event (CheckStateChangedEventPayload.Serial) before a test handoff's
 // handoff.recorded, which the handoff's write stores (api.recordHandoff, handoffs.check_states_serial);
-// every other phase, and a handoff written before the column, holds none and omits it.
+// every other phase, and a handoff written before the column, holds none and omits it. StepSession
+// is the session of the step the handoff reports, which the Legion daemon of the issue's own
+// project names when it writes the handoff a step's completion carries as itself
+// (api.handoffStepSession, handoffs.step_session); a handoff an agent writes of its own step holds
+// none, since there Author is that session, and omits it.
 type HandoffSummary struct {
 	ID                string    `json:"id"`
 	IssueKey          string    `json:"issue_key"`
@@ -4498,6 +4502,7 @@ type HandoffSummary struct {
 	Author            Actor     `json:"author"`
 	CreatedAt         time.Time `json:"created_at"`
 	CheckStatesSerial *int64    `json:"check_states_serial,omitempty"`
+	StepSession       *string   `json:"step_session,omitempty"`
 }
 
 // Handoff is one phase handoff with its body: Body is the exact text the session sent, one JSON

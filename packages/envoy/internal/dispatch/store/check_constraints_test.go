@@ -259,6 +259,7 @@ var checkKinds = map[string]checkClass{
 	"going_events.going_events_sequence_check":                                        numericInvariant,
 	"going_request_posts.going_request_posts_one_post":                                rowInvariant,
 	"handoffs.handoffs_check_states_serial_check":                                     numericInvariant,
+	"handoffs.handoffs_step_session_check":                                            canonicalText,
 	"handoffs.handoffs_version_check":                                                 numericInvariant,
 	"issue_components.issue_components_check":                                         rowInvariant,
 	"issue_components.issue_components_mode_check":                                    onlySQL("the component write paths use SQL mode literals rather than a Go enum"),
