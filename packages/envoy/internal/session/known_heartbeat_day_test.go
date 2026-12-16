@@ -32,19 +32,19 @@ func heartbeatDay(t *testing.T, purge bool) (int, int) {
 	clock := &knownClock{at: time.Now()}
 	// The store's lines go to a buffer, not the test's log, so a day of 145 writes does not bury
 	// the run; a failure prints them, since the store says there what it could not do. A store
-	// whose open failed has had its WARN printed by requireKnownBucket already, so the buffer is
-	// printed only for a failure past it.
+	// whose bucket did not open has had its WARN printed by requireKnownBucket already, so the
+	// buffer is printed for every other failure, one at the open's cache wait included.
 	logs := &logtest.Buffer{}
-	opened := false
+	bucketWarned := false
 	t.Cleanup(func() {
-		if t.Failed() && opened {
+		if t.Failed() && !bucketWarned {
 			t.Logf("the store's log:\n%s", logs.String())
 		}
 	})
 	known := openKnownOn(t, conn, clock.Now, WithKnownSessionTimers(clocktest.New(clock.Now())),
 		WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))))
+	bucketWarned = known.watch() == nil
 	requireKnownBucket(t, known, logs)
-	opened = true
 	topics := []string{"notifications.dispatch.issue.K-0.>"}
 	for i := range 300 {
 		topics = append(topics, fmt.Sprintf("notifications.dispatch.issue.K-0.t%04d-%s", i, strings.Repeat("x", 3900)))
