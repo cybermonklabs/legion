@@ -55,10 +55,14 @@ func (s *Postgres) StartTask(ctx context.Context, tx pgx.Tx, task TaskID, place 
 
 // EndJoin writes the end of the join of task of the plan of issue at generation, the one write of
 // that end (the workflow's taskJoined): the needs whose merge GitHub refused as a conflict and
-// whether the join branch merged into the task's own branch (SetJoinResult), and the end of its
-// step's wait for the join (SetStepWait with StepWaitNone).
+// whether the join branch merged into the task's own branch (SetJoinResult), the end of what the
+// start that waited kept (KeepWaitedStart with none), which the start after the join has read
+// before this write, and the end of its step's wait for the join (SetStepWait with StepWaitNone).
 func (s *Postgres) EndJoin(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, conflicts []string, unmerged bool) error {
 	if err := s.SetJoinResult(ctx, tx, issue, generation, task, conflicts, unmerged); err != nil {
+		return err
+	}
+	if err := s.KeepWaitedStart(ctx, tx, issue, generation, task, WaitedStart{}); err != nil {
 		return err
 	}
 	return s.SetStepWait(ctx, tx, issue, generation, task, StepWaitNone, nil)

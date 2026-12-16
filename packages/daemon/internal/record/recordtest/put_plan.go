@@ -64,14 +64,24 @@ func putTask(ctx context.Context, tx pgx.Tx, records record.Store, at time.Time,
 	switch {
 	case want.Place.Started():
 		if !got.Place.Started() {
-			attempt, err := records.StartTask(ctx, tx, id, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, at)
+			since := at
+			if want.StepWaitSince != nil {
+				since = *want.StepWaitSince
+			}
+			attempt, err := records.StartTask(ctx, tx, id, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, since)
 			if err != nil {
 				return got, err
 			}
-			if attempt > 0 && want.StepWait != record.StepWaitJoin {
-				if err := records.EndJoin(ctx, tx, want.Issue, want.Generation, want.Task, want.JoinConflicts, want.JoinUnmerged); err != nil {
-					return got, err
-				}
+			switch {
+			case attempt > 0 && want.StepWait == record.StepWaitJoin && unset(reflect.ValueOf(want.WaitedStart)):
+				return got, fmt.Errorf("the daemon's start that waits for its join keeps what it would have told (WaitedStart)")
+			case attempt > 0 && want.StepWait == record.StepWaitJoin:
+				err = records.KeepWaitedStart(ctx, tx, want.Issue, want.Generation, want.Task, want.WaitedStart)
+			case attempt > 0:
+				err = records.EndJoin(ctx, tx, want.Issue, want.Generation, want.Task, want.JoinConflicts, want.JoinUnmerged)
+			}
+			if err != nil {
+				return got, err
 			}
 		}
 		moved := want.State

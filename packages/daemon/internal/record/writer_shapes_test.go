@@ -307,6 +307,7 @@ func TestPutPlanStartsEachTaskAsTheDaemonDoes(t *testing.T) {
 		v, tasks, steps := startPlan(1)
 		tasks[0].State, tasks[0].Place = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 1}
 		tasks[1].State, tasks[1].Place, tasks[1].StepWait = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 1}, StepWaitJoin
+		tasks[1].WaitedStart = WaitedStart{StepWaitFrom: phase.Admitted, StartFirst: true}
 		must(t, recordtest.PutPlan(ctx, tx, records, v, tasks, steps))
 		if got := taskOf(t, tx, planIssue, 1, "b"); got.StepWait != StepWaitJoin || got.JoinAttempt != 1 {
 			t.Fatalf("task b, whose join wait the test asked for, stands as %+v, want its step waiting for join attempt 1", got)
@@ -330,6 +331,10 @@ func TestPutPlanStartsEachTaskAsTheDaemonDoes(t *testing.T) {
 			tasks[1].State, tasks[1].Place = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 3}
 		}, "no such step"},
 		{"a running task at no act", func(tasks []PlanTask) { tasks[1].State = TaskRunning }, "(Place)"},
+		{"a join wait with nothing its start kept", func(tasks []PlanTask) {
+			tasks[0].State, tasks[0].Place = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 1}
+			tasks[1].State, tasks[1].Place, tasks[1].StepWait = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 1}, StepWaitJoin
+		}, "(WaitedStart)"},
 	} {
 		inTx(t, migratedStore(t), func(tx pgx.Tx) {
 			v, tasks, steps := startPlan(1)
