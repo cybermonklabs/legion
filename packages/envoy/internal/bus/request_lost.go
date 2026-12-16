@@ -424,7 +424,7 @@ func RequestUnsent(err error) bool {
 // a send on the caller's own goroutine is. A client still awaiting its first connection
 // (WithConnectInBackground), and a stopped one, answer as ensureConnWithContext does.
 func (c *Client) connForRequest(ctx context.Context) error {
-	if c.lockHeld(ctx) && !c.stopped() {
+	if c.lockHeld(ctx) && !c.stopped() && ctx == nil {
 		c.mu.Lock()
 		conn, awaiting := c.Conn, c.awaitingConnection
 		c.mu.Unlock()
