@@ -394,10 +394,10 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 			row(http.MethodPost, "/agents/{session_id}/artifacts", authAny, scopeSession, sightPath), "which sightOpenOnly serves"},
 		{"a filtered row names no row", row(http.MethodGet, "/comments/{id}/widgets", authAny, "", sightFiltered),
 			row(http.MethodGet, "/comments/{id}/widgets", authAny, "", sightPath), "which sightFiltered serves"},
-		{"an administrator reaches a project's row alone", reach("/issues/{key}/widgets", true),
-			reach("/projects/{key}/widgets", true), "lets a caller reach a project it does not see"},
-		{"an access account reaches a project's row alone", reach("/issues/{key}/widgets", false),
-			reach("/projects/{key}/widgets", false), "lets a caller reach a project it does not see"},
+		{"an administrator reaches a project's access record alone", reach("/projects/{key}/issues", true),
+			reach("/projects/{key}/access", true), "this route is not a project's access record"},
+		{"an access account reaches a project's membership answer alone", reach("/projects/{key}/issues", false),
+			reach("/projects/{key}/membership", false), "this route is not a project's membership answer"},
 	} {
 		if refused := sightClassRefusals([]apiRoute{rule.breaks}); len(refused) != 1 || !strings.Contains(refused[0], rule.says) {
 			t.Errorf("%s: the row that breaks it was refused %q, want one refusal saying %q", rule.name, refused, rule.says)

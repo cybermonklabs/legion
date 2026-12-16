@@ -30,7 +30,9 @@ const (
 	accessRestricted = "restricted@example.com"
 )
 
-// accessFixture is a server whose one administrator is accessAdmin, holding the four people.
+// accessFixture is a server whose one administrator is accessAdmin, holding the four people. Its
+// deployment has provisioned the projects the tests switch private (DISPATCH_PRIVATE_PROJECTS),
+// and no other, so a switch of any other is refused (TestTheOwnerMakesAProjectPrivate).
 type accessFixture struct {
 	handler  http.Handler
 	database *store.Store
@@ -40,6 +42,7 @@ type accessFixture struct {
 func newAccessFixture(t *testing.T, options testServerOptions) accessFixture {
 	t.Helper()
 	options.admins = []string{accessAdmin}
+	options.privateProjects = []string{"SECRET", "HIDDEN", "PRIV", "SEEN"}
 	handler, database, deps := newTestServer(t, options)
 	for email, kind := range map[string]string{accessOwner: "full", accessAdmin: "full", accessFull: "full", accessRestricted: "restricted"} {
 		seedMember(t, database, deps, email, kind, "")
@@ -140,12 +143,24 @@ func TestOnlyTheOwnerOrAnAdminChangesAProjectsAccess(t *testing.T) {
 
 }
 
-// The owner makes a project private on its access record: from then on a full member its list does
-// not name reads none of it, and one it names reads it until taken off.
+// The owner makes a project private on its access record, where the deployment has provisioned it
+// as one: from then on a full member its list does not name reads none of it, and one it names
+// reads it until taken off.
 func TestTheOwnerMakesAProjectPrivate(t *testing.T) {
 	t.Parallel()
 	f := newAccessFixture(t, testServerOptions{})
 	issue := f.project(t, "SECRET")
+	// A project the deployment has not provisioned as private is not switched, and stays public.
+	f.project(t, "OPENONLY")
+	wantAccess(t, "the owner switches an unprovisioned project private", f.send(t, http.MethodPut,
+		"/api/v2/projects/OPENONLY/access", map[string]any{"visibility": model.ProjectPrivate}, accessOwner),
+		http.StatusConflict, apicode.PrivateProjectNotProvisioned)
+	if record := decodeBody[model.ProjectAccess](t, f.send(t, http.MethodGet, "/api/v2/projects/OPENONLY/access", nil, accessOwner)); record.Visibility != model.ProjectPublic {
+		t.Errorf("OPENONLY after the refused switch reads %+v, want public", record)
+	}
+	wantAccess(t, "the administrator switches an unprovisioned project private", f.send(t, http.MethodPut,
+		"/api/v2/projects/OPENONLY/access", map[string]any{"visibility": model.ProjectPrivate}, accessAdmin),
+		http.StatusConflict, apicode.PrivateProjectNotProvisioned)
 	readIssue := func() int { return f.send(t, http.MethodGet, "/api/v2/issues/"+issue, nil, accessFull).Code }
 	if code := readIssue(); code != http.StatusOK {
 		t.Fatalf("a full member's read of the public project's issue: %d, want 200", code)
@@ -214,7 +229,56 @@ func TestAnAdminReachesEveryProjectsAccessRecordAndNoneOfItsContent(t *testing.T
 	}
 	wantAccess(t, "the administrator reads HIDDEN's issue after the transfer", f.send(t, http.MethodGet, "/api/v2/issues/"+issue, nil, accessAdmin),
 		http.StatusNotFound, apicode.Code{})
+}
 
+// An administrator's agent credential is held to its own list of projects, as an owner's is: a
+// token that does not list the private project neither reads nor writes its access record, and no
+// token of theirs reaches the member routes. Their own sign-in, which lists no project, keeps both.
+func TestAnAdminsTokenIsHeldToItsProjects(t *testing.T) {
+	t.Parallel()
+	f := newAccessFixture(t, testServerOptions{})
+	f.project(t, "SEEN")
+	f.project(t, "INFRA")
+	wantAccess(t, "the owner lists the administrator on SEEN", f.send(t, http.MethodPut,
+		"/api/v2/projects/SEEN/access/persons/"+accessAdmin, nil, accessOwner), http.StatusOK, apicode.Code{})
+	f.makePrivate(t, "SEEN")
+	mint := func(projects []string) string {
+		body := map[string]any{"name": "the administrator's", "scopes": []string{model.ScopePerson, model.ScopeApprove}}
+		if projects != nil {
+			body["projects"] = projects
+		}
+		minted := f.send(t, http.MethodPost, "/api/v2/me/agent-tokens", body, accessAdmin)
+		wantAccess(t, "the administrator mints a token", minted, http.StatusCreated, apicode.Code{})
+		return decodeBody[struct {
+			Token string `json:"token"`
+		}](t, minted).Token
+	}
+	for name, token := range map[string]string{"a token listing nothing": mint(nil), "a token listing INFRA alone": mint([]string{"INFRA"})} {
+		read := agentRequest(t, f.handler, http.MethodGet, "/api/v2/projects/SEEN/access", nil, token)
+		missing := agentRequest(t, f.handler, http.MethodGet, "/api/v2/projects/NOPE/access", nil, token)
+		if read.Code != http.StatusNotFound || gateRefusalOf(read) != (refusalAnswer{
+			Code: gateRefusalOf(missing).Code, Error: strings.ReplaceAll(gateRefusalOf(missing).Error, "NOPE", "SEEN"),
+		}) {
+			t.Errorf("%s reads SEEN's access: %d %s; a key no project holds: %d %s; want one 404",
+				name, read.Code, read.Body.String(), missing.Code, missing.Body.String())
+		}
+		wantAccess(t, name+" writes SEEN's access", agentRequest(t, f.handler, http.MethodPut, "/api/v2/projects/SEEN/access",
+			map[string]any{"owner": accessAdmin}, token), http.StatusNotFound, apicode.ProjectNotFound)
+		wantAccess(t, name+" lists the members", agentRequest(t, f.handler, http.MethodGet, "/api/v2/members", nil, token),
+			http.StatusForbidden, apicode.AdminRequired)
+		wantAccess(t, name+" marks a member", agentRequest(t, f.handler, http.MethodPut, "/api/v2/members/"+accessFull,
+			map[string]any{"member_kind": "full"}, token), http.StatusForbidden, apicode.AdminRequired)
+	}
+	// A token that lists SEEN reaches its record, and the administrator's own sign-in reaches both.
+	listed := mint([]string{"SEEN"})
+	wantAccess(t, "a token listing SEEN reads its access", agentRequest(t, f.handler, http.MethodGet,
+		"/api/v2/projects/SEEN/access", nil, listed), http.StatusOK, apicode.Code{})
+	wantAccess(t, "a token listing SEEN lists the members", agentRequest(t, f.handler, http.MethodGet, "/api/v2/members", nil, listed),
+		http.StatusForbidden, apicode.AdminRequired)
+	wantAccess(t, "the administrator's sign-in reads SEEN's access", f.send(t, http.MethodGet, "/api/v2/projects/SEEN/access", nil, accessAdmin),
+		http.StatusOK, apicode.Code{})
+	wantAccess(t, "the administrator's sign-in lists the members", f.send(t, http.MethodGet, "/api/v2/members", nil, accessAdmin),
+		http.StatusOK, apicode.Code{})
 }
 
 // An administrator makes a full member restricted, and back; nobody else may, and a person who

@@ -938,6 +938,9 @@ var (
 	TokenProjectsInvalid = Condition{"token projects invalid"}
 	// TokenProjectsMissing is a restricted member's personal token that lists no project.
 	TokenProjectsMissing = Condition{"restricted member's token lists no project"}
+	// PrivateProjectUnprovisioned is a switch to private of a project DISPATCH_PRIVATE_PROJECTS
+	// does not name.
+	PrivateProjectUnprovisioned = Condition{"project not provisioned as private"}
 )
 
 // Conditions specific to the lens write and its whole-chain read.

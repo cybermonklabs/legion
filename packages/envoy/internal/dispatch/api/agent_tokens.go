@@ -121,9 +121,9 @@ type createAgentTokenInput struct {
 	// is a read-only token's: read alone or beside person, never beside approve, p0 or issue-create.
 	Scopes *[]string `json:"scopes" enum:"person,approve,p0,issue-create,read"`
 	// Projects is the projects the new token lists, each one the request's credential sees
-	// (tokenProjects). None, or an empty array, lists none; a restricted member's token lists at
-	// least one, and a read-only token lists none.
-	Projects *[]string `json:"projects"`
+	// (tokenProjects). Omitted, null and an empty array alike list none; a restricted member's
+	// token lists at least one, and a read-only token lists none.
+	Projects []string `json:"projects"`
 }
 
 // createAgentToken is POST /api/v1/me/agent-tokens. Its answer is the one time the token's
@@ -381,16 +381,14 @@ const maxTokenProjects = 16
 // TOKEN_PROJECTS_INPUT; any list on a read-only token, whose table keeps none, 400
 // TOKEN_PROJECTS_INPUT; and no list from a restricted member, 400 PROJECTS_REQUIRED, since such a
 // token reads only the projects it lists (access.CredentialCovers).
-func (s *server) tokenProjects(w http.ResponseWriter, r *http.Request, requested *[]string, readOnly bool) ([]string, bool) {
+func (s *server) tokenProjects(w http.ResponseWriter, r *http.Request, requested []string, readOnly bool) ([]string, bool) {
 	viewer, err := s.callerViewer(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, false
 	}
-	projects := []string{}
-	if requested != nil {
-		projects = slices.Compact(slices.Sorted(slices.Values(*requested)))
-	}
+	// Never nil: agent_tokens.projects holds an empty array for a token that lists none.
+	projects := append([]string{}, slices.Compact(slices.Sorted(slices.Values(requested)))...)
 	switch {
 	case len(projects) == 0 && viewer.Restricted:
 		writeError(w, r, apicode.ProjectsRequired,

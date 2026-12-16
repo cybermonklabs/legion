@@ -22,7 +22,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope:       scopeProject,
 		ProjectOf:   projectPathProject,
 		OAuthScopes: v2SettlesScope,
-		Resource:    "access", Kind: kindSingleton,
-		Refusals: projectAccessWriteRefusals(accessOwnerRefusal),
+		Refusals:    projectAccessWriteRefusals(accessOwnerRefusal, privateUnprovisionedRefusal),
 	}
 })

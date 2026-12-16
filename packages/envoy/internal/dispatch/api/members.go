@@ -24,15 +24,22 @@ type memberInput struct {
 // names no limit reads.
 const maxMemberPage = 100
 
-// requireAdmin is the person r acts for (actingPerson) where they are an administrator, and false,
-// with the refusal written, where they are not: 403 ADMIN_REQUIRED.
+// requireAdmin is the person r acts for (actingPerson) where they act as an administrator over
+// the members (adminReaches with no project: only their own sign-in does), and false, with the
+// refusal written, where they do not: 403 ADMIN_REQUIRED.
 func (s *server) requireAdmin(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
 	by, ok := s.actingPerson(w, r)
 	if !ok {
 		return model.Actor{}, false
 	}
-	if !s.isAdmin(by) {
-		writeError(w, r, apicode.AdminRequired, "only an administrator of this Dispatch (DISPATCH_ADMINS) reads and changes its members")
+	viewer, err := s.callerViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Actor{}, false
+	}
+	if !s.adminReaches(r, viewer, "") {
+		writeError(w, r, apicode.AdminRequired,
+			"only an administrator of this Dispatch (DISPATCH_ADMINS), signed in as themselves rather than through an agent's credential, reads and changes its members")
 		return model.Actor{}, false
 	}
 	return by, true

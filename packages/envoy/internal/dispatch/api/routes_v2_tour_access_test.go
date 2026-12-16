@@ -34,8 +34,10 @@ func accessTourSteps() []tourStep {
 			Setup: onProject(nil, nil), Missing: projectMissing,
 		},
 		{
+			// Public: a switch to private needs the project in DISPATCH_PRIVATE_PROJECTS, which the
+			// tour's deployment names none of (TestTheOwnerMakesAProjectPrivate holds that).
 			Method: http.MethodPut, Pattern: "/projects/{key}/access", Status: http.StatusOK,
-			Setup: onProject(nil, map[string]any{"visibility": model.ProjectPrivate}), Missing: projectMissing,
+			Setup: onProject(nil, map[string]any{"visibility": model.ProjectPublic}), Missing: projectMissing,
 		},
 		{
 			Method: http.MethodPut, Pattern: "/projects/{key}/access/persons/{email}", Status: http.StatusOK,

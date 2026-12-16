@@ -238,7 +238,7 @@ func OwnerAllowed(ctx context.Context, q store.Queryer, owner string) (string, e
 		return "", fmt.Errorf("read a person's member kind: %w", err)
 	}
 	if model.MemberKind(kind) != model.MemberFull {
-		return "", OwnerNotAllowed(login)
+		return "", errOwnerNotAllowed
 	}
 	return login, nil
 }
@@ -304,11 +304,10 @@ func GiveOwnerless(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner
 	return err
 }
 
-// OwnerNotAllowed is the refusal of login as an owner: one who is no full member who has signed in,
-// or, to a caller that may not see them, a person it is answered for exactly as for such a one.
-func OwnerNotAllowed(login string) error {
-	return fmt.Errorf("%w: %s is not one", ErrOwnerNotAllowed, model.CanonicalLogin(login))
-}
+// errOwnerNotAllowed is the refusal of a person as an owner: one who is no full member who has
+// signed in. It names nobody, since an access route sends its text to the caller
+// (api's writeAccessError), and the caller named the person.
+var errOwnerNotAllowed = fmt.Errorf("%w: the new owner is not one", ErrOwnerNotAllowed)
 
 // SetVisibility makes project key public or private. It appends project.access_changed in tx.
 // Who may switch it is the caller's to decide first: the project's owner or an administrator

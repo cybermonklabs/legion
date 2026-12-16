@@ -4,7 +4,8 @@ package api
 // lets an administrator (DISPATCH_ADMINS) reach every project's record (routeRow.AdminsReach), so a
 // private project whose owner left can be given to another, while every content route still holds
 // the administrator to the project's list. Only an administrator or the project's owner, each a
-// full member, changes a record: private is the owner's setting on their project.
+// full member, changes a record: private is the owner's setting on their project. An
+// administrator's agent credential is held to its own list as an owner's is (adminReaches).
 
 import (
 	"context"
@@ -29,13 +30,13 @@ type projectAccessInput struct {
 
 // getProjectAccess answers GET /projects/{key}/access: the project's owner, visibility, list and
 // Slack channels, as the caller's viewer reads them, so a project it does not see answers as a key
-// no project holds, and to an administrator every project's (adminViewer).
+// no project holds, and to an administrator every project's it reaches (adminReaches).
 func (s *server) getProjectAccess(w http.ResponseWriter, r *http.Request) {
 	_, viewer, ok := s.actingViewer(w, r)
 	if !ok {
 		return
 	}
-	if s.adminViewer(viewer) {
+	if s.adminReaches(r, viewer, r.PathValue("key")) {
 		viewer = *model.ServerViewer
 	}
 	pool, err := s.readyPool()
@@ -61,6 +62,15 @@ func (s *server) putProjectAccess(w http.ResponseWriter, r *http.Request) {
 	input := v2Body[projectAccessInput](r)
 	if input.Owner == nil && input.Visibility == nil {
 		writeError(w, r, apicode.ProjectAccessInput, "name the owner, the visibility, or both")
+		return
+	}
+	// A project is switched private only where the deployment has provisioned it as one: its
+	// namespace, stores and grants exist (DISPATCH_PRIVATE_PROJECTS). A project already private
+	// stays so whatever the list names, and is switched public by its owner at any time.
+	if input.Visibility != nil && *input.Visibility == model.ProjectPrivate &&
+		!slices.Contains(s.deps.PrivateProjects, r.PathValue("key")) {
+		writeError(w, r, apicode.PrivateProjectNotProvisioned,
+			"this deployment has provisioned no private project of this key (DISPATCH_PRIVATE_PROJECTS), so it is not made private here")
 		return
 	}
 	s.writeProjectAccess(w, r, by, "", func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error) {
@@ -173,7 +183,7 @@ func (s *server) mayChangeAccess(w http.ResponseWriter, r *http.Request, by mode
 		s.writeHandlerError(w, r, err)
 		return false
 	}
-	if viewer.Restricted || !s.adminViewer(viewer) && (owner == nil || *owner != by.ID) {
+	if viewer.Restricted || !s.adminReaches(r, viewer, r.PathValue("key")) && (owner == nil || *owner != by.ID) {
 		writeError(w, r, apicode.ProjectOwnerRequired,
 			"only the project's owner or an administrator of this Dispatch changes who may see it")
 		return false
@@ -233,15 +243,19 @@ func (s *server) writeAccessError(w http.ResponseWriter, r *http.Request, err er
 	s.writeHandlerError(w, r, err)
 }
 
-// isAdmin reports whether by, a person actingPerson answered, is one of the deployment's
-// administrators (DISPATCH_ADMINS).
-func (s *server) isAdmin(by model.Actor) bool {
-	return by.Kind == "user" && slices.Contains(s.deps.Admins, by.ID)
-}
-
-// adminViewer reports whether viewer is an administrator's (DISPATCH_ADMINS) who is a full member:
-// the viewer the sight gate lets reach every project's access record (routeRow.AdminsReach), and
-// whose access write of a project is taken as its owner's.
-func (s *server) adminViewer(viewer model.Viewer) bool {
-	return !viewer.Restricted && viewer.Person != "" && slices.Contains(s.deps.Admins, viewer.Person)
+// adminReaches reports whether r's caller acts as an administrator (DISPATCH_ADMINS) over project
+// key: viewer, r's, is an administrator's who is a full member, and r carries either the person's
+// own sign-in, which lists no project, or a credential whose own list names key. An agent's
+// credential is so held to its list as an owner's is: one that does not name a private project
+// neither sees it nor changes who sees it. key "" is the deployment's members (members.go), which
+// reach every project, more than any list names, so only the person's own sign-in reaches them.
+func (s *server) adminReaches(r *http.Request, viewer model.Viewer, key string) bool {
+	if viewer.Restricted || viewer.Person == "" || !slices.Contains(s.deps.Admins, viewer.Person) {
+		return false
+	}
+	caller, ownSignIn, err := s.optionalActor(r)
+	if err != nil {
+		return false
+	}
+	return ownSignIn || key != "" && caller.Credential != nil && slices.Contains(caller.Credential.Projects, key)
 }

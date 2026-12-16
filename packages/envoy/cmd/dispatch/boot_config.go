@@ -30,6 +30,10 @@ type bootConfig struct {
 	// access record, though not its content. Empty names nobody, and the member routes then admit
 	// no caller.
 	Admins []string
+	// PrivateProjects is DISPATCH_PRIVATE_PROJECTS: the keys of the projects the deployment has
+	// provisioned as private, the only ones a switch to private is allowed for
+	// (api.Deps.PrivateProjects). Empty names none.
+	PrivateProjects []string
 	// AccessAccounts is DISPATCH_ACCESS_ACCOUNTS: the subjects of the verified service-account
 	// tokens that read the project and person access answers (api.Deps.AccessAccounts). Empty
 	// names none, and those routes then admit no caller.
