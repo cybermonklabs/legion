@@ -94,14 +94,19 @@ func (s *server) getIssueMap(w http.ResponseWriter, r *http.Request) {
 
 // Materialize the reads before returning so layout and response writes hold no connection.
 func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, error) {
-	pool := s.deps.Store.Pool
 	// Keep the walk, inherited priorities and blockers in one snapshot: a concurrent reparent
 	// must not leave a card in its old lane with the priority or links of its new tree.
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return issueMapRows{}, err
-	}
-	defer tx.Rollback(ctx)
+	var read issueMapRows
+	err := s.deps.Store.Pool.RunReadOnly(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
+		var err error
+		read, err = s.readIssueMapIn(ctx, tx, key)
+		return err
+	})
+	return read, err
+}
+
+// readIssueMapIn is readIssueMap's reads, in tx.
+func (s *server) readIssueMapIn(ctx context.Context, tx pgx.Tx, key string) (issueMapRows, error) {
 	nodes := []issueMapNode{}
 	indexes := map[string]int{}
 	var walked, drawn []string

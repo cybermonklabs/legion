@@ -617,27 +617,21 @@ func (p *PgVersioned) MaterializeAt(ctx context.Context, room string, version pe
 	// opener: the pool refuses a second connection taken under it (store.ErrNestedAcquire). It reads
 	// one snapshot, as Load does, since stateThrough can read the room's updates twice.
 	ctx = store.WithTransactionTracking(ctx)
-	tx, err := p.pool().BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return nil, fmt.Errorf("begin materialize document: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	head, err := p.head(ctx, tx, room)
-	if err != nil {
-		return nil, err
-	}
-	if head == 0 {
-		return nil, persistence.ErrRoomNotFound
-	}
-	if version > head {
-		version = head
-	}
-	update, err := stateThrough(p.logger, room, version, storedUpdates(ctx, tx, room, version), p.maxPendingItems)
+	var update []byte
+	err := p.pool().RunReadOnly(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
+		head, err := p.head(ctx, tx, room)
+		if err != nil {
+			return err
+		}
+		if head == 0 {
+			return persistence.ErrRoomNotFound
+		}
+		through := min(version, head)
+		update, err = stateThrough(p.logger, room, through, storedUpdates(ctx, tx, room, through), p.maxPendingItems)
+		return err
+	})
 	if err != nil {
 		return nil, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, fmt.Errorf("commit materialize document: %w", err)
 	}
 	return update, nil
 }

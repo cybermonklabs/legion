@@ -196,6 +196,13 @@ func (startup *startupState) startStoreLoops() {
 	} else {
 		go texttreefill.Run(ctx, database.Pool, textTreeFillLeases, buildCommit)
 	}
+	// The hot relations, loaded again once the database's postmaster start is other than the
+	// one last loaded for (store.Store.RunCacheReplay), under the lease cache-replay, taken on
+	// R25's boot fix's reservation, which buildAppContext has finished with (reserveLeases).
+	// DISPATCH_CACHE_REPLAY=off starts no replay.
+	if !boot.CacheReplayOff {
+		go database.RunCacheReplay(ctx, leases.parentStatusFix)
+	}
 	// Each document's edit notice goes once its quiet window after a person's last
 	// settled version ends, as one artifact.human_edited event; the window is a row, so a notice
 	// still pending when this process stops is sent by the next sweep of either process. The sweep

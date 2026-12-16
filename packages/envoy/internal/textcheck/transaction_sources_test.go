@@ -118,9 +118,10 @@ type transactionWay struct {
 // TryWrite sets lock_timeout and each of the Inbox's count slices sets plan_cache_mode
 // (api.inboxCountPlanMode): that is a batch sent with no begin, no way of its own.
 var transactionWays = map[string]transactionWay{
-	"Pool.Begin":        {opener: "beginOnPool", bound: callerTransactionBound},
-	"Pool.BeginTx":      {opener: "beginTxOnPool", bound: callerTransactionBound},
-	"Pool.BeginHolding": {opener: "beginHoldingOnPool", bound: callerTransactionBound},
+	"Pool.Begin":   {opener: "beginOnPool", bound: callerTransactionBound},
+	"Pool.BeginTx": {opener: "beginTxOnPool", bound: callerTransactionBound},
+	"a read-only transaction that may run again (Pool.RunReadOnly)": {opener: "readOnlyOnPool", bound: callerTransactionBound},
+	"Pool.BeginHolding":                             {opener: "beginHoldingOnPool", bound: callerTransactionBound},
 	"Begin on a connection held from Pool.Acquire":  {opener: "beginOnAcquired", bound: callerTransactionBound},
 	"Begin on the rooms pool (Pool.Rooms)":          {opener: "beginOnRooms", bound: callerTransactionBound},
 	"Begin on a connection of Pool.Dedicated":       {opener: "beginOnDedicated", bound: callerTransactionBound},
@@ -161,9 +162,10 @@ type inventoriedTransaction struct {
 
 // transactions is the inventory of the transactions of the meaning vector work, the embedding
 // queue, the task progress beside it, the block index's scope read and window write, the steps
-// count, the Inbox's ask-thread reads, the read of stored display trees and two test hooks, keyed
-// by the function that opens each, as transactionSources keys a function. Each function must be in
-// the server program, its way in transactionWays, and its bound held where it names one.
+// count, the Inbox's ask-thread reads, the read of stored display trees, the cache replay's ranges
+// and two test hooks, keyed by the function that opens each, as transactionSources keys a function.
+// Each function must be in the server program, its way in transactionWays, and its bound held where
+// it names one.
 var transactions = map[string]inventoriedTransaction{
 	"internal/dispatch/texttrees.(Table).readSlice": {way: "a batch sent with no begin (Pool.SendBatch)", bound: transactionBound{
 		function: "internal/dispatch/texttrees.(Table).readSlice", text: "readKeysBoundSetting",
@@ -233,6 +235,9 @@ var transactions = map[string]inventoriedTransaction{
 		why: "the replies, the rewordings and the followers of an Inbox's or an issue's asks, each a statement of its own, its whole implicit transaction, over at most askThreadSlice asks, so a statement's reads follow its slice and not the page; no timer bounds one"}},
 	"internal/dispatch/api.scanAskReaches": {way: "a query sent with no begin (Pool.Query)", bound: transactionBound{text: "none",
 		why: "the claimant and the route of the asks, one statement, its whole implicit transaction, for each slice of askThreadSlice asks (scanAskReachSlice); no timer bounds one"}},
+	"internal/dispatch/store.(*cacheReplay).loadRange": {way: "a batch sent with no begin (Pool.SendBatch)", bound: transactionBound{
+		function: "internal/dispatch/store.(*cacheReplay).loadRange", text: "cacheReplayBounds",
+		why: "the cache replay's one range, its whole implicit transaction: its first statement sets statement_timeout cacheReplayStatementBound (2 s), which ends pg_prewarm's read of at most cacheReplayRangeBlocks (1,024) blocks on the server, and lock_timeout 1 ms, so a relation a migration holds is given up rather than waited for"}},
 }
 
 // transactionWatchCases is each case of the transaction log's tests: each test of

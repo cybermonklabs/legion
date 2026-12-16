@@ -94,15 +94,32 @@ func (s *Store) lockTimeout() time.Duration {
 //go:embed all:migrations
 var migrationFiles embed.FS
 
-// poolSizeParam is the connection-string parameter Open refuses. Dispatch chooses the pool
-// ceiling from production's sizes or a test budget, not the connection string. Silently
-// ignoring a connection string's pool size would leave the operator tuning a number nobody
-// reads.
+// poolSizeParam is the connection-string parameter Open refuses for the pool's size. Dispatch
+// chooses the pool ceiling from production's sizes or a test budget, not the connection string.
+// Silently ignoring a connection string's pool size would leave the operator tuning a number
+// nobody reads. poolPingParam is the one it refuses for the same reason for the bound on the ping
+// every pool takes from PoolConfig (poolPingTimeout).
 //
 // The other pool parameters are not refused because they are not ignored: the shared pool
 // keeps whatever minimums the connection string sets, and every separate pool resets both
 // minimums to zero (Pool.openSeparateLocked).
-const poolSizeParam = "pool_max_conns"
+const (
+	poolSizeParam = "pool_max_conns"
+	poolPingParam = "pool_ping_timeout"
+)
+
+// poolPingTimeout bounds the ping pgxpool makes of a connection idle more than a second before it
+// hands it out, its default ShouldPing, which every pool but the transaction observer's keeps
+// (configureObserver). That ping is what finds a connection to a primary a failover stopped:
+// pgxpool's health check pings no idle connection (its checkConnsHealth closes only those past
+// MaxConnIdleTime or MaxConnLifetime). A ping that fails or reaches the bound destroys the
+// connection, and the acquire takes another or opens one. pgx bounds no ping by default, so a ping
+// on a connection whose server is gone without a reset - a path that drops its packets - waits out
+// the caller's whole deadline and leaves the acquire no time for another connection
+// (pgxpool.Config.PingTimeout). The ping is one empty statement its connection's own idle backend
+// answers at once; a second is a fifth of the 5 s a request's client waits, which leaves the
+// acquire the time to open a connection to the new primary.
+const poolPingTimeout = time.Second
 
 // DSNSetting names the setting Dispatch's DSN comes from, as the store's refusals name it (pgdsn).
 const DSNSetting = "DATABASE_URL"
@@ -183,12 +200,12 @@ func WithTransactionSpansAfter(after time.Duration) OpenOption {
 // as every connection opened from Pool.Config does; each also adds each statement and each wait
 // for a connection a request makes to that request's access-log line (requestTimer), and gives
 // back a large statement's encoded arguments when it returns to its pool (argumentReleaser). The
-// pools Pool.separate copies from its configuration do all four, and inherit MaxConnIdleTime and
-// HealthCheckPeriod when WithMaxConnIdleTime sets them. A URL holding an "@" after its user part,
-// where a password holding an "@" or a "/" leaves part of itself, is refused by DSNSetting alone
-// before anything connects (pgdsn.Refusal), and every failure to parse, open or reach the database
-// is named without the URL's password (pgdsn.ConnectError, which PoolConfig's and ConnConfig's
-// parse answers too), since Dispatch logs it.
+// pools Pool.separate copies from its configuration do all four, keep its ping bound, and inherit
+// MaxConnIdleTime and HealthCheckPeriod when WithMaxConnIdleTime sets them. A URL holding an "@"
+// after its user part, where a password holding an "@" or a "/" leaves part of itself, is refused
+// by DSNSetting alone before anything connects (pgdsn.Refusal), and every failure to parse, open
+// or reach the database is named without the URL's password (pgdsn.ConnectError, which
+// PoolConfig's and ConnConfig's parse answers too), since Dispatch logs it.
 //
 // It is the store of the seed and of the operator commands that write nothing (cmd/dispatch's
 // stored-order and the decisions step's --dry-run), which no transaction watch follows: the serving
@@ -245,14 +262,19 @@ func openWith(ctx context.Context, databaseURL string, opts []OpenOption, watch 
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
 	}
-	declared, err := declaresPoolSize(databaseURL)
+	declared, err := declaredPoolParams(databaseURL)
 	if err != nil {
 		return nil, err
 	}
-	if declared {
+	switch {
+	case slices.Contains(declared, poolSizeParam):
 		return nil, fmt.Errorf(
 			"DATABASE_URL sets %s, which Dispatch does not honour: the selected pool ceiling is %d. Remove the parameter",
 			poolSizeParam, sizes.Shared)
+	case slices.Contains(declared, poolPingParam):
+		return nil, fmt.Errorf(
+			"DATABASE_URL sets %s, which Dispatch does not honour: every pool bounds the ping of a connection idle past a second at %v. Remove the parameter",
+			poolPingParam, poolPingTimeout)
 	}
 	config, err := PoolConfig(databaseURL)
 	if err != nil {
@@ -334,14 +356,16 @@ func applySessionSettings(config *pgx.ConnConfig) {
 
 // PoolConfig is the configuration of a pool on the Dispatch database databaseURL names, as Open
 // builds its own before it sizes it: every connection scans timestamptz in UTC
-// (scanTimestampsInUTC) and carries sessionSettings. A pool of a size or shape of its own, such as
-// a test's pool of one connection, starts from it, or from Pool.Config, never from the bare URL.
+// (scanTimestampsInUTC) and carries sessionSettings, and the pool bounds the ping of a connection
+// idle past a second at poolPingTimeout. A pool of a size or shape of its own, such as a test's
+// pool of one connection, starts from it, or from Pool.Config, never from the bare URL.
 func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 	config, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
 	config.AfterConnect = scanTimestampsInUTC
+	config.PingTimeout = poolPingTimeout
 	applySessionSettings(config.ConnConfig)
 	return config, nil
 }
@@ -391,20 +415,25 @@ func scanTimestampsInUTC(_ context.Context, conn *pgx.Conn) error {
 	return nil
 }
 
-// declaresPoolSize reports whether databaseURL carries poolSizeParam. It asks pgx.ParseConfig
-// rather than pgxpool.ParseConfig or the raw string. pgxpool is the layer that consumes the
-// parameter - it folds it into MaxConns and deletes it from RuntimeParams - so its parse
-// cannot answer the question, while the layer underneath it leaves the parameter there.
+// declaredPoolParams answers which of poolSizeParam and poolPingParam databaseURL carries. It asks
+// pgx.ParseConfig rather than pgxpool.ParseConfig or the raw string. pgxpool is the layer that
+// consumes the parameters - it folds each into its Config and deletes it from RuntimeParams - so
+// its parse cannot answer the question, while the layer underneath it leaves them there.
 // Scanning the string instead would answer a different question: keyword/value values may be
-// quoted or backslash-escaped and may contain the parameter's own name, and a keyword may be
+// quoted or backslash-escaped and may contain a parameter's own name, and a keyword may be
 // separated from its "=" by whitespace, so a scanner refuses valid passwords and misses
 // "pool_max_conns = 4", which pgx honours.
-func declaresPoolSize(databaseURL string) (bool, error) {
+func declaredPoolParams(databaseURL string) ([]string, error) {
 	config, err := pgx.ParseConfig(databaseURL)
 	if err != nil {
-		return false, pgdsn.ConnectError(DSNSetting, databaseURL, err)
+		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
-	_, declared := config.RuntimeParams[poolSizeParam]
+	var declared []string
+	for _, param := range []string{poolSizeParam, poolPingParam} {
+		if _, ok := config.RuntimeParams[param]; ok {
+			declared = append(declared, param)
+		}
+	}
 	return declared, nil
 }
 

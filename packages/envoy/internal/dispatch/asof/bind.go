@@ -103,6 +103,21 @@ func Bind(sql string, cut Cut) (string, error) {
 	return sql[:first.start] + "with " + list + "\n" + sql[first.start:], nil
 }
 
+// Reads reports whether sql is one statement that reads by Bind's rule: its first word after its
+// WITH list is select, values, table or "(", and that list holds no insert, update, delete or
+// merge. As for Bind, a read that calls a function that writes, such as nextval, reads to it. The
+// store asks it only of a statement outside a transaction that a failover cut, to tell a read it
+// runs again from a write it runs again only where nothing of it was sent (store.FailoverCut).
+func Reads(sql string) bool {
+	scan := scanner{sql: sql}
+	first := scan.next()
+	if first.kind == tokenEnd {
+		return false
+	}
+	head := scan.head(first)
+	return head.write == "" && head.reads(sql) && scan.single() == ""
+}
+
 // passes reports whether a statement that begins with word reads and sets no table: Bind
 // returns it unchanged.
 func passes(word string) bool {

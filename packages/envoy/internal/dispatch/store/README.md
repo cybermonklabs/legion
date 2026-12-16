@@ -374,6 +374,28 @@ A serving connection sends these before the watch follows it, so no candidate co
 The startup message's settings (`sessionSettings`, and the observer's and the text trees' timeouts) are no statement, and the pool's `AfterConnect` (`scanTimestampsInUTC`, `store.go:344`) registers codecs on the connection and sends nothing, once the watch follows it.
 Once it follows a connection, the watch's writer still misses a batch on a connection whose `DefaultQueryExecMode` is `QueryExecModeExec`, which pgconn's `ExecBatch` writes past it; no pool of Dispatch's sets that mode, and only a DSN's `default_query_exec_mode` would.
 
+**After a failover each pool replaces its dead connections, and a read the failover cut runs again.**
+Every pool the server opens takes `PoolConfig`'s bound on pgxpool's ping of a connection idle more than a second before it hands it out: 1 s (`poolPingTimeout`).
+The transaction observer's pool keeps the bound and pings nothing (`configureObserver`).
+The ping is what finds a connection to a primary a failover stopped, since pgxpool's health check pings no connection; a ping that fails or reaches its bound destroys the connection, and the acquire takes or opens another.
+`Open` refuses a connection string that sets `pool_ping_timeout`, as it refuses `pool_max_conns`.
+
+The pool runs again work that a failover cut (`FailoverCut`: 57P01, 57P02, 57P03, SQLSTATE class 08, a connection that could not be made, or one that broke), on a new connection, after a wait of 100 ms doubled for each run up to 1 s, plus up to half of it, within the caller's deadline or, where the context has none, 5 s from the first failure.
+A read runs again: a lone `Query`, `QueryRow`, `Exec` or `SendBatch` whose statements `asof.Reads` reads as reads, any statement under a cut, and a transaction of `RunReadOnly`, whose function runs again from its begin.
+A lone read run again goes in a read-only transaction of its own, so a read that calls a function that writes and had committed before the cut fails with 25006 rather than write twice.
+A write runs again only where `pgconn.SafeToRetry` shows that nothing of it was sent, and so does the begin of a transaction `Begin` or `BeginTx` opens, but for one opened read-only, whose begin runs again as a read does; a statement inside such a transaction never runs again.
+`Query`'s rows and a batch's results run again only until they hand their caller a row or a result; after that, a failure is the caller's.
+Each run again writes `dispatch: running again database work a failover cut` at INFO, with `path` (the function that asked for the work, as `api.(*server).issueCollaboratorsOf`), `route`, `work`, `read`, `code` (the SQLSTATE, or `connect`, `network` or `unsent`), `attempt` and `wait_ms`, and work that ran again writes once at its end `dispatch: database work a failover cut ended`, with `outcome` `answered` or `gave_up`, `attempts`, `elapsed_ms` and `bound_ms`.
+Work that answers at its first run writes nothing and reads no stack.
+
+**The cache replay loads the hot relations again after the database's postmaster starts.**
+Cloud SQL offers no automatic prewarm, so `Store.RunCacheReplay` (lease `cache-replay`, every 30 s from a tick at start) reads `pg_postmaster_start_time()` and, for a start other than the one the one-row table `cache_replay` records, loads with `pg_prewarm` (migration `20261216173438_pg_prewarm`) a fixed list: the valid HNSW indexes, found by access method so the partitions of `meaning_vectors` are among them, the valid `bm25` indexes, then the primary keys of the hot tables (`cacheReplayTables`), each list from its smallest relation.
+It reads `shared_buffers` and each relation's size as it replays: taken from the smallest, the relations that fit together in a quarter of `shared_buffers` load into it (`buffer`), and each larger one into the page cache (`read`), so an index the size of the pool, as production's `embeddings_cosine`, pushes out no page a request reads.
+It loads one relation at a time, 1,024 blocks a statement, each range one batch and so one implicit transaction whose first statement sets a 2 s `statement_timeout` and a 1 ms `lock_timeout`, and rests as long as the range ran before the next.
+A range that fails gives up its relation; a failover's cut or the end of the process stops the replay before it records the start, so the next holder of the lease replays that start from the beginning.
+It writes `dispatch: cache replay began`, `dispatch: cache replay loaded a relation` (with `relation`, `list`, `mode`, `bytes`, `blocks`, `ranges` and `elapsed_ms`) and `dispatch: cache replay ended` at INFO, and `dispatch: cache replay gave up a relation` and `dispatch: cache replay stopped` at WARN.
+It holds its lease on the lease pool's connection reserved for R25's boot fix, which the boot finishes with before it starts any loop, so the replay adds no connection to a process; `DISPATCH_CACHE_REPLAY=off`, read once at boot, starts no replay.
+
 **BM25 word counts.**
 `search_items_bm25_counts` holds the BM25 word counts of each search item whose text exceeds `search_items_bm25_min_bytes()` (4096 bytes): one vector and one length per chunk of the text, cut as pg_textsearch 1.5.1 cuts it (`search_items_bm25_chunks`), and the fingerprint they were computed under, keyed as `search_items` is and deleted with its row (on delete cascade).
 The counts live in a table of their own because pg_textsearch keeps an old row version in its bm25 indexes' document count, total length and term frequencies: writing them into `search_items` would rewrite every long row, and move the scores and the ranks of the read that scores from text.

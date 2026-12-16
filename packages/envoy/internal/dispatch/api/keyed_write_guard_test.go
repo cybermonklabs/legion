@@ -128,6 +128,17 @@ var keyedWriteGuardStops = map[string]string{
 	// The pool itself: its statement methods are what the guard looks for at their call sites.
 	"store.Pool.Exec": "", "store.Pool.Query": "", "store.Pool.QueryRow": "", "store.Pool.SendBatch": "",
 	"store.Pool.CopyFrom": "", "store.Pool.Begin": "", "store.Pool.BeginTx": "", "store.Pool.begin": "",
+	// The pool running again a lone statement or batch a failover cut (store's rerunRows, rerunRow,
+	// rerunBatch and rerunBatchRow, failover.go): what it sends again is the statement or batch its
+	// caller handed Query, QueryRow or SendBatch, which the guard reads at that call, and a write it
+	// sends again only where pgconn.SafeToRetry shows nothing of it was sent.
+	"store.rerunRows.Next":      "runs again the caller's own Query, which the guard reads at its call",
+	"store.rerunRow.Scan":       "runs again the caller's own QueryRow, which the guard reads at its call",
+	"store.rerunBatch.Exec":     "sends again the caller's own batch, which the guard reads at its SendBatch",
+	"store.rerunBatch.Query":    "sends again the caller's own batch, which the guard reads at its SendBatch",
+	"store.rerunBatch.QueryRow": "sends again the caller's own batch, which the guard reads at its SendBatch",
+	"store.rerunBatch.Close":    "sends again the caller's own batch, which the guard reads at its SendBatch",
+	"store.rerunBatchRow.Scan":  "sends again the caller's own batch, which the guard reads at its SendBatch",
 }
 
 // keyedWriteGuardAllowed are the bare writes a keyed route may make, each with the reason the

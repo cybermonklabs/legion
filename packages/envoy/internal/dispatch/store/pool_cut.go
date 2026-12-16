@@ -61,19 +61,26 @@ func refuseAtCut(ctx context.Context, method string) error {
 	return nil
 }
 
-// queryAtCut is Query under cut: sql bound to cut, in a read-only transaction of its own. The
-// rows hold the transaction's connection, and the caller counts as holding it, until they close,
-// as at the present (trackedRows). Their close ends the transaction.
+// queryAtCut is Query under cut: sql bound to cut, in a read-only transaction of its own
+// (queryReadOnly).
 func (p *Pool) queryAtCut(ctx context.Context, cut asof.Cut, sql string, args []any) (pgx.Rows, error) {
 	bound, err := asof.Bind(sql, cut)
 	if err != nil {
 		return nil, err
 	}
+	return p.queryReadOnly(ctx, bound, boundArgs(sql, bound, args))
+}
+
+// queryReadOnly runs sql in a read-only transaction of its own: under a cut, and where a failover
+// cut a read the pool runs again (rerun). The rows hold the transaction's connection, and the
+// caller counts as holding it, until they close, as at the present (trackedRows). Their close ends
+// the transaction.
+func (p *Pool) queryReadOnly(ctx context.Context, sql string, args []any) (pgx.Rows, error) {
 	tx, err := p.pool.BeginTx(ctx, readAtCut)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := tx.Query(ctx, bound, boundArgs(sql, bound, args)...)
+	rows, err := tx.Query(ctx, sql, args...)
 	if err != nil {
 		endRead(ctx, tx)
 		return nil, err
@@ -87,37 +94,49 @@ func (p *Pool) queryAtCut(ctx context.Context, cut asof.Cut, sql string, args []
 	}}, nil
 }
 
-// queryRowAtCut is QueryRow under cut: sql bound to cut, in a read-only transaction of its own,
-// which the row's Scan ends (cutRow).
+// queryRowAtCut is QueryRow under cut: sql bound to cut, in a read-only transaction of its own
+// (queryRowReadOnly).
 func (p *Pool) queryRowAtCut(ctx context.Context, cut asof.Cut, sql string, args []any) pgx.Row {
 	bound, err := asof.Bind(sql, cut)
 	if err != nil {
 		return errRow{err: err}
 	}
+	return p.queryRowReadOnly(ctx, bound, boundArgs(sql, bound, args))
+}
+
+// queryRowReadOnly runs sql in a read-only transaction of its own, which the row's Scan ends
+// (cutRow).
+func (p *Pool) queryRowReadOnly(ctx context.Context, sql string, args []any) pgx.Row {
 	tx, err := p.pool.BeginTx(ctx, readAtCut)
 	if err != nil {
 		return errRow{err: err}
 	}
-	return cutRow{ctx: ctx, row: tx.QueryRow(ctx, bound, boundArgs(sql, bound, args)...), tx: tx}
+	return cutRow{ctx: ctx, row: tx.QueryRow(ctx, sql, args...), tx: tx}
 }
 
-// execAtCut is Exec under cut: sql bound to cut, in a read-only transaction of its own.
+// execAtCut is Exec under cut: sql bound to cut, in a read-only transaction of its own
+// (execReadOnly).
 func (p *Pool) execAtCut(ctx context.Context, cut asof.Cut, sql string, args []any) (pgconn.CommandTag, error) {
 	bound, err := asof.Bind(sql, cut)
 	if err != nil {
 		return pgconn.CommandTag{}, err
 	}
+	return p.execReadOnly(ctx, bound, boundArgs(sql, bound, args))
+}
+
+// execReadOnly runs sql in a read-only transaction of its own.
+func (p *Pool) execReadOnly(ctx context.Context, sql string, args []any) (pgconn.CommandTag, error) {
 	tx, err := p.pool.BeginTx(ctx, readAtCut)
 	if err != nil {
 		return pgconn.CommandTag{}, err
 	}
 	defer endRead(ctx, tx)
-	return tx.Exec(ctx, bound, boundArgs(sql, bound, args)...)
+	return tx.Exec(ctx, sql, args...)
 }
 
 // sendBatchAtCut is SendBatch under cut: each statement of batch bound to cut, sent one at a time
-// in a read-only transaction of its own, which Close ends (cutBatchResults). An empty batch sends
-// nothing, so it goes to pgx as it is and opens no transaction.
+// in a read-only transaction of its own (sendBatchReadOnly). An empty batch sends nothing, so it
+// goes to pgx as it is and opens no transaction.
 func (p *Pool) sendBatchAtCut(ctx context.Context, cut asof.Cut, batch *pgx.Batch) pgx.BatchResults {
 	if batch.Len() == 0 {
 		return p.pool.SendBatch(ctx, batch)
@@ -126,6 +145,12 @@ func (p *Pool) sendBatchAtCut(ctx context.Context, cut asof.Cut, batch *pgx.Batc
 	if err != nil {
 		return errBatchResults{err: err}
 	}
+	return p.sendBatchReadOnly(ctx, statements)
+}
+
+// sendBatchReadOnly sends statements one at a time in a read-only transaction of its own, which
+// Close ends (cutBatchResults).
+func (p *Pool) sendBatchReadOnly(ctx context.Context, statements []cutStatement) pgx.BatchResults {
 	tx, err := p.pool.BeginTx(ctx, readAtCut)
 	if err != nil {
 		return errBatchResults{err: err}

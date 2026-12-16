@@ -303,99 +303,97 @@ func decisionEntriesRead() string {
 // block a person decided and nobody kept answered kind `person` (compatDecision), so a page of the
 // release before reads what the store holds.
 func (s *server) decisionEntries(ctx context.Context, who model.Actor, key string, reader *displayTreeReader) ([]decisionEntry, []displaymodel.Decision, error) {
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return nil, nil, fmt.Errorf("open the read of the decisions of %s: %w", key, err)
-	}
-	defer tx.Rollback(ctx)
-	rows, err := tx.Query(ctx, decisionEntriesRead(), key, refs.VisibilityArg(who), entryFactKinds, pmdoc.WaitingTypes())
-	if err != nil {
-		return nil, nil, fmt.Errorf("read the decisions of %s: %w", key, err)
-	}
-	entries := []decisionEntry{}
-	for rows.Next() {
-		var entry decisionEntry
-		var options []byte
-		var question, urgency *string
-		var multiple *bool
-		var opened *time.Time
-		var askBlock string
-		var document, holds bool
-		var artifactID, refKey, slug, artifactKind string
-		var project string
-		var issueKey, session *string
-		var primary bool
-		var facts, readings []byte
-		if err := rows.Scan(&entry.Node.Kind, &entry.Node.ID, &entry.State, &question, &options, &urgency, &multiple, &opened, &askBlock,
-			&document, &artifactID, &refKey, &slug, &artifactKind, &issueKey, &project, &session, &primary, &holds,
-			&facts, &readings); err != nil {
-			rows.Close()
-			return nil, nil, fmt.Errorf("read a decision of %s: %w", key, err)
+	var entries []decisionEntry
+	var decided []displaymodel.Decision
+	if err := s.deps.Store.Pool.RunReadOnly(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, decisionEntriesRead(), key, refs.VisibilityArg(who), entryFactKinds, pmdoc.WaitingTypes())
+		if err != nil {
+			return fmt.Errorf("read the decisions of %s: %w", key, err)
 		}
-		if document && holds {
-			place := decisionEntryDocument{
-				ArtifactID: artifactID,
-				Ref:        refs.ArtifactRef(issueKey, project, session, slug, artifactKind, primary),
-				BlockID:    askBlock,
+		entries = []decisionEntry{}
+		for rows.Next() {
+			var entry decisionEntry
+			var options []byte
+			var question, urgency *string
+			var multiple *bool
+			var opened *time.Time
+			var askBlock string
+			var document, holds bool
+			var artifactID, refKey, slug, artifactKind string
+			var project string
+			var issueKey, session *string
+			var primary bool
+			var facts, readings []byte
+			if err := rows.Scan(&entry.Node.Kind, &entry.Node.ID, &entry.State, &question, &options, &urgency, &multiple, &opened, &askBlock,
+				&document, &artifactID, &refKey, &slug, &artifactKind, &issueKey, &project, &session, &primary, &holds,
+				&facts, &readings); err != nil {
+				rows.Close()
+				return fmt.Errorf("read a decision of %s: %w", key, err)
 			}
-			if entry.Node.Kind == refs.BlockNodeKind {
-				place.BlockID = strings.TrimPrefix(entry.Node.ID, refKey+"#")
-			}
-			place.Block = refs.BlockAddress(refKey, place.BlockID)
-			if place.BlockID != "" {
-				entry.Document = &place
-			}
-		}
-		if entry.Node.Kind == graphstore.KindAsk {
-			entry.Kind, entry.Question, entry.Urgency, entry.Multiple = "person", question, urgency, multiple
-			if opened != nil {
-				entry.openedAt = *opened
-			}
-			entry.Options = []model.AskOption{}
-			if options != nil {
-				if err := json.Unmarshal(options, &entry.Options); err != nil {
-					slog.Warn("dispatch: a decision whose stored value does not parse is left out of the read",
-						"issue", key, "node", entry.Node.ID, "err", fmt.Errorf("the ask's options: %w", err))
-					continue
+			if document && holds {
+				place := decisionEntryDocument{
+					ArtifactID: artifactID,
+					Ref:        refs.ArtifactRef(issueKey, project, session, slug, artifactKind, primary),
+					BlockID:    askBlock,
+				}
+				if entry.Node.Kind == refs.BlockNodeKind {
+					place.BlockID = strings.TrimPrefix(entry.Node.ID, refKey+"#")
+				}
+				place.Block = refs.BlockAddress(refKey, place.BlockID)
+				if place.BlockID != "" {
+					entry.Document = &place
 				}
 			}
-		} else {
-			entry.Kind = "agent"
+			if entry.Node.Kind == graphstore.KindAsk {
+				entry.Kind, entry.Question, entry.Urgency, entry.Multiple = "person", question, urgency, multiple
+				if opened != nil {
+					entry.openedAt = *opened
+				}
+				entry.Options = []model.AskOption{}
+				if options != nil {
+					if err := json.Unmarshal(options, &entry.Options); err != nil {
+						slog.Warn("dispatch: a decision whose stored value does not parse is left out of the read",
+							"issue", key, "node", entry.Node.ID, "err", fmt.Errorf("the ask's options: %w", err))
+						continue
+					}
+				}
+			} else {
+				entry.Kind = "agent"
+			}
+			if err := entry.readFacts(facts); err != nil {
+				slog.Warn("dispatch: a decision whose stored value does not parse is left out of the read",
+					"issue", key, "kind", entry.Node.Kind, "node", entry.Node.ID, "err", err)
+				continue
+			}
+			if entry.Node.Kind == graphstore.KindAsk && entry.AnswerState == nil {
+				// An ask's node states its answer state from its first settlement on (asks.Settle):
+				// one that holds none has never been answered or closed, and is open.
+				open := "open"
+				entry.AnswerState = &open
+			}
+			if err := entry.readReadings(readings); err != nil {
+				rows.Close()
+				return fmt.Errorf("read the readings of %s %s: %w", entry.Node.Kind, entry.Node.ID, err)
+			}
+			entries = append(entries, entry)
 		}
-		if err := entry.readFacts(facts); err != nil {
-			slog.Warn("dispatch: a decision whose stored value does not parse is left out of the read",
-				"issue", key, "kind", entry.Node.Kind, "node", entry.Node.ID, "err", err)
-			continue
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("read the decisions of %s: %w", key, err)
 		}
-		if entry.Node.Kind == graphstore.KindAsk && entry.AnswerState == nil {
-			// An ask's node states its answer state from its first settlement on (asks.Settle):
-			// one that holds none has never been answered or closed, and is open.
-			open := "open"
-			entry.AnswerState = &open
+		nodes := make([]decisionread.Node, len(entries))
+		for index, entry := range entries {
+			nodes[index] = decisionread.Node{Kind: entry.Node.Kind, ID: entry.Node.ID}
 		}
-		if err := entry.readReadings(readings); err != nil {
-			rows.Close()
-			return nil, nil, fmt.Errorf("read the readings of %s %s: %w", entry.Node.Kind, entry.Node.ID, err)
+		if decided, err = decisionread.Decisions(ctx, tx, who, nodes); err != nil {
+			return err
 		}
-		entries = append(entries, entry)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, nil, fmt.Errorf("read the decisions of %s: %w", key, err)
-	}
-	nodes := make([]decisionread.Node, len(entries))
-	for index, entry := range entries {
-		nodes[index] = decisionread.Node{Kind: entry.Node.Kind, ID: entry.Node.ID}
-	}
-	decided, err := decisionread.Decisions(ctx, tx, who, nodes)
-	if err != nil {
+		if err := decisionDeciderTitles(ctx, tx, entries); err != nil {
+			return fmt.Errorf("name the deciders of the decisions of %s: %w", key, err)
+		}
+		return nil
+	}); err != nil {
 		return nil, nil, err
-	}
-	if err := decisionDeciderTitles(ctx, tx, entries); err != nil {
-		return nil, nil, fmt.Errorf("name the deciders of the decisions of %s: %w", key, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, nil, fmt.Errorf("close the read of the decisions of %s: %w", key, err)
 	}
 	byNode := make(map[decisionEntryNode]displaymodel.Decision, len(decided))
 	for _, decision := range decided {

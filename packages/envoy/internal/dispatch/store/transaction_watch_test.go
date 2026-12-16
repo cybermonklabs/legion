@@ -149,6 +149,7 @@ type transactionWay struct {
 var transactionWays = []transactionWay{
 	{name: "Pool.Begin", opener: "beginOnPool", open: beginOnPool, ends: longtx.Commit},
 	{name: "Pool.BeginTx", opener: "beginTxOnPool", open: beginTxOnPool, ends: longtx.Commit},
+	{name: "Pool.RunReadOnly", opener: "readOnlyOnPool", open: readOnlyOnPool, ends: longtx.Rollback, failsWithError: true},
 	{name: "Pool.BeginHolding", opener: "beginHoldingOnPool", open: beginHoldingOnPool, ends: longtx.Commit},
 	{name: "Pool.Acquire", opener: "beginOnAcquired", open: beginOnAcquired, ends: longtx.Commit},
 	{name: "Pool.Rooms", opener: "beginOnRooms", open: beginOnRooms, ends: longtx.Commit, application: roomsApplicationName},
@@ -190,6 +191,18 @@ func beginTxOnPool(ctx context.Context, pool *Pool, hold time.Duration, fail boo
 		return err
 	}
 	return holdThenEnd(ctx, tx, hold, fail)
+}
+
+// readOnlyOnPool opens its transaction as a read that may run again does (Pool.RunReadOnly),
+// which rolls it back whether its read answers or fails.
+func readOnlyOnPool(ctx context.Context, pool *Pool, hold time.Duration, fail bool) error {
+	return pool.RunReadOnly(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(pgx.Tx) error {
+		time.Sleep(hold)
+		if fail {
+			return errors.New("the test's read fails")
+		}
+		return nil
+	})
 }
 
 func beginHoldingOnPool(ctx context.Context, pool *Pool, hold time.Duration, fail bool) error {

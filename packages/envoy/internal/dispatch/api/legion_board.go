@@ -683,20 +683,21 @@ func (s *server) readLegionBoard(ctx context.Context, project string, now time.T
 // read, and two reads at two moments would still let a commit between them put the header of one
 // record over the cards of another.
 func (p *legionBoardPopulation) readRecorded(ctx context.Context, pool *store.Pool) error {
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
+	var read *legionBoardDaemonRead
+	var current legion.Current
+	if err := pool.RunReadOnly(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
+		var err error
+		if read, err = readDaemonRead(ctx, tx, p.project); err != nil {
+			return err
+		}
+		current, err = legion.ReadCurrent(ctx, tx, p.project)
 		return err
-	}
-	defer tx.Rollback(ctx)
-	read, err := readDaemonRead(ctx, tx, p.project)
-	if err != nil {
+	}); err != nil {
 		return err
 	}
 	p.read = read
-	if err := p.readCurrent(ctx, tx); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	p.takeCurrent(current)
+	return nil
 }
 
 // readDaemonRead is the newest read of project's daemon, the freshness the board's header and an
@@ -741,15 +742,11 @@ func readDaemonRead(ctx context.Context, tx pgx.Tx, project string) (*legionBoar
 	return &read, nil
 }
 
-// readCurrent reads the project's legion_current through legion.ReadCurrent inside readRecorded's
-// transaction, so the cards and the tree walk answer the snapshot the header does. Its Newest are
-// the cards, and the project's own rows under legion.AdmissionKey (observeProject); its Reported
-// is the walk's (treeNode).
-func (p *legionBoardPopulation) readCurrent(ctx context.Context, tx pgx.Tx) error {
-	current, err := legion.ReadCurrent(ctx, tx, p.project)
-	if err != nil {
-		return err
-	}
+// takeCurrent takes the project's legion_current, which readRecorded reads through
+// legion.ReadCurrent inside its transaction, so the cards and the tree walk answer the snapshot
+// the header does. Its Newest are the cards, and the project's own rows under legion.AdmissionKey
+// (observeProject); its Reported is the walk's (treeNode).
+func (p *legionBoardPopulation) takeCurrent(current legion.Current) {
 	for _, one := range current.Newest {
 		if one.IssueKey == legion.AdmissionKey {
 			p.observeProject(one.Field, one.Value)
@@ -763,7 +760,6 @@ func (p *legionBoardPopulation) readCurrent(ctx context.Context, tx pgx.Tx) erro
 		issue.state.Observe(one.Field, one.Value, one.ObservedAt)
 	}
 	p.reported = current.Reported
-	return nil
 }
 
 // observeProject takes one of the project's own newest observations: a value of another shape

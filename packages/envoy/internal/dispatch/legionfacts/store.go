@@ -560,21 +560,12 @@ func readBoardRows(ctx context.Context, pool *store.Pool, project string, at tim
 // another read waits on, so it is one of the reads the board runs side by side
 // (store.ReadSideBySide), as the board's snapshot read is.
 func readByIndex(ctx context.Context, pool *store.Pool, read func(tx pgx.Tx) error) error {
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return fmt.Errorf("begin the board's read of the Legion facts: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, BoardReadSettings); err != nil {
-		return fmt.Errorf("turn sequential scans off and force the generic plan for the board's read of the Legion facts: %w", err)
-	}
-	if err := read(tx); err != nil {
-		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit the board's read of the Legion facts: %w", err)
-	}
-	return nil
+	return pool.RunReadOnly(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, BoardReadSettings); err != nil {
+			return fmt.Errorf("turn sequential scans off and force the generic plan for the board's read of the Legion facts: %w", err)
+		}
+		return read(tx)
+	})
 }
 
 // BoardReadSettings is the first statement of each of the board's reads of the stored rows
