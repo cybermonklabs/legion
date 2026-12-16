@@ -6,10 +6,11 @@ body: |-
   events stored before. A record of a project that names a session a credential proved - a
   controller binding, a role claim by a proven daemon, a proven check result or spec check - places
   that session too; a session that a request's `?session=` or a commit trailer names places
-  nothing. A broker-issued token's request ties its session to the token's person and records the
-  private projects its list names, once per session. Once a project is private, an open member's
-  lists show the other sessions of the projects they see again, where they showed no session but
-  the member's own before.
+  nothing. A broker-issued token's request ties its session to the token's person and records its
+  list once per session, and the list's private projects as ones the session reached; a later
+  switch of a listed project to private records it as reached too. Once a project is private, an
+  open member's lists show the other sessions of the projects they see again, where they showed no
+  session but the member's own before.
 time: 2026-12-15T09:21:54Z
 custom:
   Issue: session-ties
