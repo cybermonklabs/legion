@@ -420,14 +420,9 @@ func checkFailedText(failed record.CheckWait) string {
 // merged_at, or the entry into verifying where the snapshot holds none (an older listener's
 // merge fact), which is the moment the daemon took the merge (mergedEntry): counted from the
 // zero time, the bound would have passed already. It answers the moment the fallback comes due
-// where the completion is what holds the change, so the judge reads the checks again then. The
-// read and the merger's completion are terms of a merge: an issue that does not stand in verifying
-// has none to wait for, and its change is due at once (INFRA-3570 R22, the change starts in any
-// phase once no run of the issue is open).
+// where the completion is what holds the change, so the judge reads the checks again then. Its one
+// caller asks it only in verifying (startChangeIfDue).
 func (e *Engine) changeDue(issue record.Issue, view closeView) (time.Time, bool) {
-	if issue.Phase != phase.Verifying {
-		return time.Time{}, true
-	}
 	if view.wait.Unread {
 		return time.Time{}, false
 	}
@@ -688,7 +683,7 @@ func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *r
 	return ended, nil
 }
 
-// startChangeIfDue is the judge's start of a next change of issue, in any phase it stands in, where
+// startChangeIfDue is the judge's start of a next change of issue, once it stands in verifying, where
 // a reason waits: each check Dispatch now computes as a fail is recorded as a reason
 // (recordCheckReasons), and where a reason waits that no change carries, the change's moment has
 // come (changeDue) and no run of the issue is open, the change starts in place (StartNextChange).
@@ -699,11 +694,17 @@ func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *r
 // run the record holds open, of any generation (record.Store.OpenRuns), the run of an earlier
 // generation whose task the plan in force no longer holds among them, as the workflow core reads
 // them. No task holds the change: a task that waits on its inputs, or on a declared wait, has no
-// open run. The fact's settle asks this function again when it ends a run of the issue, in any
-// phase (changeAfterRunEnds), so the change starts at the end of the last open run with no other
-// event. An issue out of the workflow starts no change (InWorkflow: a status a person or the
-// controller parks or closes with, or the phase done). The guard is the engine's alone: the workflow
-// core holds no rule of it (INFRA-3570, Main's decision of 2026-12-16).
+// open run. The fact's settle asks this function again when it ends a run of the issue
+// (changeAfterRunEnds), so in verifying the change starts at the end of the last open run with no
+// other event. An issue that does not stand in verifying starts no change: no change is due before
+// the merge of the reviewed work (changeDue, D7), and in a plan of several tasks a task whose step
+// waits for the join of its needs has no open run, so a change started outside verifying would
+// replace the plan in force in the middle of its work (Main's ruling of 2026-12-16, INFRA-3570: the
+// start in any phase served only the core's record_defect, which is gone). An issue out of the
+// workflow starts no change either (InWorkflow: a status a person or the controller parks or
+// closes with, or the phase done), even while it still stands in verifying. The guard is the
+// engine's alone: the workflow core holds no rule of it (INFRA-3570, Main's decision of
+// 2026-12-16).
 //
 // In a tree that lingers the reason is recorded and no change starts: it waits until the tree runs
 // again (D10). An issue whose change is already open is refused by StartNextChange's one guard,
@@ -711,7 +712,7 @@ func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *r
 // answers whether a change started.
 func (e *Engine) startChangeIfDue(ctx context.Context, tx pgx.Tx, key string) (bool, error) {
 	issue, err := e.store.Issue(ctx, tx, key)
-	if err != nil || issue == nil || !InWorkflow(*issue) {
+	if err != nil || issue == nil || issue.Phase != phase.Verifying || !InWorkflow(*issue) {
 		return false, err
 	}
 	view, err := e.closeWait(ctx, tx, *issue)
