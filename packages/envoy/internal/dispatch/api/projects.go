@@ -146,12 +146,6 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 		writeError(w, r, apicode.InvalidProject, projectKeyProblem("key", input.Key))
 		return createdProject{}, false
 	}
-	// absentProject is the key a hidden document's request is answered under (serveAsAbsent), so
-	// no project may ever hold it.
-	if input.Key == absentProject {
-		writeError(w, r, apicode.InvalidProject, fmt.Sprintf("key %q is reserved: no project can hold it", input.Key))
-		return createdProject{}, false
-	}
 	if input.Name == "" {
 		writeError(w, r, apicode.InvalidProject, "project name is required")
 		return createdProject{}, false

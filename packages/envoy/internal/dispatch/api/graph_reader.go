@@ -94,13 +94,17 @@ func (s *server) readsProjectOf(w http.ResponseWriter, r *http.Request, resolve 
 
 // readsDocumentProjectOf holds the documents r's path names to the rule readsProjectOf holds a
 // comment to: where resolve answers the project they belong to and the caller of r does not read it
-// now, it writes refuse's answer, the answer of documents that do not exist, and answers false. A path
-// that resolves to no project - a file of an agent's conversation, which no project owns, or a
-// document, an issue or a project that no row holds - is the handler's to answer, as it always
-// was. resolve reads the rows as they stand now (asof.WithoutCut), since nothing moves a document
-// between projects and the viewer is today's (viewerOf). A failed read of the project is a 500. The
-// request it answers carries the caller it resolved (withResolvedCaller), so the handler resolves
-// none again. withinSeenDocument asks it for every route whose path names a document.
+// now, it writes refuse's answer, the answer of documents that do not exist, and answers false. The
+// caller is the request's own credential as optionalActor resolves it, read through access.Resolve
+// (viewerOf): a personal token or a broker token is held to what it reads, never to what its person
+// reads at a browser. A credential that does not resolve is refused as actingViewer refuses it,
+// before the handler runs, as the handler would refuse it (requireAuthenticated). A path that
+// resolves to no project - a file of an agent's conversation, which no project owns, or a document,
+// an issue or a project that no row holds - is the handler's to answer, as it always was. resolve
+// reads the rows as they stand now (asof.WithoutCut), since nothing moves a document between
+// projects and the viewer is today's (viewerOf). A failed read of the project is a 500. The request
+// it answers carries the caller it resolved (withResolvedCaller), so the handler resolves none
+// again. withinSeenDocument asks it for every route whose path names a document.
 func (s *server) readsDocumentProjectOf(w http.ResponseWriter, r *http.Request, resolve projectResolver, refuse http.HandlerFunc) (*http.Request, bool) {
 	project, _, err := resolve(asof.WithoutCut(r.Context()), s.deps.Store.Pool, r)
 	if err != nil {
@@ -113,11 +117,8 @@ func (s *server) readsDocumentProjectOf(w http.ResponseWriter, r *http.Request, 
 	r = s.withResolvedCaller(r)
 	caller, _, err := s.optionalActor(r)
 	if err != nil {
-		// A credential that does not resolve is the handler's to refuse, as it was before this
-		// check: it reads nothing of the document, and a lookup that fails for a moment answers
-		// the same 401 or 503 on a document route as on every other (refuseUploadToAClosedIssue,
-		// TestAKeyedWriteNeverRunsUnkeyed).
-		return r, true
+		s.writeAuthenticationError(w, r, err)
+		return r, false
 	}
 	viewer, err := s.viewerOf(r, caller)
 	if err != nil {

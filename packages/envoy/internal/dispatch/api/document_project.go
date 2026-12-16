@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -45,35 +46,69 @@ func holdsSegments(pattern, part string) bool {
 }
 
 // withinSeenDocument runs the project check of the documents a route's path names
-// (documentPathOf): a caller that does not read their project now is served the route's own answer
-// for documents that do not exist, by running the handler for a target no row can hold and writing
-// the caller's own value back into the answer (readsDocumentProjectOf, serveAsAbsent). The handler
-// checks its input in its own order, so a malformed body, a bad query value or a version 0 is
-// refused as for a missing document, and it cannot read the hidden row. routeLayers wraps it around
-// the route's handler alone, inside every other layer, so each of those - the body's decoder, the
-// gates, the keyed layer and the upload's spool - answers such a request as it answers one for a
-// document no row holds, and the keyed layer stores the written-back answer. A block written short
-// among the document's blocks is resolved further out, by the prefix layer, which reads no block of
-// such a document (resolveIDPrefixes). Whether a route names a document is decided once, at mount,
-// and every other route is returned unchanged and pays nothing.
+// (documentPathOf): a caller that does not read their project now is refused as the route refuses
+// documents that do not exist (readsDocumentProjectOf, missingDocumentAnswer), and the handler does
+// not run. routeLayers wraps it around the route's handler alone, inside every other layer, so
+// those - authentication, the gates, the body's decoder and the keyed layer - run in their own
+// order first. A block written short among the document's blocks is resolved further out, by the
+// prefix layer, which reads no block of such a document (resolveIDPrefixes). Whether a route names
+// a document is decided once, at mount, and every other route is returned unchanged and pays
+// nothing.
 func (s *server) withinSeenDocument(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	of := documentPathOf(route)
 	resolve, named := s.resolverOf(of)
 	if !named {
 		return handler
 	}
-	target := absentTarget{wildcard: "id", kind: absentUUID}
-	switch of {
-	case projectPathIssue:
-		target = absentTarget{wildcard: "key", kind: absentIssueKey}
-	case projectPathProject:
-		target = absentTarget{wildcard: "key", kind: absentProjectKey}
-	}
-	absent := func(w http.ResponseWriter, r *http.Request) { s.serveAsAbsent(w, r, target, handler) }
+	refuse := s.missingDocumentAnswer(route, of)
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r, ok := s.readsDocumentProjectOf(w, r, resolve, absent); ok {
+		if r, ok := s.readsDocumentProjectOf(w, r, resolve, refuse); ok {
 			handler(w, r)
 		}
+	}
+}
+
+// missingDocumentAnswer writes what route answers documents that do not exist, from the caller's
+// own spelling of the path: a document named by its id, the 404 the route gives an id that names
+// none (idRoute.NotFound, else ARTIFACT_NOT_FOUND); a document named by its slug, the refusal of a
+// slug its issue or its project holds no document under (documentReferenceError), but for the
+// pre-mortem conversion, which refuses an issue no row holds in its own words (ConvertPremortem);
+// the documents of an issue or of a project, the 404 of an issue or a project that does not exist,
+// but for the /api/v1 list of an issue's documents, which answers an issue that does not exist an
+// empty list. The answer is chosen from the route's facts at mount, so the closure holds no
+// apiRoute.
+func (s *server) missingDocumentAnswer(route apiRoute, of projectPath) http.HandlerFunc {
+	var missing func(*http.Request) error
+	switch {
+	case of == projectPathArtifact, of == projectPathMarkedDocument:
+		code := apicode.ArtifactNotFound
+		if route.IDs != nil && !route.IDs.NotFound.IsZero() {
+			code = route.IDs.NotFound
+		}
+		missing = func(*http.Request) error { return errorf(code, "artifact not found") }
+	case route.Method+" "+route.Pattern == premortemConvertRoute:
+		missing = func(r *http.Request) error {
+			return errorf(apicode.ArtifactNotFound, "no issue %s holds a document %q", r.PathValue("key"), r.PathValue("slug"))
+		}
+	case strings.Contains(route.Pattern, "{slug}"):
+		version := route.Version
+		missing = func(r *http.Request) error {
+			key := r.PathValue("key")
+			target := artifactTarget{Project: key}
+			if of == projectPathIssue {
+				target = artifactTarget{IssueKey: &key}
+			}
+			return documentReferenceError(version, target, r.PathValue("slug"), nil)
+		}
+	case route.Method+" "+route.Pattern == "GET /api/v1/issues/{key}/artifacts":
+		return func(w http.ResponseWriter, _ *http.Request) { WriteJSON(w, http.StatusOK, []artifactRead{}) }
+	case of == projectPathIssue:
+		missing = func(r *http.Request) error { return errorf(apicode.IssueNotFound, "no issue %s", r.PathValue("key")) }
+	default:
+		missing = func(*http.Request) error { return errProjectNotFound() }
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		s.writeHandlerError(w, r, missing(r))
 	}
 }
 
@@ -90,17 +125,20 @@ type documentSocket interface {
 // (docs.Service.requestActor), so this reads the sign-in alone (Identity.Login) and asks whether that
 // person reads the room's document (roomReadBy). A room the person does not read is refused as the
 // service refuses a room no document has (docs.Service.RefuseHiddenDocument). A sign-in that does
-// not resolve is refused here as the service refuses one (docs.Service.RefuseSignIn), so the service
-// never reads the sign-in again after this read failed and opens no socket the check did not judge.
-// A room the service refuses by its spelling (no id as Dispatch writes it) goes on to the service,
-// which refuses it before it reads anything.
+// not resolve, or that the API has no Identity to read, is refused here as the service refuses one
+// (docs.Service.RefuseSignIn), so the service never reads the sign-in again after this read failed
+// and opens no socket the check did not judge. A room the service refuses by its spelling (no id as
+// Dispatch writes it) goes on to the service, which refuses it before it reads anything.
 func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if s.deps.Identity == nil || !canonicalUUID(r.PathValue("room")) {
+		if !canonicalUUID(r.PathValue("room")) {
 			socket.ServeHTTP(w, r)
 			return
 		}
-		login, err := s.deps.Identity.Login(r)
+		login, err := "", identity.ErrNoIdentity
+		if s.deps.Identity != nil {
+			login, err = s.deps.Identity.Login(r)
+		}
 		if err != nil {
 			socket.RefuseSignIn(w, err)
 			return

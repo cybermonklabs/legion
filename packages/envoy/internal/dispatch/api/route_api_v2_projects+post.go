@@ -15,7 +15,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"actor. Every project names a default assignee, %s. default_assignee is the email of a person who has "+
 			"signed in, and a call that names none takes the person creating the project, else the person its "+
 			"credential acts for. A login nobody has signed in with is 400 ASSIGNEE_NOT_ALLOWED. A credential that "+
-			"acts for nobody and names no default_assignee, a key that is not a project key, the reserved key "+absentProject+", an empty name, a name "+
+			"acts for nobody and names no default_assignee, a key that is not a project key, an empty name, a name "+
 			"holding a control character or a bidi embedding, override or isolate, or a name with no visible "+
 			"character is 400 INVALID_PROJECT; a name over %d characters is 400 CAP_EXCEEDED; a key that already "+
 			"exists is 409 "+
