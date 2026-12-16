@@ -2481,6 +2481,7 @@ go_test_part(
             "TestOnlyTheJudgedWritersWriteAnIssuesStatusLabelsOrParent",
             "TestTheCrossOwnerReviewOrderExceptionIsNamedAndOrdered",
             "TestTheDecisionBlockGuardSeesWhatItGuards",
+            "TestTheEventInsertGuardMatchesDispatchsTableAlone",
             "TestTheGuardReadsABodyStringOffARequestType",
             "TestTheJudgedWriterGuardSeesAPlantedWriter",
             "TestTheKeyedWriteGuardFollowsAKeyedHandlerIntoTheMentionSendersLanes",
