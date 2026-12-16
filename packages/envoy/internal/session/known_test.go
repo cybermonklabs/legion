@@ -725,8 +725,12 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 	if err != nil {
 		t.Fatalf("open the store that fills the bucket: %v", err)
 	}
+	// The connection is a raw one, which no bus client owns, so each write's leader read and its
+	// publishes run under the test's deadline (testwait.Context): with no deadline of its own a write
+	// would wait bus.RequestTimeout's 10 s on the wall clock for that read, and nats.go's five seconds
+	// for each publish.
 	for _, id := range held {
-		if err := filling.RecordWithin(context.Background(), KnownSession{SessionID: id, Topics: []string{topic}}); err != nil {
+		if err := filling.RecordWithin(testwait.Context(t), KnownSession{SessionID: id, Topics: []string{topic}}); err != nil {
 			t.Fatalf("write the record of %s: %v", id, err)
 		}
 	}
