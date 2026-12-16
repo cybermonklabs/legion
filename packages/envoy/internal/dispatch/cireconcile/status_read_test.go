@@ -368,6 +368,36 @@ func TestAHeadlessReadMarksTheRecordUnderGitHubsSpelling(t *testing.T) {
 	}
 }
 
+// On a first pass the read lists a head's statuses under its row's lower-cased spelling, and the
+// check suites then teach it GitHub's, under which the pass writes the head. The statuses it took
+// are GitHub's for that head whatever spelling asked for them, so the pass records them, read,
+// under GitHub's spelling, and the head is not failed.
+func TestAFirstPassRecordsItsStatusesUnderTheSpellingItLearns(t *testing.T) {
+	t.Parallel()
+	const row = "acme/widgets"
+	h := newHarness(t, verdictAppID)
+	h.github.setGrant(statusesGrant)
+	h.github.setRepository(row, gitHubRepository, repositoryID)
+	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
+	pull := fakePull{number: 7, sha: headSHA}
+	h.github.setCheckRuns(row, headSHA, checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z"))
+	suite := checkSuite(900, "completed", "success", otherApp, "2026-11-05T03:01:05Z")
+	suite["repository"] = object{"full_name": gitHubRepository}
+	h.github.setCheckSuites(row, headSHA, suite)
+	h.github.setStatuses(row, headSHA, commitStatus("ci", "success", trustedSuccessAt, "ci-bot[bot]", 4242))
+	h.seedHead(row, pull.number, pull.sha, "open", longAgo)
+
+	h.pass()
+
+	if failed := number(t, h.passLine(), "heads_failed"); failed != 0 {
+		t.Fatalf("the pass line is %v, want no head failed", h.passLine())
+	}
+	state := h.stateAt(gitHubRepository, pull.number, pull.sha)
+	if state == nil || state.StatusesUnread || state.Statuses["ci"].State != "success" || state.Statuses["ci"].CreatorID != 4242 {
+		t.Fatalf("the record under GitHub's spelling is %+v, want ci's trusted success, read", state)
+	}
+}
+
 // A read request names the head as the listener's record of it spells the repository, here the
 // row's lower-cased spelling, and the verify loop's read writes under that name, though GitHub's
 // suites name the repository otherwise, where a webhook keeps a record whose statuses are read. The

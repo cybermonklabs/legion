@@ -399,12 +399,16 @@ func (r *Reconciler) record(ctx context.Context, writer Writer, head pullHead, a
 // (cistore.Writer.RecordStatusRead): statuses, the newest of each context GitHub listed, and since,
 // the count of reads that had marked the statuses of the record this write goes to unread, under
 // head's own spelling, as the read found it when it began (headAnswer.statusMarks), so the
-// statuses are left read only where no read marked that record since. A status of a context a
-// whole listing names in any state the record keeps, pending included, is what the context stands
-// at now (newestStatuses), and a status named legion-verdict is an ordinary status, not a verdict
-// check run. At the record's bounds the store marks the statuses unread rather than refusing the
-// write (refused).
+// statuses are left read only where no read marked that record since. The statuses are written as
+// head's: a pass lists them under its row's spelling and writes under the one GitHub's suites
+// teach it, and both name the same commit. A status of a context a whole listing names in any
+// state the record keeps, pending included, is what the context stands at now (newestStatuses),
+// and a status named legion-verdict is an ordinary status, not a verdict check run. At the record's
+// bounds the store marks the statuses unread rather than refusing the write (refused).
 func (r *Reconciler) recordStatusRead(ctx context.Context, writer Writer, head pullHead, statuses []contracts.StatusObservation, since uint64) (changedRecord, ok bool) {
+	for i := range statuses {
+		statuses[i].Owner, statuses[i].Repo = head.owner, head.repo
+	}
 	changedRecord, err := writer.RecordStatusRead(ctx, contracts.CIHead{Owner: head.owner, Repo: head.repo, Number: head.number, SHA: head.sha}, statuses, since)
 	if err != nil {
 		r.Logger.Warn("ci reconcile did not record a read of a head's commit statuses",

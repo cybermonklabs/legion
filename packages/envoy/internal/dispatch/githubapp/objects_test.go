@@ -57,6 +57,8 @@ func TestCheckRunsSuitesAndStatusesDecodeTypedWithInt64IDs(t *testing.T) {
 	}
 }
 
+// A listing refuses an object missing a member its readers need wherever the object stands in the
+// page: the first item, and the last, after items that decode.
 func TestAnObjectWithARenamedFieldFailsItsDecode(t *testing.T) {
 	runs := recordedPageBody(t, "link-pages-1.txt")
 	suites := githubtest.ReadFixture(t, "check-suites-recorded.json")
@@ -71,28 +73,89 @@ func TestAnObjectWithARenamedFieldFailsItsDecode(t *testing.T) {
 		{"statuses", statuses, []string{"context", "state", "created_at"}},
 	} {
 		for _, member := range row.members {
-			t.Run(row.endpoint+"/"+member, func(t *testing.T) {
-				start := bytes.IndexByte(row.body, '[')
-				if start < 0 {
-					t.Fatal("fixture has no item array")
+			for _, last := range []bool{false, true} {
+				where := "first"
+				if last {
+					where = "last"
 				}
-				body := append(bytes.Clone(row.body[:start]), bytes.Replace(row.body[start:], []byte(`"`+member+`":`), []byte(`"renamed_`+member+`":`), 1)...)
-				c := objectListing(t, map[string][]byte{row.endpoint: body})
-				var err error
-				switch row.endpoint {
-				case "check-runs":
-					_, err = c.CommitCheckRuns(t.Context(), "token", "acme", "widgets", "c0ffee", 100, nil)
-				case "check-suites":
-					_, err = c.CommitCheckSuites(t.Context(), "token", "acme", "widgets", "c0ffee", 100, nil)
-				case "statuses":
-					_, err = c.CommitStatusList(t.Context(), "token", "acme", "widgets", "c0ffee", 100, nil)
-				}
-				if err == nil || !strings.Contains(err.Error(), "missing "+member) {
-					t.Fatalf("read with its %s renamed: %v; want an error naming the missing member", member, err)
-				}
-			})
+				t.Run(row.endpoint+"/"+member+"/"+where, func(t *testing.T) {
+					body := renamedMember(t, row.body, member, last)
+					c := objectListing(t, map[string][]byte{row.endpoint: body})
+					var err error
+					var got int
+					switch row.endpoint {
+					case "check-runs":
+						var listed []github.CheckRun
+						listed, err = c.CommitCheckRuns(t.Context(), "token", "acme", "widgets", "c0ffee", 100, nil)
+						got = len(listed)
+					case "check-suites":
+						var listed []github.CheckSuite
+						listed, err = c.CommitCheckSuites(t.Context(), "token", "acme", "widgets", "c0ffee", 100, nil)
+						got = len(listed)
+					case "statuses":
+						var listed []github.RepoStatus
+						listed, err = c.CommitStatusList(t.Context(), "token", "acme", "widgets", "c0ffee", 100, nil)
+						got = len(listed)
+					}
+					if err == nil || !strings.Contains(err.Error(), "missing "+member) || got != 0 {
+						t.Fatalf("read with the %s item's %s renamed: %d items, %v; want no item and an error naming the missing member", where, member, got, err)
+					}
+				})
+			}
 		}
 	}
+}
+
+// renamedMember is page, a listing GitHub answers as a bare array of items or as an object holding
+// one, with member of its first item, or of its last where last is set, renamed, so the item lacks
+// it. A last item needs a valid one before it, so a page of one item fails the test.
+func renamedMember(t *testing.T, page []byte, member string, last bool) []byte {
+	t.Helper()
+	var items []map[string]any
+	var wrapper map[string]any
+	listKey := ""
+	if err := json.Unmarshal(page, &items); err != nil {
+		if err := json.Unmarshal(page, &wrapper); err != nil {
+			t.Fatalf("read the page: %v", err)
+		}
+		for key, value := range wrapper {
+			if list, ok := value.([]any); ok {
+				listKey = key
+				for _, item := range list {
+					object, ok := item.(map[string]any)
+					if !ok {
+						t.Fatalf("an item of %s is no object", key)
+					}
+					items = append(items, object)
+				}
+			}
+		}
+	}
+	if len(items) == 0 || (last && len(items) < 2) {
+		t.Fatalf("the page holds %d items, want at least %d", len(items), map[bool]int{false: 1, true: 2}[last])
+	}
+	item := items[0]
+	if last {
+		item = items[len(items)-1]
+	}
+	value, ok := item[member]
+	if !ok {
+		t.Fatalf("the item has no %s member", member)
+	}
+	delete(item, member)
+	item["renamed_"+member] = value
+	var out []byte
+	var err error
+	if listKey == "" {
+		out, err = json.Marshal(items)
+	} else {
+		wrapper[listKey] = items
+		out, err = json.Marshal(wrapper)
+	}
+	if err != nil {
+		t.Fatalf("write the page: %v", err)
+	}
+	return out
 }
 
 func recordedPageBody(t *testing.T, fixture string) []byte {
