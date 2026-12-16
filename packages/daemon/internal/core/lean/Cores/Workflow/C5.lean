@@ -3219,6 +3219,16 @@ theorem good_awaitAgent {t : Core.Time} (he : e.kind = EventAwaitAgent) :
       all_goals first | exact Or.inl rfl | exact Or.inr rfl) hr
     subst hrs
     exact good_nil
+  split
+  · -- The agent is free: the start is owed at once, or nothing where the core owes it already.
+    split
+    · exact good_nil
+    · refine (Ok.enterReady (ok_initAt t hpr) (C5Frames.linked_getD (C5Frames.lines_refl s) ti) ?_ ?_).good
+      · rw [hat, hst]
+      · intro _
+        exact Or.inr (Or.inr (Or.inr (Or.inl ⟨he, hid, hat, _, hmem, rfl, rfl, hrun,
+          by rw [hat, hst]; simpa using hok2, by rw [hat, hst]; exact hrole, by rw [hat, hst]; exact hph,
+          by rw [hat]; exact hcl⟩)))
   · refine (ok_moot_waitAgent (ok_initAt t hpr) (C5Frames.linked_getD (C5Frames.lines_refl s) ti)
       (fun o hmo => by simp only [Bool.and_eq_true, beq_iff_eq] at hmo; exact ⟨hmo.1.1, hmo.1.2, hmo.2⟩)
       ?_ ?_ (keeps_forgetRunningAgent _ _)).good

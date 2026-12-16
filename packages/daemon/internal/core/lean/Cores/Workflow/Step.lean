@@ -24,6 +24,18 @@ def agentOfStep (step : LineStep) (claim : String) : AgentIdentity :=
 def agentsMatch (a b : AgentIdentity) : Bool :=
   a.planned != "" && a.planned == b.planned || a.claim != "" && a.claim == b.claim
 
+/-- The agent a start of `t`'s step at `t`'s place runs under (the engine's `agentBusyFor`,
+`workflow/effects.go:951-958`): the plan's names, but the claim agent of the task's own running step at that place
+where the record holds one. A run admitted before the upgrade that moved a cross-role step onto its own role's claim
+(`record/record_running.go:186-193`, `StepRunClaim`) keeps the agent-named claim it was stored with, so the two names
+can differ until that run ends; the busy read must use the one the claim actually runs as. -/
+def startIdentity (s : State) (t : Task) (step : LineStep) (claim : String) : AgentIdentity :=
+  let a := agentOfStep step claim
+  if !s.runningAgentsKnown then a
+  else match s.runningAgents.find? (fun o => o.task == t.id && o.place == t.«at» && o.claimAgent != "") with
+    | some o => { a with claim := o.claimAgent }
+    | none => a
+
 def agentRunning (s : State) (except : String) (identity : AgentIdentity) : Bool := Id.run do
   if s.runningAgentsKnown then
     for running in s.runningAgents do
@@ -138,12 +150,19 @@ def setAgentWaitFailure (st : Stepping) (episode : Core.EffectID) (failed : Fail
     i := i + 1
   return st
 
+/-- Go's `agentWaitReady` (`agent_wait.go`): the held start at `index` may start. The agent it reads is the one its
+start runs under now (`startIdentity`), not the names the wait recorded: the stored claim of the task's own open run
+is what the busy read held it against, and what it will run as. An earlier waiter is read by the names it recorded,
+as the record holds them. -/
 def agentWaitReady (s : State) (index : Nat) : Bool := Id.run do
   let w := s.agentWaiters.getD index default
   let (ti, ok) := taskIndex s.tasks w.task
   if !ok || (s.tasks.getD ti default).state != TaskRunning || w.childrenHeld ||
       (s.tasks.getD ti default).agentHeldByChildren then return false
-  let identity : AgentIdentity := { planned := w.agent, claim := w.claimAgent }
+  let t := s.tasks.getD ti default
+  let (step, found) := stepAt t w.place
+  let identity : AgentIdentity :=
+    if found then startIdentity s t step w.claim else { planned := w.agent, claim := w.claimAgent }
   if agentRunning s w.task identity then return false
   for earlier in s.agentWaiters.take index do
     if earlier.generation != s.generation || earlier.childrenHeld || invalidAgentWait s earlier != "" then continue
@@ -151,18 +170,6 @@ def agentWaitReady (s : State) (index : Nat) : Bool := Id.run do
     if ok && (s.tasks.getD ti default).state == TaskRunning && !(s.tasks.getD ti default).agentHeldByChildren &&
         agentsMatch identity { planned := earlier.agent, claim := earlier.claimAgent } then return false
   return true
-
-/-- The agent a start of `t`'s step at `t`'s place runs under (the engine's `agentBusyFor`,
-`workflow/effects.go:951-958`): the plan's names, but the claim agent of the task's own running step at that place
-where the record holds one. A run admitted before the upgrade that moved a cross-role step onto its own role's claim
-(`record/record_running.go:186-193`, `StepRunClaim`) keeps the agent-named claim it was stored with, so the two names
-can differ until that run ends; the busy read must use the one the claim actually runs as. -/
-def startIdentity (s : State) (t : Task) (step : LineStep) (claim : String) : AgentIdentity :=
-  let a := agentOfStep step claim
-  if !s.runningAgentsKnown then a
-  else match s.runningAgents.find? (fun o => o.task == t.id && o.place == t.«at» && o.claimAgent != "") with
-    | some o => { a with claim := o.claimAgent }
-    | none => a
 
 /-- Go's `agentBusy` (`step.go`): the step of `t` at its place waits for its agent rather than starts, because a
 claim of that agent works another task's step, or another task's wait for it stands already. It reads the one step at
