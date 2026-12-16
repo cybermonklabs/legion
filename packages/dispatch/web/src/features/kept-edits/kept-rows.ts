@@ -144,22 +144,33 @@ export function recordedDocument(rows: readonly KeptRow[]): RowDocument | undefi
   return rows.find((row) => row.document !== undefined)?.document;
 }
 
-/** What an entry's rows change, in the words the panel says it with. */
-export function entryChanges({
-  changesFormatting,
-  deletesText,
-  insertsText,
-}: KeptEntry["summary"]): string {
+/**
+ * What an entry's rows change, in the words the panel says it with. Where the summary is not
+ * exact - a delete or a replaced value it read with no document - the sentence says it reads the
+ * saved edits alone, and, where `restorable`, that a restore of the document shows the exact
+ * effect.
+ */
+export function entryChanges(
+  { changesFormatting, deletesText, exact, insertsText }: KeptEntry["summary"],
+  restorable: boolean
+): string {
   const changes = [
     ...(insertsText ? ["inserts text"] : []),
     ...(deletesText ? ["deletes text"] : []),
     ...(changesFormatting ? ["changes formatting"] : []),
   ];
   const last = changes.pop();
-  if (last === undefined) {
-    return "This entry changes no text and no formatting.";
+  const what =
+    last === undefined
+      ? "changes no text and no formatting"
+      : changes.length === 0
+        ? last
+        : `${changes.join(", ")} and ${last}`;
+  if (exact) {
+    return `This entry ${what}.`;
   }
-  return `This entry ${changes.length === 0 ? last : `${changes.join(", ")} and ${last}`}.`;
+  const read = `As far as its saved edits show, this entry ${what}.`;
+  return restorable ? `${read} The exact effect shows once the document is restored.` : read;
 }
 
 /**

@@ -12,23 +12,35 @@
  * the page last showed it, also where a person typed inside their own earlier typing and where a
  * restore saved a row again.
  *
- * A delete names the items it removes, not what they held. A delete of an item the updates carry
- * takes back their own insert. A delete of one they do not carry deletes text, unless it is the
- * value an attribute they set replaces, or the document the page holds, where it has one, holds
- * the item as a format or an attribute: then it changes formatting.
+ * A format of text changes formatting only where its run holds no other format of the same key:
+ * two in one run bound text the updates insert, as typing with a mark writes it, the editor's
+ * authorship mark among them. An attribute changes formatting only on an element the updates do
+ * not insert, and not where the editor derives it (`derivesAttribute`); a record of a root map,
+ * the margin's, is neither text nor formatting.
+ *
+ * A delete names the item it removes, and an attribute's new value the value it replaces, not what
+ * that item held or which attribute it was. A delete of an item the updates carry takes back
+ * their own insert. Every other such item is read in the document the page holds (`current`),
+ * where it has one. Without it, a delete reads as deleted text and a replaced value names nothing,
+ * and the summary is not exact (`exact`).
  */
 
 import * as Y from "yjs";
+
+import { derivesAttribute } from "./sync-wire";
 
 export interface UpdateSummary {
   /** The updates insert text they do not delete again. */
   insertsText: boolean;
   /** The updates delete text, or an element, that they do not carry themselves. */
   deletesText: boolean;
-  /** The updates set or remove a format of text, or set an attribute of an element. */
+  /** The updates set or remove a format of existing text, or an attribute of an existing element. */
   changesFormatting: boolean;
   /** The text they insert and do not delete, each run on a line of its own. */
   insertedText: string;
+  /** Whether each change is read whole: false where a delete or a replaced value names an item the
+   *  updates do not carry, and no document holding it was given. */
+  exact: boolean;
 }
 
 /** One clock of an item of a sequence: the unit Yjs's origins point at. */
@@ -38,33 +50,38 @@ interface Unit {
   client: number;
   /** The character this unit inserts, or undefined for what is not text: a format, an element. */
   character: string | undefined;
-  /** Whether this unit is a format of text. */
-  format: boolean;
+  /** The key of the format this unit is, or undefined for what is no format. */
+  format: string | undefined;
   /** The index of the first update that carries it. */
   update: number;
 }
 
+/** A value of an attribute the updates set: a first set names its key and its element, or null
+ *  for a root map's; a later one names only the value it replaces. */
+type AttributeSet =
+  | { id: string; key: string; element: string | null }
+  | { id: string; replaces: string };
+
 const idOf = (client: number, clock: number): string => `${client}:${clock}`;
 
-/** Whether `current` holds the item at `id` as a format of text or an attribute of an element. */
-function heldAsFormatting(current: Y.Doc | undefined, id: string): boolean {
-  if (current === undefined) {
-    return false;
-  }
+/** The struct `current` holds at `id`, or undefined where it holds none. */
+function heldAt(current: Y.Doc, id: string): Y.Item | Y.GC | undefined {
   const [client = 0, clock = 0] = id.split(":").map(Number);
   if (Y.getState(current.store, client) <= clock) {
-    return false;
+    return undefined;
   }
-  const struct = Y.getItem(current.store, Y.createID(client, clock));
-  return (
-    struct instanceof Y.Item &&
-    (struct.content instanceof Y.ContentFormat || struct.parentSub !== null)
-  );
+  return Y.getItem(current.store, Y.createID(client, clock));
 }
 
-/** The runs of text `units` place and `deleted` does not take back, in the order of the module's
+/** Whether a value of attribute `key` of `parent` is formatting: an attribute of an element that
+ *  the editor does not derive. */
+function formatsElement(parent: unknown, key: string): boolean {
+  return parent instanceof Y.XmlElement && !derivesAttribute(parent.nodeName, key);
+}
+
+/** The runs `units` make, each the ids of its units in order, in the order of the module's
  *  description. */
-function runsOf(units: ReadonlyMap<string, Unit>, deleted: ReadonlySet<string>): string[] {
+function placeRuns(units: ReadonlyMap<string, Unit>): string[][] {
   // Each run is a list of ids; `placed` names the run each placed id is in.
   const runs: { first: { update: number; id: string }; ids: string[] }[] = [];
   const placed = new Map<string, (typeof runs)[number]>();
@@ -143,27 +160,18 @@ function runsOf(units: ReadonlyMap<string, Unit>, deleted: ReadonlySet<string>):
         left.first.update - right.first.update ||
         Number(left.first.id.split(":")[1]) - Number(right.first.id.split(":")[1])
     )
-    .map((run) =>
-      run.ids
-        .filter((id) => !deleted.has(id))
-        .map((id) => units.get(id)?.character ?? "")
-        .join("")
-    )
-    .filter((text) => text.length > 0);
+    .map((run) => run.ids);
 }
 
 /**
  * What `updates`, applied in turn, change together. `current` is the document the page holds,
- * where it has one: a delete of an item it holds as a format or an attribute changes formatting.
+ * where it has one: the items a delete or a replaced value names are read in it.
  */
 export function summarizeUpdates(updates: readonly Uint8Array[], current?: Y.Doc): UpdateSummary {
   const units = new Map<string, Unit>();
   const carried = new Set<string>();
   const deleted = new Set<string>();
-  // The attribute values the updates set, and the values those replace: an attribute's new value
-  // names the value it replaces as its left origin.
-  const attributes = new Set<string>();
-  const replaced = new Set<string>();
+  const attributes: AttributeSet[] = [];
   updates.forEach((update, index) => {
     const { structs, ds } = Y.decodeUpdate(update);
     for (const [client, ranges] of ds.clients) {
@@ -185,17 +193,26 @@ export function summarizeUpdates(updates: readonly Uint8Array[], current?: Y.Doc
         continue;
       }
       // A map entry's value, an element's attribute, is no member of a sequence of text. The
-      // encoding names its key only where it names no origin, as on a first set, so a later set,
-      // whose left origin is the value it replaces, is known by its content: a Dispatch document
-      // holds `ContentAny` only as an attribute's value.
+      // encoding names its key and its parent only where it names no origin, as on a first set,
+      // so a later set, whose left origin is the value it replaces, is known by its content: a
+      // Dispatch document holds `ContentAny` only as an attribute's value.
       if (struct.parentSub !== null || struct.content instanceof Y.ContentAny) {
-        attributes.add(idOf(client, clock));
+        const id = idOf(client, clock);
+        // A decoded struct's parent is the id of the item that holds it, or a root's name.
+        const parent: unknown = struct.parent;
         if (struct.origin !== null) {
-          replaced.add(idOf(struct.origin.client, struct.origin.clock));
+          attributes.push({ id, replaces: idOf(struct.origin.client, struct.origin.clock) });
+        } else if (struct.parentSub !== null) {
+          attributes.push({
+            element: parent instanceof Y.ID ? idOf(parent.client, parent.clock) : null,
+            id,
+            key: struct.parentSub,
+          });
         }
         continue;
       }
       const text = struct.content instanceof Y.ContentString ? struct.content.str : undefined;
+      const format = struct.content instanceof Y.ContentFormat ? struct.content.key : undefined;
       for (let offset = 0; offset < struct.length; offset += 1) {
         const id = idOf(client, clock + offset);
         if (struct.content instanceof Y.ContentDeleted) {
@@ -208,7 +225,7 @@ export function summarizeUpdates(updates: readonly Uint8Array[], current?: Y.Doc
         units.set(id, {
           character: text?.[offset],
           client,
-          format: struct.content instanceof Y.ContentFormat,
+          format,
           left:
             offset > 0
               ? idOf(client, clock + offset - 1)
@@ -225,28 +242,89 @@ export function summarizeUpdates(updates: readonly Uint8Array[], current?: Y.Doc
     }
   });
 
-  const insertedText = runsOf(units, deleted).join("\n");
-  let changesFormatting =
-    [...units].some(([id, unit]) => unit.format && !deleted.has(id)) ||
-    [...attributes].some((id) => !deleted.has(id));
+  let changesFormatting = false;
   let deletesText = false;
-  for (const id of deleted) {
-    if (deletesText && changesFormatting) {
-      break;
+  let exact = true;
+  const runs = placeRuns(units).map((ids) => ids.filter((id) => !deleted.has(id)));
+  for (const ids of runs) {
+    const formats = new Map<string, number>();
+    for (const id of ids) {
+      const key = units.get(id)?.format;
+      if (key !== undefined) {
+        formats.set(key, (formats.get(key) ?? 0) + 1);
+      }
     }
-    if (carried.has(id)) {
+    if ([...formats.values()].includes(1)) {
+      changesFormatting = true;
+    }
+  }
+  const insertedText = runs
+    .map((ids) => ids.map((id) => units.get(id)?.character ?? "").join(""))
+    .filter((text) => text.length > 0)
+    .join("\n");
+
+  const replaced = new Set<string>();
+  for (const set of attributes) {
+    if ("replaces" in set) {
+      replaced.add(set.replaces);
+    }
+    if (deleted.has(set.id)) {
       continue;
     }
-    if (replaced.has(id) || heldAsFormatting(current, id)) {
+    if ("replaces" in set) {
+      // A value the updates set themselves was judged where they set it.
+      if (carried.has(set.replaces)) {
+        continue;
+      }
+      const held = current === undefined ? undefined : heldAt(current, set.replaces);
+      if (held instanceof Y.Item && held.parentSub !== null) {
+        changesFormatting ||= formatsElement(held.parent, held.parentSub);
+      } else {
+        exact = false;
+      }
+      continue;
+    }
+    if (set.element === null || carried.has(set.element)) {
+      continue;
+    }
+    const held = current === undefined ? undefined : heldAt(current, set.element);
+    if (held instanceof Y.Item && held.content instanceof Y.ContentType) {
+      changesFormatting ||= formatsElement(held.content.type, set.key);
+    } else if (derivesAttribute(undefined, set.key)) {
+      exact = false;
+    } else {
       changesFormatting = true;
+    }
+  }
+
+  for (const id of deleted) {
+    if (carried.has(id) || replaced.has(id)) {
+      continue;
+    }
+    const held = current === undefined ? undefined : heldAt(current, id);
+    if (held === undefined) {
+      deletesText = true;
+      exact = false;
+    } else if (!(held instanceof Y.Item) || held.deleted) {
+      // The document no longer holds it: the delete changes nothing there.
+    } else if (held.content instanceof Y.ContentFormat) {
+      changesFormatting = true;
+    } else if (held.parentSub !== null) {
+      changesFormatting ||= formatsElement(held.parent, held.parentSub);
     } else {
       deletesText = true;
     }
   }
-  return { changesFormatting, deletesText, insertedText, insertsText: insertedText.length > 0 };
+  return {
+    changesFormatting,
+    deletesText,
+    exact,
+    insertedText,
+    insertsText: insertedText.length > 0,
+  };
 }
 
-/** What one update changes. */
+/** What one update changes, read with no document. */
 export function summarizeUpdate(update: Uint8Array): UpdateSummary {
   return summarizeUpdates([update]);
 }

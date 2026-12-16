@@ -236,37 +236,48 @@ test("a removed document's panel shows each client's run of rows as one entry of
 });
 
 // One entry typed text, one only deleted text and one only changed formatting: each says what
-// it changes, and only the one that typed text has text to copy.
-test("each entry says what it changes, and only an entry that inserted text offers Copy text", async () => {
-  const artifactId = documentId();
-  const server = serverWith("shared text", 100);
-  await saveChanges(artifactId, alice, server, [(browser) => typeInto(browser, " inserted")]);
-  await saveChanges(artifactId, alice, server, [
-    (browser) => paragraphText(browser).delete("shared".length, " text".length),
-  ]);
-  await saveChanges(artifactId, alice, server, [
-    (browser) => paragraphText(browser).format(0, "shared".length, { bold: true }),
-  ]);
+// it changes, and only the one that typed text has text to copy. With no document to read them
+// in, a delete names an item and not what it held, so that entry says it reads the saved edits
+// alone, and, where the document can come back, that a restore shows the exact effect.
+test.each([
+  [
+    "deleted",
+    "As far as its saved edits show, this entry deletes text. The exact effect shows once the document is restored.",
+  ],
+  ["removed", "As far as its saved edits show, this entry deletes text."],
+] as const)(
+  "each entry of a %s document says what it changes, and only an entry that inserted text offers Copy text",
+  async (kind, deletes) => {
+    const artifactId = documentId();
+    const server = serverWith("shared text", 100);
+    await saveChanges(artifactId, alice, server, [(browser) => typeInto(browser, " inserted")]);
+    await saveChanges(artifactId, alice, server, [
+      (browser) => paragraphText(browser).delete("shared".length, " text".length),
+    ]);
+    await saveChanges(artifactId, alice, server, [
+      (browser) => paragraphText(browser).format(0, "shared".length, { bold: true }),
+    ]);
 
-  renderSignedIn("alice", <KeptEditsPanel answer={{ kind: "removed" }} artifactId={artifactId} />);
+    renderSignedIn("alice", <KeptEditsPanel answer={{ kind }} artifactId={artifactId} />);
 
-  const panel = await screen.findByTestId("kept-edits");
-  await waitFor(() => expect(within(panel).getAllByTestId("kept-edit")).toHaveLength(3));
-  const entries = within(panel)
-    .getAllByTestId("kept-edit")
-    .map((entry) => ({
-      changes: within(entry).getByTestId("kept-edit-changes").textContent,
-      copies: within(entry).queryByRole("button", { name: "Copy text" }) !== null,
-      text: entry.textContent?.includes("Position unknown: “ inserted”"),
-    }));
-  expect(
-    entries.sort((left, right) => (left.changes ?? "").localeCompare(right.changes ?? ""))
-  ).toEqual([
-    { changes: "This entry changes formatting.", copies: false, text: false },
-    { changes: "This entry deletes text.", copies: false, text: false },
-    { changes: "This entry inserts text.", copies: true, text: true },
-  ]);
-});
+    const panel = await screen.findByTestId("kept-edits");
+    await waitFor(() => expect(within(panel).getAllByTestId("kept-edit")).toHaveLength(3));
+    const entries = within(panel)
+      .getAllByTestId("kept-edit")
+      .map((entry) => ({
+        changes: within(entry).getByTestId("kept-edit-changes").textContent,
+        copies: within(entry).queryByRole("button", { name: "Copy text" }) !== null,
+        text: entry.textContent?.includes("Position unknown: “ inserted”"),
+      }));
+    expect(
+      entries.sort((left, right) => (left.changes ?? "").localeCompare(right.changes ?? ""))
+    ).toEqual([
+      { changes: deletes, copies: false, text: false },
+      { changes: "This entry changes formatting.", copies: false, text: false },
+      { changes: "This entry inserts text.", copies: true, text: true },
+    ]);
+  }
+);
 
 // After a restore the document holds again what rows typed before its delete were typed against:
 // they apply to it without parking, and Apply saves them again as rows at the current count, which

@@ -67,6 +67,7 @@ test("one client's consecutive rows are one entry, with its time range and the t
       summary: {
         changesFormatting: false,
         deletesText: false,
+        exact: true,
         insertedText: " check the floor first",
         insertsText: true,
       },
@@ -118,8 +119,15 @@ test("text the entry typed and deleted again is not shown, and an entry of delet
 
   expect(keptEntries(typed).map((entry) => entry.summary.insertedText)).toEqual([" keep"]);
   expect(keptEntries(deleting).map((entry) => entry.summary)).toEqual([
-    { changesFormatting: false, deletesText: true, insertedText: "", insertsText: false },
+    {
+      changesFormatting: false,
+      deletesText: true,
+      exact: false,
+      insertedText: "",
+      insertsText: false,
+    },
   ]);
+  expect(keptEntries(deleting, server).map((entry) => entry.summary.exact)).toEqual([true]);
 });
 
 test("runs the entry cannot place against each other follow the order of the rows that first carry them", () => {

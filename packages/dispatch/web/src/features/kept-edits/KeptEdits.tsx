@@ -125,13 +125,16 @@ function savedRange(entry: KeptEntry): string {
 /** One entry: when its edits were saved, what they change, their text as text whose place is
  *  unknown, and what a person may do with it: copy that text, where the entry inserted text;
  *  apply it to the document, where `onApply` is given; or discard it. Discard removes this entry's
- *  rows and no other row. */
+ *  rows and no other row. `restorable` is whether the entry's document can be restored, which
+ *  shows the exact effect of an entry read from its saved edits alone (`entryChanges`). */
 function KeptEditEntry({
   entry,
   onApply,
+  restorable,
 }: {
   readonly entry: KeptEntry;
   readonly onApply: (() => Promise<void>) | undefined;
+  readonly restorable: boolean;
 }): ReactNode {
   const queryClient = useQueryClient();
   const [applying, setApplying] = useState(false);
@@ -141,7 +144,7 @@ function KeptEditEntry({
     <li className="space-y-1" data-testid="kept-edit">
       <p className={`text-xs ${textSecondaryOnSurface}`}>Edits saved {savedRange(entry)}</p>
       <p className={textSecondaryOnSurface} data-testid="kept-edit-changes">
-        {entryChanges(entry.summary)}
+        {entryChanges(entry.summary, restorable)}
       </p>
       {insertsText ? (
         <p className={`whitespace-pre-wrap break-words ${textPrimaryOnSurface}`}>
@@ -411,6 +414,7 @@ export function KeptEditsPanel({
                   entry={entry}
                   key={entry.keys.map((key) => key.join(":")).join(" ")}
                   onApply={entry.applies ? () => apply(entry) : undefined}
+                  restorable={reason === "deleted"}
                 />
               ))}
           </ul>

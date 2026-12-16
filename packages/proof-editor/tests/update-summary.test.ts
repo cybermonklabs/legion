@@ -8,7 +8,13 @@ import { expect, test } from "bun:test";
 import * as Y from "yjs";
 
 import { summarizeUpdate, summarizeUpdates } from "../src/update-summary";
-import { paragraphText, serverWith, typeInto } from "./pending-fixture";
+import {
+  paragraphText,
+  serverWith,
+  serverWithHeading,
+  stampHeadingId,
+  typeInto,
+} from "./pending-fixture";
 
 /** A browser that applied `server`, as a page's document does once it has synced. */
 function browserOf(server: Y.Doc, clientId = 7): Y.Doc {
@@ -36,9 +42,17 @@ function updateOf(browser: Y.Doc, change: (browser: Y.Doc) => void): Uint8Array 
 const nothing = {
   changesFormatting: false,
   deletesText: false,
+  exact: true,
   insertedText: "",
   insertsText: false,
 };
+
+/** The first block of `doc`, an element. */
+function firstBlock(doc: Y.Doc): Y.XmlElement {
+  const block = doc.getXmlFragment("prosemirror").get(0);
+  if (!(block instanceof Y.XmlElement)) throw new Error("the first block is an element");
+  return block;
+}
 
 test("an update that types text inserts that text and deletes nothing", () => {
   const browser = browserOf(serverWith("shared", 100));
@@ -50,12 +64,41 @@ test("an update that types text inserts that text and deletes nothing", () => {
   });
 });
 
-test("an update that only deletes text deletes text and inserts none", () => {
-  const browser = browserOf(serverWith("shared text", 100));
+// A delete names the items it removes, not what they held: without the document, a delete of an
+// item the update does not carry reads as deleted text, and the summary says it is not exact.
+test("an update that only deletes text deletes text and inserts none, not exactly without the document", () => {
+  const server = serverWith("shared text", 100);
+  const browser = browserOf(server);
+  const deleting = updateOf(browser, (doc) => paragraphText(doc).delete("shared".length, 5));
 
-  expect(
-    summarizeUpdate(updateOf(browser, (doc) => paragraphText(doc).delete("shared".length, 5)))
-  ).toEqual({ ...nothing, deletesText: true });
+  expect(summarizeUpdate(deleting)).toEqual({ ...nothing, deletesText: true, exact: false });
+  expect(summarizeUpdates([deleting], server)).toEqual({ ...nothing, deletesText: true });
+});
+
+// The editor types with its authorship mark: a pair of formats around each run it types.
+test("text typed with a mark inserts that text and changes no formatting", () => {
+  const browser = browserOf(serverWith("shared", 100));
+  const typed = updateOf(browser, (doc) =>
+    paragraphText(doc).insert("shared".length, " typed", { proofAuthored: { by: "human:ada" } })
+  );
+
+  expect(summarizeUpdate(typed)).toEqual({ ...nothing, insertedText: " typed", insertsText: true });
+});
+
+test("a new block, with the attributes the editor stamps on it, inserts its text and changes no formatting", () => {
+  const browser = browserOf(serverWith("shared", 100));
+  const added = updateOf(browser, (doc) => {
+    const paragraph = new Y.XmlElement("paragraph");
+    paragraph.setAttribute("blockId", "a-new-block");
+    paragraph.insert(0, [new Y.XmlText("A new paragraph.")]);
+    doc.getXmlFragment("prosemirror").insert(1, [paragraph]);
+  });
+
+  expect(summarizeUpdate(added)).toEqual({
+    ...nothing,
+    insertedText: "A new paragraph.",
+    insertsText: true,
+  });
 });
 
 test("an update that only formats text changes formatting, and inserts and deletes no text", () => {
@@ -66,22 +109,34 @@ test("an update that only formats text changes formatting, and inserts and delet
   ).toEqual({ ...nothing, changesFormatting: true });
 });
 
-test("an update that sets an element's attribute changes formatting, also where it replaces a value it does not carry", () => {
-  const server = serverWith("shared", 100);
-  const block = server.getXmlFragment("prosemirror").get(0);
-  if (!(block instanceof Y.XmlElement)) throw new Error("the first block is an element");
-  block.setAttribute("level", "1");
-  const browser = browserOf(server);
-  const setLevel = (doc: Y.Doc) => {
-    const element = doc.getXmlFragment("prosemirror").get(0);
-    if (!(element instanceof Y.XmlElement)) throw new Error("the first block is an element");
-    element.setAttribute("level", "2");
-  };
+test("an update that sets an attribute an existing block had none of changes formatting", () => {
+  const browser = browserOf(serverWith("shared", 100));
 
-  expect(summarizeUpdate(updateOf(browser, setLevel))).toEqual({
-    ...nothing,
-    changesFormatting: true,
-  });
+  expect(
+    summarizeUpdate(updateOf(browser, (doc) => firstBlock(doc).setAttribute("level", "2")))
+  ).toEqual({ ...nothing, changesFormatting: true });
+});
+
+// A new value of an attribute names the value it replaces and not its key, so only the document
+// says which attribute of which block it is.
+test("replacing an attribute's value changes formatting read against the document, and is named nowhere without it", () => {
+  const server = serverWith("shared", 100);
+  firstBlock(server).setAttribute("level", "1");
+  const browser = browserOf(server);
+  const setLevel = updateOf(browser, (doc) => firstBlock(doc).setAttribute("level", "2"));
+
+  expect(summarizeUpdates([setLevel], server)).toEqual({ ...nothing, changesFormatting: true });
+  expect(summarizeUpdate(setLevel)).toEqual({ ...nothing, exact: false });
+});
+
+// The editor stamps a heading's id from its text as it loads the document (`derivesAttribute`).
+test("a heading id the editor stamps again changes nothing, read against the document", () => {
+  const server = serverWithHeading(100);
+  const browser = browserOf(server);
+  const stamped = updateOf(browser, stampHeadingId);
+
+  expect(summarizeUpdates([stamped], server)).toEqual(nothing);
+  expect(summarizeUpdate(stamped)).toEqual({ ...nothing, exact: false });
 });
 
 test("text an update types and deletes again is neither inserted nor deleted", () => {

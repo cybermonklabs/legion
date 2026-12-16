@@ -23,8 +23,9 @@ export { Y };
  * and types it as ordered on the first caret move or edit. No rendering carries either, so the
  * server settles an update that changes only these without a version (envoy's
  * `TestAttributesTheEditorDerivesSettleWithoutAVersion`), and the next load derives them again.
- * The pending-edit store (`./pending-sync.ts`) and the browser suite's visual write guard
- * (Dispatch's `e2e/visual-guard.ts`) both read an update by this table.
+ * The pending-edit store (`./pending-sync.ts`), what a kept row says it changes
+ * (`./update-summary.ts`) and the browser suite's visual write guard (Dispatch's
+ * `e2e/visual-guard.ts`) read an update by this table.
  *
  * @type {Record<string, readonly string[]>}
  */
@@ -32,6 +33,23 @@ const DERIVED_ATTRIBUTES = {
   heading: ["id"],
   list_item: ["label", "listType"],
 };
+
+/**
+ * Whether the editor derives attribute `key` of a `nodeName` element (`DERIVED_ATTRIBUTES`), so
+ * that no person's change writes it; with no `nodeName`, whether it derives `key` of any element.
+ *
+ * @param {string | undefined} nodeName
+ * @param {string} key
+ * @returns {boolean}
+ */
+export function derivesAttribute(nodeName, key) {
+  if (nodeName === undefined) {
+    return Object.values(DERIVED_ATTRIBUTES).some((keys) => keys.includes(key));
+  }
+  // `Object.hasOwn`, not indexing alone: the table inherits `Object.prototype`, so a node named
+  // `constructor` would read a function.
+  return Object.hasOwn(DERIVED_ATTRIBUTES, nodeName) && DERIVED_ATTRIBUTES[nodeName].includes(key);
+}
 
 /**
  * Whether a transaction changed nothing but `DERIVED_ATTRIBUTES`. Yjs lists each type that existed
@@ -47,17 +65,11 @@ export function changesOnlyDerived(transaction) {
     return false;
   }
   for (const [type, keys] of transaction.changed) {
-    // `Object.hasOwn`, not indexing alone: the table inherits `Object.prototype`, so a node named
-    // `constructor` would read a function.
-    const attributes =
-      type instanceof Y.XmlElement && Object.hasOwn(DERIVED_ATTRIBUTES, type.nodeName)
-        ? DERIVED_ATTRIBUTES[type.nodeName]
-        : undefined;
-    if (attributes === undefined) {
+    if (!(type instanceof Y.XmlElement)) {
       return false;
     }
     for (const key of keys) {
-      if (key === null || !attributes.includes(key)) {
+      if (key === null || !derivesAttribute(type.nodeName, key)) {
         return false;
       }
     }
