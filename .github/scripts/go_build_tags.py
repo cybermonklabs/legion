@@ -248,11 +248,15 @@ def _pattern(base: Path, directory: Path) -> str:
     return "." if resolved == base else f"./{resolved.relative_to(base).as_posix()}"
 
 
-def _candidate_sets(module: Path, goos: str, goarch: str, path: Path, tags: list, sets: list, *, base: list,
-                    cache: dict = None, **env):
+def _candidate_sets(module: Path, goos: str, goarch: str, path: Path, tags: list, sets: list, dirs: list, *,
+                    base: list, cache: dict = None, **env):
     """Choices of `path`'s own `tags` over the rest of `base` (a set of `sets`) that are no set of
-    `sets` yet and under which go list of the file's directory alone lists the file. A file that
-    names more than MAX_FILE_TAGS tags is refused rather than searched."""
+    `sets` yet and under which go list lists the file. Each choice lists every directory of `dirs`,
+    the whole cover's, not the file's alone: go list reads each directory's files apart from the
+    others', so the answer for the file is the same, and the listing of a choice that becomes a set
+    is the one the cover reads next, from the cache. So each tag set the cover tries costs one go
+    list, the dearest part of which is its start, not the directories it reads. A file that names
+    more than MAX_FILE_TAGS tags is refused rather than searched."""
     if len(tags) > MAX_FILE_TAGS:
         raise SystemExit(f"go_build_tags.py: {path} names {len(tags)} tags, more than the "
                          f"{MAX_FILE_TAGS} this script tries to find a set that builds it")
@@ -260,15 +264,14 @@ def _candidate_sets(module: Path, goos: str, goarch: str, path: Path, tags: list
     rest = set(base) - set(tags)
     for bits in itertools.product((True, False), repeat=len(tags)):
         chosen = sorted(rest | {tag for tag, on in zip(tags, bits) if on})
-        if chosen not in sets and resolved in compiled(module, goos, goarch, chosen, [path.parent], cache=cache,
-                                                       **env):
+        if chosen not in sets and resolved in compiled(module, goos, goarch, chosen, dirs, cache=cache, **env):
             yield chosen
 
 
-def _first_set(module: Path, goos: str, goarch: str, path: Path, tags: list, sets: list, *, base: list,
-               cache: dict = None, **env):
+def _first_set(module: Path, goos: str, goarch: str, path: Path, tags: list, sets: list, dirs: list, *,
+               base: list, cache: dict = None, **env):
     """The first set _candidate_sets yields, or None when it yields none."""
-    return next(_candidate_sets(module, goos, goarch, path, tags, sets, base=base, cache=cache, **env), None)
+    return next(_candidate_sets(module, goos, goarch, path, tags, sets, dirs, base=base, cache=cache, **env), None)
 
 
 def _fold(module: Path, goos: str, goarch: str, path: Path, tags: list, sets: list, listed: list,
@@ -278,7 +281,7 @@ def _fold(module: Path, goos: str, goarch: str, path: Path, tags: list, sets: li
     the union of the sets, so only those files bind it."""
     for index in range(1, len(sets)):
         required = listed[index] - set().union(*listed[:index], *listed[index + 1:])
-        for chosen in _candidate_sets(module, goos, goarch, path, tags, sets, base=sets[index], cache=cache,
+        for chosen in _candidate_sets(module, goos, goarch, path, tags, sets, dirs, base=sets[index], cache=cache,
                                       **env):
             files_of_chosen = compiled(module, goos, goarch, chosen, dirs, cache=cache, **env)
             if required <= files_of_chosen:
@@ -323,7 +326,7 @@ def _cover(module: Path, goos: str, goarch: str, files: list, **env) -> tuple:
         if (not tags or any(resolved in files_of_set for files_of_set in listed)
                 or _fold(module, goos, goarch, path, tags, sets, listed, dirs, cache, **env)):
             continue
-        chosen = _first_set(module, goos, goarch, path, tags, sets, base=sets[0], cache=cache, **env)
+        chosen = _first_set(module, goos, goarch, path, tags, sets, dirs, base=sets[0], cache=cache, **env)
         if chosen is not None:
             sets.append(chosen)
             listed.append(compiled(module, goos, goarch, chosen, dirs, cache=cache, **env))

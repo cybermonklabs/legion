@@ -14,15 +14,6 @@ The Gazelle diff (`//:gazelle_test`), daemon API contract (`//.github/scripts:ch
 Go formatting runs through the `gofmt` targets named in `.github/scripts/gofmt-check.sh`, which check the daemon, tools, skill-scenario and e2e-library Go files.
 The test inventory is a whole-graph check in the `targets` job or a test leg.
 
-`//scripts:check_comment_citations` refuses a comment line the change adds over its base, the commit
-LEGION_BASE_SHA names, that cites a Dispatch issue or a pull request of this repository that the
-change adds (`scripts/check-comment-citations.ts`): a citation that a deleted comment line of the
-same diff held, moved word for word or kept in a rewritten line, is not added. with-legion-base.sh
-fetches that commit one commit deep without blobs where the checkout lacks it; a run with no change
-base (CI_COMPARISON_KIND=none) reads no added comment and passes. The check reads Go through
-go/scanner, with its helper under `go run` on the host go, and TypeScript and JavaScript through the
-TypeScript parser; shell is outside its scope. `//scripts:gofmt` holds the helper's formatting.
-
 ## Why every buildx step skips the builder's teardown
 
 `.github/scripts/check-action-pins.sh` holds every `docker/setup-buildx-action` step of the repository to `cleanup: false` under `with:`.

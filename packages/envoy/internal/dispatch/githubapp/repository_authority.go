@@ -57,13 +57,10 @@ func (c *Client) RepositoryAuthorityREST(ctx context.Context, as Credential, own
 	if c == nil {
 		return Repository{}, ErrNoAppKey
 	}
-	body, status, header, err := c.request(ctx, c.scopeOf(as), http.MethodGet,
-		c.base+"/repos/"+url.PathEscape(owner)+"/"+url.PathEscape(repo), c.authorization(as), mediaTypeJSON, "", nil, responseLimit)
+	body, status, _, err := c.readREST(ctx, http.MethodGet,
+		c.base+"/repos/"+url.PathEscape(owner)+"/"+url.PathEscape(repo), c.bearer(as), restOptions{scope: c.scopeOf(as)})
 	if err != nil {
 		return Repository{}, err
-	}
-	if limited := rateLimitAt(status, header, body, c.limitNow()); limited != nil {
-		return Repository{}, limited
 	}
 	if status == http.StatusNotFound || status == http.StatusForbidden || status == http.StatusUnauthorized {
 		return Repository{}, ErrRepositoryUnreadable

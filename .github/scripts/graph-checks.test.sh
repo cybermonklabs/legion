@@ -4,8 +4,10 @@
 # gives it (a file named for it in the case's directory). A stand-in that exits 124 stands for a
 # check that `timeout` stopped at its ceiling, since that is the status timeout gives. A stand-in
 # Bazel answers `bazel run //tools/bazelci/cmd/ci-executed` with an ExecutedByCI JSON. Cases:
-#   all pass          exits 0, runs the three checks in order with their ceilings, and hands the
-#                     graph-input checker the --execution file;
+#   all pass          exits 0, runs the three checks in order with their ceilings, hands the
+#                     graph-input checker the --execution file, and hands every check that reads
+#                     the graph (all but the image check) one rule-graph file in --rules, a new
+#                     one for each run;
 #   one fails         a failed inventory fails the command, naming it, and the other checks run;
 #   past a ceiling    an image check stopped at its ceiling fails as incomplete, naming the bound;
 #   audit fails       a failed graph-input checker fails the audit, and the Go name lists do not run
@@ -28,13 +30,17 @@ tree=$work/tree
 mkdir -p "$tree/.github/scripts" "$tree/bazel"
 cp "$script_dir/graph-checks.sh" "$tree/.github/scripts/"
 # stand_in <path>: a program at <path> of the scratch checkout that records its run and arguments in
-# $CASE_DIR/ran and exits with the status in $CASE_DIR/<its name>, else 0.
+# $CASE_DIR/ran and the file its --rules names (else "none") in $CASE_DIR/rules, and exits with the
+# status in $CASE_DIR/<its name>, else 0.
 stand_in() {
   local name
   name=$(basename "$1")
   cat > "$tree/$1" <<SH
 #!/usr/bin/env bash
 echo "$name \$*" >> "\$CASE_DIR/ran"
+rules=none
+while [ \$# -gt 0 ]; do [ "\$1" != --rules ] || rules=\$2; shift; done
+echo "$name \$rules" >> "\$CASE_DIR/rules"
 exit "\$(cat "\$CASE_DIR/$name" 2>/dev/null || echo 0)"
 SH
   chmod +x "$tree/$1"
@@ -60,6 +66,7 @@ run() {
   shift
   mkdir -p "$work/$name"
   : > "$work/$name/ran"
+  : > "$work/$name/rules"
   (cd "$work" && CASE_DIR=$work/$name BAZEL=$work/bazel "$tree/.github/scripts/graph-checks.sh" "$@") \
     > "$work/$name.out" 2>&1 || status=$?
   echo "$status" > "$work/$name.status"
@@ -72,9 +79,16 @@ run pass --execution "$work/execution.json"
 check "it exits 0" "$(is "$(cat "$work/pass.status")" 0)"
 check "it runs the image check, the inventory, then the audit's two programs" \
   "$(is "$(cut -d' ' -f1 "$work/pass/ran" | paste -sd ' ' -)" "check-image-trigger-paths.sh test-inventory.sh graph_inputs.py.sh go_name_lists.py.sh")"
-check "it hands the checker the --execution file" "$(is "$(grep '^graph_inputs.py.sh' "$work/pass/ran")" "graph_inputs.py.sh --execution $work/execution.json")"
+check "it hands the checker the --execution file" \
+  "$(contains "$(grep '^graph_inputs.py.sh' "$work/pass/ran")" "^graph_inputs.py.sh --execution $work/execution.json --rules ")"
 check "it prints each check's ceiling" \
   "$(is "$(grep -o 'ceiling [0-9]* s' "$work/pass.out" | paste -sd ' ' -)" "ceiling 600 s ceiling 360 s ceiling 600 s")"
+check "the image check gets no rule-graph file" "$(is "$(grep '^check-image' "$work/pass/rules" | cut -d' ' -f2)" none)"
+rules_file=$(grep -v '^check-image' "$work/pass/rules" | awk '{print $2}' | sort -u)
+check "every other check gets the same one" \
+  "$(is "$(grep -cv '^check-image' "$work/pass/rules") $(wc -l <<< "$rules_file") $(grep -c '^none$' <<< "$rules_file" || true)" "3 1 0")"
+run pass_again --execution "$work/execution.json"
+check "and the next run a new one" "$(is "$(awk '{print $2}' "$work/pass_again/rules" | sort -u | grep -cxF "$rules_file" || true)" 0)"
 
 echo "one fails"
 echo 1 > "$(case_dir inventory)/test-inventory.sh"
