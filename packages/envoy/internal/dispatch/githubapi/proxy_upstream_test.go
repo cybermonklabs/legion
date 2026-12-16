@@ -60,10 +60,10 @@ func wantProxyError(t *testing.T, got *httptest.ResponseRecorder, status int, co
 	}
 }
 
-func wantKeptPull(t *testing.T, got *httptest.ResponseRecorder, age string) {
+func wantPull(t *testing.T, got *httptest.ResponseRecorder) {
 	t.Helper()
-	if got.Code != http.StatusOK || got.Body.String() != keptPull || got.Header().Get("Age") != age || got.Header().Get("Content-Type") != "application/json; charset=utf-8" {
-		t.Errorf("status %d body %s headers %v, want original 200 JSON answer with Age %q", got.Code, got.Body.String(), got.Header(), age)
+	if got.Code != http.StatusOK || got.Body.String() != keptPull || got.Header().Get("Age") != "" || got.Header().Get("Content-Type") != "application/json; charset=utf-8" {
+		t.Errorf("status %d body %s headers %v, want GitHub's 200 JSON answer without Age", got.Code, got.Body.String(), got.Header())
 	}
 }
 
@@ -85,91 +85,30 @@ func TestGitHubsOwn404ForAMissingPullRequestPassesThroughWithNoNotInstalledCode(
 	}
 }
 
-func TestAGitHub5xxIsServedFromTheKeptAnswerWithItsAge(t *testing.T) {
-	read, now := proxyReadSequence(t, http.StatusOK, http.StatusNotModified, http.StatusBadGateway, http.StatusGatewayTimeout)
-	wantKeptPull(t, read(), "")
-	*now = now.Add(9 * time.Minute)
-	wantKeptPull(t, read(), "")
-	*now = now.Add(95*time.Second + 500*time.Millisecond)
-	wantKeptPull(t, read(), "95") // Since the 304, not since the original 200.
-	*now = now.Add(20 * time.Second)
-	wantKeptPull(t, read(), "115") // The first 5xx neither removed nor revalidated the answer.
-}
-
-func TestAWorkflowRunsAnswerStaledByChangedChecksIsNotServedOnGitHub5xx(t *testing.T) {
-	client, fake := newProxyRig(t)
-	now := time.Now()
-	cache := clockedCache(&now)
-	checks := "repos/acme/web/commits/" + headSHA + "/check-runs"
-	runs := "repos/acme/web/actions/runs?head_sha=" + headSHA
-	const oldRuns = `{"total_count":1,"workflow_runs":[{"check_suite_id":1,"event":"push","name":"CI"}]}`
-	const runsETag = `"runs"`
-	var checksReads, runsReads atomic.Int32
-	fake.read = func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/" + checks:
-			id := checksReads.Add(1)
-			answering(fmt.Sprintf(`{"check_runs":[{"id":%d,"name":"build","status":"in_progress","check_suite":{"id":%d}}]}`, id, id))(w, r)
-		case "/repos/acme/web/actions/runs":
-			switch runsReads.Add(1) {
-			case 1:
-				w.Header().Set("ETag", runsETag)
-				answering(oldRuns)(w, r)
-			case 2:
-				w.WriteHeader(http.StatusServiceUnavailable)
-			default:
-				if got := r.Header.Get("If-None-Match"); got != runsETag {
-					t.Errorf("If-None-Match = %q, want %q", got, runsETag)
-				}
-				w.WriteHeader(http.StatusNotModified)
-			}
-		default:
-			githubtest.Unexpected(t, w, r)
-		}
-	}
-	readChecks := func() {
-		t.Helper()
-		if got := cacheRequest(client, cache, checks); got.Code != http.StatusOK {
-			t.Fatalf("check runs: status %d body %s, want 200", got.Code, got.Body.String())
-		}
-	}
-	wantRuns := func() {
-		t.Helper()
-		if got := cacheRequest(client, cache, runs); got.Code != http.StatusOK || strings.TrimSpace(got.Body.String()) != oldRuns || got.Header().Get("Age") != "" {
-			t.Fatalf("workflow runs: status %d body %s Age %q, want validated runs", got.Code, got.Body.String(), got.Header().Get("Age"))
-		}
-	}
-	readChecks()
-	now = now.Add(10 * time.Second)
-	wantRuns()
-	now = now.Add(5 * time.Second)
-	readChecks()
-	wantProxyError(t, cacheRequest(client, cache, runs), http.StatusBadGateway, "GITHUB_UPSTREAM")
-	wantRuns() // The 503 does not remove the validator. GitHub can still confirm the runs with a 304.
-}
-
-func TestARateLimitIsServedFromTheKeptAnswer(t *testing.T) {
-	read, now := proxyReadSequence(t, http.StatusOK, http.StatusForbidden, http.StatusNotModified)
-	wantKeptPull(t, read(), "")
-	*now = now.Add(40 * time.Second)
-	got := read()
-	wantKeptPull(t, got, "40")
-	if retry := got.Header().Get("Retry-After"); retry != "" {
-		t.Errorf("Retry-After on a kept answer = %q, want none", retry)
-	}
+// A GitHub 5xx is a 502 that names GitHub's status even when the cache holds an answer of the
+// read: the proxy serves no kept answer in GitHub's place.
+func TestAGitHub5xxIsA502EvenWithAnAnswerKept(t *testing.T) {
+	read, now := proxyReadSequence(t, http.StatusOK, http.StatusBadGateway)
+	wantPull(t, read())
 	*now = now.Add(time.Minute)
-	wantKeptPull(t, read(), "") // The rate limit did not remove the validator.
+	got := read()
+	wantProxyError(t, got, http.StatusBadGateway, "GITHUB_UPSTREAM")
+	if _, message := errorBody(t, got); message != "GitHub answered 502" {
+		t.Errorf("error %q, want GitHub answered 502", message)
+	}
 }
 
-func TestAKeptAnswerOlderThanTenMinutesIsNotServed(t *testing.T) {
-	read, now := proxyReadSequence(t, http.StatusOK, http.StatusBadGateway, http.StatusGatewayTimeout, http.StatusForbidden, http.StatusNotModified)
-	wantKeptPull(t, read(), "")
-	*now = now.Add(10 * time.Minute)
-	wantKeptPull(t, read(), "600")
-	*now = now.Add(time.Nanosecond)
-	wantProxyError(t, read(), http.StatusBadGateway, "GITHUB_UPSTREAM")
-	wantProxyError(t, read(), http.StatusServiceUnavailable, "GITHUB_RATE_LIMITED")
-	wantKeptPull(t, read(), "") // Too old to serve on error, but not removed.
+// A GitHub rate limit is a 503 with GitHub's Retry-After even when the cache holds an answer of
+// the read.
+func TestARateLimitIsA503EvenWithAnAnswerKept(t *testing.T) {
+	read, now := proxyReadSequence(t, http.StatusOK, http.StatusForbidden)
+	wantPull(t, read())
+	*now = now.Add(time.Minute)
+	got := read()
+	wantProxyError(t, got, http.StatusServiceUnavailable, "GITHUB_RATE_LIMITED")
+	if retry := got.Header().Get("Retry-After"); retry != "47" {
+		t.Errorf("Retry-After = %q, want 47", retry)
+	}
 }
 
 func TestAGitHub5xxWithNoKeptAnswerIsA502NamingGitHubsStatus(t *testing.T) {
@@ -181,6 +120,8 @@ func TestAGitHub5xxWithNoKeptAnswerIsA502NamingGitHubsStatus(t *testing.T) {
 	}
 }
 
+// A GitHub 5xx whose body is past the read's bound still names its status, whether or not the
+// cache holds an answer of the read.
 func TestAGitHub5xxWhoseBodyExceedsTheBoundStillNamesItsStatus(t *testing.T) {
 	for _, kept := range []bool{false, true} {
 		t.Run(fmt.Sprintf("kept=%t", kept), func(t *testing.T) {
@@ -197,24 +138,18 @@ func TestAGitHub5xxWhoseBodyExceedsTheBoundStillNamesItsStatus(t *testing.T) {
 				_, _ = fmt.Fprint(w, strings.Repeat("x", proxyResponseLimit+1))
 			}
 			if kept {
-				wantKeptPull(t, cacheRequest(client, cache, upstreamPull), "")
+				wantPull(t, cacheRequest(client, cache, upstreamPull))
 				now = now.Add(30 * time.Second)
 			}
 			logged := captureProxyLog(t)
 			got := cacheRequest(client, cache, upstreamPull)
-			warning := "dispatch: GitHub proxy read failed"
-			if kept {
-				wantKeptPull(t, got, "30")
-				warning = "dispatch: GitHub proxy served a kept answer"
-			} else {
-				wantProxyError(t, got, http.StatusBadGateway, "GITHUB_UPSTREAM")
-				if _, message := errorBody(t, got); message != "GitHub answered 504" {
-					t.Errorf("error %q, want GitHub answered 504", message)
-				}
+			wantProxyError(t, got, http.StatusBadGateway, "GITHUB_UPSTREAM")
+			if _, message := errorBody(t, got); message != "GitHub answered 504" {
+				t.Errorf("error %q, want GitHub answered 504", message)
 			}
 			warnings := logged.Lines("level=WARN")
-			if strings.Count(warnings, "\n") != 1 || !strings.Contains(warnings, warning) || !strings.Contains(warnings, "status=504") {
-				t.Errorf("WARN lines %q, want one %q with GitHub's 504", warnings, warning)
+			if strings.Count(warnings, "\n") != 1 || !strings.Contains(warnings, "dispatch: GitHub proxy read failed") || !strings.Contains(warnings, "status=504") {
+				t.Errorf("WARN lines %q, want one read-failed line with GitHub's 504", warnings)
 			}
 		})
 	}
@@ -229,9 +164,10 @@ func TestARateLimitWithNoKeptAnswerStaysA503WithRetryAfter(t *testing.T) {
 	}
 }
 
+// A refusal removes the kept answer, as every answer but a 200 or a 304 does.
 func TestARefusalStillRemovesTheKeptAnswer(t *testing.T) {
 	read, now := proxyReadSequence(t, http.StatusOK, http.StatusNotFound, http.StatusGatewayTimeout)
-	wantKeptPull(t, read(), "")
+	wantPull(t, read())
 	*now = now.Add(30 * time.Second)
 	if got := read(); got.Code != http.StatusNotFound {
 		t.Errorf("status %d body %s, want GitHub's 404", got.Code, got.Body.String())
@@ -239,31 +175,21 @@ func TestARefusalStillRemovesTheKeptAnswer(t *testing.T) {
 	wantProxyError(t, read(), http.StatusBadGateway, "GITHUB_UPSTREAM")
 }
 
-func TestEach5xxAndEachKeptAnswerLogsOneWarn(t *testing.T) {
+// Each refusal of the proxy's own logs one WARN line that names the path.
+func TestEach5xxAndEachRateLimitLogsOneWarn(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		status     int
-		primeCache bool
-		message    string
-		fields     []string
+		name    string
+		status  int
+		message string
+		fields  []string
 	}{
-		{"no app key", 0, false, "has no App key", nil},
-		{"upstream 5xx", 504, false, "read failed", []string{"status=504"}},
-		{"rate limit", 403, false, "answered a rate limit", []string{"limit="}},
-		{"kept after 5xx", 504, true, "served a kept answer", []string{"status=504", "age_seconds=30"}},
-		{"kept after rate limit", 403, true, "served a kept answer", []string{"limit=", "age_seconds=30"}},
+		{"no app key", 0, "has no App key", nil},
+		{"upstream 5xx", 504, "read failed", []string{"status=504"}},
+		{"rate limit", 403, "answered a rate limit", []string{"limit="}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var read func() *httptest.ResponseRecorder
-			switch {
-			case tc.status == 0:
-				read = func() *httptest.ResponseRecorder { return cacheRequest(nil, newResponseCache(), upstreamPull) }
-			case tc.primeCache:
-				var now *time.Time
-				read, now = proxyReadSequence(t, http.StatusOK, tc.status)
-				wantKeptPull(t, read(), "")
-				*now = now.Add(30 * time.Second)
-			default:
+			read := func() *httptest.ResponseRecorder { return cacheRequest(nil, newResponseCache(), upstreamPull) }
+			if tc.status != 0 {
 				read, _ = proxyReadSequence(t, tc.status)
 			}
 			logged := captureProxyLog(t)
