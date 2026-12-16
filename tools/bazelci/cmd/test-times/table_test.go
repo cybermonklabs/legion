@@ -50,17 +50,46 @@ func (f *fixture) write(path, value string) {
 		f.t.Fatal(err)
 	}
 }
-func (f *fixture) run(id int, head string, streams map[string][]result) {
+
+// run writes a run's run.json, a leg artifact for each stream, and ci-targets/selection.json in
+// the shape the targets job writes it: run_id and run_attempt strings, every test job with at
+// least one leg (a job no stream is of gets one empty leg its route did not start), and each
+// stream's job started, its leg's labels the targets the stream ran. manifest, where given,
+// replaces the manifest's keys it names.
+func (f *fixture) run(id int, head string, streams map[string][]result, manifest ...map[string]any) {
 	f.t.Helper()
 	meta, _ := json.Marshal(map[string]any{"id": id, "event": "workflow_dispatch", "head_sha": head, "path": workflowPath})
 	f.write(fmt.Sprintf("%d/run.json", id), string(meta))
+	legs := map[string]map[string]any{}
+	started := []string{}
 	for name, results := range streams {
 		var lines []string
+		labels := []string{}
 		for _, result := range results {
 			lines = append(lines, result.line())
+			labels = append(labels, result.label)
 		}
 		f.write(fmt.Sprintf("%d/%s/ordinary/bep.json", id, name), strings.Join(lines, "\n")+"\n")
+		job, leg := name[len("bazel-bep-"):strings.LastIndex(name, "-")], name[strings.LastIndex(name, "-")+1:]
+		if legs[job] == nil {
+			legs[job] = map[string]any{}
+			started = append(started, job)
+		}
+		legs[job][leg] = map[string]any{"labels": labels}
 	}
+	for _, job := range []string{"test-arm64", "test-x86_64", "test-browser"} {
+		if legs[job] == nil {
+			legs[job] = map[string]any{"1": map[string]any{"labels": []string{}}}
+		}
+	}
+	selection := map[string]any{"run_id": fmt.Sprint(id), "run_attempt": "1", "complete": true, "started": started, "legs": legs}
+	if len(manifest) > 0 {
+		for key, value := range manifest[0] {
+			selection[key] = value
+		}
+	}
+	data, _ := json.Marshal(selection)
+	f.write(fmt.Sprintf("%d/ci-targets/selection.json", id), string(data))
 }
 func (f *fixture) table(args ...string) (*table, int, string, string) {
 	f.t.Helper()
@@ -268,6 +297,154 @@ func TestPackRunMayAlsoBoundPairAndOrdinaryLimits(t *testing.T) {
 	l := got.Limits["test-arm64"]
 	if l.PairMinutes == nil || *l.PairMinutes != 45 || l.OrdinaryMinutes != nil {
 		t.Fatalf("limits = %+v", l)
+	}
+}
+
+// A run can lack one started leg's artifact and hold every other (a cancelled leg, a failed
+// upload): only the run's selection says the sample is partial.
+func TestRunShortOfAStartedLegIsPartialAndRefused(t *testing.T) {
+	f := newFixture(t)
+	f.run(100, candidate, map[string][]result{"bazel-bep-test-arm64-1": {{label: "//:x", seconds: 1}}},
+		map[string]any{
+			"started": []string{"test-arm64", "test-x86_64"},
+			"legs": map[string]any{
+				"test-arm64":   map[string]any{"1": map[string]any{"labels": []string{"//:x"}}},
+				"test-x86_64":  map[string]any{"2": map[string]any{"labels": []string{"//:y"}}},
+				"test-browser": map[string]any{"1": map[string]any{"labels": []string{}}},
+			},
+		})
+	_, status, _, stderr := f.table("--pack-runs", "100")
+	if status != 1 || !strings.Contains(stderr, "run 100: UNKNOWN: its selection says its route started bazel-bep-test-x86_64-2, and the run holds no such artifact, so its samples would be partial") {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+}
+
+// The producer writes a partition entry for every test job, an empty leg where the route selected
+// no test of it, and a named or release dispatch starts one of them: the others owe no artifact.
+func TestRunOfOneStartedJobIsReadWithTheOthersUnstarted(t *testing.T) {
+	for name, started := range map[string]string{"named test-arm64": "test-arm64", "release": "test-x86_64"} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			legs := map[string]any{
+				"test-arm64":   map[string]any{"1": map[string]any{"labels": []string{}}},
+				"test-x86_64":  map[string]any{"1": map[string]any{"labels": []string{}}},
+				"test-browser": map[string]any{"1": map[string]any{"labels": []string{}}},
+			}
+			legs[started] = map[string]any{"1": map[string]any{"labels": []string{"//:x"}}}
+			f.run(100, candidate, map[string][]result{"bazel-bep-" + started + "-1": {{label: "//:x", seconds: 1}}},
+				map[string]any{"started": []string{started}, "legs": legs})
+			got, status, _, stderr := f.table("--pack-runs", "100")
+			if status != 0 {
+				t.Fatalf("status %d: %s", status, stderr)
+			}
+			if _, measured := got.Targets["//:x"]; !measured {
+				t.Fatalf("the started job's test is not in the table: %+v", got.Targets)
+			}
+		})
+	}
+}
+
+// A started leg with targets owes its ordinary invocation, and one that ran no test its own
+// empty-part record; without it the leg says nothing of what it ran.
+func TestStartedLegHoldsItsInvocationOrItsEmptyPartRecord(t *testing.T) {
+	f := newFixture(t)
+	f.run(100, candidate, map[string][]result{
+		"bazel-bep-test-arm64-1": {{label: "//:x", seconds: 1}},
+		"bazel-bep-test-arm64-2": {},
+	})
+	if err := os.RemoveAll(filepath.Join(f.dir, "100", "bazel-bep-test-arm64-2", "ordinary")); err != nil {
+		t.Fatal(err)
+	}
+	_, status, _, stderr := f.table("--pack-runs", "100")
+	if status != 1 || !strings.Contains(stderr, "bazel-bep-test-arm64-2 ran no test and holds no empty-part record") {
+		t.Fatalf("an empty leg with no record: status %d: %s", status, stderr)
+	}
+	f.write("100/bazel-bep-test-arm64-2/empty-part", strings.Repeat("0", 64)+"\n")
+	if _, status, _, stderr = f.table("--pack-runs", "100"); status != 0 {
+		t.Fatalf("with the empty-part record: status %d: %s", status, stderr)
+	}
+	if err := os.Remove(filepath.Join(f.dir, "100", "bazel-bep-test-arm64-1", "ordinary", "bep.json")); err != nil {
+		t.Fatal(err)
+	}
+	f.write("100/bazel-bep-test-arm64-1/empty-part", strings.Repeat("0", 64)+"\n")
+	_, status, _, stderr = f.table("--pack-runs", "100")
+	if status != 1 || !strings.Contains(stderr, "bazel-bep-test-arm64-1 ran 1 target(s) and holds no ordinary/bep.json") {
+		t.Fatalf("a leg with targets that kept only an empty-part record: status %d: %s", status, stderr)
+	}
+}
+
+// Every label of a started leg's part has a test result in its ordinary build-event file, read at
+// ordinary/bep.json and not through the copy the Go ledger keeps; a label with none is named.
+func TestEveryLabelOfAStartedLegHasAResultInItsOrdinaryFile(t *testing.T) {
+	f := newFixture(t)
+	f.run(100, candidate, map[string][]result{"bazel-bep-test-arm64-1": {{label: "//:x", seconds: 1}}},
+		map[string]any{"legs": map[string]any{
+			"test-arm64":   map[string]any{"1": map[string]any{"labels": []string{"//:x", "//:y"}}},
+			"test-x86_64":  map[string]any{"1": map[string]any{"labels": []string{}}},
+			"test-browser": map[string]any{"1": map[string]any{"labels": []string{}}},
+		}})
+	// The ledger's copy names //:y too; it is no evidence of the leg's ordinary run.
+	f.write("100/bazel-bep-test-arm64-1/ordinary/go-test-events/bazel/test-arm64-1/bep.json",
+		strings.Join([]string{result{label: "//:x", seconds: 1}.line(), result{label: "//:y", seconds: 1}.line()}, "\n")+"\n")
+	_, status, _, stderr := f.table("--pack-runs", "100")
+	if status != 1 || !strings.Contains(stderr, "bazel-bep-test-arm64-1's ordinary/bep.json holds no test result for 1 label(s) of its part: //:y") {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	f.write("100/bazel-bep-test-arm64-1/ordinary/bep.json",
+		strings.Join([]string{result{label: "@@//:x", seconds: 1}.line(), result{label: "//:y", seconds: 1}.line()}, "\n")+"\n")
+	if _, status, _, stderr = f.table("--pack-runs", "100"); status != 0 {
+		t.Fatalf("with every label's result, one under the main repository's @@: status %d: %s", status, stderr)
+	}
+}
+
+// A manifest from before the `started` key cannot say which jobs ran; its jobs that kept an
+// artifact are read as the ones that started, and the reader says so.
+func TestOlderManifestReadsTheJobsThatKeptAnArtifact(t *testing.T) {
+	f := newFixture(t)
+	f.run(100, candidate, map[string][]result{"bazel-bep-test-arm64-1": {{label: "//:x", seconds: 1}}},
+		map[string]any{
+			"started": nil,
+			"legs": map[string]any{
+				"test-arm64":   map[string]any{"1": map[string]any{"labels": []string{"//:x"}}},
+				"test-browser": map[string]any{"1": map[string]any{"labels": []string{}}},
+			},
+		})
+	_, status, _, stderr := f.table("--pack-runs", "100")
+	if status != 0 || !strings.Contains(stderr, "run 100's selection predates the `started` key") ||
+		!strings.Contains(stderr, "test-arm64 started") {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+}
+
+func TestRunWithNoCompleteSelectionOfItsOwnIsRefused(t *testing.T) {
+	for name, c := range map[string]struct{ manifest, want string }{
+		"absent":    {"", "gh run download 100 -p ci-targets -D "},
+		"other run": {`{"run_id": "101", "complete": true, "started": ["test-arm64"], "legs": {"test-arm64": {"1": {"labels": ["//:x"]}}}}`, "ci-targets/selection.json names run 101"},
+		"incomplete": {`{"run_id": "100", "complete": false, "started": ["test-arm64"], "legs": {"test-arm64": {"1": {"labels": ["//:x"]}}}}`,
+			"does not say its selection is complete"},
+		"no legs":          {`{"run_id": "100", "complete": true, "started": ["test-arm64"]}`, "holds no legs.<job>.<leg>"},
+		"started, no legs": {`{"run_id": "100", "complete": true, "started": ["test-x86_64"], "legs": {"test-arm64": {"1": {"labels": ["//:x"]}}}}`, "says its route started test-x86_64, for which it holds no leg"},
+		// The three cases leg_selection.py refuses and this reader once read differently.
+		"no labels key": {`{"run_id": "100", "complete": true, "started": ["test-arm64"], "legs": {"test-arm64": {"1": {}}}}`, "leg 1 of test-arm64 holds no labels"},
+		"a job with no leg": {`{"run_id": "100", "complete": true, "started": ["test-arm64"], "legs": {"test-arm64": {"1": {"labels": ["//:x"]}}, "test-browser": {}}}`,
+			"holds no legs.<job>.<leg>"},
+		"an unowed artifact": {`{"run_id": "100", "complete": true, "started": ["test-x86_64"], "legs": {"test-x86_64": {"1": {"labels": ["//:x"]}}, "test-arm64": {"1": {"labels": []}}}}`,
+			"bazel-bep-test-arm64-1 is no leg the run's selection says its route started: the manifest and the evidence disagree"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.run(100, candidate, map[string][]result{"bazel-bep-test-arm64-1": {{label: "//:x", seconds: 1}}})
+			if err := os.Remove(filepath.Join(f.dir, "100", "ci-targets", "selection.json")); err != nil {
+				t.Fatal(err)
+			}
+			if c.manifest != "" {
+				f.write("100/ci-targets/selection.json", c.manifest)
+			}
+			_, status, _, stderr := f.table("--pack-runs", "100")
+			if status != 1 || !strings.Contains(stderr, "run 100: UNKNOWN: ") || !strings.Contains(stderr, c.want) {
+				t.Fatalf("status %d: %s", status, stderr)
+			}
+		})
 	}
 }
 
