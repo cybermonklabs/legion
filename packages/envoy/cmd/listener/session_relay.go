@@ -1339,7 +1339,12 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) {
 // the run's first restart that registration's new epoch would then only wake the run, and the
 // restart's pull would drop the wake (relayRun.dropWake).
 // Each branch starts its call budget (relayRestartCallBudget) on the relay's clock after taking
-// the session's lock.
+// the session's lock. The pull it starts is not one of those calls: it lasts as long as the run, so
+// it is started under the run's context, ctx, which only the run's end ends. A pull of a run that
+// has ended sends nothing (bus.SessionConsumers.Pull), and the restart returns relayEnded
+// (restartFailed); a pull started after the budget ran out, which a settle whose read of the
+// interest row outlived the budget lets the restart reach (fenceFilterWrite leaves that filter
+// unjudged), still pulls, rather than waiting out a retry backoff on a hub that is only slow.
 //
 // The first restart of a run the burst of gaining the durable binding started has the session's
 // consumer as that burst listed it (relayRun.listed): when the restart would keep it unchanged
@@ -1374,7 +1379,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		unlock()
 		if err == nil && kept {
 			var pull *bus.SessionPull
-			if pull, err = m.delivery.consumers.Pull(callCtx, sessionID, start.Name); err == nil {
+			if pull, err = m.delivery.consumers.Pull(ctx, sessionID, start.Name); err == nil {
 				m.recordLastFloor(callCtx, sessionID, start)
 				// Once the pull has started, an earlier registration is already reflected: it
 				// wrote its row before this restart read the session's stored topics under the
@@ -1479,7 +1484,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	}
 	if err == nil {
 		var pull *bus.SessionPull
-		if pull, err = m.delivery.consumers.Pull(callCtx, sessionID, start.Name); err == nil {
+		if pull, err = m.delivery.consumers.Pull(ctx, sessionID, start.Name); err == nil {
 			m.recordLastFloor(callCtx, sessionID, start)
 			// Once the pull has started, an earlier registration is already reflected, as after
 			// the keep above, so its wake is dropped.

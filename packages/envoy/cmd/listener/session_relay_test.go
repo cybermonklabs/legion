@@ -968,6 +968,64 @@ func TestRelayRunExitReportsOnlyAWakeItsRestartDidNotRead(t *testing.T) {
 	}
 }
 
+// A restart whose settle read of the session's interest row outlives the restart's call budget
+// (relayRestartCallBudget) still starts its pull. The settle leaves that filter unjudged and lets the
+// restart go on (fenceFilterWrite), and the pull lasts as long as the run, so only the run's end
+// stops it (sessionRelays.restart). Given the budget's context, a pull refused it as ended, and the
+// restart waited out a retry backoff instead: on a hub slow enough that every restart spent its
+// budget on that read, the backoff doubled to relayRetryMax and the relay pulled nothing.
+//
+// The listener's main connection goes through a proxy. At the restart's consumer read
+// (SetInfoFault), which comes after its read of the session's stored topics, the row has the proxy
+// withhold the next read of the session's interest row, the settle's. Once that read is held, the
+// row moves the relay's clock to the end of the budget, which ends the read, and requires the
+// restart to return a pull.
+func TestARestartWhoseSettleOutlivesItsCallBudgetStillPulls(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	hub := testnats.StartProxy(t, url)
+	rig := newRelayRigUnownedOn(t, relayRigClient(t, hub.URL()), url, relayPauseFirst, relayPauseMax)
+	fake := clocktest.New(time.Unix(0, 0))
+	rig.relays.clock = fake
+	sessionID := "ses_restart_settle_budget_" + id.New()
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+
+	rowReads := "$JS.API.DIRECT.GET.KV_" + bus.InterestBucket + ".$KV." + bus.InterestBucket + "." + sessionID
+	withheld := make(chan *testnats.Withheld, 1)
+	var once sync.Once
+	rig.deps.consumers.consumers.SetInfoFault(func(string) error {
+		once.Do(func() { withheld <- hub.Withhold(rowReads, "") })
+		return nil
+	})
+	t.Cleanup(func() { rig.deps.consumers.consumers.SetInfoFault(nil) })
+
+	type restarted struct {
+		pull    *bus.SessionPull
+		outcome relayOutcome
+	}
+	done := make(chan restarted, 1)
+	run := &relayRun{sessionID: sessionID, resume: make(chan uint64, 1)}
+	ctx := testwait.Context(t)
+	go func() {
+		_, pull, outcome := rig.relays.restart(ctx, run)
+		done <- restarted{pull: pull, outcome: outcome}
+	}()
+	settle := testwait.Receive(t, "the restart's consumer read of "+sessionID, withheld)
+	defer settle.Release()
+	testwait.Receive(t, "the proxy to withhold the restart's settle read of the interest row of "+sessionID, settle.Held())
+	// The budget was armed on the relay's clock when the restart took the session's lock, before
+	// its first read, and nothing has moved that clock since.
+	fake.Advance(relayRestartCallBudget())
+	got := testwait.Receive(t, "the restart of "+sessionID+" to return", done)
+	if got.pull == nil {
+		t.Fatalf("the restart whose settle read outlived its %s call budget started no pull (outcome %d), want it to pull the consumer it kept:\n%s", relayRestartCallBudget(), got.outcome, rig.harness.logs.String())
+	}
+	got.pull.Stop()
+	if lines := linesIn(rig.harness.logs.String(), fenceReadFailureLine, map[string]any{"session_id": sessionID}); len(lines) != 1 {
+		t.Fatalf("the listener logged %d lines of a settle left unjudged for %s, want 1: the budget did not end the settle's read, so the row tested nothing:\n%s", len(lines), sessionID, rig.harness.logs.String())
+	}
+}
+
 // A paused run waits its whole pause backoff out when the wake sent before the pause began is for
 // a registration heard before the frame it paused on went out (relayRun.waitPause takes that wake
 // and drops it), so such a registration costs the session no step of its backoff, and only one
