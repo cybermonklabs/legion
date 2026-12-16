@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -75,7 +76,7 @@ func wantAccess(t *testing.T, what string, response *httptest.ResponseRecorder, 
 }
 
 // makePrivate makes key private as its owner at the store, as E6b's switch will through the route
-// (which refuses the switch in this release, TestTheOwnerMakesAProjectPrivate), and stops the test
+// (which refuses the switch in this release, TestTheSwitchToPrivateIsNotYetAvailable), and stops the test
 // unless the stored record reads private, so a later step never runs against a project still
 // public.
 func (f accessFixture) makePrivate(t *testing.T, key string) {
@@ -142,36 +143,63 @@ func TestOnlyTheOwnerOrAnAdminChangesAProjectsAccess(t *testing.T) {
 
 }
 
-// No release before E6b makes a project private: the route refuses the switch, to the owner and
-// to an administrator alike, before anything is written, while a switch to public stands. Once a
-// project is private (here at the store, as E6b's switch will make it), a full member its list
-// does not name reads none of it, and one it names reads it until taken off.
-func TestTheOwnerMakesAProjectPrivate(t *testing.T) {
+// No release before E6b makes a project private: the route refuses the switch to the owner's and
+// an administrator's sign-in alike, at both versions, and leaves the project's visibility, access
+// record and event log as they were. A switch to public of a project already private (seeded at
+// the store) stands. E6b lifts the refusal, and its test of a successful switch comes with it.
+func TestTheSwitchToPrivateIsNotYetAvailable(t *testing.T) {
 	t.Parallel()
 	f := newAccessFixture(t, testServerOptions{})
-	issue := f.project(t, "SECRET")
-	readIssue := func() int { return f.send(t, http.MethodGet, "/api/v2/issues/"+issue, nil, accessFull).Code }
-	if code := readIssue(); code != http.StatusOK {
-		t.Fatalf("a full member's read of the public project's issue: %d, want 200", code)
+	f.project(t, "SECRET")
+	record := func(key string) model.ProjectAccess {
+		t.Helper()
+		read, err := access.ReadProject(context.Background(), f.database.Pool, key, access.VisibilityArgument(*model.ServerViewer))
+		if err != nil {
+			t.Fatalf("read %s's access record: %v", key, err)
+		}
+		return read
 	}
-	before := len(f.accessChangers(t, "SECRET"))
+	events := func() int {
+		t.Helper()
+		var count int
+		if err := f.database.Pool.QueryRow(context.Background(), `select count(*) from events`).Scan(&count); err != nil {
+			t.Fatalf("count the events: %v", err)
+		}
+		return count
+	}
+	before, eventsBefore := record("SECRET"), events()
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		for _, login := range []string{accessOwner, accessAdmin} {
 			wantAccess(t, version+" "+login+" switches SECRET private", f.send(t, http.MethodPut, version+"/projects/SECRET/access",
 				map[string]any{"visibility": model.ProjectPrivate}, login), http.StatusConflict, apicode.PrivateSwitchUnavailable)
 		}
 	}
-	wantAccess(t, "a switch to private beside an owner", f.send(t, http.MethodPut, "/api/v2/projects/SECRET/access",
+	wantAccess(t, "a switch to private beside a new owner", f.send(t, http.MethodPut, "/api/v2/projects/SECRET/access",
 		map[string]any{"visibility": model.ProjectPrivate, "owner": accessFull}, accessOwner), http.StatusConflict, apicode.PrivateSwitchUnavailable)
-	if record, err := access.ReadProject(context.Background(), f.database.Pool, "SECRET", access.VisibilityArgument(*model.ServerViewer)); err != nil ||
-		record.Visibility != model.ProjectPublic || record.Owner != accessOwner || len(f.accessChangers(t, "SECRET")) != before {
-		t.Errorf("SECRET after the refused switches reads %+v (%v) with %d access changes, want it public, owned by %s, with %d",
-			record, err, len(f.accessChangers(t, "SECRET")), accessOwner, before)
+	if after := record("SECRET"); !reflect.DeepEqual(after, before) || after.Visibility != model.ProjectPublic {
+		t.Errorf("SECRET's access record after the refused switches = %+v, want it unchanged, public: %+v", after, before)
 	}
-	// The control: the same route switches a project public, which is no switch to private.
-	wantAccess(t, "the owner switches SECRET public", f.send(t, http.MethodPut, "/api/v2/projects/SECRET/access",
+	if after := events(); after != eventsBefore {
+		t.Errorf("the refused switches moved the event log from %d events to %d", eventsBefore, after)
+	}
+	f.project(t, "CLOSED")
+	f.makePrivate(t, "CLOSED")
+	wantAccess(t, "the owner switches CLOSED, already private, public", f.send(t, http.MethodPut, "/api/v2/projects/CLOSED/access",
 		map[string]any{"visibility": model.ProjectPublic}, accessOwner), http.StatusOK, apicode.Code{})
+	if after := record("CLOSED"); after.Visibility != model.ProjectPublic {
+		t.Errorf("CLOSED after its switch to public reads %+v, want public", after)
+	}
+}
+
+// A private project's list, which its owner writes, decides which full member reads it: one it
+// does not name reads none of it and is answered as for a key no project holds, and one it names
+// reads it until taken off. The project is made private at the store, as E6b's switch will.
+func TestTheOwnersListDecidesWhoReadsAPrivateProject(t *testing.T) {
+	t.Parallel()
+	f := newAccessFixture(t, testServerOptions{})
+	issue := f.project(t, "SECRET")
 	f.makePrivate(t, "SECRET")
+	readIssue := func() int { return f.send(t, http.MethodGet, "/api/v2/issues/"+issue, nil, accessFull).Code }
 	if code := readIssue(); code != http.StatusNotFound {
 		t.Errorf("a full member's read of the private project's issue: %d, want 404", code)
 	}
@@ -188,13 +216,11 @@ func TestTheOwnerMakesAProjectPrivate(t *testing.T) {
 		http.StatusNotFound, apicode.ProjectNotFound)
 	wantAccess(t, "the owner lists the full member", f.send(t, http.MethodPut, "/api/v2/projects/SECRET/access/persons/"+accessFull,
 		nil, accessOwner), http.StatusOK, apicode.Code{})
-
 	if code := readIssue(); code != http.StatusOK {
 		t.Errorf("a listed full member's read of the private project's issue: %d, want 200", code)
 	}
 	wantAccess(t, "the owner takes the full member off", f.send(t, http.MethodDelete, "/api/v2/projects/SECRET/access/persons/"+accessFull,
 		nil, accessOwner), http.StatusOK, apicode.Code{})
-
 	if code := readIssue(); code != http.StatusNotFound {
 		t.Errorf("a full member taken off the list reads the private project's issue: %d, want 404", code)
 	}

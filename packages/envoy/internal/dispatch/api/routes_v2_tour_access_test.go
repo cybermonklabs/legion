@@ -35,7 +35,7 @@ func accessTourSteps() []tourStep {
 		},
 		{
 			// Public: the route refuses a switch to private in this release, 409
-			// PRIVATE_SWITCH_UNAVAILABLE (TestTheOwnerMakesAProjectPrivate holds that).
+			// PRIVATE_SWITCH_UNAVAILABLE (TestTheSwitchToPrivateIsNotYetAvailable holds that).
 			Method: http.MethodPut, Pattern: "/projects/{key}/access", Status: http.StatusOK,
 			Setup: onProject(nil, map[string]any{"visibility": model.ProjectPublic}), Missing: projectMissing,
 		},
