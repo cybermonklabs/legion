@@ -1,0 +1,3 @@
+# pins-lock-v1
+# template cpython.tar.gz AZURE_CLI_PYTHON_SHA256 https://github.com/astral-sh/python-build-standalone/releases/download/${AZURE_CLI_PYTHON_BUILD}/cpython-${AZURE_CLI_PYTHON_VERSION}%2B${AZURE_CLI_PYTHON_BUILD}-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz
+cpython.tar.gz sha256:f829adc9d888e76c8801b4799ed444188d35239fcae3a9808a99ec5cb0d8d92c https://github.com/astral-sh/python-build-standalone/releases/download/20261021/cpython-3.13.17%2B20261021-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz

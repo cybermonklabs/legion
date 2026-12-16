@@ -325,17 +325,24 @@ ARG GCLOUD_VERSION=594.0.0
 ARG GCLOUD_SHA256=1f7233537c26bba94a3ea3f9085a60396745eaf44b21b8454fc6fdd15bb6fcde
 # The SHA-256 of the component listing of that version,
 # https://dl.google.com/dl/cloudsdk/channels/rapid/components-v${GCLOUD_VERSION}.json, which
-# install.sh reads: the gcloud-listing stage fetches it and checks it against this pin, and the
-# toolchain stage's install.sh RUN, which has no network, reads only that copy. The listing's address
-# names its version, so this pin moves with every GCLOUD_VERSION bump, read by streaming the new
-# version's listing through sha256sum.
+# install.sh reads: the toolchain stage's install.sh RUN, which has no network, checks the copy the
+# fetch-gcloud-components context holds against this pin and reads only that copy. The listing's
+# address names its version, so this pin moves with every GCLOUD_VERSION bump, read by streaming the
+# new version's listing through sha256sum.
 ARG GCLOUD_COMPONENTS_SHA256=b7e357c5cafb6e4849724418dd70925f78b0d30a7b07d0e32b3bb126d184137e
 # The CPython uv installs for azure-cli in the toolchain stage: the newest 3.13 release that uv
 # 0.13.5 (ARG UV_VERSION) offers, read with `uv python list --all-versions --only-downloads` on
-# 2026-11-18. uv checks the CPython it downloads against the SHA-256 it carries for that release.
-# azure-cli's own version is no ARG: it lives in packages/daemon/docker/azure-cli/requirements.in,
-# its one home, and in the hashed lock beside it, requirements.txt.
+# 2026-11-18. azure-cli's own version is no ARG: it lives in
+# packages/daemon/docker/azure-cli/requirements.in, its one home, and in the hashed lock beside it,
+# requirements.txt. AZURE_CLI_PYTHON_BUILD and AZURE_CLI_PYTHON_SHA256 are the python-build-standalone
+# release and the SHA-256 of the linux x86_64 gnu install_only_stripped archive that uv 0.13.5
+# carries for that CPython: the `build` and `sha256` of its cpython-3.13.17-linux-x86_64-gnu entry
+# in crates/uv-python-managed/download-metadata.json at uv's tag 0.13.5. The fetch-cpython context
+# holds that archive; the RUN checks it against AZURE_CLI_PYTHON_SHA256, and uv checks it again
+# against its own copy of the digest. A bump of either version reads that entry again.
 ARG AZURE_CLI_PYTHON_VERSION=3.13.17
+ARG AZURE_CLI_PYTHON_BUILD=20261021
+ARG AZURE_CLI_PYTHON_SHA256=f829adc9d888e76c8801b4799ed444188d35239fcae3a9808a99ec5cb0d8d92c
 # agent-browser (github.com/vercel-labs/agent-browser), the browser driver compound-engineering's
 # ce-dogfood skill runs when the session's host offers no built-in browser that covers its test
 # matrix; it launches the image's chromium. The agent-browser RUN of the toolchain stage fetches
@@ -389,17 +396,20 @@ ARG PGDG_KEY_SHA256=0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e
 # GNU tar, which the tar stage builds for the image's /usr/bin/tar: Ubuntu's tar source package at
 # the version that Ubuntu 26.04's security pocket, resolute-security, holds, and the SHA-256 of each
 # of the package's two files, tar_<upstream version>.orig.tar.xz and tar_<version>.debian.tar.xz.
-# The stage fetches each file from Launchpad's +sourcefiles address, which serves every version
-# Ubuntu published, a superseded one too, where the archive's pool drops it. When Launchpad fails,
-# it fetches the file from the second address, Ubuntu's snapshot service at UBUNTU_SNAPSHOT below,
-# and when that fails too, from the third, the archive's pool. It checks each file against its
-# SHA-256 here, whichever address served it, before anything reads it. The three lines move
-# together, in one commit that also moves ARG UBUNTU_SNAPSHOT below, pasting the three that
-# scripts/e2e/tar-pin.sh prints, which it reads through the archive's signed Sources index: its
-# proof in e2e.yaml's nightly fails and prints them once resolute-security holds a newer tar, and
+# The pins locks pins/fetch-tar-orig.lock and pins/fetch-tar-debian.lock (under
+# packages/daemon/docker) give each file three addresses, which Bazel tries in order: Launchpad's
+# +sourcefiles address, which serves every version Ubuntu published, a superseded one too, where
+# the archive's pool drops it; Ubuntu's snapshot service at UBUNTU_SNAPSHOT below; and the archive's
+# pool. The tar stage checks each file against its SHA-256 here, whichever address served it,
+# before anything reads it. The three lines move together, in one commit that also moves ARG
+# UBUNTU_SNAPSHOT below, pasting the three that scripts/e2e/tar-pin.sh prints, which it reads
+# through the archive's signed Sources index: its proof in e2e.yaml's nightly fails and prints them
+# once resolute-security holds a newer tar, and
 # `gh workflow run e2e.yaml --repo cybermonklabs/legion --ref main -f script=tar-pin` prints them
-# at any time. A commit that moves one of the three lines without the other two fails the tar
-# stage's `sha256sum --check --strict`.
+# at any time. The same commit reruns `packages/daemon/docker/relock.sh pins fetch-tar-orig` and
+# `... pins fetch-tar-debian`, which the pins gate names when the locks lag. A commit that moves one
+# of the three lines without the other two fails the pins gate or the tar stage's
+# `sha256sum --check --strict`.
 ARG TAR_VERSION=1.35+dfsg-4ubuntu0.5
 ARG TAR_ORIG_SHA256=9ae57e981c1e73c0eebc2b26c9b0c4497fe310ef1d516ea430efb5470b71f7a8
 ARG TAR_DEBIAN_SHA256=bf4a58f9465c635b2534ce5a1c28ac81c3e0fa41c214778abe8f83a7798d04c4
@@ -407,8 +417,8 @@ ARG TAR_DEBIAN_SHA256=bf4a58f9465c635b2534ce5a1c28ac81c3e0fa41c214778abe8f83a779
 # UTC time in the form YYYYMMDDTHHMMSSZ. The address
 # https://snapshot.ubuntu.com/ubuntu/<ID>/pool/main/t/tar/<file> serves the archive's pool as it
 # was at that time, so it keeps serving TAR_VERSION's two files after the archive's own pool drops
-# a superseded version. The tar stage fetches them there when Launchpad fails, and from the
-# archive's pool (archive.ubuntu.com) when that fails too. At this ID the pool held both files of
+# a superseded version. Bazel fetches them there when Launchpad fails, and from the archive's pool
+# (archive.ubuntu.com) when that fails too. At this ID the pool held both files of
 # TAR_VERSION: the SHA-256s above are what it serves. When the three tar lines move, this line
 # moves in the same commit, to a time after resolute-security published the new version, such as
 # the time of that commit. An ID older than the new version makes only the snapshot address fail.
@@ -425,11 +435,11 @@ ARG UBUNTU_SNAPSHOT=20261213T000000Z
 # detached signature, musl-<MUSL_VERSION>.tar.gz.asc, verifies against musl's release key
 # 836489290BB6B70F99FFDA0556BCDB593020450F (uid "musl libc <musl@libc.org>", published at
 # https://musl.libc.org/musl.pub). A bump repeats that signature check and moves both lines in one
-# commit. The tar stage fetches the archive from musl.libc.org. When that fails, it fetches it from
-# Alpine's distfiles: first the edge folder, then the folder of the stage's own Alpine branch, the
-# first two fields of /etc/alpine-release. The edge folder drops a musl version once edge's musl
-# moves on, while the branch's own folder keeps the version the tar-build image installed. The stage
-# checks the archive against MUSL_SHA256 whichever host served it.
+# commit. Its pins lock, pins/fetch-musl.lock, lists musl.libc.org first, then Alpine's distfiles:
+# the edge folder, then v3.24, the folder of the tar-build image's Alpine branch (alpine:3.24.4).
+# The edge folder drops a musl version once edge's musl moves on, while the branch's own folder
+# keeps the version the tar-build image installed. The tar stage checks the archive against
+# MUSL_SHA256 whichever host served it.
 ARG MUSL_VERSION=1.2.6
 ARG MUSL_SHA256=d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a
 # The CodeGraph CLI is pinned here, and the dev box follows it: the worker image is the source of its
@@ -676,14 +686,13 @@ RUN --network=none set -eu; \
     done
 
 # ------------------------------------------------------------------------------------------------
-# tools: mise, and the pinned OMP fork build, jj and gh. mise is checked against MISE_SHA256 before
-# anything extracts or runs it, the same shape the toolchain stage below uses for uv, Node and the AWS
-# CLI; .github/actions/install-jj reads the same pair for the CI runner's own mise. The image carries
-# this mise for the scripts a role runs (the runtime stage says which), and the build runs nothing of
-# it past `mise --version`.
+# tools: mise, and the pinned OMP fork build, jj and gh, each from its fetch-* context. mise is
+# checked against MISE_SHA256 before anything extracts or runs it, the same shape the toolchain
+# stage below uses for uv, Node and the AWS CLI; .github/actions/install-jj reads the same pair for
+# the CI runner's own mise. The image carries this mise for the scripts a role runs (the runtime
+# stage says which), and the build runs nothing of it past `mise --version`.
 # ghcr.io/cybermonklabs/legion/ci, the copy of debian:bookworm-slim (.github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3 AS tools
-ARG MISE_VERSION
 ARG MISE_SHA256
 ARG JJ_TOOL
 ARG GH_TOOL
@@ -692,21 +701,21 @@ RUN --mount=type=bind,source=scripts/apt-install-locked.sh,target=/tmp/apt-insta
     --mount=type=bind,source=scripts/apt-lock-lib.sh,target=/tmp/apt-lock-lib.sh \
     --mount=type=bind,source=packages/daemon/docker/apt/tools.amd64.lock,target=/tmp/apt-locks/tools.amd64.lock \
     sh /tmp/apt-install-locked.sh /tmp/apt-locks tools
-RUN set -eu; \
+RUN --network=none --mount=type=bind,from=fetch-mise,target=/tmp/fetch-mise \
+    set -eu; \
     t=/tmp/mise; mkdir -p "$t"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/mise.tar.gz" \
-      "https://github.com/jdx/mise/releases/download/${MISE_VERSION}/mise-${MISE_VERSION}-linux-x64.tar.gz"; \
-    printf '%s  %s\n' "$MISE_SHA256" "$t/mise.tar.gz" > "$t/SHA256SUMS"; \
+    printf '%s  %s\n' "$MISE_SHA256" /tmp/fetch-mise/mise.tar.gz > "$t/SHA256SUMS"; \
     sha256sum --check --strict "$t/SHA256SUMS"; \
-    tar -xzf "$t/mise.tar.gz" -C "$t" --no-same-owner; \
+    tar -xzf /tmp/fetch-mise/mise.tar.gz -C "$t" --no-same-owner; \
     install -m 0755 "$t/mise/bin/mise" /usr/local/bin/mise; \
     rm -rf "$t"
 RUN --network=none mise --version
 COPY .omp-pin /omp-pin
 # The Oh My Pi build, jj and gh are each one archive of the release its pin names, and gh-stack one
-# binary of its release, fetched from the address GitHub serves a release asset at,
-# https://github.com/<owner>/<repo>/releases/download/<tag>/<name>, and checked against its ARG
-# *_SHA256 before it is unpacked or installed. That address makes no GitHub API call.
+# binary of its release, each in its context (fetch-omp, fetch-jj, fetch-gh, fetch-gh-stack), which
+# Bazel downloads from the address GitHub serves a release asset at,
+# https://github.com/<owner>/<repo>/releases/download/<tag>/<name>, as its pins lock under
+# packages/daemon/docker/pins/ expands it from the pin. That address makes no GitHub API call.
 # Until 2026-11-21 mise resolved the three through the API (the release by its tag, cli/cli's release
 # list, the artifact attestations) with the run's GITHUB_TOKEN, whose hourly budget of 15,000 calls
 # every job of this repository's CI shares. That day the budget ran out before its hour reset at
@@ -717,21 +726,23 @@ COPY .omp-pin /omp-pin
 # GH_STACK_TOOL) and `gh@<version>` (ARG GH_TOOL), each release's tag is `v` and that version, as the notices stage
 # reads them too. Each part of a pin — owner, repository, version — is one or more of
 # [A-Za-z0-9._-] and holds no `..`, so no part can be a path of its own or climb out of the one
-# it stands in; a pin of any other shape fails here by its name rather than fetch an address it
-# does not name. /opt/omp is the Oh My Pi archive with its one top-level directory stripped, as mise strips
-# it: bin/omp. Each fetch refuses by the tool's name and the address it read: a digest ARG that is
-# no 64-hex sha256, a download curl did not complete (a 404, a truncated body), or an archive
-# whose sha256 is not the pinned one, so the log says which of the four failed and why, though
-# BuildKit marks every line of this RUN. The four digests are declared here, after the layers
-# above, so a bump of one rebuilds this layer and the version checks after it alone. gh-stack is
-# installed as gh lays out an extension it installs, a directory gh-stack holding the executable
-# gh-stack, and must print the version its pin names, which the RUN after the fetches checks with
-# no network, beside each tool's --version.
+# it stands in; a pin of any other shape fails here by its name. /opt/omp is the Oh My Pi archive
+# with its one top-level directory stripped, as mise strips it: bin/omp. The RUN checks each file
+# against its ARG *_SHA256 before it is unpacked or installed, and refuses by the tool's name: a
+# digest ARG that is no 64-hex sha256, or a file whose sha256 is not the pinned one. The four digests
+# are declared here, after the layers above, so a bump of one rebuilds this layer and the version
+# checks after it alone. gh-stack is installed as gh lays out an extension it installs, a directory
+# gh-stack holding the executable gh-stack, and must print the version its pin names, which the RUN
+# after this one checks with no network, beside each tool's --version.
 ARG OMP_SHA256
 ARG JJ_SHA256
 ARG GH_SHA256
 ARG GH_STACK_SHA256
-RUN set -eu; \
+RUN --network=none --mount=type=bind,from=fetch-omp,target=/tmp/fetch-omp \
+    --mount=type=bind,from=fetch-jj,target=/tmp/fetch-jj \
+    --mount=type=bind,from=fetch-gh,target=/tmp/fetch-gh \
+    --mount=type=bind,from=fetch-gh-stack,target=/tmp/fetch-gh-stack \
+    set -eu; \
     omp_pin="$(cat /omp-pin)"; \
     part() { case "$1" in "" | *[!A-Za-z0-9._-]* | *..*) return 1 ;; esac; }; \
     pinned() { \
@@ -744,30 +755,23 @@ RUN set -eu; \
     pinned "ARG JJ_TOOL" "$JJ_TOOL"; \
     pinned "ARG GH_STACK_TOOL" "$GH_STACK_TOOL"; \
     part "${GH_TOOL#gh@}" && [ "${GH_TOOL#gh@}" != "$GH_TOOL" ] || { echo "tools: ARG GH_TOOL is '$GH_TOOL', which is no gh@<version> pin of [A-Za-z0-9._-] without '..'" >&2; exit 1; }; \
-    omp_repo="${omp_pin#github:}"; omp_repo="${omp_repo%@*}"; omp_tag="v${omp_pin##*@}"; \
-    jj_repo="${JJ_TOOL#github:}"; jj_repo="${jj_repo%@*}"; jj_tag="v${JJ_TOOL##*@}"; \
     gh_version="${GH_TOOL#gh@}"; \
-    stack_repo="${GH_STACK_TOOL#github:}"; stack_repo="${stack_repo%@*}"; stack_version="${GH_STACK_TOOL##*@}"; \
-    fetch() { \
-      tool=$1; arg=$2; want=$3; url=$4; file=$5; \
-      printf '%s\n' "$want" | grep -Eqx '[0-9a-f]{64}' || { echo "tools: $tool: ARG $arg is '$want', which is no 64-hex sha256, so the archive at $url is not fetched" >&2; exit 1; }; \
-      curl --retry 1 --retry-all-errors -fsSL --max-time 300 -o "$file" "$url" || { echo "tools: $tool: the archive did not download from $url (curl exit $?)" >&2; exit 1; }; \
-      got=$(sha256sum "$file"); got=${got%% *}; \
-      [ "$got" = "$want" ] || { echo "tools: $tool: the archive from $url has sha256 $got, and ARG $arg pins $want" >&2; exit 1; }; \
-      echo "tools: $tool: $url, sha256 $got"; \
+    check() { \
+      tool=$1; arg=$2; want=$3; file=$4; \
+      printf '%s\n' "$want" | grep -Eqx '[0-9a-f]{64}' || { echo "tools: $tool: ARG $arg is '$want', which is no 64-hex sha256, so $file is not read" >&2; exit 1; }; \
+      printf '%s  %s\n' "$want" "$file" | sha256sum --check --strict - || { echo "tools: $tool: $file is not the file ARG $arg pins, $want" >&2; exit 1; }; \
     }; \
-    asset() { printf 'https://github.com/%s/releases/download/%s/%s' "$1" "$2" "$3"; }; \
+    check omp OMP_SHA256 "$OMP_SHA256" /tmp/fetch-omp/omp.tar.gz; \
+    check jj JJ_SHA256 "$JJ_SHA256" /tmp/fetch-jj/jj.tar.gz; \
+    check gh GH_SHA256 "$GH_SHA256" /tmp/fetch-gh/gh.tar.gz; \
+    check gh-stack GH_STACK_SHA256 "$GH_STACK_SHA256" /tmp/fetch-gh-stack/gh-stack; \
     t=/tmp/tools; mkdir -p "$t" /opt/omp /opt/tools; \
-    fetch omp OMP_SHA256 "$OMP_SHA256" "$(asset "$omp_repo" "$omp_tag" "omp-${omp_tag}-linux-x64.tar.gz")" "$t/omp.tar.gz"; \
-    fetch jj JJ_SHA256 "$JJ_SHA256" "$(asset "$jj_repo" "$jj_tag" "jj-${jj_tag}-x86_64-unknown-linux-musl.tar.gz")" "$t/jj.tar.gz"; \
-    fetch gh GH_SHA256 "$GH_SHA256" "$(asset cli/cli "v${gh_version}" "gh_${gh_version}_linux_amd64.tar.gz")" "$t/gh.tar.gz"; \
-    fetch gh-stack GH_STACK_SHA256 "$GH_STACK_SHA256" "$(asset "$stack_repo" "v${stack_version}" linux-amd64)" "$t/gh-stack"; \
-    tar -xzf "$t/omp.tar.gz" -C /opt/omp --strip-components=1 --no-same-owner; \
-    tar -xzf "$t/jj.tar.gz" -C "$t" --no-same-owner ./jj; \
-    tar -xzf "$t/gh.tar.gz" -C "$t" --no-same-owner "gh_${gh_version}_linux_amd64/bin/gh"; \
+    tar -xzf /tmp/fetch-omp/omp.tar.gz -C /opt/omp --strip-components=1 --no-same-owner; \
+    tar -xzf /tmp/fetch-jj/jj.tar.gz -C "$t" --no-same-owner ./jj; \
+    tar -xzf /tmp/fetch-gh/gh.tar.gz -C "$t" --no-same-owner "gh_${gh_version}_linux_amd64/bin/gh"; \
     install -m 0755 "$t/jj" /opt/tools/jj; \
     install -m 0755 "$t/gh_${gh_version}_linux_amd64/bin/gh" /opt/tools/gh; \
-    install -D -m 0755 "$t/gh-stack" /opt/tools/gh-extensions/gh-stack/gh-stack; \
+    install -D -m 0755 /tmp/fetch-gh-stack/gh-stack /opt/tools/gh-extensions/gh-stack/gh-stack; \
     rm -rf "$t"
 RUN --network=none set -eu; \
     /opt/omp/bin/omp --version; /opt/tools/jj --version; /opt/tools/gh --version; \
@@ -776,54 +780,34 @@ RUN --network=none set -eu; \
     [ "$stack" = "gh stack version ${stack_version}" ] || { echo "tools: gh-stack: the binary says '$stack', and ARG GH_STACK_TOOL pins ${stack_version}" >&2; exit 1; }
 
 # ------------------------------------------------------------------------------------------------
-# bazel: bazelisk and the Bazel .bazelversion pins, each fetched from the release asset its
-# .github/ci-tools.yaml row names as its primary and checked against its ARG *_SHA256 before it is
-# installed. /out/bazelisk is bazelisk's home laid out as bazelisk v1.31.0 reads it (core/core.go,
+# bazel: bazelisk and the Bazel .bazelversion pins, each from its context (fetch-bazelisk,
+# fetch-bazel), which Bazel downloads from the release asset its .github/ci-tools.yaml row names as
+# its primary, and checked against its ARG *_SHA256 before it is installed. /out/bazelisk is
+# bazelisk's home laid out as bazelisk v1.31.0 reads it (core/core.go,
 # downloadBazelIfNecessary), as .github/actions/setup-bazel lays out a runner's:
 # downloads/metadata/bazelbuild/bazel-<version>-linux-x86_64 holds the release's sha256, and
 # downloads/sha256/<sha256>/bin/bazel is the binary, so bazelisk runs it and downloads nothing.
 # /out/bazeliskrc names that home to bazelisk (BAZELISK_HOME): the runtime stage puts it at the
 # runtime user's ~/.bazeliskrc, which bazelisk reads after its environment and a workspace's
 # .bazeliskrc. bazelisk's default home is under XDG_CACHE_HOME, which in a pod is on the issue
-# volume, where no image layer reaches. A stage of its own, on the tools stage's curl, so a Bazel
-# bump rebuilds no layer of the tools stage.
+# volume, where no image layer reaches. A stage of its own, so a Bazel bump rebuilds no layer of
+# the tools stage.
 FROM tools AS bazel
-ARG BAZELISK_VERSION
 ARG BAZELISK_SHA256
 ARG BAZEL_VERSION
 ARG BAZEL_SHA256
-RUN set -eu; \
-    t=/tmp/bazel; mkdir -p "$t"; \
-    curl --retry 1 --retry-all-errors -fsSL --max-time 300 -o "$t/bazelisk" \
-      "https://github.com/bazelbuild/bazelisk/releases/download/v${BAZELISK_VERSION}/bazelisk-linux-amd64"; \
-    curl --retry 1 --retry-all-errors -fsSL --max-time 300 -o "$t/bazel" \
-      "https://github.com/bazelbuild/bazel/releases/download/${BAZEL_VERSION}/bazel-${BAZEL_VERSION}-linux-x86_64"; \
-    printf '%s  %s\n' "$BAZELISK_SHA256" "$t/bazelisk" "$BAZEL_SHA256" "$t/bazel" > "$t/SHA256SUMS"; \
-    sha256sum --check --strict "$t/SHA256SUMS"; \
+RUN --network=none --mount=type=bind,from=fetch-bazelisk,target=/tmp/fetch-bazelisk \
+    --mount=type=bind,from=fetch-bazel,target=/tmp/fetch-bazel \
+    set -eu; \
+    printf '%s  %s\n' "$BAZELISK_SHA256" /tmp/fetch-bazelisk/bazelisk "$BAZEL_SHA256" /tmp/fetch-bazel/bazel > /tmp/bazel.sha256; \
+    sha256sum --check --strict /tmp/bazel.sha256; \
+    rm -f /tmp/bazel.sha256; \
     home=/out/bazelisk; \
-    install -D -m 0755 "$t/bazelisk" /out/bin/bazelisk; \
-    install -D -m 0755 "$t/bazel" "$home/downloads/sha256/${BAZEL_SHA256}/bin/bazel"; \
+    install -D -m 0755 /tmp/fetch-bazelisk/bazelisk /out/bin/bazelisk; \
+    install -D -m 0755 /tmp/fetch-bazel/bazel "$home/downloads/sha256/${BAZEL_SHA256}/bin/bazel"; \
     install -d -m 0755 "$home/downloads/metadata/bazelbuild"; \
     printf '%s' "$BAZEL_SHA256" > "$home/downloads/metadata/bazelbuild/bazel-${BAZEL_VERSION}-linux-x86_64"; \
-    printf 'BAZELISK_HOME=/opt/bazelisk\n' > /out/bazeliskrc; \
-    rm -rf "$t"
-
-# ------------------------------------------------------------------------------------------------
-# gcloud-listing: the component listing of the Google Cloud SDK version ARG GCLOUD_VERSION names,
-# which install.sh reads in the toolchain stage. The RUN checks it against ARG
-# GCLOUD_COMPONENTS_SHA256 before anything reads it, and the toolchain stage's install.sh RUN, which
-# has no network, binds this /out and reads that copy alone. A stage of its own, on the tools
-# stage's curl, so a gcloud bump rebuilds no layer of the tools stage.
-FROM tools AS gcloud-listing
-ARG GCLOUD_VERSION
-ARG GCLOUD_COMPONENTS_SHA256
-RUN set -eu; \
-    mkdir -p /out; \
-    curl --retry 1 --retry-all-errors -fsSLo /out/components.json \
-      "https://dl.google.com/dl/cloudsdk/channels/rapid/components-v${GCLOUD_VERSION}.json"; \
-    printf '%s  %s\n' "$GCLOUD_COMPONENTS_SHA256" /out/components.json > /tmp/components.sha256; \
-    sha256sum --check --strict /tmp/components.sha256; \
-    rm -f /tmp/components.sha256
+    printf 'BAZELISK_HOME=/opt/bazelisk\n' > /out/bazeliskrc
 
 # ------------------------------------------------------------------------------------------------
 # playwright-archives: the WebKit and FFmpeg builds the webkit-check stage installs, at the
@@ -1039,12 +1023,13 @@ RUN --network=none test -n "$LEGION_REVISION" \
 # yq, a chromium launcher and its first-use download pin (not a browser), agent-browser (which
 # drives that launcher), the Go toolchain at go.work's version (the release the go stage builds
 # `legion` with, so a worker builds the daemon as CI does), and the TypeScript and Python language
-# servers Oh My Pi's LSP tools start. Every download is checked against its pinned SHA-256 before it
-# is unpacked or installed (azure-cli's wheels against the hashes of their lock, the CPython they
-# run on against the SHA-256 uv carries for it, and agent-browser's npm package against the sha512
-# its registry gives). The downloads, their unpacking and placement and the language servers'
-# `npm ci` are one acquisition RUN; the links, the go.env lines, the AWS installer, the license
-# copies and the cleanup run in the RUN after it, with no network. uv, uvx, kubectl and yq are
+# servers Oh My Pi's LSP tools start. Every download reaches the stage as a named context, which
+# Bazel prepares by the SHA-256 of its lock, and is checked again against its pinned SHA-256 before
+# it is unpacked or installed (azure-cli's wheels against the hashes of their lock, the CPython they
+# run on against AZURE_CLI_PYTHON_SHA256 and the SHA-256 uv carries for it, and agent-browser's npm
+# package against the sha512 its registry gives). The six binaries' checks, unpacking and placement
+# are one RUN, with no network; the links, the go.env lines, the AWS installer, the license copies
+# and the cleanup run in a later RUN, with no network. uv, uvx, kubectl and yq are
 # single binaries, copied to /usr/local/bin as gh and jj are; Node, Go, the AWS CLI, the Google
 # Cloud SDK, azure-cli and agent-browser keep their own trees under /opt, and /out/bin holds the
 # symlinks into them that the runtime stage copies to /usr/local/bin (the AWS installer's `--bin-dir`
@@ -1091,48 +1076,40 @@ RUN --network=none test -n "$LEGION_REVISION" \
 # command that names its own. The process environment outranks go.env, so each of those wins.
 # ghcr.io/cybermonklabs/legion/ci, the copy of debian:trixie-slim (.github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4 AS toolchain
-ARG UV_VERSION
 ARG UV_SHA256
-ARG NODE_VERSION
 ARG NODE_SHA256
-ARG AWS_CLI_VERSION
 ARG AWS_CLI_SHA256
-ARG KUBECTL_VERSION
 ARG KUBECTL_SHA256
-ARG YQ_VERSION
 ARG YQ_SHA256
-ARG GO_VERSION
 ARG GO_SHA256
 RUN --mount=type=bind,source=scripts/apt-install-locked.sh,target=/tmp/apt-install-locked.sh \
     --mount=type=bind,source=scripts/apt-lock-lib.sh,target=/tmp/apt-lock-lib.sh \
     --mount=type=bind,source=packages/daemon/docker/apt/toolchain.amd64.lock,target=/tmp/apt-locks/toolchain.amd64.lock \
     sh /tmp/apt-install-locked.sh /tmp/apt-locks toolchain
 COPY packages/daemon/docker/language-servers/package.json packages/daemon/docker/language-servers/package-lock.json /opt/language-servers/
-RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
+RUN --network=none --mount=type=bind,from=fetch-uv,target=/tmp/fetch-uv \
+    --mount=type=bind,from=fetch-node,target=/tmp/fetch-node \
+    --mount=type=bind,from=fetch-awscli,target=/tmp/fetch-awscli \
+    --mount=type=bind,from=fetch-go,target=/tmp/fetch-go \
+    --mount=type=bind,from=fetch-kubectl,target=/tmp/fetch-kubectl \
+    --mount=type=bind,from=fetch-yq,target=/tmp/fetch-yq \
     set -eu; \
     t=/tmp/toolchain; mkdir -p "$t" /out/bin /opt/node; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/uv.tar.gz" \
-      "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/node.tar.xz" "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/awscli.zip" "https://awscli.amazonaws.com/awscli-exe-linux-x86_64-${AWS_CLI_VERSION}.zip"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/go.tar.gz" "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/kubectl" "https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/linux/amd64/kubectl"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/yq" \
-      "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_amd64"; \
-    printf '%s  %s\n' "$UV_SHA256" "$t/uv.tar.gz" "$NODE_SHA256" "$t/node.tar.xz" \
-      "$AWS_CLI_SHA256" "$t/awscli.zip" "$GO_SHA256" "$t/go.tar.gz" \
-      "$KUBECTL_SHA256" "$t/kubectl" "$YQ_SHA256" "$t/yq" > "$t/SHA256SUMS"; \
+    printf '%s  %s\n' "$UV_SHA256" /tmp/fetch-uv/uv.tar.gz "$NODE_SHA256" /tmp/fetch-node/node.tar.xz \
+      "$AWS_CLI_SHA256" /tmp/fetch-awscli/awscli.zip "$GO_SHA256" /tmp/fetch-go/go.tar.gz \
+      "$KUBECTL_SHA256" /tmp/fetch-kubectl/kubectl "$YQ_SHA256" /tmp/fetch-yq/yq > "$t/SHA256SUMS"; \
     sha256sum --check --strict "$t/SHA256SUMS"; \
-    tar -xzf "$t/uv.tar.gz" -C /out/bin --strip-components=1 --no-same-owner \
+    tar -xzf /tmp/fetch-uv/uv.tar.gz -C /out/bin --strip-components=1 --no-same-owner \
       uv-x86_64-unknown-linux-gnu/uv uv-x86_64-unknown-linux-gnu/uvx; \
-    install -m 0755 "$t/kubectl" /out/bin/kubectl; \
-    install -m 0755 "$t/yq" /out/bin/yq; \
-    tar -xJf "$t/node.tar.xz" -C /opt/node --strip-components=1 --no-same-owner; \
-    (cd /opt/language-servers \
-      && PATH="/opt/node/bin:$PATH" sh /tmp/retry-fetch.sh npm ci --ignore-scripts --omit=dev --no-audit --no-fund); \
-    tar -xzf "$t/go.tar.gz" -C /opt --no-same-owner; \
-    unzip -q "$t/awscli.zip" -d "$t"; \
-    rm -f "$t/SHA256SUMS" "$t/uv.tar.gz" "$t/node.tar.xz" "$t/awscli.zip" "$t/go.tar.gz" "$t/kubectl" "$t/yq"
+    install -m 0755 /tmp/fetch-kubectl/kubectl /out/bin/kubectl; \
+    install -m 0755 /tmp/fetch-yq/yq /out/bin/yq; \
+    tar -xJf /tmp/fetch-node/node.tar.xz -C /opt/node --strip-components=1 --no-same-owner; \
+    tar -xzf /tmp/fetch-go/go.tar.gz -C /opt --no-same-owner; \
+    unzip -q /tmp/fetch-awscli/awscli.zip -d "$t"; \
+    rm -f "$t/SHA256SUMS"
+RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
+    cd /opt/language-servers \
+    && PATH="/opt/node/bin:$PATH" sh /tmp/retry-fetch.sh npm ci --ignore-scripts --omit=dev --no-audit --no-fund
 RUN --network=none set -eu; \
     t=/tmp/toolchain; \
     for tool in node npm npx corepack; do ln -s "/opt/node/bin/$tool" "/out/bin/$tool"; done; \
@@ -1153,17 +1130,17 @@ RUN --network=none set -eu; \
     rm -rf "$t"
 # The Google Cloud SDK, in two RUNs of its own after the ones above, which make /out/bin and
 # /out/licenses, so a bump of its pin rebuilds these layers and azure-cli's layers below them and no
-# other. The first is the acquisition: it checks the archive against GCLOUD_SHA256 (the ARG block
-# says where that hash comes from) before it unpacks it into /opt/google-cloud-sdk. The second has
-# no network, and CLOUDSDK_CONFIG keeps the build's own gcloud configuration in the scratch directory
-# it removes. install.sh lists the channel's components from the listing the installation property
-# component_manager/snapshot_url names, so that RUN points the property at the versioned listing the
-# gcloud-listing stage fetched and checked against GCLOUD_COMPONENTS_SHA256, runs install.sh with its
-# command and arguments unchanged, and then restores the property's state from before (the 594.0.0
-# archive leaves it unset). It fails unless `gcloud config list`, from that empty configuration, then
-# prints the installation properties it printed before install.sh, so the image carries no trace of
-# the listing's address. The RUN reads only that verified file, as the webkit-check stage reads its
-# verified archives, and is no fetch-assertion.
+# other. The first checks the archive, the fetch-gcloud context, against GCLOUD_SHA256 (the ARG block
+# says where that hash comes from) before it unpacks it into /opt/google-cloud-sdk. In the second,
+# CLOUDSDK_CONFIG keeps the build's own gcloud configuration in the scratch directory it removes.
+# install.sh lists the channel's components from the listing the installation property
+# component_manager/snapshot_url names, so that RUN checks the versioned listing of the
+# fetch-gcloud-components context against GCLOUD_COMPONENTS_SHA256, points the property at it, runs
+# install.sh with its command and arguments unchanged, and then restores the property's state from
+# before (the 594.0.0 archive leaves it unset). It fails unless `gcloud config list`, from that empty
+# configuration, then prints the installation properties it printed before install.sh, so the image
+# carries no trace of the listing's address. The RUN reads only that verified file, as the
+# webkit-check stage reads its verified archives, and is no fetch-assertion. Neither RUN has network.
 # `--usage-reporting false` and the
 # installation property component_manager/disable_update_check stop the SDK reporting usage and
 # looking for a newer release. The installation property core/custom_ca_certs_file points gcloud
@@ -1194,20 +1171,21 @@ RUN --network=none set -eu; \
 # version bump that adds one fails here and is read by a person. The installer's
 # .install/.backup goes too. gcloud and bq are linked from /out/bin and gsutil is not; the SDK's
 # LICENSE and its bundled CPython's LICENSE.txt go to the notices stage.
-ARG GCLOUD_VERSION
 ARG GCLOUD_SHA256
-RUN set -eu; \
+ARG GCLOUD_COMPONENTS_SHA256
+RUN --network=none --mount=type=bind,from=fetch-gcloud,target=/tmp/fetch-gcloud \
+    set -eu; \
     t=/tmp/gcloud; mkdir -p "$t"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/sdk.tar.gz" \
-      "https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-${GCLOUD_VERSION}-linux-x86_64.tar.gz"; \
-    printf '%s  %s\n' "$GCLOUD_SHA256" "$t/sdk.tar.gz" > "$t/SHA256SUMS"; \
+    printf '%s  %s\n' "$GCLOUD_SHA256" /tmp/fetch-gcloud/sdk.tar.gz > "$t/SHA256SUMS"; \
     sha256sum --check --strict "$t/SHA256SUMS"; \
-    tar -xzf "$t/sdk.tar.gz" -C /opt --no-same-owner; \
+    tar -xzf /tmp/fetch-gcloud/sdk.tar.gz -C /opt --no-same-owner; \
     rm -rf "$t"
 RUN --network=none --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
-    --mount=type=bind,from=gcloud-listing,source=/out,target=/tmp/gcloud-listing \
+    --mount=type=bind,from=fetch-gcloud-components,target=/tmp/gcloud-listing \
     set -eu; \
     t=/tmp/gcloud; mkdir -p "$t"; export CLOUDSDK_CONFIG="$t/config"; \
+    printf '%s  %s\n' "$GCLOUD_COMPONENTS_SHA256" /tmp/gcloud-listing/components.json > "$t/components.sha256"; \
+    sha256sum --check --strict "$t/components.sha256"; \
     gcloud=/opt/google-cloud-sdk/bin/gcloud; \
     "$gcloud" config list > "$t/properties.before"; \
     prior="$("$gcloud" config get-value component_manager/snapshot_url 2> "$t/snapshot-url.stderr")"; \
@@ -1242,8 +1220,14 @@ RUN --network=none --mount=type=bind,source=packages/daemon/docker/retry-fetch.s
 # hashed lock,
 # packages/daemon/docker/azure-cli/requirements.txt, with --require-hashes and --no-deps, so every
 # byte it installs is one the lock names and nothing the lock leaves out comes in (requirements.in
-# beside it holds azure-cli's pin and the command that writes the lock). That install, with the
-# CPython uv fetches and checks for it, is the acquisition. The RUN after it has no network, and
+# beside it holds azure-cli's pin and the command that writes the lock). The install RUN has no
+# network. It reads the CPython from the fetch-cpython context, checks it against
+# AZURE_CLI_PYTHON_SHA256 and hands it to uv through a file:// install mirror, at the path uv asks
+# its mirror for (uv checks it again against the SHA-256 it carries), and reads the wheels from the
+# pip-azure-cli context, one for each requirement, which Bazel prepares from
+# packages/daemon/docker/azure-cli/wheels.lock (`packages/daemon/docker/relock.sh wheels` writes it).
+# uv installs offline from that directory alone, so a requirement the wheels lock lacks fails the
+# install by its name. The RUN after it has no network either, and
 # compiles the environment's bytecode with the environment's own Python's compileall, because /opt
 # is read-only in a pod and Python could not write the bytecode at run time: measured with uv
 # 0.13.5's --compile-bytecode, which compiles the same files the same way, in an INFRA issue pod on
@@ -1265,13 +1249,22 @@ RUN --network=none --mount=type=bind,source=packages/daemon/docker/retry-fetch.s
 # the notices stage, each read from the python3.<minor> directory the RUN derives from ARG
 # AZURE_CLI_PYTHON_VERSION, so a bump of its minor reads the new directory.
 ARG AZURE_CLI_PYTHON_VERSION
-RUN --mount=type=bind,source=packages/daemon/docker/azure-cli/requirements.txt,target=/tmp/azure-cli/requirements.txt \
+ARG AZURE_CLI_PYTHON_BUILD
+ARG AZURE_CLI_PYTHON_SHA256
+RUN --network=none --mount=type=bind,source=packages/daemon/docker/azure-cli/requirements.txt,target=/tmp/azure-cli/requirements.txt \
+    --mount=type=bind,from=fetch-cpython,target=/tmp/fetch-cpython \
+    --mount=type=bind,from=pip-azure-cli,target=/tmp/wheels \
     set -eu; \
     scratch="$(mktemp -d)"; export HOME="$scratch" UV_CACHE_DIR="$scratch/uv-cache"; \
-    UV_PYTHON_INSTALL_DIR=/opt/azure-cli/python /out/bin/uv venv --python "cpython-${AZURE_CLI_PYTHON_VERSION}-linux-x86_64-gnu" /opt/azure-cli/env; \
-    /out/bin/uv pip install --python /opt/azure-cli/env/bin/python --require-hashes --only-binary :all: --no-deps \
-      --no-compile --no-cache -r /tmp/azure-cli/requirements.txt; \
-    rm -rf /opt/azure-cli/python/.lock /opt/azure-cli/python/.temp /opt/azure-cli/python/.gitignore "$scratch"
+    printf '%s  %s\n' "$AZURE_CLI_PYTHON_SHA256" /tmp/fetch-cpython/cpython.tar.gz > "$scratch/SHA256SUMS"; \
+    sha256sum --check --strict "$scratch/SHA256SUMS"; \
+    install -D -m 0644 /tmp/fetch-cpython/cpython.tar.gz \
+      "/tmp/cpython/${AZURE_CLI_PYTHON_BUILD}/cpython-${AZURE_CLI_PYTHON_VERSION}+${AZURE_CLI_PYTHON_BUILD}-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"; \
+    UV_PYTHON_INSTALL_DIR=/opt/azure-cli/python UV_PYTHON_INSTALL_MIRROR=file:///tmp/cpython \
+      /out/bin/uv venv --python "cpython-${AZURE_CLI_PYTHON_VERSION}-linux-x86_64-gnu" /opt/azure-cli/env; \
+    /out/bin/uv pip install --offline --no-index --find-links /tmp/wheels --python /opt/azure-cli/env/bin/python \
+      --require-hashes --only-binary :all: --no-deps --no-compile --no-cache -r /tmp/azure-cli/requirements.txt; \
+    rm -rf /opt/azure-cli/python/.lock /opt/azure-cli/python/.temp /opt/azure-cli/python/.gitignore /tmp/cpython "$scratch"
 RUN --network=none set -eu; \
     py="python${AZURE_CLI_PYTHON_VERSION%.*}"; \
     /opt/azure-cli/env/bin/python -W ignore::SyntaxWarning -m compileall -q -j0 /opt/azure-cli/env/lib/"$py"/site-packages; \
@@ -1281,11 +1274,11 @@ RUN --network=none set -eu; \
     cp /opt/azure-cli/python/cpython-"${AZURE_CLI_PYTHON_VERSION}"-linux-x86_64-gnu/lib/"$py"/LICENSE.txt /out/licenses/azure-cli-python-LICENSE.txt
 COPY --chmod=0755 packages/daemon/docker/azure-cli/az /opt/azure-cli/bin/az
 # agent-browser, in two RUNs of its own after azure-cli's, so a bump of its pin rebuilds these layers
-# and the wrapper's and no other of this stage. The first, the acquisition, fetches the release's
-# linux-x64 binary and the registry tarball of the npm package agent-browser, and checks them
-# against AGENT_BROWSER_SHA256 and AGENT_BROWSER_PACKAGE_SHA512 (the ARG block says where each
-# comes from) before it installs either; the RUN after it has no network and starts with
-# netprobe.sh, which shows in the build log that it cannot reach github.com.
+# and the wrapper's and no other of this stage. The first checks the release's linux-x64 binary
+# (the fetch-agent-browser context) and the registry tarball of the npm package agent-browser
+# (fetch-agent-browser-package) against AGENT_BROWSER_SHA256 and AGENT_BROWSER_PACKAGE_SHA512 (the
+# ARG block says where each comes from) before it installs either; neither RUN has network, and the
+# second starts with netprobe.sh, which shows in the build log that it cannot reach github.com.
 # /opt/agent-browser takes that package's own bin/<binary> layout: the binary at
 # bin/agent-browser-linux-x64, and the package's skill-data/ and skills/ beside bin/, in the
 # directory the binary reads them from, its own directory's parent (find_package_root,
@@ -1298,23 +1291,20 @@ COPY --chmod=0755 packages/daemon/docker/azure-cli/az /opt/azure-cli/bin/az
 # default, documents its scope and caller opt-outs, and changes no browser argument.
 # It is copied after the install, root's and mode 0755, as az's is. The two axe-core
 # license files the package ships go to the notices stage.
-ARG AGENT_BROWSER_VERSION
 ARG AGENT_BROWSER_SHA256
 ARG AGENT_BROWSER_PACKAGE_SHA512
-RUN set -eu; \
+RUN --network=none --mount=type=bind,from=fetch-agent-browser,target=/tmp/fetch-agent-browser \
+    --mount=type=bind,from=fetch-agent-browser-package,target=/tmp/fetch-agent-browser-package \
+    set -eu; \
     t=/tmp/agent-browser; mkdir -p "$t" /opt/agent-browser/bin; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/agent-browser" \
-      "https://github.com/vercel-labs/agent-browser/releases/download/v${AGENT_BROWSER_VERSION}/agent-browser-linux-x64"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/package.tgz" \
-      "https://registry.npmjs.org/agent-browser/-/agent-browser-${AGENT_BROWSER_VERSION}.tgz"; \
-    printf '%s  %s\n' "$AGENT_BROWSER_SHA256" "$t/agent-browser" > "$t/SHA256SUMS"; \
+    printf '%s  %s\n' "$AGENT_BROWSER_SHA256" /tmp/fetch-agent-browser/agent-browser > "$t/SHA256SUMS"; \
     sha256sum --check --strict "$t/SHA256SUMS"; \
-    printf '%s  %s\n' "$AGENT_BROWSER_PACKAGE_SHA512" "$t/package.tgz" > "$t/SHA512SUMS"; \
+    printf '%s  %s\n' "$AGENT_BROWSER_PACKAGE_SHA512" /tmp/fetch-agent-browser-package/package.tgz > "$t/SHA512SUMS"; \
     sha512sum --check --strict "$t/SHA512SUMS"; \
     a11y=package/cli/src/native/a11y; \
-    tar -xzf "$t/package.tgz" -C "$t" --no-same-owner package/LICENSE package/skill-data package/skills \
+    tar -xzf /tmp/fetch-agent-browser-package/package.tgz -C "$t" --no-same-owner package/LICENSE package/skill-data package/skills \
       "$a11y/LICENSE-axe-core.txt" "$a11y/LICENSE-axe-core-THIRD-PARTY.txt"; \
-    install -m 0755 "$t/agent-browser" /opt/agent-browser/bin/agent-browser-linux-x64; \
+    install -m 0755 /tmp/fetch-agent-browser/agent-browser /opt/agent-browser/bin/agent-browser-linux-x64; \
     mv "$t/package/LICENSE" "$t/package/skill-data" "$t/package/skills" /opt/agent-browser/
 RUN --network=none --mount=type=bind,source=packages/envoy/docker/netprobe.sh,target=/tmp/netprobe.sh \
     set -eu; \
@@ -1349,8 +1339,11 @@ ARG PGDG_KEY_SHA256
 # timescale/pg_textsearch v1.5.1: the commit its annotated tag points to, and the default_version
 # production's Cloud SQL offers.
 # .github/docker/browser.Dockerfile and .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
-# hold this commit as a literal. Update all three together when the version changes.
+# hold this commit as a literal. Update all three together when the version changes, and with them
+# PG_TEXTSEARCH_SHA256, the SHA-256 of GitHub's archive of the commit, which
+# `packages/daemon/docker/relock.sh pins src-pg-textsearch` fetches and prints.
 ARG PG_TEXTSEARCH_COMMIT=fa142d049d08eac45a263f5abc250c8877ae076e
+ARG PG_TEXTSEARCH_SHA256=445a546810cbc17e15d05ff8a391f1b693eab382a2ef6efbf72e1c37fa0c48d0
 # Check the key and keep non-PostgreSQL packages on Debian, as in runtime-base below.
 # postgresql-server-dev-18 needs libpq-dev >= 18, which only PGDG provides in this stage. The RUN
 # installs the textsearch-bootstrap lock (ca-certificates and curl), fetches and checks the key,
@@ -1373,11 +1366,18 @@ RUN --mount=type=bind,source=scripts/apt-install-locked.sh,target=/tmp/apt-insta
     && sh /tmp/apt-install-locked.sh /tmp/apt-locks textsearch
 
 WORKDIR /src/pg_textsearch
-# v1.5.1. Fetch the commit, not a movable tag, and skip PGXS's LLVM bitcode. The fetch is the
-# acquisition, which git checks against the commit's id; the build runs with no network.
-RUN git init \
-    && git fetch --depth 1 https://github.com/timescale/pg_textsearch.git "$PG_TEXTSEARCH_COMMIT" \
-    && git checkout --detach FETCH_HEAD
+# v1.5.1, GitHub's archive of the commit (the src-pg-textsearch context). The RUN checks the
+# archive against PG_TEXTSEARCH_SHA256, and the commit id git wrote into its header against
+# PG_TEXTSEARCH_COMMIT, before it unpacks anything. The build skips PGXS's LLVM bitcode.
+RUN --network=none --mount=type=bind,from=src-pg-textsearch,target=/tmp/src-pg-textsearch \
+    set -eu; \
+    archive=/tmp/src-pg-textsearch/pg_textsearch.tar.gz; \
+    printf '%s  %s\n' "$PG_TEXTSEARCH_SHA256" "$archive" > /tmp/pg_textsearch.sha256; \
+    sha256sum --check --strict /tmp/pg_textsearch.sha256; \
+    rm -f /tmp/pg_textsearch.sha256; \
+    commit="$(gzip -dc "$archive" | git get-tar-commit-id)"; \
+    [ "$commit" = "$PG_TEXTSEARCH_COMMIT" ] || { echo "textsearch-build: the archive's header names commit '$commit', and ARG PG_TEXTSEARCH_COMMIT pins $PG_TEXTSEARCH_COMMIT" >&2; exit 1; }; \
+    tar -xzf "$archive" --strip-components=1 --no-same-owner
 RUN --network=none make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no \
     && make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no install DESTDIR=/install
 
@@ -1409,19 +1409,14 @@ RUN --network=none make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm
 # rest of the stage, since GNU tar's suite refuses root, as debian/rules says, and /out, which that
 # user owns. The next RUN, with no network, also requires musl-dev's upstream version to be ARG
 # MUSL_VERSION. The two after it write to /out/licenses the licence texts of the two libraries the
-# binary links statically, each named with the version apk prints, for the notices stage: the first,
-# the acquisition, musl's COPYRIGHT from musl's own release of that version, since Alpine's musl
-# ships none, checked against ARG MUSL_SHA256; the second, with no network, libacl's COPYING.LGPL
-# from Alpine's acl-doc, and it requires each text to hold something.
-# Every curl attempt gives up after 15 seconds on a host that accepts no connection or finishes no
-# TLS handshake, and after 60 on one that stalls. As every curl fetch of this file does, each makes
-# one more attempt (--retry 1 --retry-all-errors), a second after the first, or after the wait a
-# server's Retry-After header asks for. --retry-max-time would cut that wait short, but this curl
-# (8.23.0, before curl's fix 72a6045296) then exits 0 with no file, which fetch() would take for a
-# download. So `timeout 125` ends each address's two attempts and that wait (125 s holds both
-# 60-second attempts and the second between them), and fetch() tries the next address on its exit
-# 124. A file's three addresses take at most about 6¼ minutes, and the stage's three files about
-# 19, of the 30 minutes of worker-image.yaml's build job.
+# binary links statically, each named with the version apk prints, for the notices stage: the first
+# musl's COPYRIGHT from musl's own release of that version, since Alpine's musl ships none, read
+# from the fetch-musl context and checked against ARG MUSL_SHA256; the second libacl's COPYING.LGPL
+# from Alpine's acl-doc, and it requires each text to hold something. Ubuntu's two tar source files
+# come from the fetch-tar-orig and fetch-tar-debian contexts, each checked against its ARG
+# *_SHA256 before it is copied into /src. Bazel fetched each of the three files by the SHA-256 of
+# its pins lock (packages/daemon/docker/pins/), from that lock's addresses in order, so no RUN of
+# this stage reads the network.
 # The build RUN binds only apply-patches.sh and the patches, so the tar checks stay out of its
 # cache key. The suite writes about 10 GiB (sparse05 alone more than 8 GiB), so /tmp/tar-build
 # must not stay in a layer.
@@ -1468,30 +1463,13 @@ RUN --network=none set -eu; \
     acl="$(sed -n 's/^acl-static-\([0-9][^ ]*\)$/\1/p' /tmp/apk-info)"; \
     : "${musl:?apk info -v prints no musl-dev line}"; : "${acl:?apk info -v prints no acl-static line}"; \
     [ "${musl%-r*}" = "$MUSL_VERSION" ] || { echo "tar: Alpine's musl-dev upstream version is ${musl%-r*}, but ARG MUSL_VERSION pins $MUSL_VERSION" >&2; exit 1; }
-RUN set -eu; \
+RUN --network=none --mount=type=bind,from=fetch-musl,target=/tmp/fetch-musl \
+    set -eu; \
     musl="$(sed -n 's/^musl-dev-\([0-9][^ ]*\)$/\1/p' /tmp/apk-info)"; \
-    branch="$(cut -d. -f1-2 /etc/alpine-release)"; \
-    bad() { echo "tar: the first two fields of /etc/alpine-release are '$branch', which is no <digits>.<digits> Alpine branch, so no address is fetched" >&2; exit 1; }; \
-    case "$branch" in [0-9]*.[0-9]*) ;; *) bad ;; esac; \
-    case "$branch" in *[!0-9.]*) bad ;; esac; \
     scratch="$(mktemp -d)"; \
-    fetch() { \
-      dest=$1; name=$2; shift 2; \
-      for url in "$@"; do \
-        rc=0; timeout 125 curl --retry 1 --retry-all-errors -fsSL --connect-timeout 15 --max-time 60 -o "$dest" "$url" || rc=$?; \
-        if [ "$rc" -eq 0 ]; then echo "tar: $name from $url"; return 0; fi; \
-        rm -f "$dest"; echo "tar: $name did not download from $url (curl exit $rc)" >&2; \
-      done; \
-      return 1; \
-    }; \
-    fetch "$scratch/musl.tar.gz" "musl-${MUSL_VERSION}.tar.gz" \
-      "https://musl.libc.org/releases/musl-${MUSL_VERSION}.tar.gz" \
-      "https://distfiles.alpinelinux.org/distfiles/edge/musl-${MUSL_VERSION}.tar.gz" \
-      "https://distfiles.alpinelinux.org/distfiles/v${branch}/musl-${MUSL_VERSION}.tar.gz" \
-      || { echo "tar: musl's release did not download from any of its addresses" >&2; exit 1; }; \
-    printf '%s  %s\n' "$MUSL_SHA256" "$scratch/musl.tar.gz" > "$scratch/SHA256SUMS"; \
+    printf '%s  %s\n' "$MUSL_SHA256" /tmp/fetch-musl/musl.tar.gz > "$scratch/SHA256SUMS"; \
     sha256sum --check --strict "$scratch/SHA256SUMS"; \
-    tar -xzf "$scratch/musl.tar.gz" -C "$scratch" "musl-${MUSL_VERSION}/COPYRIGHT"; \
+    tar -xzf /tmp/fetch-musl/musl.tar.gz -C "$scratch" "musl-${MUSL_VERSION}/COPYRIGHT"; \
     cp "$scratch/musl-${MUSL_VERSION}/COPYRIGHT" "/out/licenses/musl-${musl}-COPYRIGHT"; \
     rm -rf "$scratch"
 RUN --network=none set -eu; \
@@ -1503,34 +1481,19 @@ USER 1000:1000
 ARG TAR_VERSION
 ARG TAR_ORIG_SHA256
 ARG TAR_DEBIAN_SHA256
-ARG UBUNTU_SNAPSHOT
-RUN set -eu; \
-    bad() { echo "tar: ARG TAR_VERSION is '$TAR_VERSION', which is no <upstream>-<revision> version of [A-Za-z0-9.+~-] without an epoch, so no address is fetched" >&2; exit 1; }; \
+RUN --network=none --mount=type=bind,from=fetch-tar-orig,target=/tmp/fetch-tar-orig \
+    --mount=type=bind,from=fetch-tar-debian,target=/tmp/fetch-tar-debian \
+    set -eu; \
+    bad() { echo "tar: ARG TAR_VERSION is '$TAR_VERSION', which is no <upstream>-<revision> version of [A-Za-z0-9.+~-] without an epoch, so no source file is named from it" >&2; exit 1; }; \
     case "$TAR_VERSION" in [0-9]*-*) ;; *) bad ;; esac; \
     case "$TAR_VERSION" in *[!A-Za-z0-9.+~-]* | *-) bad ;; esac; \
-    case "$UBUNTU_SNAPSHOT" in \
-      [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z) ;; \
-      *) echo "tar: ARG UBUNTU_SNAPSHOT is '$UBUNTU_SNAPSHOT', which is no Snapshot ID of 8 digits, T, 6 digits and Z, so no address is fetched" >&2; exit 1 ;; \
-    esac; \
     orig="tar_${TAR_VERSION%-*}.orig.tar.xz"; debian="tar_${TAR_VERSION}.debian.tar.xz"; \
-    fetch() { \
-      dest=$1; name=$2; shift 2; \
-      for url in "$@"; do \
-        rc=0; timeout 125 curl --retry 1 --retry-all-errors -fsSL --connect-timeout 15 --max-time 60 -o "$dest" "$url" || rc=$?; \
-        if [ "$rc" -eq 0 ]; then echo "tar: $name from $url"; return 0; fi; \
-        rm -f "$dest"; echo "tar: $name did not download from $url (curl exit $rc)" >&2; \
-      done; \
-      return 1; \
-    }; \
-    for file in "$orig" "$debian"; do \
-      fetch "/src/$file" "$file" \
-        "https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/tar/${TAR_VERSION}/${file}" \
-        "https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}/pool/main/t/tar/${file}" \
-        "https://archive.ubuntu.com/ubuntu/pool/main/t/tar/${file}" \
-        || { echo "tar: $file did not download from any of its addresses" >&2; exit 1; }; \
-    done; \
-    printf '%s  %s\n' "$TAR_ORIG_SHA256" "/src/$orig" "$TAR_DEBIAN_SHA256" "/src/$debian" > /src/SHA256SUMS; \
-    sha256sum --check --strict /src/SHA256SUMS
+    printf '%s  %s\n' "$TAR_ORIG_SHA256" /tmp/fetch-tar-orig/orig.tar.xz \
+      "$TAR_DEBIAN_SHA256" /tmp/fetch-tar-debian/debian.tar.xz > /tmp/tar-sources.sha256; \
+    sha256sum --check --strict /tmp/tar-sources.sha256; \
+    rm -f /tmp/tar-sources.sha256; \
+    install -m 0644 /tmp/fetch-tar-orig/orig.tar.xz "/src/$orig"; \
+    install -m 0644 /tmp/fetch-tar-debian/debian.tar.xz "/src/$debian"
 RUN --network=none --mount=type=bind,source=packages/daemon/docker/tar/apply-patches.sh,target=/tmp/tar/apply-patches.sh \
     --mount=type=bind,source=packages/daemon/docker/tar/patches,target=/tmp/tar/patches \
     set -eu; \

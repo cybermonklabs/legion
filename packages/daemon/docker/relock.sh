@@ -182,6 +182,53 @@ relock_notices() {
   go run ./tools/notices-lock "$root" "$version" "$docker/notices.lock"
 }
 
+# -- wheels: relock_wheels and the base it reads.
+
+# relock_wheels: rewrites azure-cli/wheels.lock from the wheels pip downloads for requirements.txt,
+# with the image's own CPython, on the image's own trixie base, so pip chooses each wheel by the tags
+# the image's interpreter and glibc accept.
+relock_wheels() {
+  [ "$#" -eq 0 ] || usage
+  azure=$docker/azure-cli
+  base=$(awk '$1 == "FROM" && $3 == "AS" && $4 == "toolchain" { print $2 }' "$docker/worker.Dockerfile")
+  case $base in
+    ghcr.io/*@sha256:*) ;;
+    *)
+      echo "relock.sh: worker.Dockerfile has no one FROM <digest> AS toolchain line (read '$base')" >&2
+      exit 1
+      ;;
+  esac
+  # The CPython the image installs: the row of pins/fetch-cpython.lock, checked by its sha256.
+  row=$(awk '$1 == "cpython.tar.gz" { print $2, $3 }' "$docker/pins/fetch-cpython.lock")
+  sum=${row%% *}
+  sum=${sum#sha256:}
+  url=${row#* }
+  case $sum in
+    '' | *[!0-9a-f]*)
+      echo "relock.sh: $docker/pins/fetch-cpython.lock holds no cpython.tar.gz row with a sha256" >&2
+      exit 1
+      ;;
+  esac
+  scratch=$(mktemp -d)
+  trap 'rm -rf -- "$scratch"' EXIT
+  curl -fsSL -o "$scratch/cpython.tar.gz" "$url" </dev/null
+  printf '%s  %s\n' "$sum" "$scratch/cpython.tar.gz" | sha256sum --check --strict -
+  tar -xzf "$scratch/cpython.tar.gz" -C "$scratch"
+  mkdir -p "$scratch/wheels" "$scratch/home"
+  # trixie-slim holds no CA bundle: pip and wheel-lock.py both read pip's own certifi bundle.
+  # shellcheck disable=SC2016 # the container's shell expands these
+  docker run --rm --user "$(id -u):$(id -g)" -e HOME=/work/home \
+    -v "$root:/repo:ro" -v "$scratch:/work" -w /repo "$base" sh -euc '
+      py=/work/python/bin/python3
+      export SSL_CERT_FILE="$("$py" -c "import pip._vendor.certifi as c; print(c.where())")"
+      "$py" -m pip download --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes \
+        -r '"$azure"'/requirements.txt -d /work/wheels
+      "$py" '"$azure"'/wheel-lock.py '"$azure"'/requirements.txt /work/wheels > /work/wheels.lock
+    ' </dev/null
+  cat "$scratch/wheels.lock" >"$azure/wheels.lock"
+  echo "relock: wrote $azure/wheels.lock: $(grep -vc '^#' "$azure/wheels.lock") wheels for $(grep -c '^[A-Za-z0-9]' "$azure/requirements.txt") requirements"
+}
+
 [ "$#" -ge 1 ] || usage
 verb=$1
 shift
@@ -195,6 +242,7 @@ case $verb in
   # bun, npm, corepack, playwright (Part A Task 7)
 
   # wheels (Part A Task 8)
+  wheels) relock_wheels "$@" ;;
 
   notices) relock_notices "$@" ;;
 

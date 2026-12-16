@@ -1,0 +1,3 @@
+# pins-lock-v1
+# template components.json GCLOUD_COMPONENTS_SHA256 https://dl.google.com/dl/cloudsdk/channels/rapid/components-v${GCLOUD_VERSION}.json
+components.json sha256:b7e357c5cafb6e4849724418dd70925f78b0d30a7b07d0e32b3bb126d184137e https://dl.google.com/dl/cloudsdk/channels/rapid/components-v594.0.0.json

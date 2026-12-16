@@ -12,6 +12,14 @@
 # holds MODULE.bazel's dockerfile_fetch calls to the given locks, so a lock no rule reads, or a rule
 # that reads a lock this gate was not given, fails too.
 #
+# A template names a value as ${NAME}: the one `ARG NAME=<value>` default of the Dockerfile, or the
+# value of the lock's `# pin NAME <path>` file. ${NAME.<field>} names a part of either:
+#   .repo .version  of a `github:<owner>/<repo>@<version>` or `<name>@<version>` value, the part
+#                   before and after its last @ (github: dropped);
+#   .tag            v<version>, the tag a GitHub release of that version carries;
+#   .upstream       of a Debian version `<upstream>-<revision>`, the part before its last -.
+# So a tool pinned by an ARG such as JJ_TOOL is held by its ARG as a pin file's tool is by its pin.
+#
 # --expand prints each template expanded, `<file> <ARG> <url>...`, and fails like the gate on a
 # name it cannot expand. relock.sh reads it, so the gate and relock share one expansion.
 #
@@ -115,8 +123,48 @@ function arg_value(name, where, label, from_template) {
   return default_value[name]
 }
 
-# resolve(lock, name, where): the value of ${name}: a pin of the lock, a field of one, or an ARG.
-function resolve(lock, name, where,    dot, base, field, value, at, i) {
+# field_of(value, owner, name, field, where): the part of value that the field of ${name} names;
+# owner says where value came from, `pin OMP_PIN` or `ARG JJ_TOOL`, for a failure to name.
+function field_of(value, owner, name, field, where,    held, at, dash, i) {
+  held = value
+  if (field == "upstream") {
+    dash = 0
+    for (i = length(value); i > 0; i--)
+      if (substr(value, i, 1) == "-") {
+        dash = i
+        break
+      }
+    if (dash <= 1 || dash == length(value)) {
+      bad = 1
+      fail(where ": ${" name "}: " owner " holds " held ", not <upstream>-<revision>")
+      return ""
+    }
+    return substr(value, 1, dash - 1)
+  }
+  if (field != "repo" && field != "version" && field != "tag") {
+    bad = 1
+    fail(where ": ${" name "} names no field of " owner "; a field is .repo, .version, .tag or .upstream")
+    return ""
+  }
+  if (substr(value, 1, 7) == "github:") value = substr(value, 8)
+  at = 0
+  for (i = length(value); i > 0; i--)
+    if (substr(value, i, 1) == "@") {
+      at = i
+      break
+    }
+  if (at <= 1 || at == length(value)) {
+    bad = 1
+    fail(where ": ${" name "}: " owner " holds " held ", not <name>@<version>")
+    return ""
+  }
+  if (field == "repo") return substr(value, 1, at - 1)
+  if (field == "version") return substr(value, at + 1)
+  return "v" substr(value, at + 1)
+}
+
+# resolve(lock, name, where): the value of ${name}: a pin of the lock, an ARG, or a field of one.
+function resolve(lock, name, where,    dot, base, field, value, before, failed_here) {
   dot = index(name, ".")
   base = dot ? substr(name, 1, dot - 1) : name
   field = dot ? substr(name, dot + 1) : ""
@@ -133,33 +181,17 @@ function resolve(lock, name, where,    dot, base, field, value, at, i) {
     }
     value = pin_value[lock, base]
     if (!dot) return value
-    if (field != "repo" && field != "version" && field != "tag") {
-      bad = 1
-      fail(where ": ${" name "} names no field of pin " base "; a pin has .repo, .version and .tag")
-      return ""
-    }
-    if (substr(value, 1, 7) == "github:") value = substr(value, 8)
-    at = 0
-    for (i = length(value); i > 0; i--)
-      if (substr(value, i, 1) == "@") {
-        at = i
-        break
-      }
-    if (at <= 1 || at == length(value)) {
-      bad = 1
-      fail(where ": ${" name "}: pin " base " holds " pin_value[lock, base] ", not <name>@<version>")
-      return ""
-    }
-    if (field == "repo") return substr(value, 1, at - 1)
-    if (field == "version") return substr(value, at + 1)
-    return "v" substr(value, at + 1)
+    return field_of(value, "pin " base, name, field, where)
   }
-  if (dot) {
-    bad = 1
-    fail(where ": ${" name "} is neither an ARG of " dockerfile_base " nor a pin of this lock")
-    return ""
-  }
-  return arg_value(name, where, "${" name "}", 1)
+  if (!dot) return arg_value(name, where, "${" name "}", 1)
+  # arg_value names its own failure and sets bad; a failure of this call alone stops the field.
+  before = bad
+  bad = 0
+  value = arg_value(base, where, "${" name "}", 1)
+  failed_here = bad
+  bad = before || failed_here
+  if (failed_here) return ""
+  return field_of(value, "ARG " base, name, field, where)
 }
 
 # expand(lock, template, where): the template with each ${NAME} replaced. A $ outside ${...} fails
