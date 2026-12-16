@@ -581,6 +581,7 @@ export function legionToolDescription(host: {
     "A testing or review step in a task with no implementer attests its implementation inputs. A failed report names every failed input " +
     "with `failed_tasks`, a list of task ids; all other inputs passed that read. A multi-input failure without identities is refused " +
     "(FAILED_TASKS_REQUIRED). Legion returns only those inputs to their last implementation step, then rejoins and asks this step to read again in its existing session. " +
+    "When every input you would name in a failure is already done or on main, report a defect (`report_defect`) instead of failing. " +
     "A planning, implementing, testing or reviewing phase completes with `report`, its handoff report: the text of one JSON object of at most " +
     `${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes, holding \`head\`, the 40-character lower-case commit the work it reports was done against, and the fields your role's instructions give. ` +
     "The daemon writes it as the phase's handoff record on the Dispatch issue, under your session, and hands it to the next step. " +
