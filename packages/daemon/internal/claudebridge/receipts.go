@@ -867,7 +867,27 @@ func (b *bridge) leftQueue(uuid string, sign dropSigns) {
 // gone is whether the newest line the bridge wrote this Claude Code of d's attempt, under d's own
 // uuid or the row id that line carried, left Claude Code's queue for good (lastingDrops).
 func (b *bridge) gone(d delivery) bool {
-	return b.left[cmp.Or(b.rowUUIDs[JournalAttempt{ID: d.id, UUID: d.uuid}], d.uuid)]&lastingDrops != 0
+	return b.newestSigns(d)&lastingDrops != 0
+}
+
+// newestSigns is what Claude Code showed of the newest line the bridge wrote it of d's attempt
+// leaving its queue unrun (gone).
+func (b *bridge) newestSigns(d delivery) dropSigns {
+	return b.left[cmp.Or(b.rowUUIDs[JournalAttempt{ID: d.id, UUID: d.uuid}], d.uuid)]
+}
+
+// lastingDrop names, as an answer does (InboxAnswer.Drop), the drop Claude Code showed of the
+// newest line of d's attempt that counts toward a give-up: a hook's removal or block of it, or a
+// prompt_check result naming it. It is "" where Claude Code showed none, or only a cancel's drop,
+// which follows a person's Stop.
+func (b *bridge) lastingDrop(d delivery) string {
+	switch signs := b.newestSigns(d); {
+	case signs&(dropByHook|dropBlockedByHook) != 0:
+		return droppedByHook
+	case signs&dropPromptCheck != 0:
+		return droppedAtPromptCheck
+	}
+	return ""
 }
 
 // announceRehand takes the seen deliveries at the queue's head (seen): a frame Claude Code dropped

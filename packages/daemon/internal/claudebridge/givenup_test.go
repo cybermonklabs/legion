@@ -234,6 +234,112 @@ func TestTheTakeOfAnOlderSendHandedOverAgainClearsTheHoldReportedBeforeItsDrop(t
 	}
 }
 
+// A Claude Code that reports no lifecycle states shows a hook's removal of a line from its queue
+// only in its transcript, which the read after the line's step finds. A person's Send of
+// claude-envoy 7.3.0 or 9.0.x whose line a hook so removes at its first offer, while the line waits
+// for its answer, goes to Claude Code again under a row id of the bridge's own with no announcement,
+// runs once there and is answered taken; the removal counts once toward the Send's give-up. Where a
+// hook removes the line at every offer, the third removal gives the Send up: only then is the line
+// answered, not taken, naming the hook's drop, and the bridge posts the hook's error reply once. A
+// head that answers the line not taken at the read, naming no drop and counting nothing, has that
+// client bring the Send back as a card, which runs as an Envoy card, and never gives it up.
+func TestAnOlderPluginsLineAHookRemovesOnAClaudeCodeWithNoLifecycleStatesGoesAgainWithItsAnswerOwed(t *testing.T) {
+	const removal = "init,removed:dropped_by_hook,assistant,result:none:1"
+	for _, plugin := range olderSendLines {
+		for _, row := range []struct {
+			name, script string
+			every        bool
+		}{
+			{name: "at its first offer", script: "cancelscript once:init:self;echo;assistant;result:self:1," + removal},
+			{name: "at every offer", script: "cancelscript " + removal, every: true},
+		} {
+			t.Run(plugin.name+", "+row.name, func(t *testing.T) {
+				held := &fakeHeld{withdrawal: func(string, string) WithdrawalRead { return WithdrawalRead{} }}
+				r := startRigWith(t, slices.Concat(noLifecycle, readAhead), &stopClock{}, func(cfg *Config) {
+					answerVersion(t, cfg, preLifecycleVersion)
+					cfg.Held = held
+				}, "-p", "--resume", sessionID)
+				inbox := r.dialInbox()
+				inbox.writeLine(plugin.line(releasedCardMessage, row.script))
+				got := inbox.lineFor("the line's answer")
+				attempt := heldTag(releasedCardMessage)
+				recorded := r.recorded()
+				if row.every {
+					if got.OK || got.Error != errNotTaken.Error() || got.Drop != droppedByHook || userWritesIn(recorded) != 3 || writesIn(recorded, attempt) != 1 {
+						t.Fatalf("the line got %+v after %d offers, want not taken naming the hook's drop after three, the last two under rows of the bridge's own; the bridge logged:\n%s\nClaude Code read:\n%s",
+							got, userWritesIn(recorded), r.log, claudeRead(recorded))
+					}
+					unannouncedRow(t, r, releasedCardMessage)
+					givenUpOnce(t, held, heldCall{method: "GivenUpReply", message: releasedCardMessage, why: droppedByHook})
+					return
+				}
+				if got.ID != releasedCardMessage || !got.OK {
+					t.Fatalf("the line got %+v, want taken once it ran under a row of the bridge's own; the bridge logged:\n%s", got, r.log)
+				}
+				again := unannouncedRow(t, r, releasedCardMessage)
+				ranOnceUnder(t, r, attempt, again)
+				sameMessageUnder(t, r, attempt, again)
+				if n := userWritesIn(r.recorded()); n != 2 {
+					t.Fatalf("the bridge wrote Claude Code %d lines, want the line and its second offer:\n%s", n, claudeRead(r.recorded()))
+				}
+				if refused := r.journalHolds(JournalRefused, attempt); refused == nil || refused.Count != 1 || refused.Drop != droppedByHook {
+					t.Fatalf("the journal holds the Send's drop as %+v, want the hook's drop counted once", refused)
+				}
+				noGiveUp(t, held, "the Send ran at its second offer")
+			})
+		}
+	}
+}
+
+// A claude-envoy 7.3.0 Send G saved behind an undecided Send F is reported held behind_undecided,
+// then awaiting_take once F is taken, and goes to Claude Code. G's card, which that client sends
+// while G runs, waits on G's line, answered as G's attempt is (answeredAsCard). A prompt_check
+// result drops G's line, and the bridge hands the line over again itself under a row id of its
+// own, where it runs: the card waits for that offer as the line does, is answered taken once the
+// offer is taken, and is never written, and that take clears G's hold in Dispatch. A head that
+// answers the waiting card not taken at the drop has that client bring the card again, and the
+// card's answer removes G's hold, so the take clears nothing and the person's card of G keeps its
+// waiting line for a Send that ran.
+func TestACardWaitingOnAnOlderSendsLineWaitsForTheLinesNextOfferAndLeavesItsHold(t *testing.T) {
+	const gScript = "cancelscript once:queued;started;init:self;echo;assistant;result:self:1;completed,queued,started,init,gate:card,result:self:0:pc,cancelled"
+	held, clock := &fakeHeld{withdrawal: func(string, string) WithdrawalRead { return WithdrawalRead{} }}, &advanceClock{}
+	r := lifecycleShown(t, held, clock)
+	f, g := heldTag(releasedCardMessage), heldTag(releasedLaterMessage)
+	chain := r.dialInbox()
+	chain.writeLine(releasedSendLine(releasedCardMessage, frozenScript))
+	within(t, r, "Claude Code to read F", func() bool { return r.writes(f) == 1 })
+	clock.advance(unreadBound)
+	chain.plainlyRefused(releasedCardMessage)
+	chain.writeLine(releasedSendLine(releasedLaterMessage, gScript))
+	chain.plainlyRefused(releasedLaterMessage)
+	awaiting := heldCall{method: "Message", message: releasedLaterMessage, reason: HeldAwaitingTake}
+	r.release("thaw")
+	within(t, r, "G reported awaiting its take", func() bool { return slices.Contains(held.taken(), awaiting) })
+	within(t, r, "Claude Code to read G", func() bool { return r.writes(g) == 1 })
+	cards := r.dialInbox()
+	cards.writeLine(releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedLaterMessage, "say the card must not run")))
+	within(t, r, "G's card to wait on G's line", func() bool {
+		return strings.Contains(r.log.String(), "Envoy delivery "+releasedCardEvent+" is a card of Dispatch message "+releasedLaterMessage+", whose attempt "+g+" the bridge holds")
+	})
+	r.release("card")
+	row := unannouncedRow(t, r, releasedLaterMessage)
+	// The card's answer and G's hold are checked apart, so a head that fails both shows each.
+	if got := cards.lineFor("the card's answer"); got.ID != releasedCardEvent || !got.OK {
+		t.Errorf("G's card got %+v, want taken once G's line ran under row %s; the bridge logged:\n%s", got, row, r.log)
+	}
+	cleared := heldCall{method: "Message", message: releasedLaterMessage, reason: HeldNone}
+	if !testwait.Holds(5*time.Second, 5*time.Millisecond, func() bool { return slices.Contains(held.taken(), cleared) }) {
+		t.Fatalf("the bridge never cleared the hold of G, which ran under row %s; it reported:\n%s", row, heldCallsString(held.taken()))
+	}
+	if calls := held.taken(); slices.Index(calls, cleared) < slices.Index(calls, awaiting) {
+		t.Fatalf("G's hold was cleared before it was reported awaiting its take:\n%s", heldCallsString(calls))
+	}
+	ranOnceUnder(t, r, g, row)
+	if n := writesIn(r.recorded(), heldTag(releasedCardEvent)); n != 0 {
+		t.Fatalf("the bridge wrote G's card to Claude Code %d times:\n%s", n, claudeRead(r.recorded()))
+	}
+}
+
 // A stop's cancel that Claude Code answers cancelled drops a frame for good, but each such drop
 // follows a person's Stop, so it counts toward no give-up. Here a claude-envoy 7.3.0 Send F goes
 // back to the queue from a stop that did not take, and then goes to Claude Code under a row id of

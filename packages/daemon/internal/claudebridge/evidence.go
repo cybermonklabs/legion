@@ -454,14 +454,21 @@ func (b *bridge) decideTaken(uuid, evidence string) {
 // decideNotTaken answers not taken every delivery of uuid the bridge holds, on evidence that
 // Claude Code refused it: why, and drop, the lasting drop that evidence shows (InboxAnswer.Drop).
 // The drop counts once toward the give-up of a Send of claude-envoy 7.3.0 or 9.0.x whose frame it
-// is (countDrop), however many of its lines wait on that frame.
+// is (countDrop), however many of its lines wait on that frame. A card answered as the frame's
+// attempt (answeredAsCard) is answered after the frame's own lines, since it waits for the offer
+// that the answer of the frame's line may queue (answerNotTaken).
 func (b *bridge) decideNotTaken(uuid, drop, why string) {
 	found := b.takeEach(uuid)
 	delete(b.handed, uuid)
 	b.countDrop(found, drop)
-	for _, d := range found {
-		b.log.Printf("Envoy delivery %s is not taken: %s", d.id, why)
-		b.answerNotTaken(d, drop)
+	for _, cards := range []bool{false, true} {
+		for _, d := range found {
+			if (d.card != "") != cards {
+				continue
+			}
+			b.log.Printf("Envoy delivery %s is not taken: %s", d.id, why)
+			b.answerNotTaken(d, drop)
+		}
 	}
 	b.startQueued()
 }
@@ -566,14 +573,19 @@ func (b *bridge) holdUndecided(d delivery) {
 // whose answer was given already with a refused line, the attempt's next refusal, once it is
 // durable (Journal.Receipts); each names drop, the lasting drop Claude Code showed of its line,
 // where it showed one. The bridge hands d over once more itself instead where it goes again
-// (goesAgain). Such a frame keeps its hold, which Dispatch was told of before the drop, so the
+// (goesAgain), and a card answered as d's attempt (answeredAsCard) then waits for that offer as
+// the line does. Such a frame keeps its hold, which Dispatch was told of before the drop, so the
 // take of the new offer clears it (unhold). Every other answer retires d's local held count, and
 // Dispatch clears the attempt only when it records the outcome. Output after its frame is not its
 // own.
 func (b *bridge) answerNotTaken(d delivery, drop string) {
 	b.notTaken(d)
-	if b.goesAgain(d, drop) {
+	switch {
+	case b.goesAgain(d, drop):
 		b.offerAgain(d)
+		return
+	case d.card != "" && slices.ContainsFunc(b.queue, func(q delivery) bool { return q.id == d.id && q.uuid == d.uuid }):
+		b.pending = append(b.pending, d)
 		return
 	}
 	b.retireHeld(d)
