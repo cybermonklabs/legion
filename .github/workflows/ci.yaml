@@ -161,7 +161,7 @@ jobs:
           name: event-fields
           path: ${{ runner.temp }}/event-fields
           if-no-files-found: error
-          retention-days: 90
+          retention-days: 7
           overwrite: true
       # It decides nothing this run tests, so a failure of it fails no check.
       # why: .github/ci-notes/ci-job-targets.md#whole-graph-checks-and-other-targets-steps

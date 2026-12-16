@@ -177,7 +177,7 @@ const (
 	recordToken = claim.Token("legion-legion-legion-7-implementer")
 	// recordTreeClaims is the claims of the tree LEGION-5: its four issues' twenty live ones.
 	recordTreeClaims = 20
-	// recordTreeArchitects is the live architects of the tree LEGION-5, one of each of its issues.
+	// recordTreeArchitects is the live architects of that tree, one of each of its issues.
 	recordTreeArchitects = 4
 )
 

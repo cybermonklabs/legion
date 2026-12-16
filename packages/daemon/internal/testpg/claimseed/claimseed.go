@@ -29,11 +29,11 @@ begin
 	end loop;
 end $$`
 
-// Visible writes 18,642 claims of project infra: five roles on each of INFRA-1 to INFRA-3728 and
-// two on INFRA-3729. The claims of each issue whose number ends in 00 to 17 are live, 3,415
+// Visible writes 18,642 claims of project infra: five roles on each of its issues numbered 1 to
+// 3728 and two on issue 3729. The claims of each issue whose number ends in 00 to 17 are live, 3,415
 // claims, about the live share of INFRA's table; half of those are suspended and the rest idle,
-// working or launching, so IdlePods answers 342 issues. The trees: INFRA-1 holds INFRA-1 to
-// INFRA-800 (4,000 claims), then four trees of 300 issues, fifteen of 80 and the rest of 13. Each
+// working or launching, so IdlePods answers 342 issues. The trees: issue 1's tree holds issues 1 to
+// 800 (4,000 claims), then four trees of 300 issues, fifteen of 80 and the rest of 13. Each
 // root and each issue whose number ends in 7 has an architect, so a tree holds the root's architect
 // and its children's. Each failure is padded to 896 characters, so a page holds about six claims,
 // as on INFRA's table after the claims_reads migration rewrote it. Then claims is analyzed, as
@@ -65,7 +65,7 @@ const (
 	// each claim's own write leaves, claims_live holds fifteen entries for each live claim, about
 	// as many as INFRA's held.
 	Copies = 13
-	// DeadBulk is the dead rows of the key INFRA-0, which no read names, that make the heap 34
+	// DeadBulk is the dead rows of issue 0 of project infra, which no read names, that make the heap 34
 	// times the pages pg_class counts, as a heap that grew past its last analyze is.
 	DeadBulk = 1630000
 )

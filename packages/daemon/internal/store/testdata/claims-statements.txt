@@ -12,7 +12,7 @@
 # which applies an embedded migration: no read at run time, so no plan row holds it, and migration
 # time and its tests prove it), and index-build (the daemon's build of an index of claims while it
 # serves, store.Store.BuildClaimIndexes: one create index concurrently, drop index concurrently or
-# reindex index concurrently of an index of claims, and nothing else; no read with a plan, so no
+# reindex index concurrently of an index of claims; no read with a plan, so no
 # plan row holds it, and its own tests prove it). The plan rows of internal/store and
 # internal/record hold each of their lines except those of the kinds migration and index-build to
 # its index and bound. The internal/daemon line is the boot's replay of unapplied launches, which
