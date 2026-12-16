@@ -185,17 +185,18 @@ def quoted_set(labels):
     return "set(" + " ".join(f'"{label}"' for label in sorted(labels)) + ")"
 
 
-def run_query(expression):
-    """`bazel query --keep_going --output=xml` over expression, through --query_file, since an
-    impacted set can hold thousands of labels. With --keep_going, Bazel reports every missing label
-    and broken package of the query, not only the first, and exits 3 where errors left the result
-    partial (QueryEnvironmentBasedCommand, Bazel 8.9.0); query_xml refuses that partial result."""
+def run_query(expression, output=("--output=xml", "--noxml:default_values")):
+    """`bazel query --keep_going` over expression, through --query_file, since an impacted set can
+    hold thousands of labels, answering as output says (XML without default values, unless asked
+    otherwise). With --keep_going, Bazel reports every missing label and broken package of the query,
+    not only the first, and exits 3 where errors left the result partial
+    (QueryEnvironmentBasedCommand, Bazel 8.9.0); every caller refuses that partial result."""
     with tempfile.NamedTemporaryFile("w", suffix=".query", delete=False) as handle:
         handle.write(expression + "\n")
         path = handle.name
     try:
-        return subprocess.run([bazel(), "query", "--keep_going", "--output=xml", "--noxml:default_values",
-                               f"--query_file={path}"], capture_output=True, text=True)
+        return subprocess.run([bazel(), "query", "--keep_going", *output, f"--query_file={path}"],
+                              capture_output=True, text=True)
     finally:
         os.unlink(path)
 
@@ -205,8 +206,12 @@ def run_query(expression):
 QUERY_FAULT = re.compile(r"no such (target|package)|referenced by '")
 MISSING_TARGET = re.compile(r"no such target '([^']+)'")
 MISSING_PACKAGE = re.compile(r"no such package '([^']+)'")
-# Bazel's closing line of a failed query, which names nothing the lines before it do not.
-QUERY_SUMMARY = re.compile(r"ERROR: Evaluation of query .*failed")
+# Bazel's closing lines of a failed query, which name nothing the lines before them do not, whole.
+# Under --keep_going Bazel also reports each fault it handled as `ERROR: Evaluation of query
+# "<subexpression>" failed: <fault>` (AbstractBlazeQueryEnvironment.java:430-443, Bazel 8.9.0), a
+# line that names the missing label, which this does not match, so it is kept.
+QUERY_SUMMARY = re.compile(r'ERROR: Evaluation of query (".*" )?failed'
+                           r'(: errors were encountered while computing transitive closure| due to BUILD file errors)?')
 
 
 class QueryFailed(Refusal):
@@ -233,26 +238,31 @@ def error_lines(stderr):
             joined.append(line.strip())
     kept = []
     for line in joined:
-        if line.startswith("ERROR:") and not QUERY_SUMMARY.match(line) and line not in kept:
+        if line.startswith("ERROR:") and not QUERY_SUMMARY.fullmatch(line) and line not in kept:
             kept.append(line)
     return kept
 
 
+def query_failure(result, expression, what="bazel query"):
+    """The refusal of a failed query: Bazel's whole stderr to the log, and Bazel's ERROR lines, which
+    --keep_going makes name every missing label and broken package of the query, in the message."""
+    sys.stderr.write(result.stderr)
+    lines = error_lines(result.stderr)
+    shown = lines or [line.strip() for line in result.stderr.splitlines() if line.startswith("ERROR:")]
+    partial = "; Bazel's result is partial, so it is refused" if result.returncode == 3 else ""
+    unnamed = "" if any(QUERY_FAULT.search(line) for line in lines) else "; Bazel's stderr names no missing label"
+    text = " ".join(lines)
+    return QueryFailed(f"{what} exited {result.returncode} on {one_line(expression)}: "
+                       f"{'; '.join(shown) or 'Bazel printed no ERROR line'}{partial}{unnamed}",
+                       set(MISSING_TARGET.findall(text)), set(MISSING_PACKAGE.findall(text)))
+
+
 def query_xml(expression):
     """The rules `bazel query` answers for expression, by label: kind, tags, data and env_inherit.
-    A failed query, a partial result among them, refuses (QueryFailed) with Bazel's ERROR lines,
-    which --keep_going makes name every missing label and broken package of the query."""
+    A failed query, a partial result among them, refuses (QueryFailed, query_failure)."""
     result = run_query(expression)
     if result.returncode != 0:
-        sys.stderr.write(result.stderr)
-        lines = error_lines(result.stderr)
-        shown = lines or [line.strip() for line in result.stderr.splitlines() if line.startswith("ERROR:")]
-        partial = "; Bazel's result is partial, so it is refused" if result.returncode == 3 else ""
-        unnamed = "" if any(QUERY_FAULT.search(line) for line in lines) else "; Bazel's stderr names no missing label"
-        text = " ".join(lines)
-        raise QueryFailed(f"bazel query exited {result.returncode} on {one_line(expression)}: "
-                          f"{'; '.join(shown) or 'Bazel printed no ERROR line'}{partial}{unnamed}",
-                          set(MISSING_TARGET.findall(text)), set(MISSING_PACKAGE.findall(text)))
+        raise query_failure(result, expression)
     rules = {}
     for element in ET.fromstring(result.stdout):
         if element.tag != "rule":
@@ -330,10 +340,9 @@ def execution_inputs(path):
     if execution["Tools"]:
         dependencies = f'deps({quoted_set(execution["Tools"])})'
         expression = f'kind("source file", {dependencies}) + buildfiles({dependencies})'
-        result = subprocess.run([bazel(), "query", "--output=label", expression],
-                                capture_output=True, text=True)
+        result = run_query(expression, output=("--output=label",))
         if result.returncode != 0:
-            raise Refusal(f"cannot read CI tool dependencies: {one_line(result.stderr)}")
+            raise query_failure(result, expression, what="cannot read CI tool dependencies: bazel query")
         for item in result.stdout.splitlines():
             label = main_repository_label(item)
             if label is not None:
