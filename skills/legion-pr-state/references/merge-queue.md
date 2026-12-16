@@ -8,7 +8,7 @@ Read its state, its position and the head of its merge group. Read its removals 
 
 ## When an entry comes out or enters again
 
-Take a queued entry out, or enter its head again, only as the rows below say. Never do either to change the entry's place: an entry entered again goes to the back.
+Take a queued entry out, or enter its head again, only as the rows below say. A change in Dispatch, such as a new spec or Verification version, a design gate or a review round, takes no entry out. Never take an entry out to change its place: an entry entered again goes to the back.
 
 | What you read | Do |
 | --- | --- |
