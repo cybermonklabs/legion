@@ -746,6 +746,23 @@ type Client struct {
 	// connection lock once the publish may go out, where the caller's bound before the publish no
 	// longer applies.
 	publishGateOpens atomic.Pointer[func()]
+	// besideWatchBegins, when set, runs on the goroutine of a generic watched call's watch beside
+	// its call (watchedBy, BoundedOn, BoundedOnConnection), before that watch reads anything. It is
+	// nil outside tests: a row holds it to have the watch run only after a drop, while a reconnect
+	// attempt holds nats.go's lock or while the life's drain is held.
+	besideWatchBegins atomic.Pointer[func()]
+	// besideWatchRead, when set, runs on watchedBy's watch right after its read of whether the
+	// connection is down (connecting), with what it read.
+	besideWatchRead atomic.Pointer[func(down bool)]
+	// downReadTaken, when set, runs on RequestOnConnectionWithoutWait's caller right after its read
+	// of whether the connection is down, with what it read, before the request starts.
+	downReadTaken atomic.Pointer[func(down bool)]
+	// terminalWorkerBegins is the seam of a terminal worker this code does not have; it is never
+	// run here.
+	terminalWorkerBegins atomic.Pointer[func()]
+	// answerWaitBegins, when set, runs on RequestOnConnectionWithoutWait's caller once its request
+	// has started and before its wait for the request's answer, with requestCtx.
+	answerWaitBegins atomic.Pointer[func(requestCtx context.Context)]
 	// beforeCoreSendFlush and afterCoreSendFlush, when not nil, run on the goroutine of a send of the
 	// core subscription (sendCore), right before the flush that waits for the server's answer and
 	// right after it returns. They are nil outside tests: a test sets them

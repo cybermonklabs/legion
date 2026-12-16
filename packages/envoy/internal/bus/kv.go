@@ -705,6 +705,7 @@ func BoundedOn[T any](ctx context.Context, kv KeyValue, call func() (T, error)) 
 		}
 	}
 	value, answered, err := boundedBeside(ctx, func() *slog.Logger { return loggerOwning(conn) }, func() connWatch {
+		clientOwning(conn).besideWatchBeginsForTest()
 		// A connection no client serves with gets the zero watch, which follows none.
 		watch, _ := watchOwnedConnection(conn)
 		return watch
@@ -788,7 +789,10 @@ func BoundedOnConnection[T any](ctx context.Context, client *Client, call func()
 			return zero, false, closedIfStopped(err)
 		}
 	}
-	return boundedBeside(ctx, client.log, client.watchConnection, call)
+	return boundedBeside(ctx, client.log, func() connWatch {
+		client.besideWatchBeginsForTest()
+		return client.watchConnection()
+	}, call)
 }
 
 // boundedBeside is the wait of BoundedOn and BoundedOnConnection: call starts at once on a
@@ -860,6 +864,7 @@ func boundedBeside[T any](ctx context.Context, log func() *slog.Logger, watch fu
 			return zero, false, got.err
 		}
 		if pending != nil && ctx.Err() == nil && closeAnswer(got.err) {
+			closeAnswerWaitBeginsForTest(ctx)
 			select {
 			case followed = <-pending:
 			case <-ctx.Done():
@@ -1016,6 +1021,7 @@ func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, 
 	if !read {
 		return zero, namedJetStreamCall(client.unreadBeforeSend(ctx))
 	}
+	client.downReadTakenForTest(down)
 	if down {
 		if held {
 			return zero, namedJetStreamCall(client.lostOrClosed(nil, true))
@@ -1049,6 +1055,7 @@ func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, 
 		}
 		return zero, fmt.Errorf("bus: a JetStream call: %w", named)
 	}
+	client.answerWaitBeginsForTest(requestCtx)
 	select {
 	case got := <-answers:
 		return answered(got)

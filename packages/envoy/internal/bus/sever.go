@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 	"weak"
 
@@ -173,7 +174,25 @@ type severableConn struct {
 	marked      bool
 }
 
+func (c *severableConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if err != nil {
+		if hold := socketReadFails.Load(); hold != nil {
+			(*hold)(c)
+		}
+	}
+	return n, err
+}
+
 func (c *severableConn) Write(b []byte) (int, error) {
+	if short := socketWriteShort.Load(); short != nil {
+		if n, err, cut := (*short)(c, b); cut {
+			c.mu.Lock()
+			c.writeFailed = true
+			c.mu.Unlock()
+			return n, err
+		}
+	}
 	n, err := c.Conn.Write(b)
 	if err != nil {
 		c.mu.Lock()
@@ -198,6 +217,17 @@ func (c *severableConn) Close() error {
 	}
 	return c.Conn.Close()
 }
+
+// socketReadFails and socketWriteShort are test seams of every socket the bus dials, nil outside
+// tests. socketReadFails runs on nats.go's read loop when a read of the socket fails, before
+// nats.go sees the error, so a row can hold the read loop's processOpErr. socketWriteShort runs
+// before a write: when it reports cut, the write answers what it returns without writing, as a
+// socket that broke mid-write does, and nats.go closes the socket (natsWriter.flush) while it keeps
+// it as its connection's socket.
+var (
+	socketReadFails  atomic.Pointer[func(*severableConn)]
+	socketWriteShort atomic.Pointer[func(conn *severableConn, b []byte) (int, error, bool)]
+)
 
 // reset closes socket with SO_LINGER at 0, so the close is a TCP reset: whatever the kernel still
 // holds unsent is discarded, where an ordinary close would go on sending it, after the write that
