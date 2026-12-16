@@ -91,7 +91,7 @@ func TestAWatchersStopEndsAtTheDrop(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			hold := testnats.StartReplyHold(t, testnats.URL(t))
-			// Answered, so, when the test binary has a deadline, the start's hang guard and the
+			// Answered, so, while the test's give-up is still ahead, the start's hang guard and the
 			// client's request wait (bus.WithRequestWait) are the time left to the test's give-up,
 			// not the bus's 36 s and ten seconds; the CI writer's open keeps the bus's own bucket-read
 			// bound. The delete the stop sends keeps its own bound: it goes through the push context

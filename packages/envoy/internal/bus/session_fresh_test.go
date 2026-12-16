@@ -37,9 +37,9 @@ func freshSessionConsumersOnStream(t *testing.T) (*Client, *SessionConsumers, *c
 
 // freshSessionConsumersWithoutBucket is freshSessionConsumersOnStream with no selection bucket, and
 // a plain connection of the test's own to the server. Both clients are built through answered, as
-// sessionConsumersOnStream's are, so, when the test binary has a deadline, their request wait
-// (WithRequestWait) and start hang guard are the time left to the test's give-up, not the bus's
-// ten seconds and 36 s.
+// sessionConsumersOnStream's are, so, while the test's give-up is still ahead, their request wait
+// (WithRequestWait) and start hang guard are the time left to that give-up, not the bus's ten
+// seconds and 36 s.
 func freshSessionConsumersWithoutBucket(t *testing.T) (*Client, *SessionConsumers, *natsgo.Conn) {
 	t.Helper()
 	uri := testnats.URL(t)

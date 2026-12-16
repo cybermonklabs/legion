@@ -36,8 +36,8 @@ func forcedSessionConsumers(t *testing.T, urls []string, conn *natsgo.Conn, repl
 }
 
 // forcedProcess is another process's SessionConsumers on uri, in the build's mode, over the bucket
-// the rig made. It is built through answered, so, when the test binary has a deadline, its request
-// wait (WithRequestWait) and start hang guard are the time left to the test's give-up, not the
+// the rig made. It is built through answered, so, while the test's give-up is still ahead, its
+// request wait (WithRequestWait) and start hang guard are the time left to that give-up, not the
 // bus's ten seconds and 36 s.
 func forcedProcess(t *testing.T, urls []string) *SessionConsumers {
 	t.Helper()

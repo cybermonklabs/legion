@@ -720,11 +720,11 @@ const (
 
 // startsMute are the linked nats-server versions that can start a member whose every Raft message
 // is dropped (AwaitReady says how): v2.10.29, whose newSendQ takes no account and whose queue's
-// goroutine registers its client with s.SystemAccount() (server/sendq.go:34, :47-48). v2.11.4's
-// newSendQ already takes the account its callers pass (server/sendq.go:35-36), and v2.15.1 and
-// v2.15.3, the other versions the Go tests and forced-order.sh link, make no start that leaves the
-// queue's client without one (hooks.go's sendQMadeWithAccount, which is why they have no
-// SendQRegistered point). AwaitReady restarts a member nobody has heard only on these.
+// goroutine registers its client with s.SystemAccount() (server/sendq.go:34, :47-48). v2.15.1 and
+// v2.15.3, the other versions the Go tests and forced-order.sh link, take the account the queue's
+// callers pass and make no start that leaves the queue's client without one (hooks.go's
+// sendQMadeWithAccount, which is why they have no SendQRegistered point). AwaitReady restarts a
+// member nobody has heard only on these.
 var startsMute = map[string]bool{"2.10.29": true}
 
 // mute is the index of a running member that no other running member's meta group has heard from
