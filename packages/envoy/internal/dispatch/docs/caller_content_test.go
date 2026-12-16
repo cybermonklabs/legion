@@ -158,7 +158,7 @@ func contentTransaction(ctx context.Context, service *Service, write func(ctx co
 	if err != nil {
 		return fmt.Errorf("begin the caller's write: %w", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
 	if err := write(joined); err != nil {
