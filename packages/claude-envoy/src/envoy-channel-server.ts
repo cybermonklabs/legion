@@ -341,9 +341,8 @@ export interface ChannelNotification {
   readonly messageId?: string
   /** The time of the envelope of a person's Send's frame, as its card writes it
    *  (`inboundTimestamp`): after a run of a Legion bridge that kept no journal, the first-start
-   *  rule answers the Send `transcript_unread`, never writing it, where a restored row of its words
-   *  that Claude Code wrote no earlier than 2 s before it, under an id Claude Code made, as an
-   *  earlier bridge that passed no id left it, may be the Send's. */
+   *  rule takes the Send on a restored row of its words that Claude Code wrote no earlier than 2 s
+   *  before it, under an id Claude Code made, as an earlier bridge that passed no id left it. */
   readonly publishedAt?: string
   /** Attribution for a message card, not a person's own turn (`messageId`). */
   readonly take?: TakenMessage

@@ -43,7 +43,6 @@ import {
   acceptUserTurn,
   actOnAttempt,
   confirmWrite,
-  type HandledSendWords,
   isUserTurnCandidate,
   type QueuedRecovery,
   recoverOnAttempt,
@@ -617,10 +616,9 @@ export interface UserTurnRouterOptions {
   readonly log?: (text: string) => void
   readonly commandWaitingMs?: number
   /** The person's words Claude Code's transcript of this session holds (`readClaudeNativeSendTexts`
-   *  in `./claude-transcript`), which decide what becomes of a Send an earlier release accepted
-   *  (`sendWords`): it is the person's own turn where no row holds them, and one whose arrival
-   *  cannot be told where a row does, as a turn or as a card. A session that reads none keeps such
-   *  a Send's card. */
+   *  in `./claude-transcript`), which decide whether a Send an earlier release accepted reached
+   *  Claude Code, as a turn or as a card (`sendUnwritten`). A session that reads none keeps such a
+   *  Send's card. */
   readonly nativeSends?: () => Promise<readonly NativeSendText[]>
 }
 
@@ -703,12 +701,12 @@ export interface UserTurnRouter {
    *  person's Send `delivery` names, which this session kept as its card and whose card the Legion
    *  bridge answered `transcript_unread` or held back `legacy_unknown`, never writing it, and
    *  records that Dispatch holds the attempt's answer: only where Dispatch's thread shows the
-   *  attempt unanswered, and never accepted or accepted with no write receipt, as an earlier
-   *  release accepted it (`answerCard`). Answers whether Dispatch holds the attempt's answer;
-   *  false, posting nothing, for an attempt this session did not keep as its card. A read or a
-   *  post that fails is a warning, and the reply is saved owed (`UserTurnState.oweCardReply`),
-   *  which each recovery pass posts until Dispatch holds it. A host whose Sends never reach a
-   *  bridge has none. */
+   *  attempt never accepted and unanswered, as a card's give-up reply posts. Answers whether
+   *  Dispatch holds the attempt's answer; false, posting nothing, for an attempt this session did
+   *  not keep as its card. A read or a post that fails is a warning, and the reply is saved owed
+   *  (`UserTurnState.oweCardReply`), which each recovery pass posts until Dispatch holds it. A
+   *  host whose Sends never reach a bridge has none. */
+  answerCardCannotTell?(delivery: DispatchDelivery): Promise<boolean>
   /** Takes one of the mod's events, to recognise the row each delivered message turned out to
    *  be, which tags that row on the live view's frames. */
   observe(event: ModEvent): void
@@ -1327,20 +1325,20 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     return true
   }
 
-  /** What Claude Code's transcript holds of the person's words `body` of the message `messageId`,
-   *  which Dispatch stored at `createdAt` (`HandledSendRecovery.words`): a row holds them where its
-   *  lines hold the body's lines, by the shared line rule (`comparableLines`), also among the
-   *  inputs Claude Code folded into the row, or where a card it holds carries them (`rowHolds`). A
-   *  row dated before then, beyond the clocks' allowance, is an earlier message that said the
-   *  same. A message of pictures alone has no words to match, and a transcript that cannot be read
-   *  holds none to match them by: neither tells anything (`unread`). */
-  const sendWords = async (
+  /** Whether Claude Code's transcript holds no row of the person's words `body` of the message
+   *  `messageId`, which Dispatch stored at `createdAt` (`HandledSendRecovery.unwritten`): a row
+   *  holds them where its lines hold the body's lines, by the shared line rule
+   *  (`comparableLines`), also among the inputs Claude Code folded into the row, or where a card it
+   *  holds carries them (`rowHolds`). A row dated before then, beyond the clocks' allowance, is an
+   *  earlier message that said the same. A message of pictures alone has no words to match, so it
+   *  never counts unwritten, and nothing counts unwritten where the transcript cannot be read. */
+  const sendUnwritten = async (
     body: string,
     createdAt: number,
     messageId: string,
-  ): Promise<HandledSendWords> => {
+  ): Promise<boolean> => {
     const words = comparableLines(body)
-    if (words.length === 0 || options.nativeSends === undefined) return "unread"
+    if (words.length === 0 || options.nativeSends === undefined) return false
     let sends: readonly NativeSendText[]
     try {
       sends = await options.nativeSends()
@@ -1348,14 +1346,12 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       warn(
         `could not read this session's transcript for the words of a Send an earlier release accepted (${messageFor(error)}); it arrives as a card`,
       )
-      return "unread"
+      return false
     }
     const since = createdAt - HANDLED_SEND_CLOCK_ALLOWANCE_MS
-    return sends.some(
+    return !sends.some(
       ({ text, at }) => (at === undefined || at >= since) && rowHolds(text, words, messageId),
     )
-      ? "row"
-      : "absent"
   }
 
   const accepted = (
@@ -1364,7 +1360,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     checkRecipient: () => void,
     frame: UserTurnAcceptFrame | undefined,
     handoffEnds: Promise<unknown>,
-  ): Promise<AcceptedUserTurnDelivery | "taken" | "withdrawn" | "cannot-tell" | undefined> =>
+  ): Promise<AcceptedUserTurnDelivery | "taken" | "withdrawn" | undefined> =>
     acceptUserTurn({
       actorId,
       canRecover: state.canRecover,
@@ -1376,7 +1372,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       handled: state.handled,
       handledSends: {
         handledBeforeReceipts: state.handledBeforeReceipts,
-        words: sendWords,
+        unwritten: sendUnwritten,
       },
       rendered,
       receiptConfirmed: state.receiptConfirmed,
@@ -2091,14 +2087,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    * with reason `transcript_unread`, as a Send's line answered either way gets), which
    * leaves the attempt's state as it is. It posts as the session `actorId` and as the attempt's
    * action its caller holds: one error reply, then its record (`UserTurnState.confirmRefusal`),
-   * only where Dispatch's thread of the message shows the attempt unanswered and never accepted.
-   * An error reply without a reason fails an attempt whatever acceptance it holds, and an attempt
-   * a process of this session accepted, as an earlier release's accept that kept no reservation,
-   * may have run: where the thread does not show it never accepted, the give-up reply is not
-   * posted and is owed no more. The cannot-tell reply, whose reason fails nothing, posts too where
-   * the thread shows the attempt accepted as a user turn with no write receipt, as only such a
-   * release accepts one: that acceptance reads delivered to the person while nothing has told
-   * whether Claude Code has the Send.
+   * only where Dispatch's thread of the message shows the attempt never accepted and unanswered.
+   * An error reply fails an attempt whatever acceptance it holds, and an attempt a process of this
+   * session accepted, as an earlier release's accept that kept no reservation, may have run: where
+   * the thread does not show it never accepted, nothing is posted and the reply is owed no more.
    * Where the thread shows the attempt settled, or answered with a reason (`reply_reason`), which
    * Dispatch counts answered too, that answer is recorded with nothing posted. Dispatch is never
    * asked to recover or accept the attempt, which could take the card's attempt as a turn.
@@ -2127,12 +2119,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         ) {
           return "settled"
         }
-        const acceptedWithoutReceipt =
-          delivery.accepted_as === "user_turn" && delivery.write_receipt == null
-        if (
-          delivery.accepted_at !== null &&
-          !(reply === "transcript_unread" && acceptedWithoutReceipt)
-        ) {
+        if (delivery.accepted_at !== null) {
           accepted = true
           return "stopped"
         }
@@ -2182,8 +2169,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
 
   /** Answers the owed error reply of each card (`UserTurnState.owedCardReplies`) as the session
    *  `actorId`, each as one action on its attempt's owner (`recoverOnAttempt`), as the card's first
-   *  answer does (`answerCard`): Dispatch's thread is read again, and the reply posts once, on the
-   *  terms of that first answer. An attempt this session no longer
+   *  answer does (`answerCard`): Dispatch's thread is read again, and the reply posts once only
+   *  where it shows the attempt never accepted and unanswered. An attempt this session no longer
    *  keeps as its card owes nothing more. A reply that fails again stays owed for the next pass
    *  and the next start. */
   const recoverCardReplies = async (actorId: string): Promise<void> => {
@@ -2480,36 +2467,15 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       return { handoff: startHandoff }
     }
     return plain(async () => {
-      let outcome: PersonWriteOutcome
-      try {
-        outcome = await inject(
-          delivery,
-          turn,
-          rendered.envelope,
-          startHandoff,
-          acceptingSessionId,
-          guardWrite,
-          confirmWrite,
-        )
-      } catch (error) {
-        // An acceptance without write receipts keeps no reservation that recovery could answer,
-        // so where the bridge cannot tell whether Claude Code has the Send, as its first start
-        // after a bridge that kept no journal answers a line whose words a restored row holds,
-        // the attempt gets the cannot-tell reply here, as the Send's card would.
-        if (
-          accept.receipt === "legacy" &&
-          error instanceof InboxLegacyConflictError &&
-          (error.code === "transcript_unread" || error.code === "legacy_unknown") &&
-          (await actOnAttempt(
-            key,
-            async () =>
-              keptAsCard(key) && (await answerCardOrOwe(key, delivery, "transcript_unread")),
-          ))
-        ) {
-          return "refused"
-        }
-        throw error
-      }
+      const outcome = await inject(
+        delivery,
+        turn,
+        rendered.envelope,
+        startHandoff,
+        acceptingSessionId,
+        guardWrite,
+        confirmWrite,
+      )
       if (typeof outcome === "object" && outcome.outcome === "withdrawn") {
         // A bridge's withdrawal is recorded before this handoff answers, so before the relay
         // settles the frame. A write the Stop held back answers "withdrawn": the Stop recorded
@@ -2667,8 +2633,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         }
       }
       if (!isUserTurnCandidate(rendered)) return undefined
-      const { delivery } = rendered
-      const key = handledAttemptKey(delivery.id, delivery.attempt)
+      const key = handledAttemptKey(rendered.delivery.id, rendered.delivery.attempt)
       // Whether Claude Code has a restored Send is unknown until a read of its transcript
       // succeeds; where the bridge's only evidence of a Send is a row or answer under its
       // message's tag, until Dispatch's thread of the message settles it; and where a guarded
@@ -2699,24 +2664,6 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         }
         if (accept === undefined) return undefined
         if (accept === "taken") return { handoff: startHandoff }
-        if (accept === "cannot-tell") {
-          // A transcript row that nothing but its words ties to a Send an earlier release
-          // accepted, or the cannot-tell reason Dispatch already holds of its attempt, leaves
-          // whether Claude Code has the Send untold: the frame hands Claude Code nothing, as a
-          // turn or as a card, and records no write or take. The attempt gets the
-          // cannot-tell reply, as the Send's card would (`answerCardOrOwe`), recorded once posted
-          // so that neither a recovery pass nor a later frame posts it again, or owed to the next
-          // pass where its post fails; then the frame settles refused.
-          return {
-            handoff: async (): Promise<PersonWriteOutcome> => {
-              startHandoff()
-              await actOnAttempt(key, async () => {
-                if (keptAsCard(key)) await answerCardOrOwe(key, delivery, "transcript_unread")
-              })
-              return "refused"
-            },
-          }
-        }
         return preparedTurn(
           accept,
           rendered,
