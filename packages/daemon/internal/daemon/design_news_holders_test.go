@@ -447,8 +447,8 @@ type runningTask struct {
 }
 
 // runningPlan writes the plan the owner gave the rig's root for generation 1 in place of the
-// default plan the root's seed wrote: each of tasks, in order, given waiting and moved to run at its
-// place. Each step has the type plan.BuiltinRoles gives its role and keeps its join (record.PlanStep.Together).
+// default plan the root's seed wrote: each of tasks, in order, running at its place. Each step has
+// the type plan.BuiltinRoles gives its role and keeps its join (record.PlanStep.Together).
 // record.NameAgents names the agents as it names a given plan's. It answers the named steps of each
 // task, by task id, in place order.
 func (r *newsReconcileRig) runningPlan(tasks ...runningTask) map[string][]record.PlanStep {
@@ -460,7 +460,7 @@ func (r *newsReconcileRig) runningPlan(tasks ...runningTask) map[string][]record
 	var steps []record.PlanStep
 	for _, task := range tasks {
 		planned = append(planned, record.PlanTask{Issue: reconcileRoot, Generation: 1, Task: task.id, PlanVersion: 2,
-			BlockText: "Build " + task.id + ".", State: record.TaskWaiting})
+			BlockText: "Build " + task.id + ".", State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: task.at}})
 		parsed, err := planwords.ParseSteps(task.steps)
 		if err != nil {
 			r.t.Fatalf("parse the steps %q: %v", task.steps, err)
@@ -484,16 +484,7 @@ func (r *newsReconcileRig) runningPlan(tasks ...runningTask) map[string][]record
 		if err := r.records.DeletePlan(r.ctx, tx, reconcileRoot, 1); err != nil {
 			return err
 		}
-		if err := r.records.PutPlan(r.ctx, tx, version, planned, steps); err != nil {
-			return err
-		}
-		for _, task := range tasks {
-			if err := r.records.MoveTask(r.ctx, tx, storedTaskID(r.t, tx, r.records, reconcileRoot, 1, task.id),
-				record.TaskPlace{Kind: record.PlaceStep, Position: task.at}, record.TaskRunning); err != nil {
-				return err
-			}
-		}
-		return nil
+		return recordtest.PutPlan(r.ctx, tx, r.records, version, planned, steps)
 	})
 	named := map[string][]record.PlanStep{}
 	for _, step := range steps {

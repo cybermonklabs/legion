@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -372,25 +373,18 @@ func TestANumberedClaimCannotCompleteOrMoveBackAStepTheRolesOwnWorks(t *testing.
 	}
 }
 
-// seedStoppedAfterEarlierRun records version 1, which gives task waiting, the move of its start
-// to task.Place and that step's run, its end and the stop, then the replacement plan, version, which
-// gives the task again and keeps it stopped where it stood.
+// seedStoppedAfterEarlierRun records version 1's run, its end and stop, then the replacement plan.
 func seedStoppedAfterEarlierRun(t *testing.T, ctx context.Context, tx pgx.Tx, records record.Store, version record.PlanVersion, task record.PlanTask,
 	steps, priorSteps []record.PlanStep, token claim.Token) error {
 	t.Helper()
-	given := record.PlanTask{Issue: task.Issue, Generation: task.Generation, Task: task.Task, PlanVersion: task.PlanVersion, BlockText: task.BlockText,
-		State: record.TaskWaiting}
-	previous, prior := version, given
-	previous.Version, prior.PlanVersion = 1, 1
-	if err := records.PutPlan(ctx, tx, previous, []record.PlanTask{prior}, priorSteps); err != nil {
+	previous, prior := version, task
+	previous.Version, prior.PlanVersion, prior.State, prior.StoppedReason = 1, 1, record.TaskRunning, ""
+	if err := recordtest.PutPlan(ctx, tx, records, previous, []record.PlanTask{prior}, priorSteps); err != nil {
 		return err
 	}
 	id := storedTaskID(t, tx, records, version.Issue, version.Generation, task.Task)
-	if err := records.MoveTask(ctx, tx, id, task.Place, record.TaskRunning); err != nil {
-		return err
-	}
 	at := version.GivenAt
-	run, err := records.StartRun(ctx, tx, id, task.Place, record.RunStart{Claim: token, StartedAt: at,
+	run, err := records.StartRun(ctx, tx, id, prior.Place, record.RunStart{Claim: token, StartedAt: at,
 		Entry: record.RunEntry{Entry: 1, Task: "implement"}, Record: func(ref record.StepRef) record.StepRecord {
 			return record.StepRecord{ID: workflow.StepID(version.Issue, version.Generation, ref.Place(), ref.Starts()), Task: task.Task, Kind: record.PlaceStep,
 				Step: 1, Role: string(claim.RoleImplementer), Agent: string(token), Generation: version.Generation, StartedAt: &at}
@@ -401,10 +395,10 @@ func seedStoppedAfterEarlierRun(t *testing.T, ctx context.Context, tx pgx.Tx, re
 	if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 		return err
 	}
-	if err := records.StopTask(ctx, tx, id, task.StoppedReason); err != nil {
+	if err := records.StopTask(ctx, tx, id, "the owner stopped it"); err != nil {
 		return err
 	}
-	return records.PutPlan(ctx, tx, version, []record.PlanTask{given}, steps)
+	return recordtest.PutPlan(ctx, tx, records, version, []record.PlanTask{task}, steps)
 }
 
 // spawnsOfToken is how many fresh spawns the runtime made of token (no session resumed).
