@@ -468,6 +468,7 @@ MODULES = {
         "Cores.Workflow.CaseRules",
         "Cores.Workflow.Codec",
         "Cores.Workflow.Faults.AttestNamesOnly",
+        "Cores.Workflow.Faults.AttestWaitKeepsOwed",
         "Cores.Workflow.Faults.AttestingApprovalRefused",
         "Cores.Workflow.Faults.AttestingFail",
         "Cores.Workflow.Faults.AttestingMoves",
@@ -535,7 +536,12 @@ MODULES = {
         "Cores.Workflow.SettlePasses",
         "Cores.Workflow.SettleRules",
         "Cores.Workflow.StartAgentExclusive",
+        "Cores.Workflow.StartAgentMove",
+        "Cores.Workflow.StartAgentRelease",
+        "Cores.Workflow.StartAgentReport",
+        "Cores.Workflow.StartAgentSettle",
         "Cores.Workflow.StartAgentStep",
+        "Cores.Workflow.StartAgentWhole",
         "Cores.Workflow.StartHandedOff",
         "Cores.Workflow.StartOneDecider",
         "Cores.Workflow.Step",
@@ -604,6 +610,11 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.AttestNamesOnly": [
         "Cores.Workflow.Proofs",
+    ],
+    "Cores.Workflow.Faults.AttestWaitKeepsOwed": [
+        "Cores.Workflow.StartAgentRelease",
+        "Cores.Workflow.StartAgentReport",
+        "Cores.Workflow.Witnesses.Restated",
     ],
     "Cores.Workflow.Faults.AttestingApprovalRefused": [
         "Cores.Workflow.Faults.AttestingMoves",
@@ -897,8 +908,25 @@ MODULES = {
         "Cores.Workflow.C5Queue",
         "Cores.Workflow.StartOneDecider",
     ],
+    "Cores.Workflow.StartAgentMove": [
+        "Cores.Workflow.StartAgentStep",
+    ],
+    "Cores.Workflow.StartAgentRelease": [
+        "Cores.Workflow.StartAgentMove",
+    ],
+    "Cores.Workflow.StartAgentReport": [
+        "Cores.Workflow.StartAgentMove",
+        "Cores.Workflow.StartAgentSettle",
+    ],
+    "Cores.Workflow.StartAgentSettle": [
+        "Cores.Workflow.StartAgentMove",
+    ],
     "Cores.Workflow.StartAgentStep": [
         "Cores.Workflow.StartAgentExclusive",
+    ],
+    "Cores.Workflow.StartAgentWhole": [
+        "Cores.Workflow.StartAgentRelease",
+        "Cores.Workflow.StartAgentReport",
     ],
     "Cores.Workflow.StartHandedOff": [
         "Cores.Workflow.AwaitAgentRepeat",
@@ -1056,11 +1084,17 @@ ENTRIES = {
             "Cores.Acceptance.Workflow.StuckForgetsHeldStart",
             "Cores.Acceptance.Workflow.Transport",
             "Cores.Workflow",
+            "Cores.Workflow.Faults.AttestWaitKeepsOwed",
             "Cores.Workflow.Faults.StaleEntryReowes",
             "Cores.Workflow.Faults.StartAlwaysWaits",
             "Cores.Workflow.Faults.StartWhileBusy",
             "Cores.Workflow.StartAgentExclusive",
+            "Cores.Workflow.StartAgentMove",
+            "Cores.Workflow.StartAgentRelease",
+            "Cores.Workflow.StartAgentReport",
+            "Cores.Workflow.StartAgentSettle",
             "Cores.Workflow.StartAgentStep",
+            "Cores.Workflow.StartAgentWhole",
             "Cores.Workflow.StartHandedOff",
             "Cores.Workflow.StartOneDecider",
             "Cores.Workflow.Witnesses.WorkStandsGap",

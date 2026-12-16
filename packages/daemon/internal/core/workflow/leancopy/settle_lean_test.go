@@ -426,3 +426,133 @@ func TestLean_Faults_RoundStuckOpened_refutes(t *testing.T) {
 func TestLean_Faults_RoundStuckOpened_controls(t *testing.T) {
 	roundStuckOpened.Check(t, "Workflow.Faults.RoundStuckOpened.controls")
 }
+
+var saStartAgentMove = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartAgentMove",
+	"Workflow.waitAttestation_keeps", "Workflow.moveOn_keeps", "Workflow.returnInput_keeps", "Workflow.returnInputs_keeps", "Workflow.returnAttested_keeps", "Workflow.returnWork_keeps", "Workflow.settleRound_keeps")
+
+func TestLean_waitAttestation_keeps(t *testing.T) {
+	saStartAgentMove.Check(t, "Workflow.waitAttestation_keeps")
+}
+
+func TestLean_moveOn_keeps(t *testing.T) {
+	saStartAgentMove.Check(t, "Workflow.moveOn_keeps")
+}
+
+func TestLean_returnInput_keeps(t *testing.T) {
+	saStartAgentMove.Check(t, "Workflow.returnInput_keeps")
+}
+
+func TestLean_returnInputs_keeps(t *testing.T) {
+	saStartAgentMove.Check(t, "Workflow.returnInputs_keeps")
+}
+
+func TestLean_returnAttested_keeps(t *testing.T) {
+	saStartAgentMove.Check(t, "Workflow.returnAttested_keeps")
+}
+
+func TestLean_returnWork_keeps(t *testing.T) {
+	saStartAgentMove.Check(t, "Workflow.returnWork_keeps")
+}
+
+func TestLean_settleRound_keeps(t *testing.T) {
+	saStartAgentMove.Check(t, "Workflow.settleRound_keeps")
+}
+
+var saStartAgentSettle = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartAgentSettle",
+	"Workflow.settleAttestations_keeps", "Workflow.settle_keeps", "Workflow.settleStart_keeps")
+
+func TestLean_settleAttestations_keeps(t *testing.T) {
+	saStartAgentSettle.Check(t, "Workflow.settleAttestations_keeps")
+}
+
+func TestLean_settle_keeps(t *testing.T) {
+	saStartAgentSettle.Check(t, "Workflow.settle_keeps")
+}
+
+func TestLean_settleStart_keeps(t *testing.T) {
+	saStartAgentSettle.Check(t, "Workflow.settleStart_keeps")
+}
+
+var saStartAgentRelease = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartAgentRelease",
+	"Workflow.delivered_keeps", "Workflow.agentAvailable_keeps", "Workflow.pullRequest_keeps")
+
+func TestLean_delivered_keeps(t *testing.T) {
+	saStartAgentRelease.Check(t, "Workflow.delivered_keeps")
+}
+
+func TestLean_agentAvailable_keeps(t *testing.T) {
+	saStartAgentRelease.Check(t, "Workflow.agentAvailable_keeps")
+}
+
+func TestLean_pullRequest_keeps(t *testing.T) {
+	saStartAgentRelease.Check(t, "Workflow.pullRequest_keeps")
+}
+
+var saStartAgentReport = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartAgentReport",
+	"Workflow.report_keeps")
+
+func TestLean_report_keeps(t *testing.T) {
+	saStartAgentReport.Check(t, "Workflow.report_keeps")
+}
+
+var saStartAgentWhole = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartAgentWhole",
+	"Workflow.step_keeps_inv", "Workflow.step_keeps_one_live_start", "Workflow.run_keeps_one_live_start", "Workflow.awaitAgent_keeps")
+
+func TestLean_step_keeps_inv(t *testing.T) {
+	saStartAgentWhole.Check(t, "Workflow.step_keeps_inv")
+}
+
+func TestLean_step_keeps_one_live_start(t *testing.T) {
+	saStartAgentWhole.Check(t, "Workflow.step_keeps_one_live_start")
+}
+
+func TestLean_run_keeps_one_live_start(t *testing.T) {
+	saStartAgentWhole.Check(t, "Workflow.run_keeps_one_live_start")
+}
+
+func TestLean_awaitAgent_keeps(t *testing.T) {
+	saStartAgentWhole.Check(t, "Workflow.awaitAgent_keeps")
+}
+
+var saAttestWaitKeepsOwed = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.AttestWaitKeepsOwed",
+	"Workflow.Faults.AttestWaitKeepsOwed.wait_refutes", "Workflow.Faults.AttestWaitKeepsOwed.moveOn_refutes", "Workflow.Faults.AttestWaitKeepsOwed.pullRequest_refutes", "Workflow.Faults.AttestWaitKeepsOwed.report_reaches_wait", "Workflow.Faults.AttestWaitKeepsOwed.wait_control", "Workflow.Faults.AttestWaitKeepsOwed.moveOn_control", "Workflow.Faults.AttestWaitKeepsOwed.pullRequest_control", "Workflow.Faults.AttestWaitKeepsOwed.moveOn_fixed_control", "Workflow.Faults.AttestWaitKeepsOwed.pullRequest_fixed_control", "Workflow.Faults.AttestWaitKeepsOwed.report_fixed_control")
+
+func TestLean_Faults_AttestWaitKeepsOwed_wait_refutes(t *testing.T) {
+	saAttestWaitKeepsOwed.Check(t, "Workflow.Faults.AttestWaitKeepsOwed.wait_refutes")
+}
+
+func TestLean_Faults_AttestWaitKeepsOwed_moveOn_refutes(t *testing.T) {
+	saAttestWaitKeepsOwed.Check(t, "Workflow.Faults.AttestWaitKeepsOwed.moveOn_refutes")
+}
+
+func TestLean_Faults_AttestWaitKeepsOwed_pullRequest_refutes(t *testing.T) {
+	saAttestWaitKeepsOwed.Check(t, "Workflow.Faults.AttestWaitKeepsOwed.pullRequest_refutes")
+}
+
+func TestLean_Faults_AttestWaitKeepsOwed_report_reaches_wait(t *testing.T) {
+	saAttestWaitKeepsOwed.Check(t, "Workflow.Faults.AttestWaitKeepsOwed.report_reaches_wait")
+}
+
+func TestLean_Faults_AttestWaitKeepsOwed_wait_control(t *testing.T) {
+	saAttestWaitKeepsOwed.Check(t, "Workflow.Faults.AttestWaitKeepsOwed.wait_control")
+}
+
+func TestLean_Faults_AttestWaitKeepsOwed_moveOn_control(t *testing.T) {
+	saAttestWaitKeepsOwed.Check(t, "Workflow.Faults.AttestWaitKeepsOwed.moveOn_control")
+}
+
+func TestLean_Faults_AttestWaitKeepsOwed_pullRequest_control(t *testing.T) {
+	saAttestWaitKeepsOwed.Check(t, "Workflow.Faults.AttestWaitKeepsOwed.pullRequest_control")
+}
+
+func TestLean_Faults_AttestWaitKeepsOwed_moveOn_fixed_control(t *testing.T) {
+	saAttestWaitKeepsOwed.Check(t, "Workflow.Faults.AttestWaitKeepsOwed.moveOn_fixed_control")
+}
+
+func TestLean_Faults_AttestWaitKeepsOwed_pullRequest_fixed_control(t *testing.T) {
+	saAttestWaitKeepsOwed.Check(t, "Workflow.Faults.AttestWaitKeepsOwed.pullRequest_fixed_control")
+}
+
+func TestLean_Faults_AttestWaitKeepsOwed_report_fixed_control(t *testing.T) {
+	saAttestWaitKeepsOwed.Check(t, "Workflow.Faults.AttestWaitKeepsOwed.report_fixed_control")
+}

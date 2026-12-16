@@ -56,6 +56,15 @@ theorem not_entered : ¬ C5Frames.EnteredByEvent retroState staleAwait "z" 1 := 
   · exact (by decide +kernel : ∀ t ∈ retroState.tasks, t.id = "z" → claimOf retroState t 1 ≠ "old") t ht hid hcl
   · exact absurd hk (by decide)
 
+/-- Nor at the place after the retro run's: no attestation wait answers for the moot. -/
+theorem not_entered_after : ¬ C5Frames.EnteredByEvent retroState staleAwait zRetroOwed.task (zRetroOwed.place + 1) := by
+  rintro (⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨-, ⟨-, hp, -⟩⟩ | ⟨hk, -⟩)
+  · exact absurd hk (by decide)
+  · exact absurd hk (by decide)
+  · rcases hk with hk | ⟨hk, -⟩ <;> exact absurd hk (by decide)
+  · exact absurd hp (by decide +kernel)
+  · exact absurd hk (by decide)
+
 theorem refutes : ¬ MootOnlyAtWithdrawal holdsStale := by
   intro h
   have hf : zRetroMoot ∈ (holdsStale retroState staleAwait).2 := by rw [holdsStale_withdraws.2.2.2.1]; decide
@@ -69,12 +78,13 @@ theorem refutes : ¬ MootOnlyAtWithdrawal holdsStale := by
           ¬ (g.kind = EffectOweTask ∨ g.kind = EffectOweEntry)) g hg)
     subst hoz
     rcases hc with ⟨-, ⟨g, -, ⟨-, -, -, -, hent, -⟩ | ⟨-, -, ⟨⟨hk, -⟩ | hk, -⟩⟩⟩ | ⟨⟨⟨g, hg, hk, -⟩, -⟩, -⟩ |
-      ⟨⟨hb, -⟩, -⟩⟩ | ⟨h1, -⟩
+      ⟨⟨hb, -⟩, -⟩ | ⟨hen, -⟩⟩ | ⟨h1, -⟩
     · exact not_entered (hent (by unfold C5Frames.DistinctTasks; decide +kernel))
     · exact absurd hk (by decide)
     · exact absurd hk (by decide)
     · exact absurd hk ((by decide : ∀ g ∈ [zRetroMoot, zAwait, zStartOpen], g.kind ≠ EffectTakeMerge) g hg)
     · exact absurd hb (by decide +kernel)
+    · exact not_entered_after (hen (by unfold C5Frames.DistinctTasks; decide +kernel))
     · exact absurd h1 (by decide)
   · exact absurd hs (by decide)
 
@@ -84,6 +94,10 @@ info: 'AccWf.AwaitForgedStart.holdsStale_withdraws' depends on axioms: [propext,
 #guard_msgs in #print axioms holdsStale_withdraws
 /-- info: 'AccWf.AwaitForgedStart.not_entered' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms not_entered
+/--
+info: 'AccWf.AwaitForgedStart.not_entered_after' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms not_entered_after
 /-- info: 'AccWf.AwaitForgedStart.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes
 

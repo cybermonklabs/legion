@@ -598,21 +598,19 @@ theorem enter_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reas
 
 theorem waitAttestation_shape (st : Stepping) (ti : Nat) (hi : ti < st.s.tasks.length) :
     (waitAttestation st ti).s.applied = st.s.applied ∧ (waitAttestation st ti).s.movedAt = st.s.movedAt ∧
-    (waitAttestation st ti).effects = st.effects ∧
+    (∃ l, (waitAttestation st ti).effects = st.effects ++ l) ∧
     (waitAttestation st ti).s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧
     ((waitAttestation st ti).s.tasks.getD ti default).wait = WaitAttestation ∧
     ((waitAttestation st ti).s.tasks.getD ti default).«at» = (st.s.tasks.getD ti default).«at» ∧
     ∀ j, j ≠ ti → (waitAttestation st ti).s.tasks.getD j default = st.s.tasks.getD j default := by
-  unfold waitAttestation
-  dsimp only
+  obtain ⟨ra, hw⟩ := waitAttestation_spec st ti
+  rw [hw]
   split
-  · obtain ⟨ra, hr⟩ := forgetRunningAgent_eq st (st.s.tasks.getD ti default).id
-    rw [hr]
-    refine ⟨rfl, rfl, rfl, ids_set rfl, ?_, ?_, fun j hj => getD_set_ne (Ne.symm hj)⟩
+  · refine ⟨rfl, rfl, ⟨_, rfl⟩, ids_set rfl, ?_, ?_, fun j hj => getD_set_ne (Ne.symm hj)⟩
     · simp only [putTask, getD_set_self hi]
     · simp only [putTask, getD_set_self hi]
   · rename_i h
-    refine ⟨rfl, rfl, rfl, rfl, ?_, rfl, fun _ _ => rfl⟩
+    refine ⟨rfl, rfl, ⟨[], by simp⟩, rfl, ?_, rfl, fun _ _ => rfl⟩
     simpa using h
 
 /-- What one pass that returns the failed input `id` writes: the task at `k` becomes one of `id`'s
@@ -709,10 +707,10 @@ theorem returnTells_shape (st : Stepping) (ti : Nat) (t : Task) (l L : List Stri
       pure (ForInStep.yield (tellInputHead p id
         (evidenceOf p.s.evidence id t.id t.«at»).1.sourceHead "failed"
         (evidenceOf p.s.evidence id t.id t.«at»).1.readHead)))) := by
-  obtain ⟨wa, wm, we, -, -, -, -⟩ := waitAttestation_shape st ti hi
+  obtain ⟨wa, wm, ⟨l0, we⟩, -, -, -, -⟩ := waitAttestation_shape st ti hi
   obtain ⟨ht, hap, -, -, hmv, -, m, hm, -⟩ := returnAttested_tells (waitAttestation st ti) t l
-  exact ⟨hap.trans wa, hmv.trans wm, congrArg (List.map (·.id)) ht, fun j _ => congrArg (·.getD j default) ht, m,
-    hm.trans (by rw [we])⟩
+  exact ⟨hap.trans wa, hmv.trans wm, congrArg (List.map (·.id)) ht, fun j _ => congrArg (·.getD j default) ht,
+    l0 ++ m, hm.trans (by rw [we, List.append_assoc])⟩
 
 theorem returns_of_shape {st q : Stepping} {ti : Nat} {L : List String} (hi : ti < st.s.tasks.length)
     (hti : q.s.tasks.getD ti default = (waitAttestation st ti).s.tasks.getD ti default)
@@ -926,12 +924,10 @@ theorem lastImplementation_of_implements {t : Task} (h : implements t = false) :
 /-- `waitAttestation` keeps the line of the task it holds. -/
 theorem waitAttestation_line (st : Stepping) (ti : Nat) (hi : ti < st.s.tasks.length) :
     ((waitAttestation st ti).s.tasks.getD ti default).line = (st.s.tasks.getD ti default).line := by
-  unfold waitAttestation
-  dsimp only
+  obtain ⟨ra, hw⟩ := waitAttestation_spec st ti
+  rw [hw]
   split
-  · obtain ⟨ra, hr⟩ := forgetRunningAgent_eq st (st.s.tasks.getD ti default).id
-    rw [hr]
-    simp only [putTask, getD_set_self hi]
+  · simp only [putTask, getD_set_self hi]
   · rfl
 
 theorem returnAttested_returns (st : Stepping) (ti : Nat) (c : Handoff)
@@ -1197,24 +1193,26 @@ theorem failedTellSegments_effects (st : Stepping) (t : Task) (ids : List String
     change next.effects ++ _ = st.effects ++ (next.effects.drop st.effects.length ++ _)
     rw [hd, hn, List.append_assoc]
 
+/-- What `waitAttestation` keeps of the state, and the effects it adds: the moots of the starts it withdraws. -/
 theorem waitAttestation_fields (st : Stepping) (ti : Nat) :
     (waitAttestation st ti).s.issue = st.s.issue ∧ (waitAttestation st ti).s.evidence = st.s.evidence ∧
-    (waitAttestation st ti).effects = st.effects := by
-  unfold waitAttestation
-  dsimp only
+    ∃ moots, (waitAttestation st ti).effects = st.effects ++ moots ∧ ∀ f ∈ moots, f.kind = EffectMoot := by
+  obtain ⟨ra, hw⟩ := waitAttestation_spec st ti
+  rw [hw]
   split
-  · obtain ⟨ra, hr⟩ := forgetRunningAgent_eq st (st.s.tasks.getD ti default).id
-    rw [hr]
-    exact ⟨rfl, rfl, rfl⟩
-  · exact ⟨rfl, rfl, rfl⟩
+  · exact ⟨rfl, rfl, _, rfl, fun f hf => (mem_emitted_moot hf).1⟩
+  · exact ⟨rfl, rfl, [], by simp, by simp⟩
 
+/-- The effects a failed attestation's return adds, in order: the moots of the attester's starts its wait withdraws,
+the tells of the failed inputs' heads, then the rest. -/
 theorem input_tells_prefix (st : Stepping) (ti : Nat) (c : Handoff)
     (hi : ti < st.s.tasks.length) (ha : st.s.attests = true)
     (himp : implements (st.s.tasks.getD ti default) = false)
     (hin : attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» ≠ [])
     (hf : failedFor st ti ≠ []) (hd : allDone st.s.tasks (failedFor st ti) = false) :
-    ∃ inputTells rest,
-      (returnAttested st ti c).2.effects = st.effects ++ inputTells ++ rest ∧
+    ∃ moots inputTells rest,
+      (returnAttested st ti c).2.effects = st.effects ++ moots ++ inputTells ++ rest ∧
+      (∀ f ∈ moots, f.kind = EffectMoot) ∧
       inputTells = (failedTellSegments (waitAttestation st ti) (st.s.tasks.getD ti default)
         (failedFor st ti)).flatMap Prod.snd ∧
       ∀ f ∈ inputTells, f.kind = EffectTell ∧ ∃ id ∈ failedFor st ti,
@@ -1222,7 +1220,7 @@ theorem input_tells_prefix (st : Stepping) (ti : Nat) (c : Handoff)
           (evidenceOf st.s.evidence id (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»).1.readHead
           (evidenceOf st.s.evidence id (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»).1.sourceHead
           f.tell.task := by
-  obtain ⟨hiw, hew, heff⟩ := waitAttestation_fields st ti
+  obtain ⟨hiw, hew, moots, heff, hmoots⟩ := waitAttestation_fields st ti
   obtain ⟨_, _, _, _, _, _, tells, htells, htells_kind⟩ :=
     returnAttested_tells (waitAttestation st ti) (st.s.tasks.getD ti default) (failedFor st ti)
   have hseg : tells = (failedTellSegments (waitAttestation st ti) (st.s.tasks.getD ti default)
@@ -1245,7 +1243,8 @@ theorem input_tells_prefix (st : Stepping) (ti : Nat) (c : Handoff)
     rw [failedTells, htids, wids]
   have key : ∀ q, ReturnShape (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (failedFor st ti))
         (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (failedFor st ti)).s.tasks (failedFor st ti) q →
-      ∃ inputTells rest, q.effects = st.effects ++ inputTells ++ rest ∧
+      ∃ moots' inputTells rest, q.effects = st.effects ++ moots' ++ inputTells ++ rest ∧
+        (∀ f ∈ moots', f.kind = EffectMoot) ∧
         inputTells = (failedTellSegments (waitAttestation st ti) (st.s.tasks.getD ti default)
           (failedFor st ti)).flatMap Prod.snd ∧
         ∀ f ∈ inputTells, f.kind = EffectTell ∧ ∃ id ∈ failedFor st ti,
@@ -1255,7 +1254,7 @@ theorem input_tells_prefix (st : Stepping) (ti : Nat) (c : Handoff)
             f.tell.task := by
     intro q hq
     obtain ⟨rest, hr⟩ := hq.2.2.2.2
-    refine ⟨tells, rest, ?_, hseg, hfirst⟩
+    refine ⟨moots, tells, rest, ?_, hmoots, hseg, hfirst⟩
     rw [hr]
     change (failedTells _ _ _).effects ++ rest = _
     rw [failedTells, htells, heff]
@@ -1680,7 +1679,7 @@ theorem returnAttested_duplicate_coverage :
 /-- info: 'Workflow.lastImplementation_of_implements' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms lastImplementation_of_implements
 
-/-- info: 'Workflow.waitAttestation_line' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'Workflow.waitAttestation_line' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms waitAttestation_line
 
 /-- info: 'Workflow.returnInput_returnInputStep' depends on axioms: [propext, Classical.choice, Quot.sound] -/

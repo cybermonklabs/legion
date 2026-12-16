@@ -616,8 +616,11 @@ theorem frame_waitAttestation (st : Stepping) (j : Nat) : Frame j st (waitAttest
   unfold waitAttestation
   dsimp only
   split
-  · exact ((same_forgetRunningAgent st (st.s.tasks.getD j default).id).whole.frame j).trans
-      (frame_set _ _ _ (by rw [forgetRunningAgent_tasks]))
+  · have hS := (same_mootOwed st (fun o => o.task == (st.s.tasks.getD j default).id &&
+      o.place == (st.s.tasks.getD j default).«at» &&
+      o.role == (stepAt (st.s.tasks.getD j default) (st.s.tasks.getD j default).«at»).1.role)
+      Core.EntrySuperseded).trans (same_forgetRunningAgent _ (st.s.tasks.getD j default).id)
+    exact (hS.whole.frame j).trans (frame_set _ _ _ (by rw [hS.1]))
   · exact Frame.refl _ _
 
 theorem passGate_frame (st : Stepping) (j : Nat) (ls : Bool) (t : Task) (ch : Bool)
@@ -655,7 +658,7 @@ theorem passGate_held {st : Stepping} {j : Nat} {ls : Bool} {t : Task} {ch : Boo
       unfold waitAttestation
       dsimp only
       split
-      · simp only [putTask, forgetRunningAgent_tasks, getD_set_self hl]
+      · simp only [putTask, forgetRunningAgent_tasks, mootOwed_tasks, getD_set_self hl]
         refine ⟨?_, fun hs => ?_⟩
         · first | trivial | rfl
         · rw [hMj.of_ne hs]; exact hs
