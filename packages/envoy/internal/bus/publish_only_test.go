@@ -18,12 +18,13 @@ import (
 var deployedSubjects = []string{"notifications.legion.>", "notifications.publishonly.>"}
 
 // deployStream creates ENVOY_NOTIFICATIONS as a deployment left it: the subjects above, and
-// retention and duplicate windows no binary of this checkout would install.
+// retention and duplicate windows no binary of this checkout would install. The JetStream context
+// it returns waits to the test's give-up (testnats.MaxWait), not nats.go's five seconds.
 func deployStream(t *testing.T, uri string) nats.JetStreamContext {
 	t.Helper()
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
@@ -60,7 +61,7 @@ func TestConnectLeavesADeployedStreamAlone(t *testing.T) {
 	js := deployStream(t, uri)
 	before := streamConfig(t, js)
 
-	client, err := bus.Connect([]string{uri})
+	client, err := bus.Connect([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -80,7 +81,7 @@ func TestConnectLeavesADeployedStreamAlone(t *testing.T) {
 func TestConnectCreatesNoStream(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	client, err := bus.Connect([]string{uri})
+	client, err := bus.Connect([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

@@ -19,11 +19,13 @@ import (
 )
 
 // requestClient starts a NATS server of the test's own and connects a client that owns the
-// notification stream, which captures every agent subject, under options of the test's own.
+// notification stream, which captures every agent subject, under options of the test's own, its
+// JetStream requests and its start waiting to the test's give-up (bus.Answered) unless options set
+// a wait of their own.
 func requestClient(t *testing.T, options ...bus.ConnectOption) (*testnats.Server, string, *bus.Client) {
 	t.Helper()
 	server, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url}, options...)
+	client, err := bus.ConnectOwningStream([]string{url}, bus.Answered(t, options...)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

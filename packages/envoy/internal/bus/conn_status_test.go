@@ -14,12 +14,14 @@ import (
 // proxiedClient is a client of its own through a handshake hold of its own (testnats.HandshakeHold),
 // whose connection's handshakes nats.go's own timeout does not end before the test's waits give up
 // (testnats.OwnConnectTimeout, testwait.UntilGiveUp), so a held handshake lasts until the row
-// releases the hold. The hold is released and the proxy restored before the client closes, since
-// nats.go's Close waits for its connection lock, which a held handshake holds.
+// releases the hold. Its JetStream requests and its start wait to the test's give-up too
+// (answered), unless options set a wait of their own. The hold is released and the proxy restored
+// before the client closes, since nats.go's Close waits for its connection lock, which a held
+// handshake holds.
 func proxiedClient(t *testing.T, options ...ConnectOption) (*Client, *testnats.HandshakeHold) {
 	t.Helper()
 	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
-	client, err := Connect([]string{hold.URL()}, options...)
+	client, err := Connect([]string{hold.URL()}, answered(t, options...)...)
 	if err != nil {
 		t.Fatalf("connect through the handshake hold: %v", err)
 	}
@@ -50,6 +52,7 @@ func TestARequestDuringAHeldHandshakeAnswersAtOnce(t *testing.T) {
 	t.Parallel()
 	client, hold := proxiedClient(t, withLossAtOnce())
 	awaitHeld(t, hold.Hold())
+	// No shared wait: the parent of the row's own deadline (ownWait), 5 s before its give-up.
 	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
 	defer cancel()
 	var sends atomic.Int64
@@ -92,13 +95,13 @@ func TestASessionConsumerCallDuringAHeldHandshakeAnswersAtOnce(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_held_handshake"
 	url := testnats.URL(t)
-	owner, err := ConnectOwningStream([]string{url}, WithReplicas(1))
+	owner, err := ConnectOwningStream([]string{url}, answered(t, WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
 	hold := testnats.StartHandshakeHold(t, url)
-	consumers, err := ConnectSessionConsumers([]string{hold.URL()}, 0, nil)
+	consumers, err := ConnectSessionConsumers([]string{hold.URL()}, 0, nil, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the session consumers through the handshake hold: %v", err)
 	}
@@ -106,6 +109,7 @@ func TestASessionConsumerCallDuringAHeldHandshakeAnswersAtOnce(t *testing.T) {
 	testnats.OwnConnectTimeout(t, consumers.client.Connection())
 	t.Cleanup(hold.Release)
 	filter := []string{contracts.AgentSubject(contracts.NoProject, sessionID)}
+	// No shared wait: the parent of the row's own deadline (ownWait), 5 s before its give-up.
 	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
 	defer cancel()
 	start, err := consumers.Ensure(ctx, sessionID, filter, 0)

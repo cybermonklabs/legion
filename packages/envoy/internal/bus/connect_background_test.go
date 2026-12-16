@@ -31,7 +31,7 @@ func stoppedNATS(t *testing.T) (*testnats.Server, string) {
 func TestAnOwningClientMadeWhileTheServerIsDownCreatesTheStreamOnItsFirstConnection(t *testing.T) {
 	t.Parallel()
 	srv, uri := stoppedNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithConnectInBackground())
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithConnectInBackground())...)
 	if err != nil {
 		t.Fatalf("connect owning the stream while the server is down: %v", err)
 	}
@@ -42,7 +42,7 @@ func TestAnOwningClientMadeWhileTheServerIsDownCreatesTheStreamOnItsFirstConnect
 
 	srv.Start(t)
 	waitFor(t, "the client's first connection", client.Connected)
-	js, err := testnats.Connect(t, uri).JetStream()
+	js, err := testnats.Connect(t, uri).JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("JetStream context: %v", err)
 	}
@@ -61,7 +61,7 @@ func TestAnOwningClientMadeWhileTheServerIsDownCreatesTheStreamOnItsFirstConnect
 func TestHookedConnectionEventsCountsTheFirstReconcileOfABackgroundClient(t *testing.T) {
 	t.Parallel()
 	srv, uri := stoppedNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithConnectInBackground())
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithConnectInBackground())...)
 	if err != nil {
 		t.Fatalf("connect owning the stream while the server is down: %v", err)
 	}
@@ -89,14 +89,14 @@ func TestHookedConnectionEventsCountsTheFirstReconcileOfABackgroundClient(t *tes
 func TestSubscriptionsMadeBeforeTheFirstConnectionDeliverAfterIt(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
-	owner, err := bus.ConnectOwningStream([]string{uri})
+	owner, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("create the stream: %v", err)
 	}
 	owner.Close()
 	srv.Stop(t)
 
-	client, err := bus.Connect([]string{uri}, bus.WithConnectInBackground())
+	client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithConnectInBackground())...)
 	if err != nil {
 		t.Fatalf("connect while the server is down: %v", err)
 	}
@@ -123,7 +123,7 @@ func TestSubscriptionsMadeBeforeTheFirstConnectionDeliverAfterIt(t *testing.T) {
 
 	srv.Start(t)
 	waitFor(t, "the client's first connection", client.Connected)
-	publisher, err := bus.Connect([]string{uri})
+	publisher, err := bus.Connect([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
@@ -157,9 +157,9 @@ func (c shortAcknowledgementClock) WithTimeout(parent context.Context, _ time.Du
 func TestAPublishBeforeTheFirstConnectionFailsWithinItsOwnDeadline(t *testing.T) {
 	t.Parallel()
 	srv, uri := stoppedNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri},
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t,
 		bus.WithConnectInBackground(),
-		bus.WithPublishAcknowledgementClock(shortAcknowledgementClock(300*time.Millisecond)))
+		bus.WithPublishAcknowledgementClock(shortAcknowledgementClock(300*time.Millisecond)))...)
 	if err != nil {
 		t.Fatalf("connect while the server is down: %v", err)
 	}
@@ -212,6 +212,7 @@ func TestDialInTheBackgroundRelaysACoreSubscriptionMadeBeforeItConnects(t *testi
 	publisher := testnats.Connect(t, uri)
 	waitFor(t, "the relayed message", func() bool {
 		_ = publisher.Publish(subject, []byte("frame"))
+		// No shared wait: a flush in a poll that publishes again until a frame is relayed.
 		_ = publisher.Flush()
 		return relayed.Load() > 0
 	})
@@ -237,14 +238,14 @@ func TestConfigurationErrorsStillFailTheConstructorInTheBackground(t *testing.T)
 	}
 	constructors := map[string]func(urls []string, environment func(string) (string, bool)) error{
 		"Connect": func(urls []string, environment func(string) (string, bool)) error {
-			client, err := bus.Connect(urls, bus.WithEnvironment(environment), bus.WithConnectInBackground())
+			client, err := bus.Connect(urls, bus.Answered(t, bus.WithEnvironment(environment), bus.WithConnectInBackground())...)
 			if err == nil {
 				client.Close()
 			}
 			return err
 		},
 		"ConnectOwningStream": func(urls []string, environment func(string) (string, bool)) error {
-			client, err := bus.ConnectOwningStream(urls, bus.WithEnvironment(environment), bus.WithConnectInBackground())
+			client, err := bus.ConnectOwningStream(urls, bus.Answered(t, bus.WithEnvironment(environment), bus.WithConnectInBackground())...)
 			if err == nil {
 				client.Close()
 			}
@@ -288,12 +289,12 @@ func TestARefusedCredentialIsLoggedOnceAMinuteAndRetried(t *testing.T) {
 	const refusal = "envoy nats authorization refused"
 	clock := &reconnectErrClock{now: time.Now()}
 	name := "refusal-test-" + t.Name()
-	client, err := bus.Connect([]string{uri},
+	client, err := bus.Connect([]string{uri}, bus.Answered(t,
 		bus.WithName(name),
 		bus.WithEnvironment(lookupOf(map[string]string{"NATS_NKEY_SEED": refused})),
 		bus.WithReconnectErrClock(clock.Now),
 		bus.WithConnectInBackground(),
-		bus.WithLogger(logs.logger))
+		bus.WithLogger(logs.logger))...)
 	if err != nil {
 		t.Fatalf("connect with a refused credential: %v", err)
 	}
@@ -325,7 +326,7 @@ func TestARefusedCredentialIsLoggedOnceAMinuteAndRetried(t *testing.T) {
 func TestASilentCutIsNoticedWithinSecondsAndHealsWhenTrafficResumes(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
-	client, err := bus.Connect([]string{uri}, bus.WithSilentCutDetection())
+	client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithSilentCutDetection())...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

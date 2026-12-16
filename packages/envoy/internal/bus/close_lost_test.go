@@ -52,11 +52,12 @@ func (h *lifeEndHold) gate() {
 
 func (h *lifeEndHold) release() { h.releaseOnce.Do(func() { close(h.released) }) }
 
-// gatedClient is heldClient with every end of its connection's life held by hold until release.
+// gatedClient is heldClient with every end of its connection's life held by hold until release,
+// and its JetStream requests and start waiting to the test's give-up (answered).
 func gatedClient(t *testing.T, hold *lifeEndHold) (*Client, *testnats.ReplyHold) {
 	t.Helper()
 	relay := testnats.StartReplyHold(t, testnats.URL(t))
-	client, err := ConnectOwningStream([]string{relay.URL()}, WithReplicas(1), withLifeEndGate(hold.gate))
+	client, err := ConnectOwningStream([]string{relay.URL()}, answered(t, WithReplicas(1), withLifeEndGate(hold.gate))...)
 	if err != nil {
 		t.Fatalf("connect through the hold: %v", err)
 	}
@@ -110,8 +111,9 @@ func TestAReadAnsweredForItsConnectionsCloseBeforeTheLifeEndsIsLost(t *testing.T
 	kv := lostReplyBucket(t, client)
 	held := relay.Hold("$JS.API.DIRECT.GET.KV_envoy_lost_reply")
 	answered := make(chan error, 1)
+	read := testwait.Context(t)
 	go func() {
-		_, _, err := BoundedOn(t.Context(), kv, func() (nats.KeyValueEntry, error) { return kv.Get("key") })
+		_, _, err := BoundedOn(read, kv, func() (nats.KeyValueEntry, error) { return kv.Get("key") })
 		answered <- err
 	}()
 	testwait.Receive(t, "the hold to withhold a reply", held.Withheld())
@@ -122,6 +124,7 @@ func TestAReadAnsweredForItsConnectionsCloseBeforeTheLifeEndsIsLost(t *testing.T
 		t.Fatalf("the read a running client's connection close cut off answered %v, before its life ended, want ErrRequestLostWithConnection", err)
 	}
 	relay.Release()
+	// No shared wait: the parent of the row's own deadline (ownWait), 5 s before its give-up.
 	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
 	defer cancel()
 	if !Reconnected(ctx, err) {
@@ -153,6 +156,7 @@ func TestEveryCloseOfARunningClientsConnectionIsALostRequest(t *testing.T) {
 	t.Parallel()
 	gate := newLifeEndHold()
 	client, _ := gatedClient(t, gate)
+	// No shared wait: the parent of the row's own deadline (ownWait), 5 s before its give-up.
 	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
 	defer cancel()
 	for _, closed := range connectionCloses {
@@ -196,8 +200,9 @@ func TestAReadARunningClientsConnectionCloseCutOffIsLost(t *testing.T) {
 	kv := lostReplyBucket(t, client)
 	held := relay.Hold("$JS.API.DIRECT.GET.KV_envoy_lost_reply")
 	answered := make(chan error, 1)
+	read := testwait.Context(t)
 	go func() {
-		_, _, err := BoundedOn(t.Context(), kv, func() (nats.KeyValueEntry, error) { return kv.Get("key") })
+		_, _, err := BoundedOn(read, kv, func() (nats.KeyValueEntry, error) { return kv.Get("key") })
 		answered <- err
 	}()
 	testwait.Receive(t, "the hold to withhold a reply", held.Withheld())
@@ -207,6 +212,7 @@ func TestAReadARunningClientsConnectionCloseCutOffIsLost(t *testing.T) {
 		t.Fatalf("the read a running client's connection close cut off answered %v, want ErrRequestLostWithConnection", err)
 	}
 	relay.Drop()
+	// No shared wait: the parent of the row's own deadline (ownWait), 5 s before its give-up.
 	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
 	defer cancel()
 	if !Reconnected(ctx, err) {

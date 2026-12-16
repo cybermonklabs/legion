@@ -43,7 +43,7 @@ func TestRoleLaneSubscribesInTheSharedQueueGroup(t *testing.T) {
 	_, uri := testnats.StartConfig(t, testnats.SubscribeGrantConfig(public, "_INBOX.>", contracts.RoleTopicPrefix+"> "+bus.RoleLaneQueue), []string{"-js"}, false)
 	t.Setenv("NATS_NKEY_SEED", seed)
 	received := make(chan string, 1)
-	lane, queue, err := bus.ConnectRoleLane([]string{uri}, roleLaneMachine, func(msg *natsgo.Msg) { received <- msg.Subject })
+	lane, queue, err := bus.ConnectRoleLane([]string{uri}, roleLaneMachine, func(msg *natsgo.Msg) { received <- msg.Subject }, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the role lane: %v", err)
 	}
@@ -67,7 +67,7 @@ func TestRoleLaneFallsBackToTheMachinesQueueGroupWhenTheSharedOneIsRefused(t *te
 	_, uri := testnats.StartConfig(t, testnats.SubscribeGrantConfig(public, "_INBOX.>", contracts.RoleTopicPrefix+"> "+machineQueue), []string{"-js"}, false)
 	t.Setenv("NATS_NKEY_SEED", seed)
 	received := make(chan string, 1)
-	lane, queue, err := bus.ConnectRoleLane([]string{uri}, roleLaneMachine, func(msg *natsgo.Msg) { received <- msg.Subject })
+	lane, queue, err := bus.ConnectRoleLane([]string{uri}, roleLaneMachine, func(msg *natsgo.Msg) { received <- msg.Subject }, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the role lane: %v", err)
 	}
@@ -87,7 +87,7 @@ func TestRoleLaneWithNeitherQueueGroupGrantedIsAnError(t *testing.T) {
 	seed, public := testnats.User(t)
 	_, uri := testnats.StartConfig(t, testnats.SubscribeGrantConfig(public, "_INBOX.>"), []string{"-js"}, false)
 	t.Setenv("NATS_NKEY_SEED", seed)
-	if lane, _, err := bus.ConnectRoleLane([]string{uri}, roleLaneMachine, func(*natsgo.Msg) {}); err == nil {
+	if lane, _, err := bus.ConnectRoleLane([]string{uri}, roleLaneMachine, func(*natsgo.Msg) {}, bus.Answered(t)...); err == nil {
 		lane.Close()
 		t.Fatal("ConnectRoleLane succeeded for a user granted no role-lane queue group")
 	}
@@ -98,7 +98,7 @@ func TestRoleLaneWithNeitherQueueGroupGrantedIsAnError(t *testing.T) {
 func TestClientCountsSlowConsumers(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	client, err := bus.Connect([]string{uri})
+	client, err := bus.Connect([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

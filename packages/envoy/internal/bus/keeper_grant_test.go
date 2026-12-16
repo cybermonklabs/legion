@@ -39,7 +39,8 @@ type deniedKeeper struct {
 }
 
 // startDeniedKeeper creates buckets as an admin and starts their keeper as a user denied the
-// given subject. The relay counts sends to counted.
+// given subject, its JetStream requests and its start waiting to the test's give-up (answered).
+// The relay counts sends to counted.
 func startDeniedKeeper(t *testing.T, denied, counted string, buckets ...string) *deniedKeeper {
 	t.Helper()
 	seed, user := testnats.User(t)
@@ -56,8 +57,8 @@ func startDeniedKeeper(t *testing.T, denied, counted string, buckets ...string) 
 	k.logs = captureLogs()
 	k.relay = testnats.StartUnansweredRelayOn(t, cluster.Servers[0].URL(), counted)
 	t.Setenv("NATS_NKEY_SEED", seed)
-	client, err := ConnectOwningStream([]string{k.relay.URL()}, WithReplicas(3), WithKeptBuckets(buckets...),
-		WithKeepInterval(testKeepInterval), WithReconnectErrClock(k.clock.Now), WithLogger(k.logs.logger))
+	client, err := ConnectOwningStream([]string{k.relay.URL()}, answered(t, WithReplicas(3), WithKeptBuckets(buckets...),
+		WithKeepInterval(testKeepInterval), WithReconnectErrClock(k.clock.Now), WithLogger(k.logs.logger))...)
 	if err != nil {
 		t.Fatalf("start the keeper's client: %v", err)
 	}

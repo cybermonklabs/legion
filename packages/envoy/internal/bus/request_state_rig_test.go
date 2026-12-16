@@ -45,14 +45,15 @@ type stateHandle struct {
 	rooms *Rooms
 }
 
-// newStateRig connects a client to the server at url through the relays, and opens the bucket on
-// the client's connection with stateKey holding stateValue.
+// newStateRig connects a client to the server at url through the relays, its JetStream requests and
+// its start waiting to the test's give-up (answered), and opens the bucket on the client's
+// connection with stateKey holding stateValue.
 func newStateRig(t *testing.T, url string) *stateRig {
 	t.Helper()
 	sends := testnats.StartUnansweredRelayOn(t, url, stateSubject)
 	proxy := testnats.StartProxy(t, sends.URL())
 	hold := testnats.StartReplyHold(t, proxy.URL())
-	client, err := Connect([]string{hold.URL()}, WithStreamSubjectsRefresh(time.Hour))
+	client, err := Connect([]string{hold.URL()}, answered(t, WithStreamSubjectsRefresh(time.Hour))...)
 	if err != nil {
 		t.Fatalf("connect through the relays: %v", err)
 	}
@@ -66,7 +67,7 @@ func newStateRig(t *testing.T, url string) *stateRig {
 	if err != nil {
 		t.Fatalf("open JetStream on the client's connection: %v", err)
 	}
-	kv, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: stateBucket, Storage: nats.MemoryStorage})
+	kv, err := EnsureKeyValue(testwait.Context(t), conn, js, &nats.KeyValueConfig{Bucket: stateBucket, Storage: nats.MemoryStorage})
 	if err != nil {
 		t.Fatalf("open the bucket: %v", err)
 	}

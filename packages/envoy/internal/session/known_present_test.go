@@ -1,7 +1,6 @@
 package session
 
 import (
-	"context"
 	"errors"
 	"strconv"
 	"testing"
@@ -24,7 +23,7 @@ func TestAStoreWhoseBucketWasMissingOpensWhenToldItIsThere(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
 	conn := testnats.Connect(t, uri)
-	known, err := OpenKnownSessions(t.Context(), conn, WithKnownSessionReplicas(1), withKnownSessionRetry(time.Hour, time.Hour))
+	known, err := OpenKnownSessions(testwait.Context(t), conn, WithKnownSessionReplicas(1), withKnownSessionRetry(time.Hour, time.Hour))
 	if err != nil {
 		t.Fatalf("open the known-session store: %v", err)
 	}
@@ -36,18 +35,18 @@ func TestAStoreWhoseBucketWasMissingOpensWhenToldItIsThere(t *testing.T) {
 	if testwait.Holds(2*time.Second, 50*time.Millisecond, known.Opened) {
 		t.Fatal("control: the store opened the created bucket on its own, inside its retry's hour, so this test says nothing about BucketPresent")
 	}
-	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: "ses_before_present"}); err != nil {
+	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: "ses_before_present"}); err != nil {
 		t.Fatalf("a write before the store opened its bucket = %v, want nil: the store writes nothing and its caller is answered", err)
 	}
 
-	known.BucketPresent(context.Background())
+	known.BucketPresent(testwait.Context(t))
 	if !testwait.Holds(10*time.Second, 50*time.Millisecond, known.Opened) {
 		t.Fatal("the store did not open its bucket within 10 s of BucketPresent, with the bucket there")
 	}
 	if _, ok := known.Get("ses_before_present"); ok {
 		t.Fatal("the write made before the store opened its bucket is in the bucket, want nothing written")
 	}
-	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: "ses_after_present"}); err != nil {
+	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: "ses_after_present"}); err != nil {
 		t.Fatalf("a record after the store opened its bucket: %v", err)
 	}
 	if _, ok := known.Get("ses_after_present"); !ok {
@@ -64,7 +63,7 @@ func TestAnOpenStoreFollowsItsBucketCreatedAgainWithNoWord(t *testing.T) {
 	_, uri := testnats.Start(t)
 	bustest.ProvisionURL(t, uri, 1)
 	conn := testnats.Connect(t, uri)
-	known, err := OpenKnownSessions(t.Context(), conn, WithKnownSessionReplicas(1), withKnownSessionRetry(time.Hour, time.Hour))
+	known, err := OpenKnownSessions(testwait.Context(t), conn, WithKnownSessionReplicas(1), withKnownSessionRetry(time.Hour, time.Hour))
 	if err != nil {
 		t.Fatalf("open the known-session store: %v", err)
 	}
@@ -74,7 +73,7 @@ func TestAnOpenStoreFollowsItsBucketCreatedAgainWithNoWord(t *testing.T) {
 	}
 	ended := func() bool { w := known.watch(); return w != nil && w.Err() != nil }
 	operator := testnats.Connect(t, uri)
-	js, err := operator.JetStream()
+	js, err := operator.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -99,7 +98,7 @@ func TestAnOpenStoreFollowsItsBucketCreatedAgainWithNoWord(t *testing.T) {
 	if !testwait.Holds(10*time.Second, 50*time.Millisecond, func() bool { _, ok := known.cached("ses_written_elsewhere"); return ok }) {
 		t.Fatal("the store's copy did not take a record written to the bucket created again")
 	}
-	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: "ses_own_write"}); err != nil {
+	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: "ses_own_write"}); err != nil {
 		t.Fatalf("the store's own write to the bucket created again: %v", err)
 	}
 }
@@ -116,7 +115,7 @@ func TestAStoreWhoseBucketWasDeletedUnderItAnswersAsNotOpen(t *testing.T) {
 	_, uri := testnats.Start(t)
 	bustest.ProvisionURL(t, uri, 1)
 	conn := testnats.Connect(t, uri)
-	known, err := OpenKnownSessions(t.Context(), conn, WithKnownSessionReplicas(1), withKnownSessionRetry(time.Hour, time.Hour))
+	known, err := OpenKnownSessions(testwait.Context(t), conn, WithKnownSessionReplicas(1), withKnownSessionRetry(time.Hour, time.Hour))
 	if err != nil {
 		t.Fatalf("open the known-session store: %v", err)
 	}
@@ -125,7 +124,7 @@ func TestAStoreWhoseBucketWasDeletedUnderItAnswersAsNotOpen(t *testing.T) {
 		opened := known.Opened()
 		return opened, opened
 	})
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	admission, err := known.AdmitRegistration(ctx, "ses_before_delete", "principal-a")
 	if err != nil {
 		t.Fatalf("control: a registration's admission with the bucket there = %v, want nil", err)
@@ -142,7 +141,7 @@ func TestAStoreWhoseBucketWasDeletedUnderItAnswersAsNotOpen(t *testing.T) {
 	}
 
 	operator := testnats.Connect(t, uri)
-	js, err := operator.JetStream()
+	js, err := operator.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}

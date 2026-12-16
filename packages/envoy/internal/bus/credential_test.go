@@ -113,7 +113,7 @@ func TestAClientWithNoSeedIsRefusedByAServerThatRequiresOne(t *testing.T) {
 	uri := testnats.StartNkeyAuthorized(t, public)
 	clock := clocktest.New(time.Now())
 	err := connectOnClock(t, clock, "the connect with no seed", func() error {
-		client, err := bus.Connect([]string{uri}, bus.WithEnvironment(lookupOf(nil)), bus.WithDialClock(clock))
+		client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithEnvironment(lookupOf(nil)), bus.WithDialClock(clock))...)
 		if err == nil {
 			client.Close()
 		}
@@ -165,7 +165,7 @@ func TestAnUnusableSeedIsAnErrorNamingItsVariable(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			environment := lookupOf(tc.env)
-			client, err := bus.Connect([]string{"nats://127.0.0.1:1"}, bus.WithEnvironment(environment))
+			client, err := bus.Connect([]string{"nats://127.0.0.1:1"}, bus.Answered(t, bus.WithEnvironment(environment))...)
 			if err == nil {
 				client.Close()
 				t.Fatal("connected with an unusable seed")
@@ -196,7 +196,7 @@ func TestASeedAgainstAServerWithoutUsersIsRefused(t *testing.T) {
 	seed, _ := testnats.User(t)
 	clock := clocktest.New(time.Now())
 	err := connectOnClock(t, clock, "the connect with a seed", func() error {
-		client, err := bus.Connect([]string{uri}, bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithDialClock(clock))
+		client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithDialClock(clock))...)
 		if err == nil {
 			client.Close()
 		}

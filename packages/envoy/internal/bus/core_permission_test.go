@@ -177,6 +177,7 @@ func TestARequestCoreNATSDeniesAnswersTheDenialAtOnce(t *testing.T) {
 	client, _ := grantedClient(t)
 	// The bound under test, not a wait: a denial answers at once, and a probe that waits for an
 	// answer instead runs out these 2 s, which the row reads below.
+	// No shared wait: t.Context() only parents the row's own 2 s bound, which is its subject.
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	started := time.Now()

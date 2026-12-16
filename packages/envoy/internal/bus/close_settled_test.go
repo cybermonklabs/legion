@@ -63,9 +63,10 @@ func TestAFailedStartTryHasFinishedClosingWhenItReturns(t *testing.T) {
 				return testnats.URL(t), testnats.SeedOnly("")
 			},
 			// Its one JetStream request, the start's read of the deployed stream's subjects, waits
-			// its own firstStreamSubjectsRead (readDeployedSubjects), and no verdict reads it.
-			connect: func(_ *testing.T, urls []string, options ...ConnectOption) (*Client, error) {
-				return Connect(urls, append(options, WithStartCheck(func(*Client) error { return errCheck }))...)
+			// its own firstStreamSubjectsRead (readDeployedSubjects), and no verdict reads it; the
+			// client's other waits are the test's give-up (answered), as the other row's are.
+			connect: func(t *testing.T, urls []string, options ...ConnectOption) (*Client, error) {
+				return Connect(urls, answered(t, append(options, WithStartCheck(func(*Client) error { return errCheck }))...)...)
 			},
 			want: errCheck,
 		},
@@ -177,9 +178,9 @@ func TestAFailedStartWhoseCloseOutlastsItsBoundWarnsOnItsClientsLogger(t *testin
 	name := "failed-start-" + t.Name()
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
-	client, err := Connect([]string{testnats.URL(t)}, WithEnvironment(testnats.SeedOnly("")), WithName(name),
+	client, err := Connect([]string{testnats.URL(t)}, answered(t, WithEnvironment(testnats.SeedOnly("")), WithName(name),
 		WithLogger(slog.New(&records)), WithClosedHook(func() { <-release }), WithCloseSettleBound(time.Millisecond),
-		WithStartCheck(func(*Client) error { return errCheck }))
+		WithStartCheck(func(*Client) error { return errCheck }))...)
 	if client != nil {
 		client.Close()
 		t.Fatalf("the failed start returned a client, with %v", err)
