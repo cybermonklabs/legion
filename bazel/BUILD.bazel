@@ -52,14 +52,22 @@ harness_test(
     ],
 )
 
-# Job test-arm64: test-inventory.sh over a scratch checkout and a stand-in Bazel. The wrappers'
-# inner tests (tag ci-inner): a wrapper and its inner pass; an inner without manual, one tagged
-# manual alone that a wrapper holds, one no test holds in its data, one only another inner holds,
-# one tagged daily-compare, and one that sets an attribute its wrapper lacks (each of tags,
-# target_compatible_with, env, env_inherit, args, data, size and timeout) each fail by name; a test
-# file no target holds and a failed query still fail. The lock checks, through the real
-# bazel_patterns.py: a Bun test target without a lock input, no Bun test target, a failed query and
-# a lock file's bazel-diff answer that lost a test or whose changed file is gone each fail by name.
+# Job test-arm64: test-inventory.sh over a scratch checkout and a stand-in Bazel, which it calls
+# once, for one query of every rule with each select() flattened. The wrappers' inner tests (tag
+# ci-inner): a wrapper and its inner pass; an inner without manual, one tagged manual alone that a
+# wrapper holds, one no test holds in its data, one only another inner holds, one tagged
+# daily-compare, and one that sets an attribute its wrapper lacks (each of tags,
+# target_compatible_with, env, env_inherit, args, data, size and timeout) each fail by name; of two
+# wrappers of one inner, only the one without its env is named. A test file no target holds, one
+# only in the data of a test that is no sh_test, one only a filegroup in an sh_test's data holds, a
+# Go test file only in an sh_test's srcs, a failed query and a query that fails after printing a
+# graph that passes still fail.
+# A non-test direct dependent of an inner is included only when a test reaches it, as rdeps()'s
+# transitive universe requires, and a test tagged manual alone that only a filegroup holds is no
+# leak; a missing Bun file's repair lists every direct test reader of its neighboring file.
+# The lock checks: a Bun test target without each lock input, no Bun test target, and a lock file's
+# bazel-diff answer that lost a test or whose changed file is gone each fail by name; a target that
+# holds the inputs through a filegroup and a rule's output passes.
 harness_test(
     name = "test_inventory_test",
     src = "test-inventory.test.sh",

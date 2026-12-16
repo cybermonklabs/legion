@@ -4,10 +4,9 @@ The daemon-go job and its workflow are gone: the daemon's Go tests are Bazel tar
 legs of `.github/workflows/ci.yaml` run wherever a change reaches them, most of them in the x86_64
 class, since they run the pinned Oh My Pi, whose release ships linux-x64 alone
 ([graph selection](ci-job-targets.md#graph-selection-and-partitioning)).
-What the job's steps set up for those tests on the host, every `test-x86_64` leg sets up now, and the first three sections
-say why each such step is as it is. The last two are the record of the legs the job ran, which the
-pinned copies of go_legs.py under tools/bazelci/cmd/ci-test-results read old runs by, and of the
-groups of internal/daemon's tests, which are its targets still.
+The last two sections are the record of the legs the job ran, which the pinned copies of
+go_legs.py under tools/bazelci/cmd/ci-test-results read old runs by, and of the groups of
+internal/daemon's tests, which are its targets still.
 
 ## Why the push recorder is built before Bazel setup
 
@@ -39,25 +38,15 @@ reported that tmux was already installed, spent 5 s in the old installer, and pa
 
 So the [install-tmux action](../actions/install-tmux/action.yml), which every `test-x86_64` leg
 runs, installs tmux with apt only when the runner's own tmux cannot report its version.
-The leg's PostgreSQL 18 install has a five-minute limit of its own, so a stalled mirror does not
-hold the leg until its own timeout.
 
-## Why the PostgreSQL installer avoids the LLVM dependency chain
+## Where the TestPGDisk tests get PostgreSQL 18
 
 The launcher's `TestPGDisk` tests start real PostgreSQL 18 clusters with the worker image's `packages/daemon/docker/legion-testpg`.
 That script preloads `pg_textsearch` and creates both `vector` and `pg_textsearch` in `template1` before a test gets its database.
-The host installer, `.github/scripts/install-host-postgresql.sh`, which the `test-x86_64` step "Install PostgreSQL 18, pgvector and pg_textsearch" runs, keeps PostgreSQL 18 and pgvector from PGDG and builds pg_textsearch from `packages/daemon/docker/worker.Dockerfile#PG_TEXTSEARCH_COMMIT`.
-
-PGDG's `postgresql-server-dev-18` package depends on `clang-19` and `llvm-19-dev` even when a build passes `with_llvm=no`.
-That flag disables PGXS's LLVM bitcode build and install targets, not apt's dependency resolution.
-The installer downloads the development package at the installed server's exact version with `apt-get download`, which checks the package against the same signed PGDG index as an install.
-It extracts the package into its temporary source directory and passes that tree's `includedir_server` to both make calls.
-No development package is registered with unsatisfied dependencies, and the temporary tree is removed on exit.
-
-`postgresql-client-18`, already required by the server, supplies the versioned `pg_config` and PGXS makefiles.
-`build-essential` supplies the GCC toolchain those makefiles select.
-`libpq-dev` supplies their internal client headers and is installed normally; the server and its dependencies supply the development package's remaining runtime requirements.
-Only the development package's unused Clang/LLVM dependency chain is left out.
+`//packages/daemon/internal/launcher:launcher_test` names the `postgresql_server` tool (`bazel/tools/defs.bzl`).
+Its tree is the checksum-pinned PostgreSQL 18 of `bazel/postgres/extensions.bzl`, with pgvector and pg_textsearch merged in.
+The tool puts the tree's `bin/` first on PATH, for `psql` and `pg_isready`, and in `PGBIN`, the server directory the script runs.
+The leg installs no PostgreSQL. Bazel fetches each archive by its sha256 into the repository cache that `setup-bazel` restores, and the tree's files are inputs of the test's key.
 
 `legion-testpg check` reports the server version and the two extension control files; it does not prove that a cluster can load them.
 Runtime proof is the real `newPGDiskRig` setup in `testpg_disk_test.go`, which runs `legion-testpg ensure`, including both `CREATE EXTENSION` operations, before the named tests run.
@@ -124,11 +113,32 @@ round-robin over the names rather than a balance. Three, balanced, model 278 s e
 crash-safety-on times they were measured with, and took 293.3, 259.6 and 218.3 s in run
 45678673783, where the whole package had taken 641 s in one leg.
 
+Six targets, not three: by run 49637940230 (the INFRA-3570 batch's head) `daemon_test` alone took
+1,181.6 s, its leg's Bazel run 1,305 s (job 152914535869, 27.6 min), against 323.1 and 321.1 s for
+the two groups. INFRA-7828 cut its longest tests at their cause and split `daemon_test`'s tests into
+four eight-slot targets, `daemon_group3_test` to `daemon_group5_test` and `daemon_test`, dealt from
+run 49686203223's logs to about 274 s each. The two four-slot groups keep their tests:
+`daemon_group1_test` carries `daemon_test`'s `slow` tag and `daemon_group2_test` does not, so a
+test moved between them would change which runs, pull request or merge group, run it. The
+heading above keeps its old words because pinned copies of `go_legs.py` and `go_legs_groups.py`
+link to it.
+
 The groups are `packages/daemon/internal/daemon/test_groups.bzl`, each group but the last a
 `go_test_part` target (`bazel/go/defs.bzl`) with an anchored `-test.run` of its names, while the
 package's own `daemon_test` skips the earlier groups so it runs the last group and any test added
 later without a hand edit. Each is a test target of its own, so the partition can place each
-group in a leg of its own:
+group in a leg of its own. Each group, and `daemon_kept_property_test`, is a shared part
+(`go_test_part`'s `shared`): a deadline wrapper of its own that runs `daemon_test`'s inner race
+binary with its own args, so the six race targets take one compile and link of the package where
+each built its own before (`daemon_test`'s `shared_inner` keeps the args off that inner).
+
+Not one target with Bazel's `shard_count`, though rules_go deals a sharded test's cases across its
+shards itself: `.github/scripts/ci-targets/targets.py` packs labels onto legs (`leg_count`, `pack`),
+and a leg runs `bazel test` over its labels, so every shard of a target runs in one leg; and
+`daemon_test` is `exclusive`, so Bazel runs those shards one after another. One sharded target
+would run the whole package's race tests on one runner, about 2,000 s.
+
+Two rules hold the groups:
 
 - **Each test runs once, in one group, and a new test lands in the last group.** Every
   `test_groups.bzl` name is held to a real test of the package by
@@ -138,6 +148,11 @@ group in a leg of its own:
 - **A group's `-test.run` is anchored**, `^(Name|Name|…)$`, so a test whose name begins with
   another's runs in its own target only, and each test's subtests run with it.
 
-To rebalance, move test names between groups in `packages/daemon/internal/daemon/test_groups.bzl`
-based on each target's test times in the `bazel-bep-<job>-<leg>` artifacts' `test.xml` and
-`test.log` files (each Go test runs with `-test.v=test2json` under `--config=ci`).
+To rebalance, run `packages/daemon/internal/daemon/deal_test_groups.py` with the `test.log` of each
+eight-slot target of one or more runs (`daemon_test` and `daemon_group3_test` on; the
+`bazel-bep-test-x86_64-<leg>` artifacts' `ordinary/testlogs/...`; each Go test runs with
+`-test.v=test2json` under `--config=ci`): it deals the eight-slot groups again, heaviest test
+first, lists every other test the package declares in `daemon_test`'s list, and prints each
+group's modelled time and the size of `daemon_test`'s `-test.skip`, refusing a deal that would pass
+Linux's cap. A new eight-slot group needs a shared `go_test_part` in `BUILD.bazel` and its `GROUPS`
+index in `daemon_test`'s skip.

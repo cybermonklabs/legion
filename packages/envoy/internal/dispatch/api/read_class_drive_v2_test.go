@@ -24,10 +24,11 @@ func init() {
 		"/handoffs/{id}", "/issues", "/issues/{key}/collaborators", "/issues/{key}/coverage",
 		"/reference-reads",
 		"/issues/{key}/decisions", "/issues/{key}/references", "/issues/{key}/steps", "/issues/{key}/subscribers", "/lenses",
-		"/me/agent-tokens", "/me/answers", "/me/asks/by-session", "/me/asks/waiting-count", "/near-copy-checks/{id}", "/priorities",
-		"/projects/{key}/architecture", "/projects/{key}/architecture-sources", "/projects/{key}/asks/waiting-count",
-		"/projects/{key}/legion/board", "/projects/{key}/legion/daemon", "/projects/{key}/legion/observations",
-		"/projects/{key}/plans", "/reference-targets", "/search-records", "/settings/delivery", "/settings/new-issue", "/users",
+		"/me/agent-tokens", "/me/answers", "/me/asks/by-session", "/me/asks/waiting-count", "/me/github-account",
+		"/near-copy-checks/{id}", "/priorities", "/projects/{key}/architecture", "/projects/{key}/architecture-sources",
+		"/projects/{key}/asks/waiting-count", "/projects/{key}/legion/board", "/projects/{key}/legion/daemon",
+		"/projects/{key}/legion/observations", "/projects/{key}/plans", "/reference-targets",
+		"/repositories/{owner}/{repo}/snippet", "/search-records", "/settings/delivery", "/settings/new-issue", "/users",
 	} {
 		copyRead(path, path, "")
 	}
@@ -85,6 +86,7 @@ func init() {
 	copyRead("/_test/artifacts/{id}/room-counters", "/artifacts/{id}/_test/room-counters", "/_test/artifacts/$spec/room-counters")
 	copyRead("/_test/artifacts/{id}/live-write-pauses/{point}", "/artifacts/{id}/_test/live-write-pauses/{point}", "/_test/artifacts/$spec/live-write-pauses/after-commit?wait=100ms")
 	copyRead("/_test/messages/queued", "/messages/_test/queued", "/_test/messages/queued")
+	copyRead("/_test/github/authority", "/github/_test/authority", "/_test/github/authority?kind=generation&repository=acme/widgets")
 	copyRead("/_test/issues/task-progress-worker", "/issues/_test/task-progress-worker", "/_test/issues/task-progress-worker")
 
 	read := func(pattern, target, sql string) {

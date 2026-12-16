@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
@@ -54,7 +55,7 @@ func TestAReviewStepOfARoleOfAPlanGetsTheCommitTheReviewBeforeItRead(t *testing.
 
 			move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 			reportsAtEntry(t, pool, engine, "impl-1", key, gen, claim.RoleImplementer, "", stepCommitW, 0)
-			first := roleRowOf(t, pool, engine, key, "critic")
+			first := roleEntryRowOf(t, pool, engine, key, "critic")
 			if first.EntryTask == "" {
 				t.Fatalf("the critic's row after the implementer's pass = %+v, want the task of its first start", first)
 			}
@@ -66,7 +67,7 @@ func TestAReviewStepOfARoleOfAPlanGetsTheCommitTheReviewBeforeItRead(t *testing.
 			if tc.typ != plan.TypeReview {
 				kept = ""
 			}
-			if head := roleRowNow(t, pool, key, "critic").ReviewedHead; head != kept {
+			if head := rowNowOf(t, pool, key, "critic").ReviewedHead; head != kept {
 				t.Fatalf("the critic's step holds the commit %q after its fail at %s, want %q", head, stepCommitX, kept)
 			}
 			if tc.cleared {
@@ -75,10 +76,7 @@ func TestAReviewStepOfARoleOfAPlanGetsTheCommitTheReviewBeforeItRead(t *testing.
 				}
 			}
 			reportsAtEntry(t, pool, engine, "impl-2", key, gen, claim.RoleImplementer, "", stepCommitY, 0)
-
-			// Each task is the one the critic's row holds for its entry (EntryTask), which each start
-			// writes beside the entry it raises.
-			second := roleRowOf(t, pool, engine, key, "critic")
+			second := roleEntryRowOf(t, pool, engine, key, "critic")
 			if second.Entry <= first.Entry {
 				t.Fatalf("the critic stands on entry %d after the implementer's second pass, want one above %d", second.Entry, first.Entry)
 			}
@@ -158,16 +156,16 @@ func TestAPlanRolesReviewStepMovesNoCommitOutsideItsFences(t *testing.T) {
 
 			move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 			reportsAtEntry(t, pool, engine, "impl-1", key, gen, claim.RoleImplementer, "", stepCommitW, 0)
-			first := roleRowOf(t, pool, engine, key, "critic")
+			first := roleEntryRowOf(t, pool, engine, key, "critic")
 			reportsAtEntry(t, pool, engine, "fail-1", key, gen, "critic", "fail", stepCommitX, first.Entry)
 			reportsAtEntry(t, pool, engine, "impl-2", key, gen, claim.RoleImplementer, "", stepCommitY, 0)
-			second := roleRowOf(t, pool, engine, key, "critic")
+			second := roleEntryRowOf(t, pool, engine, key, "critic")
 			if second.ReviewedHead != stepCommitX || second.Entry <= first.Entry {
 				t.Fatalf("the critic's second entry is %d holding the commit %q, want an entry above %d holding %s", second.Entry, second.ReviewedHead, first.Entry, stepCommitX)
 			}
 			if tc.taskless {
-				if _, err := pool.Exec(t.Context(), "update phases set entry_task = '' where issue = $1 and role = 'critic'", key); err != nil {
-					t.Fatalf("take the task off the critic's row: %v", err)
+				if _, err := pool.Exec(t.Context(), "update step_starts set entry_task = '' where issue = $1 and generation = $2 and task = 'a' and kind = 'step' and place = 2 and entry = $3", key, int64(gen), second.Entry); err != nil {
+					t.Fatalf("take the task off the critic's run: %v", err)
 				}
 			}
 			entry := second.Entry
@@ -177,7 +175,7 @@ func TestAPlanRolesReviewStepMovesNoCommitOutsideItsFences(t *testing.T) {
 			logs.Reset()
 			reportsAtEntry(t, pool, engine, "fail-2", key, gen, "critic", "fail", tc.commit, entry)
 
-			if head := roleRowNow(t, pool, key, "critic").ReviewedHead; head != tc.want {
+			if head := rowNowOf(t, pool, key, "critic").ReviewedHead; head != tc.want {
 				t.Fatalf("the critic's step holds the commit %q after its completion of entry %d at %q, want %q", head, entry, tc.commit, tc.want)
 			}
 			lines := strings.Count(logs.String(), stays)
@@ -194,7 +192,7 @@ func TestAPlanRolesReviewStepMovesNoCommitOutsideItsFences(t *testing.T) {
 			}
 
 			reportsAtEntry(t, pool, engine, "impl-3", key, gen, claim.RoleImplementer, "", stepCommitZ, 0)
-			if third := roleRowOf(t, pool, engine, key, "critic"); !strings.Contains(third.EntryTask, reviewedPartOf(tc.want)) {
+			if third := roleEntryRowOf(t, pool, engine, key, "critic"); !strings.Contains(third.EntryTask, reviewedPartOf(tc.want)) {
 				t.Fatalf("the critic's third task = %q, want it to name %s", third.EntryTask, tc.want)
 			}
 		})
@@ -271,7 +269,7 @@ func TestDistinctReviewAgentsKeepOnlyTheirOwnReviewedCommit(t *testing.T) {
 			give(1, "Build and review.", "implementer", "critic:one")
 			move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 			reportsAtEntry(t, pool, engine, "impl-first", key, generation, claim.RoleImplementer, "", stepCommitW, 0)
-			first := roleRowOf(t, pool, engine, key, "critic")
+			first := roleEntryRowOf(t, pool, engine, key, "critic")
 			reportsAtEntry(t, pool, engine, "critic-one-fail", key, generation, "critic", "fail", stepCommitX, first.Entry)
 			mustTake(t, "stop", applyFacts(t, pool, engine)("stop", ownersStop(t, root, "a")))
 			steps := []string{"implementer", "critic:" + tc.key}
@@ -281,14 +279,14 @@ func TestDistinctReviewAgentsKeepOnlyTheirOwnReviewedCommit(t *testing.T) {
 			give(2, "Build and review the updated change.", steps...)
 			reportsAtEntry(t, pool, engine, "impl-again", key, generation, claim.RoleImplementer, "", stepCommitY, 0)
 			if tc.moved {
-				tester := roleRowOf(t, pool, engine, key, claim.RoleTester)
+				tester := roleEntryRowOf(t, pool, engine, key, claim.RoleTester)
 				testerClaim := claim.Token(treeRoleToken(t, key, claim.RoleTester))
 				mustTake(t, "tester pass", applyFacts(t, pool, engine)("tester-pass", intake.HandoffComplete{
 					Generation: generation, Issue: key, Role: claim.RoleTester, Claim: testerClaim,
 					Verdict: "pass", Commit: stepCommitY, Entry: tester.Entry, HandoffRecord: "test-1", HandoffVersion: 1,
 				}))
 			}
-			second := roleRowOf(t, pool, engine, key, "critic")
+			second := roleEntryRowOf(t, pool, engine, key, "critic")
 			own := tc.key == "one"
 			if got := strings.Contains(second.EntryTask, reviewround.CommitSentence(stepCommitX)); got != own {
 				t.Fatalf("the critic's next task = %q, own history = %t, want %t", second.EntryTask, got, own)
@@ -309,7 +307,7 @@ func TestDistinctReviewAgentsKeepOnlyTheirOwnReviewedCommit(t *testing.T) {
 				third.Plan.Roles = []plan.PlanRole{{Name: "critic", Type: plan.TypeReview, Prompt: "Review the change."}}
 				mustTake(t, "the replacement task", applyFacts(t, pool, engine)(planID(key, generation, 3), third))
 				reportsAtEntry(t, pool, engine, "impl-third", key, generation, claim.RoleImplementer, "", stepCommitY, 0)
-				returned := roleRowOf(t, pool, engine, key, "critic")
+				returned := roleEntryRowOf(t, pool, engine, key, "critic")
 				if returned.StepTask != "b" || returned.ReviewedHead != "" || len(returned.Reviews) != 0 ||
 					strings.Contains(returned.EntryTask, reviewround.CommitLabel) ||
 					strings.Contains(returned.EntryTask, reviewround.AnotherAgentsSentence(stepCommitX)) ||
@@ -321,8 +319,7 @@ func TestDistinctReviewAgentsKeepOnlyTheirOwnReviewedCommit(t *testing.T) {
 	}
 }
 
-// The builtin reviewer's GitHub decision can leave the own claim implicit on its phases row.
-// A later key keeps that head only for the same agent, just as a custom review completion does.
+// A deciding review's stored footer identifies the historical run before an agent key changes.
 func TestAReviewerKeyChangeDoesNotInheritAnotherAgentsReviewedHead(t *testing.T) {
 	t.Parallel()
 	for _, agent := range []string{"one", "two"} {
@@ -343,14 +340,19 @@ func TestAReviewerKeyChangeDoesNotInheritAnotherAgentsReviewedHead(t *testing.T)
 			reportsAtEntry(t, pool, engine, "impl-one", root.Key, root.Generation, claim.RoleImplementer, "", stepCommitX, 0)
 			seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
 			applyRefusingNothing(t, pool, engine, reviewAt(t, pool, 1, "changes_requested", stepCommitX, reviewTestedAt))
-			first := roleRowNow(t, pool, root.Key, claim.RoleReviewer)
-			if first.ReviewedHead != stepCommitX || first.Claim != "" {
-				t.Fatalf("the first review did not leave implicit-own history: %+v", first)
+			first := rowNowOf(t, pool, root.Key, claim.RoleReviewer)
+			previous := roleEntryOf(t, pool, engine, root.Key, claim.RoleReviewer)
+			seedLegacyReviewEnd(t, pool, previous, stepCommitX, "ses-reviewer")
+			if got := first.Reviews[previous.Claim]; first.ReviewedHead != stepCommitX || got.Head != stepCommitX || got.Entry != previous.Entry.Entry {
+				t.Fatalf("the first review did not retain its run's owner and original entry: %+v, run %+v", first, previous)
+			}
+			if _, err := pool.Exec(t.Context(), "update phases set claim = '', entry = $2, reviewed_heads = '{}'::jsonb where issue = $1 and role = 'reviewer'", root.Key, previous.Entry.Entry); err != nil {
+				t.Fatal(err)
 			}
 			mustTake(t, "stop", applyFacts(t, pool, engine)("stop", ownersStop(t, root, "a")))
 			give(2, agent, "Build and review the updated change.")
 			reportsAtEntry(t, pool, engine, "impl-two", root.Key, root.Generation, claim.RoleImplementer, "", stepCommitY, 0)
-			next := roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer)
+			next := roleEntryRowOf(t, pool, engine, root.Key, claim.RoleReviewer)
 			want := ""
 			if agent == "one" {
 				want = stepCommitX
@@ -374,7 +376,8 @@ func TestReviewHistoryKeepsRoleEntryCountersSeparate(t *testing.T) {
 		{Task: "a", Position: 3, Role: "critic", Type: plan.TypeReview},
 		{Task: "a", Position: 4, Role: "auditor", Type: plan.TypeReview},
 	}
-	stored := &record.StoredPlan{Steps: map[string][]record.PlanStep{"a": steps}}
+	stored := &record.StoredPlan{Steps: map[string][]record.PlanStep{"a": steps},
+		Roles: []record.PlanRole{{Role: "critic", Type: plan.TypeReview}, {Role: "auditor", Type: plan.TypeReview}}}
 	for _, tc := range []struct {
 		role      claim.Role
 		place     int
@@ -402,9 +405,10 @@ func TestReviewHistoryKeepsRoleEntryCountersSeparate(t *testing.T) {
 				if !hasOwn {
 					token = claim.Token(treeRoleToken(t, issue.Key, tc.role)) + "-2"
 				}
-				walk := Walk{Stored: true, Task: "a", Steps: steps, Place: record.TaskPlace{Kind: record.PlaceStep, Position: tc.place}}
+				walk := Walk{Stored: true, Task: "a", Steps: steps, Roles: stored.Roles, Place: record.TaskPlace{Kind: record.PlaceStep, Position: tc.place}}
 				engine := returnEngine()
-				row, err := engine.stepRunRow(t.Context(), nil, issue, walk, rows, record.PhaseRowOf(rows, tc.role), tc.role, token)
+				s := TaskScope{issue: issue, walk: walk, plan: stored}
+				row, err := engine.stepRunRow(t.Context(), nil, s, rows, nil, recordtest.RowNow(rows, nil, issue.Key, tc.role), tc.role, token)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -413,7 +417,7 @@ func TestReviewHistoryKeepsRoleEntryCountersSeparate(t *testing.T) {
 				if hasOwn {
 					wantOwn, wantOther = tc.head, ""
 				}
-				other, err := otherReviewForRound(issue, phase.Step, stored, rows, row)
+				other, err := otherReviewForRound(t.Context(), nil, nil, issue, phase.Step, stored, rows, row)
 				if err != nil {
 					t.Fatal(err)
 				}

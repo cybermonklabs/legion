@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -42,6 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -52,6 +54,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -171,6 +174,9 @@ type testServerOptions struct {
 	// state (every check answers ErrNoAppKey).
 	app           *auth.AppConfig
 	githubAPIBase string
+	// githubOAuth is the GitHub App's OAuth client of the account link (DepsInput.GitHubOAuth); nil
+	// is the deployment with none, which refreshes no linked account's token and revokes none.
+	githubOAuth *githuboauth.Client
 	// settle is the document closer delay. The default keeps settlement-dependent
 	// tests fast; a test that holds an issue row lock across the seeded spec's
 	// settlement passes a delay that cannot fire before it finishes, because that
@@ -392,6 +398,11 @@ type testServerOptions struct {
 	// list asks the listener and stores no copy, as the browser suite's server runs
 	// (DISPATCH_TEST_ROSTER_UNCACHED=1, e2e/run-server.sh). False is the deployment's stored copy.
 	listenerRosterUncached bool
+	// ciRecords is Deps.CIRecords, the listener's CI record the check states settler reads; nil
+	// is the process with no NATS. checkStatesCurrentHeadExpiry is
+	// Deps.CheckStatesCurrentHeadExpiry: the process runs no CI reconcile pass.
+	ciRecords                    delivery.CIRecords
+	checkStatesCurrentHeadExpiry bool
 	// questionMapETagKeys overrides the derived AES-256 keys for question-map ETags. Nil uses
 	// testSigningKey.Derive(QuestionMapETagKeyInfo).
 	questionMapETagKeys [][]byte
@@ -619,6 +630,8 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		ConflictWorker:   options.conflictWorker,
 		App:              options.app,
 		GitHubAPIBase:    options.githubAPIBase,
+		GitHubTokenKeys:  testSigningKey,
+		GitHubOAuth:      options.githubOAuth,
 		TestHooksEnabled: options.testHooks,
 		StreamHeartbeat:  options.streamHeartbeat,
 		EnvoyURL:         options.envoyURL,
@@ -659,6 +672,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		MergeWindowQueueCaps:   options.mergeWindowQueueCaps,
 		Clock:                  options.clock,
 		Logger:                 options.logger,
+		CIRecords:              options.ciRecords,
+
+		CheckStatesCurrentHeadExpiry: options.checkStatesCurrentHeadExpiry,
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
@@ -1532,12 +1548,12 @@ func TestExternalIssueLinkedInAnotherProjectIsRefused(t *testing.T) {
 // dispatch_issue's external names the code POST /api/v1/issues refuses an import with when the
 // reference is already imported into another project, 400 EXTERNAL_PROJECT_MISMATCH, and the
 // route answers that code; a reference already imported into the call's project answers its
-// issue. The description is the tool's generated copy (contracts.DispatchTools), the text the
+// issue. The description is the tool's generated copy (toolspec.DispatchTools), the text the
 // catalogue serves, so a change of the code in either the description or the route fails here.
 func TestDispatchIssuesExternalNamesTheCodeItsRouteAnswers(t *testing.T) {
 	t.Parallel()
 	var description string
-	for _, tool := range contracts.DispatchTools {
+	for _, tool := range toolspec.DispatchTools {
 		for _, argument := range tool.Arguments {
 			if tool.Name == "dispatch_issue" && argument.Name == "external" {
 				description = argument.Description

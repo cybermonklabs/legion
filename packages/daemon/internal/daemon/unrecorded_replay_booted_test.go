@@ -311,8 +311,8 @@ func (b *replayBoot) row(spec replayRowSpec) *replayRow {
 	}
 	rank := fmt.Sprintf("M%04d", index)
 	if err := store.Transact(ctx, b.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, record.Issue{Key: key, Repo: repo, DefaultBranch: "main", GitHubRepo: repo, Project: b.cfg.Project, Tree: key,
-			Title: key, Phase: spec.at, Generation: 1, Status: status, DispatchStatus: status, HandedOver: true, Rank: rank, LastDispatchSeq: 1}); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: key, Repo: repo, DefaultBranch: "main", GitHubRepo: repo, Project: b.cfg.Project, Tree: key,
+			Title: key, Phase: spec.at, Generation: 1, Status: status, DispatchStatus: status, HandedOver: true, Rank: rank, LastDispatchSeq: 1}, spec.at); err != nil {
 			return err
 		}
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: index, AdmittedAt: time.Now()}); err != nil {
