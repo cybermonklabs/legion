@@ -388,12 +388,34 @@ const embeddingsStatistics = `alter table embeddings set (autovacuum_enabled = f
 // drains the queue first (api's drainThenAnalyze).
 const searchItemsStatistics = `alter table search_items set (autovacuum_enabled = false, toast.autovacuum_enabled = false)`
 
+// readRoleGrants takes the read role dispatch_reader's privileges out of each template migrateWith
+// builds, where the role exists: its column grants, which 20261216054103_dispatch_reader_columns
+// makes, its grant of schema_migrations' columns (store's grantVersionTable) and its USAGE on
+// schema public. Each column grant names a role no database's initdb made, so Postgres records it
+// as a row of the shared catalog pg_shdepend, and a clone copies every such row of its template
+// into that catalog through the write-ahead log (CREATE DATABASE's copy of the template's shared
+// dependencies). With the grants a clone of Open's template wrote 409,588 bytes of log for 2,003
+// such rows; without them it writes about 3,300, as one before the migration did
+// (TestACloneWritesTheLogOfAFileCopyNotOfTheTemplate). No test that clones a storetest template
+// reads as the role: package store's dispatch_reader_test.go tests the grants on templates of its
+// own (OpenLatestMigratedTestStore), which keep them. A clone's later Migrate grants
+// schema_migrations' columns again, a handful of rows.
+const readRoleGrants = `do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    revoke all on all tables in schema public from dispatch_reader;
+    revoke all on all sequences in schema public from dispatch_reader;
+    revoke usage on schema public from dispatch_reader;
+  end if;
+end
+$$`
+
 // templateSteps are the statements migrateWith runs, each in turn and in this order, on each
 // template it builds, after the migrations. It builds Open's template, OpenAtSendRequestKeyColumn's
 // (send_request_key_column.go) and the two question revision templates (question_map_revisions.go).
 // The list also names Open's template alone (templateForm, server_template.go), so a step added
 // here changes that template's name.
-var templateSteps = []string{embeddingsStatistics, searchItemsStatistics}
+var templateSteps = []string{embeddingsStatistics, searchItemsStatistics, readRoleGrants}
 
 // ready makes sure the package's TestMain runs Run, skips t when DISPATCH_TEST_DATABASE_URL is
 // unset, and opens the admin pool, once: here, in the first test that asks, with that test's
