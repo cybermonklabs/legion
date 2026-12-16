@@ -37,6 +37,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [structural-witness-job.sh](docs/structural-witness-job.md)
 
+## [structural-witness-production.sh](docs/structural-witness-production.md)
+
 ## [repository-cache-burst-job.sh](docs/repository-cache-burst-job.md)
 
 ## [claude-backend-tmux.sh](docs/claude-backend-tmux.md)

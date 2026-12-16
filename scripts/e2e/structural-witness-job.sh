@@ -48,22 +48,30 @@
 # packages/dispatch/e2e/witness/compare-controls.ts <head records> <merge-base records>` from its
 # own checkout over the records the Jobs uploaded.
 #
-# Every result depends on this file's bytes, so it runs only from a commit that holds it: it refuses
-# to run, a dry run too, when the file that runs is not committed at its checkout's HEAD, or when
-# its `git hash-object` differs from its blob at HEAD, and summary.json records the repository (the
-# checkout's origin, as <owner>/<name>), the path, the commit, the blob and the hash of the file that
-# ran. A Job holds no checkout of this file: the script each Job runs is the heredoc IN_JOB_SCRIPT
-# below, which this driver writes into the Job's command, and the Job clones the commit from that
-# same repository on GitHub. The driver records the sha256 of the text it wrote, each Job records
-# the sha256 of the text it ran and the commits it cloned and built, and a Job whose record differs
-# fails the run.
+# Every result depends on this file's bytes, so it runs only from a checkout of the commit it
+# builds: it refuses to run, a dry run too, when its checkout's HEAD is not --commit, when the file
+# that runs is not committed there, or when its `git hash-object` differs from its blob there, and
+# summary.json records the repository (the checkout's origin, as <owner>/<name>), the path, the
+# commit, the blob and the hash of the file that ran. It refuses compare-controls.ts, which it runs
+# from the same checkout, on the same terms. A Job holds no checkout of this file: the script each
+# Job runs is the heredoc IN_JOB_SCRIPT below, which this driver writes into the Job's command, and
+# the Job clones the commit from that same repository on GitHub. The driver records the sha256 of
+# the text it wrote, each Job records the sha256 of the text it ran and the commits it cloned and
+# built, and a Job whose record differs fails the run. After its builds and before its first
+# `playwright test`, each Job also records the `git hash-object` of each file of its checkout that it
+# runs, a step of its own in its statuses (script-hashes): the Playwright config, e2e/run-server.sh,
+# which starts each Dispatch process, its witness file and, on the base side,
+# build-dispatch-build.sh. A Job whose hash of one of them differs from that file's blob at --commit
+# fails the run. summary.json lists, under scripts, each of these files with its repository, path,
+# commit, blob and the hash of the file that ran: this driver's for compare-controls.ts, and each
+# Job's for the files it ran.
 #
 # Inputs. Every value private to a deployment is an input and never a literal here: this
 # repository is public, and its deployment's namespace, bucket, kubeconfig, compute class, labels,
 # annotations and image are in that deployment's own declaration.
 #
 #   --commit <40 hex>               required: the commit to build and run, whose harness both sides
-#                                   run.
+#                                   run; this checkout's HEAD.
 #   --base <40 hex>                 the merge base, the negative control: an ancestor of the commit.
 #                                   The default is `git merge-base` of the commit and the
 #                                   repository's default branch, read from a fetch of their history
@@ -120,17 +128,17 @@
 # What --out holds once the run ends: manifests/<part>.json, each Job's manifest as created;
 # jobs/<part>/, its results.tgz and what it holds (statuses, the log of each step, rows.json from
 # `--list`, controls-report.json and collect-report.json from Playwright's JSON reporter, the witness
-# records under results/, the script it ran, the commits it cloned and postgres-preload) beside
-# verdict.json, this driver's reading of them; compare/<processes>.txt, compare-controls.ts's
-# output; and summary.json: the commit, the base, this driver's and the in-Job script's provenance,
-# the image and its postgres step, every Job's name and results object, each shard's counts and
-# failing titles, the controls' verdicts, each comparison's output and exit status, the grep, and
-# the start and end times.
+# records under results/, the script it ran, the commits it cloned, script-hashes and
+# postgres-preload) beside verdict.json, this driver's reading of them; compare/<processes>.txt,
+# compare-controls.ts's output; and summary.json: the commit, the base, this driver's and the
+# in-Job script's provenance, each file's provenance under scripts, the image and its postgres step,
+# every Job's name and results object, each shard's counts and failing titles, the controls'
+# verdicts, each comparison's output and exit status, the grep, and the start and end times.
 #
 # Needs: a kubeconfig (--kubeconfig) whose identity may create, read and delete Jobs in the
 # namespace (--namespace); kubectl, jq, git that reaches GitHub, gcloud with read access to the
 # results bucket, and bun with this checkout's node_modules for compare-controls.ts; the script run
-# unchanged from a commit of this repository that holds it; the image by digest (--image), holding
+# unchanged from a checkout of this repository at --commit; the image by digest (--image), holding
 # bash, git, curl, jq, tar, bun, go, PostgreSQL 18 in /usr/lib/postgresql/18 and
 # /usr/share/postgresql/18 with pg_textsearch's library and extension files (each Job adds the
 # preload in a copy of it, as above) and Chromium's libraries, whose pods reach GitHub, the npm
@@ -146,11 +154,13 @@
 #      file lists, and compare-controls.ts exited 0 for each process count. summary.json says
 #      whether the run is a check run: one with --grep, or with one side alone, is not.
 #   1  the Jobs ran and a row, a control or a comparison failed, or a Job's record names another
-#      commit or script than this driver's.
-#   2  the harness could not run: a usage error, a missing input, this file not committed at HEAD,
-#      a manifest the namespace refused, a Job that started no pod, a Job that stopped before its
-#      controls or its rows, a Job that could not keep its witness records, missing results, or
-#      shards that together did not run every row. Nothing is proved either way.
+#      commit or script than this driver's, or a file of its checkout that it ran differs from its
+#      blob at the commit.
+#   2  the harness could not run: a usage error, a missing input, a checkout whose HEAD is not
+#      --commit, this file or compare-controls.ts not committed there or changed, a manifest the
+#      namespace refused, a Job that started no pod, a Job that stopped before its controls or its
+#      rows, a Job that could not keep its witness records, missing results, or shards that
+#      together did not run every row. Nothing is proved either way.
 #   3  a Job reached no verdict inside its deadline. Nothing is proved either way.
 #
 # A run with more than one of these exits 1 where anything failed, else 2 where anything could not
@@ -225,7 +235,8 @@ usage: scripts/e2e/structural-witness-job.sh --commit <40 hex> [--base <40 hex>]
          [--memory <quantity>] [--deadline <seconds>] [--queue-wait <seconds>]
          [--shards-one <n>] [--shards-two <n>] [--sides head,base] [--grep <regex>] [--dry-run]
 
-  --commit         the commit to build and run; both sides run its witness harness.
+  --commit         the commit to build and run, this checkout's HEAD; both sides run its witness
+                   harness.
   --base           its merge base; the default is git merge-base of the commit and the default
                    branch, refused when that is the commit itself.
   --image          the image every Job runs, by digest.
@@ -426,7 +437,8 @@ for tool in kubectl git gcloud bun tar sha256sum setsid; do
 done
 
 # ---------------------------------------------------------------------------------------------
-# Provenance. The file that runs must be the blob that its checkout's HEAD holds, byte for byte.
+# Provenance. The file that runs must be the blob that its checkout's HEAD holds, byte for byte, and
+# that HEAD must be --commit, so the bytes that judge the run are the commit's that the Jobs build.
 # ---------------------------------------------------------------------------------------------
 self=$(readlink -f -- "${BASH_SOURCE[0]}")
 repo_root=$(git -C "$(dirname -- "$self")" rev-parse --show-toplevel 2> /dev/null) ||
@@ -438,6 +450,8 @@ driver_blob=$(git -C "$repo_root" rev-parse --verify --quiet "$driver_commit:$dr
 driver_hash=$(git -C "$repo_root" hash-object -- "$self")
 [ "$driver_hash" = "$driver_blob" ] ||
   structural_witness_refuse "the file that runs, $self, hashes to $driver_hash, not to its blob $driver_blob at HEAD ($driver_commit): run it unchanged from the commit that holds it"
+[ "$driver_commit" = "$commit" ] ||
+  structural_witness_refuse "the checkout's HEAD is $driver_commit, not --commit $commit: run the driver from a checkout of the commit it builds"
 origin=$(git -C "$repo_root" remote get-url origin 2> /dev/null) ||
   structural_witness_refuse "the checkout $repo_root has no remote origin, so the repository the Jobs clone is unknown"
 repository=${origin%/}
@@ -460,6 +474,34 @@ fi
 
 compare_script=packages/dispatch/e2e/witness/compare-controls.ts
 [ -f "$repo_root/$compare_script" ] || structural_witness_refuse "this checkout has no $compare_script, which compares the two sides' controls"
+compare_blob=$(git -C "$repo_root" rev-parse --verify --quiet "$commit:$compare_script") ||
+  structural_witness_refuse "$compare_script is not committed at $commit, so no commit holds the comparison this driver runs"
+compare_hash=$(git -C "$repo_root" hash-object -- "$repo_root/$compare_script")
+[ "$compare_hash" = "$compare_blob" ] ||
+  structural_witness_refuse "$repo_root/$compare_script hashes to $compare_hash, not to its blob $compare_blob at $commit: run it unchanged from the commit"
+
+# The files of its checkout each Job runs, which IN_JOB_SCRIPT's script-hashes step hashes: each is
+# held to its blob at the commit.
+job_config=packages/dispatch/e2e/playwright.config.ts
+job_server=packages/dispatch/e2e/run-server.sh
+job_spec_one=packages/dispatch/e2e/concurrent-witness.e2e.ts
+job_spec_two=packages/dispatch/e2e/concurrent-witness.multiprocess.e2e.ts
+job_builder=packages/envoy/scripts/build-dispatch-build.sh
+declare -A file_blob=()
+job_files_json='[]'
+for path in "$job_config" "$job_server" "$job_spec_one" "$job_spec_two" "$job_builder"; do
+  file_blob[$path]=$(git -C "$repo_root" rev-parse --verify --quiet "$commit:$path") ||
+    structural_witness_refuse "$path is not committed at $commit, so no commit holds a file the Jobs run"
+  job_files_json=$(jq -c --arg path "$path" --arg blob "${file_blob[$path]}" '. + [{path: $path, blob: $blob}]' <<< "$job_files_json")
+done
+# structural_witness_files_of <side> <processes>: the files a Job of that side and process count
+# runs from its checkout, as its script-hashes step names them.
+structural_witness_files_of() {
+  local spec=$job_spec_one
+  [ "$2" = 1 ] || spec=$job_spec_two
+  printf '%s\n' "$job_config" "$job_server" "$spec"
+  [ "$1" != base ] || printf '%s\n' "$job_builder"
+}
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/structural-witness-job.XXXXXX")
 # Outside the checkout on purpose, as --out is.
@@ -510,9 +552,10 @@ IFS= read -r -d '' job_script << 'IN_JOB_SCRIPT' || true
 # shellcheck shell=bash disable=SC2317 # the EXIT trap runs structural_witness_finish, and structural_witness_step runs the functions it names
 # The script each Job of scripts/e2e/structural-witness-job.sh runs, written into the Job's command
 # by that driver, whose header says what the run proves. It clones the commit, builds it and, on the
-# base side, the merge base's server and dashboard, lists the rows of its witness file, runs the
-# observer and store-gate controls, then its shard of the rows, and uploads its statuses, logs,
-# Playwright reports and witness records to the results object the driver names, after every step.
+# base side, the merge base's server and dashboard, lists the rows of its witness file, records the
+# hash of each file of its checkout that it runs, runs the observer and store-gate controls, then
+# its shard of the rows, and uploads its statuses, logs, Playwright reports and witness records to
+# the results object the driver names, after every step.
 set -uo pipefail
 : "${SWJ_REPOSITORY_URL:?}" "${SWJ_COMMIT:?}" "${SWJ_BASE:?}" "${SWJ_SIDE:?}" "${SWJ_PROCESSES:?}"
 : "${SWJ_SHARD:?}" "${SWJ_SHARDS:?}" "${SWJ_GREP?}" "${SWJ_BUCKET:?}" "${SWJ_OBJECT:?}"
@@ -599,9 +642,24 @@ structural_witness_base_objects() {
   structural_witness_clone_at "$BASE_SRC" "$SWJ_BASE" base-cloned-commit &&
     printf '%s\n' "$BASE_SRC/.git/objects" >> "$SRC/.git/objects/info/alternates"
 }
+BUILDER=packages/envoy/scripts/build-dispatch-build.sh
 structural_witness_base_build() {
-  (cd "$SRC" && packages/envoy/scripts/build-dispatch-build.sh --commit "$SWJ_BASE" --out "$BASE_BUILD") &&
+  (cd "$SRC" && "$BUILDER" --commit "$SWJ_BASE" --out "$BASE_BUILD") &&
     cp "$BASE_BUILD/COMMIT" "$OUT/base-build-commit"
+}
+# structural_witness_hash_files <path>...: script-hashes, a line for each file of the checkout,
+# from the repository root: its path, its blob at HEAD and the `git hash-object` of the file.
+structural_witness_hash_files() {
+  local path blob hash
+  : > "$OUT/script-hashes" || return 1
+  for path in "$@"; do
+    blob=$(git -C "$SRC" rev-parse --verify --quiet "HEAD:$path") || {
+      echo "$path is not committed at HEAD" >&2
+      return 1
+    }
+    hash=$(git -C "$SRC" hash-object -- "$SRC/$path") || return 1
+    printf '%s %s %s\n' "$path" "$blob" "$hash" >> "$OUT/script-hashes" || return 1
+  done
 }
 # structural_witness_keep_results <label> <output directory, from packages/dispatch>: copies the
 # witness records the directory holds to results/<label>, and returns nonzero when the copy failed,
@@ -716,6 +774,11 @@ fi
 side_env+=(DISPATCH_E2E_WITNESS_HARNESS_COMMIT="$SWJ_COMMIT")
 grep_args=()
 [ -z "$SWJ_GREP" ] || grep_args=(--grep "$SWJ_GREP")
+
+# After every build and before the first `playwright test`, so each hash is of the bytes that run.
+job_files=(packages/dispatch/e2e/playwright.config.ts packages/dispatch/e2e/run-server.sh "packages/dispatch/$spec")
+[ "$SWJ_SIDE" != base ] || job_files+=("$BUILDER")
+structural_witness_step script-hashes structural_witness_hash_files "${job_files[@]}" || exit 2
 
 # Every row of the file under this environment, unsharded, which the driver sums the shards against.
 structural_witness_step rows env "${side_env[@]}" PLAYWRIGHT_JSON_OUTPUT_NAME="$OUT/rows.json" bunx playwright test \
@@ -922,6 +985,8 @@ fi
 echo "== structural-witness-job"
 echo "driver:        $repository $driver_path at $driver_commit (blob $driver_blob, the file that runs hashes to $driver_hash)"
 echo "in-Job script: sha256 $job_script_sha256 (the heredoc IN_JOB_SCRIPT of the driver)"
+echo "comparison:    $compare_script (blob $compare_blob, the file that runs hashes to $compare_hash)"
+echo "Job files:     $(jq -r 'map("\(.path) \(.blob)") | join(", ")' <<< "$job_files_json")"
 echo "commit:        $commit"
 echo "base:          $base ($base_from)"
 echo "image:         $image"
@@ -1100,7 +1165,7 @@ declare -A collected_part=() listed_part=() ran_part=()
 structural_witness_judge_part() {
   local part=$1 dir=$out/jobs/$1 side processes shard state late=0 cannot=0 fail=0 reasons=()
   local cloned base_cloned base_built ran_sha postgres_preload controls controls_records collect collect_records
-  local controls_report collect_report rows ran verdict
+  local controls_report collect_report rows ran verdict path hashed ran_hash scripts='[]'
   IFS=- read -r side processes shard <<< "$part"
   state=${part_outcome[$part]}
   case "$state" in
@@ -1119,6 +1184,19 @@ structural_witness_judge_part() {
   controls_records=$(structural_witness_status_of "$dir" controls-records)
   collect=$(structural_witness_status_of "$dir" collect)
   collect_records=$(structural_witness_status_of "$dir" collect-records)
+  # Each file this Job runs from its checkout, with its blob at the commit and the Job's hash of it;
+  # a hash recorded by a step that passed must be that blob.
+  hashed=$(structural_witness_status_of "$dir" script-hashes)
+  while IFS= read -r path; do
+    ran_hash=""
+    [ ! -f "$dir/script-hashes" ] || ran_hash=$(awk -v path="$path" '$1 == path { print $3; exit }' "$dir/script-hashes")
+    if [ "$hashed" = 0 ] && [ "$ran_hash" != "${file_blob[$path]}" ]; then
+      fail=1
+      reasons+=("the Job ran $path of hash [$ran_hash], not its blob ${file_blob[$path]} at $commit")
+    fi
+    scripts=$(jq -c --arg path "$path" --arg blob "${file_blob[$path]}" --arg hash "$ran_hash" \
+      '. + [{path: $path, blob: $blob, hash_of_the_file_that_ran: (if $hash == "" then null else $hash end)}]' <<< "$scripts")
+  done < <(structural_witness_files_of "$side" "$processes")
   if [ ! -f "$dir/statuses" ]; then
     case "$state" in
       no-verdict | Failed:DeadlineExceeded) late=1; reasons+=("no verdict inside the deadline, and no record of any step") ;;
@@ -1206,7 +1284,7 @@ structural_witness_judge_part() {
     --arg results "gs://$bucket/$results_prefix/$run_id/$part/results.tgz" --arg state "$state" \
     --arg cloned "$cloned" --arg base_cloned "$base_cloned" --arg base_built "$base_built" \
     --arg postgres_preload "$postgres_preload" \
-    --arg ran_sha "$ran_sha" --arg expected_sha "$job_script_sha256" \
+    --arg ran_sha "$ran_sha" --arg expected_sha "$job_script_sha256" --argjson scripts "$scripts" \
     --rawfile statuses <(cat "$dir/statuses" 2> /dev/null || true) \
     --argjson rows "$rows" --argjson controls "$controls_report" --argjson collect "$collect_report" \
     --arg verdict "$verdict" --args \
@@ -1218,6 +1296,7 @@ structural_witness_judge_part() {
       postgres_preload: (if $postgres_preload == "" then null else $postgres_preload end),
       script_sha256_ran: (if $ran_sha == "" then null else $ran_sha end),
       script_matches: ($ran_sha == $expected_sha),
+      scripts: $scripts,
       statuses: ($statuses | split("\n") | map(select(test("^[^=]+=")) | capture("^(?<k>[^=]+)=(?<v>.*)$") | {(.k): .v}) | add // {}),
       rows_listed: $rows, controls: $controls, collect: $collect,
       verdict: $verdict, reasons: $ARGS.positional}' "${reasons[@]}" > "$dir/verdict.json"
@@ -1324,6 +1403,8 @@ ended_at=$(date -u +%FT%TZ)
 jq -n \
   --arg repository "$repository" --arg driver_path "$driver_path" --arg driver_commit "$driver_commit" \
   --arg driver_blob "$driver_blob" --arg driver_hash "$driver_hash" --arg script_sha "$job_script_sha256" \
+  --arg compare_script "$compare_script" --arg compare_blob "$compare_blob" --arg compare_hash "$compare_hash" \
+  --argjson job_files "$job_files_json" \
   --arg commit "$commit" --arg base "$base" --arg base_from "$base_from" --arg image "$image" \
   --arg postgres "each Job's postgres step copies the image's PostgreSQL 18 (/usr/lib/postgresql/18 and /usr/share/postgresql/18) to /work/pg, appends shared_preload_libraries = 'pg_textsearch' to the copy's postgresql.conf.sample where the image's lacked it, and runs the harness's Postgres from the copy's bin; each Job's postgres_preload in its verdict says appended or present, or is null where the step wrote neither" \
   --arg run "$run_id" --arg results "gs://$bucket/$results_prefix/$run_id" --arg sides "$sides" \
@@ -1343,6 +1424,12 @@ jq -n \
              hash_of_the_file_that_ran: $driver_hash},
     in_job_script: {repository: $repository, path: $driver_path, commit: $driver_commit,
                     within: "the heredoc IN_JOB_SCRIPT", sha256_written: $script_sha},
+    scripts: ([{repository: $repository, path: $compare_script, commit: $commit, blob: $compare_blob,
+                ran_in: "the checkout this driver runs from", hash_of_the_file_that_ran: $compare_hash}]
+              + [$job_files[] as $file | {repository: $repository, path: $file.path, commit: $commit, blob: $file.blob,
+                  ran_in: "the checkout of each Job that runs it",
+                  hash_of_the_file_that_ran: ([$jobs[] | .part as $part | (.scripts // [])[] | select(.path == $file.path)
+                    | {($part): .hash_of_the_file_that_ran}] | add // {})}]),
     image: $image, run: $run, results: $results, sides: ($sides | split(",")),
     postgres: {step: "postgres", description: $postgres, copy: "/work/pg"},
     shards: {one_process: $shards_one, two_processes: $shards_two},
