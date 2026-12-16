@@ -11,6 +11,7 @@ import { installResizeObserver } from "../__tests__/scroll-box";
 import type { DisplayTree } from "../api/types";
 import { RowText, useOutOfTabOrder } from "../features/issue-page/RowText";
 import { overflowing, wordsScrollSheet } from "../features/issue-page/words-scroll-fixtures";
+import { drawCodeHighlights } from "../features/refs/code-highlighting";
 import { MarkdownBody } from "../features/refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { ReferenceNamesProvider } from "../features/refs/reference-names";
@@ -271,56 +272,81 @@ test("a scroller with a name and role of its own gets them back once it fits, th
 });
 
 /** A box of words its owner drew outside React, as the Markdown painter does, watched by the
- *  shared rule: `own` is the name its code block was drawn with, if any. */
+ *  shared rule: a shell code block the highlighter colours, drawn with `own` as its name, if any. */
 function paintedBox(own: string | undefined): HTMLElement {
   const box = document.createElement("div");
   const pre = document.createElement("pre");
   pre.setAttribute("data-code", "");
+  pre.setAttribute("data-language", "sh");
   pre.style.overflowX = "auto";
   if (own !== undefined) {
     pre.setAttribute("aria-label", own);
     pre.setAttribute("role", "figure");
   }
-  pre.append(document.createElement("code"));
-  pre.firstElementChild?.append("long line of code");
+  const code = document.createElement("code");
+  code.setAttribute("data-language", "sh");
+  code.append("echo a long line of code");
+  pre.append(code);
   box.append(pre);
   document.body.append(box);
   return box;
 }
 
-// The highlighter colours a code block in a deep copy of it (`code-highlighting.ts`), which takes
-// the block's place once the block is named. The copy gives back what the block had of its own,
-// as the block itself does.
+// The highlighter colours a named code block in a deep copy of it (`drawCodeHighlights`), which
+// carries the watcher's name and takes the block's place. The copy gives back what the block had
+// of its own, as the block itself does: whether it lands while it still runs past its box, and
+// the watcher names it before giving it back, or once it fits, and the watcher gives it back at
+// its first sight of it.
 test.each([
-  { name: "with a name and role of its own", own: "Install steps", given: "figure" },
-  { name: "with none of its own", own: undefined, given: null },
+  {
+    lands: "overflowing",
+    name: "a name and role of its own",
+    own: "Install steps",
+    given: "figure",
+  },
+  { lands: "overflowing", name: "none of its own", own: undefined, given: null },
+  { lands: "fitting", name: "a name and role of its own", own: "Install steps", given: "figure" },
+  { lands: "fitting", name: "none of its own", own: undefined, given: null },
 ])(
-  "a highlighted copy of a named code block $name gives back what the block had once it fits",
-  async ({ given, own }) => {
+  "the highlighter's copy of a named code block with $name, landing $lands, gives back what the block had once it fits",
+  async ({ given, lands, own }) => {
     const sizes = installResizeObserver();
     let restore = overflowing("[data-code]");
     const box = paintedBox(own);
     const stop = observeScrollers(box, { mode: "name-only" });
+    let cancel = () => {};
     try {
       await act(async () => {});
       const block = box.querySelector("[data-code]");
       if (!(block instanceof HTMLElement)) throw new Error("block missing");
       expect(readScroller(block)).toEqual(NAMED_CODE);
 
-      const colored = block.cloneNode(true) as HTMLElement;
-      act(() => block.replaceWith(colored));
-      await waitFor(() => expect(readScroller(colored)).toEqual(NAMED_CODE));
+      if (lands === "fitting") {
+        restore();
+        restore = () => {};
+      }
+      cancel = drawCodeHighlights(box);
+      await codeHighlightsSettled(box);
+      const colored = box.querySelector("[data-code]");
+      if (!(colored instanceof HTMLElement)) throw new Error("copy missing");
+      expect(colored === block, "the highlighter put a copy in the block's place").toBe(false);
 
-      restore();
-      restore = () => {};
-      sizes.resize(box);
-      expect(readScroller(colored)).toEqual({
-        kept: false,
-        label: own ?? null,
-        role: given,
-        tabIndex: null,
-      });
+      if (lands === "overflowing") {
+        await waitFor(() => expect(readScroller(colored)).toEqual(NAMED_CODE));
+        restore();
+        restore = () => {};
+        sizes.resize(box);
+      }
+      await waitFor(() =>
+        expect(readScroller(colored)).toEqual({
+          kept: false,
+          label: own ?? null,
+          role: given,
+          tabIndex: null,
+        })
+      );
     } finally {
+      cancel();
       stop();
       box.remove();
       restore();
