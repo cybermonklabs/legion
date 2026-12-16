@@ -51,34 +51,49 @@ func signInNext(raw string) string {
 // signOAuthState returns the state cookie's value for state: the format, the base64url JSON of
 // state, and its MAC under keys' current key for oauthStatePurpose, joined by dots.
 func signOAuthState(keys auth.SigningKeys, state oauthState) (string, error) {
-	var body bytes.Buffer
-	encoder := json.NewEncoder(&body)
-	// HTML escaping would write "<", ">" and "&" as six bytes each and break the size bound.
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(state); err != nil {
-		return "", err
-	}
-	payload := oauthStateFormat + "." + base64.RawURLEncoding.EncodeToString(bytes.TrimSuffix(body.Bytes(), []byte("\n")))
-	return payload + "." + keys.SignFor(oauthStatePurpose, payload), nil
+	return signValue(keys, oauthStateFormat, oauthStatePurpose, state)
 }
 
 // verifyOAuthState returns the sign-in a state cookie's value carries when its MAC verifies under
 // any key of keys for oauthStatePurpose and it has not lapsed at now.
 func verifyOAuthState(keys auth.SigningKeys, value string, now time.Time) (oauthState, bool) {
-	parts := strings.Split(value, ".")
-	if len(parts) != 3 || parts[0] != oauthStateFormat {
-		return oauthState{}, false
-	}
-	if !keys.VerifyFor(oauthStatePurpose, parts[0]+"."+parts[1], parts[2]) {
-		return oauthState{}, false
-	}
-	body, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return oauthState{}, false
-	}
 	var state oauthState
-	if err := json.Unmarshal(body, &state); err != nil || state.State == "" || state.Nonce == "" || now.Unix() >= state.Exp {
+	if !openValue(keys, oauthStateFormat, oauthStatePurpose, value, &state) || state.State == "" || state.Nonce == "" || now.Unix() >= state.Exp {
 		return oauthState{}, false
 	}
 	return state, true
+}
+
+// signValue returns a value only this server's signing keys make for purpose: format, the
+// base64url JSON of value, and the MAC of those two under keys' current key for purpose
+// (auth.SigningKeys.SignFor), joined by dots. Each signed value of the router (the sign-in state,
+// the GitHub link's state and flow) names a format and a purpose of its own, so no one of them
+// opens as another.
+func signValue(keys auth.SigningKeys, format, purpose string, value any) (string, error) {
+	var body bytes.Buffer
+	encoder := json.NewEncoder(&body)
+	// HTML escaping would write "<", ">" and "&" as six bytes each and break the size bound.
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(value); err != nil {
+		return "", err
+	}
+	payload := format + "." + base64.RawURLEncoding.EncodeToString(bytes.TrimSuffix(body.Bytes(), []byte("\n")))
+	return payload + "." + keys.SignFor(purpose, payload), nil
+}
+
+// openValue decodes into value the JSON of signed when signed is a value signValue made for
+// format and purpose under any key of keys, and reports whether it was.
+func openValue(keys auth.SigningKeys, format, purpose, signed string, value any) bool {
+	parts := strings.Split(signed, ".")
+	if len(parts) != 3 || parts[0] != format {
+		return false
+	}
+	if !keys.VerifyFor(purpose, parts[0]+"."+parts[1], parts[2]) {
+		return false
+	}
+	body, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return false
+	}
+	return json.Unmarshal(body, value) == nil
 }
