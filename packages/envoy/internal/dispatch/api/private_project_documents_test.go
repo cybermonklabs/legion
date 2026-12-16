@@ -292,7 +292,9 @@ func TestEveryRouteThatNamesADocumentHoldsItToItsProject(t *testing.T) {
 // test hooks out, answers the unlisted person's read of the private project's document exactly as
 // it answers a read of a document, an issue or a project that does not exist: the status, every
 // header and the body, once the missing target is read as the private one in them
-// (answerDifferences).
+// (answerDifferences). A route whose path names the document by its id is read with the id in
+// each spelling Postgres reads as that id (documentIDSpellings), so no spelling tells a private
+// document from a missing one.
 func TestAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateDocumentRig(t, testServerOptions{})
@@ -301,18 +303,40 @@ func TestAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 		if route.Method != http.MethodGet || !namesADocument(route) {
 			continue
 		}
-		compared++
-		name := route.Method + " " + route.Pattern
-		hidden := dispatchRequest(t, rig.handler, route.Method, rig.private.path(route.Pattern), nil, unlistedPerson)
-		missing := dispatchRequest(t, rig.handler, route.Method, missingPlace.path(route.Pattern), nil, unlistedPerson)
-		for _, difference := range answerDifferences(hidden, missing, rig.private.missingAs(missingComment)) {
-			t.Errorf("%s: the private project's document %s", name, difference)
+		spellings := documentIDSpellings
+		if !strings.Contains(route.Pattern, "{id}") {
+			spellings = documentIDSpellings[:1]
+		}
+		for _, spelling := range spellings {
+			compared++
+			name := route.Method + " " + route.Pattern + ", the id in " + spelling.name
+			private, missing := rig.private, missingPlace
+			private.document, missing.document = spelling.spell(rig.private.document), spelling.spell(missingDocument)
+			hidden := dispatchRequest(t, rig.handler, route.Method, private.path(route.Pattern), nil, unlistedPerson)
+			answer := dispatchRequest(t, rig.handler, route.Method, missing.path(route.Pattern), nil, unlistedPerson)
+			as := strings.NewReplacer(missing.document, private.document, missingDocument, rig.private.document,
+				missingIssue, rig.private.issue, missingProject, rig.private.project)
+			for _, difference := range answerDifferences(hidden, answer, as) {
+				t.Errorf("%s: the private project's document %s", name, difference)
+			}
 		}
 	}
 	if compared == 0 {
 		t.Fatal("compared no GET route that names a document")
 	}
-	t.Logf("compared %d GET routes that name a document", compared)
+	t.Logf("compared %d GET reads of routes that name a document", compared)
+}
+
+// documentIDSpellings are the spellings of one document id a path may carry, each of which Postgres
+// reads as that id: the canonical one first, then upper case and a hyphen after every four digits
+// (hyphenatedEveryFour), which Go's uuid parser does not read.
+var documentIDSpellings = []struct {
+	name  string
+	spell func(string) string
+}{
+	{"its canonical spelling", func(id string) string { return id }},
+	{"upper case", strings.ToUpper},
+	{"a hyphen after every four digits", hyphenatedEveryFour},
 }
 
 // TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne: each write of the table that names a
@@ -336,21 +360,29 @@ func TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 		if taken, ok := bodyCheckedFirstBodies[name]; ok {
 			bodies = append(bodies, json.RawMessage(taken))
 		}
+		spellings := documentIDSpellings
+		if !strings.Contains(route.Pattern, "{id}") {
+			spellings = documentIDSpellings[:1]
+		}
 		for sent, body := range bodies {
-			compared++
-			send := func(place documentPlace, key string) *httptest.ResponseRecorder {
-				request := newDispatchRequest(t, route.Method, place.path(route.Pattern), body, unlistedPerson)
-				request.Header.Set(contracts.IdempotencyKeyHeader, key)
-				response := httptest.NewRecorder()
-				rig.handler.ServeHTTP(response, request)
-				return response
-			}
-			hiddenKey, missingKey := fmt.Sprintf("hidden-write-%d-%d", index, sent), fmt.Sprintf("missing-write-%d-%d", index, sent)
-			hidden, missing := send(rig.private, hiddenKey), send(missingPlace, missingKey)
-			private := strings.NewReplacer(missingKey, hiddenKey, missingDocument, rig.private.document, missingIssue, rig.private.issue,
-				missingProject, rig.private.project)
-			for _, difference := range answerDifferences(hidden, missing, private) {
-				t.Errorf("%s with %s: the private project's document %s", name, body, difference)
+			for spelled, spelling := range spellings {
+				compared++
+				private, missing := rig.private, missingPlace
+				private.document, missing.document = spelling.spell(rig.private.document), spelling.spell(missingDocument)
+				send := func(place documentPlace, key string) *httptest.ResponseRecorder {
+					request := newDispatchRequest(t, route.Method, place.path(route.Pattern), body, unlistedPerson)
+					request.Header.Set(contracts.IdempotencyKeyHeader, key)
+					response := httptest.NewRecorder()
+					rig.handler.ServeHTTP(response, request)
+					return response
+				}
+				hiddenKey, missingKey := fmt.Sprintf("hidden-write-%d-%d-%d", index, sent, spelled), fmt.Sprintf("missing-write-%d-%d-%d", index, sent, spelled)
+				hidden, answer := send(private, hiddenKey), send(missing, missingKey)
+				as := strings.NewReplacer(missingKey, hiddenKey, missing.document, private.document, missingDocument, rig.private.document,
+					missingIssue, rig.private.issue, missingProject, rig.private.project)
+				for _, difference := range answerDifferences(hidden, answer, as) {
+					t.Errorf("%s with %s, the id in %s: the private project's document %s", name, body, spelling.name, difference)
+				}
 			}
 		}
 	}
@@ -570,6 +602,8 @@ func TestAMarkOfAPrivateProjectsDocumentAnswersAsAMissingDocument(t *testing.T) 
 	}{
 		{"alone", marks(rig.private.document), marks(missingDocument)},
 		{"after the public project's document", marks(rig.public.document, rig.private.document), marks(rig.public.document, missingDocument)},
+		{"in upper case", marks(strings.ToUpper(rig.private.document)), marks(strings.ToUpper(missingDocument))},
+		{"with a hyphen after every four digits", marks(hyphenatedEveryFour(rig.private.document)), marks(hyphenatedEveryFour(missingDocument))},
 	} {
 		hidden := dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v2/me/marks", order.hidden, unlistedPerson)
 		missing := dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v2/me/marks", order.missing, unlistedPerson)
@@ -688,25 +722,31 @@ func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testi
 // prefix of a block id (8 hex digits and more, which the prefix layer looks up among the document's
 // blocks) on a private project's document answers the unlisted person exactly as the same block
 // prefix on a document that does not exist (answerDifferences), at each block read and at the
-// block's keep, sent with no body and with one, so the prefix layer's lookup of the document's
-// blocks tells that person nothing of the document.
+// block's keep, sent with no body and with one, and with the document's id in each spelling
+// Postgres reads as that id, so the prefix layer's lookup of the document's blocks tells that
+// person nothing of the document.
 func TestABlockPrefixOfAPrivateProjectsDocumentAnswersAsAMissingDocument(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateDocumentRig(t, testServerOptions{})
 	const blockPrefix = "0123abcd"
-	for _, request := range []struct {
-		method, pattern string
-		body            any
-	}{
-		{http.MethodGet, "/api/v1/artifacts/{id}/blocks/" + blockPrefix, nil},
-		{http.MethodGet, "/api/v2/artifacts/{id}/blocks/" + blockPrefix, nil},
-		{http.MethodPost, "/api/v1/artifacts/{id}/blocks/" + blockPrefix + "/keep", nil},
-		{http.MethodPost, "/api/v1/artifacts/{id}/blocks/" + blockPrefix + "/keep", map[string]string{"text_sha256": "0000"}},
-	} {
-		hidden := dispatchRequest(t, rig.handler, request.method, rig.private.path(request.pattern), request.body, unlistedPerson)
-		missing := dispatchRequest(t, rig.handler, request.method, missingPlace.path(request.pattern), request.body, unlistedPerson)
-		for _, difference := range answerDifferences(hidden, missing, rig.private.missingAs(missingComment)) {
-			t.Errorf("%s %s with %v: the private project's document %s", request.method, request.pattern, request.body, difference)
+	for _, spelling := range documentIDSpellings {
+		private, missing := rig.private, missingPlace
+		private.document, missing.document = spelling.spell(rig.private.document), spelling.spell(missingDocument)
+		as := strings.NewReplacer(missing.document, private.document, missingDocument, rig.private.document)
+		for _, request := range []struct {
+			method, pattern string
+			body            any
+		}{
+			{http.MethodGet, "/api/v1/artifacts/{id}/blocks/" + blockPrefix, nil},
+			{http.MethodGet, "/api/v2/artifacts/{id}/blocks/" + blockPrefix, nil},
+			{http.MethodPost, "/api/v1/artifacts/{id}/blocks/" + blockPrefix + "/keep", nil},
+			{http.MethodPost, "/api/v1/artifacts/{id}/blocks/" + blockPrefix + "/keep", map[string]string{"text_sha256": "0000"}},
+		} {
+			hidden := dispatchRequest(t, rig.handler, request.method, private.path(request.pattern), request.body, unlistedPerson)
+			answer := dispatchRequest(t, rig.handler, request.method, missing.path(request.pattern), request.body, unlistedPerson)
+			for _, difference := range answerDifferences(hidden, answer, as) {
+				t.Errorf("%s %s with %v, the id in %s: the private project's document %s", request.method, request.pattern, request.body, spelling.name, difference)
+			}
 		}
 	}
 }
