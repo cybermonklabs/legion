@@ -84,13 +84,13 @@ const dequeueRetry = 20 * time.Millisecond
 // the listener writes (packages/envoy/internal/contracts/normalize.go) in three ways: it has no
 // `state`, `draft` or `stack_read`, none of which the daemon's decode of a removal reads (intake's
 // pullRequestFact); it has a `reason` only in the cases that give one, as a listener that relays
-// none sends it; and it holds `before`, `merge_commit_sha` and `merged_by` as empty strings, which
-// the listener drops, but in the removals that report the merge. GitHub is dequeueGitHub, which
-// answers GET /pulls/<number> as each case sets it and counts every read. Envoy's listener is
-// dequeueListener, which answers that no live session holds a merger's topic (the 404 notify
-// reads as ErrNoHolder), and counts each such refusal, until the test says the woken session holds
-// it. The project sets `production_check: off` (workflowConfig's project names no check), so the
-// close of cases 2, 18, 19 and 20 opens no check and wakes no role.
+// none sends it; and it holds `before` as an empty string, and `merge_commit_sha` and `merged_by`
+// too but in the removals that report the merge: empty strings, which the listener drops. GitHub
+// is dequeueGitHub, which answers GET /pulls/<number> as each case sets it and counts every read.
+// Envoy's listener is dequeueListener, which answers that no live session holds a merger's topic
+// (the 404 notify reads as ErrNoHolder), and counts each such refusal, until the test says the
+// woken session holds it. The project sets `production_check: off` (workflowConfig's project names
+// no check), so the close of cases 2, 18, 19 and 20 opens no check and wakes no role.
 //
 // A released merger is a claim stored suspended by `released` before the boot, as the idle
 // release leaves one: its session kept, and nothing but a wake to bring its pod back. The boot's
