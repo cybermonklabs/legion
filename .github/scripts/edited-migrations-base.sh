@@ -92,6 +92,12 @@ if [ -z "${GITHUB_EVENT_NAME:-}" ] && [ "${GITHUB_ACTIONS:-}" != true ]; then
 fi
 event=${GITHUB_EVENT_NAME:?GITHUB_EVENT_NAME must name the event}
 sha=${GITHUB_SHA:?GITHUB_SHA must name the commit the run checked out}
+# Every git read below stays in the repository's own object store. The history step makes the
+# checkout a partial clone of origin, where git would otherwise fetch from origin any commit it
+# lacks the moment a read names it, so a migration-base off HEAD's and main's history would be
+# fetched and used rather than refused. Git honours GIT_NO_LAZY_FETCH from the 2024-04 security
+# releases on (2.39.4, 2.43.4, 2.45.0 and Ubuntu's 2.43.0-1ubuntu7.x among them).
+export GIT_NO_LAZY_FETCH=1
 
 shallow=$(git rev-parse --is-shallow-repository)
 if [ "$shallow" != false ]; then

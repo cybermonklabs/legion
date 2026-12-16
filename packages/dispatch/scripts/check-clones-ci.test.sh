@@ -43,7 +43,15 @@ git -C "$work/origin" checkout -q main
 unfetched=$(git -C "$work/origin" rev-parse side)
 
 git clone -q --depth=1 --no-tags --single-branch --branch main "file://$work/origin" "$work/checkout"
-(cd "$work/checkout" && "$history") > /dev/null
+# The history step's own pkill and pgrep, after a fetch that does not complete, would kill every
+# git process of the machine the harness runs on (fetch-main-history.test.sh), so stand-ins that
+# find no process come first on its PATH.
+mkdir "$work/history-stubs"
+for tool in pkill pgrep; do
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$work/history-stubs/$tool"
+  chmod +x "$work/history-stubs/$tool"
+done
+(cd "$work/checkout" && PATH="$work/history-stubs:$PATH" "$history") > /dev/null
 printf 'fixture\n' > "$work/checkout/.bazelversion"
 base=$(git -C "$work/checkout" rev-parse HEAD^)
 base_file=$(git -C "$work/origin" rev-parse "$base:$baseline")

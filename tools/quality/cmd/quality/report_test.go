@@ -190,9 +190,11 @@ func TestReportRefusesAHeadWithOneParentWithoutBase(t *testing.T) {
 // holds. The pr-title job's history step leaves the base in its checkout, and a fetch by the
 // report would make a developer's whole clone shallow (with a depth) or hide a job whose history
 // step did not run (without one). The origin holds every commit each case names: a one-commit
-// clone of the merge lacks its first parent, the default base, and a whole clone of main lacks a
-// commit of another branch named with --base. Each is refused, naming the base, and leaves its
-// clone without that commit and as shallow or whole as it was.
+// clone of the merge lacks its first parent, the default base; a whole clone of main lacks a
+// commit of another branch named with --base; and a partial clone of main without file contents,
+// as the history step leaves a CI checkout, lacks that commit too, where git would fetch it from
+// origin the moment a read names it. Each is refused, naming the base, and leaves its clone
+// without that commit and as shallow or whole as it was.
 func TestReportRefusesABaseTheCloneLacksAndFetchesNothing(t *testing.T) {
 	useTools(t, &fakeTool{name: census.ShellCheck})
 	origin, mainTip := mergeRepo(t, map[string]string{"a.sh": "echo\n"})
@@ -209,20 +211,26 @@ func TestReportRefusesABaseTheCloneLacksAndFetchesNothing(t *testing.T) {
 		return slices.Contains(strings.Split(all, "\n"), object)
 	}
 	for _, c := range []struct {
-		name, depth, base, missing, shallow string
+		name, filter, depth, base, missing, shallow string
 	}{
 		{name: "a one-commit clone, the merge's first parent", depth: "--depth=1", missing: mainTip, shallow: "true"},
 		{name: "a whole clone, a commit of another branch", base: side, missing: side, shallow: "false"},
+		{name: "a partial clone, a commit of another branch", filter: "--filter=blob:none", base: side, missing: side, shallow: "false"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			clone := t.TempDir()
 			args := []string{"clone", "-q", "--no-tags", "--single-branch", "--branch", "main"}
-			if c.depth != "" {
-				args = append(args, c.depth)
+			for _, arg := range []string{c.depth, c.filter} {
+				if arg != "" {
+					args = append(args, arg)
+				}
 			}
 			testgit.Git(t, clone, append(args, "file://"+origin, ".")...)
 			if stored(clone, c.missing) {
 				t.Fatalf("the fixture: the clone holds %s already, so no case could refuse it", c.missing)
+			}
+			if c.filter != "" && testgit.Git(t, clone, "config", "remote.origin.promisor") != "true" {
+				t.Fatalf("the fixture: the clone is not a partial clone of origin, so no lazy fetch could reach the base")
 			}
 			_, _, _, err := reportIn(t, clone, reportFlags{base: c.base}, noEnv, nil)
 			if err == nil || !strings.Contains(err.Error(), "the base "+c.missing+" is not in this clone, and the report fetches nothing") {

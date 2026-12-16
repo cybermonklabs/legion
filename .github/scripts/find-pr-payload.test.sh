@@ -110,6 +110,15 @@ cat "$work/pull-\$(jq -r '.variables.number' <<< "\$request").answer"
 GH
 chmod +x "$work/bin/gh"
 
+# The history step's own pkill and pgrep, after a fetch that does not complete, would kill every
+# git process of the machine the harness runs on (fetch-main-history.test.sh), so stand-ins that
+# find no process come first on its PATH.
+mkdir "$work/history-stubs"
+for tool in pkill pgrep; do
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$work/history-stubs/$tool"
+  chmod +x "$work/history-stubs/$tool"
+done
+
 # checkout <sha>: the tree a job of ci.yaml reads a range in: what actions/checkout leaves of the
 # branch whose tip is <sha>, one commit deep, and then the history the step that runs
 # fetch-main-history.sh fetches into it, HEAD's and main's whole history without file contents.
@@ -118,7 +127,7 @@ checkout() {
   local dir
   dir=$(shallow_checkout "$1")
   # The step's own lines stay out of the log of a passing run, and come out when it fails.
-  if ! (cd "$dir" && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+  if ! (cd "$dir" && PATH="$work/history-stubs:$PATH" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
     "$script_dir/fetch-main-history.sh") > "$work/history.log" 2>&1; then
     cat "$work/history.log" >&2
     return 1

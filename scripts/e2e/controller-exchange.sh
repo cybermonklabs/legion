@@ -27,6 +27,8 @@ transcript_to "$evidence/transcript.log"
 . "$root/scripts/e2e/lib/run-verdict.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh
 . "$root/scripts/e2e/lib/go-tests-passed.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/merge-base.sh
+. "$root/scripts/e2e/lib/merge-base.sh"
 
 check=prerequisites
 started=$SECONDS
@@ -77,9 +79,9 @@ note "head $head; base $base; worker image $image"
 begin source
 # A private build input holds all generated/install/cache state; the caller's checkout stays put.
 tar -C "$root" --exclude=.git --exclude=node_modules --exclude=.codegraph -cf - . | tar -C "$source" -xf -
-if ! git -C "$root" cat-file -e "$base^{commit}" 2>/dev/null; then
-  git -C "$root" fetch --depth 1 origin "$base"
-fi
+# A fetch with a depth only into a shallow checkout: one into a developer's whole clone would make
+# it, and every worktree that shares it, shallow.
+fetch_base_commit "$root" "$base" || fail "could not fetch $base from origin"
 mkdir "$work/base"
 git -C "$root" archive "$base" | tar -C "$work/base" -xf -
 # The base binary runs this checkout's driver and its GitHub stand-in, which answers the

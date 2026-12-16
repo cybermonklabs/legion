@@ -377,6 +377,15 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
             root = Path(tmp)
             env = clean_git_env(root / "home")
             (root / "home").mkdir()
+            # The history step's own pkill and pgrep, after a fetch that does not complete, would
+            # kill every git process of the machine the harness runs on
+            # (fetch-main-history.test.sh), so stand-ins that find no process come first on its PATH.
+            stubs = root / "history-stubs"
+            stubs.mkdir()
+            for tool in ("pkill", "pgrep"):
+                (stubs / tool).write_text("#!/usr/bin/env bash\nexit 1\n")
+                (stubs / tool).chmod(0o755)
+            history_env = {**env, "PATH": f"{stubs}:{env.get('PATH', os.environ.get('PATH', ''))}"}
             origin = root / "origin.git"
             builder = root / "builder"
             subprocess.run(["git", "init", "--bare", "-b", "main", str(origin)], env=env, check=True, capture_output=True)
@@ -436,7 +445,7 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
                                env=env, check=True, capture_output=True)
                 if history:
                     subprocess.run(["bash", str(SCRIPTS / "fetch-main-history.sh")],
-                                   cwd=str(clone), env=env, check=True, capture_output=True)
+                                   cwd=str(clone), env=history_env, check=True, capture_output=True)
                 run_env = {**env, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref, "GITHUB_SHA": sha, **step_env}
                 return subprocess.run(["bash", str(SCRIPTS / "edited-migrations-base.sh")],
                                       cwd=str(clone), env=run_env, capture_output=True, text=True)

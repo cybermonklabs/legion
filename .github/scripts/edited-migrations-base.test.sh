@@ -545,6 +545,21 @@ check "it names the commit it cannot read" \
   "$(contains "$err" "^::error::migration-base 1111111111111111111111111111111111111111 names no commit this repository holds, so this workflow_dispatch run on refs/heads/feature cannot check from it\$")"
 check "it prints no base" "$(is "$out" "")"
 
+# Origin holds the merged branch's tip, which neither the feature branch's history nor main's
+# holds, so the history step leaves the checkout a partial clone that lacks a commit origin can
+# serve. Git would fetch it from origin the moment a read names it; the script must refuse it.
+echo "case: a migration-base the checkout lacks and origin holds is refused, and is not fetched"
+dir=$(fresh_checkout feature)
+check "the control holds: the checkout is a partial clone of origin" \
+  "$(is "$(git -C "$dir" config remote.origin.promisor)" true)"
+check "  and lacks the merged branch's tip" "$(is "$(holds "$dir" "$merged")" false)"
+pick "$dir" workflow_dispatch refs/heads/feature "$feature" "$merged"
+check "it exits 2, a check that could not be taken" "$(is "$status" 2)"
+check "it names the commit the repository does not hold" \
+  "$(contains "$err" "^::error::migration-base $merged names no commit this repository holds, so this workflow_dispatch run on refs/heads/feature cannot check from it\$")"
+check "it prints no base" "$(is "$out" "")"
+check "it fetches nothing: the checkout still lacks the merged branch's tip" "$(is "$(holds "$dir" "$merged")" false)"
+
 # whole_clone <branch>: a whole clone checked out at <branch>, every branch's commits with their
 # parents and files and main at refs/remotes/origin/main, as a developer's clone, and each worktree
 # that shares it, holds them; prints the directory.

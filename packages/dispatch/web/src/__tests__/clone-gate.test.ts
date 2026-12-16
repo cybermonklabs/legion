@@ -553,7 +553,19 @@ function ciCheckout(repo: Repository, root: string, history: boolean): Repositor
     `file://${root}`,
     into,
   ]);
-  if (history) run(into, repo.env, [join(SCRIPTS, "fetch-main-history.sh")]);
+  if (history) {
+    // The history step's own pkill and pgrep, after a fetch that does not complete, would kill
+    // every git process of the machine the test runs on (fetch-main-history.test.sh), so
+    // stand-ins that find no process come first on its PATH.
+    const stubs = scratch("history-stubs");
+    for (const tool of ["pkill", "pgrep"]) {
+      writeFileSync(join(stubs, tool), "#!/usr/bin/env bash\nexit 1\n");
+      chmodSync(join(stubs, tool), 0o755);
+    }
+    run(into, { ...repo.env, PATH: `${stubs}:${repo.env.PATH ?? ""}` }, [
+      join(SCRIPTS, "fetch-main-history.sh"),
+    ]);
+  }
   const dispatch = join(into, "packages", "dispatch");
   mkdirSync(join(dispatch, "node_modules", ".bin"), { recursive: true });
   symlinkSync(JSCPD, join(dispatch, "node_modules", ".bin", "jscpd"));

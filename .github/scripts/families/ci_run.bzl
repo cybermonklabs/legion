@@ -61,6 +61,7 @@ def ci_run_targets():
         name = "postgres_service_settings_test",
         src = "postgres-service-settings.test.sh",
         data = [
+            "fetch-main-history.sh",
             "postgres-service-settings.sh",
             "test-lib.sh",
         ],

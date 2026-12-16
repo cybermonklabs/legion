@@ -33,6 +33,15 @@ check_script="$script_dir/check-daemon-api-contract.sh"
 history_script="$script_dir/fetch-main-history.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+# The stand-ins the history step runs beside git: its own pkill and pgrep, after a fetch that does
+# not complete, would kill every git process of the machine the harness runs on, as
+# fetch-main-history.test.sh says, so each finds no process instead.
+history_stubs="$work/history-stubs"
+mkdir -p "$history_stubs"
+for tool in pkill pgrep; do
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$history_stubs/$tool"
+  chmod +x "$history_stubs/$tool"
+done
 
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
@@ -533,7 +542,7 @@ shallow_checkout() {
 checkout() {
   local into
   into=$(shallow_checkout "$@")
-  (cd "$into" && "$history_script") > /dev/null
+  (cd "$into" && PATH="$history_stubs:$PATH" "$history_script") > /dev/null
   echo "$into"
 }
 

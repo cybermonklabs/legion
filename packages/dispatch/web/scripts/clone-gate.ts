@@ -646,9 +646,16 @@ function baseCommit(given: string | undefined, top: string): Base {
     return { none: "this run has no base (CI_COMPARISON_KIND=none)" };
   }
   if (given !== undefined) {
-    const done = git(["rev-parse", "--verify", "--end-of-options", `${given}^{commit}`]);
+    // Lazy fetching off, as in `held`: a partial clone answers with the commits it holds.
+    const done = run(
+      ["git", "rev-parse", "--verify", "--end-of-options", `${given}^{commit}`],
+      PACKAGE_DIR,
+      { GIT_NO_LAZY_FETCH: "1" }
+    );
     if (done.code !== 0)
-      return { error: `--base ${given} names no commit: ${said("git rev-parse", done)}` };
+      return {
+        error: `--base ${given} names no commit this checkout holds: ${said("git rev-parse", done)}`,
+      };
     return { sha: done.stdout.trim(), what: `--base ${given}` };
   }
   const event = process.env.GITHUB_EVENT_NAME;

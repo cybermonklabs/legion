@@ -724,6 +724,10 @@ rgit -C "$real/build" add side.txt
 rgit -C "$real/build" commit -qm "a commit under no group's head"
 side=$(rgit -C "$real/build" rev-parse HEAD)
 rgit -C "$real/build" checkout -q --detach "$main_then"
+printf '4\n' > "$real/build/main.txt"
+rgit -C "$real/build" commit -qam "main 4, under no group's head"
+newer=$(rgit -C "$real/build" rev-parse HEAD)
+rgit -C "$real/build" checkout -q --detach "$main_then"
 printf 'ahead\n' > "$real/build/group.txt"
 rgit -C "$real/build" add group.txt
 rgit -C "$real/build" commit -qm "the group ahead's entry (#9763)"
@@ -734,6 +738,16 @@ group_head=$(rgit -C "$real/build" rev-parse HEAD)
 group_ref=refs/heads/gh-readonly-queue/main/pr-9758-$ahead
 rgit -C "$real/build" push -q "$real/origin.git" "$main_then:refs/heads/main" "$side:refs/heads/side" \
   "$group_head:$group_ref"
+
+# The stand-ins the history step runs beside git: its own pkill and pgrep, after a fetch that does
+# not complete, would kill every git process of the machine the harness runs on, as
+# fetch-main-history.test.sh says, so each records its arguments instead and finds no process.
+real_stubs=$real/stubs
+mkdir -p "$real_stubs"
+for tool in pkill pgrep; do
+  printf '#!/usr/bin/env bash\necho "%s $*" >> "%s/calls"\nexit 1\n' "$tool" "$real_stubs" > "$real_stubs/$tool"
+  chmod +x "$real_stubs/$tool"
+done
 
 # real_checkout [history]: a fresh checkout of the group's head, one commit deep, with ci-leg.sh
 # and the scripts it runs beside it, and, given history, the leg's history step run in it, which
@@ -748,9 +762,18 @@ real_checkout() {
   mkdir -p "$dir/.github/scripts"
   cp "$script_dir/ci-leg.sh" "$script_dir/leg-evidence.sh" "$script_dir/fetch-main-history.sh" "$dir/.github/scripts/"
   if [ "${1:-}" = history ]; then
-    (cd "$dir" && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 .github/scripts/fetch-main-history.sh) > /dev/null
+    (cd "$dir" && PATH="$real_stubs:$PATH" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+      .github/scripts/fetch-main-history.sh) > /dev/null
   fi
   echo "$dir"
+}
+
+# real_stored <checkout> <sha>: true when the checkout's own object store holds the object. The
+# history step makes the checkout a partial clone of origin, where a read such as `git cat-file -e`
+# fetches from origin any object it lacks, so the list of the store's objects is read instead.
+real_stored() {
+  rgit -C "$1" cat-file --batch-all-objects --batch-check='%(objectname)' 2> /dev/null | grep -qxF -- "$2" &&
+    echo true || echo false
 }
 
 # real_validate <checkout> <base>: ci-leg.sh validate for test-arm64 leg 1 of the group's merge
@@ -791,14 +814,30 @@ check "the first-parent range from the base to the head is whole: both entries" 
 check "and the checkout is not shallow" "$(is "$(rgit -C "$dir" rev-parse --is-shallow-repository)" false)"
 rgit -C "$real/build" push -q -f "$real/origin.git" "$main_then:refs/heads/main"
 
-echo "case: a base.txt commit that is not an ancestor of the group's head still fails validate"
+# Origin holds the side commit, on a branch the history step does not fetch, so the checkout is a
+# partial clone that lacks a commit its origin can serve: validate must refuse it as missing, not
+# fetch it and then judge its ancestry.
+echo "case: a base.txt commit the checkout lacks, which origin holds, is refused as missing and is not fetched"
 dir=$(real_checkout history)
+check "the control holds: the checkout lacks the side commit" "$(is "$(real_stored "$dir" "$side")" false)"
 real_validate "$dir" "$side"
 check "validate exits 1" "$(is "$status" 1)"
-check "names the base and the head" \
-  "$(contains "$err" "the change base $side, which the targets job's base.txt names, is no ancestor of $group_head, the commit this leg tests")"
+check "names the commit the checkout does not hold" \
+  "$(contains "$err" "the checkout holds no commit $side, the change base the targets job's base.txt names")"
+check "fetches nothing: the checkout still lacks the side commit" "$(is "$(real_stored "$dir" "$side")" false)"
 check "origin/main is not moved: it is still main's tip, as the history step fetched it" \
   "$(is "$(rgit -C "$dir" rev-parse refs/remotes/origin/main)" "$main_then")"
+
+echo "case: a base.txt commit the checkout holds that is no ancestor of the group's head fails validate"
+rgit -C "$real/build" push -q -f "$real/origin.git" "$newer:refs/heads/main"
+dir=$(real_checkout history)
+check "the control holds: the history step fetched main's newer commit" "$(is "$(real_stored "$dir" "$newer")" true)"
+real_validate "$dir" "$newer"
+check "validate exits 1" "$(is "$status" 1)"
+check "names the base and the head" \
+  "$(contains "$err" "the change base $newer, which the targets job's base.txt names, is no ancestor of $group_head, the commit this leg tests")"
+check "origin/main is not moved" "$(is "$(rgit -C "$dir" rev-parse refs/remotes/origin/main)" "$newer")"
+rgit -C "$real/build" push -q -f "$real/origin.git" "$main_then:refs/heads/main"
 
 echo "case: a leg whose history step did not run fails validate, and fetches nothing to make up for it"
 dir=$(real_checkout)
@@ -807,6 +846,8 @@ check "validate exits 1" "$(is "$status" 1)"
 check "names the shallow checkout and the step" "$(contains "$err" "this checkout is shallow (git rev-parse --is-shallow-repository printed \"true\")")"
 check "the checkout is still one commit deep" "$(is "$(rgit -C "$dir" rev-list --count HEAD)" 1)"
 check "origin/main is not set" "$(is "$(rgit -C "$dir" rev-parse -q --verify refs/remotes/origin/main || echo unset)" unset)"
+check "no history step called pkill or pgrep: every fetch completed" \
+  "$(is "$(cat "$real_stubs/calls" 2> /dev/null || echo none)" none)"
 
 new_case "a non-empty part whose ordinary run left no BEP fails by name"
 select_leg test-arm64 1 '["//:pass_test"]'

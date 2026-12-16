@@ -231,6 +231,7 @@ def tree_checks_targets():
         src = "dispatch-modules-mode.test.sh",
         data = [
             "dispatch-modules-mode.sh",
+            "fetch-main-history.sh",
             "test-lib.sh",
         ],
     )

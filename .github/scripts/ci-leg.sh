@@ -368,7 +368,9 @@ frozen_rc() {
 # history, without their files" put HEAD's whole history in the checkout, so this reads git and
 # fetches nothing: a shallow checkout, a base the checkout does not hold, and a base that is no
 # ancestor of HEAD each fail the leg by name rather than being fetched past, since each of them
-# means this leg tests another history than the one targets measured. A run with no base leaves
+# means this leg tests another history than the one targets measured. The reads run with
+# GIT_NO_LAZY_FETCH=1: the history step makes the checkout a partial clone of origin, where git
+# would otherwise fetch a commit it lacks the moment a read names it. A run with no base leaves
 # origin/main as it is.
 point_origin_main() {
   if [ -z "${LEGION_BASE_SHA:-}" ]; then
@@ -380,10 +382,10 @@ point_origin_main() {
     fail "git could not read whether this checkout is shallow, so whether it holds the change base $LEGION_BASE_SHA is unknown"
   [ "$shallow" = false ] ||
     fail "this checkout is shallow (git rev-parse --is-shallow-repository printed \"$shallow\"), so its history ends at a cut and the change base $LEGION_BASE_SHA cannot be read in it: the leg's step \"Fetch HEAD's and main's history, without their files\" runs .github/scripts/fetch-main-history.sh before this one"
-  git cat-file -e "$LEGION_BASE_SHA^{commit}" 2> /dev/null ||
+  GIT_NO_LAZY_FETCH=1 git cat-file -e "$LEGION_BASE_SHA^{commit}" 2> /dev/null ||
     fail "the checkout holds no commit $LEGION_BASE_SHA, the change base the targets job's base.txt names"
   status=0
-  git merge-base --is-ancestor "$LEGION_BASE_SHA" "$GITHUB_SHA" || status=$?
+  GIT_NO_LAZY_FETCH=1 git merge-base --is-ancestor "$LEGION_BASE_SHA" "$GITHUB_SHA" || status=$?
   case "$status" in
     0) ;;
     1) fail "the change base $LEGION_BASE_SHA, which the targets job's base.txt names, is no ancestor of $GITHUB_SHA, the commit this leg tests" ;;

@@ -1103,7 +1103,15 @@ group_git -C "$group_fixture" push -q "$group_origin" "$group_main:refs/heads/ma
 group_checkout="$work/group-checkout"
 group_git clone -q --depth=1 --no-tags --single-branch \
   --branch "gh-readonly-queue/main/pr-7-$group_ahead" "file://$group_origin" "$group_checkout"
-(cd "$group_checkout" && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+# The history step's own pkill and pgrep, after a fetch that does not complete, would kill every
+# git process of the machine the harness runs on (fetch-main-history.test.sh), so stand-ins that
+# find no process come first on its PATH.
+mkdir -p "$work/history-stubs"
+for tool in pkill pgrep; do
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$work/history-stubs/$tool"
+  chmod +x "$work/history-stubs/$tool"
+done
+(cd "$group_checkout" && PATH="$work/history-stubs:$PATH" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
   "$script_dir/fetch-main-history.sh") > /dev/null
 jq -n --arg ref "refs/heads/gh-readonly-queue/main/pr-7-$group_ahead" --arg sha "$group_head" \
   '{merge_group: {head_ref: $ref, head_sha: $sha}}' > "$work/group-event.json"
