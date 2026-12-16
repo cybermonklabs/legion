@@ -625,7 +625,9 @@ class Case:
     def settle_once(self):
         """The claim of a restart that takes the attempt from a row the restored transcript holds:
         one settled line of the exact attempt, a redelivery answered taken, and once its ack is
-        durable no line again, no hand-over and no turn."""
+        durable no line again, no hand-over and no turn. The take rests on the row; whether a sync
+        of the transcript covered that row is the restart's later decided record, row_found, which
+        the settled line waits for."""
         before = self.acks()
         wire = Wire(self.inbox, dict(kind='receipts', id='fixture-receipts'))
         try:
@@ -641,9 +643,11 @@ class Case:
         finally:
             wire.close()
         require(len(self.appended_handovers()) == 0, 'reconciliation rewrote a native frame')
-        takes = [r for r in records(self.journal) if r.get('kind') == 'take' and r.get('uuid') == self.uuid]
-        require(takes and takes[-1].get('evidence') == 'row' and takes[-1].get('row_found'), 'no durable row take')
-        return dict(receipt=line, redelivery=answer, take=takes[-1])
+        takes = [r for _, r in self.committed('take', uuid=self.uuid)]
+        require(takes and takes[-1].get('evidence') == 'row', 'no durable take from the row: ' + json.dumps(takes))
+        synced = [r for _, r in self.committed('decided', uuid=self.uuid, outcome='taken', row_found=True)]
+        require(synced, 'no durable decision that a sync covers the row the take rests on')
+        return dict(receipt=line, redelivery=answer, take=takes[-1], row_synced=synced[-1])
 
     def close(self):
         if self.p is not None:
