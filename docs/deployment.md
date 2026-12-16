@@ -410,6 +410,7 @@ Beside the entries, `.reads` records the finished objects the pod read, which th
 It keeps the 32,768 most recently read paths, a megabyte, and drops the least recently read first; no path expires by age, since a finished object never changes.
 The record lasts only as long as the cache directory: in an issue pod the volume's cache trimmer can delete `legion-gh` with the ETag cache's entries ([Configuration](kubernetes/configuration.md)), and each read after that counts as `first` again.
 It is written whole under the cache lock, with its own five-second deadline, and a record that is not a whole list of digests is replaced.
+Its write sets the cache's write marker as a store does, so a `legion gh` killed during that write leaves the marker, and the next store removes the write's temporary file; a marker already there stays for that store.
 
 `legion gh` refuses no REST call for the number of calls its session has made, and keeps no allowance: Legion sets no limit on an agent's GitHub calls.
 The relay and bundle-authenticated curl reads send every request upstream and count it on the call's `legion_gh_calls` line below.

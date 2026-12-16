@@ -59,6 +59,9 @@ type ghRelayCache struct {
 	finalizeContext func(context.Context, time.Duration) (context.Context, context.CancelFunc)
 	// load's open of an entry, ghOpenPrivate. Tests act between its answer and load's use of it.
 	openEntry func(dir, name string, uid int) (*os.File, os.FileInfo, error)
+	// The record's write, ghReplaceFile. Tests stop it as a killed process would: after its
+	// temporary, before its rename.
+	replaceRecord func(path, prefix string, data []byte) error
 	// Pending publications belong to this call, not the shared on-disk cache.
 	mu      sync.Mutex
 	pending map[string]*ghCachePublication
@@ -123,7 +126,7 @@ func newGhRelayCache() *ghRelayCache {
 	}
 	return &ghRelayCache{dir: dir, uid: os.Getuid(), now: time.Now,
 		answerBound: ghCacheAnswerBound, totalBound: ghCacheTotalBound, readsBound: ghCacheReadsBound, finalizeContext: context.WithTimeout,
-		openEntry: ghOpenPrivate, pending: make(map[string]*ghCachePublication)}
+		openEntry: ghOpenPrivate, replaceRecord: ghReplaceFile, pending: make(map[string]*ghCachePublication)}
 }
 
 type ghCacheAnswer struct {
@@ -352,7 +355,7 @@ func (c *ghRelayCache) recordRead(digest [sha256.Size]byte) (bool, error) {
 		size := info.Size()
 		if size%sha256.Size != 0 || size > int64(c.readsBound)*sha256.Size {
 			file.Close()
-			if err := ghReplaceFile(filepath.Join(c.dir, ghCacheReadsFile), ghCacheReadsFile+"-", digest[:]); err != nil {
+			if err := c.writeRecord(digest[:]); err != nil {
 				return false, err
 			}
 			return false, errGhCachePrivate
@@ -383,7 +386,29 @@ func (c *ghRelayCache) recordRead(digest [sha256.Size]byte) (bool, error) {
 	if over := len(data) - c.readsBound*sha256.Size; over > 0 {
 		data = data[over:]
 	}
-	return found >= 0, ghReplaceFile(filepath.Join(c.dir, ghCacheReadsFile), ghCacheReadsFile+"-", data)
+	return found >= 0, c.writeRecord(data)
+}
+
+// writeRecord holds the directory's lock and replaces the record with data. Like a store, it
+// marks the directory before it makes its temporary, so a process killed before the rename leaves
+// .writing and the next store reclaims the temporary. A marker already there is an earlier
+// writer's and stays for that store.
+func (c *ghRelayCache) writeRecord(data []byte) error {
+	marker := filepath.Join(c.dir, ".writing")
+	dirty, err := os.OpenFile(marker, os.O_CREATE|os.O_EXCL|os.O_RDONLY, 0o600)
+	if os.IsExist(err) {
+		return c.replaceRecord(filepath.Join(c.dir, ghCacheReadsFile), ghCacheReadsFile+"-", data)
+	}
+	if err != nil {
+		return err
+	}
+	if err := dirty.Close(); err != nil {
+		return err
+	}
+	if err := c.replaceRecord(filepath.Join(c.dir, ghCacheReadsFile), ghCacheReadsFile+"-", data); err != nil {
+		return err
+	}
+	return os.Remove(marker)
 }
 
 func (r *ghCacheRead) load() *ghCacheEntry {
