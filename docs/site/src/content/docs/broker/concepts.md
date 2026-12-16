@@ -624,6 +624,8 @@ marked with tags or annotations:
   (`BROKER_SERVICES` or `BROKER_VM_SERVICES`).
 - **`tier`** is `agent` or `human`.
 - **`type`** is absent for a stored secret. It is `github-app` for a GitHub App key,
+  `github-app-kms` for a GitHub App whose key exists only as a Cloud KMS key version
+  ([A GitHub App key in Cloud KMS](#a-github-app-key-in-cloud-kms)),
   `github-installations` for GitHub installation tokens a minter outside the broker stores
   ([Requests and grants](#requests-and-grants)),
   `google-login` for a Google authorized-user login, `azure-login` for the Entra tenant and client
@@ -643,7 +645,7 @@ marked with tags or annotations:
   stored ([Rolling back](/legion/broker/operate/#what-it-depends-on)). `agent-secrets` writes a
   type only through a broker whose settings answer `secret_type_tag: true`.
   `secret retag NAME --type none` removes both classifier names and the rollback guard.
-- **`github-owners`** is required on a `github-app` or `github-installations` secret, and read on
+- **`github-owners`** is required on a `github-app`, `github-app-kms` or `github-installations` secret, and read on
   no other type. It lists the GitHub accounts the broker hands installation tokens over for,
   separated by spaces
   (`acme-org ada`) and compared without regard to case, a form both stores hold.
@@ -651,7 +653,7 @@ marked with tags or annotations:
   An entry may hold an underscore, which GitHub's sign-up form refuses, because a managed user's login ends in `_<shortcode>` (`mona-cat_octo`).
   A public App can be installed by any account, so an
   installation on an account the list does not
-  name gets no token. A `github-app` or `github-installations` secret without the tag, or with one
+  name gets no token. A `github-app`, `github-app-kms` or `github-installations` secret without the tag, or with one
   that names no account, is refused `github-owners-missing`.
 - **`requesters`** is optional. It names the only people, groups and services that may ask for the
   secret at all: people by the lowercase email they sign in with, Google groups as `group:` and the
@@ -1012,7 +1014,7 @@ at each release and each reuse, whatever the version ([A group's secret](#a-grou
 
 ### GitHub App access words
 
-For a dotted `github-app` secret whose first label is `github`, such as `github.legion`, the
+For a dotted `github-app` or `github-app-kms` secret whose first label is `github`, such as `github.legion`, the
 broker creates five names by appending an access word, for example `github.legion.read`. You do
 not add these names to the profiles file. Each inherits the App's owner, tier, requesters and
 `github-owners` accounts.
@@ -1086,6 +1088,37 @@ than the signing time, for a ten-minute interval between issuance and expiry.
 The proxy reads a grant again when a token is within five minutes of expiry. With an `app`
 profile in the grant, continued use causes another read about every four minutes and the broker
 mints the grant's other GitHub tokens again too. Request an `app` profile in a grant of its own.
+
+### A GitHub App key in Cloud KMS
+
+A `github-app-kms` secret is a GitHub App whose private key exists only as a Cloud KMS key
+version, which the broker asks to sign and never reads.
+Its value names the App and that key version, and no key:
+`{"app_id": "<App id>", "kms_key_version": "projects/<project>/locations/<location>/keyRings/<key ring>/cryptoKeys/<key>/cryptoKeyVersions/<number>"}`.
+The value holds those two fields alone, each once and in that case.
+A value that holds `private_key`, in any case, is refused `value-malformed`, and so is any other field.
+
+The broker signs each App JSON Web Token with Cloud KMS's `AsymmetricSign`, over the SHA-256 digest of the token's signing input, with the key version the value names.
+Each call sends the digest's CRC32C, and the broker uses the signature only where Cloud KMS says it verified that checksum, names that key version, and sends a signature that matches its own CRC32C.
+The broker reaches Cloud KMS with its own Workload Identity credential at its first signature, so its service account needs `roles/cloudkms.signer` on the key, and `roles/cloudkms.publicKeyViewer` to log the key version's fingerprint (below); a broker that serves no such secret never calls Cloud KMS.
+A signature that Cloud KMS refuses, fails or does not give within ten seconds fails the release with `502 MINT_FAILED`, naming Cloud KMS, the key version and the gRPC code, and nothing is sent to GitHub.
+No other way to sign exists.
+
+The broker keeps one signed token for each App, and reuses it for up to eight minutes, a minute inside its nine-minute expiry.
+A value that names another key version discards the token at once.
+When GitHub answers `401` to a reused token, the broker signs one new token and sends the call again; a `401` to that token, or to a token just signed, fails the release.
+
+A broker pod checks a binding, an App and a key version, when the binding becomes the App's current one in that pod: at the first read of a value that names it, at the pod's first load or at a later version of the secret, it has Cloud KMS sign once and asks GitHub's `GET /app` with that token.
+While the binding stays current, the pod reuses that check, and the token while it is under eight minutes old; a value that names another key version starts a new binding, which is checked again, even when it names a key version checked before, and two releases that start a binding at once can each check it.
+Where GitHub answers another App than `app_id`, the pod refuses the secret `value-malformed`, naming the App GitHub answered.
+Where Cloud KMS or GitHub cannot be asked, the pod logs that the value could not be read and checks again at its next load; the release checks the binding itself before its first call meanwhile.
+The check that passes logs `broker: GitHub answers the App a github-app-kms secret names for the JSON Web Token its Cloud KMS key version signs`, with the secret, the App and the key version, and its token is the one the first release carries.
+Beside the release, so that the release does not wait on it, the pod then reads the key version's public key and logs `broker: the public key of a github-app-kms secret's Cloud KMS key version has this fingerprint, in the form GitHub lists the App's keys in` with the same keys and `public_key_fingerprint`: `SHA256:` and a base64 SHA-256 digest, as the App's settings page lists its keys, so the key version can be matched to one of them.
+Where Cloud KMS does not give the public key within ten seconds, the pod logs `broker: the public key of a github-app-kms secret's Cloud KMS key version could not be read, so no fingerprint names it` at WARN instead, with the key version and the error, and serves the secret all the same: `GET /app` is what proves the key version is the App's.
+
+A `github-app-kms` source serves installation tokens as a `github-app` source does.
+It serves no profile whose `github.value` is `app` (`profile-block-mismatch`), since no App JSON Web Token leaves the broker.
+A broker of a release before this type refuses such a secret as `type-unknown`.
 
 ### A private project's secrets
 
@@ -1362,11 +1395,13 @@ The broker evaluates every name
   once is granted there as everywhere.
 - Names that need approval must all need the same approver, else the request is refused
   `MIXED_APPROVERS`; request them separately.
-- A **type secret** has `type=github-app`, `type=github-installations`, `type=google-login`,
-  `type=azure-login`, `type=google-service-account` or `type=anthropic-federation`, and a current
-  stored value. A GitHub App value holds an App identifier and private key.
+- A **type secret** has `type=github-app`, `type=github-app-kms`, `type=github-installations`,
+  `type=google-login`, `type=azure-login`, `type=google-service-account` or
+  `type=anthropic-federation`, and a current stored value. A GitHub App value holds an App
+  identifier and private key, or, for `github-app-kms`, an App identifier and a Cloud KMS key
+  version ([A GitHub App key in Cloud KMS](#a-github-app-key-in-cloud-kms)).
   An [access word](#github-app-access-words) or a declared profile supplies installation tokens.
-  To use the App's own JSON Web Token, ask for a [profile with `value: app`](#a-github-apps-own-token).
+  To use a `github-app` App's own JSON Web Token, ask for a [profile with `value: app`](#a-github-apps-own-token); a `github-app-kms` App's never leaves the broker.
   An installation-token release holds one token for each account in effect: the profile's
   `github.accounts` or the request's target. The profile's repositories or the target narrow
   those tokens. The release is a JSON object of installations, or that one account's bare token
@@ -1942,7 +1977,7 @@ credential of it may go and how it goes in, for every secret of the kind:
 
 A stored secret is behind a kind when its `proxy` tag names that kind. Its `type` tag picks the
 way it takes, and the kind's `ways` must hold it: no type takes `swap`, or `sign` for an AWS key
-pair under a kind that lists `sign` and not `swap`; `github-app`, `github-installations`,
+pair under a kind that lists `sign` and not `swap`; `github-app`, `github-app-kms`, `github-installations`,
 `google-login`, `google-service-account` and `anthropic-federation` take `mint`; `azure-login`
 takes `exchange`. A profile is behind its source's kind. Each policy load refuses the secret, by
 its name, when its `proxy` tag names no kind of the file (`proxy-kind-unknown`), when its way is
@@ -2250,7 +2285,7 @@ and headers, and the kind's and the profile's methods and paths, decide whether 
 A request is handled for one name of one grant: the password's own grant when the request carries
 one of its placeholders, and otherwise the first other live grant of the enrollment, in grant ID
 order, that binds the host and whose placeholder the request carries. A placeholder of another
-grant of the session is therefore swapped on the same connection. A `github-app` or
+grant of the session is therefore swapped on the same connection. A `github-app`, `github-app-kms` or
 `github-installations` name holds one placeholder for each account its App is installed on, and
 the proxy swaps the token of the account the request's path names when the grant holds it:
 `/repos/{owner}/…`, `/orgs/{owner}` and `/users/{owner}` on an API host, and git's
