@@ -34,14 +34,13 @@ import {
   ACTIVITY_OPEN,
   type ActivityRecord,
   type ActivitySighting,
-  ATTACH_ATTACHED_LINE,
   ATTACH_EMBEDDING_WRITE,
+  ATTACH_KEY_STATEMENT,
   ATTACH_PROJECT_STATE,
-  ATTACH_ROLLED_BACK_LINE,
   type AttachDrive,
   type AttachLivenessRun,
+  type AttachOwnerState,
   type AttachSample,
-  type AttachWrites,
   AUX_APPLICATION,
   activityGap,
   admitMeasuredServer,
@@ -49,6 +48,8 @@ import {
   admittedToB5,
   armLeftStanding,
   arrayParamHas,
+  attachComplete,
+  attachDebt,
   attachLivenessCase,
   attachWaitCase,
   awaitQuietComments,
@@ -21140,9 +21141,9 @@ test("R17 6: a failed read belongs to the owed period it read for, with its time
       /^commit issue\/A-1 was refused 1 times in the window \(.*\), and its debt could not be read: the latest read of its period refused at .* failed at .*: canceling statement due to statement timeout$/
     ),
   ]);
-  expect(standingReadError({ read_errors: [failure(0, 5, 6)] }, 0)).toBeUndefined();
-  expect(standingReadError({ read_errors: [failure(0, 5)] }, 1)).toBeUndefined();
-  expect(standingReadError({ read_errors: [failure(1, 5)] }, 1)).toEqual(failure(1, 5));
+  expect(standingReadError({ read_errors: [failure(0, 5, 6)] }, 0, 10)).toBeUndefined();
+  expect(standingReadError({ read_errors: [failure(0, 5)] }, 1, 10)).toBeUndefined();
+  expect(standingReadError({ read_errors: [failure(1, 5)] }, 1, 10)).toEqual(failure(1, 5));
   const owners: LivenessOwner[] = MAIN_WAITS_TRY_SITES.map((site) => ({
     site,
     owner: `issue/${site}`,
@@ -21164,67 +21165,111 @@ test("R17 6: a failed read belongs to the owed period it read for, with its time
   expect(judged.witness).toMatchObject({ sites: { retry: { written_in_time: 1 } } });
 });
 
-test("R17 7: under continuous writes a new project must get its partition and all its vectors within the attach interval and one repair pass; a repair that never runs, a backlog that grows, or an attach or repair transaction of 2.5 s or more fails it", () => {
-  const project = "STATTACH1";
-  const owners = ["STATTACH1-1", "STATTACH1-2", "STATTACH1-3"];
-  const at = (s: number) => new Date(s * 1000).toISOString();
-  const line = (s: number, level: string, msg: string, fields: string) =>
-    `time=${at(s)} level=${level} msg="${msg}" ${fields}`;
-  const threshold = line(
-    1,
-    "INFO",
-    "dispatch: transaction evidence threshold",
-    "threshold_ms=2500"
-  );
-  const listening = line(1, "INFO", "dispatch: listening", "addr=127.0.0.1:1");
-  const rolled = line(
+const B7_PROJECT = "STATTACH1";
+const B7_OWNERS = ["STATTACH1-1", "STATTACH1-2", "STATTACH1-3"];
+const B7_CANARY = "STATTACH1-4";
+const b7At = (s: number) => new Date(s * 1000).toISOString();
+
+/** b7Line is one line of a server's text log s seconds after the epoch. */
+function b7Line(s: number, level: string, msg: string, fields: string): string {
+  return `time=${b7At(s)} level=${level} msg="${msg}" ${fields}`;
+}
+
+/** b7Log is the server's log of a B7 run: its boot, one attach rolled back, the attach and a repair. */
+const b7Log = [
+  b7Line(1, "INFO", "dispatch: transaction evidence threshold", "threshold_ms=2500"),
+  b7Line(1, "INFO", "dispatch: listening", "addr=127.0.0.1:1"),
+  b7Line(
     70,
     "WARN",
-    ATTACH_ROLLED_BACK_LINE,
-    `project=${project} statement="move of the project's rows" bound=900ms rows=0 error="canceling statement due to statement timeout"`
-  );
-  const attached = line(
+    "dispatch: a meaning vector partition attach passed its statement bound and rolled back",
+    `project=${B7_PROJECT} statement="move of the project's rows" bound=900ms rows=0 error="canceling statement due to statement timeout"`
+  ),
+  b7Line(
     75,
     "INFO",
-    ATTACH_ATTACHED_LINE,
-    `project=${project} rows=0 duration=1.25s`
-  );
-  const repair = line(
+    "dispatch: a meaning vector partition was attached",
+    `project=${B7_PROJECT} rows=0 duration=1.25s`
+  ),
+  b7Line(
     90,
     "INFO",
-    OWNER_REPAIR_LINE,
-    `owner=issue/${owners[0]} phase=insert changed=3`
-  );
-  const log = [threshold, listening, rolled, attached, repair].join("\n");
-  const sample = (s: number, attachedNow: boolean, missing: number, backlog: number) => ({
+    "dispatch: meaning vector owner repair batch committed",
+    `owner=issue/${B7_CANARY} phase=insert changed=1`
+  ),
+].join("\n");
+
+/** b7Sample is one read of B7's project at s seconds: every expected owner copied once, but as changed. */
+function b7Sample(
+  s: number,
+  attached: boolean,
+  change: Record<string, Partial<AttachOwnerState>> = {}
+): AttachSample {
+  return {
     at_us: s * S,
-    attached: attachedNow,
-    vectors: 3,
-    missing,
-    backlog,
-  });
-  const writes: AttachWrites = {
-    writers: 3,
-    count: 9000,
-    failed: 0,
-    first_error: null,
-    first_us: 10 * S,
-    last_us: 91 * S,
-    uncovered_ms: 0,
+    attached,
+    owners: [...B7_OWNERS, B7_CANARY].map((id) => ({
+      id,
+      vector: true,
+      repairs: 0,
+      copies: 1,
+      matching: 1,
+      ...change[id],
+    })),
   };
-  const run = (
-    samples: AttachSample[],
-    change: Partial<AttachLivenessRun> = {}
-  ): AttachLivenessRun => ({
-    project,
-    owners,
+}
+
+/** b7Debt is a sample before the release: every owner written, its repair queued, no copy. */
+const b7Debt = b7Sample(
+  5,
+  false,
+  Object.fromEntries(
+    [...B7_OWNERS, B7_CANARY].map((id) => [id, { repairs: 1, copies: 0, matching: 0 }])
+  )
+);
+
+/** b7Run is a B7 run that passes: the debt, the attach at 76 s, every vector copied by 91 s. */
+function b7Run(change: Partial<AttachLivenessRun> = {}): AttachLivenessRun {
+  return {
+    project: B7_PROJECT,
+    owners: B7_OWNERS,
+    canary: B7_CANARY,
+    held_us: 1 * S,
+    debt: b7Debt,
     span: { started_us: 10 * S, ended_us: 145 * S },
-    samples,
-    writes,
+    samples: [
+      b7Sample(20, false, { [B7_CANARY]: { repairs: 1, copies: 0, matching: 0 } }),
+      b7Sample(76, true, { [B7_CANARY]: { repairs: 1, copies: 0, matching: 0 } }),
+      b7Sample(91, true),
+    ],
+    writes: {
+      writers: 3,
+      count: 9000,
+      failed: 0,
+      first_error: null,
+      written: {
+        [B7_OWNERS[0] ?? ""]: 3000,
+        [B7_OWNERS[1] ?? ""]: 3000,
+        [B7_OWNERS[2] ?? ""]: 3000,
+        [B7_CANARY]: 1,
+      },
+      uncovered_ms: 0,
+    },
+    attaches: [
+      meaningFigures("41@1797000000#5/8", {
+        error: "canceling statement due to statement timeout",
+        length_ms: 950,
+      }),
+      meaningFigures("41@1797000000#5/9", { length_ms: 1260 }),
+    ],
+    repairs: [meaningFigures("42@1797000000#6/1", { length_ms: 40 })],
+    floor_ms: 0.687,
     ...change,
-  });
-  const settled = [sample(20, false, 3, 3), sample(76, true, 3, 3), sample(91, true, 0, 0)];
-  const judged = attachLivenessCase(run(settled), log, MEANING_INVOCATION);
+  };
+}
+
+test("R17 7: under continuous writes a new project must get its partition and all its vectors within the attach interval and one repair pass; a repair that never runs, a backlog that grows, or an attach or repair transaction of 2.5 s or more fails it", () => {
+  const judged = attachLivenessCase(b7Run(), b7Log, MEANING_INVOCATION);
   expect(judged).toMatchObject({ id: "meaning-attach-liveness", verdict: "pass", reasons: [] });
   expect(judged.witness).toMatchObject({
     attached_us: 76 * S,
@@ -21235,37 +21280,52 @@ test("R17 7: under continuous writes a new project must get its partition and al
       { outcome: "attached", duration_ms: 1250 },
     ],
   });
-  // The undo control: a partition attached with a vector still uncopied at the span's end fails.
-  const stuck = [sample(20, false, 3, 3), sample(76, true, 3, 3), sample(145, true, 1, 0)];
-  expect(attachLivenessCase(run(stuck), log, MEANING_INVOCATION)).toMatchObject({
+  // The undo control: the partition attached and a vector still uncopied at the span's end fails.
+  const stuck = attachLivenessCase(
+    b7Run({
+      samples: [
+        b7Sample(76, true, { [B7_CANARY]: { copies: 0, matching: 0 } }),
+        b7Sample(145, true, { [B7_CANARY]: { copies: 0, matching: 0 } }),
+      ],
+    }),
+    b7Log,
+    MEANING_INVOCATION
+  );
+  expect(stuck).toMatchObject({
     verdict: "fail",
     reasons: [
-      `${project} did not get its partition and all its vectors within the attach interval and one repair pass (135 s): at ${at(145)} its partition was attached, 1 of its 3 vectors had no copy and 0 owner repairs were queued`,
+      `${B7_PROJECT} did not get its partition and every expected vector, each copied once, within the attach interval and one repair pass (135 s) of the release: at ${b7At(145)} its partition was attached, lacking ${B7_CANARY} (0 copies, 0 matching)`,
     ],
   });
   // A repair that never ran: repairs still queued at the end, and no repair line since the attach.
+  const queued = { [B7_CANARY]: { repairs: 1, copies: 0, matching: 0 } };
   const unrepaired = attachLivenessCase(
-    run([sample(20, false, 3, 3), sample(76, true, 3, 3), sample(145, true, 3, 3)]),
-    [threshold, listening, attached].join("\n"),
+    b7Run({ samples: [b7Sample(76, true, queued), b7Sample(145, true, queued)] }),
+    b7Log.split("\n").slice(0, 4).join("\n"),
     MEANING_INVOCATION
   );
-  expect(unrepaired.verdict).toBe("fail");
   expect(unrepaired.reasons).toContain(
-    `the owner repair of ${project}'s vectors never ran: its partition was attached at ${at(76)}, 3 repairs were still queued at ${at(145)}, and no "${OWNER_REPAIR_LINE}" line names one of its issues since`
+    `the owner repair of ${B7_PROJECT}'s vectors never ran: its partition was attached at ${b7At(76)}, 1 repairs were still queued at ${b7At(145)}, and no "${OWNER_REPAIR_LINE}" line names one of its owners since`
   );
   // A backlog that grew after the attach fails it, whatever was copied at last.
   expect(
     attachLivenessCase(
-      run([sample(76, true, 3, 3), sample(80, true, 3, 5), sample(91, true, 0, 0)]),
-      log,
+      b7Run({
+        samples: [
+          b7Sample(76, true, queued),
+          b7Sample(80, true, { [B7_CANARY]: { repairs: 3, copies: 0, matching: 0 } }),
+          b7Sample(91, true),
+        ],
+      }),
+      b7Log,
       MEANING_INVOCATION
     ).reasons
   ).toEqual([
-    `${project}'s owner repair backlog grew after its partition was attached at ${at(76)}: from 3 to 5 at ${at(80)}`,
+    `${B7_PROJECT}'s owner repair backlog grew after its partition was attached at ${b7At(76)}: from 1 to 3 at ${b7At(80)}`,
   ]);
   // An attach or repair transaction R3 proved open 2.5 s or more fails it; another path's does not.
   const evidence = (s: number, path: string) =>
-    line(
+    b7Line(
       s,
       "INFO",
       "dispatch: transaction open past the evidence threshold",
@@ -21274,9 +21334,9 @@ test("R17 7: under continuous writes a new project must get its partition and al
   const store = "github.com/sjawhar/envoy/internal/dispatch/store";
   expect(
     attachLivenessCase(
-      run(settled),
+      b7Run(),
       [
-        log,
+        b7Log,
         evidence(72, `${store}.(*Store).attachMeaningVectorPartition`),
         evidence(88, `${store}.RepairMeaningVectorOwners`),
         evidence(89, `${store}.(*Store).CommitEmbeddings`),
@@ -21284,49 +21344,275 @@ test("R17 7: under continuous writes a new project must get its partition and al
       MEANING_INVOCATION
     ).reasons
   ).toEqual([
-    `an attach transaction (41@1797000000#5/9) was open 2600 ms at ${at(72)}, 2.5 s or more (R3's evidence line)`,
-    `an owner repair transaction (41@1797000000#5/9) was open 2600 ms at ${at(88)}, 2.5 s or more (R3's evidence line)`,
+    `an attach transaction (41@1797000000#5/9) was open 2600 ms at ${b7At(72)}, 2.5 s or more (R3's evidence line)`,
+    `an owner repair transaction (41@1797000000#5/9) was open 2600 ms at ${b7At(88)}, 2.5 s or more (R3's evidence line)`,
   ]);
-  // With no evidence threshold, a stretch with no write open, a failed write or no write, a pass is
-  // unproven.
-  expect(
-    attachLivenessCase(run(settled), [listening, attached, repair].join("\n"), MEANING_INVOCATION)
-  ).toMatchObject({
-    verdict: "unproven",
-    reasons: [
-      "the server's log holds no transaction evidence threshold of 2500 ms, so no attach or repair transaction is shown open under 2.5 s",
-    ],
-  });
+  const writes = b7Run().writes;
   expect(
     attachLivenessCase(
-      run(settled, { writes: { ...writes, uncovered_ms: 12 } }),
-      log,
+      b7Run({ writes: { ...writes, failed: 2, first_error: "deadlock detected" } }),
+      b7Log,
       MEANING_INVOCATION
     ).reasons
-  ).toEqual([`${project}'s writes left 12 ms with no write open, so they were not continuous`]);
-  expect(
-    attachLivenessCase(
-      run(settled, { writes: { ...writes, failed: 2, first_error: "deadlock detected" } }),
-      log,
-      MEANING_INVOCATION
-    ).reasons
-  ).toEqual([`2 of ${project}'s vector writes failed (first: deadlock detected)`]);
-  expect(
-    attachLivenessCase(run(settled, { writes: { ...writes, count: 0 } }), log, MEANING_INVOCATION)
-      .reasons
-  ).toEqual([`${project} received no vector write`]);
-  expect(
-    uncoveredMs([
-      [0, 30_000],
-      [10_000, 40_000],
-      [52_000, 80_000],
-    ])
-  ).toBe(12);
+  ).toEqual([`2 of ${B7_PROJECT}'s vector writes failed (first: deadlock detected)`]);
   expect(ATTACH_PROJECT_STATE).toContain("public.meaning_vectors_owner_repairs r");
-  expect(ATTACH_EMBEDDING_WRITE).toContain("update public.embeddings");
+  expect(ATTACH_EMBEDDING_WRITE).toContain("returning id");
   expect([goDurationMs("1m2.5s"), goDurationMs("850µs"), goDurationMs("12ms")]).toEqual([
     62_500, 0.85, 12,
   ]);
   expect(goDurationMs("1.5x")).toBeNaN();
   expect(MEANING_CASE_IDS).toContain("meaning-attach-liveness");
+});
+
+test("R18 1: B7 is staged behind the attach key: without a read showing every expected owner's repair debt before the release it is unproven, and the canary, written once before the release, must reach meaning_vectors", () => {
+  const expected = [...B7_OWNERS, B7_CANARY];
+  const written = b7Run().writes.written;
+  expect(attachDebt(b7Debt, expected, written)).toBe(true);
+  // The undo control: round 17 staged no debt, so a project attached before its writes passed.
+  expect(
+    attachLivenessCase(b7Run({ debt: null, samples: [] }), b7Log, MEANING_INVOCATION)
+  ).toMatchObject({
+    verdict: "unproven",
+    reasons: [
+      `the attach key was held 30 s and no read showed ${B7_PROJECT}'s repair debt (each expected owner written, its vector held, an owner repair queued, no copy in meaning_vectors, the partition unattached)`,
+    ],
+  });
+  // A read is no debt where the partition is attached, a vector is already copied, an owner's
+  // repair is not queued, or an owner was never written.
+  const debtWith = (owner: Partial<AttachOwnerState>) =>
+    b7Sample(
+      5,
+      false,
+      Object.fromEntries(
+        expected.map((id) => [
+          id,
+          { repairs: 1, copies: 0, matching: 0, ...(id === B7_CANARY ? owner : {}) },
+        ])
+      )
+    );
+  expect(attachDebt({ ...b7Debt, attached: true }, expected, written)).toBe(false);
+  expect(attachDebt(debtWith({ copies: 1 }), expected, written)).toBe(false);
+  expect(attachDebt(debtWith({ repairs: 0 }), expected, written)).toBe(false);
+  expect(attachDebt(b7Debt, expected, { ...written, [B7_CANARY]: 0 })).toBe(false);
+  // The canary, never written after the release, gets its copy only through the repair.
+  const uncopied = attachLivenessCase(
+    b7Run({
+      samples: [b7Sample(76, true, { [B7_CANARY]: { repairs: 0, copies: 0, matching: 0 } })],
+    }),
+    b7Log,
+    MEANING_INVOCATION
+  );
+  expect(uncopied.verdict).toBe("fail");
+  expect(uncopied.reasons[0]).toContain(`lacking ${B7_CANARY} (0 copies, 0 matching)`);
+  const script = readFileSync(join(import.meta.dir, "short-transactions.ts"), "utf8");
+  expect(script).toMatch(
+    /await keyHolder\.unsafe\(`select pg_advisory_lock\(\$\{MEANING_ATTACH_KEY\}::bigint\)`\);/
+  );
+  // The key is released only after a read showed the debt, with the case log open.
+  expect(script).toMatch(
+    /if \(debt === null\) return attachLivenessCase\([^\n]*\n\s*const log = await openCaseLog\([^\n]*\n\s*await keyHolder\.unsafe\(`select pg_advisory_unlock/
+  );
+});
+
+test("R18 2: every expected owner, its issues and its canary, needs a write that wrote its row and its vector in meaning_vectors exactly once, under the project, at the end", () => {
+  const expected = [...B7_OWNERS, B7_CANARY];
+  expect(attachComplete(b7Sample(91, true), expected)).toBe(true);
+  // The undo control: round 17 took one copied vector of any owner for all of them.
+  const twice = b7Sample(91, true, { [B7_OWNERS[1] ?? ""]: { copies: 2 } });
+  expect(attachComplete(twice, expected)).toBe(false);
+  expect(
+    attachComplete(b7Sample(91, true, { [B7_OWNERS[2] ?? ""]: { vector: false } }), expected)
+  ).toBe(false);
+  expect(
+    attachComplete(b7Sample(91, true, { [B7_OWNERS[0] ?? ""]: { matching: 0 } }), expected)
+  ).toBe(false);
+  expect(
+    attachLivenessCase(b7Run({ samples: [twice] }), b7Log, MEANING_INVOCATION).reasons[0]
+  ).toContain(`lacking ${B7_OWNERS[1]} (2 copies, 1 matching)`);
+  const writes = b7Run().writes;
+  expect(
+    attachLivenessCase(
+      b7Run({
+        writes: {
+          ...writes,
+          written: { ...writes.written, [B7_OWNERS[2] ?? ""]: 0, [B7_CANARY]: 2 },
+        },
+      }),
+      b7Log,
+      MEANING_INVOCATION
+    ).reasons
+  ).toEqual([
+    `no write of ${B7_OWNERS[2]} wrote its row`,
+    `the canary ${B7_CANARY} was written 2 times, not once before the release`,
+  ]);
+  const script = readFileSync(join(import.meta.dir, "short-transactions.ts"), "utf8");
+  expect(script).toContain("writes.written[canary] = canaryRows.length;");
+  expect(script).toMatch(
+    /if \(rows\.length !== 1\) throw new Error\(`a write of \$\{owner\} wrote/
+  );
+});
+
+test("R18 3: the writes' cover is their inner intervals, each from its write's completion to just before its COMMIT was sent, and it must hold from the release to the completing read", () => {
+  const inner: [number, number][] = [
+    [9_000, 40_000],
+    [30_000, 70_000],
+    [60_000, 100_000],
+  ];
+  expect(uncoveredMs(inner, 10_000, 95_000)).toBe(0);
+  // The undo control: round 17 unioned client envelopes and measured only their inner gaps, so a
+  // stretch before the first or after the last write within the interval went unseen.
+  expect(uncoveredMs(inner, 0, 110_000)).toBe(19);
+  expect(
+    uncoveredMs(
+      [
+        [0, 30_000],
+        [42_000, 80_000],
+      ],
+      0,
+      80_000
+    )
+  ).toBe(12);
+  const writes = b7Run().writes;
+  expect(
+    attachLivenessCase(
+      b7Run({ writes: { ...writes, uncovered_ms: 12 } }),
+      b7Log,
+      MEANING_INVOCATION
+    ).reasons
+  ).toEqual([
+    `${B7_PROJECT}'s writes left 12 ms with no write open between the release and the completing read, so they were not continuous`,
+  ]);
+  expect(
+    attachLivenessCase(
+      b7Run({ writes: { ...writes, uncovered_ms: null } }),
+      b7Log,
+      MEANING_INVOCATION
+    ).reasons
+  ).toEqual([`no read of ${B7_PROJECT} followed the release, so its writes' cover is not shown`]);
+  // Each inner interval opens once the write's statement has answered and closes before COMMIT.
+  expect(readFileSync(join(import.meta.dir, "short-transactions.ts"), "utf8")).toMatch(
+    /await writer\.unsafe\("begin"\);\s*const rows: unknown\[\] = await writer\.unsafe\(ATTACH_EMBEDDING_WRITE, \[[^\]]*\]\);\s*const innerFromUs = nowMicros\(\);\s*await writer\.unsafe\(`select pg_sleep\([^`]*`\);\s*const innerToUs = nowMicros\(\);\s*await writer\.unsafe\("commit"\);/
+  );
+});
+
+test("R18 4: B7's attach and owner repair transactions, failed attempts included, are graded from their own bounds and estimate at 2.5 s: one past it fails, one not bounded leaves the case unproven, and no committed attach proves nothing", () => {
+  const run = b7Run();
+  // The undo control: round 17 took the absence of an R3 line as proof of the bound.
+  const rolledLong = meaningFigures("41@1797000000#5/7", {
+    error: "canceling statement due to statement timeout",
+    length_ms: 2600,
+  });
+  expect(
+    attachLivenessCase(
+      b7Run({ attaches: [...run.attaches, rolledLong] }),
+      b7Log,
+      MEANING_INVOCATION
+    )
+  ).toMatchObject({
+    verdict: "fail",
+    reasons: ["41@1797000000#5/7 took 2600 ms, not under 2500 ms"],
+  });
+  expect(
+    attachLivenessCase(
+      b7Run({ repairs: [meaningFigures("42@1797000000#6/2", { length_ms: 3000 })] }),
+      b7Log,
+      MEANING_INVOCATION
+    ).verdict
+  ).toBe("fail");
+  expect(
+    attachLivenessCase(
+      b7Run({ repairs: [meaningFigures("42@1797000000#6/3", { start_by: null })] }),
+      b7Log,
+      MEANING_INVOCATION
+    )
+  ).toMatchObject({ verdict: "unproven" });
+  expect(
+    attachLivenessCase(
+      b7Run({ repairs: [meaningFigures("42@1797000000#6/4", { length_ms: null, ran_ms: 40 })] }),
+      b7Log,
+      MEANING_INVOCATION
+    ).reasons
+  ).toEqual(["1 attach and owner repair transactions have no end the statement log bounds"]);
+  expect(
+    attachLivenessCase(
+      b7Run({ attaches: [run.attaches[0] as MeaningFigures] }),
+      b7Log,
+      MEANING_INVOCATION
+    ).reasons
+  ).toEqual([`the statement log holds no attach of ${B7_PROJECT}'s partition that committed`]);
+  expect(
+    ATTACH_KEY_STATEMENT.test(
+      "select pg_try_advisory_xact_lock($1), exists(select 1 from pg_inherits h"
+    )
+  ).toBe(true);
+});
+
+test("R18 5: before a case log stops its sampler it waits, boundedly, for a read that began after its last transaction ended, and the sampling session is named as the recipe's own", async () => {
+  let at = 1_000_000;
+  const fake = {
+    unsafe: async (query: string) => {
+      if (query === ACTIVITY_LOCKS) {
+        at += 50_000;
+        return [{ from_us: at, held: "[]" }];
+      }
+      return [{ to_us: at, open: "[]" }];
+    },
+  } as unknown as SQL;
+  const sampler = startActivitySampler(fake);
+  await sampler.firstRead(5_000);
+  // The undo control: round 17 stopped at once, with no read past the last end.
+  expect(await sampler.readAfter(1_200_000, 5_000)).toBe(true);
+  const stopped = await sampler.stop();
+  expect(stopped.last_read?.from_us ?? 0).toBeGreaterThanOrEqual(1_200_000);
+  const never = startActivitySampler({
+    unsafe: async () => {
+      throw new Error("connection lost");
+    },
+  } as unknown as SQL);
+  expect(await never.readAfter(0, 200)).toBe(false);
+  await never.stop();
+  const script = readFileSync(join(import.meta.dir, "short-transactions.ts"), "utf8");
+  expect(script).toContain(
+    'await nameSession(sampling, "watch", "short-transactions-meaning-sampler"),'
+  );
+  expect(script).toContain("await log.sampler.readAfter(lastEndUs, ACTIVITY_CLOSING_READ_MS);");
+});
+
+test("R18 6: a read error is judged as of the endpoint observation: one that failed after it, or a clearing after it, does not change what the endpoint saw", () => {
+  const failure = (atUs: number, clearedUs: number | null = null): ReadError => ({
+    period: 0,
+    at_us: atUs,
+    error: "canceling statement due to statement timeout",
+    cleared_us: clearedUs,
+  });
+  expect(standingReadError({ read_errors: [failure(5)] }, 0, 4)).toBeUndefined();
+  expect(standingReadError({ read_errors: [failure(5, 9)] }, 0, 6)).toEqual(failure(5, 9));
+  expect(standingReadError({ read_errors: [failure(5, 9)] }, 0, 9)).toBeUndefined();
+  const owner = (errors: ReadError[], writtenUs: number | null = null) => {
+    const record = flatBacklog(WINDOW_START - S, WINDOW_END + S);
+    record.owners = [
+      {
+        site: "commit",
+        owner: "issue/A-1",
+        history: [
+          { at_us: WINDOW_START + S, what: "refused" },
+          ...(writtenUs === null ? [] : [{ at_us: writtenUs, what: "written" as const }]),
+        ],
+        tokens: ['{"captured":true}'],
+        read_errors: errors,
+      },
+    ];
+    return refusalBacklogSection(record, WINDOW_START, WINDOW_END);
+  };
+  // The undo control: round 17 read every error the owner ever had, so a read failed after the
+  // endpoint made the window's debt unread.
+  expect(owner([failure(WINDOW_END + 5 * S)]).failures).toEqual([]);
+  const unread = [
+    expect.stringMatching(
+      /and its debt could not be read: the latest read of its period refused at /
+    ),
+  ];
+  expect(owner([failure(WINDOW_START + 2 * S, WINDOW_END + 4 * S)]).failures).toEqual(unread);
+  // A period written only after the endpoint was still owed there, so its failed read stands.
+  expect(owner([failure(WINDOW_START + 2 * S)], WINDOW_END + 10 * S).failures).toEqual(unread);
 });

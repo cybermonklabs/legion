@@ -5639,9 +5639,12 @@ own line), so the start is that message less 100 ms. The starts stand only where
 stopped before the case is judged, had a successful read that ended at or before the earliest
 start and one that began at or after the latest end, with no stretch past 100 ms between
 successful reads, the stretch from its last read to its stop included; else every transaction of
-the case has no proven start and the case is unproven. The record keeps each case log's finalized
-sampler (`activity_sampler.cases`: its reads, failed reads, gaps, sightings and coverage, with why
-where it did not cover).
+the case has no proven start and the case is unproven. Before it stops the sampler the case waits
+up to 5 s for a read that began after its last transaction ended; none in that time leaves the end
+uncovered. The sampling session is named `short-transactions-meaning-sampler`, so its own
+statements are among the recipe's sessions no case counts. The record keeps each case log's
+finalized sampler (`activity_sampler.cases`: its reads, failed reads, gaps, sightings and
+coverage, with why where it did not cover).
 Its upper end is the next line its backend logged, another transaction's or its disconnection;
 its lower end is the later of its own last line and its commit timestamp
 (`pg_xact_commit_timestamp`, read after the case: the diagnostic's PostgreSQL starts with
@@ -5704,25 +5707,35 @@ within 200 s of the release. Its control is main's commit run by the case under 
 which waits there; a control that does not wait proves nothing. `meaning-attach-move` (B3) gives
 the attach key back after a cold reset and judges the server's own attach of that project's
 partition, bound 5 s (2.5 s inside a failover window). `meaning-attach-liveness` (B7) runs beside
-B5 and is judged on its own. It makes a project through the server (`POST /api/v1/projects`) and
-three of its issues, and writes each issue's vector, as the queue's commit writes one, on a writer
-of its own: each write's transaction held 30 ms, the writers 10 ms apart, so one starts its write
-before another's commits and a write is always open. A write of a project with no partition
-copies nothing into the default partition and queues an owner repair, which copies the project's
-vectors once the attach has made its partition. Every second it reads whether the partition is
-attached, how many of the issues' vectors have no copy of that vector and model in
-`meaning_vectors`, and how many owner repairs of them are queued. It fails where the project did
-not get its partition and all its vectors within the attach interval and one repair pass (135 s,
-`WRITER_BOUNDS`' attach and repair) of its issues' creation; where its partition was attached and
-repairs were still queued at the last read with no repair line (`OWNER_REPAIR_LINE`) naming one of
-its issues since (a repair that never ran); where its repair backlog grew after the attach; and
-where R3's evidence line (`dispatch: transaction open past the evidence threshold`, 2.5 s) names
-an attach or owner repair transaction, by its opening stack, within the span. It is unproven where
-the log holds no evidence threshold of 2,500 ms, where no write was made, where a write failed, or
-where the writes left a stretch with none open. The record keeps each attach attempt the server's
-log holds for the project: rolled back at a statement's bound (the WARN line's statement, bound and
-rows), refused at a NOWAIT lock (`site=attach`), failed otherwise, or attached (the INFO line's
-rows and duration). Then the writer drives stage each queue and
+B5 and is judged on its own. It takes the attach key the server's attach tries (`pg_advisory_lock`
+on the key of `store.attachMeaningVectorPartitionInTx`), so no attach can run, and makes a project
+through the server (`POST /api/v1/projects`) with three issues and a canary issue. It writes the
+canary's vector once and starts a writer of each issue's vector, as the queue's commit writes one,
+each write answering the row it wrote: each write's transaction held 30 ms, the writers 10 ms
+apart, so one starts its write before another's commits and a write is always open. A write of a
+project with no partition copies nothing into the default partition and queues an owner repair,
+which copies the project's vectors once the attach has made its partition. Within 30 s a read must
+show that repair debt: the partition unattached, and each expected owner (the issues and the
+canary) written, holding its vector, with an owner repair queued and no copy in `meaning_vectors`;
+without it the case is unproven. Then it opens the case's statement log and releases the key, and
+reads the project every second. It fails where the project did not get its partition and every
+expected owner's vector exactly once, under the project with that vector and model, within the
+attach interval and one repair pass (135 s, `WRITER_BOUNDS`' attach and repair) of the release (the
+canary, never written again, gets its copy only through the repair); where its partition was
+attached and repairs were still queued at the last read with no repair line (`OWNER_REPAIR_LINE`)
+naming one of its owners since (a repair that never ran); where its repair backlog grew after the
+attach; where an attach transaction of the project (every attempt's, from its key try, one that
+rolled back included) or an owner repair batch of its owners, from the statement log, took 2.5 s
+or more by its own bounds or its estimate, as the other bounded cases judge one; and where R3's
+evidence line names such a transaction, by its opening stack. It is unproven where an owner's
+writes never wrote its row, where the canary was not written exactly once, where a write failed,
+where the writes left a stretch with none open between the release and the completing read (each
+write counted from its write's completion to just before its COMMIT was sent), where such a
+transaction's start or end is not bounded, or where the log holds no attach that committed. The
+record keeps each attach attempt the server's log holds for the project: rolled back at a
+statement's bound (the WARN line's statement, bound and rows), refused at a NOWAIT lock
+(`site=attach`), failed otherwise, or attached (the INFO line's rows and duration). Then the
+writer drives stage each queue and
 coverage writer on an owner of its own, each holder armed before its writer's pass: the claim (a
 due row with a blank text and a vector, its owner's key held), the owed write (an issue owed a
 text its row does not hold: the queue's owed claim clears an owed text the row already holds,
@@ -5775,7 +5788,9 @@ all, fails it, as does a project whose partition never attached; a period whose 
 succeeded and found no debt is listed and not judged, and one no read of which succeeded, or one
 not written whose latest read failed, leaves the case unproven. A failed read belongs to the owed
 period it read for and is recorded with its time (`read_errors`), so it never touches a period
-written before it. Apart from the transitions, each written owner of an embedding writer must have
+written before it, and it is judged as of the follower's last read: one failed after it, or a
+clearing after it, does not change what that read saw. Apart from the transitions, each written
+owner of an embedding writer must have
 its embedding come all the way through (`completionProbe`), or the case is unproven. A writer never
 seen refused and then written in time leaves it unproven, as does one whose drive could not cancel
 a throttle arm (its cancellation failed or was never answered), whatever its periods show; a
@@ -8147,7 +8162,9 @@ writes `analysis.json` and `analysis.md`:
   after the window's end, judged by what that sample's own cohort reads saw), its cohort was too
   large to follow (unproven, counted against the head), a named owner refused in the window had
   its in-window debt unread (no read of such a period succeeded, or the latest read of one not
-  written failed, each failed read kept against its period with its time), however few its
+  written failed, each failed read kept against its period with its time and judged as of the
+  endpoint's reads: one failed after them, or a clearing after them, does not change what they
+  saw), however few its
   refusals and whatever it had captured, or a named owner refused 3 times or more in the window,
   its debt captured, was not found written after its latest refusal there before the window's
   end. A refusal naming no owner, or one whose owner's reads all succeeded and found no debt, is
