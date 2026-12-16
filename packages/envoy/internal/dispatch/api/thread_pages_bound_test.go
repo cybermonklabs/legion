@@ -148,8 +148,8 @@ func openBoundDatabase(t *testing.T, databaseURL string) *store.Store {
 	return database
 }
 
-// logBoundSettings prints the server settings every reading is taken beside, as cmd/dispatch's
-// README asks of a measurement ("A large test database").
+// logBoundSettings prints the server settings every reading is taken beside, as
+// (cmd/dispatch/README.md, "A large test database") asks of a measurement.
 func logBoundSettings(t *testing.T, database *store.Store) {
 	t.Helper()
 	settings := []string{}

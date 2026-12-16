@@ -1842,11 +1842,12 @@ registers a resource. Each Deployment takes its update strategy from its own cou
 app's and the listener's while `replaceUnderHold` is `true` ([The pods](#the-pods)). The front door
 runs two by default, since with one pod every node drain,
 upgrade or scale-down that moves it takes Dispatch off the tailnet until its replacement is ready.
-Raise `replicas` above 1 only on an envoy image that meets "Running more than one process" in
-`packages/envoy/cmd/dispatch/README.md` (below). Raise `listenerReplicas` above 1 only on an envoy
-image whose listener holds a delivery lease: there a standby pod is ready and serves `/v1` and the
-webhooks while only the lease holder delivers, a stopping holder hands the lease over in about a
-second, and a killed holder's lease is taken over in about six.
+Raise `replicas` above 1 only on an envoy image that meets
+(`packages/envoy/cmd/dispatch/README.md`, "Running more than one process"), below. Raise
+`listenerReplicas` above 1 only on an envoy image whose listener holds a delivery lease: there a
+standby pod is ready and serves `/v1` and the webhooks while only the lease holder delivers, a
+stopping holder hands the lease over in about a second, and a killed holder's lease is taken over
+in about six.
 
 `preStopSeconds` and `terminationGracePeriodSeconds`, 5 and 35 by default, are the app pod's pre-stop wait and its termination grace period ([The pods](#the-pods)).
 A load balancer that takes longer than 5 seconds to stop sending requests to a stopping pod needs a longer wait, and a grace period raised with it.
@@ -2647,14 +2648,15 @@ stack's release measures it, with a poll every 250 milliseconds. The front door 
 instead ([The front door](#the-front-door)).
 
 Above one replica the app runs that many `envoy-dispatch` processes against one Postgres and one
-NATS, and a rolling update runs the previous build beside the new one: "Running more than one
-process" in `packages/envoy/cmd/dispatch/README.md` holds the preconditions. The component meets
-the first, since every pod reads the one `DISPATCH_SIGNING_KEY` in the Secret
+NATS, and a rolling update runs the previous build beside the new one:
+(`packages/envoy/cmd/dispatch/README.md`, "Running more than one process") holds the preconditions.
+The component meets the first, since every pod reads the one `DISPATCH_SIGNING_KEY` in the Secret
 `<hostname>-dispatch`. The second bounds what a migration may change, since the rolling update
-runs the new image's migrations while the previous build is still serving: "Database migrations"
-in the same README holds the rule. The events outbox publishes from one process at a time, under
-a hold another process takes over when its holder stops or loses it (the same README's "Running
-more than one process"). A build from before that hold (#2395) takes none and publishes
+runs the new image's migrations while the previous build is still serving:
+(`packages/envoy/cmd/dispatch/README.md`, "Database migrations") holds the rule. The events outbox
+publishes from one process at a time, under a hold another process takes over when its holder
+stops or loses it (`packages/envoy/cmd/dispatch/README.md`, "Running more than one process"). A
+build from before that hold (#2395) takes none and publishes
 beside the holder, so the roll that first brings the hold, at more than one replica, runs both
 publishers until the last old pod stops; deploy that release at one replica, which recreates the
 pod, and raise the count afterwards. Event writes on different issues commit out of id order, and

@@ -1,8 +1,9 @@
 package main
 
-// The latency proxy's reading of the Postgres wire protocol (README "Document rooms"): it counts
-// the round trips Dispatch's connections make, tells room work from the rest by the SQL of the
-// statements in each round trip, and times the round trips that insert a whole-markdown version.
+// The latency proxy's reading of the Postgres wire protocol (README.md, "Document rooms"): it
+// counts the round trips Dispatch's connections make, tells room work from the rest by the SQL of
+// the statements in each round trip, and times the round trips that insert a whole-markdown
+// version.
 // The relay hands each direction's chunks to a wireTap, which parses them on its own goroutine
 // from the chunk the relay already copied, so the relay's delay queue never waits for the parser.
 

@@ -175,9 +175,10 @@ const (
 // those that start once it has expired take the advisory locks alone, behind the gate, while
 // the first are still committing. The earlier build's own writers, the rows first, run only while
 // the mark is young, as an earlier build that has stopped writes nothing more: an earlier build
-// that still writes past the mark is in the fleet only by its registration, and "What the fleet
-// does not see" (cmd/dispatch/README.md) names the three cases where it is not. No update is
-// lost, nothing deadlocks and nothing else fails, and this build's writers commit in both modes.
+// that still writes past the mark is in the fleet only by its registration, and
+// (cmd/dispatch/README.md, "What the fleet does not see") names the three cases where it is not.
+// No update is lost, nothing deadlocks and nothing else fails, and this build's writers commit in
+// both modes.
 //
 // The mark is the one the publish's trigger stamped (owner_lock_legacy_arrival), never rewritten:
 // its stamp is read and must lie between two readings of the database's clock either side of the

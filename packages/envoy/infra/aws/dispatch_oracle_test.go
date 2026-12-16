@@ -583,7 +583,8 @@ func derefAll(m map[string]*string) map[string]string {
 }
 
 // censusChildren are the deployment's pre-deploy census, which the oracle records and the component
-// does not register: a move's preview deletes them (README, "Moving an existing deployment onto it").
+// does not register: a move's preview deletes them (README.md, "aws:Dispatch", on moving a
+// deployment onto it).
 var censusChildren = []string{"dispatch-census", "dispatch-census-log-group", "dispatch-census-task"}
 
 // componentOracle is the oracle without the deployment's census: its three children, and the
@@ -604,7 +605,7 @@ func componentOracle(t *testing.T) map[string]oracleRegistration {
 
 // The component given the inputs the deployment's Dispatch stack sets registers what that stack
 // registers today, every child with its inputs and its options, apart from what the component
-// changes on purpose and the README's "Moving an existing deployment onto it" names: the bootstrap
+// changes on purpose, which the move onto it names (README.md, "aws:Dispatch"): the bootstrap
 // task's command, the bootstrap's triggers, <name>-roll-on-new-login, and the census the component
 // deletes (censusChildren).
 func TestDispatchReproducesTheOracle(t *testing.T) {

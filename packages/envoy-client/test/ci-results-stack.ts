@@ -129,8 +129,8 @@ export const OTHER_JOBS_CHECK = "second-probe-passes";
 
 /** The line each broker logs once at start, naming the thumbprint of its pod's DPoP key. */
 const DPOP_KEY_LINE = "broker: the proxy's DPoP key";
-/** The message of the line Dispatch writes for each request it served (cmd/dispatch's README,
- *  "Access log"). */
+/** The message of the line Dispatch writes for each request it served
+ *  (packages/envoy/cmd/dispatch/README.md, "Access log"). */
 const ACCESS_LINE = 'msg="dispatch: request"';
 
 /** The probe spec: one statement and its two program checks, each of another job. */

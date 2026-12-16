@@ -8,10 +8,10 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// forkWholeResidual and abortIntentResidual are infra/README.md's words for two cases that still
-// store a released row while a hold is live ("Restoring a lost hold row"), which the rows below
-// pin: each row reads the README for its case, so a fix that refuses the case flips the row on
-// purpose, and the README stops stating a residual the code no longer has.
+// forkWholeResidual and abortIntentResidual are the words of (infra/README.md, "Restoring a lost
+// hold row") for two cases that still store a released row while a hold is live, which the
+// rows below pin: each row reads the README for its case, so a fix that refuses the case flips
+// the row on purpose, and the README stops stating a residual the code no longer has.
 const (
 	forkWholeResidual   = "another history's journal of the live hold put back together with the log entries it names, from a fork taken while the row was `held`"
 	forkWholeRemedy     = "A floor both replicas share, kept outside the database, is the remedy for this case"

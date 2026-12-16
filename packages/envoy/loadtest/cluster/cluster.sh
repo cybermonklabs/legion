@@ -215,7 +215,7 @@
 # <step>/browsertype.txt, and its exit and per-peer sums into <step>/browsertype.json; a peer
 # error is reported, never a step failure.
 #
-# The open-documents drive (open-docs, and step and replay --open-docs M; README "Open
+# The open-documents drive (open-docs, and step and replay --open-docs M; README.md, "Open
 # documents"): loadgen open-docs holds M × the documents of the reading open-docs-2026-11-30.json
 # (packages/envoy/loadtest) open on the copy's Dispatch at its Service, each of its row's size with
 # its row's sockets, each socket typing at --updates-per-minute. It runs in a batch/v1 Job of the

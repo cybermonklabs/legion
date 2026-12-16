@@ -1,10 +1,10 @@
 package main
 
-// The browser-editor workload (README "Editors"): N Yjs peers on the document websocket of the
-// first D seeded specs, each typing into a paragraph at R updates a second, open-loop Poisson. It
-// measures the relay latency (one editor's send to another editor's receipt on the same document)
-// and the durable latency (send to the marker's row in doc_updates), and counts what the rooms
-// acknowledged, refused and closed.
+// The browser-editor workload (the editors of README.md, "The load"): N Yjs peers on the document
+// websocket of the first D seeded specs, each typing into a paragraph at R updates a second,
+// open-loop Poisson. It measures the relay latency (one editor's send to another editor's receipt
+// on the same document) and the durable latency (send to the marker's row in doc_updates), and
+// counts what the rooms acknowledged, refused and closed.
 
 import (
 	"context"

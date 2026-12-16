@@ -194,7 +194,7 @@
 #   text        c-text (plan.md R10): reads every command's --help from
 #               `dispatch --help`, `dispatch claim` (and release) on a Legion-labelled issue,
 #               decoded GET /api/v1 and GET /api/v2, both committed OpenAPI documents,
-#               packages/envoy/cmd/dispatch/README.md outside its "Database migrations" section
+#               packages/envoy/cmd/dispatch/README.md, "Database migrations" left out
 #               (skipping removed-settings lists and printing each skipped line),
 #               packages/envoy/infra/README.md and docs/site/src/content/docs/broker/concepts.md.
 #               Prints every hit with its source, entry and line:
@@ -3297,7 +3297,7 @@ run_text() {
     fi
   done
 
-  # 7-9. Markdown docs: dispatch README (outside "Database migrations"), infra README, broker concepts.
+  # 7-9. Markdown docs: packages/envoy/cmd/dispatch/README.md, "Database migrations" left out; infra README; broker concepts.
   # Lists of removed settings are skipped by heading/paragraph and every skipped line is printed.
   local -a doc_specs=(
     "dispatch-readme|packages/envoy/cmd/dispatch/README.md|1"

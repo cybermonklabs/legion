@@ -384,7 +384,7 @@ func TestOpenDocsDayReadsTheKeptCopies(t *testing.T) {
 }
 
 // TestOpenDocsDayReadsTheWindowOfAKeptMemoryExtract: open-docs-day reads each pod's memory from
-// -from to -to (README, "loadgen open-docs-day"), from Cloud Monitoring or from a kept extract
+// -from to -to (README.md, "loadgen open-docs-day"), from Cloud Monitoring or from a kept extract
 // alike. A 30-minute extract (04:00Z to 04:30Z) judged over 04:15Z to 04:25Z: dispatch-pod-old,
 // whose points end at 04:09Z, is no process of that window, and dispatch-pod-live's restart_count,
 // which rises at 04:28Z, after -to, is no restart in it. So the window's series holds

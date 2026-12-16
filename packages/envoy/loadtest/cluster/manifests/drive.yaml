@@ -1,4 +1,4 @@
-# drive.yaml: the Job the open-documents drive (loadgen open-docs, README "Open documents") runs
+# drive.yaml: the Job the open-documents drive (loadgen open-docs; README.md, "Open documents") runs
 # in: one pod of 4 CPU / 8Gi, request = limit, with an emptyDir /work into which cluster.sh copies
 # a static loadgen and the reading file, and, on an exec's standard input, the copy's Dispatch
 # agent token; it starts loadgen open-docs detached there through kubectl exec, and copies the

@@ -347,7 +347,7 @@ func TestOpenDocsJudgeNamesAMissingReading(t *testing.T) {
 // readings clause, as they do for a gap after its first good sample or a stop before the end:
 // dispatch-pod-a's every read failing until s+50 s (the sampler's error lines), and a second
 // process, dispatch-pod-b, of which cgroup.jsonl holds no line at all, as the cluster copy's
-// sampler leaves every Dispatch pod but the first one running (README, "On the cluster copy").
+// sampler leaves every Dispatch pod but the first one running (README.md, "On the cluster copy").
 func TestOpenDocsJudgeNamesReadingsMissingOfAProcessTheSnapshotsName(t *testing.T) {
 	s := openDocsSeriesTestStart
 	sec := func(n int) time.Time { return s.Add(time.Duration(n) * time.Second) }

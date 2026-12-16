@@ -92,7 +92,7 @@ type Record struct {
 	// and its own settle age (Config.SettleAge, the clock skew it allows), so a create that lands
 	// within its bound, after the candidate was retired, leaves a consumer the record still names,
 	// which the next cleanup deletes. One the server applies past that bound, which is only the
-	// client's deadline, leaves a consumer no record names: a stated limit (README, "Lifetime").
+	// client's deadline, leaves a consumer no record names: a stated limit (README.md, "Lifetime").
 	// Each is also in Retired.
 	Abandoned []Abandoned `json:"abandoned,omitempty"`
 	// Restore is a rollback in progress, which the rollback command writes; Names never writes it.

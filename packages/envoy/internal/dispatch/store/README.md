@@ -71,12 +71,13 @@ a consumer ignores an event type or `kind` it does not know, and acks it;
 a member or a kind is removed only after no running build reads it.
 The decoders that make this true are the listener's (`cmd/listener/delivery.go`), the session plugins' (`packages/envoy-client/src/delivery.ts`, `renderInbound`), the Legion daemon's (`packages/daemon/internal/intake/decode.go`) and the delivery intakes' (`internal/dispatch/delivery/intake.go` and `jobs.go`).
 
-`../../../cmd/dispatch/README.md` has the rule for each surface ("Two builds at once") and for migrations with their examples ("Database migrations"), the naming and the identifiers a set is refused for, and the migration lint and timeouts.
+The rule for each surface is in `../../../cmd/dispatch/README.md`, "Two builds at once", and the rule for migrations with their examples in `../../../cmd/dispatch/README.md`, "Database migrations".
+The same README has the naming and the identifiers a set is refused for, and the migration lint and timeouts.
 
 **Copied approvals retain the review's carried version.**
 Migration `20261210180602_asks_fill_approved_carries_version` fills a missing `approval.approved.carries_version` from the one matching approved review.
 It backfills existing requests and fills older builds' later writes, without overwriting an explicit member or rewriting events.
-The Database migrations section of `../../../cmd/dispatch/README.md` describes the match, refusals, locks and rollback.
+`../../../cmd/dispatch/README.md`, "Database migrations", describes the match, refusals, locks and rollback.
 
 **A migration that drops a table or column the session rule functions read, or retypes such a column, changes them around it.**
 `session_clause_visible` and `session_content_visible` have SQL-standard bodies (`begin atomic … end`), which PostgreSQL stores parsed, binding each name once when a migration creates them (`20261212064519_rule_functions_standard_bodies`).

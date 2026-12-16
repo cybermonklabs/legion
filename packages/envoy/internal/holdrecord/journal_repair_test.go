@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// keyRead is infra/README.md's read of the rows a key signed ("Rotating the hold signing key",
+// keyRead is the read of the rows a key signed (infra/README.md, "Rotating the hold signing key",
 // step 3), with <old> the key's id, and keyDeletes its hand repair's deletes by name (step 4), for
 // each table the statements to run in order for one row the read lists, each placeholder a value
 // it lists: a log entry's hold's journal goes before the entry, since a journal names the log

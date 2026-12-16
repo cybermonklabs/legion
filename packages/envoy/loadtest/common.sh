@@ -103,10 +103,10 @@
 # window start once meta.json names one, and returns 1 as soon as PID has ended without it, saying
 # why from the step's not-run record. A script that acts at a moment of the window waits with it.
 #
-# The replay's inputs (README.md, The replay): stack.sh replay-get and cluster.sh replay-prepare
-# both download and verify the manifest's parts with replay_fetch_parts and replay_get_bundle
-# below. The manifest names no issue; LOADTEST_REPLAY_ISSUE names the one the parts are file
-# artifacts of, and nothing is read or downloaded without it.
+# The replay's inputs (README.md, "The replay (-source replay)"): stack.sh replay-get and
+# cluster.sh replay-prepare both download and verify the manifest's parts with replay_fetch_parts
+# and replay_get_bundle below. The manifest names no issue; LOADTEST_REPLAY_ISSUE names the one the
+# parts are file artifacts of, and nothing is read or downloaded without it.
 
 die() {
   printf '%s: %s\n' "${0##*/}" "$*" >&2
@@ -182,7 +182,7 @@ pg_bindir() {
 # stop/status do not call this: they must still identify and stop an old stack by its pid.
 check_pg_data() {
   local bin=$1 data=$ROOT/pg/data recorded="" version="" major
-  local transition="Keep this root unchanged. Use a fresh LOADTEST_ROOT with stack.sh setup, start and seed, or perform a logical dump/restore upgrade into a separate PostgreSQL 18 root (README.md, Existing roots). Do not reuse this data directory."
+  local transition="Keep this root unchanged. Use a fresh LOADTEST_ROOT with stack.sh setup, start and seed, or perform a logical dump/restore upgrade into a separate PostgreSQL 18 root (README.md, \"Existing roots\"). Do not reuse this data directory."
   if [ -f "$data/PG_VERSION" ]; then
     major=$(cat -- "$data/PG_VERSION")
     [ "$major" = 18 ] ||
@@ -523,7 +523,7 @@ auto_generator_cpus() {
 quota_text() { printf "the pod's CPU quota of %s ('%s' under %s)\n" "$(cpus_text "$1")" "$(cpu_quota)" "$CGROUP_ROOT"; }
 
 # generator_cpus: the list the generator runs on, which check_cpu_lists makes
-# LOADTEST_GENERATOR_CPUS (README.md, CPU pinning). taskset reserves nothing inside a CPU quota:
+# LOADTEST_GENERATOR_CPUS (README.md, "CPU pinning"). taskset reserves nothing inside a CPU quota:
 # CFS throttles every process of the pod once together they pass it, the pinned server side with
 # them. So under LOADTEST_SERVER_CPUS and a quota (quota_cpus), `auto` and an unset list are the
 # first quota_cpus less the server list's count of the pod's CPUs outside the server list, at

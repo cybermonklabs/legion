@@ -35,9 +35,9 @@
 # charged to the CPU the step measures (README.md, "Why the harness reads no heap profile in the
 # window"); without it the heap columns of the tables show -.
 #
-# A --replay step replays the LINUX bundle (README.md, The replay) instead: stack.sh setup
-# (incremental; with --dispatch-commit, envoy-dispatch from that commit, a rev that names no commit
-# refused before anything starts), start, replay-get (the manifest's parts, default
+# A --replay step replays the LINUX bundle (README.md, "The replay (-source replay)") instead:
+# stack.sh setup (incremental; with --dispatch-commit, envoy-dispatch from that commit, a rev that
+# names no commit refused before anything starts), start, replay-get (the manifest's parts, default
 # replay-2026-10-26.json; nothing to do once done; LOADTEST_REPLAY_ISSUE names the issue they are
 # file artifacts of and is required, refused here before anything starts), replay-prepare (this
 # build's template, once per build) and reset --replay, then `loadgen run -source replay` with the

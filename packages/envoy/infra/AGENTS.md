@@ -37,4 +37,4 @@ Operators read `README.md`, which also has the commands and the tests; `docs/nat
 
 - Set a component's output fields after `RegisterComponentResource`, which replaces them.
 
-- The calls a `seed` store mode makes are the grant an operator gives: a change to them changes "The calls each mode makes" in `README.md` in the same commit.
+- The calls a `seed` store mode makes are the grant an operator gives: a change to them changes `README.md`, "The calls each mode makes", in the same commit.

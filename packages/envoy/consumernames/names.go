@@ -112,8 +112,8 @@ type Config struct {
 	// process that retires the candidate without seeing its create end keeps the name in the record
 	// until the client's wait for that create has ended (Record.Abandoned, Cleanup). It is the
 	// client's deadline only: nats-server serves a queued API request whenever it reaches it, so a
-	// create the server applies past it leaves a consumer no record names, a stated limit (README,
-	// "Lifetime"). Required.
+	// create the server applies past it leaves a consumer no record names, a stated limit
+	// (README.md, "Lifetime"). Required.
 	CreateBound time.Duration
 	// CheckKey refuses a logical name before anything is written: CheckKey when nil. A
 	// creator takes it from its family's Naming (FamilyNaming), whose rule is the family's own:
@@ -740,7 +740,7 @@ func (n *Names) reserveFresh(ctx context.Context, sel Selection, record Record, 
 // read at every retirement, for as long as that writer said. A reserver whose bound is longer than
 // this process's (a build that raised it, beside one that did not) can then land a create after
 // the candidate is dropped: a create applied past the bound its retirer knows, the stated limit
-// (README, "Lifetime").
+// (README.md, "Lifetime").
 func (n *Names) abandonCandidate(record Record, op Op) Record {
 	within := op.CreateWithin
 	if within <= 0 || within > n.cfg.CreateBound {

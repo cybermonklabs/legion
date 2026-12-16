@@ -1128,7 +1128,7 @@ func (m *sessionDelivery) refused(sessionID string, err error) *deliveryRefusal 
 	refusal := "the session consumer of " + sessionID + " could not be read or created"
 	// The fresh mode refuses a session whose selection state is lost or unproven rather than create
 	// its consumer from a guess: an ERROR, since an operator's recovery is what ends it
-	// (consumernames' README, "Recovery").
+	// (consumernames/README.md, "Recovery").
 	const selectionRefused = "session consumer selection refused; the registration is refused"
 	switch {
 	case errors.Is(err, consumernames.ErrMalformedRecord):

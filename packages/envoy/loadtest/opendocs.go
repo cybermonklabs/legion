@@ -1,10 +1,10 @@
 package main
 
-// The open-documents drive (loadgen open-docs, README "Open documents"): it keeps a whole-number
-// multiple of a reading's documents open on one Dispatch at the same time, each document of its
-// row's size with its row's sockets, for a warm-up and a measured time, every socket typing at the
-// drive's own rate, and writes its report open-docs.json. The reading file is open-docs-day's
-// (opendocs_mix.go); each socket is a browser editor of editors.go (dialEditor).
+// The open-documents drive (loadgen open-docs; README.md, "Open documents"): it keeps a
+// whole-number multiple of a reading's documents open on one Dispatch at the same time, each
+// document of its row's size with its row's sockets, for a warm-up and a measured time, every
+// socket typing at the drive's own rate, and writes its report open-docs.json. The reading file is
+// open-docs-day's (opendocs_mix.go); each socket is a browser editor of editors.go (dialEditor).
 
 import (
 	"cmp"
