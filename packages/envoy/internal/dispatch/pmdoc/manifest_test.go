@@ -1364,6 +1364,38 @@ func TestPlanTaskSizeIsWholeMinutes(t *testing.T) {
 	}
 }
 
+// A manifest compiles from its own words alone: init compiles the embedded one before any manifest
+// is installed, and Install compiles the store's while another is installed. A `minutes` default
+// no document can hold (heldMinutesValue) is refused as the writer refuses such a value
+// (heldMinutesRefusal), whichever manifest is installed and whether one is, so with none installed
+// the compile answers that refusal, the message init panics with on such an embedded manifest,
+// and reads no installed manifest. It fails where the check of the default asks the installed
+// manifest whether this build creates the attribute: with none installed, that read panics.
+func TestAManifestCompiledWithNoneInstalledRefusesAMinutesDefaultNoDocumentHolds(t *testing.T) {
+	runsAlone(t)
+	previous := active.Load()
+	t.Cleanup(previous.install)
+	var value BlockSchema
+	if err := json.Unmarshal(blockSchemaJSON, &value); err != nil {
+		t.Fatal(err)
+	}
+	changeManifestAttribute(t, &value, "plan_task", "size", func(attr *BlockAttributeSchema) { attr.Default = float64(-1) })
+	raw, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf(`invalid: type "plan_task" attribute "size" default: %v`, heldMinutesRefusal("size"))
+	active.Store(nil)
+	defer func() {
+		if panicked := recover(); panicked != nil {
+			t.Fatalf("compiling a manifest whose plan_task size defaults to -1 with no manifest installed panicked: %v; want the refusal %q, so that init panics with %q", panicked, want, "pmdoc: embedded block schema: "+want)
+		}
+	}()
+	if _, err := compileManifest(raw); err == nil || err.Error() != want {
+		t.Fatalf("compiling a manifest whose plan_task size defaults to -1 with no manifest installed = %v; want %q", err, want)
+	}
+}
+
 // Until the raise that creates plan_task's size (planTaskSizeCreatableSince), this build keeps a
 // stored size a write leaves unchanged - an edit of another of the task's attributes, a write of
 // the whole document giving the task the count it holds in either spelling, the most permissive

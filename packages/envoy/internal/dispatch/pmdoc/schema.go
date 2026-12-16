@@ -321,16 +321,12 @@ func validateAttributeValue(typeName, name string, attr BlockAttributeSchema, va
 			return fmt.Errorf("must be a bool, got %T", value)
 		}
 	case BlockAttributeMinutes:
-		if _, ok := heldMinutesValue(value); ok {
-			break
-		}
-		// The words say what the write takes: any count a document holds where this build writes
-		// the attribute as the version-16 build does, in that build's words, and the bound a write
-		// sets a value to where it creates the attribute (refuseSetMinutes).
-		if bridgesMinutes(Element{Kind: AttributeElement, Block: typeName, Name: name}) {
+		// A value no document holds, refused in the writer's words (encodeTypedAttribute). The
+		// check reads value and nothing else: a manifest's compile runs it on a default, at init
+		// before any manifest is installed and at Install while another is.
+		if _, ok := heldMinutesValue(value); !ok {
 			return heldMinutesRefusal(name)
 		}
-		return minutesRefusal(name)
 	case BlockAttributeEnum:
 		text, ok := value.(string)
 		if !ok {

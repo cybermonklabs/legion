@@ -700,7 +700,9 @@ func refuseUncreatableIn(nodes []*Node, held func() *Node, whole bool) error {
 	var made []Element
 	seen := make(map[Element]bool)
 	manifest.eachElement(nodes, func(element Element) bool {
-		if manifest.uncreatable[element] && !seen[element] && !bridgesMinutes(element) {
+		// A `minutes` attribute this build cannot create is one it bridges (bridgesMinutes), read
+		// off the snapshot loaded above.
+		if manifest.uncreatable[element] && !seen[element] && !manifest.minutesAttribute(element) {
 			seen[element] = true
 			made = append(made, element)
 		}
