@@ -35,6 +35,11 @@ _INSTALL = [
     "//:bun_install_inputs",
 ]
 
+# What a target that runs bazel/bun/runner.sh with the install holds beside its own files, for one
+# these macros do not make: a browser spec group, which runs it under the tool wrapper
+# (packages/dispatch/BUILD.bazel). One list, so a file the runner comes to read reaches both.
+RUNNER_DATA = _PINS + _INSTALL
+
 # A `before` for a target whose tests read packages/contracts/dist (Playwright's Node, which reads
 # the package's built modules): the contracts build in the target's own copy, which then holds
 # //packages/contracts:srcs. Nothing commits dist/, and the build takes under a second.

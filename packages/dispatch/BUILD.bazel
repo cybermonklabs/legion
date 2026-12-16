@@ -1,5 +1,5 @@
 load("@bazel_skylib//lib:shell.bzl", "shell")
-load("//bazel/bun:defs.bzl", "GEN_API", "bun_build", "bun_script_test", "bun_test", "same_test_script")
+load("//bazel/bun:defs.bzl", "GEN_API", "RUNNER_DATA", "bun_build", "bun_script_test", "bun_test", "same_test_script")
 load("//bazel/sh:defs.bzl", "step_test")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 load(":browser-groups.bzl", "BROWSER_REAL_GROUPS", "BROWSER_SPLIT_SPECS", "BROWSER_STUB_SECONDS")
@@ -772,13 +772,7 @@ _GROUP_COMMAND_DATA = [
     "//.github/scripts:dispatch-browser-shard-record.sh",
     "//.github/scripts:dispatch-browser-shard-suite.sh",
     "//scripts/e2e/lib:process-tree.sh",
-    # What every target of bazel/bun/runner.sh holds: the pinned Bun, .bun-version and the
-    # repository's pins (bazel/bun/defs.bzl's _PINS), and the install's manifest.
-    "//:.bun-version",
-    "//:bazel_pins",
-    "@bun//:bun",
-    "@bun_deps//:package.json",
-]
+] + RUNNER_DATA
 
 # The before step of every group: the API documents the install's postinstall would assemble
 # (GEN_API) and contracts' built dist/, which Playwright's Node resolution reads.
