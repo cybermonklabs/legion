@@ -1,4 +1,4 @@
-// The box's reading of a list's Markdown source (`textarea-list-source.ts`) at a checkout,
+// The box's reading of a list's Markdown source (`textarea-list-box-reading.ts`) at a checkout,
 // compared with the readings of two pinned references, the sequential reader of e8f39140 and the
 // reader of 3b38c073, and the checkout's whole-text reads on outlines of growing length:
 //
@@ -6,9 +6,9 @@
 //     --reference-current <file> --out <report.json> [--control raw]
 //
 // <checkout> holds the reader under test at `SOURCE`, with its dependencies installed. Each
-// reference is `SOURCE`'s bytes at its pinned commit, a file anywhere: the run imports it from a
-// copy beside the checkout's own `SOURCE`, and refuses a file whose git blob id is not the pinned
-// one, so no other code stands in for a reference.
+// reference is `REFERENCE_SOURCE`'s bytes at its pinned commit, a file anywhere: the run imports
+// it from a copy beside the checkout's own `SOURCE`, and refuses a file whose git blob id is not
+// the pinned one, so no other code stands in for a reference.
 //
 // For each text the run compares what the keys read: `boxBlocks`, every node with its kind,
 // fields and place; the lines `isEmptyItemChain` holds; and every line's `sourceLine`, with
@@ -28,7 +28,7 @@
 // fails, and so does a throw while the reads are counted; a count that changes otherwise is
 // listed as `varying`.
 //
-// `--control raw` reads one chain text, `CONTROL_WITNESS`, with the checkout's `readerBlocks` in
+// `--control raw` reads one chain text, `CONTROL_WITNESS`, with the checkout's `micromarkBlocks` in
 // place of its `boxBlocks`, a reading that leaves out the box's empty item, against both
 // references' `boxBlocks`, and nothing else: it must find that the text reads otherwise.
 // `--control line12` reads each text of `LINE12_PINS` with the sequential reference's reader
@@ -36,8 +36,8 @@
 // one reads otherwise. The current reference already reads four of them as line 12 does: the
 // seed-7 text and quoted cascades 1, 3 and 5, where the two references disagree.
 //
-// Plan v241 moves the pins of exactly the 28 texts whose box reading the application's reader
-// changes alter: 27 by table v36 line 12, which reads a line of markers alone under an item's
+// Plan v241 moves the pins of exactly the 30 texts whose box reading the application's reader
+// changes alter: 29 by table v36 line 12, which reads a line of markers alone under an item's
 // words as a chain whatever stands above it, and `audit/264`, whose empty item after code the box
 // now reads where Dispatch's readers read one. `LINE12_PINS` holds those readings, from the
 // checkout's reader at the blob it records, each with the model's box reader agreeing on its chain
@@ -58,7 +58,8 @@ import type { spyOn } from "bun:test";
 import { generateTexts } from "./cases.ts";
 import { boxMarkerLines } from "./named.ts";
 
-const SOURCE = "packages/dispatch/web/src/features/conversation/textarea-list-source.ts";
+const SOURCE = "packages/dispatch/web/src/features/conversation/textarea-list-box-reading.ts";
+const REFERENCE_SOURCE = "packages/dispatch/web/src/features/conversation/textarea-list-source.ts";
 const LINE12_PINS = join(import.meta.dir, "reader-equivalence-line12.json");
 
 const REFERENCES = {
@@ -140,14 +141,14 @@ interface Line {
   readonly [fact: string]: unknown;
 }
 
-/** The exports of `SOURCE` this run reads, which every pinned version has. */
+/** What the run reads of a reader. The references export micromark's reading, without the box's
+ *  empty items, as `readerBlocks`, and the checkout as `micromarkBlocks`. */
 interface Reader {
   boxBlocks(text: string): readonly unknown[];
-  readerBlocks(text: string): readonly unknown[];
+  micromarkBlocks(text: string): readonly unknown[];
   isEmptyItemChain(text: string, start: number): boolean;
   sourceLine(text: string, offset: number): Line;
 }
-const READER_EXPORTS = ["boxBlocks", "readerBlocks", "isEmptyItemChain", "sourceLine"] as const;
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -159,7 +160,7 @@ function blobId(path: string): string {
   return createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
 }
 
-async function load(path: string): Promise<Reader> {
+async function load(path: string, micromark: "micromarkBlocks" | "readerBlocks"): Promise<Reader> {
   if (!existsSync(path)) throw new SetupError(`no reader source at ${path}`);
   let module: Record<string, unknown>;
   try {
@@ -167,10 +168,11 @@ async function load(path: string): Promise<Reader> {
   } catch (error) {
     throw new SetupError(`cannot import ${path}: ${message(error)}`);
   }
-  for (const name of READER_EXPORTS) {
+  for (const name of ["boxBlocks", micromark, "isEmptyItemChain", "sourceLine"]) {
     if (typeof module[name] !== "function") throw new SetupError(`${path} exports no ${name}`);
   }
-  return module as unknown as Reader;
+  const { boxBlocks, isEmptyItemChain, sourceLine } = module as unknown as Reader;
+  return { boxBlocks, isEmptyItemChain, micromarkBlocks: module[micromark] as Reader["micromarkBlocks"], sourceLine };
 }
 
 interface EditorChoice {
@@ -308,7 +310,7 @@ const KNOWN: readonly Text[] = [
 ];
 
 /** A line of markers alone under an item's words, which the box reads as an empty item and
- *  Dispatch's readers as a setext underline, so `readerBlocks` and `boxBlocks` differ on it. */
+ *  Dispatch's readers as a setext underline, so `micromarkBlocks` and `boxBlocks` differ on it. */
 const CONTROL_WITNESS: Text = { id: "chain-witness", text: "- Alpha\n  - " };
 
 function lineStarts(text: string): number[] {
@@ -353,7 +355,7 @@ type Facts = Reading | { readonly throws: string };
 
 function factsOf(reader: Reader, text: string, starts: readonly number[], raw: boolean): Facts {
   try {
-    const blocks = raw ? reader.readerBlocks(text) : reader.boxBlocks(text);
+    const blocks = raw ? reader.micromarkBlocks(text) : reader.boxBlocks(text);
     return {
       blocks: JSON.stringify(canonical(blocks)),
       chains: starts.filter((start) => reader.isEmptyItemChain(text, start)),
@@ -685,7 +687,7 @@ async function main(args: Args) {
       const blob = blobId(path);
       if (blob !== REFERENCES[name].blob) {
         throw new SetupError(
-          `${REFERENCES[name].flag} ${path} has blob ${blob}, not ${REFERENCES[name].blob}, ${SOURCE} at ${REFERENCES[name].commit}`
+          `${REFERENCES[name].flag} ${path} has blob ${blob}, not ${REFERENCES[name].blob}, ${REFERENCE_SOURCE} at ${REFERENCES[name].commit}`
         );
       }
       return [name, { blob, commit: REFERENCES[name].commit, path }];
@@ -701,9 +703,9 @@ async function main(args: Args) {
   try {
     for (const name of REFERENCE_NAMES) copyFileSync(args[name], join(copies, `${name}.ts`));
     readers = {
-      current: await load(join(copies, "current.ts")),
-      head: await load(headPath),
-      sequential: await load(join(copies, "sequential.ts")),
+      current: await load(join(copies, "current.ts"), "readerBlocks"),
+      head: await load(headPath, "micromarkBlocks"),
+      sequential: await load(join(copies, "sequential.ts"), "readerBlocks"),
     };
   } finally {
     rmSync(copies, { force: true, recursive: true });
@@ -728,7 +730,7 @@ async function main(args: Args) {
       compareCorpus(
         run,
         "control-raw-witness",
-        "one chain text, read by the checkout's readerBlocks in place of its boxBlocks; not the audit or generated set",
+        "one chain text, read by the checkout's micromarkBlocks in place of its boxBlocks; not the audit or generated set",
         [CONTROL_WITNESS]
       ),
     ];
@@ -780,7 +782,7 @@ async function main(args: Args) {
     exit: failures.length > 0 ? 1 : 0,
     failures,
     firstDifference: run.firstDifference ?? null,
-    head: { blob: headBlob, blobIsCurrent: headBlob === REFERENCES.current.blob, path: headPath },
+    head: { blob: headBlob, path: headPath },
     known: run.raw ? null : { inputs: KNOWN, policy: READING_POLICY },
     line12: {
       plan: line12Pins.plan,
@@ -803,7 +805,7 @@ async function main(args: Args) {
 async function writeLine12(root: string, from: string): Promise<number> {
   const headPath = `${root}/${SOURCE}`;
   if (!existsSync(headPath)) throw new SetupError(`the checkout has no ${SOURCE}: ${headPath}`);
-  const head = await load(headPath);
+  const head = await load(headPath, "micromarkBlocks");
   const tests = join(root, "packages/dispatch/web/src/__tests__");
   const { fromMarkdown } = await import(Bun.resolveSync("mdast-util-from-markdown", tests));
   const { gfm } = await import(Bun.resolveSync("micromark-extension-gfm", tests));
@@ -845,7 +847,7 @@ try {
   console.log(`LINE12 plan=${report.line12.plan} pinned=${report.line12.pinned} read=${report.line12.read.length} source=${report.line12.source.blob} unused=${JSON.stringify(report.line12.unused)}`);
   if (out !== undefined) writeFileSync(out, `${JSON.stringify(report, null, 1)}\n`);
   for (const [name, pin] of Object.entries(report.references)) console.log(`PIN ${name} ${pin.commit} blob ${pin.blob}`);
-  console.log(`HEAD ${report.head.path} blob ${report.head.blob}${report.head.blobIsCurrent ? " (3b38c073's own)" : ""}`);
+  console.log(`HEAD ${report.head.path} blob ${report.head.blob}`);
   for (const corpus of report.corpora) {
     const { chainLines, compared, mismatches } = corpus;
     console.log(

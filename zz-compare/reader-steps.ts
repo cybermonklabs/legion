@@ -9,11 +9,13 @@ import { type CensusText, frozenSet, SAMPLED_LINES, sampledSet } from "./key-cen
 const USAGE = "usage: bun reader-steps.ts <root> [<out.json>] [--set 1|2] [--texts <regexp> | --ids <ids.json> | --slice <i>/<n>]";
 const CONVERSATION = "packages/dispatch/web/src/features/conversation";
 const KEY = "textarea-list-newline.ts";
+const EMPTY = "textarea-list-newline-empty.ts";
 const INTENT = "textarea-list-newline-intent.ts";
+const FORMS = "textarea-list-newline-forms.ts";
+const SEAM_MODULES = [KEY, EMPTY, INTENT, FORMS] as const;
 const OBSERVER = "__readerCensus";
-// The own-line form (table v40 line 54) is the plain form written with the new marker on a line of
-// its own, and its blank-line forms take their names after `OWN_LINE`, so each counts as the form
-// it is.
+// The own-line form is the plain form written with the new marker on a line of its own, and its
+// blank-line forms take their names after `OWN_LINE`, so each counts as the form it is.
 const FORM_PATHS: Readonly<Record<string, string>> = {
   "the plain form": "form1",
   "the own-line form": "form1",
@@ -249,11 +251,24 @@ class CopySource {
   }
 }
 
-function instrument(source: CopySource): boolean {
+/** Patches the seams of `source` where it is one of `SEAM_MODULES`, and adds the form names it
+ * holds to `formNames`; true where the patched copy reports to the observer. */
+function instrument(source: CopySource, formNames: string[]): boolean {
   if (source.nodes().some((node) => source.ts.isIdentifier(node) && node.text === OBSERVER)) {
     throw new SetupError(`${source.path}: the observer name is already used`);
   }
-  if (basename(source.path) === KEY) {
+  const literals = (node: Node): string[] =>
+    source.ts.isStringLiteral(node)
+      ? [node.text]
+      : source.ts.isConditionalExpression(node)
+        ? [...literals(node.whenTrue), ...literals(node.whenFalse)]
+        : [];
+  const names = (fn: FunctionDeclaration): string[] =>
+    source.nodes(fn.body).flatMap((node) =>
+      source.ts.isPropertyAssignment(node) && node.name.getText(source.file) === "name" ? literals(node.initializer) : []
+    );
+  const base = basename(source.path);
+  if (base === EMPTY) {
     const empty = source.fn("emptyItemPlan", 5);
     source.markReturn(source.seam(empty, 'if (found.after.length > 0) return "unchanged";', "X2 parent blocks"), 'note("X2")');
     const liftGuard = source.seam(empty, [
@@ -265,6 +280,9 @@ function instrument(source: CopySource): boolean {
     source.markReturn(liftGuard, extracted
       ? 'note("unlisted", { guard: "itemLiftPlan returned unchanged" })'
       : 'note("unlisted", { guard: parent === undefined ? "unreadable parent marker" : "no-column-change lift" })');
+    return true;
+  }
+  if (base === KEY) {
     const key = source.fn("listNewlineEdit", 3);
     source.seam(key, "const plan = newlinePlan(text, caret);", "real planner");
     source.markReturn(source.seam(key, "if (plan === undefined) return undefined;", "browser-owned"), 'note("browser-owned")');
@@ -272,24 +290,15 @@ function instrument(source: CopySource): boolean {
     source.seam(key, "return checkedNewline(text, plan, caret);", "checked output");
     return true;
   }
-  if (basename(source.path) !== INTENT) return false;
+  if (base === FORMS) {
+    formNames.push(...names(source.fn("blankForms", 2)));
+    return false;
+  }
+  if (base !== INTENT) return false;
   const checked = source.fn("checkedNewline", 3);
   source.seam(checked, "const { intent } = plan;", "before-derived intent");
   source.enter(checked, "intent(plan.intent)");
-  const literals = (node: Node): string[] =>
-    source.ts.isStringLiteral(node)
-      ? [node.text]
-      : source.ts.isConditionalExpression(node)
-        ? [...literals(node.whenTrue), ...literals(node.whenFalse)]
-        : [];
-  const names = [checked, source.fn("blankForms", 2)].flatMap((fn) =>
-    source.nodes(fn.body).flatMap((node) =>
-      source.ts.isPropertyAssignment(node) && node.name.getText(source.file) === "name" ? literals(node.initializer) : []
-    )
-  );
-  if (JSON.stringify([...names].sort()) !== JSON.stringify(Object.keys(FORM_PATHS).sort())) {
-    throw new SetupError(`${source.path}: form names changed: ${JSON.stringify(names)}`);
-  }
+  formNames.push(...names(checked));
   source.one(
     source.nodes(checked.body).filter((node) => source.ts.isTemplateExpression(node) && node.head.text === OWN_LINE),
     "checkedNewline: the own-line blank-line form names"
@@ -305,21 +314,21 @@ function instrument(source: CopySource): boolean {
     ),
     "form(name, failed)"
   );
-  source.seam(checked, `if (refusal(intent, sublistSplit, failed, plain, first.raw, empty) !== undefined) {
+  source.seam(checked, `if (refusal(intent, sublistSplit, failed, plain, first.raw, [empty, left]) !== undefined) {
     return { caret, end: caret, start: caret, text: "" };
   }`, "named refusal output");
   const refusal = source.fn("refusal", 5);
   for (const [guard, path] of [
-    ['if (failed.some(({ failure }) => failure.check === 4)) return "X3";', "X3"],
-    ['if (empty !== undefined && holdsCodeOpen(plain, raw, empty)) return "X4";', "X4"],
-    ['if (emptyOrBare && failed.every(({ failure }) => failure.later)) return "X1";', "X1"],
+    ['if (failed.some(({ failure }) => failure.check === 4)) return "typedWord";', "X3"],
+    ['if (empties.some((at) => at !== undefined && holdsCodeOpen(plain, raw, at))) return "heldCode";', "X4"],
+    ['if (emptyOrBare && failed.every(({ failure }) => failure.later)) return "laterBlock";', "X1"],
     [
       `if (
         sublistSplit &&
         failed.every(({ failure }) => failure.later || failure.check <= 2) &&
         failed.some(({ failure }) => failure.later)
       ) {
-        return "X1";
+        return "laterBlock";
       }`,
       "X1",
     ],
@@ -431,6 +440,7 @@ async function census(args: Args) {
   const sources: { path: string; originalSha256: string; copySha256: string; seams: CopySource["seams"] }[] = [];
   const dependencies = new Map<string, { path: string; sha256: string }>();
   const observerPath = join(copy, "observer.ts");
+  const formNames: string[] = [];
   try {
     writeFileSync(observerPath, OBSERVER_SOURCE);
     const copyModule = (path: string): string => {
@@ -440,7 +450,7 @@ async function census(args: Args) {
       const text = readFileSync(path, "utf8");
       originals.set(path, text);
       const source = new CopySource(ts, path, text);
-      const observed = instrument(source);
+      const observed = instrument(source, formNames);
       for (const node of source.nodes()) {
         if (
           (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(node.expression) && node.expression.text === "require"))) ||
@@ -463,7 +473,11 @@ async function census(args: Args) {
       return target;
     };
     const shadowPath = copyModule(join(conversation, KEY));
-    if (!originals.has(join(conversation, INTENT))) throw new SetupError("the copied key does not import the instrumented intent checker");
+    const unreached = SEAM_MODULES.filter((name) => !originals.has(join(conversation, name)));
+    if (unreached.length > 0) throw new SetupError(`the copied key does not import the modules that hold seams: ${JSON.stringify(unreached)}`);
+    if (JSON.stringify([...formNames].sort()) !== JSON.stringify(Object.keys(FORM_PATHS).sort())) {
+      throw new SetupError(`checkedNewline and blankForms: form names changed: ${JSON.stringify(formNames)}`);
+    }
     const changedSources = () => [...originals].filter(([path, text]) => readFileSync(path, "utf8") !== text).map(([path]) => path);
     const beforeImport = changedSources();
     if (beforeImport.length > 0) throw new SetupError(`helper source changed during copying: ${JSON.stringify(beforeImport)}`);
