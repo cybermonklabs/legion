@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # The runner of //packages/daemon/internal/daemon:daemon_step_models_chain_test, which
-# bazel/sh/deadline.sh runs: it runs the target's inner test, the package's go_test compiled with
-# the e2e tag (go_tagged_inner, bazel/go/defs.bzl), over the step-models chain.
+# bazel/tools/with-tools.sh runs once the target's Postgres server is up, under the target's
+# deadline (bazel/sh/defs.bzl's service_sh_test): it runs the target's inner test, the package's
+# go_test compiled with the e2e tag (go_tagged_inner, bazel/go/defs.bzl), over the step-models
+# chain.
 #
 # TestStepModelsLive writes its evidence to the directory LEGION_E2E_STEP_MODELS_EVIDENCE names,
 # and writes passed.txt there as its last act, only where it neither failed nor skipped
