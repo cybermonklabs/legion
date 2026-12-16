@@ -1222,8 +1222,7 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The workspace files go list reads for textcheck_go_list_test and the worker
-# image's build, which copies them.
+# The workspace files the worker image's build copies.
 # keep
 exports_files(
     [
@@ -1232,7 +1231,6 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon:__pkg__",
-        "//packages/daemon/internal/textcheck:__pkg__",
     ],
 )
 

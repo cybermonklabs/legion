@@ -469,8 +469,7 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # go-daemon, for the tests that run the host go: the daemon module's api_census_test,
-      # supervise_table_pins_test and textcheck_go_list_test, and legion-carry_test. Restored before
+      # go-daemon, for the test that runs the host go: legion-carry_test. Restored before
       # setup-bazel and any module download, and passed at one fixed path (GOCACHE in the leg's
       # runtime.bazelrc).
       # why: .github/ci-notes/ci-job-test-arm64.md#restore-ordering
