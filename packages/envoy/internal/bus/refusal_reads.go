@@ -325,16 +325,7 @@ func (c *Client) UpdateExistingConsumer(ctx context.Context, stream string, conf
 	}
 	conn := c.Connection()
 	beforeHeldStateRead(conn)
-	var version string
-	if c.lockHeld(ctx) {
-		read, answered := readHeldWithin(ctx, true, conn.ConnectedServerVersion)
-		if !answered {
-			return nil, fmt.Errorf("bus: update consumer %s of %s: %w", name, stream, c.unreadBeforeSend(ctx))
-		}
-		version = read
-	} else {
-		version = conn.ConnectedServerVersion()
-	}
+	version := conn.ConnectedServerVersion()
 	subject := consumerCreateSubject(version, stream, &config)
 	reply, err := c.requestConfirmed(ctx, subject, data)
 	if err != nil {
