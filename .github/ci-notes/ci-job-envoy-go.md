@@ -34,8 +34,8 @@ On a pull request, `.github/workflows/ci-job-envoy-go.yaml` also skips
 `packages/envoy/internal/cipher/natscallout/BUILD.bazel` runs its race build in the separate
 `natscallout_storm_race_test`, while `natscallout_test` skips it. That target carries no
 `merge-group-placement` tag, so a test leg of ci.yaml runs it on every merge group and daily run,
-and on a pull request whose change reaches it unless the newest `test-times` artifact measures it
-above 600 s uncached. On a pull request, then, the race build of that target runs the storm that
+and on a pull request whose change reaches it. On a pull request, then, the race build of that
+target runs the storm that
 the native leg skips.
 The target is `exclusive`, so Bazel runs it alone in its leg, as the plain build's
 `natscallout_alone_test` target is tagged: the test holds the hub to its real 2 s authorization

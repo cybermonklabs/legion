@@ -58,28 +58,25 @@ CI by being a Bazel test target, and by nothing else.
    or a service owner that names the server in `job_services`, through the `env_inherit` its
    macro adds (`bazel/go/services.bzl`, `JOB_URLS`); the leg's runtime.bazelrc
    (`.github/scripts/ci-leg.sh`, its `service` step) gives every test the services' identities.
-6. A row in the times table, the `test-times` artifact, which packs the legs by each test's
-   measured time and leaves a test measured above 600 s uncached out of pull requests, unless it
-   is tagged `merge-group-excluded`, which no merge group runs; merge
-   groups, the daily run and dispatches still run it. A test with no row still runs, on pull
-   requests too: it is packed at the 90th percentile of the measured tests its job selected (or of
-   the whole table's, or at 60 s), and the `targets` job names it in a notice
-   ([test times](../../../.github/ci-notes/ci-job-targets.md#test-times)).
-   `.github/workflows/test-times.yaml` writes the artifact on each push to `main`: it reads the
-   leg artifacts of the group runs that the artifact has not read (successful merge groups and
-   train runs, and main's scheduled runs whatever their result, of which it counts only the tests
-   that passed), and merges them into it with the writer `tools/bazelci/cmd/test-times`, which the
-   job builds with `go build`. No pull request writes timing data.
+6. A row in the test times, which pack the legs by each test's measured time and leave a test
+   measured above 600 s uncached out of pull requests, unless it is tagged
+   `merge-group-excluded`, which no merge group runs; merge groups, the daily run and dispatches
+   still run it. A test with no row still runs, on pull requests too: it is packed at the 90th
+   percentile of the measured tests its job selected (or of the whole table's, or at 60 s), and
+   the `targets` job names it in a notice
+   ([test times](../../../.github/ci-notes/ci-job-targets.md#test-times)). The test times are
+   the summary the newest completed merge group or daily run of `main` kept of the seconds its
+   passed tests ran; the first such run that executes a new test gives it its row. No pull request
+   writes timing data.
 
 ## Listing the tests a pull request leaves out for their time
 
-The tests the newest `test-times` artifact measures above 600 s uncached, less those tagged
+The tests the newest test times measure above 600 s uncached, less those tagged
 `merge-group-excluded`, which stay on the pull request whatever their time
 ([slow tests and placements](../../../.github/ci-notes/ci-job-targets.md#slow-tests-and-placements)):
 
-    id=$(gh run list -R cybermonklabs/legion -w test-times.yaml -b main -s success -L 1 --json databaseId --jq '.[0].databaseId')
     dir=$(mktemp -d)
-    gh run download "$id" -R cybermonklabs/legion -n test-times -D "$dir"
+    GITHUB_REPOSITORY=cybermonklabs/legion GH_TOKEN=$(gh auth token) .github/scripts/test-times.sh fetch "$dir"
     bazel query 'attr(tags, "\bmerge-group-excluded\b", tests(//...))' > "$dir/excluded.txt"
     jq -r --rawfile excluded "$dir/excluded.txt" '($excluded | split("\n")) as $x
       | .targets | to_entries[] | select(.value.uncached_seconds > 600) | .key

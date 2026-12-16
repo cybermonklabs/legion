@@ -64,9 +64,6 @@ type Started struct {
 	UUID             string
 	Command          string
 	BuildToolVersion string
-	// Start is the command's startTime, or its startTimeMillis where the event has only that;
-	// zero where it has neither.
-	Start time.Time
 }
 
 // CommandLine is UnstructuredCommandLine.
@@ -338,11 +335,9 @@ type eventJSON struct {
 	ID       *eventIDJSON  `json:"id"`
 	Children []eventIDJSON `json:"children"`
 	Started  *struct {
-		UUID             string    `json:"uuid"`
-		Command          string    `json:"command"`
-		BuildToolVersion string    `json:"buildToolVersion"`
-		StartTime        string    `json:"startTime"`
-		StartTimeMillis  int64Text `json:"startTimeMillis"`
+		UUID             string `json:"uuid"`
+		Command          string `json:"command"`
+		BuildToolVersion string `json:"buildToolVersion"`
 	} `json:"started"`
 	StructuredCommandLine *struct {
 		Sections []struct {
@@ -490,11 +485,7 @@ func (s *Stream) event(line []byte) error {
 		if s.Started != nil {
 			return fmt.Errorf("a second BuildStarted, after event %d", s.Started.Event)
 		}
-		start, err := timestamp(e.Started.StartTime, int64(e.Started.StartTimeMillis))
-		if err != nil {
-			return fmt.Errorf("BuildStarted startTime: %w", err)
-		}
-		s.Started = &Started{Event: n, UUID: e.Started.UUID, Command: e.Started.Command, BuildToolVersion: e.Started.BuildToolVersion, Start: start}
+		s.Started = &Started{Event: n, UUID: e.Started.UUID, Command: e.Started.Command, BuildToolVersion: e.Started.BuildToolVersion}
 	case id.StructuredCommandLine != nil && id.StructuredCommandLine.CommandLineLabel == "canonical":
 		if s.Canonical != nil {
 			return fmt.Errorf("a second canonical StructuredCommandLine, after event %d", s.Canonical.Event)
@@ -605,30 +596,25 @@ func (s *Stream) event(line []byte) error {
 // proto3 JSON Duration, decimal seconds and "s"), each from its millisecond field where the event
 // has no Timestamp or Duration form.
 func attemptTime(start, duration string, startMillis, durationMillis int64) (time.Time, time.Duration, error) {
-	t, err := timestamp(start, startMillis)
-	if err != nil {
-		return time.Time{}, 0, fmt.Errorf("testAttemptStart: %w", err)
+	var t time.Time
+	switch {
+	case start != "":
+		var err error
+		if t, err = time.Parse(time.RFC3339Nano, start); err != nil {
+			return time.Time{}, 0, fmt.Errorf("testAttemptStart: %w", err)
+		}
+	case startMillis != 0:
+		t = time.UnixMilli(startMillis).UTC()
 	}
 	d := time.Duration(durationMillis) * time.Millisecond
 	if duration != "" {
 		if !strings.HasSuffix(duration, "s") {
 			return time.Time{}, 0, fmt.Errorf("testAttemptDuration %q is no proto3 JSON Duration", duration)
 		}
+		var err error
 		if d, err = time.ParseDuration(duration); err != nil {
 			return time.Time{}, 0, fmt.Errorf("testAttemptDuration: %w", err)
 		}
 	}
 	return t, d, nil
-}
-
-// timestamp reads a proto3 JSON Timestamp (RFC 3339), or its millisecond field where the event has
-// no Timestamp form; zero where it has neither.
-func timestamp(value string, millis int64) (time.Time, error) {
-	if value != "" {
-		return time.Parse(time.RFC3339Nano, value)
-	}
-	if millis != 0 {
-		return time.UnixMilli(millis).UTC(), nil
-	}
-	return time.Time{}, nil
 }

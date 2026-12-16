@@ -39,29 +39,27 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
   3. What the route leaves out or keeps: every route leaves out tests tagged ci-shared-image, the
      image targets the image leg's preparation builds (step 4), and native-envoy-go, whose tests
      the retained native envoy-go-legs or envoy-go-race-docs job runs, so no test runs twice in a run (the change that
-     moves such a job's tests to Bazel takes the tag off with the job); pull_request leaves out the
-     tests the test times measure above SLOW_SECONDS uncached (step 4), which run in the merge
-     group, except those tagged merge-group-excluded, which no merge group runs and so stay on the
-     pull request whatever their time; and it leaves out those tagged merge-group-placement (a
-     placement that rests on no reading: the work the two dispatch-two-builds jobs ran in the merge
-     group before the graph chose CI's work, and the worker image, the image job of the suite whose
-     tests need an image built at the head); a test the test times hold no measurement of runs on
-     pull requests until a merge group measures it. group, and full when a
+     moves such a job's tests to Bazel takes the tag off with the job); pull_request runs every
+     test its change reaches, whatever its measured time, less those tagged
+     merge-group-placement (a placement that rests on no reading: the work the two
+     dispatch-two-builds jobs ran in the merge group before the graph chose CI's work, and the
+     worker image, the image job of the suite whose tests need an image built at the head). group,
+     and full when a
      workflow_dispatch starts it (a manual dispatch of main or main-bypass-check.yaml's), leave out
      the tests tagged merge-group-excluded; full keeps every other test; release keeps only the tests tagged
      release-comparison, which must all be x86_64, since the route starts test-x86_64 alone; named
-     keeps only the named job's class, the tests measured above SLOW_SECONDS and
-     merge-group-placement included (a retained native leg job selects nothing here).
+     keeps only the named job's class, merge-group-placement included (a retained native leg job
+     selects nothing here).
   4. The legs of each class and its partition across them, which decide only where a test runs,
      never whether. Each test's estimate: with the test times, its uncached_seconds; a test
      without a row runs, estimated at the nearest-rank 90th percentile of the job's selected
      measurements (or of all rows, or at 60 seconds if there are no measurements), and a notice
      names it; without the test times, its deadline: tag's seconds, or 60 where it has none, so
      tests that each need a leg, as the exclusive browser shards do, are packed apart. The test
-     times are --times's test-times.json, the table .github/scripts/test-times.sh fetch downloads
-     from main's newest test-times artifact, or main's last committed table where it cannot, with
-     beside it the file run, the run that artifact is of (seed-<commit> for that table), which
-     selection.json records as times_run; a directory holding no table, or one that cannot be read,
+     times are --times's test-times.json, the summary .github/scripts/test-times.sh fetch
+     downloads from the newest completed merge group or scheduled run of main whose legs all wrote
+     theirs, with beside it the file run, that run's id, which selection.json records as
+     times_run; a directory holding no table, or one that cannot be read,
      is no test times, after a notice, never a refusal. A class takes one leg for each LEG_SECONDS of
      its estimated work, or of its longest test's where that is longer, since no leg ends before
      its longest test: at least one, never more legs than tests, and never more than its job's
@@ -84,14 +82,16 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      DISPATCH_BUILD_CACHE in env_inherit; daily, its tests tagged daily-compare. The leg's
      preparation (.github/scripts/ci-leg.sh, dispatch-e2e-prepare.sh) reads these facts, never
      the labels, so a target gets a preparation by declaring it.
-  6. Each leg's time limit, in minutes: its family's limit from the table where it names one (the
-     pair limit on the scheduled run of main, which runs the daily pair), else its setup plus
-     LEG_WORK_FACTOR times its estimated test work plus LEG_BUILD_MINUTES; where the leg holds a
-     test whose own deadline (its tag deadline:<seconds>) plus the family's setup is longer, that.
+  6. Each leg's time limit, in minutes: on the scheduled run of main, which runs the daily pair, its
+     family's PAIR_MINUTES; else SETUP_MINUTES plus LEG_WORK_FACTOR times its estimated test work
+     plus LEG_BUILD_MINUTES; where the leg holds a test whose own deadline (its tag
+     deadline:<seconds>) plus SETUP_MINUTES is longer, that. No test times change a limit.
      GitHub cancels a leg that runs past it, and ci-ok fails a cancelled leg.
   It writes, under --out: parts/<job>-<leg>.txt for each leg of each test job, 1 to the job's
   count (one label a line, empty for a class's one empty leg); selection.json, the manifest every
-  leg validates before it runs (.github/scripts/ci-leg.sh validate); and browser-expected.json,
+  leg validates before it runs (.github/scripts/ci-leg.sh validate); test-times-read.json, the
+  rows of the test times it read (none where it read none), which the next selection reads with
+  this run's legs' measurements (.github/scripts/test-times.sh); and browser-expected.json,
   each selected browser test's identity from its tags (e2e-lane and e2e-shard, or e2e-project),
   which ci-ok's browser row accounting reads. A browser test with neither identity, or both,
   refuses the selection. It appends to $GITHUB_OUTPUT the two outputs ci.yaml reads:
@@ -131,9 +131,6 @@ IMAGE_VARIABLES = ("ENVOY_SMOKE_IMAGE", "ENVOY_SMOKE_HELD_PORT_IMAGE")
 # The image leg: where a selection holds a reader of the listener image, test-x86_64's last leg
 # holds every such reader and nothing else, so ci-leg.sh prepare builds the image there once.
 IMAGE_JOB = "test-x86_64"
-# A test the test times measure above this many uncached seconds leaves pull requests and runs in
-# the merge group: developing-ci's bar for a job a pull request runs.
-SLOW_SECONDS = 600
 ROUTES = ("pull_request", "group", "full", "release", "named")
 # The retained native leg jobs a dispatch may name: they select no test of the graph.
 NATIVE_JOBS = ("envoy-go-legs", "envoy-go-race-docs")
@@ -161,9 +158,13 @@ PLAYWRIGHT_DATA = "//packages/dispatch:e2e_data"
 BUN_CHECKOUT_INSTALL = "bun_checkout//:install"
 # The most a hosted runner gives one job.
 MAX_MINUTES = 360
-# A family's setup, before the table measures it: checkout, restores, installs and setup-bazel.
-DEFAULT_SETUP_MINUTES = 15
-# A leg's limit where the table names none: its setup, twice its estimated test work (its tests'
+# A family's setup: checkout, restores, installs and setup-bazel.
+SETUP_MINUTES = 15
+# Each family's leg limit on the scheduled run of main, whose legs also run the daily fresh pair:
+# the pair limits .github/ci/test-times.json held when it was deleted. Fixed: no run's times change
+# them.
+PAIR_MINUTES = {"test-arm64": 180, "test-x86_64": 145, "test-browser": 160}
+# A leg's limit off the scheduled run: its setup, twice its estimated test work (its tests'
 # uncached seconds summed as if they ran one at a time) and 15 minutes for its builds and evidence,
 # so a leg that stalls is cut within about an hour, not after GitHub's 360 minutes.
 LEG_WORK_FACTOR = 2
@@ -467,20 +468,11 @@ def data_reach(labels, rules):
     return reach
 
 
-def limit_minutes(table, job, pair):
-    """The family's limit from the table (None where it names none) and its setup minutes."""
-    limits = ((table or {}).get("limits") or {}).get(job) or {}
-    limit = limits.get("pair_minutes" if pair else "ordinary_minutes")
-    setup = limits.get("setup_minutes")
-    return (limit if isinstance(limit, int) and limit > 0 else None,
-            setup if isinstance(setup, int) and setup >= 0 else DEFAULT_SETUP_MINUTES)
-
-
-def leg_minutes(limit, setup, predicted_seconds):
-    """A leg's limit before its tests' own deadlines: the table's, else its estimated work's."""
+def leg_minutes(limit, predicted_seconds):
+    """A leg's limit before its tests' own deadlines: the pair limit, else its estimated work's."""
     if limit is not None:
         return limit
-    return setup + math.ceil(LEG_WORK_FACTOR * predicted_seconds / 60) + LEG_BUILD_MINUTES
+    return SETUP_MINUTES + math.ceil(LEG_WORK_FACTOR * predicted_seconds / 60) + LEG_BUILD_MINUTES
 
 
 def select(args):
@@ -520,7 +512,6 @@ def select(args):
                       f"{f' and {len(names) - 10} more' if len(names) > 10 else ''}) and the impacted targets in "
                       f"{args.impacted} hold no test, so which tests it reaches is unknown, not none")
     table, times_run = read_times(args.times)
-    measured_long, kept_long = [], []
 
     chosen = {job: [] for job in JOBS}
     readers = []
@@ -539,14 +530,6 @@ def select(args):
             continue
         if args.route == "pull_request" and "merge-group-placement" in tags:
             continue
-        if args.route == "pull_request" and (measured(table, label) or 0) > SLOW_SECONDS:
-            # No merge group runs a test tagged merge-group-excluded, so the pull request is the one
-            # route that blocks a merge on it: it stays here whatever its time.
-            if "merge-group-excluded" in tags:
-                kept_long.append(label)
-            else:
-                measured_long.append(label)
-                continue
         manual_full = args.route == "full" and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
         if (args.route == "group" or manual_full) and "merge-group-excluded" in tags:
             continue
@@ -577,7 +560,7 @@ def select(args):
     (out / "parts").mkdir(parents=True, exist_ok=True)
     legs, timeouts = {}, {}
     for job, (_, most) in JOBS.items():
-        limit, setup = limit_minutes(table, job, pair)
+        limit = PAIR_MINUTES[job] if pair else None
         times = estimates(chosen[job], table, job, tests)
         image = sorted(label for label in readers if label in times)
         others = {label: seconds for label, seconds in times.items() if label not in image}
@@ -605,8 +588,8 @@ def select(args):
                 "daily": [label for label in part if "daily-compare" in tests[label]["tags"]],
             }
             deadlines = [deadline_of(label, tests[label]["tags"]) or 0 for label in part]
-            minutes = max([leg_minutes(limit, setup, predicted[number - 1])]
-                          + [math.ceil(seconds / 60) + setup for seconds in deadlines if seconds])
+            minutes = max([leg_minutes(limit, predicted[number - 1])]
+                          + [math.ceil(seconds / 60) + SETUP_MINUTES for seconds in deadlines if seconds])
             if minutes > MAX_MINUTES:
                 print(f"::warning::{job} leg {number} would need {minutes} minutes, above the {MAX_MINUTES} a hosted "
                       f"runner gives a job; it gets {MAX_MINUTES}", file=sys.stderr)
@@ -623,6 +606,7 @@ def select(args):
         "legs": legs,
     }
     (out / "selection.json").write_text(json.dumps(selection, indent=2, sort_keys=True) + "\n")
+    (out / "test-times-read.json").write_text(json.dumps({"targets": (table or {}).get("targets", {})}, sort_keys=True) + "\n")
     (out / "browser-expected.json").write_text(json.dumps({"targets": expected}, indent=2) + "\n")
     output = os.environ.get("GITHUB_OUTPUT")
     if output:
@@ -633,13 +617,6 @@ def select(args):
     for job in JOBS:
         sizes = ", ".join(f"leg {leg}: {len(entry['labels'])}" for leg, entry in legs[job].items())
         print(f"{job}: {len(chosen[job])} tests over {len(legs[job])} leg(s) of at most {JOBS[job][1]} ({sizes})",
-              file=sys.stderr)
-    if measured_long:
-        print(f"select: {len(measured_long)} test(s) measured above {SLOW_SECONDS} s uncached run in the merge group, "
-              f"not on this pull request: {', '.join(measured_long)}", file=sys.stderr)
-    if kept_long:
-        print(f"select: {len(kept_long)} test(s) measured above {SLOW_SECONDS} s uncached stay on this pull request, "
-              f"as they are tagged merge-group-excluded and no merge group runs them: {', '.join(kept_long)}",
               file=sys.stderr)
     print(f"partition: {f'packed by the test times of run {times_run}' if table is not None else 'packed by deadlines, 60 s where none (no test times)'}",
           file=sys.stderr)

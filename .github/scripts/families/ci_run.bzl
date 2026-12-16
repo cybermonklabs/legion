@@ -246,9 +246,9 @@ def ci_run_targets():
         ],
     )
 
-    # The targets job's selection: each route's population, the classes, the pull request's cut of
-    # the tests the test times measure above 600 s, the merge-group-placement, merge-group-excluded,
-    # native-envoy-go and graph-audit exclusions, the release population, the bootstrap's dealt
+    # The targets job's selection: each route's population, the classes, the merge-group-placement,
+    # merge-group-excluded, native-envoy-go and graph-audit exclusions, the release population, the
+    # bootstrap's dealt
     # partition and the times table's packed one, each leg's flags and time limit, the manifest and
     # the browser rows it writes, and bazel-diff's invocation, over a fixture graph a fake `bazel
     # query` answers and a fake bazel-diff over a scratch git repository.
@@ -263,10 +263,9 @@ def ci_run_targets():
         ],
     )
 
-    # Job test-arm64: test-times.sh, which fetches the test times for the targets job and writes them
-    # on each push to main, over a stand-in gh and a stand-in writer: which run's table it reads, and
-    # main's committed table in its place where it cannot; the group and pair runs a write reads;
-    # main's table as the first table's start; and the writes that fail rather than start over.
+    # Job test-arm64: test-times.sh over a stand-in gh: a leg's summary of its passed tests' seconds
+    # from its verdict, and which completed run of main the next selection reads (the newest whose
+    # legs all kept their summaries, never a fork's), with the rows its own selection read.
     harness_test(
         name = "test_times_test",
         src = "test-times.test.sh",

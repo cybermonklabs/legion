@@ -40,6 +40,9 @@ type nativeTargetVerdict struct {
 	Label string `json:"label"`
 	nativeJudgment
 	Configurations []nativeConfigurationVerdict `json:"configurations"`
+	// ExecutedSeconds sums the target's attempts this invocation ran itself, across its shards and
+	// configurations: a cached or aborted attempt, or one with no duration, adds nothing.
+	ExecutedSeconds float64 `json:"executed_seconds"`
 }
 
 type testWorkReport struct {
@@ -156,6 +159,13 @@ func testWork(s *bep.Stream, readErr error) testWorkReport {
 		}
 	}
 	return testWorkReport{Seconds: &seconds, Complete: !partial}
+}
+
+// executedAttempt says this invocation ran the attempt itself and measured it: it has a status
+// and a duration, did not abort, and no cache served it.
+func executedAttempt(result *bep.TestResult) bool {
+	return result.HasPayload && result.Aborted == nil && result.Status != "NO_STATUS" && result.HasDuration &&
+		!result.CachedLocally && !result.ExecutionInfo.CachedRemotely
 }
 
 // readNativeRequested reads the label-list format shared by verdict and ran --compare.
@@ -288,6 +298,11 @@ func nativeVerdicts(s *bep.Stream, readErr error, requested []string, command st
 			}
 			t.include(v.nativeJudgment)
 			t.Configurations = append(t.Configurations, v)
+			for _, result := range e.configurations[config].results {
+				if executedAttempt(result) {
+					t.ExecutedSeconds += result.Duration.Seconds()
+				}
+			}
 		}
 		r.include(t.nativeJudgment)
 		r.Targets = append(r.Targets, t)

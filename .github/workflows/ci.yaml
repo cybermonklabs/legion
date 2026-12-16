@@ -218,9 +218,7 @@ jobs:
           cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
-      # The test times main's newest test-times artifact holds (.github/workflows/test-times.yaml),
-      # or main's last committed table where it cannot be read, so a failure here fails nothing.
-      # why: .github/ci-notes/ci-job-targets.md#test-times
+      # Scheduling advice only, so a failure fails nothing. why: .github/ci-notes/ci-job-targets.md#test-times
       - name: Fetch the newest test times
         continue-on-error: true
         timeout-minutes: 3
@@ -685,6 +683,21 @@ jobs:
         name: Judge this leg
         if: always()
         run: bash .github/scripts/ci-leg.sh verdict "$GITHUB_JOB" "${{ matrix.leg }}"
+      # why: .github/ci-notes/ci-job-targets.md#test-times
+      - &times
+        name: Keep the times this leg's tests ran
+        if: always()
+        run: .github/scripts/test-times.sh leg "$RUNNER_TEMP/leg/ordinary/verdict.json" "$RUNNER_TEMP/test-times-leg"
+      - &times-upload
+        name: Upload the times this leg's tests ran
+        if: always() && (github.event_name == 'merge_group' || github.event_name == 'schedule')
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: test-times-${{ github.job }}-${{ matrix.leg }}
+          path: ${{ runner.temp }}/test-times-leg/test-times.json
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
       # On routes that admit this job, leg 1, which every such route starts, runs the graph checks
       # after its tests, beside the other legs, so they do not hold every leg back. Other routes run
       # the command in targets. An empty leg 1 skipped the setup above, so it sets up the Go and the
@@ -911,6 +924,8 @@ jobs:
       - *daily
       - *upload
       - *verdict
+      - *times
+      - *times-upload
 
   # The browser class runs its tests in the browser image's container; each shard owns its store.
   # Its matrix is the legs targets says the selection needs (at most 7, at least one); a leg whose
@@ -952,6 +967,8 @@ jobs:
       - *daily
       - *upload
       - *verdict
+      - *times
+      - *times-upload
 
   # The five native envoy-go legs, kept native until their port lands. Its display name keeps the
   # check runs `envoy-go / envoy-go (leg N)`, while dispatch names its job id.

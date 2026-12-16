@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -943,6 +944,55 @@ func TestVerdictTestWork(t *testing.T) {
 			}
 			if status != 0 || got != row.want {
 				t.Fatalf("exit %d, work %q, stderr %q; want exit 0, work %q", status, got, stderr.String(), row.want)
+			}
+		})
+	}
+}
+
+// Each target's executed_seconds sums the attempts the invocation ran itself: a local or remote
+// cache hit adds nothing, whatever duration its payload carries. A leg's test-times summary reads
+// it for each target that passed.
+func TestVerdictTargetExecutedSeconds(t *testing.T) {
+	cold := nativeFixture(t, "cold")
+	timing := alterNative(t, cold, func(e map[string]any) bool {
+		if id := nativeID(e, "testResult"); id != nil {
+			p := e["testResult"].(map[string]any)
+			switch id["label"] {
+			case "//:pass_test":
+				p["testAttemptDuration"] = "2.5s"
+			case "@@ext+//:ext_test":
+				delete(p, "testAttemptDuration")
+				p["testAttemptDurationMillis"] = "1250"
+			case "//:reports_test":
+				p["cachedLocally"] = true
+				p["testAttemptDuration"] = "99s"
+			}
+		}
+		return true
+	})
+	remote := alterNative(t, timing, func(e map[string]any) bool {
+		if id := nativeID(e, "testResult"); id != nil && id["label"] == "@@ext+//:ext_test" {
+			e["testResult"].(map[string]any)["executionInfo"] = map[string]any{"cachedRemotely": true}
+		}
+		return true
+	})
+	for _, row := range []struct {
+		name string
+		data []byte
+		want map[string]float64
+	}{
+		{"executed attempts and a local hit", timing, map[string]float64{"//:pass_test": 2.5, "@@ext+//:ext_test": 1.25, "//:reports_test": 0}},
+		{"a remote hit", remote, map[string]float64{"//:pass_test": 2.5, "@@ext+//:ext_test": 0, "//:reports_test": 0}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s, err := bep.ReadPrefix(bytes.NewReader(row.data))
+			report := nativeVerdicts(s, err, []string{"//:pass_test", "@@ext+//:ext_test", "//:reports_test"}, "test")
+			got := map[string]float64{}
+			for _, target := range report.Targets {
+				got[target.Label] = target.ExecutedSeconds
+			}
+			if !maps.Equal(got, row.want) {
+				t.Fatalf("executed seconds = %v, want %v", got, row.want)
 			}
 		})
 	}

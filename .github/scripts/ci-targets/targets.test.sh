@@ -108,7 +108,8 @@ GRAPH = {
     "//a:arm_test": {"kind": "go_test"},
     "//a:arm2_test": {"kind": "sh_test", "tags": ["deadline:3600"], "data": ["//a:arm2_test_inner"]},
     "//a:arm2_test_inner": {"kind": "go_test", "tags": ["ci-inner", "manual"]},
-    # The two tests the test times of SLOW_TIMES measure above 600 s; no tag sets that.
+    # Two tests the test times of LONG_TIMES measure at 900 s: every route runs them, since no
+    # measurement routes a test away.
     "//a:slow_test": {"kind": "go_test"},
     # #8816's with_tools_test: @bun_checkout's install in its own data, in its canonical form.
     "//a:api_test": {"kind": "sh_test", "tags": ["daily-compare"],
@@ -153,10 +154,12 @@ GRAPH = {
     # A near miss: a variable whose name only starts as the image's reads no image.
     "//x:smoke_name_test": {"kind": "go_test", "tags": ["x86_64"], "env_inherit": ["ENVOY_SMOKE_IMAGE_TAG"]},
 }
-ARM = ["//.github/scripts:disk_watch_test", "//a:api_test", "//a:arm2_test", "//a:arm_test", "//b:wrapped_test"]
+ARM = ["//.github/scripts:disk_watch_test", "//a:api_test", "//a:arm2_test", "//a:arm_test", "//a:slow_test",
+       "//b:wrapped_test"]
 X86 = ["//packages/dispatch:e2e_ask_card", "//packages/dispatch:e2e_cross_build_previous",
        "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test",
-       "//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test", "//x:smoke_name_test", "//x:x86_test"]
+       "//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test", "//x:smoke_name_test", "//x:x86_slow_test",
+       "//x:x86_test"]
 BROWSER = ["//packages/dispatch:e2e_chromium_bus", "//packages/dispatch:e2e_full_shard_1"]
 # The x86_64 tests that read the listener image, which test-x86_64's image leg, its last, alone runs.
 IMAGE = ["//packages/envoy/infra/host:host_pulumilive_test", "//packages/envoy/internal/smoke:smoke_test"]
@@ -170,10 +173,11 @@ PLACED = ["//packages/dispatch:e2e_cross_build_previous",
 # What a pull request selects of the x86_64 class: every test but the placed ones.
 X86_PR = [label for label in X86 if label not in PLACED]
 SHA = "2222222222222222222222222222222222222222"
-# Test times that measure the two slow tests above 600 s, and nothing else: a pull request leaves
-# them out.
-SLOW_TIMES = {"targets": {"//a:slow_test": {"uncached_seconds": 900}, "//x:x86_slow_test": {"uncached_seconds": 900}},
+# Test times that measure the two long tests at 900 s, and nothing else: every route runs them.
+LONG_TIMES = {"targets": {"//a:slow_test": {"uncached_seconds": 900}, "//x:x86_slow_test": {"uncached_seconds": 900}},
               "limits": {}}
+# targets.py's PAIR_MINUTES: each family's fixed leg limit on the scheduled run of main.
+PAIR = {"test-arm64": 180, "test-x86_64": 145, "test-browser": 160}
 
 
 def git(*args, cwd):
@@ -336,8 +340,8 @@ class Routes(unittest.TestCase):
         if image:
             self.assertEqual(graph.selection()["legs"]["test-x86_64"][graph.image_leg()]["labels"], sorted(image))
 
-    def test_pull_request_leaves_out_slow_and_placed_and_keeps_e2e_ask_card(self):
-        graph = Graph(table=SLOW_TIMES)
+    def test_pull_request_leaves_out_placed_and_keeps_e2e_ask_card_and_the_long_tests(self):
+        graph = Graph(table=LONG_TIMES)
         impacted = [*EVERYTHING, "//a:lib", "@@rules_go+//go:def", "@//a:arm_test"]
         self.assertEqual(graph.select("pull_request", impacted=impacted).returncode, 0, graph.stderr)
         self.assertSelected(graph, ARM, X86_PR, BROWSER, IMAGE)
@@ -348,9 +352,9 @@ class Routes(unittest.TestCase):
         self.assertIn('except labels(binaries, kind("^rig_binaries rule$", //...))', population)
         self.assertNotIn("@@rules_go", population)
         # Only what the impacted file names: an impacted set without the browser tests selects none.
-        narrow = Graph(table=SLOW_TIMES)
+        narrow = Graph(table=LONG_TIMES)
         self.assertEqual(narrow.select("pull_request", impacted=["//a:arm_test", "//x:x86_slow_test"]).returncode, 0)
-        self.assertSelected(narrow, ["//a:arm_test"], [], [])
+        self.assertSelected(narrow, ["//a:arm_test"], ["//x:x86_slow_test"], [])
 
     def test_an_empty_change_selects_nothing_and_passes(self):
         # No change between the base and HEAD, so nothing impacted: no query of the population, and
@@ -438,18 +442,18 @@ class Routes(unittest.TestCase):
                            ("workflow_dispatch", "refs/heads/force-march/train")):
             graph = Graph()
             self.assertEqual(graph.select("group", impacted=EVERYTHING, event=event, ref=ref).returncode, 0, graph.stderr)
-            self.assertSelected(graph, ARM + ["//a:slow_test"],
-                                [l for l in X86 if not l.endswith("e2e_ask_card")] + ["//x:x86_slow_test"], BROWSER,
+            self.assertSelected(graph, ARM,
+                                [l for l in X86 if not l.endswith("e2e_ask_card")], BROWSER,
                                 IMAGE)
             self.assertEqual(graph.selection()["route"], "group")
 
     def test_full_and_impacted_whole_graph_select_every_test(self):
         graph = Graph()
         self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main").returncode, 0, graph.stderr)
-        self.assertSelected(graph, ARM + ["//a:slow_test"], X86 + ["//x:x86_slow_test"], BROWSER, IMAGE)
+        self.assertSelected(graph, ARM, X86, BROWSER, IMAGE)
         self.assertIn("tests(//...)", graph.queries()[0])
         # impacted.sh's //... (the two commits could not be compared) is the whole graph too.
-        whole = Graph(table=SLOW_TIMES)
+        whole = Graph(table=LONG_TIMES)
         self.assertEqual(whole.select("pull_request", impacted=["//..."]).returncode, 0, whole.stderr)
         self.assertIn("tests(//...)", whole.queries()[0])
         self.assertSelected(whole, ARM, X86_PR, BROWSER, IMAGE)
@@ -458,8 +462,8 @@ class Routes(unittest.TestCase):
         graph = Graph()
         self.assertEqual(graph.select("full", event="workflow_dispatch", ref="refs/heads/main").returncode, 0,
                          graph.stderr)
-        self.assertSelected(graph, ARM + ["//a:slow_test"],
-                            [l for l in X86 if not l.endswith("e2e_ask_card")] + ["//x:x86_slow_test"], BROWSER, IMAGE)
+        self.assertSelected(graph, ARM,
+                            [l for l in X86 if not l.endswith("e2e_ask_card")], BROWSER, IMAGE)
         self.assertEqual(graph.selection()["route"], "full")
 
     def test_merge_group_placement_is_left_out_of_pull_requests_alone(self):
@@ -548,15 +552,15 @@ class Routes(unittest.TestCase):
                 graph = Graph()
                 self.assertEqual(graph.select("group", impacted=impacted, event=event, ref=ref).returncode, 0, graph.stderr)
                 self.assertIn("tests(//...)", graph.queries()[0], (event, impacted))
-                self.assertSelected(graph, ARM + ["//a:slow_test"],
-                                    [l for l in X86 if not l.endswith("e2e_ask_card")] + ["//x:x86_slow_test"], BROWSER,
+                self.assertSelected(graph, ARM,
+                                    [l for l in X86 if not l.endswith("e2e_ask_card")], BROWSER,
                                     IMAGE)
 
     def test_a_change_to_what_the_run_executes_selects_every_test(self):
         # A change reaching only //a:arm_test through the graph selects every test the route can
         # select when it touches a file a run of ci.yaml executes, on a pull request.
         for path in [*EXECUTED, *EXECUTION_DATA]:
-            graph = Graph(table=SLOW_TIMES)
+            graph = Graph(table=LONG_TIMES)
             graph.change(path)
             self.assertEqual(graph.select("pull_request", impacted=["//a:arm_test"]).returncode, 0, graph.stderr)
             self.assertIn("tests(//...)", graph.queries()[0], path)
@@ -584,13 +588,13 @@ class Routes(unittest.TestCase):
         # reaches no test from it: a change that adds, removes or edits a line setting an option
         # selects every test on a pull request, and one to a comment or a blank line alone does not.
         for text in ("test --test_env=EXAMPLE=1\n", "  build --jobs=8  # a trailing comment\n"):
-            graph = Graph(table=SLOW_TIMES)
+            graph = Graph(table=LONG_TIMES)
             graph.change(".bazelrc", text)
             self.assertEqual(graph.select("pull_request", impacted=["//a:arm_test"]).returncode, 0, graph.stderr)
             self.assertIn("tests(//...)", graph.queries()[0], text)
             self.assertIn("an option line of .bazelrc", graph.stderr, text)
             self.assertSelected(graph, ARM, X86_PR, BROWSER, IMAGE)
-        removed = Graph(table=SLOW_TIMES)
+        removed = Graph(table=LONG_TIMES)
         (removed.root / ".bazelrc").write_text("# the options of every Bazel command\n")
         git("commit", "-q", "-am", "remove the option", cwd=removed.root)
         self.assertEqual(removed.select("pull_request", impacted=["//a:arm_test"]).returncode, 0, removed.stderr)
@@ -606,7 +610,7 @@ class Routes(unittest.TestCase):
         graph = Graph()
         result = graph.select("named", job="test-x86_64", event="workflow_dispatch", ref="refs/heads/feature")
         self.assertEqual(result.returncode, 0, graph.stderr)
-        self.assertSelected(graph, [], X86 + ["//x:x86_slow_test"], [], IMAGE)
+        self.assertSelected(graph, [], X86, [], IMAGE)
         native = Graph()
         self.assertEqual(native.select("named", job="envoy-go-race-docs", event="workflow_dispatch").returncode, 0)
         self.assertSelected(native, [], [], [])
@@ -773,13 +777,13 @@ class Partition(unittest.TestCase):
         # Every x86_64 test lacks a row: they pack at the p90 of the whole table's measurements, and run.
         table = self.table(**{"//a:api_test": {"uncached_seconds": 500}})
         # The image readers are x86_64 tests too, in the image leg: their rows go as well.
-        for label in X86 + IMAGE + ["//x:x86_slow_test"]:
+        for label in X86 + IMAGE:
             table["targets"].pop(label, None)
         self.assertFalse([label for label in X86 + IMAGE if label in table["targets"]])
         graph = Graph(table=table)
         self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main").returncode, 0, graph.stderr)
         placed = sorted(label for leg in graph.selection()["legs"]["test-x86_64"].values() for label in leg["labels"])
-        self.assertEqual(placed, sorted(X86 + ["//x:x86_slow_test"] + IMAGE))
+        self.assertEqual(placed, sorted(X86 + IMAGE))
         self.assertIn("the 90th percentile of the table's rows", graph.stderr)
 
     def test_an_empty_table_still_places_new_tests(self):
@@ -911,15 +915,16 @@ class Legs(unittest.TestCase):
                         self.assertFalse(entry["playwright"])
 
     def expected_minutes(self, leg, setup=15, deadline_seconds=0):
-        """The limit targets.py gives a leg the table names none for: its setup, twice its estimated
-        work and 15 minutes for its builds, or its longest deadline plus setup where that is longer."""
+        """The limit targets.py gives a leg off the scheduled run of main: its setup, twice its
+        estimated work and 15 minutes for its builds, or its longest deadline plus setup where that
+        is longer."""
         work = setup + math.ceil(2 * leg["predicted_test_seconds"] / 60) + 15
         return max(work, math.ceil(deadline_seconds / 60) + setup if deadline_seconds else 0)
 
     def test_time_limits(self):
         graph = Graph()
-        self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main").returncode, 0, graph.stderr)
-        # The table names no limit: each leg's comes from its own estimated work, far under 360.
+        self.assertEqual(graph.select("full", event="pull_request").returncode, 0, graph.stderr)
+        # Off the scheduled run each leg's comes from its own estimated work, far under 360.
         timeouts = graph.timeouts()
         self.assertEqual(set(timeouts), {f"{job}-{n}" for job, numbers in graph.leg_numbers().items() for n in numbers})
         for job, legs in graph.selection()["legs"].items():
@@ -927,29 +932,29 @@ class Legs(unittest.TestCase):
                 deadline = 3600 if "//a:arm2_test" in leg["labels"] else 0
                 self.assertEqual(timeouts[f"{job}-{n}"], self.expected_minutes(leg, deadline_seconds=deadline), f"{job}-{n}")
                 self.assertLess(timeouts[f"{job}-{n}"], 360, f"{job}-{n}")
+        # Limits in the test times change none: no run's times set a limit.
         table = Partition().table(**{"//a:api_test": {"uncached_seconds": 700}})
-        graph = Graph(table=table)
-        self.assertEqual(graph.select("full", event="pull_request").returncode, 0, graph.stderr)
-        timeouts = graph.timeouts()
-        long_leg = next(n for n, leg in graph.selection()["legs"]["test-arm64"].items() if "//a:arm2_test" in leg["labels"])
-        # The table names test-arm64's: its deadline of 3,600 s and the family's setup of 10 give 70
-        # minutes over the ordinary 40.
-        self.assertEqual(timeouts[f"test-arm64-{long_leg}"], 70)
-        self.assertEqual({n: timeouts[f"test-arm64-{n}"] for n in graph.leg_numbers()["test-arm64"]}, {1: 40, 2: 70})
-        # It names none for test-x86_64: each leg's, the image leg's too, comes from its estimated work.
-        for n, leg in graph.selection()["legs"]["test-x86_64"].items():
-            self.assertEqual(timeouts[f"test-x86_64-{n}"], self.expected_minutes(leg), n)
-        # The scheduled run of main takes the pair limit.
+        limited = Graph(table=table)
+        self.assertEqual(limited.select("full", event="pull_request").returncode, 0, limited.stderr)
+        for job, legs in limited.selection()["legs"].items():
+            for n, leg in legs.items():
+                deadline = 3600 if "//a:arm2_test" in leg["labels"] else 0
+                self.assertEqual(limited.timeouts()[f"{job}-{n}"], self.expected_minutes(leg, deadline_seconds=deadline),
+                                 f"{job}-{n}")
+        # The scheduled run of main takes each family's fixed pair limit, or a longer deadline's.
         pair = Graph(table=table)
         self.assertEqual(pair.select("full", event="schedule", ref="refs/heads/main").returncode, 0, pair.stderr)
-        self.assertEqual(sorted({pair.timeouts()[f"test-arm64-{n}"] for n in pair.leg_numbers()["test-arm64"]}), [70])
+        for job, legs in pair.selection()["legs"].items():
+            for n, leg in legs.items():
+                deadline = 3600 if "//a:arm2_test" in leg["labels"] else 0
+                self.assertEqual(pair.timeouts()[f"{job}-{n}"], max(PAIR[job], math.ceil(deadline / 60) + 15), f"{job}-{n}")
 
     def test_a_stalled_leg_is_cut_at_its_limit(self):
         # A leg of 600 s of estimated work, its class's setup of 15 minutes: 15 + 20 + 15 = 50
         # minutes, the timeout-minutes its job reads (ci_route_test), after which GitHub cancels it
         # and ci-ok fails the run. A leg that hangs is cut at 50 minutes, not after 360.
         table = Partition().table(**{label: {"uncached_seconds": 600 if label == "//x:x86_test" else 1}
-                                     for label in X86 + IMAGE + ["//x:x86_slow_test"]})
+                                     for label in X86 + IMAGE})
         graph = Graph(table=table)
         self.assertEqual(graph.select("full", event="pull_request").returncode, 0, graph.stderr)
         legs = graph.selection()["legs"]["test-x86_64"]
@@ -1206,22 +1211,29 @@ class LegCounts(unittest.TestCase):
 
 
 class TestTimes(unittest.TestCase):
-    """A pull request leaves out a test the test times measure above 600 s, unless it is tagged
-    merge-group-excluded, and runs a test they hold no measurement of; the test times never make a
-    run refuse."""
+    """The test times pack the legs and nothing else: a pull request runs every test it reaches,
+    whatever the times measure, and they never make a run refuse."""
 
     def pr_selected(self, graph):
         self.assertEqual(graph.select("pull_request", impacted=EVERYTHING).returncode, 0, graph.stderr)
         return {label for job in JOBS for label in graph.labels(job)}
 
-    def test_a_test_measured_above_600_seconds_leaves_pull_requests_alone(self):
-        for seconds, left_out in ((601, True), (600, False), (1, False)):
+    def test_a_pull_request_runs_a_test_whatever_its_measured_time(self):
+        for seconds in (1, 600, 601, 3600):
             with self.subTest(seconds=seconds):
                 graph = Graph(table={"targets": {"//a:arm_test": {"uncached_seconds": seconds}}})
-                self.assertEqual("//a:arm_test" not in self.pr_selected(graph), left_out, graph.stderr)
-                self.assertEqual("measured above 600 s uncached run in the merge group" in graph.stderr, left_out)
-        # The merge group, the daily run and a named dispatch still select it.
-        for route, kwargs in (("group", {"event": "merge_group", "impacted": EVERYTHING}),
+                self.assertIn("//a:arm_test", self.pr_selected(graph), graph.stderr)
+                self.assertNotIn("merge group", graph.stderr)
+        # A measured test is packed by its time, so a leg of its own where it is long enough.
+        graph = Graph(table={"targets": {"//a:arm_test": {"uncached_seconds": 3600}}})
+        self.assertEqual(graph.select("pull_request", impacted=EVERYTHING).returncode, 0, graph.stderr)
+        legs = graph.selection()["legs"]["test-arm64"]
+        alone = [leg for leg in legs.values() if leg["labels"] == ["//a:arm_test"]]
+        self.assertEqual(len(alone), 1, legs)
+
+    def test_every_route_runs_the_same_measured_test(self):
+        for route, kwargs in (("pull_request", {"impacted": EVERYTHING}),
+                              ("group", {"event": "merge_group", "impacted": EVERYTHING}),
                               ("full", {"event": "schedule", "ref": "refs/heads/main"}),
                               ("named", {"job": "test-arm64", "event": "workflow_dispatch"})):
             with self.subTest(route=route):
@@ -1229,24 +1241,12 @@ class TestTimes(unittest.TestCase):
                 self.assertEqual(graph.select(route, **kwargs).returncode, 0, graph.stderr)
                 self.assertIn("//a:arm_test", graph.labels("test-arm64"))
 
-    def test_a_merge_group_excluded_test_measured_above_600_seconds_stays_on_pull_requests(self):
-        # No merge group runs it, so the pull request is the one route that blocks a merge on it.
-        excluded = dict(GRAPH)
-        excluded["//a:arm_test"] = {"kind": "go_test", "tags": ["merge-group-excluded"]}
-        graph = Graph(excluded, table={"targets": {"//a:arm_test": {"uncached_seconds": 900}}})
-        self.assertIn("//a:arm_test", self.pr_selected(graph), graph.stderr)
-        self.assertIn("select: 1 test(s) measured above 600 s uncached stay on this pull request, as they are "
-                      "tagged merge-group-excluded and no merge group runs them: //a:arm_test", graph.stderr)
-        self.assertNotIn("run in the merge group", graph.stderr)
-        group = Graph(excluded, table={"targets": {"//a:arm_test": {"uncached_seconds": 900}}})
-        self.assertEqual(group.select("group", event="merge_group", impacted=EVERYTHING).returncode, 0, group.stderr)
-        self.assertNotIn("//a:arm_test", group.labels("test-arm64"))
-
-    def test_a_test_with_no_measurement_runs_on_pull_requests(self):
+    def test_a_test_with_no_measurement_runs_too(self):
         graph = Graph(table={"targets": {"//a:slow_test": {"uncached_seconds": 900}, "//x:x86_slow_test": {}}})
         selected = self.pr_selected(graph)
-        self.assertNotIn("//a:slow_test", selected)
+        self.assertIn("//a:slow_test", selected)
         self.assertIn("//x:x86_slow_test", selected)
+        self.assertIn("no row in the test times", graph.stderr)
 
     def test_no_test_times_estimate_every_test_and_place_none_off_pull_requests(self):
         graph = Graph()
@@ -1255,6 +1255,7 @@ class TestTimes(unittest.TestCase):
         self.assertIn("::notice::no test times in", graph.stderr)
         self.assertIn("packed by deadlines, 60 s where none (no test times)", graph.stderr)
         self.assertIsNone(graph.selection()["times_run"])
+        self.assertEqual(json.loads((graph.out / "test-times-read.json").read_text()), {"targets": {}})
         for job in JOBS:
             for leg in graph.selection()["legs"][job].values():
                 deadlines = sum(int(tag.split(":", 1)[1]) if tag.startswith("deadline:") else 0
@@ -1265,7 +1266,7 @@ class TestTimes(unittest.TestCase):
 
     def test_test_times_that_cannot_be_read_are_none_and_refuse_nothing(self):
         for name, text, run in (("not JSON", "{not json", "1\n"), ("no targets", '{"limits": {}}', "1\n"),
-                                ("a list", "[]", "1\n"), ("no run file", json.dumps(SLOW_TIMES), None)):
+                                ("a list", "[]", "1\n"), ("no run file", json.dumps(LONG_TIMES), None)):
             with self.subTest(name=name):
                 graph = Graph()
                 (graph.times / "test-times.json").write_text(text)
@@ -1277,11 +1278,13 @@ class TestTimes(unittest.TestCase):
                 self.assertNotIn("::error::", graph.stderr)
                 self.assertIsNone(graph.selection()["times_run"])
 
-    def test_the_manifest_records_the_run_of_the_test_times(self):
-        graph = Graph(table=SLOW_TIMES)
+    def test_the_manifest_records_the_run_of_the_test_times_and_keeps_the_rows_read(self):
+        graph = Graph(table=LONG_TIMES)
         self.assertEqual(graph.select("group", event="merge_group").returncode, 0, graph.stderr)
         self.assertEqual(graph.selection()["times_run"], "49999999999")
         self.assertIn("packed by the test times of run 49999999999", graph.stderr)
+        # The next selection overlays this run's legs' measurements on these rows.
+        self.assertEqual(json.loads((graph.out / "test-times-read.json").read_text()), {"targets": LONG_TIMES["targets"]})
 
     def test_merge_group_placement_still_leaves_pull_requests_whatever_its_time(self):
         placed = dict(GRAPH)

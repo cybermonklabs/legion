@@ -9,8 +9,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   `main` takes squash merges through GitHub's merge queue, and the title becomes the commit's subject.
 
 - CI chooses its tests from the Bazel graph alone, in the `targets` job of `.github/workflows/ci.yaml`.
-  A pull request runs the tests its change reaches, less those tagged `merge-group-placement` and those the newest `test-times` artifact measures above 600 s uncached, except a test tagged `merge-group-excluded`, which no merge group runs and so stays on the pull request whatever its time.
-  `.github/workflows/test-times.yaml` writes that artifact on each push to `main` from the runs of merge groups, trains and the daily run, and a test it has not measured runs on pull requests until one of them measures it; only the daily run measures a test tagged `merge-group-excluded`.
+  A pull request runs the tests its change reaches, less those tagged `merge-group-placement`; a test too long for a pull request is sharded or split, never routed off it.
+  The test times, which pack the legs, are the summary the newest completed merge group or daily run of `main` kept of the seconds its passed tests ran (`.github/scripts/test-times.sh`); a test none has measured is packed at an estimate.
   A merge group or authorized train selects every test, those included, less those tagged `merge-group-excluded`, and Bazel's test cache answers each cacheable test whose inputs did not change.
   Scheduled full runs every eligible test; full dispatches of `main` also exclude `merge-group-excluded`, so ask-card stays off those dispatches.
   No run selects a test tagged `native-envoy-go`, every test of which a native envoy-go job of `ci.yaml` runs.

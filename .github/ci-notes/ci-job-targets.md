@@ -24,11 +24,11 @@ Its `WORK_JOBS`, `TRAIN_PREFIX`, `TRAIN_ACTORS` and `MERGE_BOT_PREFIXES` declara
 
 | Route | Trigger | Selected population |
 | --- | --- | --- |
-| `pull_request` | Ready pull request | Impacted tests, except those the test times measure above 600 s (unless tagged `merge-group-excluded`) and `merge-group-placement` |
-| `group` | Merge group, authorized train dispatch, or the merge bot's dispatch | Every required test, including those measured above 600 s and `merge-group-placement`, except `merge-group-excluded`; the test cache answers the tests the change did not touch |
+| `pull_request` | Ready pull request | Impacted tests, except `merge-group-placement` |
+| `group` | Merge group, authorized train dispatch, or the merge bot's dispatch | Every required test, `merge-group-placement` included, except `merge-group-excluded`; the test cache answers the tests the change did not touch |
 | `full` | Schedule or unnamed dispatch of main | Every eligible test; a dispatch, unlike the schedule, excludes `merge-group-excluded` |
 | `release` | Off-main dispatch naming only `two-builds-previous` | `release-comparison` tests, all in `test-x86_64` |
-| `named` | Dispatch naming a work job | That class's whole eligible population, including those measured above 600 s and `merge-group-placement`; a native caller selects no Bazel tests |
+| `named` | Dispatch naming a work job | That class's whole eligible population, `merge-group-placement` included; a native caller selects no Bazel tests |
 
 Every route excludes `native-envoy-go` targets because a retained native caller runs every test they contain.
 No route selects `ci-inner` tests directly: their wrappers run them.
@@ -75,7 +75,7 @@ Bazel's test cache still decides whether a selected test executes.
 Tags choose machine classes: `browser` first, then `x86_64` without `browser`, otherwise arm64.
 Class selection precedes partitioning, which changes where a test runs, never whether it runs.
 One placement precedes the packing: where the selection holds a reader of the listener image, every reader goes to `test-x86_64`'s last leg, the image leg, which builds the image for them, and the class's other tests pack into the legs before it; with no reader there is no image leg ([the listener image](ci-job-test-x86_64.md#the-listener-image)).
-With the [test times](#test-times), longest-processing-time packing uses each test's `uncached_seconds`, the median of its recent executed test-attempt times.
+With the [test times](#test-times), longest-processing-time packing uses each test's `uncached_seconds`, the seconds its executed attempts last ran.
 A selected test with no row still runs: its estimate is the selected job's nearest-rank 90th percentile, or the whole table's where the job has no measured test, or 60 seconds where the table has no measurements.
 The `targets` job names every such test in a notice.
 Without test times, each test is estimated at its `deadline:` tag's seconds, or at 60 where it has none, and named in a notice: tests that each need a leg, as the exclusive browser shards do, are packed apart, and tests of equal estimates are dealt to the legs in turn.
@@ -83,38 +83,29 @@ Each test leg logs its predicted serial test work, its actual uncached test-atte
 
 ## Test times
 
-The test times are no file of the tree, so no pull request writes them: they are the artifact `test-times`, one file `test-times.json`, of the newest successful run of `.github/workflows/test-times.yaml` whose commit is on main and whose artifact has not expired (90 days).
-Each push to main runs it once, one at a time: `.github/scripts/test-times.sh write` downloads that table and merges into it the group runs of ci.yaml it has not read, with the writer `tools/bazelci/cmd/test-times` (`test-times table`), which the job builds with `go build`; it runs no test.
-A group run is a successful run of a merge group or of the train (a dispatch of a `force-march/` branch by an account ci.yaml runs the train for, its rule `ALL`), or a scheduled run of main whatever its conclusion: the daily run is the only run of main that runs the tests tagged `merge-group-excluded`, and most days one of its tests fails.
-In a run that did not conclude success, the writer counts a test only where its own summary in that leg passed (`PASSED`, or `FLAKY`: it passed on a retry); a failed test's time is its failure's, and a cancelled one's is cut short.
-A write reads the 5 newest group runs that the table's `runs.read` does not hold and that started no more than 12 hours before the newest run it holds (`LOOKBACK_SECONDS` in `test-times.sh`; a re-run counts from its own start), whatever order they ended in: a run that ends after a newer one was read is still read, as no run of ci.yaml runs for 12 hours, and a write never works back through older runs whose samples the table no longer needs.
-`runs.read` keeps the 500 newest runs the writes read, far more than start within 12 hours, and a run read twice all the same changes no row, as its sample replaces its own.
-From each it reads the legs' `bazel-bep-*` artifacts: their `ordinary/bep.json`, on a scheduled run also `fresh/bep.json`, and, from before #9174, the `bep.json` at the artifact's root.
-A run whose artifacts kept no `bep.json` (they expired, or it ran no leg) is recorded as read, in `runs.unmeasured`, and measures nothing.
-A run's sample of a test is the sum of its executed attempts across shards, from the run's leg with the largest sum.
-A test the runs executed adds their samples to its row's, which keeps its 5 newest by run, whatever order the runs were read in (a run read late enters only where it is among them), and its `uncached_seconds` is their median, not the largest: a sample more than 1.5 times above or below the median is left out and named, so one slow runner does not set the row, and where none lies within 1.5 times of it the row keeps them all and the writer names it.
-A test the runs did not execute keeps its row as it was: the cache answered it in every run, so it has not changed since it was measured.
-A row's `lead_seconds` is the median, over the kept group runs, of the seconds from the leg's Bazel command start to the test's earliest executed attempt; an `exclusive` or `exclusive-if-local` test, which Bazel runs after all other tests and build work, has none.
-The packing reads only `uncached_seconds`.
-`uncached_runs` names the row's kept runs and `samples` its 5 newest; `runs` names the runs a write read, and each family's limits the runs that bound them.
-The pair limits, the leg limits of main's scheduled run, which runs the daily pair, are bound by the newest completed scheduled run of main newer than the runs that bound them, and by each run of main a dispatch of `test-times.yaml` names in its input `pair-runs`; a pair run not of main, or whose commit is not on main, fails the write.
-A successful leg bounds its family's pair limit at 1.5 times its time, and so does a leg cancelled or timed out at the pair limit it ran under, so a limit that cuts the daily run's legs rises with them; a family no such leg bounds keeps its limit.
-Where there is no earlier table, or every listed run's artifact has expired, the first starts from main's last committed table, each row one sample of its last run: a test the first group runs did not execute keeps main's measurement rather than falling to the estimate, and the pair limits keep main's.
-That table is `.github/ci/test-times.json` at the last commit on main that touched it, or, once a commit has deleted it, at that commit's parent: `seed_table` in `test-times.sh` finds the commit, so the pull requests that edit the file before the deletion lands are kept.
-A table the write cannot read fails the write, so the next push reads those runs, rather than starting over and dropping every row the new runs did not measure; with no new group run the table is kept as it was.
+The test times are no file of the tree, so no pull request writes them, and no run reads any run but one: they are the summary the newest completed merge group or scheduled run of main kept, read by its run id.
+Such a run keeps its summary in artifacts of its own (`.github/scripts/test-times.sh`):
 
-Before it selects, `targets` runs `.github/scripts/test-times.sh fetch`, which downloads that newest table with the job's token, passing over a run whose commit is not on main (a tag named `main` has the head branch `main` too) and a run whose artifact expired, and passes it to `targets.py select --times`; `selection.json` records the run of that artifact as `times_run`.
-Where it cannot (`test-times.yaml` is not on main yet, or no run, artifact or table can be read), the step prints a notice saying why and writes main's last committed table in its place, with `times_run` `seed-<commit>`, so the legs are packed as that table packed them.
-Only where that table cannot be read either is each selected test estimated, as above; the step fails no run.
-To read the table a run used: `gh run download <times_run> -R cybermonklabs/legion -n test-times`, or, for `seed-<commit>`, `.github/ci/test-times.json` at that commit.
+- `ci-targets`, from `targets` on every run: `selection.json`, which names its test legs, and `test-times-read.json`, the rows of the test times its selection read.
+- `test-times-<job>-<leg>`, from each test leg of a merge group or the daily run, after its verdict: the seconds each test of the leg ran itself, from `bazel-cache verdict`'s `executed_seconds` over the ordinary run, for each test whose verdict is `PASS`. A test the cache answered gives no row, and a failed, flaky or incomplete one gives none either, as its time is its failure's or is cut short; an empty part gives none.
 
-The selector writes `parts/<job>-<leg>.txt`, `selection.json`, `browser-expected.json` and `base.txt` into `ci-targets`.
+The summary is the rows read, each overlaid by a leg's measurement of the same test, so a test the run did not measure keeps the row it had, and the merge groups and daily runs carry each row forward.
+Only the daily run executes the tests tagged `merge-group-excluded`, so only it measures them.
+Train runs and other dispatches keep no leg summaries.
+
+Before it selects, `targets` runs `.github/scripts/test-times.sh fetch`, which reads the newest completed merge-group and scheduled runs of ci.yaml of this repository, newest first, and takes the first in which every leg its `selection.json` names kept its summary; a run with a cancelled leg's summary missing is passed over, so its tests keep their rows.
+It passes that summary to `targets.py select --times`, and `selection.json` records its run as `times_run`.
+With no such run among the 10 newest of each event, or no run listed, the step prints a notice saying why and every selected test runs at its estimate; it fails no run.
+The test times are scheduling advice and nothing else: they pack the legs, and no route reads them to decide whether a test runs.
+To read the summary a run used: `gh run download <times_run> -R cybermonklabs/legion -n ci-targets -p 'test-times-*'`.
+
+The selector writes `parts/<job>-<leg>.txt`, `selection.json`, `test-times-read.json`, `browser-expected.json` and `base.txt` into `ci-targets`.
 The manifest records the run, attempt, head, route, completeness and each leg's exact labels.
 The browser file records each selected browser target's lane and shard or project identity.
 Per-leg preparation facts describe the required Bun checkout, Playwright data, the host browser preparations a target declares by tag (`leg-prepare:dispatch-host`, `leg-prepare:docs-chromium`), user namespaces, earlier Dispatch builds and `daily-compare` set; the leg reads these facts, never its labels ([Playwright preparation](ci-job-test-x86_64.md)).
 Only a `test-x86_64` or `test-browser` leg makes a `leg-prepare` preparation, so the selector refuses, by name, an arm64 test that carries such a tag.
 `targets` has two job outputs, `legs` and `timeouts`; each test job's `strategy.matrix` reads `legs` and each leg's `timeout-minutes` reads `timeouts`, and no condition reads either.
-A measured family limit includes setup, and a longer target deadline plus setup raises that leg's limit within GitHub's cap.
+A family's leg limit is fixed: on the scheduled run of main, its `PAIR_MINUTES` in `targets.py`, the pair limits `.github/ci/test-times.json` held when it was deleted; else its setup, twice its estimated work and 15 minutes. A longer target deadline plus setup raises that leg's limit within GitHub's cap, and no test times change a limit.
 
 ## Legs from the selection
 
@@ -127,11 +118,10 @@ On an empty `test-arm64` leg 1 two steps set up Go and Bazel for the graph check
 A tiny pull request starts 12 jobs: `targets`, `pr-title`, one leg a class, five envoy-go legs, race-docs leg 3 and `ci-ok`.
 `.github/scripts/ci-route.test.sh` holds each route's count with every test job at its maximum (43 on a pull request, 46 on a merge group's first attempt), so a change that starts more jobs is seen.
 
-## Slow tests and placements
+## Placements
 
-A pull request leaves out every test the test times measure above 600 seconds uncached (`SLOW_SECONDS`, developing-ci's ten-minute bar for a pull-request job); the merge group, the daily run and dispatches still select it, and the `targets` log names each one it left out.
-A test tagged `merge-group-excluded` is the exception: no merge group runs it, so the pull request is the one route that blocks a merge on it, and it stays on the pull request whatever its time; the `targets` log names each such test it kept.
-A test the test times hold no measurement of runs on pull requests until a group run measures it: a merge group, a train run or the daily run; only the daily run measures a test tagged `merge-group-excluded`, which no merge group or train runs. No tag moves a test off pull requests for its time.
+A pull request runs every test its change reaches, whatever the test times measure: no measurement and no tag keeps a test off the one route that blocks its merge, so a test too long for a pull request's ten-minute bar is sharded (`shard_count`) or split, never routed away.
+The test times decide only how the legs are packed ([Test times](#test-times)).
 
 The `merge-group-placement` tag keeps the full browser shards, the two-build work, the worker image build, and the real-cluster sandbox rigs that need a head-built image on the merge group and daily run rather than on pull requests.
 The pull-request and references browser shards are selected by graph reach on ready pull requests and included in the scheduled full run, but excluded from groups, trains and manual-main full dispatches.
