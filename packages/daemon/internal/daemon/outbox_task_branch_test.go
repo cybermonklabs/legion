@@ -172,8 +172,10 @@ func (rig *taskBranchRig) beginTask(ctx context.Context, tx pgx.Tx, id string) e
 	return rig.startTask(ctx, tx, id)
 }
 
-// startTask starts task id at its first step in tx, and leaves a task that is not waiting or
-// stopped where it stands (begin).
+// startTask starts task id at its first step in tx (recordtest.PutTasks), its step waiting for the
+// join of its needs with what its start kept (firstStartKept), and leaves a task that is not
+// waiting or stopped where it stands (begin). Each task the rig starts after its plan needs
+// another, since the plan starts every task that needs none, so each such start joins.
 func (rig *taskBranchRig) startTask(ctx context.Context, tx pgx.Tx, id string) error {
 	task, err := rig.storedTask(ctx, tx, id)
 	if err != nil {
@@ -182,11 +184,9 @@ func (rig *taskBranchRig) startTask(ctx context.Context, tx pgx.Tx, id string) e
 	if task.State != record.TaskWaiting && task.State != record.TaskStopped {
 		return nil
 	}
-	attempt, err := rig.records.StartTask(ctx, tx, task.ID, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, time.Now().UTC())
-	if err != nil || attempt == 0 {
-		return err
-	}
-	return rig.records.KeepWaitedStart(ctx, tx, taskBranchIssue.Key, taskBranchIssue.Generation, id, firstStartKept)
+	return recordtest.PutTasks(ctx, tx, rig.records, time.Now().UTC(), []record.PlanTask{{Issue: taskBranchIssue.Key,
+		Generation: taskBranchIssue.Generation, Task: id, State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1},
+		StepWait: record.StepWaitJoin, WaitedStart: firstStartKept}})
 }
 
 // finishTask moves task id done where it stands in tx, as the end of its last step does, and
@@ -200,16 +200,12 @@ func (rig *taskBranchRig) finishTask(ctx context.Context, tx pgx.Tx, id string) 
 }
 
 // startAgain is the store writes of the workflow's start again of stopped task id at its first
-// step for reason, in tx (workflow's startAtFirstStep): the pass its stop ended is counted, the
-// store's one write of a start (record.Store.StartTask) gives the task its branch again and leaves
-// its step waiting for a join of its own, one attempt after the last, and that start keeps what it
-// would have told for after the join: its reason, the known absence of the task's pull request, and
-// the move back out of held.
+// step for reason, in tx (workflow's startAtFirstStep): the pass its stop ended is counted, and the
+// task starts again (recordtest.PutTasks), which gives it its branch again and leaves its step
+// waiting for a join of its own, one attempt after the last, keeping what that start would have
+// told for after the join: its reason, the known absence of the task's pull request, and the move
+// back out of held.
 func (rig *taskBranchRig) startAgain(ctx context.Context, tx pgx.Tx, id, reason string) error {
-	task, err := rig.storedTask(ctx, tx, id)
-	if err != nil {
-		return err
-	}
 	counts, err := rig.records.ReturnCounts(ctx, tx, taskBranchIssue.Key, taskBranchIssue.Generation, id)
 	if err != nil {
 		return err
@@ -218,12 +214,10 @@ func (rig *taskBranchRig) startAgain(ctx context.Context, tx pgx.Tx, id, reason 
 	if err := rig.records.PutReturnCounts(ctx, tx, taskBranchIssue.Key, taskBranchIssue.Generation, id, counts); err != nil {
 		return err
 	}
-	attempt, err := rig.records.StartTask(ctx, tx, task.ID, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, time.Now().UTC())
-	if err != nil || attempt == 0 {
-		return err
-	}
-	return rig.records.KeepWaitedStart(ctx, tx, taskBranchIssue.Key, taskBranchIssue.Generation, id, record.WaitedStart{
-		StartReason: reason, StartPull: record.PullRequestSnapshot{Known: true}, StepWaitFrom: phase.Held, StartMovedBack: true})
+	return recordtest.PutTasks(ctx, tx, rig.records, time.Now().UTC(), []record.PlanTask{{Issue: taskBranchIssue.Key,
+		Generation: taskBranchIssue.Generation, Task: id, State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1},
+		StepWait: record.StepWaitJoin, WaitedStart: record.WaitedStart{StartReason: reason, StartPull: record.PullRequestSnapshot{Known: true},
+			StepWaitFrom: phase.Held, StartMovedBack: true}}})
 }
 
 // storedTask is task id of the plan of taskBranchIssue at its generation, as its row holds it in
