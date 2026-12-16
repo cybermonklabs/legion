@@ -46,15 +46,6 @@ var defaultSnapshotTables = []string{
 	"search_coverage_counts",
 }
 
-// identifierKeylessComparedTables are tables whose key is a number drawn in the order concurrent
-// writers commit, so an equal key on two sides names no same row: legion_reads.id is drawn as each
-// project's runner records its read (legion/store.go insertRead), and one settings wake runs every
-// configured project's runner at once (legion/intake.go SettingsChanged). An effect snapshot keys
-// their rows as it keys a keyless table's, so the comparison pairs them one to one by their columns
-// (identifierBindKeylessRows). The table is append-only but for retention deletes, so a row's key
-// stays the same between one side's own snapshots.
-var identifierKeylessComparedTables = map[string]bool{"legion_reads": true}
-
 // compareBeforeAfter is the mode of the table guard's records in the difference inventory: each
 // compares one stack's storage before a request with its storage after it, not two builds.
 const compareBeforeAfter identifierComparisonMode = "before-after"
@@ -138,9 +129,6 @@ func captureEffectTables(ctx context.Context, pool *pgxpool.Pool, extraTables []
 		pkRows.Close()
 		if err := pkRows.Err(); err != nil {
 			return identifierEffectSnapshot{}, fmt.Errorf("iterate primary key columns of %s: %w", tbl, err)
-		}
-		if identifierKeylessComparedTables[tbl] {
-			pkCols = nil
 		}
 
 		query := fmt.Sprintf(`SELECT row_to_json(r)::text, NULL::text FROM %s r ORDER BY 1`, tbl)

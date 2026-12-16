@@ -80,18 +80,6 @@ type identifierIDBinder struct {
 	rightToLeft map[string]string
 	leftSource  map[string]string
 	rightSource map[string]string
-	// keys holds, by kind (a table and its integer key column, "post_body_history.id"), each pair
-	// of that key that row pairing bound (identifierBindRowIdentity). Each table draws such numbers
-	// from a sequence of its own, so one number can name a row of one table on the left and a row
-	// of another table on the right, which the value maps above, one pair per value, cannot hold
-	// at once.
-	keys map[string]*identifierKeyPairs
-}
-
-// identifierKeyPairs is one kind's integer key pairs, one to one.
-type identifierKeyPairs struct {
-	leftToRight map[string]string
-	rightToLeft map[string]string
 }
 
 func newIdentifierIDBinder() *identifierIDBinder {
@@ -100,70 +88,7 @@ func newIdentifierIDBinder() *identifierIDBinder {
 		rightToLeft: map[string]string{},
 		leftSource:  map[string]string{},
 		rightSource: map[string]string{},
-		keys:        map[string]*identifierKeyPairs{},
 	}
-}
-
-// keyFree reports whether left may pair with right as kind's key: no pair of that kind, among the
-// key pairs or among the values a source of that kind bound, holds either number with another.
-func (b *identifierIDBinder) keyFree(kind, left, right string) bool {
-	if r, ok := b.leftToRight[left]; ok && r != right && identifierIDKind(b.leftSource[left]) == kind {
-		return false
-	}
-	if l, ok := b.rightToLeft[right]; ok && l != left && identifierIDKind(b.rightSource[right]) == kind {
-		return false
-	}
-	pairs := b.keys[kind]
-	if pairs == nil {
-		return true
-	}
-	r, lHeld := pairs.leftToRight[left]
-	l, rHeld := pairs.rightToLeft[right]
-	return lHeld && rHeld && r == right && l == left || !lHeld && !rHeld
-}
-
-// bindKey records left to right among kind's key pairs, which must be free for it (keyFree), and
-// reports whether the pair is new.
-func (b *identifierIDBinder) bindKey(kind, left, right string) bool {
-	pairs := b.keys[kind]
-	if pairs == nil {
-		pairs = &identifierKeyPairs{leftToRight: map[string]string{}, rightToLeft: map[string]string{}}
-		b.keys[kind] = pairs
-	}
-	if _, held := pairs.leftToRight[left]; held {
-		return false
-	}
-	pairs.leftToRight[left], pairs.rightToLeft[right] = right, left
-	return true
-}
-
-// keyPairFor is the right value of a key pair whose left value is left, an integer under member of
-// a row of table, where member holds an id of the pair's kind (identifierMemberHoldsIDKind): the
-// kind's own key column, or a column that references that table's id. It answers the kind too.
-func (b *identifierIDBinder) keyPairFor(table, member, left string) (string, string, bool) {
-	if b == nil || len(b.keys) == 0 || !identifierDecimalInteger(left) {
-		return "", "", false
-	}
-	for _, kind := range slices.Sorted(maps.Keys(b.keys)) {
-		if right, held := b.keys[kind].leftToRight[left]; held && identifierMemberHoldsIDKind(table, member, kind) {
-			return right, kind, true
-		}
-	}
-	return "", "", false
-}
-
-// keyRightFor reports whether right, an integer under member of a row of table, is the right value
-// of a key pair of a kind member holds (keyPairFor).
-func (b *identifierIDBinder) keyRightFor(table, member, right string) bool {
-	if b == nil || !identifierDecimalInteger(right) {
-		return false
-	}
-	for kind, pairs := range b.keys {
-		if _, held := pairs.rightToLeft[right]; held && identifierMemberHoldsIDKind(table, member, kind) {
-			return true
-		}
-	}
-	return false
 }
 
 // BindPair records a bijective generated-ID pair tied to its database source.
@@ -7756,19 +7681,13 @@ type r4KeyRewrite struct{ column, left, right, source string }
 // pairs written as the right side's value, and each part it wrote. An integer is written so only
 // under a column that holds an id of its pair's kind (identifierMemberHoldsIDKind), as rowSignature
 // writes one: a small integer of one kind is often the value of an unrelated key column too, as an
-// events.id pair 1/2 meets message_deliveries.attempt 1. Such a column takes first the pair that
-// row pairing bound for its kind (identifierIDBinder.keys), which the value pairs may not hold.
+// events.id pair 1/2 meets message_deliveries.attempt 1.
 func r4BoundRowKey(table, leftKey string, binder *identifierIDBinder) (string, []r4KeyRewrite) {
 	parts := strings.Split(leftKey, ",")
 	var rewrites []r4KeyRewrite
 	for i, part := range parts {
 		column, value, hasEq := strings.Cut(part, "=")
 		if !hasEq {
-			continue
-		}
-		if mapped, kind, ok := binder.keyPairFor(table, column, value); ok {
-			parts[i] = column + "=" + mapped
-			rewrites = append(rewrites, r4KeyRewrite{column: column, left: value, right: mapped, source: kind})
 			continue
 		}
 		mapped, ok := binder.leftToRight[value]
@@ -11629,12 +11548,6 @@ func (c *identifierEffectContext) bind(path, member, label string, l, r, lPrev, 
 			ids[path] = source
 			return
 		}
-		if table, _, stored := strings.Cut(label, "."); stored {
-			if right, kind, ok := c.binder.keyPairFor(table, member, ls); ok && right == rs {
-				ids[path] = kind
-				return
-			}
-		}
 		if binding, ok := c.timeBinding(label, l, r, lPrev, rPrev, place); ok {
 			times[path] = binding
 			return
@@ -15007,10 +14920,9 @@ func identifierSortRowsBy(rows []r4TableRow, keys []int64) {
 
 // identifierBindRowIdentity binds each key column whose values differ between two rows pairRows
 // proposes, as its own table and column's pair, and refuses the rows where a pair breaks the
-// binder's one-to-one rule: a decimal-integer key's within its own table and column (the binder's
-// key pairs), any other key's across every value the binder holds. It reports true only where it
-// bound a pair the binder did not hold: pairRows repeats while a pass binds a new pair, and a pair
-// it held already would repeat it without end.
+// binder's one-to-one rule. It reports true only where it bound a pair the binder did not hold:
+// pairRows repeats while a pass binds a new pair, and a pair it held already would repeat it without
+// end.
 func identifierBindRowIdentity(table string, l, r r4TableRow, binder *identifierIDBinder) ([]identifierBindingRecord, bool) {
 	cols := identifierRowKeyColumns(l.Key)
 	if len(cols) == 0 {
@@ -15020,10 +14932,7 @@ func identifierBindRowIdentity(table string, l, r r4TableRow, binder *identifier
 		return nil, false
 	}
 	lImage, rImage := identifierRowImage(l), identifierRowImage(r)
-	// An R4 observation names a table it read at an earlier step after that step ("first|events"),
-	// whose key is still that table's (identifierMemberHoldsIDKind).
-	own := table[strings.LastIndexByte(table, '|')+1:]
-	type pair struct{ l, r, source, kind string }
+	type pair struct{ l, r, source string }
 	var pairs []pair
 	for _, col := range cols {
 		lv, lok := jsonScalarString(lImage[col])
@@ -15032,23 +14941,13 @@ func identifierBindRowIdentity(table string, l, r r4TableRow, binder *identifier
 			return nil, false
 		}
 		if lv != rv {
-			p := pair{l: lv, r: rv, source: table + "." + col}
-			if identifierDecimalInteger(lv) && identifierDecimalInteger(rv) {
-				p.kind = own + "." + col
-			}
-			pairs = append(pairs, p)
+			pairs = append(pairs, pair{lv, rv, table + "." + col})
 		}
 	}
 	probe := newIdentifierIDBinder()
 	maps.Copy(probe.leftToRight, binder.leftToRight)
 	maps.Copy(probe.rightToLeft, binder.rightToLeft)
 	for _, p := range pairs {
-		if p.kind != "" {
-			if !binder.keyFree(p.kind, p.l, p.r) {
-				return nil, false
-			}
-			continue
-		}
 		if err := probe.BindPair(p.l, p.r, p.source); err != nil {
 			return nil, false
 		}
@@ -15056,13 +14955,9 @@ func identifierBindRowIdentity(table string, l, r r4TableRow, binder *identifier
 	var records []identifierBindingRecord
 	fresh := false
 	for _, p := range pairs {
-		if p.kind != "" {
-			fresh = binder.bindKey(p.kind, p.l, p.r) || fresh
-		} else if _, held := binder.match(p.l, p.r); !held {
+		if _, held := binder.match(p.l, p.r); !held {
 			fresh = true
 		}
-		// A key pair is written among the values too where no value there holds either number,
-		// so a reader that looks a value up there finds it.
 		_ = binder.BindPair(p.l, p.r, p.source)
 		records = append(records, identifierBindingRecord{Path: fmt.Sprintf("table:%s[%s]", table, l.Key), Kind: "row-identity", Source: p.source})
 	}
@@ -15191,8 +15086,7 @@ func identifierDecimalInteger(s string) bool {
 // bind reads it (identifierNestedJSON). A bound pair of integers is written so only under a member
 // that holds an id of its kind (identifierMemberHoldsIDKind): a small integer of one kind is often
 // the value of an unrelated column too, as an events.id pair 10/7 meets
-// artifact_versions.renderer_version 10. Such a member takes first the pair row pairing bound for
-// its kind (identifierIDBinder.keys). Any other bound value names its one row wherever it stands.
+// artifact_versions.renderer_version 10. Any other bound value names its one row wherever it stands.
 func (c *identifierEffectContext) rowSignature(table string, row r4TableRow, left bool) string {
 	binder := c.binder
 	keyCols := identifierRowKeyColumns(row.Key)
@@ -15220,14 +15114,9 @@ func (c *identifierEffectContext) rowSignature(table string, row r4TableRow, lef
 		case json.Number:
 			// Both sides write a bound pair's right value: the left its partner, the right its own.
 			if left {
-				if mapped, _, ok := binder.keyPairFor(table, member, tv.String()); ok {
-					return mapped
-				}
 				if mapped, ok := binder.leftToRight[tv.String()]; ok && takes(member, tv.String(), binder.leftSource[tv.String()]) {
 					return mapped
 				}
-			} else if binder.keyRightFor(table, member, tv.String()) {
-				return tv.String()
 			} else if _, ok := binder.rightToLeft[tv.String()]; ok && takes(member, tv.String(), binder.rightSource[tv.String()]) {
 				return tv.String()
 			}
