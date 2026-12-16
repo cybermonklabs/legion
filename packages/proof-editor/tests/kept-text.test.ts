@@ -8,7 +8,7 @@
 import { expect, test } from "bun:test";
 import * as Y from "yjs";
 
-import { keptEntries } from "../src/kept-text";
+import { type KeptTextSteps, keptEntries } from "../src/kept-text";
 import { type KeptRow, newFormKey } from "../src/pending-edits";
 import { paragraphText, serverWith, typeInto } from "./pending-fixture";
 
@@ -204,17 +204,21 @@ test("an entry of a million rows reads its time range without overflowing the ca
 
 // One entry can hold a long run: a person typing offline for an hour, or a paste. Its text is
 // read by placing each character against the others, which must cost the run's length and not its
-// square. The row holds no clock of its own: the run is long enough that a reading of the square's
-// cost runs past the deadline the suite gives every row (`bun test --timeout 47000`). Measured
-// here, the quadratic reading took 9.2 s at 60,000 characters, so about 100 s at 200,000, and the
-// linear one a fraction of a second.
-test("an entry of one run of two hundred thousand characters reads its text", () => {
+// square. The row counts the steps of the placing (`KeptTextSteps`): every placed item, every
+// item a placing walks past or reads, and every one it moves. A linear placing takes a few steps
+// per character; one that searches or shifts the run for each character takes about half the
+// run's length for each, 10,000 at this length, so the count tells the two apart where a clock
+// would only tell a slow machine from a fast one.
+test("an entry of one run of twenty thousand characters reads its text in a few steps per character", () => {
   const server = serverWith("shared", 100);
-  const typed = "A sentence of the person's own. ".repeat(6_250);
-  expect(typed.length).toBe(200_000);
+  const typed = "A sentence of the person's own. ".repeat(625);
+  expect(typed.length).toBe(20_000);
   const rows = rowsOf(server, 7, [(browser) => typeInto(browser, typed)]);
+  const steps: KeptTextSteps = { count: 0 };
 
-  const [entry] = keptEntries(rows);
+  const [entry] = keptEntries(rows, steps);
 
   expect(entry?.runs).toEqual([typed]);
+  expect(steps.count).toBeGreaterThanOrEqual(typed.length);
+  expect(steps.count).toBeLessThanOrEqual(8 * typed.length);
 });
