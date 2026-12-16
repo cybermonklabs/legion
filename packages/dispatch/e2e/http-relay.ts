@@ -89,7 +89,9 @@ function bodyWasDecoded(encoding: string | null): boolean {
 }
 
 /** Forwards one HTTP request to `url`. The response is the upstream's own, redirects included,
- *  and its body streams back as the upstream writes it.
+ *  and its body streams back as the upstream writes it. `signal` ends the upstream request: the
+ *  request's own unless the caller gives another, or null for an upstream request that outlives
+ *  its client.
  *
  *  Dispatch gzips an answer for a caller that takes gzip
  *  (packages/envoy/internal/dispatch/api/response_compression.go), and `fetch` inflates it here
@@ -105,16 +107,18 @@ export async function relayHttp(
   request: Request,
   url: URL,
   headers: Headers,
-  body: ArrayBuffer | undefined
+  body: ArrayBuffer | undefined,
+  signal: AbortSignal | null = request.signal
 ): Promise<Response> {
   const response = await fetch(url, {
     body,
     headers,
     method: request.method,
     redirect: "manual",
-    // A browser that leaves (a closed page, an abandoned request) ends the upstream request with
-    // it, so the server under test does no work for a page that is gone.
-    signal: request.signal,
+    // With the request's own signal, a browser that leaves (a closed page, an abandoned request)
+    // ends the upstream request with it, so the server under test does no work for a page that is
+    // gone.
+    signal,
   });
   // An answer with no body (a 204, a 304) was decoded from nothing: its headers describe the
   // entity the caller already holds, and rebuilding it would be a Response around a null body.

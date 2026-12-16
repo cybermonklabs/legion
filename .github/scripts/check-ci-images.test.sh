@@ -1219,9 +1219,9 @@ check "says a CI job runs it" "$(contains "$out" 'a CI job runs this file and it
 check "and names the line" "$(contains "$out" "stage1-skeleton.sh:2:")"
 
 echo "case: a file of the \`it fetches nothing\` ground, moved into CI's reach"
-# packages/envoy/scripts/dev-postgres.test.sh may name mirror.gcr.io, because the job that runs
-# it installs a fake docker on PATH. The same shape in a workflow of the reach is refused: there
-# the docker is the runner's.
+# packages/envoy/scripts/dev-postgres.test.sh may name mirror.gcr.io, because the test-x86_64 leg
+# that runs it (//packages/envoy/scripts:dev_postgres_test) installs a fake docker on PATH. The same
+# shape in a workflow of the reach is refused: there the docker is the runner's.
 root=$(fixture mirror-in-reach-workflow)
 cat >> "$root/.github/workflows/ci.yaml" <<'YAML'
       - run: docker run --rm mirror.gcr.io/library/postgres:16 pg_isready
