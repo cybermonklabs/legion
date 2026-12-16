@@ -78,7 +78,7 @@ Only `refill-superseded`, `envoy-infra-superseded`, `dispatch-builds-superseded`
 
 ## The Go families, their readers and their runners
 
-Six Go families are keyed on the runner's OS and architecture and the Go version the family's
+Five Go families are keyed on the runner's OS and architecture and the Go version the family's
 module installs; go-envoy-infra also keys on the hash of its module files. Their readers are:
 
 - go-daemon: ci.yaml's test legs, for targets that run host Go, and release.yaml's `legion_build`.
@@ -88,10 +88,8 @@ module installs; go-envoy-infra also keys on the hash of its module files. Their
   multiprocess job, which builds the previous release's Dispatch server with cgo enabled.
 - go-envoy-race: ci.yaml's arm64 test legs, for the forced-order targets' and the stale-bound
   session test's host-Go race builds and the connection sizing program (#the-go-envoy-race-family).
-- go-envoy-infra: the release-envoy-infra build, and ci.yaml's test legs that need the infra
-  module's host-Go darwin vet (test-arm64) or provider build (host_pulumilive_test, test-x86_64).
-- go-envoy-darwin-vet: the test-x86_64 leg whose part holds //packages/envoy:go_vet_darwin, for that
-  vet alone (#what-the-go-envoy-darwin-vet-fill-builds).
+- go-envoy-infra: the release-envoy-infra build, and ci.yaml's test-x86_64 legs that need the infra
+  module's host-Go provider build (host_pulumilive_test).
 
 A job restores a family only where its own host go reads one: a run step's go build, run, test or
 vet, or a Bazel test that runs the host go outside the sandbox (setup-bazel's `export-go-env`), as
@@ -107,19 +105,20 @@ on PATH.
 The key carries `runner.arch` because Go's build cache holds the objects of the architecture that
 compiled them: an entry an x86_64 runner filled gives an arm64 job its modules and none of its
 objects. So a family is filled on the architectures its readers run on: go-envoy-race on
-ubuntu-24.04-arm alone, go-envoy-darwin-vet on ubuntu-24.04 alone, and go-daemon, go-envoy,
-go-envoy-test and go-envoy-infra on each runner
-of their fill job's matrix. A leg builds what that runner's readers build: go-daemon's arm64
-readers are the test-arm64 legs, whose host-Go tests load the daemon module
+ubuntu-24.04-arm alone, go-envoy-infra on ubuntu-24.04 alone, and go-daemon, go-envoy and
+go-envoy-test on each runner of their fill job's matrix. A leg builds what that runner's readers
+build: go-daemon's arm64 readers are the test-arm64 legs, whose host-Go tests load the daemon module
 (#what-the-go-daemon-fill-builds-on-each-leg); go-envoy-test's arm64 leg builds only its two
 readers' commands and leaves the parser's `-trimpath` build to the x86_64 leg
 (#what-the-arm64-go-envoy-test-fill-builds-for-its-two-readers,
 #why-the-go-envoy-test-fill-builds-the-parsers-closure-under--trimpath);
-and go-envoy-infra's x86_64 leg builds the release's vet and test binaries, and its arm64 leg the
-darwin vet (#the-go-envoy-infra-fill-and-the-hash-in-its-key).
+and go-envoy-infra builds the release's vet and test binaries
+(#the-go-envoy-infra-fill-and-the-hash-in-its-key). The three darwin vets
+(bazel/go/defs.bzl, go_vet_darwin) read no family: they run the declared Go SDK in the sandbox with
+a build cache of their own.
 
 One Go setup per leg: the daemon's go.mod for go-daemon; the envoy module's for go-envoy,
-go-envoy-test, go-envoy-race and go-envoy-darwin-vet; the infra module's for go-envoy-infra.
+go-envoy-test and go-envoy-race; the infra module's for go-envoy-infra.
 
 A fill's restore asks for the readers' key, with that key and a `-` as its restore-keys. GitHub
 matches the key itself as a prefix too, so an entry of another Go version is restored only when
@@ -230,40 +229,6 @@ command. No test of the test-arm64 legs builds them with the host go: the stack 
 build, //packages/envoy:envoy_stack_binaries (.github/scripts/ci-leg.sh prepare), and e2e_local
 runs //packages/envoy/scripts:e2e_local_binaries (e2e-local.sh --binaries).
 
-On x64 only, the fill also lists the dependencies of every darwin tagged-test set, which extracts the module sources the listener, natsd and fixturebuckets closure does not reach.
-The envoy-darwin-vet fill restores this entry for its module cache (#what-the-go-envoy-darwin-vet-fill-builds), and its vet downloads each tagged-test module source the entry lacks.
-The step runs `go_build_tags.py . darwin arm64` and lists dependencies with `GOOS=darwin GOARCH=arm64 go list -deps -test "$flag" ./...`.
-The loop uses every generator selection, including empty and negated-tag selections.
-ARM64 keeps its listener, natsd and fixturebuckets work, since that fill runs on ubuntu-24.04 alone.
-The step sets `GOCACHE` to `${{ runner.temp }}/go-build-hydration`, a build cache of its own outside the saved `~/go/pkg/mod` and `~/.cache/go-build`.
-`go list -test` writes each listed package's generated test main to the build cache (cmd/go/internal/list/list.go), and the go command writes an index of each module directory it reads there (cmd/go/internal/modindex/read.go).
-In the default build cache those entries would be saved with the entry, and every x64 reader would restore them; the darwin vet reads its own build cache, not them.
-The module sources still go to `~/go/pkg/mod`, since `GOMODCACHE` defaults to `$GOPATH/pkg/mod` whatever `GOCACHE` is (cmd/go/internal/cfg/cfg.go).
-
-The fill leaves out the darwin vet's compiled objects: about 1.7 GB of build cache on a
-devbox, which would ride in an entry every job that restores go-envoy downloads. go-envoy-darwin-vet
-holds them, and only the leg that runs the vet restores it.
-
-The envoy-darwin-vet fill gets its module sources from this one restore.
-A second module restore after the go-envoy one would unpack over extracted read-only trees, and a restore comes before every step that can write the path it names.
-Every x64 reader listed above restores the larger entry, even without a darwin vet. Its added archive bytes and restore time are not measured on a runner.
-
-To check that an entry holds the closure, set `HOME` to an empty private directory.
-The restore extracts an entry with `tar -xf <entry> -P -C $GITHUB_WORKSPACE`, and on a GitHub-hosted runner that directory is `/home/runner/work/legion/legion`, three levels below the runner's home.
-So extract only the saved x64 go-envoy entry with the same `tar`, from a directory three levels below that `HOME`, such as `$HOME/work/legion/legion`: its module tree then lands at `$HOME/go/pkg/mod`, which is `GOMODCACHE`.
-Run in `packages/envoy` of the checkout of the commit that ends the entry's key, with the entry's Go on `PATH`, `GOTOOLCHAIN=local`, `GOCACHE` set as the vet step sets it, and no other Go variable:
-
-```bash
-flags=$(GOPROXY=off python3 ../../.github/scripts/go_build_tags.py . darwin arm64)
-while IFS= read -r flag; do
-  GOOS=darwin GOARCH=arm64 GOPROXY=off go list -deps -test "$flag" ./... >/dev/null
-done <<< "$flags"
-```
-
-Run it as `bash -e <file>`: a loop's status is its last iteration's, so a failure in an earlier tag set would otherwise be lost.
-`GOPROXY=off` forbids every download, so a module the entry lacks makes `go list` fail naming it.
-This is a source-closure check, not a vet or a test.
-
 The fill runs no go vet, on purpose (PR #5289): with one, full or -stdmethods alike, the saved x64
 entry was 475 MB against 202 MB without, so a go-envoy reader that vets reruns cgo for net, os/user
 and runtime/cgo, and that is the chosen cost.
@@ -271,9 +236,7 @@ and runtime/cgo, and that is the chosen cost.
 The envoy job's time limit. Warm, on its newest entry, the listener and natsd build alone: 37 s a
 leg (jobs 138290290861, 138290290676). Cold, from an empty module and build cache, the same build:
 61 s and 48 s, the build 37 s and 25 s, before a save of about 0.5 GB (probe run 45375660275, jobs
-138381154486 and 138381153841). The x64 leg with the listing has no measured hosted time. A builds
-Job, infra8482-k4-cache-proof-rskhn, estimated it cold at 167.4 s against the 10-minute limit:
-135.4 s measured, plus 32 s for the hosted setup and save.
+138381154486 and 138381153841).
 
 ## Why go-envoy-test is filled in a job of its own
 
@@ -439,74 +402,6 @@ Beside `-trimpath`, the hit needs both jobs to use the same `GOMODCACHE`.
 The cgo package `github.com/pganalyze/pg_query_go/v6/parser` names `-I<GOMODCACHE>/…/parser/include` in its `CFLAGS`, so its key, and with it the key of each package that imports it, carries that path even under `-trimpath`.
 The fill builds with `~/go/pkg/mod`, and `.bazelrc`'s ci configuration passes the suite the `GOMODCACHE` that `go env` gives on the same runner, which is that path.
 
-## What the go-envoy-darwin-vet fill builds
-
-go-envoy-darwin-vet holds what //packages/envoy:go_vet_darwin compiles: the standard library and
-every package the envoy module builds for darwin/arm64 under each tag set go_build_tags.py prints,
-with their vet results, in a build cache directory of its own, `${{ runner.temp }}/go-build-darwin`.
-The envoy-darwin-vet job fills it on ubuntu-24.04 on every push to main, from the family's newest
-entry (#why-each-fill-builds-on-the-newest-entry-of-its-family), and keeps only what the vet used
-(#why-each-fill-keeps-only-what-its-own-build-used). Its vet step is the target's command
-(bazel/go/defs.bzl, go_vet_darwin), run in packages/envoy with that directory as GOCACHE, after a
-restore of go-envoy for its module cache (#what-the-go-envoy-fill-builds-and-why-it-runs-no-vet).
-
-Its one reader is the test-x86_64 leg whose part holds that vet. `ci-leg.sh restores` writes
-go-envoy-darwin-vet=true for that label alone, and the leg then restores the entry into the same
-directory and writes LEGION_DARWIN_VET_GOCACHE, which names it, to GITHUB_ENV. The vet inherits the
-variable and takes it as its GOCACHE, in place of the one .bazelrc's `test:ci --test_env=GOCACHE`
-gives every test, so its darwin objects come from this entry, and it writes them into no directory
-another test of the leg reads. No other leg restores the entry, a pull request and a merge group
-save nothing, and refill-superseded deletes the entry each fill replaced. The daemon's and the
-infra module's darwin vets run in test-arm64 legs, which set no such variable: the infra module's
-reads its darwin objects from go-envoy-infra, and the daemon's compiles its own in each run.
-
-A family of its own, because any entry that held these objects would carry them to each job that
-restores it: the envoy fill leaves them out of go-envoy for that reason, and go-envoy-test, which
-every test-x86_64 leg that runs a test restores, would carry them to each leg that runs no darwin vet. A directory of its
-own, so the fill's restore of go-envoy puts nothing in what it saves, and the leg's restore unpacks
-into an empty directory and not over the entries that go-daemon and go-envoy-test extracted. Its
-restore-keys name the Go version, which the legs' go-daemon and go-envoy-test restores leave out:
-the entry holds build objects alone, which Go keys on the toolchain, so another Go's entry would be
-a download that serves nothing. A reader of an older entry never links an object of another
-closure (#the-go-envoy-race-family): each package that changed since compiles again.
-
-A warm vet can miss one fault a cold vet finds. Go 1.27.3 keys a package's vet result on the
-files the package compiles and leaves out its ignored files, the ones no tag set compiles. So a
-change that only breaks a build line in such a file, such as a `// +build` line that disagrees with
-its `//go:build` line, reuses the cached result and passes, where a vet on an empty build cache
-fails it (`+build lines do not match //go:build condition`): reproduced in a scratch module, exit 0
-warm and 1 cold. The fill restores the newest entry too, so it is warm as well; a cold vet runs
-only after a Go version change or when GitHub evicts the family.
-
-The family and its directory are those of the envoy-darwin-vet job that the graph-only CI deleted
-with its one reader, envoy-go-build. Main kept that job's last entry,
-`go-envoy-darwin-vet-Linux-X64-go1.27.3-4e54d8a5079f3d14d0cf0dcbce176686c1516e2f`, 1,012,960,314
-bytes of the eleven sets' objects: the first fill restores it, and refill-superseded deletes it
-once that fill has saved.
-
-Measured on ubuntu-24.04, in the scratch runs of a branch that ran only this fill and the vet:
-
-- The fill, from an empty darwin build cache: the vet step 519 s, the job 578 s (run 49633076529,
-  job 152859206328). From main's entry above: its restore 33 s, the vet 144 s, the save 9 s, the
-  job 240 s (job 152859205734). Both kept the same 14,217 entries, 3,888 MB on disk, and the saved
-  entry is 774,511,255 bytes.
-- The next fill, from that saved entry, over one line added to
-  internal/dispatch/store/access_changed.go: its restore 24 s, the vet 241 s, which wrote 1,955
-  entries (1,972 MB) and kept the same 14,217 (run 49643268094, job 152895657569).
-- The vet over the same line, as a test-x86_64 leg runs it (the leg's go-daemon and go-envoy-test
-  restores, setup-bazel with export-go-env, `bazel test --config=ci`), in the same run. On the
-  saved entry: 243.3 s and 251.5 s, the entry's restore 23 s and 20 s (jobs 152895658012 and
-  152895658132). On the leg's GOCACHE alone: 506.6 s and 384.8 s (jobs 152895658425 and
-  152895658103), against 545.8 s in a test-x86_64 leg of run 49611523548
-  (#why-the-darwin-vet-runs-two-tag-sets). Both restored the same go-daemon and go-envoy-test
-  entries; the vet on the saved entry left the leg's GOCACHE at 9,662,454,811 bytes, and the vet
-  without it at 13,729,159,017.
-
-So over a change below internal/dispatch/api the vet takes 247 s on the entry against 446 s
-without it, at the means of the two readings each way. The entry does not take the rest away:
-that change compiles and vets again the store package and every package that imports it, under
-both tag sets, which is what the fill's 1,955 new entries are.
-
 ## Why the darwin vet runs two tag sets
 
 go_build_tags.py folds a file a later set can take into that set rather than adding one (its
@@ -528,24 +423,26 @@ among them, again. The two sets differ only in onepasswordlive and gcplive: the 
 merge_bot_runtime_fast tag, the third difference, went with #9692, which gives the merge bot its
 test intervals at run time.
 
-The vet now runs as //packages/envoy:go_vet_darwin in a test-x86_64 leg. Until it had a family of
-its own (#what-the-go-envoy-darwin-vet-fill-builds), it ran over the Go build cache the leg
-restored, which setup-bazel's export-go-env hands it: go-daemon, then go-envoy-test, and
-go-envoy-infra as well where the part held a test of the infra module. go-daemon and
-go-envoy-test hold no darwin object. go-envoy-infra's fill then ran the infra module's darwin vet
-on both runners, so that entry held the darwin standard library and the darwin objects of the
-packages the two modules share; its x86_64 entry holds none now
-(#the-go-envoy-infra-fill-and-the-hash-in-its-key). The three legs measured on that cache
-restored no go-envoy-infra, so each set compiled every package of its darwin build: 545.8 s with
-the two sets (run 49611523548, job 152793902218), 572.3 s and 643.3 s with main's eleven (run
-49611481386, job 152787036605; run 49615939433, job 152808863833).
+The vet runs as //packages/envoy:go_vet_darwin in a test-x86_64 leg: the declared Go SDK in the
+tree of the module's declared files, in the sandbox, with a build cache of its own
+(bazel/go/defs.bzl, go_vet_darwin), so a run Bazel does not serve from its cache compiles every
+package of each set's darwin build. A cold vet also finds a fault a warm build cache hides: Go
+1.27.3 keys a package's vet result on the files the package compiles and leaves out its ignored
+files, the ones no tag set compiles, so a change that only breaks a build line in such a file, such
+as a `// +build` line that disagrees with its `//go:build` line, passed a warm vet and fails a cold
+one (`+build lines do not match //go:build condition`; reproduced in a scratch module, exit 0 warm
+and 1 cold). Cold, on caches that held no darwin object, the two sets took 545.8 s in a
+test-x86_64 leg (run 49611523548, job 152793902218), and 506.6 s and 384.8 s on a leg's GOCACHE
+alone (run 49643268094, jobs 152895658425 and 152895658103); main's eleven took 572.3 s and 643.3 s
+(run 49611481386, job 152787036605; run 49615939433, job 152808863833).
 
-Measured on ubuntu-24.04 before that move, in runs of branches that ran the envoy-go-build job
-alone, each over one line added to a store file and its own version's fill of the superseded
-go-envoy-darwin-vet family: the step took 563 s with the eleven sets (run 49573948689) and 215 s
-with the two (run 49594628338), and the job 944 s and 493 s. The first fold's split took 312 s and
-661 s (run 49573998189), an upper bound for the two sets. That family's fill of the two sets, from
-its eleven-set entry (ci-caches run 49593630786), took 55 s for the first set and 48 s for the
+Measured on ubuntu-24.04 before the vet was a Bazel target, in runs of branches that ran the
+envoy-go-build job alone, each over one line added to a store file and its own version's fill of
+the go-envoy-darwin-vet family that cached the vet's darwin objects then: the step took 563 s with
+the eleven sets (run 49573948689) and 215 s with the two (run 49594628338), and the job 944 s and
+493 s. The first fold's split took 312 s and 661 s (run 49573998189), an upper bound for the two
+sets. That family's fill of the two sets, from its eleven-set entry (ci-caches run 49593630786),
+took 55 s for the first set and 48 s for the
 second. Earlier, on a shared devbox, each version on its own cache
 filled at 5284aea0 and then read at 9c05e999: 390 s for the eleven sets and 182 s for the first
 fold's split; with the added store line, 373 s against 171 s.
@@ -575,10 +472,7 @@ which fetches nothing, and keeps `go mod download` for a version no cache holds 
 2.15.3 and -server 2.10.29 runs). So every fill that saves a module cache deletes its
 zips before the save: the end command of .github/scripts/go-cache-working-set.sh does it
 for go-daemon, go-envoy, go-envoy-test and go-envoy-race, and its zips command alone for
-go-envoy-infra, which builds from nothing and runs no begin. The go-envoy-darwin-vet fill runs end
-too, on the go-envoy entry it restores for its module cache; its save holds only its own darwin
-build cache directory, so the zips it deletes are in no entry and the delete changes nothing it
-saves.
+go-envoy-infra, which builds from nothing and runs no begin.
 A job that does need a zip downloads it again, as it downloads a module the entry never held.
 
 go-envoy-test's were measured first, in its scratch runs above: 160 zips and 272 MB of the arm64
@@ -654,7 +548,7 @@ check-workflow-files.sh rule 14 refuses a save whose restore no job makes.
 
 ## What the refill-superseded job deletes, and why it is a job of its own
 
-The entries of go-daemon, go-envoy, go-envoy-test, go-envoy-race and go-envoy-darwin-vet that the fills replaced are
+The entries of go-daemon, go-envoy, go-envoy-test and go-envoy-race that the fills replaced are
 deleted once each fill has saved its new one. Each fill saves a new entry, over a
 gigabyte for most families, so without this the entries would pile up: GitHub drops an entry only
 after seven days unread, and over the repository's cache limit it evicts the least recently used
@@ -691,28 +585,23 @@ that choose the module versions it builds (`go.work` and `go.work.sum`, and the 
 of all four modules). A key naming only the Go version would be refreshed only by a Go bump.
 A push to main that changes the module files instead misses the lookup and fills a fresh entry.
 A reader restoring an older entry by prefix builds whatever changed: Go checks each object's
-inputs. The fill retains both runner architectures; release-envoy-infra.yaml's build restores
-the x86_64 entry. envoy-infra-superseded deletes the entry each filled leg replaced.
-
-The job's outputs name the key each leg looked up, and whether it filled it, under names of that
-leg's architecture: a matrix job's outputs are combined from its legs, and an output both legs set
-holds the value of whichever leg ended last. envoy-infra-superseded keeps each filled key, deletes
-the entries it supersedes (this ref's go-envoy-infra entries of the same runner and Go with an older
+inputs. The fill runs on ubuntu-24.04 alone, the runner of its readers: release-envoy-infra.yaml's
+build and the test-x86_64 legs. envoy-infra-superseded keeps the key the fill looked up, deletes the
+entries it supersedes (this ref's go-envoy-infra entries of the same runner and Go with an older
 module-file hash), and runs only after a fill.
 
-Each leg builds what that runner's readers build with the host go, compiled and not run (.github/scripts/go-envoy-infra-fill-build.sh).
+The fill builds what its readers build with the host go, compiled and not run (.github/scripts/go-envoy-infra-fill-build.sh).
 On ubuntu-24.04 it runs release-envoy-infra.yaml's vet with the live-test tags and compiles the test binaries of that workflow's plain `go test ./...`, without running them.
 The test-x86_64 leg whose part holds host_pulumilive_test reads that entry for it: its pulumitest.Plugin builds the provider with the host go and links what the fill's test binaries compiled (`-ldflags -X` changes only the link).
 Without the entry, run 49317923722's `test-x86_64 (2)` compiled the Pulumi SDKs from nothing (7.3 GB at the leg's lowest memory), and plugin_schema's host-go build of the same provider passed its 900 s timeout; plugin_schema now reads a provider Bazel built.
-On ubuntu-24.04-arm the leg runs the darwin vet as `//packages/envoy/infra:go_vet_darwin` runs it, and the test-arm64 leg whose part holds that vet reads that entry for it.
+It made the infra module's darwin vet on ubuntu-24.04-arm for //packages/envoy/infra:go_vet_darwin until that vet ran the declared Go SDK in the sandbox with a cache of its own (bazel/go/defs.bzl, go_vet_darwin), as go_vet_live does; no arm64 reader is left, so no arm64 fill runs, and the arm64 entries go when GitHub drops them unread.
 The fill makes no other build, because no host go reads one.
-go_vet_live runs the declared Go SDK with a cache of its own under `$TEST_TMPDIR`, so the arm64 leg makes no linux vet.
-The release builds each of its targets under `-trimpath`, which shares no object with a vet, so the x86_64 leg makes no darwin vet.
+The release builds each of its targets under `-trimpath`, which shares no object with a vet, so the fill makes no darwin vet.
 The release's darwin targets add one module to the module closure of the x86_64 leg's vet and test binaries, github.com/ebitengine/purego v0.10.2 (`go list -deps` of `./cmd/...` for darwin/amd64 and darwin/arm64, against the linux `go list -deps -test -tags pulumilive,natslive ./...`, at 61f720e0f08), and the release downloads that one module.
 The moved infra race and live targets are Bazel runs under `--config=race` and `--config=natslive`.
 rules_go compiles their `go_test` targets into Bazel's own caches, not into this host-Go entry,
 so the fill makes neither of those test builds.
-`ci-leg.sh restores` writes go-envoy-infra=true for `//packages/envoy/infra:go_vet_darwin` and `//packages/envoy/infra/host:host_pulumilive_test` alone, so a leg whose part holds only other tests of the infra module downloads none of the entry: they are Bazel go_tests, tests on the declared Go SDK (go_vet_live) or on a provider Bazel built (plugin_schema), or tests on Envoy commands and tools Bazel built (core_natslive_test, gcp_natslive_test).
+`ci-leg.sh restores` writes go-envoy-infra=true for `//packages/envoy/infra/host:host_pulumilive_test` alone, so a leg whose part holds only other tests of the infra module downloads none of the entry: they are Bazel go_tests, tests on the declared Go SDK (go_vet_live, go_vet_darwin) or on a provider Bazel built (plugin_schema), or tests on Envoy commands and tools Bazel built (core_natslive_test, gcp_natslive_test).
 The entry's size since the fill split its builds by runner is unmeasured; before the split it was 1,167,226,291 bytes on x64 and 1,594,620,716 on arm64 ([the zips table](#why-the-fills-delete-the-module-zips)).
 
 ## What envoy-infra-superseded deletes
@@ -1249,8 +1138,7 @@ Who can raise the limit, and what it costs:
 - Each repository gets 10 GB of cache storage with its plan, and GitHub bills the storage past 10 GB at 0.07 USD per GB-month, metered on each hour's peak, whenever the limit is above 10 GB.
   So the 50 GB limit costs at most 2.80 USD a month.
 
-go-envoy-darwin-vet adds one entry of about 0.77 GB (774,511,255 bytes in scratch run 49633076529), and two for the minutes between a fill's save and refill-superseded's delete ([the family](#what-the-go-envoy-darwin-vet-fill-builds)).
-On 2026-12-15 at 19:44:30Z the repository held 40,671,978,649 bytes in 549 entries (`gh api repos/cybermonklabs/legion/actions/cache/usage`), main's last entry of the deleted job's family (1,012,960,314 bytes) among them, which refill-superseded deletes after the first fill: with the new entry in its place that reading is about 40.43 GB, 9.6 GB under the 50 GB limit, and past the limit GitHub evicts first the entries read least recently, as above.
+On 2026-12-15 at 19:44:30Z the repository held 40,671,978,649 bytes in 549 entries (`gh api repos/cybermonklabs/legion/actions/cache/usage`), 9.3 GB under the 50 GB limit; main's last go-envoy-darwin-vet entry (1,012,960,314 bytes) was among them, a family no fill writes now, which GitHub drops seven days after its last read. Past the limit GitHub evicts first the entries read least recently, as above.
 
 ## The prepush strace recorder
 

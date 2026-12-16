@@ -521,28 +521,6 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-race-{0}-{1}-', runner.os, runner.arch) }}
-      # go-envoy-infra, for the infra module's tests that build with the host go:
-      # //packages/envoy/infra:go_vet_darwin here, and host_pulumilive_test's build of the provider
-      # in the x86_64 legs, which compiles the module's Pulumi SDKs. ci-caches.yaml's envoy-infra
-      # fill builds that vet on arm64 and the module's test binaries on x86_64. Without the entry a
-      # host-go build of the same provider (plugin_schema's, which Bazel builds now) compiled the
-      # SDKs from nothing and passed its 900 s timeout in run 49317923722. The key is the fill's and
-      # release-envoy-infra.yaml's, and the same chmod comes first. Only a leg whose part holds one
-      # of those two tests restores it (ci-leg.sh restores).
-      # why: .github/ci-notes/ci-caches.md#the-go-envoy-infra-fill-and-the-hash-in-its-key
-      - &writable-go-modules-infra
-        name: Make the module cache writable for the go-envoy-infra restore
-        if: steps.restores.outputs.go-envoy-infra == 'true'
-        run: if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi
-      - &restore-go-envoy-infra
-        if: steps.restores.outputs.go-envoy-infra == 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'tools/go.mod', 'tools/go.sum') }}
-          restore-keys: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-
       # why: .github/ci-notes/ci-caches.md#the-elan-home
       - if: steps.restores.outputs.empty != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -747,22 +725,25 @@ jobs:
       # (ci-leg.sh restores writes go-envoy-test=true for each such test-x86_64 leg).
       - *writable-go-modules
       - *restore-go-envoy-test
-      # go-envoy-infra, as on the arm64 legs, for host_pulumilive_test's build of the provider.
-      - *writable-go-modules-infra
-      - *restore-go-envoy-infra
-      # go-envoy-darwin-vet, where the part holds //packages/envoy:go_vet_darwin: that vet's own
-      # build cache, which ci-caches.yaml's envoy-darwin-vet fill saves on main and the vet reads
-      # through LEGION_DARWIN_VET_GOCACHE (bazel/go/defs.bzl, go_vet_darwin).
-      # why: .github/ci-notes/ci-caches.md#what-the-go-envoy-darwin-vet-fill-builds
-      - if: steps.restores.outputs.go-envoy-darwin-vet == 'true'
+      # go-envoy-infra, for host_pulumilive_test's build of the provider, which compiles the infra
+      # module's Pulumi SDKs with the host go; ci-caches.yaml's envoy-infra fill builds the module's
+      # test binaries on x86_64. Without the entry a host-go build of the same provider
+      # (plugin_schema's, which Bazel builds now) compiled the SDKs from nothing and passed its
+      # 900 s timeout in run 49317923722. The key is the fill's and release-envoy-infra.yaml's, and
+      # the same chmod comes first. Only a leg whose part holds that test restores it (ci-leg.sh
+      # restores).
+      # why: .github/ci-notes/ci-caches.md#the-go-envoy-infra-fill-and-the-hash-in-its-key
+      - name: Make the module cache writable for the go-envoy-infra restore
+        if: steps.restores.outputs.go-envoy-infra == 'true'
+        run: if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi
+      - if: steps.restores.outputs.go-envoy-infra == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/go-build-darwin
-          key: go-envoy-darwin-vet-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: go-envoy-darwin-vet-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
-      - name: Point the darwin vet at its build cache
-        if: steps.restores.outputs.go-envoy-darwin-vet == 'true'
-        run: echo "LEGION_DARWIN_VET_GOCACHE=$RUNNER_TEMP/go-build-darwin" >> "$GITHUB_ENV"
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'tools/go.mod', 'tools/go.sum') }}
+          restore-keys: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-
       # The two-build wrappers resolve the earlier Dispatch builds from main's history and the
       # release tags, and copy a verified cache entry instead of building.
       - name: Fetch main's history and the release tags, without their files

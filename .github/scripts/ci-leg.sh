@@ -34,13 +34,11 @@
 #             class that selected nothing (targets.py gives such a class one leg, since GitHub
 #             fails a job whose matrix has no row), else empty=false, so an empty leg skips every
 #             restore, install and setup step and runs only this script's steps; go-envoy-infra=true
-#             where it holds one of that entry's two host-go readers,
-#             //packages/envoy/infra:go_vet_darwin or //packages/envoy/infra/host:host_pulumilive_test,
-#             else go-envoy-infra=false, so no other leg downloads the entry (its size since the fill
+#             where it holds that entry's one host-go reader,
+#             //packages/envoy/infra/host:host_pulumilive_test (a test-x86_64 test), else
+#             go-envoy-infra=false, so no other leg downloads the entry (its size since the fill
 #             split its builds by runner is unmeasured; it was 1.2 to 1.6 GB before the split);
-#             go-envoy-darwin-vet=true where it holds //packages/envoy:go_vet_darwin, else
-#             go-envoy-darwin-vet=false, so only the leg that runs that vet restores its own darwin
-#             build cache (about 1 GB, ci.yaml's test-x86_64); go-envoy-test=true on a test-x86_64
+#             go-envoy-test=true on a test-x86_64
 #             leg that holds a label, whose host-go tests build the envoy module's commands, and on
 #             a test-arm64 leg only where it holds
 #             //packages/envoy/cmd/dispatch-readme-guard:readme_guard, that job's one test that
@@ -857,27 +855,25 @@ cmd_verdict() {
 }
 
 cmd_restores() {
-  local empty=false infra=false darwin_vet=false envoy_test=false label
+  local empty=false infra=false envoy_test=false label
   [ "${#labels[@]}" -gt 0 ] || empty=true
   if [ "$job" = test-x86_64 ] && [ "$empty" = false ]; then
     envoy_test=true
   fi
   for label in "${labels[@]}"; do
     case "$label" in
-      //packages/envoy/infra:go_vet_darwin | //packages/envoy/infra/host:host_pulumilive_test) infra=true ;;
-      //packages/envoy:go_vet_darwin) darwin_vet=true ;;
+      //packages/envoy/infra/host:host_pulumilive_test) infra=true ;;
       //packages/envoy/cmd/dispatch-readme-guard:readme_guard) envoy_test=true ;;
     esac
   done
   echo "empty=$empty" >> "${GITHUB_OUTPUT:?ci-leg: restores writes its outputs to GITHUB_OUTPUT, which is unset}"
   echo "go-envoy-infra=$infra" >> "$GITHUB_OUTPUT"
-  echo "go-envoy-darwin-vet=$darwin_vet" >> "$GITHUB_OUTPUT"
   echo "go-envoy-test=$envoy_test" >> "$GITHUB_OUTPUT"
   echo "dispatch-build-cache=$dispatch_build_cache" >> "$GITHUB_OUTPUT"
   if [ "$empty" = true ]; then
     echo "ci-leg: $job leg $leg: an empty part, so the leg skips its restores, installs and setup (empty=true)"
   fi
-  echo "ci-leg: $job leg $leg: empty=$empty go-envoy-infra=$infra go-envoy-darwin-vet=$darwin_vet go-envoy-test=$envoy_test"
+  echo "ci-leg: $job leg $leg: empty=$empty go-envoy-infra=$infra go-envoy-test=$envoy_test"
 }
 
 # evidence validates no manifest: it keeps what a run left, whatever happened before it.
