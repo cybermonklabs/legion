@@ -149,7 +149,7 @@ func (r *calloutRig) connectService(t *testing.T, server, queue string, answerDe
 	conn := connectWhenUp(t, server, r.serviceSeed, options...)
 	_, err := conn.QueueSubscribe("$SYS.REQ.USER.AUTH", queue, r.answering(t, answerDelay))
 	require.NoError(t, err)
-	require.NoError(t, conn.Flush())
+	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
 }
 
 // answering is the auth service's handler for t: it prepares each response immediately and targets
