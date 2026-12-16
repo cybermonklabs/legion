@@ -25,8 +25,9 @@ var StepRoleSQL = stepRoleSQL
 // (owning_architect_test.go), claimRow and claimHeldBy (outbox_waiting_test.go), podWaitIssue,
 // podWaitText, podWaitStart, awaitsPodSince and queueWaitingChecker (outbox_awaits_pod_test.go),
 // taskOf (plan_branch_test.go), runFixtureTx (worker_claim_test.go), runStart, start, runTask and
-// end (step_starts_test.go), keyedPullRequest (pull_request_key_test.go), renameFixture
-// (rename_test.go), and the fixtures of shared_fixtures_test.go.
+// end (step_starts_test.go), storedReaderRun (news_holders_test.go), keyedPullRequest
+// (pull_request_key_test.go), renameFixture (rename_test.go), and the fixtures of
+// shared_fixtures_test.go.
 var (
 	EmptyStore          = emptyStore
 	MigratedStore       = migratedStore
@@ -55,6 +56,7 @@ var (
 	StartRunAt          = start
 	RunTask             = runTask
 	EndOpenRun          = end
+	StoredReaderRun     = storedReaderRun
 	KeyedPullRequest    = keyedPullRequest
 	RenameFixture       = renameFixture
 	PlanGivenAt         = planGivenAt
@@ -82,6 +84,12 @@ const (
 	PlanStepOne  = planStepOne
 	Unrecorded   = unrecorded
 )
+
+// PhaseRowsStore is phaseRowsStore (worker_claim_test.go) for the external test package, whose
+// stores embed it, and PhaseRowsStoreOf is the one of no phases row whose EntryRuns answers runs.
+type PhaseRowsStore = phaseRowsStore
+
+func PhaseRowsStoreOf(runs []Run) PhaseRowsStore { return phaseRowsStore{runs: runs} }
 
 // WithoutReadBy removes only the read provenance, preserving every other pull request field.
 func WithoutReadBy(pr PullRequest) PullRequest {
