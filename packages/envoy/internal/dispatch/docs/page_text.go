@@ -35,9 +35,10 @@ func withPageText(ctx context.Context, switches *safedeletehooks.Switches) conte
 }
 
 // refuseEarlierPageTextAt answers ErrEarlierPageRefused for a write of text an earlier page sent
-// (withPageText) to a document deleted deletes times. Its caller read that count under a lock the
-// delete takes before it writes its mark: the document's advisory lock (headUnderDocumentLock,
-// forkLive) or the owner's lock (refuseEarlierPageText, for the rebuild). So the count stands until
+// (withPageText) to a document deleted deletes times. Its callers are the two places such a write
+// is judged: every live write's fork (forkLive), by the count its transaction read under the
+// document's advisory lock, and the rebuild (refuseEarlierPageText), by the count read under the
+// owner's lock. The delete takes both locks before it writes its mark, so the count stands until
 // the caller's transaction ends, and no delete lands between this refusal and the write it stops.
 func refuseEarlierPageTextAt(ctx context.Context, deletes int64) error {
 	text, sent := ctx.Value(pageTextKey{}).(pageText)
