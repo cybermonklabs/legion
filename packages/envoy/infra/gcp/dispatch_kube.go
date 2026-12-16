@@ -857,6 +857,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if len(args.MergeBotGroupSizes) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_BOT_GROUP_SIZES", dispatchMergeBotGroupSizes(args.MergeBotGroupSizes)))
 	}
+	if args.MergeBotCI != "" {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_BOT_CI", args.MergeBotCI))
+	}
 	// The four sign-in variables render together or not at all, in the place they always held, so
 	// a deployment with sign-in on renders what it always rendered (gcp/testdata/dispatch-pod.golden)
 	// and one without it names no client, no issuer and no domain: Dispatch then asks nobody to
@@ -989,6 +992,14 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		if s.verdictAppID != "" {
 			appEnv = append(appEnv, valueEnv("DISPATCH_VERDICT_APP_ID", s.verdictAppID))
 		}
+	}
+	if s.githubLinkClientSecretName != "" {
+		// The client secret is supplied by an external sync, never read by the component.
+		// settings_github.go in packages/envoy/cmd/dispatch fixes the one registered callback
+		// at the canonical DISPATCH_SERVER_URL origin, regardless of where a link starts.
+		appEnv = append(appEnv,
+			secretEnv("DISPATCH_GITHUB_LINK_CLIENT_SECRET", s.githubLinkClientSecretName, s.githubLinkClientSecretKey),
+			valueEnv("DISPATCH_GITHUB_LINK_CALLBACK_URL", s.serverURL()+"/auth/github/callback"))
 	}
 	if cancel := s.mergeGroupCancel; cancel.appClientID != "" {
 		if len(cancel.workflows) > 0 {

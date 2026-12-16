@@ -17,6 +17,7 @@ go_test(
     name = "cipher_test",
     srcs = ["client_test.go"],
     embed = [":cipher"],
+    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/wire",

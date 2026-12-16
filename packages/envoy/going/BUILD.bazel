@@ -30,6 +30,7 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":going"],
+    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/going/goingtest",
         "//packages/envoy/internal/contracts",

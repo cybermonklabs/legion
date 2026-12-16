@@ -20,6 +20,7 @@ func TestValidCheckBranch(t *testing.T) {
 		{"/one:main", false},
 		{"acme/:main", false},
 		{"one:main", false},
+		{":main", false},
 		{"acme/one:", false},
 		{"acme/one/two:main", false},
 		{"-acme/one:main", false},

@@ -407,7 +407,7 @@ func stateCarryingTheRestOfTheShape(t *testing.T) State {
 // carries every word of that field, which arrived with the block at repositoriesLiveContract
 // (answers.go's liveCacheStates). The intake's open give-ups list one record of each reason, so
 // `intakeGiveUps.newest.*.reason` carries every word, where populatedState's three records carry
-// three of the five.
+// three of the six.
 //
 // Its settings are the maximal kubernetes file with a sandbox block that sets every member but
 // `type` (sandboxSettingsBlock), which no other body carries: populatedState's and pausedState's
@@ -428,7 +428,7 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 		"integrating", phase.Done, phase.Held}
 	causeWords := []supervise.FailureCause{supervise.CauseLaunchRefused, supervise.CauseDied,
 		supervise.CauseNeverRegistered, supervise.CauseStalePlugin, supervise.CausePromptRetiresExhausted,
-		supervise.CauseProviderError, supervise.CauseCyberPolicy, supervise.CauseUnrecorded}
+		supervise.CauseProviderError, supervise.CauseCyberPolicy, supervise.CauseAssignedHeadMoved, supervise.CauseUnrecorded}
 	updateWords := []UpdateState{UpdateStateNone, UpdateStateOpen, UpdateStateAsked, UpdateStateAnswered}
 	mergeWords := []record.MergeState{record.MergeStateClean, record.MergeStateUnstable, record.MergeStateHasHooks,
 		record.MergeStateBlocked, record.MergeStateDirty, record.MergeStateBehind, record.MergeStateDraft,
@@ -455,7 +455,7 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 		record.ArchitectSlowBeforeGate}
 	cacheWords := []string{"cloning", "failing", "ready", "refused", "starting"}
 	reasonWords := []record.IntakeGiveUpReason{record.GiveUpBound, record.GiveUpDidNotEnd, record.GiveUpRetention,
-		record.GiveUpUndecodable, record.GiveUpConsumerMovedPast}
+		record.GiveUpUndecodable, record.GiveUpConsumerMovedPast, record.GiveUpGone}
 
 	// claimView is a claim that failed with cause, whose pending cause is the next word of the
 	// list and whose held task was queued for taskPhase: every key of a failure and of a held
@@ -798,13 +798,14 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 		AnswerProjectResume: {roots: typesOf(ProjectResumeResponse{}), bodies: []any{ProjectResumeResponse{
 			Pause: ended, Released: 3,
 		}}},
-		// The plan-register golden's own value (TestOwnerPlanRouteGoldens): one task with the
-		// steps its block names, running at its first step, the implementer's.
+		// The plan-register golden's own value (TestOwnerPlanRouteGoldens): the first version of a
+		// plan of one task, which it adds, with the steps its block names and no need, running at
+		// its first step, the implementer's.
 		AnswerPlanRegister: {roots: typesOf(PlanRegisterResponse{}), bodies: []any{PlanRegisterResponse{Plan: registeredPlan(plan.Plan{
 			ArtifactID: "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11",
 			Version:    4,
 			Tasks:      []plan.Task{{ID: "a", Steps: []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}}},
-		}, []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Role: claim.RoleImplementer}})}}},
+		}, []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Role: claim.RoleImplementer}}, []string{"a"})}}},
 		// The replay golden's own value (goldenIntakeReplay, TestIntakeReplayAnswerGolden).
 		AnswerIntakeReplay: {roots: typesOf(IntakeReplayResponse{}), bodies: []any{goldenIntakeReplay}},
 		// The discard golden's own value (goldenIntakeDiscard, TestIntakeDiscardAnswerGolden).
@@ -1315,8 +1316,8 @@ func typedAt(row TypedSetting, contract int) bool {
 }
 
 // stateHandlers serves each state fixture and its claims. Only completion-bearing shape states
-// gain durable claim, issue and retro inputs (completionShapeRecords) for the claimed record route.
-// Ordinary fixtures retain their unclaimed requests and identities.
+// gain durable claim, issue, run and retro inputs (completionShapeRecords) for the claimed record
+// route. Ordinary fixtures retain their unclaimed requests and identities.
 func stateHandlers(t *testing.T, states []State, claims []supervise.Claim) []http.Handler {
 	t.Helper()
 	handlers := make([]http.Handler, len(states))

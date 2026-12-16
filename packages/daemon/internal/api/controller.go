@@ -463,14 +463,18 @@ func (s *server) registerController(w http.ResponseWriter, r *http.Request, req 
 // (controllerSkills), which no read of GitHub repeats here.
 func (s *server) registerLaunchedController(w http.ResponseWriter, r *http.Request, req claim.RegisterRequest, launch BootToken, m *supervise.Machine) {
 	ctx, decided := s.decision(r, launch.Claim)
-	defer decided()
 	secret := rand.Text()
 	s.controllerMu.Lock()
 	defer s.controllerMu.Unlock()
-	if err := m.Handle(ctx, supervise.RequestRegister{
+	ended, err := s.registration(ctx, w, r, decided, m, supervise.RequestRegister{
 		Claim: launch.Claim, Generation: launch.Generation, Session: req.SessionID, SessionFile: req.OmpSessionFile,
 		CapabilityHash: capabilityHash(secret), PluginContract: req.PluginContract,
-	}); err != nil {
+	})
+	if !ended {
+		return
+	}
+	defer decided()
+	if err != nil {
 		s.claimFailure(w, r, "register", launch.Claim, err)
 		return
 	}

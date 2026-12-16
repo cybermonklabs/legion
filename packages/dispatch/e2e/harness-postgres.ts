@@ -1,6 +1,6 @@
 /** Each stack's Postgres server, from one of the two providers a caller names.
  *
- *  A stack is a whole harness of its own (`e2e/harness-pool.ts`), and `e2e/seed.ts` truncates its
+ *  A stack is a whole harness of its own (`e2e/harness-pool.ts`), and `e2e/reset.ts` truncates its
  *  database before every row, so two stacks cannot share one: the pool starts a server per stack
  *  and hands it to that stack's Dispatch servers and psql as `DATABASE_URL`.
  *

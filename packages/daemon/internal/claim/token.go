@@ -196,6 +196,16 @@ func NewToken(project, issue string, role Role) (Token, error) {
 	return AgentToken(project, issue, Agent(role))
 }
 
+// NamedForRole is the claim a row names beside role: empty for the role's own token, and
+// token otherwise. project is already a ProjectToken.
+func (t Token) NamedForRole(project, issue string, role Role) (Token, error) {
+	own, err := NewToken(project, issue, role)
+	if err != nil || t == own {
+		return "", err
+	}
+	return t, nil
+}
+
 // ResolveSlot is the claim and pod slot a supervise row of role on issue acts on: named, else
 // the role's own claim (NewToken). A named claim must belong to project, already a ProjectToken.
 // The row's writer and decoder check a named claim's issue. The idle view, waiting-start record

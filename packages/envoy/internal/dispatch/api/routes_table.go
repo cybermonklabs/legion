@@ -226,6 +226,8 @@ type routeDecl struct {
 	// (*server).getIssue. routes() binds it to the server it builds the table for.
 	Handler func(*server, http.ResponseWriter, *http.Request)
 
+	VariesOnAsks bool
+
 	// Successor is the /api/v2 route that answers this /api/v1 route, or that a client moves to
 	// where this route is deleted when /api/v1 ends (successorIs, deletedFor): its Link header
 	// names it (linkSuccessor), and the map tests hold every /api/v1 route to one. Every route
@@ -470,9 +472,11 @@ func namesRoute(name, method, pattern string) bool {
 // marks, each line naming its route. For read classes it names a GET route stating no class, one
 // whose Writes is no class at all, a GET that writes (readWritesState) stating no WriteNote to
 // name what it writes, a GET route stating no as_of kind (AsOf) or one that is no kind at all,
-// asOfCaller on a route but GET /api/v1/whoami and GET /api/v2/me (asOfCallerRows), a route of
-// kind answers stating no AtACut, a route of another kind stating one, and a route that is not a
-// GET stating any of it, which would open a write to a credential minted only to read. It also names a route stating
+// asOfCaller on a route but GET /api/v1/whoami and GET /api/v2/me (asOfCallerRows),
+// asOfMemberReads on a route but the two mounts of the read of several records
+// (asOfMemberReadsRows), a route of kind answers stating no AtACut, a route of another kind
+// stating one, and a route that is not a GET stating any of it, which would open a write to a
+// credential minted only to read. It also names a route stating
 // CallerIntrospection that callerIntrospectionRoutes does not name, and one stating it beside
 // CreatesCredential or CreatesCredentialStates, since the mark admits every credential class past
 // the limited-token gate (refuseLimitedToken); it does not refuse one of those routes without the
@@ -514,10 +518,14 @@ func readClassRefusals(routes []apiRoute) []string {
 			if !asOfCallerRows(name) {
 				refused = append(refused, name+": its read class's AsOf is asOfCaller, which only "+asOfCallerRow+" and "+asOfCallerV2Row+" may hold: the route would answer a read-only token's cut with the present")
 			}
+		case asOfMemberReads:
+			if !asOfMemberReadsRows(name) {
+				refused = append(refused, name+": its read class's AsOf is asOfMemberReads, which only "+asOfMemberReadsRow+" and "+asOfMemberReadsV2Row+" may hold: the route must leave each single read to answer a read-only token's cut")
+			}
 		case asOfUnset:
 			refused = append(refused, name+": a GET route whose read class leaves AsOf unset")
 		default:
-			refused = append(refused, name+": its read class's AsOf is "+strconv.Itoa(int(entry.AsOf))+", which is neither asOfAnswers, asOfNoHistory nor asOfCaller")
+			refused = append(refused, name+": its read class's AsOf is "+strconv.Itoa(int(entry.AsOf))+", which is neither asOfAnswers, asOfNoHistory, asOfCaller nor asOfMemberReads")
 		}
 		switch {
 		case entry.AsOf == asOfAnswers && strings.TrimSpace(entry.AtACut) == "":

@@ -132,6 +132,18 @@ func TestBrowserServiceFollowsEachInput(t *testing.T) {
 	}
 }
 
+// The shard jobs' container names its image ghcr.io:443/… so that the runner pulls it with no
+// login; the identity is the one the bare host gives, so no browser test's key moves with it.
+func TestBrowserImageIsKeyedWithoutAnExplicitHTTPSPort(t *testing.T) {
+	b := browserFixture(t)
+	b.Image = "ghcr.io/cybermonklabs/legion/ci@sha256:" + strings.Repeat("a", 64)
+	want := browserIdentity(t, b)
+	b.Image = "ghcr.io:443/cybermonklabs/legion/ci@sha256:" + strings.Repeat("a", 64)
+	if got := browserIdentity(t, b); got != want {
+		t.Errorf("ghcr.io:443 gave another identity:\n%s\nghcr.io:\n%s", got, want)
+	}
+}
+
 func TestBrowserServiceRefusesMissingInputs(t *testing.T) {
 	for _, c := range []struct {
 		name   string
@@ -139,6 +151,7 @@ func TestBrowserServiceRefusesMissingInputs(t *testing.T) {
 		want   string
 	}{
 		{"unknown lane", func(t *testing.T, b *Browser) { b.Lane = "nightly" }, `unknown browser lane "nightly"`},
+		{"obsolete lane", func(t *testing.T, b *Browser) { b.Lane = "references" }, `unknown browser lane "references": want full or pull-request`},
 		{"missing contracts", func(t *testing.T, b *Browser) {
 			removeFixture(t, b.Root+"/packages/contracts/dist")
 		}, "browser runtime input is missing or empty: packages/contracts/dist"},

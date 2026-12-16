@@ -11,4 +11,5 @@ go_test(
     name = "shellword_test",
     srcs = ["shellword_test.go"],
     embed = [":shellword"],
+    tags = ["native-envoy-go"],
 )

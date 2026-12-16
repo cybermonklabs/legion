@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // The tests of this file read one issue through the daemon's own Dispatch client, over HTTP, from
@@ -112,7 +113,7 @@ func TestTheBootCatchUpReadsARootsRowWhenItsDetailCannotBeRead(t *testing.T) {
 	pool, w := catchUpRig(t, &catchUpOverHTTP{Client: reads.client, fake: fake}, 0)
 	w.catchUpRootTimeout = 2 * time.Second
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		if err := records.PutIssue(ctx, tx, captureRoot(phase.Admitted, nil)); err != nil {
+		if err := recordtest.WriteIssue(ctx, tx, records, captureRoot(phase.Admitted, nil)); err != nil {
 			return err
 		}
 		if err := records.StartHandout(ctx, tx, "CAPTURE-100"); err != nil {

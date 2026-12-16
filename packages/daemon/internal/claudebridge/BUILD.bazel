@@ -40,12 +40,14 @@ go_test(
         "native_identity_test.go",
         "outcome_test.go",
         "phase_completion_status_test.go",
+        "retired_outcome_test.go",
         "turnoutcome_tail_test.go",
         "turnoutcome_test.go",
         "turnoutcome_tls_timeout_test.go",
         "wallhold_test.go",
     ],
     data = glob(["testdata/**"]),
+    deadline = 900,  # keep
     embed = [":claudebridge"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [

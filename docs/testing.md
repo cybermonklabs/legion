@@ -141,10 +141,6 @@ Moved to [`docs/testing/a-document-test-that-waits-for-a-rooms-appends.md`](test
 
 Moved to [`docs/testing/a-test-that-reads-a-model-requests-messages.md`](testing/a-test-that-reads-a-model-requests-messages.md#a-test-that-reads-a-model-requests-messages).
 
-## A `legion gh` test that spends a session's REST budget
-
-Moved to [`docs/testing/a-legion-gh-test-that-spends-a-sessions-rest-budget.md`](testing/a-legion-gh-test-that-spends-a-sessions-rest-budget.md#a-legion-gh-test-that-spends-a-sessions-rest-budget).
-
 ## A writer a test holds
 
 Moved to [`docs/testing/a-writer-a-test-holds.md`](testing/a-writer-a-test-holds.md#a-writer-a-test-holds).

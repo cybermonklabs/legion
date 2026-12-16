@@ -129,7 +129,7 @@ real_timeout=$(type -P timeout) ||
     exit 1; }
 
 # The control's tracer, refused by name where there is none, in the shape of the guards above.
-# GitHub's ubuntu-24.04-arm image, on which ci.yaml's test job runs this file, carries strace:
+# GitHub's ubuntu-24.04-arm image, on which a test-arm64 leg of ci.yaml runs this file, has strace:
 # that job's log read on 2026-11-21 (image version 20261116.188.1) holds `strace is already the
 # newest version (6.8-0ubuntu2)`. So no step installs it, and an image without it fails here.
 real_strace=$(type -P strace) ||
@@ -352,6 +352,7 @@ happy_page() {
     "16|lint|success" \
     "17|dispatch-multiprocess|success" \
     "18|dispatch-browser / visual|failure" \
+    "22|dispatch-browser / verified-github|failure" \
     "19|dispatch-browser-pr / shard-share (1)|failure" \
     "20|dispatch-browser-pr / merge|null"
 }
@@ -369,8 +370,10 @@ outer_page() {
     "32|approval / dispatch-browser / shard-share (2)|failure" \
     "33|approval / dispatch-browser / alone-share (webkit-alone)|success" \
     "34|approval / dispatch-browser / multiprocess|success" \
+    "48|approval / dispatch-browser / multiprocess-witness|failure" \
     "35|approval / dispatch-browser / embedder|success" \
     "36|approval / dispatch-browser / visual|failure" \
+    "47|approval / dispatch-browser / verified-github|failure" \
     "37|approval / dispatch-browser / merge|null" \
     "38|approval / changes|success" \
     "39|approval / dispatch-multiprocess / dispatch-multiprocess|success" \
@@ -460,8 +463,8 @@ echo "case: this attempt's jobs become the four fields the readings consume"
 fixture 0
 drive jobs "$work/out.json" "$caller"
 check "exits 0" "$(is "$status" 0)"
-check "reports exactly this lane's six job ids, each once" \
-  "$(is "$(jq -c 'map(.id) | sort' "$work/out.json")" '[11,12,13,14,15,18]')"
+check "reports exactly this lane's seven job ids, each once" \
+  "$(is "$(jq -c 'map(.id) | sort' "$work/out.json")" '[11,12,13,14,15,18,22]')"
 check "each entry holds the four fields and no other" \
   "$(is "$(jq -r '.[0] | keys | join(",")' "$work/out.json")" "conclusion,id,leg,name")"
 check "a shard job's id, name and conclusion travel unchanged" \
@@ -479,6 +482,8 @@ check "and its conclusion, which is null while it runs" "$(is "$(field 15 .concl
 check "the visual job is kept, with a null leg" "$(is "$(field 18 .leg)" null)"
 check "and keeps its conclusion, so reading three can name it when it is red" \
   "$(is "$(field 18 .conclusion)" failure)"
+check "a failed verified GitHub job is reported by name, not as a browser leg" \
+  "$(is "$(field 22 '"\(.name) \(.conclusion) \(.leg)"')" 'dispatch-browser / verified-github failure null')"
 check "the caller's own jobs are dropped" \
   "$(is "$(jq -r '[.[] | select(.id == 16 or .id == 17)] | length' "$work/out.json")" 0)"
 check "and so are the other caller's" \
@@ -542,7 +547,7 @@ fixture 0
 outer_page
 drive jobs "$work/out.json" "$caller"
 check "exits 0" "$(is "$status" 0)"
-check "writes every job of this workflow under the outer name and no other" "$(is "$(entries)" 7)"
+check "writes every job of this workflow under the outer name and no other" "$(is "$(entries)" 9)"
 check "a shard job's id, name and conclusion travel unchanged" \
   "$(is "$(field 32 '"\(.id) \(.name) \(.conclusion)"')" \
     '32 approval / dispatch-browser / shard-share (2) failure')"
@@ -550,9 +555,13 @@ check "the first shard leg reads shard-1" "$(is "$(field 31 .leg)" shard-1)"
 check "the second reads shard-2" "$(is "$(field 32 .leg)" shard-2)"
 check "the alone leg reads alone-webkit-alone" "$(is "$(field 33 .leg)" alone-webkit-alone)"
 check "the multiprocess job is kept, with a null leg" "$(is "$(field 34 .leg)" null)"
+check "the two-process witness job is kept, with a null leg and its conclusion" \
+  "$(is "$(field 48 '"\(.leg) \(.conclusion)"')" 'null failure')"
 check "the embedder job is kept, with a null leg" "$(is "$(field 35 .leg)" null)"
 check "the visual job is kept, with a null leg and its conclusion" \
   "$(is "$(field 36 '"\(.leg) \(.conclusion)"')" 'null failure')"
+check "the verified GitHub job is kept, with a null leg and its conclusion" \
+  "$(is "$(field 47 '"\(.leg) \(.conclusion)"')" 'null failure')"
 check "the merge job is kept, with a null leg" "$(is "$(field 37 .leg)" null)"
 check "ci.yaml's own jobs under the outer name are dropped" \
   "$(is "$(jq -r '[.[] | select(.id == 38 or .id == 39 or .id == 44)] | length' "$work/out.json")" 0)"
@@ -603,7 +612,7 @@ page "1|dispatch-browser / shard (1)|failure" \
   "3|dispatch-browser / shard-share (1) extra|failure" \
   "4|dispatch-browser / alone-share (webkit-alone) extra|failure" \
   "5|dispatch-browser / shard-share (one)|failure" \
-  "6|dispatch-browser / merge-references|failure" \
+  "6|dispatch-browser / unrecognized-job|failure" \
   "7|dispatch-browser / visual (1)|failure" \
   "8|dispatch-browser-sibling / shard-share (1)|failure" \
   "9|approval / dispatch-browser-pr / alone-share (webkit-alone)|failure" \

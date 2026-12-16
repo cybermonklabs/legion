@@ -53,9 +53,11 @@ export const REPLY_DRAFTS: DraftKind<ReplyDraft> = {
  */
 const store = draftStore("reply", REPLY_DRAFTS);
 
-/** Drops an ask's draft once its reply is sent, only while its text is still the text sent. */
+/** Drops an ask's draft once its reply is sent, only while its text is still the text sent. Both
+ *  are read without whitespace at their ends: the build before this one sent a reply trimmed, so
+ *  a reply it kept that lands from a reload of this one carries the draft trimmed. */
 export function clearReplyDraft(askId: string, sent: string): void {
-  if (store.read(askId).text.trim() === sent) store.set(askId, EMPTY_REPLY_DRAFT);
+  if (store.read(askId).text.trim() === sent.trim()) store.set(askId, EMPTY_REPLY_DRAFT);
 }
 
 /**
@@ -79,6 +81,10 @@ export function useReplyDraft(
   );
   return [draft, write];
 }
+
+/** What `select` reads of an ask's draft, re-rendering only when that value changes, for the
+ *  thread's unsent reply (`useUnsentReply`, `DraftStore.useSelected`). */
+export const useReplyDraftSelected = store.useSelected;
 
 /** Writes an ask's draft by the ask's id, from outside every composer for it: where an upload
  *  pasted into a composer adds its reference once a host draws the composer for another ask

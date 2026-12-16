@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -333,10 +334,13 @@ func TestStateEventsArePublishedOnTheProjectsStateSubjectInSequence(t *testing.T
 		t.Fatalf("the state topic of project legion is %q, want notifications.legion.legion.state", topic)
 	}
 	issue := stateIssue()
+	// Each move stands the issue at its phase on the rows the daemon computes it from
+	// (seedIssueAt), whose one write of the copy queues the move's state row.
 	moveTo := func(at phase.Phase) stateWrite {
 		return func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 			issue.Phase = at
-			return records.PutIssue(ctx, tx, issue)
+			_, err := seedIssueAt(ctx, tx, records, issue, at)
+			return err
 		}
 	}
 	one := func(ids []int64) int64 {
@@ -495,7 +499,7 @@ func TestTheStateEventsOfOneTransactionArePublishedAsOneMessage(t *testing.T) {
 		r := newStateRig(t)
 		issue := stateIssue()
 		r.commit(t, r.records, func(ctx context.Context, tx pgx.Tx, records record.Store) error {
-			if err := records.PutIssue(ctx, tx, issue); err != nil {
+			if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
 				return err
 			}
 			return records.PutSlot(ctx, tx, record.Slot{Issue: issue.Key, Index: 0, AdmittedAt: time.Now()})
@@ -510,7 +514,8 @@ func TestTheStateEventsOfOneTransactionArePublishedAsOneMessage(t *testing.T) {
 				return err
 			}
 			issue.Phase = phase.Planning
-			return records.PutIssue(ctx, tx, issue)
+			_, err := seedIssueAt(ctx, tx, records, issue, phase.Planning)
+			return err
 		})
 		rows := r.stateRows(t)
 		if len(ids) != 3 || len(rows) != 3 {
@@ -553,7 +558,7 @@ func TestTheStateEventsOfOneTransactionArePublishedAsOneMessage(t *testing.T) {
 		member.Key, member.Title = "LEGION-2", "member"
 		r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 			for index, slotted := range []record.Issue{member, root} {
-				if err := records.PutIssue(ctx, tx, slotted); err != nil {
+				if err := recordtest.WriteIssue(ctx, tx, records, slotted); err != nil {
 					return err
 				}
 				if err := records.PutSlot(ctx, tx, record.Slot{Issue: slotted.Key, Index: index, AdmittedAt: time.Now()}); err != nil {
@@ -710,7 +715,7 @@ func (r *admissionStateRig) root(key, rank, status string) record.Issue {
 func (r *admissionStateRig) waiting(t *testing.T, key, rank string) {
 	t.Helper()
 	r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		return records.PutIssue(ctx, tx, r.root(key, rank, "todo"))
+		return recordtest.WriteIssue(ctx, tx, records, r.root(key, rank, "todo"))
 	})
 }
 
@@ -719,7 +724,7 @@ func (r *admissionStateRig) waiting(t *testing.T, key, rank string) {
 func (r *admissionStateRig) running(t *testing.T, key, rank string) {
 	t.Helper()
 	r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		if err := records.PutIssue(ctx, tx, r.root(key, rank, "in_progress")); err != nil {
+		if err := recordtest.WriteIssue(ctx, tx, records, r.root(key, rank, "in_progress")); err != nil {
 			return err
 		}
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: 0, AdmittedAt: time.Now()}); err != nil {

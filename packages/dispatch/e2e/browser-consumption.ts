@@ -191,9 +191,10 @@ export async function measureBrowserResponse(
   }: BrowserResponseExpectation,
   before: ReadonlySet<string>,
   requests: readonly ProxiedRequest[],
-  problems: string[]
+  problems: string[],
+  capturedBytes?: Buffer
 ): Promise<BrowserBodyMeasurement> {
-  const bytes = await response.body();
+  const bytes = capturedBytes ?? (await response.body());
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   const isDocument = component === "web/index.html";
   let componentSha256 = sha256;
@@ -273,6 +274,20 @@ export async function measureBrowserLoad<T>(
 ): Promise<T> {
   const origin = new URL(side.origin).origin;
   const before = new Set((await proxyRequests(origin)).map((request) => request.id));
+  const bodies = new Map<Response, Promise<PromiseSettledResult<Buffer>[]>>();
+  const captureBody = (response: Response) => {
+    const request = response.request();
+    const url = new URL(response.url());
+    if (
+      request.frame() === page.mainFrame() &&
+      url.origin === origin &&
+      (request.isNavigationRequest() ||
+        (request.resourceType() === "script" && url.pathname === side.dist.entry))
+    ) {
+      bodies.set(response, Promise.allSettled([response.body()]));
+    }
+  };
+  page.on("response", captureBody);
   const documentResponse = page.waitForResponse(
     (response) =>
       response.request().isNavigationRequest() &&
@@ -294,6 +309,7 @@ export async function measureBrowserLoad<T>(
     entryResponse,
     Promise.resolve().then(navigate),
   ]);
+  page.off("response", captureBody);
   let requests: ProxiedRequest[] = [];
   try {
     requests = await proxyRequests(origin);
@@ -311,6 +327,10 @@ export async function measureBrowserLoad<T>(
       continue;
     }
     try {
+      const captured = bodies.get(result.value);
+      if (captured === undefined) throw new Error("response body was not captured");
+      const [bytes] = await captured;
+      if (bytes.status === "rejected") throw bytes.reason;
       const body = await measureBrowserResponse(
         result.value,
         {
@@ -322,7 +342,8 @@ export async function measureBrowserLoad<T>(
         },
         before,
         requests,
-        problems
+        problems,
+        bytes.value
       );
       if (kind === "document") {
         documentBody = body;

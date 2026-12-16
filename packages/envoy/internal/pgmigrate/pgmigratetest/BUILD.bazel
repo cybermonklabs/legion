@@ -20,4 +20,5 @@ go_test(
     name = "pgmigratetest_test",
     srcs = ["pgmigratetest_test.go"],
     embed = [":pgmigratetest"],
+    tags = ["native-envoy-go"],
 )

@@ -105,6 +105,7 @@ go_library(
         "testhooks.go",
         "testhooks_late_publication.go",
         "testhooks_rooms.go",
+        "testhooks_task_progress.go",
         "tree.go",
         "typed_sources.go",
         "upload_rebuild.go",
@@ -154,6 +155,24 @@ go_library(
         "@org_golang_x_sync//singleflight",
     ],
 )
+
+# The full-size memory, render-reuse, decisions rebuild, upload and settlement tests that cannot
+# run under the race detector: docs_norace_test runs them, and docs_test skips them, so a plain run
+# of the package runs each once.
+# keep
+_NORACE_TESTS = [
+    "TestABlocksReadInstallsAndReusesTheResidentEntry",
+    "TestADocumentReadWeighsAboutTheHeapItHolds",
+    "TestARoomFedOnlyByAgentWritesKeepsMemoryWithinTheBound",
+    "TestASettlementStampsMoreBlocksThanYgosDefaultQueue",
+    "TestAnEditedRoomHoldsOneCopyOfItsDocument",
+    "TestAnUploadPastTheDecodeCapRebuildsTheDocument",
+    "TestRenderReuseARandomisedEditStorm",
+    "TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly",
+    "TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap",
+    "TestUploadsOverOpenAnchorsKeepMemoryWithinTheBound",
+    "TestUploadsToARoomInUseKeepMemoryWithinTheBound",
+]
 
 go_test(
     name = "docs_test",
@@ -340,6 +359,7 @@ go_test(
         "pending_authors_test.go",
         "persist_never_waits_test.go",
         "persistence_test.go",
+        "plan_task_size_test.go",
         "precondition_race_test.go",
         "precondition_token_test.go",
         "process_pair_test.go",
@@ -443,6 +463,7 @@ go_test(
         "stored_attribute_reads_test.go",
         "stored_text_earlier_renderer_test.go",
         "stored_text_read_test.go",
+        "stored_version_seed_test.go",
         "storedorder_equivalence_test.go",
         "storedorder_format_test.go",
         "storedorder_pending_test.go",
@@ -451,8 +472,10 @@ go_test(
         "suppress_slot_test.go",
         "swept_preload_test.go",
         "task_progress_backoff_test.go",
+        "task_progress_bounds_test.go",
         "task_progress_test.go",
         "testhooks_rooms_test.go",
+        "testhooks_task_progress_test.go",
         "token_corpus_test.go",
         "token_step_test.go",
         "tokens_test.go",
@@ -478,10 +501,11 @@ go_test(
         "xid_window_softirq_linux_test.go",
         "xid_window_test.go",
     ],
-    # The race legs' third group, and every test no group names (test_groups.bzl).
+    # The race legs' third group, and every test no group names (test_groups.bzl), less the tests
+    # docs_norace_test runs.
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1]),
+        anchored(GROUPS[0] + GROUPS[1] + _NORACE_TESTS),
     ],  # keep
     data = [
         "//:go_work",  # keep
@@ -494,6 +518,7 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc:testdata/fixtures.json",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
+    deadline = 3600,  # keep
     embed = [":docs"],
     # Go's cleanup detector, for the one package that registers a cleanup, in every run of it.
     env = {"GODEBUG": "checkfinalizers=1"},  # keep
@@ -569,7 +594,8 @@ go_test(
     }),
 )
 
-# The race legs' first two groups of the package's tests (test_groups.bzl); docs_test runs the rest.
+# The race legs' first two groups of the package's tests (test_groups.bzl); docs_test runs the rest
+# but _NORACE_TESTS, which docs_norace_test runs.
 # keep
 go_test_part(
     name = "docs_group1_test",
@@ -577,6 +603,13 @@ go_test_part(
     args = [
         "-test.run",
         anchored(GROUPS[0]),
+    ],
+    # Its own tags, with native-envoy-go, which docs_test lacks: the native race legs run every test
+    # of this group, and docs_test also runs tests they skip.
+    tags = [
+        "native-envoy-go",
+        "no-sandbox",
+        "requires-network",
     ],
 )
 
@@ -588,10 +621,17 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[1]),
     ],
+    # Its own tags, with native-envoy-go, which docs_test lacks: the native race legs run every test
+    # of this group, and docs_test also runs tests they skip.
+    tags = [
+        "native-envoy-go",
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
-# The xid window rows the race build cannot judge, alone on a runner (envoy-go's alone unit), by
-# their prefix, so a row added later lands here.
+# The xid window rows the race build cannot judge, by their prefix, so a row added later lands
+# here: alone on its test leg's runner (exclusive).
 # keep
 go_test_part(
     name = "docs_alone_test",
@@ -601,6 +641,7 @@ go_test_part(
         "^TestXidWindow",
         "-test.v",
     ],
+    deadline = 600,
     env = {
         "DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1",
         "GODEBUG": "checkfinalizers=1",
@@ -611,37 +652,31 @@ go_test_part(
     tags = [
         "exclusive",
         "external",
+        "requires-network",
     ],
 )
 
-# The full-size memory, render-reuse, decisions rebuild, upload and settlement tests that cannot
-# run under the race detector, for envoy-go's race-impossible unit.
+# The tests of _NORACE_TESTS, which the race build cannot run: docs_test skips them, so this target
+# is their one run.
 # keep
 go_test_part(
     name = "docs_norace_test",
     of = "docs_test",
     args = [
         "-test.run",
-        anchored([
-            "TestABlocksReadInstallsAndReusesTheResidentEntry",
-            "TestADocumentReadWeighsAboutTheHeapItHolds",
-            "TestARoomFedOnlyByAgentWritesKeepsMemoryWithinTheBound",
-            "TestASettlementStampsMoreBlocksThanYgosDefaultQueue",
-            "TestAnEditedRoomHoldsOneCopyOfItsDocument",
-            "TestAnUploadPastTheDecodeCapRebuildsTheDocument",
-            "TestRenderReuseARandomisedEditStorm",
-            "TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly",
-            "TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap",
-            "TestUploadsOverOpenAnchorsKeepMemoryWithinTheBound",
-            "TestUploadsToARoomInUseKeepMemoryWithinTheBound",
-        ]),
+        anchored(_NORACE_TESTS),
         "-test.v",
+    ],
+    deadline = 480,
+    tags = [
+        "no-sandbox",
+        "requires-network",
     ],
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
-# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
+# under this directory.
 # keep
 filegroup(
     name = "tree",

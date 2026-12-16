@@ -472,7 +472,7 @@ func TestTheLinkedMergeIsTheNewestLinkedPullRequestsMerge(t *testing.T) {
 }
 
 // The merged pull request that merged last holds the lowest MergeRank among an issue's heads
-// (HeadsAttributedTo), by newestMergeFirst, across every repository, and so within each
+// (HeadsAttributedTo), by NewestMergeFirst, across every repository, and so within each
 // repository too, its name compared without case. The issue holds acme/widgets#5, which merged
 // last there; acme/widgets#6, which merged before it, with the higher number; Acme/Widgets#7, the
 // same repository spelled with capitals, which merged between them; acme/tools#9, which merged
@@ -530,6 +530,51 @@ func TestTheMergeRankNamesTheNewestMergeInTheIssueAndInEachRepository(t *testing
 	if len(newest) != 3 || newest["acme/widgets"] != "acme/widgets#5" || newest["acme/tools"] != "acme/tools#9" {
 		t.Errorf("the lowest MergeRank in each repository names %v, want acme/widgets#5 and acme/tools#9: each merged last in its repository", newest)
 	}
+}
+
+// Two merged pull requests of one number and one merge time in two repositories are ordered by
+// repository (NewestMergeFirst) in the reads that take rows in scan order: NewestPullRequestHead
+// and MergeOfIssue. acme/z#70 is written first, so a sequential scan meets it first, and at the
+// lower head commit, so the index on (issue_key, head_sha) does too. Each read runs as planned and
+// again with index scans off; without the repository key the scan order decides and a read
+// answers acme/z#70, and with the key every plan answers acme/a#70.
+func TestTheNewestMergeReadsBreakATieByRepository(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 318)
+	merged := mergeTestTime(t, "2026-03-01T10:00:00Z")
+	for _, row := range []PullRequestHead{
+		{Repo: "acme/z", Number: 70, HeadSHA: headOfFive},
+		{Repo: "acme/a", Number: 70, HeadSHA: headOfTen},
+	} {
+		row.HeadRef, row.BaseRef, row.State = "part", "main", "merged"
+		row.IssueKey, row.AttributionSource, row.AttributionComplete = &issue, "branch", true
+		row.EventAt, row.MergedAt = &merged, &merged
+		if err := UpsertPullRequestHead(ctx, pool, nil, row); err != nil {
+			t.Fatalf("store %s#%d: %v", row.Repo, row.Number, err)
+		}
+	}
+	read := func(plan string, q store.Queryer) {
+		t.Helper()
+		newest, found, err := NewestPullRequestHead(ctx, q, issue, HeadAnswers{})
+		if err != nil || !found || newest != (NewestHead{Repo: "acme/a", Number: 70, HeadSHA: headOfTen}) {
+			t.Errorf("%s: NewestPullRequestHead(%s) = %+v, %t, %v; want acme/a#70 at %s", plan, issue, newest, found, err, headOfTen)
+		}
+		pulls, err := NewAttributor().MergeOfIssue(ctx, q, issue, HeadAnswers{})
+		if err != nil || len(pulls) != 2 || pulls[0].Repo != "acme/a" || pulls[1].Repo != "acme/z" {
+			t.Errorf("%s: MergeOfIssue(%s) = %+v, %v; want acme/a#70 then acme/z#70", plan, issue, pulls, err)
+		}
+	}
+	read("as planned", pool)
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `set local enable_indexscan = off; set local enable_bitmapscan = off; set local enable_indexonlyscan = off`); err != nil {
+		t.Fatalf("turn index scans off: %v", err)
+	}
+	read("sequential scan", tx)
 }
 
 // One merged pull request is read by its repository, compared without case, and its number, with
