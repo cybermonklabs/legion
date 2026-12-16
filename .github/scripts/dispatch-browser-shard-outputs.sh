@@ -16,8 +16,8 @@
 # For each label the BEP must hold exactly one test result, with no Bazel shard but the first.
 # From that result it copies:
 #   leg-report/blob-report/report-<identity>.zip and leg-report/rows/<identity>.txt,
-#     <identity>.selection.jsonl and <identity>.ran.jsonl to $RUNNER_TEMP/leg-report/, which the
-#     leg uploads for the merge job;
+#     <identity>.seconds, <identity>.selection.jsonl and <identity>.ran.jsonl to
+#     $RUNNER_TEMP/leg-report/, which the leg uploads for the merge job;
 #   dispatch-e2e-record/* to $RUNNER_TEMP/dispatch-e2e-record/<identity>/, and test-results/* to
 #     $RUNNER_TEMP/test-results/<identity>/.
 # Those four leg-report files are required and not empty: a full-lane group selects rows, or its
@@ -104,6 +104,7 @@ collect() {
     esac
     case "$relative" in
       leg-report/blob-report/report-"$identity".zip | leg-report/rows/"$identity".txt | \
+        leg-report/rows/"$identity".seconds | \
         leg-report/rows/"$identity".selection.jsonl | leg-report/rows/"$identity".ran.jsonl)
         destination="$RUNNER_TEMP/$relative"
         ;;
@@ -150,6 +151,7 @@ collect() {
   done <<< "$files"
 
   for required in "leg-report/blob-report/report-$identity.zip" "leg-report/rows/$identity.txt" \
+    "leg-report/rows/$identity.seconds" \
     "leg-report/rows/$identity.selection.jsonl" "leg-report/rows/$identity.ran.jsonl"; do
     if [ ! -f "$RUNNER_TEMP/$required" ]; then
       echo "::error::$label ($identity): missing required cached output $required" >&2

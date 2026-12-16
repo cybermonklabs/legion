@@ -157,6 +157,7 @@ group_outputs() {
     "$source/dispatch-e2e-record/workers/worker-0" "$source/test-results"
   printf '%s blob\n' "$identity" > "$source/leg-report/blob-report/report-$identity.zip"
   echo 4 > "$source/leg-report/rows/$identity.txt"
+  echo 37 > "$source/leg-report/rows/$identity.seconds"
   printf '{"group":"%s"}\n' "$identity" > "$source/leg-report/rows/$identity.selection.jsonl"
   cp "$source/leg-report/rows/$identity.selection.jsonl" "$source/leg-report/rows/$identity.ran.jsonl"
   echo "$identity worker log" > "$source/dispatch-e2e-record/workers/worker-0/postgres.log"
@@ -165,6 +166,7 @@ group_outputs() {
   echo "$identity test log" > "$source/test.log"
   names=(
     "leg-report/blob-report/report-$identity.zip" "leg-report/rows/$identity.txt"
+    "leg-report/rows/$identity.seconds"
     "leg-report/rows/$identity.selection.jsonl" "leg-report/rows/$identity.ran.jsonl"
     dispatch-e2e-record/workers/worker-0/postgres.log dispatch-e2e-record/memory-samples.txt
     test-results/trace.zip
@@ -241,7 +243,7 @@ for kind in executed local remote; do
   check "writes the leg's manifest, one identity for each label, in order" \
     "$(is "$(cat "$dir/restored/leg-report/rows/shard-3.targets")" "$(printf '%s\n' "$lane-shard-$real" "$lane-shard-$stub")")"
   for identity in "$lane-shard-$real" "$lane-shard-$stub"; do
-    for file in "blob-report/report-$identity.zip" "rows/$identity.txt" \
+    for file in "blob-report/report-$identity.zip" "rows/$identity.txt" "rows/$identity.seconds" \
       "rows/$identity.selection.jsonl" "rows/$identity.ran.jsonl"; do
       check "restores $identity's leg-report/$file byte for byte" \
         "$(same "$dir/source/$identity/leg-report/$file" "$dir/restored/leg-report/$file")"
@@ -265,7 +267,7 @@ for kind in executed local remote; do
   check "leaves unrelated runner files alone" "$(is "$(cat "$dir/restored/keep")" unrelated)"
 done
 
-for file in report-full-shard-5.zip full-shard-5.txt \
+for file in report-full-shard-5.zip full-shard-5.txt full-shard-5.seconds \
   full-shard-5.selection.jsonl full-shard-5.ran.jsonl; do
   case "$file" in report-*) file="blob-report/$file" ;; *) file="rows/$file" ;; esac
   echo "case: a result missing required leg-report/$file is refused"
@@ -284,7 +286,7 @@ for file in report-full-shard-5.zip full-shard-5.txt \
       "$dir/restored/leg-report/blob-report/report-full-shard-201.zip")"
 done
 
-for file in blob-report/report-full-shard-7.zip rows/full-shard-7.txt \
+for file in blob-report/report-full-shard-7.zip rows/full-shard-7.txt rows/full-shard-7.seconds \
   rows/full-shard-7.selection.jsonl rows/full-shard-7.ran.jsonl; do
   echo "case: an empty required leg-report/$file is refused where the count is not 0"
   dir=$(outputs_fixture "empty-${file//\//-}" full executed 7+)
@@ -353,6 +355,17 @@ check "fails" "$(is "$status" 1)"
 check "names the target and the output" \
   "$(contains "$out" '//packages/dispatch:e2e_full_shard_7 (full-shard-7): unexpected report output leg-report/rows/full-shard-12.txt')"
 check "and copies it nowhere" "$(is "$(test -e "$dir/restored/leg-report/rows/full-shard-12.txt" && echo copied || echo none)" none)"
+
+echo "case: another group's seconds file is refused like any of its report outputs"
+dir=$(outputs_fixture foreign-seconds full executed 7+)
+bep_edit "$dir" 'if .id.testResult.label == "//packages/dispatch:e2e_full_shard_7" then
+  .testResult.testActionOutput += [{name: "test.outputs/leg-report/rows/full-shard-12.seconds",
+    uri: ("file://" + $source + "/leg-report/rows/full-shard-7.seconds")}]
+  else . end' --arg source "$dir/source/full-shard-7"
+run_outputs "$dir" 1 full
+check "fails" "$(is "$status" 1)"
+check "names the target and the output" \
+  "$(contains "$out" '//packages/dispatch:e2e_full_shard_7 (full-shard-7): unexpected report output leg-report/rows/full-shard-12.seconds')"
 
 echo "case: a second copy of one output is refused"
 dir=$(outputs_fixture duplicate-output full executed 7+)
