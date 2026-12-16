@@ -662,6 +662,12 @@ def waitAttestation (st : Stepping) (ti : Nat) : Stepping :=
     { st with s.tasks := putTask st.s.tasks ti { t with wait := WaitAttestation } }
   else st
 
+/-- Go's `allDone`: `ids` names at least one task, and every task of `ids` is one the state holds and
+is done. A failure of such inputs alone can send nothing back (`returnAttested`, whose copy is in
+`Step.lean`). -/
+def allDone (tasks : List Task) (ids : List String) : Bool :=
+  ids.all (fun id => (taskOf tasks id).2 && isDone (taskOf tasks id).1) && !ids.isEmpty
+
 /-- Go's `ownPull`: the pull request of `t`'s own branch, which a review round counted on `t` reads.
 It follows `returnAttested` in `attest.go`, whose copy is in `Step.lean`. -/
 def ownPull (t : Task) : PullRequest :=
