@@ -8,6 +8,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The store keeps one write for each issue and reading (RecordOwnWriteAsker), and a row that stands
@@ -141,4 +143,58 @@ func TestOwnWriteAskersBelowASequenceAndTheIssuesThatHoldThem(t *testing.T) {
 			t.Fatalf("the issues that hold a caller's write = %q, want %q", issues, want)
 		}
 	})
+}
+
+// A write's record answers the row that holds its reading once its insert has ended, never a row
+// deleted while the insert waited: here one transaction replaces the reading's row, deleting it and
+// recording another write at that reading, while a third write's record waits on it. Once it
+// commits, the record answers the replacement, and that it recorded nothing. One statement that
+// inserts, or else reads the row that stood when it began, read the deleted row here, since the
+// replacement committed after that read began.
+func TestARecordOfAnOwnWriteAnswersTheRowThatReplacedTheOneItWaitedOn(t *testing.T) {
+	ctx := testwait.Context(t)
+	st := migratedStore(t)
+	records := NewStore()
+	deleted := OwnWriteAsker{Issue: "ACME-1", ReadingSeq: 3, Status: "todo", Requester: claim.RoleController, Operation: "legion:set_status:ACME-1:deleted"}
+	replacement := OwnWriteAsker{Issue: "ACME-1", ReadingSeq: 3, Status: "backlog", Requester: claim.RoleArchitect, Operation: "legion:rerun_child:ACME-1:replacement"}
+	asking := OwnWriteAsker{Issue: "ACME-1", ReadingSeq: 3, Status: "todo", Requester: claim.RoleController, Operation: "legion:set_status:ACME-1:asking"}
+	inTx(t, st, func(tx pgx.Tx) {
+		if _, recorded, err := records.RecordOwnWriteAsker(ctx, tx, deleted); err != nil || !recorded {
+			t.Fatalf("record %+v = %t, %v; want it recorded", deleted, recorded, err)
+		}
+	})
+	replacer, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
+	must(t, err)
+	t.Cleanup(func() { _ = replacer.Rollback(context.Background()) })
+	var holder int32
+	must(t, replacer.QueryRow(ctx, "select pg_backend_pid()").Scan(&holder))
+	must(t, records.DropOwnWriteAsker(ctx, replacer, deleted))
+	if _, recorded, err := records.RecordOwnWriteAsker(ctx, replacer, replacement); err != nil || !recorded {
+		t.Fatalf("record the replacement %+v = %t, %v; want it recorded", replacement, recorded, err)
+	}
+
+	type answer struct {
+		held     OwnWriteAsker
+		recorded bool
+		err      error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		var got answer
+		got.err = store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			got.held, got.recorded, err = records.RecordOwnWriteAsker(ctx, tx, asking)
+			return err
+		})
+		answered <- got
+	}()
+	testwait.Eventually(t, "the third write's record to wait on the replacing transaction", func() bool {
+		var waiting bool
+		err := st.Pool().QueryRow(ctx, `select exists (select 1 from pg_stat_activity where $1::int = any(pg_blocking_pids(pid)))`, holder).Scan(&waiting)
+		return err == nil && waiting
+	})
+	must(t, replacer.Commit(ctx))
+	if got := testwait.Receive(t, "the third write's record", answered); got.err != nil || got.recorded || !reflect.DeepEqual(got.held, replacement) {
+		t.Fatalf("the record of %+v = %+v, %t, %v; want the replacement %+v, and nothing recorded", asking, got.held, got.recorded, got.err, replacement)
+	}
 }

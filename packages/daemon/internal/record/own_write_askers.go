@@ -79,31 +79,38 @@ func (s *Postgres) RecordOwnWriteAsker(ctx context.Context, tx pgx.Tx, asker Own
 	case asker.Operation == "":
 		return OwnWriteAsker{}, false, fmt.Errorf("record the asker of the status write of %s at sequence %d: it names no operation", asker.Issue, asker.ReadingSeq)
 	}
-	// One statement: the insert, or the row that stood at the reading when the statement began.
-	// A row another transaction commits while the insert waits on it is in neither, and is
-	// answered as the zero row, which is no write's own.
-	var held OwnWriteAsker
-	var requester string
-	var recorded bool
-	err := tx.QueryRow(ctx, `with inserted as (
-			insert into own_write_askers (`+ownWriteAskerInserted+`) values ($1, $2, $3, $4, $5, $6)
-			on conflict (issue, reading_seq) do nothing
-			returning `+ownWriteAskerColumns+`
-		)
-		select `+ownWriteAskerColumns+`, true from inserted
-		union all
-		select `+ownWriteAskerColumns+`, false from own_write_askers where issue = $1 and reading_seq = $2
-		limit 1`,
-		asker.Issue, asker.ReadingSeq, asker.Status, string(asker.Requester), asker.Person, asker.Operation).
-		Scan(&held.Issue, &held.ReadingSeq, &held.Status, &requester, &held.Person, &held.Operation, &held.LandedSeq, &recorded)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return OwnWriteAsker{}, false, nil
-	case err != nil:
-		return OwnWriteAsker{}, false, fmt.Errorf("record the asker of the status write of %s at sequence %d: %w", asker.Issue, asker.ReadingSeq, err)
+	// The insert, and where a row holds the reading, a read of that row in a statement of its own.
+	// An insert that meets a row another transaction has not committed waits for that transaction,
+	// and yields to the row that holds the reading once it ends; a read in the insert's own
+	// statement would read the rows as they stood when the insert began, before that commit, which
+	// can be no row, or a row deleted since. The read after the insert begins once the insert has
+	// ended (read committed), so it reads the row that holds the reading then, or none where that row
+	// has been deleted since, and the insert is made again.
+	scan := func(row pgx.Row) (OwnWriteAsker, error) {
+		var held OwnWriteAsker
+		var requester string
+		err := row.Scan(&held.Issue, &held.ReadingSeq, &held.Status, &requester, &held.Person, &held.Operation, &held.LandedSeq)
+		held.Requester = claim.Role(requester)
+		return held, err
 	}
-	held.Requester = claim.Role(requester)
-	return held, recorded, nil
+	for {
+		held, err := scan(tx.QueryRow(ctx, `insert into own_write_askers (`+ownWriteAskerInserted+`) values ($1, $2, $3, $4, $5, $6)
+			on conflict (issue, reading_seq) do nothing returning `+ownWriteAskerColumns,
+			asker.Issue, asker.ReadingSeq, asker.Status, string(asker.Requester), asker.Person, asker.Operation))
+		if err == nil {
+			return held, true, nil
+		}
+		if errors.Is(err, pgx.ErrNoRows) {
+			held, err = scan(tx.QueryRow(ctx, `select `+ownWriteAskerColumns+` from own_write_askers where issue = $1 and reading_seq = $2`,
+				asker.Issue, asker.ReadingSeq))
+			if err == nil {
+				return held, false, nil
+			}
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return OwnWriteAsker{}, false, fmt.Errorf("record the asker of the status write of %s at sequence %d: %w", asker.Issue, asker.ReadingSeq, err)
+		}
+	}
 }
 
 func (s *Postgres) DropOwnWriteAsker(ctx context.Context, tx pgx.Tx, asker OwnWriteAsker) error {
