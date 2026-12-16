@@ -60,7 +60,6 @@ docs/kubernetes/rbac-the-go-daemon-needs.md	no
 docs/kubernetes/reaching-the-daemons-database-by-hand.md	no
 docs/kubernetes/reviewing-the-controllers-requests-for-new-work.md	no
 docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md	no
-docs/kubernetes/saving-every-issue-pods-unpushed-work-before-a-project-moves.md	no
 docs/kubernetes/selecting-the-store.md	no
 docs/kubernetes/session-store.md	no
 docs/kubernetes/starting-fresh-when-a-session-is-lost-or-wedged.md	no

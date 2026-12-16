@@ -436,10 +436,6 @@ Moved to [`docs/kubernetes/a-shell-on-an-issues-disk.md`](kubernetes/a-shell-on-
 
 Moved to [`docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md`](kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md#carrying-unpushed-work-out-of-an-issues-pod).
 
-### Saving every issue pod's unpushed work before a project moves
-
-Moved to [`docs/kubernetes/saving-every-issue-pods-unpushed-work-before-a-project-moves.md`](kubernetes/saving-every-issue-pods-unpushed-work-before-a-project-moves.md#saving-every-issue-pods-unpushed-work-before-a-project-moves).
-
 ### Running a workload in the cluster from a role
 
 Moved to [`docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md`](kubernetes/running-a-workload-in-the-cluster-from-a-role.md#running-a-workload-in-the-cluster-from-a-role).

@@ -1,0 +1,10 @@
+kind: Removed
+body: >-
+  `legion project save-workspaces` is gone, with its guide and its `--work-dir`, `--date` and
+  `--kube-context` flags. It pushed an issue pod's commits before a project moved onto a fresh
+  database, and a release now migrates a project's database in place, so no project makes that
+  move. To carry a pod's work out by hand, use
+  `docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md`.
+time: 2026-12-16T06:58:08Z
+custom:
+    Issue: pr9830
