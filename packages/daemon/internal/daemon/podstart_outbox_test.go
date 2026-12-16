@@ -284,6 +284,12 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 		// The tester's launch waits at the gate before the pause: a launch asked while the project
 		// is paused is held by the pause's own gate instead (supervise's pauseGate).
 		pair := parkedBehindALoad(t, sup, rt, logs)
+		// The pause opens a stop record for each live claim the database holds (store.Pause); the
+		// machines here keep their claims in memory, so the tester's row is written to the pause's
+		// database as it stands, launching with no process, as its machine wrote it.
+		if err := p.st.PutClaim(p.ctx, p.claim(claim.RoleTester, supervise.StateLaunching)); err != nil {
+			t.Fatalf("store the tester's claim: %v", err)
+		}
 		held := p.pauseLegion()
 		runner := podPauseRunner(p, sup)
 
