@@ -121,6 +121,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   A failed read of the restored transcript decides nothing: the delivery stays owed.
 
 - The bridge hands a frame to a restarted Claude Code again, a replay, only where nothing of its turn survives, in the restored transcript, the session's subagent files or the journal, no earlier restart decided it taken, and the capture proves that the turn reached no model; a take the journal holds does not bar the replay then, and a missing output record after a crash proves nothing.
+  Of the subagent files, only rows written from the hand-over until the first capture start after it count, since a Claude Code started after that hand-over resumed from a transcript without the frame; this holds also for a frame a failed read left owed, and a compaction keeps that capture start while the hand-over is unsettled.
   The capture is a loopback proxy that Claude Code's calls to `ANTHROPIC_BASE_URL` go through, which journals each answer before Claude Code reads a byte of it while the journal takes its records.
   While the journal cannot record, it holds only the first model answer after each hand-over, whose record keeps that hand-over from a replay; a later model answer, and every answer that carries no model output, goes on unrecorded, so a turn with no hand-over since a model answer was recorded runs on.
   From the journal's first refusal until its next durable record, such an answer waits for no append at all, and its records follow in order behind it, so a store that hangs holds it back no more than one that refuses.
@@ -129,7 +130,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   It keeps the bytes of a model message's answer alone: under workload identity federation Claude Code also sends its OAuth token exchange and refresh there, and their answers are credentials.
   The journal opens and the capture starts before Claude Code starts; where either fails, or where a provider switch, a gateway login or a settings source could send a model call past `ANTHROPIC_BASE_URL`, no hand-over names a capture and no restart replays, since the capture cannot witness a call it does not see.
   Each restart judges a delivery's newest hand-over, a replay's own among them, so a replay that a crash cut before any model answer is judged again, and the restored transcript's row of the replay or an answer its capture recorded keeps it from going out twice.
-  No frame a Stop targeted is replayed, so no instruction a Stop interrupted runs twice, and no frame a `UserPromptSubmit` hook that Legion does not own would see again, since that hook's effects cannot be undone.
+  No frame a Stop targeted is replayed, so no instruction a Stop interrupted runs twice.
+  A `UserPromptSubmit` hook that Legion does not own bars no replay: it runs on the replayed frame a second time, as on the person's own resend, and the replay's hand-over record in the journal names the settings source that installs it.
 
 - The first-start rule (`internal/claudebridge/native_writes.go`) is the one exception to telling a line by its uuid: after a run of a bridge that kept no journal and gave Claude Code no uuid of its own, a card or a person's Send is taken on a restored row by its words.
   Its rows are only those such a run could have written, so a journal-keeping run's own rows that no line names, text typed into its pane among them, are never its rows.
