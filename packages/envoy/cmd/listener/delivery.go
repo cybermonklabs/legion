@@ -350,7 +350,7 @@ func wireRoleForwarder(cfg listenerDeliveryHandlerConfig) listenerDeliveryHandle
 
 // holdsConsumerGrant is cfg.consumerGrant's answer (passRecords). A configuration without one is
 // refused, since no answer a listener makes up for itself is the one main.go wires.
-func (cfg listenerDeliveryHandlerConfig) holdsConsumerGrant(ctx context.Context) bool {
+func (cfg listenerDeliveryHandlerConfig) holdsConsumerGrant(ctx context.Context) (bool, error) {
 	if cfg.consumerGrant == nil {
 		panic("listener configuration without its consumer-grant answer (consumerGrant)")
 	}
@@ -364,16 +364,16 @@ func (cfg listenerDeliveryHandlerConfig) holdsConsumerGrant(ctx context.Context)
 // sweep starts, which are the two callers (passRecords). A later set replaces the answer for every
 // copy; a test rig uses that to put its own session delivery's answer over the harness's.
 type consumerGrantAnswer struct {
-	answer atomic.Pointer[func(context.Context) bool]
+	answer atomic.Pointer[func(context.Context) (bool, error)]
 }
 
 // set makes holds the answer.
-func (a *consumerGrantAnswer) set(holds func(context.Context) bool) { a.answer.Store(&holds) }
+func (a *consumerGrantAnswer) set(holds func(context.Context) (bool, error)) { a.answer.Store(&holds) }
 
 // holds is the answer. One asked before any is set is refused: a listener that answered no would
 // run no takeover pass anywhere and say nothing, and one that answered yes would run passes its
 // user may be refused, so a lost set in main.go fails at the first claim or sweep that asks.
-func (a *consumerGrantAnswer) holds(ctx context.Context) bool {
+func (a *consumerGrantAnswer) holds(ctx context.Context) (bool, error) {
 	holds := a.answer.Load()
 	if holds == nil {
 		panic("listener consumer-grant answer asked before main.go set it (consumerGrantAnswer.set)")

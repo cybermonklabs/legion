@@ -394,10 +394,10 @@ const grantGuardPrefix = "envoy: the role grant guard refused the claim because 
 //
 // A message the stream already held whose stored copy could not be read (errStoredCopyUnread) is
 // answered ahead of the denial and the bus-unavailable answers, a 503 with Retry-After under
-// storedCopyUnreadablePrefix, whatever the read met: its error names a read's cause in its text
-// and wraps none of it, so a read the server denied is not the publish's 403, and the stored
-// message is not lost to a refusal no retry gets past. The body carries the reason once, after the
-// prefix, without the sentinel's own words. A read that met a NATS reconnect is this 503 too, and
+// storedCopyUnreadablePrefix, whatever the wrapped read error was: this case precedes a denial,
+// so a read the server denied is not the publish's 403, and the stored message is not lost to a
+// refusal no retry gets past. The body carries the reason once, after the prefix, without the
+// sentinel's own words. A read that met a NATS reconnect is this 503 too, and
 // not the bus-unavailable one: its reason says `bus: NATS is reconnecting`, as the read's own
 // error does (bus.Client.NextStoredMessage). A late role forward that cannot be confirmed
 // (errLateFrameUnsettled) gets the same response under lateFrameUnsettledPrefix and always
