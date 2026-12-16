@@ -300,7 +300,7 @@ export function unitEdge(
  *  Proof editor's typing there takes: past the opening delimiters of each strong, emphasis,
  *  strikethrough, link `[words](address)` and full reference link `[words][label]` that opens
  *  there, outermost first, and before a code span, whose mark the editor does not extend to words
- *  typed before it. */
+ *  typed before it, and before a link with no words, which the editor holds no place in. */
 export function afterOpeners(text: string, nodes: readonly Inline[], offset: number): number {
   let at = offset;
   let level = nodes;
@@ -308,6 +308,7 @@ export function afterOpeners(text: string, nodes: readonly Inline[], offset: num
     const node = nodeAt(level, (start, end) => start <= at && at < end);
     const mark = node === undefined || node.type === "inlineCode" ? undefined : markOf(text, node);
     if (node === undefined || mark === undefined || !("children" in node)) return at;
+    if (mark.wordsStart === mark.wordsEnd) return at;
     if (mark.start === at) at = mark.wordsStart;
     else if (at < mark.wordsStart || at >= mark.wordsEnd) return at;
     level = node.children;

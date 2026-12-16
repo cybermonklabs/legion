@@ -90,6 +90,26 @@ for (const [before, at, after] of [
   });
 }
 
+// The editor holds no place inside a link with no words, so where the new item's words open with
+// one the caret ends before its `[`, past the delimiters of any mark around it, and words typed
+// there stay outside it. A link with words keeps the caret past its `[`, where the editor types
+// into the link, and a link earlier in the words moves no caret.
+for (const [before, at, after] of [
+  ["- []()b", 2, "- \n- |[]()b"],
+  ["- a []()b", 4, "- a \n- |[]()b"],
+  ["- **[]()b**", 2, "- \n- **|[]()b**"],
+  ["- [x](u)b", 2, "- \n- [|x](u)b"],
+  ["- a [x](u)b", 4, "- a \n- [|x](u)b"],
+  ["- a []()b c", 8, "- a []()\n- |b c"],
+] as const) {
+  test(`the newline key leaves the caret where the editor's stands at a link opening the new item's words: ${JSON.stringify(before)} at ${at}`, () => {
+    expect(pressedNewline(before, at)).toEqual({
+      caret: after.indexOf("|"),
+      text: after.replace("|", ""),
+    });
+  });
+}
+
 // GFM reads `[\t]` as an unchecked task's box where the tab takes one column, so the new item
 // after that task's words gets an empty box.
 test("the newline key after a task whose box holds a tab gives the new item an empty box", () => {
