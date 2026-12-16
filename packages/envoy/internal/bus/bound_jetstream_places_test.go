@@ -20,9 +20,9 @@ import (
 func TestAWatchedCallGetsNoSecondWatch(t *testing.T) {
 	t.Parallel()
 	var watches atomic.Int64
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithReplicas(1),
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithReplicas(1),
 		WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour),
-		clientOption(func(o *connectOpts) { o.jetStreamWatchTaken = func() { watches.Add(1) } }))
+		clientOption(func(o *connectOpts) { o.jetStreamWatchTaken = func() { watches.Add(1) } }))...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,6 +163,7 @@ func TestALegacyJetStreamWrapperRequestEndsAtTheDrop(t *testing.T) {
 				if refusals {
 					js = client.readsOwnRefusals(client.Connection(), js)
 				}
+				// No shared wait: jetStreamPlaceWait is the request's own bound, which the base waits out.
 				ctx, cancel := context.WithTimeout(context.Background(), jetStreamPlaceWait)
 				defer cancel()
 				proxy.FreezeServerReplies()
@@ -187,8 +188,8 @@ func TestARoleLaneForwardEndsAtTheDrop(t *testing.T) {
 		t.Helper()
 		hold := testnats.StartReplyHold(t, testnats.URL(t))
 		proxy := testnats.StartProxy(t, hold.URL())
-		client, err := ConnectOwningStream([]string{proxy.URL()}, WithReplicas(1),
-			WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))
+		client, err := ConnectOwningStream([]string{proxy.URL()}, answered(t, WithReplicas(1),
+			WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -249,12 +250,13 @@ func jetStreamPlaceClient(t *testing.T, subject string) (*Client, *testnats.Prox
 }
 
 // jetStreamPlaceProxied is a client owning the stream through a proxy of its own to the test's
-// server, the proxy restored as the test ends.
+// server, the proxy restored as the test ends. Its start and its own requests wait to the test's
+// give-up (answered); each request a row cuts carries a bound of the row's own.
 func jetStreamPlaceProxied(t *testing.T) (*Client, *testnats.Proxy) {
 	t.Helper()
 	proxy := testnats.StartProxy(t, testnats.URL(t))
-	client, err := ConnectOwningStream([]string{proxy.URL()}, WithReplicas(1),
-		WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))
+	client, err := ConnectOwningStream([]string{proxy.URL()}, answered(t, WithReplicas(1),
+		WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))...)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -34,7 +34,7 @@ func (discardingCache) CompleteRead(kvwatch.Read)         {}
 // bucket's consumers through admin.
 func watchedBucket(t *testing.T, client *bus.Client, uri, bucket string, logger *slog.Logger) (*kvwatch.Watcher, func() []string) {
 	t.Helper()
-	kv, err := bus.EnsureKeyValue(t.Context(), client.Conn, client.JS(), &natsgo.KeyValueConfig{Bucket: bucket})
+	kv, err := bus.EnsureKeyValue(testwait.Context(t), client.Conn, client.JS(), &natsgo.KeyValueConfig{Bucket: bucket})
 	if err != nil {
 		t.Fatalf("create bucket: %v", err)
 	}
@@ -53,25 +53,26 @@ func watchedBucket(t *testing.T, client *bus.Client, uri, bucket string, logger 
 	return watcher, consumers
 }
 
-// listedConsumers lists the stream's consumers through admin, on a JetStream client whose requests
-// wait until the test's own waits on a server give up (testnats.RequestTimeout): the row needs each
-// listing answered, and t.Context() has no deadline, so jetstream would otherwise end each request
-// at its own five seconds, which a loaded machine can outlast with nothing wrong. The client is made
-// for each listing, since the option measures its span when it is made: a listing sent late in the
-// row still ends at the give-up and not past it. A listing that fails fails the test (jetstream's
-// lister reports its error, where nats.go's older one closes its channel and says nothing), so a
-// listing that read nothing is never taken for a stream that carries nothing.
+// listedConsumers lists the stream's consumers through admin, under the test's give-up
+// (testwait.Context), on a JetStream client whose requests wait until the test's own waits on a
+// server give up (testnats.RequestTimeout): the row needs each listing answered, and jetstream
+// would otherwise end each request at its own five seconds, which a loaded machine can outlast
+// with nothing wrong. The client is made for each listing, since the option measures its span when
+// it is made: a listing sent late in the row still ends at the give-up and not past it. A listing
+// that fails fails the test (jetstream's lister reports its error, where nats.go's older one closes
+// its channel and says nothing), so a listing that read nothing is never taken for a stream that
+// carries nothing.
 func listedConsumers(t *testing.T, admin *natsgo.Conn, stream string) []string {
 	t.Helper()
 	js, err := jetstream.New(admin, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatalf("admin JetStream: %v", err)
 	}
-	found, err := js.Stream(t.Context(), stream)
+	found, err := js.Stream(testwait.Context(t), stream)
 	if err != nil {
 		t.Fatalf("read stream %s: %v", stream, err)
 	}
-	lister := found.ConsumerNames(t.Context())
+	lister := found.ConsumerNames(testwait.Context(t))
 	var names []string
 	for name := range lister.Name() {
 		names = append(names, name)
@@ -116,6 +117,7 @@ func TestADrainHookLosingTheConnectionWarns(t *testing.T) {
 					go func() {
 						select {
 						case <-proxy.swallowed:
+						// No shared wait: the test's end only stops this goroutine; it bounds no request.
 						case <-t.Context().Done():
 							return
 						}
@@ -366,7 +368,7 @@ func TestADrainHookWaitingOnAReadOfItsStreamHoldsBackNoOtherHook(t *testing.T) {
 	t.Cleanup(client.Close)
 
 	const heldName, heldBucket, heldProbeEvery = "held-read", "drain_hook_held_read", 2 * kvwatch.ScanIdleTimeout
-	kv, err := bus.EnsureKeyValue(t.Context(), client.Conn, client.JS(), &natsgo.KeyValueConfig{Bucket: heldBucket})
+	kv, err := bus.EnsureKeyValue(testwait.Context(t), client.Conn, client.JS(), &natsgo.KeyValueConfig{Bucket: heldBucket})
 	if err != nil {
 		t.Fatalf("create bucket: %v", err)
 	}

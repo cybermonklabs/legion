@@ -289,6 +289,7 @@ func TestAFailedConnectThroughAProxyNamesIt(t *testing.T) {
 	} {
 		for name, connect := range map[string]func(address string, clock *clocktest.Fake) error{
 			"Connect": func(address string, clock *clocktest.Fake) error {
+				// No shared wait: every dial fails; the client never starts, so no request of it waits.
 				client, err := bus.Connect(urls, bus.WithEnvironment(proxied(address)), bus.WithDialClock(clock))
 				if err == nil {
 					client.Close()
@@ -397,6 +398,7 @@ func TestAMalformedProxyIsRefusedBeforeAnyDial(t *testing.T) {
 	clock := clocktest.New(time.Now())
 	connects := map[string]func(func(string) (string, bool)) error{
 		"Connect": func(environment func(string) (string, bool)) error {
+			// No shared wait: refused before any dial; no request or start of the client waits.
 			client, err := bus.Connect(urls, bus.WithEnvironment(environment), bus.WithDialClock(clock))
 			if err == nil {
 				client.Close()
@@ -483,7 +485,9 @@ func TestARefusalNeverPrintsTheProxyValue(t *testing.T) {
 			{bus.SOCKS5ProxyEnvVar: value, bus.AllowRemoteEnvVar: "1"},
 		} {
 			errs := map[string]error{}
+			// No shared wait: refused before any dial; no request or start of the client waits.
 			_, errs["Connect"] = bus.Connect([]string{"nats://127.0.0.1:1"}, bus.WithEnvironment(lookupOf(environment)))
+			// No shared wait: refused before any dial; no request or start of the client waits.
 			_, errs["ConnectOwningStream"] = bus.ConnectOwningStream([]string{"nats://127.0.0.1:1"}, bus.WithEnvironment(lookupOf(environment)))
 			_, errs["Dial"] = bus.Dial("socks5-test", []string{"nats://127.0.0.1:1"}, lookupOf(environment))
 			for name, err := range errs {
@@ -565,7 +569,9 @@ func TestAProxyHoldingAnNkeySeedIsRefused(t *testing.T) {
 			} {
 				errs := map[string]error{}
 				testwait.Returns(t, fmt.Sprintf("three connects with %v to be refused while their clock stands: one that dialled waits there", environment), func() {
+					// No shared wait: refused before any dial; no request or start of the client waits.
 					_, errs["Connect"] = bus.Connect([]string{"nats://127.0.0.1:1"}, bus.WithEnvironment(lookupOf(environment)), bus.WithDialClock(clock))
+					// No shared wait: refused before any dial; no request or start of the client waits.
 					_, errs["ConnectOwningStream"] = bus.ConnectOwningStream([]string{"nats://127.0.0.1:1"}, bus.WithEnvironment(lookupOf(environment)), bus.WithDialClock(clock))
 					_, errs["Dial"] = bus.Dial("socks5-test", []string{"nats://127.0.0.1:1"}, lookupOf(environment), bus.WithDialClock(clock))
 				})
@@ -605,6 +611,7 @@ func TestAProxyHoldingAnNkeySeedIsRefused(t *testing.T) {
 			}
 			clock := clocktest.New(time.Now())
 			err := connectOnClock(t, clock, "the connect through "+row.value, func() error {
+				// No shared wait: every dial fails; the client never starts, so no request of it waits.
 				client, err := bus.Connect([]string{"nats://" + unresolvable}, bus.WithEnvironment(proxied(row.value)), bus.WithDialClock(clock))
 				if err == nil {
 					client.Close()

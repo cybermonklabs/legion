@@ -47,7 +47,7 @@ func TestConnectOwningStreamStillReconcilesTheDeployedStream(t *testing.T) {
 	uri := testnats.URL(t)
 	js := deployStream(t, uri)
 
-	client, err := bus.ConnectOwningStream([]string{uri})
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect owning the stream: %v", err)
 	}
@@ -74,6 +74,7 @@ func TestConnectOwningStreamRefusesANATSServerThatIsNotThisMachines(t *testing.T
 	before := streamConfig(t, js)
 	remote := remoteLookingURL(t, uri)
 
+	// No shared wait: refused before any dial; no request or start of the client waits.
 	_, err := bus.ConnectOwningStream([]string{remote})
 	if err == nil {
 		t.Fatalf("connect owning the stream on %s succeeded, want a refusal", remote)
@@ -88,7 +89,7 @@ func TestConnectOwningStreamRefusesANATSServerThatIsNotThisMachines(t *testing.T
 
 	// The deployment says so, and the start reconciles that server as it always did.
 	t.Setenv(bus.AllowRemoteEnvVar, "1")
-	client, err := bus.ConnectOwningStream([]string{remote})
+	client, err := bus.ConnectOwningStream([]string{remote}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect owning the stream on %s with %s=1: %v", remote, bus.AllowRemoteEnvVar, err)
 	}
@@ -134,6 +135,7 @@ func TestConnectRefusesANATSServerThatIsNotThisMachines(t *testing.T) {
 	uri := testnats.URL(t)
 	remote := remoteLookingURL(t, uri)
 
+	// No shared wait: refused before any dial; no request or start of the client waits.
 	_, err := bus.Connect([]string{remote})
 	if err == nil {
 		t.Fatalf("connect to %s succeeded, want a refusal", remote)
@@ -155,7 +157,7 @@ func TestConnectReachesANonLocalNATSWhenTheRunSaysSo(t *testing.T) {
 	t.Setenv(bus.AllowRemoteEnvVar, "1")
 
 	remote := remoteLookingURL(t, uri)
-	client, err := bus.Connect([]string{remote})
+	client, err := bus.Connect([]string{remote}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect to %s with %s=1: %v", remote, bus.AllowRemoteEnvVar, err)
 	}
@@ -184,10 +186,12 @@ func TestAHandedEnvironmentReplacesTheProcessEnvironment(t *testing.T) {
 	}
 	connects := map[string]func(func(string) (string, bool)) error{
 		"Connect": func(environment func(string) (string, bool)) error {
+			// No shared wait: refused before any dial; no request or start of the client waits.
 			_, err := bus.Connect([]string{remote}, bus.WithEnvironment(environment))
 			return err
 		},
 		"ConnectOwningStream": func(environment func(string) (string, bool)) error {
+			// No shared wait: refused before any dial; no request or start of the client waits.
 			_, err := bus.ConnectOwningStream([]string{remote}, bus.WithEnvironment(environment))
 			return err
 		},
@@ -220,14 +224,14 @@ func TestASetProxyIsRemoteReach(t *testing.T) {
 	fake := testsocks5.Start(t, hostOf(t, uri))
 	connects := map[string]func(func(string) (string, bool)) error{
 		"Connect": func(environment func(string) (string, bool)) error {
-			client, err := bus.Connect([]string{uri}, bus.WithEnvironment(environment))
+			client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithEnvironment(environment))...)
 			if err == nil {
 				client.Close()
 			}
 			return err
 		},
 		"ConnectOwningStream": func(environment func(string) (string, bool)) error {
-			client, err := bus.ConnectOwningStream([]string{uri}, bus.WithEnvironment(environment))
+			client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithEnvironment(environment))...)
 			if err == nil {
 				client.Close()
 			}

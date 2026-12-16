@@ -22,7 +22,7 @@ import (
 func TestARequestWhileTheConnectionIsDownIsNotSentAndIsSentOnceItIsBack(t *testing.T) {
 	t.Parallel()
 	proxy := testnats.StartProxy(t, testnats.URL(t))
-	client, err := ConnectOwningStream([]string{proxy.URL()}, WithReplicas(1), withLossAtOnce())
+	client, err := ConnectOwningStream([]string{proxy.URL()}, answered(t, WithReplicas(1), withLossAtOnce())...)
 	if err != nil {
 		t.Fatalf("connect through the proxy: %v", err)
 	}
@@ -32,8 +32,7 @@ func TestARequestWhileTheConnectionIsDownIsNotSentAndIsSentOnceItIsBack(t *testi
 		sends++
 		return client.js.StreamInfo(Stream, nats.Context(ctx))
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
-	defer cancel()
+	ctx := testwait.Context(t)
 	if _, err := RequestOnConnection(ctx, client, read); err != nil || sends != 1 {
 		t.Fatalf("the request on a live connection answered %v after %d sends, want an answer after one", err, sends)
 	}

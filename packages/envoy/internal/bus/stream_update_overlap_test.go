@@ -16,6 +16,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Every nats-server before v2.12.5 can refuse the later of two updates of one stream as
@@ -61,7 +62,7 @@ func TestAnUpdateRefusedAsOverlappingItsOwnStreamIsSettledFromTheStream(t *testi
 			js := &scriptedUpdateJetStream{config: nats.StreamConfig{Name: Stream, Replicas: 1}, answers: test.answers, landed: test.landed, otherWrite: test.otherWrite}
 			update := nats.StreamConfig{Name: Stream, Replicas: 3}
 
-			_, err := updateStream(countedReads(t.Context()), slog.Default(), js, &nats.StreamInfo{Config: js.config}, raisedToThree, func(again *nats.StreamInfo) bool { return again.Config.Replicas >= 3 })
+			_, err := updateStream(countedReads(testwait.Context(t)), slog.Default(), js, &nats.StreamInfo{Config: js.config}, raisedToThree, func(again *nats.StreamInfo) bool { return again.Config.Replicas >= 3 })
 
 			if !errors.Is(err, test.want) {
 				t.Fatalf("updateStream = %v, want %v", err, test.want)
@@ -100,8 +101,8 @@ const otherWriterMaxBytes = 7 << 20
 func TestAnUpdateTheServerNeverAnswersIsSentAgainUntilTheWaitEnds(t *testing.T) {
 	t.Parallel()
 	js := &scriptedUpdateJetStream{config: nats.StreamConfig{Name: Stream, Replicas: 1}, neverAnswers: true}
-	// A window, not a wait: the server never answers the update, and the step must end when these
-	// 300 ms end, with context.DeadlineExceeded.
+	// No shared wait: a window, not a wait: the server never answers the update, and the step must
+	// end when these 300 ms end, with context.DeadlineExceeded.
 	ctx, cancel := context.WithTimeout(countedReads(t.Context()), 300*time.Millisecond)
 	defer cancel()
 
@@ -129,11 +130,11 @@ func TestALostUpdateIsNotSentAgainOntoANewerBuildsStream(t *testing.T) {
 		run  func(t *testing.T, js nats.JetStreamContext, cfg *nats.StreamConfig) error
 	}{
 		{"a start", func(t *testing.T, js nats.JetStreamContext, cfg *nats.StreamConfig) error {
-			_, err := ensureStreamWithConfig(countedReads(t.Context()), slog.Default(), js, cfg, capsAnUnsetStream, atStart)
+			_, err := ensureStreamWithConfig(countedReads(answeredStart(t)), slog.Default(), js, cfg, capsAnUnsetStream, atStart)
 			return err
 		}},
 		{"a keeper pass", func(t *testing.T, js nats.JetStreamContext, cfg *nats.StreamConfig) error {
-			restored, err := keepStream(countedReads(t.Context()), slog.Default(), js, cfg, capsAnUnsetStream)
+			restored, err := keepStream(countedReads(testwait.Context(t)), slog.Default(), js, cfg, capsAnUnsetStream)
 			if len(restored) != 0 {
 				t.Errorf("the keeper reported %v restored, want nothing: it wrote nothing that landed", restored)
 			}
@@ -143,7 +144,7 @@ func TestALostUpdateIsNotSentAgainOntoANewerBuildsStream(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			js := streamTestJetStream(t)
 			own := parseConnectOptions([]ConnectOption(nil)).streamConfig()
-			if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, &own, capsAnUnsetStream, atStart); err != nil {
+			if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), js, &own, capsAnUnsetStream, atStart); err != nil {
 				t.Fatalf("this build creates the stream: %v", err)
 			}
 			// A byte limit the stream lacks, so this build's start and keeper each have an update to
@@ -270,6 +271,8 @@ func TestConcurrentUpdatesOfOneStreamEndWithTheStreamHoldingThem(t *testing.T) {
 
 	members := make([]nats.JetStreamContext, 0, len(cluster.URLs()))
 	for i, url := range cluster.URLs() {
+		// No shared wait: updateStream settles an unanswered send from the stream and sends it again,
+		// so each send keeps nats.go's own wait rather than one that runs to the give-up.
 		memberJS, err := testnats.Connect(t, url).JetStream()
 		if err != nil {
 			t.Fatalf("member %d JetStream: %v", i, err)
@@ -277,6 +280,7 @@ func TestConcurrentUpdatesOfOneStreamEndWithTheStreamHoldingThem(t *testing.T) {
 		members = append(members, memberJS)
 	}
 
+	ctx := countedReads(testwait.Context(t))
 	for round := range rounds {
 		update := deployed
 		update.MaxBytes = testStreamMaxBytes + int64(round+1)
@@ -287,7 +291,7 @@ func TestConcurrentUpdatesOfOneStreamEndWithTheStreamHoldingThem(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				sent := update
-				_, errs[i] = updateStream(countedReads(t.Context()), slog.Default(), member, &nats.StreamInfo{Config: deployed}, func(current *nats.StreamInfo) (nats.StreamConfig, bool) {
+				_, errs[i] = updateStream(ctx, slog.Default(), member, &nats.StreamInfo{Config: deployed}, func(current *nats.StreamInfo) (nats.StreamConfig, bool) {
 					changed := current.Config
 					changed.MaxBytes = sent.MaxBytes
 					return changed, true

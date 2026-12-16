@@ -49,7 +49,7 @@ func TestAStoredKeysPageWhoseReplyTheDropLostEndsAtTheDrop(t *testing.T) {
 				t.Fatalf("connect through the proxy: %v", err)
 			}
 			t.Cleanup(conn.Close)
-			streams, err := jetstream.New(conn)
+			streams, err := jetstream.New(conn, testnats.RequestTimeout(t))
 			if err != nil {
 				t.Fatalf("open the jetstream context: %v", err)
 			}
@@ -64,6 +64,7 @@ func TestAStoredKeysPageWhoseReplyTheDropLostEndsAtTheDrop(t *testing.T) {
 			kv, conn, proxy := row.handle(t)
 			arrived := jetStreamPlaceArrivals(t, subject)
 			report := watchDropReport(t, conn)
+			// No shared wait: jetStreamPlaceWait is the page's own bound, which the base waits out.
 			ctx, cancel := context.WithTimeout(context.Background(), jetStreamPlaceWait)
 			defer cancel()
 			proxy.FreezeServerReplies()

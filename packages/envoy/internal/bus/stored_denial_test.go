@@ -50,6 +50,7 @@ func TestAStoredPublishNATSDeniesIsAnsweredAtTheDenial(t *testing.T) {
 	}
 
 	testwait.Returns(t, "the denied stored publish to be answered", func() {
+		// No shared wait: the publish's context never ends, so only the denial can answer it.
 		_, err = client.PublishStoredAck(context.Background(), topic, envelope, "")
 	})
 	if !errors.Is(err, bus.ErrPublishDenied) || !errors.Is(err, natsgo.ErrPermissionViolation) {

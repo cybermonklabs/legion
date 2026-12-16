@@ -61,7 +61,7 @@ func TestAProxiedDialEndsAtTheConnectsDeadline(t *testing.T) {
 	}
 
 	started := time.Now()
-	// The bound under test, not a wait: the dial must end at this one-second deadline, which the
+	// No shared wait: the dial must end at this one-second deadline, the bound under test, which the
 	// row tells from the bus's five-second connect timeout (above).
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
@@ -93,6 +93,7 @@ func TestConnectsSharingADialerRecordItsLastError(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			time.Sleep(time.Duration(i) * 500 * time.Millisecond)
+			// No shared wait: the row reads a connect's error with no deadline; ten refused dials end it.
 			conn, err := connectWithContext(context.Background(), newCallbackLines(slog.Default(), "shared-dialer-test"), "shared-dialer-test", []string{"nats://nats.example.test:4222"}, nil, dialer, clock.Real(), connectCallbacks{}, nil)
 			if conn != nil {
 				conn.Close()

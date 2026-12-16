@@ -46,12 +46,12 @@ func TestADrainEndsTheKVWatchersBeforeTheConnection(t *testing.T) {
 			logs := captureBusLogs()
 
 			name := t.Name()
-			client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), bus.WithName(name), bus.WithLogger(logs.logger))
+			client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithReplicas(1), bus.WithName(name), bus.WithLogger(logs.logger))...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
 			t.Cleanup(client.Close)
-			kv, err := bus.EnsureKeyValue(t.Context(), client.Conn, client.JS(), &natsgo.KeyValueConfig{Bucket: "drain_kv_watcher"})
+			kv, err := bus.EnsureKeyValue(testwait.Context(t), client.Conn, client.JS(), &natsgo.KeyValueConfig{Bucket: "drain_kv_watcher"})
 			if err != nil {
 				t.Fatalf("create bucket: %v", err)
 			}
@@ -112,7 +112,7 @@ func TestADrainEndsTheKVWatchersBeforeTheConnection(t *testing.T) {
 func TestDrainRunsItsHooksWhileTheConnectionCarriesRequests(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -173,7 +173,7 @@ func TestWarnOrErrorRecordsTakesAClientThatHasLoggedNothing(t *testing.T) {
 	_, uri := testnats.Start(t)
 	logs := captureBusLogs()
 
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), bus.WithName(t.Name()), bus.WithLogger(logs.logger))
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithReplicas(1), bus.WithName(t.Name()), bus.WithLogger(logs.logger))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -193,11 +193,11 @@ func consumerNames(t *testing.T, admin *natsgo.Conn, stream string) []string {
 	if err != nil {
 		t.Fatalf("admin JetStream: %v", err)
 	}
-	found, err := js.Stream(t.Context(), stream)
+	found, err := js.Stream(testwait.Context(t), stream)
 	if err != nil {
 		t.Fatalf("read stream %s: %v", stream, err)
 	}
-	lister := found.ConsumerNames(t.Context())
+	lister := found.ConsumerNames(testwait.Context(t))
 	var names []string
 	for name := range lister.Name() {
 		names = append(names, name)
