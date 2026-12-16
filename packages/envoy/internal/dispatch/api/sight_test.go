@@ -542,3 +542,54 @@ func TestTheGateRefusesACallerWhoseLookupFails(t *testing.T) {
 	}
 	t.Logf("rows the gate refused with the lookup's 503, by class: %v", refusedBy)
 }
+
+// TestTheGateRefusesACallerThatCarriesNoCredential: a request whose caller is already decided
+// (resolvedCallerKey), and whose actor carries no credential, is what access.Resolve refuses
+// before it reads a row (access.ErrUnresolvedActor). No credential of the server resolves to such
+// an actor today, so the case is reached here through that decided caller, as a layer that
+// resolves its own would hand it on. Every row whose class reads the viewer answers it
+// 401 NO_IDENTITY and runs no handler: the gate passes no request on with a viewer nobody read.
+func TestTheGateRefusesACallerThatCarriesNoCredential(t *testing.T) {
+	t.Parallel()
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
+	createArtifactIssue(t, handler)
+	nobody := resolvedCaller{actor: model.Actor{Kind: "user", ID: "alice"}}
+	classes := map[sightClass]int{}
+	for _, route := range readOnlyTable() {
+		if route.Sight == sightOwn || route.Sight == sightDeployment || route.Auth == authBearer {
+			continue
+		}
+		name := route.Method + " " + route.Pattern
+		var ran atomic.Int32
+		route.Handler = func(w http.ResponseWriter, _ *http.Request) {
+			ran.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+		}
+		alone := http.NewServeMux()
+		alone.HandleFunc(name, served.routeHandler(route))
+		path := routeProbePath(route.Pattern)
+		if _, member, arm, union := unionProbe(route, nil); union && member == "kind" {
+			path = strings.ReplaceAll(path, "{kind}", arm)
+		}
+		var body io.Reader
+		if route.Method != http.MethodGet {
+			body = strings.NewReader(routeProbeBody(route))
+		}
+		request := httptest.NewRequestWithContext(context.WithValue(context.Background(), resolvedCallerKey{}, nobody), route.Method, path, body)
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("X-Dispatch-User", "alice")
+		response := httptest.NewRecorder()
+		alone.ServeHTTP(response, request)
+		if ran.Load() != 0 || response.Code != http.StatusUnauthorized || !strings.Contains(response.Body.String(), apicode.NoIdentity.Name()) {
+			t.Errorf("%s (%s) at %s with a caller that carries no credential: ran %d times and answered %d %s, want 401 %s and no run",
+				name, route.Sight, path, ran.Load(), response.Code, response.Body.String(), apicode.NoIdentity.Name())
+		}
+		classes[route.Sight]++
+	}
+	for _, class := range []sightClass{sightPath, sightFiltered, sightOpenOnly, sightUntilPrivate} {
+		if classes[class] == 0 {
+			t.Errorf("no %s row was walked, so the walk shows nothing of that arm: %v", class, classes)
+		}
+	}
+	t.Logf("rows the gate refused 401 NO_IDENTITY for a caller that carries no credential, by class: %v", classes)
+}

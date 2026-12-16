@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -421,10 +422,11 @@ func RestrictedMember(ctx context.Context, database *store.Store, login string) 
 // requestViewer is r carrying what its caller sees, and that viewer: the one r carries already,
 // else access.Resolve over the caller optionalActor resolves, carried beside that caller
 // (resolvedCallerKey) so no layer behind resolves either again. A caller whose credential does not
-// resolve, or whose lookup fails (an identity service that cannot answer), is that refusal (err):
-// the gate writes it and passes nothing on, so no request reaches a handler with a viewer nobody
-// read. resolved is false, with no error, for a caller access resolves to no viewer
-// (access.ErrUnresolvedActor) and for a server with no store, which reads no row at all.
+// resolve, or whose lookup fails (an identity service that cannot answer), is that refusal (err),
+// and a caller access cannot resolve because it carries no credential (access.ErrUnresolvedActor)
+// is refused as one that did not authenticate (401 NO_IDENTITY): the gate writes the refusal and
+// passes nothing on, so no request reaches a handler with a viewer nobody read. resolved is false,
+// with no error, only for a server with no store, which reads no row at all.
 func (s *server) requestViewer(r *http.Request) (*http.Request, model.Viewer, bool, error) {
 	if viewer, held := viewerFrom(r.Context()); held {
 		return r, viewer, true, nil
@@ -442,20 +444,11 @@ func (s *server) requestViewer(r *http.Request) (*http.Request, model.Viewer, bo
 	viewer, err := access.Resolve(asof.WithoutCut(r.Context()), s.deps.Store.Pool, actor)
 	switch {
 	case errors.Is(err, access.ErrUnresolvedActor):
-		return r, model.Viewer{}, false, nil
+		return r, model.Viewer{}, false, fmt.Errorf("%w: %w", identity.ErrNoIdentity, err)
 	case err != nil:
 		return r, model.Viewer{}, false, err
 	}
 	return r.WithContext(context.WithValue(r.Context(), viewerKey{}, viewer)), viewer, true, nil
-}
-
-// heldBySight reports whether the sight gate holds the document a route's path names: a sightPath
-// route whose row is the one the document check reads (documentPathOf). There the gate is that
-// document's one rule and the document check mounts nothing (withinSeenDocument): the gate answers
-// a hidden document and a missing one alike, before any key is claimed or any body decoded.
-func heldBySight(route apiRoute) bool {
-	of := documentPathOf(route)
-	return route.Sight == sightPath && of != projectPathNone && route.ProjectOf == of
 }
 
 // holdToSight wraps one route of the table in the hold its sight class states. register mounts
@@ -463,7 +456,8 @@ func heldBySight(route apiRoute) bool {
 // (sightClassRefusals). A route a test builds by hand states no class, and is returned as it is.
 // Every class but sightOwn and sightDeployment reads the caller's viewer (requestViewer), and a
 // caller whose viewer it could not read is refused with that failure: no class passes such a
-// request on.
+// request on. The one request a class passes on unread is a browser's on a sightPath route that
+// admits a bearer alone, which that route refuses whatever row its path names.
 //
 // It runs inside the prefix layer, which has rewritten an id written short into the whole id of a
 // row the caller sees (resolveIDPrefixes), so the row it reads is the row the handler reads. On a
@@ -584,11 +578,13 @@ func (s *server) holdUntilPrivate(what string, viewerOf func(*http.Request) (*ht
 	}
 }
 
-// browserViewer is what the person r's browser credential signs in sees at a browser: the sign-in
-// cookie, or the upgrade's IAP assertion, and nothing else r carries, which is the one credential
-// the document socket admits (signInStillResolves). A sign-in it cannot read, or that names nobody,
-// is a signInFailure, which the document socket refuses as its service refuses a sign-in that does
-// not resolve (refuseDocumentSocket). resolved is false for a server with no Identity or no store.
+// browserViewer is r carrying what the person r's browser credential signs in sees at a browser,
+// and that viewer: the sign-in cookie, or the upgrade's IAP assertion, and nothing else r carries,
+// which is the one credential the document socket admits (signInStillResolves). The document check
+// behind it reads the viewer r carries (roomReadBy, viewerAt), so an upgrade resolves its viewer
+// once. A sign-in it cannot read, or that names nobody, is a signInFailure, which the document
+// socket refuses as its service refuses a sign-in that does not resolve (refuseDocumentSocket).
+// resolved is false for a server with no Identity or no store.
 func (s *server) browserViewer(r *http.Request) (*http.Request, model.Viewer, bool, error) {
 	if s.deps.Identity == nil || s.deps.Store == nil {
 		return r, model.Viewer{}, false, nil
@@ -601,7 +597,7 @@ func (s *server) browserViewer(r *http.Request) (*http.Request, model.Viewer, bo
 	if err != nil {
 		return r, model.Viewer{}, false, err
 	}
-	return r, viewer, true, nil
+	return r.WithContext(context.WithValue(r.Context(), viewerKey{}, viewer)), viewer, true, nil
 }
 
 // signInFailure is browserViewer's failure to read a request's sign-in.

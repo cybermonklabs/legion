@@ -108,7 +108,8 @@ func (s *server) readsProjectOf(w http.ResponseWriter, r *http.Request, resolve 
 // now (asof.WithoutCut), since nothing moves a document between projects and the viewer is today's
 // (viewerOf). A failed read of the project is a 500. The request it answers carries the caller it
 // resolved (withResolvedCaller), so the handler resolves none again. withinSeenDocument asks it for
-// every route whose path names a document.
+// a route the sight gate admits every full member to whose path names one document: a person's read
+// state of a document and a mark of one.
 func (s *server) readsDocumentProjectOf(w http.ResponseWriter, r *http.Request, resolve projectResolver, refuse http.HandlerFunc) (*http.Request, bool) {
 	r = s.withResolvedCaller(r)
 	caller, _, err := s.optionalActor(r)

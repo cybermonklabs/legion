@@ -133,6 +133,22 @@ func (rig *privateDocumentRig) place(t *testing.T, project string) documentPlace
 	}](t, spec).Slug, document: document.ID, documentSlug: document.Slug}
 }
 
+// documentPathOf is the row a route whose path names documents is held to: the one document it
+// names (documentOf), else the issue or the project whose documents it names, else none. The sight
+// gate holds each such route on that row (sightPath), or the document check does (withinSeenDocument).
+func documentPathOf(route apiRoute) projectPath {
+	switch of := documentOf(route); {
+	case of == projectPathArtifact:
+		return of
+	case holdsSegments(route.Pattern, "/issues/{key}/artifacts"):
+		return projectPathIssue
+	case holdsSegments(route.Pattern, "/projects/{key}/artifacts"):
+		return projectPathProject
+	default:
+		return of
+	}
+}
+
 // namesADocument reports whether route's path names documents: an {id} the prefix layer reads as
 // an artifact, anything under /artifacts/{id}, the documents of an issue or of a project, or the
 // target of a mark, which is a document where the path's {kind} is one.

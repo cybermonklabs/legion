@@ -393,10 +393,10 @@ type routeRow struct {
 	Handler http.HandlerFunc
 	// VariesOnAsks says the route's answer depends on the request's Dispatch-Asks header, since
 	// the route answers a document's markdown in the form that header asks for (readsAsks). Every
-	// answer the document check or the handler writes names Dispatch-Asks in Vary (varyOnAsks), so
-	// no cache between a reader and Dispatch hands a reader that sent it the answer written for one
-	// that did not, and the document check's refusal of a document the caller cannot see carries
-	// the Vary a missing document's refusal carries (withinSeenDocument).
+	// answer the handler writes names Dispatch-Asks in Vary (varyOnAsks), so no cache between a
+	// reader and Dispatch hands a reader that sent it the answer written for one that did not. Each
+	// such route is sightPath on its document's row, and the sight gate answers a document its
+	// caller cannot see as it answers one nobody holds, before the header is read (holdToSight).
 	VariesOnAsks bool
 	// Versions is which versions serve the row; its zero value is both, and a row served in both
 	// is decoded and gated at both paths unless it is a row of the INFRA-979 tree (OfINFRA979),
