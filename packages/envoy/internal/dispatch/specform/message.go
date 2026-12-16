@@ -83,7 +83,6 @@ func UnreadListFinding(document string, version int, issue, cause string) Findin
 		Detail: fmt.Sprintf("Dispatch cannot read this approved version (%s), so it cannot compare its terms with the definitions of this request. "+
 			"Write a new version of that document and request its approval. "+
 			"If Dispatch refuses that request for the same reason, write that version with no definition first", cause),
-		Issue: issue,
 	}
 }
 
