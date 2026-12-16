@@ -106,3 +106,19 @@ cover_test_binary_tags_test = analysistest.make(
         str(Label("@rules_go//go/config:tags")): ["cover_test_binary_tag"],
     },
 )
+
+def _race_test_impl(ctx):
+    env = analysistest.begin(ctx)
+    action = _action(env)
+    if action:
+        tags = action.env.get("GOTAGS", "").split(",")
+        asserts.false(env, "race" in tags, "the race mode's tag stays out of the plain build: GOTAGS %r" % tags)
+        asserts.equals(env, [], [a for a in action.argv if "-race" in a], "arguments holding -race")
+    return analysistest.end(env)
+
+cover_test_binary_race_test = analysistest.make(
+    _race_test_impl,
+    config_settings = {
+        str(Label("@rules_go//go/config:race")): True,
+    },
+)

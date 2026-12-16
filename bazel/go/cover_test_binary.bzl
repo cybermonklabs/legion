@@ -160,8 +160,16 @@ def _go_cover_test_binary_impl(ctx):
     env = dict(go.env)
     if "PATH" in env:
         env["PATH"] = ":".join([_abs(entry) for entry in env["PATH"].split(":")])
-    if go.mode.tags:
-        env["GOTAGS"] = ",".join(go.mode.tags)
+
+    # rules_go adds the race and msan tags for its race and msan modes (context.bzl); the binary is
+    # built plain, so it takes neither from the mode.
+    tags = [
+        tag
+        for tag in go.mode.tags
+        if not (tag == "race" and go.mode.race) and not (tag == "msan" and go.mode.msan)
+    ]
+    if tags:
+        env["GOTAGS"] = ",".join(tags)
     if go.cgo_tools:
         tools = go.cgo_tools
         ldflags = _abs_options([

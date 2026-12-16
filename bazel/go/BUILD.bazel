@@ -1,6 +1,7 @@
 load(
     "//bazel/go:cover_test_binary_tests.bzl",
     "cover_test_binary_flags_test",
+    "cover_test_binary_race_test",
     "cover_test_binary_relative_options_test",
     "cover_test_binary_relative_toolchain_test",
     "cover_test_binary_tags_test",
@@ -94,6 +95,13 @@ cover_test_binary_relative_options_test(
 # The configuration's Go build tags reach the build (GOTAGS, which the script passes as -tags).
 cover_test_binary_tags_test(
     name = "cover_test_binary_tags_test",
+    target_under_test = "//bazel/go/testdata/cover:counted",
+)
+
+# Under the race mode the action still builds the plain binary: no -race, and not the race tag that
+# rules_go adds for the mode.
+cover_test_binary_race_test(
+    name = "cover_test_binary_race_test",
     target_under_test = "//bazel/go/testdata/cover:counted",
 )
 
