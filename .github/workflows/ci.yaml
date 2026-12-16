@@ -502,12 +502,13 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
-      # go-envoy-race, last: the race builds that the forced-order tests and
-      # session_stale_bound_ten_runs_then_package_test make with the host go's `go test -race` in
-      # these legs, and the connection sizing program pg-connection-ceiling.sh runs with `go run`,
-      # which ci-caches.yaml's envoy-race fill builds on each push to main. Without it each
-      # compiled its race build from nothing, beside the leg's other actions. The same chmod comes
-      # first, for the modules the earlier entries left read-only.
+      # go-envoy-race, last: the race build that session_stale_bound_ten_runs_then_package_test
+      # makes with the host go's `go test -race` in these legs (until #9965 moves it onto a Bazel
+      # race binary), and the connection sizing program pg-connection-ceiling.sh runs with
+      # `go run`, which ci-caches.yaml's envoy-race fill builds on each push to main. Without it
+      # each compiled from nothing, beside the leg's other actions. The forced-order targets run the
+      # declared Go SDK and read none of it. The same chmod comes first, for the modules the earlier
+      # entries left read-only.
       # why: .github/ci-notes/ci-caches.md#the-go-envoy-race-family
       - name: Make the module cache writable for the go-envoy-race restore
         if: steps.restores.outputs.empty != 'true'

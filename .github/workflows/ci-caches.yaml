@@ -43,7 +43,7 @@ env:
   GOPROXY: https://proxy.golang.org|direct
 
 jobs:
-  # go-daemon: the e2e vet on both legs, and the test and race builds on the x86_64 leg.
+  # go-daemon: the e2e vet on both legs, and the test builds on the x86_64 leg.
   # why: .github/ci-notes/ci-caches.md#what-the-go-daemon-fill-builds-on-each-leg
   daemon:
     if: (inputs.only || 'all') == 'all'
@@ -95,14 +95,11 @@ jobs:
         run: go vet -tags e2e ./...
         working-directory: packages/daemon
 
-      # The x86_64 leg alone; the test binaries are compiled, never run, and the race build's
-      # reader is the daemon module's forced-order targets in ci.yaml's test-x86_64 legs
+      # The x86_64 leg alone; the test binaries are compiled, never run
       # (.github/ci-notes/ci-caches.md#what-the-go-daemon-fill-builds-on-each-leg).
-      - name: Build the daemon module's test binaries and race build
+      - name: Build the daemon module's test binaries
         if: runner.arch == 'X64'
-        run: |
-          go test -c -o /dev/null ./...
-          go test -c -o /dev/null -race ./internal/daemon/ ./internal/sessionproxy/ ./internal/launcher/ ./internal/intake/ ./internal/shimwire/
+        run: go test -c -o /dev/null ./...
         working-directory: packages/daemon
 
       # why: .github/ci-notes/ci-caches.md#why-the-fills-delete-the-module-zips
@@ -286,15 +283,16 @@ jobs:
         run: echo "go-envoy-test-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
   # go-envoy-race: the race build and sizing program the host go of ci.yaml's test-arm64 legs
-  # reads (the forced-order targets' and session_stale_bound_ten_runs_then_package_test's race
-  # builds, and pg-connection-ceiling.sh's sizing program), on ubuntu-24.04-arm. Bazel's own
-  # caches hold the race targets' objects.
+  # reads (session_stale_bound_ten_runs_then_package_test's race build of internal/session, until
+  # #9965 moves that test onto session_test's Bazel-built race binary, and pg-connection-ceiling.sh's
+  # sizing program), on ubuntu-24.04-arm. Bazel's own caches hold the race targets' objects, and the
+  # forced-order targets run the declared Go SDK with caches of their own.
   # why: .github/ci-notes/ci-caches.md#the-go-envoy-race-family
   envoy-race:
     if: (inputs.only || 'all') == 'all'
     runs-on: ubuntu-24.04-arm
     # Cold: the race build 143 s, modules 7 s, the sizing program 15 s (probe run 45779631560, of
-    # the broader package list the fill built before it took its readers' packages alone).
+    # a broader package list than the one internal/session the fill builds now).
     timeout-minutes: 20
     outputs:
       go-envoy-race-arm64: ${{ steps.saved.outputs.go-envoy-race-arm64 }}
@@ -324,15 +322,11 @@ jobs:
       - name: Mark the restored build cache's entries unused until the builds use them
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-race-working-set"
 
-      # The race test binaries of the packages the readers build under -race, each built and started
-      # as go test starts it, running no test. They are the forced-order targets' packages, whose
-      # `go test -tags odatrace -race` forced-order.sh runs against a hooked copy of nats-server in a
-      # directory of its own (nats-server, what imports it and the odatrace files compile there), so
-      # those targets read the race standard library, the packages they share and their vet facts;
-      # and internal/session, whose race test binary session_stale_bound_ten_runs_then_package_test
-      # reads whole. Then the sizing program, whose objects every leg's pg-connection-ceiling.sh
-      # reads. A `go build -race` would leave no vet facts, so the fill runs `go test`.
-      - name: Build the race test binaries and the sizing program
+      # The race test binary of internal/session, built and started as go test starts it, running
+      # no test, which session_stale_bound_ten_runs_then_package_test reads whole; #9965 removes
+      # it. Then the sizing program, whose objects every leg's pg-connection-ceiling.sh reads. A
+      # `go build -race` would leave no vet facts, so the fill runs `go test`.
+      - name: Build the race test binary and the sizing program
         run: ../../.github/scripts/go-envoy-race-fill-build.sh
         working-directory: packages/envoy
 
