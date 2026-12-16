@@ -154,7 +154,9 @@ func TestRenewLoopOutlivesAnOutageOnlyAboveTheLeaseBound(t *testing.T) {
 			// Fire each renewal the loop arms, one at a time, until the loop ends (the lease
 			// ran out) or a renewal gets through (the lease outlived the outage). A renewal
 			// that got through is read before the next one is fired, so the rig launches no
-			// renewal the model does not walk.
+			// renewal the model does not walk. The broker marks such a renewal before the loop
+			// arms the next one, so the mark is read after what is armed: a timer the loop armed
+			// after that renewal is never fired.
 			ended, got := false, false
 			for !ended && !(!c.wantLapse && broker.renewed()) {
 				next := testwait.Until(t, "the renew loop to arm its next renewal, end, or renew", func() (time.Time, bool) {
@@ -164,17 +166,19 @@ func TestRenewLoopOutlivesAnOutageOnlyAboveTheLeaseBound(t *testing.T) {
 						return time.Time{}, true
 					default:
 					}
+					armed := fake.Armed()
 					if !c.wantLapse && broker.renewed() {
 						return time.Time{}, true
 					}
-					armed := fake.Armed()
 					if len(armed) == 0 {
 						return time.Time{}, false
 					}
 					return armed[0], true
 				})
 				if !next.IsZero() {
-					fake.Set(next)
+					// Advance, not Set: the broker advances the fake for a refused renewal while
+					// this move is still running, and Set would take the fake back to next under it.
+					fake.Advance(next.Sub(fake.Now()))
 				}
 			}
 			if c.wantLapse {
@@ -199,6 +203,12 @@ func TestRenewLoopOutlivesAnOutageOnlyAboveTheLeaseBound(t *testing.T) {
 			defer broker.mu.Unlock()
 			if len(broker.attempts) != len(want.Attempts) {
 				t.Errorf("the renewer launched %d renewals, at %v; the model walked %d, at %v", len(broker.attempts), broker.attempts, len(want.Attempts), want.Attempts)
+			} else {
+				for i, at := range broker.attempts {
+					if at != want.Attempts[i].At {
+						t.Errorf("renewal %d launched at %v; the model launched it at %v", i, at, want.Attempts[i].At)
+					}
+				}
 			}
 			if broker.renewedOK == c.wantLapse {
 				t.Errorf("a renewal got through: %v; the model's lease ran out first: %v", broker.renewedOK, c.wantLapse)

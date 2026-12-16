@@ -910,7 +910,7 @@ func markOpenHeadsOwed(ctx context.Context, pool *store.Pool) error {
 // The head write reads no setting, so it runs with no settings saved (settings nil) as well.
 //
 // An `edited` envelope of a merged pull request first marks the attribution inputs of its
-// delivery row stale (ForgetAttributionInputs), so the backfill reads the edited text from
+// delivery rows stale, every spelling of its repository (ForgetAttributionInputs), so the backfill reads the edited text from
 // GitHub, as the head write reads it from the envelope; a failure of that write returns before
 // the head write and is handed back with it. Only a merge (action "closed", merged "true") does
 // anything else for the delivery timeline, and only by the settings; its author and
@@ -1011,8 +1011,9 @@ func envelopeHeadMove(payload map[string]string) (before string, reopened bool) 
 }
 
 // completePullRequest finishes writing one merged pull request's complete row -- session
-// trailers, attribution inputs, issue resolution, and the upsert -- once its GitHub facts
-// (FetchPullRequest's answer) are in hand. The shared tail both intake's live
+// trailers, attribution inputs with the head repository, its issue (storeCompletedPullRequest:
+// the head row's whatever write left it, else its owner row's), and the upsert -- once its GitHub
+// facts (FetchPullRequest's answer) are in hand. The shared tail both intake's live
 // handlePullRequestEnvelope and reconcile's completePartialPullRequest call, so "a live webhook
 // completes a PR" and "reconcile completes a partial row" write through the exact same last
 // steps, never two copies that can drift from each other. A commit fetch that fails, for any
@@ -1042,15 +1043,12 @@ func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, p
 		Repo: repoFull, URL: fetched.URL, Title: fetched.Title, Body: fetched.Body,
 		HeadRef: fetched.HeadRef, CommitMessages: messages,
 	})
-	issueKey, _, err := a.resolveStoredIssueKey(ctx, pool, repoFull, fetched.URL, inputs)
-	if err != nil {
-		return err
-	}
-	return UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+	inputs.HeadRepo = &fetched.HeadRepo
+	return a.storeCompletedPullRequest(ctx, pool, DeliveryPullRequest{
 		Repo: repoFull, Number: number, Title: fetched.Title, URL: fetched.URL, Author: fetched.Author,
 		CreatedAt: &fetched.CreatedAt, MergedAt: fetched.MergedAt, FirstCommitAt: fetched.FirstCommitAt,
 		MergeCommitSHA: fetched.MergeCommitSHA, Additions: fetched.Additions, Deletions: fetched.Deletions,
-		Rework: IsRework(fetched.Title), IssueKey: issueKey, Sessions: sessionTrailers(messages),
+		Rework: IsRework(fetched.Title), Sessions: sessionTrailers(messages),
 		Attribution: &inputs, Partial: false,
 	})
 }
