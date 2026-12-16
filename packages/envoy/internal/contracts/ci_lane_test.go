@@ -34,7 +34,10 @@ func recordedWorkflowJob(t *testing.T, action string) ([]byte, map[string]any) {
 
 // Each recorded workflow_job makes one valid envelope on its repository's CI-lane subject, keyed
 // on its delivery, whose payload is the body byte for byte: a reader that decodes the envelope and
-// then its payload reads every field GitHub sent.
+// then its payload reads every field GitHub sent. The repository is the one the body names, as
+// every GitHub envelope resolves it (githubRepo): the scrubbed fixtures disagree between
+// full_name and owner.login, so naming either field here would test the resolver's choice, which
+// its own tests pin, rather than the envelope.
 func TestTheWorkflowJobEnvelopeCarriesTheBodyWhole(t *testing.T) {
 	t.Parallel()
 	for _, action := range recordedWorkflowJobs {
@@ -45,7 +48,10 @@ func TestTheWorkflowJobEnvelopeCarriesTheBodyWhole(t *testing.T) {
 			if err := item.Validate(); err != nil {
 				t.Fatalf("the envelope is not valid: %v", err)
 			}
-			owner, repo := nestedString(body, "repository", "owner", "login"), nestedString(body, "repository", "name")
+			owner, repo := githubRepo(body)
+			if owner == "unknown" || repo == "unknown" {
+				t.Fatalf("the recorded body names no repository: %v", body["repository"])
+			}
 			if want := "notifications.ci." + owner + "." + repo + ".workflow_job"; item.Topic != want {
 				t.Errorf("topic = %q, want %q", item.Topic, want)
 			}
