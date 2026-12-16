@@ -25,6 +25,9 @@ import (
 func TestAShortIDAPrivateItemSharesNamesTheItemTheCallerReads(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateDocumentRig(t, testServerOptions{})
+	// Each handbook's question block becomes its ask by settlement, which runs beside the write;
+	// the map of a handbook names that ask, so every read waits it out first.
+	awaitNoSettlementOwed(t, rig.database)
 	unlisted := rig.deniedCallers(t)[:2]
 	owner := documentCaller{name: "the owner", present: func(r *http.Request) { r.Header.Set("X-Dispatch-User", brokerTestPerson) }}
 	for _, item := range []struct {

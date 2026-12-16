@@ -406,7 +406,7 @@ async function measuredLoad<T>(
 function watchLiveSocket(page: Page): { sent: LiveClientFrame[]; received: LiveServerFrame[] } {
   const frames = { received: [] as LiveServerFrame[], sent: [] as LiveClientFrame[] };
   page.on("websocket", (socket: WebSocket) => {
-    if (new URL(socket.url()).pathname !== "/ws/live") return;
+    if (!isLiveSocketUrl(new URL(socket.url()))) return;
     socket.on("framesent", ({ payload }) => {
       frames.sent.push(JSON.parse(String(payload)) as LiveClientFrame);
     });

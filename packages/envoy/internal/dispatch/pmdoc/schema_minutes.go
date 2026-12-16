@@ -23,7 +23,12 @@ import (
 //
 // minutesAttributeRule is what a refusal of a `minutes` value set or changed where this build
 // creates the attribute says the value must be, in the words the editor's minutes-attribute.ts
-// refuses one with.
+// refuses one with: a count outside the bound that a write sets or changes (refuseSetMinutes), a
+// default outside it (validateAttributeSchema), and a written value the parse of a write refuses
+// (parseTypedAttributeValue). A value no document can hold, given as a value - a default, an
+// attribute an edit sets, a value a tree holds - is refused there in heldMinutesRule's words, as
+// where this build bridges the attribute: the check of each tree refuses it first
+// (validateAttributeValue).
 var minutesAttributeRule = fmt.Sprintf("must be a whole number of minutes from 1 to %d", contracts.MinutesAttributeMax)
 
 // heldMinutesRule is what a refusal of a `minutes` value a document cannot hold says the value must
