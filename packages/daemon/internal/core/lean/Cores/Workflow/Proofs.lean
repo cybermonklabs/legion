@@ -4573,18 +4573,6 @@ end
 
 /-! ## Group 4: an attesting plan's pass held by the merge -/
 
-/-- A `for` loop that may leave early keeps an invariant every pass keeps. -/
-theorem forIn_inv' {α β : Type} (I : β → Prop) (f : α → β → Id (ForInStep β))
-    (hf : ∀ a x, I x → ∃ y, (f a x = pure (ForInStep.yield y) ∨ f a x = pure (ForInStep.done y)) ∧ I y) :
-    ∀ (xs : List α) (b : β), I b → I (forIn xs b f).run
-  | [], _, hb => hb
-  | a :: xs, b, hb => by
-    obtain ⟨y, hy | hy, hI⟩ := hf a b hb
-    · rw [List.forIn_cons, hy]
-      exact forIn_inv' I f hf xs y hI
-    · rw [List.forIn_cons, hy]
-      exact hI
-
 /-- What the attestation machinery keeps of a stepping from `a`: no run, owed task, key or time changes, every task
 keeps its place, and it emits only tells and reads of inputs. -/
 def AttestFrame (a b : Stepping) : Prop :=
@@ -4675,21 +4663,8 @@ theorem finishRounds_frame : ∀ (fuel : Nat) (st : Stepping), AttestFrame st (f
 theorem finishAttested_frame (st : Stepping) : AttestFrame st (finishAttested st) := finishRounds_frame _ st
 
 theorem mergeAttested_frame (st : Stepping) (ti : Nat) : AttestFrame st (mergeAttested st ti).2 := by
-  unfold mergeAttested
-  simp only [Id.run_bind]
-  split
-  · rename_i r heq
-    revert heq
-    refine forIn_inv' (fun x : Option (Bool × Stepping) × Unit => x.1 = some r → AttestFrame st r.2) _ ?_ _ _ ?_
-    · intro _ x _
-      split
-      · refine ⟨_, Or.inr rfl, fun h => ?_⟩
-        cases h
-        exact finishAttested_frame st
-      · exact ⟨_, Or.inl rfl, fun h => by cases h⟩
-    · intro h
-      cases h
-  · exact (finishAttested_frame st).trans (queueAttestationRead_frame _ _ _)
+  rw [SettleAttest.mergeAttested_reads]
+  exact (finishAttested_frame st).trans (queueAttestationRead_frame _ _ _)
 
 theorem length_of_frame {a b : Stepping} (h : AttestFrame a b) : b.s.tasks.length = a.s.tasks.length := by
   have := congrArg List.length h.2.2.2.2.1
@@ -4823,6 +4798,8 @@ theorem passRecorded_at (st : Stepping) (ti : Nat) :
   · split <;> split <;> split <;> rfl
   · rfl
 
+-- The gate's result stays named: unfolding it would reduce its ancestry read on free tasks.
+attribute [local irreducible] mergeAttested in
 theorem passGate_held {st : Stepping} {ti : Nat} {ls : Bool} {t : Task} {ch : Bool} (hi : ti < st.s.tasks.length)
     (hx : t.«at» = (st.s.tasks.getD ti default).«at») (h : (passGate st ti ls t ch).1 = true) :
     AttestFrame st (passGate st ti ls t ch).2 ∧
@@ -4923,21 +4900,8 @@ theorem finishRounds_held : ∀ (fuel : Nat) (st : Stepping), HeldFrame st (fini
     · exact (finishPass_held st).trans (finishRounds_held fuel _)
 
 theorem mergeAttested_held (st : Stepping) (ti : Nat) : HeldFrame st (mergeAttested st ti).2 := by
-  unfold mergeAttested
-  simp only [Id.run_bind]
-  split
-  · rename_i r heq
-    revert heq
-    refine forIn_inv' (fun x : Option (Bool × Stepping) × Unit => x.1 = some r → HeldFrame st r.2) _ ?_ _ _ ?_
-    · intro _ x _
-      split
-      · refine ⟨_, Or.inr rfl, fun h => ?_⟩
-        cases h
-        exact finishRounds_held _ st
-      · exact ⟨_, Or.inl rfl, fun h => by cases h⟩
-    · intro h
-      cases h
-  · exact (finishRounds_held _ st).trans (queueAttestationRead_held _ _ _)
+  rw [SettleAttest.mergeAttested_reads]
+  exact (finishRounds_held _ st).trans (queueAttestationRead_held _ _ _)
 
 theorem waitAttestation_held (st : Stepping) (ti : Nat) : HeldFrame st (waitAttestation st ti) := by
   rw [waitAttestation_eq]
@@ -4945,6 +4909,7 @@ theorem waitAttestation_held (st : Stepping) (ti : Nat) : HeldFrame st (waitAtte
   · exact ⟨_, st.s.told, _, st.s.lastEffect, rfl⟩
   · exact HeldFrame.refl _
 
+attribute [local irreducible] mergeAttested in
 theorem passGate_heldFrame {st : Stepping} {ti : Nat} {ls : Bool} {t : Task} {ch : Bool}
     (h : (passGate st ti ls t ch).1 = true) : HeldFrame st (passGate st ti ls t ch).2 := by
   generalize hX : passGate st ti ls t ch = X at h ⊢
@@ -5090,24 +5055,10 @@ theorem finishAttested_tasks (st : Stepping) : DoneEvery st.s.tasks (finishAttes
   finishRounds_tasks _ st
 
 theorem mergeAttested_tasks (st : Stepping) (ti : Nat) : DoneEvery st.s.tasks (mergeAttested st ti).2.s.tasks := by
-  unfold mergeAttested
-  simp only [Id.run_bind]
-  split
-  · rename_i r heq
-    revert heq
-    refine forIn_inv' (fun x : Option (Bool × Stepping) × Unit =>
-      x.1 = some r → DoneEvery st.s.tasks r.2.s.tasks) _ ?_ _ _ ?_
-    · intro _ x _
-      split
-      · refine ⟨_, Or.inr rfl, fun h => ?_⟩
-        cases h
-        exact finishAttested_tasks st
-      · exact ⟨_, Or.inl rfl, fun h => by cases h⟩
-    · intro h
-      cases h
-  · show DoneEvery st.s.tasks (queueAttestationRead (finishAttested st) _ _).s.tasks
-    rw [queueAttestationRead_tasks]
-    exact finishAttested_tasks st
+  rw [SettleAttest.mergeAttested_reads]
+  show DoneEvery st.s.tasks (queueAttestationRead (finishAttested st) _ _).s.tasks
+  rw [queueAttestationRead_tasks]
+  exact finishAttested_tasks st
 
 /-! ### What a step function does to the tasks: one index, and tasks made done -/
 
@@ -5169,8 +5120,12 @@ theorem passGate_eq (st : Stepping) (j : Nat) (ls : Bool) (t : Task) (ch : Bool)
       else if ch = true then (false, { st with s.tasks := putTask st.s.tasks j { t with wait := "" } })
       else (false, st) := by
   unfold passGate
+  dsimp only
+  -- Named, so that `rfl` does not try to reduce the gate's ancestry read on free tasks.
+  generalize mergeAttested { st with s.tasks := putTask st.s.tasks j t } j = M
   rfl
 
+attribute [local irreducible] mergeAttested in
 theorem passGate_frameAt (st : Stepping) (j : Nat) (ls : Bool) (t : Task) (ch : Bool)
     (ht : (st.s.tasks.getD j default).id = t.id) : FrameAt st.s.tasks (passGate st j ls t ch).2.s.tasks j := by
   have hM : FrameAt st.s.tasks (mergeAttested { st with s.tasks := putTask st.s.tasks j t } j).2.s.tasks j :=
@@ -5279,6 +5234,7 @@ theorem grows_forgetRunningAgent (st : Stepping) (task : String) : Grows st (for
 
 theorem grows_with_tasks (st : Stepping) (l : List Task) : Grows st { st with s.tasks := l } := grows_of_eq rfl
 
+attribute [local irreducible] mergeAttested in
 theorem grows_passGate (st : Stepping) (j : Nat) (ls : Bool) (t : Task) (ch : Bool) :
     Grows st (passGate st j ls t ch).2 := by
   have hM : Grows st (mergeAttested { st with s.tasks := putTask st.s.tasks j t } j).2 :=
@@ -8542,7 +8498,8 @@ def gated : State :=
         id := "z", «at» := 1, state := TaskRunning, line := [stepOf Planning Planner "q"] }],
     runs := [run 1 Implementer "i" 1, run 2 Tester "t" 1] }
 
-/-- A held pass leaves the task at testing and ends the reporting run. -/
+/-- A held pass leaves the task at testing, asks its ancestry read and ends the reporting run. The gate, which task
+`z` keeps shut, asks `a`'s read wherever it is read (doc.go:569-574, as LEGION ruled on 2026-12-15, 22:33Z). -/
 theorem attesting_pass_waits :
     Valid gated (tester VerdictPass) ∧ Passing gated 200 (tester VerdictPass) ∧
     (step gated (NewReport 200 (tester VerdictPass))).1.tasks.map (fun u => (u.«at», u.wait)) =
@@ -8550,7 +8507,9 @@ theorem attesting_pass_waits :
     completedRow gated 200 (tester VerdictPass) ∈
       (step gated (NewReport 200 (tester VerdictPass))).1.rows ∧
     (step gated (NewReport 200 (tester VerdictPass))).2.map unId =
-      [unId (endStepOf { worked gated 200 (tester VerdictPass) with result := ResultPassed })] := by
+      [{ (default : Effect) with
+          kind := EffectReadInputs, inputs := { task := "a", attempt := 0, position := 2, entry := 1 } },
+        unId (endStepOf { worked gated 200 (tester VerdictPass) with result := ResultPassed })] := by
   decide
 
 /-- Group 4: the merger's completion at verifying while the issue waits for it; and a report of a phase its task

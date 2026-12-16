@@ -952,33 +952,6 @@ theorem old_moves_not_determined :
   free_issue.2.2.1 (congrArg (fun A : Stepping => A.s.issue)
     (h soloCase _ _ (by decide) (by decide) (by decide) free_issue.1.2 free_issue.2.1.2))
 
-/-! ## The copy and doc.go disagree on the gate's read
-
-doc.go:569-574: where the merge's gate is read, "before it is read, each task whose attestation is complete is made
-done, and the ancestry read T's attestation waits for is asked (read_attestations), once in a step". The copy's
-`mergeAttested` (Attest.lean:643-651) returns before `queueAttestationRead` once another task is not done, so a gate
-that another task shuts asks no read. `gateRead` (GateRules.lean) states the read as the copy does. -/
-
-/-- A run of `m`'s implementer at its place, so that `m`'s ancestry read can be asked. -/
-def gateRun : Run := { (default : Run) with task := "m", place := 1, role := Implementer, entry := 1, given := true }
-
-/-- `SettleAttest.gateCase` (`m` waits at its last step before its merge, `o` not done) with that run. -/
-def gateReadCase : Stepping := { gateCase with s.runs := [gateRun] }
-
-/-- On `gateReadCase` the gate is read and stays shut, and `m`, once passed, has a read due. The copy's own
-`queueAttestationRead` after the rounds asks `m`'s read, but the copy's settle asks no read, and `m` still waits for
-attestation. -/
-theorem gate_read_not_asked :
-    SettleAttest.MovesOn gateReadCase.s (gateReadCase.s.tasks.getD 0 default) ∧
-    GateRead (gateReadCase.s.tasks.getD 0 default) ∧ ¬ GateOpensAt (settleAt gateReadCase 0) 0 ∧
-    ReadDue gateReadCase.s { gateReadCase.s.tasks.getD 0 default with state := TaskPassed } ∧
-    (queueAttestationRead (finishAttested gateReadCase) (finishAttested gateReadCase).s
-      ((finishAttested gateReadCase).s.tasks.getD 0 default)).effects.any
-        (fun f => f.kind == EffectReadInputs && f.inputs.task == "m") = true ∧
-    (settleAttestations gateReadCase).effects.any (fun f => f.kind == EffectReadInputs) = false ∧
-    ((settleAttestations gateReadCase).s.tasks.getD 0 default).wait = WaitAttestation := by
-  decide +kernel
-
 /-! ## Controls: the relations and the shape check can fail at `soloCase`
 
 The pairs above are not the work of a relation or a check that holds of everything. At `soloCase` the old relation
@@ -1310,10 +1283,6 @@ info: 'Workflow.SettleDetermined.free_runs_owed' depends on axioms: [propext, Cl
 info: 'Workflow.SettleDetermined.old_moves_not_determined' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms old_moves_not_determined
-/--
-info: 'Workflow.SettleDetermined.gate_read_not_asked' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms gate_read_not_asked
 /--
 info: 'Workflow.SettleDetermined.solo_rejects' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/

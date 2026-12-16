@@ -75,6 +75,7 @@ import Cores.Workflow.Rows.ChangeGuard
 import Cores.Workflow.Faults.HeadFailedIgnored
 import Cores.Workflow.Faults.WaitingHoldsChange
 import Cores.Workflow.SettleDetermined
+import Cores.Workflow.Faults.GateReadAfterOthers
 
 /-!
 # The workflow core's copy, its proofs and its planted faults
