@@ -10,22 +10,25 @@
 # paths from the repository's root; the download runs there, and the caller may delete it after.
 # <out> is the directory the proxy tree is written into. <who> names the caller in each refusal.
 #
+# Both modes download the workspace's modules and each module's own: a build of the tree runs in
+# the workspace the tree carries, whose version choice can be higher than any one module's
+# requirements, so a module-by-module download alone leaves a build short of the zip it resolves.
+#
 # <mode> is workspace, the default, for a tree whose sums the caller can fix (go_module_proxy, over
-# this repository's own files): it downloads the whole workspace's modules as well as each module's
-# own, and a download that changes a sums file is a defect it refuses. It is released for the tree
-# of a commit already released (dispatch_release_source), whose sums nobody can change now: there
-# it downloads each module's own requirements alone, with GOWORK=off, since the workspace download
-# of an old tree pulls the whole workspace graph, hundreds of modules its go.work.sum would have
-# recorded and its checked-in sums do not pin, and a sums file the download writes is reported, not
-# refused.
+# this repository's own files): a download that changes a sums file is a defect it refuses, and so
+# is a kept zip no sums file pins. It is released for the tree of a commit already released
+# (dispatch_release_source), whose sums nobody can change now: there a sums file the download
+# writes is reported, and a zip the commit's sums do not pin is dropped rather than kept, since
+# the workspace download of an old tree reaches every module of that tree and its checked-in sums
+# pin what its own builds read. Either way the tree this script writes holds only modules those
+# sums pin.
 #
 # Either way it takes the sums as the tree holds them before the download: `go mod download` in
 # workspace mode writes a sum to go.work.sum for every module it downloads that no sums file
 # records (cmd/go/internal/modcmd/download.go, "If we're in workspace mode, update go.work.sum"),
-# so sums read after the download would pin whatever was downloaded. Either way the run fails where
-# a module zip it kept has no `h1:` line in the sums as they stood before: go in module mode
-# verifies such a zip against sum.golang.org and writes no sum, so the sums diff alone cannot see
-# it, and that check is what holds the tree to the commit's own pins.
+# so sums read after the download would pin whatever was downloaded. The zip check is what holds
+# the tree to the commit's own pins: go in module mode verifies a zip against sum.golang.org and
+# writes no sum, so the sums diff alone cannot see it.
 set -euo pipefail
 
 go=$1
@@ -60,7 +63,10 @@ export GOROOT="${go%/bin/go}" GOMODCACHE="$work/cache" GOFLAGS=-modcacherw GOTOO
   GOINSECURE= GOENV=off GOWORK= HOME="$work/home" GOPATH="$work/path"
 
 cd "$tree"
-if [ "$mode" = workspace ] && [ -f go.work ]; then
+# A build of this tree runs in the workspace the tree carries, and the workspace's own version
+# choice can be higher than any one module's requirements, so both downloads run in both modes:
+# the workspace's, for what a build of the tree resolves, and each module's own.
+if [ -f go.work ]; then
   "$go" mod download
 fi
 while IFS= read -r mod; do
@@ -80,9 +86,20 @@ fi
 
 download=$GOMODCACHE/cache/download
 (cd "$download" && find . -path ./sumdb -prune -o -type f -name '*.zip' -print) > "$work/zips"
-if ! bash "$pinned" "$work/sums" "$work/zips"; then
+if bash "$pinned" "$work/sums" "$work/zips" > "$work/unpinned"; then
+  :
+elif [ "$mode" = workspace ] || [ ! -s "$work/unpinned" ]; then
   echo "$who: the tree holds only modules the checked-in sums pin, so run go mod tidy where those modules are required and commit the sums" >&2
   exit 1
+else
+  # A released commit: the workspace download reaches every module of that tree, and the sums the
+  # commit carries pin what its own builds read. The rest are dropped here, so the tree still
+  # holds only modules those sums pin; a build that needs one of them fails on the missing zip,
+  # as it would against any proxy, rather than reading a module nothing in the commit pins.
+  while IFS= read -r zip; do
+    rm -f "$download/$zip"
+  done < "$work/unpinned"
+  echo "$who: dropped $(wc -l < "$work/unpinned") zips of modules this released commit's sums do not pin" >&2
 fi
 
 mkdir -p "$out"
