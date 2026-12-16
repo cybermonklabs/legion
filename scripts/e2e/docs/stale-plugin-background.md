@@ -197,8 +197,8 @@ M, which has no child, fails at a moved generation with no observation and no wi
 
 ## The failed-read run
 
-Its fixed side is `HEAD` with [`lib/stale-plugin-fault-activity-read.go.txt`](../lib/stale-plugin-fault-activity-read.go.txt) written beside `internal/daemon/daemon.go`.
-The script points daemon.go's one wiring of the machine's activity read, `ClaimActivity: st.ClaimActivity` in `supervise.Deps`, at that file's `faultActivityRead`, and refuses a tree that holds no such wiring or more than one.
+Its fixed side is `HEAD` with [`lib/stale-plugin-fault-activity-read.go.txt`](../lib/stale-plugin-fault-activity-read.go.txt) written into `internal/daemon/`.
+The script points the daemon package's one wiring of the machine's activity read, `ClaimActivity: st.ClaimActivity` in `supervise.Deps`, at that file's `faultActivityRead`, whichever of the package's non-test files holds it, and refuses a tree that holds no such wiring or more than one.
 That read then fails while the file `LEGION_E2E_ACTIVITY_READ_FAULT_FILE` names exists; the driver names `activity-read-fails` in its run's own directory.
 The sweep's own claim read and every store write keep the tree's code.
 

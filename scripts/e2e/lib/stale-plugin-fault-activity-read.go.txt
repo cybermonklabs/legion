@@ -1,6 +1,6 @@
-// This file is scripts/e2e/stale-plugin-background.sh's: its failed-read run writes it beside
-// daemon.go, as stale_plugin_fault_activity_read.go, into a scratch copy of the fixed side's tree,
-// and rewrites daemon.go's one wiring of the machine's activity read,
+// This file is scripts/e2e/stale-plugin-background.sh's: its failed-read run writes it into the
+// daemon package, as stale_plugin_fault_activity_read.go, in a scratch copy of the fixed side's
+// tree, and rewrites the package's one wiring of the machine's activity read,
 // `ClaimActivity: st.ClaimActivity` in supervise.Deps, to `faultActivityRead(st.ClaimActivity)`.
 // The read then answers an error while the file named by LEGION_E2E_ACTIVITY_READ_FAULT_FILE
 // exists, and reads the store as before otherwise. Nothing else changes: supervisor.LiveClaims,

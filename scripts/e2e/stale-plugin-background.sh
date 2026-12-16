@@ -23,10 +23,10 @@
 #               limit case, with `worker_background_hours` at 0.3 (limit-child-alive, limit-told,
 #               limit-told-once, limit-later-task, limit-marker);
 #   read-fault  TestStalePluginActivityReadFaultLive: its fixed side is the checkout with
-#               lib/stale-plugin-fault-activity-read.go.txt written beside daemon/daemon.go and
-#               daemon.go's one wiring of supervise.Deps.ClaimActivity pointed at it, so the
-#               machine's activity read fails while the run's fault file exists (fault-boot-hold,
-#               read-failed-hold, read-failed-marker, read-recovered).
+#               lib/stale-plugin-fault-activity-read.go.txt written into packages/daemon/internal/
+#               daemon/ and the daemon package's one wiring of supervise.Deps.ClaimActivity
+#               pointed at it, so the machine's activity read fails while the run's fault file
+#               exists (fault-boot-hold, read-failed-hold, read-failed-marker, read-recovered).
 # Each check prints `check <name>: pass|fail <detail>` in that order, and a run stops at its first
 # failed check; checks.txt in the run's evidence subdirectory holds the same lines. After each run
 # this script prints `stale plugin background <run>: first failed check: <line>` where one failed.
@@ -372,14 +372,17 @@ if [ "$releases" = false ]; then
     begin read-fault-side
     fault_root=$setup_dir/fault
     archive_tree "$head_sha" "$fault_root"
-    wiring=$fault_root/packages/daemon/internal/daemon/daemon.go
+    package_dir=$fault_root/packages/daemon/internal/daemon
     wired='^[[:space:]]*ClaimActivity:[[:space:]]+st\.ClaimActivity,$'
-    [ "$(grep -cE "$wired" "$wiring")" = 1 ] ||
-      fail "daemon.go holds $(grep -cE "$wired" "$wiring") wirings 'ClaimActivity: st.ClaimActivity,'; the fault overlay rewrites exactly one"
+    mapfile -t sources < <(find "$package_dir" -maxdepth 1 -name '*.go' ! -name '*_test.go' | sort)
+    wirings=$(cat "${sources[@]}" | grep -cE "$wired" || true)
+    [ "$wirings" = 1 ] ||
+      fail "the daemon package's non-test files hold $wirings wirings 'ClaimActivity: st.ClaimActivity,'; the fault overlay rewrites exactly one"
+    wiring=$(grep -lE "$wired" "${sources[@]}")
     sed -E -i 's/^([[:space:]]*ClaimActivity:[[:space:]]+)st\.ClaimActivity,$/\1faultActivityRead(st.ClaimActivity),/' "$wiring"
     cp "$root/scripts/e2e/lib/stale-plugin-fault-activity-read.go.txt" \
-      "$fault_root/packages/daemon/internal/daemon/stale_plugin_fault_activity_read.go"
-    echo "read-fault side: HEAD $head_sha with lib/stale-plugin-fault-activity-read.go.txt (sha256 $(sha256sum "$root/scripts/e2e/lib/stale-plugin-fault-activity-read.go.txt" | awk '{print $1}')) and daemon.go's wiring pointed at it" >>"$bindings"
+      "$package_dir/stale_plugin_fault_activity_read.go"
+    echo "read-fault side: HEAD $head_sha with lib/stale-plugin-fault-activity-read.go.txt (sha256 $(sha256sum "$root/scripts/e2e/lib/stale-plugin-fault-activity-read.go.txt" | awk '{print $1}')) and the wiring in ${wiring#"$fault_root"/} pointed at it" >>"$bindings"
     release_build read-fault "$fault_root" "$head_sha" "$stamp"
     fault_legion=$built
     pass

@@ -973,7 +973,7 @@ A pane's Dispatch bearer is the daemon's own. The daemon reads `dispatch_token_f
 `<state_dir>/secrets/dispatch-token`, a 0600 file in a 0700 directory (0640 in a 02750 directory
 of the pane user's group under a pane user), with
 `WriteDispatchTokenFile` (`packages/daemon/internal/runtime/secretfiles.go`, called from
-`prepareTmux` in `packages/daemon/internal/daemon/daemon.go`). It then tells every pane
+`prepareTmux` in `packages/daemon/internal/daemon/daemon_tmux.go`). It then tells every pane
 `DISPATCH_TOKEN_FILE` naming that file (`panePairs`,
 `packages/daemon/internal/runtime/tmux/spawn.go`). The value never enters tmux's argv or a pane's
 environment. So a pane holds the daemon's own credential, not one of its own.
@@ -1698,9 +1698,10 @@ A name in no row of this table is the pane's as the daemon holds it.
 - **A pane on an older plugin contract is relaunched onto the current one.** A pane whose plugin
   registered a daemon API contract other than the daemon's own, as every running pane has once the
   daemon moves to a release with a new contract, is relaunched onto the host's `pi-legion`, or a
-  Claude Code pane onto what `LEGION_CLAUDE_PLUGIN_DIR` holds (`docs/kubernetes.md`, "Contract
-  discipline"). The controller's pane is relaunched at once, mid-turn, and a background job the
-  controller runs ends with it. A worker's pane is relaunched only once no turn runs and the last
+  Claude Code pane onto what `LEGION_CLAUDE_PLUGIN_DIR` holds
+  (`docs/kubernetes/contract-discipline.md`). The controller's pane is relaunched at once,
+  mid-turn, and a background job the controller runs ends with it. A worker's pane is
+  relaunched only once no turn runs and the last
   activity report its plugin sent since its last turn began names no background work running (an
   async job, a subagent, a Claude Code background task). A worker's pane out of a turn that waits
   for such a report logs `supervise: the process speaks another plugin contract; its relaunch waits
