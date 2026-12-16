@@ -2,18 +2,23 @@
 # Tests for check-go-work-sum.sh over fixture workspaces. A file proxy serves their requirements,
 # so no case reaches the network. Each check uses GOTOOLCHAIN=local and a cold module cache.
 #
-# Each workspace uses ./packages/envoy/infra, the module the check drops for the worker image's
-# workspace. With every hash committed and each go.mod at the workspace's resolution, the check
-# passes. It names a missing content hash, once, for the root workspace alone, a missing go.mod
-# hash of an unselected version, a hash held only outside the workspace, and a go.mod that requires
-# a version below the one the workspace resolves, with the diff go work sync makes to it, also
-# where the caller's GOCACHE is read-only.
+# Each workspace uses ./packages/envoy/infra and holds packages/daemon/docker/worker.Dockerfile, a
+# fixture of the worker image's go-modules stage whose `go work edit -dropuse` drops that module,
+# as the real stage does; its comments name another module to drop, which the check must not read.
+# With every hash committed and each go.mod at the workspace's resolution, the check passes. It
+# names a missing content hash, once, for the root workspace alone, a missing go.mod hash of an
+# unselected version, a hash held only outside the workspace, and a go.mod that requires a version
+# below the one the workspace resolves, with the diff go work sync makes to it, also where the
+# caller's GOCACHE is read-only.
 # A used module that commits a go.sum passes when that go.sum is tidy with no workspace, and is
 # named, with the diff, when it lacks a go.mod hash that go.work.sum holds.
 # Where only infra raises a module's version, the worker image's workspace selects the lower one:
 # the check names that version's content hash, which a download in the root workspace never
-# writes, and passes once go.work.sum holds it. It fails, naming go.work, when go.work does not
-# use ./packages/envoy/infra.
+# writes, and passes once go.work.sum holds it. It fails, naming the Dockerfile's line, when the
+# Dockerfile drops a module go.work does not use. With a second `-dropuse`, on a continued RUN, the
+# check drops that module too: it names the second module and the content hash the smaller
+# workspace needs, where the same tree with the real stage's one drop passes. With no `-dropuse`
+# in the Dockerfile it fails, naming the Dockerfile.
 # Each case checks that the checkout's sum files stay unchanged. The fifth case kills the check
 # with SIGKILL while a stand-in Go is writing to the copy.
 #
@@ -57,10 +62,11 @@ for name, version, directives in (
 PY
 
 # tree <name>: create a workspace using ./a and ./packages/envoy/infra, a module that requires
-# nothing, and echo its root. It keeps a Git index, as a checkout does.
+# nothing, with a fixture of the worker image's Dockerfile that drops infra, and echo its root. It
+# keeps a Git index, as a checkout does.
 tree() {
   local root="$work/$1"
-  mkdir -p "$root/.github/scripts" "$root/a" "$root/packages/envoy/infra"
+  mkdir -p "$root/.github/scripts" "$root/a" "$root/packages/envoy/infra" "$root/packages/daemon/docker"
   cp "$script_dir/check-go-work-sum.sh" "$root/.github/scripts/"
   printf 'go 1.21\n\nuse (\n\t./a\n\t./packages/envoy/infra\n)\n' > "$root/go.work"
   cat > "$root/a/go.mod" <<'MOD'
@@ -76,6 +82,16 @@ MOD
   printf 'package a\n\nimport (\n\t_ "example.com/dep"\n\t_ "example.com/other"\n)\n' > "$root/a/a.go"
   printf 'module example.com/infra\n\ngo 1.21\n' > "$root/packages/envoy/infra/go.mod"
   printf 'package infra\n' > "$root/packages/envoy/infra/infra.go"
+  cat > "$root/packages/daemon/docker/worker.Dockerfile" <<'DOCKERFILE'
+# A fixture of the worker image's go-modules stage. A comment is no instruction, so the check
+# reads no flag here: RUN go work edit -dropuse=./a
+FROM golang:1.21 AS go-modules
+COPY go.work go.work.sum ./
+RUN go work edit -dropuse=./packages/envoy/infra
+RUN go mod download \
+# Docker skips a comment inside a continued instruction: go work edit -dropuse=./a
+    && echo downloaded
+DOCKERFILE
   : > "$root/go.work.sum"
   git -C "$root" init -q && git -C "$root" add -A
   echo "$root"
@@ -328,14 +344,69 @@ check "prints the worker image's success line" \
   "$(contains "$out" '^no checksum is missing for the worker image: go mod download all in a copy of go\.work without packages/envoy/infra')"
 assert_unchanged "$root"
 
-echo "case 12: go.work does not use packages/envoy/infra"
+echo "case 12: the Dockerfile drops packages/envoy/infra, which go.work does not use"
 root=$(tree no-infra)
 cp "$seed/go.work.sum" "$root/go.work.sum"
 printf 'go 1.21\n\nuse ./a\n' > "$root/go.work"
+drop_line=$(grep -n '^RUN go work edit' "$root/packages/daemon/docker/worker.Dockerfile" | cut -d: -f1)
 run_check "$root"
 check "exits 1 (got $status)" "$(is "$status" 1)"
-check "names go.work and the edit that drops nothing" \
-  "$(contains "$out" '^::error file=go\.work::go work edit -dropuse=\./packages/envoy/infra, the edit the go-modules stage of packages/daemon/docker/worker\.Dockerfile makes to go\.work, drops no module from it')"
+check "names the Dockerfile's line $drop_line and the flag that drops nothing" \
+  "$(contains "$out" "^::error file=packages/daemon/docker/worker\.Dockerfile,line=$drop_line::go work edit -dropuse=\./packages/envoy/infra, in the worker image's go-modules stage, drops no module from go\.work")"
+assert_unchanged "$root"
+
+# dropuse_tree <name>: a workspace using ./a, ./b and ./packages/envoy/infra, in which b raises dep
+# to v1.1.0 and a alone selects v1.0.0: a requires and imports other v1.0.0, whose go.mod requires
+# dep v1.0.0, and b requires and imports dep v1.1.0. Its go.work.sum holds what a download in that
+# workspace writes, which is all a download without infra needs. Echoes its root.
+dropuse_tree() {
+  local root
+  root=$(tree "$1")
+  printf 'go 1.21\n\nuse (\n\t./a\n\t./b\n\t./packages/envoy/infra\n)\n' > "$root/go.work"
+  printf 'module example.com/a\n\ngo 1.21\n\nrequire example.com/other v1.0.0\n' > "$root/a/go.mod"
+  printf 'package a\n\nimport _ "example.com/other"\n' > "$root/a/a.go"
+  mkdir "$root/b"
+  printf 'module example.com/b\n\ngo 1.21\n\nrequire example.com/dep v1.1.0\n' > "$root/b/go.mod"
+  printf 'package b\n\nimport _ "example.com/dep"\n' > "$root/b/b.go"
+  (cd "$root" && GOMODCACHE="$work/seed-cache" GOSUMDB=off go mod download all >&2)
+  echo "$root"
+}
+
+echo "case 13: the real stage's shape, one -dropuse of packages/envoy/infra, passes"
+root=$(dropuse_tree one-drop)
+run_check "$root"
+check "exits 0 (got $status)" "$(is "$status" 0)"
+check "prints the worker image's success line, which names infra alone" \
+  "$(contains "$out" '^no checksum is missing for the worker image: go mod download all in a copy of go\.work without packages/envoy/infra, as')"
+assert_unchanged "$root"
+
+echo "case 14: a second -dropuse, on a continued RUN, drops b too"
+root=$(dropuse_tree second-drop)
+# The flag is on a line of its own, below `go work edit`, so only a reading that joins the
+# instruction's continued lines finds it.
+printf 'RUN echo the second edit \\\n    && go work edit \\\n    -dropuse=./b\n' >> "$root/packages/daemon/docker/worker.Dockerfile"
+run_check "$root"
+check "exits 1 (got $status)" "$(is "$status" 1)"
+check "counts one checksum missing for the worker image's workspace" \
+  "$(contains "$out" '^::error file=go\.work\.sum::no committed file holds 1 of the checksums a download in the worker image'"'"'s workspace needs')"
+check "names the workspace without b and infra" \
+  "$(contains "$out" 'That workspace is go\.work without b and packages/envoy/infra, as the go-modules stage of packages/daemon/docker/worker\.Dockerfile edits it\.')"
+check "says how to write the line, with both flags" \
+  "$(contains "$out" 'run `go work edit -dropuse=\./packages/envoy/infra -dropuse=\./b`, then `go mod download all`')"
+check "names dep v1.0.0's content hash verbatim" "$(grep -Fxq -- "  $image_only" <<< "$out" && echo true || echo false)"
+check "finds no checksum missing for the root workspace" \
+  "$(is "$(contains "$out" '^::error file=go\.work\.sum::no committed file holds [0-9]* of the checksums a download in the root workspace needs')" false)"
+assert_unchanged "$root"
+
+echo "case 15: the Dockerfile has no -dropuse"
+root=$(tree no-drop)
+cp "$seed/go.work.sum" "$root/go.work.sum"
+grep -v '^RUN go work edit' "$root/packages/daemon/docker/worker.Dockerfile" > "$root/Dockerfile.edited"
+mv "$root/Dockerfile.edited" "$root/packages/daemon/docker/worker.Dockerfile"
+run_check "$root"
+check "exits 1 (got $status)" "$(is "$status" 1)"
+check "names the Dockerfile" \
+  "$(contains "$out" '^::error file=packages/daemon/docker/worker\.Dockerfile::no `go work edit` in this Dockerfile drops a module with -dropuse')"
 assert_unchanged "$root"
 
 summary "check-go-work-sum.sh and the checkout's unchanged sum files"

@@ -279,13 +279,14 @@ def images_targets():
     )
 
     # Job test-arm64: the check that every checksum a root workspace download needs is committed,
-    # and every checksum a download in the worker image's workspace needs (go.work without
-    # packages/envoy/infra, as the image's go-modules stage builds it), that go work sync changes no
-    # go.mod of the modules go.work uses, and that go mod tidy with no workspace changes nothing in
-    # each of those modules that commits a go.sum. Not a harness: the check itself, over a copy of
-    # the root workspace's go.work, go.work.sum and the go.mod and go.sum of each module go.work
-    # uses (//:go_work), with the other files of those modules linked in, since go work sync and go
-    # mod tidy read their packages: each module's tree (//packages/envoy:tree holds
+    # and every checksum a download in the worker image's workspace needs (go.work less the modules
+    # the `go work edit -dropuse` flags of packages/daemon/docker/worker.Dockerfile drop, which the
+    # check reads there, so the Dockerfile is data), that go work sync changes no go.mod of the
+    # modules go.work uses, and that go mod tidy with no workspace changes nothing in each of those
+    # modules that commits a go.sum. Not a harness: the check itself, over a copy of the root
+    # workspace's go.work, go.work.sum and the go.mod and go.sum of each module go.work uses
+    # (//:go_work), with the other files of those modules linked in, since go work sync and go mod
+    # tidy read their packages: each module's tree (//packages/envoy:tree holds
     # packages/envoy/infra), so a new import reaches the check too. It runs in the checkout, so no
     # runner copies those trees. The host go downloads every module, and the go.mod of each version
     # a module's own graph names, from the proxy into the job's module cache: no-sandbox,
@@ -296,6 +297,7 @@ def images_targets():
         checkout = True,
         data = [
             "//:go_work",
+            "//packages/daemon:docker/worker.Dockerfile",
             "//packages/daemon:tree",
             "//packages/envoy:tree",
             "//tools:tree",
