@@ -173,46 +173,20 @@ Both legs build the vet behind the e2e tag (`go vet -tags e2e ./...`), the build
 host-go tests load the daemon module against. The darwin vet is left out: its darwin
 objects, about 1.65 GB of build cache on a devbox, would ride in an entry every reader downloads.
 
-The fill's x86_64 leg also builds the test binary of every package (`go test -c -o /dev/null ./...`)
-and the race build of five packages, whose objects are cache entries of their own: internal/daemon,
-internal/intake, internal/launcher, internal/sessionproxy and internal/shimwire. They were the
-builds of the daemon-go job, which the graph-only CI deleted: the daemon's tests are Bazel targets
-now, whose objects Bazel's own caches hold. The race build's one host-go reader is the daemon
-module's forced-order targets (`forced_order_daemon_test` and `forced_order_daemon_v2_15_3_test`, in
-ci.yaml's test-x86_64 legs):
-forced-order.sh runs `go test -tags odatrace -race ./internal/testnats/` in the daemon module, in a
-copy of go.work with absolute `use` paths and nats-server replaced by a hooked
-copy in a new temporary directory. Go keys a compile on the package's directory
-(cmd/go/internal/work/exec.go, `dir %s`), so nats-server's packages and the packages that import
-one cannot share an entry with a build of the checkout: they compile in each run, whatever the
-fill built (and in the checkout internal/testnats/hooks.go does not compile under `-tags
-odatrace` at all, since it calls the hooks the patch adds). Of the 58 packages outside the
-standard library that `go list -race -tags odatrace -deps -test ./internal/testnats/` names, test
-variant and test main included, 37 neither belong to nats-server nor import it: they and the race
-standard library, with their vet facts, are what the reader takes from this fill, and all of them
-are in the five packages' race build (`go list -race -deps -test` of both). That
-race build compiles 1,474 packages outside the standard library, so most of it is read by no host
-go. The test binaries are compiled and never run (`go test -c -o /dev/null` links each one and
-writes nothing): running them would want tmux, jj, Oh My Pi, uv, container images and a Postgres
-service, and the build cache this entry holds is what a compile leaves.
+The fill's x86_64 leg also builds the test binary of every package (`go test -c -o /dev/null ./...`),
+the build of the daemon-go job, which the graph-only CI deleted: the daemon's tests are Bazel targets
+now, whose objects Bazel's own caches hold. The test binaries are compiled and never run (`go test
+-c -o /dev/null` links each one and writes nothing): running them would want tmux, jj, Oh My Pi, uv,
+container images and a Postgres service, and the build cache this entry holds is what a compile
+leaves.
 
-Why the race build stays this broad. A fill of only what the reader shares, `go build -race -tags
-odatrace -o /dev/null` of the 268 packages (231 of the standard library and 37 outside it) that
-list names, less nats-server's and its importers, was run in a 2-CPU pod from an empty cache as a
-trial, and is not what the fill runs: it took 40 s and left 147 MiB of build cache. `go build`
-writes no vet facts, which a `go test` leaves for the packages it compiles and their dependencies.
-The reader's run on that cache (`go test -list` of ./internal/testnats/, as forced-order.sh builds
-it) found 267 build actions cached and ran 20 (nats-server's 16 packages, and the four above
-them: the envoy module's internal/testnats, testnatsinprocess, the daemon's internal/testnats and
-its test main), then ran 277 vet actions, 258 of them on packages the trial had compiled, 9.1 s
-of command CPU. Not measured: the same run on a cache the fill left, whose vet facts this text
-reads from go's build and from one run (after a `go test -c` in the checkout that compiled these
-dependencies and failed at internal/testnats itself, 259 of the next run's 278 vet actions were
-cached), and the download the smaller entry would save on a runner. A change to what an entry
-holds waits for a measurement on a runner, so the fill stays the five packages' race build. For
-the `v2.15.3` target, which raises four modules to the releases nats-server v2.15.3's go.mod
-requires, 11 of the 37 packages (those in or importing the raised modules) compile again in that
-run whichever fill.
+The leg built a race build of five packages too (internal/daemon, internal/intake,
+internal/launcher, internal/sessionproxy and internal/shimwire), for one host-go reader: the daemon
+module's forced-order targets (`forced_order_daemon_test` and `forced_order_daemon_v2_15_3_test`),
+whose forced-order.sh ran `go test -tags odatrace -race ./internal/testnats/` with the runner's go.
+Those targets run the declared Go SDK now (`tools = ["go"]`), whose build and module caches are
+under the test's own `$TEST_TMPDIR` ([the forced-order notes](forced-order.md#what-a-forced-order-target-reads)),
+so they read no family, and the fill builds no race build.
 
 ## What the go-envoy fill builds, and why it runs no vet
 
@@ -289,27 +263,22 @@ restore unpacked over that fill's build and needed the module cache made writabl
 
 ## The go-envoy-race family
 
-go-envoy-race holds the race test binaries of the packages its readers build under -race and the
-plain build of the connection sizing program (`go run ./internal/dispatch/store/cmd/connections`).
+go-envoy-race holds the race test binary of internal/session and the plain build of the connection
+sizing program (`go run ./internal/dispatch/store/cmd/connections`).
 The envoy-race job fills it on ubuntu-24.04-arm on every push to main.
-ci.yaml's test-arm64 legs restore it for the host go's race builds of the forced-order targets and
-session_stale_bound_ten_runs_then_package_test, and for `.github/scripts/pg-connection-ceiling.sh`'s
-`go run` of the sizing program. Bazel's own caches hold the objects of the targets Bazel builds.
+ci.yaml's test-arm64 legs restore it for session_stale_bound_ten_runs_then_package_test, whose host
+go runs `go test -race` of `./internal/session/`, and for
+`.github/scripts/pg-connection-ceiling.sh`'s `go run` of the sizing program. Bazel's own caches
+hold the objects of the targets Bazel builds. #9965 moves the stale-bound test onto a part of
+session_test's Bazel-built race binary, and the fill's race build goes with it.
 
-The following forced-order reader analysis and measurements predate the graph-only job cut.
-The forced-order targets
-(`forced_order_test`, `forced_order_linked_test`, `forced_order_v2_15_3_test` and
-`forced_order_v2_10_29_test`) read the race standard library, reusable objects from the fill's
-race build, and their vet facts: forced-order.sh runs `go test -tags odatrace -race` on
-`./internal/testnats/hooktest/`, `./internal/testnats/hooktest/skiponly/` (in `forced_order_test`),
-`./internal/bus/`, `./consumernames/`, `./cmd/listener/`, `./internal/dispatch/legion/` and `./internal/topology/` (in `forced_order_linked_test`), against a hooked copy of nats-server in a new temporary directory.
-That `go test` is one host-go race reader of this family, as it is of go-daemon's race build
-(#what-the-go-daemon-fill-builds-on-each-leg); the other is
-session_stale_bound_ten_runs_then_package_test, whose host go runs `go test -race` of
-`./internal/session/`, a package of the fill's race build. Go keys a compile on the package's
-directory (cmd/go/internal/work/exec.go, `dir %s`), so nats-server's packages and the packages
-that import one cannot share an entry with a build of the checkout: they compile in each run,
-whatever the fill built.
+The forced-order targets read none of it. They ran `go test -tags odatrace -race` with the
+runner's go, and the fill built for them the race test binaries of the packages they name to
+forced-order.sh (internal/bus, consumernames, cmd/listener, internal/dispatch/legion and
+internal/topology). They run the declared Go SDK now (`tools = ["go"]`), whose build and module
+caches are under each test's own `$TEST_TMPDIR`
+([the forced-order notes](forced-order.md#what-a-forced-order-target-reads)), so the fill builds
+internal/session's race test binary alone.
 
 The entry's size, measured when the fill built a broader package list than its readers name:
 1.52 GB of build cache and 1.03 GB of module cache on disk, 327 MB and, without the module zips
@@ -334,37 +303,18 @@ the version) and compiles everything; the readers' restore-keys carry no version
 the old Go's entry, whose modules they use and whose objects the new toolchain does not, and they
 compile everything too, as every run did before this family.
 
-The four forced-order targets compile a hooked copy of nats-server under `-tags odatrace -race`.
-This entry gives them the race standard library, modules, and reusable objects and vet facts for unchanged dependencies shared with the fill.
-The linked target also compiles `./internal/dispatch/legion/`, and the linked and v2.15.3 targets compile `./internal/bus/` and `./consumernames/`; their full closure is not covered by the hooktest and cmd/listener measurement below.
-For hooktest and cmd/listener, `go list -race -tags odatrace -deps -test` found 638 shared packages outside the standard library, 899 with it, excluding test variants and packages belonging to or importing nats-server.
-Those runs compiled the hooked copy and what imports it each time (22 build actions for the linked-server run).
+What the fill builds. The race test binary of internal/session, with `go test -count=1 -race -run
+'^$'`, then the sizing program (`.github/scripts/go-envoy-race-fill-build.sh`). A `go build -race`
+would write no vet facts, which a `go test` leaves for the packages it compiles and their
+dependencies, and the reader's `go test -race` runs vet.
 
-What the fill builds. The race test binaries of the packages the envoy module's forced-order
-targets name to forced-order.sh (internal/bus, consumernames, cmd/listener,
-internal/dispatch/legion and internal/topology) and of internal/session, with `go test -count=1
--race -run '^$'`, then the sizing program. hooktest and hooktest/skiponly hold odatrace test files
-alone, so outside forced-order.sh they have no test binary, and what their tests import the other
-packages' builds compile. Until this list the fill built the race test binaries of a broader one
-(the Dispatch API, docs, store and delivery packages among them) that no reader builds.
-
-Why `go test` and not `go build`. A fill of only the 899 packages hooktest's and cmd/listener's
-forced-order builds share with the checkout, `go build -race -tags odatrace -o /dev/null`, was run
-in a 2-CPU pod from an empty cache as a trial: it took 166 s and left 736 MiB of build cache.
-`go build` writes no vet facts, which a `go test` leaves for the packages it compiles and their
-dependencies. The linked-server run of forced-order.sh on that cache (`go test -list` of hooktest
-and cmd/listener, as the script builds them) found 898 build actions cached and ran 22, then ran
-916 vet actions, 896 of them on packages the trial had compiled, 39.1 s of command CPU; the daemon
-module's run (see #what-the-go-daemon-fill-builds-on-each-leg) ran 258 such vet actions, 9.1 s.
-For the `v2.15.3` target, 35 of the 638 packages outside the standard library (those in or
-importing the four modules v2.15.3 raises) compile again in that run whichever fill.
-
-Measured at 61f720e0f08 on a linux/amd64 devbox with `GOMAXPROCS=8`, not a runner, each fill from an empty build cache.
-The broader list took 332 s and left 2,986 MB of build cache in 3,697 output files; the readers' list took 279 s and left 2,188 MB in 3,437.
-After each, forced-order.sh's run of `forced_order_linked_test`'s six packages (with `-timeout 20s`, which cut its tests short) wrote 88 and 87 new output files, against 3,085 on an empty cache.
-The stale-bound test's race build of internal/session and the sizing program's `go run` wrote none after either fill; on the empty cache, after that forced-order run, they wrote 29 and 371.
-With internal/session planted out of the readers' list, that race build wrote 6, so the count sees a package the fill leaves out.
-Not measured: the entry's size and the fill's time on a runner, which the first fill on main after this change prints (`go-cache-working-set.sh end`).
+Measured at 61f720e0f08 on a linux/amd64 devbox with `GOMAXPROCS=8`, not a runner, when the fill
+also built the forced-order packages' race test binaries: after the fill, the stale-bound test's
+race build of internal/session and the sizing program's `go run` wrote no new build cache output,
+where on an empty cache they wrote 29 and 371 files; with internal/session planted out of the
+fill's list, that race build wrote 6, so the count sees a package the fill leaves out. Not
+measured: the entry's size and the fill's time on a runner with the list cut to internal/session,
+which the first fill on main after this change prints (`go-cache-working-set.sh end`).
 
 ## Why the go-envoy-test fill starts each test binary
 
