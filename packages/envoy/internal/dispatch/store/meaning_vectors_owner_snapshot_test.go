@@ -93,9 +93,25 @@ func TestMeaningVectorRepairWaitsForSnapshotBeforeCopyGetsXID(t *testing.T) {
 				if err := db.Pool.QueryRow(ctx, `select pg_current_xact_id()::text`).Scan(&marker); err != nil {
 					t.Fatal(err)
 				}
-				var eligible bool
-				if err := db.Pool.QueryRow(ctx, `select pg_snapshot_xmin(pg_current_snapshot()) > $1::xid8`, marker).Scan(&eligible); err != nil || !eligible {
-					t.Fatalf("xid-rule control did not falsely deem the copy drained: eligible=%t error=%v", eligible, err)
+				// The horizon is read over the backends of this test's own database, which it has
+				// to itself (openLabelTestStore), as the repair's own read of open transactions
+				// is (meaning_vectors_owner_repair.go). The cluster-wide horizon,
+				// pg_snapshot_xmin(pg_current_snapshot()), counts every backend of the server, so
+				// one transaction of any other database that holds a transaction id keeps it
+				// before the marker and fails this control for a reason that has nothing to do
+				// with the copy: with one such transaction open in another database of the same
+				// server, the cluster-wide reading answers false and this one still answers that
+				// nothing of this database holds a transaction id. The copy is blocked with none
+				// of its own (the control above), and that is what makes an xid-rule horizon say
+				// it has drained while it is still to write its stale row.
+				var holding string
+				if err := db.Pool.QueryRow(ctx, `select coalesce((select string_agg(distinct backend_xid::text, ',') from pg_stat_activity
+					where datid = (select oid from pg_database where datname = current_database())
+					  and pid <> pg_backend_pid() and backend_xid is not null), '')`).Scan(&holding); err != nil {
+					t.Fatal(err)
+				}
+				if holding != "" {
+					t.Fatalf("xid-rule control did not falsely deem the copy drained: this database holds the open transaction id(s) %s, which an xid-rule horizon would wait for, where the move's marker is %s", holding, marker)
 				}
 				if _, err := db.Pool.Exec(ctx, `select public.meaning_vectors_repair_owner('issue','LABL-1'); delete from meaning_vectors_owner_repairs where kind='issue' and owner_id='LABL-1'`); err != nil {
 					t.Fatal(err)
