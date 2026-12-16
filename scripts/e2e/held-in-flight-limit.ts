@@ -580,17 +580,26 @@ async function consumer(args: string[]) {
     }
     if (action === "wait-held") {
       // Until the stream has delivered the frames and holds every one of them unacked, or holds
-      // as many as the consumer's window lets it with the rest waiting.
+      // as many as the consumer's window lets it with the rest waiting, at every reading for
+      // --steady-ms: a session that takes the frames acknowledges them within a few seconds of
+      // their delivery, and a reading made before then is no hold.
       const count = Number(flag(rest, "--frames"));
+      const steady = Number(flag(rest, "--steady-ms", "10000"));
       const deadline = Date.now() + Number(flag(rest, "--deadline-ms"));
+      let since: number | undefined;
       for (;;) {
         const listed = (await sessionConsumers(jsm, session)).map(reading);
         const held = listed.reduce((sum, item) => sum + item.num_ack_pending, 0);
         const waiting = listed.reduce((sum, item) => sum + item.num_pending, 0);
         const window = listed.reduce((sum, item) => sum + (item.max_ack_pending ?? 0), 0);
         if (listed.length > 0 && held + waiting >= count && held === Math.min(count, window)) {
-          console.log(JSON.stringify(write({ label: flag(rest, "--label"), consumers: listed })));
-          return;
+          since ??= Date.now();
+          if (Date.now() - since >= steady) {
+            console.log(JSON.stringify(write({ label: flag(rest, "--label"), consumers: listed })));
+            return;
+          }
+        } else {
+          since = undefined;
         }
         if (Date.now() > deadline) {
           console.log(

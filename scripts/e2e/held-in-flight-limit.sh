@@ -23,7 +23,7 @@
 # the bridge reports the session's held count; a daemon with a dispatch_url would open the
 # workflow, which logs in as GitHub Apps. The root architect is lib/pane-stub.py.
 #
-# The steps: a person's Send as an anchor; the bridge's journal directory made read-only and the
+# The steps: a person's Send as an anchor; the session's journal file made unreadable and the
 # pane's Claude Code killed, so the daemon's resume starts a bridge whose journal open fails;
 # the frames sent to the session through the listener; the Send through Dispatch; the session
 # line read, screenshotted, reloaded and screenshotted; the listener restarted; the pane's plugin
@@ -89,21 +89,21 @@ export LEGION_E2E_RUN=$work
 helper() { bun "$root/scripts/e2e/held-in-flight-limit.ts" "$@"; }
 mark() { jq -nc --arg name "$1" --argjson at "$(date +%s%3N)" --arg detail "${2:-}" '{at: $at, name: $name, detail: $detail}' >>"$evidence/marks.jsonl"; }
 
-dispatch_url='' daemon_started='' journal_dir='' session='' token='' cli='' cdir='' state='' ptoken='' tmux_bin='' listener_window=''
+dispatch_url='' daemon_started='' journal_file='' journal_mode='' session='' token='' cli='' cdir='' state='' ptoken='' tmux_bin='' listener_window='' reported=''
 databases=()
 cleanup() {
   local status=$? name pid
   trap - EXIT
   set +e
-  [ -z "$journal_dir" ] || chmod u+rwx "$journal_dir" 2>/dev/null
-  if [ "$status" != 0 ] && [ -n "$session" ]; then
+  [ -z "$journal_mode" ] || chmod "$journal_mode" "$journal_file" 2>/dev/null
+  if [ "$status" != 0 ] && [ -n "$session" ] && [ -z "$reported" ]; then
     { claim_json >"$evidence/claim-final.json" && collect; } >/dev/null 2>&1
     [ -z "$daemon_started" ] || { printf '== the last 20 lines of logs/daemon.log\n' && tail -n 20 "$evidence/logs/daemon.log" | cut -c1-700; }
   fi
   [ -z "${live_pid:-}" ] || { printf 'quit\n' >>"$work/live.control" && sleep 3; }
   [ -z "$daemon_started" ] || stop_pid "${daemon_pid:-}"
   [ -z "$cdir" ] || TMUX_TMPDIR=$cdir/tmux "$tmux_bin" -L "legion-$ptoken" kill-server >/dev/null 2>&1
-  if [ "$status" != 0 ] && [ -n "$dispatch_url" ] && [ -s "$evidence/provider.jsonl" ]; then
+  if [ "$status" != 0 ] && [ -n "$dispatch_url" ] && [ -s "$evidence/provider.jsonl" ] && [ -z "$reported" ]; then
     printf '== the report so far\n'
     helper read --evidence "$evidence" --dispatch "$dispatch_url" --user "$person" --expect "$listener_window" --frames "$frames" 2>&1 | tail -n 20
   fi
@@ -415,17 +415,18 @@ soft_wait() {
   return 1
 }
 pane_of() { claim_json | jq -r '.locator.tmux.pane // empty'; }
-# pane_log LABEL keeps the pane's screen from now on (pipe-pane) and its scrollback so far.
+# pane_log LABEL pipes the pane's screen from now on to pane-LABEL.log, in place of any pipe an
+# earlier generation left on the same pane (pipe-pane with no -o replaces it).
 pane_log() {
   local pane
   pane=$(pane_of) || return 0
   [ -n "$pane" ] || return 0
-  TMUX_TMPDIR=$cdir/tmux "$tmux_bin" -L "legion-$ptoken" pipe-pane -o -t "$pane" "cat >>'$evidence/pane-$1.log'" 2>>"$evidence/legion-cli.log" || true
+  TMUX_TMPDIR=$cdir/tmux "$tmux_bin" -L "legion-$ptoken" pipe-pane -t "$pane" "cat >>'$evidence/pane-$1.log'" 2>>"$evidence/legion-cli.log" || true
 }
 pane_history() {
   local pane
   pane=$(pane_of) || return 1
-  TMUX_TMPDIR=$cdir/tmux "$tmux_bin" -L "legion-$ptoken" capture-pane -p -S - -t "$pane" >"$evidence/pane-$1-history.txt" 2>>"$evidence/legion-cli.log"
+  TMUX_TMPDIR=$cdir/tmux "$tmux_bin" -L "legion-$ptoken" capture-pane -p -J -S - -t "$pane" >"$evidence/pane-$1-history.txt" 2>>"$evidence/legion-cli.log"
 }
 journal_refused() { pane_history "$1" && grep -q 'the journal cannot be opened' "$evidence/pane-$1-history.txt" "$evidence/pane-$1.log"; }
 # newest_start PROGRAM: the monitor's newest record of the pane's PROGRAM, a Claude Code only where
@@ -517,13 +518,16 @@ until_true 120 "the claim to be at rest after A0" at_rest
 
 # ---- the journal cannot be opened ---------------------------------------------------------------
 begin unwritable-journal
-journal_dir=$state/claude/$token/legion-bridge
-[ -s "$journal_dir/$session.jsonl" ] || fail "the bridge kept no journal at $journal_dir/$session.jsonl"
-chmod 0555 "$journal_dir"
-ls -la "$journal_dir" >"$evidence/journal-dir-read-only.txt"
-mark journal-read-only "$journal_dir"
+journal_file=$state/claude/$token/legion-bridge/$session.jsonl
+[ -s "$journal_file" ] || fail "the bridge kept no journal at $journal_file"
+journal_mode=$(stat -c %a "$journal_file")
+# OpenJournal sets the journal's directory to 0700 itself before it reads the file, so a read-only
+# directory does not keep it from opening; a file this user cannot read does.
+chmod 000 "$journal_file"
+ls -la "$(dirname "$journal_file")" >"$evidence/journal-unreadable.txt"
+mark journal-unreadable "$journal_file, mode $journal_mode"
 bridge_restart gen2
-soft_wait 120 "the bridge to log that the journal cannot be opened" journal_refused gen2 || true
+until_true 120 "the bridge to log that the journal cannot be opened" journal_refused gen2
 
 # ---- start: the listener's own window -----------------------------------------------------------
 begin start
@@ -590,7 +594,7 @@ shoot before-restore
 
 # ---- storage returns ----------------------------------------------------------------------------
 begin restore
-chmod 0755 "$journal_dir"
+chmod "$journal_mode" "$journal_file"
 mark restore
 restored_at=$(date +%s%3N)
 cleared_or_stalled() { line_is cleared "$restored_at" || stalled "$restored_at" 300; }
@@ -613,6 +617,7 @@ collect
 printf 'quit\n' >>"$work/live.control"
 soft_wait 30 "the live view to close" live_logged quit "" 0 || true
 status=0
+reported=1
 helper read --evidence "$evidence" --dispatch "$dispatch_url" --user "$person" --expect "$listener_window" --frames "$frames" || status=$?
 printf 'held in-flight limit: %s, plugin %s, Claude Code %s, %s frames\n' "$( [ "$status" = 0 ] && echo PASS || echo FAIL)" "$plugin_manifest" "$pin" "$frames"
 exit "$status"

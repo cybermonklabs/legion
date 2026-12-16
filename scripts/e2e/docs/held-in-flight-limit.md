@@ -24,7 +24,7 @@ HELD_LIMIT_PIN=2.1.310 HELD_LIMIT_PLUGIN=release HELD_LIMIT_RELEASE_TGZ=<sjawhar
 | :--- | :--- |
 | the held line within 30 s of the wait start | the wait starts when Dispatch stores the Send; the live view logs the text of `data-testid="session-held"` each time it changes, and the seconds are from the wait start to the first line that shows, 0 where the line already showed |
 | the same line after a reload | the first line the reloaded page shows, within 30 s, is the text the hold showed |
-| the line clears after storage returns | the seconds from the journal directory's restore to the page showing no line, which then does not show again |
+| the line clears after storage returns | the seconds from the journal file's restore to the page showing no line, which then does not show again |
 | the Send arrives once, after the frames | one transcript user row (or `queued_command` attachment) holds the Send's token, one model request carries it in its newest user text, no request's context holds it twice, every frame reached the transcript, and the Send's row and first request come after every frame's |
 | the consumer setting read back | each reading at `start`, `after-listener-restart`, `after-plugin-restart` (or `after-plugin-kill`) and `after-bridge-restart` has the session consumer's `max_ack_pending` equal to the listener's own, `bus.SessionConsumerMaxAckPending` as `packages/envoy/internal/bus/session_consumers.go` declares it |
 | the frames outstanding and the Send waiting | when the Send is published, the consumer's `num_ack_pending` is the frame count, that many frames are delivered above its ack floor, and the Send's message waits after its delivered sequence |
@@ -54,8 +54,9 @@ A `/proc` monitor (`monitor`) records each process of the pane: the bridge, Clau
 
 1. An anchor: a person's Send through Dispatch, answered.
 
-2. The bridge's journal directory, `<CLAUDE_CONFIG_DIR>/legion-bridge`, is made read-only, and the pane's Claude Code is killed.
-   The daemon resumes the claim on the same session, and the new bridge cannot open its journal: it opens with a rewrite in that directory.
+2. The session's journal file, `<CLAUDE_CONFIG_DIR>/legion-bridge/<session>.jsonl`, is made unreadable (mode 000), and the pane's Claude Code is killed.
+   The daemon resumes the claim on the same session, and the new bridge cannot open its journal, so it hands Claude Code nothing the journal does not record.
+   A read-only directory would not do: the journal's open sets its directory to 0700 before it reads the file (`OpenJournal`, `packages/daemon/internal/claudebridge/journal.go`).
 
 3. `start`: the session consumer read back.
 
@@ -72,7 +73,7 @@ A `/proc` monitor (`monitor`) records each process of the pane: the bridge, Clau
 
 9. The pane's Claude Code killed again, so the daemon resumes the claim on a bridge whose journal still cannot open; the consumer read back; the line again and a screenshot.
 
-10. The journal directory made writable again; the line read until it clears, and a screenshot.
+10. The journal file given its mode back; the line read until it clears, and a screenshot.
 
 11. The Send waited for until the stand-in answered it and no model request came for 30 s; the consumer read back.
 
