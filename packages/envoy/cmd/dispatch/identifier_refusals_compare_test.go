@@ -785,7 +785,6 @@ func compareIdentifierAnswersUnrecorded(left, right identifierObservedAnswer, cf
 	}
 	cfg = identifierWitnessedClockConfig(left, right, cfg, &res)
 	cfg = identifierOwnDeliveryConfig(left, right, cfg)
-	cfg = identifierStoredErrorConfig(left, right, cfg)
 	compareStatus(left, right, cfg, &res)
 	var framing identifierDerivedFraming
 	pairedGETEqual := false
