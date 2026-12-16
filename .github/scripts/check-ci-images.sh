@@ -1391,9 +1391,9 @@ SERVICE_IMAGE_IF = re.compile(
 
 
 def scan_workflow(path: Path, lines: list[str]) -> None:
-    """Rules 4 to 6 over a workflow or a composite action, with rule 7 for none of them (it holds a
-    Dockerfile FROM alone): runner and service images, buildx driver-opts image=,
-    pull-test-images inputs, and run: scripts."""
+    """Rules 4 and 5 over a workflow or a composite action (rule 7 holds a Dockerfile FROM alone):
+    runner and service images, buildx driver-opts image=, pull-test-images inputs, and run:
+    scripts."""
     try:
         parsed = yaml.load("\n".join(lines), Loader=LineLoader)
     except yaml.YAMLError as error:
