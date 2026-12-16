@@ -75,7 +75,7 @@ merge-group runs, less the time it had run):
 | --- | --- | --- |
 | Run to their end | +1,363 (2.7 whole group runs) | everything, mostly computed again beside the next group's run |
 | A graceful cancel | +8 | the drain's queue alone: its median is 1 s, its 90th percentile 2 s |
-| Finish the tests already running, start no other (this rule) | +86 for the Bazel legs, +5 for the envoy-go legs | every test the legs had started |
+| Finish the tests already running, start no other (this rule) | +86 for the Bazel legs, +5 for the envoy-go legs (gone since #9325 moved their tests into the Bazel legs) | every test the legs had started |
 
 What +86 counts: the rest of each Bazel leg already inside its tests at the cancel, the `always()`
 and post steps of each leg still in setup, and ci-ok. It leaves out the setup those legs still

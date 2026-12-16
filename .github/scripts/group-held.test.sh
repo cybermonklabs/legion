@@ -2,8 +2,8 @@
 # Tests for group-held.sh: which runs it reads a branch for, what two reads of a real bare
 # repository (served through file:// at $GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git) decide, that a
 # read that failed or listed nothing never stops a run, and what --withhold asks of a stand-in gh.
-# Then the wiring rows: the steps of ci.yaml that run it, each with a
-# control that removes or moves that step and must be named.
+# Then the wiring rows: the steps of ci.yaml that run it, each with a control that removes or moves
+# that step and must be named.
 #
 # It needs git, python3 with PyYAML, and no network.
 #
@@ -296,10 +296,10 @@ check "it prints the usage" "$(contains "$out" '^::error::usage: group-held.sh \
 # The wiring: each job that starts work for a group runs group-held.sh: targets before it selects,
 # pr-title before its text check, private-names before its scan, each test leg before its first
 # setup step and again right before its ordinary bazel test, and ci-ok, with --withhold under
-# always(), right
-# before it judges, holding actions: write. A check that cannot stop its job is a fault too: one
-# with continue-on-error, or with an if: other than pr-title's checkout's own (no schedule), and a
-# test step that a status function (always(), failure(), cancelled()) lets run after a stop.
+# always(), right before it judges, holding actions: write. A check that cannot stop its job is a
+# fault too: one with continue-on-error, or with an if: other than pr-title's checkout's own (no
+# schedule), and a test step that a status function (always(), failure(), cancelled()) lets run
+# after a stop.
 # wiring prints one fault a line, nothing when every step is in place.
 wiring() {
   python3 - "$1" <<'PY'

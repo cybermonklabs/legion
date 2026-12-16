@@ -122,8 +122,7 @@ def github_targets():
     )
 
     # Job test-arm64: the check that the merge queue still holds a run's group (a bare repository
-    # served through file://, a stand-in gh), and the steps of ci.yaml and of the envoy-go
-    # workflows that run it.
+    # served through file://, a stand-in gh), and the steps of ci.yaml that run it.
     harness_test(
         name = "group_held_test",
         src = "group-held.test.sh",
