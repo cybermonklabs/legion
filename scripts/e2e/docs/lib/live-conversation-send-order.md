@@ -40,9 +40,9 @@ Before each case the driver asks the session for each reply an earlier held turn
   The listener sends the frame again, the plugin finds the attempt handled, and the session takes it as a card: Oh My Pi's `envoy-message` with `details.dispatchMessageId`, or the pane's card row holding the Send's words.
   The case reads the take from that card row of the journal (`cardTakeJournal`) and waits on no reply of the model's, since the session can take the peer's message and the card in one turn and answer either of them.
   Once the session has settled, the driver writes a row with no model turn: one visible Envoy card of Oh My Pi's test extension, or the echo of a local `/effort` on the pane (`rowAfterCard`), which the report names (`evidence.afterCard`, `evidence.journal.after`).
-  The journal must hold no turn of the Send, and the Send must stand below the held turn's prompt and above that row, live and after a reload.
+  The journal must hold no turn of the Send.
   The peer's row, which the session writes after the restart and ahead of the card, must stand in the journal after the press and before the card, and where it stands anywhere else the run is invalid, naming its line (`peerLanding`).
-  After the reload the Send must stand below the peer's row, at the card's place, since a Send drawn at its press time stands above it (`cardTakeReloaded`).
+  Live and after the reload, the Send must stand below the held turn's prompt and, once the peer's row landed there, below that row, since a Send drawn at its press time stands above it; above the first drawn row the session wrote after the card, by the journal lines of the drawn rows (`nativeLines`), since a Send drawn below it is not at the card's place; and above the driver's row, since a Send that still waits stays the last row (`cardTakeOrder`).
 
 - Case 3, a taken Send whose turn the replay no longer holds, then a reload.
 

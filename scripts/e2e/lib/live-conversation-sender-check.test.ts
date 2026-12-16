@@ -49,7 +49,7 @@ import { taskReminder } from "./live-conversation-scenarios";
 import {
   bridgeWaiting,
   cardTakeJournal,
-  cardTakeReloaded,
+  cardTakeOrder,
   enteredConversation,
   namedOrder,
   paneHolds,
@@ -1991,10 +1991,12 @@ test("Case 4 counts a card that delivers the withdrawn Send as the Send entering
   expect(enteredConversation(pi, attempt, stored)).toBe(false);
 });
 
-test("After a reload, case 2's Send stands below the peer's Envoy message, at its card", () => {
+/** Case 2's drawn rows on Oh My Pi: the held turn's prompt, the peer's card, the Send, the model's
+ *  reply to the turn that took the card, and the card the driver writes after that turn. */
+function caseTwoRows() {
   const stored = { id: "019b2c4e-7a10-7d3e-9c55-0d1f2e3a4b5c", body: "Reply CASE2-ACK." };
   const peer = "CONVERSATION-PI-ORDER-CASE2-PEER";
-  const held = row("u:held-prompt", "read -r _ < ./local-order-case2; printf HELD");
+  const held = row("u1797413000270", "read -r _ < ./local-order-case2; printf HELD");
   const card: Row = {
     ...row("c1796614355037:019b2c4e-0000-7000-8000-00000000beef", `Reply ${peer}-ACK.`),
     testId: "agent-message-event",
@@ -2005,27 +2007,81 @@ test("After a reload, case 2's Send stands below the peer's Envoy message, at it
     },
   };
   const send = row(`dispatch:${stored.id}`, stored.body);
-  // The card the driver writes after the card's turn, with no model turn.
+  const answer = { ...reply("a1797413000293"), text: [`${peer}-ACK`] };
   const after = row(
     "c1796614356001:019b2c4e-0000-7000-8000-00000000cafe",
     "CONVERSATION-PI-ORDER-CASE2-AFTER-1"
   );
-  const judge = (drawn: Row[]) =>
+  // The journal lines `nativeLines` gives the drawn rows: the card that took the Send at line 284,
+  // and the model's reply at 293. The cards Oh My Pi's extension shows have none.
+  const lines = new Map([
+    ["u1797413000270", 270],
+    [`dispatch:${stored.id}`, 284],
+    ["a1797413000293", 293],
+  ]);
+  const judge = (when: string, drawn: Row[], withPeer = true) =>
     namedOrder(
-      "after a reload",
+      when,
       drawn,
-      cardTakeReloaded(stored, peer, (shown) => shown.id === after.id)
+      cardTakeOrder(
+        stored,
+        withPeer ? peer : undefined,
+        (shown) => shown.id === after.id,
+        lines,
+        284
+      )(drawn)
     );
+  return { held, card, send, answer, after, lines, judge };
+}
+
+test("After a reload, case 2's Send stands below the peer's Envoy message, at its card", () => {
+  const { held, card, send, answer, after, judge } = caseTwoRows();
   // The Send at its card, which the session took after the peer's message.
-  expect(judge([held, card, send, after]).failures).toEqual([]);
+  expect(judge("after a reload", [held, card, send, answer, after]).failures).toEqual([]);
   // A Send drawn at its press time stands above the peer's message.
-  expect(judge([held, send, card, after]).failures).toEqual([
+  expect(judge("after a reload", [held, send, card, answer, after]).failures).toEqual([
     "after a reload: the Send is drawn above the peer's Envoy message",
   ]);
-  // A Send that still waits stays the last row, below what the session wrote after its card.
-  expect(judge([held, card, after, send]).failures).toEqual([
-    "after a reload: the row written after the card is drawn above the Send",
+});
+
+test("Case 2's Send stands above the first row the session wrote after its card, live and after a reload", () => {
+  const { held, card, send, answer, after, judge } = caseTwoRows();
+  for (const when of ["live", "after a reload"]) {
+    // A Send drawn below the reply to the card's turn is below the card's place, though above the
+    // row the driver wrote after that turn.
+    expect(judge(when, [held, card, answer, send, after]).failures).toEqual([
+      `${when}: the first row the session wrote after the card is drawn above the Send`,
+    ]);
+    // A Send that still waits stays the last row.
+    expect(judge(when, [held, card, answer, after, send]).failures).toEqual([
+      `${when}: the first row the session wrote after the card is drawn above the Send`,
+    ]);
+  }
+  // Live, before the peer's landing is judged, the list holds no peer row.
+  expect(judge("live", [held, send, card, answer, after], false).failures).toEqual([]);
+  expect(judge("live", [held, answer, send, after], false).failures).toEqual([
+    "live: the first row the session wrote after the card is drawn above the Send",
   ]);
+});
+
+test("Where the driver's row is the first the session wrote after the card, case 2 names it once", () => {
+  const { held, card, send, after, lines } = caseTwoRows();
+  // Claude Code's /effort echo has a journal line, and the session wrote no drawn row before it.
+  const withAfter = new Map([...lines, [after.id, 300]]);
+  withAfter.delete("a1797413000293");
+  const named = cardTakeOrder(
+    { id: "019b2c4e-7a10-7d3e-9c55-0d1f2e3a4b5c", body: "Reply CASE2-ACK." },
+    "CONVERSATION-PI-ORDER-CASE2-PEER",
+    (shown) => shown.id === after.id,
+    withAfter,
+    284
+  );
+  expect(
+    namedOrder("live", [held, card, send, after], named([held, card, send, after])).failures
+  ).toEqual([]);
+  expect(
+    namedOrder("live", [held, card, after, send], named([held, card, after, send])).failures
+  ).toEqual(["live: the row written after the card is drawn above the Send"]);
 });
 
 test("Case 2's peer message must land in the journal between the press and the card, or the run is invalid", () => {

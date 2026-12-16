@@ -511,11 +511,12 @@ async function bashAfter(
  * The thread once it draws each of `named` and holds still for 900 ms: where each stands, and a
  * failure, under `when`, for each one not drawn, drawn more than once, or drawn at or above the
  * one named before it. A timeout fails too; `rowFailures` excludes only the order failures.
+ * `named` can be built from each observation's rows, for a row known only once it is drawn.
  */
 async function drawnOrder(
   view: ConversationPage,
   when: string,
-  named: readonly Named[]
+  named: readonly Named[] | ((rows: readonly Row[]) => readonly Named[])
 ): Promise<{
   at: Record<string, number>;
   rows: Row[];
@@ -523,6 +524,7 @@ async function drawnOrder(
   rowFailures: string[];
 }> {
   const rowFailures: string[] = [];
+  const list = (rows: readonly Row[]) => (typeof named === "function" ? named(rows) : named);
   let rows: Row[] = [];
   let previous = "";
   let since = 0;
@@ -530,7 +532,7 @@ async function drawnOrder(
     `the rows ${when}`,
     async (budget) => {
       rows = await view.rows(budget, false, new Set());
-      if (!named.every(([, matches]) => rows.some(matches))) return undefined;
+      if (!list(rows).every(([, matches]) => rows.some(matches))) return undefined;
       const projection = rows.map(({ id }) => id).join("\n");
       const now = performance.now();
       if (projection !== previous) {
@@ -546,7 +548,7 @@ async function drawnOrder(
     if (!(error instanceof WaitTimeout)) throw error;
     rowFailures.push(`${when}: the rows did not settle for 900 ms`);
   });
-  const order = namedOrder(when, rows, named);
+  const order = namedOrder(when, rows, list(rows));
   rowFailures.push(...order.rowFailures);
   return { at: order.at, rows, failures: [...rowFailures, ...order.orderFailures], rowFailures };
 }
@@ -586,22 +588,44 @@ export function namedOrder(
 }
 
 /**
- * The rows case 2 names after a reload, top to bottom: the held turn's prompt, the peer's Envoy
- * message (`peer`, its marker), which the session wrote after the press and before the card, the
- * Send, at the card's place, and the row the driver wrote after the card's turn (`after`). A Send
- * drawn at its press time stands above the peer's message.
+ * The rows case 2 names in one observation of `rows`, top to bottom: the held turn's prompt, the
+ * peer's Envoy message (`peer`, its marker), once it landed between the press and the card, the
+ * Send, the first drawn row the session wrote after the card that took the Send, at journal line
+ * `card` (by `lines`, from `nativeLines`), and the row the driver wrote after the card's turn
+ * (`after`). A Send drawn at its press time stands above the peer's message, and one drawn below
+ * the first row after the card is not at the card's place; that row is named once where it is the
+ * driver's own.
  */
-export function cardTakeReloaded(
+export function cardTakeOrder(
   stored: StoredSend,
-  peer: string,
-  after: (row: Row) => boolean
-): Named[] {
-  return [
-    ["the held turn's prompt", holding(`read -r _ < ./local-order-case2`)],
-    ["the peer's Envoy message", holding(peer)],
-    ["the Send", sendRow(stored)],
-    ["the row written after the card", after],
-  ];
+  peer: string | undefined,
+  after: (row: Row) => boolean,
+  lines: ReadonlyMap<string, number>,
+  card: number
+): (rows: readonly Row[]) => Named[] {
+  return (rows) => {
+    let first: Row | undefined;
+    for (const row of rows) {
+      const line = lines.get(row.id);
+      if (line === undefined || line <= card) continue;
+      if (first === undefined || line < (lines.get(first.id) ?? line)) first = row;
+    }
+    const bound = first === undefined || after(first) ? undefined : first.id;
+    return [
+      ["the held turn's prompt", holding(`read -r _ < ./local-order-case2`)],
+      ...(peer === undefined ? [] : [["the peer's Envoy message", holding(peer)] as const]),
+      ["the Send", sendRow(stored)],
+      ...(bound === undefined
+        ? []
+        : [
+            [
+              "the first row the session wrote after the card",
+              (row: Row) => row.id === bound,
+            ] as const,
+          ]),
+      ["the row written after the card", after],
+    ];
+  };
 }
 
 /**
@@ -1025,13 +1049,13 @@ async function laterAside(
  * then killed and resumed under the same id, which closes the relay before the session took the
  * Send. The listener sends the frame again, the plugin finds the attempt already handled, and the
  * session takes it as a card that names the Dispatch message. Live and after a reload, the Send
- * stands where that card is, below the turn it was pressed in and above a row the driver writes
- * after the card's turn (`rowAfterCard`), and does not wait. A peer's Envoy message, sent once the
- * held call runs and before the press, waits ahead of the Send, so the session writes it after the
- * restart and before the card. It must land in the journal between the press and the card
- * (`peerLanding`), and after the reload the Send stands below it, at the card
- * (`cardTakeReloaded`). The take is the card the journal records (`cardTakeJournal`), and the case
- * waits on no reply of the model's.
+ * stands where that card is: below the turn it was pressed in and the peer's message, above the
+ * first drawn row the session wrote after the card, and above a row the driver writes after the
+ * card's turn (`rowAfterCard`), so it does not wait (`cardTakeOrder`). A peer's Envoy message,
+ * sent once the held call runs and before the press, waits ahead of the Send, so the session
+ * writes it after the restart and before the card. It must land in the journal between the press
+ * and the card (`peerLanding`) before either order names it. The take is the card the journal
+ * records (`cardTakeJournal`), and the case waits on no reply of the model's.
  */
 async function cardTake(view: ConversationPage, rig: Rig, runner: Runner): Promise<Report> {
   const { signal } = view;
@@ -1139,22 +1163,16 @@ async function cardTake(view: ConversationPage, rig: Rig, runner: Runner): Promi
       after: after.line,
     };
     evidence.afterCard = after.written;
-    const named: Named[] = [
-      ["the held turn's prompt", holding(`read -r _ < ./local-order-case2`)],
-      ["the Send", sendRow(send.stored)],
-      ["the row written after the card", after.drawn],
-    ];
-    const live = await drawnOrder(view, "live", named);
-    failures.push(...live.failures);
+    const lines = await nativeLines(runner, await rowsAfter(runner, 0));
     const landing = peerLanding(taken.peer.line, pressed, card.line);
     failures.push(...landing);
+    const named = (withPeer: boolean) =>
+      cardTakeOrder(send.stored, withPeer ? peer : undefined, after.drawn, lines, card.line);
+    const live = await drawnOrder(view, "live", named(landing.length === 0));
+    failures.push(...live.failures);
     if (landing.length === 0) {
       await view.reload();
-      const reloaded = await drawnOrder(
-        view,
-        "after a reload",
-        cardTakeReloaded(send.stored, peer, after.drawn)
-      );
+      const reloaded = await drawnOrder(view, "after a reload", named(true));
       failures.push(...reloaded.failures);
       evidence.order = { live: live.at, reload: reloaded.at };
     } else {
