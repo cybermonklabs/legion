@@ -3,6 +3,7 @@ package recordtest
 import (
 	"context"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"time"
@@ -105,17 +106,14 @@ func putTask(ctx context.Context, tx pgx.Tx, records record.Store, at time.Time,
 				return got, fmt.Errorf("the daemon's start that waits for its join keeps what it would have told (WaitedStart)")
 			case attempt > 0 && want.StepWait == record.StepWaitJoin:
 				err = records.KeepWaitedStart(ctx, tx, want.Issue, want.Generation, want.Task, want.WaitedStart)
-			case attempt > 0 && stored.TaskAttestations && want.JoinedHead == "" && want.PassedHead == "":
-				return got, fmt.Errorf("the end of a join in a run that takes task attestations writes the head the join left (JoinedHead)")
 			case attempt > 0:
-				head := want.JoinedHead
-				if head == "" {
-					head = want.PassedHead
-				}
-				err = records.EndJoin(ctx, tx, want.Issue, want.Generation, want.Task, record.JoinEnd{Conflicts: want.JoinConflicts,
-					Unmerged: want.JoinUnmerged, Head: head, Inputs: want.JoinedInputs})
+				err = endJoin(ctx, tx, records, want)
 			}
 			if err != nil {
+				return got, err
+			}
+		} else if got.State == record.TaskRunning && got.StepWait == record.StepWaitJoin && want.StepWait != record.StepWaitJoin {
+			if err := endJoin(ctx, tx, records, want); err != nil {
 				return got, err
 			}
 		}
@@ -162,6 +160,36 @@ func putTask(ctx context.Context, tx pgx.Tx, records record.Store, at time.Time,
 		return got, fmt.Errorf("the daemon's writes leave its %s as %v, not %v (%s)", field, fieldOf(got, field), fieldOf(want, field), field)
 	}
 	return got, nil
+}
+
+// endJoin ends the join of the task want names as the daemon's join end does (record.Store.EndJoin):
+// with the conflicts and the unmerged branch want names and, in a run that takes task attestations,
+// the head the join left, which want names (JoinedHead, else the head of its pass, PassedHead), and
+// the passed heads of its needs the join read (record.StoredPlan.JoinInputs), which want may name
+// only as they are. Such a run's join ends only once each need has passed, as the daemon's join end
+// waits for (workflow's taskJoined, which joins again where a need has not).
+func endJoin(ctx context.Context, tx pgx.Tx, records record.Store, want record.PlanTask) error {
+	stored, err := records.Plan(ctx, tx, want.Issue, want.Generation)
+	if err != nil {
+		return err
+	}
+	end := record.JoinEnd{Conflicts: want.JoinConflicts, Unmerged: want.JoinUnmerged}
+	if stored.TaskAttestations {
+		inputs, ready := stored.JoinInputs(want.Task)
+		switch {
+		case !ready:
+			return fmt.Errorf("the daemon's join ends only once each need of the task has passed, with its passed head (JoinedInputs)")
+		case want.JoinedHead == "" && want.PassedHead == "":
+			return fmt.Errorf("the end of a join in a run that takes task attestations writes the head the join left (JoinedHead)")
+		case len(want.JoinedInputs) != 0 && !maps.Equal(want.JoinedInputs, inputs):
+			return fmt.Errorf("the daemon's join end reads its needs' passed heads %v, not %v (JoinedInputs)", inputs, want.JoinedInputs)
+		}
+		end.Head, end.Inputs = want.JoinedHead, inputs
+		if end.Head == "" {
+			end.Head = want.PassedHead
+		}
+	}
+	return records.EndJoin(ctx, tx, want.Issue, want.Generation, want.Task, end)
 }
 
 // storedTask is the task want names as records reads it in tx.

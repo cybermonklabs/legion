@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	. "github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -574,12 +575,8 @@ func TestHandedOffUsesTheStoredTaskRunAndBranchForEveryPlanShape(t *testing.T) {
 				must(t, records.PutPullRequest(ctx, tx, otherPR))
 				must(t, records.CarryPlan(ctx, tx, issue.Key, issue.Generation, issue.Generation+1, false))
 				issue.Generation++
-				task = taskOf(t, tx, issue.Key, issue.Generation, tc.task)
-				_, err = records.StartTask(ctx, tx, task.ID, TaskPlace{Kind: PlaceStep, Position: 1}, at)
-				must(t, err)
-				if position != 1 {
-					must(t, records.MoveTask(ctx, tx, task.ID, TaskPlace{Kind: PlaceStep, Position: position}, TaskRunning))
-				}
+				must(t, recordtest.PutTasks(ctx, tx, records, at, []PlanTask{{Issue: issue.Key, Generation: issue.Generation, Task: tc.task,
+					State: TaskRunning, Place: TaskPlace{Kind: PlaceStep, Position: position}}}))
 				issue = seedAt(t, tx, issue, phase.Implementing)
 				listed("new generation before its first stored run", nil, "")
 				run = startEntryRun(t, tx, issue, stepOf(tc.task, position), token, 3, at.Add(10*time.Minute))

@@ -87,7 +87,8 @@ func (s *Postgres) EndJoin(ctx context.Context, tx pgx.Tx, issue string, generat
 // PassStep writes the heads a step's pass records in a run that takes task attestations, the one
 // write of that pass (the workflow's transition): the task's passed head where implemented says the
 // step is its implementing one, or the task implements at no step, and its joined head, head, with
-// the inputs its join read.
+// the inputs its join read. The join's end (EndJoin) and two writes of an attestation, the read of
+// the task's own head and a completion that keeps its attestations, write the joined head too.
 func (s *Postgres) PassStep(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, head string, implemented bool) error {
 	stored, err := s.Plan(ctx, tx, issue, generation)
 	if err != nil {
