@@ -98,6 +98,7 @@ go_test(
         "bounded_handshake_inbox_test.go",
         "bounded_handshake_test.go",
         "bounded_panic_test.go",
+        "bounded_replacement_test.go",
         "bucket_grant_test.go",
         "callback_lines_test.go",
         "callers_loss_recovery_test.go",
