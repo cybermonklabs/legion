@@ -35,10 +35,15 @@ trap cleanup EXIT
 
 fixture() {
   local dir="$work/$1"
+  # The runfiles' main tree is the repository the target declares; bazel/bun/runner.sh runs the
+  # command in a copy of it, as a group target does. repo names it for the cases that run the
+  # suite directly.
+  mkdir -p "$dir/runfiles/_main"
+  ln -s "$dir/runfiles/_main" "$dir/repo"
   mkdir -p "$dir/repo/.github/scripts" "$dir/repo/packages/dispatch" \
     "$dir/repo/packages/envoy/internal/tests3" "$dir/repo/scripts/e2e/lib" \
     "$dir/bin" "$dir/temp" "$dir/outputs" "$dir/control" "$dir/testtmp" \
-    "$dir/runfiles/_main/bazel/sh" "$dir/runfiles/_main/bazel/tools" \
+    "$dir/runfiles/_main/bazel/bun" "$dir/runfiles/_main/bazel/tools" \
     "$dir/runfiles/declared/bun" "$dir/runfiles/declared/postgresql"
   mkdir -p "$dir/repo/packages/dispatch/e2e"
   : > "$dir/repo/packages/dispatch/e2e/first.stub.e2e.ts"
@@ -54,9 +59,8 @@ fixture() {
   cp "$repo/packages/envoy/internal/tests3/one-collection.sh" "$dir/repo/packages/envoy/internal/tests3/"
   cp "$repo/scripts/e2e/lib/process-tree.sh" "$dir/repo/scripts/e2e/lib/"
   cp "$repo/bazel/tools/with-tools.sh" "$dir/runfiles/_main/bazel/tools/"
-  cp "$repo/bazel/sh/checkout.sh" "$dir/runfiles/_main/bazel/sh/"
+  cp "$repo/bazel/bun/runner.sh" "$dir/runfiles/_main/bazel/bun/"
   : > "$dir/repo/.bazelversion"
-  ln -s "$dir/repo/.bazelversion" "$dir/runfiles/_main/.bazelversion"
   printf '#!/usr/bin/env bash\nexit 93\n' > "$dir/bin/bun"
   printf '#!/usr/bin/env bash\nexit 94\n' > "$dir/runfiles/declared/postgresql/psql"
   cat > "$dir/repo/.github/scripts/dispatch-browser-samples.sh" <<'STANDIN'
@@ -166,7 +170,7 @@ STANDIN
 set -euo pipefail
 [ "$1" = x ] && [ "$2" = playwright ] && [ "$3" = test ] || exit 2
 printf '%s\n' "$*" > "$CONTROL/browser.args"
-printf '%s\n' "$(command -v bun)|$(command -v psql)|$PGBIN" > "$CONTROL/browser.tools"
+printf '%s\n' "$(readlink -f "$(command -v bun)")|$(command -v psql)|$PGBIN" > "$CONTROL/browser.tools"
 printf '%s\n' "$PWD|$PWTEST_CACHE_DIR" > "$CONTROL/browser.checkout"
 printf '%s\n' "${GITHUB_RUN_ID-unset}|${GITHUB_RUN_ATTEMPT-unset}|${GITHUB_JOB-unset}|${RUNNER_NAME-unset}|${GITHUB_SHA-unset}|${OTHER-unset}" \
   > "$CONTROL/browser.identity"
@@ -211,10 +215,11 @@ case "$MODE" in
 esac
 STANDIN
   # As in gh-read.test.sh, advance a stand-in clock at sleep rather than wait out a
-  # real deadline. SECONDS is a shell variable, so this sleep must run in the wrapper.
-  # Only the wrapper's clock changes; its owned processes remain real.
+  # real deadline. SECONDS is a shell variable, so this sleep must run in the suite itself, which
+  # BASH_ENV reaches with its own script name as $0. Only the suite's clock changes; its owned
+  # processes remain real.
   cat > "$dir/clock.sh" <<'STANDIN'
-if [ -f "$CONTROL/wrapper.pid" ] && [ "$BASHPID" = "$(cat "$CONTROL/wrapper.pid")" ]; then
+if [[ $0 == */dispatch-browser-shard-suite.sh ]]; then
   unset SECONDS
   SECONDS=0
   sleep() {
@@ -234,7 +239,7 @@ fi
 STANDIN
   chmod +x "$dir/bin/"* "$dir/repo/.github/scripts/"*.sh \
     "$dir/repo/packages/envoy/internal/tests3/one-collection.sh" \
-    "$dir/runfiles/_main/bazel/sh/checkout.sh" "$dir/runfiles/_main/bazel/tools/with-tools.sh" \
+    "$dir/runfiles/_main/bazel/bun/runner.sh" "$dir/runfiles/_main/bazel/tools/with-tools.sh" \
     "$dir/runfiles/declared/bun/bun" "$dir/runfiles/declared/postgresql/psql"
   echo "$dir"
 }
@@ -250,19 +255,19 @@ start_suite() {
   (
     cd "$dir/repo/packages/dispatch"
     exec env -u DISPATCH_E2E_LEGACY_WEB_DIST -u GITHUB_RUN_ID -u GITHUB_RUN_ATTEMPT -u GITHUB_JOB \
-      -u RUNNER_NAME -u GITHUB_SHA -u OTHER -u LEGION_TOOL_FILES \
+      -u RUNNER_NAME -u GITHUB_SHA -u OTHER -u LEGION_TOOL_FILES -u GITHUB_WORKSPACE \
       -u LEGION_BUN_CHECKOUT_INSTALL -u LEGION_BUN_CHECKOUT_TOOL --default-signal=INT,QUIT \
       PATH="$dir/bin:$PATH" CONTROL="$dir/control" MODE="$mode" LANE="$lane" \
       TEST_SRCDIR="$dir/runfiles" TEST_TMPDIR="$dir/testtmp" \
       LEGION_TOOL_PATH="declared/bun/bun declared/postgresql/psql" \
       LEGION_TOOL_DIRS=PGBIN PGBIN=declared/postgresql/psql \
-      LEGION_WRAPPED_TEST="${4:-_main/bazel/sh/checkout.sh}" DISPATCH_E2E_PG_CONNECTIONS=100 \
+      LEGION_WRAPPED_TEST="${4:-_main/bazel/bun/runner.sh}" DISPATCH_E2E_PG_CONNECTIONS=100 \
       REAL_TIMEOUT="$real_timeout" REAL_SETSID="$real_setsid" \
       TESTS3_ENDPOINT=http://127.0.0.1:21007 TESTS3_MASTER=127.0.0.1:21001 \
       TESTS3_FILER=127.0.0.1:21002 TESTS3_LOG="$dir/store.log" \
-      RUNNER_TEMP="$dir/temp" GITHUB_WORKSPACE="$dir/repo" TEST_UNDECLARED_OUTPUTS_DIR="$dir/outputs" \
+      RUNNER_TEMP="$dir/temp" TEST_UNDECLARED_OUTPUTS_DIR="$dir/outputs" \
       "${legacy_env[@]}" "${clock_env[@]}" "$real_timeout" --kill-after=5s 50s \
-      bash -c 'echo "$$" > "$CONTROL/wrapper.pid"; exec bash "$TEST_SRCDIR/_main/bazel/tools/with-tools.sh" --in packages/dispatch -- ../../.github/scripts/dispatch-browser-run-identity.sh ../../.github/scripts/dispatch-browser-shard-suite.sh --target 1 "$LANE" real -- e2e/first.e2e.ts'
+      bash -c 'echo "$$" > "$CONTROL/wrapper.pid"; exec bash "$TEST_SRCDIR/_main/bazel/tools/with-tools.sh" declared/bun/bun - packages/dispatch -- ../../.github/scripts/dispatch-browser-run-identity.sh ../../.github/scripts/dispatch-browser-shard-suite.sh --target 1 "$LANE" real -- e2e/first.e2e.ts'
   ) > "$dir/log" 2>&1 &
   wrapper=$!
 }
@@ -300,8 +305,10 @@ for lane in full pull-request; do
   check 'succeeds' "$(is "$status" 0)"
   check 'activates the declared Bun and PostgreSQL clients before running rows' \
     "$(is "$(cat "$dir/control/browser.tools")" "$dir/runfiles/declared/bun/bun|$dir/runfiles/declared/postgresql/psql|$dir/runfiles/declared/postgresql")"
-  check 'runs rows from the checkout with a private Playwright transform cache' \
-    "$(is "$(cat "$dir/control/browser.checkout")" "$dir/repo/packages/dispatch|$dir/testtmp/playwright-transform-cache")"
+  IFS='|' read -r rows_dir cache_dir < "$dir/control/browser.checkout"
+  check 'runs rows in its own copy of the runfiles, with a private Playwright transform cache' \
+    "$([ "$rows_dir" = "$dir/testtmp/ws/packages/dispatch" ] &&
+      [[ $cache_dir =~ ^/tmp/bun-test\.[^/]+/playwright-transform-cache$ ]] && echo true || echo false)"
   check 'gives the browser run the identity the job recorded, and no other name' \
     "$(is "$(cat "$dir/control/browser.identity")" "run-$lane|2|shard|GitHub Actions 7|sha-$lane|unset")"
   check 'stops its sampler' "$(stopped "$dir/control/sampler.pid")"

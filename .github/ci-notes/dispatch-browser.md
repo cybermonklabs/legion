@@ -47,9 +47,13 @@ harness as its inputs, and the manifest's drift test fails. The files no group h
 `e2e/browser-step-specs.bzl`'s, which the step targets run; `e2e/__tests__/pull-request-lane.test.ts`
 holds the groups' union to the files each lane's projects select. The stub specs, the
 layout rows among them, are one group, which serves the web build and starts no server; a
-real-stack group starts its own file store, database and servers. The concurrent-edit witness,
-the lane's longest spec, runs in two parts (Playwright's `--shard`). Each group target carries
-`daily-compare` and may be served from the cache.
+real-stack group starts its own database and servers, and its file store is its declared
+service (`//bazel/seaweedfs:server`, started by svcinit), so the target owns it under
+block-network. Each group runs in the sandbox through `bazel/bun/runner.sh`, in a copy of its
+runfiles with the declared install and contracts built in the copy first, so it reads only what
+it declares. The concurrent-edit witness, the lane's longest spec, runs in two parts
+(Playwright's `--shard`). Each group target carries `daily-compare` and may be served from the
+cache.
 
 A reusable workflow, not a composite action, for the reason docs-site.yaml's head comment
 gives: `services:` is a job-level key and a composite action's step keys do not include
