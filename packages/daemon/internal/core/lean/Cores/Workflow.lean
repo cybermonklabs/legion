@@ -94,6 +94,10 @@ import Cores.Workflow.Faults.RerunNeverResets
 import Cores.Workflow.Faults.RerunEveryMultiple
 import Cores.Workflow.Faults.RerunWrongWords
 import Cores.Workflow.Faults.HeadFailedTwice
+import Cores.Workflow.Faults.ReviewRerunOwner2H
+import Cores.Workflow.Faults.ReviewRerunOtherWaiter
+import Cores.Workflow.Faults.ReviewRerunNonImplementing
+import Cores.Workflow.Faults.ReviewRerunWords
 
 /-!
 # The workflow core's copy, its proofs and its planted faults
