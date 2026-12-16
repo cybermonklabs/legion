@@ -313,7 +313,7 @@ func namedHeldOn(ctx context.Context, held bool, conn *nats.Conn, err error) err
 	if ended := ctx.Err(); ended != nil && errors.Is(err, ended) {
 		return err
 	}
-	bounded, cancel := context.WithTimeout(ctx, ConnLockWait)
+	bounded, cancel := lockWaitContext(ctx)
 	defer cancel()
 	return namedOn(bounded, conn, err)
 }

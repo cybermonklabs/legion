@@ -1316,11 +1316,14 @@ const flushAfterDropWindow = 30 * time.Second
 // (WithLockHeld) would wait for with that lock held. The loss does not match
 // nats.ErrConnectionClosed, which the listener's self-health and the KV watcher read as a
 // connection closed for good. The rows are the three requests (confirmedRequestForms) and the
-// stored read again under its caller's lock (WithLockHeld). Each row holds its request at its
-// flush (pausedFlushClock) until the hold has withheld the server's answer to it, so the publish
-// reached the server; it then cuts the link and refuses every redial (ReplyHold.Cut), waits for
-// the connection to read RECONNECTING, and lets the flush go. The request must answer before its
-// own window, flushAfterDropWindow, ends; every other wait is the test's own deadline (testwait).
+// stored read again under its caller's lock (WithLockHeld), whose bounds of ConnLockWait never run
+// out (lockWaitHeldForGood): its held send's bound before the publish would answer the loss,
+// unsent, if it ran out on a loaded machine before the publish, and it is no step this row reads.
+// Each row holds its request at its flush (pausedFlushClock) until the hold has withheld the
+// server's answer to it, so the publish reached the server; it then cuts the link and refuses every
+// redial (ReplyHold.Cut), waits for the connection to read RECONNECTING, and lets the flush go. The
+// request must answer before its own window, flushAfterDropWindow, ends; every other wait is the
+// test's own deadline (testwait).
 //
 // The negative controls are publishConfirmedOn flushing under the caller's context alone, not
 // under the watch of its connection, where each row's flush waits out its window for a reconnect
@@ -1330,13 +1333,15 @@ func TestAConfirmedRequestWhoseFlushFollowsTheDropAnswersTheLossAtTheDrop(t *tes
 	t.Parallel()
 	forms := confirmedRequestForms("ses_flush_after_drop")
 	// The stored read again, as cmd/listener's kept-role sweep makes it across a role's keep guard:
-	// under its caller's lock (WithLockHeld).
+	// under its caller's lock (WithLockHeld), its bounds of ConnLockWait held for good.
 	read := slices.IndexFunc(forms, func(form confirmedRequestForm) bool { return form.name == "stored read" })
 	if read < 0 {
 		t.Fatal(`confirmedRequestForms has no form named "stored read"`)
 	}
 	locked := forms[read]
-	locked.name, locked.mark = "stored read under its caller's lock", WithLockHeld
+	locked.name, locked.mark = "stored read under its caller's lock", func(ctx context.Context) context.Context {
+		return WithLockHeld(lockWaitHeldForGood(ctx))
+	}
 	for _, form := range append(forms, locked) {
 		t.Run(form.name, func(t *testing.T) {
 			t.Parallel()
@@ -1608,15 +1613,17 @@ func reachedServer(t *testing.T, client, owner *Client) {
 // A request made under its caller's lock (WithLockHeld) answers before that: its subscribe, its
 // reads of the connection's state and its publish run on a goroutine of their own, and the caller
 // waits for them within ConnLockWait while the publish has not begun (heldSend). The hold above
-// keeps the publish from beginning, so the caller answers the loss, unsent, within that bound,
-// with nothing published and its window still running, whatever the connection does meanwhile:
-// such a caller lets its lock go and makes the call again once the connection is back
-// (Reconnected). Those rows are the stored read and the core request (a forward does not make
-// itself again). Each then makes the same call again, with the hold released, and the row reads
-// what that second call answers: with the connection back, its reply; with the link cut and every
-// redial refused (ReplyHold.Cut), the loss at once, unsent, and nothing sent. Every request must
-// answer before its own window, flushAfterDropWindow, ends; every other wait is the test's own
-// deadline (testwait).
+// keeps the publish from beginning, so the caller answers the loss, unsent, once that bound runs
+// out, with nothing published and its window still running, whatever the connection does
+// meanwhile: such a caller lets its lock go and makes the call again once the connection is back
+// (Reconnected). The row holds the request's bounds until the hold keeps its publish
+// (holdLockWait), so its reads before the publish cannot run out on a loaded machine, then lets them
+// run. Those rows are the stored read and the core request (a forward does not make itself again).
+// Each then makes the same call again, with the hold released and no bound of ConnLockWait that
+// ever runs out (lockWaitHeldForGood), and the row reads what that second call answers: with the
+// connection back, its reply; with the link cut and every redial refused (ReplyHold.Cut), the loss
+// at once, unsent, and nothing sent. Every request must answer before its own window,
+// flushAfterDropWindow, ends; every other wait is the test's own deadline (testwait).
 //
 // Each row also measures what reached the server once the request has answered (the forms'
 // served): exactly once for a request that made itself again on a connection that came back, and
@@ -1633,7 +1640,7 @@ func reachedServer(t *testing.T, client, owner *Client) {
 // and each still-down row the third. A still-down row passes the first two: with the connection
 // down, nats.go refuses the publish (`bus: NATS is reconnecting`), and the request's wait for its
 // connection answers the same loss. A marked row's first answer fails on the held send's budget
-// removed, where its caller waits for the publish the hold keeps.
+// removed, where its caller waits for the publish the hold keeps, and the row gives up waiting.
 func TestAConfirmedRequestWhoseConnectionIsLostBeforeItsPublishSendsNothingUnderThatWatch(t *testing.T) {
 	t.Parallel()
 	type lossCase struct {
@@ -1691,21 +1698,20 @@ func TestAConfirmedRequestWhoseConnectionIsLostBeforeItsPublishSendsNothingUnder
 			reconnects := conn.Stats().Reconnects
 			ctx, cancel := context.WithTimeout(form.marked(context.Background()), flushAfterDropWindow)
 			defer cancel()
+			callCtx, letBoundsGo := ctx, func() {}
+			if form.mark != nil {
+				callCtx, letBoundsGo, _ = holdLockWait(t, ctx)
+			}
 			answers := make(chan error, 1)
-			go func() { answers <- form.call(ctx, client) }()
+			go func() { answers <- form.call(callCtx, client) }()
 			testwait.Receive(t, "the request's confirmed publish to begin", entered)
 			if form.mark != nil {
 				// The caller of a marked request waits for its send within ConnLockWait while the
-				// publish has not begun, which the hold keeps from beginning: it answers the loss,
-				// unsent, whatever the connection does, and makes the call again itself.
-				guard := time.NewTimer(ConnLockWait + heldMargin)
-				defer guard.Stop()
-				var first error
-				select {
-				case first = <-answers:
-				case <-guard.C:
-					t.Fatalf("a request made under its caller's lock whose publish the hold kept from beginning gave no answer within %s: its caller waited for the publish", ConnLockWait+heldMargin)
-				}
+				// publish has not begun, which the hold keeps from beginning: once that bound runs
+				// out it answers the loss, unsent, whatever the connection does, and makes the call
+				// again itself.
+				letBoundsGo()
+				first := testwait.Receive(t, "the first answer of a request made under its caller's lock whose publish the hold kept from beginning", answers)
 				if !errors.Is(first, ErrRequestLostWithConnection) || !RequestUnsent(first) || errors.Is(first, nats.ErrConnectionClosed) || ctx.Err() != nil {
 					t.Fatalf("a request made under its caller's lock whose publish the hold kept from beginning answered %v (its window ended: %v), want the loss, unsent, and not nats.ErrConnectionClosed, before its window ended", first, ctx.Err())
 				}
@@ -1728,7 +1734,7 @@ func TestAConfirmedRequestWhoseConnectionIsLostBeforeItsPublishSendsNothingUnder
 			letGo()
 			if form.mark != nil {
 				// The call its caller makes again once it has let its lock go (Reconnected).
-				go func() { answers <- form.call(ctx, client) }()
+				go func() { answers <- form.call(lockWaitHeldForGood(ctx), client) }()
 			}
 			got := testwait.Receive(t, "the request's answer", answers)
 			// wantServed is how many times the server must have taken the request in, and
