@@ -12,6 +12,7 @@
 # packages/daemon/internal/daemon/check_states_live_test.go and the check_states_live_*_test.go
 # files beside it, which this script builds with `-tags e2e`; its header and the group's comment in
 # check_states_live_ci_results_test.go say each row and each assertion.
+# It expects a Dispatch build that appends check.state_changed (F0 withholds it): an F0 build fails it.
 #
 # The cases, chosen with CHECK_STATES_E2E_CASES (a comma- or space-separated list of case names;
 # every case when it is unset or empty):

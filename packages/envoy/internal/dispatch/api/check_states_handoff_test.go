@@ -55,26 +55,27 @@ func handoffIDOf(t *testing.T, members map[string]json.RawMessage) string {
 	return id
 }
 
-// serialMember is a handoff's check_states_serial as an answer gives it, and whether the answer
-// holds the member at all.
-func serialMember(t *testing.T, members map[string]json.RawMessage) (int64, bool) {
+// wantNoSerial fails the test where members, a handoff as where answers it, holds
+// check_states_serial: a read leaves the member out for a null serial, which every handoff this
+// release writes stores (recordHandoff).
+func wantNoSerial(t *testing.T, where string, members map[string]json.RawMessage) {
 	t.Helper()
-	raw, held := members["check_states_serial"]
-	if !held {
-		return 0, false
+	if raw, held := members["check_states_serial"]; held {
+		t.Fatalf("%s answers check_states_serial %s, want none: this release stores no serial: %v", where, raw, members)
 	}
-	var serial int64
-	if err := json.Unmarshal(raw, &serial); err != nil {
-		t.Fatalf("decode check_states_serial %s: %v", raw, err)
-	}
-	return serial, true
 }
 
-// holdsSerial reports whether a handoff's answer holds check_states_serial.
-func holdsSerial(t *testing.T, members map[string]json.RawMessage) bool {
+// wantNoStoredSerial fails the test unless the handoff id stores check_states_serial unset (null),
+// as legion-envoy-v37.0.0 leaves it, and never 0.
+func wantNoStoredSerial(t *testing.T, database *store.Store, id string) {
 	t.Helper()
-	_, held := serialMember(t, members)
-	return held
+	var stored *int64
+	if err := database.Pool.QueryRow(context.Background(), `select check_states_serial from handoffs where id = $1::uuid`, id).Scan(&stored); err != nil {
+		t.Fatalf("read the stored serial of the handoff %s: %v", id, err)
+	}
+	if stored != nil {
+		t.Fatalf("the handoff %s stores check_states_serial %d, want it unset (null)", id, *stored)
+	}
 }
 
 // handoffMembers is the one handoff path answers a person, member by member.
@@ -108,6 +109,17 @@ func listedHandoffs(t *testing.T, handler http.Handler, path string) map[string]
 		byID[handoffIDOf(t, item)] = item
 	}
 	return byID
+}
+
+// listedHandoff is the handoff id as the list read at path lists it (listedHandoffs), and fails the
+// test where the list leaves it out, so no assertion on its members reads a handoff not there.
+func listedHandoff(t *testing.T, listed map[string]map[string]json.RawMessage, path, id string) map[string]json.RawMessage {
+	t.Helper()
+	item, found := listed[id]
+	if !found {
+		t.Fatalf("GET %s lists %d handoffs and not %s", path, len(listed), id)
+	}
+	return item
 }
 
 // recordedSeq is the sequence of the handoff.recorded of the handoff id in issue's log.
@@ -157,17 +169,8 @@ func TestATestHandoffOfAnIssueWithNoStateStoresNoSerial(t *testing.T) {
 	if events := rig.stored.after(0); len(events) != 0 {
 		t.Fatalf("the settles stored the changes %v beside handoff.recorded at seq %d, want none", eventLines(events), recorded)
 	}
-	for _, answer := range []struct {
-		where   string
-		members map[string]json.RawMessage
-	}{
-		{"the write's answer", handoff},
-		{"GET /api/v1/handoffs/" + id, handoffMembers(t, rig.handler, "/api/v1/handoffs/"+id)},
-	} {
-		if serial, held := serialMember(t, answer.members); held {
-			t.Fatalf("%s answers check_states_serial %d, want none: a test handoff stores no serial while no state event is appended: %v", answer.where, serial, answer.members)
-		}
-	}
+	wantNoSerial(t, "the write's answer", handoff)
+	wantNoSerial(t, "GET /api/v1/handoffs/"+id, handoffMembers(t, rig.handler, "/api/v1/handoffs/"+id))
 }
 
 // TestTheKeyedLayerKeeps503CheckStatesUnsettledAndReleasesAnyOther503: the keyed layer stores a
@@ -227,19 +230,9 @@ func TestATestHandoffStoresNoCheckStatesSerial(t *testing.T) {
 	}
 	for route, answer := range written {
 		id := handoffIDOf(t, answer)
-		var stored *int64
-		if err := rig.database.Pool.QueryRow(context.Background(), `select check_states_serial from handoffs where id = $1::uuid`, id).Scan(&stored); err != nil {
-			t.Fatalf("read the stored serial of the handoff %s wrote: %v", route, err)
-		}
-		if stored != nil {
-			t.Fatalf("the test handoff %s wrote stores check_states_serial %d, want it unset (null)", route, *stored)
-		}
-		if serial, held := serialMember(t, answer); held {
-			t.Fatalf("%s answers check_states_serial %d, want none", route, serial)
-		}
-		if read := handoffMembers(t, rig.handler, "/api/v1/handoffs/"+id); holdsSerial(t, read) {
-			t.Fatalf("GET /api/v1/handoffs/%s answers %v, want no check_states_serial", id, read)
-		}
+		wantNoStoredSerial(t, rig.database, id)
+		wantNoSerial(t, route, answer)
+		wantNoSerial(t, "GET /api/v1/handoffs/"+id, handoffMembers(t, rig.handler, "/api/v1/handoffs/"+id))
 	}
 }
 
@@ -265,25 +258,19 @@ func TestAHandoffWithNoSerialAnswersNone(t *testing.T) {
 	}
 
 	planned := wantCreated(t, "a plan handoff while a mark is due", postHandoff(t, rig.handler, rig.issue, "plan", `{"plan":"one"}`))
-	if _, held := serialMember(t, planned); held {
-		t.Fatalf("the plan handoff answered %v, want no check_states_serial", planned)
-	}
+	wantNoSerial(t, "the plan handoff", planned)
 	if left := markIDs(marksHeld(t, rig.database, rig.issue)); !slices.Equal(left, due) {
 		t.Fatalf("the marks of %s are %v after the plan handoff, want the due marks %v still held", rig.issue, left, due)
 	}
 	ids := []string{older, handoffIDOf(t, planned)}
 	for _, id := range ids {
 		for _, path := range []string{"/api/v1/handoffs/" + id, "/api/v2/handoffs/" + id} {
-			if read := handoffMembers(t, rig.handler, path); holdsSerial(t, read) {
-				t.Fatalf("GET %s answers %v, want no check_states_serial", path, read)
-			}
+			wantNoSerial(t, "GET "+path, handoffMembers(t, rig.handler, path))
 		}
 	}
 	for _, phase := range []string{"test", "plan"} {
 		path := "/api/v1/issues/" + rig.issue + "/handoffs/" + phase + "/latest"
-		if read := handoffMembers(t, rig.handler, path); holdsSerial(t, read) {
-			t.Fatalf("GET %s answers %v, want no check_states_serial", path, read)
-		}
+		wantNoSerial(t, "GET "+path, handoffMembers(t, rig.handler, path))
 	}
 	for _, path := range []string{
 		"/api/v1/issues/" + rig.issue + "/handoffs",
@@ -292,13 +279,7 @@ func TestAHandoffWithNoSerialAnswersNone(t *testing.T) {
 	} {
 		listed := listedHandoffs(t, rig.handler, path)
 		for _, id := range ids {
-			item, found := listed[id]
-			if !found {
-				t.Fatalf("GET %s lists %d handoffs and not %s", path, len(listed), id)
-			}
-			if _, held := serialMember(t, item); held {
-				t.Fatalf("GET %s lists %s as %v, want no check_states_serial", path, id, item)
-			}
+			wantNoSerial(t, "GET "+path+" of "+id, listedHandoff(t, listed, path, id))
 		}
 	}
 }
@@ -323,26 +304,17 @@ func TestV2HandoffReadsCarryNoCheckStatesSerial(t *testing.T) {
 	}
 	tested, planned := write("test"), write("plan")
 	testID, planID := handoffIDOf(t, tested), handoffIDOf(t, planned)
-	wantSerial := func(where string, members map[string]json.RawMessage) {
-		t.Helper()
-		if serial, held := serialMember(t, members); held {
-			t.Fatalf("%s answers check_states_serial %d, want none", where, serial)
-		}
-	}
-	wantSerial("POST of the test handoff", tested)
-	wantSerial("POST of the plan handoff", planned)
-	wantSerial("GET /api/v2/handoffs/{id} of the test handoff", handoffMembers(t, rig.handler, "/api/v2/handoffs/"+testID))
-	wantSerial("GET /api/v2/handoffs/{id} of the plan handoff", handoffMembers(t, rig.handler, "/api/v2/handoffs/"+planID))
+	wantNoSerial(t, "POST of the test handoff", tested)
+	wantNoSerial(t, "POST of the plan handoff", planned)
+	wantNoSerial(t, "GET /api/v2/handoffs/{id} of the test handoff", handoffMembers(t, rig.handler, "/api/v2/handoffs/"+testID))
+	wantNoSerial(t, "GET /api/v2/handoffs/{id} of the plan handoff", handoffMembers(t, rig.handler, "/api/v2/handoffs/"+planID))
 	for _, path := range []string{
 		"/api/v2/issues/" + rig.issue + "/handoffs",
 		"/api/v2/issues/" + rig.issue + "/handoffs?include=body",
 	} {
 		listed := listedHandoffs(t, rig.handler, path)
-		wantSerial("GET "+path+" of the test handoff", listed[testID])
-		wantSerial("GET "+path+" of the plan handoff", listed[planID])
-		if _, found := listed[planID]; !found {
-			t.Fatalf("GET %s lists no plan handoff %s", path, planID)
-		}
+		wantNoSerial(t, "GET "+path+" of the test handoff", listedHandoff(t, listed, path, testID))
+		wantNoSerial(t, "GET "+path+" of the plan handoff", listedHandoff(t, listed, path, planID))
 	}
 }
 
@@ -501,16 +473,8 @@ func TestATestHandoffDuringTheBackfillDrainAnswersAtOnceWhileItsIssueCannotSettl
 			}
 
 			id := handoffIDOf(t, handoff)
-			if serial, held := serialMember(t, handoff); held {
-				t.Fatalf("the test handoff answers check_states_serial %d, want none", serial)
-			}
-			var stored *int64
-			if err := rig.database.Pool.QueryRow(context.Background(), `select check_states_serial from handoffs where id = $1::uuid`, id).Scan(&stored); err != nil {
-				t.Fatalf("read the stored serial of the test handoff %s: %v", id, err)
-			}
-			if stored != nil {
-				t.Fatalf("the test handoff %s stores check_states_serial %d, want it unset (null)", id, *stored)
-			}
+			wantNoSerial(t, "the test handoff of "+issue, handoff)
+			wantNoStoredSerial(t, rig.database, id)
 			if records, events := handoffsOf(t, rig.database, issue, "test"); records != 1 || events != 1 {
 				t.Fatalf("%s holds %d test handoffs and %d handoff.recorded events, want exactly one of each", issue, records, events)
 			}

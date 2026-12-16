@@ -102,7 +102,7 @@ Dispatch records delivery deduplication and durable invalidation before it ackno
 A failed durable write is retried.
 Neither a publicized event nor a delayed event grants source access.
 The `dispatch_github_authority` notification prompts hot-cache eviction, with durable generation checks after a reconnect.
-The browser stream carries the ownerless `github_repository.invalidated` event.
+This release appends no ownerless `github_repository.invalidated` event to the browser stream, because the release a rollback reaches does not know the type; a page keeps its snippet copies until it reloads.
 
 A dot in an owner, repository, or ref name is written `_` in the subject, so `acme/site.io` is
 `notifications.github.acme.site_io`. A redelivered webhook is recognised and stored once: an event

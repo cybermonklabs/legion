@@ -107,7 +107,6 @@ func (in *Intake) endGitHubAuthority(ctx context.Context, change store.GitHubAut
 	if ended, err = store.EndGitHubAuthority(ctx, tx, change); err != nil {
 		return false, ended, err
 	}
-	// No github_repository.invalidated: this release withholds it (applyGitHubAuthority).
 	if err := tx.Commit(ctx); err != nil {
 		return false, ended, err
 	}

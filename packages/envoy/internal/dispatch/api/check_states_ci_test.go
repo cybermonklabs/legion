@@ -983,8 +983,18 @@ func TestASettledCIRunPublishesTheStateOfItsCheck(t *testing.T) {
 		rig.settler.hooks.afterCompute = func(string) { cancel() }
 		rig.settler.pass(ctx)
 		rig.settler.hooks.afterCompute = nil
-		if events := rig.stored.after(after); len(events) != 0 {
-			t.Fatalf("a settle whose transaction failed stored %v, want nothing", eventLines(events))
+		// What this release does with a settle: it stores the state in check_states and appends no
+		// event, so the failed settle is read there, and in the log, where it holds no event.
+		if row, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, eachHeadH1, "k3"); !held || row.state != "no" || row.reason != "no_result" {
+			t.Fatalf("after a settle whose transaction failed k3 at H1 is stored %+v (held %v), want no for no_result as the settle before stored it", row, held)
+		}
+		var stateEvents int
+		if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from events where issue_key = $1 and type = $2`,
+			rig.issue, model.CheckStateChangedEventType).Scan(&stateEvents); err != nil {
+			t.Fatalf("count the state events of %s: %v", rig.issue, err)
+		}
+		if changes := rig.stored.after(after); len(changes) != 0 || stateEvents != 0 {
+			t.Fatalf("a settle whose transaction failed told the changes %v and the log holds %d check.state_changed events, want neither", eventLines(changes), stateEvents)
 		}
 		if kept := markIDs(marksHeld(t, rig.database, rig.issue)); !slices.Equal(kept, before) {
 			t.Fatalf("after a settle whose transaction failed %s holds the marks %v, want them as they were: %v", rig.issue, kept, before)
