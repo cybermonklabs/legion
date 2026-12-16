@@ -259,9 +259,8 @@ func (w *workflowRuntime) startAtRefused(ctx context.Context, c supervise.Claim,
 const startAtRefusedSource = "start-at-refused"
 
 // startAtRefusedKey names d, a task of claim c whose start the shim refused, for startAtRefusedSource:
-// the claim's token, the task's generation and phase entry, and the branch it starts at. Its
-// delivery id is not part of it: the id can change while the task stays the same (supervise's
-// rotateTaskID), and every rewrite of the task keeps these four (rewritePending).
+// the claim's token, the task's generation and phase entry, and the branch it starts at, which
+// every rewrite of the task keeps (supervise's rewritePending).
 func startAtRefusedKey(c supervise.Claim, d supervise.Delivery) string {
 	return fmt.Sprintf("%s:%d:%d:%s", c.Token, d.Generation, d.Entry, d.StartAt.Bookmark)
 }

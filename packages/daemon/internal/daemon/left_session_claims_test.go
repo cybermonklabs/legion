@@ -299,7 +299,7 @@ type leftConn struct {
 	onPrompt func()
 }
 
-func (c *leftConn) Prompt(ctx context.Context, deliveryID, message string) error {
+func (c *leftConn) Prompt(ctx context.Context, deliveryID, message string) (string, error) {
 	c.mu.Lock()
 	hook := c.onPrompt
 	c.onPrompt = nil
