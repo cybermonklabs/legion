@@ -122,7 +122,7 @@ func (s *server) getReferences(w http.ResponseWriter, r *http.Request) {
 func (s *server) readReferences(
 	w http.ResponseWriter, r *http.Request, caller model.Actor, query refs.Query, ref text.Ref, unknownKinds []string, human bool,
 ) (graphReferencesRead, bool) {
-	hidden, err := s.hiddenRefs(r.Context(), caller, []text.Ref{ref})
+	hidden, err := s.hiddenRefs(r.Context(), s.callerViewerOnce(caller), []text.Ref{ref})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return graphReferencesRead{}, false

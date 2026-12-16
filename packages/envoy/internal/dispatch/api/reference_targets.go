@@ -13,9 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -176,11 +174,12 @@ func (s *server) referenceTargets(ctx context.Context, caller, who model.Actor, 
 		}
 		parsed[index] = ref
 	}
-	hidden, err := s.hiddenRefs(ctx, caller, parsed)
+	seen := s.callerViewerOnce(caller)
+	hidden, err := s.hiddenRefs(ctx, seen, parsed)
 	if err != nil {
 		return nil, err
 	}
-	ambiguous, err := s.wholeReferences(ctx, caller, who, parsed)
+	ambiguous, err := s.wholeReferences(ctx, seen, who, parsed)
 	if err != nil {
 		return nil, err
 	}
@@ -273,7 +272,7 @@ func referenceTargetNameTrees(answers []displaymodel.ReferenceTarget, trees bool
 // reads now (access.Resolve, refs.ResolvePrefixes' projects), so an item who may not see or of a
 // project caller does not read is no candidate for any prefix, as GET /api/v1/references reads one
 // prefix for its reader (wholeReference).
-func (s *server) wholeReferences(ctx context.Context, caller, who model.Actor, references []text.Ref) (ambiguous []bool, err error) {
+func (s *server) wholeReferences(ctx context.Context, seen readerProjects, who model.Actor, references []text.Ref) (ambiguous []bool, err error) {
 	short := make([]refs.ShortID, len(references))
 	var asked []refs.ShortID
 	for index, ref := range references {
@@ -287,7 +286,7 @@ func (s *server) wholeReferences(ctx context.Context, caller, who model.Actor, r
 	if len(asked) == 0 {
 		return nil, nil
 	}
-	projects, err := access.Resolve(asof.WithoutCut(ctx), s.deps.Store.Pool, caller)
+	projects, err := seen(ctx)
 	if err != nil {
 		return nil, err
 	}

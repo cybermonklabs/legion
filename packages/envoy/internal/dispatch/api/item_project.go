@@ -174,9 +174,9 @@ func itemAddressOf(ref text.Ref) (kind, key string, named bool) {
 }
 
 // hiddenItemRefs answers, for each of references, whether it names an item (itemAddressOf) of a
-// project caller does not read now (documentsHiddenFrom), the rule withinSeenItem holds a route's
-// path to; nil where none of them is hidden.
-func (s *server) hiddenItemRefs(ctx context.Context, caller model.Actor, references []text.Ref) ([]bool, error) {
+// project its reader does not read now (documentsHiddenSeenBy), the rule withinSeenItem holds a
+// route's path to; nil where none of them is hidden.
+func (s *server) hiddenItemRefs(ctx context.Context, seen readerProjects, references []text.Ref) ([]bool, error) {
 	keys := map[string][]string{}
 	for _, ref := range references {
 		if kind, key, named := itemAddressOf(ref); named {
@@ -185,7 +185,7 @@ func (s *server) hiddenItemRefs(ctx context.Context, caller model.Actor, referen
 	}
 	hiddenAt := map[string]map[string]bool{}
 	for kind, named := range keys {
-		hidden, err := s.documentsHiddenFrom(ctx, caller, itemProjectsBy[kind], named)
+		hidden, err := s.documentsHiddenSeenBy(ctx, seen, itemProjectsBy[kind], named)
 		if err != nil {
 			return nil, err
 		}
@@ -205,14 +205,15 @@ func (s *server) hiddenItemRefs(ctx context.Context, caller model.Actor, referen
 
 // hiddenRefs answers, for each of references, whether it names a document (hiddenDocumentRefs) or
 // an item (hiddenItemRefs) of a project caller does not read now: what a graph read whose query
-// names its targets by their addresses answers as targets that do not exist. It answers nil where
-// none of them is hidden.
-func (s *server) hiddenRefs(ctx context.Context, caller model.Actor, references []text.Ref) ([]bool, error) {
-	documents, err := s.hiddenDocumentRefs(ctx, caller, references)
+// names its targets by their addresses answers as targets that do not exist. Both halves read one
+// viewer (callerViewerOnce), which the caller may read again for the short ids of the same set. It
+// answers nil where none of them is hidden.
+func (s *server) hiddenRefs(ctx context.Context, seen readerProjects, references []text.Ref) ([]bool, error) {
+	documents, err := s.hiddenDocumentRefsSeenBy(ctx, seen, references)
 	if err != nil {
 		return nil, err
 	}
-	items, err := s.hiddenItemRefs(ctx, caller, references)
+	items, err := s.hiddenItemRefs(ctx, seen, references)
 	switch {
 	case err != nil:
 		return nil, err

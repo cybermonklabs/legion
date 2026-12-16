@@ -239,13 +239,19 @@ const (
 // read whose query names documents by their addresses (documentsHiddenFrom). It answers nil where
 // none of them is hidden.
 func (s *server) hiddenDocumentRefs(ctx context.Context, caller model.Actor, references []text.Ref) ([]bool, error) {
+	return s.hiddenDocumentRefsSeenBy(ctx, s.callerViewerOnce(caller), references)
+}
+
+// hiddenDocumentRefsSeenBy is hiddenDocumentRefs for a read that resolved its caller's projects
+// itself (seenBy).
+func (s *server) hiddenDocumentRefsSeenBy(ctx context.Context, seen readerProjects, references []text.Ref) ([]bool, error) {
 	addresses := make([]string, 0, len(references))
 	for _, ref := range references {
 		if address, named := documentAddressOf(ref); named {
 			addresses = append(addresses, address)
 		}
 	}
-	hiddenAt, err := s.documentsHiddenFrom(ctx, caller, documentProjectsByAddress, addresses)
+	hiddenAt, err := s.documentsHiddenSeenBy(ctx, seen, documentProjectsByAddress, addresses)
 	if err != nil || len(hiddenAt) == 0 {
 		return nil, err
 	}
@@ -264,6 +270,35 @@ func (s *server) hiddenDocumentRefs(ctx context.Context, caller model.Actor, ref
 // document between projects, and caller's viewer is resolved only where one of them belongs to a
 // project.
 func (s *server) documentsHiddenFrom(ctx context.Context, caller model.Actor, statement string, keys []string) (map[string]bool, error) {
+	return s.documentsHiddenSeenBy(ctx, s.callerViewerOnce(caller), statement, keys)
+}
+
+// seenBy answers the projects one caller of a read reads now, once however many times a read asks
+// it: a read that holds several kinds of target to the rule (hiddenRefs) and then resolves the
+// short ids among the same projects (wholeReferences) resolves one viewer for all of them.
+type readerProjects func(ctx context.Context) (model.Viewer, error)
+
+// callerViewerOnce is the projects caller reads now (access.Resolve), read at the first call and
+// answered from there on.
+func (s *server) callerViewerOnce(caller model.Actor) readerProjects {
+	var viewer model.Viewer
+	read := false
+	return func(ctx context.Context) (model.Viewer, error) {
+		if read {
+			return viewer, nil
+		}
+		resolved, err := access.Resolve(asof.WithoutCut(ctx), s.deps.Store.Pool, caller)
+		if err != nil {
+			return model.Viewer{}, err
+		}
+		viewer, read = resolved, true
+		return viewer, nil
+	}
+}
+
+// documentsHiddenSeenBy is documentsHiddenFrom for a read that resolved its caller's projects
+// itself (seenBy), so several reads of one request resolve one viewer.
+func (s *server) documentsHiddenSeenBy(ctx context.Context, seen readerProjects, statement string, keys []string) (map[string]bool, error) {
 	if len(keys) == 0 {
 		return nil, nil
 	}
@@ -276,7 +311,7 @@ func (s *server) documentsHiddenFrom(ctx context.Context, caller model.Actor, st
 	if err != nil || len(projects) == 0 {
 		return nil, err
 	}
-	viewer, err := access.Resolve(ctx, s.deps.Store.Pool, caller)
+	viewer, err := seen(ctx)
 	if err != nil {
 		return nil, err
 	}
