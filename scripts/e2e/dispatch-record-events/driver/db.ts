@@ -3,7 +3,7 @@
 // (ACC_DATABASE_URL). psql takes that URL without its password as its argument and the password
 // in PGPASSWORD, so no process's arguments hold it: splitDatabaseUrl splits the URL as libpq reads
 // it, and refuses a URL whose password it could not take out.
-import { splitDatabaseUrl, withDatabase } from "../../../../packages/dispatch/e2e/pg-url";
+import { splitDatabaseUrl, withDatabase } from "@legion/dispatch-e2e/pg-url";
 import type { Json } from "./http";
 import { options } from "./options";
 
