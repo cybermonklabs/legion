@@ -523,8 +523,12 @@ go_test(
     services = ["postgres"],  # keep
     # resources:memory: the race build of the whole package peaked at 5,264,676 kB (5,391 MB) in
     # throwaway run 45669988563 (job 139402324250), and persistence_test.go records peaks of
-    # 4.77-5.31 GB; 5,800 MB holds that peak with the margin the listener's tag keeps.
-    tags = ["resources:memory:5800"],  # keep
+    # 4.77-5.31 GB; 5,800 MB holds that peak with the margin the listener's tag keeps. slow: its
+    # row in .github/ci/test-times.json measures it above 600 s uncached.
+    tags = [
+        "resources:memory:5800",
+        "slow",
+    ],  # keep
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
@@ -631,7 +635,7 @@ go_test_part(
 # dispatchSourceFiles reads every non-test Go file under internal/dispatch ("..") and cmd
 # ("../../../cmd"), and the fence test also reads refs' sources (../refs), which the runfiles hold
 # only through these two trees. An edit to any file there runs these two tests again, and not
-# docs_test.
+# docs_test. It gives docs_test's tags without slow: no test-times row measures it above 600 s.
 # keep
 go_test_part(
     name = "docs_walks_test",
@@ -647,6 +651,7 @@ go_test_part(
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
     ],
     race = "on",
+    tags = ["resources:memory:5800"],
 )
 
 # The block-path test, which builds this package's tests with the declared go and module proxy in
