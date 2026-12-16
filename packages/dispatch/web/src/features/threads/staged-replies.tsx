@@ -68,11 +68,8 @@ function firstDrawnEnd(shown: readonly { readonly body: string }[], from: number
  * all are drawn, every one is drawn at once, in the same task and before the browser acts on it,
  * by: a press, a wheel or a touch in the scroller that holds that place, whose wheel and touch
  * listeners block its scroll until the draw ends so the reader never scrolls onto the stand-in; a
- * key of `VIEW_KEYS`; a scroll that brings that place within two screens; and `finish`. A thread
- * with no scroller of its own scrolls with the page, whose every scroll a blocking listener on
- * the window would hold, so there the wheel and touch are heard passively and the scroll can show
- * the stand-in until the draw ends. New data of the thread (`dataAt`) is drawn whole at once too,
- * so no update waits on the staging.
+ * key of `VIEW_KEYS`; a scroll that brings that place within two screens; and `finish`. New data
+ * of the thread (`dataAt`) is drawn whole at once too, so no update waits on the staging.
  */
 export function useStagedReplies<Reply extends { readonly id: string; readonly body: string }>(
   shown: readonly Reply[],
@@ -129,7 +126,7 @@ export function useStagedReplies<Reply extends { readonly id: string; readonly b
       if (place !== undefined && place.top < 2 * window.innerHeight) drawAll();
     };
     const heard = (type: "pointerdown" | "touchstart" | "wheel") =>
-      ({ capture: true, passive: type === "pointerdown" || scroller === window }) as const;
+      ({ capture: true, passive: type === "pointerdown" }) as const;
     for (const type of ["pointerdown", "touchstart", "wheel"] as const) {
       scroller.addEventListener(type, pressed, heard(type));
     }

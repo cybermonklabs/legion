@@ -734,66 +734,72 @@ for (const [input, fire] of [
 }
 
 // A wheel or touch heard passively lets the browser scroll first, onto the place of the replies
-// still to draw, for as long as their draw runs; on the window a blocking listener would hold
-// every scroll of the page.
-test("a long thread in a scroller holds a wheel's scroll there until every reply is drawn, then stops listening", () => {
-  const staged = ["pointerdown", "touchstart", "wheel"];
-  const heard: { on: string; type: string; passive: boolean | undefined }[] = [];
-  const listening = new Map<string, Set<EventListenerOrEventListenerObject>>();
-  const scroller = document.createElement("div");
-  scroller.setAttribute("data-inbox-pane-scroller", "");
-  document.body.append(scroller);
-  const record = (target: EventTarget, on: string) => {
-    const own = ["addEventListener", "removeEventListener"].map(
-      (name) => [name, Object.getOwnPropertyDescriptor(target, name)] as const
-    );
-    const add = target.addEventListener.bind(target);
-    const remove = target.removeEventListener.bind(target);
-    target.addEventListener = (type, listener, options) => {
-      const capturing = typeof options === "object" && options.capture === true;
-      if (listener !== null && capturing && staged.includes(type)) {
-        heard.push({ on, passive: options.passive, type });
-        listening.set(type, (listening.get(type) ?? new Set()).add(listener));
-      }
-      add(type, listener, options);
+// still to draw, for as long as their draw runs.
+test.each([
+  { place: "in a scroller", ownScroller: true },
+  { place: "with no scroller of its own", ownScroller: false },
+])(
+  "a long thread $place holds a wheel's scroll until every reply is drawn, then stops listening",
+  ({ ownScroller }) => {
+    const staged = ["pointerdown", "touchstart", "wheel"];
+    const heard: { on: string; type: string; passive: boolean | undefined }[] = [];
+    const listening = new Map<string, Set<EventListenerOrEventListenerObject>>();
+    const host = document.createElement("div");
+    if (ownScroller) host.setAttribute("data-inbox-pane-scroller", "");
+    document.body.append(host);
+    const record = (target: EventTarget, on: string) => {
+      const own = ["addEventListener", "removeEventListener"].map(
+        (name) => [name, Object.getOwnPropertyDescriptor(target, name)] as const
+      );
+      const add = target.addEventListener.bind(target);
+      const remove = target.removeEventListener.bind(target);
+      target.addEventListener = (type, listener, options) => {
+        const capturing = typeof options === "object" && options.capture === true;
+        if (listener !== null && capturing && staged.includes(type)) {
+          heard.push({ on, passive: options.passive, type });
+          listening.set(type, (listening.get(type) ?? new Set()).add(listener));
+        }
+        add(type, listener, options);
+      };
+      target.removeEventListener = (type, listener, options) => {
+        if (listener !== null) listening.get(type)?.delete(listener);
+        remove(type, listener, options);
+      };
+      return () => {
+        for (const [name, descriptor] of own) {
+          if (descriptor === undefined) Reflect.deleteProperty(target, name);
+          else Object.defineProperty(target, name, descriptor);
+        }
+      };
     };
-    target.removeEventListener = (type, listener, options) => {
-      if (listener !== null) listening.get(type)?.delete(listener);
-      remove(type, listener, options);
-    };
-    return () => {
-      for (const [name, descriptor] of own) {
-        if (descriptor === undefined) Reflect.deleteProperty(target, name);
-        else Object.defineProperty(target, name, descriptor);
-      }
-    };
-  };
-  const restore = [record(window, "window"), record(scroller, "scroller")];
-  const view = render(drawLong(longThread(200)), { container: scroller });
-  try {
-    expect(drawnReplies(scroller)).toBe(40);
-    expect(heard.filter(({ on }) => on === "window")).toEqual([]);
-    expect(Object.fromEntries(heard.map(({ type, passive }) => [type, passive]))).toEqual({
-      pointerdown: true,
-      touchstart: false,
-      wheel: false,
-    });
-    const wheel = new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 100 });
-    act(() => {
-      scroller.dispatchEvent(wheel);
-    });
-    expect(drawnReplies(scroller)).toBe(200);
-    expect(wheel.defaultPrevented).toBe(false);
-    const still = [...listening]
-      .filter(([, listeners]) => listeners.size > 0)
-      .map(([type]) => type);
-    expect(still, "the staging still listens with every reply drawn").toEqual([]);
-  } finally {
-    view.unmount();
-    for (const undo of restore) undo();
-    scroller.remove();
+    const restore = [record(window, "window"), record(host, "scroller")];
+    const view = render(drawLong(longThread(200)), { container: host });
+    const scroller = ownScroller ? host : window;
+    try {
+      expect(drawnReplies(host)).toBe(40);
+      expect(heard.filter(({ on }) => on !== (ownScroller ? "scroller" : "window"))).toEqual([]);
+      expect(Object.fromEntries(heard.map(({ type, passive }) => [type, passive]))).toEqual({
+        pointerdown: true,
+        touchstart: false,
+        wheel: false,
+      });
+      const wheel = new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 100 });
+      act(() => {
+        scroller.dispatchEvent(wheel);
+      });
+      expect(drawnReplies(host)).toBe(200);
+      expect(wheel.defaultPrevented).toBe(false);
+      const still = [...listening]
+        .filter(([, listeners]) => listeners.size > 0)
+        .map(([type]) => type);
+      expect(still, "the staging still listens with every reply drawn").toEqual([]);
+    } finally {
+      view.unmount();
+      for (const undo of restore) undo();
+      host.remove();
+    }
   }
-});
+);
 
 test("a key that only moves to another row draws no more of a long thread", () => {
   const view = render(drawLong(longThread(200)));
