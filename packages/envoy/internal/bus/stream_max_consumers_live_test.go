@@ -11,7 +11,7 @@
 // that changes MaxConsumers on a stream that already exists (maxConsumersRefusal), and older
 // than 2.15, so it caps no stream that sets no cap and this binary leaves such a stream alone
 // there (serverDefaultsAnUnsetCap), and both of those cases are proved here. The other is the
-// image the clustered hub itself runs, nats:2.15.3-alpine, which the hub half below reconciles
+// image the clustered hub itself runs, nats:2.15.4-alpine, which the hub half below reconciles
 // the stream on: only a real image is the image the hub runs, and the issue's c-hub-reconcile
 // check names it.
 //
@@ -80,7 +80,7 @@ func liveServerJetStream(t *testing.T, image string) (string, nats.JetStreamCont
 }
 
 // What a stream carrying no consumer cap means is the server's, and this test puts both answers
-// to a real server. On the image the clustered hub runs, nats-server 2.15.3, such a stream is
+// to a real server. On the image the clustered hub runs, nats-server 2.15.4, such a stream is
 // capped at the server's own default of 1000, so this binary raises it to the cap it compiles
 // (streamMaxConsumers); on the copy of nats:2.10 the same stream has no limit at all, so the
 // binary leaves it exactly as it is. The gate between the two is serverDefaultsAnUnsetCap, read
