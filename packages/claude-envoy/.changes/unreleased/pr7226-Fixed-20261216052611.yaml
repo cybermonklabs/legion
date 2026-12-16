@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  In a Legion pane whose bridge takes receipts, a person's Send the bridge answers taken now gets
+  its write receipt also where Claude Code's mod has no link to the session and so reports no row
+  of it. The plugin watches the Send from that answer for the bridge's settled line of the take,
+  keeping it in the session's turn state (inbox_holds) and a receipts connection open, and posts
+  the write receipt once, at that line or at the Send's own row, whichever comes first. Before,
+  the receipt waited for the row alone and stayed pending until a restart.
+time: 2026-12-16T05:26:11Z
+custom:
+  Issue: pr7226

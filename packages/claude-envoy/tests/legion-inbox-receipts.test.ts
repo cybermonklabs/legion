@@ -587,3 +587,32 @@ test("the host saves each hold as it begins, and the list without it once it end
   // Each hold a frame of this process holds reports its take through that frame alone.
   expect(settles).toEqual([])
 })
+
+// The bridge sends a settled line of every take of a person's Send's line, a take it answers
+// taken among them, and only that line proves the write where Claude Code reports no row of it.
+test("a person's Send answered taken is watched for the bridge's settled line of its take, which the host saves and reports settled, and an agent's line answered taken is not watched", async () => {
+  const inbox = await bridge(({ id }) => ({ id, ok: true }))
+  const notifier = createInboxNotifier(inbox.path, inbox.path, inbox.path, inbox)
+  const { host, saves, takes, settles } = recordingHost()
+  notifier.receipts?.bind(host)
+  expect(await notifier.notification({ content: "agent", eventId: "evt-agent" })).toBe("taken")
+  expect(saves).toEqual([])
+  expect(
+    await notifier.notification({
+      content: "the person's words",
+      eventId: "evt-send",
+      messageId: SEND.messageId,
+      nativeAttempt: SEND,
+    }),
+  ).toBe("taken")
+  const uuid = inbox.deliveries("evt-send")[0]?.uuid
+  if (uuid === undefined) throw new Error("no line of the Send reached the bridge")
+  expect(saves).toEqual([[["evt-send", uuid]]])
+  const receipts = await until("the receipts connection", () => inbox.receipts[0])
+  send(receipts, { kind: "settled", id: "evt-send", uuid })
+  await until("the acknowledgement", () => inbox.acks().length === 1)
+  expect(takes).toEqual([["evt-send", uuid]])
+  expect(settles).toEqual([["evt-send", uuid]])
+  expect(saves.at(-1)).toEqual([])
+  await until("the closed receipts connection", () => receipts.closed || receipts.destroyed)
+})

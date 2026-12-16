@@ -894,7 +894,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   }
 
   /** Takes the bridge's settled line of a hold no frame of this process holds and no watch names:
-   *  one the turn state restored after a restart, or a watched Send's whose row came while its
+   *  one the turn state restored after a restart, a Send's the bridge answered taken, which the
+   *  inbox watches for the settled line of that take, or a watched Send's whose row came while its
    *  reservation stood, which went the way every Send's row goes (`lateRow`). The bridge sends
    *  that line only once a read of the transcript found the Send's row and an fsync covered it,
    *  so it records the take and the Send's native write, whose receipt posts once
@@ -1143,8 +1144,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   /** Takes the Legion bridge's durable take of the attempt `key` names
    *  (`UserTurnState.confirmTake`): the receipt of its native write, which waited for the take,
    *  posts now where the Send's own row is recorded already (`written`), and otherwise once the
-   *  row comes (`observe`). The hold of a Send's frame that the bridge's settled line ends waits
-   *  for no row, since that line proves the write itself (`inject`). */
+   *  row comes (`observe`) or the bridge's settled line of the take does (`settledHold`), which
+   *  proves the write itself. The hold of a Send's frame that the bridge's settled line ends waits
+   *  for no row either (`inject`). */
   const bridgeTake = async (
     key: string,
     written: (() => Promise<void>) | undefined,
@@ -1653,8 +1655,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           return outcome
         }
         options.taken({ sessionId: acceptingSessionId, messageId: turn.messageId })
-        // A take from a receipt-capable bridge can rest on a `result` alone, which proves no
-        // transcript write, so there it confirms the write only beside the Send's own row.
+        // A taken answer records the take alone: the write receipt posts beside the Send's own
+        // row, or at the settled line the bridge sends of the take, which the inbox watches for.
         if (receiptBridge) await bridgeTake(key, bridgeWritten)
         else await bridgeWritten?.()
       }
