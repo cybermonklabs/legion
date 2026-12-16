@@ -888,12 +888,25 @@ func cutReadsCaseName(every int, reader string) string {
 }
 
 // cutReadsEachCase runs run as a subtest of t, named changed_1_in_<every>/<reader>
-// (cutReadsCaseName), for each case of the fixture in database at cut, in this order: no item, one
-// in twenty and one in two changed after the cut (cutReadsChangeEveries, cutReadsChangeEvery,
-// whose changes stay for the cases after them), each for every reader ("all") and then for a
-// reader who may see few ("few", cutReadsFewItems, whose nodes it removes again after that
-// subtest).
+// (cutReadsCaseName), for each case of the fixture in database at cut, in cutReadsSchedule's
+// order, after the writes it makes before that case.
 func cutReadsEachCase(t *testing.T, database *store.Store, cut asof.Cut, run func(t *testing.T, every int, reader string)) {
+	t.Helper()
+	cutReadsSchedule(t, database, cut, func(every int, reader string) bool {
+		t.Run(cutReadsCaseName(every, reader), func(t *testing.T) { run(t, every, reader) })
+		return true
+	})
+}
+
+// cutReadsSchedule makes in database, a fixture at cut, the writes of each case in turn and calls
+// visit at each case once its writes are made, in this order: no item, one in twenty and one in
+// two changed after the cut (cutReadsChangeEveries, cutReadsChangeEvery, whose changes stay for
+// the cases after them), each for every reader ("all") and then for a reader who may see few
+// ("few", cutReadsFewItems, whose nodes it writes before that case and removes again after it).
+// It stops at the case where visit answers false, with that case's writes made and nothing after
+// them. cutReadsEachCase runs the cases in one database by it, and cutReadsCaseChanges makes one
+// case's writes in a copy of its own by it, so both make the same writes in the same order.
+func cutReadsSchedule(t *testing.T, database *store.Store, cut asof.Cut, visit func(every int, reader string) bool) {
 	t.Helper()
 	for _, every := range cutReadsChangeEveries {
 		if every > 0 {
@@ -903,7 +916,9 @@ func cutReadsEachCase(t *testing.T, database *store.Store, cut asof.Cut, run fun
 			if reader == "few" {
 				cutReadsFewItems(t, database, true)
 			}
-			t.Run(cutReadsCaseName(every, reader), func(t *testing.T) { run(t, every, reader) })
+			if !visit(every, reader) {
+				return
+			}
 			if reader == "few" {
 				cutReadsFewItems(t, database, false)
 			}
@@ -913,35 +928,25 @@ func cutReadsEachCase(t *testing.T, database *store.Store, cut asof.Cut, run fun
 
 // cutReadsCaseChanges makes in database, a copy of a fixture as no case has changed it, with its
 // cut at cut, every write cutReadsEachCase makes in its one database before it runs the case of
-// every and reader, in the same order: the change of each case of cutReadsChangeEveries up to
-// every's (cutReadsChangeEvery), and the nodes of the reader who may see few (cutReadsFewItems),
-// written before each case of that reader and removed again after each that comes before this
-// case. The removals count: each leaves graph_nodes and its indexes as large as they grew, and
-// main's arms probe graph_nodes for each window they test (refs.VisibleKind), so the blocks main's
-// statement reads in a case, which rule 6 holds the head's to, are those it reads after the
-// earlier cases' writes. In one_message_crosses_cap with one in two changed for every reader, on a
-// copy where no earlier case had written and removed its nodes, main's comment arm read 28,556
-// blocks and the head's 29,503, so rule 6 failed there, against 38,106 and 29,502 after them in
-// cutReadsEachCase's one database.
+// every and reader (cutReadsSchedule): the change of each case up to every's, and the nodes of the
+// reader who may see few, written before each case of that reader and removed again after each
+// that comes before this case. The removals count: each leaves graph_nodes and its indexes as large
+// as they grew, and main's arms probe graph_nodes for each window they test (refs.VisibleKind), so
+// the blocks main's statement reads in a case, which rule 6 holds the head's to, are those it reads
+// after the earlier cases' writes. In one_message_crosses_cap with one in two changed for every
+// reader, on a copy where no earlier case had written and removed its nodes, main's comment arm
+// read 28,556 blocks and the head's 29,503, so rule 6 failed there, against 38,106 and 29,502
+// after them in cutReadsEachCase's one database.
 func cutReadsCaseChanges(t *testing.T, database *store.Store, cut asof.Cut, every int, reader string) {
 	t.Helper()
-	for _, changed := range cutReadsChangeEveries {
-		if changed > 0 {
-			cutReadsChangeEvery(t, database, cut, changed)
-		}
-		for _, read := range cutReadsReaders {
-			if read == "few" {
-				cutReadsFewItems(t, database, true)
-			}
-			if changed == every && read == reader {
-				return
-			}
-			if read == "few" {
-				cutReadsFewItems(t, database, false)
-			}
-		}
+	reached := false
+	cutReadsSchedule(t, database, cut, func(changed int, read string) bool {
+		reached = changed == every && read == reader
+		return !reached
+	})
+	if !reached {
+		t.Fatalf("cutReadsEachCase runs no case of %d and %s", every, reader)
 	}
-	t.Fatalf("cutReadsEachCase runs no case of %d and %s", every, reader)
 }
 
 // Mutate only the inputs compared with the present. Present item rows, events and embeddings
