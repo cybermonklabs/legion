@@ -561,8 +561,9 @@
 // head where the step reviews and its row approved, or else, where that leaves none, the head of
 // T's own pull request; it becomes T's JoinedHead, and its PassedHead where that place implements
 // or T implements nothing. Where T's line merges and the place is its last step, the merge's gate
-// is read: where it is shut T waits for attestation and the move stops there. A task that moves
-// on leaves its step's Wait behind.
+// is read: where it is shut T waits for attestation and the move stops there. The wait withdraws the
+// starts still owed at T's place and role (moot, entry superseded); the wait's release owes a fresh
+// entry. A task that moves on leaves its step's Wait behind.
 // The merge's gate opens where each task of the issue but T is done, T's own head is current (its
 // pull request stands at its JoinedHead and a read or its merge proves that head), its needs are
 // done, its join is current, every attester of T and of each input they co-read covered its inputs,
