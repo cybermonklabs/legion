@@ -143,6 +143,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - A plugin that asks for take receipts gets a hold where it would get a refusal, and the bridge sends it a settled or refused line of each held line only once the journal holds that decision durable; a Send answered `transcript_unread` gets one too, once later evidence decides it.
   Claude Code never fsyncs its transcript, so where the bridge takes receipts it is the transcript's one syncer and the plugin makes no fsync: Linux reports a writeback error once to each file open when it happened, so a second syncer could see a success where the error went to the other.
   Such a plugin's Send is answered taken only once an fsync covers its row, and is held until then, so no later line waits on the fsync; where no fsync can cover the row, it is answered `transcript_unread`.
+  A Send answered taken gets a settled line too, once its owed mark is durable, since its plugin hears of the Send's row only over Claude Code's mod link, which may be down.
   A line marked `row_seen`, a Send whose row its plugin already holds while no take of it reached the plugin, is never handed to Claude Code: the journal or a read of the transcript decides it, and it stays owed until one does.
 
 - Claude Code skips a stdin line whose uuid it has read, answering with its echo alone, so the bridge never writes one uuid twice to the Claude Code process that read it, on any path that brings a line back.

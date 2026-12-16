@@ -456,7 +456,8 @@ for (const take of ["the taken answer", "the settled line"] as const) {
 
 // The plugin keeps a row that matched no message for an hour at most (`UNMATCHED_ROW_MS`). Past
 // that, the take line still saves the row id, so the next restart's read of the transcript finds
-// the row by it.
+// the row by it. The bridge's settled line of the take, which reached no process before the first
+// closed, comes on the receipts connection the restarted server reopens for its watch of the Send.
 test("Claude Code's row under the row id a later taken answer names, a day after the row came, is not taken then, and the next restart finds it by the saved row id and posts the write receipt once", async () => {
   const directory = scratch()
   const answer = Promise.withResolvers<void>()
@@ -480,9 +481,12 @@ test("Claude Code's row under the row id a later taken answer names, a day after
     await first.close()
     resetUserTurnAcceptsForTests()
   }
+  const opened = inbox.receipts.length
   const second = await pane(directory, new Set([ROW]))
   try {
     await second.router().recover()
+    await until("the reopened receipts connection", () => inbox.receipts.length > opened)
+    await inbox.settle(ROW)
     await until("the write receipt", () => second.written().length > 0)
     await attemptQuiet()
     await second.router().recover()
@@ -513,14 +517,16 @@ async function takenThenClosed(directory: string): Promise<void> {
 }
 
 // The restarted pane finds the Send's row by the row id its turn file saved, in the restore's
-// read of Claude Code's transcript (`read`) or as a row Claude Code appends after it (`live`). It
-// hands the bridge the Send's line once more, marked row_seen, whose taken answer posts the write
-// receipt: once, whatever later passes run.
+// read of Claude Code's transcript (`read`) or as a row Claude Code appends after it (`live`). The
+// bridge's settled line of the take, which reached no process before the first closed, comes on
+// the receipts connection the restarted pane reopens for its watch of the Send, and posts the write
+// receipt: once, whatever later passes run, and with no line of the Send handed over again.
 for (const row of ["read", "live"] as const) {
   test(`a restarted server finds the Send's row by the row id the bridge handed its line over again under, which its turn file saved, and posts the write receipt once (${row})`, async () => {
     const directory = scratch()
     const inbox = await bridge(join(directory, "inbox.sock"), "ok", { row: ROW })
     await takenThenClosed(directory)
+    const opened = inbox.receipts.length
     const second = await pane(directory, new Set(row === "read" ? [ROW] : []))
     try {
       await second.router().recover()
@@ -528,11 +534,13 @@ for (const row of ["read", "live"] as const) {
         second.router().observe(liveRow(ROW))
         await second.router().recover()
       }
+      await until("the reopened receipts connection", () => inbox.receipts.length > opened)
+      await inbox.settle(ROW)
       await until("the write receipt", () => second.written().length > 0)
       await attemptQuiet()
       for (let pass = 0; pass < 3; pass++) await second.router().recover()
       expect(second.written()).toEqual([["written", MESSAGE, 1]])
-      expect(inbox.lines.filter((line) => line.row_seen === true)).toHaveLength(1)
+      expect(inbox.lines.filter((line) => line.row_seen === true)).toEqual([])
       await rowIsTheSends(second)
     } finally {
       await second.close()

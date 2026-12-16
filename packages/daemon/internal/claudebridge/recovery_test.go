@@ -325,9 +325,9 @@ func TestARestartTakesAnAttemptWhoseTakeTheJournalHolds(t *testing.T) {
 			if record := r.journalHolds(JournalUndecided, dispatchUUID); record != nil {
 				t.Fatalf("the restart recorded %s for a taken attempt: %+v", JournalUndecided, record)
 			}
-			// The one owed mark of a taken attempt is its take_unrecorded answer's, which owes the
-			// Send's settled line (holdUnsynced), not the restart's.
-			if record := r.journalHolds(JournalOwed, dispatchUUID); record != nil && !strings.Contains(r.log.String(), "Envoy delivery send is taken, and is answered "+codeTakeUnrecorded) {
+			// The one owed mark of a taken attempt is its answer's, which owes the Send's settled
+			// line (holdUnsynced, settleSynced), not the restart's.
+			if record := r.journalHolds(JournalOwed, dispatchUUID); record != nil && !strings.Contains(r.log.String(), "Envoy delivery send is taken, and is answered ") {
 				t.Fatalf("the restart recorded %s for a taken attempt: %+v", JournalOwed, record)
 			}
 		})
