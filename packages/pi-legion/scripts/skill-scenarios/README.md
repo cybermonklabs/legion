@@ -589,7 +589,7 @@ It refuses the case where the catch-up cannot be written from the record as of t
 
 - a root that can rest on an owned issue at the moment, which no notice need show: Dispatch's observations hold no gate row, the daemon of a root in another project tells the ancestor's architect nothing of the rest (`workflow/gate_basis.go` `ancestorInLiveTree`), and a notice can go to a sub-owner or arrive after the moment.
   A root registers its basis on an issue of its own Dispatch `child_of` chain (`BASIS_NOT_ON_CHAIN`), so such a root was under the issue it rests on when it came to rest.
-  It rests there for its generation wherever it moves after, since a move in Dispatch ends no rest (the daemon's `record/store.go`, `rests_on`).
+  It rests there for its generation wherever it moves after, since a move in Dispatch ends no rest (the daemon's `record/store_design_gates.go`, `rests_on`).
   The stage walks from the owned issues and reads, at the cut, each issue it reaches: its children, and each issue that its whole event log shows left it, a `child.removed` event of any time.
   Dispatch writes that event on the old parent's log at each move, so an issue that was under an owned issue at some time and is not at the moment left, itself or with an issue above it, an issue the walk reaches, and the walk reaches it too.
   It reads issues of any project and status, members of the owner's recorded tree among them: a member the owner does not own, one under an issue outside the tree, can hold a root under it.
