@@ -118,6 +118,9 @@ type workflowRuntime struct {
 	// bootStarted is when this boot started (recordBoot), the source time of the restart the boot
 	// tells the workflow core (restartCore); the zero time where no boot was recorded.
 	bootStarted time.Time
+	// release is the build this daemon names itself by (dispatchRelease), recorded on its boot row
+	// (recordBoot, store.Store.SetBootRelease); "" for a build that names none.
+	release string
 	// tokens mints every lease the workflow's own reads and writes use. apps is that same token
 	// source whole, the leases and the owners each App is installed on (appauth.Source), which
 	// the daemon hands on to the runtime it builds and to the API's routes (run, serve): both
@@ -942,7 +945,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	client := daemonDispatchClient(cfg, dispatchTransport, release, log)
 	w := &workflowRuntime{
 		tokens: tokens, apps: tokens, forget: forget, installs: installs, dispatch: client, repositories: repos,
-		grants: credential.New(nil), projectID: projectID, dispatchProject: cfg.Project, stateDir: cfg.StateDir, acts: acts, log: log,
+		grants: credential.New(nil), projectID: projectID, dispatchProject: cfg.Project, stateDir: cfg.StateDir, acts: acts, log: log, release: release,
 		failed:     make(chan error, 1),
 		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1), heardWake: make(chan struct{}, 1),
 		heldWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1), followWake: make(chan struct{}, 1),
@@ -1141,6 +1144,9 @@ func (w *workflowRuntime) recordBoot(ctx context.Context, st *store.Store) error
 		return err
 	}
 	w.bootRecord, w.bootStore, w.bootStarted = id, st, startedAt
+	if err := st.SetBootRelease(ctx, id, w.release); err != nil {
+		return err
+	}
 	w.engine.AwaitBoot(w.bootFact(id))
 	if reset.EarlierBoot != 0 {
 		w.log.Info("legion workflow boot found that an earlier release, or this release without the workflow, booted since this release's last boot with it, and put the project's design gates in version mode",
@@ -3768,10 +3774,27 @@ const unprovedSignOffsLine = "sign-offs an earlier release made that the records
 // no re-entry and no start row of this boot reads a check before it. It closes no check; it logs
 // how many looks it gave an id and how many checks it gave a generation when it gave any, once
 // its transaction has committed, and never a look id or a task.
+//
+// It runs only at a boot after a release change (Main's decision, INFRA-3570: a boot replays
+// nothing it does not owe): the shape it repairs arises only where a release rolls forward after a
+// rollback. So where the project's newest boot before this one (store.PreviousBootRelease) ran this
+// same release, it reads nothing and logs that it skipped; it runs where that release differs, is
+// not known (a boot before the release was recorded, or none), or where this build names no
+// release.
 func (w *workflowRuntime) repairOpenChecks(ctx context.Context) error {
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
 			return fmt.Errorf("serialize the repair of the open production checks with every fact: %w", err)
+		}
+		before, known, err := store.PreviousBootRelease(ctx, tx, w.dispatchProject, w.bootRecord)
+		if err != nil {
+			return err
+		}
+		if known && w.release != "" && before == w.release {
+			store.OnCommit(ctx, func() {
+				w.log.Info("the boot ran the release the project's last boot ran, so it repaired no open production check", "release", w.release)
+			})
+			return nil
 		}
 		looks, generations, err := w.engine.RepairOpenChecks(ctx, tx)
 		if err != nil {

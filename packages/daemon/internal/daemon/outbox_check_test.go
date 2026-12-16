@@ -487,6 +487,64 @@ func bootOpenChecks(t *testing.T, pool *store.Pool, records record.Store, at tim
 	return id
 }
 
+// The boot's repair of the open production checks runs only at a boot after a release change
+// (Main's decision, INFRA-3570: a boot replays nothing it does not owe). The project's newest boot
+// before this one ran release before, and this boot runs release now. The same release booting
+// again leaves an older daemon's open look as it stands, with no look id and no start queued; a
+// changed release over that broken shape gives the look its id and queues its new task; a changed
+// release over a check whose look holds its id writes nothing.
+func TestTheOpenChecksRepairRunsOnlyAtABootAfterAReleaseChange(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, before, now string
+		broken, repaired  bool
+	}{
+		{name: "the same release again", before: "v2", now: "v2", broken: true},
+		{name: "a changed release with the broken shape", before: "v1", now: "v2", broken: true, repaired: true},
+		{name: "a changed release without it", before: "v1", now: "v2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			ctx := context.Background()
+			root := checkRoot()
+			putOutboxIssue(t, pool, records, root)
+			check := openCheck(root, "a1b2c3d4")
+			if tc.broken {
+				check = olderDaemonsCheck(root)
+			}
+			putProductionCheck(t, pool, records, check)
+			boot := func(release string) int64 {
+				t.Helper()
+				var id int64
+				if err := pool.QueryRow(ctx, `insert into daemon_boot (project, started_at, release) values ('LEGION', now(), nullif($1, ''))
+					returning id`, release).Scan(&id); err != nil {
+					t.Fatalf("record a boot of release %q: %v", release, err)
+				}
+				return id
+			}
+			boot(tc.before)
+			at := time.Now()
+			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Clock: func() time.Time { return at }}, quietLogger())
+			w := &workflowRuntime{pool: pool, records: records, engine: engine, dispatchProject: "LEGION", log: quietLogger(),
+				bootRecord: boot(tc.now), release: tc.now}
+			if err := w.repairOpenChecks(ctx); err != nil {
+				t.Fatalf("the boot's repair of the open production checks: %v", err)
+			}
+			got, starts := readProductionCheck(t, pool, records, root.Key), outboxRowsOfKind(t, pool, root.Key, record.OutboxKindSupervise)
+			switch {
+			case tc.repaired && (got.CurrentLookID() == "" || starts != 1):
+				t.Fatalf("after a changed release the look holds id %q and %d start rows are queued, want an id and one start", got.CurrentLookID(), starts)
+			case !tc.repaired && tc.broken && (got.CurrentLookID() != "" || starts != 0):
+				t.Fatalf("after the same release the look holds id %q and %d start rows are queued, want it left as it stands", got.CurrentLookID(), starts)
+			case !tc.broken && (got.CurrentLookID() != check.CurrentLookID() || starts != 0):
+				t.Fatalf("over a look with its id the repair left id %q and %d start rows, want %q and none", got.CurrentLookID(), starts, check.CurrentLookID())
+			}
+		})
+	}
+}
+
 // reissueRow is the id of the start row the boot queued for issue's open look, the one row marked
 // the new task of an open look (record.SuperviseRequest.LookReissue).
 func reissueRow(t *testing.T, pool *store.Pool, issue string) int64 {
