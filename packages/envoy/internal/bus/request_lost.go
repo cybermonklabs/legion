@@ -687,6 +687,16 @@ func (w connWatch) lossOf(ctx, bounded context.Context, err error) (error, bool)
 func (c *Client) downStartWatch(read connWatch) connWatch {
 	watch := connWatch{client: c, conn: read.conn, quit: read.quit, stop: c.stopCh, downStart: true}
 	watch.epoch, _ = captureOf(read.conn)
+	reports := read.conn.StatusChanged(nats.RECONNECTING)
+	overflow := make(chan struct{})
+	go func() {
+		defer read.conn.RemoveStatusListener(reports)
+		for range 10 {
+			<-reports
+		}
+		close(overflow)
+	}()
+	watch.life = overflow
 	return watch
 }
 
