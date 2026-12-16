@@ -2166,16 +2166,22 @@ test("R4: a reopen in one document keeps the composer's draft, with its focus, c
   await pane.getByRole("button", { exact: true, name: "Send" }).click();
   // The draft's words stand in the reply box until the send lands, so the stored reply is read
   // from Dispatch until it holds it, and the words are then looked for in a turn.
+  const sent = async () =>
+    ((await getComment(root.id)).replies ?? []).filter((reply) => reply.body === REOPEN_DRAFT);
   await expect
-    .poll(
-      async () => (await getComment(root.id)).replies?.find((reply) => reply.body === REOPEN_DRAFT),
-      { message: "the reply sent after the reopen, as Dispatch stored it", timeout: 15_000 }
-    )
-    .toMatchObject({ ask_id: null, issue_key: issue.key, reply_to: root.id });
+    .poll(sent, {
+      message: "the reply sent after the reopen, as Dispatch stored it",
+      timeout: 15_000,
+    })
+    .toMatchObject([{ ask_id: null, issue_key: issue.key, reply_to: root.id }]);
   await expect(
     placedA.locator("[data-inbox-thread-turn]").filter({ hasText: REOPEN_DRAFT }),
     "the reply sent after the reopen, drawn as a turn of thread A"
   ).toBeVisible();
+  expect(
+    await sent(),
+    "the replies Dispatch stored for the one Send after the reopen"
+  ).toHaveLength(1);
   expect(
     await timedElements(threadA),
     "writes of elementtiming to elements in the page, and thread A's timed elements whose words changed after they went in"
