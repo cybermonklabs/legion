@@ -96,11 +96,11 @@ func withoutUnadmittedFailureCauses(issue Issue, restore int) (Issue, bool) {
 // (withoutUnadmittedFailureCauses): `provider_error` for `cyber_policy`, which only a daemon before
 // this one wrote, failing a claim for OpenAI's cyber-policy refusal as a provider error that
 // cannot clear, and which that reader was told under `provider_error` (this daemon fails nothing
-// for that refusal: supervise's classifyProviderError); `launch_refused` for `assigned_head_moved`
-// (reviewAssignmentContract), a launch the daemon refused until the budget ran out, which that
-// reader was told it under; and `unrecorded`, the word for a failure whose cause the reader was
-// not told, for any word the table names no stand-in for. All three arrived with the field, so
-// every reader that knows it admits them.
+// for a refusal that carries that class: supervise's classifyProviderError); `launch_refused` for
+// `assigned_head_moved` (reviewAssignmentContract), a launch the daemon refused until the budget
+// ran out, which that reader was told it under; and `unrecorded`, the word for a failure whose
+// cause the reader was not told, for any word the table names no stand-in for. All three arrived
+// with the field, so every reader that knows it admits them.
 func failureCauseStandIn(cause supervise.FailureCause) supervise.FailureCause {
 	switch cause {
 	case supervise.CauseCyberPolicy:

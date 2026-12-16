@@ -53,9 +53,9 @@ import { createRunEnds, turnGoesOn } from "./turn-end";
  * `pi.sendMessage`, an Envoy message, a background job's result — has no prompt result, so the
  * daemon judges it from this report alone, as it judges a prompted turn from that prompt's result:
  * a refusal whose status cannot clear, and that the host does not class as OpenAI's cyber-policy
- * refusal, fails the claim and holds the issue, and any other refusal counts in the claim's run of
- * provider-error turns, unless the clean report of a later turn reached the daemon first. No status
- * is ever read out of the refusal's words.
+ * refusal, fails the claim, and any other refusal counts in the claim's run of provider-error
+ * turns, unless the clean report of a later turn reached the daemon first. No status is ever read
+ * out of the refusal's words.
  *
  * A refused turn the host classes as OpenAI's cyber-policy refusal carries `code: "cyber_policy"`.
  * The class is the host's own: its `isCyberPolicyRefusal` (`@oh-my-pi/pi-ai/error`), handed the
@@ -69,7 +69,9 @@ import { createRunEnds, turnGoesOn } from "./turn-end";
  * `cyber_policy` rule of `packages/daemon/internal/fault/provider.go`). A prompt's turn carries the
  * class too, and the daemon reads it there not at all: that prompt's result carries the same
  * class, and the daemon sends that prompt's task to the same session again on its provider-error
- * ladder.
+ * ladder. A host that cannot class the refusal (`classify` below: a build without the classifier)
+ * reports it with no code, and the daemon then judges it by its status alone, as any other
+ * refusal: an uncoded 400 fails the claim.
  *
  * Which turns a prompt ran is read the way the host decides which run a `prompt_result` reports
  * (`RpcPromptResults`, `packages/coding-agent/src/modes/rpc/rpc-prompt-results.ts:234-239` at the
