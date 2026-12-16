@@ -425,7 +425,7 @@ func (s *server) requestViewer(r *http.Request) (*http.Request, model.Viewer, bo
 	}
 	actor, _, err := s.optionalActor(r)
 	if err != nil {
-		return r, model.Viewer{}, false, err
+		return r, model.Viewer{}, false, nil
 	}
 	viewer, err := access.Resolve(asof.WithoutCut(r.Context()), s.deps.Store.Pool, actor)
 	switch {
@@ -583,7 +583,7 @@ func (s *server) browserViewer(r *http.Request) (*http.Request, model.Viewer, bo
 	}
 	login, err := s.deps.Identity.Login(r)
 	if err != nil {
-		return r, model.Viewer{}, false, signInFailure{err: err}
+		return r, model.Viewer{}, false, nil
 	}
 	viewer, err := access.Resolve(asof.WithoutCut(r.Context()), s.deps.Store.Pool, model.BrowserActor(login))
 	if err != nil {
