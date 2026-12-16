@@ -234,11 +234,15 @@ a scan that finished before the interruption, a read that began before the bucke
 self-health tick inside the read of `recreate-live`), which is never a pass.
 `recreate-live` runs an `INVALID` shape again, up to three attempts (above).
 It exits 0 when every verdict passes, 1 on a `FAIL`, and 4 on an `INVALID` with no `FAIL`.
+`--binaries <dir>` runs the refill rig, `fixturebuckets`, `loopbackhost`, the listener and natsd of that directory, built from this checkout, and builds none of them, so the run needs no Go.
+Without it the script builds each with the host `go` into `<out>/bin`.
+With it, the script refuses, before it creates or removes anything, an `--out` that shares a tree with that directory: the same directory, one inside the other, or either reached through a link to the other.
+`e2e-refill.test.sh` (`e2e_refill_test`) checks each of those refusals, and that disjoint directories pass, with stand-in programs and no NATS or listener.
 `--listener-bin` and `--natsd-bin` run other builds, such as the merge base's listener for a negative control.
 A natsd given with `--natsd-bin` must honor `-a` and `-p`:
 the run claims its address, passes it with `-a` at each start, and refuses a server that reports another host.
 The evidence (each scenario's listener and NATS logs and every poll, one JSON line each) goes to `--out`
-(default `$TMPDIR/envoy-e2e-refill`).
+(default `$TEST_UNDECLARED_OUTPUTS_DIR/envoy-e2e-refill` under a Bazel test, else `$TMPDIR/envoy-e2e-refill`).
 `E2E_REFILL_NATS_PORT` (14232) and `E2E_REFILL_PORT` (19030) move the ports.
 NATS listens on a loopback address the run claims for itself
 (`lib/nats-host.sh`: a `127.a.b.c` on Linux, 127.0.0.1 elsewhere) and is restarted on that address,
@@ -251,8 +255,10 @@ subject captures, so no seeded record carries its variant in a topic. `refillrig
 each session's own consumer, as a plugin does: the listener refuses a registration that asks for
 none unless it comes from `@sjawhar/pi-envoy` 14.1.0 or later, and the rig names no plugin.
 
-A full run takes about ten minutes. CI runs it as the `envoy-refill` job of
-`.github/workflows/ci.yaml` on every change its `envoy_refill` filter matches.
+A full run takes about ten minutes. Its Bazel target, `//packages/envoy/scripts:e2e_refill`, runs
+every scenario in the sandbox with `--binaries` on `:e2e_refill_binaries`, which Bazel builds, so
+the remote cache serves its result while none of its inputs changed. CI runs it in a test-arm64
+leg whenever a change reaches those inputs, and the leg keeps its evidence directory.
 
 ## check-session-consumer-list.sh
 
