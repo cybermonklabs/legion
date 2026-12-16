@@ -3,17 +3,21 @@
 // broker's release records.
 //
 // It runs gitleaks' default rule set, the gitleaks.toml of the release packages/envoy/go.mod
-// pins, and the rules of credentials.toml beside it, through the gitleaks engine itself, so no
-// shape lives in Go code here. The engine's work grows faster than the text: for each finding it
+// pins, and the rules of credentials.toml beside it, through the gitleaks engine itself. The one
+// list of shapes in Go code here is curl's options that take a credential
+// (CurlCredentialLongOptions), which a rule of credentials.toml and the broker's reader of an
+// argument vector both read. The engine's work grows faster than the text: for each finding it
 // walks the text's line breaks to place it, and a rule's allowlist can read the finding's whole
 // line, so a text of many findings costs about the findings times the text. Spans therefore reads
 // at most the first ScanBytes of a text.
 package credentials
 
 import (
+	"cmp"
 	"context"
 	_ "embed"
 	"fmt"
+	stdregexp "regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -32,6 +36,56 @@ import (
 //go:embed credentials.toml
 var extraRules string
 
+// CurlCredentialLongOptions are curl's long options whose value is a credential: a cookie
+// (cookie), a user and password (user, proxy-user), a proxy with its user and password (proxy,
+// preproxy), a client certificate with its password (cert, proxy-cert), a passphrase or TLS
+// password (pass, proxy-pass, tlspassword, proxy-tlspassword) and a bearer token (oauth2-bearer). A
+// certificate's path and a proxy's host are hidden with the password, which costs little. curl
+// reads a long option by any prefix that names it alone and refuses one that names several, so a
+// prefix of one of these is read as it: by the curl-credential-option rule of credentials.toml,
+// which newDetector fills in from this list, and by CurlCredentialOption.
+var CurlCredentialLongOptions = []string{
+	"cookie", "user", "proxy-user", "proxy", "preproxy", "cert", "proxy-cert", "pass", "proxy-pass", "tlspassword",
+	"proxy-tlspassword", "oauth2-bearer",
+}
+
+// CurlCredentialShortOptions are the letters of curl's short options whose value is a credential:
+// -b, -u, -U, -E and -x.
+const CurlCredentialShortOptions = "buUEx"
+
+// CurlCredentialOption reports whether arg, a long option such as --proxy-u, is one of
+// CurlCredentialLongOptions or a prefix of one.
+func CurlCredentialOption(arg string) bool {
+	name, ok := strings.CutPrefix(arg, "--")
+	if !ok || name == "" {
+		return false
+	}
+	return slices.ContainsFunc(CurlCredentialLongOptions, func(option string) bool { return strings.HasPrefix(option, name) })
+}
+
+// curlOptionSlots fills in the slots of credentials.toml's curl-credential-option rule: the long
+// options, as every prefix of each, longest first, and the short options' letters.
+var curlOptionSlots = sync.OnceValue(func() *strings.Replacer {
+	seen := map[string]bool{}
+	var prefixes []string
+	for _, option := range CurlCredentialLongOptions {
+		for n := 1; n <= len(option); n++ {
+			if !seen[option[:n]] {
+				seen[option[:n]] = true
+				prefixes = append(prefixes, option[:n])
+			}
+		}
+	}
+	slices.SortFunc(prefixes, func(a, b string) int { return cmp.Or(cmp.Compare(len(b), len(a)), strings.Compare(a, b)) })
+	for i, prefix := range prefixes {
+		prefixes[i] = stdregexp.QuoteMeta(prefix)
+	}
+	return strings.NewReplacer(
+		"<curl-long-options>", strings.Join(prefixes, "|"),
+		"<curl-short-options>", stdregexp.QuoteMeta(CurlCredentialShortOptions),
+	)
+})
+
 // detector is the engine over gitleaks' default rules and extraRules, compiled at its first use.
 // Each scan answers its findings and keeps nothing (detect.Detector.DetectContext), so one serves
 // every caller at once.
@@ -43,9 +97,10 @@ var detector = sync.OnceValue(func() *detect.Detector {
 	return d
 })
 
-// newDetector compiles gitleaks' default rules and extra, rules in gitleaks' format, as one rule
-// file, through a viper of its own, never the process's. The engine's inline `gitleaks:allow`
-// escape is turned off, so a text cannot exempt one of its own credentials.
+// newDetector compiles gitleaks' default rules and extra, rules in gitleaks' format whose curl
+// option slots it fills in (curlOptionSlots), as one rule file, through a viper of its own, never
+// the process's. The engine's inline `gitleaks:allow` escape is turned off, so a text cannot
+// exempt one of its own credentials.
 //
 // gitleaks' global allowlist stays, with one regex mended: `(?i)^true|false|null$` anchors only its
 // first and last words, so it allows any secret that starts with true, holds false or ends with
@@ -59,14 +114,15 @@ var detector = sync.OnceValue(func() *detect.Detector {
 // stays readable; the assigned-secret rule of credentials.toml reads a short or low-entropy value
 // of a name that holds a secret.
 //
-// generic-api-key gets one allowlist back, hostAfterHostKey: its whole match is a key that names a
-// host (auth host:, api_base=) and a lowercase DNS name, which a result line names and no
-// credential is. A host after a key that names no host (auth: <host>, token=<host>) is still
-// hidden, which costs a line a host name and nothing more.
+// Two rules get one allowlist back each. generic-api-key gets hostAfterHostKey: its whole match is a
+// key that names a host (auth host:, api_base=) and a lowercase DNS name, which a result line names
+// and no credential is. A host after a key that names no host (auth: <host>, token=<host>) is still
+// hidden, which costs a line a host name and nothing more. assigned-secret gets dispatchKeyValue: a
+// value shaped like a Dispatch key (issue_key=INFRA-4192) is no secret.
 func newDetector(extra string) (*detect.Detector, error) {
 	vp := viper.New()
 	vp.SetConfigType("toml")
-	if err := vp.ReadConfig(strings.NewReader(config.DefaultConfig + "\n" + extra)); err != nil {
+	if err := vp.ReadConfig(strings.NewReader(config.DefaultConfig + "\n" + curlOptionSlots().Replace(extra))); err != nil {
 		return nil, err
 	}
 	var raw config.ViperConfig
@@ -84,21 +140,29 @@ func newDetector(extra string) (*detect.Detector, error) {
 		rule.Allowlists = nil
 		cfg.Rules[id] = rule
 	}
-	host := &config.Allowlist{
-		Description: "a lowercase DNS name after a key that names a host",
-		RegexTarget: "match",
-		Regexes:     []*regexp.Regexp{regexp.MustCompile(hostAfterHostKey)},
+	allow := []struct{ rule, description, target, regex string }{
+		{"generic-api-key", "a lowercase DNS name after a key that names a host", "match", hostAfterHostKey},
+		{"assigned-secret", "a value shaped like a Dispatch key", "", dispatchKeyValue},
 	}
-	if err := host.Validate(); err != nil {
-		return nil, err
+	for _, a := range allow {
+		rule, ok := cfg.Rules[a.rule]
+		if !ok {
+			continue
+		}
+		allowlist := &config.Allowlist{Description: a.description, RegexTarget: a.target, Regexes: []*regexp.Regexp{regexp.MustCompile(a.regex)}}
+		if err := allowlist.Validate(); err != nil {
+			return nil, err
+		}
+		rule.Allowlists = []*config.Allowlist{allowlist}
+		cfg.Rules[a.rule] = rule
 	}
-	generic := cfg.Rules["generic-api-key"]
-	generic.Allowlists = []*config.Allowlist{host}
-	cfg.Rules["generic-api-key"] = generic
 	d := detect.NewDetector(cfg)
 	d.IgnoreGitleaksAllow = true
 	return d, nil
 }
+
+// dispatchKeyValue is a value shaped like a Dispatch key: a project's key, a hyphen and a number.
+const dispatchKeyValue = `^[A-Z][A-Z0-9]*-[0-9]+$`
 
 // misanchoredLiteral is the regex of gitleaks' global allowlist that anchors only its first and
 // last words, and anchoredLiteral the regex that takes its place.

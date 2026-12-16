@@ -98,6 +98,7 @@ func TestTheArgumentACurlReadsAsACredentialIsRedacted(t *testing.T) {
 		{"curl --preproxy", []string{"curl", "--preproxy", login + "@socks.example:1080", url}, []string{"curl", "--preproxy", "[redacted]", url}},
 		{"curl --oauth2, an abbreviation", []string{"curl", "--oauth2", bearer, url}, []string{"curl", "--oauth2", "[redacted]", url}},
 		{"curl --proxy-us, an abbreviation", []string{"curl", "--proxy-us", login, url}, []string{"curl", "--proxy-us", "[redacted]", url}},
+		{"curl --proxy-u, a shorter abbreviation", []string{"curl", "--proxy-u", login, url}, []string{"curl", "--proxy-u", "[redacted]", url}},
 		{"curl --oauth2=, an abbreviation", []string{"curl", "--oauth2=" + bearer, url}, []string{"curl", "[redacted]", url}},
 		{"a curl named by its path after sudo", []string{"sudo", "/usr/bin/curl", "-b", cookie, url}, []string{"sudo", "/usr/bin/curl", "-b", "[redacted]", url}},
 		{"curl -H Authorization", []string{"curl", "-H", "Authorization: Bearer " + bearer, url},
