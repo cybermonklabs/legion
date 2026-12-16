@@ -62,9 +62,14 @@ Each run, in the order given:
   the summary of each `bazel test` it ran (its ordinary run, each image test of its prepare step,
   its fresh run), or has no end in the log (a leg with an empty part owes none); when a leg's part
   is not empty and the log holds no ordinary run of it; and when a test had some of its runs served
-  from the cache (`(k/n cached)`), for which Bazel's summary gives no executed seconds. UNKNOWN is
-  never printed as 0. A crash before Bazel's first test-progress line, outside a test leg, leaves no
-  line to read, so it is not seen.
+  from the cache (`(k/n cached)`), for which Bazel's summary gives no executed seconds; and when a
+  step whose own script begins with a `bazel ... test` command (as dispatch-browser.yaml's and
+  docs-site.yaml's do) printed no summary. UNKNOWN is never printed as 0. A log the runner did not
+  end is UNKNOWN whatever its layout, so no cut or empty log reads as fewer tests anywhere. The one
+  case no line shows is a `bazel test` that a script outside a test leg runs and that stops before
+  it prints a line of any test: none of its tests ran, and the ones it would have taken from the
+  cache are not counted. At main 0ba29150, ci.yaml runs every `bazel test` in a test leg
+  (ci-leg.sh's prepare, ordinary and daily steps), so its runs hold no such case.
 - Control: each leg's own `actual executed test work N s` line (ci-leg.sh's reading of its BEP),
   against this reading of the summary of the same ordinary run.
 
@@ -142,6 +147,7 @@ RULE = re.compile(r"(?:^|[^=])={80}\s*$")
 # the ordinary run's BEP.
 STEP = re.compile(r"^##\[group\]Run (?:bash )?\.github/scripts/ci-leg\.sh (\w+) ")
 OTHER_STEP = re.compile(r"^##\[group\]Run ")
+BAZEL_TEST_STEP = re.compile(r"^##\[group\]Run bazel(?:isk)?(?: --\S+)* test\b")   # the step's script runs it first
 LEG_RUNS = re.compile(r"^ci-leg: (\S+) leg (\S+) runs (\d+) target\(s\):")
 LEG_EMPTY = re.compile(r"^ci-leg: (\S+) leg (\S+): a validated empty part[ ,]")
 LEG_IMAGE = re.compile(r"^ci-leg: \S+ leg \S+: building the image ")
@@ -244,8 +250,8 @@ def parse_log(raw):
             out.append(f"{len(summary)} test summary lines with no `Executed N out of M tests` line after them (the "
                        "log is cut)")
         elif found:
-            out.append("a `bazel test` ran tests and printed no test summary (Bazel stopped before printing one, or "
-                       "the log is cut)")
+            out.append("a `bazel test` printed no test summary after it began its step or showed a test (Bazel stopped "
+                       "before printing one, or the log is cut)")
         if step is None or step["empty"]:
             return out
         name, closed = step["name"], step["closed"]
@@ -278,7 +284,8 @@ def parse_log(raw):
         g = STEP.match(text)
         if g or OTHER_STEP.match(text):
             problems += close(step, summary, found)
-            summary, skipped_ftb, after_result, found = [], False, False, False
+            summary, skipped_ftb, after_result = [], False, False
+            found = bool(BAZEL_TEST_STEP.match(text))
             step = {"name": g[1], "closed": [], "images": 0, "end": False, "fresh_end": False, "no_fresh": False,
                     "empty": False} if g else None
             continue

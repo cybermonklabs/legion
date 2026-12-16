@@ -696,14 +696,29 @@ class ParseLog(unittest.TestCase):
                "//a:one_test                           PASSED in 1.0s",
                "//a:two_test                           PASSED in 6.0s",
                "Executed 2 out of 2 tests: 2 tests pass."]
-        owed = ["a `bazel test` ran tests and printed no test summary (Bazel stopped before printing one, or the log "
-                "is cut)"]
+        owed = ["a `bazel test` printed no test summary after it began its step or showed a test (Bazel stopped "
+                "before printing one, or the log is cut)"]
         self.assertEqual(self.parse(run + ["##[group]Run the next step"])["problems"], [])
         crashed = run[:2] + ["Server terminated abruptly (error code: 14)", "##[group]Run the next step"]
         self.assertEqual(self.parse(crashed)["problems"], owed)
         self.assertEqual(self.parse(run[:3])["problems"], owed)
         self.assertEqual(self.parse(["[10 / 12] Compiling a.go; 3s linux-sandbox", "INFO: Found 3 targets...",
                                      "INFO: Build completed successfully"])["problems"], [])
+
+    def test_a_step_whose_script_is_a_bazel_test_owes_a_summary(self):
+        owed = ["a `bazel test` printed no test summary after it began its step or showed a test (Bazel stopped "
+                "before printing one, or the log is cut)"]
+        step = "##[group]Run bazel test --config=ci --test_env=HOME //docs/site:typecheck //docs/site:build"
+        whole = [step, "//docs/site:build                      PASSED in 3.0s",
+                 "//docs/site:typecheck                  PASSED in 2.0s", "Executed 2 out of 2 tests: 2 tests pass.",
+                 "##[group]Run the next step"]
+        self.assertEqual(self.parse(whole)["problems"], [])
+        # Stopped in analysis, before any line of a test: none ran, and what the cache holds of them is not known.
+        stopped = [step, "ERROR: //docs/site:build: no such attribute 'srcz'",
+                   "ERROR: Build did NOT complete successfully", "##[group]Run the next step"]
+        self.assertEqual(self.parse(stopped)["problems"], owed)
+        self.assertEqual(self.parse(["##[group]Run bazel build //docs/site:build", "INFO: Build completed successfully",
+                                     "##[group]Run the next step"])["problems"], [])
 
 
 if __name__ == "__main__":
