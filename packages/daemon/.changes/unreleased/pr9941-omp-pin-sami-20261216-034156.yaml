@@ -1,0 +1,19 @@
+kind: Changed
+body: |-
+  Worker images use Oh My Pi `v18.18.6-sami.20261216-034156` (`9ae88b95`) of cybermonklabs/oh-my-pi,
+  which `.omp-pin` names, in place of `v18.18.6-sami.20261215-204018`. A timed-out or aborted
+  `glob`, `grep`, `fuzzyFind`, `astGrep` or `astEdit` gives up its filesystem worker and frees the
+  paths it held, instead of walking on in the background; on 2026-12-16 such a walk grew one omp
+  process on the CI box by about 24 GiB an hour. Oh My Pi's native thread pools (the async
+  scheduler, the `pi-fs-worker` filesystem walk runtime and the Rayon pool) are capped on Linux,
+  where each started about one thread per CPU.
+
+  Auto-compaction, advisors, session titling and `omp auth-gateway stdio` hand a rate limit
+  (HTTP 429) to the next model in their own list after one request, where a later candidate is
+  usable at that moment; the last candidate keeps its full provider retries. The release also keeps
+  an endpoint's stated context window, output cap, input types and reasoning fields through the
+  catalog's corrections, and resolves the Codex client version at runtime. The SQL session store
+  and the model catalogue are unchanged from `v18.18.6-sami.20261215-204018`.
+time: 2026-12-16T17:43:15Z
+custom:
+  Issue: pr9941
