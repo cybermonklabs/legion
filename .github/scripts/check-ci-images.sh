@@ -21,7 +21,7 @@
 #            ci.yaml runs on every change. A change that
 #            names a third-party registry again can touch any file of the tree, and an image
 #            job's targets hold few of those files, so this half must read every change.
-#   package  the two refusals that read the package, over the network: the Bazel test
+#   package  the two refusals that read the package, over the network, and rule 1: the Bazel test
 #            //.github/scripts:check_ci_images_package, which a test leg of ci.yaml runs wherever a
 #            change reaches its data, which hold every file that decides what the copy and these
 #            reads do: .github/ci-images.yaml, the two scripts,
@@ -33,8 +33,13 @@
 #
 # Both modes read .github/ci-images.yaml, because the package mode asks ghcr.io about each row's
 # digest, and both read the Dockerfile a `built` row names: the tree mode to see that this tree
-# holds it and that it is the file the build workflow builds, the package mode to hash it. The
-# package mode leaves the shape of a row to the tree mode, which runs on every change.
+# holds it and that it is the file the build workflow builds, the package mode to hash it. Both
+# modes refuse every row rule 1 refuses. The package mode asks ghcr.io nothing about a row it
+# cannot read, and cannot hash the recipe of a `built` row whose Dockerfile its tree lacks, so a
+# row it passed over would pass unread. Rule 10 is the one check that holds a `built` row's
+# image to its recipe, since no test builds those images, so a row it cannot see must fail. As
+# the Bazel test, this mode's tree is the target's runfiles: a row whose Dockerfile directory is
+# not in the target's data is such a row, though the checkout holds the file.
 #
 # It fails, naming the file, the line and the remedy, on:
 #
@@ -106,6 +111,7 @@
 #
 # IN PACKAGE MODE:
 #
+#   (rule 1 above, for the reason the paragraph before the rules gives)
 #   9. a row whose digest the package does not hold: the manifest is read with an anonymous
 #      `HEAD` against ghcr.io. A `built` row is in the package like any other, because the
 #      build pushes it there. The message of an `upstream` row names .github/ci-images.yaml and
@@ -659,7 +665,10 @@ for row in rows:
         problems.append(
             f"{CI_IMAGES}:{key_line(row, 'built')}: this row is built from "
             f"{one_line(source)}, and this tree holds no such file, so nothing builds the "
-            f"row. Name a Dockerfile in {', '.join(BUILT_IMAGES)}, or delete the row."
+            f"row and rule 10 has no recipe to hold its image to. Name a Dockerfile in "
+            f"{', '.join(BUILT_IMAGES)}, or delete the row. Where this check runs as a Bazel "
+            f"test, its tree is the target's runfiles: give the target every file of "
+            f"{Path(source).parent.as_posix()} in its data."
         )
         continue
     if not isinstance(tag, str) or not tag.strip():
@@ -924,11 +933,11 @@ def package_reads(rows: list[Row]) -> dict[str, PackageRead]:
 
 
 if MODE == PACKAGE:
-    # Rule 1, a row's own shape, is the tree mode's, and that mode reads every change. A row
-    # this mode cannot read is one it asks ghcr.io nothing about, so this mode names the rows
-    # the package lacks, the rows ghcr.io gave no answer for, and the built rows the package
-    # holds at other bytes than this tree's, and nothing else.
-    problems = []
+    # Rule 1's refusals stand here too: a row this mode cannot read is one it asks ghcr.io
+    # nothing about, and a `built` row whose Dockerfile this tree lacks is one rule 10 cannot
+    # hash, so either would pass unread (the paragraph before the rules says why that may not
+    # happen). Past them, this mode names the rows the package lacks, the rows ghcr.io gave no
+    # answer for, and the built rows the package holds at other bytes than this tree's.
     held = 0
     compared = 0
     if readable:
@@ -1026,7 +1035,7 @@ if MODE == PACKAGE:
             )
     verdict(
         f"between {CI_IMAGES} and the package",
-        f"{CI_IMAGES} holds {len(readable)} row(s), {held} of them in the package, "
+        f"{CI_IMAGES} holds {len(rows)} row(s), {held} of them in the package, "
         f"{compared} built row(s) at the build recipe this tree holds",
     )
 

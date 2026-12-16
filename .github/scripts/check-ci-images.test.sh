@@ -447,6 +447,9 @@ run_check tree "$root"
 check "a row with no tag fails" "$(is "$status" 1)"
 check "says why a tag is needed" "$(contains "$out" 'a package version nothing names')"
 check "names the row" "$(contains "$out" 'the row for docker.io/library/nats:2.10 has no tag')"
+run_check package "$root"
+check "the package mode refuses it too" "$(is "$status" 1)"
+check "naming the same row" "$(contains "$out" 'the row for docker.io/library/nats:2.10 has no tag')"
 
 root=$(fixture row-empty-tag)
 sed -i 's/tag: nats-2.10-0a1b2c3d/tag: ""/' "$root/.github/ci-images.yaml"
@@ -621,6 +624,25 @@ published=$(recipe "$root")
 LABELS="$BROWSER=$published" run_check package "$root"
 check "the package mode exits 0" "$(is "$status" 0)"
 check "and counts the built row it compared" "$(contains "$out" '1 built row(s) at the build recipe this tree holds')"
+
+echo "case: rule 1 in the package mode — a built row whose Dockerfile this tree lacks"
+# As the Bazel test, the package mode reads the target's runfiles, so a target whose data leave
+# out a recipe's directory sees a built row with no Dockerfile, though the checkout holds it.
+# Rule 10 cannot hash that row's recipe, and no test builds the image, so the row fails rather
+# than passing unread, and no count of rows is printed short of the file's.
+root=$(fixture built-dockerfile-absent)
+browser_row "$root"
+published=$(recipe "$root")
+rm -r "$root/.github/docker"
+line=$(grep -n 'built: .github/docker/browser.Dockerfile' "$root/.github/ci-images.yaml" | cut -d: -f1)
+LABELS="$BROWSER=$published" run_check package "$root"
+check "fails" "$(is "$status" 1)"
+check "names the row and the Dockerfile" \
+  "$(contains "$out" "\.github/ci-images\.yaml:$line: this row is built from \.github/docker/browser\.Dockerfile, and this tree holds no such file")"
+check "and the directory the target's data must hold" \
+  "$(contains "$out" 'give the target every file of \.github/docker in its data')"
+check "and prints no count of the rows it read" \
+  "$(is "$(contains "$out" 'of them in the package')" false)"
 
 echo "case: rule 10 — a built index must carry the recipe on both platforms"
 root=$(fixture built-index)
