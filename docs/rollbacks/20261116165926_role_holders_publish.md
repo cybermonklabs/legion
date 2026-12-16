@@ -47,7 +47,7 @@ A failure, an exit and every other end write the claim first, so a refusal of th
 The claim's writes wait one probe interval after that read.
 Where that row holds a pending task confirmed with no recorded result of its prompt, the task waits for its own result, and goes out again if none comes by the end of that wait or `worker_rpc_timeout_seconds` after the turn's end as the daemon sees it (the read itself, for a claim whose turn had ended before it), whichever is later (`supervise: the task's confirmation rests on no result of its prompt; it waits for that result, and the task goes out again if none comes` at the read, and `supervise: no result came for a task whose confirmation was in doubt; it is taken back and goes out again` when it goes out again, both at Info, with `event=refused claim write`).
 The daemon tells the refusal once, as an alert ([Alerts](https://cybermonklabs.github.io/legion/legion/running-legion/#alerts)) and, for every claim but a tree root architect's own, in a `claim-write-refused` notice to the architect over that claim.
-A refusal of the controller's own claim is told to nobody: its log lines are the whole record (`applySessionFact`, `packages/daemon/internal/daemon/workflow.go`).
+A refusal of the controller's own claim is told to nobody: its log lines are the whole record (`applySessionFact`, `packages/daemon/internal/daemon/workflow_supervision.go`).
 
 **Who can write the set.**
 The route takes a write that names the actor `legion-daemon:<project>`.

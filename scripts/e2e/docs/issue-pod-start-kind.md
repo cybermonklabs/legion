@@ -16,7 +16,7 @@ Where an issue pod of a large repository spends its start, and whether the head 
 Runs on an amd64 (x86_64) Linux host only, with `docker`, `go`, `git`, `kubectl`, `curl`, `jq`, `zstd` and a tar that supports `--zstd`, from a checkout whose `HEAD` is pushed to `cybermonklabs/legion`;
 it installs kind and takes its node image as `shared-clone-kind.sh` does.
 `.github/e2e-scripts.json` lists both scripts as hosted proofs, `dispatch_only`, for `shared-clone-kind.sh`'s reason:
-each arm runs the worker image of its own commit, and the head's exists for a branch's head, never for the `e2e` label's merge commit.
+each arm runs the worker image of its own commit; e2e.yaml's `head-worker-image` job builds the head's image for a dispatch at a branch's head, and the nightly's `main` may have none yet.
 
 The run has two arms, `base` and then `head`, on the one host, so the ratio compares one machine with itself.
 Each arm is a cluster of [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)'s of its own, `legion-issue-pod-start-<pid>-<arm>`, made and deleted in turn, and deleted on any exit.

@@ -52,6 +52,7 @@ var outsidePaths = []string{
 var sharedFiles = []string{
 	"internal/cistore/cached.go", "internal/cistore/cistore.go", "internal/cistore/combine.go",
 	"internal/cistore/loop.go", "internal/cistore/read_requests.go", "internal/cistore/render.go",
+	"internal/cistore/verify_held.go",
 	"internal/cistore/verify.go", "internal/cistore/write.go",
 	"internal/cistore/burst_test.go", "internal/cistore/callers_loss_recovery_test.go",
 	"internal/cistore/cistore_test.go", "internal/cistore/claim_takeover_test.go",
@@ -70,7 +71,7 @@ var sharedFiles = []string{
 	"internal/cistore/statuses_test.go", "internal/cistore/suite_request_test.go",
 	"internal/cistore/summary_bench_test.go", "internal/cistore/summary_helpers_test.go",
 	"internal/cistore/summary_loop_test.go", "internal/cistore/summary_request_context_test.go",
-	"internal/cistore/verdict_app_suite_test.go",
+	"internal/cistore/verdict_app_suite_test.go", "internal/cistore/verify_held_test.go",
 	"internal/cistore/verify_retire_test.go", "internal/cistore/verify_stop_label_test.go",
 	"internal/cistore/verify_suite_test.go", "internal/cistore/verify_test.go",
 	"internal/cistore/whole_reads_test.go", "internal/cistore/write_close_test.go",
