@@ -14,7 +14,7 @@ test the logs hold: its slot seconds, and the seconds it holds its target open w
 (a test whose parallel subtests run beside each other).
 
 It rewrites GROUPS[2:] of test_groups.bzl beside this file: --groups eight-slot groups, each a
-go_test_part of BUILD.bazel (daemon_group3_test, daemon_group4_test, ...), and the last list, the
+shared go_test_part of BUILD.bazel (daemon_group3_test, daemon_group4_test, ...), and the last list, the
 tests daemon_test keeps: every test the package declares that no other list names, those no log
 holds included. GROUPS[0] and GROUPS[1], the four-slot groups, stay as the file holds them:
 daemon_group1_test carries daemon_test's slow tag and daemon_group2_test does not, so a test moved
