@@ -110,7 +110,7 @@ var detector = sync.OnceValue(func() *detect.Detector {
 // generic-api-key's stopwords match anywhere in a secret and its `^[a-zA-Z_.-]+$` takes a secret of
 // letters alone for a name. So each lets through real secrets, and a writer that leaves credentials
 // out loses nothing when it hides a placeholder too. generic-api-key keeps its entropy gate, so a
-// Dispatch key or a name after a key-like label (issue key: INFRA-4192, auth: theorem-labs-bot)
+// Dispatch key or a name after a key-like label (issue key: ACME-4192, auth: theorem-labs-bot)
 // stays readable; the assigned-secret rule of credentials.toml reads a short or low-entropy value
 // of a name that holds a secret.
 //
@@ -121,7 +121,7 @@ var detector = sync.OnceValue(func() *detect.Detector {
 // host name under such a label. A host after a key that names no host (auth: <host>, token=<host>)
 // is still hidden, which costs a line a host name and nothing more. assigned-secret gets two, each
 // read against its whole match: issueKeyAssignment, a name that names an issue's or a project's key
-// and a value shaped like a Dispatch key (issue_key=INFRA-4192, project_key: INFRA); and
+// and a value shaped like a Dispatch key (issue_key=ACME-4192, project_key: ACME); and
 // repositoryAfterKeyName, a name that ends in key and a value shaped like a GitHub owner and
 // repository (deploy_key: theorem-labs/agent-infra). Neither is a secret. Under any other name of
 // that rule (password=WINTER-2025, DB_PASS=ab12/cd34) such a value is hidden.
