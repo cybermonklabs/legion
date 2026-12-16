@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -57,15 +58,17 @@ type runAt struct {
 // factRuns is what one fact names of the runs it ends that the record does not hold: the end each
 // move of the table names for the run it leaves, and the trees whose linger it closed. unrested is
 // each ancestor a root stopped resting on in the fact (restEnded), which writes no record of the
-// ancestor's tree. handOffs are the busy starts the fact's settle hands the workflow core
-// (handOff). settled says the fact's runs are settled already: an engine and the admission that
-// holds it share one fact. endedRuns is each issue a run of which the workflow core's settle ended
-// (EndRun), whose next change the settle judges again (changeAfterRunEnds).
+// ancestor's tree. handOffs are the starts the fact's settle hands the workflow core (handOff), and
+// news each issue whose check of owed news waits for its handed start (queueMovedNews, giveNews).
+// settled says the fact's runs are settled already: an engine and the admission that holds it share
+// one fact. endedRuns is each issue a run of which the workflow core's settle ended (EndRun), whose
+// next change the settle judges again (changeAfterRunEnds).
 type factRuns struct {
 	ends          map[runAt]StepEnd
 	closed        map[string]bool
 	unrested      []string
 	handOffs      []handOff
+	news          []record.Issue
 	settled       bool
 	owesSlot      bool
 	parentChanged bool
@@ -122,17 +125,16 @@ func DispatchParentChangedInFact(ctx context.Context) bool {
 // transaction (intake.Settler). The workflow core is the one settler of each issue's own objects:
 // for each issue the fact wrote (record.IssuesWritten), and each whose run it named an end for
 // (nameEnd) though it wrote no record of that issue, as the end of a retro after a close names one
-// (retroReported), the busy starts the fact made of the issue's steps go to the core's wait for
-// their agents (CoreEvents.AwaitAgent), and the core settles the issue (CoreEvents.Settle): its
-// waits for an agent the core does not hold yet, its attestations, its own runs that are over, of
-// every generation and the boot's uncounted ones among them, its own retro held for its children,
-// its own join waits a re-admission carried, and the agents the fact freed. Where that settle ended
-// a run of the issue, in any phase, the start of its next change is judged again then
-// (changeAfterRunEnds), since a next change waits for no run of its issue to be open
-// (startChangeIfDue). What the engine settles of the issues around them, before the core settles
-// them, is the tree's part, which no core decides yet (settleBeside). An issue a settle writes is
-// settled in turn, and so is each issue a busy start of a later turn is of. A second settle of one
-// fact settles nothing.
+// (retroReported), the starts the fact made of the issue's steps go to the core, which decides each
+// (CoreEvents.Start, giveStarts), and the core settles the issue (CoreEvents.Settle): its
+// attestations, its own runs that are over, of every generation and the boot's uncounted ones among
+// them, its own retro held for its children, its own join waits a re-admission carried, and the
+// agents the fact freed. Where that settle ended a run of the issue, in any phase, the start of its
+// next change is judged again then (changeAfterRunEnds), since a next change waits for no run of its
+// issue to be open (startChangeIfDue). What the engine settles of the issues around them, before the
+// core settles them, is the tree's part, which no core decides yet (settleBeside). An issue a settle
+// writes is settled in turn, and so is each issue a handed start of a later turn is of. A second
+// settle of one fact settles nothing.
 func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	runs, ok := ctx.Value(factRunsKey{}).(*factRuns)
 	if !ok || runs.settled {
@@ -270,7 +272,7 @@ func (e *Engine) treesOf(ctx context.Context, tx pgx.Tx, keys []string) ([]strin
 	return trees, nil
 }
 
-// handedOffIssues is the issue of each busy start runs holds for the core, once each, in order.
+// handedOffIssues is the issue of each start runs holds for the core, once each, in order.
 func (runs *factRuns) handedOffIssues() []string {
 	var issues []string
 	for _, h := range runs.handOffs {
@@ -281,20 +283,69 @@ func (runs *factRuns) handedOffIssues() []string {
 	return issues
 }
 
+// handsOff says whether runs holds a start of issue for the workflow core.
+func (runs *factRuns) handsOff(issue string) bool {
+	return slices.ContainsFunc(runs.handOffs, func(h handOff) bool { return h.issue == issue })
+}
+
 // giveStarts hands the workflow core each start runs holds of issue, of every issue for "", in the
 // order the fact made them (CoreEvents.Start): the core decides each, owing it at once where its
 // agent is free, else holding its one wait for that agent, whose carrier keeps the start whole on
-// the record for the start after it.
+// the record for the start after it. Before each, the core ends the issue's own runs that are over,
+// the run of the start's place among them (settleStart), as the engine's own start did before it
+// wrote its run (startStep): so the core decides the start on a state that holds no run, and owes no
+// entry, the fact already left, which would otherwise stand as the start's own live start. The
+// hand-off rides on ctx to the start the core owes at once (givenStartKey, StartHandedStep). A start
+// that waits for its agent, and one the core made nothing of, which is no start any more, each log
+// a line naming the step and its agent. Then the check of owed news each issue's move left waiting
+// for its starts runs (giveNews).
 func (e *Engine) giveStarts(ctx context.Context, tx pgx.Tx, runs *factRuns, issue string) error {
 	for {
 		i := slices.IndexFunc(runs.handOffs, func(h handOff) bool { return issue == "" || h.issue == issue })
 		if i < 0 {
-			return nil
+			return e.giveNews(ctx, tx, runs)
 		}
 		h := runs.handOffs[i]
 		runs.handOffs = slices.Delete(runs.handOffs, i, i+1)
+		if err := e.settleStart(ctx, tx, h.issue, h.task, h.place); err != nil {
+			return err
+		}
 		key := fmt.Sprintf("start:%s:%s:%s/%d", h.issue, h.task, h.place.Kind, h.place.Position)
-		if err := e.coreEvents.Start(ctx, tx, h.issue, key, h.task, h.place, h.begun.StartMovedBack, h.begun.StartReason, h.begun); err != nil {
+		answer, err := e.coreEvents.Start(context.WithValue(ctx, givenStartKey{}, h), tx, h.issue, key, h.task, h.place, h.begun.StartMovedBack,
+			h.begun.StartReason, h.begun)
+		if err != nil {
+			return err
+		}
+		args := []any{"issue", h.issue, "tree", h.tree, "task", h.task, "place", placeWords(h.place), "role", h.role, "agent", h.agents.name()}
+		switch answer {
+		case workflowcore.StartWaits:
+			e.logOnCommit(ctx, "workflow: a step waits for its agent", args...)
+		case workflowcore.StartNothing:
+			e.logOnCommit(ctx, handedStartRefusedLine, args...)
+		}
+	}
+}
+
+// handedStartRefusedLine is the line giveStarts logs where the workflow core made nothing of a start
+// handed to it: its task no longer stands at that step, or the core holds a wait of it there already,
+// or owes its start there already. The guard's refusal is the one way a start the engine made can
+// vanish (the copy's NoLostStart), so it is never silent.
+const handedStartRefusedLine = "workflow: the workflow core made nothing of a start handed to it"
+
+// givenStartKey is the context key of the hand-off giveStarts gives the workflow core.
+type givenStartKey struct{}
+
+// giveNews runs the check of owed news (queueMovedNews) of each issue runs holds it waiting for whose
+// starts it no longer holds for the core: they are made, or held on the core's wait for their agent.
+func (e *Engine) giveNews(ctx context.Context, tx pgx.Tx, runs *factRuns) error {
+	for {
+		i := slices.IndexFunc(runs.news, func(issue record.Issue) bool { return !runs.handsOff(issue.Key) })
+		if i < 0 {
+			return nil
+		}
+		issue := runs.news[i]
+		runs.news = slices.Delete(runs.news, i, i+1)
+		if err := e.queueMovedNews(ctx, tx, issue); err != nil {
 			return err
 		}
 	}
@@ -536,28 +587,17 @@ func (e *Engine) changeAfterRunEnds(ctx context.Context, tx pgx.Tx, runs *factRu
 
 // endStoppedRun ends the open run of step, the step s's task stands in, with the end the stop
 // named for it (nameEnd), where the record holds one open. The stop of a task is the one end of a
-// run of the loaded issue the workflow core cannot find: the core keeps no stopped state, so it
-// reads a task the record holds stopped as held (workflowcore's line.go), and a held task stands in
-// its step still, which its end rule keeps open (the core's runOver and stepStanding). The engine's
-// own rule holds that run over (runOver, whose standingStep reads a stopped task's plan hold), and
-// its stop writes the end here, as it writes every end of a run. The route the agents slice deletes
-// takes this with it.
+// run of the loaded issue the workflow core's end rule cannot find: the core keeps no stopped state,
+// so it reads a task the record holds stopped as held (workflowcore's line.go), and a held task
+// stands in its step still, which its end rule keeps open (the core's runOver and stepStanding). So
+// the stop names that place to the core as the place of a start does (settleStart): the core ends
+// the run of that place, withdrawing, as run end, the step obligation of the task still owed for it
+// (its endOverRuns), and the engine writes its end with the end the stop named (EndRun). An end the
+// engine wrote behind the core would leave that obligation owed, and the core would read it as the
+// live start of the task's start again at that place, which it then makes no second time (its
+// awaitAgent, INFRA-3570 S2). The route the agents slice deletes takes this with it.
 func (e *Engine) endStoppedRun(ctx context.Context, tx pgx.Tx, s TaskScope, step standing) error {
-	runs, err := factRunsOf(ctx)
-	if err != nil {
-		return err
-	}
-	open, err := e.store.OpenRuns(ctx, tx, []string{s.issue.Key})
-	if err != nil {
-		return err
-	}
-	for _, row := range open {
-		if row.Ref.Generation() != s.issue.Generation || row.Ref.Place() != step.place {
-			continue
-		}
-		return e.endOpenRun(ctx, tx, runs, row, &s.issue, s.plan)
-	}
-	return nil
+	return e.settleStart(ctx, tx, s.issue.Key, s.taskID.String(), step.place.TaskPlace())
 }
 
 // endOpenRun ends row, an open run that is over, with the end the fact named for it or stopped

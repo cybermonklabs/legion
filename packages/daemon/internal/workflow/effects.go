@@ -803,7 +803,7 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 		return e.keepStart(ctx, tx, s, begun)
 	}
 	if marks.owedEffect == 0 {
-		return e.handOff(ctx, s, begun)
+		return e.handOff(ctx, s, role, begun, marks, pull)
 	}
 	dropHandOffs(ctx, s.issue.Key, s.walk.Task)
 	if s.walk.Wait != record.StepWaitNone {
@@ -910,31 +910,40 @@ func (e *Engine) keepStart(ctx context.Context, tx pgx.Tx, s TaskScope, begun re
 }
 
 // handOff is a start of a step the workflow core did not owe, which the fact's settle hands the core
-// (CoreEvents.Start), which decides it: the issue, the task, the place its step stands at and the
-// agents that step reserves, and begun, the start whole.
+// (CoreEvents.Start), which decides it: the issue, its tree, the task, the place its step stands at,
+// its role and the agents that step reserves, which the settle's log line of the core's answer
+// names, and the start whole: begun, which the core's wait keeps on the task's row where the step's
+// agent is busy, and the marks its caller gave and the pull request it selected, which the start
+// the core owes at once where that agent is free carries as they are (StartHandedStep).
 type handOff struct {
 	issue  string
+	tree   string
 	task   string
 	place  record.TaskPlace
+	role   claim.Role
 	agents stepAgents
 	begun  record.WaitedStart
+	marks  startMarks
+	pull   taskPull
 }
 
-// handOff holds begun, the start of s's step, for the fact's settle to hand the core, in place of the
-// start of the same task the fact held before; errOutsideFact where no fact holds it.
-func (e *Engine) handOff(ctx context.Context, s TaskScope, begun record.WaitedStart) error {
+// handOff holds begun, the start of s's step as role with marks and pull, for the fact's settle to
+// hand the core, in place of the start of the same task the fact held before; errOutsideFact where
+// no fact holds it.
+func (e *Engine) handOff(ctx context.Context, s TaskScope, role claim.Role, begun record.WaitedStart, marks startMarks, pull taskPull) error {
 	runs, err := factRunsOf(ctx)
 	if err != nil {
 		return err
 	}
 	agents, _ := stepAgentsAt(s.walk)
 	dropHandOffs(ctx, s.issue.Key, s.walk.Task)
-	runs.handOffs = append(runs.handOffs, handOff{issue: s.issue.Key, task: s.walk.Task, place: s.walk.Place, agents: agents, begun: begun})
+	runs.handOffs = append(runs.handOffs, handOff{issue: s.issue.Key, tree: s.issue.Tree, task: s.walk.Task, place: s.walk.Place, role: role,
+		agents: agents, begun: begun, marks: marks, pull: pull})
 	return nil
 }
 
-// dropHandOffs forgets each busy start of task of issue ctx's fact holds for the core: the task
-// starts, or holds a later start.
+// dropHandOffs forgets each start of task of issue ctx's fact holds for the core: the task starts on
+// a start the core owed, or holds a later start.
 func dropHandOffs(ctx context.Context, issue, task string) {
 	if runs, ok := ctx.Value(factRunsKey{}).(*factRuns); ok {
 		runs.handOffs = slices.DeleteFunc(runs.handOffs, func(h handOff) bool { return h.issue == issue && h.task == task })
@@ -1332,7 +1341,8 @@ func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope
 	if held, err := e.HoldPromotedStart(ctx, tx, s, role, task, pull.snapshot(), carriedSlot, readmission); err != nil || held {
 		return held, err
 	}
-	return false, e.handOff(ctx, s, record.WaitedStart{StartTask: task, StartPull: pull.snapshot(), Readmission: readmission, Promoted: true})
+	return false, e.handOff(ctx, s, role, record.WaitedStart{StartTask: task, StartPull: pull.snapshot(), Readmission: readmission},
+		startMarks{resumeTask: true, roundNamed: true, readmission: readmission}, pull)
 }
 
 // startMarks are the marks a start's request carries beside its entry, which tell the outbox and

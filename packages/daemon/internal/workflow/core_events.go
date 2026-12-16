@@ -20,19 +20,20 @@ type CoreEvents interface {
 	// pull request (ownOfTask), and tells that a head other than the commit of the implementer's held
 	// completion is told to the architect. at is GitHub's clock of the fact, the event's source time.
 	PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, own, tells bool, at time.Time) error
-	// Settle has the core settle what the fact left of issue's own objects (SettleFact): its waits
-	// for an agent the core does not hold yet, its attestations, its own runs that are over, its own
-	// retro held for its children, its own carried join waits, and the agents the fact freed.
+	// Settle has the core settle what the fact left of issue's own objects (SettleFact): its
+	// attestations, its own runs that are over, its own retro held for its children, its own carried
+	// join waits, and the agents the fact freed.
 	Settle(ctx context.Context, tx pgx.Tx, issue, key string) error
 	// SettleStart has the core end issue's own runs that are over before a start of task's step at
 	// place (the engine's settleStart), the run of that place among them, in the fact's transaction.
 	SettleStart(ctx context.Context, tx pgx.Tx, issue, key, task string, place record.TaskPlace) error
 	// Start hands the core every start of task's step at place of issue the engine makes and the core
-	// did not owe, busy or free, with begun, the start whole: the core decides (INFRA-3570 S2). It owes
-	// the start at once where the step's agent is free, holds the one wait for that agent where it is
-	// busy, or answers nothing; the engine writes no wait of its own.
+	// did not owe, busy or free, with begun, the start whole: the core decides (INFRA-3570 S2), and
+	// Start answers what it made of it. It owes the start at once where the step's agent is free,
+	// holds the one wait for that agent where it is busy, or answers nothing; the engine writes no
+	// wait of its own.
 	Start(ctx context.Context, tx pgx.Tx, issue, key, task string, place record.TaskPlace, movedBack bool, reason string,
-		begun record.WaitedStart) error
+		begun record.WaitedStart) (workflowcore.StartAnswer, error)
 }
 
 // useOwnCore gives e the door to a workflow core of its own, the one the daemon builds over its

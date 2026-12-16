@@ -241,8 +241,8 @@ func (c Core) start(ctx context.Context, tx pgx.Tx, s start) error {
 	case s.release:
 		err = c.flow.ReleaseHeldStep(ctx, tx, issue, o.Task, identity.ref, identity.generation)
 	case s.waited:
-		if h, handed := handedOff(ctx, s.subject, o); handed {
-			err = c.flow.StartHandedStep(ctx, tx, issue, o.Task, claim.Role(o.Role), h.begun, identity.ref, identity.generation)
+		if _, handed := handedOff(ctx, s.subject, o); handed {
+			err = c.flow.StartHandedStep(ctx, tx, issue, o.Task, claim.Role(o.Role), identity.ref, identity.generation)
 		} else {
 			err = c.flow.StartWaitedStep(ctx, tx, issue, o.Task, claim.Role(o.Role), identity.ref, identity.generation)
 		}

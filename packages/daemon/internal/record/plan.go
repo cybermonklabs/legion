@@ -369,10 +369,6 @@ type WaitedStart struct {
 	Readmission    *Readmission
 	// AgentWaitEffect is not read back with the kept start; it writes the marker column alone.
 	AgentWaitEffect int64 `json:"-"`
-	// Promoted marks admission's promotion of the worker (the engine's StartPromotedWorker): its
-	// start resumes the task stored with its round's sentences already named. It travels with a
-	// start handed to the workflow core in the fact that made it, and is not kept on the row.
-	Promoted bool `json:"-"`
 }
 
 // BranchOf is the GitHub branch task works on, for the task of the issue keyed issueKey: the branch
@@ -1535,7 +1531,9 @@ func plansInForceWhere(ctx context.Context, store Store, tx pgx.Tx, issue Issue,
 
 // CarryPlan copies the plan of issue at generation from to generation to: every version with its
 // givers, added-task records, tasks, steps and defined roles. A carried run keeps its places,
-// holds, counts, branches, joins and waiting starts. The issue retains its own wait for children.
+// holds, counts, branches, joins and the start a step waiting for its join keeps; a step's wait for
+// its agent is the workflow core's, of the generation that opened it, and is not carried. The issue
+// retains its own wait for children.
 // Without carried, tasks wait at no act with cleared runtime state.
 // Runs retain their own start counts, and KeyNames remains the issue's across generations.
 func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error {

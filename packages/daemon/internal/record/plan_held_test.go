@@ -304,14 +304,16 @@ func TestTheStepThatWaitedLongestForItsAgentIsNext(t *testing.T) {
 	})
 }
 
-// A hand-over that carries its run copies each task's hold and its step's wait with the rest of
-// where it stands, since the run goes on there; the copy that starts the plan from its start holds
-// no task and has no step wait.
+// A hand-over that carries its run copies each task's hold with the rest of where it stands, since
+// the run goes on there, but no step's wait for its agent: that wait is the workflow core's, of the
+// generation that opened it, and the new generation's start is handed to the core again
+// (INFRA-3570 S2). The copy that starts the plan from its start holds no task and has no step wait.
 //
-// The fault it catches is a carried run whose waiting step reads as one whose start is due, so its
-// agent would be given two steps (its control: the carried copy without the wait's two columns,
-// under which task c's wait is not carried).
-func TestACarriedPlanKeepsEachTasksHoldAndWait(t *testing.T) {
+// The faults it catches are a carried hold lost, and a carried wait for an agent with the start it
+// kept, which the core holds no obligation of, so its step would wait for good (its control: the
+// carried copy without the update that ends a wait for an agent, under which task c's wait and its
+// reason are carried).
+func TestACarriedPlanKeepsEachTasksHoldAndNoWaitForAnAgent(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	t0 := planGivenAt.Add(time.Minute)
@@ -319,14 +321,21 @@ func TestACarriedPlanKeepsEachTasksHoldAndWait(t *testing.T) {
 		heldPlanTasks(t, tx)
 		must(t, NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, HoldEscalated))
 		must(t, NewStore().SetStepWait(ctx, tx, planIssue, 1, "c", StepWaitAgent, &t0))
+		must(t, NewStore().KeepWaitedStart(ctx, tx, planIssue, 1, "c", WaitedStart{StepWaitFrom: "implementing", StartReason: "the owner sends it back",
+			AgentWaitEffect: 7}))
 		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 2, true))
 		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 3, false))
 
 		if a := taskOf(t, tx, planIssue, 2, "a"); a.State != TaskHeld || a.HoldReason != HoldEscalated || a.Place != (TaskPlace{Kind: PlaceStep, Position: 2}) {
 			t.Fatalf("held task a carried reads %s at %+v for %q, want held at step 2 for escalated", a.State, a.Place, a.HoldReason)
 		}
-		if c := taskOf(t, tx, planIssue, 2, "c"); c.StepWait != StepWaitAgent || c.StepWaitSince == nil || !c.StepWaitSince.Equal(t0) {
-			t.Fatalf("task c carried waits for %q since %v, want its agent since %v", c.StepWait, c.StepWaitSince, t0)
+		if c := taskOf(t, tx, planIssue, 1, "c"); c.StepWait != StepWaitAgent || c.StartReason != "the owner sends it back" {
+			t.Fatalf("task c at generation 1 waits for %q with the reason %q, want its agent with the reason it kept", c.StepWait, c.StartReason)
+		}
+		if c := taskOf(t, tx, planIssue, 2, "c"); c.State != TaskRunning || c.Place != (TaskPlace{Kind: PlaceStep, Position: 1}) ||
+			c.StepWait != StepWaitNone || c.StepWaitSince != nil || c.WaitedStart != (WaitedStart{}) {
+			t.Fatalf("task c carried reads %s at %+v, waiting for %q since %v and keeping %+v; want running at step 1 with no wait and no kept start",
+				c.State, c.Place, c.StepWait, c.StepWaitSince, c.WaitedStart)
 		}
 		for _, task := range []string{"a", "b", "c"} {
 			if got := taskOf(t, tx, planIssue, 3, task); got.State != TaskWaiting || got.HoldReason != "" || got.StepWait != StepWaitNone || got.StepWaitSince != nil {
