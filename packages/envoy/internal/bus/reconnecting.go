@@ -198,19 +198,14 @@ func watchedBy[T any](j namedRequests, ctx context.Context, owner *Client, call 
 	if owner == nil {
 		return call()
 	}
-	epoch := captureOf(j.conn)
+	_ = captureOf(j.conn)
 	life := followedLife(j.conn)
 	value, _, err := boundedBeside(ctx, owner.log, func() connWatch {
 		if owner.besideWatchBegins != nil {
 			owner.besideWatchBegins()
 		}
 		if connecting(j.conn) {
-			select {
-			case <-epoch:
-				return connWatch{client: owner, conn: j.conn, epoch: epoch}
-			default:
-				return connWatch{}
-			}
+			return connWatch{}
 		}
 		watch, _ := watchOwnedConnection(j.conn)
 		if life != nil && watch.conn == j.conn {
