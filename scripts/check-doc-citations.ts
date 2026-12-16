@@ -61,14 +61,18 @@ const UNREAD =
 const TOKEN =
   /(?:https?:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(?:blob|tree)\/([^/\s]+)\/|(?<![\w./:-]))((?:[\w.-]+\/)*README\.md)(?![\w-])/g;
 // In prose, the fragment up to what ends a link or a code span, less a sentence's last mark; no
-// anchor GitHub gives holds any of these characters. In a Markdown link's destination, which ends
-// at its ")", its ">" or its title, the whole fragment.
+// anchor GitHub gives holds any of these characters. In a Markdown link's destination the whole
+// fragment: up to white space or ")", or, in one written in "<" and ">", up to the ">".
 const ANCHOR = /^#([^\s()[\]<>{}`"'|*,;\\$]+)/;
-const DESTINATION_ANCHOR = /^#([^\s)>]+)/;
+const DESTINATION_ANCHOR = /^#([^\s)]+)/;
+const ANGLE_ANCHOR = /^#([^\s>]+)/;
 // What comes before a path that is a Markdown link's destination: an inline link's "](", or a
 // link reference definition's label, each perhaps with a space or an opening "<".
 const INLINE_DESTINATION = /\]\([ \t]*<?$/;
 const DEFINITION_DESTINATION = /^ {0,3}\[[^\]]+\]:[ \t]*<?$/;
+// The rest of an inline link after its destination's fragment: the ">" of an angle destination,
+// the title, then the ")".
+const LINK_CLOSE = /^>?(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^)]*\)))?[ \t]*\)/;
 const POSSESSIVE = /^`?['’]s(?!\w)/;
 const COMMENT_MARK = /^[ \t]*(?:\/\/|#|\/\*|\*)?/;
 // Backticks and quotes (taken whole, never given back), an optional `)`, `,` and `(`, each perhaps
@@ -231,14 +235,20 @@ function citationsIn(
       const before = line.slice(0, token.index);
       const inline = INLINE_DESTINATION.test(before);
       const destination = inline || DEFINITION_DESTINATION.test(before);
-      const fragment = (destination ? DESTINATION_ANCHOR : ANCHOR).exec(after);
+      let form = ANCHOR;
+      if (destination) form = before.endsWith("<") ? ANGLE_ANCHOR : DESTINATION_ANCHOR;
+      const fragment = form.exec(after);
       if (fragment !== null) {
         const anchor = destination ? fragment[1] : fragment[1].replace(/[.:!?]+$/, "");
         if (anchor !== "") citations.push({ ...at, cited: decoded(anchor), anchor: true });
         after = after.slice(fragment[0].length);
       }
-      // A quote inside a destination that has not closed is the link's title, not a section.
-      if (destination && !(inline && /^>?\)/.test(after))) continue;
+      if (destination) {
+        // A quote before the link closes is its title, not a section; a definition has no close.
+        const close = inline ? LINK_CLOSE.exec(after) : null;
+        if (close === null) continue;
+        after = after.slice(close[0].length);
+      }
       const next = lines
         .slice(index + 1, index + 3)
         .map((later) => later.replace(COMMENT_MARK, ""));
