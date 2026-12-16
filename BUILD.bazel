@@ -485,7 +485,7 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# The other built image's complete context, hashed by ci_images.recipe_sha256.
+# The pgvector-textsearch image's complete context, hashed by ci_images.recipe_sha256.
 # keep
 filegroup(
     name = "github_pgvector_textsearch",
@@ -495,14 +495,26 @@ filegroup(
     ],
 )
 
-# No test builds the images of .github/ci-images.yaml's `built:` rows (.github/docker/browser.Dockerfile
-# and .github/pgvector-textsearch/pgvector-textsearch.Dockerfile). .github/workflows/ci-image-build.yaml,
-# which .github/workflows/image-publish.yaml calls, builds each one and pushes it.
-# //.github/scripts:check_ci_images_package (rule 10 of .github/scripts/check-ci-images.sh) refuses a
-# tree whose recipe hash differs from the label of the image at its row's digest, so a recipe change
-# lands with the row of an image built from it; each job pins a digest of the package, and the change
-# that moves the row moves the pins that must run the new image. A build here would download from
-# apt, PGDG and GitHub on every merge group, and no job would run what it built.
+# The tar-build image's complete context, hashed by ci_images.recipe_sha256.
+# keep
+filegroup(
+    name = "github_tar_build",
+    srcs = glob([".github/tar-build/**"]),
+    visibility = [
+        "//.github/scripts:__pkg__",
+    ],
+)
+
+# No test builds the images of .github/ci-images.yaml's `built:` rows
+# (.github/docker/browser.Dockerfile, .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
+# and .github/tar-build/tar-build.Dockerfile). .github/workflows/ci-image-build.yaml, which
+# .github/workflows/image-publish.yaml calls, builds each one and pushes it.
+# //.github/scripts:check_ci_images_package (rule 10 of .github/scripts/check-ci-images.sh) refuses
+# a tree whose recipe hash differs from the label of the image at its row's digest, so a recipe
+# change lands with the row of an image built from it; each job pins a digest of the package, the
+# worker image's tar stage names its row, and the change that moves the row moves the pins that
+# must run the new image. A build here would download from apt, PGDG, Alpine and GitHub on every
+# merge group, and no job would run what it built.
 
 # Every workflow, for the harnesses of .github/scripts that read each of them (the workflow file
 # check's and actionlint's among them) and the spec-check guard
@@ -593,6 +605,7 @@ filegroup(
         "//bazel/bun:all_files",
         "//bazel/deb:all_files",
         "//bazel/go:all_files",
+        "//bazel/go/testdata/narrow:all_files",
         "//bazel/go/testdata/wrapped:all_files",
         "//bazel/nats:all_files",
         "//bazel/patches:all_files",
@@ -1249,6 +1262,7 @@ exports_files(
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
         "//packages/daemon/internal/fixturegit:__pkg__",
+        "//packages/envoy/internal/cipher/proxyrules:__pkg__",
         "//packages/envoy/modelreplay:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],

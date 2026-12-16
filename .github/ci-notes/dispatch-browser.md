@@ -105,7 +105,7 @@ Every job runs its rows as Bazel targets. The jobs set up Bazel and publish the 
 checkout install. The shard job's legs build each group's data in their test invocation; the other
 jobs build `//packages/dispatch:e2e_harness_data` before running their targets.
 "Set up Bazel" restores the shared repository cache at `/tmp/legion-bazel`, one path outside the runner's work directory.
-Builds and test results use the S3 remote cache; there is no Bazel disk cache.
+Builds and test results use the R2 remote cache when the call passes its secrets, which the nightly's call does not; there is no Bazel disk cache.
 The shard and alone jobs run in a `container:`, whose steps the runner gives `runner.temp` as a path under `/__w`; a restore under it hashes another path than the bare fill's save and finds no entry ([Why the caches are at /tmp/legion-bazel](ci-caches.md#why-the-caches-are-at-tmplegion-bazel) cites the runner's and the toolkit's lines).
 Each job's `timeout-minutes` is a ceiling that rises only for a step whose measured maximum the sum below cannot hold otherwise.
 So the rule above stays true through the browser step's bound and not the job's, where the browser step's own longest run allows it.

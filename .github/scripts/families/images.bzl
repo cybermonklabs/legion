@@ -5,12 +5,12 @@ Each is a target of //.github/scripts: its BUILD.bazel calls images_targets().""
 
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 
-# The files of CI's reach (check-ci-images.sh) besides the workflows, the actions and the two built
-# images' Dockerfiles, which //:github_workflows, //.github/actions:tree, //:github_docker and
-# //:github_pgvector_textsearch hold: its REACH, file for file. The package mode reads each for the
-# digests of the package its references pin (rule 9), so a change to any pin reaches the targets
-# below that run that mode, and it refuses a REACH file it cannot read, so a file REACH gains and
-# this list lacks fails that mode by name.
+# The files of CI's reach (check-ci-images.sh) besides the workflows, the actions and the built
+# images' Dockerfiles, which //:github_workflows, //.github/actions:tree, //:github_docker,
+# //:github_pgvector_textsearch and //:github_tar_build hold: its REACH, file for file. The package
+# mode reads each for the digests of the package its references pin (rule 9), so a change to any
+# pin reaches the targets below that run that mode, and it refuses a REACH file it cannot read, so
+# a file REACH gains and this list lacks fails that mode by name.
 _CI_IMAGES_REACH = [
     "dispatch-browser-visual-suite.sh",
     "dispatch-e2e-prepare.sh",
@@ -40,7 +40,7 @@ _CI_IMAGES_REACH = [
 ]
 
 # What check-ci-images.sh's package mode reads: the image list, the reference grammar, the build
-# workflow and both registered build contexts (rule 10 hashes them), the Bun pin and the worker
+# workflow and every registered build context (rule 10 hashes them), the Bun pin and the worker
 # Dockerfile its rule 3 reads the pinned Bun and Go from (the Dockerfile is in the reach below),
 # and every file of CI's reach, whose pins rule 9 reads.
 _CI_IMAGES_PACKAGE_DATA = [
@@ -52,6 +52,7 @@ _CI_IMAGES_PACKAGE_DATA = [
     "//:.github/workflows/ci-image-build.yaml",
     "//:github_docker",
     "//:github_pgvector_textsearch",
+    "//:github_tar_build",
     "//:github_workflows",
 ] + _CI_IMAGES_REACH
 
@@ -153,9 +154,9 @@ def images_targets():
     # Job test-arm64: the CI image check. Its last case runs the package mode over this repository's
     # own image list, whose built rows it holds each to the recipe ci_images.recipe_sha256 hashes:
     # every file of that row's Dockerfile directory (.github/docker for the browser image,
-    # .github/pgvector-textsearch for the pgvector-textsearch image) and
-    # .github/workflows/ci-image-build.yaml, the build workflow, and whose pins it reads in every file
-    # of CI's reach.
+    # .github/pgvector-textsearch for the pgvector-textsearch image, .github/tar-build for the
+    # tar-build image) and .github/workflows/ci-image-build.yaml, the build workflow, and whose pins
+    # it reads in every file of CI's reach.
     harness_test(
         name = "check_ci_images_test",
         src = "check-ci-images.test.sh",
@@ -166,7 +167,7 @@ def images_targets():
     )
 
     # Job test-arm64: the CI image mirror. A case hashes this repository's recipes as the check
-    # above does: both Dockerfile directories and the build workflow, and runs the check's package
+    # above does: every Dockerfile directory and the build workflow, and runs the check's package
     # mode, which reads the pins of every file of CI's reach.
     harness_test(
         name = "mirror_ci_images_test",
@@ -349,10 +350,10 @@ def images_targets():
     # package (ghcr.io) for each row and each such pin, and holds each built row, with the crane on
     # PATH (.github/actions/install-crane), to the recipe ci_images.recipe_sha256 hashes: every file
     # of that row's Dockerfile directory (.github/docker for the browser image,
-    # .github/pgvector-textsearch for the pgvector-textsearch image) and
-    # .github/workflows/ci-image-build.yaml, the build workflow. Every workflow, action and file of
-    # REACH is in its data, so a change to any pin selects it. The copies into the package run
-    # outside Bazel, in .github/workflows/image-publish.yaml.
+    # .github/pgvector-textsearch for the pgvector-textsearch image, .github/tar-build for the
+    # tar-build image) and .github/workflows/ci-image-build.yaml, the build workflow. Every
+    # workflow, action and file of REACH is in its data, so a change to any pin selects it. The
+    # copies into the package run outside Bazel, in .github/workflows/image-publish.yaml.
     harness_test(
         name = "check_ci_images_package",
         src = "check-ci-images.sh",

@@ -608,6 +608,29 @@ func (s *Server) StoredOn(t testing.TB, ctx context.Context, stream, subject str
 	return info.State.Subjects[subject]
 }
 
+// ConsumersOn is how many consumers stream has, read beside the relay as StoredOn reads, so it
+// answers while the relay holds the server's replies (FreezeReplies): a consumer the server made
+// for a create whose answer the relay holds is counted here before the client hears of it. ctx
+// bounds the read, as StoredOn's does, and a read that fails fails t.
+func (s *Server) ConsumersOn(t testing.TB, ctx context.Context, stream string) int {
+	t.Helper()
+	srv := s.natsServer()
+	if srv == nil {
+		t.Fatalf("read stream %s of a NATS server that is not running", stream)
+	}
+	conn := Connect(t, srv.ClientURL())
+	defer conn.Close()
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatalf("open JetStream on the NATS server in this process: %v", err)
+	}
+	info, err := js.StreamInfo(stream, natsgo.Context(ctx))
+	if err != nil {
+		t.Fatalf("read the consumers of stream %s in the NATS server itself: %v", stream, err)
+	}
+	return info.State.Consumers
+}
+
 // Reload has the running server take config as its whole configuration, as an operator signalling
 // a reload does: the server keeps its connections and applies the new configuration to them. It
 // returns the server's own refusal when the server would not take the configuration, and nil when
@@ -1090,10 +1113,11 @@ func (b waitEnd) gaveUp(t testing.TB, what, reading string) {
 // connections and has logged no fatal error (awaitReady), answering how long each part of the
 // launch took (startTimes), which startIn writes for the server's first launch. It runs again at
 // each Start, Restart and member restart, on the same log, so what an earlier run logged that a
-// launch reads, a fatal error among it, is forgotten first. A launch that ends before the server
-// is set on s shuts that server down, however it ends: by its own t.Fatalf, or by awaitReady's
-// end, which fails t inside the wait (until). Otherwise the server would go on running while
-// start's cleanup removes its store.
+// launch reads, a fatal error among it, is forgotten first. Each launch primes the new server's
+// reply prefix (primeReplyPrefix) before any client can reach it. A launch that ends before the
+// server is set on s shuts that server down, however it ends: by its own t.Fatalf, or by
+// awaitReady's end, which fails t inside the wait (until). Otherwise the server would go on
+// running while start's cleanup removes its store.
 func (s *Server) launch(t testing.TB) startTimes {
 	t.Helper()
 	began := observeBegin()
@@ -1142,6 +1166,11 @@ func (s *Server) launch(t testing.TB) startTimes {
 		timing.made, timing.ran = starting.Sub(began), time.Since(starting)
 		timing.jetStream, timing.jetStreamLogged = s.log.jetStreamSpan()
 		timing.withJetStream = opts.JetStream
+	}
+	// The relay still refuses every connection, so no client's first request can race the prime
+	// (primeReplyPrefix). It runs after outliveResponseTimers: its request arms an export's timer.
+	if err := primeReplyPrefix(srv, opts, boundOf(t)); err != nil {
+		t.Fatalf("prime the NATS server's reply prefix before any client reaches it: %v", err)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
