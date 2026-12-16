@@ -59,16 +59,19 @@
 // Claude Code writes some user messages to its transcript without echoing them: those that hold
 // `<local-command-stdout>` or `<bash-stdout>`. So a step that ends without the echo of a delivery
 // with a UUID leaves it unanswered, and the bridge reads the transcript again, each file on from
-// where the last read of it ended, so the read costs what was written since. Until this Claude
-// Code has reported a command_lifecycle state, the first read that starts after the step's end and
-// succeeds decides the delivery: taken where the loaded snapshot records its user row, which that
-// read, a read before it or an echo since put there, and not taken where it does not, which has
-// Envoy deliver it again once. After that, and for a delivery that its step still held 30 s after
-// its hand-over with no echo and no lifecycle state, which that bound left undecided, a read that
-// finds no row decides nothing, and the evidence rule (evidence.go) decides the delivery. A read
-// that fails adds nothing to the snapshot and takes nothing from it: it answers taken a delivery
-// the snapshot records and leaves every other waiting, and the bridge reads again a second later
-// on its clock (rereadDelay). Where no read has decided the delivery 30 s after its step ended
+// where the last read of it ended, so the read costs what was written since. The first read that
+// starts after the step's end and succeeds answers the delivery taken where the loaded snapshot
+// records its user row, which that read, a read before it or an echo since put there. Where it
+// records none, it decides only a delivery Claude Code dropped from its queue unrun for good: not
+// taken, as the evidence rule decides one a hook dropped or a prompt_check result named, and with
+// the error that has Envoy deliver it again once where it was dropped at a stop's cancel alone. A
+// frame Claude Code reports lifecycle states of waits for the evidence rule (evidence.go), and any
+// other is undecided: held, never written to this Claude Code again, and decided by later evidence
+// or the next start's recovery, since a read that finds no row may have passed a write still to
+// come (answerUnechoed). A read that fails adds nothing to the snapshot and takes nothing from it:
+// it answers taken a delivery the snapshot records and leaves every other waiting, and the bridge
+// reads again a second later on its clock (rereadDelay). Where no read has decided the delivery
+// 30 s after its step ended
 // (unreadBound), whether reads failed or the read under way has not ended, the delivery is refused
 // with the reason (answerUnechoed, expireUnechoed). A person's Send, a line that names its Dispatch
 // message, gets ok:false and code:"transcript_unread", which says whether Claude Code wrote it is
