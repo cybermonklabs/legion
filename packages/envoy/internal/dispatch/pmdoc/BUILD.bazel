@@ -11,7 +11,8 @@ WEB_FIXTURE = [
 
 # The rows that count work in pmdoc_counted_test_binary (countedRows in counted_work_test.go, each
 # a runLinearRow) and the census of that binary against this build: they run in
-# pmdoc_counted_test alone, whose data holds that binary, so pmdoc_test skips them.
+# pmdoc_counted_test alone, whose data holds that binary, so pmdoc_test skips them, and so does the
+# --skip of .github/workflows/ci-job-envoy-go.yaml, which names each of them.
 # keep
 COUNTED = [
     "TestBareURLShapesParseAndRenderLinearly",
@@ -344,7 +345,8 @@ go_test_part(
 )
 
 # The counting rows and the census (COUNTED), which run pmdoc_counted_test_binary, named by
-# PMDOC_COUNTED_TEST_BINARY, and build nothing.
+# PMDOC_COUNTED_TEST_BINARY, and build nothing. Its tags are its own, without pmdoc_test's
+# native-envoy-go: CI's Bazel legs run this part, and the native envoy-go legs leave COUNTED out.
 # keep
 go_test_part(
     name = "pmdoc_counted_test",
@@ -358,6 +360,7 @@ go_test_part(
         "//packages/contracts:fixtures/minutes-attribute-values.json",
     ],
     env = {"PMDOC_COUNTED_TEST_BINARY": "$(rlocationpath :pmdoc_counted_test_binary)"},
+    tags = [],
 )
 
 # The counted test binary pmdoc_counted_test runs: this package's tests with coverage counters in

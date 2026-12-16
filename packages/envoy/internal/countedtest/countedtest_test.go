@@ -17,17 +17,27 @@ func TestADeclaredBinaryIsTheRunfileItsVariableNames(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(srcdir, "_main", "pkg", "counted"), nil, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	binary, err := declared(srcdir, "COUNTED", "_main/pkg/counted")
-	if want := filepath.Join(srcdir, "_main", "pkg", "counted"); err != nil || binary != want {
-		t.Errorf("declared = %q, %v, want %q", binary, err, want)
-	}
-	for _, row := range []struct{ name, path, refusal string }{
-		{"a variable that names no binary", "", "COUNTED names none"},
-		{"a binary the runfiles do not hold", "_main/pkg/other", "its data does not hold it"},
-	} {
-		if _, err := declared(srcdir, "COUNTED", row.path); err == nil || !strings.Contains(err.Error(), row.refusal) {
-			t.Errorf("%s: declared refused with %v, want a refusal naming %q", row.name, err, row.refusal)
+	for _, actions := range []bool{false, true} {
+		binary, held, err := declared(srcdir, actions, "COUNTED", "_main/pkg/counted")
+		if want := filepath.Join(srcdir, "_main", "pkg", "counted"); err != nil || !held || binary != want {
+			t.Errorf("under Bazel, in Actions %t: declared = %q, %t, %v, want %q", actions, binary, held, err, want)
 		}
+	}
+	for _, row := range []struct {
+		name, srcdir, path string
+		actions            bool
+		refusal            string
+	}{
+		{"under Bazel, a variable that names no binary", srcdir, "", false, "COUNTED names none"},
+		{"under Bazel, a binary the runfiles do not hold", srcdir, "_main/pkg/other", false, "its data does not hold it"},
+		{"under go test in an Actions job", "", "", true, "a CI job builds no counted test binary with the host go"},
+	} {
+		if _, held, err := declared(row.srcdir, row.actions, "COUNTED", row.path); !held || err == nil || !strings.Contains(err.Error(), row.refusal) {
+			t.Errorf("%s: declared answered %t, %v, want a refusal naming %q", row.name, held, err, row.refusal)
+		}
+	}
+	if binary, held, err := declared("", false, "COUNTED", ""); held || err != nil || binary != "" {
+		t.Errorf("under go test outside Actions: declared = %q, %t, %v, want nothing, so the test builds its own", binary, held, err)
 	}
 }
 

@@ -5,7 +5,7 @@ load(":test_groups.bzl", "GROUPS")  # keep
 
 # The test of BlockPath's visits, which counts them in docs_counted_test_binary
 # (block_path_visits_test.go): it runs in docs_counted_test alone, whose data holds that binary, so
-# docs_test skips it.
+# docs_test skips it, and so does the -skip of .github/workflows/ci-job-envoy-go-race-docs.yaml.
 # keep
 COUNTED = ["TestBlockPathVisitsInProportionToItsPath"]
 

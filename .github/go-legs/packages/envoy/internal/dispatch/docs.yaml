@@ -648,6 +648,7 @@
   - TestAwarenessClientsThatLeaveFreeTheRoomsBoundAtOnce  # 1.6 s
   - TestAwarenessSetOnOneProcessReachesAReaderOnTheOther  # 1.4 s
   - TestBackfillStampsClosedIssueDocument  # 0.7 s
+  - TestBlockPathVisitsInProportionToItsPath  # 0.0 s: the leg's -skip leaves it out (docs_counted_test runs it)
   - TestBuildForkPreservesOverlappingParkedUpdates  # 0.0 s
   - TestCancelledColdReaderLeavesTheFoldForOtherReaders  # 0.5 s
   - TestCancelledTextLoadDoesNotQuarantineRoom  # 0.6 s

@@ -3,7 +3,8 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 # The work table, which counts each judgment in specform_counted_test_binary: it runs in
-# specform_counted_test alone, whose data holds that binary, so specform_test skips it.
+# specform_counted_test alone, whose data holds that binary, so specform_test skips it, and so does
+# the --skip of .github/workflows/ci-job-envoy-go.yaml, which names it.
 # keep
 COUNTED = ["TestTheWorkOfAJudgmentGrowsInProportionToItsText"]
 
@@ -71,7 +72,8 @@ go_test(
 )
 
 # The work table (COUNTED), which runs specform_counted_test_binary, named by
-# SPECFORM_COUNTED_TEST_BINARY, and builds nothing.
+# SPECFORM_COUNTED_TEST_BINARY, and builds nothing. Its tags are its own, without specform_test's
+# native-envoy-go: CI's Bazel legs run this part, and the native envoy-go legs leave COUNTED out.
 # keep
 go_test_part(
     name = "specform_counted_test",
@@ -82,6 +84,7 @@ go_test_part(
     ],
     data = glob(["testdata/**"]) + [":specform_counted_test_binary"],
     env = {"SPECFORM_COUNTED_TEST_BINARY": "$(rlocationpath :specform_counted_test_binary)"},
+    tags = [],
 )
 
 # The counted test binary specform_counted_test runs: this package's tests with coverage counters

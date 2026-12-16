@@ -96,10 +96,12 @@ jobs:
       # go_legs.py lists the current package tests before assigning their anchored -run pattern;
       # the three is the legs' count, across both jobs of this file.
       # pipefail preserves a refused listing; xargs -r starts no test on empty output.
+      # The -skip leaves out the test that a Bazel part runs from its counted binary.
+      # why: .github/ci-notes/ci-job-envoy-go-race-docs.md#what-the-race-step-leaves-out
       - name: Race-test the document service
         run: |
           set -o pipefail
-          python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go-race-docs ${{ matrix.leg }} 3 -race | xargs -r env GODEBUG=checkfinalizers=1 RACE_MEM_LIMIT_KB=8388608 ../../.github/scripts/race_memory.py go test -json -race -count=1 -timeout 60m
+          python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go-race-docs ${{ matrix.leg }} 3 -race | xargs -r env GODEBUG=checkfinalizers=1 RACE_MEM_LIMIT_KB=8388608 ../../.github/scripts/race_memory.py go test -json -race -count=1 -timeout 60m -skip '^TestBlockPathVisitsInProportionToItsPath$'
         working-directory: packages/envoy
 
       # Keep each Go run's test2json events, including on failure.

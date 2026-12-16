@@ -54,6 +54,14 @@ Duplicate membership, a group with no current test after automatic assignment, a
 The helper prints no test arguments on an error.
 The caller's `pipefail` and `xargs -r` then fail the leg without running a partial group or passing an empty test run.
 
+## What the race step leaves out
+
+The race step's `-skip` leaves out `TestBlockPathVisitsInProportionToItsPath`.
+That test counts BlockPath's visits in a second build of the package's tests with coverage counters, and CI builds that binary only in a Bazel action (`docs_counted_test_binary`, `bazel/go/cover_test_binary.bzl`), never with the host go when a test runs.
+The plain Bazel part `docs_counted_test` runs it from that binary, so a run here would compile the binary again with the host go.
+The group file lists it in group 2, where the name's CRC32 already placed it, so the helper warns of no unlisted test.
+In a GitHub Actions job a plain `go test` of it fails rather than builds (`countedtest.Declared`), so a leg that stopped skipping it would fail by name.
+
 ## Why this package keeps the race and cleanup detectors
 
 A read that walks a live document without its lock races the room's peers, which an ordinary build cannot show.
