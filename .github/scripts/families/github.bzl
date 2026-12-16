@@ -180,7 +180,8 @@ def github_targets():
     )
 
     # Job test-arm64: cache-superseded.sh's commit mode over shared per-platform repository caches,
-    # and its build mode over the Dispatch builds' keys, using a stand-in gh on PATH.
+    # and its build mode over the Dispatch builds' keys, using a stand-in gh on PATH and a bare
+    # repository served through file:// for build mode's git reads.
     harness_test(
         name = "cache_superseded_test",
         src = "cache-superseded.test.sh",
