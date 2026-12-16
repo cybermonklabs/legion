@@ -43,22 +43,6 @@ func Seed(t testing.TB, pool Pool, issue record.Issue, at phase.Phase) record.Is
 	return seeded
 }
 
-// SeedStopped is SeedStoppedAt through the record's own store (record.NewStore), in a
-// transaction of its own on pool, as Seed is SeedAt; it fails t where SeedStoppedAt refuses.
-func SeedStopped(t testing.TB, pool Pool, issue record.Issue, at phase.Phase) record.Issue {
-	t.Helper()
-	ctx := context.Background()
-	var seeded record.Issue
-	if err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
-		var err error
-		seeded, err = SeedStoppedAt(ctx, tx, record.NewStore(), issue, at)
-		return err
-	}); err != nil {
-		t.Fatalf("seed %s stopped at %s: %v", issue.Key, at, err)
-	}
-	return seeded
-}
-
 // SeedAt writes issue standing at at in tx, through records, as the workflow's moves leave an issue
 // there, and answers the issue as records reads it back. The daemon computes where an issue stands
 // from its plan rows and its runs, its own state (record.Issue.OwnState), its wait on a person
@@ -105,10 +89,9 @@ func SeedStopped(t testing.TB, pool Pool, issue record.Issue, at phase.Phase) re
 //     earlier generation is left to the daemon's settle, but at a place the seed starts a run of,
 //     whose start ends it, since the store holds one open run of a place. Then each place
 //     before the task's (record.TaskPlace.Rank), and every place for a done task, has an ended run
-//     where it has no run at the generation; the task's own place has an ended run for a stop
-//     (SeedStopped), since the stop ended its running step, and a task stopped at no act has no
-//     run, since none of its steps ran; and it has an open run at a working phase, as the entry into
-//     the phase opens it (workflow's enter and startStep), and under a hold of the task for a failed
+//     where it has no run at the generation; and the task's own place has an open run at a working
+//     phase, as the entry into the phase opens it (workflow's enter and startStep), and under a
+//     hold of the task for a failed
 //     claim or its escalation, since a hold keeps the step's one run going and its retry starts none,
 //     where no open run of that place stands. A wait on the children (awaiting_children) and a
 //     hold for them (record.HoldForChildren) hold the start of the place, so the place has no open
@@ -142,26 +125,7 @@ func SeedAt(ctx context.Context, tx pgx.Tx, records record.Store, issue record.I
 	return seedStanding(ctx, tx, records, issue, at, s)
 }
 
-// SeedStoppedAt writes issue in tx, through records, with the one task of its plan stopped at the
-// place of at, as its owner's stop_task leaves it (workflow's stopTask), and answers the issue as
-// records reads it back. The task stopped at its place's phase, its run there ended; stopped at
-// no act for admitted, with no run and the issue's own state record.IssueAdmitted, since that stop
-// moves no task. The issue stands at at with no hold: a stop is a state of the task, never a hold
-// of its issue. It refuses what SeedAt refuses of at, and a hold or a wait at either.
-func SeedStoppedAt(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, at phase.Phase) (record.Issue, error) {
-	if issue.Hold != nil || issue.Awaiting != nil || issue.ChildrenWait != nil {
-		return record.Issue{}, fmt.Errorf("seed %s stopped at %s: a stopped task's issue carries no hold, no wait on a person and no wait on its children", issue.Key, at)
-	}
-	s := standing{from: at, state: record.TaskStopped, run: endedRun, planned: true}
-	if at == phase.Admitted {
-		s = standing{state: record.TaskStopped, run: noRun, own: record.IssueAdmitted, planned: true}
-	} else if at != phase.Step && !slices.Contains(phase.Order, at) {
-		return record.Issue{}, fmt.Errorf("seed %s stopped at %s: %q is no phase a place of a task's line stands in", issue.Key, at, at)
-	}
-	return seedStanding(ctx, tx, records, issue, at, s)
-}
-
-// seedStanding writes issue standing at at as s says (SeedAt, SeedStoppedAt).
+// seedStanding writes issue standing at at as s says (SeedAt).
 func seedStanding(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, at phase.Phase, s standing) (record.Issue, error) {
 	failed := func(err error) (record.Issue, error) {
 		return record.Issue{}, fmt.Errorf("seed %s at %s: %w", issue.Key, at, err)
@@ -470,9 +434,8 @@ func placeTask(ctx context.Context, tx pgx.Tx, records record.Store, issue recor
 		return err
 	}
 	moved := s.state
-	if moved == record.TaskHeld || moved == record.TaskStopped {
-		// A held or stopped task was running at its place when the hold or the stop came, and a
-		// task stopped at no act was waiting there for its first step.
+	if moved == record.TaskHeld {
+		// A held task was running at its place when the hold came, and one at no act waiting there.
 		moved = record.TaskRunning
 		if !place.Started() {
 			moved = record.TaskWaiting
@@ -488,13 +451,8 @@ func placeTask(ctx context.Context, tx pgx.Tx, records record.Store, issue recor
 			return err
 		}
 	}
-	switch s.state {
-	case record.TaskHeld:
+	if s.state == record.TaskHeld {
 		if err := records.HoldTask(ctx, tx, task.ID, s.reason); err != nil {
-			return err
-		}
-	case record.TaskStopped:
-		if err := records.StopTask(ctx, tx, task.ID, "task "+task.Task+" of "+issue.Key+" was stopped by its owner"); err != nil {
 			return err
 		}
 	}
@@ -503,8 +461,8 @@ func placeTask(ctx context.Context, tx pgx.Tx, records record.Store, issue recor
 
 // placeRuns writes the runs of task, the task of issue whose steps are steps, standing at place as s
 // says (SeedAt): each open run of the generation ended but the open run of place where s keeps one,
-// an ended run of each place before place and of every place for a done task, an ended run of
-// place for a stop, and an open run of place where s opens one and none stands.
+// an ended run of each place before place and of every place for a done task, and an open run of
+// place where s opens one and none stands.
 func placeRuns(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, task record.TaskID, steps []record.PlanStep, merges bool,
 	place record.TaskPlace, s standing,
 ) error {

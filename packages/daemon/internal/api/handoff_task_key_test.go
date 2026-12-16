@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -62,20 +61,11 @@ func seedImplementerPass(t *testing.T, h *harness, key string, pass int) {
 	}
 }
 
-// stopAtTheTester records key, whose plan rows hold its one task, with that task stopped at the
-// tester's step as the owner's stop leaves it: the issue stands at testing, the stopped task's
-// place, with no hold (recordtest.SeedStopped).
-func stopAtTheTester(t *testing.T, h *harness, key string) {
-	t.Helper()
-	recordtest.SeedStopped(t, h.store.Pool(), record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Tree: key, Project: testProject, Title: key, Generation: 1, Status: "in_progress"}, phase.Testing)
-}
-
 // The completion of an issue with plan rows names the task of its plan in its key, and its pass is
 // that task's count of returns, never the implementer's phases row's: a new task at pass 0 takes no
 // key an earlier task of the issue used. The task is the plan's one task whatever its state
-// (record.StoredPlan.Task), a stopped one among them, whose issue stands at its place. Each case
-// writes its plan rows first and seeds the issue over them (recordtest.SeedAt).
+// (record.StoredPlan.Task). Each case writes its plan rows first and seeds the issue over them
+// (recordtest.SeedAt).
 func TestTheCompletionKeyNamesTheTaskOfAnIssueWithPlanRows(t *testing.T) {
 	h, _ := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	for _, tc := range []struct {
@@ -97,15 +87,6 @@ func TestTheCompletionKeyNamesTheTaskOfAnIssueWithPlanRows(t *testing.T) {
 				seedIssueAt(t, h, "LEGION-208", phase.Testing)
 			},
 			want: func(record string) string { return "handoff:LEGION-208:1:1:1:tester:testing:a:2:" + record + ":pass" },
-		},
-		{
-			name:  "the plan's one task, stopped by its owner at the tester's step",
-			issue: "LEGION-210",
-			seed: func(t *testing.T) {
-				seedTaskPlan(t, h, "LEGION-210", taskStanding{task: "a", state: record.TaskWaiting, pass: 4})
-				stopAtTheTester(t, h, "LEGION-210")
-			},
-			want: func(record string) string { return "handoff:LEGION-210:1:1:1:tester:testing:a:4:" + record + ":pass" },
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

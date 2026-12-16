@@ -553,13 +553,13 @@ func Line(steps []Step, merges bool) []phase.Phase {
 // step of a role the deployment defines runs as step wherever it stands, whatever its name, so two
 // such roles of the type testing, which may stand before the implementer or after it, stand for
 // every role a deployment defines, and make the pairs of step, step-step among them. In this
-// release it holds 41 of the 57 pairs of phase.MovePairs. The other 16 are a move back of no line:
+// release it holds 44 of the 57 pairs of phase.MovePairs. The other 13 are a move back of no line:
 // each step phase, step among them, to retro or to merging, and retro to merging, since the retro
-// and the merge end every line that holds them; and implementing to testing, reviewing or
-// accepting, since every tester, reviewer and acceptance step comes after the implementer's
-// (stepReasons). The configuration loader takes a hook's moves from this set alone (config's
-// readHookMoves), so no hook names a move that never fires, and refuses each other pair with the
-// reason MoveBackRefusal gives.
+// and the merge end every line that holds them. A task takes its steps in any order (stepReasons),
+// so implementing moves back to each step phase a step before the implementer runs as. The
+// configuration loader takes a hook's moves from this set alone (config's readHookMoves), so no
+// hook names a move that never fires, and refuses each other pair with the reason MoveBackRefusal
+// gives.
 func CanMoveBack(from, to phase.Phase) bool {
 	return movesBack()[phase.Pair(from, to)]
 }
@@ -569,7 +569,7 @@ func MoveBackRefusal(from, to phase.Phase) string {
 	if CanMoveBack(from, to) {
 		return ""
 	}
-	return "retro and merging end every line, and every tester, reviewer and acceptance step comes after the implementer's"
+	return "retro and merging end every line"
 }
 
 // movesBack is CanMoveBack's set, each pair written "<from>-<to>" (phase.Pair), built at its

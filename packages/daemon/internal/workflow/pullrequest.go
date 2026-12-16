@@ -1212,9 +1212,7 @@ func stackedCheckClause(defaultBranch string, path stackedCheckPath) string {
 // the merge moves the issue nowhere either: it waits in merging, and the boot's sweep takes it.
 // Its callers never pass a merge recorded as one into another issue's branch
 // (record.PullRequest.MergedIntoIssueBase): that merge is no merge of the issue, which stays where
-// it stands. The take itself is takeMerge's, which the owning architect's done on a child whose
-// task stopped before its merge also makes (stoppedMergeVerifies): such a child does not await its
-// merge, so its merge moved it nowhere.
+// it stands. The take itself is takeMerge's.
 func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr, applied *record.PullRequest) ([]heldLink, error) {
 	// A task held from merging still awaits its merge (TaskScope.awaitsMerge), and the move goes
 	// on from merging itself, so every row takeMerge writes reads one shape.
@@ -1231,7 +1229,7 @@ func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr, ap
 // will read.
 func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, applied *record.PullRequest) ([]heldLink, error) {
 	// Only the task in hand leaves its hold here: the task stands at its merge, which a hold from
-	// merging keeps and stoppedMergeVerifies sets on the walk, and the move below writes the move to
+	// merging keeps, and the move below writes the move to
 	// verifying or done, which ends the hold on the task's row (moveTask, record.Store.MoveTask), its
 	// reason and any unknown origin with it.
 	s.walk.State, s.walk.HoldReason, s.walk.HoldOriginUnknown = record.TaskRunning, "", false

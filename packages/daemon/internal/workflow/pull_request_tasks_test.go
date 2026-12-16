@@ -206,77 +206,6 @@ func assertOpen(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, after str
 	}
 }
 
-// A fact of a stopped task's pull request moves no task, and the merge of the pull request of the
-// task that merges is the issue's merge even where that task was stopped at its merge: the merge is
-// the one fact GitHub never sends again, and it puts the work on main. So a is done and the issue
-// stands in verifying, where its close waits as after any merge (closeMerged), not in merging. Task
-// a needs b, so a is the plan's one task that merges (record.StoredPlan.MergingTask); a's pull
-// request is #42 on the issue's branch and b's is #45 on legion/LEGION-208.b.
-//   - b stopped at its review while a waits on it: a person's request for changes on #45, a push
-//     to its head and its merge each leave a waiting and b stopped at its review, and the issue
-//     open.
-//   - a stopped at its merge, b done: the merge of #42 moves the issue into verifying, at status
-//     testing, and a is done.
-//
-// The fault it catches is a merge handler that drops the merge of a stopped task, so an issue whose
-// task was stopped at its merge never reaches its close (its control: the handler drops that merge,
-// under which the second subtest's issue stays in merging).
-func TestAStoppedTasksPullRequestMovesNoTaskAndItsMergeIsTheIssuesMerge(t *testing.T) {
-	t.Parallel()
-	at := time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC)
-	seed := func(t *testing.T, a, b planTask, standing phase.Phase) (*pgxpool.Pool, *Engine, func(string, intake.Fact) intake.Result) {
-		pool := migratedPool(t)
-		engine := returnEngine()
-		root := stepRoot(t, pool, standing)
-		seedTasks(t, pool, root.Key, root.Generation, a, b)
-		seedTaskBranch(t, pool, root.Key, "a", claim.IssueBranch(root.Key))
-		seedTaskBranch(t, pool, root.Key, "b", "legion/LEGION-208.b")
-		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 45,
-			Branch: "legion/LEGION-208.b", HeadSHA: "head-b", Failing: []string{}})
-		return pool, engine, applyFacts(t, pool, engine)
-	}
-	aMerges := planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, needs: []string{"b"}}
-	bReviews := planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, place: stepPlace(2)}
-
-	t.Run("b stopped at its review", func(t *testing.T) {
-		t.Parallel()
-		a, b := aMerges, bReviews
-		a.state, b.state = record.TaskWaiting, record.TaskStopped
-		pool, engine, apply := seed(t, a, b, phase.Reviewing)
-		for _, fact := range []struct {
-			what string
-			fact intake.Fact
-		}{
-			{"a person's request for changes on #45", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 45, ID: 1, State: "changes_requested",
-				CommitID: "head-b", Author: "a-writer", AuthorCanWrite: true, Body: "rename it", SubmittedAt: at}},
-			{"a push to #45's head", intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208.b", Before: "head-b", After: "head-b2",
-				Pusher: "a-writer", Sender: "a-writer"}},
-			{"the merge of #45", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 45, MergeSHA: "merge-b", HeadSHA: "head-b"}},
-		} {
-			mustTake(t, fact.what, apply(fact.what, fact.fact))
-			tasks := tasksOf(t, pool, engine, "LEGION-208")
-			assertTask(t, tasks, "a", record.TaskWaiting, record.TaskPlace{})
-			assertTask(t, tasks, "b", record.TaskStopped, stepPlace(2))
-			assertOpen(t, pool, engine, "LEGION-208", fact.what)
-		}
-	})
-
-	t.Run("a stopped at its merge", func(t *testing.T) {
-		t.Parallel()
-		a, b := aMerges, bReviews
-		a.state, a.place, b.state = record.TaskStopped, record.TaskPlace{Kind: record.PlaceMerge}, record.TaskDone
-		pool, engine, apply := seed(t, a, b, phase.Merging)
-		mustTake(t, "the merge of #42", apply("merged-42", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-a", HeadSHA: "head"}))
-		if issue := issueOf(t, pool, engine, "LEGION-208"); issue.Phase != phase.Verifying || issue.Status != "testing" {
-			t.Fatalf("after the merge of #42 LEGION-208 stands in %s at status %s, want verifying at status testing: the merge of the task that merges is the issue's merge though the task was stopped at its merge, and its close waits",
-				issue.Phase, issue.Status)
-		}
-		if got := tasksOf(t, pool, engine, "LEGION-208")["a"]; got.State != record.TaskDone {
-			t.Fatalf("after the merge of #42 task a is %s at %+v, want done", got.State, got.Place)
-		}
-	})
-}
-
 // Tasks a and b run reviewer steps under different claims. Both role rows deliberately name b's
 // agents. A settlement of a's pull request must tell a's reviewer (running or stopped), a's
 // implementer and the architect, never either of b's agents.
@@ -287,19 +216,19 @@ func TestAStoppedTasksPullRequestMovesNoTaskAndItsMergeIsTheIssuesMerge(t *testi
 func TestASettlementTellsItsOwnTasksAgentsOfTheSameRole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		stopped bool
+		name string
+		held bool
 	}{
 		{name: "the running reviewer is told"},
-		{name: "the stopped reviewer is told", stopped: true},
+		{name: "the held reviewer is told", held: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newWakeRig(t)
 			setWakeIssuePhase(t, rig.pool, phase.Reviewing)
 			state := record.TaskRunning
-			if tc.stopped {
-				state = record.TaskStopped
+			if tc.held {
+				state = record.TaskHeld
 			}
 			seedTasks(t, rig.pool, "LEGION-208", wakeIssueGeneration,
 				planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-a", "reviewer-a"}, state: state, place: stepPlace(2)},

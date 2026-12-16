@@ -86,8 +86,7 @@ func (e *Engine) groupOf(ctx context.Context, tx pgx.Tx, issue string) (record.A
 // takesNoPlan says whether group, an issue's row of groupOf, sets how the issue is done: the arm
 // runs the project's default steps, and the issue takes from its owner no plan but a version that
 // changes nothing but the text of its running task default (versionRefusal). It is the one answer
-// the three readers of the group read — the first step (planFirstStep), register_plan (planGiven)
-// and stop_task (taskStopped) —
+// the two readers of the group read — the first step (planFirstStep) and register_plan (planGiven) —
 // and it holds only the word this release carries out: the loader refuses `owner-alone`
 // (config's readVariants), so no draw of this release writes it.
 func takesNoPlan(group record.Assignment) bool {
@@ -159,8 +158,7 @@ func (e *Engine) ownersPlanForFirstStep(ctx context.Context, tx pgx.Tx, issue re
 // generation, and tells what passed over earlier (tellPassedOver): the project's default steps for
 // none (defaultRows), a plan of another generation carried from its start (CarryPlan without
 // carried), and the generation's own rows kept as they are. It gives no task its branch: each task
-// takes its own at its start (startTaskCopy). planFirstStep and the stop of a task before that step
-// (taskStopped) take the first plan through it.
+// takes its own at its start (startTaskCopy). planFirstStep takes the first plan through it.
 func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, earlier []record.PlanVersion) error {
 	switch {
 	case stored == nil:
@@ -307,8 +305,8 @@ func namedOnce(versions []record.PlanVersion) string {
 		// order, but its issue's group takes no plan. That group is drawn in the transaction that
 		// records the issue (drawExperiments). From then on versionRefusal takes only a version it
 		// stores with the source default (one that changes nothing but the text of the running task
-		// default, and that version given again, retakesDefault), refuses every other give
-		// PLAN_NOT_TAKEN, and taskStopped refuses every stop_task. Both lists are read from
+		// default, and that version given again, retakesDefault), and refuses every other give
+		// PLAN_NOT_TAKEN. Both lists are read from
 		// PlansInForce, which reads only versions of the source owner (record's inForce), so no
 		// version taken after the record is in them. So an owner's plan of such an issue was given
 		// before the record, at generation 0, and nothing carries it: its first step passes it over
@@ -447,87 +445,6 @@ func (e *Engine) planHoldRefusal(ctx context.Context, tx pgx.Tx, s TaskScope) (*
 		return nil, err
 	}
 	return wait.refusal(), nil
-}
-
-// pastReport is the run that a completion of a phase its issue no longer stands in reports, which
-// pastReportOf decides once: a run of a phase the daemon moved the issue on from, the run of the
-// step that the stop of its task ended, or no run that handoff answers.
-type pastReport int
-
-const (
-	// noRunReported is a completion of no run: handoff refuses it as one of a phase the issue
-	// does not stand in (NotCurrentPhase).
-	noRunReported pastReport = iota
-	// leftPhaseReported is the first report of a run of a phase the daemon moved the issue on from
-	// without it (leftItsPhase), whatever event moved it, which handoff records on the role's row
-	// and writes onto the ended step (reportEndedStep), moving nothing.
-	leftPhaseReported
-	// stopEndedReported is a completion of the step the stop of its task ended: its task stands
-	// stopped at that step (record.TaskStopped).
-	stopEndedReported
-)
-
-// pastReportOf is the run that role's completion of reported, a phase issue no longer stands in,
-// reports. A held issue stands where no role works, so no role has left its phase there
-// (leftItsPhase), but a parent held for its children at its retro, whose own role's report is no
-// left phase's; and a stopped task stands at the step the stop ended, which no role works, so the
-// report of that step's role is the run the stop ended and is no left phase's either: a run of a
-// left phase is never also that run.
-// A left phase is reported only if its row holds this run's started task (ranUnreported), not
-// merely a claim that may have been created to look at a production check. row is the role's row
-// where s's task stands, as the caller read it.
-func (e *Engine) pastReportOf(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, entry record.Run, fact intake.HandoffComplete, reported phase.Phase) (pastReport, error) {
-	left, err := e.leftItsPhase(ctx, tx, s, row, entry, fact.Role, fact.Claim)
-	if err != nil {
-		return noRunReported, err
-	}
-	switch {
-	case left:
-		return leftPhaseReported, nil
-	case s.walk.Stored && s.walk.State == record.TaskStopped && s.placedAt() == reported:
-		return stopEndedReported, nil
-	}
-	return noRunReported, nil
-}
-
-// lateReport is the refusal of fact, role's report of reported, a phase issue no longer stands in,
-// where issue's run has plan rows and a stop of its task ended the run the report is of. past is
-// the run the report is of (pastReportOf). The report of the step a stop ended is
-// late only where its row still holds this run's started task (ranUnreported); its first sentence
-// is the reason the task stores (LateReportOfStoppedTask). Every other report gets nil: the first report of a run an
-// event ended, whatever step the task stands at now, which handoff takes as it takes one on an
-// issue with no plan rows (leftPhaseReported); one of no run; one of a run whose plan rows are
-// gone; one of the retro or the merge; one of a task whose issue left the workflow
-// (HANDOFF_NOT_CURRENT_PHASE); and one of a step other than the one the stop ended. The refusal
-// writes nothing itself: the caller answers it after the lingering tree's and keeps the report's
-// handoff record (spendLateHandoff). row is the role's row where s's task stands, as the caller
-// read it, and entry the run of the role's entry there (entryRunIn).
-func (e *Engine) lateReport(s TaskScope, row record.PhaseRow, entry record.Run, fact intake.HandoffComplete, reported phase.Phase, past pastReport) *intake.Refusal {
-	issue, w := s.issue, s.walk
-	if past != stopEndedReported || !w.Stored {
-		return nil
-	}
-	// The report is of the role's own step, so of two steps that run as step, only the one the stop
-	// ended (the task keeps its place at its stop) is late.
-	at, ok := w.placeOfRole(fact.Role)
-	if !ok || at != w.Place || at.Kind != record.PlaceStep || !e.ranUnreported(issue, row, entry, fact.Claim) {
-		return nil
-	}
-	return intake.LateReportOfStoppedTask(issue.Key, w.Task, w.StoppedReason, at.Position, w.Steps[at.Position-1].Role, fact.HandoffRecord != "")
-}
-
-// spendLateHandoff keeps the handoff record fact names, a late report lateReport refused, as its
-// role's last one (record.PhaseRow.LastHandoff), and writes nothing else: the issue, its task and
-// the rest of the row stand as they were, and no movement is marked. The record counts as used, so
-// the step's next run is refused it (HANDOFF_NOT_NEW) and writes a handoff of its own, as the
-// refusal tells the agent. A report that names no record writes nothing. row is the role's phases
-// row as handoff read it in this transaction, which nothing has written since.
-func (e *Engine) spendLateHandoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComplete, row record.PhaseRow) error {
-	if fact.HandoffRecord == "" || row.LastHandoff == fact.HandoffRecord {
-		return nil
-	}
-	row.LastHandoff = fact.HandoffRecord
-	return e.store.PutPhase(ctx, tx, row)
 }
 
 // beforeItsWork says whether issue stands before its first step: admitted, or a root waiting

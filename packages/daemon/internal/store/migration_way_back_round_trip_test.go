@@ -26,7 +26,7 @@ import (
 var sliceRoundTripVersions = []int{
 	ownerStepsVersion, taskHeldVersion, stepRunWaitsVersion, 20261211130303, savedStartPullVersion,
 	heldCatchUpsDroppedVersion, backlogPauseVersion, idleReleaseRemovedVersion, suspensionRemovedVersion,
-	deliveryShimRecordVersion, stoppedTaskHoldsNothingVersion, backstopWakesRemovedVersion,
+	deliveryShimRecordVersion, stoppedTaskHoldsNothingVersion, backstopWakesRemovedVersion, stoppedTaskRemovedVersion,
 	silenceDeadlinesVersion,
 }
 

@@ -91,7 +91,7 @@ func TestAnOwedEntryStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 			if err := machine.Handle(ctx, supervise.RequestReady{Claim: token, Generation: launch, Session: "ses-held"}); err != nil {
 				t.Fatalf("ready the held session: %v", err)
 			}
-			if err := machine.Handle(ctx, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByDaemon, Reason: "its task was stopped"}); err != nil {
+			if err := machine.Handle(ctx, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByDaemon, Reason: "its phase ended"}); err != nil {
 				t.Fatalf("suspend the held agent: %v", err)
 			}
 			if got := machine.Claim().SessionAgent; got != tc.held {

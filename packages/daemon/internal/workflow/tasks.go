@@ -23,8 +23,8 @@ func needsDone(stored *record.StoredPlan, task record.PlanTask) bool {
 }
 
 // tasksWaitingOn is each task of stored, the plan of a run, that needs task, directly or through
-// other tasks, and is neither done nor left, in task id order: the tasks a stop of task holds,
-// while each other task goes on (taskStopped). None for no plan.
+// other tasks, and is neither done nor left, in task id order: the tasks told an input's head
+// (tellInputHead). None for no plan.
 func tasksWaitingOn(stored *record.StoredPlan, task string) []string {
 	if stored == nil {
 		return nil
@@ -64,13 +64,11 @@ func tasksWaitingOn(stored *record.StoredPlan, task string) []string {
 // which starts the owner's acceptance under the agent its step names where that is the first
 // step), the reconcile of the tree's news is queued (queueMovedNews), and the merge forward
 // follows the start (mergeForwardOnEntry). No start names a pull request, as the move out of
-// admitted names none. A task whose first step names a role the engine's deployment no longer
-// defines starts nothing: it stops at no act, naming the step (stopLostRole), as a move into such a
-// step stops its task (transition), and the next task reads the issue that stop wrote.
+// admitted names none.
 //
 // The guard of an open Dispatch child does not reach the gate's opening, the move out of admitted
 // (childrenHolding), so none is read there. Every other start is the first step of a run already
-// under way, a phase start as a restart's is (restartTask): where an open Dispatch child of
+// under way, a phase start: where an open Dispatch child of
 // the issue holds it (childrenHoldingStart, on the pull request of the task), the task moves to its
 // first step all the same and the issue waits in awaiting_children holding that start in its place
 // (holdFirstStep), so no role of the task starts while the parent waits, and the return starts it
@@ -128,16 +126,6 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		if !ok {
 			return fmt.Errorf("start task %s of %s: its plan holds no such task", id, issue.Key)
 		}
-		firstPlace := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
-		if lost, ok := s.walk.lostAt(firstPlace, e.cfg.Deployment); ok {
-			if err := e.stopLostRole(ctx, tx, s, lost, stepStopped); err != nil {
-				return err
-			}
-			if err := readAgain(); err != nil {
-				return err
-			}
-			continue
-		}
 		if err := e.startTaskCopy(ctx, tx, &s); err != nil {
 			return err
 		}
@@ -166,7 +154,7 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 				continue
 			}
 		}
-		from, moved, err := e.arrive(ctx, tx, &s, trigger, steps[0], firstPlace, nil, record.PhaseRow{}, nil, "")
+		from, moved, err := e.arrive(ctx, tx, &s, trigger, steps[0], record.TaskPlace{Kind: record.PlaceStep, Position: 1}, nil, record.PhaseRow{}, nil, "")
 		if err != nil {
 			return err
 		}

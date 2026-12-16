@@ -301,10 +301,8 @@ func countsPullReads(engine *Engine, key string) *pullReads {
 // once where its standing is composed (standingPart). Of the example plan, the implementer's
 // completion of c, which starts c's review through the transition, reads c's row once; so does the
 // tester's pass of an issue with no plan rows, which starts its review on the row of the issue's
-// merge; the retry of its held implementing, which starts its implementer again (retryPhase,
-// restart); and its owner's later version of a plan of one task whose task it stopped, which
-// restarts the task at its place on the row the guard of open children read (restartTask,
-// childrenHoldingStart). The release of the example plan's task that merges,
+// merge; and the retry of its held implementing, which starts its implementer again (retryPhase,
+// restart). The release of the example plan's task that merges,
 // e, held for its children at its retro, reads e's row once, at its standing (StartHeldRetro, which
 // reads none of its own), and names e's #5, not a's #1 on the issue's own branch. Each start names
 // the row it read, once. The merge forward a move asks after its start reads the whole record of
@@ -368,20 +366,6 @@ func TestAStartReadsItsTasksPullRequestOnce(t *testing.T) {
 			Reason: "the claim failed"}))
 
 		readsOnce(t, "retry", reads, lastStart(t, pool, root.Key, claim.RoleImplementer), 42)
-	})
-
-	t.Run("the restart of the stopped task of a plan of one", func(t *testing.T) {
-		pool, engine := migratedPool(t), textEngine()
-		root := stoppedAtTesting(t, pool, engine)
-		reads := countsPullReads(engine, root.Key)
-
-		mustTake(t, "version 3", applyFacts(t, pool, engine)("version-3", restartVersion(t, root.Key, root.Generation)))
-
-		tester := lastStart(t, pool, root.Key, claim.RoleTester)
-		if !strings.Contains(tester, restartedBy) {
-			t.Fatalf("the tester's start = %q, want the restart's, holding %q", tester, restartedBy)
-		}
-		readsOnce(t, "version's restart", reads, tester, 42)
 	})
 
 	t.Run("the release of a held retro of the task that merges", func(t *testing.T) {

@@ -1,0 +1,32 @@
+kind: Removed
+body: |-
+  Legion stops no task. To stop an issue's work, a person moves the issue to backlog in Dispatch
+  or takes its Legion label off. The owner's `stop_task` is gone: `POST /legion/v1/tasks/stop`
+  answers `410 ROUTE_REMOVED` with that sentence (daemon API entry 20261215172907,
+  stop-task-removed), and no answer carries the hold reason `task-stopped` or the held word
+  `task_stopped`, which stay admitted values. The task state `stopped`, its `stoppedReason`, the
+  notice `task-stopped`, the supervise op `step_stop` and the unreleased `tasks_stopped` go.
+
+  What stopped a task before now does this:
+  - A plan is refused where a task has a step of the type testing or review and no step of the
+    type implementation, and needs no task whose work that step would attest. A task's steps may
+    stand in any order.
+  - A failed step whose report names no step goes back to the first step of the type
+    implementation before it, and runs again itself where none stands before it. The rerun counts
+    no pass, round or move pair and tells no owner.
+  - A step that attests the tasks its task needs, whose run attests none of them, records its fail
+    as a defect of the issue, which the issue's next change carries, and counts as passed.
+  - A deployment that lost a role, or the model of a plan's role, boots. A step of that role
+    starts, its claim fails to start at once with the reason and charges no launch failure, and
+    the controller is told, naming the issue, the task and the step.
+  - A later version of the plan may change a running task's steps that have not started, and the
+    role, agent or model of its running step's next attempt in the same phase; the running attempt
+    is never interrupted.
+
+  Migration 20261215174634 holds each stopped task at its place for a failed claim's hold (its
+  issue held from its phase where no task of it runs), narrows `plan_tasks.state`, drops
+  `plan_tasks.stopped_reason`, and deletes queued `step_stop` and `task-stopped` outbox rows. Its
+  way back adds the column and the state again; the tasks it held stay held.
+time: 2026-12-16T08:34:26Z
+custom:
+    Issue: stop-lane

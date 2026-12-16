@@ -43,9 +43,6 @@ func TestALaterVersionThatWouldTakeAKeysNameNumbersTheOtherAgent(t *testing.T) {
 			key, gen := root.Key, root.Generation
 			mustTake(t, "version 1", apply(planID(key, gen, 1), ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget.", tc.first...))))
 			move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-			if result := apply("stop", ownersStop(t, root, "a")); result.Refusal != nil {
-				t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
-			}
 			if got := storedAgentNames(t, planStandingOf(t, pool, engine, key, gen).plan, "a"); !slices.Equal(got, tc.firstWant) {
 				t.Fatalf("the agents of version 1 = %q, want %q", got, tc.firstWant)
 			}
@@ -92,13 +89,6 @@ func TestANameAKeyHeldStaysItsAfterAVersionDropsTheKey(t *testing.T) {
 	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	if got := storedAgentNames(t, planStandingOf(t, pool, engine, key, gen).plan, "a"); !slices.Equal(got, []claim.Agent{"implementer", "tester", "tester"}) {
 		t.Fatalf("the agents of version 1 = %q, want key k named tester", got)
-	}
-	if result := apply("stop-1", ownersStop(t, root, "a")); result.Refusal != nil {
-		t.Fatalf("the owner's first stop was refused: %+v", result.Refusal)
-	}
-	mustTake(t, "version 2", apply(planID(key, gen, 2), ownersPlan(t, key, gen, 2, givenTask(t, "Build the widget.", "implementer", "reviewer"))))
-	if result := apply("stop-2", ownersStop(t, root, "a")); result.Refusal != nil {
-		t.Fatalf("the owner's second stop was refused: %+v", result.Refusal)
 	}
 	before := planStandingOf(t, pool, engine, key, gen)
 	if got := storedAgentNames(t, before.plan, "a"); !slices.Equal(got, []claim.Agent{"implementer", "reviewer"}) {
@@ -210,19 +200,19 @@ func TestTheVersionInForceGivenAgainIsTakenWhateverNamesItsRowsHold(t *testing.T
 	}
 }
 
-// numberedImplementerAtTesting follows a legal one-task revision: key a reserves implementer,
-// the owner stops the task, and version 2 gives its unkeyed implementation step implementer-2.
-// That claim completes normally, leaving its stored run ended while the tester works.
+// numberedImplementerAtTesting follows a legal one-task revision: key a reserves implementer in
+// version 1, and version 2, given before the gate opens, gives its unkeyed implementation step
+// implementer-2. That claim completes normally, leaving its stored run ended while the tester
+// works.
 func numberedImplementerAtTesting(t *testing.T, pool *pgxpool.Pool, engine *Engine) (record.Issue, record.Run, record.Run) {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Admitted)
 	apply := applyFacts(t, pool, engine)
 	mustTake(t, "version 1", apply(planID(root.Key, root.Generation, 1),
 		ownersPlan(t, root.Key, root.Generation, 1, givenTask(t, "Build the widget.", "implementer:a", "tester:a", "reviewer"))))
-	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-	mustTake(t, "stop version 1", apply("stop-numbered-fixture", ownersStop(t, root, "a")))
 	mustTake(t, "version 2", apply(planID(root.Key, root.Generation, 2),
 		ownersPlan(t, root.Key, root.Generation, 2, givenTask(t, "Build the widget.", "implementer", "tester:a", "reviewer"))))
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	if names := storedAgentNames(t, planStandingOf(t, pool, engine, root.Key, root.Generation).plan, "a"); !slices.Equal(names, []claim.Agent{"implementer-2", "implementer", "reviewer"}) {
 		t.Fatalf("version 2's legal agent allocation = %q, want implementer-2, implementer, reviewer", names)
 	}

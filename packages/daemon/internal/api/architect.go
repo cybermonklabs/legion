@@ -305,12 +305,10 @@ func (s *server) treeMembers(ctx context.Context, tree string) ([]record.Issue, 
 // ancestor back itself: the workflow takes a move back only from a role running the issue's phase
 // (workflow's backwardRefusal), which in retro and merging is the role of the ancestor's running
 // step there (record.Issue.RolesAt), the implementer or the merger. An accepted ancestor
-// (record.Accepted) has three forms:
+// (record.Accepted) has two forms:
 //   - In retro or merging itself, which that role works: the caller asks the role to move it back
 //     to a step of its task before retro. A merged pull request never moves back; its issue moves
 //     on to verifying, which is not accepted.
-//   - Standing there with its tasks stopped (record.Issue.TasksStopped), which no role works: a
-//     later version of its plan that changes the task starts the task again.
 //   - Held from one of them, for a failed claim or its escalation: no role runs a held phase
 //     (record.Issue.RolesAt reads none at phase.Held), so every move back of it is refused, and an
 //     architect that owns it retries the hold (retry_or_escalate), whose reason reaches the role
@@ -329,8 +327,6 @@ func childUnderAcceptedParent(child string, ancestor record.Issue, operation str
 	}
 	var remedy string
 	switch {
-	case ancestor.TasksStopped:
-		remedy = fmt.Sprintf("%[1]s's task was stopped in %[2]s, so a later version of its plan that changes the task starts it again, then %[3]s", key, at, operation)
 	case ancestor.Phase != phase.Held:
 		remedy = fmt.Sprintf("unless %[2]s's pull request has merged, ask the %[1]s that works %[2]s's %[3]s to move %[2]s back with request_backward_move to a step of its task before retro, then %[4]s",
 			worker, key, at, operation)

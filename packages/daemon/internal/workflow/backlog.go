@@ -28,12 +28,19 @@ import (
 // whether the leave ends there. A backlog of an issue whose run started pauses it
 // (pausesOnBacklog). A backlog of an issue whose pause already stopped its agents and saved its
 // work, which a todo brought back to wait for its slot, keeps that pause as it stood: nothing runs
-// to save. Any other move of a paused issue out of the workflow ends its pause and leaves as for
-// any issue, so a later todo enters it as a run of its own rather than as the pause's return.
+// to save. So does a backlog of an issue whose pause still saves: Dispatch's event of the backlog
+// the first boot of this release wrote for a stop the release before made (BacklogStoppedTasks)
+// finds that pause, which the boot made before Dispatch showed the backlog. Any other move of a
+// paused issue out of the workflow ends its pause and leaves as for any issue, so a later todo
+// enters it as a run of its own rather than as the pause's return.
 func (e *Engine) backlogLeave(ctx context.Context, tx pgx.Tx, issue *record.Issue, status, by string) (bool, error) {
 	if status == record.BacklogStatus {
 		if issue.StoppedForBacklog() {
 			e.logOnCommit(ctx, "workflow: a backlog keeps the saved pause of the issue that waited for its slot", "issue", issue.Key)
+			return true, nil
+		}
+		if issue.SavingForBacklog() {
+			e.logOnCommit(ctx, "workflow: a backlog keeps the pause of the issue whose save it waits for", "issue", issue.Key)
 			return true, nil
 		}
 		pauses, err := e.pausesOnBacklog(ctx, tx, *issue)

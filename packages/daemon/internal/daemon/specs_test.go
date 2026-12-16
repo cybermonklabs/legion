@@ -122,6 +122,54 @@ func TestARoleOfAPlanLaunchesWithThePlansPromptAndModel(t *testing.T) {
 	}
 }
 
+// A spawn of a role or a model the deployment lost is refused as runtime.RoleLost (design row 3,
+// dispatch://INFRA-3570/artifact/design-2026-12-15-md), which supervise fails the claim on at
+// once: a role of the deployment that neither the deployment nor the issue's plan defines, and a
+// role the plan defines on a model the deployment's `models` no longer lists. Each refusal names
+// the issue, the role and, for a model, the model. The controls: the plan's role on a model the
+// deployment lists launches, and so does it where the deployment lists no model at all.
+func TestASpawnOfARoleOrAModelTheDeploymentLostIsRefusedAsLost(t *testing.T) {
+	t.Parallel()
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	launch := func(models []string, model string, issue string, role claim.Role) (runtime.SpawnSpec, error) {
+		s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, models: models, appOwners: noAppOwners,
+			planRole: planRoleOn("LEGION-43", record.PlanRole{Role: "prober", Type: "testing", Model: model, Prompt: "# Prober\n\nProbe the change."})}
+		token, err := claim.NewToken("s1", issue, role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.SpawnSpec(context.Background(), supervise.Claim{Token: token, Issue: issue, Tree: "LEGION-42", Role: role})
+	}
+	for _, tc := range []struct {
+		name   string
+		models []string
+		issue  string
+		role   claim.Role
+		why    string
+	}{
+		{name: "a role nobody defines", models: []string{"m-one"}, issue: "LEGION-43", role: "ghost",
+			why: "neither the deployment nor the plan of LEGION-43 defines the role ghost"},
+		{name: "a model the deployment no longer lists", models: []string{"m-two"}, issue: "LEGION-43", role: "prober",
+			why: "the plan of LEGION-43 gives the role prober the model m-one, which the deployment no longer lists"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := launch(tc.models, "m-one", tc.issue, tc.role)
+			var lost *runtime.RoleLost
+			if !errors.As(err, &lost) || lost.Role != tc.role || lost.Why != tc.why {
+				t.Fatalf("the spawn spec of %s on %s = %v, want runtime.RoleLost of %s saying %q", tc.role, tc.issue, err, tc.role, tc.why)
+			}
+		})
+	}
+	for _, models := range [][]string{{"m-one", "m-two"}, nil} {
+		if spec, err := launch(models, "m-one", "LEGION-43", "prober"); err != nil || spec.Model != "m-one" {
+			t.Fatalf("the prober's spawn spec under models %v = %+v, %v; want it launched on m-one", models, spec.Model, err)
+		}
+	}
+}
+
 // The owner's text is copied between two lines the daemon writes (ownersPromptText): a line before
 // it, and a line after it that closes it. Both carry a mark made from the hash of the text, so a
 // prompt that writes a closing line of its own, unmarked or with the mark of another text, does

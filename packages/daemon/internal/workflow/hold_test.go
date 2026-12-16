@@ -681,10 +681,6 @@ func TestASessionsTodoOnAHeldRootKeepsTheHold(t *testing.T) {
 // round itself (retryPhase's settleRound): the counts rise there and the root moves into
 // implementing. The release writes the status of the phase it ends in, in_progress over the todo
 // Dispatch shows, beside the move's own row, which observes the record's needs_review.
-//
-// A todo on a root whose task is stopped is no such release either: a stop holds nothing, so the
-// todo starts nothing (TestATodoReleasesAHoldAndStartsNoStoppedTask), and only a later version of
-// the plan that changes the task starts it again, at its place (restartTask).
 func TestATodoOnARootWithAHoldNoPlanMadeKeepsTheCountsUntilAReviewRoundSettles(t *testing.T) {
 	t.Parallel()
 	const root = "LEGION-208"
@@ -855,7 +851,7 @@ func TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice(t *testing.T) 
 			name: "a child's sub-architect while the child is in accepting", key: "LEGION-209", at: phase.Accepting, child: true,
 			want: []record.OutboxPayload{record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Accepting,
 				Reason: "LEGION-209's own architect failed at its acceptance, which only it is told: the daemon starts it again now, and its notices come to you until it runs again. " +
-					"Where it fails at each start for a cause that stays, stop its task with stop_task, or, where stop_task answers PLAN_NOT_TAKEN, ask a person whether to park LEGION-209"}},
+					"Where it fails at each start for a cause that stays, ask a person whether to park LEGION-209"}},
 		},
 		{
 			// The second failure finds the start the first queued still queued, and its notice says
@@ -864,10 +860,10 @@ func TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice(t *testing.T) 
 			want: []record.OutboxPayload{
 				record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Accepting,
 					Reason: "LEGION-209's own architect failed at its acceptance, which only it is told: the daemon starts it again now, and its notices come to you until it runs again. " +
-						"Where it fails at each start for a cause that stays, stop its task with stop_task, or, where stop_task answers PLAN_NOT_TAKEN, ask a person whether to park LEGION-209"},
+						"Where it fails at each start for a cause that stays, ask a person whether to park LEGION-209"},
 				record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Accepting,
 					Reason: "LEGION-209's own architect failed at its acceptance, which only it is told: a start of it is queued already, and its notices come to you until it runs again. " +
-						"Where it fails at each start for a cause that stays, stop its task with stop_task, or, where stop_task answers PLAN_NOT_TAKEN, ask a person whether to park LEGION-209"},
+						"Where it fails at each start for a cause that stays, ask a person whether to park LEGION-209"},
 			},
 		},
 	} {

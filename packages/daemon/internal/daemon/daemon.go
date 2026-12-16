@@ -1023,6 +1023,16 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			err = workflow.repairOpenChecks(repairing)
 			cancelRepairing()
 		}
+		// The move to backlog of each issue whose tasks a release before stopped
+		// (backlogStoppedTasks, workflow.Engine.BacklogStoppedTasks) runs beside them and for the
+		// same reason: before the listing's reconcile, the boot's first admission pass and the boot's
+		// fact, so no such task starts first. It is the conversion of those stops alone; the daemon
+		// has no other move of an issue to backlog.
+		if err == nil {
+			converting, cancelConverting := context.WithTimeout(probing, programbound.Of(&bootTimeout))
+			err = workflow.backlogStoppedTasks(converting)
+			cancelConverting()
+		}
 		if err == nil {
 			err = bootprobe.Run(probing, "connect Envoy NATS", readinessRetry, log,
 				readinessAttempt(func(attempt context.Context) error {

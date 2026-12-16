@@ -329,8 +329,6 @@ var IssueRecordFields = []RecordFieldDecision{
 		Reason: "the mark that holds the daily notice of the terms that still hold the close to once a day: it is the daemon's own record of what it has already told the owning architect, and a reader is told the terms themselves"},
 	{Field: "Running", Column: ColumnAgents, Keys: []string{"tasks"},
 		Reason: "a task waiting for an agent names that agent's delivered step in tasks.waitsFor"},
-	{Field: "TasksStopped", Column: ColumnWithheld,
-		Reason: "whether a task of the issue's run stands stopped and every other is stopped, done or left, which the store reads from plan_tasks at each read: a reader acts on what it causes, the issue's `tasks_stopped` row in `admission.held`, its `why`, and the `stopped` state of the task in `tasks`, and never on the flag itself"},
 	{Field: "ObservedStepRole", Column: ColumnAgents, Keys: []string{"stepRole"},
 		Reason: "the role of the step an issue at step, or held from it, stands at, as its last write recorded it, which the phase alone does not name and the state events name too"},
 	{Field: "ClaimLeft", Column: ColumnAgents, Keys: []string{"claimLeft"},
@@ -359,5 +357,5 @@ var AssignmentRecordFields = []RecordFieldDecision{
 	{Field: "Carried", Column: ColumnWithheld,
 		Reason: "the record's mark of a row a hand-over wrote rather than a draw: what a reader of the state measures is the arm the unit ran under, and a carried row names that arm as a drawn one does"},
 	{Field: "Plan", Column: ColumnAgents, Keys: []string{"plan"},
-		Reason: "the group the arm set when the issue was drawn, which the issue runs on for its whole life: the workflow reads it at the issue's first step and at register_plan and stop_task, and the project's file can change an arm's plan or rename the arm after the draw, so a reader takes the group from the record and never from the settings; it is absent where the arm named none"},
+		Reason: "the group the arm set when the issue was drawn, which the issue runs on for its whole life: the workflow reads it at the issue's first step and at register_plan, and the project's file can change an arm's plan or rename the arm after the draw, so a reader takes the group from the record and never from the settings; it is absent where the arm named none"},
 }

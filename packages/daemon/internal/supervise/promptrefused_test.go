@@ -50,3 +50,40 @@ func TestAPromptPastTheStartFrameFailsTheClaimChargingNoLaunchFailure(t *testing
 		}
 	}
 }
+
+// A start refused because the deployment lost the claim's role, or the model of its plan role
+// (runtime.RoleLost, design row 3, dispatch://INFRA-3570/artifact/design-2026-12-15-md), is no
+// launch failure either: every try meets the same settings until the deployment or a later plan
+// version changes them, so it is tried once, charged nothing, and fails the claim at once with the
+// refusal's sentence as its failure and its last start failure. The control is the same claim's
+// start refused for a cause a try can change, a plain error, which charges a launch failure and
+// leaves the claim to be tried again.
+func TestAStartOfARoleTheDeploymentLostFailsTheClaimChargingNoLaunchFailure(t *testing.T) {
+	h := newHarnessOf(t, rootClaim())
+	lost := &runtime.RoleLost{Role: rootClaim().Role, Why: "neither the deployment nor the plan of LEGION-1 defines the role architect"}
+	h.rt.ScriptSpawn(fake.SpawnResult{Err: fmt.Errorf("spawn spec of %s: %w", rootToken, lost)})
+	since := h.clock.Now()
+
+	err := h.handle(RequestSpawn{Claim: rootToken})
+
+	var refused *runtime.RoleLost
+	if !errors.As(err, &refused) {
+		t.Fatalf("spawn returned %v, want the runtime's RoleLost", err)
+	}
+	h.wantState(StateFailed)
+	h.wantCalls("Spawn", 1)
+	h.wantBudgets(Budgets{})
+	h.wantFailure(CauseLaunchRefused, "charged no launch failure", since)
+	for name, got := range map[string]Claim{"the machine's claim": h.claim(), "the stored claim": h.store.load(rootToken)} {
+		if !strings.Contains(got.Failure, lost.Error()) || !strings.Contains(got.LastStartFailure, lost.Error()) {
+			t.Errorf("%s fails with %q after the last start failure %q, want both to name %q", name, got.Failure, got.LastStartFailure, lost.Error())
+		}
+	}
+
+	control := newHarnessOf(t, rootClaim())
+	control.rt.ScriptSpawn(fake.SpawnResult{Err: errors.New("the pod did not answer")})
+	_ = control.handle(RequestSpawn{Claim: rootToken})
+	if got := control.claim(); got.State == StateFailed || got.Budgets.LaunchFailures != 1 {
+		t.Fatalf("a start refused for a plain cause leaves the claim %s with budgets %+v, want it charged one launch failure and not failed", got.State, got.Budgets)
+	}
+}

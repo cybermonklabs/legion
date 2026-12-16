@@ -67,12 +67,6 @@ const (
 	// false of an issue its hold stopped, and unclassified says that no rule names what the issue
 	// waits for, where this word names it.
 	HeldChildrenBeforeRetro HeldReason = "children_before_retro"
-	// HeldTasksStopped is an issue whose tasks are each stopped, done or left, one of them stopped
-	// (Issue.TasksStopped): by its owner, by a failed step with no step to return to, or for a role
-	// the deployment no longer defines. Nothing of its work runs or waits, it keeps no slot
-	// (SlotRule.KeepsSlot), and no issue holds it, so heldBy is empty. A later version of the plan
-	// from its owner that changes a stopped task starts that task again (workflow's restartTask).
-	HeldTasksStopped HeldReason = "tasks_stopped"
 	// HeldCloseWaits is an issue whose pull request merged and whose close waits
 	// (record.Issue.CloseWait): for a check of its goal, its production check, a reported defect, an
 	// open next change, or an issue beneath it, which is why it stands in phase.Verifying. No role
@@ -95,8 +89,7 @@ const (
 	// Their sign-off, retro and merge run on no slot. An issue held from one of those phases can
 	// also keep no slot, but its hold stops its work, so it does not read this word: a parent held
 	// for its children reads children_before_retro, and any other hold falls to unclassified
-	// (HeldReasonOf states why at the clause). An issue whose tasks are each stopped, done or left
-	// reads tasks_stopped, since no worker of it runs. Of the issues
+	// (HeldReasonOf states why at the clause). Of the issues
 	// that read at_work, one whose tree runs is served no `why` (projection's atWorkInSlotlessPhase),
 	// so `why` serves this word's sentence only to a member in accepting, retro or merging with
 	// no live binding whose tree runs nothing.
@@ -129,7 +122,6 @@ var HeldReasons = []HeldReason{
 	HeldChildrenFirst,
 	HeldAcceptedAncestor,
 	HeldChildrenBeforeRetro,
-	HeldTasksStopped,
 	HeldCloseWaits,
 	HeldAtWork,
 	HeldUnclassified,
@@ -151,8 +143,8 @@ func HeldBefore(word, other HeldReason) bool {
 // the state's admission.held and the controller's tick notice carry one shape rather than two
 // that could drift.
 //
-// heldBy is absent where no issue holds the one that waits — a root whose label is off, an issue
-// whose tasks are stopped, or an issue none of the other words is true of — so the field carries
+// heldBy is absent where no issue holds the one that waits — a root whose label is off, or an
+// issue none of the other words is true of — so the field carries
 // omitempty and this row gets no MarshalJSON writing an empty array for it. That is the one way
 // the row differs from BlockedIssue, whose MarshalJSON writes [] for blockedBy because every row
 // of that list names at least one blocker and a reader of it would have to answer for a null.
@@ -392,15 +384,11 @@ func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	if accepted := acceptedAncestorHolding(issue, facts.Chain); accepted != "" {
 		return HeldAcceptedAncestor, []string{accepted}
 	}
-	// Two states of an owner's plan stand here, below every word above, each of which holds the
-	// issue whatever its own state is, and above at_work and unclassified (each word's doc says
-	// why): a parent held before its retro for its children, and an issue whose tasks are each
-	// stopped, done or left, which keeps no slot (SlotRule.KeepsSlot).
-	switch {
-	case HeldForChildren(issue):
+	// A parent held before its retro for its children stands here, below every word above, each of
+	// which holds the issue whatever its own state is, and above at_work and unclassified (its
+	// word's doc says why).
+	if HeldForChildren(issue) {
 		return HeldChildrenBeforeRetro, retroHeldBy(issue, facts.Facts)
-	case issue.TasksStopped:
-		return HeldTasksStopped, nil
 	}
 	// An issue whose pull request merged waits in verifying for its close (record.Issue.CloseWait),
 	// a phase no role works and that keeps no slot. It stands here, below every word above, each of

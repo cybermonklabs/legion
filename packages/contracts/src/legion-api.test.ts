@@ -81,7 +81,6 @@ import {
   LegionSignOffRequest,
   LegionStallStoppedRequest,
   LegionStateResponse,
-  LegionTaskStopRequest,
   LegionTurnOutcomeResponse,
   LegionWaitNewsResponse,
   LegionWaitResponse,
@@ -296,9 +295,8 @@ const schemas: Record<string, z.ZodType> = {
   "signoff.json": LegionEmptyResponse,
   "root-close.json": LegionEmptyResponse,
   "child-rerun.json": LegionEmptyResponse,
-  // The owner's plan (contract 219): what register_plan took, and stop_task's empty answer.
+  // The owner's plan (contract 219): what register_plan took.
   "plan-register.json": LegionPlanRegisterResponse,
-  "task-stop.json": LegionEmptyResponse,
   // The project pause (contract 178), each written from what the route itself answers
   // (internal/api's TestPauseRouteGoldens): the pause a pause began, the pause a resume ended
   // with how many held rows it let out, and every refusal. A blank reason is the plain refusal; a
@@ -1509,9 +1507,9 @@ test("a move back may go to step and name the place it returns to", () => {
 // The held words are the daemon's `record.HeldReasons`, in its order: dispatch://INFRA-3320 added
 // `awaiting_children`, a parent waiting on its open children, between `root_awaiting_person` and
 // `design_gate`, contract 219 added `children_before_retro` and `task_stopped` after
-// `accepted_ancestor`, the stopped-task-holds-nothing entry added `tasks_stopped` after
-// `task_stopped`, which no daemon serves since but an older daemon's body carries, and the
-// defect-calls entry added `close_waits`, a merged issue whose close waits in verifying, after them.
+// `accepted_ancestor`, the second of which no daemon serves since no task stops but every reader
+// from 219 on admits, and the defect-calls entry added `close_waits`, a merged issue whose close
+// waits in verifying, after them.
 test("the held words are the daemon's, with awaiting_children before design_gate", () => {
   expect(LEGION_HELD_REASONS).toEqual([
     "tree_closed",
@@ -1526,7 +1524,6 @@ test("the held words are the daemon's, with awaiting_children before design_gate
     "accepted_ancestor",
     "children_before_retro",
     "task_stopped",
-    "tasks_stopped",
     "close_waits",
     "at_work",
     "unclassified",
@@ -2160,11 +2157,11 @@ test("register_plan answers what its version added and each task with its steps,
 });
 
 // Contract 219 widens one value set: a held issue's `holdReason` is `escalated`, `task-stopped`
-// (its owner stopped its task with stop_task, which no daemon serves since a stopped task holds
-// nothing, but an older daemon's body carries) or `children` (a parent whose task's last step is
-// not the owner's acceptance waits, before its retro, for the issues beneath it). A state with a stopped
-// task and a held parent parses, each reason kept; a reason outside the three is refused.
-test("a state with a stopped task and a parent held for its children parses", () => {
+// (a task its owner stopped, which no daemon serves since no task stops, but every reader from 219
+// on admits) or `children` (a parent whose task's last step is not the owner's acceptance waits,
+// before its retro, for the issues beneath it). A state with an issue held `task-stopped` and a
+// held parent parses, each reason kept; a reason outside the three is refused.
+test("a state with an issue held task-stopped and a parent held for its children parses", () => {
   const state = fixture("state.json") as {
     issues: Record<string, { phase: string; holdReason?: string; heldFrom?: string }>;
   };
@@ -2183,10 +2180,9 @@ test("a state with a stopped task and a parent held for its children parses", ()
 
 // Contract 219 gives each of those two holds its own word in `admission.held`:
 // `children_before_retro`, a parent held before its retro, whose `heldBy` names each issue beneath
-// it still in the workflow and not in `verifying`, and `task_stopped`, an older daemon's stopped
-// task, with no `heldBy`; the stopped-task-holds-nothing entry adds `tasks_stopped`, an issue whose
-// tasks are each stopped, done or left, with no `heldBy`. A state whose held rows carry them parses,
-// each row kept as served; a word outside `LEGION_HELD_REASONS` is refused.
+// it still in the workflow and not in `verifying`, and `task_stopped`, a task its owner stopped,
+// with no `heldBy`, which no daemon serves since no task stops. A state whose held rows carry them
+// parses, each row kept as served; a word outside `LEGION_HELD_REASONS` is refused.
 test("a state whose held rows name a parent held before its retro and a stopped task parses", () => {
   const state = fixture("state.json") as {
     admission: { held: { issue: string; reason: string; heldBy?: string[] }[] };
@@ -2197,10 +2193,9 @@ test("a state whose held rows name a parent held before its retro and a stopped 
   const rows = [
     { issue: "LEGION-230", reason: "children_before_retro", heldBy: ["LEGION-231"] },
     { issue: "LEGION-232", reason: "task_stopped" },
-    { issue: "LEGION-234", reason: "tasks_stopped" },
   ] satisfies HeldRows;
   state.admission.held.push(...rows);
-  expect(LegionStateResponse.parse(state).admission?.held?.slice(-3)).toEqual(rows);
+  expect(LegionStateResponse.parse(state).admission?.held?.slice(-2)).toEqual(rows);
   state.admission.held.push({ issue: "LEGION-233", reason: "stopped" });
   expect(LegionStateResponse.safeParse(state).success).toBeFalse();
 });
@@ -2763,7 +2758,6 @@ test("every request the plugin sends parses and names its required fields", () =
         version: 4,
       },
     ],
-    ["stop task", LegionTaskStopRequest, { grantId: "grant-208", issue: "LEGION-209", task: "a" }],
     // The defect routes (the defect-calls entry): a report of a defect of the change, at
     // the head it was seen at, and the owning architect's withdrawal of one by its id.
     [

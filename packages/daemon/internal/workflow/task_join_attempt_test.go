@@ -49,7 +49,8 @@ func TestALateEndOfAnEarlierJoinDoesNotEndTheNextJoinsWait(t *testing.T) {
 		t.Fatalf("d's first start queued join attempt %d, want 1", got)
 	}
 
-	joinFactSpent(t, "the owner's stop of d", apply("stop-d", ownersStop(t, issueOf(t, pool, engine, root.Key), "d")))
+	joinFactSpent(t, "d's move back to waiting", apply("wait-d", intake.TaskJoined{Issue: root.Key, Generation: root.Generation,
+		Task: "d", Branch: "legion/" + root.Key + ".d", Needs: []string{"a", "c"}, Attempt: 1}))
 	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
 		roleBlock("a", "implementer", ""), roleBlock("c", "implementer", ""), roleBlock("d", "implementer", " Again.", "a", "c"))))
 

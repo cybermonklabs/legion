@@ -59,7 +59,6 @@ import {
   LegionStallStoppedRequest,
   type LegionState,
   LegionStateResponse,
-  LegionTaskStopRequest,
   LegionTurnOutcomeRequest,
   LegionTurnOutcomeResponse,
   LegionWaitNewsRequest,
@@ -398,12 +397,6 @@ export interface LegionDaemonClient {
   readonly planRegister: (
     input: z.input<typeof LegionPlanRegisterRequest>
   ) => Promise<z.output<typeof LegionPlanRegisterResponse>>;
-  /** The owner's `stop_task` (contract 219): one task of the plan Legion runs for the issue stops
-   * where it stands. It holds no admission slot and stops no other task, and a later version of
-   * the plan that changes it starts it again at its place. */
-  readonly taskStop: (
-    input: z.input<typeof LegionTaskStopRequest>
-  ) => Promise<z.output<typeof LegionEmptyResponse>>;
 }
 
 /** A request was answered with a status that is not success. `refusalShape` says by whom: true
@@ -653,9 +646,9 @@ export function daemonUnreachable(error: unknown): "refused" | "dropped" | undef
  * same document and tells no one again), `register_plan` (the daemon judges every give against its
  * store: a repeat of a give it applied is answered as taken while that version is in force, and
  * writes nothing; its answer names the same plan, and the act each running task stands at
- * (`running`) as the record holds it at the repeat, which can be a later act), `stop_task` (a
- * repeat finds the task stopped and changes nothing), `escalate` (the daemon queues one notice per
- * architect and `requestId`, which the call keeps across its attempts, so a repeat queues nothing),
+ * (`running`) as the record holds it at the repeat, which can be a later act), `escalate` (the
+ * daemon queues one notice per architect and `requestId`, which the call keeps across its
+ * attempts, so a repeat queues nothing),
  * `stall/stopped` (the daemon queues one alert per claim, tool call and stop, so a repeat queues
  * nothing) and `claims/turn-outcome` (one outcome per claim, generation and sequence, so a repeat
  * writes the cell its first attempt wrote). `call` is the whole
@@ -1160,7 +1153,5 @@ export function createLegionDaemonClient(
         LegionPlanRegisterResponse,
         input
       ),
-    taskStop: (input) =>
-      post("/legion/v1/tasks/stop", LegionTaskStopRequest, LegionEmptyResponse, input),
   };
 }

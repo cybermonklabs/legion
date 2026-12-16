@@ -133,8 +133,12 @@ func (s servedResponse) main() bool {
 //     tool's result. The end read comes as the third response's call is applied. The fourth waits
 //     three seconds, so it ends after that read. The record answers the three calls of the set
 //     model and none of the subagent's.
-//   - stopped: the first two as above, then the WAITING text, which ends the turn. The architect
-//     ends the step over the daemon's route while the claim sits idle.
+//   - left: the first two as above, then the WAITING text, which ends the turn. The person moves
+//     the issue to icebox while the claim sits idle: the issue leaves the workflow, its root's tree
+//     lingers, and the step's run ends at that fact (the workflow's settleRuns), whose end line
+//     names it. A move to backlog pauses the issue and ends no step (the workflow's backlog.go),
+//     and a move back is its running role's own (backwardRefusal), whose own call lands too close
+//     to the end read for live-at-both-reads.
 type stepModelsStep struct {
 	ended bool
 	// verdict rides the handoff completion of an ended step. A tester's `fail` sends the issue back
@@ -146,7 +150,7 @@ type stepModelsStep struct {
 // stepModelsEvent is what a stand-in tells the run's driver (driveTurns). An event says a step its
 // agent ends is about to call the `legion` tool. So the driver writes the step's handoff record as
 // the claim's session and closes written. With written nil, the event says instead that the turn of
-// a step another fact ends has ended. So the driver stops its task.
+// a step another fact ends has ended. So the driver moves its issue to icebox.
 type stepModelsEvent struct {
 	token   claim.Token
 	step    int
@@ -344,7 +348,7 @@ func (s *stepModelsStandin) blocks(stop string, blocks ...anthropicBlock) stepMo
 // answerAt is the answer of the agent's own conversation at place in a step of script, place 0 for
 // a turn that is no step's. It also says whether it waits for the step's handoff record first. It
 // says, too, whether it is the text that ends the turn of a step another fact ends.
-func (s *stepModelsStandin) answerAt(offered []string, script stepModelsStep, place int) (answer stepModelsAnswer, hold, stoppedTurnEnded bool) {
+func (s *stepModelsStandin) answerAt(offered []string, script stepModelsStep, place int) (answer stepModelsAnswer, hold, leftTurnEnded bool) {
 	switch {
 	case place == 1:
 		// One response of two content blocks under one id: what the turn is about to do, and the
@@ -669,10 +673,11 @@ const (
 // developer's run leaves nothing behind.
 const stepModelsEvidenceEnv = "LEGION_E2E_STEP_MODELS_EVIDENCE"
 
-// The endedBy of a step's end line: its own agent's completion, and the owner's stop of its task.
+// The endedBy of a step's end line: its own agent's completion, and the person's move of its issue
+// out of the workflow in Dispatch, which the line names by its fact (the workflow's endedBy).
 const (
 	stepModelsEndedByAgent = "agent"
-	stepModelsEndedByStop  = "TaskStopped"
+	stepModelsEndedByLeave = "DispatchIssue"
 )
 
 // stepModelsTask is the one task of each issue's plan (planOf), whose two steps are the
@@ -680,8 +685,8 @@ const (
 const stepModelsTask = "a"
 
 // stepModelsChainBound is how long the chain's turns are given, from the first gate's opening to
-// the second stop. It covers nine steps of about fifteen seconds of answers each, the launches of
-// the four panes, and every tool a turn runs.
+// the second move to icebox. It covers nine steps of about fifteen seconds of answers each, the
+// launches of the four panes, and every tool a turn runs.
 const stepModelsChainBound = 25 * time.Minute
 
 // stepModelsStall is how long the chain's turns may go with no stand-in telling the driver
@@ -793,8 +798,8 @@ func TestStepModelsLive(t *testing.T) {
 	r.run("claude-pane-registers", r.claudePaneRegisters)
 	r.run("omp-agent-ended-recorded", func() { r.recordHolds("A", claim.RoleImplementer, 2, stepModelsEndedByAgent) })
 	r.run("claude-agent-ended-recorded", func() { r.recordHolds("A", claim.RoleTester, 2, stepModelsEndedByAgent) })
-	r.run("omp-stopped-recorded", func() { r.recordHolds("A", claim.RoleImplementer, 3, stepModelsEndedByStop) })
-	r.run("claude-stopped-recorded", func() { r.recordHolds("B", claim.RoleTester, 2, stepModelsEndedByStop) })
+	r.run("omp-left-recorded", func() { r.recordHolds("A", claim.RoleImplementer, 3, stepModelsEndedByLeave) })
+	r.run("claude-left-recorded", func() { r.recordHolds("B", claim.RoleTester, 2, stepModelsEndedByLeave) })
 	r.run("live-at-both-reads-verdict", r.liveAtBothReadsVerdict)
 	r.run("c-real-verdict", r.cRealVerdict)
 	r.run("control-lower-one", r.controlLowerOne)
@@ -1096,20 +1101,20 @@ func (r *stepModelsLive) personsShell() cliShell {
 // serveStandins starts one endpoint per driven claim, each scripted for the steps that claim works
 // in turn, and the spare every other claim talks to.
 //
-// Issue A: its implementer ends its first and second steps itself and has its third stopped by the
-// architect. Its tester ends its first and second. Issue B: its implementer ends its first and
-// second, and its tester ends its first and has its second stopped. Each tester's completion
-// carries the verdict `fail`, which sends the issue back for another step of the same implementer.
-// So one issue gives each harness two steps its agent ended.
+// Issue A: its implementer ends its first and second steps itself, and its third ends at the
+// person's move of A to icebox. Its tester ends its first and second. Issue B: its implementer ends
+// its first and second, and its tester ends its first, and its second ends at the move of B to
+// icebox. Each tester's completion carries the verdict `fail`, which sends the issue back for
+// another step of the same implementer. So one issue gives each harness two steps its agent ended.
 func (r *stepModelsLive) serveStandins() {
 	t := r.t
 	t.Helper()
 	ended := stepModelsStep{ended: true}
 	failed := stepModelsStep{ended: true, verdict: "fail"}
-	stopped := stepModelsStep{}
+	left := stepModelsStep{}
 	scripts := map[string][2][]stepModelsStep{
-		"A": {{ended, ended, stopped}, {failed, failed}},
-		"B": {{ended, ended}, {failed, stopped}},
+		"A": {{ended, ended, left}, {failed, failed}},
+		"B": {{ended, ended}, {failed, left}},
 	}
 	subagentLine := deepWorkerSystemLine(t, r.root)
 	for _, issue := range r.issues {
@@ -1353,7 +1358,7 @@ func (g *stepModelsGitHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 // with its lifecycle under the workflow, no design gate registered and no pull request. Its
 // architect's claim is a launch a previous daemon began and never recorded, which the boot
 // relaunches. So each issue's plan is given before its work starts, the one moment a first plan is
-// taken (workflow's beforeItsWork). The stop of its task also finds a task to stop. Every role's
+// taken (workflow's beforeItsWork). Every role's
 // prompt is an operator's short prompt file (writePrompt): nothing here reads a prompt.
 func (r *stepModelsLive) seed() {
 	t := r.t
@@ -1423,8 +1428,8 @@ func (r *stepModelsLive) overrides() overrides {
 // stepModelsArchitect is one issue's architect, the driver's own session on the worker stream. It
 // is the package's own shim (dialShim) over the boot token the daemon's launch of the claim
 // carries. It is registered over the daemon's own route as a pane's plugin registers. The driver
-// mints its grants with the registration's secret. Its grants give the issue its plan and stop task
-// a. The daemon mints that secret at the registration (api's claims.go) and keeps only its hash. So
+// mints its grants with the registration's secret. Its grants give the issue its plan. The daemon
+// mints that secret at the registration (api's claims.go) and keeps only its hash. So
 // no file a pane holds can mint one. It works each task the daemon sends it in a turn of its own
 // that ends at once. stepClaimant's workAlone does the same for the walks' architects. The daemon
 // reads a turn of an architect's task that nothing ended as the issue's working copy in use. The
@@ -1527,8 +1532,8 @@ func (r *stepModelsLive) architectGrant(issue *stepModelsIssue) string {
 // ---- the chain ------------------------------------------------------------------------------------
 
 // driveChain gives each issue its plan of task a, and opens each issue's gate, which starts its
-// implementer. It drives the turns until each issue's task is stopped. Then it waits for each issue
-// to stand with no hold, listed tasks_stopped, and for each record to reach Dispatch ended. Whatever it reached, it
+// implementer. It drives the turns until each issue is moved to icebox. Then it waits for each
+// issue to stand in icebox, and for each record to reach Dispatch ended. Whatever it reached, it
 // keeps the run's evidence.
 func (r *stepModelsLive) driveChain() {
 	defer r.keepEvidence()
@@ -1540,13 +1545,10 @@ func (r *stepModelsLive) driveChain() {
 	}
 	r.driveTurns()
 	for _, issue := range r.issues {
-		r.await(issue.key+" listed for its stopped task", stepModelsWait, func() bool {
-			state := r.d.state()
-			return state.Issues[issue.key].HoldReason == "" && slices.ContainsFunc(state.Admission.Held, func(row api.HeldIssue) bool {
-				return row.Issue == issue.key && row.Reason == record.HeldTasksStopped
-			})
+		r.await(issue.key+" in icebox", stepModelsWait, func() bool {
+			return r.d.state().Issues[issue.key].Status == stepModelsLeftStatus
 		})
-		r.note("read back: %s stands with no hold, listed tasks_stopped", issue.key)
+		r.note("read back: %s stands in icebox", issue.key)
 	}
 	for _, issue := range r.issues {
 		r.readSteps(issue)
@@ -1598,9 +1600,9 @@ func (r *stepModelsLive) openGate(issue *stepModelsIssue) {
 	r.note("%s's gate opened: %s stands in %s", issue.key, issue.key, stands)
 }
 
-// driveTurns answers what the stand-ins tell the driver until each issue's task is stopped. A step
+// driveTurns answers what the stand-ins tell the driver until each issue is moved to icebox. A step
 // its agent ends has its handoff record written as its claim's session just before the call that
-// completes it. The turn of a step another fact ends is followed by the stop of the issue's task.
+// completes it. The turn of a step another fact ends is followed by the person's move to icebox.
 // It fails naming where each stand-in stands once the whole chain's bound runs out, or once no
 // stand-in has told it anything for stepModelsStall.
 func (r *stepModelsLive) driveTurns() {
@@ -1608,16 +1610,16 @@ func (r *stepModelsLive) driveTurns() {
 	defer deadline.Stop()
 	stall := time.NewTimer(stepModelsStall)
 	defer stall.Stop()
-	stopped := map[string]bool{}
+	left := map[string]bool{}
 	ended := func(why string) {
 		var where []string
 		for _, issue := range r.issues {
 			where = append(where, r.panes[issue.implementer].where(), r.panes[issue.tester].where())
 		}
-		r.fails("the chain's turns", "the chain's turns stopped %d of %d issues' tasks: %s; the stand-ins: %s",
-			len(stopped), len(r.issues), why, strings.Join(where, "; "))
+		r.fails("the chain's turns", "the chain's turns moved %d of %d issues to icebox: %s; the stand-ins: %s",
+			len(left), len(r.issues), why, strings.Join(where, "; "))
 	}
-	for len(stopped) < len(r.issues) {
+	for len(left) < len(r.issues) {
 		select {
 		case event := <-r.events:
 			stall.Reset(stepModelsStall)
@@ -1627,8 +1629,8 @@ func (r *stepModelsLive) driveTurns() {
 				close(event.written)
 				continue
 			}
-			r.stopTask(issue, event)
-			stopped[issue.name] = true
+			r.leave(issue, event)
+			left[issue.name] = true
 		case <-stall.C:
 			ended(fmt.Sprintf("no stand-in told the driver anything for %s", stepModelsStall))
 		case <-deadline.C:
@@ -1659,13 +1661,18 @@ func (r *stepModelsLive) writeStepRecord(issue *stepModelsIssue, event stepModel
 		event.token, event.step+1, issue.key, word, held.Session, issue.head)
 }
 
-// stopTask is the architect's stop of issue's task a once the claim whose step another fact ends
-// sits idle. The stop also waits until its stand-in has been quiet for three seconds: no request
-// held and no answer ended in that time. So the end read is more than the comparator's two seconds
-// from the claim's last response. That includes a turn its harness starts of its own after the
-// step's turn. Claude Code starts one when its background subagent finishes, after the claim has
-// gone idle.
-func (r *stepModelsLive) stopTask(issue *stepModelsIssue, event stepModelsEvent) {
+// stepModelsLeftStatus is the Dispatch status the person moves each issue to at the chain's end: a
+// status out of the workflow (record.OutOfWorkflowStatuses) that is no backlog, so the move ends
+// the step that runs rather than pausing it.
+const stepModelsLeftStatus = "icebox"
+
+// leave is the person's move of issue to icebox in Dispatch once the claim whose step another fact
+// ends sits idle. The move also waits until its stand-in has been quiet for three seconds: no
+// request held and no answer ended in that time. So the end read is more than the comparator's two
+// seconds from the claim's last response. That includes a turn its harness starts of its own after
+// the step's turn. Claude Code starts one when its background subagent finishes, after the claim
+// has gone idle.
+func (r *stepModelsLive) leave(issue *stepModelsIssue, event stepModelsEvent) {
 	r.t.Helper()
 	pane := r.panes[event.token]
 	r.await(string(event.token)+" to sit idle with its stand-in quiet", stepModelsWait, func() bool {
@@ -1674,13 +1681,9 @@ func (r *stepModelsLive) stopTask(issue *stepModelsIssue, event stepModelsEvent)
 		idle := held.State == string(supervise.StateIdle) || held.State == string(supervise.StateReady)
 		return idle && pane.quietFor(stepModelsAnswerDelay)
 	})
-	status, body := r.d.request(http.MethodPost, "/legion/v1/tasks/stop",
-		api.TaskStopRequest{GrantID: r.architectGrant(issue), Issue: issue.key, Task: stepModelsTask}, false)
-	if status != http.StatusOK {
-		r.fails("the stop of the task", "stop_task of %s's task %s = %d %s, want 200", issue.key, stepModelsTask, status, body)
-	}
-	r.note("%s's step %d ended its turn, and the claim sat idle with its stand-in quiet for %s: the architect stopped %s's task %s",
-		event.token, event.step+1, stepModelsAnswerDelay, issue.key, stepModelsTask)
+	r.dispatch.user(http.MethodPatch, "/api/v1/issues/"+issue.key, map[string]any{"status": stepModelsLeftStatus}, http.StatusOK, nil)
+	r.note("%s's step %d ended its turn, and the claim sat idle with its stand-in quiet for %s: the person moved %s to icebox",
+		event.token, event.step+1, stepModelsAnswerDelay, issue.key)
 }
 
 // readSteps reads `dispatch steps --issue <key>` as the person until it holds the issue's records,
@@ -1785,7 +1788,7 @@ func (r *stepModelsLive) claudePaneRegisters() {
 	for _, issue := range r.issues {
 		held, ok := r.seen[issue.tester]
 		if !ok {
-			r.fails("the tester's registration", "%s's tester %s registered no session the chain saw: no step of it reached its completion or its stop",
+			r.fails("the tester's registration", "%s's tester %s registered no session the chain saw: no step of it reached its completion or its move to icebox",
 				issue.key, issue.tester)
 		}
 		session, isTranscript := claudelaunch.Transcript(held.SessionFile)
@@ -1992,7 +1995,7 @@ func (r *stepModelsLive) comparison() stepModelsCompared {
 }
 
 // liveAtBothReadsVerdict is check 6: the comparison beside c-real prints
-// `live-at-both-reads: PASS`. It prints a PASS line for each step the architect stopped, A's
+// `live-at-both-reads: PASS`. It prints a PASS line for each step the move to icebox ended, A's
 // implementer's third and B's tester's second. A PASS line names the comparison, the harness and
 // the step as the comparator writes them (scripts/e2e/lib/step-models-check.ts, stepName).
 func (r *stepModelsLive) liveAtBothReadsVerdict() {
@@ -2001,23 +2004,23 @@ func (r *stepModelsLive) liveAtBothReadsVerdict() {
 	if !slices.Contains(lines, "live-at-both-reads: PASS") {
 		r.fails("the verdict", "the comparator did not print `live-at-both-reads: PASS`:\n%s", compared.out)
 	}
-	for _, stopped := range []struct {
+	for _, left := range []struct {
 		issue   string
 		role    claim.Role
 		attempt int
 	}{{"A", claim.RoleImplementer, 3}, {"B", claim.RoleTester, 2}} {
-		issue := r.issueNamed(stopped.issue)
-		token := r.token(issue.key, stopped.role)
-		line, found := stepModelsLineOf(issue.lines, stopped.role, stopped.attempt)
+		issue := r.issueNamed(left.issue)
+		token := r.token(issue.key, left.role)
+		line, found := stepModelsLineOf(issue.lines, left.role, left.attempt)
 		if !found {
-			r.fails("the stopped step", "`dispatch steps --issue %s` holds no record of the %s's attempt %d", issue.key, stopped.role, stopped.attempt)
+			r.fails("the left step", "`dispatch steps --issue %s` holds no record of the %s's attempt %d", issue.key, left.role, left.attempt)
 		}
 		prefix := fmt.Sprintf("PASS: live-at-both-reads: harness %s: %s %s %d %s attempt %d: ",
 			r.panes[token].harness, issue.key, line.task, line.step, line.kind, line.attempt)
 		if !slices.ContainsFunc(lines, func(out string) bool { return strings.HasPrefix(out, prefix) }) {
-			r.fails("the PASS line", "the comparator printed no line starting %q, the step of %s's %s attempt %d", prefix, issue.key, stopped.role, stopped.attempt)
+			r.fails("the PASS line", "the comparator printed no line starting %q, the step of %s's %s attempt %d", prefix, issue.key, left.role, left.attempt)
 		}
-		r.note("the comparator passed %s's stopped %s step: %q", issue.key, stopped.role, prefix)
+		r.note("the comparator passed %s's left %s step: %q", issue.key, left.role, prefix)
 	}
 }
 
@@ -2137,7 +2140,7 @@ func (r *stepModelsLive) runCaptures() {
 // shape its output. It runs under a HOME and a CLAUDE_CONFIG_DIR of its own. It has
 // claudelaunch.Environment's pairs, PATH, and its own stand-in's endpoint, which serves served for
 // every response. Its stdin is one user line and then the end of the file. The stand-in answers the
-// first two requests as a stopped step's turn does and the third with a text that ends. The attempt
+// first two requests as the turn of a step the move to icebox ends does and the third with a text that ends. The attempt
 // keeps its stdout, each transcript under its projects directory, and its stand-in's list. It also
 // keeps its exit code with the last 50 lines of its stderr. It keeps each of these under its own
 // name.

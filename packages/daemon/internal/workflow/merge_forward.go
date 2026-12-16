@@ -1060,7 +1060,7 @@ func (e *Engine) mergeForwardWorker(issue record.Issue, runs []record.Run, task 
 }
 
 // lostRole says whether role is a role of the deployment that deployment no longer defines: one
-// a daemon restarted without, whose task is stopped (stopLostRole) and whose claim no message of a
+// a daemon restarted without, whose claim no message of a
 // merge forward reaches. Legion's own roles are never lost. A caller that reads a role of an
 // issue's plan passes the deployment with the plan's roles (Walk.deployment, deploymentOf,
 // deploymentOfPlan), since a role the plan in force defines is no lost role.
@@ -1238,9 +1238,9 @@ func agentRun(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 // of head (record.PullRequest.MergeForward) that, for an ask or a hold, has not landed. In each
 // other state the message would tell its role of work nobody wants any more. The roles of a tree
 // that lingers are suspended. A role the deployment no longer defines is one a restart dropped
-// after the row was queued: mergeForwardWorker writes no row to it, the boot stopped its task
-// (stopLostRoles), and a delivery would wake its stopped claim, whose launch then fails for want
-// of the role. The workflow drops the ask on a move into the task's implementation step or
+// after the row was queued: mergeForwardWorker writes no row to it, and a delivery would wake its
+// claim, whose launch then fails for want of the role. The workflow drops the ask on a move into
+// the task's implementation step or
 // awaiting_children and when the issue leaves the workflow (clearMergeForward), and a merge forward
 // of another head is a newer ask, which has its own messages. A pull request that is not open ends
 // every step: mergeForward asks nothing for one, and no ask, hold or review is delivered while it

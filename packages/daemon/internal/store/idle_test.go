@@ -1282,7 +1282,6 @@ func TestASlotWaitFollowsTheQueuedTasksOwnRunAndClaim(t *testing.T) {
 		{name: "another phase", vary: "phase"},
 		{name: "the selected run ended", vary: "ended"},
 		{name: "the selected task is held", vary: "held"},
-		{name: "the selected task is stopped", vary: "stopped"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1352,10 +1351,6 @@ func TestASlotWaitFollowsTheQueuedTasksOwnRunAndClaim(t *testing.T) {
 					}
 				case "held":
 					if err := records.HoldTask(ctx, tx, task, record.HoldEscalated); err != nil {
-						return err
-					}
-				case "stopped":
-					if err := records.StopTask(ctx, tx, task, "the owner stopped b"); err != nil {
 						return err
 					}
 				}

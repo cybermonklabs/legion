@@ -190,7 +190,7 @@ func TestTwoKeysThatHeldOneNameInTurnGetTwoNames(t *testing.T) {
 // of its own; v3 `implementer:k reviewer` gives key k implementer again. Another key is held to the
 // same rule, and so is a step with no key whose place had the name before the key took it. A name
 // only steps with no key held stays free: a new task's step with no key takes the name of a
-// stopped task's step of its role. The fault: the step with no key of v2 took implementer, so key
+// removed task's step of its role. The fault: the step with no key of v2 took implementer, so key
 // k's return in v3 found that name's claim holding another agent's session, and started fresh.
 func TestANameAKeyHeldIsKeptForThatKey(t *testing.T) {
 	v1 := NameAgents(nil, nil, nil, []PlanStep{
@@ -377,7 +377,7 @@ func TestANumberedNameOnlyAgentsWithNoKeyHeldIsGivenAgain(t *testing.T) {
 // numbered agent of another, as `planner-2` is of the planner, and where two roles of 30 bytes or
 // more agree in their first 30, which claim.NumberedAgentName cuts to one name. The controls: the
 // same role at the place keeps its name (pass 3); a name held only on the agent's own role is given
-// in another task, as a stopped task's agent's name is; and a key that holds a name keeps it,
+// in another task, as a removed task's agent's name is; and a key that holds a name keeps it,
 // whatever roles its rows were on. The faults: version 2's second planner took planner-2, which
 // the role planner-2's agent held, at that agent's place or at another.
 func TestAnAgentPassesOverANameAnotherRoleHeld(t *testing.T) {

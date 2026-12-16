@@ -109,7 +109,7 @@ const (
 	stepKey
 	roleTwice
 	noImplementer
-	readsBeforeImplementer
+	judgesNothing
 	implementationAfter
 	noTaskBlock
 	roleName
@@ -134,35 +134,35 @@ const (
 
 // causeWords is each kind as the reason that counts the rest of it names it.
 var causeWords = [causes]string{
-	manySinks:              "plans of more than one task that no task needs",
-	manyMerges:             "plans in which more than one task merges",
-	taskOwner:              "tasks that name owner",
-	taskPartOf:             "tasks that are a part of another task",
-	taskIssue:              "tasks that bind another issue's workflow",
-	acceptanceNoKey:        "steps that name acceptance with no key",
-	stepKey:                "steps that name a key this release does not take",
-	roleTwice:              "roles a task names at two steps",
-	noImplementer:          "tasks with no step implementer that need no task or have a step of the type implementation",
-	readsBeforeImplementer: "steps that read a pull request before their task's step implementer",
-	implementationAfter:    "steps of the type implementation after the step implementer",
-	noTaskBlock:            "plans with no task block",
-	roleName:               "roles the plan defines whose name Dispatch's step record cannot hold",
-	roleTaken:              "roles the plan defines whose name the deployment or Legion defines already",
-	roleType:               "roles the plan defines whose type Dispatch's step record cannot hold",
-	numberedRole:           "roles the plan defines that share a name with an agent of another role",
-	slotName:               "agents of the plan whose names Kubernetes cannot use for a physical slot",
-	slotVolume:             "agents of the plan whose slot would hold a volume of the name of an operator's pod volume",
-	ghDirectory:            "names that would take the path of another agent's GitHub directory",
-	unlistedModel:          "roles whose model the deployment does not list",
-	agentModel:             "steps whose role runs on another model than their agent's",
-	missingParent:          "task blocks whose parent no typed block of the version holds",
-	elementNames:           "elements that name steps, owner, merges or issue",
-	elementNeed:            "needs that name an element",
-	unresolvedNeed:         "needs that name no task of this plan",
-	outsideIssueNeed:       "needs that name another issue",
-	undefinedRole:          "roles that neither the deployment nor the plan defines",
-	longKey:                "keys longer than an agent's name",
-	needsItself:            "sets of tasks that need each other",
+	manySinks:           "plans of more than one task that no task needs",
+	manyMerges:          "plans in which more than one task merges",
+	taskOwner:           "tasks that name owner",
+	taskPartOf:          "tasks that are a part of another task",
+	taskIssue:           "tasks that bind another issue's workflow",
+	acceptanceNoKey:     "steps that name acceptance with no key",
+	stepKey:             "steps that name a key this release does not take",
+	roleTwice:           "roles a task names at two steps",
+	noImplementer:       "tasks with no step implementer that need no task or have a step of the type implementation",
+	judgesNothing:       "tasks with a step of the type testing or review and no step of the type implementation that need no task",
+	implementationAfter: "steps of the type implementation after the step implementer",
+	noTaskBlock:         "plans with no task block",
+	roleName:            "roles the plan defines whose name Dispatch's step record cannot hold",
+	roleTaken:           "roles the plan defines whose name the deployment or Legion defines already",
+	roleType:            "roles the plan defines whose type Dispatch's step record cannot hold",
+	numberedRole:        "roles the plan defines that share a name with an agent of another role",
+	slotName:            "agents of the plan whose names Kubernetes cannot use for a physical slot",
+	slotVolume:          "agents of the plan whose slot would hold a volume of the name of an operator's pod volume",
+	ghDirectory:         "names that would take the path of another agent's GitHub directory",
+	unlistedModel:       "roles whose model the deployment does not list",
+	agentModel:          "steps whose role runs on another model than their agent's",
+	missingParent:       "task blocks whose parent no typed block of the version holds",
+	elementNames:        "elements that name steps, owner, merges or issue",
+	elementNeed:         "needs that name an element",
+	unresolvedNeed:      "needs that name no task of this plan",
+	outsideIssueNeed:    "needs that name another issue",
+	undefinedRole:       "roles that neither the deployment nor the plan defines",
+	longKey:             "keys longer than an agent's name",
+	needsItself:         "sets of tasks that need each other",
 }
 
 // reasons is the reasons of one refusal of a plan, as Supported and Validate find them: of each
@@ -171,8 +171,8 @@ var causeWords = [causes]string{
 // the order the checks find them in. Every cause of either check is added here with its kind, so
 // each kind a plan has is named at least once, and a plan whose blocks give a cause for each of
 // their items (each `needs` word that names no task, each role nobody defines, each step's key this
-// release does not take, each step that reads a pull request before its task's implementer) gets
-// a refusal of at most MostReasons + 1 reasons of each kind, however many items it holds: one
+// release does not take) gets a refusal of at most MostReasons + 1 reasons of each kind, however
+// many items it holds: one
 // reason for each item answered a 1 MiB attribute in 34 MB (its `needs` words), 44 MB (roles) or
 // tens of MB (keyed steps).
 type reasons struct {
@@ -804,9 +804,11 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 
 // Supported refuses multiple sinks (Sinks), multiple merging tasks (Merging), task owners, parts
 // and bindings to another issue's workflow (Task.IssueRef), invalid owner keys, repeated roles
-// within a task, missing implementers and steps that read a pull request before their
-// implementer. It also refuses an implementation-type step after the implementer, whose agent
-// does that task's retro. Types come from RolesOf, including roles the plan defines.
+// within a task and missing implementers. It also refuses an implementation-type step after the
+// implementer, whose agent does that task's retro. Types come from RolesOf, including roles the
+// plan defines. It refuses one cause no release lifts: a step of the type testing or review in a
+// task with no step of the type implementation that needs no task (judgesNothing), whose reason
+// says nothing of a later release.
 //
 // Several tasks and their needs are supported: independent tasks run concurrently, and dependent
 // tasks start after their inputs pass their own steps, before attestation. A dependent task with
@@ -852,30 +854,19 @@ func taskReasons(t Task, roles map[string]RoleDef, found *reasons) {
 	}
 }
 
-// readsPullRequest is each role whose step reads the pull request of its task: the tester and the
-// reviewer judge its head, and the owner's acceptance reads the evidence of it. In a task with an
-// implementer, that is the pull request the implementer's step opens, and the implementer's move on
-// waits for it (the workflow's guard hasOpenOrMergedPR), so such a step before the implementer's
-// has no pull request to read, and this release refuses it. A task that needs other tasks and has
-// no step of the type implementation gets its pull request from Legion (the daemon's
-// openTaskPullRequest), and its steps read that one: their work attests the work of the tasks it
-// needs. A task that needs no task and has no implementer attests nothing, and this release
-// refuses it (noImplementer), as it refuses a task with no implementer whose step of a role of the
-// deployment has the type implementation, for which Legion opens no pull request. A role of
-// the deployment reports pass or fail and reads no pull request, so it needs no implementer before
-// it. The role decides, never the step's type.
-var readsPullRequest = map[string]bool{"tester": true, "reviewer": true, "acceptance": true}
-
 // stepReasons adds Supported's causes in the steps of t to found, in this order: each step that
 // names the key owner on a role but acceptance, or acceptance with a key but owner or with none, in
-// step order; each role named at two steps, at its first two; no implementer in a task that needs
-// no task or that has a step of the type implementation, named by its first such step; each
-// step of a role that reads a pull request before the task's implementer step, in step order, named
-// by its word as the plan writes it; and each step after the implementer's whose role defs
-// (RolesOf) gives the type implementation, in step order. A task with no implementer that needs
-// other tasks and has no implementation-type step has none of the last three causes: its steps
-// read the pull request Legion opens for it (readsPullRequest). The owner does the accepting
-// step, so a key on it but owner would name another agent.
+// step order; each role named at two steps, at its first two; a task with no step implementer
+// that needs no task, refused for its first step of the type testing or review where it has one
+// (judgesNothing, which no release lifts) and for no implementer otherwise, and one with no step
+// implementer that has a step of the type implementation, named by its first such step; and each
+// step after the implementer's whose role defs (RolesOf) gives the type implementation, in step
+// order. A task with no implementer that needs other tasks and has no implementation-type step
+// has none of these causes: its steps read the pull request Legion opens for it, and its steps
+// of the type testing or review attest the tasks it needs. The owner does the accepting step, so
+// a key on it but owner would name another agent. No order of the steps is refused: a step that
+// fails with no step of the type implementation before it runs again itself (the workflow's
+// Walk.returnTarget).
 func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 	firstAt := map[string]int{}
 	var roles []string // each role once, in the order of its first step
@@ -916,6 +907,18 @@ func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 		implementsAt := slices.IndexFunc(t.Steps, func(step Step) bool { return defs[step.Role].Type == TypeImplementation }) + 1
 		switch {
 		case len(t.Needs) == 0:
+			// A step of the type testing or review judges work: with no step of the type
+			// implementation and no task to attest, it has none (R7 of the amendment,
+			// dispatch://INFRA-3570/comment/cc4ed4c8-6817-4d74-9144-2e779edfc585).
+			judgesAt := slices.IndexFunc(t.Steps, func(step Step) bool { return judges(defs[step.Role].Type) }) + 1
+			if judgesAt > 0 {
+				found.add(judgesNothing, t.ID, func() string {
+					step := t.Steps[judgesAt-1]
+					return fmt.Sprintf("task %s names %s at step %d, a step of the type %s, and has no step of the type implementation and needs no task, so that step has no work to judge.",
+						t.ID, quoted(step.String()), judgesAt, defs[step.Role].Type)
+				})
+				break
+			}
 			found.yet(noImplementer, t.ID, func() string {
 				return fmt.Sprintf("task %s has no step implementer and needs no task, so its steps have no work to read.", t.ID)
 			})
@@ -929,20 +932,16 @@ func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 	}
 	for i, step := range t.Steps {
 		at := i + 1
-		switch {
-		case at < implementerAt:
-			if readsPullRequest[step.Role] {
-				found.yet(readsBeforeImplementer, t.ID, func() string {
-					word := quoted(step.String())
-					return fmt.Sprintf("step %d of task %s names %s, and no step before it names the role implementer, whose pull request %s reads; a role of this deployment that reports pass or fail needs none.",
-						at, t.ID, word, word)
-				})
-			}
-		case at > implementerAt && step.Role != "implementer" && defs[step.Role].Type == TypeImplementation:
+		if at > implementerAt && step.Role != "implementer" && defs[step.Role].Type == TypeImplementation {
 			found.yet(implementationAfter, t.ID, func() string {
 				return fmt.Sprintf("task %s names %s at step %d, a step of the type implementation after the step implementer at step %d, and Legion's retro is done by the implementer in this release.",
 					t.ID, quoted(step.Role), at, implementerAt)
 			})
 		}
 	}
+}
+
+// judges says whether a step of type typ judges work: a step of the type testing or review.
+func judges(typ Type) bool {
+	return typ == TypeTesting || typ == TypeReview
 }

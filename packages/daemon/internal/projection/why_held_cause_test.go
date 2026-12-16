@@ -163,15 +163,6 @@ func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.
 		lifecycles: []string{"LEGION-100"},
 		gates:      map[string]map[record.DesignStep]record.DesignGate{"LEGION-100": openGate("LEGION-100", opened)},
 	}
-	// A root whose one task was stopped in its merge (record.Issue.TasksStopped), in a tree under
-	// an open gate. It stands at its merge with no hold, and keeps no slot.
-	stoppedRoot := treeRoot("LEGION-100", "needs_review", phase.Merging)
-	stoppedRoot.TasksStopped = true
-	taskStopped := projectionStore{
-		issues:     []record.Issue{stoppedRoot},
-		lifecycles: []string{"LEGION-100"},
-		gates:      map[string]map[record.DesignStep]record.DesignGate{"LEGION-100": openGate("LEGION-100", opened)},
-	}
 
 	byRoot := []string{"LEGION-100"}
 	fixtures := map[heldEntry]heldFixture{
@@ -223,9 +214,6 @@ func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.
 		{record.HeldChildrenBeforeRetro, api.WhyUnlisted}: {childrenBeforeRetro,
 			api.HeldIssue{Issue: "LEGION-100", Reason: record.HeldChildrenBeforeRetro, HeldBy: []string{"LEGION-101"}},
 			"It passed the last step of its task, which is not the owner's acceptance, so the daemon holds it before its retro while these issues beneath it are still in the workflow: LEGION-101. Its retro does not start while one of them is."},
-		{record.HeldTasksStopped, api.WhyUnlisted}: {taskStopped,
-			api.HeldIssue{Issue: "LEGION-100", Reason: record.HeldTasksStopped},
-			"Its tasks are stopped, by its owner, by a failed step that had no step to return to, or for a role the deployment no longer defines, so it keeps no admission slot and no step of them runs until a later version of its plan changes a stopped task (register_plan)."},
 		{record.HeldUnclassified, api.WhyUnlisted}: {unclassified,
 			api.HeldIssue{Issue: "LEGION-101", Reason: record.HeldUnclassified},
 			"The daemon holds it in the workflow, and it stands in neither the issues at work nor the waiting line, so no slot has been offered to it. No rule of the held list says what it waits for."},

@@ -26,7 +26,7 @@ import (
 // heldTaskSeed is what heldTasks seeds LEGION-209 with: the phase it stands in and its hold, the
 // steps of its plan's tasks a, b and c, where c needs a and b and waits (heldTasks stamps each
 // step with the issue and its generation), the step each of a and b runs at and whether a failed
-// claim held it there or its owner stopped it there, and the agent of LEGION-209's claim a retry
+// claim held it there or it passed that step, and the agent of LEGION-209's claim a retry
 // reaches, with that claim's role.
 type heldTaskSeed struct {
 	phase   phase.Phase
@@ -44,9 +44,9 @@ type heldTaskAt struct {
 	task  string
 	place int
 	held  bool
-	// stopped is whether its owner stopped it there instead, which ends the run of its step
-	// (workflow's stopTask), so the claim of that step runs no open run.
-	stopped bool
+	// passed is whether it passed that step instead, its last, which ends the run of its step, so
+	// the claim of that step runs no open run: a task another task needs merges nothing itself.
+	passed bool
 }
 
 // retryHarness applies route facts through the real workflow engine and records them. It records
@@ -70,7 +70,7 @@ func retryHarness(t *testing.T) (*harness, *factRecorder) {
 }
 
 // seedHeldChild records LEGION-209 and its plan from seed, stamping its steps with the issue and
-// generation. It shares the task, stop and hold writes used by both reviewer and implementer
+// generation. It shares the task, pass and hold writes used by both reviewer and implementer
 // retries.
 func seedHeldChild(t *testing.T, h *harness, seed heldTaskSeed) {
 	t.Helper()
@@ -117,8 +117,8 @@ func seedHeldChild(t *testing.T, h *harness, seed heldTaskSeed) {
 			if err != nil {
 				return err
 			}
-			if at.stopped {
-				if err := records.StopTask(ctx, tx, task, "task "+at.task+" of "+key+" was stopped by its owner"); err != nil {
+			if at.passed {
+				if err := records.MoveTask(ctx, tx, task, place, record.TaskPassed); err != nil {
 					return err
 				}
 				if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
@@ -276,14 +276,13 @@ func TestARetryOfAClaimRetriesTheHeldTaskOfItsRole(t *testing.T) {
 }
 
 // A retry of a claim whose role stands at no held step and no running step reaches no retry of a
-// held issue: LEGION-209's owner stopped task a, `implementer`, at its implementer's step, which
-// ended that step's run, and a failed claim held task b, `implementer reviewer`, at its reviewer's
-// step, so no task runs and the issue stands held from reviewing, b's phase, for b's hold: a
-// stopped task holds nothing (workflow's issuePhaseOfTasks). The operator's retry of the
-// implementer's own claim finds no held task of its role, since b's held step is the reviewer's
-// (heldTaskOfClaim), and no running step of its role where the issue stands, since a stopped
-// task's step is no running step, so it applies no intake.RetryOrEscalate, and a stays stopped and
-// b held.
+// held issue: LEGION-209's task a, `implementer`, passed its implementer's step, which ended that
+// step's run, and a failed claim held task b, `implementer reviewer`, at its reviewer's step, so no
+// task runs and the issue stands held from reviewing, b's phase, for b's hold. The operator's retry
+// of the implementer's own claim finds no held task of its role, since b's held step is the
+// reviewer's (heldTaskOfClaim), and no running step of its role where the issue stands, since a
+// passed task's step is no running step, so it applies no intake.RetryOrEscalate, and a stays
+// passed and b held.
 //
 // The fault it catches is a retry's held task picked without its role (its control:
 // heldTaskOfClaim without its test of the task's role, `task.Role != role`), under which the
@@ -298,7 +297,7 @@ func TestARetryOfAClaimWithNoHeldOrRunningStepOfItsRoleRetriesNoHold(t *testing.
 			{Task: "b", Position: 2, Role: "reviewer", Type: "review", Agent: "reviewer"},
 			{Task: "c", Position: 1, Role: "tester", Type: "testing", Agent: "tester"},
 		},
-		at:      []heldTaskAt{{task: "a", place: 1, stopped: true}, {task: "b", place: 2, held: true}},
+		at:      []heldTaskAt{{task: "a", place: 1, passed: true}, {task: "b", place: 2, held: true}},
 		retried: "implementer",
 		role:    claim.RoleImplementer,
 	})
@@ -315,8 +314,8 @@ func TestARetryOfAClaimWithNoHeldOrRunningStepOfItsRoleRetriesNoHold(t *testing.
 			recorder.Code, recorder.Body, retries)
 	}
 	tasks := taskStates(t, h)
-	if a := tasks["a"]; a.State != record.TaskStopped || a.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
-		t.Errorf("after the retry task a is %s at %+v, want it still stopped at its implementer's step 1", a.State, a.Place)
+	if a := tasks["a"]; a.State != record.TaskPassed || a.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
+		t.Errorf("after the retry task a is %s at %+v, want it still passed at its implementer's step 1", a.State, a.Place)
 	}
 	if b := tasks["b"]; b.State != record.TaskHeld || b.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) {
 		t.Errorf("after the retry task b is %s at %+v, want it still held at its reviewer's step 2", b.State, b.Place)
