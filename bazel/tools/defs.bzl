@@ -3,7 +3,9 @@
 with_tools_test makes the test `name`, an sh_test that runs with-tools.sh: the script resolves the
 runfiles of the named tools (tool_attributes), then execs `test`, a wrapped executable, with this
 target's args. The Go test macros use it around their inner Go binary or their checked/tagged
-runner; deadline_test adds the outer deadline without another test target. Tool packages and the
+runner; deadline_test adds the outer deadline without another test target. With `services`,
+deadline_test's service path starts the servers of bazel/go/services.bzl before the run, and
+with-tools.sh runs as `<name>_run`, the test of the service_test. Tool packages and the
 complete SDK are runfiles. Host runtime bytes are keyed by LEGION_RUNNER_TOOLS and the PostgreSQL
 repository's resolved-library manifest.
 tool_harness_test is harness_test's default runner (bazel/sh/harness.sh: a copy of the runfiles,
@@ -171,7 +173,9 @@ def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, d
     public test carries them and its data. data also holds labels named by this target's args or
     env through $(rlocationpath), which Bazel expands only for labels in its own data. With a
     deadline, deadline_test puts the complete run, tool setup and checks included, under
-    deadline.sh without creating another selectable test."""
+    deadline.sh without creating another selectable test. services, among kwargs, go to
+    deadline_test too: the servers start before with-tools.sh runs, and the deadline bounds their
+    startup and cleanup."""
     if not tools:
         fail("with_tools_test %s: no tools; make the test %s the target" % (name, test))
     declared = tool_attributes(tools)
