@@ -2754,16 +2754,15 @@ test("Escape from a question's More actions menu, its split button wheeled out o
 
 /** The seed guard (c)'s script reads: an issue thread G whose root holds a ten-column table that
  *  overflows the column at 1280 px, a body drawn in slices, a code block, a Mermaid diagram and a
- *  snippet's link, answered by a session the registry names late and by bob, then by bob with a
- *  diagram above a reply of his whose diagram the renderer refuses, and a plain thread H, every
- *  write at a fixed time so each run draws the same dates. */
+ *  snippet's link, answered by a session the registry names late, whose reply holds a diagram
+ *  above a diagram the renderer refuses, and by bob, and a plain thread H, every write at a fixed
+ *  time so each run draws the same dates. */
 interface GuardSeed {
   readonly g: string;
   readonly h: string;
   readonly reviewer: string;
   readonly bob: string;
   readonly bobWords: string;
-  readonly refused: string;
 }
 
 async function seedGuard(): Promise<GuardSeed> {
@@ -2780,26 +2779,23 @@ async function seedGuard(): Promise<GuardSeed> {
       MERMAID,
       link,
     ].join("\n\n"),
+    // Two replies: the writes' fixed times stand before alice's read mark, so both are read, and
+    // the thread folds a read reply older than its two newest.
     [
-      { body: "The reviewer's reply, whose byline the registry names late.", by: "other" },
-      { body: bobWords, by: "bob" },
       {
         body: [
-          "Bob's diagram, above his refused one.",
-          ["```mermaid", "graph TD", "  Bob1[Bob starts] --> Bob2[Bob ends]", "```"].join("\n"),
-          "Words after Bob's diagram.",
-        ].join("\n\n"),
-        by: "bob",
-      },
-      {
-        body: [
-          "Bob's refused diagram.",
+          "The reviewer's reply, whose byline the registry names late.",
+          ["```mermaid", "graph TD", "  Rev1[Review starts] --> Rev2[Review ends]", "```"].join(
+            "\n"
+          ),
+          "Words after the reviewer's diagram.",
           // A source of no diagram type Mermaid knows, which its renderer refuses.
           ["```mermaid", "no-such-diagram-type", "  A --> B", "```"].join("\n"),
           "Words after the refused diagram.",
         ].join("\n\n"),
-        by: "bob",
+        by: "other",
       },
+      { body: bobWords, by: "bob" },
     ]
   );
   const h = await seedThread(issue, "Thread H's root.", [{ body: "Thread H's reply." }]);
@@ -2807,14 +2803,7 @@ async function seedGuard(): Promise<GuardSeed> {
     `update comments set created_at = '2026-01-01T00:00:00Z'::timestamptz + (case when id = ${sqlLiteral(h.root)}::uuid or reply_to = ${sqlLiteral(h.root)}::uuid then interval '1 hour' else interval '0' end) + (case when reply_to is null then interval '0' else interval '1 minute' end) where issue_key = ${sqlLiteral(issue)}`
   );
   await awaitListed([g.root, h.root]);
-  return {
-    bob: g.replies[1],
-    bobWords,
-    g: g.root,
-    h: h.root,
-    refused: g.replies[3],
-    reviewer: g.replies[0],
-  };
+  return { bob: g.replies[1], bobWords, g: g.root, h: h.root, reviewer: g.replies[0] };
 }
 
 /** One run of guard (c)'s script in a context of its own: armed, with RUM configured so the press
@@ -2859,7 +2848,7 @@ async function guardRun(
     // The diagrams draw, and the renderer refuses one, while the reviewer's byline still holds
     // the thread's opening, so each run's hold answers each of them.
     await page.evaluate(() => window.__releaseMermaid?.());
-    await expect(g.locator(`${turnOf(seed.refused)} [role="status"]`)).toContainText(
+    await expect(g.locator(`${turnOf(seed.reviewer)} [role="status"]`)).toContainText(
       "Unable to render Mermaid diagram"
     );
     await expect(g.locator(".dispatch-mermaid svg")).toHaveCount(2);
