@@ -1,7 +1,6 @@
 package gcp_test
 
 import (
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -13,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/gcp"
+	"github.com/sjawhar/envoy/internal/plaintransport"
 )
 
 // The bus's witness of a lost connection is prompt on plain TCP, which every first-party generated
@@ -24,37 +24,6 @@ import (
 // one that can fail. A deployment that supplies a tls:// URL stays valid
 // (TestASuppliedTLSURLStaysValidForDispatch): these rows bound what envoy-infra writes, they do
 // not ban TLS.
-
-// transportPlainURLs is nil when every URL of list, one URL or a comma-separated NATS_URLS value,
-// names the nats scheme, plain TCP. A URL naming tls, ws, wss or no scheme at all is refused by
-// position and scheme: nats.go dials tls:// and wss:// over TLS (nats.go setupServerPool).
-func transportPlainURLs(list string) error {
-	if strings.TrimSpace(list) == "" {
-		return errors.New("no URL to check")
-	}
-	for i, raw := range strings.Split(list, ",") {
-		scheme, _, found := strings.Cut(strings.TrimSpace(raw), "://")
-		if !found {
-			return fmt.Errorf("URL %d (%q) names no scheme, where every first-party URL names nats://", i, raw)
-		}
-		if !strings.EqualFold(scheme, "nats") {
-			return fmt.Errorf("URL %d (%q) names %s://, where every first-party URL names nats:// (plain TCP)", i, raw, scheme)
-		}
-	}
-	return nil
-}
-
-// transportToTLS is list with each URL's scheme turned to tls://, what a generator that emitted
-// TLS would write.
-func transportToTLS(list string) string {
-	urls := strings.Split(list, ",")
-	for i, raw := range urls {
-		if _, rest, found := strings.Cut(raw, "://"); found {
-			urls[i] = "tls://" + rest
-		}
-	}
-	return strings.Join(urls, ",")
-}
 
 // transportNoTLSBlock is nil when text, a nats-server configuration, parses as nats-server parses
 // one (conf.Parse) and holds no tls block at any depth: not at the top, which asks every client
@@ -100,33 +69,15 @@ func transportTLSKeyAt(v any, at string) string {
 // transportTLSBlock is the block a configuration that asked for TLS would carry.
 const transportTLSBlock = "\ntls {\n  cert_file: \"/etc/nats/tls/cert.pem\"\n  key_file: \"/etc/nats/tls/key.pem\"\n}\n"
 
-// transportNoTLSFlags is nil when no argument of args is a nats-server TLS flag (--tls, --tlscert,
-// --tlskey, --tlscacert, --tlsverify, with one dash or two, and with a value after = or not).
-func transportNoTLSFlags(args []string) error {
-	for i, arg := range args {
-		if !strings.HasPrefix(arg, "-") {
-			continue
-		}
-		name, _, _ := strings.Cut(strings.TrimLeft(arg, "-"), "=")
-		if strings.HasPrefix(strings.ToLower(name), "tls") {
-			return fmt.Errorf("argument %d (%q) asks nats-server for TLS", i, arg)
-		}
-	}
-	return nil
-}
-
-// transportTLSFlags are the arguments a nats-server launched for TLS would carry.
-var transportTLSFlags = []string{"--tls", "--tlscert=/etc/nats/tls/cert.pem", "--tlskey=/etc/nats/tls/key.pem"}
-
 // transportRequirePlainURL holds url, what the generator emitted at site, to nats://, and shows the
 // check failing on url with its scheme turned to tls://, logging the failure.
 func transportRequirePlainURL(t *testing.T, site, url string) {
 	t.Helper()
-	if err := transportPlainURLs(url); err != nil {
+	if err := plaintransport.URLs(url); err != nil {
 		t.Errorf("%s emits %q: %v", site, url, err)
 	}
-	mutated := transportToTLS(url)
-	err := transportPlainURLs(mutated)
+	mutated := plaintransport.ToTLS(url)
+	err := plaintransport.URLs(mutated)
 	if err == nil {
 		t.Errorf("%s: the check passed %q, the emitted URL with its scheme turned to tls://", site, mutated)
 		return
@@ -157,12 +108,13 @@ func transportRequireNoTLSFlags(t *testing.T, site string, args []string) {
 		t.Errorf("%s: no nats-server argument was read, so the check has nothing to hold", site)
 		return
 	}
-	if err := transportNoTLSFlags(args); err != nil {
+	if err := plaintransport.NoTLSFlags(args); err != nil {
 		t.Errorf("%s: %v", site, err)
 	}
-	err := transportNoTLSFlags(slices.Concat(args, transportTLSFlags))
+	tlsFlags := plaintransport.TLSFlags()
+	err := plaintransport.NoTLSFlags(slices.Concat(args, tlsFlags))
 	if err == nil {
-		t.Errorf("%s: the check passed the written arguments with %q added", site, transportTLSFlags)
+		t.Errorf("%s: the check passed the written arguments with %q added", site, tlsFlags)
 		return
 	}
 	t.Logf("%s: the check fails the written arguments with TLS flags added: %v", site, err)
