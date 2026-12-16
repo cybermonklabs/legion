@@ -1,6 +1,5 @@
 import Cores.Workflow.PullRequestRules
--- import Cores.Workflow.Proofs
--- import Cores.Acceptance.Workflow.Transport
+import Cores.Workflow.C5
 
 /-!
 # Acceptance at 4426a10b6bae: a pull request event that changes nothing may moot an owed task
@@ -28,45 +27,14 @@ changes nothing at that event; `broken` withdraws the obligation, and the delive
 request event that is not Own changes nothing. `refutes`, in place of `satisfies_all`, proves that `broken` does not
 meet it: at `e0`, not task `a`'s own, `broken` drops `a`'s owed task and emits a moot and a join.
 
-`Cores.Workflow.Proofs` and `Cores.Workflow.C5` do not build at 57f5eba35f98, and both imports are commented out.
-`AllC5` served only `satisfies_all`. The fixtures `C5Witness.at_`, `C5Witness.owedAt` and `C5Witness.owing` that `s0`
-reads are copied below from `C5.lean:4291-4308, 4341-4344` at 57f5eba35f98. `moot_ok` and `paired` read C5's
-`MootOK`, `Paired` and `expects`, so their text stays below in a comment until C5 builds again.
+`AllC5` served only `satisfies_all`, which `refutes` replaces, so `Cores.Acceptance.Workflow.Transport` is no longer
+imported. `moot_ok` and `paired` keep the planted moot's facts: it is `MootOK` and `Paired` at the planted input, so
+C5's statements alone do not rule it out.
 -/
 
 namespace AccCoreWf.PullRequestMootsOther
 
 open Workflow
-
-/-! The fixtures of `Workflow.C5Witness` that `s0` reads (`C5.lean:4291-4308, 4341-4344` at 57f5eba35f98), copied as
-they are. -/
-namespace C5Witness
-
-def line : List LineStep :=
-  [ { (default : LineStep) with phase := Planning, role := Planner, claim := "p" },
-    { (default : LineStep) with phase := Implementing, role := Implementer, claim := "i", implements := true },
-    { (default : LineStep) with phase := Testing, role := Tester, claim := "t" },
-    { (default : LineStep) with phase := Reviewing, role := Reviewer, claim := "v" } ]
-
-def run (place : Int64) (role claim : String) (entry : Int64) : Run :=
-  { (default : Run) with task := "a", place, role, claim, entry, given := true }
-
-def runs : List Run := [run 1 Planner "p" 1, run 2 Implementer "i" 1, run 3 Tester "t" 1, run 4 Reviewer "v" 1]
-
-/-- Task `a` running at `place`, each step before it and its own entered once. -/
-def at_ (place : Int64) : State :=
-  { (default : State) with
-    issue := "L-7", tree := "L-1", generation := 3, owner := "L-1/architect",
-    pullRequest := { (default : PullRequest) with state := PullRequestOpen, head := "h2" },
-    tasks := [{ (default : Task) with id := "a", line, «at» := place, state := TaskRunning }],
-    runs := runs.take place.toNatClampNeg }
-
-def owedAt (place : Int64) (role claim : String) (task : String := "a") : Owed :=
-  { effect := 9, claim, task, place, role, entry := 1 }
-
-def owing (s : State) (o : Owed) : State := { s with owed := [o], lastEffect := 9 }
-
-end C5Witness
 
 def s0 : State := C5Witness.owing (C5Witness.at_ 2) (C5Witness.owedAt 2 Implementer "i")
 
@@ -93,12 +61,9 @@ theorem planted : broken s0 e0 = ({ s0 with owed := [] }, [moot, join]) := by
 theorem broken_kind {s : State} {e : Event} (h : ¬ e.kind = EventPullRequest) : broken s e = step s e :=
   broken_other fun h' => h (by rw [h'.2]; rfl)
 
-/- Wait on `Cores.Workflow.C5` (`MootOK`, `Paired`, `expects`, `paired_next`, `paired_prev`), which does not build at
-57f5eba35f98:
-
 /-- The moot is `MootOK` at the planted input: the owed task's obligation, entry superseded, caused by the `join`. -/
 theorem moot_ok : MootOK s0 e0 [moot, join] moot := by
-  refine Or.inl ⟨C5Witness.owedAt 2 Implementer "i", Or.inl ?_, ?_, Or.inr (Or.inl ⟨rfl, Or.inl ⟨join, ?_, Or.inr ⟨rfl, rfl⟩⟩⟩)⟩
+  refine Or.inl ⟨C5Witness.owedAt 2 Implementer "i", Or.inl ?_, ?_, Or.inl ⟨rfl, Or.inl ⟨join, ?_, Or.inr ⟨rfl, rfl⟩⟩⟩⟩
   all_goals decide +kernel
 
 theorem paired : Paired s0 [moot, join] := by
@@ -107,7 +72,8 @@ theorem paired : Paired s0 [moot, join] := by
 
 /-- info: 'AccCoreWf.PullRequestMootsOther.moot_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms moot_ok
--/
+/-- info: 'AccCoreWf.PullRequestMootsOther.paired' depends on axioms: [propext] -/
+#guard_msgs in #print axioms paired
 
 /-- The copy changes nothing at the event (it is not `a`'s own); `broken` moots `a`'s owed obligation and forgets it,
 so the delivery of effect 9 then closes nothing, where after the copy it closes the obligation as delivered. -/

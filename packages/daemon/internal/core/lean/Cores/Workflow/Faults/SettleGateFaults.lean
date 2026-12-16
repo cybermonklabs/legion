@@ -66,8 +66,6 @@ def ignoresGate (st : Stepping) (ti : Nat) (_ : Task) (carried : Handoff) (ended
     st := { st with s.tasks := putTask st.s.tasks ti t }
     st := tellEnded st ended
   else
-    if (stepAt t (t.«at» + 1)).1.lost != "" then
-      return stopLost st ti (t.«at» + 1) { worked with result := ResultPassed }
     t := { t with «at» := t.«at» + 1 }
     st := { st with s.tasks := putTask st.s.tasks ti t }
     st := enter st t false carried "" ended

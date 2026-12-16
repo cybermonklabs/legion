@@ -387,6 +387,24 @@ theorem settle_start_no_other_pass (s : State) (t : Core.Time) (starting : Start
   subst hB
   exact ⟨⟨_, _, _, rfl⟩, by simpa using runEnds_kinds s [] (some starting)⟩
 
+/-- `settle_start_runs_end` over a step function `f`: doc.go "A SettleStart at time t", at every state, time and
+start, `f`'s answer to the `SettleStart` is the run end alone (`RunsEnded` from the input, nothing emitted before it),
+so a run that is not over keeps its run, its owed tasks and its `end_step`. -/
+def SettleStartRunsEnd (f : State → Event → State × List Effect) : Prop :=
+  ∀ (s : State) (t : Core.Time) (starting : StartPlace),
+    ∃ B, RunsEnded (some starting) { s, effects := [], «at» := t } B ∧
+      f s (NewSettleStart t starting.task starting.place) = (B.s, B.effects)
+
+theorem step_settleStart_at (s : State) (t : Core.Time) (starting : StartPlace) :
+    step s (NewSettleStart t starting.task starting.place) = settleStart s t starting := by
+  simp [step, NewSettleStart, EventSettleStart, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable,
+    EventAgentWaitsWithdrawn, EventAwaitAgent, EventSettle]
+
+/-- The copy's `step` meets `SettleStartRunsEnd`. -/
+theorem settle_start_runs_end_step : SettleStartRunsEnd step := fun s t starting => by
+  obtain ⟨B, hB, hS⟩ := settle_start_runs_end s t starting
+  exact ⟨B, hB, (step_settleStart_at s t starting).trans hS⟩
+
 /-- The `SettleStart` of `a`'s place 2 in `startState`: the tester's run, its retro open, is over as the place
 starting again; the implementer's of Generation 2 is over; `b`'s stands. The tester's owed task is mooted as run end
 before its `end_step`, which names Generation 3; `b`'s run stays open. -/
@@ -421,5 +439,9 @@ theorem settle_start_gen0_coverage :
 #guard_msgs in #print axioms runsEnded_endOverRuns
 /-- info: 'Workflow.SettleRules.runOver_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms runOver_iff
+/-- info: 'Workflow.step_settleStart_at' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms step_settleStart_at
+/-- info: 'Workflow.settle_start_runs_end_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms settle_start_runs_end_step
 
 end Workflow

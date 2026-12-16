@@ -16,36 +16,37 @@ open Core
 
 /-- The kinds a core opens at this head, each with the R7 row it serves:
 
-- `step` (workflow `doc.go:299-301`, `DeliverBound`): R7's row "a task is owed to a worker whose
+- `step` (workflow `doc.go:304-306`, `DeliverBound`): R7's row "a task is owed to a worker whose
   session runs".
-- `start` (workflow `doc.go:301-303`, `StartBound`): a busy agent's held start. While the agent is
-  busy the task is held, not yet owed, so no R7 row is open; the workflow core keeps an obligation
-  beyond R7's floor for that wait, owed by the issue's architect, and R7's `step` row opens when the
-  task is owed.
-- `notice` (workflow `doc.go:303-305`, `NoticeBound`): R7's row "a notice is owed". The workflow
-  core answers an Open of a stop's notice, which the routed step gives no table in this slice
-  (`workflow.go`, `coreEffect`); the kind and its bound stay in the leaf (`core.go`) and the table.
+- `start` (workflow `doc.go:306-308`, `StartBound`): R7's row "a task comes due while its worker is
+  busy with another task: the held start", with the start limit, owed by the issue's architect
+  (dispatch://INFRA-6532/ask/bbf64aa1-900e-47bb-9c09-b7d4782148d2). When the worker is free the task
+  starts at its place, which opens the `step` row.
 
-The sessions and delivery cores, which opened the `wait` and `deliver` kinds, are deleted (LEGION's
-2243e32a), and `core.ValidOutcome` takes no Close of either since 71c705ae. -/
+The workflow core opens no other kind (`doc.go:304-309`; C5's `Workflow.expects`): with no stopped
+task (dispatch://INFRA-9097/comment/38bcdbc5-962c-4c40-90ae-91e1eb7ac639) it opens no stop's
+`notice`, and the `notice` kind and its bound stay only in the leaf (`core.go:26-28`) and the table
+(`table.go:27-30`, `Limits.Work`). The sessions and delivery cores, which opened the `wait` and
+`deliver` kinds, are deleted (LEGION's 2243e32a), and `core.ValidOutcome` takes no Close of either
+since 71c705ae. -/
 def OpenedKind (k : String) : Prop :=
-  k = "step" ∨ k = "start" ∨ k = "notice"
+  k = "step" ∨ k = "start"
 
 instance (k : String) : Decidable (OpenedKind k) := by unfold OpenedKind; infer_instance
 
 /-- The work outcomes that end an obligation of each opened kind (R7, "Discharge": "The obligation
 closes at one of its work outcomes"):
 
-- `step`: R7's outcome "the task is delivered". The workflow core says it as `delivered`, its
-  delivery applied, or `advanced`, a report of the owed run itself taken first (`doc.go:308-310`,
-  `step.go:217-220`, test `step_attest_test.go:582`). That run exists only because the task reached
-  its worker, so the report shows the delivery at least as well as the delivered event does.
-- `start`: `started`, the held start's agent became free and its entry was raised
-  (`doc.go:308-310`).
-- `notice`: none. R7: "only telling closes it"; no event of this slice carries a notice, so a notice
-  ends only by a withdrawal (`table.go:27-30`).
+- `step`: R7's outcome "the task is delivered; a report of the owed run counts, since that run
+  exists only by the task reaching its worker". The workflow core says it as `delivered`, its
+  delivery applied, or `advanced`, a report of the owed run itself taken first (`doc.go:310-312`,
+  `step.go:209-211`, test `step_attest_test.go:582`).
+- `start`: R7's outcome "the worker is free and the task starts at its place": `started`, the held
+  start's agent became free and its entry was raised (`doc.go:310-312`).
 
-Any other kind has no work outcome here. -/
+Any other kind has no work outcome here. No core opens a `notice` at this head, and no event of this
+slice carries a notice or does the work it asks for, so a notice the table holds ends only by a
+withdrawal (`table.go:27-30`, `core.go:58-61`). -/
 def R7Outcome (k : String) (o : Outcome) : Prop :=
   (k = "step" ∧ (o = "delivered" ∨ o = "advanced")) ∨
   (k = "start" ∧ o = "started")
@@ -53,24 +54,26 @@ def R7Outcome (k : String) (o : Outcome) : Prop :=
 instance (k : String) (o : Outcome) : Decidable (R7Outcome k o) := by
   unfold R7Outcome; infer_instance
 
-/-- The withdrawals the shared leaf names (`core.go:98-119`): "The composed step ends a Moot's entry
+/-- The withdrawals the shared leaf names (`core.go:90-109`): "The composed step ends a Moot's entry
 by it, so each core maps its own reasons onto these words and on no other." R7: "A backlog move or
 a project pause ... closes the obligations of that issue or project", and "a named withdrawing event
-of its producer". -/
+of its producer". The leaf names no stopped task (R7: "Since 2026-12-15 there is no stopped task").
+-/
 def LeafWithdrawal (w : Withdrawal) : Prop :=
-  w = "task_stopped" ∨ w = "entry_superseded" ∨ w = "task_withdrawn" ∨ w = "no_longer_wanted" ∨
-    w = "backlog" ∨ w = "project_pause" ∨ w = "run_end" ∨ w = "nothing_to_tell"
+  w = "entry_superseded" ∨ w = "task_withdrawn" ∨ w = "no_longer_wanted" ∨ w = "backlog" ∨
+    w = "project_pause" ∨ w = "run_end" ∨ w = "nothing_to_tell"
 
 instance (w : Withdrawal) : Decidable (LeafWithdrawal w) := by unfold LeafWithdrawal; infer_instance
 
 /-- The withdrawing events the workflow core lists for the obligations it opens (workflow
-`doc.go:311-312`): its task stopped, a later entry took its place, the task withdrawn, its agent no
-longer wanted, its run ended, its issue moved to backlog, or its project paused. R7: "Each core lists
-its withdrawing events, and the proof of R9 shows that no other event closes an obligation as
-moot." -/
+`doc.go:313-314`, "Moot withdraws an obligation with the shared leaf's reason: EntrySuperseded,
+TaskWithdrawn, NoLongerWanted, RunEnd, Backlog and ProjectPause"): a later entry took its place, the
+task withdrawn, its agent no longer wanted, its run ended, its issue moved to backlog, or its project
+paused. R7: "Each core lists its withdrawing events, and the proof of R9 shows that no other event
+closes an obligation as moot." -/
 def WorkflowWithdrawal (w : Withdrawal) : Prop :=
-  w = "task_stopped" ∨ w = "entry_superseded" ∨ w = "task_withdrawn" ∨ w = "no_longer_wanted" ∨
-    w = "run_end" ∨ w = "backlog" ∨ w = "project_pause"
+  w = "entry_superseded" ∨ w = "task_withdrawn" ∨ w = "no_longer_wanted" ∨ w = "run_end" ∨
+    w = "backlog" ∨ w = "project_pause"
 
 instance (w : Withdrawal) : Decidable (WorkflowWithdrawal w) := by
   unfold WorkflowWithdrawal; infer_instance
@@ -91,14 +94,14 @@ theorem validOutcome_iff_r7 (k : String) (o : Outcome) :
 /-- The copy's `withdrawing` accepts exactly the leaf's withdrawals. -/
 theorem withdrawing_iff_leaf (w : Withdrawal) : withdrawing w = true ↔ LeafWithdrawal w := by
   simp only [withdrawing, LeafWithdrawal, Bool.or_eq_true, decide_eq_true_eq, or_assoc]
-  simp only [TaskStopped, EntrySuperseded, TaskWithdrawn, NoLongerWanted, Backlog, ProjectPause,
-    RunEnd, NothingToTell]
+  simp only [EntrySuperseded, TaskWithdrawn, NoLongerWanted, Backlog, ProjectPause, RunEnd,
+    NothingToTell]
 
 /-- The workflow core's withdrawals are the leaf's, `nothing_to_tell` left out. -/
 theorem workflowWithdrawal_leaf (w : Withdrawal) (h : WorkflowWithdrawal w) : LeafWithdrawal w := by
   unfold WorkflowWithdrawal at h
   unfold LeafWithdrawal
-  rcases h with h | h | h | h | h | h | h <;> simp [h]
+  rcases h with h | h | h | h | h | h <;> simp [h]
 
 /-- info: 'Daemon.validOutcome_iff_r7' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms validOutcome_iff_r7

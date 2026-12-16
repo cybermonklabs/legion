@@ -15,6 +15,7 @@ Lean proves the core's theorems over the copy.
 - `Cores/Core/Link.lean`: the round trip of the leaf's types. The `step-daemon` entry runs the `leancodec` round trips and `leancopy` theorem checks.
 - `Cores/<Core>/`: one core's copy: its types, their `Wire` and `Mark` instances, its step, its `Link` module, its theorems and its planted faults.
 - `entries/<id>.json`: one file per step entry, which `ci-job-lean-cores` reads as its matrix.
+- `entries/models/<id>.json`: one file per Lean model that has no Go copy to compare, such as the issue tree's (`Cores/Tree`): its `id` and its `lean.modules`. `ci-job-lean-cores`'s `lean-cores-models` job builds every model's modules beside the legs, so a broken proof or `#guard_msgs` line fails CI; no model entry at all fails it as UNKNOWN.
 
 ## The pattern a core follows
 

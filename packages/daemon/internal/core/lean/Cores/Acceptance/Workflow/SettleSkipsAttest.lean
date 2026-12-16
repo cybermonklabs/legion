@@ -44,7 +44,7 @@ theorem skip_fails_settle_passes :
   intro h
   obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := h SettleFrame.soloCase.s 300 (by decide)
   obtain ⟨hK, -, -, -, hid, m, -, -, hr⟩ := hA
-  obtain ⟨X, -, hAF, ht, hend, hs⟩ := (hr rfl rfl).2
+  obtain ⟨X, -, hAF, ht, hend, hs, -⟩ := (hr rfl rfl).2
   have hlen : (finishedTasks SettleFrame.soloCase.s).length = 1 := by decide +kernel
   rw [hlen] at hend hs
   have h0 := hs 0 (by decide)

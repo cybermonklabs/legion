@@ -27,10 +27,10 @@ go_test(
     srcs = [
         "acceptance_lean_test.go",
         "codec_test.go",
-        "core_lean_test.go",
         "lean_test.go",
         "table_rules_lean_test.go",
         "workflow_lean_test.go",
+        "workflow_once_lean_test.go",
         "workflow_start_lean_test.go",
     ],
     embed = [":leancopy"],

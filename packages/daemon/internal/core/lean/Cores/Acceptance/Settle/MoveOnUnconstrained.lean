@@ -13,7 +13,8 @@ says, and a pass where nothing moves emits only the rounds' tells and reads.
 
 In `enterCase` task `x` waits for attestation at its implementing place, its row there completed, before a testing
 place; the copy moves it to place 2 and emits owe_task, open, the phase-finished notice and end_step. `stayOut` leaves
-`x` where it stood and `stopOut` makes it stopped at place 9. In `twoCase` both tasks wait at their last place with
+`x` where it stood and `stopOut` holds it at place 9 (no task stops since NoStop, so the planted output that put `x`
+out of the way stopped now holds it). In `twoCase` both tasks wait at their last place with
 their rows completed and both move; `firstOnlyOut` leaves the second waiting. `junkOut` makes `completeCase`'s task
 done, as the rule says, and adds an open the copy never emits. The `*_facts` theorems are the controls.
 -/
@@ -51,15 +52,15 @@ theorem enter_facts :
 /-- `x` left where it stood, still waiting for attestation, with only the end_step. -/
 def stayOut : Stepping := { enterCase with effects := copyEnd }
 
-/-- `x` stopped at place 9, with the end_step. -/
+/-- `x` held at place 9, with the end_step. -/
 def stopOut : Stepping :=
   { enterCase with
-    s.tasks := [{ enterCase.s.tasks.getD 0 default with state := TaskStopped, «at» := 9, wait := "" }],
+    s.tasks := [{ enterCase.s.tasks.getD 0 default with state := TaskHeld, «at» := 9, wait := "" }],
     effects := copyEnd }
 
 /-- Along any chain from `enterCase`, `x` moves on to place 2. -/
 theorem chain_enters (A : Stepping) (h : SettleChain enterCase A) : (A.s.tasks.getD 0 default).«at» = 2 := by
-  obtain ⟨X, -, hAF, ht, hend, hs⟩ := h
+  obtain ⟨X, -, hAF, ht, hend, hs, -⟩ := h
   have hlen : (finishedTasks enterCase.s).length = 1 := by decide +kernel
   rw [hlen] at hend hs
   have h0 := hs 0 (by decide)
@@ -71,7 +72,7 @@ theorem chain_enters (A : Stepping) (h : SettleChain enterCase A) : (A.s.tasks.g
   obtain ⟨B, hBF, hB, hMF⟩ := hm.1 (Or.inl enter_facts.2.1)
   have hk : 0 < B.s.tasks.length := by
     rw [length_of_frame hBF, length_of_frame hAF]; decide
-  have := (movesFrom_task hMF hB hk).2 (by decide +kernel) (by decide +kernel)
+  have := (movesFrom_task hMF hB hk).2 (by decide +kernel)
   rw [← hend, this]
   decide
 
@@ -90,7 +91,7 @@ theorem stayOut_is_not_a_settle :
     ¬ AttestationsSettled enterCase stayOut ∧ ¬ SettleMovesFor (patched enterCase stayOut) :=
   not_entered stayOut (by decide +kernel)
 
-/-- `stopOut`, which stops `x` at place 9, is no settle. -/
+/-- `stopOut`, which holds `x` at place 9, is no settle. -/
 theorem stopOut_is_not_a_settle :
     ¬ AttestationsSettled enterCase stopOut ∧ ¬ SettleMovesFor (patched enterCase stopOut) :=
   not_entered stopOut (by decide +kernel)
@@ -119,7 +120,7 @@ theorem firstOnly_facts :
 
 /-- Along any chain from `twoCase`, `y` moves past its last place and waits for nothing. -/
 theorem chain_moves_second (A : Stepping) (h : SettleChain twoCase A) : (A.s.tasks.getD 1 default).wait = "" := by
-  obtain ⟨X, -, -, ht, hend, hs⟩ := h
+  obtain ⟨X, -, -, ht, hend, hs, -⟩ := h
   have hlen : (finishedTasks twoCase.s).length = 2 := by decide +kernel
   rw [hlen] at hend hs
   have h1 := hs 1 (by decide)

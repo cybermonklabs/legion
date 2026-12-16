@@ -1,6 +1,5 @@
 import Cores.Daemon.WorkflowProofs
 import Cores.Daemon.Faults.WorkflowStart
-import Cores.Workflow.ProofsBase
 
 /-!
 # R8's state frame of the routed step
@@ -247,9 +246,7 @@ theorem coreEffect_issues (l : Limits) (issue : String) (at_ : Time) (st : Workf
     (f : Workflow.Effect) : (coreEffect l issue at_ st f).s.issues = st.s.issues := by
   unfold coreEffect
   split
-  · split
-    · rfl
-    · rfl
+  · rfl
   · split
     · rfl
     · split <;> rfl
@@ -339,6 +336,8 @@ theorem workflow_state_frame : WorkflowStateFrame stepWorkflow := by
 
 /-- info: 'Daemon.issueIndex_found_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms issueIndex_found_iff
+/-- info: 'Daemon.coreEffect_issues' depends on axioms: [propext] -/
+#guard_msgs in #print axioms coreEffect_issues
 
 /-! ## Coverage -/
 

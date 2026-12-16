@@ -13,15 +13,14 @@ open Codec
 
 instance : Wire Limits where
   put x rest := Wire.put x.runner <| Wire.put x.turn <| Wire.put x.start <| Wire.put x.workStart <|
-    Wire.put x.workDeliver <| Wire.put x.workNotice rest
+    Wire.put x.workDeliver rest
   get bs := do
     let (runner, bs) ← Wire.get bs
     let (turn, bs) ← Wire.get bs
     let (start, bs) ← Wire.get bs
     let (workStart, bs) ← Wire.get bs
     let (workDeliver, bs) ← Wire.get bs
-    let (workNotice, bs) ← Wire.get bs
-    pure (⟨runner, turn, start, workStart, workDeliver, workNotice⟩, bs)
+    pure (⟨runner, turn, start, workStart, workDeliver⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire ID where
@@ -105,7 +104,7 @@ instance : Wire TableEffect where
 
 instance : Mark Limits where
   mark p x := ⟨Mark.mark (p + 1) x.runner, Mark.mark (p + 2) x.turn, Mark.mark (p + 3) x.start,
-    Mark.mark (p + 4) x.workStart, Mark.mark (p + 5) x.workDeliver, Mark.mark (p + 6) x.workNotice⟩
+    Mark.mark (p + 4) x.workStart, Mark.mark (p + 5) x.workDeliver⟩
 
 instance : Mark ID where
   mark p x := ⟨Mark.mark (p + 1) x.kind, Mark.mark (p + 2) x.subject, Mark.mark (p + 3) x.episode⟩
