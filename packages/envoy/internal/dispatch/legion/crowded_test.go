@@ -796,16 +796,21 @@ func oweTheReadForRetry(t *testing.T, rig *intakeRig) *fakeDaemon {
 
 // holdTwoMessages publishes two messages of INFRA in the rig's store, at 11 and 12, each behind
 // work it queues on INFRA's runner that holds the runner (holdRunner), and waits for the first to
-// wait on the runner (awaitWaiting) before it queues the second's hold: the second waits on the
-// runner before any call the first queues behind itself once let go. It answers the releases of
-// the two holds, in that order.
+// be queued on the runner before it queues the second's hold: the second waits on the runner before
+// any call the first queues behind itself once let go. The count of messages waiting on a runner
+// does not say a message is queued there: messageKey counts it before the subscription's callback
+// queues it, so a hold queued at that count can go before it. A message of a project with no setting
+// published after it does (keyedThrough), since the callback queues each message before it takes the
+// next. It answers the releases of the two holds, in that order.
 func holdTwoMessages(t *testing.T, rig *intakeRig) (letFirst, letSecond func()) {
 	t.Helper()
 	letFirst = rig.holdRunner("INFRA")
 	rig.publish("INFRA", change(11, "INFRA-1", moved("phase", "merging")))
+	keyedThrough(t, rig, "AFTER11")
 	awaitWaiting(t, rig, "INFRA", 1)
 	letSecond = rig.holdRunner("INFRA")
 	rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "merging")))
+	keyedThrough(t, rig, "AFTER12")
 	awaitWaiting(t, rig, "INFRA", 2)
 	return letFirst, letSecond
 }
