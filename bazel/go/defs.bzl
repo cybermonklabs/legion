@@ -27,14 +27,16 @@ document under testdata or another directory is a fixture and stays).
 go_test also holds its package's `test_files` and //:bazel_pins (.bazelversion) in its data.
 rules_go puts no source of the package in a test's runfiles, and a test runs in its package's
 directory of them, so a test that reads a file beside it (its own sources, a fixture, an extract)
-finds it there only through data. An edit to the package's BUILD file or to a top-level document
-changes the key of no Go test of the package that does not name it in its data (the file, or
-:all_files); an external test still runs on every route that requests it. A test that lists its
-own directory lists only the files it reads (filepath.Glob("*.go") for its Go files, which
-test_files holds), since a listing of everything would see fewer files and could pass having read
-less; a file test_files leaves out, it names in its data. Bazel reads the pin as no label, so this
-is how a change to it reaches every Go test, and its runfile is where a test that runs in the
-checkout finds the checkout (packages/envoy/testcheckout).
+finds it there only through data. The bytes of the package's BUILD file and top-level documents
+are no input of a Go test of the package that does not name them in its data (the file, or
+:all_files): an edit to a document, or to a part of the BUILD file no rule of the test reads (a
+comment, another target), changes no such test's key, while an edit to the test's own attributes
+(its args, deps or data) still does, and an external test still runs on every route that requests
+it. A test that lists its own directory lists only the files it reads (filepath.Glob("*.go") for
+its Go files, which test_files holds), since a listing of everything would see fewer files and
+could pass having read less; a file test_files leaves out, it names in its data. Bazel reads the
+pin as no label, so this is how a change to it reaches every Go test, and its runfile is where a
+test that runs in the checkout finds the checkout (packages/envoy/testcheckout).
 
 go_test with `services` starts its servers with rules_itest. `<name>_inner` is the manual,
 ci-inner Go test; `<name>_run` runs it after service health checks. The public label is a
