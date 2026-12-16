@@ -236,7 +236,7 @@ func TestAFreshSessionWhoseStartWaitsNamesTheIssueItWaitsOn(t *testing.T) {
 			recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer, nil)
 
 			door.wantStartAnswered(t, recorder)
-			want := string(token) + " stays failed, and the start of its phase implementing " +
+			want := string(token) + " stays failed with its recorded session ses_implementer left behind, and the start of its phase implementing " +
 				"waits for an admission slot of LEGION-209, which holds none and waits on LEGION-300; `read_state` (`legion claims list`) shows its state"
 			if got := freshSessionNote(t, recorder); got != want {
 				t.Errorf("the answer says %q, want %q", got, want)
@@ -291,10 +291,18 @@ func TestAFreshSessionOfAWorkerWhoseIssueHoldsItsSlotNamesNoWait(t *testing.T) {
 	}
 }
 
-// A fresh session of a stopped worker is its retry in a new session, which leaves the session
-// behind only as the start runs: the workflow's refusal of the restart changes nothing of the
-// claim, so both doors answer the refusal, and the claim stays retired on the session it had.
-func TestARestartRefusedForAFreshSessionLeavesTheClaimAsItWas(t *testing.T) {
+// refusedAfterTheForget is the sentence of a fresh session whose start was refused once the
+// claim's recorded session had been left behind (R2).
+func refusedAfterTheForget(token claim.Token, session, refusal string, state supervise.ClaimState) string {
+	return string(token) + " left its recorded session " + session + " behind for a fresh session, and its start was refused: " +
+		refusal + ". It is " + string(state) + " now, with no session recorded; `read_state` (`legion claims list`) shows its state"
+}
+
+// R2: once the fresh session has left the session behind, the workflow's refusal of the restart
+// changes nothing of that: the claim has changed, so both doors answer 200 with the refusal, and
+// the claim stays retired with no session. It takes the place of
+// TestTheOperatorsRefusedFreshSessionRetryHasAlreadyForgottenTheSession, which held the 409.
+func TestARestartRefusedAfterTheForgetAnswersTheRefusal(t *testing.T) {
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
 			facts := &heldRetrier{lingers: true}
@@ -303,10 +311,16 @@ func TestARestartRefusedForAFreshSessionLeavesTheClaimAsItWas(t *testing.T) {
 
 			recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer, nil)
 
-			wantRefusal(t, recorder, http.StatusConflict, "LEGION-209 is still held after the retry of its phase implementing, so nothing relaunched "+
-				string(token)+": its tree lingers, and a lingering tree's members stay where they stood")
-			if after := h.stored(token); after.State != supervise.StateQueued || after.Session != "ses_implementer" {
-				t.Errorf("the claim is %s recording session %q, want it retired on ses_implementer as before", after.State, after.Session)
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("the fresh session = %d, want 200: the forget changed the claim; body %s", recorder.Code, recorder.Body)
+			}
+			want := refusedAfterTheForget(token, "ses_implementer", "LEGION-209 is still held after the retry of its phase implementing, so nothing relaunched "+
+				string(token)+": its tree lingers, and a lingering tree's members stay where they stood", supervise.StateRetired)
+			if got := freshSessionNote(t, recorder); got != want {
+				t.Errorf("the answer says %q, want %q", got, want)
+			}
+			if after := h.stored(token); after.State != supervise.StateRetired || after.Session != "" || after.SessionFile != "" {
+				t.Errorf("the claim is %s recording session %q (%q), want it retired with no session", after.State, after.Session, after.SessionFile)
 			}
 		})
 	}
@@ -370,10 +384,10 @@ func failedRoot(t *testing.T, h *harness) claim.Token {
 	return architectToken
 }
 
-// The machine's own refusal of the retry in a new session that would start a failed architect is
-// the answer at both doors: the admission that leaves the session behind is the one the store
-// refused, so nothing of the claim changed, and it stays failed on the session it had.
-func TestAMachineRetryRefusedForAFreshSessionLeavesTheClaimAsItWas(t *testing.T) {
+// R2: the machine's own refusal of the retry that would start a failed architect, met after the
+// fresh session left its session behind, is answered as the workflow's refusal is: 200 at both
+// doors with the refusal in the sentence, and the claim failed with no session.
+func TestAMachineRetryRefusedAfterTheForgetAnswersTheRefusal(t *testing.T) {
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
 			h := freshSessionHarness(t, &phaseRestarter{})
@@ -386,11 +400,17 @@ func TestAMachineRetryRefusedForAFreshSessionLeavesTheClaimAsItWas(t *testing.T)
 
 			recorder := door.ask(t, h, "LEGION-208", claim.RoleArchitect, nil)
 
-			if recorder.Code < 400 {
-				t.Fatalf("the fresh session = %d, want the refusal: nothing of the claim changed; body %s", recorder.Code, recorder.Body)
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("the fresh session = %d, want 200: the forget changed the claim; body %s", recorder.Code, recorder.Body)
 			}
-			if after := h.stored(token); after.State != supervise.StateFailed || after.Session != "ses_architect" {
-				t.Errorf("the claim is %s recording session %q, want it failed on ses_architect as before", after.State, after.Session)
+			note := freshSessionNote(t, recorder)
+			prefix := string(token) + " left its recorded session ses_architect behind for a fresh session, and its start was refused: "
+			suffix := ". It is failed now, with no session recorded; `read_state` (`legion claims list`) shows its state"
+			if !strings.HasPrefix(note, prefix) || !strings.HasSuffix(note, suffix) || len(note) == len(prefix)+len(suffix) {
+				t.Errorf("the answer says %q, want %q, the machine's refusal, then %q", note, prefix, suffix)
+			}
+			if after := h.stored(token); after.State != supervise.StateFailed || after.Session != "" {
+				t.Errorf("the claim is %s recording session %q, want it failed with no session", after.State, after.Session)
 			}
 		})
 	}
@@ -424,7 +444,8 @@ func TestAFreshSessionRefusedForAnEndedClaimLeavesTheClaimAsItWas(t *testing.T) 
 }
 
 // R3: a caller below the contract that changed these answers is answered as before: no sentence
-// for a start that waits for a slot. A caller at this daemon's own contract gets the new answer.
+// for a start that waits for a slot, and the refusal itself, as an error, for a start refused after
+// the forget. A caller at this daemon's own contract gets the new answers.
 func TestACallerBelowTheNewContractIsAnsweredAsBefore(t *testing.T) {
 	for _, door := range freshSessionDoors() {
 		for _, contract := range []int{slotBaseContract(), slotNewContract()} {
@@ -441,6 +462,26 @@ func TestACallerBelowTheNewContractIsAnsweredAsBefore(t *testing.T) {
 				}
 				if contract != slotBaseContract() && !strings.Contains(note, "waits for an admission slot of LEGION-209") {
 					t.Errorf("the answer to a caller at %d says %q, want the wait named", contract, note)
+				}
+			})
+			t.Run(door.name+": a restart refused after the forget, stating "+strconv.Itoa(contract), func(t *testing.T) {
+				facts := &heldRetrier{lingers: true}
+				h, token := stoppedImplementer(t, facts)
+				heldIssue(t, h, phase.Implementing)
+
+				recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer, stating(contract))
+
+				refusal := "LEGION-209 is still held after the retry of its phase implementing, so nothing relaunched " + string(token) +
+					": its tree lingers, and a lingering tree's members stay where they stood"
+				if contract == slotBaseContract() {
+					wantRefusal(t, recorder, http.StatusConflict, refusal)
+					return
+				}
+				if recorder.Code != http.StatusOK {
+					t.Fatalf("the fresh session asked at %d = %d, want 200; body %s", contract, recorder.Code, recorder.Body)
+				}
+				if got, want := freshSessionNote(t, recorder), refusedAfterTheForget(token, "ses_implementer", refusal, supervise.StateRetired); got != want {
+					t.Errorf("the answer says %q, want %q", got, want)
 				}
 			})
 		}

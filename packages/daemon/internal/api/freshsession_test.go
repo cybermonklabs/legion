@@ -569,7 +569,12 @@ func TestAFreshSessionOutrunsTheStartThePhaseFactWakes(t *testing.T) {
 			// answer names no wait (TestAFreshSessionOfAnEndedWorkerWhoseTaskWaitsForASlotSaysItRuns).
 			slotOf(t, h, "LEGION-209")
 			m, _ := h.supervisor.Machine(token)
+			// The lane's start, as the outbox's start executor runs it: a queued claim is spawned,
+			// and a launching one is brought back by nothing (internal/daemon's start of a claim).
 			facts.start = func() error {
+				if m.Claim().State != supervise.StateQueued {
+					return nil
+				}
 				return m.Handle(h.ctx, supervise.RequestSpawn{Claim: token})
 			}
 			spawns := len(h.runtime.CallsOf("Spawn"))
