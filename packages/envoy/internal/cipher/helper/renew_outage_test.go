@@ -201,6 +201,12 @@ func TestRenewLoopOutlivesAnOutageOnlyAboveTheLeaseBound(t *testing.T) {
 			defer broker.mu.Unlock()
 			if len(broker.attempts) != len(want.Attempts) {
 				t.Errorf("the renewer launched %d renewals, at %v; the model walked %d, at %v", len(broker.attempts), broker.attempts, len(want.Attempts), want.Attempts)
+			} else {
+				for i, at := range broker.attempts {
+					if at != want.Attempts[i].At {
+						t.Errorf("renewal %d launched at %v; the model launched it at %v", i, at, want.Attempts[i].At)
+					}
+				}
 			}
 			if broker.renewedOK == c.wantLapse {
 				t.Errorf("a renewal got through: %v; the model's lease ran out first: %v", broker.renewedOK, c.wantLapse)
