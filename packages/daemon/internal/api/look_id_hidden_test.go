@@ -407,6 +407,40 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 				})
 			},
 		},
+		"POST /legion/v1/claims/wait": {
+			search: func(t *testing.T) {
+				// A declaration answers the wait on the claim's stored run with the id of the delivery
+				// whose work it took (WaitView.TakenDelivery), here the look task's, or its refusal:
+				// either is searched, on a fixture of its own, since a declaration writes the run.
+				wakeAt := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+				fresh := newLookIDFixture(t, true)
+				assertBodyHidesLookID(t, "after send", fresh.h.request(http.MethodPost, "/legion/v1/claims/wait", WaitRequest{
+					ClaimToken: fresh.token, SessionID: fresh.session, Secret: fresh.secret, WaitingOn: "the look's result", WakeAt: wakeAt,
+				}, nil))
+				// Refusal with wrong secret (before and after send).
+				checkReadBoth(t, func(f *lookIDFixture, _ string) *httptest.ResponseRecorder {
+					return f.h.request(http.MethodPost, "/legion/v1/claims/wait", WaitRequest{
+						ClaimToken: f.token, SessionID: f.session, Secret: "wrong-secret", WaitingOn: "the look's result", WakeAt: wakeAt,
+					}, nil)
+				})
+			},
+		},
+		"POST /legion/v1/claims/wait-news": {
+			search: func(t *testing.T) {
+				// The news report applies its fact for the claim's session and answers whether it
+				// ended the wait it names, on a fixture of its own, since an ended wait is written.
+				fresh := newLookIDFixture(t, true)
+				assertBodyHidesLookID(t, "after send", fresh.h.request(http.MethodPost, "/legion/v1/claims/wait-news", WaitNewsRequest{
+					ClaimToken: fresh.token, SessionID: fresh.session, Secret: fresh.secret, WaitID: "no-such-wait",
+				}, nil))
+				// Refusal with wrong secret (before and after send).
+				checkReadBoth(t, func(f *lookIDFixture, _ string) *httptest.ResponseRecorder {
+					return f.h.request(http.MethodPost, "/legion/v1/claims/wait-news", WaitNewsRequest{
+						ClaimToken: f.token, SessionID: f.session, Secret: "wrong-secret", WaitID: "no-such-wait",
+					}, nil)
+				})
+			},
+		},
 		"POST /legion/v1/handoff/complete": {
 			search: func(t *testing.T) {
 				f := newLookIDFixture(t, true)
@@ -657,6 +691,7 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		"POST /legion/v1/claims/turn-outcome":          {notRead: "records a turn-outcome report and returns only the claim's refused run and whether the report failed the claim"},
 		"POST /legion/v1/claims/activity":              {notRead: "records a claim's background activity heartbeat and answers 204 with no body"},
 		"POST /legion/v1/grants":                       {notRead: "mints a short-lived credential grant and returns only its grantId and expiry"},
+		"POST /legion/v1/repositories/visibility":      {notRead: "returns only a served repository's visibility and when GitHub was read, reading no task or check"},
 		"POST /legion/v1/controller/secret":            {notRead: "serves a controller startup secret from the daemon's secrets store, reading no claim or check"},
 		"POST /legion/v1/controller/notice":            {notRead: "serves a published controller notice, reading no claim or check"},
 		"POST /legion/v1/controller/github-credential": {notRead: "mints the controller's GitHub App credential, reading no claim or check"},
@@ -674,6 +709,7 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		"POST /legion/v1/roots/close":                  {notRead: "closes a root issue and answers an empty object or refusal"},
 		"POST /legion/v1/children/park":                {notRead: "removed route that always refuses with a static message"},
 		"POST /legion/v1/children/rerun":               {notRead: "re-enters a done child issue and answers an empty object or refusal"},
+		"POST /legion/v1/reviews/assign":               {notRead: "records an architect's review assignment and answers an empty object or refusal"},
 		"POST /legion/v1/intake/replay":                {notRead: "replays intake give-ups and returns only each replayed record's id, consumer, stream sequence, outcome and error, and how many remain"},
 		"POST /legion/v1/intake/discard":               {notRead: "discards intake give-ups and returns only the id of each record it closed"},
 		"POST /legion/v1/defects/report":               {notRead: "records a defect of the change and returns only the defect's id, its state and the next change that carries it"},

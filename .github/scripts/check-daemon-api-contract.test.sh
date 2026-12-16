@@ -37,11 +37,6 @@ export GIT_COMMITTER_NAME=contract-test GIT_COMMITTER_EMAIL=contract-test@exampl
 # The cases with no base set the no-base fact themselves.
 unset CI_COMPARISON_KIND
 
-# colon is the colon of a path:line that the check under test prints. It is built at run
-# time so that this file's text holds no path followed by a colon and a line number, which
-# ci_citations.py refuses wherever it stands under .github.
-colon=':'
-
 api=packages/daemon/internal/api
 fixtures=packages/contracts/fixtures/daemon-api
 entry=$api/contract_20261125010101_probe.go
@@ -151,7 +146,7 @@ commit "$root"
 run_check "$root"
 refused "a numbered entry added"
 check "names the file, the line and the header" \
-  "$(contains "$out" "^::error file=packages/daemon/internal/api/version.go::packages/daemon/internal/api/version.go${colon}10: \`// 3:\` is a numbered entry that the base, DAEMON_API_CONTRACT_BASE (base), does not hold")"
+  "$(contains "$out" "^::error file=packages/daemon/internal/api/version.go::packages/daemon/internal/api/version.go:10: \`// 3:\` is a numbered entry that the base, DAEMON_API_CONTRACT_BASE (base), does not hold")"
 check "says what to do instead" \
   "$(contains "$out" 'a contract change after them is an entry: .scripts/daemon-contract-entry.sh <slug>. writes its file')"
 check "names L" "$(contains "$out" 'The numbered entries end at L = 2')"
@@ -161,7 +156,7 @@ version_go | sed 's|^// 2: |// 3: |' > "$root/$api/version.go"
 commit "$root"
 run_check "$root"
 refused "a numbered entry renumbered"
-check "names the new number" "$(contains "$out" "version.go${colon}7: \`// 3:\` is a numbered entry that the base")"
+check "names the new number" "$(contains "$out" "version.go:7: \`// 3:\` is a numbered entry that the base")"
 # shellcheck disable=SC2016 # the backticks are the refusal's own text, not a substitution
 check "names the number that went" \
   "$(contains "$out" 'the numbered entry `// 2:` (line 7 on the base, DAEMON_API_CONTRACT_BASE (base)) is gone from this file')"
@@ -171,7 +166,7 @@ put "$root" "$api/version.go" "$(version_go '' $'//\n// 2: a second entry at the
 commit "$root"
 run_check "$root"
 refused "a second entry at a number the base holds"
-check "names the second header" "$(contains "$out" "version.go${colon}10: \`// 2:\` is a numbered entry that the base")"
+check "names the second header" "$(contains "$out" "version.go:10: \`// 2:\` is a numbered entry that the base")"
 
 root=$(repository entry-reordered)
 {
@@ -568,7 +563,7 @@ status=$?
 set -e
 refused "the second group, which lands the first entry's numbered entry too"
 check "it names the numbered entry against main's commit" \
-  "$(contains "$out" "version.go${colon}10: \`// 3:\` is a numbered entry that the base, DAEMON_API_CONTRACT_BASE ($base), does not hold")"
+  "$(contains "$out" "version.go:10: \`// 3:\` is a numbered entry that the base, DAEMON_API_CONTRACT_BASE ($base), does not hold")"
 
 echo "case: a pull request's merge ref, the base branch moved on since GitHub built it"
 root=$(repository pull)

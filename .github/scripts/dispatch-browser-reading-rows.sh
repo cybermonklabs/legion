@@ -113,11 +113,10 @@ how_ended() {
 # 502 on each try in attempts 2, 3 and 4, with every browser row passed.
 # dispatch-browser-run-reads.sh's head gives the times measured at each size.
 #
-# Nor the default filter, `latest`, which gives the same rows today and is what
-# .github/scripts/ci-ok-report.sh reads: a run re-run while this job is running moves
-# `latest` on, so the merge job of attempt N would report the legs of attempt N+1,
-# which it never joined, where the attempt endpoint is pinned to the attempt whose
-# blobs this job merged.
+# Nor the default filter, `latest`, which gives the same rows today: a run re-run while
+# this job is running moves `latest` on, so the merge job of attempt N would report the
+# legs of attempt N+1, which it never joined, where the attempt endpoint is pinned to the
+# attempt whose blobs this job merged.
 #
 # There is no grouping left. One attempt's snapshot holds one job per name, so the
 # `group_by(.name) | map(max_by(.run_attempt) | …)` this read carried is a no-op, and
@@ -139,10 +138,10 @@ how_ended() {
 # and runs the filter as a second `jq`, gh refusing `--slurp` beside `--jq`; the
 # script's head says the rest.
 .github/scripts/dispatch-browser-run-reads.sh jobs "$jobs" "$caller"
-# The legs this lane owed, read from those jobs rather than written out a second time
-# here. A leg the lane does not run is skipped by its job's own `if:` - the alone,
-# multiprocess and visual jobs on the pull-request lane - and owes nothing. A leg that failed before it
-# could upload is in the list and still owes its blob.
+# The legs this run owed, read from those jobs rather than written out a second time
+# here. No job of this workflow but the merge job, which runs this script, carries an
+# `if:`, so every shard and alone leg runs and owes its blob; a skipped one owes nothing. A
+# leg that failed before it could upload is in the list and still owes its blob.
 # A read that fails leaves the list empty, and the check below says so: `|| true` keeps
 # pipefail and `set -e` from ending the script on jq's status first.
 legs=$(jq -r '.[] | select(.leg != null and .conclusion != "skipped") | .leg' "$jobs" |
@@ -186,7 +185,7 @@ while IFS= read -r leg; do
       cell=$printed
       ;;
   esac
-  if [ -f "$blobs/report-$leg.zip" ]; then
+  if [ -s "$blobs/report-$leg.zip" ]; then
     held=yes
   else
     missing="${missing:+$missing, }$leg"
@@ -313,8 +312,30 @@ fi
 # carries its status.
 mapfile -t shard_legs < <(grep -E '^shard-[0-9]+$' <<< "$legs" || true)
 lists=0
-if [ "${#shard_legs[@]}" -gt 0 ]; then
+for leg in "${shard_legs[@]}"; do
+  for list in selection ran; do
+    if [ ! -s "$counts/$leg.$list.jsonl" ]; then
+      echo "::error::$leg wrote no nonempty $list row list, so what it ran cannot be read"
+      lists=1
+    fi
+  done
+done
+if [ "${#shard_legs[@]}" -gt 0 ] && [ "$lists" -eq 0 ]; then
   bun packages/dispatch/e2e/tools/leg-rows.ts "$counts" "${shard_legs[@]}" || lists=$?
+fi
+# A required count is missing even when the merge produced no report. Refuse it here
+# rather than letting the no-merged-report branch return success first.
+if [ -n "$unread_legs" ]; then
+  if [ "$report_state" = read ]; then
+    comparison="the merged report's $merged rows cannot be held against the legs' counts."
+  else
+    comparison="this reading cannot compare the legs' row counts."
+  fi
+  echo "::error::every leg's blob report is present, but this job read no row count of:" \
+    "$unread_legs, so $comparison" \
+    "A leg's count is the N of the last \"Running N tests\" line its own log printed;" \
+    "the log of each leg named here shows whether it printed one."
+  exit 1
 fi
 # Every owed blob arrived.
 case "$report_state" in
@@ -339,15 +360,6 @@ case "$report_state" in
     exit 1
     ;;
 esac
-# A leg whose count was not read leaves nothing to compare its rows with, so the comparison
-# below would read a short total as rows the merge dropped. It is named for what it is.
-if [ -n "$unread_legs" ]; then
-  echo "::error::every leg's blob report is present, but this job read no row count of:" \
-    "$unread_legs, so the merged report's $merged rows cannot be held against the legs'" \
-    "counts. A leg's count is the N of the last \"Running N tests\" line its own log printed;" \
-    "the log of each leg named here shows whether it printed one."
-  exit 1
-fi
 # Every owed blob arrived and every count was read, so the two counts are of the same rows and
 # must be equal: both count every row the legs ran, skipped rows included. A merged total under
 # the legs' is rows the merge dropped, and nothing else here would catch that - reading two and

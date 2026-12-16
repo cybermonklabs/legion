@@ -15,6 +15,7 @@ import {
   stubSpecs,
   tagged,
   timingFileWithoutProject,
+  verifiedGithubSpecs,
   viewAckTimingSpecPattern,
 } from "./configurations";
 import { expectTimeout } from "./expect-timeout";
@@ -42,6 +43,8 @@ const webkitTagged = tagged("webkit");
 const firefoxTagged = tagged("firefox");
 // Isolates the OIDC multiprocess sign-in spec because it runs only under `DISPATCH_E2E_SIGNIN=oidc`
 // while other multiprocess specs use dev sign-in (e2e/README.md, "The Playwright configuration").
+// The GitHub account, snippet and shared-cache specs (`verifiedGithubSpecs`) run there too and in
+// no other project, since each needs a verified issuer and subject beside two processes.
 const signInSpecs = /\/signin\.multiprocess\.e2e\.ts$/;
 // The one spec that reads a pair of builds (e2e/two-builds.multiprocess.e2e.ts): it runs only in a
 // run that names a build B of its own, `DISPATCH_E2E_WEB_DIST_B` or `DISPATCH_E2E_BINARY_B` (whose
@@ -50,6 +53,14 @@ const signInSpecs = /\/signin\.multiprocess\.e2e\.ts$/;
 // `webDistOf` reads it, so an empty value names no B there either.
 const twoBuildsSpecs = /\/two-builds\.multiprocess\.e2e\.ts$/;
 const namesBuildB = binaryB !== undefined || Boolean(process.env.DISPATCH_E2E_WEB_DIST_B);
+// The two-process witness file (e2e/concurrent-witness.multiprocess.e2e.ts), whose rows outside
+// witness mode take about 48 s each: it runs only in a run that names it,
+// `DISPATCH_E2E_TWO_PROCESS_WITNESS=1`, or in witness mode, `DISPATCH_E2E_WITNESS=1`
+// (e2e/witness/rows.ts reads the same value), so the other two-process runs do not wait on it
+// (e2e/README.md, "The Playwright configuration").
+const twoProcessWitnessSpecs = /\/concurrent-witness\.multiprocess\.e2e\.ts$/;
+const namesTwoProcessWitness =
+  process.env.DISPATCH_E2E_TWO_PROCESS_WITNESS === "1" || process.env.DISPATCH_E2E_WITNESS === "1";
 if (harnessProcessCount === 2 && process.env.PLAYWRIGHT_BASE_URL) {
   throw new Error(
     "DISPATCH_E2E_PROCESSES=2 runs against two Dispatch servers of this run's own behind the " +
@@ -128,13 +139,16 @@ const actionTimeout = 45_000;
 const multiprocessProjects = [
   {
     name: "chromium",
-    testMatch: harnessSignIn === "oidc" ? signInSpecs : multiprocessSpecs,
+    testMatch: harnessSignIn === "oidc" ? [signInSpecs, verifiedGithubSpecs] : multiprocessSpecs,
     testIgnore:
       harnessSignIn === "oidc"
         ? undefined
-        : namesBuildB
-          ? signInSpecs
-          : [signInSpecs, twoBuildsSpecs],
+        : [
+            signInSpecs,
+            verifiedGithubSpecs,
+            ...(namesBuildB ? [] : [twoBuildsSpecs]),
+            ...(namesTwoProcessWitness ? [] : [twoProcessWitnessSpecs]),
+          ],
     use: { ...devices["Desktop Chrome"] },
     retries: 0,
   },
@@ -168,6 +182,7 @@ const parallelProjects = [
     testIgnore: [
       plainHttpSpecs,
       multiprocessSpecs,
+      verifiedGithubSpecs,
       clockSpecPattern,
       viewAckTimingSpecPattern,
       busSpecPattern,
@@ -183,6 +198,7 @@ const parallelProjects = [
     testIgnore: [
       plainHttpSpecs,
       multiprocessSpecs,
+      verifiedGithubSpecs,
       clockSpecPattern,
       viewAckTimingSpecPattern,
       busSpecPattern,
@@ -200,6 +216,7 @@ const parallelProjects = [
     testIgnore: [
       plainHttpSpecs,
       multiprocessSpecs,
+      verifiedGithubSpecs,
       clockSpecPattern,
       viewAckTimingSpecPattern,
       busSpecPattern,
@@ -247,6 +264,7 @@ const parallelProjects = [
     testIgnore: [
       plainHttpSpecs,
       multiprocessSpecs,
+      verifiedGithubSpecs,
       clockSpecPattern,
       viewAckTimingSpecPattern,
       busSpecPattern,
@@ -362,6 +380,10 @@ const visualProjects = [
     use: {
       ...devices["Desktop Chrome"],
       launchOptions: VISUAL_CAPTURE,
+      // UTC: the zone the pinned image's Chromium drew every baseline in, named so that the day
+      // the page heads its events with is the day `e2e/visual-seed.ts` keeps the corpus on
+      // (e2e/visual-day.ts). Every context a row makes takes it, as it takes the viewport.
+      timezoneId: "UTC",
       viewport: { height: 800, width: 1280 },
     },
     workers: 1,
@@ -376,6 +398,7 @@ const visualProjects = [
       ...devices["iPhone 13"],
       browserName: "chromium" as const,
       launchOptions: VISUAL_CAPTURE,
+      timezoneId: "UTC",
     },
     workers: 1,
     retries: 0,
@@ -449,6 +472,10 @@ const stubProjects = [
 ] satisfies Project[];
 
 export default defineConfig({
+  // Playwright fills CI metadata separately from Git capture; a reused shard report must not
+  // claim the commit or run that populated the cache.
+  captureGitInfo: { commit: false, diff: false },
+  metadata: process.env.DISPATCH_E2E_LEG_ROWS_DIR ? { ci: {} } : undefined,
   testDir: ".",
   testMatch: /.*\.e2e\.ts/,
   // Default ignore list for projects without their own `testIgnore` so stubbed specs run only in
@@ -495,9 +522,18 @@ export default defineConfig({
     actionTimeout,
     baseURL: baseUrl,
     headless: true,
-    // Retains the first failed attempt's trace so flaky CI rows keep failure evidence instead of
-    // a passing retry's trace (e2e/README.md, "The Playwright configuration").
-    trace: "retain-on-first-failure",
+    // Retains the first failed attempt's trace, without the screencast or DOM snapshots that every
+    // row would pay to record, so flaky CI rows keep failure evidence instead of a passing retry's
+    // trace (e2e/README.md, "The Playwright configuration").
+    trace: {
+      mode: "retain-on-first-failure",
+      screenshots: false,
+      snapshots: false,
+      sources: true,
+    },
+    // Keeps a picture of each page open when a failed row's context closes, the view of the page
+    // the trace leaves out (e2e/README.md, "The Playwright configuration").
+    screenshot: "only-on-failure",
   },
   // Declares setup and teardown hooks on every run so the hooks themselves decide when to start
   // or skip stacks (e2e/README.md, "The Playwright configuration").

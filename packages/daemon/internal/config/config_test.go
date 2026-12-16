@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -241,7 +240,6 @@ func defaultsFor(port int) Config {
 		WorkerWakesPerMinute:                    8,
 		WorkerWakeBurst:                         1,
 		GitHubGraphQLShare:                      0.5,
-		GitHubSessionRESTBudget:                 ghconfig.DefaultSessionRESTBudget,
 		EnvoyURL:                                "http://127.0.0.1:9020",
 		NatsURLs:                                []string{"nats://127.0.0.1:4222"},
 		DispatchURL:                             "http://127.0.0.1:8080",
@@ -362,7 +360,6 @@ prompt_failure_limit: 6
 prompt_retire_limit: 7
 worker_wakes_per_minute: 12
 worker_wake_burst: 3
-github_session_rest_budget: 731
 operator_token_file: tokens/OPERATOR_TOKEN
 envoy_url: http://127.0.0.1:19020
 nats_urls: [nats://127.0.0.1:4222, nats://127.0.0.1:4223, nats://127.0.0.1:4222]
@@ -403,7 +400,6 @@ nats_nkey_seed_file: secrets/legion-pane.nk
 	want.PromptRetireLimit = 7
 	want.WorkerWakesPerMinute = 12
 	want.WorkerWakeBurst = 3
-	want.GitHubSessionRESTBudget = 731
 	want.OperatorTokenFile = filepath.Join(dir, "tokens/OPERATOR_TOKEN")
 	want.EnvoyURL = "http://127.0.0.1:19020"
 	// A set, as the shipped `readStringArray` makes it (config.ts): the repeat is dropped, first
@@ -1735,31 +1731,6 @@ func TestLoadRefuses(t *testing.T) {
 			want: "admission_cap must be a positive integer",
 		},
 		{
-			name: "github_session_rest_budget zero",
-			body: minimalFile + "github_session_rest_budget: 0\n",
-			want: "github_session_rest_budget must be a positive integer",
-		},
-		{
-			name: "github_session_rest_budget negative",
-			body: minimalFile + "github_session_rest_budget: -1\n",
-			want: "github_session_rest_budget must be a positive integer",
-		},
-		{
-			name: "github_session_rest_budget fractional",
-			body: minimalFile + "github_session_rest_budget: 1.5\n",
-			want: "github_session_rest_budget must be an integer",
-		},
-		{
-			name: "github_session_rest_budget not a number",
-			body: minimalFile + "github_session_rest_budget: many\n",
-			want: "github_session_rest_budget must be an integer",
-		},
-		{
-			name: "github_session_rest_budget quoted",
-			body: minimalFile + "github_session_rest_budget: \"731\"\n",
-			want: "github_session_rest_budget must be an integer",
-		},
-		{
 			name: "omp_invocation not a string",
 			body: minimalFile + "omp_invocation: [mise]\n",
 			want: "omp_invocation must be a string",
@@ -2716,6 +2687,7 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{key: "dispatch_token_file", line: "dispatch_token_file: /var/run/legion/DISPATCH_TOKEN", class: modelled},
 		{key: "dispatch_token_broker", line: "dispatch_token_broker: true", class: kubernetesOnly, want: "dispatch_token_broker is not used when runtime is tmux: a tmux daemon has no pod identity to trade at the secrets broker; remove dispatch_token_broker"},
 		{key: "dispatch_token_transition_file", line: "dispatch_token_transition_file: /var/run/legion/DISPATCH_TOKEN_TRANSITION", class: kubernetesOnly, want: "dispatch_token_transition_file is not used when runtime is tmux: it holds the shared Dispatch token a pod built before dispatch_token_broker gets, and a tmux daemon starts no pod; remove dispatch_token_transition_file"},
+		{key: "controller_only_exchange", line: "controller_only_exchange: true", class: kubernetesOnly, want: "controller_only_exchange is not used when runtime is tmux: a tmux daemon launches no controller pod to carry the exchange identity; remove controller_only_exchange"},
 		{key: "projects", line: "projects: {DEMO: {}}", class: modelled},
 		{key: "gates", line: "gates: {design: off}", class: modelled},
 		{key: "github_apps", line: "github_apps: {implement: {app_id: \"1\", private_key: key}, review: {app_id: \"2\", private_key: key}}", class: modelled},
@@ -2734,6 +2706,10 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{
 			key: "pod_update_notice_hours", line: "pod_update_notice_hours: 4", class: warned,
 			want: "setting pod_update_notice_hours changes nothing: the controller is told of an update round that outlives its bound once that bound has passed, on no clock of its own; remove pod_update_notice_hours from legion.yaml, where pod_update_grace_minutes, measured from the round's opening, is that bound (dispatch://INFRA-2981 R6)",
+		},
+		{
+			key: "github_session_rest_budget", line: "github_session_rest_budget: 0", class: warned,
+			want: "setting github_session_rest_budget changes nothing: legion gh no longer limits or refuses an agent session's REST calls to api.github.com for their number, since Legion sets no limit on an agent's GitHub calls; its ETag cache still revalidates each eligible read; remove github_session_rest_budget from legion.yaml",
 		},
 		{key: "capabilities", line: `capabilities: {decided: {secrets: "dispatch://LEGION-205 enrolls pods later"}}`, class: modelled},
 		{key: "hooks", line: "hooks: [{name: stuck, on: work_back, every: 5, roles: [implementer], prompt: Say what is in your way.}]", class: modelled},

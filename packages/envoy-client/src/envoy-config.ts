@@ -752,12 +752,13 @@ export async function readEnvoyConfig(
 
 /**
  * AskGate's switch in the session's envoy.json at `filePath`, read now, without holding the event
- * loop. No file, no `askgate` section, or `enabled: true` leaves it on; `enabled: false` turns it
- * off. A section that does not parse, or a file that cannot be read or is not JSON, leaves it on
- * with an `error` that names the file and `askgate.enabled`.
+ * loop. Only `enabled: true` turns it on: no file, no `askgate` section, or `enabled: false` leaves
+ * it off, since each review sends the session's context to a model. A section that does not parse,
+ * or a file that cannot be read or is not JSON, leaves it off with an `error` that names the file
+ * and `askgate.enabled`.
  */
 export function askgateSetting(filePath: string): Promise<SessionSwitchSetting> {
-  return sessionSwitchSetting(filePath, "askgate");
+  return sessionSwitchSetting(filePath, "askgate", false);
 }
 
 /**
@@ -768,25 +769,26 @@ export function askgateSetting(filePath: string): Promise<SessionSwitchSetting> 
  * The caller combines this file setting with the environment switch.
  */
 export function askNudgeSetting(filePath: string): Promise<SessionSwitchSetting> {
-  return sessionSwitchSetting(filePath, "askNudge");
+  return sessionSwitchSetting(filePath, "askNudge", true);
 }
 
 async function sessionSwitchSetting(
   filePath: string,
-  section: "askgate" | "askNudge"
+  section: "askgate" | "askNudge",
+  byDefault: boolean
 ): Promise<SessionSwitchSetting> {
-  const stayOn = (reason: string): SessionSwitchSetting => ({
-    enabled: true,
-    error: section === "askgate" ? `${reason}; AskGate stays on` : reason,
+  const unread = (reason: string): SessionSwitchSetting => ({
+    enabled: byDefault,
+    error: section === "askgate" ? `${reason}; AskGate stays off` : reason,
   });
   let raw: string;
   try {
     raw = await readFile(filePath, "utf-8");
   } catch (error) {
     if (hasErrnoCode(error, "ENOENT") || hasErrnoCode(error, "ENOTDIR")) {
-      return { enabled: true, error: null };
+      return { enabled: byDefault, error: null };
     }
-    return stayOn(
+    return unread(
       `${filePath}: could not be read (${messageFor(error)}); ${section}.enabled is not read`
     );
   }
@@ -796,21 +798,21 @@ async function sessionSwitchSetting(
   } catch {
     const position = jsonErrorPosition(raw);
     const at = position === undefined ? "" : ` at ${position}`;
-    return stayOn(`${filePath}: invalid JSON${at}; ${section}.enabled is not read`);
+    return unread(`${filePath}: invalid JSON${at}; ${section}.enabled is not read`);
   }
   if (typeof parsedJson !== "object" || parsedJson === null || !(section in parsedJson)) {
-    return { enabled: true, error: null };
+    return { enabled: byDefault, error: null };
   }
   const parsed = z.object({ [section]: SessionSwitchSectionSchema }).safeParse(parsedJson);
   if (!parsed.success) {
     // An unknown key is named as the other sections name one, and then the one key the section
     // takes; any other issue is the switch's type.
     const unknownKey = parsed.error.issues[0]?.code === "unrecognized_keys";
-    return stayOn(
+    return unread(
       unknownKey
         ? `${describeSchemaIssue(filePath, parsed.error)}; the one ${section} key is ${section}.enabled, true or false`
         : `${filePath}: ${section}.enabled must be true or false`
     );
   }
-  return { enabled: parsed.data[section]?.enabled ?? true, error: null };
+  return { enabled: parsed.data[section]?.enabled ?? byDefault, error: null };
 }

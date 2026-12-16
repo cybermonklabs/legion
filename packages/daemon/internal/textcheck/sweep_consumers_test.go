@@ -1,7 +1,5 @@
 package textcheck
 
-//ci:reads packages/daemon/internal/daemon/*.go TestEverySweepConsumerTakesTheSweepsList walks the non-test .go files of packages/daemon/internal/daemon (../daemon)
-
 import (
 	"fmt"
 	"go/ast"
@@ -22,6 +20,7 @@ import (
 var sweepConsumers = []string{
 	"1 backstopStalledTurns",
 	"1 knownClaims",
+	"1 reconcilePodReplacementHolds",
 	"1 reconcilePodUpdates",
 	"1 refreshStalePlugins",
 	"1 tellSilentPhaseWorkers",

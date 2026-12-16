@@ -5,15 +5,16 @@
 // a commit it does not push, a push, a read of which commits the workspace holds — and records
 // every request whole; the run's own https git server, the origin every clone, fetch and push of
 // the run reaches through the daemon's git_base_url and git_ca_file; and GitHub's REST stand-in,
-// which answers the repository and its branches from that server. The stand-in reads no word of
-// a role prompt or a daemon message: which act a turn takes is the driver's queue, and an act
-// that waits for the daemon's refusal waits on the store's record of it.
+// which answers the repository, its branches, files, trees and blobs from that server. The
+// stand-in reads no word of a role prompt or a daemon message: which act a turn takes is the
+// driver's queue, and an act that waits for the daemon's refusal waits on the store's record of it.
 package daemon
 
 import (
 	"bytes"
 	"cmp"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -531,8 +532,9 @@ func (o *upgradeOrigin) setBranch(name, commit string) {
 
 // serveGitHub is GitHub's REST root as the daemon reads it, from the run's git server: the
 // repository and its default branch, each branch's head, the create of a branch (on the git
-// server itself, so the issue's pod fetches it), and a GraphQL root that knows no pull request.
-// Every other request is logged and answered 404.
+// server itself, so the issue's pod fetches it), a file's bytes at a commit, a tree and a blob as
+// the daemon reads a repository role file and the controller's skills, and a GraphQL root that
+// knows no pull request. Every other request is logged and answered 404.
 func (o *upgradeOrigin) serveGitHub(evidence string) string {
 	t := o.t
 	repoPath := "/repos/" + o.repo.String()
@@ -581,11 +583,90 @@ func (o *upgradeOrigin) serveGitHub(evidence string) string {
 			}
 			w.WriteHeader(http.StatusCreated)
 			_, _ = fmt.Fprintf(w, `{"ref":%q,"object":{"sha":%q,"type":"commit"}}`, create.Ref, create.SHA)
+		case req.Method == http.MethodGet && strings.HasPrefix(path, repoPath+"/contents/"):
+			o.serveBlob(w, req, req.URL.Query().Get("ref"), strings.TrimPrefix(path, repoPath+"/contents/"))
+		case req.Method == http.MethodGet && strings.HasPrefix(path, repoPath+"/git/blobs/"):
+			o.serveBlob(w, req, strings.TrimPrefix(path, repoPath+"/git/blobs/"), "")
+		case req.Method == http.MethodGet && strings.HasPrefix(path, repoPath+"/git/trees/"):
+			o.serveTree(w, strings.TrimPrefix(path, repoPath+"/git/trees/"), req.URL.Query().Get("recursive") != "")
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 		}
 	}})
+}
+
+var upgradeObjectID = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// gitBytes is git's standard output untrimmed, since a file's or a blob's bytes are its answer.
+func (o *upgradeOrigin) gitBytes(args ...string) ([]byte, error) {
+	cmd := exec.Command(o.git, append([]string{"--git-dir=" + o.bare}, args...)...)
+	cmd.Env = append(os.Environ(), "HOME="+o.home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+	return cmd.Output()
+}
+
+func notFound(w http.ResponseWriter) {
+	w.WriteHeader(http.StatusNotFound)
+	_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+}
+
+// serveBlob answers the blob object names, or the file at path in the commit object names where
+// path is named, in its own bytes where the request asks for GitHub's raw media type, as the
+// daemon's reads do, and otherwise as GitHub's JSON of it, with the bytes in base64. object is a
+// full commit or blob id, as every read of the daemon's names one.
+func (o *upgradeOrigin) serveBlob(w http.ResponseWriter, req *http.Request, object, path string) {
+	if !upgradeObjectID.MatchString(object) || strings.HasPrefix(path, "/") {
+		notFound(w)
+		return
+	}
+	name := object
+	if path != "" {
+		name = object + ":" + path
+	}
+	out, err := o.gitBytes("cat-file", "blob", name)
+	if err != nil {
+		notFound(w)
+		return
+	}
+	if strings.Contains(req.Header.Get("Accept"), "raw") {
+		w.Header().Set("Content-Type", "application/vnd.github.raw")
+		_, _ = w.Write(out)
+		return
+	}
+	answer := map[string]any{"encoding": "base64", "size": len(out), "content": base64.StdEncoding.EncodeToString(out)}
+	if path != "" {
+		answer["type"], answer["path"], answer["name"] = "file", path, path[strings.LastIndexByte(path, '/')+1:]
+	}
+	_ = json.NewEncoder(w).Encode(answer)
+}
+
+// serveTree answers the tree sha names, a commit's root tree for a commit, each entry's path, mode,
+// type and sha as GitHub lists it, and with recursive every entry below it, a tree before what it
+// holds.
+func (o *upgradeOrigin) serveTree(w http.ResponseWriter, sha string, recursive bool) {
+	if !upgradeObjectID.MatchString(sha) {
+		notFound(w)
+		return
+	}
+	args := []string{"ls-tree"}
+	if recursive {
+		args = append(args, "-r", "-t")
+	}
+	out, err := o.gitBytes(append(args, "--end-of-options", sha+"^{tree}")...)
+	if err != nil {
+		notFound(w)
+		return
+	}
+	entries := []map[string]string{}
+	for line := range strings.Lines(string(out)) {
+		meta, file, cut := strings.Cut(strings.TrimSuffix(line, "\n"), "\t")
+		fields := strings.Fields(meta)
+		if !cut || len(fields) != 3 {
+			continue
+		}
+		entries = append(entries, map[string]string{"path": file, "mode": fields[0], "type": fields[1], "sha": fields[2]})
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"sha": sha, "tree": entries, "truncated": false})
 }
 
 // upgradeHostIP is the address this process reaches the kind network at, which the script names

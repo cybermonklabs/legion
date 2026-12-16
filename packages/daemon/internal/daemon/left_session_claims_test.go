@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -164,6 +165,10 @@ func (d *leftDispatch) ReleaseClaim(_ context.Context, key string) error {
 	delete(d.holders, key)
 	d.released = append(d.released, leftRelease{issue: key, holder: holder.Holder(), row: row})
 	return nil
+}
+
+func (d *leftDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, _ string) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
 }
 
 func (d *leftDispatch) SetStatusAt(_ context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error) {
@@ -390,7 +395,7 @@ func newLeftRig(t *testing.T) *leftRig {
 	sup.deps.Store = keptClaimStore{Store: st}
 	sup.deps.Specs = specs
 	w := &workflowRuntime{pool: pool, records: records, handlers: handlers, log: quietLogger()}
-	sup.deps.PhaseHolds = w.phaseHolds
+	sup.deps.StepStands = w.stepStands
 	sup.deps.RootHears = w.rootHears
 	sup.deps.RootTask = w.rootTask
 	sup.OnDurableState(w.terminal)
@@ -688,10 +693,10 @@ func (r *leftRig) releases() {
 }
 
 // later moves the rig's clock past the longest backoff a waiting release takes
-// (record.RetryBackoffMost) and runs every release due then.
+// (fault.BackoffMost) and runs every release due then.
 func (r *leftRig) later() {
 	r.t.Helper()
-	r.clock.advance(record.RetryBackoffMost + time.Second)
+	r.clock.advance(fault.BackoffMost + time.Second)
 	r.releases()
 }
 

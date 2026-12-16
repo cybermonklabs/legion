@@ -54,7 +54,7 @@ func seedProjectHistory(t *testing.T, cfg config.Config, poisoned bool) {
 	}
 }
 
-// countReads is how many of reads can be the inventory line key.
+// countReads is how many of reads were sent by key's method.
 func countReads(reads []claimsRead, key string) int {
 	n := 0
 	for _, read := range reads {
@@ -296,7 +296,7 @@ func TestARetiredClaimIsRetriedAfterARestart(t *testing.T) {
 // The controller watch reads the daemon's own controller's claim by its token alone
 // (launchedController, store.ReadClaim): over the project's history of 10,000 retired claims of
 // other issues and trees, poisoned, and the controller's claim stored suspended with no process,
-// it answers that claim with no error, through one claims read of the inventory's token kind
+// it answers that claim with no error, through one claims read sent by store.ReadClaim
 // whose argument is the controller's token.
 func TestTheControllerWatchReadsItsOwnClaimAmongTenThousandRetired(t *testing.T) {
 	t.Parallel()

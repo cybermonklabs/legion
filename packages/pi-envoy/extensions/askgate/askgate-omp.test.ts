@@ -98,11 +98,12 @@ const DISPATCH_TOKEN = fixtureSecret("dsp");
  * the stand-in serves, which records each ask it takes. With `captureMarkers`, that shim first
  * copies every marker file in the CLI state root's marker stores into that directory, so the case
  * reads the marker the gate minted for a call after the CLI has consumed (removed) it.
- * `envoyJson` is the session's envoy.json and `config` lines are added to the profile's
- * config.yml. `files` are written into the root, beside `bin/`, and `skills` into the profile's
- * user skills directory, each at its path relative to it, before the session starts, and omp then
- * starts with skill discovery on (`spawnRpc`'s `skills`). `dispatchUrl` names another fake
- * Dispatch. Gives back every request the stand-in took and where the session file landed.
+ * `envoyJson` is the session's envoy.json, by default one that turns AskGate on, and `config`
+ * lines are added to the profile's config.yml. `files` are written into the root, beside `bin/`,
+ * and `skills` into the profile's user skills directory, each at its path relative to it, before
+ * the session starts, and omp then starts with skill discovery on (`spawnRpc`'s `skills`).
+ * `dispatchUrl` names another fake Dispatch. Gives back every request the stand-in took and where
+ * the session file landed.
  */
 async function runSession(options: {
   gateAnswer: string;
@@ -157,7 +158,10 @@ async function runSession(options: {
         ].join("\n")
   );
   await chmod(dispatch, 0o755);
-  await writeFile(path.join(root, "envoy.json"), options.envoyJson ?? "{}\n");
+  await writeFile(
+    path.join(root, "envoy.json"),
+    options.envoyJson ?? `${JSON.stringify({ askgate: { enabled: true } })}\n`
+  );
   for (const [name, text] of Object.entries(options.files ?? {}))
     await writeFile(path.join(root, name), text);
   for (const [name, text] of Object.entries(options.skills ?? {})) {
@@ -1149,11 +1153,12 @@ test.skipIf(omp === undefined && !onActions)(
 );
 
 test.skipIf(omp === undefined && !onActions)(
-  "with askgate.enabled false no record is written, and python3 -c under bash posts once",
+  "with no askgate section no record is written, and python3 -c under bash posts once in block mode",
   async () => {
     const { requests, sessions } = await runSession({
       cli: "real",
-      envoyJson: `${JSON.stringify({ askgate: { enabled: false } })}\n`,
+      envoyJson: "{}\n",
+      mode: "block",
       gateAnswer: '{"decision":"allow"}',
       firstTurn: (dispatch) => ({
         type: "tool_use",

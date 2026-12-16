@@ -357,6 +357,7 @@ var rebuildFields = map[string]string{
 	"startStopped":           "kept: a start's cancel belongs to the decision that holds mu",
 	"turnOutcomeDecided":     "kept: a test's hook",
 	"launchWritten":          "kept: the channel of the decision HandleStart runs, set and cleared by that decision's handle",
+	"answering":              "kept: the early answer of the decision HandleAnswering runs, set and cleared by that decision's handle",
 	"turnOutcomeFailed":      "kept: HandleTurnOutcome reads it and clears it after the rebuild",
 	"storeFaultTold":         "kept: the hour bound of a session store's notice",
 	"sentThrough":            "kept: the stream's registration sequence goes on rising in this daemon's run",
@@ -399,6 +400,7 @@ var rebuildFields = map[string]string{
 	"reviewRaising":          built,
 	"reviewRaisedFor":        built,
 	"reviewRefused":          built,
+	"committing":             "kept: the answer of the launch of the generation it names and of the phase entry it was read for, which the row records the process of where it names that generation; at another generation or entry it is read again (roleCommits)",
 	"refusedEarlierRelease":  built,
 	"outstanding":            built,
 	"answeredBusy":           built,
@@ -431,6 +433,7 @@ var rebuildFields = map[string]string{
 	"heldNames":              built,
 	"unheldDelivery":         built,
 	"refusalLogged":          built,
+	"agentCopy":              built + ": read off the row's pending task, as a daemon start reads it",
 	"unagedSession":          built,
 	"admitted":               built,
 	"stale":                  built,
@@ -1151,7 +1154,7 @@ func TestARefusedWriteWhoseReadFailsDecidesNothingUntilARead(t *testing.T) {
 			}
 		}
 		wantWait("a request", h.handle(RequestDeliver{Claim: h.token, Task: "review the plan"}))
-		wantWait("the entry given", h.m.EntryGiven(h.ctx, 3))
+		wantWait("the entry given", h.m.EntryGiven(h.ctx, "", 3))
 		if read := h.m.ReadProcess(h.ctx); read != ProcessUnanswered {
 			t.Fatalf("the read of the process while the read of the claim is owed answered %s, want %s: nothing is asked", read, ProcessUnanswered)
 		}
@@ -1484,7 +1487,7 @@ func TestARefusedMarkOfADeliveredAskPublishesItNoMore(t *testing.T) {
 		h, _ := inRound(t)
 		h.store.fail("PutClaim", brokenConnection())
 		reached := &askPublisher{delivered: true}
-		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, reached.publish); outcome != UpdateAskDelivered || SortClaimWriteFailure(err) != WriteOwed {
+		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, reached.publish); outcome != UpdateAskDelivered || writeFailureOf(err) != WriteOwed {
 			t.Fatalf("the delivered ask whose mark is owed = %v, %v; want it delivered, with the owed write's error", outcome, err)
 		}
 		h.store.fail("PutClaim", nil)

@@ -29,6 +29,7 @@ import {
   recordDeploy,
   retractCheckResult,
 } from "./api";
+import { recordClipboard } from "./clipboard";
 import { tabWalk } from "./focus";
 import { nextFrames } from "./frames";
 import { seedWholeIssue, type WholeIssueSeed } from "./issue-layout-seed";
@@ -99,7 +100,7 @@ import { expectLoadSettled, watchApiRequests } from "./traffic";
  * names it by.
  */
 
-/** The issue's results read, which row 1 rewrites to draw the seventh state. */
+/** The issue's results read, which row 1 rewrites to draw the `unreadable` state. */
 const RESULTS_ROUTE = "**/api/v1/issues/*/results";
 
 /** Records a pass of the whole issue's check 1 at the head commit, as the recorder's session,
@@ -125,10 +126,12 @@ function recordPass(seeded: WholeIssueSeed, observed: string, screenshots?: stri
 
 // Row 1. The body the Verification view draws is `verification-filter/`: each statement with
 // the checks that serve it, each check beside its newest result, and its earlier results folded
-// to one line, as the approved picture draws one result for each check. Two of the seven states
+// to one line, as the approved picture draws one result for each check. Two of the eight states
 // the seed cannot make, so this row makes them: `retracted` by withdrawing every result of one
 // check, and `unreadable` by taking `pass_stands` out of the results answer in a route handler
-// of its own, which is the one way a page meets a server that does not send it. The seeded
+// of its own, which is the one way a page meets a server that does not send it. A third,
+// `not-yet-due`, needs a check that names branches, which no document holds before block schema
+// 19, so the row draws it in no card and reads only its legend count. The seeded
 // Verification document holds no picture, so the row records a result carrying the issue's own
 // uploaded shot. It reads too the view's measure at each break, the legend's counts, the facts
 // opening on the focus and not on hover, and the forced-colours marks.
@@ -337,8 +340,9 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
         `the gap is not said in the page's own words at ${width} px`
       ).toBe(GAP_LINES.no_check);
 
-      // Each of the seven states a check can be in is told apart by a word and a shape. Six of
-      // them stand on the seeded checks; the seventh is below, on the rewritten answer.
+      // Each of the eight states a check can be in is told apart by a word and a shape. Six of
+      // them stand on the seeded checks; `unreadable` is below, on the rewritten answer, and
+      // `not-yet-due` needs a check that names branches, which no document holds before 19.
       const drawnChecks = cards.flatMap((card) => card.checks);
       const states = new Map(
         drawnChecks.map((check) => [check.state ?? "", `${check.word} ${check.shape}`])
@@ -526,10 +530,10 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
       await page.emulateMedia({ forcedColors: "none" });
     }
 
-    // The seventh state: a payload carrying no answer over a check's results at all, which is
+    // The `unreadable` state: a payload carrying no answer over a check's results at all, which is
     // an older build behind the same load balancer as the one this page came from. The page
     // says what is true of it - that it could not read how the check stands - and never one of
-    // the other six.
+    // the other seven.
     await page.route(RESULTS_ROUTE, async (route) => {
       const answer = await route.fetch();
       // The results answer as the server sends it, of which this handler reads two fields.
@@ -807,7 +811,7 @@ test("the Verification view draws a check's links, its agent's role and a child'
 test("the Verification view is worked by the keyboard alone", async ({ browser }) => {
   test.setTimeout(180_000);
   await phase(browser, seedWholeIssue, async (page, seeded) => {
-    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+    const copied = await recordClipboard(page);
     await recordPass(seeded, "1 passed, a second time");
     const [{ slug: specSlug }, { slug: verificationSlug }, coverage, results] = await Promise.all([
       getArtifact(seeded.specArtifactId),
@@ -931,10 +935,10 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
     );
     await page.keyboard.press("Enter");
     await expect
-      .poll(() => page.evaluate(() => navigator.clipboard.readText()), {
-        message: "Enter on the copy control does not put check 1's whole command on the clipboard",
+      .poll(copied, {
+        message: "Enter on the copy control does not write check 1's whole command",
       })
-      .toBe(command);
+      .toEqual([command]);
     await walk(
       check1.locator("[data-verification-earlier]"),
       "Tab does not reach check 1's line of earlier results"

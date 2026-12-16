@@ -102,9 +102,9 @@ func TestTheRecordRouteAnswersAtTheObservedProjectSize(t *testing.T) {
 // the project: over the observed rig's issues in every phase, done children with retired claims
 // and a role with two claims among them, beside the fixture's history of 10,000 retired claims of
 // other issues and trees, each issue's record equals its entry in the whole state the same source
-// answers (source.State), its slot state and stall arms included; each statement of claims the
-// record sends is a line of the inventory, none reads every claim of the project or a page of
-// them, and none names an issue of the history. One issue holds an observation of a pod that no
+// answers (source.State), its slot state and stall arms included; the trace sees no call to a
+// known project-wide or paged claims read, and no claims statement names an issue of the history.
+// One issue holds an observation of a pod that no
 // path could read and a person's confirmation of it, which its record carries as its entry does.
 // It also checks scoped pull-request and hold reads, unrecorded and missing issues, and a control
 // that removes a related root.

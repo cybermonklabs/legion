@@ -111,6 +111,38 @@ The broker reads each typed secret’s value once for each new version or type, 
 
 - `docs` — architecture, constraints, external repo touchpoints
 
+## Signed GitHub authority events
+
+With `ENVOY_WEBHOOKS=github`, the listener verifies the signature at `/webhook/github` before it normalizes a delivery.
+Repository events use `notifications.github.<owner>.<repo>.repository`.
+The supported actions are `created`, `deleted`, `renamed`, `transferred`, `publicized`, `privatized`, `archived` and `unarchived`.
+Their flat string payload carries the numeric `repository_id`, current `repo`, `kind`, `action` and optional `installation_id`.
+
+The listener also publishes these repository-less events:
+
+| Event and action | Subject |
+| --- | --- |
+| `installation.deleted` and `installation.suspend` | `notifications.github.unknown.unknown.installation` |
+| `installation_repositories.removed` | `notifications.github.unknown.unknown.installation_repositories` |
+| `github_app_authorization.revoked` | `notifications.github.unknown.unknown.github_app_authorization` |
+
+Installation payloads carry `installation_id` and the comma-separated `repository_ids` that GitHub lists.
+A list longer than 2,048 characters becomes `repositories_truncated: "true"`.
+The listener logs that case, and Dispatch invalidates every repository instead of losing part of the list.
+A suspension with no listed repositories changes no repository authority.
+Authorization payloads carry the sender's numeric `github_user_id`.
+Each envelope keeps the existing GitHub delivery id and deduplication key.
+Unknown delivery fields remain readable, and unsupported actions publish nothing.
+
+Dispatch applies these events through its existing JetStream intake.
+The transaction records delivery deduplication and ends authority before acknowledgement.
+A failed transaction is retried, not acknowledged.
+The existing `applied_deliveries`, `github_repository_generations`, `github_connections`, `github_reader_proofs` and `events` tables hold this work.
+No new table or migration is required.
+The `dispatch_github_authority` Postgres channel tells each process to compare durable generations and evict affected hot entries.
+The browser event is `github_repository.invalidated`.
+
+
 ## Development
 
 Run the Go commands from `packages/envoy`:
@@ -236,7 +268,8 @@ no authentication of its own, so its deployment admits Dispatch's pods alone.
 | `MERGE_WINDOW_PARALLEL`, the comparisons that run at once | the container's CPU limit (`GOMAXPROCS`) |
 
 The release publishes it as `ghcr.io/cybermonklabs/legion/envoy-merge-window`, built from
-`docker/merge-window.Dockerfile`, which pull requests build too (CI's `merge-window-image` job).
+`docker/merge-window.Dockerfile`. CI builds that file too, in its image target
+`//packages/envoy:merge_window_image`, which runs when a change reaches a file the build reads.
 The `envoy-infra:gcp:Dispatch` input `mergeWindowImage` runs it beside Dispatch and sets the
 app's `DISPATCH_MERGE_WINDOW_WORKER_URL` (`infra/README.md`). The release's first push creates
 the GHCR package `envoy-merge-window` private, and the component's pods pull with no credential,

@@ -8,6 +8,7 @@ import { type DispatchIdentity, dispatchServerEnvironment } from "./dispatch-chi
 import {
   awaitReady,
   buildGoBinaries,
+  checkoutBinaries,
   type PortChosen,
   type ReadyBudget,
   startOnHeldPort,
@@ -22,11 +23,11 @@ const {
 } = process.env;
 
 /**
- * Whether the tests that run a real Dispatch server run: they build `./cmd/dispatch` with Go and
- * write to the Postgres `DISPATCH_TEST_DATABASE_URL` names, neither of which a Bun-only job has,
- * so they run only where `LEGION_E2E_DISPATCH_STACK=1` says both are there. With it set, a
- * missing `go`, a missing DSN, a failed build and a server that never answers each fail the test
- * instead of skipping it.
+ * Whether the tests that run a real Dispatch server run: they start `./cmd/dispatch`, prebuilt
+ * (LEGION_ENVOY_STACK_BIN) or built with Go, and write to the Postgres `DISPATCH_TEST_DATABASE_URL`
+ * names, neither of which a Bun-only job has, so they run only where `LEGION_E2E_DISPATCH_STACK=1`
+ * says both are there. With it set, a missing `go` where a build is needed, a missing DSN, a failed
+ * build and a server that never answers each fail the test instead of skipping it.
  */
 export const dispatchStackEnabled = LEGION_E2E_DISPATCH_STACK === "1";
 
@@ -49,11 +50,11 @@ export interface DispatchStack {
  *
  * Every test file that starts a stack calls this once per stack, at its own module scope, as
  * `const stackDirectory = useDispatchStackDirectory()`, and hands the path to `startDispatchStack`.
- * The call cannot live in this module's body, and the `afterAll` hands the directory to a removal
- * it does not wait for, both for the reasons `useEnvoyStackDirectory` states.
+ * The call cannot live in this module's body, and the `afterAll` waits for the directory's
+ * removal, both for the reasons `useEnvoyStackDirectory` states.
  */
 export function useDispatchStackDirectory(): string {
-  return temporaryDirectory("dispatch-stack", { removeInBackground: true });
+  return temporaryDirectory("dispatch-stack");
 }
 
 /**
@@ -68,7 +69,7 @@ export function useDispatchStackDirectory(): string {
  * starts at the first call, inside the first row that makes it.
  */
 export function useDispatchServerBuild(): () => Promise<string> {
-  const bin = temporaryDirectory("dispatch-server", { removeInBackground: true });
+  const bin = temporaryDirectory("dispatch-server");
   let built: Promise<string> | undefined;
   return () => {
     built ??= buildDispatchServer({ bin });
@@ -136,7 +137,7 @@ export function testDatabaseServer(): string {
 
 /** What {@link buildDispatchServer} builds, and where. */
 export interface DispatchServerBuild {
-  /** The directory the binary goes in, as `dispatch`. */
+  /** The directory the binary goes in, as `dispatch`, when it is built here. */
   readonly bin: string;
   /** The source checkout to build. Left out, this helper's own checkout. */
   readonly checkout?: string;
@@ -146,17 +147,27 @@ export interface DispatchServerBuild {
   readonly signal?: AbortSignal;
 }
 
-/** Builds `./cmd/dispatch` from `build.checkout` into `build.bin`, and answers the binary's path. */
+/**
+ * The path of `./cmd/dispatch` built from `build.checkout`. This helper's own checkout's is the
+ * prebuilt one LEGION_ENVOY_STACK_BIN names, when it is set and no `buildEnv` is given
+ * (envoy-stack.ts's `checkoutBinaries`); any other is built into `build.bin`.
+ */
 export async function buildDispatchServer(build: DispatchServerBuild): Promise<string> {
-  const root = build.checkout ?? path.resolve(import.meta.dir, "../../..");
-  await buildGoBinaries({
+  const named = {
     bin: build.bin,
     packages: ["./cmd/dispatch"],
     stack: "Dispatch",
     binaries: "./cmd/dispatch",
+    ...(build.signal === undefined ? {} : { signal: build.signal }),
+  };
+  if (build.checkout === undefined && build.buildEnv === undefined) {
+    return path.join(await checkoutBinaries(named), "dispatch");
+  }
+  const root = build.checkout ?? path.resolve(import.meta.dir, "../../..");
+  await buildGoBinaries({
+    ...named,
     module: path.join(root, "packages", "envoy"),
     ...(build.buildEnv === undefined ? {} : { env: build.buildEnv }),
-    ...(build.signal === undefined ? {} : { signal: build.signal }),
   });
   return path.join(build.bin, "dispatch");
 }
@@ -178,8 +189,8 @@ function prebuiltServer(server: string): string {
 }
 
 /**
- * Starts a real Dispatch server, built from the selected checkout unless `server` or `binary`
- * names a prebuilt one, on a loopback port and a database of its own: a copy of template1 that
+ * Starts a real Dispatch server ({@link buildDispatchServer}'s, unless `server` or `binary` names a
+ * prebuilt one), on a loopback port and a database of its own: a copy of template1 that
  * `@legion/test-fixtures/postgres` makes on `DISPATCH_TEST_DATABASE_URL`'s server.
  * The server migrates that database itself as it boots. It resolves
  * once `GET /api/v1` answers 200, and throws, naming why, when the DSN is missing, a required Go

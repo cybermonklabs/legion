@@ -5,9 +5,9 @@
 // the pane user stopped with SIGSTOP (Stops), and one that writes a line with no end
 // (WritesAnEndlessLine) — with the short bound such a row gives the op it sends (Bound) and the
 // reads of its verdict: the act answered within that bound (Ended), it failed naming the op and
-// the bound (NamesTheBound), a process still runs (Running), the helper is gone (Gone) or gone and
-// reaped (Reaped), and what it said of a long text the helper wrote is cut to the bound
-// (CutToTheBound).
+// the bound (NamesTheBound), the pid a script wrote (PIDIn), a process still runs (Running), the
+// helper is gone (Gone) or gone and reaped (Reaped), and what it said of a long text the helper
+// wrote is cut to the bound (CutToTheBound).
 package paneusertest
 
 import (
@@ -123,7 +123,7 @@ func StandInWithEnd(t *testing.T, account paneuser.Account, end, body string) *H
 	}
 	h.Switch = host
 	t.Cleanup(func() {
-		if pid, ok := pidIn(h.pids); ok {
+		if pid, ok := PIDIn(h.pids); ok {
 			_ = syscall.Kill(pid, syscall.SIGKILL)
 		}
 	})
@@ -238,7 +238,7 @@ func NamesTheBound(t *testing.T, err error, op string) {
 // the act answered.
 func (h *Helper) Gone(t *testing.T) {
 	t.Helper()
-	pid, ok := pidIn(h.pids)
+	pid, ok := PIDIn(h.pids)
 	if !ok {
 		t.Fatal("the stand-in helper never ran: it wrote no pid")
 	}
@@ -260,7 +260,7 @@ func (h *Helper) Reaped(t *testing.T) {
 // script of a row's own (StandInWithEnd); what names it in the failure.
 func ReapedAt(t *testing.T, what, pids string) {
 	t.Helper()
-	pid, ok := pidIn(pids)
+	pid, ok := PIDIn(pids)
 	if !ok {
 		t.Fatalf("%s never ran: it wrote no pid to %s", what, pids)
 	}
@@ -288,8 +288,8 @@ func Running(pid int) (state string, ok bool) {
 	return state, state != "" && !strings.HasPrefix(state, "Z") && !strings.HasPrefix(state, "X")
 }
 
-// pidIn is the pid written to the file pids, and false where none is.
-func pidIn(pids string) (int, bool) {
+// PIDIn is the pid written to the file pids, and false where none is.
+func PIDIn(pids string) (int, bool) {
 	read, err := os.ReadFile(pids)
 	if err != nil {
 		return 0, false

@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -31,8 +32,12 @@ var _ api.Supervisor = (*supervisor)(nil)
 // its grace — so one claim's stop must never hold another claim's hello.
 type supervisor struct {
 	// ctx is the machines' own work: their timers, their sends, and every event fed to them.
-	ctx             context.Context
-	deps            supervise.Deps
+	ctx  context.Context
+	deps supervise.Deps
+	// reviewHolds is the supervision's record of the deliveries held for review roles
+	// (reviewRolePods), whose waits deps.DeliveryWaits is: the outbox ends the hold of one of its
+	// rows there when that row ends undelivered (outbox.releaseReviewHold). Nil holds nothing.
+	reviewHolds     *reviewRolePods
 	store           *store.Store
 	project         string
 	dispatchProject string
@@ -50,6 +55,18 @@ type supervisor struct {
 	// beforeDecision is overrides.beforeDecision, run on a claim's feed before its machine decides
 	// each event (add); nil runs nothing. It is set before the first machine is added.
 	beforeDecision func(claim.Token, supervise.Event)
+	// finals is each write of a launch's final totals (supervision.keepFinal), which a fact's read
+	// of its agents' totals waits for (workflowRuntime.readTotals).
+	finals pendingFinals
+	// streamPassed is the worker stream's Pass (stream.Listener.Pass): a fact's read asks it to
+	// learn that the pump has taken every frame a connection that is gone sent. nil, in a supervisor
+	// a test builds with no stream, asks nothing.
+	streamPassed func() <-chan struct{}
+	// pumping says the stream's pump runs (supervision.start sets it as it starts the pump). Only
+	// the pump answers a pass mark, so a fact's read asks for none before it: the boot's replay of
+	// terminal facts runs before the pump starts, and a mark asked then would hold each replayed
+	// fact to its bound.
+	pumping atomic.Bool
 
 	mu      sync.RWMutex
 	stopped bool
@@ -106,14 +123,17 @@ func (s *supervisor) Machine(token claim.Token) (*supervise.Machine, bool) {
 	return s.supervisedMachine(token)
 }
 
-// claimInTurn names a claim of issue other than except whose turn or send holds a phase task's
-// adoption of the working copy the issue's roles share (supervise's Deps.IssueInTurn). An
-// architect's live turn does not hold adoption: it can supervise the phase while its worker runs.
-// Every other role's StateWorking does hold it. Every role's send in flight still holds it
-// (supervise.ClaimView.SendInFlight): the prompt is on its way and the adoption it goes behind may
-// be rewriting the shared working copy now. Without that guard two phase tasks to two roles of one
-// issue each read the other as idle and adopt together, and a turn's end
-// wakes a held claim whose own next send has already started.
+// claimInTurn names a claim of the adoption's issue other than the adopting one whose turn or send
+// holds a phase task's adoption of the working copy the adoption is of (supervise's
+// Deps.IssueInTurn). An architect's live turn does not hold adoption: it can supervise the phase
+// while its worker runs. Every other role's StateWorking does hold it. Every role's send in flight
+// still holds it (supervise.ClaimView.SendInFlight): the prompt is on its way and the adoption it
+// goes behind may be rewriting the working copy now. Without that guard two phase tasks to two
+// roles of one issue each read the other as idle and adopt together, and a turn's end wakes a held
+// claim whose own next send has already started. It counts only where that turn or send may be in
+// the adopted copy (supervise.ClaimView.TurnIn): the tasks of a plan of several each work a copy of
+// their own and run at one time, while a claim whose copy its machine does not know holds every
+// copy of its issue.
 //
 // It reads each machine's published claim rather than any record of turns kept beside them, and
 // it iterates the lock-free snapshot of the machines (supervised) rather than taking s.mu:
@@ -121,43 +141,46 @@ func (s *supervisor) Machine(token claim.Token) (*supervise.Machine, bool) {
 // reader here holding s.mu while a machine decides would be those two locks taken in both orders.
 // View never waits on the decision a machine is making either, so answering this can never be
 // held up by another claim's launch or stop.
-func (s *supervisor) claimInTurn(issue string, except claim.Token) (claim.Token, bool) {
-	if issue == "" {
+func (s *supervisor) claimInTurn(adoption supervise.AdoptionCopy) (claim.Token, bool) {
+	if adoption.Issue == "" {
 		return "", false
 	}
 	for _, machine := range s.supervised() {
-		view := machine.View()
-		if view.Token == except || view.Issue != issue {
-			continue
-		}
-		if view.SendInFlight || (view.Role != claim.RoleArchitect && view.State == supervise.StateWorking) {
-			return view.Token, true
+		if token, held := machine.AdoptionTurn(adoption); held {
+			return token, true
 		}
 	}
 	return "", false
 }
 
-// claimBackgroundWork answers supervise's Deps.IssueBackgroundWork for issue, the asking claim
-// included. Each claim's report is read at the launch it runs now (Deps.ClaimActivity), where the
-// activity route writes it. A report of running work holds from when it was read until a later
-// report of the same launch says nothing runs, whatever turns came between: a pane sends nothing
-// while its jobs are unchanged. A claim whose process cannot run (RunsNothing, ProcessGone, or
-// DeathCharged, which a restart keeps) is passed over, though the store keeps its report until
-// its relaunch is written.
+// claimBackgroundWork answers supervise's Deps.IssueBackgroundWork for the adoption, the adopting
+// claim included. Each claim's report is read at the launch it runs now (Deps.ClaimActivity), where
+// the activity route writes it. A report of running work holds from when it was read until a
+// later report of the same launch says nothing runs, whatever turns came between: a pane sends
+// nothing while its jobs are unchanged. A claim whose process cannot run (RunsNothing,
+// ProcessGone, or DeathCharged, which a restart keeps) is passed over, though the store keeps its
+// report until its relaunch is written.
+//
+// Another claim holds only where its agent may work in the adopted working copy
+// (supervise.ClaimView.MayWorkIn): the copy of the last phase task it took, which its jobs go on
+// using after that task retired, or any copy where its machine does not know which. Its report is
+// not read otherwise. The adopting claim's own report holds whatever copy it adopts: its jobs run
+// in the copy its agent works in, which the task's prompt would move, and the copy they run in
+// would then read as free to the next claim that adopts it.
 //
 // With no running report, the first claim still owed its last turn's report (awaitsTurnReport)
 // holds from that turn's end, marked AwaitingReport, until that end plus turnEndReportGrace
 // (RetryAt), where the waiting machine decides its adoption again (supervise's
 // TimerAdoptionRetry): awaitsTurnReport, read on that machine's clock, no longer holds there.
-func (s *supervisor) claimBackgroundWork(ctx context.Context, issue string) (supervise.AdoptionBackgroundHold, error) {
+func (s *supervisor) claimBackgroundWork(ctx context.Context, adoption supervise.AdoptionCopy) (supervise.AdoptionBackgroundHold, error) {
 	var awaiting supervise.AdoptionBackgroundHold
-	if issue == "" || s.deps.ClaimActivity == nil {
+	if adoption.Issue == "" || s.deps.ClaimActivity == nil {
 		return awaiting, nil
 	}
 	now := s.deps.Clock.Now()
 	for _, machine := range s.supervised() {
-		c := machine.Published()
-		if c.Issue != issue || c.RunsNothing() || c.ProcessGone || c.DeathCharged {
+		c, relevant := machine.AdoptionClaim(adoption)
+		if !relevant || c.RunsNothing() || c.ProcessGone || c.DeathCharged {
 			continue
 		}
 		report, held, err := s.deps.ClaimActivity(ctx, c.Token, c.Generation)
@@ -496,12 +519,18 @@ func (s *supervisor) drained(token claim.Token, done chan<- struct{}) {
 
 // pump hands each worker-stream event to its claim's machine, in the order the stream queued them,
 // until the stream ends. A mark an agent's request queued (stream.Drained) goes behind the events
-// posted before it (supervisor.drained). A launch's last model totals (stream.FinalTotals) are kept
-// in the store (keepFinal). Every other event is the machine's own (superviseEvent).
+// posted before it (supervisor.drained). A mark a fact's read asked for (stream.Passed) is closed
+// once the pump has taken every event before it. A launch's last model totals
+// (stream.FinalTotals) are kept in the store (keepFinal). Every other event is the machine's own
+// (superviseEvent).
 func (s *supervision) pump() {
 	for ev := range s.stream.Events() {
 		if mark, ok := ev.(stream.Drained); ok {
 			s.supervisor.drained(mark.Claim, mark.Done)
+			continue
+		}
+		if mark, ok := ev.(stream.Passed); ok {
+			close(mark.Done)
 			continue
 		}
 		if final, ok := ev.(stream.FinalTotals); ok {
@@ -518,7 +547,8 @@ func (s *supervision) pump() {
 	}
 }
 
-// keepFinalBound bounds the write of one launch's final totals (keepFinal).
+// keepFinalBound bounds the write of one launch's final totals (keepFinal), and on its own the
+// count of the steps whose end awaited them (countLateFinal).
 const keepFinalBound = 30 * time.Second
 
 // keepFinal keeps final, what a launch's shim counted as its harness exited, as the final totals
@@ -526,6 +556,16 @@ const keepFinalBound = 30 * time.Second
 // place of a read at its end. The write runs on a goroutine of its own, so the pump waits on no
 // store. It is bounded by keepFinalBound, and a failure is logged. A step that needed the totals
 // then says that it does not know its counts.
+//
+// The pump enters the write in supervisor.finals before it takes the stream's next event, and the
+// write leaves it when it ends. A fact's read of its agents' totals waits for such a write in
+// three cases, within the fact's one bound (workflowRuntime.readTotals): a write already under way
+// when the read starts; the write of a launch whose read the shim refused because its harness
+// exited, whose frame the shim sends right after the refusal; and a write the stream read from a
+// connection that was gone or closed under the read, once the pump has taken every event that
+// connection sent (stream.Listener.Pass). The write takes no machine, so a machine that waits for
+// it in its own decision waits on the store alone. Where the step end keeps a late count, a later
+// count pass uses the stored final totals once they commit; a daemon restart also recovers them.
 //
 // The frame can come before the claim write that records the launch's process, which adds the
 // launch's row with its profile: the shim says hello once its try's boot token is written, before
@@ -542,20 +582,162 @@ func (s *supervision) keepFinal(final stream.FinalTotals) {
 	if m, ok := s.supervisor.supervisedMachine(final.Claim); ok {
 		profile = m.LaunchProfileAt(final.Generation)
 	}
+	done := s.supervisor.finals.begin(key)
 	go func() {
-		ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(s.supervisor.ctx), keepFinalBound)
-		defer cancel()
-		if err := store.Transact(ctx, s.supervisor.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			return record.NewStore().KeepFinal(ctx, tx, key, read, profile)
-		}); err != nil {
-			s.log.Warn("worker stream: a launch's final totals were not kept, so a step it ended in does not know its counts",
-				"claim", string(final.Claim), "generation", final.Generation, "error", err)
+		if s.writeFinal(final, key, read, profile, done) {
+			s.countLateFinal(key)
 		}
 	}()
 }
 
+// writeFinal keeps read, final's totals, as the final totals of the launch key, with profile, in
+// a transaction of its own bounded by keepFinalBound, and then ends the write in supervisor.finals
+// with done. It answers whether the write committed, and logs a write that did not.
+func (s *supervision) writeFinal(final stream.FinalTotals, key record.LaunchKey, read record.LaunchRead, profile string, done func()) bool {
+	defer done()
+	if s.plan.beforeKeepFinal != nil {
+		s.plan.beforeKeepFinal(final)
+	}
+	ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(s.supervisor.ctx), keepFinalBound)
+	defer cancel()
+	if err := store.Transact(ctx, s.supervisor.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().KeepFinal(ctx, tx, key, read, profile)
+	}); err != nil {
+		s.log.Warn("worker stream: a launch's final totals were not kept, so a step it ended in does not know its counts",
+			"claim", string(final.Claim), "generation", final.Generation, "error", err)
+		return false
+	}
+	return true
+}
+
+// countLateFinal settles pending counts after the launch key's final totals are kept
+// (supervision.finalKept), in a transaction under the fact lock, bounded by keepFinalBound.
+// If that transaction fails, a later count pass or boot retries from stored finals.
+//
+// It takes the pool's fact turn before it begins the transaction, as every fact does
+// (store.Pool.FactTurn, intake.ApplyFact). The transaction holds the fact lock until it commits,
+// so a connection taken before the turn would be held for the whole wait on the lock, and a burst
+// of ended launches — a pod's roles released, a pause — would hold every connection of the pool
+// behind one long fact, the cycle store.ErrNestedAcquire and FactTurn describe, and each count
+// would wait its bound (which feeds the end's own bound). The turn moves that wait out of the
+// pool: at most one count waits on the lock holding a connection. The launch's final write is
+// already kept before this runs (writeFinal in keepFinal), so a ctx that ends while it waits for
+// the turn — the bound passed, or the daemon stopping — leaves the line holding nothing, and the
+// count is retried the next time a final is kept or counted.
+func (s *supervision) countLateFinal(key record.LaunchKey) {
+	if s.finalKept == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(s.supervisor.ctx), keepFinalBound)
+	defer cancel()
+	notCounted := func(err error) {
+		s.log.Warn("worker stream: the pass triggered by a kept final over this project's late counts failed, so the steps awaiting final totals are not counted yet; a later kept final or the boot retries it",
+			"trigger_claim", string(key.Claim), "trigger_generation", key.Generation, "error", err)
+	}
+	turn, err := s.supervisor.store.Pool().FactTurn(ctx)
+	if err != nil {
+		notCounted(err)
+		return
+	}
+	defer turn()
+	if err := store.Transact(ctx, s.supervisor.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := intake.SerializeFacts(ctx, tx); err != nil {
+			return err
+		}
+		return s.finalKept(ctx, tx)
+	}); err != nil {
+		notCounted(err)
+	}
+}
+
+// pendingFinals is each write of a launch's final totals (supervision.keepFinal) under way, ended
+// within finalsKept, or awaited by a fact before it began (expect), by launch.
+type pendingFinals struct {
+	mu     sync.Mutex
+	writes map[record.LaunchKey]*finalWrite
+}
+
+// finalWrite is one launch's write of its final totals: done closes when it ends. begun says the
+// stream handed the totals over, and at is when the entry was made, began or ended.
+type finalWrite struct {
+	done         chan struct{}
+	begun, ended bool
+	at           time.Time
+}
+
+// finalsKept is how long an ended write, or one a fact awaited that never began, stays entered: a
+// read the shim refuses after its harness exited awaits a write that may have ended before it.
+const finalsKept = 10 * time.Minute
+
+// keptWrite is a write a fact waits for: its launch, and what its end closes.
+type keptWrite struct {
+	key  record.LaunchKey
+	done <-chan struct{}
+}
+
+// begin enters key's write as under way, and answers the call that ends it. A write a fact
+// awaited before it began (expect) is that write; a second frame of the same launch is a new one.
+func (p *pendingFinals) begin(key record.LaunchKey) func() {
+	p.mu.Lock()
+	write := p.entryLocked(key)
+	if write.begun {
+		write = &finalWrite{done: make(chan struct{})}
+		p.writes[key] = write
+	}
+	write.begun, write.at = true, time.Now()
+	p.mu.Unlock()
+	return func() {
+		p.mu.Lock()
+		write.ended, write.at = true, time.Now()
+		p.mu.Unlock()
+		close(write.done)
+	}
+}
+
+// underWay is each write of the final totals of agents under way now.
+func (p *pendingFinals) underWay(agents []claim.Token) []keptWrite {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var under []keptWrite
+	for key, write := range p.writes {
+		if write.begun && !write.ended && slices.Contains(agents, key.Claim) {
+			under = append(under, keptWrite{key: key, done: write.done})
+		}
+	}
+	return under
+}
+
+// expect is key's write, under way, ended within finalsKept, or not begun yet, in which case it is
+// entered now and its end is the write that begins for key next.
+func (p *pendingFinals) expect(key record.LaunchKey) keptWrite {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return keptWrite{key: key, done: p.entryLocked(key).done}
+}
+
+// entryLocked is key's entry, made where there is none, after the entries ended or never begun
+// more than finalsKept ago are dropped. The caller holds mu.
+func (p *pendingFinals) entryLocked(key record.LaunchKey) *finalWrite {
+	now := time.Now()
+	if p.writes == nil {
+		p.writes = map[record.LaunchKey]*finalWrite{}
+	}
+	for at, write := range p.writes {
+		if (write.ended || !write.begun) && now.Sub(write.at) > finalsKept {
+			delete(p.writes, at)
+		}
+	}
+	write, ok := p.writes[key]
+	if !ok {
+		write = &finalWrite{done: make(chan struct{}), at: now}
+		p.writes[key] = write
+	}
+	return write
+}
+
 // streamDrainBound bounds how long an agent's request waits for its claim's machine
-// (supervision.awaitStream), and each read of an agent's totals before a fact (readTotals).
+// (supervision.awaitStream), and each fact's reads of its agents' totals and its waits for their
+// final totals (readTotals).
 const streamDrainBound = 5 * time.Second
 
 // awaitStream is awaitStreamWithin at streamDrainBound: what an agent's own request — a
@@ -723,7 +905,8 @@ func superviseEvent(ev stream.Event) (supervise.Event, error) {
 	case stream.PromptResult:
 		return supervise.StreamPromptResult{Claim: ev.Claim, DeliveryID: ev.DeliveryID,
 			AgentInvoked: ev.AgentInvoked, Status: ev.Status, Error: ev.Error, Retryable: ev.Retryable,
-			HTTPStatus: ev.HTTPStatus, Provider: ev.Provider, Model: ev.Model, Code: ev.Code, Outcome: ev.Outcome}, nil
+			HTTPStatus: ev.HTTPStatus, Provider: ev.Provider, Model: ev.Model, Code: ev.Code, Outcome: ev.Outcome,
+			TurnSequence: ev.TurnSequence}, nil
 	case stream.LateRefusal:
 		return supervise.StreamLateRefusal{Claim: ev.Claim, DeliveryID: ev.DeliveryID, Error: ev.Error, Outcome: ev.Outcome,
 			Replayed: ev.Replayed, ConnSequence: ev.ConnSequence}, nil

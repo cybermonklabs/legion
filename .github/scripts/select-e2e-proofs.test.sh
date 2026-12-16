@@ -465,64 +465,6 @@ check "  no traceback" "$(is "$(contains "$out" Traceback)" false)"
 # The real data, through the real script: every hosted row of .github/e2e-scripts.json against the
 # scripts/e2e/ of this repository.
 #
-# The kind proofs that read the worker image of their own head (lib/kind-sandbox.sh's
-# kind_sandbox_worker_image, which names the image by HEAD's commit): each dispatch of one must
-# have its run build that image first, so each row carries head_worker_image true. The last case
-# below holds this list to what scripts/e2e/ calls.
-head_image_rows="automatic-upgrade-kind.sh cache-remake-kind.sh issue-pod-start-kind.sh issue-pod-start-small-kind.sh role-profile-kind.sh shared-clone-kind.sh shared-review-kind.sh"
-hosted_scripts=$(python3 -c 'import json, pathlib, sys
-rows = json.loads(pathlib.Path(sys.argv[1]).read_text())["hosted"]
-print(" ".join(sorted(row["script"] for row in rows if not row.get("dispatch_only", False))))' "$script_dir/../e2e-scripts.json")
-echo "case: the repository's own .github/e2e-scripts.json and scripts/e2e/ ($hosted_scripts)"
-real_output="$work/real-output"
-: > "$real_output"
-set +e
-out=$(EVENT=schedule REQUESTED='' GITHUB_OUTPUT="$real_output" "$check_script" 2>&1)
-status=$?
-set -e
-proofs=$(sed -n 's/^proofs=//p' "$real_output")
-head_worker_image=$(sed -n 's/^head_worker_image=//p' "$real_output")
-check "a schedule run of the repository's own data passes" "$(is "$status" 0)"
-check "and emits every hosted row a dispatch_only does not keep to its dispatch" "$(is "$(proof_scripts)" "$hosted_scripts")"
-check "and writes head_worker_image=false" "$(is "$head_worker_image" false)"
-# The proofs whose panes run the pinned Oh My Pi are the hosted rows that have the job install it,
-# and no other row does. A dispatch_only row is held too: its workflow_dispatch selects it.
-every_hosted_script=$(python3 -c 'import json, pathlib, sys
-rows = json.loads(pathlib.Path(sys.argv[1]).read_text())["hosted"]
-print(" ".join(sorted(row["script"] for row in rows)))' "$script_dir/../e2e-scripts.json")
-for name in $every_hosted_script; do
-  : > "$real_output"
-  set +e
-  out=$(EVENT=workflow_dispatch REQUESTED="$name" GITHUB_OUTPUT="$real_output" "$check_script" 2>&1)
-  status=$?
-  set -e
-  proofs=$(sed -n 's/^proofs=//p' "$real_output")
-  head_worker_image=$(sed -n 's/^head_worker_image=//p' "$real_output")
-  check "a workflow_dispatch of $name passes" "$(is "$status" 0)"
-  check "  and emits that row alone" "$(is "$(proof_scripts)" "$name")"
-  check "  with every key the matrix reads" \
-    "$(is "$(proof_keys 0)" "apt,bun,evidence_variable,go_version_file,jj,omp,proof,script,timeout_minutes")"
-  case "$name" in
-    claim-compaction.sh | late-completion.sh | live-rig-smoke.sh | message-refused-rig.sh | provider-error-retry.sh | role-prompt-rule.sh | shared-review-kind.sh) omp=true ;;
-    *) omp=false ;;
-  esac
-  check "  and has the job install Oh My Pi exactly when its panes run it" "$(is "$(proof_field 0 omp)" "$omp")"
-  case " $head_image_rows " in
-    *" $name "*) head=true ;;
-    *) head=false ;;
-  esac
-  check "  and writes head_worker_image=$head" "$(is "$head_worker_image" "$head")"
-done
-
-echo "case: every kind proof that reads its own head's worker image carries head_worker_image ($head_image_rows)"
-for name in $head_image_rows; do
-  carried=$(python3 -c 'import json, pathlib, sys
-rows = {row["script"]: row for row in json.loads(pathlib.Path(sys.argv[1]).read_text())["hosted"]}
-print(json.dumps(rows.get(sys.argv[2], {}).get("head_worker_image")))' "$script_dir/../e2e-scripts.json" "$name")
-  check "the hosted row $name carries head_worker_image true" "$(is "$carried" true)"
-done
-# Each scripts/e2e/*.sh that calls kind_sandbox_worker_image outside a comment, or that execs such
-# a script (issue-pod-start-small-kind.sh execs issue-pod-start-kind.sh --small), in name order.
 readers=$(python3 - "$script_dir/../../scripts/e2e" <<'PY'
 import pathlib
 import re
@@ -544,14 +486,55 @@ while True:
 print(" ".join(sorted(readers)))
 PY
 )
-for name in $readers; do
-  case " $head_image_rows " in
-    *" $name "*) listed=true ;;
-    *) listed=false ;;
+head_image_rows=$readers
+hosted_scripts=$(python3 -c 'import json, pathlib, sys
+rows = json.loads(pathlib.Path(sys.argv[1]).read_text())["hosted"]
+print(" ".join(sorted(row["script"] for row in rows if not row.get("dispatch_only", False))))' "$script_dir/../e2e-scripts.json")
+echo "case: the repository's own .github/e2e-scripts.json and scripts/e2e/ ($hosted_scripts)"
+real_output="$work/real-output"
+: > "$real_output"
+set +e
+out=$(EVENT=schedule REQUESTED='' GITHUB_OUTPUT="$real_output" "$check_script" 2>&1)
+status=$?
+set -e
+proofs=$(sed -n 's/^proofs=//p' "$real_output")
+head_worker_image=$(sed -n 's/^head_worker_image=//p' "$real_output")
+check "a schedule run of the repository's own data passes" "$(is "$status" 0)"
+check "and emits every hosted row a dispatch_only does not keep to its dispatch" "$(is "$(proof_scripts)" "$hosted_scripts")"
+check "and writes head_worker_image=false" "$(is "$head_worker_image" false)"
+every_hosted_script=$(python3 -c 'import json, pathlib, sys
+rows = json.loads(pathlib.Path(sys.argv[1]).read_text())["hosted"]
+print(" ".join(sorted(row["script"] for row in rows)))' "$script_dir/../e2e-scripts.json")
+for name in $every_hosted_script; do
+  : > "$real_output"
+  set +e
+  out=$(EVENT=workflow_dispatch REQUESTED="$name" GITHUB_OUTPUT="$real_output" "$check_script" 2>&1)
+  status=$?
+  set -e
+  proofs=$(sed -n 's/^proofs=//p' "$real_output")
+  head_worker_image=$(sed -n 's/^head_worker_image=//p' "$real_output")
+  check "a workflow_dispatch of $name passes" "$(is "$status" 0)"
+  check "  and emits that row alone" "$(is "$(proof_scripts)" "$name")"
+  check "  with every key the matrix reads" \
+    "$(is "$(proof_keys 0)" "apt,bun,evidence_variable,go_version_file,jj,omp,proof,script,timeout_minutes")"
+  case "$name" in
+    claim-compaction.sh | late-completion.sh | live-rig-smoke.sh | message-refused-rig.sh | plan-guidance.sh | provider-error-retry.sh | role-prompt-rule.sh | shared-review-kind.sh) omp=true ;;
+    *) omp=false ;;
   esac
-  check "scripts/e2e/$name reads its own head's worker image and is one of them (if not, add it to the list and give its row head_worker_image true)" \
-    "$listed"
+  check "  and has the job install Oh My Pi exactly when its panes run it" "$(is "$(proof_field 0 omp)" "$omp")"
+  case " $head_image_rows " in
+    *" $name "*) head=true ;;
+    *) head=false ;;
+  esac
+  check "  and writes head_worker_image=$head" "$(is "$head_worker_image" "$head")"
 done
-check "and the scan of scripts/e2e/ finds each of them, so it reads what they call" "$(is "$readers" "$head_image_rows")"
+
+echo "case: every kind proof that reads its own head's worker image carries head_worker_image ($head_image_rows)"
+for name in $head_image_rows; do
+  carried=$(python3 -c 'import json, pathlib, sys
+rows = {row["script"]: row for row in json.loads(pathlib.Path(sys.argv[1]).read_text())["hosted"]}
+print(json.dumps(rows.get(sys.argv[2], {}).get("head_worker_image")))' "$script_dir/../e2e-scripts.json" "$name")
+  check "the hosted row $name carries head_worker_image true" "$(is "$carried" true)"
+done
 
 summary "select-e2e-proofs.sh"

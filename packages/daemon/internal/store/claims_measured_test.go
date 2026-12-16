@@ -1,8 +1,5 @@
 package store
 
-//ci:reads packages/daemon/**/*.go TestTheMeasuredPairsCoverTheProblemAndEveryChangedStatement walks every non-test .go file under packages/daemon (../..)
-//ci:reads packages/daemon/**/*.go TestClaimsStatementsAtTenTimesProduction walks every non-test .go file under packages/daemon (../..)
-
 import (
 	"bufio"
 	"context"
@@ -24,7 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
-	"github.com/sjawhar/legion/daemon/internal/textcheck/claimwalk"
 )
 
 // measuredPair is one line of claims-measured.txt.
@@ -62,8 +58,7 @@ func readMeasuredPairs(t *testing.T) []measuredPair {
 	return pairs
 }
 
-// readStatementTexts reads a dump of the inventory's walk (claims-statements-at-main.txt): each
-// statement's line and its texts, a line of the dump for each.
+// readStatementTexts reads the historical fixture, which holds one line per SQL text.
 func readStatementTexts(t *testing.T, path string) map[string][]string {
 	t.Helper()
 	raw, err := os.ReadFile(path)
@@ -81,138 +76,81 @@ func readStatementTexts(t *testing.T, path string) map[string][]string {
 	return texts
 }
 
-// sameTexts is whether a and b hold the same texts, in whatever order.
-func sameTexts(a, b []string) bool {
-	return slices.Equal(slices.Compact(slices.Sorted(slices.Values(a))), slices.Compact(slices.Sorted(slices.Values(b))))
-}
+var unreadHistoricalSQL = regexp.MustCompile(`\{[^{}]*[^{}0-9,][^{}]*\}`)
 
-// readInventoryMarks is each line of claims-statements.txt and whether it is marked changed.
-func readInventoryMarks(t *testing.T) map[string]bool {
-	t.Helper()
-	marks := map[string]bool{}
-	for _, line := range readInventory(t) {
-		marks[line.key] = line.changed
+// historicalTextMatches compares a sent statement with a historical fixture. Braced
+// labels in that fixture represent parts the historical extraction could not read.
+func historicalTextMatches(text, sent string) bool {
+	var pattern strings.Builder
+	pattern.WriteString("^")
+	last := 0
+	for _, at := range unreadHistoricalSQL.FindAllStringIndex(text, -1) {
+		pattern.WriteString(regexp.QuoteMeta(text[last:at[0]]))
+		pattern.WriteString(".*?")
+		last = at[1]
 	}
-	return marks
+	pattern.WriteString(regexp.QuoteMeta(text[last:]))
+	pattern.WriteString("$")
+	return regexp.MustCompile(pattern.String()).MatchString(flattenHistoricalSQL(sent))
 }
 
-// problemIdentifiers is the identifiers, in production's pg_stat_statements and Query Insights, of
-// the problem statements, the reads of claims that took the most statement time there: each must
-// name a problem pair of claims-measured.txt.
-var problemIdentifiers = []string{
-	"1107445273577531898", "-6680175974217491167", "4833663105834479403", "-4304069063966398636",
-	"2006726308036502224", "8360108939776936437", "7392393869661768958", "6678610108224746173",
-	"4177907504417738789", "-7370851940219361051", "-6829529945453213513",
-}
-
-// measuredFailures is each way the pairs fail to cover the problem statements (problemIdentifiers)
-// and every statement whose texts this change wrote: now and atMain are each statement's texts now
-// and at main, marks the inventory's changed marks. A statement changed where its set of texts
-// differs from main's, or main has none.
-func measuredFailures(pairs []measuredPair, now, atMain map[string][]string, marks map[string]bool) []string {
-	var failures []string
-	paired := map[string]bool{}
-	identified := map[string]bool{}
-	for _, pair := range pairs {
-		paired[pair.now] = true
-		if _, ok := now[pair.now]; !ok {
-			failures = append(failures, fmt.Sprintf("the pair of %s names a statement the walk does not find", pair.now))
-		}
-		if _, ok := atMain[pair.main]; !ok {
-			failures = append(failures, fmt.Sprintf("the pair of %s names main's %s, which main did not send", pair.now, pair.main))
-		}
-		switch pair.kind {
-		case "problem":
-			for _, id := range problemIdentifiers {
-				if strings.Contains(pair.identifiers, id) {
-					identified[id] = true
+// flattenHistoricalSQL removes line comments outside quoted text before collapsing whitespace.
+func flattenHistoricalSQL(text string) string {
+	var kept strings.Builder
+	var quote byte
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		if quote != 0 {
+			kept.WriteByte(c)
+			if c == quote {
+				if i+1 < len(text) && text[i+1] == quote {
+					i++
+					kept.WriteByte(text[i])
+				} else {
+					quote = 0
 				}
 			}
-		case "changed":
-			if !marks[pair.now] {
-				failures = append(failures, fmt.Sprintf("the pair of %s is marked changed, and the inventory does not mark the statement changed", pair.now))
+		} else if c == '\'' || c == '"' {
+			quote = c
+			kept.WriteByte(c)
+		} else if c == '-' && i+1 < len(text) && text[i+1] == '-' {
+			for i < len(text) && text[i] != '\n' {
+				i++
 			}
-		case "same":
-			if marks[pair.now] || !sameTexts(now[pair.now], atMain[pair.main]) {
-				failures = append(failures, fmt.Sprintf("the pair of %s is marked same but its texts differ from the baseline", pair.now))
+			if i < len(text) {
+				kept.WriteByte('\n')
 			}
+		} else {
+			kept.WriteByte(c)
 		}
 	}
-	for _, id := range problemIdentifiers {
-		if !identified[id] {
-			failures = append(failures, fmt.Sprintf("no problem pair names the Problem table's %s", id))
-		}
-	}
-	for _, key := range slices.Sorted(maps.Keys(now)) {
-		mainTexts, atMainToo := atMain[key]
-		changed := !atMainToo || !sameTexts(mainTexts, now[key])
-		switch {
-		case changed && !marks[key]:
-			failures = append(failures, fmt.Sprintf("%s's texts differ from main's, or are new, and the inventory does not mark it changed", key))
-		case !changed && marks[key]:
-			failures = append(failures, fmt.Sprintf("%s is marked changed, and its texts are main's", key))
-		case changed && !paired[key]:
-			failures = append(failures, fmt.Sprintf("%s's texts are this change's, and claims-measured.txt holds no pair of it", key))
-		}
-	}
-	return failures
+	return strings.Join(strings.Fields(kept.String()), " ")
 }
 
-// claims-measured.txt holds each problem statement and each statement this change writes; a same
-// pair may also retain a comparison against the integration base.
-// Whether a statement changed is read from its texts now (the inventory's walk) beside its
-// texts at main (claims-statements-at-main.txt), not from the inventory's marks alone, and the
-// marks agree with it. A statement whose texts changed while its mark did not, a text added
-// beside a statement's own included, and a marked statement with no pair, each fail it.
-//
-// testdata/claims-statements-at-main.txt holds the original measurement's texts at
-// b989e76d937d51eca866286031f578c1ac000505, except these texts captured at integration base
-// abc7d87cc989: PausePodHoldsSince, ConfirmPodRelease, PausePodHoldOf, confirmationHolds,
-// readIdleView 4 and recordDecline 1–4. To regenerate the file, first dump the original set with
-// historical walker a68109f6b4d313c483be319289e8779be8dfbdee, with maxCombinations raised from 64
-// to 1024, then replace those named records with a dump from the integration-base checkout. For
-// each dump, run `go test ./internal/textcheck/ -run '^TestEveryStatementThatReadsClaimsIsInTheInventory$'
-// -args -root=<checkout's packages/daemon> -dump-statements=<file>`. The current walk refuses the
-// original source's untyped package string variables; use the historical walker for that dump.
-// Where that walk fails only on claims text read into no statement (claimwalk.UnreadUses), the
-// dump is still written, whole, and logs each unread use. Any other failure writes no file.
-// So the test is evidence for that change's measurement, not a lasting rule: main moves on, and
-// a later change that measures writes the file again. It runs beside the measurement and skips
-// without LEGION_CLAIMS_MEASURE, as TestClaimsStatementsAtTenTimesProduction does.
-func TestTheMeasuredPairsCoverTheProblemAndEveryChangedStatement(t *testing.T) {
+func TestHistoricalStatementMatching(t *testing.T) {
 	t.Parallel()
-	if os.Getenv("LEGION_CLAIMS_MEASURE") == "" {
-		t.Skip("LEGION_CLAIMS_MEASURE is unset: the pairs hold this change's statements to main's texts at its merge base, evidence for its measurement and not a lasting rule; set it to 1 to check them beside the measurement")
-	}
-	result, err := claimwalk.Walk("../..", "claims")
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := map[string][]string{}
-	for _, statement := range result.Statements {
-		now[statement.Key()] = append(now[statement.Key()], statement.Text)
-	}
-	atMain := readStatementTexts(t, "testdata/claims-statements-at-main.txt")
-	pairs, marks := readMeasuredPairs(t), readInventoryMarks(t)
-	for _, failure := range measuredFailures(pairs, now, atMain, marks) {
-		t.Error(failure)
-	}
-
-	const released = "internal/store ReleasedClaimsOf 1"
-	planted := maps.Clone(now)
-	planted[released] = append(slices.Clone(now[released]), now[released][0]+" and true")
-	if failures := strings.Join(measuredFailures(pairs, planted, atMain, marks), "\n"); !strings.Contains(failures, "ReleasedClaimsOf 1's texts differ") {
-		t.Errorf("a text planted beside a statement's own, whose mark stays, passes:\n%s", failures)
-	}
-	unpaired := slices.DeleteFunc(slices.Clone(pairs), func(pair measuredPair) bool { return pair.now == "internal/store Store.IdlePods 1" })
-	if failures := strings.Join(measuredFailures(unpaired, now, atMain, marks), "\n"); !strings.Contains(failures, "Store.IdlePods 1's texts are this change's") {
-		t.Errorf("a marked statement with no pair passes:\n%s", failures)
-	}
-	const pause = "internal/store Store.PausePodHoldsSince 1"
-	changedPause := maps.Clone(now)
-	changedPause[pause] = append(slices.Clone(now[pause]), "select 1 from claims")
-	if failures := strings.Join(measuredFailures(pairs, changedPause, atMain, marks), "\n"); !strings.Contains(failures, "marked same but its texts differ") {
-		t.Errorf("a changed statement in a same pair passes:\n%s", failures)
+	for _, tc := range []struct {
+		historical string
+		sent       string
+		want       bool
+	}{
+		{"select * from claims where token = $1", "select *\nfrom claims where token = $1", true},
+		{"select * from claims where token = $1", "select * from claims", false},
+		{"select * from claims {filter}", "select * from claims where token = $1", true},
+		{"select '{2,4}' from claims", "select '{2,5}' from claims", false},
+		{"select token from claims where token = $1", "select token -- the claim\nfrom claims -- filter by token\nwhere token = $1", true},
+		{"select token from claims", "select token from claims -- trailing comment", true},
+		{"select token from claims where token = $1", "select token from claims -- where token = $1", false},
+		{"select '--' from claims", "select '--' from claims -- comment", true},
+		{"select '--' from claims", "select 'different' from claims", false},
+		{"select 'it''s -- kept' from claims", "select 'it''s -- kept' from claims -- comment", true},
+		{`select "a""--b" from claims`, "select \"a\"\"--b\" from claims -- comment", true},
+		{"select * from claims {filter}", "select * from claims -- comment\nwhere token = $1", true},
+		{"select * from claims {filter} returning token", "select * from claims -- returning token", false},
+	} {
+		if got := historicalTextMatches(tc.historical, tc.sent); got != tc.want {
+			t.Errorf("matching %q to %q = %v, want %v", tc.historical, tc.sent, got, tc.want)
+		}
 	}
 }
 
@@ -328,7 +266,7 @@ func pinnedPauseHoldBaseline(texts []string) (string, error) {
 		}
 		selected = text
 	}
-	if selected == "" || claimwalk.Unread.MatchString(selected) || !strings.Contains(selected, "oc.token = owed.claim") || strings.Contains(selected, "oc.role = owed.role") {
+	if selected == "" || unreadHistoricalSQL.MatchString(selected) || !strings.Contains(selected, "oc.token = owed.claim") || strings.Contains(selected, "oc.role = owed.role") {
 		return "", errors.New("the pinned pause baseline has no readable project-wide statement at the recorded integration base")
 	}
 	return selected, nil
@@ -681,10 +619,11 @@ func measureSpreadSeed(t *testing.T) spreadSeed {
 // or statistics move during the run (seededBeforeClaimsReads). main's statements
 // run on main's storage and indexes, a copy of the seeded database before the migration, with the
 // values the new statement was sent with (the leading ones a shorter text takes). A main statement
-// whose text holds a part the walk could not read cannot be sent. PausePodHoldsSince has two
-// pinned variants; the run selects its unscoped four-parameter statement and sends that text,
-// not a statement rebuilt by the current Go code. A changed pair must send a text absent from
-// main's texts, so the run never measures a form main sent as the new statement.
+// whose historical text holds a part the historical extraction could not read cannot be sent.
+// PausePodHoldsSince has two pinned variants; the run selects its unscoped four-parameter
+// statement and sends that text, not a statement rebuilt by the current Go code. A changed pair
+// must send a text different from its own retained historical alternatives, so the run never
+// measures a form main sent as the new statement.
 // Three statements use their measured absolute pins; every other new
 // statement may not exceed main's blocks. A problem statement must be below main's, and the
 // migration must take under 30 seconds. A statement whose
@@ -863,11 +802,6 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 	mainArgs := map[string][]any{
 		"internal/record Postgres.ProjectClaims 1": {"alpha"},
 	}
-	walked, err := claimwalk.Walk("../..", "claims")
-	if err != nil {
-		t.Fatal(err)
-	}
-	nowMatcher := walked.Matcher()
 	atMain := readStatementTexts(t, "testdata/claims-statements-at-main.txt")
 	var rows []measuredRow
 	type warmWriteRow struct {
@@ -897,8 +831,8 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			continue
 		}
 		measuredNow[pair.now] = sent[0]
-		if pair.kind == "changed" && !slices.ContainsFunc(nowMatcher.Match(sent[0].SQL), func(statement claimwalk.Statement) bool {
-			return statement.Key() == pair.now && !slices.Contains(atMain[pair.now], statement.Text)
+		if pair.kind == "changed" && slices.ContainsFunc(atMain[pair.now], func(text string) bool {
+			return historicalTextMatches(text, sent[0].SQL)
 		}) {
 			t.Errorf("%s: the call sent no text of it that main's texts of it lack, so the run would measure a form main sent:\n%s", pair.now, sent[0].SQL)
 			continue
@@ -917,8 +851,8 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			t.Errorf("main's %s, the pair of %s, has %d texts, want one", pair.main, pair.now, len(mainTexts))
 			continue
 		}
-		if claimwalk.Unread.MatchString(mainTexts[0]) {
-			t.Errorf("main's %s holds %s, a part the walk could not read", pair.main, claimwalk.Unread.FindString(mainTexts[0]))
+		if unreadHistoricalSQL.MatchString(mainTexts[0]) {
+			t.Errorf("main's %s holds %s, a part the historical extraction could not read", pair.main, unreadHistoricalSQL.FindString(mainTexts[0]))
 			continue
 		}
 		args, explicit := mainArgs[pair.now]

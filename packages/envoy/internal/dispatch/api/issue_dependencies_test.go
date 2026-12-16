@@ -1024,3 +1024,35 @@ func requireOwnerLockOrder(t *testing.T, database *store.Store, keys ...string) 
 		t.Fatalf("the scenario wants issues %v in owner lock order, but store.LockOwners takes them as %v", keys, ordered)
 	}
 }
+
+// A PATCH that resends an issue's blocker set changes no delivery-rank input, so the issue's rank
+// revision stays where it was. Removing a blocker does change one, and advances it.
+func TestIssuePatchKeepsRankRevisionForAnUnchangedBlockerSet(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	keys := createListedIssues(t, handler, "CORE", 3)
+	patch := func(body map[string]any) {
+		t.Helper()
+		if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+keys[0], body, "alice"); response.Code != http.StatusOK {
+			t.Fatalf("patch %v: %d %s", body, response.Code, response.Body.String())
+		}
+	}
+	revision := func() int64 {
+		t.Helper()
+		var value int64
+		if err := database.Pool.QueryRow(context.Background(), `select `+store.IssueRankRevisionOf("$1"), keys[0]).Scan(&value); err != nil {
+			t.Fatalf("read the rank revision: %v", err)
+		}
+		return value
+	}
+	patch(map[string]any{"blocked_by": []string{keys[1], keys[2]}})
+	before := revision()
+	patch(map[string]any{"title": "Renamed with the same blockers", "blocked_by": []string{keys[2], keys[1]}})
+	if got := revision(); got != before {
+		t.Fatalf("unchanged blocker set assertion: rank revision %d became %d", before, got)
+	}
+	patch(map[string]any{"blocked_by": []string{keys[1]}})
+	if got := revision(); got <= before {
+		t.Fatalf("removing a blocker left the rank revision at %d (was %d)", got, before)
+	}
+}

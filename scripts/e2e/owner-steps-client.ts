@@ -18,7 +18,7 @@
  *     minted by `mintClaimGrant`, as tools.ts's `register_plan` posts it;
  *   - `stop_task` (args `issue`, `task`): `client.taskStop`, as tools.ts's `stop_task`;
  *   - `handoff_complete` (args as the tool's: `summary`, `verdict`, `return_to`): the phase op
- *     itself (`executePhaseOp`), with `report` as what the pane's handoff record answers;
+ *     itself (`executePhaseOp`), with the pane's own reporter reading its handoff from Dispatch;
  *   - `complete` (args `summary`, `verdict`): `client.handoffComplete` with a fresh grant and
  *     `report`, for a client whose phase op cannot run (one whose state read refuses);
  *   - `state` (args `issue`, `project`): `client.state()`, answering that issue's record, its
@@ -36,6 +36,9 @@ import { resolve } from "node:path";
 // tree the client comes from: a tree of a commit before daemonContract() has a manifest that
 // declares its contract, which daemonContract() answers first.
 import { daemonContract } from "../../packages/contracts/src/daemon-contract";
+import { DISPATCH_CLIENT_USER_AGENT } from "../../packages/envoy-client/src/dispatch-http";
+import { sessionConfigFile } from "../../packages/envoy-client/src/session-settings";
+import type { StepCopy } from "../../packages/pi-shared/src/handoff-record";
 
 interface Request {
   readonly daemon: string;
@@ -56,6 +59,7 @@ const root = resolve(process.env.OWNER_STEPS_CLIENT_ROOT || resolve(import.meta.
 // modules cannot be imported statically.
 const clientModule = await import(resolve(root, "packages/pi-shared/src/daemon-client.ts"));
 const phaseOps = await import(resolve(root, "packages/pi-shared/src/legion-phase-ops.ts"));
+const handoffModule = await import(resolve(root, "packages/pi-shared/src/handoff-record.ts"));
 // Each client states the contract its own tree's plugin speaks, as the plugin passes its own
 // (`daemonContract(pkg, import.meta.dir)`, `packages/pi-legion/src/claim-session.ts`): that tree's
 // manifest's `legion.daemonApiVersion` where it declares one, else its frozen list's greatest
@@ -91,8 +95,16 @@ async function call(): Promise<unknown> {
         {
           daemon: client,
           claim,
-          handoffReport: async () => request.report ?? {},
-          branchHead: async () => "",
+          env: process.env,
+          handoffReport: handoffModule.paneHandoffReport(
+            sessionConfigFile("omp", process.env),
+            process.env,
+            process.cwd(),
+            String(claim.sessionID),
+            DISPATCH_CLIENT_USER_AGENT
+          ),
+          branchHead: (step: StepCopy) =>
+            handoffModule.findPushedBranchHead({ env: process.env, step }),
         },
         { op: "handoff_complete", ...args }
       );

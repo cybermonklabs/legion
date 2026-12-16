@@ -24,13 +24,13 @@ type serverDeliveryState struct {
 	// on every server register mounts: it starts its listening connection on the first of them to
 	// subscribe and stops it with the last.
 	eventRelay *eventStreamRelay
-	// detached is everything a request started that runs on past its client: every keyed write's
-	// handler (keyedWrites, which runs it on a context the client's going away does not cancel) and
-	// every delivery a handler started and did not wait for (a broadcast's recipients, a sweep's
-	// resumed attempts). Each runs on a context the request's end does not cancel, and shutdown
-	// waits for them (waitBackground) before the database pool closes, so a deploy finishes them as
-	// http.Server.Shutdown finishes the requests in flight. A send bound to lifetime instead
-	// was cut off by SIGTERM, which cancels that context before the HTTP drain even begins.
+	// detached is the server's work that no request waits for: every keyed write's handler
+	// (keyedWrites, which runs it on a context the client's going away does not cancel), every
+	// delivery a handler started and did not wait for (a broadcast's recipients, a sweep's resumed
+	// attempts), and the comment lists' warm-up (Background.WarmCommentLists). A request's work
+	// runs on a context the request's end does not cancel, and shutdown waits for all of it
+	// (waitBackground) before the database pool closes. Request deliveries must outlive SIGTERM,
+	// which cancels lifetime before HTTP drains.
 	// Nothing stops it, so its Begin and Go never refuse, and their callers drop the answer.
 	detached duty.Work
 	// beforeTreeStore runs on each detached store of display trees before it stores anything

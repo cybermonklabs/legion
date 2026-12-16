@@ -173,8 +173,8 @@ func queuedRoleHolders(t *testing.T, pool *store.Pool) ([]string, int) {
 }
 
 // heldClaim is the Legion claim token of issue's role, the Claim a publication names for the holder
-// of that role. These tests seed no phase row that names another claim on the role's step, so
-// WorkerClaim yields the role's own token (record.WorkerClaim) and the holder's WorksStep is true.
+// of that role. These tests use the role's own token, not a different claim on its open run, so
+// the holder's WorksStep is true (record.Run.Claim).
 func heldClaim(t *testing.T, issue string, role claim.Role) string {
 	t.Helper()
 	return string(mustClaimToken(t, issue, role))
@@ -717,7 +717,7 @@ func TestTheWorkflowsBootQueuesTheRolePublicationOfALiveClaim(t *testing.T) {
 }
 
 // An end whose claim write failed with an error the daemon owes (here a broken connection,
-// supervise.SortClaimWriteFailure) is not lost: the claim's next decision makes the write, and that
+// fault.ClaimWrite) is not lost: the claim's next decision makes the write, and that
 // write queues the issue's publication in its own transaction (store's putClaim), so the ended
 // session leaves Dispatch's set at the repair, with no restart and no other claim's change. Until
 // then the store holds the claim live, so nothing is queued, and nothing should be: a publication

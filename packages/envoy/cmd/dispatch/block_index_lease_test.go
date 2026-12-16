@@ -4,7 +4,7 @@
 // `basebuild` tag) for theirs. A tag adds its own files to the package, so the one helper both
 // take is in this file, which carries no tag: every build of the package's tests compiles it, the
 // untagged one with no caller. A constraint naming both tags would keep it out of that build, but
-// the configured planner's tag filter (configurations.TaggedFilter in tools/bazelci), which lists
+// the tagged-tests wrapper's tag filter (TaggedFilter in tools/bazelci/cmd/tagged-tests), which lists
 // the tests each tag adds, takes a tag only in its bare form and refuses a file whose constraint
 // names it any other way.
 

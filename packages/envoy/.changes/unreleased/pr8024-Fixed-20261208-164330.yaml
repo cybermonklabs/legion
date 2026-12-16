@@ -1,0 +1,5 @@
+kind: Fixed
+body: An ended document socket sends only the remaining payload of a frame admitted before the end and, when its cause sends one, the close frame. The room takes no message the page completes after the end, including awareness sent before the context watcher runs. If the filter read a message's first frame before an end that sends a close frame, but ygo requests its last byte afterward, the filter discards the close reply too. The existing five-second closing handshake then ends the socket unless EOF, a transport error or server shutdown ends it first, even when the filter had passed no payload yet. Whole messages first read after the end are refused while close replies remain readable; a caller who no longer resolves gets no close frame and starts no such handshake. No timer, stored shape, route, setting, migration or close code changes.
+time: 2026-12-08T16:43:30.251422069Z
+custom:
+    Issue: pr8024

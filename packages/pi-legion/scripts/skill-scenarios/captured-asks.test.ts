@@ -40,9 +40,7 @@ beforeAll(
 );
 
 const fresh = temporaryDirectories("skill-scenarios-captured-asks");
-const servedDirectory = temporaryDirectory("skill-scenarios-captured-asks-served", {
-  removeInBackground: true,
-});
+const servedDirectory = temporaryDirectory("skill-scenarios-captured-asks-served");
 const commit = "36267ca7f326fe9dc622d65c27a76e24c028df27";
 const at = "2026-01-01T00:00:00Z";
 const actor = { kind: "session", id: "ses-owner" };

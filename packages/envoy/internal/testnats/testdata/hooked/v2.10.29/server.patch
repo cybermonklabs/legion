@@ -171,11 +171,32 @@ index 61f3478..2fc8923 100644
  				// Process the actual message here.
  				err = mset.processJetStreamMsg(subject, reply, hdr, msg, lseq, ts)
  
+diff --git a/server/sendq.go b/server/sendq.go
+index 178ec5d..e5c7e00 100644
+--- a/server/sendq.go
++++ b/server/sendq.go
+@@ -46,6 +46,7 @@ func (sq *sendq) internalLoop() {
+ 
+ 	c := s.createInternalSystemClient()
+ 	c.registerWithAccount(s.SystemAccount())
++	measureSendQ(s, c, "sendq.registered")
+ 	c.noIcb = true
+ 
+ 	defer c.closeConnection(ClientClosed)
 diff --git a/server/server.go b/server/server.go
-index 77cd75c..9efacb9 100644
+index 77cd75c..1c7a752 100644
 --- a/server/server.go
 +++ b/server/server.go
-@@ -2422,6 +2422,9 @@ func (s *Server) Shutdown() {
+@@ -1716,6 +1716,8 @@ func (s *Server) setSystemAccount(acc *Account) error {
+ 	s.sys.wg.Add(1)
+ 	s.mu.Unlock()
+ 
++	measureServer(s, "system.account")
++
+ 	// Store in atomic for fast lookup.
+ 	s.sysAcc.Store(acc)
+ 
+@@ -2422,6 +2424,9 @@ func (s *Server) Shutdown() {
  	if s == nil {
  		return
  	}
@@ -185,7 +206,7 @@ index 77cd75c..9efacb9 100644
  	// This is for JetStream R1 Pull Consumers to allow signaling
  	// that pending pull requests are invalid.
  	s.signalPullConsumers()
-@@ -2565,6 +2568,7 @@ func (s *Server) Shutdown() {
+@@ -2565,6 +2570,7 @@ func (s *Server) Shutdown() {
  
  	// Wait for go routines to be done.
  	s.grWG.Wait()
@@ -193,7 +214,7 @@ index 77cd75c..9efacb9 100644
  
  	if opts.PortsFileDir != _EMPTY_ {
  		s.deletePortsFile(opts.PortsFileDir)
-@@ -4171,6 +4175,7 @@ func (s *Server) lameDuckMode() {
+@@ -4171,6 +4177,7 @@ func (s *Server) lameDuckMode() {
  		gp *= -1
  	}
  	s.mu.Unlock()

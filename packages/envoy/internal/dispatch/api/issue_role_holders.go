@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -62,7 +63,7 @@ import (
 // or a stop's retirement of its round's ask. The daemon reads the claim again from its store and
 // builds its memory of the claim again over that row, so its memory and its store both hold the
 // claim live, the set follows them, and the session stays listed (packages/daemon's
-// supervise.SortClaimWriteFailure and settleRefusal).
+// fault.ClaimWrite and supervise.settleRefusal).
 //
 // Each write replaces the issue's whole set under the issue's owner lock (store.LockOwner), which
 // a second write of the same issue waits for, so the stored set is always one whole set, and each
@@ -443,26 +444,11 @@ func (s *server) putIssueRoleHolders(w http.ResponseWriter, r *http.Request) {
 	putIssueRoleHoldersFrom(s, w, r, input.asSetInput(), v1RoleHolderShape, false)
 }
 
-// compareRoleHolderOrder orders holders as the role-holder reads answer them: Legion's roles in the
-// order of legionclaim.Roles first (array_position), every other role after them by name, then
-// session.
+// compareRoleHolderOrder orders holders as the role-holder reads answer them: by role
+// (legionclaim.CompareRoles: Legion's roles in the order of legionclaim.Roles first, as
+// array_position orders them, every other role after them by name), then session.
 func compareRoleHolderOrder(aRole, aSession, bRole, bSession string) int {
-	ai, bi := slices.Index(legionclaim.Roles, aRole), slices.Index(legionclaim.Roles, bRole)
-	switch {
-	case ai >= 0 && bi >= 0 && ai != bi:
-		if ai < bi {
-			return -1
-		}
-		return 1
-	case ai >= 0 && bi < 0:
-		return -1
-	case ai < 0 && bi >= 0:
-		return 1
-	}
-	if aRole != bRole {
-		return strings.Compare(aRole, bRole)
-	}
-	return strings.Compare(aSession, bSession)
+	return cmp.Or(legionclaim.CompareRoles(aRole, bRole), strings.Compare(aSession, bSession))
 }
 
 // foldWins reports whether a holder beats another for its role's one row in issue_role_holders: the

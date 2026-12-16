@@ -30,6 +30,9 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 	if boot.VerdictAppID, err = verdictAppID(env); err != nil {
 		return bootConfig{}, err
 	}
+	if boot.RedeliveryHook, err = redeliveryHook(env); err != nil {
+		return bootConfig{}, err
+	}
 	if boot.MergeWindowRepos, err = mergeWindowRepos(env, boot.NATSDisabled); err != nil {
 		return bootConfig{}, err
 	}
@@ -44,6 +47,22 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 	}
 	if boot.MergeBotGroupSizes, err = mergeBotGroupSizes(env, boot.MergeWindowRepos, boot.MergeBotModes); err != nil {
 		return bootConfig{}, err
+	}
+	switch value := env.get("DISPATCH_MERGE_BOT_CI"); value {
+	case "", "staging":
+		boot.MergeBotCI = "staging"
+	case "dispatch":
+		boot.MergeBotCI = value
+	default:
+		return bootConfig{}, errors.New("DISPATCH_MERGE_BOT_CI must be staging, dispatch or unset")
+	}
+	switch value := env.get("DISPATCH_MERGE_BOT_RETRY_RECORD"); value {
+	case "", "off":
+		boot.MergeBotRetryRecord = "off"
+	case "on":
+		boot.MergeBotRetryRecord = "on"
+	default:
+		return bootConfig{}, errors.New("DISPATCH_MERGE_BOT_RETRY_RECORD must be off, on or unset")
 	}
 	if boot.MergeWindowApprovalCheck, err = mergeWindowApprovalCheck(env, boot.MergeWindowRepos); err != nil {
 		return bootConfig{}, err
@@ -72,6 +91,7 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 		{"DISPATCH_TEST_HOLD_DECISIONS_STEP", &boot.HoldDecisionsStep},
 		{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", &boot.ArchitectureImportAtStart},
 		{"DISPATCH_TEST_CI_RECONCILE_AT_START", &boot.CIReconcileAtStart},
+		{"DISPATCH_TEST_MERGE_BOT_FAST", &boot.MergeBotFast},
 	} {
 		if err := testHookBool(env, setting.name, boot.TestHooksEnabled, setting.target); err != nil {
 			return bootConfig{}, err

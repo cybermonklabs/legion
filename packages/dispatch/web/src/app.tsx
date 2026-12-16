@@ -24,6 +24,7 @@ import {
 
 import { api, isNoIdentity, isUnauthorized } from "./api/client";
 import { useEventFeed } from "./api/event-feed";
+import { githubAccountQuery, useGitHubAccountSharing } from "./api/github-account";
 import { useLiveSocketPill } from "./api/live-socket";
 import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
@@ -63,6 +64,7 @@ import { MarginColumn } from "./features/margin/MarginColumn";
 import { MarginProvider } from "./features/margin/margin-context";
 import { DEFAULT_MARGIN_WIDTH } from "./features/margin/margin-width";
 import { AgentRegistryPoller } from "./features/refs/agent-registry";
+import { setGitHubSnippetReader } from "./features/refs/github-snippets";
 import { TextAskCard } from "./features/refs/markdown-cards";
 import {
   buildPersonPath,
@@ -78,6 +80,7 @@ import {
 import { RefPreviewHost } from "./features/refs/RefPreview";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "./features/refs/ref-preview-card";
 import { ReferenceNamesProvider } from "./features/refs/reference-names";
+import { PageReadTogether, usePageReadsPending } from "./features/refs/reference-reads-together";
 import { AgentWorkspaceNavigation, useWorkspaceDocumentLinks } from "./features/refs/WorkspaceLink";
 import { useRecordRecents } from "./features/search/recents";
 import { SearchPalette } from "./features/search/SearchPalette";
@@ -179,6 +182,7 @@ export const DASHBOARD_ROUTES = createRoutesFromElements(
 );
 
 function IssuePageFallback(): ReactNode {
+  usePageReadsPending(true);
   return (
     <div aria-busy="true">
       <header className={`mb-6 border-b pb-6 ${borderDefault}`}>
@@ -236,6 +240,7 @@ function IssuePageFallback(): ReactNode {
  * `IssuePageFallback`.
  */
 function IssueFrameFallback(): ReactNode {
+  usePageReadsPending(true);
   return (
     <div aria-busy="true" className="px-3.5 pt-2 md:px-7">
       <div className={`h-4 w-16 animate-pulse rounded ${skeletonBg}`} />
@@ -1221,51 +1226,53 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             carries `data-document-scroll`, so the foot's end room goes here; in the frame the
             column beside the Contents pane carries it (`IssueOutlinePage.tsx`; `FOOT_LAYERS` in
             `hooks/useFootInset.ts` says why). */}
-        <main
-          className={
-            issueFrame
-              ? `min-h-dvh min-w-0 flex-1 outline-none md:pl-14 ${pagePaperBg}`
-              : `min-w-0 flex-1 outline-none xl:order-2 ${mainInset} ${fillsViewport ? "flex min-h-0 flex-col" : ""} ${mainLayoutClass}`
-          }
-          data-shell-layout={issueFrame || fullWidth ? "full-width" : "standard"}
-          {...(issueFrame ? { [NO_HOVER_PREVIEW_ATTRIBUTE]: "" } : {})}
-          {...(!issueFrame && !fillsViewport ? { [DOCUMENT_SCROLL_ATTRIBUTE]: "" } : {})}
-          data-testid="main-content"
-          id="main-content"
-          ref={mainRef}
-          tabIndex={-1}
-        >
-          <ChoiceSwapRange entry={location.key} frame={issueFrame} main={mainRef} />
-          <ErrorBoundary region="this page" resetKey={location.pathname}>
-            <Suspense fallback={issueFrame ? <IssueFrameFallback /> : <IssuePageFallback />}>
-              {dashboardPage}
-            </Suspense>
-          </ErrorBoundary>
-          {/* The live views the person has open, inside `<main>` so each takes the layout and
+        <PageReadTogether page={location.pathname}>
+          <main
+            className={
+              issueFrame
+                ? `min-h-dvh min-w-0 flex-1 outline-none md:pl-14 ${pagePaperBg}`
+                : `min-w-0 flex-1 outline-none xl:order-2 ${mainInset} ${fillsViewport ? "flex min-h-0 flex-col" : ""} ${mainLayoutClass}`
+            }
+            data-shell-layout={issueFrame || fullWidth ? "full-width" : "standard"}
+            {...(issueFrame ? { [NO_HOVER_PREVIEW_ATTRIBUTE]: "" } : {})}
+            {...(!issueFrame && !fillsViewport ? { [DOCUMENT_SCROLL_ATTRIBUTE]: "" } : {})}
+            data-testid="main-content"
+            id="main-content"
+            ref={mainRef}
+            tabIndex={-1}
+          >
+            <ChoiceSwapRange entry={location.key} frame={issueFrame} main={mainRef} />
+            <ErrorBoundary region="this page" resetKey={location.pathname}>
+              <Suspense fallback={issueFrame ? <IssueFrameFallback /> : <IssuePageFallback />}>
+                {dashboardPage}
+              </Suspense>
+            </ErrorBoundary>
+            {/* The live views the person has open, inside `<main>` so each takes the layout and
               the iOS keyboard fit the live route already has, and beside the routes rather than
               under them: a view outlives the address that opened it, so neither leaving the
               live route, nor another page's throw, nor a lazy page suspending may unmount it.
               The live route's own element renders nothing. */}
-          <MountedLiveViews
-            collapsed={agentColumnHidden}
-            compact={isCompactViewport}
-            onCollapsedChange={setAgentColumnHidden}
-            onSheetClose={() => setAgentSheetOpen(false)}
-            onWidthChange={(width) => setAgentColumnWidth(clampColumnWidth(width))}
-            sheetOpen={agentSheetOpen}
-            sheetTriggerRef={agentSheetTrigger}
-            width={agentColumnWidth}
-            workspace={workspace}
-          />
-        </main>
-        <ErrorBoundary region="the margin" resetKey={location.pathname}>
-          <MarginColumn
-            collapsed={marginHidden}
-            onCollapsedChange={setMarginHidden}
-            onWidthChange={setMarginWidth}
-            width={marginWidth}
-          />
-        </ErrorBoundary>
+            <MountedLiveViews
+              collapsed={agentColumnHidden}
+              compact={isCompactViewport}
+              onCollapsedChange={setAgentColumnHidden}
+              onSheetClose={() => setAgentSheetOpen(false)}
+              onWidthChange={(width) => setAgentColumnWidth(clampColumnWidth(width))}
+              sheetOpen={agentSheetOpen}
+              sheetTriggerRef={agentSheetTrigger}
+              width={agentColumnWidth}
+              workspace={workspace}
+            />
+          </main>
+          <ErrorBoundary region="the margin" resetKey={location.pathname}>
+            <MarginColumn
+              collapsed={marginHidden}
+              onCollapsedChange={setMarginHidden}
+              onWidthChange={setMarginWidth}
+              width={marginWidth}
+            />
+          </ErrorBoundary>
+        </PageReadTogether>
         <SearchPalette onClose={() => setBarOpen(false)} open={barOpen} />
         <InboxDrawer onClose={() => setInboxDrawerOpen(false)} open={inboxDrawerOpen} />
         <ShortcutHelp onClose={() => setHelpSnapshot(null)} snapshot={helpSnapshot} />
@@ -1293,6 +1300,19 @@ function AuthenticatedApp({ user }: { user: AuthenticatedUser }): ReactNode {
   useEffect(() => {
     writesOf(queryClient).resume(login);
   }, [login, queryClient]);
+  const githubAccount = useQuery(githubAccountQuery(user.principal_key));
+  useGitHubAccountSharing(user.principal_key, githubAccount.data);
+  // Set the partition before child layout effects paint. Source waits for the first account
+  // read where a verified principal exists, rather than drawing under an unknown generation. A
+  // failed account read partitions as unlinked, so public snippets still draw; the server bounds
+  // each answer's authority, and the next account read that succeeds moves the partition.
+  setGitHubSnippetReader(
+    login,
+    user.principal_key ?? "",
+    user.principal_key === undefined || githubAccount.isError
+      ? null
+      : (githubAccount.data ?? "pending")
+  );
   useEventFeed();
   // Every Markdown body the shell renders - routes, the margin, the inbox drawer, previews and
   // dialogs - draws a decision block in its text as the read-only card (`TextAskCard`).
@@ -1388,6 +1408,7 @@ export function AuthGate(): ReactNode {
   const signedOut = whoAmI.isError && isUnauthorized(whoAmI.error);
   useEffect(() => {
     if (!signedOut) return;
+    setGitHubSnippetReader("");
     queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== "whoami" });
   }, [queryClient, signedOut]);
   // A sign-out that lands ends the person's session at this browser, whichever way it lands: this
@@ -1399,6 +1420,7 @@ export function AuthGate(): ReactNode {
   useEffect(
     () =>
       writesOf(queryClient).onSignedOut((person) => {
+        setGitHubSnippetReader("");
         liveViewsSignedOut(queryClient, person);
         draftStoresSignedOut(queryClient, person);
       }),

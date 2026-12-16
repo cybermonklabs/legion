@@ -28,23 +28,32 @@ func TestAHookPromptNamesTheAgentOfItsRolesStep(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
+		step  string
 		agent claim.Role
 		want  claim.Token
 	}{
-		{name: "a keyed agent on the tester's step", agent: claim.RoleImplementer, want: wakeTokenOf(t, "LEGION-208", claim.RoleImplementer)},
-		{name: "the tester's own claim", agent: claim.RoleTester},
+		{name: "a keyed agent on the tester's step", step: "tester:a", agent: claim.RoleImplementer, want: wakeTokenOf(t, "LEGION-208", claim.RoleImplementer)},
+		{name: "the tester's own claim", step: "tester", agent: claim.RoleTester},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
 			issue := claimFieldsIssue()
 			seedIssue(t, pool, issue)
+			seedStepsPlan(t, pool, issue.Key, issue.Generation, "implementer:a", tc.step)
+			seedAt(t, pool, issue, phase.Testing)
 			seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: wakeTokenOf(t, issue.Key, tc.agent),
 				StepTask: "a", StepPlace: 2, Entry: 1})
+			seedRunAt(t, pool, issue.Key, issue.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2},
+				wakeTokenOf(t, issue.Key, tc.agent), record.RunEntry{Entry: 1}, stepClock, true)
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			hook := Hook{Name: "review-again", On: HookEventWorkBack, Every: 1, Roles: []claim.Role{claim.RoleTester}, Prompt: "Test it again."}
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-				return engine.fireHook(ctx, tx, noPlanScope(issue), hook, phase.Reviewing, phase.Testing, 1, map[string]int{"reviewing-testing": 1}, nil)
+				s, err := firstScope(ctx, tx, engine, issue)
+				if err != nil {
+					return err
+				}
+				return engine.fireHook(ctx, tx, s, hook, phase.Reviewing, phase.Testing, 1, map[string]int{"reviewing-testing": 1}, nil)
 			})
 			rows := issueOutboxOf(t, pool, issue.Key, string(record.OutboxKindHookPrompt))
 			if len(rows) != 1 {
@@ -85,7 +94,11 @@ func TestOnlyTheFailureOfTheStepsWorkerHoldsTheIssue(t *testing.T) {
 			pool := migratedPool(t)
 			issue := claimFieldsIssue()
 			seedIssue(t, pool, issue)
+			seedStepsPlan(t, pool, issue.Key, issue.Generation, "implementer:a", "tester:a")
+			seedAt(t, pool, issue, phase.Testing)
 			seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: keyed, StepTask: "a", StepPlace: 2, Entry: 1})
+			seedRunAt(t, pool, issue.Key, issue.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2},
+				keyed, record.RunEntry{Entry: 1}, stepClock, true)
 			if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "supervise:tester:failed:"+string(tc.named),
 				intake.ClaimFailed{Issue: issue.Key, Role: claim.RoleTester, Claim: tc.named, Reason: "the launch budget ran out"},
 				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {

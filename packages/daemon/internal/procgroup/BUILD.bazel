@@ -5,13 +5,18 @@ go_library(
     srcs = ["procgroup.go"],
     importpath = "github.com/sjawhar/legion/daemon/internal/procgroup",
     visibility = ["//packages/daemon:__subpackages__"],
-    deps = ["//packages/daemon/internal/programbound"],
+    deps = [
+        "//packages/daemon/internal/fault",
+        "//packages/daemon/internal/programbound",
+    ],
 )
 
 go_test(
     name = "procgroup_test",
     srcs = ["procgroup_test.go"],
+    deadline = 900,  # keep
     embed = [":procgroup"],
+    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
     tags = ["x86_64"],
     deps = ["//packages/daemon/internal/testwait"],
 )

@@ -3,6 +3,11 @@
 These are octokit/webhooks' public examples, not captured production requests.
 Every JSON file is the scrub command's unedited output from its source URL below.
 
+The sibling `status-example.json` and `repository-example.json` are reduced, anonymized excerpts
+of the same source's [status](https://github.com/octokit/webhooks/blob/aa80c24a3f55354465b8b1438d33dd5602956d0d/payload-examples/api.github.com/status/payload.json)
+and [repository](https://github.com/octokit/webhooks/blob/aa80c24a3f55354465b8b1438d33dd5602956d0d/payload-examples/api.github.com/repository/edited.payload.json)
+examples. They retain the identity fields used in delivery digest tests.
+
 The examples retain octokit/webhooks' [MIT copyright and permission notice](LICENSE).
 The notice is copied from the pinned source commit below.
 

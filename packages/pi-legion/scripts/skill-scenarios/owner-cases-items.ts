@@ -192,7 +192,7 @@ function reviewStepRule(evidence: OwnerCasesEvidence): ClauseResult {
  * agent `key`, so a step of the implementer's own key is the implementer's. A plan with no task
  * that holds an implementer step fails, as review-step's does, and a task with malformed steps
  * holds none. A run whose plan Legion's daemon refuses whole counts as one that wrote no plan,
- * whatever this verdict (refusedPlans). A source head that names no attestation runs no case of
+ * whatever this verdict (refusedPlans). A source head that holds no attestation runs no case of
  * split (ownerCasesSet), so a run scored on the item whose record's `attestation.steps` is null is
  * the rig's fault; an empty list is a head that takes no role as attesting, and every plan fails
  * it. */

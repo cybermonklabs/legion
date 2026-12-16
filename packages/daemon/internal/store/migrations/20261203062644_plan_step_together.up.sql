@@ -1,0 +1,46 @@
+-- 20261203062644_plan_step_together.up.sql — the mark of a step that runs together with the step
+-- before it.
+--
+-- Stored plans can join two or more steps of one task with `+` (`tester+reviewer`,
+-- plan.ParseSteps). Public plan registration and default_steps stay serial in this release. Each step
+-- of a join keeps its own place, one role at each, as plan_steps holds them, and the join is a mark
+-- on each step of it after the first (plan.Step.Together, record.PlanStep.Together):
+--
+--   - plan_steps.together, true for a step that runs together with the step at the place before
+--     it, false for every other step, with the check that the first step of a task runs together
+--     with none (plan_steps_together_check).
+--
+-- false is a step that runs after the step before it, and the value of every row this migration
+-- finds: no release before this one joined steps, so a row the release before wrote reads as not
+-- joined. record's PutPlan writes it, Plan and PlanStepsOf read it, and CarryPlan copies it. It
+-- changes no outbox kind.
+--
+-- There is no down file. This directory keeps none — migrations here are forward-only — so the way
+-- back is the one transaction that closes this header, its last paragraph (migrations.WayBack), run
+-- with every daemon of the database stopped and before the earlier image is pinned.
+-- Use PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1.
+-- Run the way back of 20261203095600_join_reports before this one when the rollback requires both.
+-- Both run before the way back that drops plan_tasks or plan_steps.
+-- Follow the recorded application order, not migration stamps ("The ways back a rollback runs" in docs/kubernetes.md).
+-- plan_steps holds every project's rows, so the way back applies to the whole database.
+-- It drops the column and its check, then deletes this migration's version row.
+-- Each statement runs again without error, even after 20261117034837's way back drops plan_steps.
+--
+-- The release before names each column of plan_steps in every statement it runs (its record's
+-- PutPlan, Plan, PlanStepsOf and CarryPlan) and names not this one, so it boots and writes its
+-- steps with the column in place, each at its default, and boots after the transaction too. But it
+-- neither writes nor reads the column: it walks the steps of a join one after the other, and a
+-- join written before the rollback would stand on each step that release does not write again and
+-- be read by this release after a roll forward, in the middle of that walk. With the column
+-- dropped and the row deleted, store.apply runs this file again at the roll forward, which adds
+-- the column again, with no step joined. What the way back costs: a task whose steps a plan joined
+-- walks them one after the other under the release before and after the roll forward too.
+-- Public plan registration refuses joins and default_steps stays serial in this release.
+--
+-- begin;
+-- alter table if exists plan_steps drop column if exists together;
+-- delete from schema_version where version = 20261203062644;
+-- commit;
+alter table plan_steps
+  add column together boolean not null default false,
+  add constraint plan_steps_together_check check (not together or position > 1);
