@@ -98,6 +98,7 @@ var newsHoldings = []newsHolding{
 // instead, as a task of no entry refuses a newer one under the root architect's rule (a wake's),
 // the entry's task would wait for a turn of the news first.
 func TestAnEntrysTaskTakesTheUntakenNewsTasksPlaceForEveryRole(t *testing.T) {
+	t.Parallel()
 	for _, role := range newsRoles {
 		for _, held := range newsHoldings {
 			t.Run(role.name+"/"+held.name, func(t *testing.T) {
@@ -146,6 +147,7 @@ func TestAnEntrysTaskTakesTheUntakenNewsTasksPlaceForEveryRole(t *testing.T) {
 // sent. So the agent is sent the two in that order: the news, then the task of no entry — a root
 // architect's wake (workflow's wakeRow), or a phase worker's resume task.
 func TestAStartOfNoEntryWaitsBehindAnUntakenNewsTask(t *testing.T) {
+	t.Parallel()
 	for _, role := range newsRoles {
 		t.Run(role.name, func(t *testing.T) {
 			h := newHarnessOf(t, role.claim)
@@ -185,6 +187,7 @@ func TestAStartOfNoEntryWaitsBehindAnUntakenNewsTask(t *testing.T) {
 // entry's work while it holds nothing else. Its retirement after that turn leaves the served entry
 // too.
 func TestATaskOfNewsAloneRaisesNoEntryAndConfirmsNoHandshake(t *testing.T) {
+	t.Parallel()
 	queued := time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)
 	for _, role := range newsRoles {
 		t.Run(role.name, func(t *testing.T) {
@@ -224,6 +227,7 @@ func TestATaskOfNewsAloneRaisesNoEntryAndConfirmsNoHandshake(t *testing.T) {
 // confirmation carries that copy. No delivery id is prompted twice, so the shim forwards each and
 // answers none from its own record (shimwire's Dedupe): no prompt is taken twice.
 func TestAResentEntryTaskRecordsTheNewsItsOwnPromptCarried(t *testing.T) {
+	t.Parallel()
 	const (
 		firstNews  = `{"task":"the work of generation 2, entry 2","items":[{"issue":"LEGION-208","audience":"architect","step":"spec","artifact":"artifact-spec","from":4,"to":5}]}`
 		resentNews = `{"task":"the work of generation 2, entry 2","items":[{"issue":"LEGION-208","audience":"architect","step":"spec","artifact":"artifact-spec","from":4,"to":6}]}`
