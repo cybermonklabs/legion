@@ -729,7 +729,8 @@ func TestGitHubConditionalStorePartialBody(t *testing.T) {
 		}
 	}
 	r.answerWith(conditionalAnswer(200, http.Header{"Etag": {`"complete"`}}, "complete"))
-	// An interrupted copy has no normal call line, so do not use conditionalRead's log wait.
+	// An interrupted copy writes its call line, marked aborted, as its handler aborts, which can
+	// be after the command's read failed, so conditionalRead's count of lines is not this call's.
 	r.get(client, "https://"+conditionalHost+"/partial", "Authorization", "Bearer "+workerPlaceholder)
 	conditionalValidator(t, r, "", "")
 }
