@@ -38,7 +38,7 @@ import {
 } from "./textarea-list-place";
 import { type MovedBlock, readsBack } from "./textarea-list-readback";
 import { type Block, type Item, type List, lineEndAt, lineStart } from "./textarea-list-reading";
-import { endingParagraph, fits, itemLines } from "./textarea-list-tree";
+import { endingParagraph, fits, holdsBlocks, itemLines } from "./textarea-list-tree";
 
 /**
  * Tab and Shift+Tab planning: the edit either key makes for the caret's item (`listTabEdit`) or
@@ -449,12 +449,12 @@ function selectionTabEdit(
       const node = nodes[at];
       const start = node.position?.start;
       if (start?.offset !== undefined && start.offset - start.column + 1 > to) break;
-      if (node.type === "blockquote") {
-        visit(node.children, undefined, quotes + 1, depth + 1);
+      if (node.type !== "list") {
+        // A footnote's definition holds its blocks as a quote does, with no `>` of its own.
+        const quote = node.type === "blockquote" ? 1 : 0;
+        if (holdsBlocks(node)) visit(node.children, undefined, quotes + quote, depth + 1);
+        continue;
       }
-      // A footnote's definition holds its blocks as a quote does, with no `>` of its own.
-      if (node.type === "footnoteDefinition") visit(node.children, undefined, quotes, depth + 1);
-      if (node.type !== "list") continue;
       const lifted: number[] = [];
       // What a touched item joins on Tab (`sinkItem`): no item before the list's first stays.
       const target: SinkTarget = {

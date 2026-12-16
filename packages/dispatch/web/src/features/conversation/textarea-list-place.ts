@@ -20,6 +20,7 @@ import {
 import {
   blockEnd,
   continuedItem,
+  holdsBlocks,
   itemAt,
   itemBlockOnLine,
   type Located,
@@ -70,7 +71,7 @@ export function blockLines(
     for (const node of nodes) {
       if (node.type === "listItem") visit(node.children, node);
       else if (node.type === "list") visit(node.children, undefined);
-      else if (node.type === "blockquote" || node.type === "footnoteDefinition") {
+      else if (holdsBlocks(node)) {
         const first = node.children[0]?.position?.start.offset;
         const from = node.position?.start.offset;
         const to = first === undefined ? blockEnd(text, node) : lineStart(text, first) - 1;
@@ -298,39 +299,59 @@ export function laterParagraph(text: string, start: number, tree: readonly Block
  *  written as spaces (`innerLead`). Where `found` opens with a list whose first item's marker
  *  follows `head` on the line, a caret past the place after `head`'s marker and padding stands in
  *  the inner item, as `itemPlace` reads it, and so on inward, as the Proof editor's caret stands
- *  in the inner item there. Where `found` opens on that line with a quote that opens with a
- *  list, as in `- > - q`, or with quotes nested on the line down to one that does, as in
- *  `- > > - q`, the line is no list item line of `found`, which the editor holds with an empty
- *  first paragraph before the quote, but one of that list's first item: every caret on it stands
- *  in that item, as in `> - q` or `> > - q`, at the innermost quote's first level, and a new marker
- *  of its list goes after the line's quotes, the markers before them as spaces. */
+ *  in the inner item there. Where `found` opens on that line with a quote or a footnote's
+ *  definition that opens with a list, as in `- > - q` or `- [^1]: - q`, or with such blocks nested
+ *  on the line down to one that does, as in `- > > - q`, the line is no list item line of `found`,
+ *  which the editor holds with no paragraph of its own before that block, but one of that list's
+ *  first item: a caret on it stands in that item, as in `> - q` or `> > - q`, at the innermost
+ *  block's first level, and a new marker of its list goes after the line's quotes and the
+ *  definitions' four columns, the markers before them as spaces. A caret before a definition's
+ *  label, in or right after the marker before it, stands in the item that holds the definition,
+ *  as the editor's caret stands before that item's first block there. */
 function caretItem(text: string, start: number, caret: number, found: Located, head: ListMarker) {
   let item = found;
   let itemHead = head;
   for (;;) {
     const words = itemHead.wordsStart;
     const first = item.item.children[0];
-    if (first?.type === "blockquote" && first.position?.start.offset === words) {
-      // The innermost of the quotes that open on the line, each the first block of the one before.
-      let quote = first;
-      let quotes = item.quotes + 1;
+    if (
+      first !== undefined &&
+      first.type !== "list" &&
+      holdsBlocks(first) &&
+      first.position?.start.offset === words &&
+      (first.type !== "footnoteDefinition" || caret >= words)
+    ) {
+      // The innermost of the blocks that open on the line, each the first block of the one before.
+      let holder = first;
+      let quotes = item.quotes;
+      let depth = item.depth;
       for (;;) {
-        const inside = quote.children[0];
+        if (holder.type === "blockquote") quotes++;
+        depth++;
+        const inside = holder.children[0];
         const at = inside?.position?.start.offset;
-        if (inside?.type !== "blockquote" || at === undefined || at > lineEndAt(text, start)) break;
-        quote = inside;
-        quotes++;
+        if (
+          inside === undefined ||
+          inside.type === "list" ||
+          !holdsBlocks(inside) ||
+          at === undefined ||
+          at > lineEndAt(text, start) ||
+          (inside.type === "footnoteDefinition" && caret < at)
+        ) {
+          break;
+        }
+        holder = inside;
       }
-      const list = quote.children[0];
+      const list = holder.children[0];
       const inner = list?.type === "list" ? list.children[0] : undefined;
       const at = inner?.position?.start.offset;
       const innerHead =
         at === undefined || at > lineEndAt(text, start) ? undefined : markerAt(text, at, quotes);
       if (list?.type !== "list" || inner === undefined || innerHead === undefined) break;
       item = {
-        after: quote.children.slice(1),
+        after: holder.children.slice(1),
         before: undefined,
-        depth: item.depth + quotes - item.quotes + 2,
+        depth: depth + 2,
         item: inner,
         lineQuotes: item.lineQuotes,
         list,

@@ -20,7 +20,6 @@ import { holdsBoxOrNothing, openingWords } from "./textarea-list-place";
 import { type MovedBlock, readsBack } from "./textarea-list-readback";
 import {
   type Block,
-  footnotePrefix,
   type Item,
   type List,
   lineEndAt,
@@ -35,6 +34,7 @@ import {
   containingItems,
   endingParagraph,
   fits,
+  holdsBlocks,
   type Located,
 } from "./textarea-list-tree";
 
@@ -46,26 +46,30 @@ import {
  * plan that would read another block otherwise.
  */
 
-/** The marker's container ordinal, counting quotes and list items, not its Markdown list depth.
- *  The same ordinal selects that item's indentation on a later line. */
+/** Whether `piece` is a quote's `>` or a list item's own: its marker, or its indent on a later
+ *  line. */
+function quoteOrItem(piece: PrefixPiece): boolean {
+  return piece.kind === "quote" || piece.kind === "list" || piece.role === "itemIndent";
+}
+
+/** The marker's container ordinal, counting quotes and list items (`quoteOrItem`), not its
+ *  Markdown list depth. The same ordinal selects that item's indentation on a later line. */
 export function itemDepth(text: string, head: ListMarker): number {
   let depth = 0;
   for (const piece of sourceLine(text, head.at).pieces) {
     if (piece.start === head.at && piece.kind === "list") return depth;
-    if (piece.kind !== "space" || piece.role === "itemIndent") depth++;
+    if (quoteOrItem(piece)) depth++;
   }
   throw new Error("The item's marker is absent from its source line");
 }
 
 /** The whitespace piece at the container ordinal `depth`, or its insertion byte offset when
- *  that container has no whitespace piece. Quote-owned blanks and a footnote definition's prefix
- *  (`footnotePrefix`) are never the item's indent. */
+ *  that container has no whitespace piece. Quote-owned blanks and a footnote definition's indent
+ *  are never the item's indent. */
 function lineTarget(line: SourceLine, depth: number): PrefixPiece | number {
-  const containers = line.pieces.filter(
-    (piece) => piece.kind !== "space" || piece.role === "itemIndent"
-  );
+  const containers = line.pieces.filter(quoteOrItem);
   const indent = (piece: PrefixPiece | undefined) =>
-    piece?.kind === "space" && piece.role !== "quoteSpace" && !footnotePrefix(piece);
+    piece?.kind === "space" && piece.role !== "quoteSpace" && piece.role !== "footnote";
   const own = containers[depth];
   if (own?.role === "itemIndent") return own;
   if (own !== undefined) {
@@ -106,7 +110,7 @@ export function writeLine(
   if (remaining < 0) {
     for (let index = targetIndex - 1; index >= 0 && remaining < 0; index--) {
       const piece = line.pieces[index];
-      if (piece.kind !== "space" || piece.role === "quoteSpace" || footnotePrefix(piece)) break;
+      if (piece.kind !== "space" || piece.role === "quoteSpace" || piece.role === "footnote") break;
       if (piece.start < from) break;
       const width = Math.max(0, piece.columns + remaining);
       widths.set(piece, width);
@@ -123,7 +127,7 @@ export function writeLine(
   const last = line.pieces[lastMarker];
   const emptyList = !line.verbatim && line.contentStart === line.end && last?.kind === "list";
   for (const [index, piece] of line.pieces.entries()) {
-    if (piece.kind !== "space" || piece.role === "footnoteLabel") continue;
+    if (piece.kind !== "space") continue;
     if (piece.start < from || piece.end > to) continue;
     let columns = widths.get(piece) ?? piece.columns;
     // CommonMark puts an empty item's content one column past its marker, whatever blanks follow.
@@ -146,9 +150,7 @@ export function writeLine(
 /** Whether `line` holds no words inside the container `depth` deep: no quote or marker of its own
  *  there, and only blanks from its block content on. */
 function lineIsBlank(text: string, line: SourceLine, depth: number): boolean {
-  const inner = line.pieces
-    .filter((piece) => piece.kind !== "space" || piece.role === "itemIndent")
-    .slice(depth);
+  const inner = line.pieces.filter(quoteOrItem).slice(depth);
   return (
     inner.every((piece) => piece.kind === "space") &&
     /^[ \t]*$/.test(text.slice(line.contentStart, line.end))
@@ -190,9 +192,10 @@ export function shiftLines(
 }
 
 /** A new marker with no words cannot keep lazy paragraph lines without their missing containers.
- *  A lazy line keeps its own quotes, and the marker line's containers past them go in after those
- *  (`sourceLead`). A missing quote follows directly; before any other piece, a last quote with no
- *  blank needs its own space so the following indent keeps its columns past the quote's content.
+ *  A lazy line keeps its own quotes and definition prefixes, and the marker line's containers past
+ *  them go in after those (`sourceLead`). A missing quote follows directly; before any other piece,
+ *  a last quote with no blank needs its own space so the following indent keeps its columns past
+ *  the quote's content.
  *  A fence or HTML block that `item` leaves open holds the text's last line of only blanks, which
  *  the item's content column takes in full, though micromark ends the block, and the item, at
  *  that line's start, past `end`: past a new content column its blanks would be the block's, so it
@@ -213,14 +216,15 @@ export function shiftLaterLines(
   let lazy = blankMarker;
   for (let at = text.indexOf("\n", after) + 1; at > 0 && at < end; ) {
     const line = sourceLine(text, at);
-    const view = lineView(line, quotes);
+    const view = lineView(line, quotes, head.definitions);
     const blank = lineIsBlank(text, line, depth);
-    if (!blank && lazy && (view.quotes < quotes || view.indent < content)) {
-      if (view.quotes === quotes) {
+    const holders = view.quotes === quotes && view.definitions === head.definitions;
+    if (!blank && lazy && (!holders || view.indent < content)) {
+      if (holders) {
         writeLine(line, content + shift - view.indent, lineTarget(line, depth), edits);
       } else {
         const marker = sourceLine(text, head.at);
-        const own = marker.start + lineView(marker, view.quotes).prefixEnd;
+        const own = marker.start + lineView(marker, view.quotes, view.definitions).prefixEnd;
         const to = marker.start + head.prefixEnd;
         const nextPiece = marker.pieces.find(
           (piece) =>
@@ -249,7 +253,10 @@ export function shiftLaterLines(
   const open = item.position?.end.offset;
   if (shift === 0 || open === undefined || open <= end || text.includes("\n", open)) return;
   const line = sourceLine(text, open);
-  if (lineIsBlank(text, line, depth) && lineView(line, quotes).indent >= content) {
+  if (
+    lineIsBlank(text, line, depth) &&
+    lineView(line, quotes, head.definitions).indent >= content
+  ) {
     writeLine(line, shift, lineTarget(line, depth), edits);
   }
 }
@@ -340,7 +347,10 @@ export function moveItem(
   if (end === undefined) return undefined;
   const nextIndent = head.indent + by;
   const quoteSpace = head.needsQuoteSpace && nextIndent > 0 ? 1 : 0;
-  const nextBase = head.baseColumn + quoteSpace;
+  // A marker split onto a line of its own stands past that line's prefix, which writes a footnote
+  // definition's label as the four columns of a later line, not as the label's own columns.
+  const nextBase =
+    (head.split === undefined ? head.baseColumn : head.split.prefix.length) + quoteSpace;
   const line = sourceLine(text, head.at);
   const depth = itemDepth(text, head);
   // The opening rewrites the marker line from its first edit on, so the line's own writing stops
@@ -435,12 +445,7 @@ function itemsUpTo(nodes: readonly Block[], at: number): readonly Item[] | undef
       const index = node.children.findIndex((item) => item.position?.start.offset === at);
       if (index !== -1) return node.children.slice(0, index + 1);
     }
-    if (
-      node.type === "list" ||
-      node.type === "listItem" ||
-      node.type === "blockquote" ||
-      node.type === "footnoteDefinition"
-    ) {
+    if (holdsBlocks(node)) {
       const found = itemsUpTo(node.children, at);
       if (found !== undefined) return found;
     }
@@ -649,7 +654,7 @@ export function liftItems(
   // Blocks that would start at or past the content column of the last item taken in would read
   // in that item, unless it holds nothing and a blank line ends it before them; they go to the
   // lifted item's content column, where the editor puts them.
-  const firstIndent = lineView(sourceLine(text, blocksStart), quotes).indent;
+  const firstIndent = lineView(sourceLine(text, blocksStart), quotes, parent.definitions).indent;
   const ended = takenIn?.empty === true && /\n[ \t>]*\n/.test(text.slice(takenIn.end, blocksStart));
   if (takenIn !== undefined && !ended && firstIndent + shift >= takenIn.content) {
     shift = content - firstIndent;

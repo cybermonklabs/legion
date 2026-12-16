@@ -59,11 +59,12 @@ function inWordsPlace(text: string, context: SplitContext): InWordsPlace {
     : ((inner === undefined ? /^[ \t]*/ : /^\s*/).exec(text.slice(place, lineEnd))?.[0] ?? "");
   const lineFrom = lineStart(text, place);
   const source = sourceLine(text, lineFrom);
-  const lineIndent = lineView(source, found.quotes);
+  const lineIndent = lineView(source, found.quotes, head.definitions);
   const codeBlanks = inner?.code ? source.codeBlanks : undefined;
   const fences =
     /`{3}/.test(inner?.close ?? "") &&
     (lineIndent.quotes < found.quotes ||
+      lineIndent.definitions < head.definitions ||
       lineIndent.indent + (codeBlanks?.columnsAt(place) ?? 0) < contentIndent(head) + 4);
   const breakAt =
     lineFrom > start &&
@@ -300,11 +301,15 @@ function leftOpening(
   const { found, head, start, words } = context;
   const from = lineStart(text, cut);
   const source = sourceLine(text, from);
-  const view = lineView(source, found.quotes);
+  const view = lineView(source, found.quotes, head.definitions);
   return {
     closing,
     cut,
-    lazy: from !== start && (view.quotes < found.quotes || view.indent < contentIndent(head)),
+    lazy:
+      from !== start &&
+      (view.quotes < found.quotes ||
+        view.definitions < head.definitions ||
+        view.indent < contentIndent(head)),
     words: from === start ? words : Math.min(cut, source.contentStart),
   };
 }

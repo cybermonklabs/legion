@@ -2,6 +2,7 @@ import {
   type Block,
   codeFence,
   emptyItemChain,
+  footnotePrefix,
   lineStart,
   lineView,
   type Probe,
@@ -15,6 +16,7 @@ import {
 import {
   containingItems,
   continuedItem,
+  holdsBlocks,
   itemBlockOnLine,
   locate,
   nestedItems,
@@ -83,11 +85,11 @@ function sourceReading(text: string): Reading {
   }
   lastChainLines = judged;
   // Whether the candidate at `index` would leave the item whose words it goes on with in `blocks`,
-  // or read as that item's code, once its probe goes before it: where it misses a quote marker the
-  // item stands in or the item's content column, or starts four or more columns past it. Such a
-  // line is no chain under those words. Where `blocks` holds the line's probe (`probed`), those
-  // words are the ones that end right above it. An item that `text` holds no marker line of, as
-  // one only a probe makes, is left to the reads.
+  // or read as that item's code, once its probe goes before it: where it misses a quote marker or a
+  // footnote definition's prefix the item stands in or the item's content column, or starts four or
+  // more columns past it. Such a line is no chain under those words. Where `blocks` holds the
+  // line's probe (`probed`), those words are the ones that end right above it. An item that `text`
+  // holds no marker line of, as one only a probe makes, is left to the reads.
   const apart = (blocks: readonly Block[], index: number, probed: boolean) => {
     const chain = chainLines[index];
     const above = chain.number - 1;
@@ -106,14 +108,16 @@ function sourceReading(text: string): Reading {
     const line = raw.get(lineStart(text, item));
     const marker = line?.pieces.find((piece) => piece.kind === "list" && piece.start === item);
     if (line === undefined || marker === undefined) return false;
-    const quotes = line.pieces.filter(
-      (piece) => piece.kind === "quote" && piece.end <= item
-    ).length;
+    const holders = line.pieces.filter((piece) => piece.end <= item);
+    const quotes = holders.filter((piece) => piece.kind === "quote").length;
+    const definitions = holders.filter(footnotePrefix).length;
     if (chain.quotes < quotes) return true;
-    const content = marker.column + marker.width - lineView(line, quotes).baseColumn;
+    const content = marker.column + marker.width - lineView(line, quotes, definitions).baseColumn;
     const own = raw.get(lineStart(text, chain.at));
     if (own === undefined) return false;
-    const column = chain.column - lineView(own, quotes).baseColumn;
+    const view = lineView(own, quotes, definitions);
+    if (view.definitions < definitions) return true;
+    const column = chain.column - view.baseColumn;
     return column < content || column >= content + 4;
   };
   // Each pass reads the held candidates' probes and settles the lines through the first one that
@@ -257,9 +261,7 @@ function itemsAfterBoxCode(
       if (node.type === "listItem" && node.position !== undefined) {
         itemLines.add(node.position.start.line);
       }
-      if (node.type === "list" || node.type === "listItem" || node.type === "blockquote") {
-        items(node.children);
-      }
+      if (holdsBlocks(node)) items(node.children);
     }
   };
   items(tree);
@@ -278,9 +280,7 @@ function itemsAfterBoxCode(
         const at = lineStart(text, start.offset);
         probes.push({ at, text: `${text.slice(at, start.offset)}#\n` });
       }
-      if (node.type === "list" || node.type === "listItem" || node.type === "blockquote") {
-        visit(node.children);
-      }
+      if (holdsBlocks(node)) visit(node.children);
     }
   };
   visit(blocks);
@@ -295,7 +295,7 @@ function dropHeadingsAt(nodes: Block[], ats: ReadonlySet<number>): void {
     const span = node.position;
     if (node.type === "heading" && span?.start.offset === span?.end.offset) {
       if (ats.has(span?.start.offset ?? -1)) nodes.splice(index, 1);
-    } else if (node.type === "list" || node.type === "listItem" || node.type === "blockquote") {
+    } else if (holdsBlocks(node)) {
       dropHeadingsAt(node.children, ats);
     }
   }
@@ -333,10 +333,9 @@ function afterItemWords(tree: readonly Block[], line: number): boolean {
     const span = node.position;
     // Blocks side by side share no line: only the one that spans both lines can hold them.
     if (span === undefined || span.start.line >= line || span.end.line < line) continue;
-    if (node.type === "blockquote" || node.type === "list") {
-      return afterItemWords(node.children, line);
+    if (node.type !== "listItem") {
+      return holdsBlocks(node) && afterItemWords(node.children, line);
     }
-    if (node.type !== "listItem") return false;
     const blocks: readonly Block[] = node.children;
     const next = blocks.findIndex((child) => child.position?.start.line === line);
     const words = blocks[next - 1];

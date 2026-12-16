@@ -528,6 +528,37 @@ for (const [text, caret, written] of [
   });
 }
 
+// A list on the first line of a footnote's definition that an item holds stands in the definition,
+// past its label: a new line of that list takes the item's content column and the definition's four
+// columns, as the editor's Enter writes it, and an empty item removed there leaves its line in the
+// definition, past those columns.
+for (const [text, caret, written] of [
+  ["- x\n\n  [^1]: - a\n", 16, { caret: 25, text: "- x\n\n  [^1]: - a\n      - \n" }],
+  ["- x\n\n  [^1]: - a\n", 15, { caret: 24, text: "- x\n\n  [^1]: - \n      - a\n" }],
+  ["- x\n  [^1]: - a", 15, { caret: 24, text: "- x\n  [^1]: - a\n      - " }],
+  ["1. x\n   [^1]: - a", 16, { caret: 27, text: "1. x\n\n   [^1]: - \n       - a" }],
+  [
+    "- x\n  [^1]: - a\n        - b",
+    15,
+    { caret: 24, text: "- x\n  [^1]: - a\n      - \n        - b" },
+  ],
+  [
+    "- P\n  - X\n    [^m]: - a\n",
+    23,
+    { caret: 34, text: "- P\n  - X\n    [^m]: - a\n        - \n" },
+  ],
+  ["- P\n  [^1]: - a\n      - ", 24, { caret: 23, text: "- P\n  [^1]: - a\n\n      " }],
+  [
+    "- x\n  [^1]: y\n      - a\n      - ",
+    32,
+    { caret: 31, text: "- x\n  [^1]: y\n      - a\n\n      " },
+  ],
+] as const) {
+  test(`the newline key keeps a list on a footnote's first line in the definition an item holds: ${JSON.stringify(text)} at ${caret}`, () => {
+    expect(pressedNewline(text, caret)).toEqual(written);
+  });
+}
+
 // At the start of a later line of marked words, Unicode whitespace that ends the line above, which
 // CommonMark keeps, stays after the closing delimiters of the marks.
 for (const blank of ["\u3000", "\u00a0", "\u2003"]) {

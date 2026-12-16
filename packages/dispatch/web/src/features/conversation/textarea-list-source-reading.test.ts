@@ -525,3 +525,18 @@ test("an empty item that Dispatch's readers start after lines the box reads as c
   expect(blocks.slice(3)).toEqual(readerBlocks(text).slice(1));
   expect(blocks[3]).toMatchObject({ children: [{ children: [], type: "listItem" }], type: "list" });
 });
+
+// A footnote's definition holds its blocks as a quote does, so a line of markers alone under an
+// item's words inside it reads as that item's empty item, on the definition's first line or after
+// it, as at the top level and in a quote; micromark reads the words above it as a heading.
+for (const [text, line] of [
+  ["[^1]: - a\n      - ", 2],
+  ["[^1]: - Ec1x\n      -\n      - Go2x", 2],
+  ["[^1]: Note\n\n    - Ec1x\n      -\n      - Go2x", 4],
+  ["> [^1]: - a\n>       - ", 2],
+  ["- P\n  [^1]: - a\n        - ", 3],
+] as const) {
+  test(`a line of markers alone under an item's words in a footnote's definition reads as a chain: ${JSON.stringify(text)}`, () => {
+    expect(chainLines(text)).toEqual([line]);
+  });
+}

@@ -13,6 +13,7 @@ import {
   lineStart,
   markdownBlocks,
 } from "./textarea-list-reading";
+import { holdsBlocks } from "./textarea-list-tree";
 
 /**
  * Where the newline key puts a backslash, or another escape, at the start of a line of the item it
@@ -35,16 +36,14 @@ function opensWithBox(line: string, column: number): boolean {
   return taskBoxAt(line, 0, "gfm", column) && /^(?:[ \t]|$)/.test(line.slice(TASK_BOX_WIDTH));
 }
 
-/** The kinds of the blocks that `read` reads in `markdown`, in document order, through its lists,
- *  items and quotes. */
+/** The kinds of the blocks that `read` reads in `markdown`, in document order, through each block
+ *  that holds blocks (`holdsBlocks`). */
 function blockKinds(markdown: string, read: (markdown: string) => readonly Block[]): string[] {
   const kinds: string[] = [];
   const walk = (nodes: readonly Block[]) => {
     for (const node of nodes) {
       kinds.push(node.type);
-      if (node.type === "list" || node.type === "listItem" || node.type === "blockquote") {
-        walk(node.children);
-      }
+      if (holdsBlocks(node)) walk(node.children);
     }
   };
   walk(read(markdown));
@@ -196,13 +195,13 @@ function openingSyntaxEdits(
   return [{ end: at + syntaxAt, start: at + syntaxAt, text: html ? "[]()" : "\\" }];
 }
 
-/** Where the GFM table among the blocks `nodes`, read through their lists, items and quotes, that
- *  holds the line that starts at `line` in `text` as one of its rows, its header row, its
- *  delimiter row or a body row, starts: where the line of its header row starts. Undefined where
- *  no table holds that line. */
+/** Where the GFM table among the blocks `nodes`, read through each block that holds blocks
+ *  (`holdsBlocks`), that holds the line that starts at `line` in `text` as one of its rows, its
+ *  header row, its delimiter row or a body row, starts: where the line of its header row starts.
+ *  Undefined where no table holds that line. */
 function tableAt(text: string, nodes: readonly Block[], line: number): number | undefined {
   for (const node of nodes) {
-    if (node.type === "list" || node.type === "listItem" || node.type === "blockquote") {
+    if (holdsBlocks(node)) {
       const inner = tableAt(text, node.children, line);
       if (inner !== undefined) return inner;
       continue;
@@ -258,7 +257,7 @@ function paragraphOpeningWords(
   const lines: { readonly at: number; readonly markers: boolean }[] = [];
   const visit = (blocks: readonly Block[]) => {
     for (const block of blocks) {
-      if (block.type === "list" || block.type === "listItem" || block.type === "blockquote") {
+      if (holdsBlocks(block)) {
         visit(block.children);
         continue;
       }
@@ -403,7 +402,7 @@ export function escapeLineOpenings(
             const at = child.position?.start.offset;
             if (at !== undefined && lineStart(text, at) === line) addShifted(child, underWords);
           }
-        } else if (block.type === "blockquote") {
+        } else if (holdsBlocks(block)) {
           visit(block.children);
         }
       }

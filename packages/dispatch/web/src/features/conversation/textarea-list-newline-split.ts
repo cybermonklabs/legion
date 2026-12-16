@@ -74,7 +74,7 @@ export function splitAboveWords(text: string, context: SplitContext): SplitOutco
   // A footnote's label stays on its own line, with the new empty item: the split item's line under
   // it takes the definition's indent (`lead`), so no second definition starts there.
   const labeled = sourceLine(text, start).pieces.some(
-    (piece) => piece.role === "footnoteLabel" && piece.end <= head.at
+    (piece) => piece.kind === "label" && piece.end <= head.at
   );
   const prefix = ownLine && !labeled ? text.slice(start, head.at) : lead;
   const kept = text.slice(tokenEnd, words);
@@ -203,7 +203,7 @@ function newItemPlace(
   let place = lineEnd;
   let at = text.indexOf("\n", lineEnd) + 1;
   while (at > 0 && at < end) {
-    if (holdsWords(text, at, quotes)) {
+    if (holdsWords(text, at, quotes, head.definitions)) {
       // After a blank line, a marker indented less than code past the item's content column
       // opens a sublist.
       const next = place === lineEnd ? undefined : markerLine(text, at, quotes);
@@ -249,13 +249,14 @@ function sublistAt(item: Item, at: number): List | undefined {
 /** The line that starts at `at`, after the line the newline key ends with a new marker line with no
  *  words, goes on with the paragraph the key splits, so it is the first line of the new item's
  *  paragraph, whose content column is one past the new marker, `width` columns past the indent of
- *  the item whose marker `head` reads inside `quotes` quotes. Where it lacks a quote or stands
- *  left of the item's content column, it moves to that column, and anywhere else it stays, `shift`
- *  columns further (`shiftLaterLines`). Four or more columns past the new item's content column,
- *  it would be indented code, so it goes at that column instead, after its quotes, its indent,
- *  which is no word, dropped: CommonMark drops a paragraph line's leading spaces and tabs, in the
- *  box's text and in the editor's, and the line keeps every word it had. Returns `at` where it
- *  writes the line there, which `shiftLaterLines` then leaves. */
+ *  the item whose marker `head` reads inside `quotes` quotes. Where it lacks one of the item's
+ *  quotes or footnote definitions' prefixes, or stands left of the item's content column, it moves
+ *  to that column, and anywhere else it stays, `shift` columns further (`shiftLaterLines`). Four or
+ *  more columns past the new item's content column, it would be indented code, so it goes at that
+ *  column instead, after its quotes, its indent, which is no word, dropped: CommonMark drops a
+ *  paragraph line's leading spaces and tabs, in the box's text and in the editor's, and the line
+ *  keeps every word it had. Returns `at` where it writes the line there, which `shiftLaterLines`
+ *  then leaves. */
 function placeContinuation(
   text: string,
   head: ListMarker,
@@ -266,11 +267,12 @@ function placeContinuation(
   edits: SourceEdit[]
 ): number | undefined {
   const source = sourceLine(text, at);
-  const indent = lineView(source, quotes);
+  const indent = lineView(source, quotes, head.definitions);
   // The new item's content column, one past its marker on a line that holds no words.
   const itemColumn = head.indent + width;
   if (
     indent.quotes < quotes ||
+    indent.definitions < head.definitions ||
     indent.indent < contentIndent(head) ||
     indent.indent + shift < itemColumn + 4
   ) {

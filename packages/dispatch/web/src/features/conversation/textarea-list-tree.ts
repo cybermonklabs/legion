@@ -39,8 +39,10 @@ export interface Located {
   readonly lineQuotes: number;
 }
 
-type ItemContext = Pick<Located, "depth" | "parent" | "quotes"> &
-  (
+type ItemContext = Pick<Located, "depth" | "parent" | "quotes"> & {
+  /** How many footnote definitions hold the node. */
+  readonly definitions: number;
+} & (
     | {
         readonly kind: "item";
         readonly node: Item;
@@ -51,6 +53,24 @@ type ItemContext = Pick<Located, "depth" | "parent" | "quotes"> &
       }
     | { readonly kind: "quote"; readonly node: Extract<Block, { type: "blockquote" }> }
   );
+
+/** A block that holds blocks: a quote, a footnote's definition, a list, whose blocks are its items,
+ *  or a list item. */
+export type Holder = Extract<
+  Block,
+  { type: "blockquote" | "footnoteDefinition" | "list" | "listItem" }
+>;
+
+/** Whether `node` holds blocks (`Holder`): every walk of the blocks goes into such a node, and one
+ *  that leaves a kind of them out says why. */
+export function holdsBlocks(node: Block): node is Holder {
+  return (
+    node.type === "blockquote" ||
+    node.type === "footnoteDefinition" ||
+    node.type === "list" ||
+    node.type === "listItem"
+  );
+}
 
 function holdsOffset(node: Block, offset: number): boolean {
   const start = node.position?.start.offset;
@@ -68,24 +88,17 @@ function* itemContexts(
   parent?: Item,
   quotes = 0,
   depth = 0,
-  lineQuotes?: number
+  lineQuotes?: number,
+  definitions = 0
 ): Generator<ItemContext> {
   for (const node of nodes) {
     if (query.offset !== undefined && !holdsOffset(node, query.offset)) continue;
-    if (node.type === "blockquote") {
-      const opensHere = query.line !== undefined && node.position?.start.line === query.line;
-      const outside = lineQuotes ?? (opensHere ? quotes : undefined);
-      yield { depth: depth + 1, kind: "quote", node, parent: undefined, quotes: quotes + 1 };
-      yield* itemContexts(node.children, query, undefined, quotes + 1, depth + 1, outside);
-    }
-    if (node.type === "footnoteDefinition") {
-      yield* itemContexts(node.children, query, undefined, quotes, depth + 1, lineQuotes);
-    }
     if (node.type === "list") {
       for (let index = 0; index < node.children.length; index++) {
         const item = node.children[index];
         if (query.offset !== undefined && !holdsOffset(item, query.offset)) continue;
         yield {
+          definitions,
           depth: depth + 2,
           kind: "item",
           lineQuotes,
@@ -96,9 +109,39 @@ function* itemContexts(
           previous: node.children[index - 1],
           quotes,
         };
-        yield* itemContexts(item.children, query, item, quotes, depth + 2);
+        yield* itemContexts(item.children, query, item, quotes, depth + 2, undefined, definitions);
         if (query.offset !== undefined) break;
       }
+    } else if (node.type === "blockquote") {
+      const opensHere = query.line !== undefined && node.position?.start.line === query.line;
+      const outside = lineQuotes ?? (opensHere ? quotes : undefined);
+      yield {
+        definitions,
+        depth: depth + 1,
+        kind: "quote",
+        node,
+        parent: undefined,
+        quotes: quotes + 1,
+      };
+      yield* itemContexts(
+        node.children,
+        query,
+        undefined,
+        quotes + 1,
+        depth + 1,
+        outside,
+        definitions
+      );
+    } else if (holdsBlocks(node)) {
+      yield* itemContexts(
+        node.children,
+        query,
+        undefined,
+        quotes,
+        depth + 1,
+        lineQuotes,
+        definitions + 1
+      );
     }
     if (query.offset !== undefined) break;
   }
@@ -133,13 +176,18 @@ export function locate(nodes: readonly Block[], line: number): Located | undefin
   return undefined;
 }
 
-/** How many quotes hold `offset` in the text whose blocks are `blocks`, as `locate` counts them
- *  (`itemContexts`): those around the innermost item or quote that holds it, that quote counted
- *  too, or none where no item or quote holds it. */
-export function quotesAt(blocks: readonly Block[], offset: number): number {
-  let quotes = 0;
-  for (const context of itemContexts(blocks, { offset })) quotes = context.quotes;
-  return quotes;
+/** How many quotes and how many footnote definitions hold `offset` in the text whose blocks are
+ *  `blocks`, as `locate` counts them (`itemContexts`): those around the innermost item or quote
+ *  that holds it, that quote counted too, or none where no item or quote holds it. */
+export function holdersAt(
+  blocks: readonly Block[],
+  offset: number
+): { readonly quotes: number; readonly definitions: number } {
+  let holders = { definitions: 0, quotes: 0 };
+  for (const { definitions, quotes } of itemContexts(blocks, { offset })) {
+    holders = { definitions, quotes };
+  }
+  return holders;
 }
 
 /** How many quotes hold each item and each quote of `blocks`, by where it starts, as `locate`
@@ -187,12 +235,7 @@ export function itemAt(nodes: readonly Block[], at: number): Item | undefined {
     if (start === undefined || end === undefined) continue;
     if (start > at || end < at) continue;
     if (node.type === "listItem" && start === at) return node;
-    if (
-      node.type === "blockquote" ||
-      node.type === "footnoteDefinition" ||
-      node.type === "list" ||
-      node.type === "listItem"
-    ) {
+    if (holdsBlocks(node)) {
       const found = itemAt(node.children, at);
       if (found !== undefined) return found;
     }
@@ -207,13 +250,13 @@ function* itemsInItems(
   inItem = false
 ): Generator<{ readonly item: Item; readonly nested: boolean }> {
   for (const node of nodes) {
-    if (node.type === "blockquote" || node.type === "footnoteDefinition") {
+    if (node.type === "list") {
+      for (const item of node.children) {
+        yield { item, nested: inItem };
+        yield* itemsInItems(item.children, true);
+      }
+    } else if (holdsBlocks(node)) {
       yield* itemsInItems(node.children, false);
-    }
-    if (node.type !== "list") continue;
-    for (const item of node.children) {
-      yield { item, nested: inItem };
-      yield* itemsInItems(item.children, true);
     }
   }
 }
@@ -243,10 +286,9 @@ export function itemBlockOnLine(
     const span = node.position;
     // Blocks side by side share no line: only the one that spans `line` can hold it.
     if (span === undefined || span.start.line > line || span.end.line < line) continue;
-    if (node.type === "blockquote" || node.type === "footnoteDefinition" || node.type === "list") {
-      return itemBlockOnLine(node.children, line, words);
+    if (node.type !== "listItem") {
+      return holdsBlocks(node) ? itemBlockOnLine(node.children, line, words) : undefined;
     }
-    if (node.type !== "listItem") return undefined;
     const markerLine = span.start.line;
     const found = node.children.find((child, index) => words(child, index, markerLine));
     return found === undefined
@@ -300,14 +342,7 @@ export function nestedItems(nodes: readonly Block[]): Set<number> {
  *  deep, where a quote, a footnote's definition, a list and a list item each count one, as the
  *  Proof editor's `subtreeFits` counts them. */
 export function fits(node: Block, depth: number): boolean {
-  if (
-    node.type !== "blockquote" &&
-    node.type !== "footnoteDefinition" &&
-    node.type !== "list" &&
-    node.type !== "listItem"
-  ) {
-    return true;
-  }
+  if (!holdsBlocks(node)) return true;
   if (depth > maxBlockNesting) return false;
   for (const child of node.children) if (!fits(child, depth + 1)) return false;
   return true;

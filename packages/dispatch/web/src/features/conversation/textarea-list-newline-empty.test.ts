@@ -116,6 +116,25 @@ for (const [name, before, at, caret, items] of [
   });
 }
 
+// A fence that a footnote's definition in the item before holds, directly or in an item of the
+// definition's list, closes at the content column of its own holder, past the definition's four
+// columns, as the editor writes it.
+for (const [before, after] of [
+  [
+    "- a\n  [^1]: x\n\n      ```\n      code\n- ",
+    "- a\n  [^1]: x\n\n      ```\n      code\n      ```\n\n",
+  ],
+  ["- a\n  [^1]: ```\n      code\n- ", "- a\n  [^1]: ```\n      code\n      ```\n\n"],
+  [
+    "- a\n  [^1]: - b\n\n        ```\n        code\n- ",
+    "- a\n  [^1]: - b\n\n        ```\n        code\n        ```\n\n",
+  ],
+] as const) {
+  test(`the newline key closes an open fence a footnote's definition holds before ending the list: ${JSON.stringify(before)}`, () => {
+    expect(pressedNewline(before, before.length)).toEqual({ caret: after.length, text: after });
+  });
+}
+
 // Where the empty item opens a quote right after a list, its quote's first line, the key ends the
 // quote's list as above, a task's box and all: the quoted blank line it puts before that line
 // opens the same quote, which keeps the line and stays after the list. So it is in quotes nested

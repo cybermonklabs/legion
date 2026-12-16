@@ -43,20 +43,21 @@ type Token = Event[1];
 type Chunks = Parameters<Tokenizer["write"]>[0];
 
 /** A part of a line before its block's content, as micromark reads it (`sourceLine`): a quote's
- *  `>` (`quote`), an item's number and marker (`list`), or a run of spaces and tabs (`space`). A
- *  run is the blank a quote takes after its `>` (`quoteSpace`), the columns an open item takes on
- *  a later line (`itemIndent`), the indent of an HTML block's first line, which micromark reads as
- *  part of the block (`html`), the four columns a footnote's definition takes on a later line
- *  (`footnote`), or any other: the indent before a container or a leaf, a leaf's own included,
- *  and the blanks after a marker. A definition's label, its colon and the blanks after them, on
- *  its first line, are one piece of their own (`footnoteLabel`), kept as written, which a new line
- *  of the definition writes as the four columns of a later line. `start` and `end` are its bytes
- *  in the text: where two pieces share a tab, the first holds the tab and the second's columns
- *  hold no byte. `bytes` is what they hold. `width`, of a marker, is the columns from its start to
- *  its item's content, as the parser sets them, and of any other piece its own columns. */
+ *  `>` (`quote`), an item's number and marker (`list`), a footnote definition's label with the
+ *  blanks before it, its colon and the blanks after them, on the definition's first line (`label`),
+ *  kept as written, which a new line of the definition writes as the four columns of a later line,
+ *  as no later line takes the label's indent, or a run of spaces and tabs (`space`). A run is the
+ *  blank a quote takes after its `>` (`quoteSpace`), the columns an open item takes on a later line
+ *  (`itemIndent`), the indent of an HTML block's first line, which micromark reads as part of the
+ *  block (`html`), the four columns a footnote's definition takes on a later line (`footnote`), or
+ *  any other: the indent before a container or a leaf, a leaf's own included, and the blanks after
+ *  a marker. `start` and `end` are its bytes in the text: where two pieces share a tab, the first
+ *  holds the tab and the second's columns hold no byte. `bytes` is what they hold. `width`, of a
+ *  marker, is the columns from its start to its item's content, as the parser sets them, and of
+ *  any other piece its own columns. */
 export interface PrefixPiece {
-  readonly kind: "quote" | "list" | "space";
-  readonly role?: "quoteSpace" | "itemIndent" | "html" | "footnote" | "footnoteLabel";
+  readonly kind: "quote" | "list" | "label" | "space";
+  readonly role?: "quoteSpace" | "itemIndent" | "html" | "footnote";
   readonly start: number;
   readonly end: number;
   readonly bytes: string;
@@ -226,7 +227,9 @@ export function readSource(source: string): SourceRead {
 
 /** Ends each item of `nodes` that holds nothing on its marker line. micromark ends such an item
  *  only once it has read the prefix a footnote's definition takes on the next line, and so would
- *  end it inside that line. */
+ *  end it inside that line. GFM's own reading keeps that end, which changes no block's type,
+ *  holder or list there; the keys read an item's lines up to its end (`blockEnd`), and would read
+ *  that line as the empty item's. */
 function endEmptyItems(source: string, nodes: readonly Block[]): void {
   for (const node of nodes) {
     if (!("children" in node)) continue;
@@ -300,6 +303,8 @@ export function readLines(
     remainder: number;
     verbatim: boolean;
     codeBlanks?: SourceLine["codeBlanks"];
+    /** The line's last piece where it is the indent before a block, and where that starts. */
+    indent?: { readonly piece: PrefixPiece; readonly start: Token["start"] };
   }
   const facts = new Map<number, Facts>();
   const lineFacts = (line: number) => {
@@ -344,22 +349,33 @@ export function readLines(
     }
     const label = type === "gfmFootnoteDefinitionLabel" ? labelEnd(events, index) : undefined;
     const role =
-      label !== undefined
-        ? "footnoteLabel"
-        : type === "blockQuotePrefixWhitespace"
-          ? "quoteSpace"
-          : type === "listItemIndent"
-            ? "itemIndent"
-            : type === "htmlFlow"
-              ? "html"
-              : type === "gfmFootnoteDefinitionIndent"
-                ? "footnote"
-                : undefined;
+      type === "blockQuotePrefixWhitespace"
+        ? "quoteSpace"
+        : type === "listItemIndent"
+          ? "itemIndent"
+          : type === "htmlFlow"
+            ? "html"
+            : type === "gfmFootnoteDefinitionIndent"
+              ? "footnote"
+              : undefined;
     const space =
       role !== undefined || type === "linePrefix" || type === "listItemPrefixWhitespace";
     const marker = type === "listItemMarker" && prefix !== undefined ? prefix : undefined;
-    if (!space && marker === undefined && type !== "blockQuoteMarker") continue;
-    const start = marker?.start ?? token.start;
+    if (!space && marker === undefined && label === undefined && type !== "blockQuoteMarker") {
+      continue;
+    }
+    const found = lineFacts((marker?.start ?? token.start).line);
+    if (found === undefined) continue;
+    // A definition's label takes the blanks before it as its own: a later line of the definition
+    // takes its four columns from where the label's container starts, whatever the label's indent.
+    const blanks =
+      label !== undefined &&
+      found.pieces.at(-1) === found.indent?.piece &&
+      found.indent?.piece.end === original(token.start.offset)
+        ? found.indent
+        : undefined;
+    if (blanks !== undefined) found.pieces.pop();
+    const start = blanks?.start ?? marker?.start ?? token.start;
     const stop = label ?? token.end;
     let end = stop.offset;
     let columns = chunkColumns(context.sliceStream({ end: stop, start }));
@@ -371,23 +387,24 @@ export function readLines(
       end = start.offset + indent.bytes;
       valueLength = indent.valueLength;
     }
-    const found = lineFacts(start.line);
-    if (found === undefined) continue;
     const previous = found.pieces.at(-1);
     const column = previous === undefined ? 0 : previous.column + previous.columns;
     const width = marker === undefined ? columns : widths.get(marker);
     if (width === undefined) throw new Error("The parser gave a list marker no content column");
-    found.pieces.push({
+    const piece: PrefixPiece = {
       bytes: source.slice(start.offset, end),
       column,
       columns,
       end: original(end),
-      kind: marker !== undefined ? "list" : space ? "space" : "quote",
+      kind:
+        marker !== undefined ? "list" : label !== undefined ? "label" : space ? "space" : "quote",
       role,
       start: original(start.offset),
       valueLength,
       width,
-    });
+    };
+    found.pieces.push(piece);
+    found.indent = type === "linePrefix" ? { piece, start } : undefined;
     found.last = role === "html" ? undefined : { end, index };
   }
   // The content after a tab the last piece cuts starts with that tab's virtual spaces.
@@ -447,26 +464,27 @@ const FOOTNOTE_INDENT = 4;
 /** Whether `piece` is the prefix a footnote's definition takes on a line: its label on its first
  *  line, or its indent on a later one. */
 export function footnotePrefix(piece: PrefixPiece): boolean {
-  return piece.role === "footnote" || piece.role === "footnoteLabel";
+  return piece.kind === "label" || piece.role === "footnote";
 }
 
-/** The first `quotes` quotes of `line`, each with the blank it takes, and the prefix of each
- *  footnote's definition among or right after them (`footnotePrefix`), which a definition holds
- *  its blocks past as a quote does: where they end in the line (`prefixEnd`) and the column there
- *  (`baseColumn`), how many quotes the line holds (`quotes`), whether the last quote takes no blank
- *  (`needsQuoteSpace`), and the columns past them to the line's next marker or, where none, its
- *  content (`indent`). */
-export function lineView(line: SourceLine, quotes: number) {
+/** The first `quotes` quotes of `line`, each with the blank it takes, and the prefixes of the
+ *  first `definitions` footnote definitions (`footnotePrefix`), which hold their blocks past them as
+ *  a quote does: those that hold the item the caller reads the line for, as a definition later on
+ *  the line is a block of that item. Where they end in the line (`prefixEnd`) and the column there
+ *  (`baseColumn`), how many quotes and definitions the line holds of them (`quotes`,
+ *  `definitions`), whether the last quote takes no blank (`needsQuoteSpace`), and the columns past
+ *  them to the line's next marker, quote or label or, where none, its content (`indent`). */
+export function lineView(line: SourceLine, quotes: number, definitions: number) {
   let prefixEnd = 0;
   let baseColumn = 0;
   let count = 0;
+  let held = 0;
   let needsQuoteSpace = false;
-  let afterMarker = false;
   for (let index = 0; index < line.pieces.length; index++) {
     const piece = line.pieces[index];
-    // An item's marker, or its indent on a later line, holds every definition after it.
-    if (piece.kind === "list" || piece.role === "itemIndent") afterMarker = true;
-    if (!afterMarker && footnotePrefix(piece)) {
+    if (footnotePrefix(piece)) {
+      if (held === definitions) break;
+      held++;
       prefixEnd = piece.end - line.start;
       baseColumn = piece.column + piece.columns;
       needsQuoteSpace = false;
@@ -485,7 +503,14 @@ export function lineView(line: SourceLine, quotes: number) {
     (piece) => piece.kind !== "space" && piece.start >= line.start + prefixEnd
   );
   const column = next?.column ?? line.contentColumn;
-  return { baseColumn, indent: column - baseColumn, needsQuoteSpace, prefixEnd, quotes: count };
+  return {
+    baseColumn,
+    definitions: held,
+    indent: column - baseColumn,
+    needsQuoteSpace,
+    prefixEnd,
+    quotes: count,
+  };
 }
 
 /** What goes before a marker at `to` on a new line of `line`'s containers, from the pieces that
@@ -502,7 +527,7 @@ export function sourceLead(line: SourceLine, to: number, from = line.start): str
   for (const [index, piece] of line.pieces.entries()) {
     if (piece.start >= to) break;
     if (piece.start < from) continue;
-    if (footnotePrefix(piece)) {
+    if (piece.kind === "label") {
       lead += " ".repeat(FOOTNOTE_INDENT);
       continue;
     }

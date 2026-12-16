@@ -2,6 +2,7 @@ import { decodeNamedCharacterReference } from "decode-named-character-reference"
 
 import { sourceLine } from "./textarea-list-box-reading";
 import { type Block, type Inline, lineEndAt, lineStart } from "./textarea-list-reading";
+import { holdsBlocks } from "./textarea-list-tree";
 
 /**
  * Where the list keys put a caret or a selection's end inside an item's words, as the Proof editor
@@ -321,9 +322,7 @@ export function wordsAt(nodes: readonly Block[], offset: number): readonly Inlin
     const end = node.position?.end.offset;
     if (start === undefined || end === undefined || offset < start || offset > end) continue;
     if (node.type === "paragraph" || node.type === "heading") return node.children;
-    if (node.type === "blockquote" || node.type === "list" || node.type === "listItem") {
-      return wordsAt(node.children, offset);
-    }
+    if (holdsBlocks(node)) return wordsAt(node.children, offset);
   }
   return [];
 }

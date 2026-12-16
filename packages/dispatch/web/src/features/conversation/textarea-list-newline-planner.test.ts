@@ -149,6 +149,63 @@ for (const [before, at, after] of [
   });
 }
 
+// Where an item's marker or indent, or blanks, stand before the label, the key acts on the item of
+// the definition's list, as the editor's Enter does, and a new line of the definition takes the
+// four columns of its later lines past the item's content column: the blanks before the label are
+// no column of the definition's later lines.
+for (const [before, at, after] of [
+  ["- [^1]: - a\n", 11, "- [^1]: - a\n      - |\n"],
+  ["- [^1]: - a\n", 10, "- [^1]: - \n      - |a\n"],
+  ["> - [^1]: - a\n", 13, "> - [^1]: - a\n>       - |\n"],
+  ["- x\n- [^1]: - a\n", 15, "- x\n- [^1]: - a\n      - |\n"],
+  ["- [^1]: - a\n        - b", 11, "- [^1]: - a\n      - |\n        - b"],
+  ["   [^1]: - a b", 14, "   [^1]: - a b\n    - |"],
+  ["   [^1]: - a b", 11, "   [^1]: - \n    - |a b"],
+  ["  [^1]: - a b", 13, "  [^1]: - a b\n    - |"],
+  [" [^1]: - a\n      - b c", 9, " [^1]: - \n    - |a\n      - b c"],
+  ["[^1]: - a b\n\n   [^2]: - c d", 27, "[^1]: - a b\n\n   [^2]: - c d\n    - |"],
+] as const) {
+  test(`the newline key in a list on a footnote's first line after an item or blanks: ${JSON.stringify(before)} at ${at}`, () => {
+    expect(pressedNewline(before, at)).toEqual({
+      caret: after.indexOf("|"),
+      text: after.replace("|", ""),
+    });
+  });
+}
+
+// A caret before the label, in or right after the marker of the item that holds the definition,
+// stands in that item, before its first block: the key changes nothing there, as a new empty item
+// above would leave words typed at the caret before the label, which would make the definition
+// words.
+for (const [before, at] of [
+  ["- [^1]: - a\n", 0],
+  ["- [^1]: - a\n", 1],
+  ["> - [^1]: - a\n", 2],
+] as const) {
+  test(`the newline key before a footnote's label on an item's marker line changes nothing: ${JSON.stringify(before)} at ${at}`, () => {
+    expect(pressedNewline(before, at)).toEqual({ caret: at, text: before });
+  });
+}
+
+// A line of markers alone under an item's words inside a footnote's definition is the box's empty
+// item there too, so the key splits or lifts as it does at the top level, and escapes no marker.
+for (const [before, at, after] of [
+  ["[^1]: - a\n      - ", 9, "[^1]: - a\n    - |\n      - "],
+  ["[^1]: - a\n      - ", 8, "[^1]: - \n    - |a\n      - "],
+  ["[^1]: - a\n      - ", 18, "[^1]: - a\n    - |"],
+  ["[^1]: - a\n      - - ", 9, "[^1]: - a\n    - |\n      - - "],
+  ["[^1]: - a\n      1. ", 9, "[^1]: - a\n    - |\n      1. "],
+  ["[^1]: - a\n      - - ", 20, "[^1]: - a\n\n      -\n      - |"],
+  ["> [^1]: - a\n>       - ", 11, "> [^1]: - a\n>     - |\n>       - "],
+] as const) {
+  test(`the newline key reads a line of markers under a footnote's item as its empty item: ${JSON.stringify(before)} at ${at}`, () => {
+    expect(pressedNewline(before, at)).toEqual({
+      caret: after.indexOf("|"),
+      text: after.replace("|", ""),
+    });
+  });
+}
+
 // Words typed into the outer item of a two-marker line under an item's words: where that outer
 // item is numbered other than 1, it cannot interrupt the words above once it holds words, so a
 // blank line, inside any quote, goes before its line as well as after the typed words. Numbered

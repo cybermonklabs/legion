@@ -4,6 +4,7 @@ import { afterOpeners } from "./textarea-list-inline";
 import { markerAt, TASK_BOX_WIDTH, taskBoxAt, taskBoxState } from "./textarea-list-marker";
 import { afterTaskBox, markerLineBox } from "./textarea-list-place";
 import { type Block, type Inline, lineEndAt, lineStart } from "./textarea-list-reading";
+import { holdsBlocks } from "./textarea-list-tree";
 
 /**
  * The readings each plan of a list key passes before the key writes it: Tab's and Shift+Tab's
@@ -156,11 +157,7 @@ export function outline(
       const start = node.position?.start.offset;
       const end = node.position?.end.offset;
       if (start === undefined || end === undefined) return false;
-      if (
-        node.type === "listItem" ||
-        node.type === "blockquote" ||
-        node.type === "footnoteDefinition"
-      ) {
+      if (holdsBlocks(node)) {
         const reading = node.type === "listItem" ? `listItem ${numbered}` : node.type;
         const block = {
           at: start,

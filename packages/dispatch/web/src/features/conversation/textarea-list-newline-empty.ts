@@ -16,30 +16,36 @@ import {
   type Block,
   codeFence,
   lineStart,
+  lineView,
   type PrefixPiece,
   sourceLead,
 } from "./textarea-list-reading";
-import type { Located } from "./textarea-list-tree";
+import { holdsBlocks, type Located } from "./textarea-list-tree";
 
 /** The newline key on an empty item, and the marker line a split at the start of an item's words
  *  empties, which must not read as a thematic break. */
 
 /** An unclosed fence in the previous item's final block ends at this marker's line because the
  *  marker closes its container. Blank separators would instead become code content, so close the
- *  fence at its holder's content column before writing those separators. */
+ *  fence at its holder's content column before writing those separators: the item's, or that of
+ *  the innermost footnote definition inside it that holds the fence. */
 function removedFenceClosure(text: string, start: number, found: Located): string | undefined {
   let holder = found.previous;
   if (holder === undefined) return undefined;
   let block: Block | undefined = holder.children.at(-1);
   let quotes = found.quotes;
+  // The definitions inside the last item the walk reaches that hold the fence.
+  let definitions = 0;
   while (block !== undefined) {
     if (block.type === "list") {
       const item = block.children.at(-1);
       if (item === undefined) return undefined;
       holder = item;
+      definitions = 0;
       block = item.children.at(-1);
-    } else if (block.type === "blockquote") {
-      quotes++;
+    } else if (holdsBlocks(block)) {
+      if (block.type === "blockquote") quotes++;
+      else definitions++;
       block = block.children.at(-1);
     } else {
       break;
@@ -62,7 +68,8 @@ function removedFenceClosure(text: string, start: number, found: Located): strin
   if (fence === undefined || head === undefined) return undefined;
   const line = sourceLine(text, at);
   const lead = sourceLead(line, at);
-  const indent = line.contentColumn - head.contentColumn;
+  const base = lineView(line, quotes, head.definitions + definitions).baseColumn;
+  const indent = line.contentColumn - base - (definitions > 0 ? 0 : contentIndent(head));
   return `${lead.slice(0, lead.length - indent)}${fence}`;
 }
 
@@ -86,11 +93,12 @@ function removedFenceClosure(text: string, start: number, found: Located): strin
  *  removed marker ended closes before the new blank lines (`removedFenceClosure`), so they cannot
  *  grow its code value. The caret ends on the empty line, after its indent. Where anything but
  *  quotes and blanks stands before the item's marker on its line, the marker of another item, its
- *  parent's, as in `- - `, or that of an item a quote on the line stands in, as in `- > - `, that
- *  line is the other item's marker line, and the key removes the empty item's marker. Where the
- *  enclosing markers left would read as a thematic break, the innermost of them go on lines of
- *  their own until none does (`ownLineMarkers`). The caret ends where the removed marker was,
- *  and the words typed there are the other item's, or its quote's. Where only list markers stay
+ *  parent's, as in `- - `, or that of an item a quote or a footnote's definition on the line
+ *  stands in, as in `- > - ` or `- [^1]: - `, that line is the other item's marker line, and the
+ *  key removes the empty item's marker. Where the enclosing markers left would read as a thematic
+ *  break, the innermost of them go on lines of their own until none does (`ownLineMarkers`). The
+ *  caret ends where the removed marker was, and the words typed there are the other item's, or its
+ *  quote's or definition's. Where only list markers stay
  *  before it and an item comes after it in its list, the line is the marker line of the empty
  *  outer item that holds that later item, and the blank line goes after it as after any removed
  *  marker: it ends the outer item before that item, so the contract changes nothing there. The
@@ -139,7 +147,10 @@ export function emptyItemPlan(
     const markersAlone =
       previous !== undefined &&
       !line.pieces.some(
-        (piece) => piece.kind === "quote" && piece.start > previous.start && piece.start < head.at
+        (piece) =>
+          (piece.kind === "quote" || piece.kind === "label") &&
+          piece.start > previous.start &&
+          piece.start < head.at
       );
     const later = found.list.children.indexOf(found.item) < found.list.children.length - 1;
     const next = text.indexOf("\n", head.end) + 1;
@@ -160,13 +171,14 @@ export function emptyItemPlan(
         : " ".repeat(Math.max(0, parent.baseColumn + contentIndent(parent) - head.baseColumn));
   }
   const blank = quotedBlankLine(text, start, head);
-  const above = start > 0 && holdsWords(text, lineStart(text, start - 1), found.quotes);
+  const above =
+    start > 0 && holdsWords(text, lineStart(text, start - 1), found.quotes, head.definitions);
   const next = text.indexOf("\n", head.end) + 1;
   const closing = found.parent === undefined ? removedFenceClosure(text, start, found) : undefined;
   const before = closing === undefined ? (above ? blank : "") : `${closing}\n${blank}`;
   const edits: SourceEdit[] = before === "" ? [] : [{ end: start, start, text: before }];
   edits.push({ end: head.end, start: from, text: indent });
-  const below = next > 0 && holdsWords(text, next, found.quotes);
+  const below = next > 0 && holdsWords(text, next, found.quotes, head.definitions);
   if (below) edits.push({ end: next, start: next, text: blank });
   const blankLines = [...(before === "" ? [] : [start]), ...(below ? [next] : [])];
   const intent: NewlineIntent = { blankLines, item: head.at, kind: "remove" };

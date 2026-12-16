@@ -61,7 +61,8 @@ export function uncheckedBox(box: string): string {
   return `[ ]${box.slice(TASK_BOX_WIDTH) || " "}`;
 }
 
-/** The marker `piece` of `line`, read inside its first `quotes` quotes. */
+/** The marker `piece` of `line`, read inside its first `quotes` quotes. Each footnote definition
+ *  whose prefix comes before the marker on its line holds the marker's item. */
 function readMarker(
   text: string,
   line: SourceLine,
@@ -70,7 +71,11 @@ function readMarker(
 ): ListMarker {
   const index = line.pieces.indexOf(piece);
   const before = { ...line, pieces: line.pieces.slice(0, index) };
-  const { baseColumn, needsQuoteSpace, prefixEnd } = lineView(before, quotes);
+  const { baseColumn, definitions, needsQuoteSpace, prefixEnd } = lineView(
+    before,
+    quotes,
+    Number.POSITIVE_INFINITY
+  );
   let paddingEnd = piece.end;
   for (const after of line.pieces.slice(index + 1)) {
     if (after.kind !== "space") break;
@@ -84,6 +89,7 @@ function readMarker(
     at: piece.start,
     baseColumn,
     contentColumn: piece.column + piece.width,
+    definitions,
     empty: rest === "" || (taskBoxAt(text, paddingEnd, "editor") && /^\[.\][ \t]*$/.test(rest)),
     end: line.end,
     indent: piece.column - baseColumn,
@@ -104,8 +110,9 @@ function readMarker(
 /** An item's marker on its line, as the box reads it (`sourceLine`): where it starts (`at`) and
  *  its line ends (`end`), the marker itself (`token`) and where it ends (`tokenEnd`), the blanks
  *  after it (`padding`) and where they end, where the item's words or its task's box start
- *  (`wordsStart`), the item's first `quotes` quotes, where they end in the line (`prefixEnd`), the
- *  column there (`baseColumn`) and whether the last takes no blank (`needsQuoteSpace`), the columns
+ *  (`wordsStart`), the item's first `quotes` quotes and the footnote definitions that hold it
+ *  (`definitions`, `lineView`), where they end in the line (`prefixEnd`), the column there
+ *  (`baseColumn`) and whether the last quote takes no blank (`needsQuoteSpace`), the columns
  *  from there to the marker (`indent`), where the marker starts in its line (`indentEnd`), the
  *  columns from the marker to the item's content (`width`) and that content's column
  *  (`contentColumn`), as the parser sets them, and, where another item's marker comes before it
@@ -115,6 +122,7 @@ export interface ListMarker {
   readonly at: number;
   readonly baseColumn: number;
   readonly contentColumn: number;
+  readonly definitions: number;
   /** Whether the line holds nothing after its marker but maybe a task's box alone, as the Proof
    *  editor's own keys make one (`taskBoxAt`, `editor`): the empty item, or the empty task, that
    *  those keys make there. `[X]` alone asks for no task in the editor, which holds it as the
@@ -256,10 +264,11 @@ export function contentIndent(head: ListMarker): number {
   return head.contentColumn - head.baseColumn;
 }
 
-/** Whether the line that starts at `at` holds anything after its first `quotes` quotes. */
-export function holdsWords(text: string, at: number, quotes: number): boolean {
+/** Whether the line that starts at `at` holds anything after its first `quotes` quotes and the
+ *  prefixes of its first `definitions` footnote definitions (`lineView`). */
+export function holdsWords(text: string, at: number, quotes: number, definitions: number): boolean {
   const line = sourceLine(text, at);
-  const view = lineView(line, quotes);
+  const view = lineView(line, quotes, definitions);
   return /[^ \t]/.test(text.slice(line.start + view.prefixEnd, line.end));
 }
 

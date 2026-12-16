@@ -12,7 +12,7 @@ import {
   linesBetween,
   lineView,
 } from "./textarea-list-reading";
-import { quotesAt } from "./textarea-list-tree";
+import { holdersAt } from "./textarea-list-tree";
 
 /** The blank lines the newline key's contract puts in a form where the plain form fails, before
  *  the empty marker's line and before the topmost line of each chain run that holds it
@@ -40,9 +40,10 @@ export interface Form {
  *  stands there. */
 function blankBefore(text: string, tree: readonly Block[], line: number): Blank | undefined {
   if (line === 0) return undefined;
-  const quotes = quotesAt(tree, line - 1);
-  if (!holdsWords(text, lineStart(text, line - 1), quotes)) return undefined;
-  return { at: line, text: quotedBlankLine(text, line, lineView(sourceLine(text, line), quotes)) };
+  const { definitions, quotes } = holdersAt(tree, line - 1);
+  if (!holdsWords(text, lineStart(text, line - 1), quotes, definitions)) return undefined;
+  const view = lineView(sourceLine(text, line), quotes, definitions);
+  return { at: line, text: quotedBlankLine(text, line, view) };
 }
 
 /** The topmost line of the run that `seed` stands in or right after: the walk goes up through
