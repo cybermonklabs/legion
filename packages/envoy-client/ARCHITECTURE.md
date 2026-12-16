@@ -26,6 +26,12 @@ It has no release of its own: the plugins inline it in their bundles.
 
 - `src/tool-contract.ts` holds the Envoy tools' descriptions, including the topic guide and session states; the Envoy skill supplies the working guidance those descriptions leave out.
 
+- A refusal's class (`refused:<class>`) goes just before the `nak` it explains, and a refusal episode's summary goes on a frame's reply subject while the relay still awaits that frame: at the frame's placement, or before the first `nak` of the close, since the listener forgets a reply subject once its frame is answered.
+  Neither is an answer: the client's answers, their order and its give-up after a frame's third failure are the same without them.
+  The class goes with each `nak` because an episode the client closes with no frame held reaches the listener as no summary, and the listener still records each refusal of a stored message.
+  The episode ends at the placement rather than at a later `done` because a host that writes a frame long after it placed it was able to take frames all that while.
+  The client measures the episode because only it knows why the host refused, and only it sees past that give-up, which ends what the listener can time of one frame.
+
 ## Dependencies
 
 - It depends on `@legion/contracts`, whose Dispatch tool specs the `dispatch` command is built from, and on `@legion/cipher-client`.

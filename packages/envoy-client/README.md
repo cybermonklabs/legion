@@ -164,6 +164,24 @@ stream's end only when it holds none, so a message stored for it before it regis
 A registration answer that reports a gap
 or names another stream, and a frame that carries `Envoy-Gap`, call the host's `gap` once. `close`
 answers every unsettled frame, and every later one, `nak`.
+The delivery tells the listener why each frame is refused, and measures each refusal episode. A
+host names why it refuses with `nak(refusal)` and `close(refusal)`: `switch`, `shutdown`,
+`claim_release`, `startup_deferral` or `other` (a `nak`'s default; `close`'s is `switch`), and a
+throw from `deliver` is `busy`. Each such `nak` goes just after `refused:<class>` on each of the
+frame's reply subjects: a host's own `nak`, each `nak` of `close`, and the `nak` of a throw that
+comes again; the client's give-up and a frame that arrives after `close` send none. An episode
+runs from the host's first refusal to the next frame the host places (it answers the frame `done`,
+or its `deliver` returns without a throw, which for an async host is its promise resolving;
+`release` places nothing), or to `close`. A give-up's `done`, and the `done` of a frame the host
+never got, neither add to an episode nor end it. Its end writes one line to the host's `log`, and
+publishes `refusal:<taken|closed>:<refused_ms>:<last_refusal_ms>:<refusals>:<classes>` on each
+reply subject of the frame that ends it while the relay still awaits that frame: at the placement
+for `taken`, and before the `refused:` body of the first frame `close` answers for `closed`. A
+`close` that answers no frame publishes none. The times are whole milliseconds on the host's
+monotonic clock (`monotonic`, `performance.now` by default), each number saturates at ten digits,
+and the classes are listed once each, in that order. An owning relay that predates these bodies
+ignores them; an edge's relay socket that predates them answers `publish_not_granted`, which the
+socket client logs once and which leaves the socket open.
 No client judges whether the stream stores a topic it registers or follows: the subjects a client
 was built with can be older than the deployed stream's, which during a roll hold a newer build's
 too. The listener judges each topic on a fresh read of the deployed stream's subjects, and keeps a

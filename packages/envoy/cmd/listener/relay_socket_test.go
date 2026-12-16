@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -98,6 +99,62 @@ func TestARelaySocketPublishesOnlyAReceiptsWord(t *testing.T) {
 	}
 	client.pub(frame.Reply, relayReplyDone)
 	awaitAcked(t, rig.owner.consumers, session, seq)
+}
+
+// A relay socket carries a session's refusal measurements to the owning relay as receipts: a
+// refused:<class> before a nak, which the owner keeps on the refused message, and a refusal summary
+// before the done that takes the message's next frame, which the owner logs. The owner's line for
+// the refused message names the class the socket carried. A malformed class is refused
+// publish_not_granted and published nothing.
+func TestARelaySocketCarriesRefusalMeasurementsToTheOwningRelay(t *testing.T) {
+	t.Parallel()
+	rig := newRelaySocketRig(t)
+	const session = "ses_edge_refusal_measure"
+	rig.owner.subscribe(t, consumerRegistration(session, "epoch-1"))
+	client, _ := rig.open(t, session)
+	client.subscribeOwn(session)
+	_, seq := rig.owner.storeEvent(t, contracts.LegacyAgentSubject(session))
+	frame := client.next(5 * time.Second)
+	if frame.Op != "msg" {
+		t.Fatalf("the socket sent %s, want a msg", frame.raw)
+	}
+	watcher := testnats.Connect(t, rig.owner.url)
+	heard, err := watcher.SubscribeSync(frame.Reply)
+	if err != nil {
+		t.Fatalf("watch %s: %v", frame.Reply, err)
+	}
+	if err := watcher.Flush(); err != nil {
+		t.Fatalf("flush the watcher: %v", err)
+	}
+	client.pub(frame.Reply, "refused:idle")
+	if got := client.next(5 * time.Second); got.Op != "err" || got.Code != relayErrPublishNotGranted {
+		t.Fatalf("a pub of a malformed refusal class was answered %s, want err %s", got.raw, relayErrPublishNotGranted)
+	}
+	if msg, err := heard.NextMsg(500 * time.Millisecond); err == nil {
+		t.Fatalf("the replica published %q on %s, which is no receipt", msg.Data, frame.Reply)
+	}
+
+	client.pub(frame.Reply, relayReplyReceived)
+	client.pub(frame.Reply, "refused:busy")
+	client.pub(frame.Reply, relayReplyNak)
+	again := client.next(30 * time.Second)
+	if again.Op != "msg" || !slices.Equal(again.Headers[relayHeaderStreamSeq], []string{strconv.FormatUint(seq, 10)}) {
+		t.Fatalf("the socket sent %s after the nak, want the refused message at %d again", again.raw, seq)
+	}
+	const summary = "refusal:taken:1234:0:1:busy"
+	client.pub(again.Reply, relayReplyReceived)
+	client.pub(again.Reply, summary)
+	client.pub(again.Reply, relayReplyDone)
+	awaitAcked(t, rig.owner.consumers, session, seq)
+
+	summaries := awaitLines(t, rig.owner, "session relay heard how long the session's host could not take frames", session, 1)
+	if len(summaries) != 1 || summaries[0]["refused_ms"] != float64(1234) || summaries[0]["classes"] != "busy" {
+		t.Fatalf("the owner logged the summaries %v, want the one the socket carried, %s", summaries, summary)
+	}
+	ended := awaitLines(t, rig.owner, "session relay saw a refused frame end", session, 1)
+	if len(ended) != 1 || ended[0]["stream_seq"] != float64(seq) || ended[0]["classes"] != "busy" || ended[0]["end"] != "done" {
+		t.Fatalf("the owner logged the refused-frame lines %v, want the message at %d ended done with class busy", ended, seq)
+	}
 }
 
 // Row 2, in one process: a sub to another session's relay subject and to the session's own

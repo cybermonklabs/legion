@@ -1024,7 +1024,11 @@ describe("the live view's stop", () => {
         };
         expect(answers("withdraw-abort-throws")).toEqual([failure]);
         expect(host.queued).toEqual([]);
-        expect(relayAnswers("withdraw-abort-throws-claim")).toEqual(["received", "nak"]);
+        expect(relayAnswers("withdraw-abort-throws-claim")).toEqual([
+          "received",
+          "refused:claim_release",
+          "nak",
+        ]);
         expect(stopEntries(fixture)).toEqual([]);
         expect(
           fixture.entries.filter((entry) => entry.customType === REPLAY_DELIVERED_ENTRY)
@@ -1032,7 +1036,11 @@ describe("the live view's stop", () => {
         hostAnswer.resolve({ handled: "prompt" });
         await settle();
         expect(replies).toEqual([]);
-        expect(relayAnswers("withdraw-abort-throws-claim")).toEqual(["received", "nak"]);
+        expect(relayAnswers("withdraw-abort-throws-claim")).toEqual([
+          "received",
+          "refused:claim_release",
+          "nak",
+        ]);
         agent.push(message, "withdraw-abort-throws-redelivered");
         await settled("the released frame to return as a card", delivered(2));
         expect(accepts).toHaveLength(1);
@@ -1219,8 +1227,16 @@ describe("the live view's stop", () => {
           relayAnswers("abort-throws-picture-claim").includes("nak") &&
           relayAnswers("abort-throws-ordered-claim").includes("nak")
       );
-      expect(relayAnswers("abort-throws-picture-claim")).toEqual(["received", "nak"]);
-      expect(relayAnswers("abort-throws-ordered-claim")).toEqual(["received", "nak"]);
+      expect(relayAnswers("abort-throws-picture-claim")).toEqual([
+        "received",
+        "refused:claim_release",
+        "nak",
+      ]);
+      expect(relayAnswers("abort-throws-ordered-claim")).toEqual([
+        "received",
+        "refused:claim_release",
+        "nak",
+      ]);
       expect(inputs).toEqual([]);
       expect(stopEntries(fixture)).toEqual([]);
       expect(
@@ -3570,7 +3586,7 @@ describe("envoy OMP extension", () => {
           natsState.published
             .filter(({ subject }) => subject === "_INBOX.queued-card-move")
             .map(({ data }) => new TextDecoder().decode(data))
-        ).toEqual(["received", "nak"]);
+        ).toEqual(["received", "refused:switch", "nak"]);
 
         if (move === "leaves and resumes") {
           host = "ses_delivery";
@@ -3681,7 +3697,17 @@ describe("envoy OMP extension", () => {
         host = "ses_elsewhere";
         await fixture.handlers.get("session_switch")?.({ reason: "new" }, context);
         expect(agent.active()).toBe(false);
-        expect(answers(inbox)).toEqual(["received", "nak"]);
+        // The switch's close naks every frame of the relay, its refusal summary just before the
+        // first: behind a held card that is the card's frame, and the BTW's own otherwise.
+        const summaries = natsState.published
+          .map(({ data }) => new TextDecoder().decode(data))
+          .filter((body) => body.startsWith("refusal:"));
+        expect(summaries).toEqual([`refusal:closed:0:0:${queued ? 3 : 1}:switch`]);
+        expect(answers(inbox)).toEqual(
+          queued
+            ? ["received", "refused:switch", "nak"]
+            : ["received", "refusal:closed:0:0:1:switch", "refused:switch", "nak"]
+        );
         expect(
           await settled(
             "the moved refusal request before the held handoff can finish",
@@ -3819,8 +3845,8 @@ describe("envoy OMP extension", () => {
         "the accepted Send's reply before the earlier card can finish",
         replyingSend.promise
       );
-      expect(answers(inbox)).toEqual(["received", "nak"]);
-      expect(answers(asideInbox)).toEqual(["received", "nak"]);
+      expect(answers(inbox)).toEqual(["received", "refused:switch", "nak"]);
+      expect(answers(asideInbox)).toEqual(["received", "refused:switch", "nak"]);
       releaseAccept.resolve();
       await settled("the reply to the Aside whose accept answered after closure", replied(1));
       expect(replies).toEqual([{ path: asideReply, body: reply }]);
@@ -3965,7 +3991,11 @@ describe("envoy OMP extension", () => {
             original.context
           );
         }
-        expect(answers(inbox)).toEqual(["received", "nak"]);
+        expect(answers(inbox)).toEqual([
+          "received",
+          kind === "restart" ? "refused:shutdown" : "refused:switch",
+          "nak",
+        ]);
         expect(original.replies).toEqual([]);
         expect(existsSync(output)).toBe(false);
         const agent = natsState.controls.get("notifications.agent.ses_delivery");
@@ -4039,7 +4069,7 @@ describe("envoy OMP extension", () => {
             { reason: "new" },
             sessionContext("ses_after_shell_age")
           );
-          expect(answers(inbox)).toEqual(["received", "nak"]);
+          expect(answers(inbox)).toEqual(["received", "refused:switch", "nak"]);
           release();
           now += age;
           await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
@@ -4105,7 +4135,7 @@ describe("envoy OMP extension", () => {
       try {
         const moved = sessionContext("ses_after_unreturned_shell");
         await fixture.handlers.get("session_switch")?.({ reason: "new" }, moved);
-        expect(answers(inbox)).toEqual(["received", "nak"]);
+        expect(answers(inbox)).toEqual(["received", "refused:switch", "nak"]);
         release();
         await turn();
         // Let another registration finish after the original relay and its host work are gone.
@@ -4405,7 +4435,13 @@ describe("envoy OMP extension", () => {
         { reason: "new" },
         sessionContext("ses_after_live_reply")
       );
-      expect(answers(inbox)).toEqual(["received", "nak"]);
+      // The switch's close naks the frame, its refusal summary and its class just before.
+      expect(answers(inbox)).toEqual([
+        "received",
+        "refusal:closed:0:0:1:switch",
+        "refused:switch",
+        "nak",
+      ]);
       await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
       const resumed = natsState.controls.get("notifications.agent.ses_delivery");
       if (resumed === undefined || resumed === agent) throw new Error("no resumed relay");
@@ -4510,8 +4546,8 @@ describe("envoy OMP extension", () => {
           { reason: "new" },
           { ...sessionContext("ses_after_waiting_shell"), cwd: other }
         );
-        expect(answers(first)).toEqual(["received", "nak"]);
-        expect(answers(duplicate)).toEqual(["received", "nak"]);
+        expect(answers(first)).toEqual(["received", "refused:switch", "nak"]);
+        expect(answers(duplicate)).toEqual(["received", "refused:switch", "nak"]);
       } else {
         // The return was within the window. Waiting for a free shell does not age it out.
         now += 60_001;
@@ -4646,7 +4682,7 @@ describe("envoy OMP extension", () => {
         original.replied(1)
       );
       expect(original.sends).toEqual([]);
-      expect(answers(inbox)).toEqual(["received", "nak"]);
+      expect(answers(inbox)).toEqual(["received", "refused:switch", "nak"]);
       await original.fixture.handlers.get("session_switch")?.(
         { reason: "resume" },
         original.context
@@ -4730,7 +4766,13 @@ describe("envoy OMP extension", () => {
         sessionContext("ses_after_slash_flush")
       );
       await settled("the slash refusal to start while the flush is held", posting.promise);
-      expect(answers(inbox)).toEqual(["received", "nak"]);
+      // The switch's close naks the frame, its refusal summary and its class just before.
+      expect(answers(inbox)).toEqual([
+        "received",
+        "refusal:closed:0:0:1:switch",
+        "refused:switch",
+        "nak",
+      ]);
       expect(
         readLateCommandReceipt(process.env, {
           session_id: "ses_delivery",
@@ -4812,7 +4854,7 @@ describe("envoy OMP extension", () => {
       natsState.onPublish = (subject) => {
         if (subject !== inbox) return;
         const reply = new TextDecoder().decode(natsState.published.at(-1)?.data);
-        if (reply !== "received") answered.resolve(reply);
+        if (reply === "done" || reply === "nak") answered.resolve(reply);
       };
       const frame = directDispatchEnvelope("steer", "accept-before-first-post");
       agent.push(frame, inbox);

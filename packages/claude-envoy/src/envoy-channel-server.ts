@@ -12,6 +12,7 @@ import {
 } from "@legion/contracts"
 import { forgetBrokerSession } from "@legion/envoy-client/broker-credential"
 import {
+  type CloseRefusal,
   type ConsumerDelivery,
   type ConsumerDeliverySnapshot,
   type ConsumerFrame,
@@ -1690,6 +1691,9 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   >()
   const relayOpen = (owner: Relay): boolean =>
     !shuttingDown && relay === owner && owner.sessionID === identity.id
+  // Why the session refuses a frame of a relay that is not open (`relayOpen`), or closes one: its
+  // stop has begun, or it is no longer on the frame's session (a `/clear`).
+  const closedRelayRefusal = (): CloseRefusal => (shuttingDown ? "shutdown" : "switch")
 
   /**
    * A `subscription.removed` the relay delivered: the topics it names leave this session, the
@@ -1707,14 +1711,23 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     })
   }
 
-  /** Returns a frame, or settles a command or BTW once Dispatch has its refusal. */
-  const finishClosedHandoff = (handoff: RelayHandoff): Promise<void> | undefined => {
+  /**
+   * Returns a frame, or settles a command or BTW once Dispatch has its refusal. `refusal` is read
+   * when the relay closed, so a frame answered after Dispatch's reply goes back for why its relay
+   * closed, whatever began since.
+   */
+  const finishClosedHandoff = (
+    handoff: RelayHandoff,
+    refusal: CloseRefusal,
+  ): Promise<void> | undefined => {
     if (!handoff.handed) handoff.claim.release()
     if (handoff.replyOnClose === undefined) {
-      handoff.frame.nak()
+      handoff.frame.nak(refusal)
       return undefined
     }
-    handoff.closing ??= handoff.replyOnClose().then((answer) => handoff.frame[answer]())
+    handoff.closing ??= handoff
+      .replyOnClose()
+      .then((answer) => (answer === "nak" ? handoff.frame.nak(refusal) : handoff.frame.done()))
     return handoff.closing
   }
 
@@ -1731,12 +1744,12 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     // The session moved to another id (a `/clear`) or is shutting down: whoever takes it next
     // gets the frame again.
     if (!relayOpen(owner)) {
-      frame.nak()
+      frame.nak(closedRelayRefusal())
       return
     }
     await closeRemovedSubscriptions(frame)
     if (!relayOpen(owner)) {
-      frame.nak()
+      frame.nak(closedRelayRefusal())
       return
     }
     const identityOf = deliveryIdentity(frame.data)
@@ -1768,7 +1781,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       outcome = typeof result === "object" ? await result.settlement : result
     } catch (error) {
       if (error instanceof ClosedRelayError) {
-        await finishClosedHandoff(handoff)
+        await finishClosedHandoff(handoff, closedRelayRefusal())
         return
       }
       claim.release()
@@ -1785,8 +1798,10 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     }
     if (outcome !== true) {
       claim.release()
-      if (typeof outcome === "string") frame[outcome]()
-      else if (!handoff.handed && !relayOpen(owner)) frame.nak()
+      // A queued command this frame shares settles it on whether Dispatch has its refusal.
+      if (outcome === "nak") frame.nak("other")
+      else if (outcome === false && !handoff.handed && !relayOpen(owner))
+        frame.nak(closedRelayRefusal())
       else frame.done()
       return
     }
@@ -1940,21 +1955,24 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   function closeRelay(): void {
     const owner = relay
     if (owner === undefined) return
+    // Read now: the frames answered after Dispatch's replies below, and a close that waits for
+    // them, go back for why the relay closed.
+    const refusal = closedRelayRefusal()
     relay = undefined
     owner.subscription?.unsubscribe()
     owner.subscription = undefined
     const settling: Promise<void>[] = []
     for (const handoff of owner.handoffs) {
-      const pending = finishClosedHandoff(handoff)
+      const pending = finishClosedHandoff(handoff, refusal)
       if (pending !== undefined) settling.push(pending)
     }
     if (settling.length === 0) {
-      owner.delivery.close()
+      owner.delivery.close(refusal)
       return
     }
     const previous = closingRelays.get(owner.sessionID)
     const closed = Promise.allSettled(settling).then(() => {
-      owner.delivery.close()
+      owner.delivery.close(refusal)
       return previous?.closed
     })
     closingRelays.set(owner.sessionID, { closed, turns: routing?.state })
