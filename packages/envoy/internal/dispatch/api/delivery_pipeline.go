@@ -53,8 +53,7 @@ func (s *server) getDeliveryPipeline(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	now := s.clock().Now().UTC()
-	at, err := parseOptionalRFC3339(r.URL.Query(), "at", now)
+	at, err := parseOptionalRFC3339(r.URL.Query(), "at", s.clock().Now().UTC())
 	if err != nil {
 		writeError(w, r, apicode.InvalidQuery, err.Error())
 		return
@@ -69,7 +68,7 @@ func (s *server) getDeliveryPipeline(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, deliveryPipelineCompute(settings, population, at, now))
+	WriteJSON(w, http.StatusOK, deliveryPipelineCompute(settings, population, at, s.clock().Now().UTC()))
 }
 
 // pipelinePopulation is every read the Pipeline page's answer for one `at` makes: the PR-checks
