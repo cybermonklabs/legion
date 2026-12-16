@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // countedRequestKey marks the context of a request projectReads counts (projectReads.counted).
@@ -272,5 +273,36 @@ func TestATokenNamingAPrivateProjectWritesNoObjectItsPersonDoesNotRead(t *testin
 	}
 	if walked != 4 {
 		t.Fatalf("walked %d writes of addressedWrites, want the issue's, the ask's, the comment's and the result's", walked)
+	}
+}
+
+// TestARequestCarriesTheProjectsOfOneCaller: withRequestViewer answers a context that already
+// carries the projects of the caller it is given as it stands, so a second layer reads the first
+// one's read - the control, with the same person's browser credential copied to another value -
+// and refuses another caller: the context it answers reads no projects for that caller, the
+// first caller's least of all, and the read fails (errViewerCallerMismatch), which a route answers
+// 500.
+func TestARequestCarriesTheProjectsOfOneCaller(t *testing.T) {
+	t.Parallel()
+	_, _, _, served := newRegisteredTestServer(t, testServerOptions{})
+	alice := model.BrowserActor(brokerTestPerson)
+	carried := withRequestViewer(context.Background(), alice)
+	copied, credential := alice, *alice.Credential
+	copied.Credential = &credential
+	if again := withRequestViewer(carried, copied); again != carried {
+		t.Error("the same caller's second call answered another context, want the one that carries its projects")
+	}
+	if viewer, err := served.requestViewer(carried); err != nil || viewer.Person != brokerTestPerson {
+		t.Fatalf("the projects the context carries read %+v, %v, want %s's", viewer, err, brokerTestPerson)
+	}
+	other := withRequestViewer(carried, model.BrowserActor(unlistedPerson))
+	viewer, err := served.requestViewer(other)
+	if err == nil {
+		t.Fatalf("a context that carries %s's projects answered %s's call with %+v, want a refusal", brokerTestPerson, unlistedPerson, viewer)
+	}
+	response := httptest.NewRecorder()
+	served.writeHandlerError(response, httptest.NewRequest(http.MethodGet, "/", nil), err)
+	if response.Code != http.StatusInternalServerError {
+		t.Errorf("the refused read answers %d %s, want 500", response.Code, strings.TrimSpace(response.Body.String()))
 	}
 }

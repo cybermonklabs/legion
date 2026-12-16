@@ -181,6 +181,11 @@ type lazyViewer struct {
 // reads nothing.
 var errNoRequestViewer = errors.New("api: the caller's projects were read on a request that carries none")
 
+// errViewerCallerMismatch is the failure of a read of the caller's projects on a context that
+// carries another caller's (withRequestViewer): a request has one caller, so a second is a fault of
+// the code, answered 500 rather than with the first caller's projects.
+var errViewerCallerMismatch = errors.New("api: the caller's projects were read on a request that carries another caller's")
+
 // withRequestViewer is ctx carrying the projects caller reads now (viewerOf), read the first time
 // a read on ctx, or on a context made from it, asks for them (requestViewer) and kept for every
 // later read: so a request that needs them in more than one place - the short id the prefix layer
@@ -188,13 +193,31 @@ var errNoRequestViewer = errors.New("api: the caller's projects were read on a r
 // (withinProjectScope), the document check (readsDocumentProjectOf), and the documents and the
 // short ids a handler's query names (hiddenDocumentRefs, wholeReferences) - reads them once, and
 // never where nothing asks. caller is the request's own credential as optionalActor resolves it; a
-// request has one caller (resolvedCallerKey), so a ctx that already carries its projects is
-// answered as it stands.
+// request has one caller (resolvedCallerKey), so a ctx that already carries the projects of a
+// caller access.Resolve reads alike (resolvesAlike) is answered as it stands, and one that carries
+// another caller's is answered a context whose every read of the caller's projects fails
+// (errViewerCallerMismatch).
 func withRequestViewer(ctx context.Context, caller model.Actor) context.Context {
-	if _, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); carried {
-		return ctx
+	if carried, ok := ctx.Value(requestViewerKey{}).(*lazyViewer); ok {
+		if resolvesAlike(carried.caller, caller) {
+			return ctx
+		}
+		refused := &lazyViewer{caller: caller, err: errViewerCallerMismatch}
+		refused.once.Do(func() {})
+		return context.WithValue(ctx, requestViewerKey{}, refused)
 	}
 	return context.WithValue(ctx, requestViewerKey{}, &lazyViewer{caller: caller})
+}
+
+// resolvesAlike is whether access.Resolve reads a and b as one caller: the same kind, id and names
+// (model.Actor.SameCredential), a credential on both or on neither, the same list, a broker's
+// session on both or on neither, and an act for a person on both or on neither.
+func resolvesAlike(a, b model.Actor) bool {
+	if !a.SameCredential(b) || (a.Act == nil) != (b.Act == nil) || (a.Credential == nil) != (b.Credential == nil) {
+		return false
+	}
+	return a.Credential == nil ||
+		slices.Equal(a.Credential.Projects, b.Credential.Projects) && (a.Credential.Session == "") == (b.Credential.Session == "")
 }
 
 // requestWithViewer is r whose context carries the projects caller reads (withRequestViewer), and
