@@ -53,7 +53,13 @@
       "Cores.Workflow.Faults.StartAlwaysWaits",
       "Cores.Workflow.Faults.StartWhileBusy",
       "Cores.Workflow.StartAgentStep",
-      "Cores.Workflow.Faults.StaleEntryReowes"
+      "Cores.Workflow.Faults.StaleEntryReowes",
+      "Cores.Workflow.StartAgentMove",
+      "Cores.Workflow.StartAgentSettle",
+      "Cores.Workflow.StartAgentRelease",
+      "Cores.Workflow.StartAgentReport",
+      "Cores.Workflow.StartAgentWhole",
+      "Cores.Workflow.Faults.AttestWaitKeepsOwed"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -4574,6 +4580,146 @@
       "name": "Workflow.Faults.StaleEntryReowes.control",
       "module": "Cores.Workflow.Faults.StaleEntryReowes",
       "test": "TestLean_Faults_StaleEntryReowes_control"
+    },
+    {
+      "name": "Workflow.waitAttestation_keeps",
+      "module": "Cores.Workflow.StartAgentMove",
+      "test": "TestLean_waitAttestation_keeps"
+    },
+    {
+      "name": "Workflow.moveOn_keeps",
+      "module": "Cores.Workflow.StartAgentMove",
+      "test": "TestLean_moveOn_keeps"
+    },
+    {
+      "name": "Workflow.returnInput_keeps",
+      "module": "Cores.Workflow.StartAgentMove",
+      "test": "TestLean_returnInput_keeps"
+    },
+    {
+      "name": "Workflow.returnInputs_keeps",
+      "module": "Cores.Workflow.StartAgentMove",
+      "test": "TestLean_returnInputs_keeps"
+    },
+    {
+      "name": "Workflow.returnAttested_keeps",
+      "module": "Cores.Workflow.StartAgentMove",
+      "test": "TestLean_returnAttested_keeps"
+    },
+    {
+      "name": "Workflow.returnWork_keeps",
+      "module": "Cores.Workflow.StartAgentMove",
+      "test": "TestLean_returnWork_keeps"
+    },
+    {
+      "name": "Workflow.settleRound_keeps",
+      "module": "Cores.Workflow.StartAgentMove",
+      "test": "TestLean_settleRound_keeps"
+    },
+    {
+      "name": "Workflow.settleAttestations_keeps",
+      "module": "Cores.Workflow.StartAgentSettle",
+      "test": "TestLean_settleAttestations_keeps"
+    },
+    {
+      "name": "Workflow.settle_keeps",
+      "module": "Cores.Workflow.StartAgentSettle",
+      "test": "TestLean_settle_keeps"
+    },
+    {
+      "name": "Workflow.settleStart_keeps",
+      "module": "Cores.Workflow.StartAgentSettle",
+      "test": "TestLean_settleStart_keeps"
+    },
+    {
+      "name": "Workflow.delivered_keeps",
+      "module": "Cores.Workflow.StartAgentRelease",
+      "test": "TestLean_delivered_keeps"
+    },
+    {
+      "name": "Workflow.agentAvailable_keeps",
+      "module": "Cores.Workflow.StartAgentRelease",
+      "test": "TestLean_agentAvailable_keeps"
+    },
+    {
+      "name": "Workflow.pullRequest_keeps",
+      "module": "Cores.Workflow.StartAgentRelease",
+      "test": "TestLean_pullRequest_keeps"
+    },
+    {
+      "name": "Workflow.report_keeps",
+      "module": "Cores.Workflow.StartAgentReport",
+      "test": "TestLean_report_keeps"
+    },
+    {
+      "name": "Workflow.step_keeps_inv",
+      "module": "Cores.Workflow.StartAgentWhole",
+      "test": "TestLean_step_keeps_inv"
+    },
+    {
+      "name": "Workflow.step_keeps_one_live_start",
+      "module": "Cores.Workflow.StartAgentWhole",
+      "test": "TestLean_step_keeps_one_live_start"
+    },
+    {
+      "name": "Workflow.run_keeps_one_live_start",
+      "module": "Cores.Workflow.StartAgentWhole",
+      "test": "TestLean_run_keeps_one_live_start"
+    },
+    {
+      "name": "Workflow.awaitAgent_keeps",
+      "module": "Cores.Workflow.StartAgentWhole",
+      "test": "TestLean_awaitAgent_keeps"
+    },
+    {
+      "name": "Workflow.Faults.AttestWaitKeepsOwed.wait_refutes",
+      "module": "Cores.Workflow.Faults.AttestWaitKeepsOwed",
+      "test": "TestLean_Faults_AttestWaitKeepsOwed_wait_refutes"
+    },
+    {
+      "name": "Workflow.Faults.AttestWaitKeepsOwed.moveOn_refutes",
+      "module": "Cores.Workflow.Faults.AttestWaitKeepsOwed",
+      "test": "TestLean_Faults_AttestWaitKeepsOwed_moveOn_refutes"
+    },
+    {
+      "name": "Workflow.Faults.AttestWaitKeepsOwed.pullRequest_refutes",
+      "module": "Cores.Workflow.Faults.AttestWaitKeepsOwed",
+      "test": "TestLean_Faults_AttestWaitKeepsOwed_pullRequest_refutes"
+    },
+    {
+      "name": "Workflow.Faults.AttestWaitKeepsOwed.report_reaches_wait",
+      "module": "Cores.Workflow.Faults.AttestWaitKeepsOwed",
+      "test": "TestLean_Faults_AttestWaitKeepsOwed_report_reaches_wait"
+    },
+    {
+      "name": "Workflow.Faults.AttestWaitKeepsOwed.wait_control",
+      "module": "Cores.Workflow.Faults.AttestWaitKeepsOwed",
+      "test": "TestLean_Faults_AttestWaitKeepsOwed_wait_control"
+    },
+    {
+      "name": "Workflow.Faults.AttestWaitKeepsOwed.moveOn_control",
+      "module": "Cores.Workflow.Faults.AttestWaitKeepsOwed",
+      "test": "TestLean_Faults_AttestWaitKeepsOwed_moveOn_control"
+    },
+    {
+      "name": "Workflow.Faults.AttestWaitKeepsOwed.pullRequest_control",
+      "module": "Cores.Workflow.Faults.AttestWaitKeepsOwed",
+      "test": "TestLean_Faults_AttestWaitKeepsOwed_pullRequest_control"
+    },
+    {
+      "name": "Workflow.Faults.AttestWaitKeepsOwed.moveOn_fixed_control",
+      "module": "Cores.Workflow.Faults.AttestWaitKeepsOwed",
+      "test": "TestLean_Faults_AttestWaitKeepsOwed_moveOn_fixed_control"
+    },
+    {
+      "name": "Workflow.Faults.AttestWaitKeepsOwed.pullRequest_fixed_control",
+      "module": "Cores.Workflow.Faults.AttestWaitKeepsOwed",
+      "test": "TestLean_Faults_AttestWaitKeepsOwed_pullRequest_fixed_control"
+    },
+    {
+      "name": "Workflow.Faults.AttestWaitKeepsOwed.report_fixed_control",
+      "module": "Cores.Workflow.Faults.AttestWaitKeepsOwed",
+      "test": "TestLean_Faults_AttestWaitKeepsOwed_report_fixed_control"
     }
   ],
   "faults": [
@@ -5823,6 +5969,16 @@
       "test": "TestLean_Faults_StaleEntryReowes_refutes",
       "valid": "Workflow.Faults.StaleEntryReowes.control",
       "valid_test": "TestLean_Faults_StaleEntryReowes_control"
+    },
+    {
+      "id": "attest-wait-keeps-owed",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.AttestWaitKeepsOwed",
+      "refutes": "Workflow.Faults.AttestWaitKeepsOwed.MoveOnKeeps",
+      "witness": "Workflow.Faults.AttestWaitKeepsOwed.moveOn_refutes",
+      "test": "TestLean_Faults_AttestWaitKeepsOwed_moveOn_refutes",
+      "valid": "Workflow.Faults.AttestWaitKeepsOwed.moveOn_control",
+      "valid_test": "TestLean_Faults_AttestWaitKeepsOwed_moveOn_control"
     }
   ]
 }

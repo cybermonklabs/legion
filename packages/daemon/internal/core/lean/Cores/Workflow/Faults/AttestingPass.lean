@@ -43,7 +43,7 @@ theorem refutes : ¬ ValidReportAdvances broken := by
       (tester VerdictPass).verdict = VerdictPass ∧ GateHolds gated 200 (tester VerdictPass) := by
     decide
   obtain ⟨hv, ha, hnl, hT, hp, hg⟩ := hcase
-  obtain ⟨st, -, -, -, -, -, -, -, -, m, hm, hK⟩ := h14 hv ha hnl hT hp hg
+  obtain ⟨st, -, -, -, -, -, -, -, m, hm, hK⟩ := h14 hv ha hnl hT hp hg
   obtain ⟨-, -, htasks, heffs, -⟩ := drops_a_valid_pass
   rw [heffs] at hm
   rw [htasks] at hK
