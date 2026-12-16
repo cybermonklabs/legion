@@ -259,7 +259,8 @@ func earlierShapes() []Shape {
 // false or ends with null, which gitleaks' global allowlist `(?i)^true|false|null$` matches since
 // its alternation binds looser than its anchors; a ?password=, ?token= or &access_token= value of
 // low entropy, which an entropy gate skips; a ?pwd= value; a cookie a curl -b or --cookie argument
-// sends; and an AWS secret access key or Azure account key that starts with + or /.
+// sends; an AWS secret access key or Azure account key that starts with + or /; and an OpenAI
+// project key that ends in -, where gitleaks' rule needs a word boundary.
 func gateShapes() []Shape {
 	startsTrue := join("True", noise(alnum, 8, 9))
 	holdsFalse := join(noise(alnum, 3, 1), "false", noise(alnum, 3, 5))
@@ -270,6 +271,7 @@ func gateShapes() []Shape {
 	cookieFlag := noise(alnum, 26, 23)
 	awsSecret := "+" + noise(base64, 39, 29)
 	accountKey := "/" + noise(base64, 85, 31) + "=="
+	openAIDash := join("sk-", "proj-", noise(base64URL, 58, 37), "T3Blbk", "FJ", noise(base64URL, 57, 41), "-")
 	return []Shape{
 		{"a PGPASSWORD that starts with true", join("PGPASS", "WORD=", startsTrue, " psql"), []string{startsTrue}, ""},
 		{"a --password= flag that holds false", join("mysqladmin --pass", "word=", holdsFalse, " status"), []string{holdsFalse}, ""},
@@ -289,6 +291,8 @@ func gateShapes() []Shape {
 		{"an AWS secret access key that starts with +", join("aws_secret_access", "_key=", awsSecret), []string{awsSecret}, ""},
 		// After a left-out word, where the line prints the start of a word longer than its budget.
 		{"an Azure account key that starts with /", join("… Account", "Key=", accountKey, ";EndpointSuffix=core.windows.net"), []string{accountKey}, ""},
+		// After a left-out word, where the line prints the start of a word longer than its budget.
+		{"an OpenAI project key that ends in -", "… " + openAIDash + " ok", []string{openAIDash}, ""},
 	}
 }
 

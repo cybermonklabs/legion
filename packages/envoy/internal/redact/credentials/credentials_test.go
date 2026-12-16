@@ -1,6 +1,7 @@
 package credentials
 
 import (
+	"math/rand/v2"
 	"reflect"
 	"regexp"
 	"slices"
@@ -50,6 +51,46 @@ func TestSpansFindsEachTokenOfARun(t *testing.T) {
 	want := [][]int{{0, n}, {n + 1, 2*n + 1}, {2*n + 2, 3*n + 2}}
 	if got := Spans(strings.Join([]string{token, token, token}, " ")); !reflect.DeepEqual(got, want) {
 		t.Errorf("Spans = %v, want %v", got, want)
+	}
+}
+
+// TestSpansFindsRandomOpenAIKeysThatEndInADash: an OpenAI project, service account or admin key
+// whose last character is -, and a legacy sk- key that a - follows, are found whole, for keys
+// drawn at random of each length gitleaks' rule names. gitleaks' rule needs a word boundary or a
+// blank after the key, which a - is not. The seed is logged, so a failing draw can be drawn again.
+func TestSpansFindsRandomOpenAIKeysThatEndInADash(t *testing.T) {
+	t.Parallel()
+	seed := uint64(time.Now().UnixNano())
+	t.Logf("seed %d", seed)
+	r := rand.New(rand.NewPCG(seed, 9740))
+	const urlSafe = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+	draw := func(alphabet string, n int) string {
+		b := make([]byte, n)
+		for i := range b {
+			b[i] = alphabet[r.IntN(len(alphabet))]
+		}
+		return string(b)
+	}
+	marker := strings.Join([]string{"T3Blbk", "FJ"}, "")
+	missed := map[string]int{}
+	for i := range 400 {
+		var key, after, kind string
+		if i%4 == 3 {
+			kind = "legacy"
+			key = "sk-" + draw(urlSafe[:62], 20) + marker + draw(urlSafe[:62], 20)
+			after = "- ok"
+		} else {
+			kind = []string{"proj", "svcacct", "admin"}[r.IntN(3)]
+			head, tail := []int{58, 74}[r.IntN(2)], []int{58, 74}[r.IntN(2)]
+			key = "sk-" + kind + "-" + draw(urlSafe, head) + marker + draw(urlSafe, tail-1) + "-"
+			after = " ok"
+		}
+		if got, want := Spans("key "+key+after), [][]int{{4, 4 + len(key)}}; !reflect.DeepEqual(got, want) {
+			missed[kind]++
+		}
+	}
+	if len(missed) > 0 {
+		t.Errorf("of 400 drawn keys, these kinds were not found whole: %v", missed)
 	}
 }
 
@@ -165,6 +206,7 @@ func TestGitleaksDefaultRulesAloneFindTheseShapes(t *testing.T) {
 		"a cookie a quoted --cookie argument sends",
 		"an AWS secret access key that starts with +",
 		"an Azure account key that starts with /",
+		"an OpenAI project key that ends in -",
 	}
 	if got := missed(t, ""); !reflect.DeepEqual(got, want) {
 		t.Errorf("gitleaks' default rules alone miss %q, want %q", got, want)

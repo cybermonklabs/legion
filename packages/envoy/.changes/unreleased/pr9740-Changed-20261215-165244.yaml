@@ -5,7 +5,8 @@ body: |-
   spaces and cut to 80 runes with `…` at the cut, but for each word that holds part of a
   credential gitleaks finds, by its default rules (v8.30.1) with no global allowlist and the
   rules Dispatch adds to them in `internal/redact/credentials/credentials.toml`: a Dispatch
-  personal agent token, an Anthropic OAuth token, a Google OAuth access token or client secret,
+  personal agent token, an Anthropic OAuth token, an OpenAI key that ends in or before a `-`,
+  a Google OAuth access token or client secret,
   a Tailscale key, a Slack client token (`xoxc-`) or `d` cookie (`xoxd-`, plain or URL-encoded),
   a Google service account key's `private_key_id`, a URL's user and password, a Go database
   DSN's user and password, a password assigned with `=`, a URL query parameter that holds a key,
