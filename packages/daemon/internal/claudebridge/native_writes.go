@@ -1016,6 +1016,12 @@ func (b *bridge) rowOf(a JournalAttempt) string {
 // it: that time is the listener's clock and the row's Claude Code's, which can differ.
 const restoredSkew = 2 * time.Second
 
+// deliveryDuplicateWindow is how long Envoy's stream keeps a frame, its MaxAge, past which no
+// relay can bring the frame again: contracts.DeliveryDuplicateWindow, 259200000 ms
+// (packages/envoy/internal/contracts/generated.go:102, packages/envoy/internal/bus/stream.go:1086),
+// which this module cannot import, so a change there must be made here too.
+const deliveryDuplicateWindow = 72 * time.Hour
+
 // restoredWords is the words of d's message as the line rule reads them (comparableWords) and the
 // time of that message's event, by which the first-start rule matches d to a restored row, and
 // false where d gives neither. A card, a line that names a legacy UUID and no Dispatch message,
@@ -1065,15 +1071,16 @@ func (b *bridge) restoredRowsOf(d delivery) []int {
 // journal's transcript_read records names, marks: a journal-keeping bridge read every row of that
 // file up to it once its first read of the restored transcript had decided what waited for it, so
 // the first-start rule takes none of them (JournalTranscriptRead) but the rows of a bridge that
-// kept no journal, kept, which the journal's restored_rows records hold (JournalRestoredRows).
+// kept no journal, kept, which the journal's restored_rows records hold while a frame one of them
+// could take can still come (JournalRestoredRows, restoredRowsLive).
 func (b *bridge) restoredMarks() (marks, kept map[string]struct{}) {
 	var newest []string
 	kept = make(map[string]struct{})
 	for _, r := range b.journal.Records() {
-		switch r.Kind {
-		case JournalTranscriptRead:
+		switch {
+		case r.Kind == JournalTranscriptRead:
 			newest = r.Rows
-		case JournalRestoredRows:
+		case r.Kind == JournalRestoredRows && restoredRowsLive(r):
 			for _, row := range r.Rows {
 				kept[row] = struct{}{}
 			}
@@ -1113,10 +1120,18 @@ func (b *bridge) recordRestoredRows() {
 	b.record(&journalOp{records: []JournalRecord{{Kind: JournalRestoredRows, Rows: rows}}, durable: b.rows.markReads, unwritable: keepTrying})
 }
 
-// indexRestored marks each restored row a take the journal holds rests on taken by that take's
-// attempt, and each row an outnumbered record names outnumbered, so a restart's first-start rule
-// counts a card or Send against what an earlier start decided (decideRestored).
+// indexRestored keeps of the rows the first read loaded those of a bridge that kept no journal
+// (bridge.restored): the restored_rows records' rows, and the others only where they were written
+// after restoredAfter, the last a journal-keeping run recorded. It marks each row a take the
+// journal holds rests on taken by that take's attempt, and each row an outnumbered record names
+// outnumbered, so a restart's first-start rule counts a card or Send against what an earlier start
+// decided (decideRestored).
 func (b *bridge) indexRestored() {
+	_, kept := b.restoredMarks()
+	b.restored = slices.DeleteFunc(b.restored, func(row restoredRow) bool {
+		_, era := kept[row.uuid]
+		return !era && !b.restoredAfter.IsZero() && !row.at.After(b.restoredAfter)
+	})
 	takes, outnumbered := make(map[string]string), make(map[string]bool)
 	for _, r := range b.journal.Records() {
 		switch {

@@ -241,19 +241,23 @@ type bridge struct {
 	// outlives the bridge; after a restart the transcript's rows of a message's other attempts
 	// supersede such a line instead (nativeFamilies).
 	offered, claimed map[string]struct{}
-	// restored is the first-start rule's rows (takeByRestoredRow): the restored transcript's user
-	// rows and mid-turn attachments past the newest of the journal's transcript_read records, all of
-	// them where it holds none, and those its restored_rows records hold wherever they lie, that a
-	// card, or a person's Send that gives its message's time, may still be matched to by its
-	// message's words. The first read that succeeds while the journal is open loads them
-	// (restoredLoaded), at every start: a row no journal-keeping bridge read is one a bridge that
-	// kept no journal, a rollback's included, may have written, and no record links it to the line
-	// it came from. A start whose rows hold no such row has none, and the rule
-	// takes nothing. counting, while a read decides the queue, is each card and Send the rule
-	// counts that waits for that pass to end (decideRestored), and nil otherwise; outnumbered is
-	// the reason of each UUID the rule refused, a line's own or legacy UUID, from that refusal's
-	// record on and after a restart from the journal (indexJournal).
+	// restored is the first-start rule's rows (takeByRestoredRow): the rows of a bridge that kept
+	// no journal. They are the restored transcript's user rows and mid-turn attachments past the
+	// newest of the journal's transcript_read records, all of them where it holds none, that were
+	// written after restoredAfter, the newest record the journal held when this start opened it
+	// other than a capture start (none where it holds none), and those its restored_rows records
+	// hold wherever they lie, that a card, or a person's Send that gives its message's time, may
+	// still be matched to by its message's words. A row a journal-keeping run wrote and no record
+	// names, text typed into the pane among them, is told from such a bridge's only by that mark
+	// and that time: the rows a journal-keeping run wrote after its newest record count as the
+	// rule's. The first read that succeeds while the journal is open loads them (restoredLoaded),
+	// at every start; a start whose rows hold no such row has none, and the rule takes nothing.
+	// counting, while a read decides the queue, is each card and Send the rule counts that waits
+	// for that pass to end (decideRestored), and nil otherwise; outnumbered is the reason of each
+	// UUID the rule refused, a line's own or legacy UUID, from that refusal's record on and after a
+	// restart from the journal (indexJournal).
 	restoredLoaded bool
+	restoredAfter  time.Time
 	restored       []restoredRow
 	counting       []delivery
 	outnumbered    map[string]string

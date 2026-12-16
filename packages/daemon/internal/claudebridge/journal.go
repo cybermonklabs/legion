@@ -46,11 +46,11 @@ package claudebridge
 // incomplete, with only a descendant of the take found, or before a sync covered its row: its
 // handover and output records stay until a read finds and a sync covers that row, or for the next
 // restart to judge. An owed record settles nothing.
-// A withdrawn record stays, and so do an outnumbered and a restored_rows one, and a take that
-// rests on a row a restored_rows record holds. A held record goes with its settled delivery, and
-// once a withdrawn record that is not provisional names its message. Of the sync_failed records
-// of each transcript file, the one that bars the most stays; of the transcript_read records, the
-// newest.
+// A withdrawn record stays, and so does an outnumbered one; a restored_rows record stays, with each
+// take that rests on a row it holds, until it is older than Envoy's stream keeps a frame and
+// restoredSkew. A held record goes with its settled delivery, and once a withdrawn record that is
+// not provisional names its message. Of the sync_failed records of each transcript file, the one
+// that bars the most stays; of the transcript_read records, the newest.
 // A delivery handed over with receipt_required that an owed or undecided record marks stays
 // even once settled: while no take or refused record has answered the mark, and while a settled
 // or refused line it owes (Receipts) has no later ack. The mark may come before or after its
@@ -220,11 +220,12 @@ const (
 	JournalTranscriptRead JournalKind = "transcript_read"
 	// JournalRestoredRows is the rows of a bridge that kept no journal: Rows, the UUID of each row
 	// the first-start rule loaded at a start that no record named as a line's own, legacy or row
-	// UUID and no earlier such record held (recordRestoredRows). Envoy's stream keeps a frame for
-	// 72 hours (DeliveryDuplicateWindow, packages/envoy/internal/bus/stream.go), so a frame of
-	// that bridge's may come long after a transcript_read record covers its row: the rule takes
-	// these rows at every later start, for as long as the transcript holds them. No record
-	// settles it, so every rewrite keeps it, and keeps each take that rests on one of its rows.
+	// UUID and no earlier such record held (recordRestoredRows). Envoy's stream keeps a frame for 72
+	// hours (deliveryDuplicateWindow), so a frame of that bridge's may come long after a
+	// transcript_read record covers its row: the rule takes these rows at every later start, for as
+	// long as the transcript holds them. A rewrite keeps the record, and each take that rests on
+	// one of its rows, until it is older than that window and restoredSkew, when no frame a row of
+	// it could take can come any more (restoredRowsLive).
 	JournalRestoredRows JournalKind = "restored_rows"
 )
 
@@ -724,8 +725,9 @@ func receiptsOwed(entries []journalEntry) (owed map[JournalReceipt]JournalRecord
 // recovery reads of them (ResponseSince); the start of each capture an unsettled handover names,
 // and the newest start, stay. Of the sync_failed records of each transcript file, the one that
 // bars the most stays, the newest of those that bar as much; of the transcript_read records, the
-// newest; and every outnumbered and restored_rows record stays, with each take that rests on a row
-// a restored_rows record holds, so a later start counts that row taken (indexRestored).
+// newest; every outnumbered record; and each restored_rows record not yet older than Envoy's
+// window and restoredSkew (restoredRowsLive), with each take that rests on a row it holds, so a
+// later start counts that row taken (indexRestored).
 func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, error) {
 	if holds == nil {
 		return entries, nil
@@ -787,7 +789,7 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 			}
 		case r.Kind == JournalTranscriptRead:
 			newestRead = i
-		case r.Kind == JournalRestoredRows:
+		case r.Kind == JournalRestoredRows && restoredRowsLive(r):
 			for _, row := range r.Rows {
 				restoredRows[row] = true
 			}
@@ -813,8 +815,12 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 			if !withdrawn[r.DispatchMessageID] && !settled[JournalAttempt{ID: r.ID, UUID: r.UUID}] {
 				kept = append(kept, entry)
 			}
-		case JournalWithdrawn, JournalReleased, JournalOutnumbered, JournalRestoredRows:
+		case JournalWithdrawn, JournalReleased, JournalOutnumbered:
 			kept = append(kept, entry)
+		case JournalRestoredRows:
+			if restoredRowsLive(r) {
+				kept = append(kept, entry)
+			}
 		case JournalTake:
 			if r.Row != "" && restoredRows[r.Row] || !settled[JournalAttempt{ID: r.ID, UUID: r.UUID}] {
 				kept = append(kept, entry)
@@ -837,6 +843,14 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 		}
 	}
 	return kept, nil
+}
+
+// restoredRowsLive is whether r, a restored_rows record, may still be needed: a frame Envoy's stream
+// still keeps (deliveryDuplicateWindow) may have been published up to restoredSkew after the newest
+// row r holds, which is older than r itself, so once r is older than both no frame a row of r could
+// take can come.
+func restoredRowsLive(r JournalRecord) bool {
+	return time.Since(r.At) <= deliveryDuplicateWindow+restoredSkew
 }
 
 // Append appends records and returns once they are durable, or with ErrJournalNotWritten or

@@ -802,6 +802,11 @@ func (b *bridge) journalOpenEnded(o journalOpened) {
 	b.journal = o.journal
 	b.rows.opened(o.journal)
 	records := o.journal.Records()
+	for _, r := range records {
+		if r.Kind != JournalCaptureStart && r.At.After(b.restoredAfter) {
+			b.restoredAfter = r.At
+		}
+	}
 	b.indexJournal(records)
 	b.standing = b.standingWithdrawals(records)
 	b.pumpJournal()

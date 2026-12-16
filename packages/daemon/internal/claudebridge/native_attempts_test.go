@@ -1119,12 +1119,12 @@ func TestTheFirstStartRuleOutlivesAStartRefusedBeforeClaudeCodeStarts(t *testing
 }
 
 // A rollback ran a bridge that kept no journal on a session whose journal a later bridge left, and
-// its Claude Code took the person's Send S just before its pod went; the roll forward starts a
-// bridge that finds that old journal. The restored transcript holds S's row past every row that
-// journal names, so the rule applies: S's line is taken by that row, and Claude Code runs S once.
-// A rule that ends once a journal file exists hands S to Claude Code a second time.
+// its Claude Code took the person's Send S just before its pod went, after the last record of that
+// journal; the roll forward starts a bridge that finds that old journal. The restored transcript
+// holds S's row past every row that journal names, written after its last record, so the rule
+// applies: S's line is taken by that row, and Claude Code runs S once. A rule that ends once a
+// journal file exists hands S to Claude Code a second time.
 func TestTheFirstStartRuleAppliesAtARollForward(t *testing.T) {
-	issued := time.Date(2026, 12, 15, 18, 5, 41, 640_000_000, time.UTC)
 	const words = "Upgrade row case F, Send S: reply with URFS."
 	const minted = "e4b5c6d7-8e9f-4a0b-9c2d-3e4f5a6b7c84"
 	before := relaunchedRig(t, nil, "", nil)
@@ -1134,10 +1134,12 @@ func TestTheFirstStartRuleAppliesAtARollForward(t *testing.T) {
 	before.takenOnceSynced(inbox, countX2Message)
 	before.stepEnds()
 	before.quiet()
+	before.end()
 	transcript, err := os.ReadFile(filepath.Join(filepath.Dir(before.record), "projects", "project", sessionID+".jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	issued := time.Now()
 	rows := string(transcript) + mintedRow(t, minted, "", issued.Add(900*time.Millisecond), textBlock(words))
 	r := before.restartedWith(func(config string) {
 		writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), rows)
@@ -1203,4 +1205,105 @@ func TestAJournalLessBridgesRowStaysTheFirstStartRulesPastACompaction(t *testing
 	if recorded := again.recorded(); userWritesIn(recorded) != 0 || strings.Contains(recorded, words) {
 		t.Fatalf("Claude Code read S a second time:\n%s", recorded)
 	}
+}
+
+// handedOverOnce writes line, a person's Send, on a new inbox connection of r, and fails r's test
+// unless the bridge handed it to Claude Code and Claude Code was written it once.
+func handedOverOnce(t *testing.T, r *rig, line map[string]any) {
+	t.Helper()
+	inbox := r.dialInbox()
+	inbox.writeLine(line)
+	r.takenOnceSynced(inbox, line["id"].(string))
+	if h := r.journalHolds(JournalHandover, line["uuid"].(string)); h == nil {
+		t.Fatalf("%s was answered with no handover of it; the bridge logged:\n%s", line["id"], r.log)
+	}
+	r.stepEnds()
+	r.quiet()
+	if n := r.writes(line["uuid"].(string)); n != 1 {
+		t.Fatalf("%s was written %d times, want once:\n%s", line["id"], n, r.recorded())
+	}
+}
+
+// A journal-keeping run's own row that no record names, here text typed into its pane after its
+// first read of the transcript, is no row of a bridge that kept no journal: the run recorded more
+// after it, so a restart's first-start rule does not take it, and a later frame of an attempt the
+// journal does not know whose words are that text is written once. A rule that takes every
+// unnamed row past the newest transcript_read record takes that frame on the typed row.
+func TestAJournalKeepingRunsTypedRowIsNoRowOfTheFirstStartRule(t *testing.T) {
+	const words = "Upgrade row case T: text typed into the pane."
+	const typed, laterMessage = "0a1b2c3d-4e5f-4a6b-8c7d-8e9f0a1b2c3d", "3e4f5a6b-7c8d-4e9f-a0b1-c2d3e4f5a6b7"
+	r := relaunchedRig(t, nil, "", nil)
+	inbox := r.dialInbox()
+	inbox.writeLine(upgradeSend(t, countX2Message, "say the first Send ran", time.Time{}))
+	r.takenOnceSynced(inbox, countX2Message)
+	r.stepEnds()
+	r.quiet()
+	at := time.Now()
+	path := filepath.Join(filepath.Dir(r.record), "projects", "project", sessionID+".jsonl")
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.WriteString(mintedRow(t, typed, "", at, textBlock(words))); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	handedOverOnce(t, r, upgradeSend(t, laterMessage, "say a later Send ran", time.Time{}))
+	transcript, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again := r.restartedWith(func(config string) {
+		writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), string(transcript))
+	})
+	handedOverOnce(t, again, upgradeSend(t, countX1Message, words, at.Add(-time.Second)))
+}
+
+// A restored_rows record older than Envoy's stream keeps a frame and the rule's skew can no longer
+// be needed: no frame a row of it could take is still in the stream. The first compaction drops
+// it, and a restart's first-start rule does not take its row, which the journal's transcript_read
+// record covers: a frame of that row's words is written once. A journal that keeps such records for
+// ever grows with every journal-less run, and its rule takes that frame on the row.
+func TestARestoredRowsRecordPastEnvoysWindowIsDroppedByACompaction(t *testing.T) {
+	const words = "Upgrade row case W: an old journal-less row."
+	const minted = "1b2c3d4e-5f60-4a71-8b92-a3b4c5d6e7f8"
+	old := time.Now().Add(-deliveryDuplicateWindow - time.Hour)
+	row := mintedRow(t, minted, "", old, textBlock(words))
+	var journal []byte
+	for _, record := range []JournalRecord{
+		{Seq: 1, Kind: JournalTranscriptRead, At: old, Rows: []string{minted}},
+		{Seq: 2, Kind: JournalRestoredRows, At: old.Add(time.Second), Rows: []string{minted}},
+	} {
+		line, err := json.Marshal(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		journal = append(append(journal, line...), '\n')
+	}
+	files := &journalFiles{}
+	r := startRigWith(t, readAhead, nil, func(cfg *Config) {
+		cfg.journalFile, cfg.rewriteEvery = files.open, 2
+		withJournal(t, journal, row)(envValue(cfg.Env, "CLAUDE_CONFIG_DIR"))
+	}, "-p", "--resume", sessionID)
+	t.Cleanup(func() { freeHeldSyncs(files) })
+	inbox := r.dialInbox()
+	inbox.writeLine(upgradeSend(t, countX2Message, "say another Send ran", time.Time{}))
+	r.takenOnceSynced(inbox, countX2Message)
+	r.stepEnds()
+	r.quiet()
+	r.waitFor("a compaction that drops the restored_rows record", func() bool {
+		records := r.journal()
+		return !slices.ContainsFunc(records, func(record JournalRecord) bool { return record.Kind == JournalRestoredRows }) &&
+			slices.ContainsFunc(records, func(record JournalRecord) bool { return record.Kind == JournalTranscriptRead && record.Seq > 2 })
+	})
+	transcript, err := os.ReadFile(filepath.Join(filepath.Dir(r.record), "projects", "project", sessionID+".jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	again := r.restartedWith(func(config string) {
+		writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), string(transcript))
+	})
+	handedOverOnce(t, again, upgradeSend(t, countX1Message, words, old.Add(-time.Second)))
 }
