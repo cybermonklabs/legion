@@ -15,24 +15,53 @@ import (
 )
 
 // namedRun reads the run a replacement dispatch's title names ("CI replacement: run <id>, ..."),
-// so a named run absent from the listings, such as one that has completed, is read by its ID and
+// so a named run absent from the runs read, such as one that has completed, is read by its ID and
 // handed to the decision beside it. Whether the dispatch is a replacement at all is the
 // decision's to judge.
 var namedRun = regexp.MustCompile(`^CI replacement: run ([0-9]+),`)
 
+// Where a pass read the runs its decision judges (result.runsFrom): each by its ID as a run the
+// intake recorded names it, or from GitHub's listings.
+const (
+	runsFromStore   = "store"
+	runsFromListing = "listing"
+)
+
 // started works a checks_requested event: it finds the group's own merge_group run, the asking
-// run, by the group's branch (the event's head_ref less refs/heads/) and head, reading again
-// askingEvery after the start of each read that did not list it, through askingBound; with no
-// asking run by then the event is CI's. With it, the unfinished merge-group runs and the
-// unfinished replacement dispatches on queue branches, every status and every page, and each run a
-// replacement names that those leave out, go to mergegroupcancel.DecideStarted, which cancels no
-// run created at or after the asking run's whole second.
+// run, by the group's branch (the event's head_ref less refs/heads/) and head, among the runs the
+// intake recorded, reading each such run by its ID, and looks again askingEvery after the start of
+// each look that did not find it. The last look askingBound allows also lists the asking run from
+// GitHub, for a run none of whose workflow_run deliveries reached Dispatch; with no asking run by
+// then the event is CI's. Found by its ID, the asking run goes to mergegroupcancel.DecideStarted
+// beside the runs startedFromStore reads; found by the listing, beside the unfinished merge-group
+// runs and the unfinished replacement dispatches on queue branches, every status and every page,
+// and each run a replacement names that those leave out. The decision cancels no run created at or
+// after the asking run's whole second.
 func (p *pass) started(ctx context.Context) result {
 	branch := strings.TrimPrefix(p.ev.HeadRef, "refs/heads/")
 	start := p.clock.Now()
 	bound := p.ev.ReceivedAt.Add(askingBound)
 	if start.After(bound) {
 		return result{disposition: dispositionDecide, outcome: OutcomeHandedOff, why: "the asking run's three-minute bound passed before this pass could read; CI's own act cancels the older groups"}
+	}
+	stored, err := readStoredRuns(ctx, p.w.DB, askingRows, p.ev.Repo, p.ev.Workflow, branch, p.ev.HeadSHA)
+	if err != nil {
+		return p.storeFailed(err, result{})
+	}
+	if len(stored) > 0 {
+		if err := p.readToken(ctx); err != nil {
+			return p.failed(err, result{})
+		}
+		read, err := p.readStored(ctx, storedIDs(stored))
+		if err != nil {
+			return p.failed(err, result{})
+		}
+		if asking, found := askingRun(read, branch, p.ev.HeadSHA); found {
+			return p.startedFromStore(ctx, branch, asking)
+		}
+	}
+	if next := start.Add(askingEvery); !next.After(bound) {
+		return result{disposition: dispositionWait, next: next, why: "the asking run is not recorded yet"}
 	}
 	if err := p.readToken(ctx); err != nil {
 		return p.failed(err, result{})
@@ -43,15 +72,11 @@ func (p *pass) started(ctx context.Context) result {
 	}
 	asking, found := askingRun(runs, branch, p.ev.HeadSHA)
 	if !found {
-		next := start.Add(askingEvery)
-		if next.After(bound) {
-			p.log.Warn("dispatch: merge group cancel: no merge_group run of the group's branch and head was listed by the three-minute bound; the event is handed to CI's own act",
-				"branch", branch, "bound", bound)
-			return result{disposition: dispositionDecide, outcome: OutcomeHandedOff, why: "the asking run was not listed by the three-minute bound; CI's own act cancels the older groups"}
-		}
-		return result{disposition: dispositionWait, next: next, why: "the asking run is not listed yet"}
+		p.log.Warn("dispatch: merge group cancel: no merge_group run of the group's branch and head was listed by the three-minute bound; the event is handed to CI's own act",
+			"branch", branch, "bound", bound)
+		return result{disposition: dispositionDecide, outcome: OutcomeHandedOff, why: "the asking run was not listed by the three-minute bound; CI's own act cancels the older groups"}
 	}
-	r := result{asking: &runSeen{ID: asking.ID, CreatedAt: asking.CreatedAt}}
+	r := result{asking: &runSeen{ID: asking.ID, CreatedAt: asking.CreatedAt}, runsFrom: runsFromListing}
 	listed, err := p.activeRuns(ctx)
 	if err != nil {
 		return p.failed(err, r)
@@ -63,6 +88,49 @@ func (p *pass) started(ctx context.Context) result {
 		return p.failed(err, r)
 	}
 	return p.act(ctx, mergegroupcancel.DecideStarted(mergegroupcancel.Asking{ID: asking.ID, HeadBranch: branch}, listed), r)
+}
+
+// startedFromStore decides a checks_requested event whose asking run, as GitHub's read of it
+// answers, a recorded run named: it reads by its ID each run the intake recorded unfinished on a
+// queue branch of the asking group's pull request (groupSegment), the only runs the decision may
+// cancel, and hands them, the asking run and each run a replacement names that they leave out to
+// mergegroupcancel.DecideStarted. A run whose record is stale or wrong is judged as GitHub's read
+// answers it, so the record chooses only which runs are read.
+func (p *pass) startedFromStore(ctx context.Context, branch string, asking mergegroupcancel.Run) result {
+	r := result{asking: &runSeen{ID: asking.ID, CreatedAt: asking.CreatedAt}, runsFrom: runsFromStore}
+	listed := []mergegroupcancel.Run{asking}
+	if segment, ok := groupSegment(branch); ok {
+		stored, err := readStoredRuns(ctx, p.w.DB, groupRows, p.ev.Repo, p.ev.Workflow, segment)
+		if err != nil {
+			return p.storeFailed(err, r)
+		}
+		read, err := p.readStored(ctx, slices.DeleteFunc(storedIDs(stored), func(id int64) bool { return id == asking.ID }))
+		if err != nil {
+			return p.failed(err, r)
+		}
+		listed = append(listed, read...)
+	}
+	listed, err := p.resolveNamed(ctx, listed)
+	if err != nil {
+		return p.failed(err, r)
+	}
+	return p.act(ctx, mergegroupcancel.DecideStarted(mergegroupcancel.Asking{ID: asking.ID, HeadBranch: branch}, listed), r)
+}
+
+// readStored is each run of ids as GitHub's read by its ID answers it (call stored_run_read), in
+// order, leaving out a run GitHub knows no longer.
+func (p *pass) readStored(ctx context.Context, ids []int64) ([]mergegroupcancel.Run, error) {
+	var runs []mergegroupcancel.Run
+	for _, id := range ids {
+		run, found, err := p.readRun(ctx, "stored_run_read", id)
+		if err != nil {
+			return nil, fmt.Errorf("read recorded run %d: %w", id, err)
+		}
+		if found {
+			runs = append(runs, run)
+		}
+	}
+	return runs, nil
 }
 
 // askingRun is the merge_group run of branch at head, the earliest created where GitHub lists more
@@ -124,7 +192,7 @@ func (p *pass) resolveNamed(ctx context.Context, runs []mergegroupcancel.Run) ([
 			continue
 		}
 		have[id] = true
-		resolved, found, err := p.readRun(ctx, id)
+		resolved, found, err := p.readRun(ctx, "run_read", id)
 		if err != nil {
 			return nil, fmt.Errorf("read the run replacement %d names: %w", run.ID, err)
 		}
@@ -141,9 +209,10 @@ func (p *pass) resolveNamed(ctx context.Context, runs []mergegroupcancel.Run) ([
 // refBound has passed; the first read whose branch no longer names that head, with the base read
 // right after it, is the first snapshot, and the second, the branch and its base, is taken
 // snapshotGap after it. Both are persisted. The runs of the destroyed head on the branch, both
-// events and every page, with each run a replacement names that they leave out, each unfinished
-// head compared once with the base, and both snapshots go to mergegroupcancel.DecideRemoval, which
-// cancels nothing where a snapshot read no base.
+// events, go to the decision: where the intake recorded any, each one recorded unfinished, read by
+// its ID, and otherwise every run GitHub's listings name, every page. Each run a replacement names
+// that they leave out, each unfinished head compared once with the base, and both snapshots go to
+// mergegroupcancel.DecideRemoval too, which cancels nothing where a snapshot read no base.
 func (p *pass) removed(ctx context.Context) result {
 	if p.ev.Reason == "merged" {
 		return result{disposition: dispositionDecide, outcome: OutcomeKept, why: "the destroyed group merged, so its runs tested the tree that landed and no run is read or cancelled"}
@@ -194,20 +263,15 @@ func (p *pass) removed(ctx context.Context) result {
 		}
 		r.second = &read
 	}
-	var runs []mergegroupcancel.Run
-	for _, event := range []string{"merge_group", "workflow_dispatch"} {
-		listed, err := p.listRuns(ctx, "run_list", runQuery{event: event, branch: branch, headSHA: p.ev.HeadSHA})
-		if err != nil {
-			return p.failed(err, r)
-		}
-		for _, run := range listed {
-			if !slices.ContainsFunc(runs, func(have mergegroupcancel.Run) bool { return have.ID == run.ID }) {
-				runs = append(runs, run)
-			}
-		}
-	}
-	runs, err := p.resolveNamed(ctx, runs)
+	stored, err := readStoredRuns(ctx, p.w.DB, headRows, p.ev.Repo, p.ev.Workflow, branch, p.ev.HeadSHA)
 	if err != nil {
+		return p.storeFailed(err, r)
+	}
+	runs, err := p.removedRuns(ctx, branch, stored, &r)
+	if err != nil {
+		return p.failed(err, r)
+	}
+	if runs, err = p.resolveNamed(ctx, runs); err != nil {
 		return p.failed(err, r)
 	}
 	reads := [2]mergegroupcancel.Read{
@@ -234,6 +298,31 @@ func (p *pass) removed(ctx context.Context) result {
 		return r
 	}
 	return p.act(ctx, decision, r)
+}
+
+// removedRuns is the runs of the destroyed head on branch that removed hands its decision, and
+// where it read them (r.runsFrom): each run of stored, the runs of that head and branch the intake
+// recorded, that its record holds unfinished, read by its ID; or, where stored holds none, every
+// run of either event GitHub's listings name.
+func (p *pass) removedRuns(ctx context.Context, branch string, stored []storedRun, r *result) ([]mergegroupcancel.Run, error) {
+	if len(stored) > 0 {
+		r.runsFrom = runsFromStore
+		return p.readStored(ctx, unfinished(stored))
+	}
+	r.runsFrom = runsFromListing
+	var runs []mergegroupcancel.Run
+	for _, event := range []string{"merge_group", "workflow_dispatch"} {
+		listed, err := p.listRuns(ctx, "run_list", runQuery{event: event, branch: branch, headSHA: p.ev.HeadSHA})
+		if err != nil {
+			return nil, err
+		}
+		for _, run := range listed {
+			if !slices.ContainsFunc(runs, func(have mergegroupcancel.Run) bool { return have.ID == run.ID }) {
+				runs = append(runs, run)
+			}
+		}
+	}
+	return runs, nil
 }
 
 // unfinishedHeads is each distinct head of a run on branch that has not completed, in the order
@@ -391,7 +480,7 @@ func (p *pass) reconcile(ctx context.Context, id int64, call Call, r *result) (b
 		r.answers = append(r.answers, fmt.Sprintf("%d=%d recorded", id, call.Status))
 		return false, nil
 	case call.State == CallUnknown:
-		run, found, err := p.readRun(ctx, id)
+		run, found, err := p.readRun(ctx, "run_read", id)
 		if err != nil {
 			return false, err
 		}

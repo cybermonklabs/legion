@@ -210,9 +210,10 @@ func nextPage(header http.Header) (int, bool, error) {
 	return 0, false, nil
 }
 
-// readRun is run id as GitHub answers its read, and false where GitHub knows no such run (404).
-func (p *pass) readRun(ctx context.Context, id int64) (mergegroupcancel.Run, bool, error) {
-	body, status, _, err := p.get(ctx, "run_read", p.repoPath()+"/actions/runs/"+strconv.FormatInt(id, 10))
+// readRun is run id as GitHub answers its read, a request line of kind, and false where GitHub
+// knows no such run (404).
+func (p *pass) readRun(ctx context.Context, kind string, id int64) (mergegroupcancel.Run, bool, error) {
+	body, status, _, err := p.get(ctx, kind, p.repoPath()+"/actions/runs/"+strconv.FormatInt(id, 10))
 	switch {
 	case err != nil:
 		return mergegroupcancel.Run{}, false, fmt.Errorf("read run %d: %w", id, err)

@@ -41,7 +41,9 @@ const (
 // fakeRun is one run of the fake's workflow. An empty Event is merge_group. ReadStatus, where set,
 // is the status the run's read by ID answers while the listings still name Status, as GitHub's
 // listing can lag a run that has just been cancelled. ListedFrom, where set, is the fake moment
-// before which no listing names the run.
+// before which no listing names the run, and before which no workflow_run delivery of it has
+// reached Dispatch (rig.deliverWebhooks). WebhooksLost is a run none of whose workflow_run
+// deliveries reached Dispatch.
 type fakeRun struct {
 	ID                  int64
 	Event               string
@@ -51,6 +53,7 @@ type fakeRun struct {
 	DisplayTitle, Actor string
 	ReadStatus          string
 	ListedFrom          time.Time
+	WebhooksLost        bool
 }
 
 func (run *fakeRun) event() string {
@@ -100,6 +103,8 @@ type fakeGitHub struct {
 	mu sync.Mutex
 	// runs are the workflow's runs.
 	runs []*fakeRun
+	// webhooksLost is every workflow_run delivery of every run failing to reach Dispatch.
+	webhooksLost bool
 	// grant is the installation's grant.
 	grant map[string]string
 	// refs answers a branch's ref read at a fake moment: its commit, "" for a branch that is gone
