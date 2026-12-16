@@ -122,8 +122,11 @@ func (c *responseCache) read(ctx context.Context, key responseKey, stales func(p
 		entry := element.Value.(*cachedResponse)
 		c.lru.MoveToFront(element)
 		if c.clock().Sub(entry.validated) < proxyFreshWindow {
+			// A refresh of this entry writes its answer under the lock, so the reader's copy is
+			// taken before the unlock.
+			answer := entry.answer
 			c.mu.Unlock()
-			return entry.answer, nil
+			return answer, nil
 		}
 	}
 	if err := ctx.Err(); err != nil {
