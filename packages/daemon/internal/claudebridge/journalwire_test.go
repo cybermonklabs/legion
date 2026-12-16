@@ -15,7 +15,10 @@ import (
 )
 
 // withTestJournal gives b, a bridge a test runs without its loop, an open journal, and answers
-// it. The test takes the end of each append as the loop does (settleJournal).
+// it. The test takes the end of each append as the loop does (settleJournal). b starts with the
+// first-start rule's rows loaded, none, so its first read loads the transcript's rows alone and
+// queues no record of how far it went: that record would be an append in flight that the test
+// never takes, and the append the test does take would wait behind it.
 func withTestJournal(t *testing.T, b *bridge) *Journal {
 	t.Helper()
 	j, err := OpenJournal(context.Background(), JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session")})
@@ -27,7 +30,7 @@ func withTestJournal(t *testing.T, b *bridge) *Journal {
 		close(stop)
 		_ = j.Close()
 	})
-	b.journal, b.journalDone, b.stop, b.recovered = j, make(chan error), stop, true
+	b.journal, b.journalDone, b.stop, b.recovered, b.restoredLoaded = j, make(chan error), stop, true, true
 	return j
 }
 
