@@ -1525,9 +1525,14 @@ func actRowAssertAccessLogNote(t testing.TB, stack *identifierRoleStack, userAge
 	t.Errorf("%s accesslog-note: no access log line found for user_agent=%q", stack.Role, userAgent)
 }
 
+// actRowEntryIDs names each entry actRowRegisterDefs registered, so a test can hold every act-row
+// builder to a rule its registration must keep (TestActRowFormsRunCleanFormsFirst).
+var actRowEntryIDs []string
+
 func actRowRegisterDefs(defs []actRowEntryDef, routeFn actRowRouteBuilder) {
 	for _, d := range defs {
 		def := d
+		actRowEntryIDs = append(actRowEntryIDs, def.ID)
 		registerIdentifierWritingBuilder(
 			def.ID,
 			identifierEntryKey{

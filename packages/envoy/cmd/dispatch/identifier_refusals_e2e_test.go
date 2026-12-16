@@ -5861,7 +5861,7 @@ func identifierRefusalBuildBToH(baseObs, headObs identifierObservedAnswer, baseR
 // TestIdentifierRefusalBuildBToHComparesEachSidesEffects holds refusal-build's B-to-H comparison to
 // the request effects each side's own capture collected: B's and H's equal answers compare equal
 // while their effects agree, and fail, naming the row or the call, where the effects differ in one
-// changed row or one listener call.
+// changed row, one listener call or one session graph node H's window added and B's did not.
 func TestIdentifierRefusalBuildBToHComparesEachSidesEffects(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
@@ -5873,7 +5873,7 @@ func TestIdentifierRefusalBuildBToHComparesEachSidesEffects(t *testing.T) {
 				"operation": "changed",
 				"before":    map[string]any{"key": "K-1", "title": "Before"},
 				"after":     map[string]any{"key": "K-1", "title": title},
-			}}}},
+			}}}, "graph_nodes": {}},
 			Probes: map[string]int64{},
 			Calls: map[string][]map[string]any{"listener": {identifierProbeCall(http.MethodGet, interest, http.StatusOK,
 				&identifierCapturedRequest{EscapedPath: interest, RequestURI: interest, Header: map[string]any{}})}},
@@ -5887,6 +5887,14 @@ func TestIdentifierRefusalBuildBToHComparesEachSidesEffects(t *testing.T) {
 		base := sent(baseWin, "After", "/v1/interests/K-1")
 		return identifierRefusalBuildBToH(answer(baseWin), answer(headWin), base, head, newIdentifierIDBinder(), identifierEffectConfig{})
 	}
+	sessionNode := func(req identifierBuiltRequest) identifierBuiltRequest {
+		req.inventoryEffects.Tables["graph_nodes"] = []r4TableRow{{Key: "kind=session,id=" + actRowFollowerTarget, Columns: map[string]any{
+			"operation": "added",
+			"after": map[string]any{"kind": "session", "id": actRowFollowerTarget, "visibility": "visible", "state": "live",
+				"made_at": headWin.Start.Add(time.Second).Format(time.RFC3339Nano)},
+		}}}
+		return req
+	}
 	if res := compare(sent(headWin, "After", "/v1/interests/K-1")); !res.Equal {
 		t.Fatalf("equal answers whose effects agree must compare equal: %v", res.Differences)
 	}
@@ -5896,6 +5904,7 @@ func TestIdentifierRefusalBuildBToHComparesEachSidesEffects(t *testing.T) {
 	}{
 		{"one-row", "table:issues[", sent(headWin, "Changed", "/v1/interests/K-1")},
 		{"one-call", "effect:listener-calls[", sent(headWin, "After", "/v1/interests/K-2")},
+		{"an-h-only-session-node", "table:graph_nodes[kind=session,id=" + actRowFollowerTarget + "] unexpected extra row on right", sessionNode(sent(headWin, "After", "/v1/interests/K-1"))},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			res := compare(c.head)
@@ -7736,13 +7745,15 @@ func (s *identifierRoleStack) beginInventoryEffectCapture(t identifierAgentRelay
 // window (identifierTableGuard), with each write a compared table of identifierOwnRequestTables
 // holds that is no own effect of a credential the window's requests presented
 // (identifierOwnRequestRowChanges), a token table the case's own set (caseTables) compares judged
-// here for its use alone, and a compared people row whose change holds a sign-in refresh named on
-// the delta (identifierSignInRefreshesOf). A listener_ready report, which the listener publishes
-// on its own schedule (cmd/listener/wake.go startListenerReadyReports) and no request causes,
-// makes the capture a failure where it falls inside the window: the effects are then reported
-// unexamined, never compared with it, and the guard's findings stand. It also answers when the
-// after snapshot, which closes the window, began, zero where none was read. It releases the hold
-// the capture took right after that snapshot, or as it gives up before it.
+// here for its use alone, a compared people row whose change holds a sign-in refresh named on the
+// delta (identifierSignInRefreshesOf), and each setting of identifierWindowSettings the stack's
+// Dispatch process runs with (dispatchEnv) recorded on it, through which a value derived from one
+// binds. A listener_ready report, which the listener publishes on its own schedule
+// (cmd/listener/wake.go startListenerReadyReports) and no request causes, makes the capture a
+// failure where it falls inside the window: the effects are then reported unexamined, never
+// compared with it, and the guard's findings stand. It also answers when the after snapshot, which
+// closes the window, began, zero where none was read. It releases the hold the capture took right
+// after that snapshot, or as it gives up before it.
 func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventoryEffectCapture, caseTables, tables []string) (*identifierRequestEffectDelta, []string, time.Time) {
 	if c.failure != nil {
 		identifierReleaseSweepHold(c.t, c.hold)
@@ -7788,6 +7799,12 @@ func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventory
 		return identifierFailedEffects("delta", err), guard, closedAt
 	}
 	delta.Endpoints, delta.SignInRefreshes = s.effectEndpoints(), refreshes
+	delta.Settings = map[string]string{}
+	for _, name := range identifierWindowSettings {
+		if value, ok := s.dispatchEnv[name]; ok {
+			delta.Settings[name] = value
+		}
+	}
 	out := s.Process.Output.String()
 	from := min(c.logFrom, len(out))
 	delta.ReadHolds, delta.PriorReadHolds = identifierReadHoldsOf(out[from:]), identifierReadHoldsOf(out[:from])

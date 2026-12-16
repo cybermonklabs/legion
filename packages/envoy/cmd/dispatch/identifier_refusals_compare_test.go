@@ -11297,8 +11297,9 @@ type identifierRequestEffectDelta struct {
 	// only where both sides' deltas carry the same (identifierDeltaEffectConfig).
 	EffectConfig *identifierEffectConfig `json:"-"`
 	// Settings is, by name, each setting of identifierWindowSettings that the stack's Dispatch
-	// process ran with, where the case recorded them (r4PreparedWindowSettings): a value a row or a
-	// call derives from one binds through its own side's, and only where both sides carry them.
+	// process ran with, where the case recorded them (r4PreparedWindowSettings, and every request
+	// capture's finishInventoryEffectCapture): a value a row or a call derives from one binds through
+	// its own side's, and only where both sides carry them.
 	Settings map[string]string `json:"-"`
 }
 
@@ -12612,6 +12613,7 @@ func (c *identifierEffectContext) bindRow(root, table, lKey, rKey string, l, r m
 		c.bindTokenUse(root, table, lBefore, rBefore, lAfter, rAfter, times)
 		c.bindBackoff(root, table, lPrior, rPrior, lAfter, rAfter, times)
 		c.bindRosterExpiry(root, table, lPrior, rPrior, lAfter, rAfter, times)
+		c.bindEditNoticeDue(root, table, lPrior, rPrior, lAfter, rAfter, times)
 	}
 	c.bindTransactionValues(root, table, lPrior, rPrior, lAfter, rAfter, times)
 	c.bindReadHold(root, table, lPrior, rPrior, lAfter, rAfter, times)
@@ -12684,12 +12686,14 @@ func identifierBackoffOwn(image map[string]any, win identifierTimeWindow) error 
 const (
 	identifierRouteRosterTTLSetting      = "DISPATCH_TEST_ROUTE_ROSTER_TTL"
 	identifierCIReconcileIntervalSetting = "DISPATCH_TEST_CI_RECONCILE_INTERVAL"
+	identifierEditNoticeQuietSetting     = "DISPATCH_TEST_EDIT_NOTICE_QUIET"
 )
 
 // identifierWindowSettings are the settings a window carries where its case records them
-// (identifierRequestEffectDelta.Settings): the TTL of a stored listener answer (bindRosterExpiry)
-// and the CI reconcile's period (bindRunsListing).
-var identifierWindowSettings = []string{identifierRouteRosterTTLSetting, identifierCIReconcileIntervalSetting}
+// (identifierRequestEffectDelta.Settings): the TTL of a stored listener answer (bindRosterExpiry),
+// the CI reconcile's period (bindRunsListing) and a document edit notice's quiet
+// (bindEditNoticeDue).
+var identifierWindowSettings = []string{identifierRouteRosterTTLSetting, identifierCIReconcileIntervalSetting, identifierEditNoticeQuietSetting}
 
 // identifierSettingDuration is the duration settings give name, a Go duration as the boot
 // configuration reads it, or def, the build's own, where they name none.
@@ -12768,6 +12772,59 @@ func identifierRosterExpiryOwn(image map[string]any, settings map[string]string,
 	}
 	if !expires.Equal(sent.Add(ttl)) {
 		return fmt.Errorf("expires_at %s is not sent_at %s plus %s", expiresText, sentText, ttl)
+	}
+	return nil
+}
+
+// identifierEditNoticeQuiet is the document service's own quiet, which a process whose settings
+// name no DISPATCH_TEST_EDIT_NOTICE_QUIET takes (internal/dispatch/docs/edit_notices.go:20
+// defaultEditNoticeQuiet, applied at docs/service.go:1118-1121 at W 6cece6d2, :1168-1171 at B
+// b8d58194 and H).
+const identifierEditNoticeQuiet = 30 * time.Second
+
+// bindEditNoticeDue binds the due_at of a document's edit notice, where the window wrote one on
+// each side, to its own write time and its side's quiet (identifierEditNoticeDueOwn):
+// openEditNotice and holdEditNotice write it as clock_timestamp() plus the quiet
+// (internal/dispatch/docs/edit_notices.go:33 and :49 at W 6cece6d2, B b8d58194 and H), which is
+// DISPATCH_TEST_EDIT_NOTICE_QUIET where the side's settings name it, which each build reads
+// (cmd/dispatch/boot_config_testing.go:31 at W, :32 at B and H) and hands on
+// (startup_services.go:250 at W, :260 at B and H), else identifierEditNoticeQuiet. A null due_at,
+// a held notice's, and one the window left as it found it compare as any column does.
+func (c *identifierEffectContext) bindEditNoticeDue(root, table string, lPrior, rPrior, lAfter, rAfter map[string]any, times map[string]identifierTimestampBinding) {
+	written := func(prior, after map[string]any) bool {
+		return after["due_at"] != nil && (prior == nil || !jsonEqualExact(prior["due_at"], after["due_at"]))
+	}
+	if table != "document_edit_notices" || !written(lPrior, lAfter) || !written(rPrior, rAfter) || c.left.Settings == nil || c.right.Settings == nil {
+		return
+	}
+	lWin, rWin, windowed := c.windows()
+	times[root+".after.due_at"] = identifierTimestampBinding{Derived: func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
+		lErr, rErr := identifierEditNoticeDueOwn(lAfter, c.left.Settings, lWin), identifierEditNoticeDueOwn(rAfter, c.right.Settings, rWin)
+		if windowed && lErr == nil && rErr == nil {
+			res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "edit-notice-due", Source: "each side's own write time inside its window plus the quiet its settings give"})
+			return
+		}
+		res.differ(fmt.Sprintf("%s is not its own write time plus its side's quiet: left=%v right=%v", path, lErr, rErr), identifierGeneratedFact("edit-notice-due", path, "due time is not its own write time plus its side's quiet", left, right))
+	}}
+}
+
+// identifierEditNoticeDueOwn is nil where image's due_at less the quiet settings give
+// (bindEditNoticeDue), its write time, lies inside win.
+func identifierEditNoticeDueOwn(image map[string]any, settings map[string]string, win identifierTimeWindow) error {
+	if win.Start.IsZero() || win.End.IsZero() {
+		return fmt.Errorf("no capture window")
+	}
+	quiet, err := identifierSettingDuration(settings, identifierEditNoticeQuietSetting, identifierEditNoticeQuiet)
+	if err != nil {
+		return fmt.Errorf("%s: %w", identifierEditNoticeQuietSetting, err)
+	}
+	dueText, _ := image["due_at"].(string)
+	due, err := time.Parse(time.RFC3339Nano, dueText)
+	if err != nil {
+		return fmt.Errorf("due_at is no time: %w", err)
+	}
+	if written := due.Add(-quiet); !win.contains(written) {
+		return fmt.Errorf("due_at %s less %s is outside its window", dueText, quiet)
 	}
 	return nil
 }
@@ -13527,11 +13584,13 @@ func (c *identifierEffectContext) storedETag(lHeaders, rHeaders map[string]any, 
 // and signing secret; a notification's stream position against its place in its source's order
 // (publishOrders); its Content-Length against its own body; a blob call's SDK invocation id
 // (sdkInvocation); a listing of a workflow's runs' created range (bindRunsListing); and a
-// notification's envelope draws (bindEnvelopeDraws) and a server.started notification's
-// announcement row (bindAnnouncement), bound before the values that carry them are.
+// notification's envelope draws (bindEnvelopeDraws), a keyed wake report's ids (bindKeyedWake) and
+// a server.started notification's announcement row (bindAnnouncement), bound before the values
+// that carry them are.
 func (c *identifierEffectContext) bindCall(at, log string, l, r map[string]any, ids map[string]string, times map[string]identifierTimestampBinding) {
 	if log == "nats" {
 		c.bindEnvelopeDraws(l, r)
+		c.bindKeyedWake(l, r)
 		c.bindAnnouncement(at, l, r)
 	}
 	c.bind(at, "", "", l, r, nil, nil, identifierEffectSent, ids, times)
@@ -13642,8 +13701,7 @@ func identifierPublishSource(call map[string]any, announced map[string]identifie
 		key, _ := envelope["dedupe_key"].(string)
 		wake := identifierEnvelopeDraw(event) && key == "legion.wake."+event
 		if build != "W" {
-			sum := sha256.Sum256([]byte(key))
-			wake = key != "" && event == hex.EncodeToString(sum[:16])
+			wake = key != "" && event == identifierKeyedEventID(key)
 		}
 		if wake {
 			return "wake"
@@ -13656,6 +13714,14 @@ func identifierPublishSource(call map[string]any, announced map[string]identifie
 		return "announcer"
 	}
 	return ""
+}
+
+// identifierKeyedEventID is the event id B's and H's listener names a keyed wake report by,
+// keyedEventID of its dedupe key (cmd/listener/role_keep.go:2406-2409 at B b8d58194 and H): the
+// first 16 bytes of the key's SHA-256, in lowercase hex.
+func identifierKeyedEventID(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(sum[:16])
 }
 
 // identifierPublishEnvelope is the envelope a notification's data holds, nil where it holds none.
@@ -14390,6 +14456,68 @@ func (c *identifierEffectContext) bindEnvelopeDraws(l, r map[string]any) {
 		}
 		_ = c.binder.BindPair(lv, rv, member+" drawn with "+source)
 	}
+}
+
+// bindKeyedWake binds the ids of two paired notifications that are each a copy of a wake report
+// B's or H's listener names by its dedupe key (publishWakeReport and storeKeyedWake,
+// cmd/listener/wake.go:475 and :616 at B b8d58194 and H). Such a report's event_id, which its
+// source_event_id repeats (wakeReportEnvelope, wake.go:213-215), is identifierKeyedEventID of its
+// dedupe_key, so it adds nothing once the two dedupe keys compare under the binder, as the
+// comparison holds the keys themselves: each side's event_id, recomputed from its own key, binds.
+// The report draws only its trace_id (id.New, wake.go:221), which binds as that report's draw
+// where both have id.New's form and each side's capture holds it in that report's own copies
+// alone, the notifications on a wake subject with its event_id: storeWakeCopies stores one
+// envelope on the shared subject and, where the registry names the session's project, on that
+// project's (wake.go:428-452). W's listener draws a wake's ids itself (identifierPublishSource), so
+// a comparison with a W side binds none of them here.
+func (c *identifierEffectContext) bindKeyedWake(l, r map[string]any) {
+	for _, role := range identifierModeRoles[c.cfg.Mode] {
+		if role != "B" && role != "H" {
+			return
+		}
+	}
+	type report struct{ key, event, trace string }
+	keyed := func(call map[string]any) (report, bool) {
+		subject, _ := call["subject"].(string)
+		envelope := identifierPublishEnvelope(call)
+		key, _ := envelope["dedupe_key"].(string)
+		event, _ := envelope["event_id"].(string)
+		source, _ := envelope["source_event_id"].(string)
+		trace, _ := envelope["trace_id"].(string)
+		return report{key, event, trace}, bus.IsLegionWakeSubject(subject) && key != "" && event == identifierKeyedEventID(key) && source == event
+	}
+	lReport, lok := keyed(l)
+	rReport, rok := keyed(r)
+	if !lok || !rok {
+		return
+	}
+	if lReport.key != rReport.key {
+		_, bound := c.binder.match(lReport.key, rReport.key)
+		_, embedded := identifierEmbeddedBoundIDs(lReport.key, rReport.key, c.binder)
+		if !bound && !embedded {
+			return
+		}
+	}
+	if lReport.event != rReport.event && c.binder.BindPair(lReport.event, rReport.event, "wake event_id keyed from its bound dedupe_key") != nil {
+		return
+	}
+	copies := func(calls map[string][]map[string]any, rep report) int {
+		n := 0
+		for _, call := range calls["nats"] {
+			subject, _ := call["subject"].(string)
+			envelope := identifierPublishEnvelope(call)
+			if bus.IsLegionWakeSubject(subject) && envelope["event_id"] == any(rep.event) && envelope["trace_id"] == any(rep.trace) {
+				n++
+			}
+		}
+		return n
+	}
+	if lReport.trace == rReport.trace || !identifierEnvelopeDraw(lReport.trace) || !identifierEnvelopeDraw(rReport.trace) ||
+		identifierCapturePlaces(c.lCalls, c.left.Tables, lReport.trace) != copies(c.lCalls, lReport) ||
+		identifierCapturePlaces(c.rCalls, c.right.Tables, rReport.trace) != copies(c.rCalls, rReport) {
+		return
+	}
+	_ = c.binder.BindPair(lReport.trace, rReport.trace, "trace_id drawn with keyed wake "+lReport.event)
 }
 
 // identifierCapturePlaces counts the calls and table rows of one side's capture that hold value in
@@ -18946,6 +19074,117 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		}
 	})
 
+	t.Run("keyed-wake-ids-bind-with-their-bound-dedupe-key", func(t *testing.T) {
+		const session = "0195d1a0-3242-7000-8000-00000000a2f1"
+		const wake, projectWake, agent = "notifications.legion.wake", "notifications.legion.P.wake", "notifications.agent.session." + session
+		draw := func(digit string) string { return strings.Repeat(digit, 32) }
+		lTrace, rTrace := draw("5"), draw("6")
+		key := func(event int) string { return fmt.Sprintf("legion.wake.agent.%s.dispatch-%d", session, event) }
+		type stored struct {
+			subject, msgID string
+			envelope       map[string]string
+		}
+		report := func(dedupe, trace string) stored {
+			event := identifierKeyedEventID(dedupe)
+			return stored{wake, dedupe, map[string]string{"event_id": event, "source": "envoy", "source_event_id": event, "dedupe_key": dedupe, "topic": wake, "trace_id": trace}}
+		}
+		with := func(s stored, member, value string) stored {
+			s.envelope = maps.Clone(s.envelope)
+			s.envelope[member] = value
+			return s
+		}
+		on := func(s stored, subject string) stored {
+			s = with(s, "topic", subject)
+			s.subject = subject
+			return s
+		}
+		projectCopy := func(s stored) stored {
+			s = on(s, projectWake)
+			s.msgID += ":" + projectWake
+			return s
+		}
+		// The outbox's copy of the event the wake reports, its payload carrying trace.
+		outbox := func(event, trace string) stored {
+			id := "dispatch-" + event
+			return stored{"notifications.dispatch.issue.K-1.ask.follower_added", id, map[string]string{
+				"event_id": id, "source": "dispatch", "source_event_id": event, "dedupe_key": id,
+				"topic": "dispatch.issue.K-1.ask.follower_added", "trace_id": id, "payload": "trace " + trace,
+			}}
+		}
+		side := func(win identifierTimeWindow, copies ...stored) *identifierRequestEffectDelta {
+			var calls []map[string]any
+			for i, s := range copies {
+				data, err := json.Marshal(s.envelope)
+				if err != nil {
+					t.Fatal(err)
+				}
+				calls = append(calls, note(int64(i+1), s.subject, string(data), header("Nats-Msg-Id", s.msgID)))
+			}
+			return delta(win, 0, nil, map[string][]map[string]any{"nats": calls}, nil)
+		}
+		compareIn := func(mode identifierComparisonMode, l, r *identifierRequestEffectDelta, events ...[2]string) identifierComparisonResult {
+			binder := newIdentifierIDBinder()
+			for _, pair := range events {
+				if err := binder.BindPair(pair[0], pair[1], "events.id"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return compareIdentifierAnswersUnrecorded(answerOf(l), answerOf(r), identifierComparisonConfig{Mode: mode, IDBinder: binder})
+		}
+		boundBy := func(res identifierComparisonResult, path, source string) bool {
+			return slices.ContainsFunc(res.Bindings, func(b identifierBindingRecord) bool { return b.Path == path && b.Source == source })
+		}
+		const at = "effect:nats-calls[0].data.json."
+		eventIDs := [2]string{"111", "101"}
+		l := side(lWin, report(key(111), lTrace))
+		r := side(rWin, report(key(101), rTrace))
+		if res := compareIn(compareBToH, l, r, eventIDs); !res.Equal || !boundBy(res, at+"event_id", "wake event_id keyed from its bound dedupe_key") ||
+			!boundBy(res, at+"trace_id", "trace_id drawn with keyed wake "+identifierKeyedEventID(key(111))) {
+			t.Fatalf("a B and an H wake report whose dedupe keys bind must bind its keyed event id and its trace draw: %v", res.Differences)
+		}
+		shared := func(win identifierTimeWindow, event int, trace string) *identifierRequestEffectDelta {
+			return side(win, report(key(event), trace), projectCopy(report(key(event), trace)))
+		}
+		if res := compareIn(compareBToH, shared(lWin, 111, lTrace), shared(rWin, 101, rTrace), eventIDs); !res.Equal {
+			t.Fatalf("a report's shared copy and its project copy, holding one event id and one trace id, must bind as one report: %v", res.Differences)
+		}
+		anotherKeyed := identifierKeyedEventID(key(102))
+		wForm := draw("a")
+		for name, c := range map[string]struct {
+			mode    identifierComparisonMode
+			l, r    *identifierRequestEffectDelta
+			events  [][2]string
+			members []string
+		}{
+			"an-event-id-keyed-from-another-key": {compareBToH, l, side(rWin, with(with(report(key(101), rTrace), "event_id", anotherKeyed), "source_event_id", anotherKeyed)),
+				[][2]string{eventIDs}, []string{"event_id"}},
+			"a-dedupe-key-naming-an-unbound-event": {compareBToH, l, side(rWin, report(key(102), rTrace)), [][2]string{eventIDs}, []string{"dedupe_key", "event_id"}},
+			"a-source-event-id-not-its-event-id": {compareBToH, l, side(rWin, with(report(key(101), rTrace), "source_event_id", draw("7"))),
+				[][2]string{eventIDs}, []string{"event_id"}},
+			"a-trace-id-the-outbox's-copy-also-holds": {compareBToH, side(lWin, report(key(111), lTrace), outbox("111", lTrace)),
+				side(rWin, report(key(101), rTrace), outbox("101", rTrace)), [][2]string{eventIDs}, []string{"trace_id"}},
+			"a-trace-id-a-report-of-another-event-also-holds": {compareBToH, side(lWin, report(key(111), lTrace), report(key(112), lTrace)),
+				side(rWin, report(key(101), rTrace), report(key(102), rTrace)), [][2]string{eventIDs, {"112", "102"}}, []string{"trace_id"}},
+			"a-trace-id-not-of-id.New's-form": {compareBToH, l, side(rWin, report(key(101), rTrace[:31])), [][2]string{eventIDs}, []string{"trace_id"}},
+			"a-w-to-b-comparison":             {compareWToB, l, r, [][2]string{eventIDs}, []string{"event_id", "trace_id"}},
+			"a-w-to-h-comparison":             {compareWToH, l, r, [][2]string{eventIDs}, []string{"event_id", "trace_id"}},
+			"w's-own-form-of-wake": {compareWToB, side(lWin, stored{wake, "legion.wake." + wForm, map[string]string{
+				"event_id": wForm, "source": "envoy", "source_event_id": wForm, "dedupe_key": "legion.wake." + wForm, "topic": wake, "trace_id": lTrace,
+			}}), r, [][2]string{eventIDs}, []string{"event_id", "trace_id"}},
+			"fresh-wake-keys": {compareBToH, side(lWin, report("legion.wake."+draw("b"), lTrace)), side(rWin, report("legion.wake."+draw("c"), rTrace)),
+				[][2]string{eventIDs}, []string{"dedupe_key", "event_id"}},
+			"an-agent-subject": {compareBToH, side(lWin, on(report(key(111), lTrace), agent)), side(rWin, on(report(key(101), rTrace), agent)),
+				[][2]string{eventIDs}, []string{"event_id", "trace_id"}},
+		} {
+			res := compareIn(c.mode, c.l, c.r, c.events...)
+			for _, member := range c.members {
+				if res.Equal || !located(res, at+member) {
+					t.Errorf("%s: the wake's %s must stay a difference: %v", name, member, res.Differences)
+				}
+			}
+		}
+	})
+
 	t.Run("alike-nodes-pair-in-the-order-of-the-tuples-naming-them", func(t *testing.T) {
 		// The ids' own order disagrees with the order the tuples state the nodes in.
 		const u1, u2 = "0195d1a0-3242-7000-8000-00000000a0a2", "0195d1a0-3242-7000-8000-00000000a0a1"
@@ -19376,6 +19615,63 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 			if effects(c.l, c.r).Equal {
 				t.Errorf("%s: an expiry that is not its own write time plus its side's TTL must fail", name)
 			}
+		}
+	})
+
+	t.Run("a-document-edit-notice's-due-time-binds-to-its-own-write-time-and-its-side's-quiet", func(t *testing.T) {
+		const artifact = "0195d1a0-3242-7000-8000-0000000000f1"
+		// A window shorter than two seconds puts a write time a second off its own outside it.
+		lShort := identifierTimeWindow{Start: lWin.Start, End: lWin.Start.Add(time.Second)}
+		rShort := identifierTimeWindow{Start: rWin.Start, End: rWin.Start.Add(time.Second)}
+		image := func(version int, due any) map[string]any {
+			return map[string]any{"artifact_id": artifact, "from_version": json.Number("1"), "to_version": json.Number(strconv.Itoa(version)), "due_at": due}
+		}
+		notice := func(win identifierTimeWindow, before, after map[string]any, settings map[string]string) *identifierRequestEffectDelta {
+			columns := map[string]any{"operation": "added", "after": after}
+			if before != nil {
+				columns = map[string]any{"operation": "changed", "before": before, "after": after}
+			}
+			d := delta(win, 0, nil, map[string][]map[string]any{}, map[string][]r4TableRow{"document_edit_notices": {{Key: "artifact_id=" + artifact, Columns: columns}}})
+			d.Settings = settings
+			return d
+		}
+		due := func(win identifierTimeWindow, at time.Time, settings map[string]string) *identifierRequestEffectDelta {
+			return notice(win, nil, image(2, stamp(at)), settings)
+		}
+		day := map[string]string{identifierEditNoticeQuietSetting: "24h"}
+		lWritten, rWritten := lShort.Start.Add(500*time.Millisecond), rShort.Start.Add(600*time.Millisecond)
+		l := due(lShort, lWritten.Add(24*time.Hour), day)
+		if res := effects(l, due(rShort, rWritten.Add(24*time.Hour), day)); !res.Equal || !bound(res, "edit-notice-due", "") {
+			t.Fatalf("each side's own write time plus the quiet its settings give must bind: %v", res.Differences)
+		}
+		unset := map[string]string{}
+		if res := effects(due(lShort, lWritten.Add(identifierEditNoticeQuiet), unset), due(rShort, rWritten.Add(identifierEditNoticeQuiet), unset)); !res.Equal || !bound(res, "edit-notice-due", "") {
+			t.Fatalf("a side whose settings name no quiet must bind its build's own: %v", res.Differences)
+		}
+		for name, c := range map[string]struct{ l, r *identifierRequestEffectDelta }{
+			"one-second-past-its-quiet":               {l, due(rShort, rWritten.Add(24*time.Hour+time.Second), day)},
+			"one-second-short-of-its-quiet":           {l, due(rShort, rWritten.Add(24*time.Hour-time.Second), day)},
+			"the-other-side's-quiet":                  {l, due(rShort, rWritten.Add(24*time.Hour), map[string]string{identifierEditNoticeQuietSetting: "12h"})},
+			"a-30-s-quiet-while-its-settings-say-24h": {l, due(rShort, rWritten.Add(identifierEditNoticeQuiet), day)},
+			"a-write-time-in-the-left's-window":       {l, due(rShort, lWritten.Add(24*time.Hour), day)},
+			"no-settings-recorded":                    {due(lShort, lWritten.Add(24*time.Hour), nil), due(rShort, rWritten.Add(24*time.Hour), nil)},
+		} {
+			if effects(c.l, c.r).Equal {
+				t.Errorf("%s: a due time that is not its own write time plus its side's quiet must fail", name)
+			}
+		}
+		if effects(l, notice(rShort, nil, image(3, stamp(rWritten.Add(24*time.Hour))), day)).Equal {
+			t.Error("another column of a notice whose due time binds must still be compared")
+		}
+		if res := effects(notice(lShort, nil, image(2, nil), day), notice(rShort, nil, image(2, nil), day)); !res.Equal || bound(res, "edit-notice-due", "") {
+			t.Fatalf("a held notice's null due time must compare as written: %v", res.Differences)
+		}
+		if effects(l, notice(rShort, nil, image(2, nil), day)).Equal {
+			t.Error("a null due time beside one its window wrote must fail")
+		}
+		lFound, rFound := stamp(lShort.Start.Add(-time.Hour)), stamp(rShort.Start.Add(-2*time.Hour))
+		if res := effects(notice(lShort, image(1, lFound), image(2, lFound), day), notice(rShort, image(1, rFound), image(2, rFound), day)); !res.Equal || bound(res, "edit-notice-due", "") {
+			t.Fatalf("a due time the window left as it found it must compare as found, not through the quiet: %v", res.Differences)
 		}
 	})
 
