@@ -451,13 +451,15 @@ func (r *lacksRoleRig) wantStartWaits(row int64) {
 	}
 }
 
-// podWaitNotices is each pod-wait-held notice queued for the controller of the rig's issue.
+// podWaitNotices is each pod-wait-held notice queued for the rig's issue: to its architect where
+// an update round's keep holds the wait back, and to the controller where an idle release does.
+// Which reader each path tells is held by the tests of those paths.
 func (r *lacksRoleRig) podWaitNotices() []record.ControllerNotice {
 	r.t.Helper()
-	rows, err := r.pool.Query(r.ctx, `select payload from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3 order by id`,
-		string(record.OutboxKindControllerNotice), r.issue, string(record.PodWaitHeldNotice))
+	rows, err := r.pool.Query(r.ctx, `select payload from outbox where kind in ($1, $2) and issue = $3 and payload->>'kind' = $4 order by id`,
+		string(record.OutboxKindControllerNotice), string(record.OutboxKindNotice), r.issue, string(record.PodWaitHeldNotice))
 	if err != nil {
-		r.t.Fatalf("read the controller's notices of %s: %v", r.issue, err)
+		r.t.Fatalf("read the pod-wait-held notices of %s: %v", r.issue, err)
 	}
 	defer rows.Close()
 	var notices []record.ControllerNotice
