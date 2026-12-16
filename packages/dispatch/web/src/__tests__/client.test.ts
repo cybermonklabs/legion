@@ -1515,6 +1515,24 @@ test(
   }
 );
 
+test("a GitHub read answered 404 GITHUB_APP_NOT_INSTALLED is final, as 503 GITHUB_TOKEN_UNAVAILABLE is", async () => {
+  for (const [status, code, retryable] of [
+    [503, "GITHUB_TOKEN_UNAVAILABLE", false],
+    [502, "GITHUB_UPSTREAM", true],
+    [404, undefined, true],
+    [404, "GITHUB_TOKEN_UNAVAILABLE", true],
+    [503, "GITHUB_APP_NOT_INSTALLED", true],
+    [404, "GITHUB_APP_NOT_INSTALLED", false],
+  ] as const) {
+    const client = createApiClient(
+      stubFetch(() => Response.json({ code, error: "GitHub could not be read" }, { status })).fetch
+    );
+    const error: unknown = await client.githubRest("repos/acme/widgets/pulls/7").catch((e) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(isRetryableQueryError(error)).toBe(retryable);
+  }
+});
+
 // A deleted document answers `410 ARTIFACT_DELETED` until someone restores it, so a reload of its
 // address shows the deleted page at once rather than asking again; a `410` of any other code is
 // no answer about a document, and is retried as any other failure is.
