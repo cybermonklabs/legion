@@ -281,7 +281,7 @@ func TestAMergersAskIsSentAgainAtTheReadyOfItsRetriedLaunch(t *testing.T) {
 	}
 }
 
-// mergingTaskOfTwo writes the plan of LEGION-208, which seedConflictIssue left in merging, at
+// mergingTaskOfTwo writes the plan of the issue seedConflictIssue left in merging, at
 // generation 1: task b, `implementer tester`, done, and task a, `implementer tester`, which needs
 // b, so a is the task that merges, standing at its merge on the issue's own branch, the branch of
 // #42. Each step is its own agent's (seedTasks), and no task has a step of the merger's: the merger
@@ -310,7 +310,7 @@ func mergingTaskOfTwo(t *testing.T, pool *pgxpool.Pool) {
 
 // The ready of the merger's later launch asks the merge owed to it again whatever the plan's count
 // of tasks, as it does on an issue with no plan rows (TestAMergersAskIsSentAgainAtTheReadyOfItsRetriedLaunch):
-// LEGION-208 stands in merging with the task that merges at its merge, a conflict two reads
+// the issue stands in merging with the task that merges at its merge, a conflict two reads
 // confirm with a check the base requires not green asks the merger, and the ask's row is delivered
 // to the merger's launch 1. The ready of its launch 2 asks it again, once, on #42, the pull request
 // of the task that merges, and holds nobody; the record's ask stays told launch 1. In the row of

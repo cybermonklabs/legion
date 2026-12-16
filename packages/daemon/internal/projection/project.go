@@ -261,8 +261,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// pull request on the branch of its plan's task and each pull request it links, in any repository,
 	// which the issue serves under `pullRequests`. The merge is the own pull request of the task that
 	// merges, or of the issue where it has no plan rows: what the issue serves as its own pull
-	// request, open or merged, the pull request whose round's wait it serves where none of its set is
-	// open (issuePullRequest), and the one pull request of the set whose decision is the reviewer's
+	// request, open or merged, and the one pull request of the set whose decision is the reviewer's
 	// row's (reviewerOn). Each task's own pull request is what that task's view serves (taskView): the
 	// one the latest run of the task's place names, an ended run's too, and, before the place has a
 	// run, the one the record ranks for the task.
@@ -578,9 +577,11 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		view.PullRequests = setPullRequestViews(set, reviewer, merge)
 		// The legacy issue-level wait is the first actionable task wait in task ID order.
 		// Task views carry every wait and its own pull request. With no plan, the issue's
-		// review round still uses the newest open pull request of its set, else its merge.
+		// review round still uses the newest open member of its review round, else its merge
+		// (roundPullRequest), so a linked draft cannot hide a member's wait.
 		if len(tasks) == 0 {
-			view.MergeWait = mergeWaitView(issue, reviewerOn(reviewer, pr, merge), pr)
+			waitPR := roundPullRequest(set, merge)
+			view.MergeWait = mergeWaitView(issue, reviewerOn(reviewer, waitPR, merge), waitPR)
 		} else {
 			view.Tasks = make([]api.TaskView, len(tasks))
 			for i := range tasks {
@@ -668,16 +669,17 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// what holds it is `admission.blocked` beside this. The line is built from the project's live
 	// records. A record request sets a place only for its projected issue.
 	//
-	// The parts are counted within the decision's bands. An unordered line still lists its
-	// members, but gives no place within a ranked part.
+	// The parts are counted within the last decision's bands, over the members it ranks, whether
+	// or not it is current: admission orders the line and starts from that decision while a fresh
+	// read is due (record.LineFacts.RankRanked). A member it does not rank gets no place within a
+	// ranked part.
 	type bandPart struct {
 		band string
 		part record.LinePart
 	}
-	var parts map[bandPart]int
-	if facts.RankCurrent {
-		parts = make(map[bandPart]int)
-		for _, entry := range line {
+	parts := make(map[bandPart]int)
+	for _, entry := range line {
+		if entry.Band != "" {
 			parts[bandPart{entry.Band, entry.Part}]++
 		}
 	}
@@ -695,7 +697,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			PartPlace: entry.PartPlace,
 			HoldsSlot: &holds,
 		}
-		if facts.RankCurrent {
+		if entry.Band != "" {
 			view.WaitingLine.PartLength = parts[standsIn]
 			if judged.Block.Rank.Setting == record.PriorityFirst {
 				placed := api.PriorityView(entry.Priority)
@@ -716,9 +718,13 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		}
 		// New starts wait behind returned work in the same band.
 		returned := bandPart{entry.Band, record.PartReturned}
-		view.WaitingLine.Reason = waitingLineReason(entry, view.WaitingLine.PartLength, parts[returned])
-		if facts.RankFallback {
+		switch {
+		case facts.RankFallback:
 			view.WaitingLine.Reason = fallbackLineReason(entry)
+		case entry.Band == "" && facts.RankRanked > 0:
+			view.WaitingLine.Reason = unrankedLineReason(facts.RankRanked)
+		default:
+			view.WaitingLine.Reason = waitingLineReason(entry, view.WaitingLine.PartLength, parts[returned])
 		}
 		projected.Issues[key] = view
 	}
@@ -1361,8 +1367,8 @@ func checkView(check record.ProductionCheck) api.CheckView {
 
 // mergeWaitView is what the review round of pr waits on from GitHub (api.MergeWaitView), issue
 // standing in the round's phase, nil for a round that waits on nothing there: pr is a task's own
-// pull request (taskView), and for an issue with no plan rows the newest open pull request of its
-// set else its merge (issuePullRequest); reviewer is the reviewer's row as it bears on pr
+// pull request (taskView), and for an issue with no plan rows the newest open member of its review
+// round else its merge (roundPullRequest); reviewer is the reviewer's row as it bears on pr
 // (reviewerOfTask, reviewerOn). The rule is classify.RoundWaitsOnMergeState, the one the engine
 // reads to decide whether this round waits on a read of GitHub (workflow's reviewRound and
 // mergeStateOwed), so the view carries the object for exactly the rounds the daemon is reading for.
@@ -1385,7 +1391,7 @@ func checkView(check record.ProductionCheck) api.CheckView {
 // that carried no clock are each a fact of their own, which a zero instant on the wire would read
 // as a moment in 1 CE.
 func mergeWaitView(issue record.Issue, reviewer record.PhaseRow, pr *record.PullRequest) *api.MergeWaitView {
-	if !classify.RoundWaitsOnMergeState(issue.Phase, reviewer, pr) {
+	if !classify.RoundWaitsOnMergeState(issue.Phase, issue.ReviewRoundOpen(), reviewer, pr) {
 		return nil
 	}
 	view := &api.MergeWaitView{WaitsOn: pr.HeadSHA, MergeState: string(pr.MergeState)}
@@ -1504,6 +1510,20 @@ func taskEntry(issue *record.Issue, task string, rows []record.PhaseRow, open []
 }
 
 func taskView(issue *record.Issue, task *record.PlanTask, act record.RunningStep, pr *record.PullRequest, rows []record.PhaseRow, runs, open []record.Run, project string) api.TaskView {
+	// The task-act read omits every reported member of a join. Recover the lead step's phase
+	// from its run when all members reported but the round still waits on GitHub.
+	joinedReview := slices.Contains(issue.JoinedReviewTasks, task.Task)
+	if act.Phase == "" && joinedReview {
+		latest := int64(-1)
+		for _, run := range runs {
+			if run.Ref.Issue() == issue.Key && run.Ref.Generation() == issue.Generation &&
+				run.Ref.Place() == task.Place.StepPlace(task.Task) && run.Ref.Starts() > latest {
+				if at, ok := run.Phase(); ok {
+					act.Phase, latest = at, run.Ref.Starts()
+				}
+			}
+		}
+	}
 	view := api.TaskView{
 		ID: task.Task, State: string(task.State), Needs: task.Needs,
 		Kind: task.Place.Kind, Position: task.Place.Position, StoppedReason: task.StoppedReason,
@@ -1546,8 +1566,12 @@ func taskView(issue *record.Issue, task *record.PlanTask, act record.RunningStep
 	if pr != nil {
 		reviewer := reviewerOfTask(rows, runs, issue.Key, task.Task)
 		view.PullRequest = pullRequestView(pr, reviewer)
-		if task.State == record.TaskRunning && task.StepWait == record.StepWaitNone && act.Phase == phase.Reviewing {
-			view.MergeWait = mergeWaitView(record.Issue{Phase: act.Phase}, reviewer, pr)
+		if task.State == record.TaskRunning && task.StepWait == record.StepWaitNone && (act.Phase == phase.Reviewing || joinedReview) {
+			round := record.Issue{Phase: act.Phase}
+			if joinedReview {
+				round.JoinedReviewTasks = []string{task.Task}
+			}
+			view.MergeWait = mergeWaitView(round, reviewer, pr)
 		}
 	}
 	return view
@@ -1574,16 +1598,34 @@ func pullRequestView(pr *record.PullRequest, reviewer record.PhaseRow) *api.Pull
 	return view
 }
 
-// issuePullRequest is the pull request whose review round's wait on GitHub an issue with no plan
-// rows serves (api.Issue.MergeWait), and the one an issue serves as its own (api.Issue.PullRequest)
-// where it has no merge: of set, its set of pull requests, the newest open one, the one GitHub
-// changed last (record.PullRequest.ChangedAfter: the later HeadUpdatedAt, a pull request with none
-// the oldest, then the higher number); where none of set is open, merge, the issue's merge; nil
-// for neither. An issue with a merge serves that merge as its own, open or merged.
+// issuePullRequest keeps the API's own-pull-request fallback independent of round membership:
+// even a linked draft remains visible when the issue has no merge. The fallback is the newest
+// open row of the set (ChangedAfter), else merge, nil for neither.
 func issuePullRequest(set []record.PullRequest, merge *record.PullRequest) *record.PullRequest {
 	var newest *record.PullRequest
 	for at := range set {
 		if pr := &set[at]; pr.State == record.PullRequestOpen && (newest == nil || pr.ChangedAfter(newest)) {
+			newest = pr
+		}
+	}
+	if newest != nil {
+		return newest
+	}
+	return merge
+}
+
+// roundPullRequest is issuePullRequest without the draft linked pull requests the issue's round
+// leaves out, as the workflow judges round membership (workflow's mergesInRound): merge stays,
+// draft or not, since the round exists to merge it.
+func roundPullRequest(set []record.PullRequest, merge *record.PullRequest) *record.PullRequest {
+	var newest *record.PullRequest
+	for at := range set {
+		pr := &set[at]
+		if pr.State != record.PullRequestOpen || pr.Draft && pr.Linked &&
+			(merge == nil || pr.Number != merge.Number || !strings.EqualFold(pr.Repo, merge.Repo)) {
+			continue
+		}
+		if newest == nil || pr.ChangedAfter(newest) {
 			newest = pr
 		}
 	}

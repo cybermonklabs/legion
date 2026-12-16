@@ -60,7 +60,7 @@ func newRetroRig(t *testing.T) *retroRig {
 // at moves the rig's clock to d past retroOpened.
 func (r *retroRig) at(d time.Duration) { r.clock.now = retroOpened.Add(d) }
 
-// root seeds the tree's root LEGION-208 standing at at (seedAt), generation 1, its open pull
+// root seeds the tree's root standing at at (seedAt), generation 1, its open pull
 // request #42 at headOne and its tree lifecycle under the workflow (stepRoot).
 func (r *retroRig) root(t *testing.T, at phase.Phase) {
 	t.Helper()
@@ -71,7 +71,7 @@ func (r *retroRig) root(t *testing.T, at phase.Phase) {
 	seedAt(t, r.pool, root, at)
 }
 
-// member seeds key, a member of LEGION-208's tree beneath parent, standing at at (seedAt),
+// member seeds key, a member of the root's tree beneath parent, standing at at (seedAt),
 // generation 3, titled by its key, and its open pull request numbered pr (none for 0). Its valid
 // head is derived from the PR number so different issues keep distinct heads.
 func (r *retroRig) member(t *testing.T, key, parent string, at phase.Phase, pr int) {
@@ -104,13 +104,19 @@ func (r *retroRig) runTodaysLineTo(t *testing.T, key string, at phase.Phase) {
 	r.walkTo(t, key, at)
 }
 
-// walkTo moves key through its stored steps until it stands in at. Worker completions and the
+// walkTo moves key on through its stored steps from where it stands until it stands in at:
+// implementing, testing, reviewing, accepting, retro or merging. This release's defaults are
+// serial; an explicitly stored join moves as one. Each move is the trigger of the phase it
+// stands in, into the next phase of its run's line (Walk.Line), past each step the plan joins to
+// the step it stands at, since a join moves as one (joinedTable). Worker completions and the
 // reviewer's own approval record their passing evidence through the engine; the owner's sign-off
 // accepts that work. Each review approves the exact head of the task's own open or merged pull
 // request and each open linked pull request required by the round. Only open pull requests need
 // a clean mergeability read. Queued ancestry reads complete before the next phase is asserted.
-// On the old line the sign-off starts the retro phase; on the new line it starts the merger and
-// the retro. Planning may finish before a pull request exists; later worker phases require one.
+// The owner's sign-off moves a run of today's line into retro, which starts the retro's step row
+// and queues the implementer's start of the retro, and a run of the retro beside the merge into
+// merging, which starts the merger and opens the retro beside it. Planning may finish before a
+// pull request exists; later worker phases require one.
 func (r *retroRig) walkTo(t *testing.T, key string, at phase.Phase) {
 	t.Helper()
 	triggers := map[phase.Phase]TriggerKind{
@@ -130,6 +136,9 @@ func (r *retroRig) walkTo(t *testing.T, key string, at phase.Phase) {
 		line := w.Line
 		trigger, moves := triggers[from]
 		next := slices.Index(line, from) + 1
+		for next > 0 && next < len(w.Steps) && w.Steps[next].Together {
+			next++
+		}
 		if !moves || next == 0 || next >= len(line) {
 			t.Fatalf("%s stands in %s, and no move of its line %v takes it on towards %s", key, from, line, at)
 		}

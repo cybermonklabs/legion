@@ -311,24 +311,75 @@ func (s *Postgres) KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string,
 	return nil
 }
 
-// SetStartReadmission writes r as the person's re-admission the next start of task of the plan of
-// issue at generation names (PlanTask.WaitedStart.Readmission), where the task waits at no act for
-// that start: a person's todo on a held root that leaves a stopped task waiting for its first step,
-// or for the tasks it needs, writes it (workflow's waitAtNoAct), so the start of that step, which
-// admission or a need's completion makes on a later fact (workflow's startReady), names it too.
-// The task's arrival at that step clears it (MoveTask), and a nil r
-// writes none. A task that is not waiting at no act, or that the plan does not hold, is refused,
-// naming it.
-func (s *Postgres) SetStartReadmission(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, r *Readmission) error {
-	describe := fmt.Sprintf("keep the re-admission of the next start of task %s of %s at generation %d", task, issue, generation)
-	tag, err := tx.Exec(ctx, `update plan_tasks set start_readmission = $4
+// KeepStartAtNoAct writes reason and r as what the next start of task of the plan of issue at
+// generation names (PlanTask.WaitedStart.StartReason and Readmission), where the task waits at no
+// act: a restart waiting for unfinished needs keeps its reason, and a person's todo on a held root
+// keeps that re-admission for a stopped task waiting for its first step or its needs (workflow's
+// waitAtNoAct). Admission or a need's completion makes that start on a later fact (workflow's
+// startReady), which reads both before the task's arrival clears them (MoveTask). It writes both
+// whatever they hold, the empty reason and a nil r included; workflow's waitAtNoAct calls it only
+// where one of them holds something. A task that is not waiting at no act, or that the plan does
+// not hold, is refused, naming it.
+func (s *Postgres) KeepStartAtNoAct(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, reason string, r *Readmission) error {
+	describe := fmt.Sprintf("keep the next start of task %s of %s at generation %d at no act", task, issue, generation)
+	tag, err := tx.Exec(ctx, `update plan_tasks set start_reason = $4, start_readmission = $5
 		where issue = $1 and generation = $2 and task = $3 and state = 'waiting' and running_kind = ''`,
-		issue, int64(generation), task, readmissionColumn(r))
+		issue, int64(generation), task, reason, readmissionColumn(r))
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("%s: the plan holds no such task that waits at no act", describe)
+	}
+	noteRecordWrite(ctx)
+	return nil
+}
+
+// ReportJoinedStep writes the report of the step at place, a step of the join at the place of the
+// running task of the plan of issue at generation, as taken (PlanTask.JoinReported), so that step
+// is no running step any longer, and returnTo, the step a failed report named as the one its task
+// returns to (0 for none), as the join's return where it is earlier than the one it kept
+// (PlanTask.JoinReturnTo). A place taken twice is kept once. A place below 1, a step to return to
+// below 0, and a task that is not running or not in the plan are refused.
+func (s *Postgres) ReportJoinedStep(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, place, returnTo int) error {
+	describe := fmt.Sprintf("take the report of step %d of task %s of %s at generation %d", place, task, issue, generation)
+	if place < 1 || returnTo < 0 {
+		return fmt.Errorf("%s: step %d returning to %d names no step of a task", describe, place, returnTo)
+	}
+	tag, err := tx.Exec(ctx, `update plan_tasks set
+		join_reported = case when $4 = any(join_reported) then join_reported else array_append(join_reported, $4) end,
+		join_return_to = case when $5 > 0 and (join_return_to = 0 or $5 < join_return_to) then $5 else join_return_to end
+		where issue = $1 and generation = $2 and task = $3 and state = 'running'`, issue, int64(generation), task, place, returnTo)
+	if err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%s: the plan holds no such task that is running", describe)
+	}
+	noteRecordWrite(ctx)
+	return nil
+}
+
+// RetractJoinedReport takes back the report of the step at place, a step of the join at the place
+// of the running task of the plan of issue at generation (PlanTask.JoinReported), so that step runs
+// again, and writes returnTo, the step the join returns to (0 for none), in place of the one it
+// kept (PlanTask.JoinReturnTo): the caller decides whether the target a report named still holds,
+// as the workflow's startJoinedAgain keeps the current-head tester's and drops a stale tester's. A
+// place whose report the join has not taken stays untaken. A place below 1, a step to return to
+// below 0, and a task that is not running or not in the plan are refused.
+func (s *Postgres) RetractJoinedReport(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, place, returnTo int) error {
+	describe := fmt.Sprintf("take back the report of step %d of task %s of %s at generation %d", place, task, issue, generation)
+	if place < 1 || returnTo < 0 {
+		return fmt.Errorf("%s: step %d returning to %d names no step of a task", describe, place, returnTo)
+	}
+	tag, err := tx.Exec(ctx, `update plan_tasks set
+		join_reported = array_remove(join_reported, $4), join_return_to = $5
+		where issue = $1 and generation = $2 and task = $3 and state = 'running'`, issue, int64(generation), task, place, returnTo)
+	if err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%s: the plan holds no such task that is running", describe)
 	}
 	noteRecordWrite(ctx)
 	return nil

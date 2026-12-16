@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -44,7 +45,7 @@ func placeOf(kind string, step int) record.StepPlace {
 	return record.StepPlace{Task: "default", Kind: kind, Place: step}
 }
 
-// stepRoot is the root LEGION-208, generation 1, with its open pull request #42, recorded as
+// stepRoot is the root, generation 1, with its open pull request #42, recorded as
 // recordtest.WriteIssue writes it: the record handed back names at, and the store stands it at admitted until
 // its caller seeds where it stands (seedAt, or a plan of its own whose copy standAsRows writes).
 func stepRoot(t *testing.T, pool *pgxpool.Pool, at phase.Phase) record.Issue {
@@ -64,7 +65,7 @@ func stepRootOf(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase) re
 	return root
 }
 
-// stepChild is the child key of LEGION-208 standing at at (seedAt), held where hold names a hold,
+// stepChild is the child key of the root standing at at (seedAt), held where hold names a hold,
 // generation 3.
 func stepChild(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, hold *record.Hold) record.Issue {
 	t.Helper()
@@ -84,7 +85,7 @@ func stepChildOn(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, o
 	return child
 }
 
-// stepChildRecord is the record of the child key of LEGION-208 at at, held where hold names a hold,
+// stepChildRecord is the record of the child key of the root at at, held where hold names a hold,
 // generation 3.
 func stepChildRecord(key string, at phase.Phase, hold *record.Hold) record.Issue {
 	parent := "LEGION-208"
@@ -466,6 +467,68 @@ func TestTwoEndsOfOneRunQueueOneRow(t *testing.T) {
 	starts, ends := testingWrites("LEGION-208")
 	if len(starts) != 2 || len(ends) != 2 || starts[1].ID != StepID("LEGION-208", 1, placeOf("step", 3), 2) || ends[1].ID != starts[1].ID {
 		t.Fatalf("a start after the end, a second start and two ends wrote starts %+v and ends %+v, want the second run's one start and one end", starts, ends)
+	}
+}
+
+// Admission records both members on their own scopes. A numbered follower must not fall back
+// to its plain role claim, and another promotion must not duplicate either open record.
+func TestThePromotionRecordsEachJoinedStepsOwnNumberedAgent(t *testing.T) {
+	t.Parallel()
+	for _, joined := range []struct {
+		words string
+		at    phase.Phase
+		roles []claim.Role
+	}{
+		{"tester+reviewer", phase.Testing, []claim.Role{claim.RoleTester, claim.RoleReviewer}},
+		{"reviewer+tester", phase.Reviewing, []claim.Role{claim.RoleReviewer, claim.RoleTester}},
+	} {
+		t.Run(joined.words, func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := stepEngine(nil)
+			root := stepRoot(t, pool, joined.at)
+			parsed, err := plan.ParseSteps("implementer " + joined.words)
+			if err != nil {
+				t.Fatalf("parse joined steps: %v", err)
+			}
+			seedPlanSteps(t, pool, root.Key, root.Generation, planSteps(plan.BuiltinRoles(), root.Key, root.Generation, "a", parsed))
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				records := record.NewStore()
+				return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "a"), stepPlace(2), record.TaskRunning)
+			})
+			standAsRows(t, pool, root.Key)
+			if _, err := pool.Exec(t.Context(), `update plan_steps set agent = role || '-2'
+				where issue = $1 and generation = $2 and position in (2, 3)`, root.Key, int64(root.Generation)); err != nil {
+				t.Fatalf("name the joined agents: %v", err)
+			}
+			// Promotion precedes the boot pass: this run must get a counted start, not an
+			// uncounted upgrade row that StartStepRecord correctly leaves open.
+			factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+				return engine.StartStepRecord(ctx, tx, root)
+			})
+			onStored(t, pool, engine, root.Key, engine.StartStepRecord)
+			writes := stepWrites(t, pool, root.Key)
+			if len(writes) != 2 {
+				t.Fatalf("two promotions wrote %+v, want one start of each joined step", writes)
+			}
+			for i, role := range joined.roles {
+				want, err := claim.AgentToken("legion", root.Key, claim.Agent(string(role)+"-2"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				write := writes[i]
+				place := record.StepPlace{Task: "a", Kind: "step", Place: i + 2}
+				if !isStart(write) || write.Task != "a" || write.Step != i+2 || write.Role != string(role) ||
+					write.Agent != string(want) || write.ID != StepID(root.Key, root.Generation, place, 1) {
+					t.Fatalf("the %s's promotion record = %+v, want step %d of a under %s", role, write, i+2, want)
+				}
+			}
+			if got := issueOf(t, pool, engine, root.Key); got.Phase != joined.at {
+				t.Fatalf("promotion changed the join phase to %s, want %s", got.Phase, joined.at)
+			}
+			if got := taskOf(t, pool, engine, root.Key); got.Place != stepPlace(2) {
+				t.Fatalf("promotion changed the join's place to %+v, want step 2", got.Place)
+			}
+		})
 	}
 }
 

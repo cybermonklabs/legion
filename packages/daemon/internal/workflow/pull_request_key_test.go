@@ -73,7 +73,7 @@ func assertPushReached(t *testing.T, pool *pgxpool.Pool, after string, before, t
 	}
 }
 
-// seedTestingRoot seeds LEGION-208 in testing (seedAt) with no pull request: on the default plan,
+// seedTestingRoot seeds a root in testing (seedAt) with no pull request: on the default plan,
 // or on the plan of its own its caller wrote first, which the seed places it in (planRoot).
 func seedTestingRoot(t *testing.T, pool *pgxpool.Pool) record.Issue {
 	t.Helper()

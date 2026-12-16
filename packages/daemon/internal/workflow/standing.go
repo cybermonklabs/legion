@@ -683,7 +683,7 @@ func (e *Engine) acceptancePart(ctx context.Context, tx pgx.Tx, issue record.Iss
 	at := func(pr record.PullRequest) string {
 		named := prName(pr.Repo, pr.Number) + " at " + pr.HeadSHA
 		if pr.Linked {
-			named += " (linked on the issue)"
+			named += " (" + linkedClause(!mergesInRound(pr, e.roundsOwn(own, pr))) + ")"
 		}
 		return named
 	}
@@ -736,14 +736,14 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 	words := plan.Words(record.NamedSteps(w.Steps))
 	switch place.Kind {
 	case record.PlaceMerge:
-		at.lines = lines + stepsLine(words, w.Merges, w.RetroBesideMerge)
+		at.lines = lines + stepsLine(words, w.Steps, w.Merges, w.RetroBesideMerge)
 		return at, nil
 	case record.PlaceRetro:
-		at.lines, at.owners = lines+stepsLine(words, w.Merges, w.RetroBesideMerge), ownersText(strings.TrimSpace(w.Text))
+		at.lines, at.owners = lines+stepsLine(words, w.Steps, w.Merges, w.RetroBesideMerge), ownersText(strings.TrimSpace(w.Text))
 		return at, nil
 	}
 	lines += fmt.Sprintf(" Step %d of %d: %s.", place.Position, len(w.Steps), words[place.Position-1])
-	lines += stepsLine(words, w.Merges, w.RetroBesideMerge)
+	lines += stepsLine(words, w.Steps, w.Merges, w.RetroBesideMerge)
 	if place.Position == 1 {
 		lines += startsFrom(w.Needs) + joinToRepair(issue.Key, w.Branch, at.where, w.Needs, told)
 	}
@@ -838,10 +838,10 @@ func pullRequestBase(base string) string {
 
 // pullRequestPart is what the worker of a task at phase at is told of its pull requests
 // (Standing.pull), pr being its task's own and pulls the linked ones beside it
-// (issuePullRequests): each pull request named as owner/name#number (dispatch://INFRA-5910
-// decision 21). After its own, or `none of its own` where it has none, come each open linked pull
-// request, `(linked on the issue)`, and then each holding link with no open row. In merging, each
-// open linked pull request also says whether an approval stands at its head (approvalStands).
+// (issuePullRequests): each pull request named as owner/name#number.
+// After its own, or `none of its own` where it has none, come the open linked pull
+// requests, with drafts marked outside the round, then holding links with no open row. In merging,
+// each ready linked pull request also says whether an approval stands at its head (approvalStands).
 // With no pulls it is the line of the task's own pull request alone (Standing.own), "" for none.
 func pullRequestPart(at phase.Phase, pr *record.PullRequest, pulls scopedPulls) string {
 	var named []string
@@ -873,18 +873,20 @@ func linkedPart(at phase.Phase, pulls scopedPulls) string {
 	return fmt.Sprintf(" %s: %s.", linkedPullRequestsLabel, strings.Join(named, "; "))
 }
 
-// linkedNames is each of pulls as pullRequestPart names it for a task at phase at: each open
-// linked pull request, `(linked on the issue)`, which in merging, the phase of the task's own place
-// and never the issue's copy, also says whether an approval stands at its head (approvalStands),
-// then each holding link with no open row.
+// linkedNames keeps drafts visible, but does not tell the merger to merge them.
 func linkedNames(at phase.Phase, pulls scopedPulls) []string {
 	var named []string
 	for _, linked := range pulls.scoped {
-		clause := "linked on the issue"
+		outside := !mergesInRound(linked, false)
+		clause := linkedClause(outside)
 		if at == phase.Merging {
-			clause += "; no approval stands at its head, so do not merge it"
-			if approvalStands(linked) {
-				clause = "linked on the issue; an approval stands at its head, so merge it too"
+			switch {
+			case outside:
+				clause += ", so do not merge it"
+			case approvalStands(linked):
+				clause += "; an approval stands at its head, so merge it too"
+			default:
+				clause += "; no approval stands at its head, so do not merge it"
 			}
 		}
 		named = append(named, fmt.Sprintf("%s (%s)", prName(linked.Repo, linked.Number), clause))
@@ -893,6 +895,13 @@ func linkedNames(at phase.Phase, pulls scopedPulls) []string {
 		named = append(named, held.named())
 	}
 	return named
+}
+
+func linkedClause(outside bool) string {
+	if outside {
+		return "linked on the issue; a draft on GitHub, which does not merge in this round"
+	}
+	return "linked on the issue"
 }
 
 // approvalStands says whether the decision pr holds of its own (record.PullRequest.ReviewDecision,
@@ -905,25 +914,34 @@ func approvalStands(pr record.PullRequest) bool {
 
 // stepsLine is ` Steps: 1 <role>, 2 <role>, ….`: each step of a task by its place, words, the steps
 // as its plan writes them (plan.Words), in the order they run, each at its place from 1
-// (Walk.Steps). Where merges, the task is the one that merges (Walk.Merges), whose line ends with
+// (Walk.Steps). The steps that run together, steps' joins (record.PlanStep.Together), are written
+// with ` + ` between them in place of the comma, each still at its own place: `3 tester + 4
+// reviewer`. Where merges, the task is the one that merges (Walk.Merges), whose line ends with
 // Legion's retro and merge after its last step, and so does this line:
 // ` Steps: 1 <role>, 2 <role>, … then Legion's retro and merge.` A run of the retro beside the
 // merge (besideMerge) ends it ` then Legion's merge, with Legion's retro beside it.`: the last
 // step's pass starts both, and the merge waits for no retro. Any other task is done when its last
 // step passes, and its line ends there.
-func stepsLine(words []string, merges, besideMerge bool) string {
-	named := make([]string, len(words))
+func stepsLine(words []string, steps []record.PlanStep, merges, besideMerge bool) string {
+	var named strings.Builder
 	for i, word := range words {
-		named[i] = fmt.Sprintf("%d %s", i+1, word)
+		switch {
+		case i == 0:
+		case i < len(steps) && steps[i].Together:
+			named.WriteString(" + ")
+		default:
+			named.WriteString(", ")
+		}
+		fmt.Fprintf(&named, "%d %s", i+1, word)
 	}
 	if !merges {
-		return fmt.Sprintf(" %s: %s.", stepsLabel, strings.Join(named, ", "))
+		return fmt.Sprintf(" %s: %s.", stepsLabel, named.String())
 	}
 	after := "Legion's retro and merge"
 	if besideMerge {
 		after = "Legion's merge, with Legion's retro beside it"
 	}
-	return fmt.Sprintf(" %s: %s then %s.", stepsLabel, strings.Join(named, ", "), after)
+	return fmt.Sprintf(" %s: %s then %s.", stepsLabel, named.String(), after)
 }
 
 // startsFrom tells the first step which needed tasks supply its working copy's starting work

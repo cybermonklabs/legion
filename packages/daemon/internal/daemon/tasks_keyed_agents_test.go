@@ -27,7 +27,7 @@ import (
 // the key cd and reviewer with the key r; d needs c and has the same two steps; a has the steps
 // implementer and reviewer with no key; x and y need nothing and each has one step, implementer
 // with the key k; and e needs a, d, x and y and has one step, reviewer with no key, so the plan has
-// one last task. A step of the key owner other than acceptance is INFRA-4382's work, which this
+// one last task. A step of the key owner other than acceptance is another issue's work, which this
 // head does not carry, so the plan holds none (the check's words).
 var keyedAgentsPlan = tasksPlan{order: []string{"c", "d", "a", "x", "y", "e"},
 	needs: map[string][]string{"c": nil, "d": {"c"}, "a": nil, "x": nil, "y": nil, "e": {"a", "d", "x", "y"}},

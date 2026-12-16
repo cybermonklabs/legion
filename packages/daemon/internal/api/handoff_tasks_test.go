@@ -347,16 +347,16 @@ func ranStep(t *testing.T, h *harness, key, task string, place int, token claim.
 // so a worker whose task moved on completes the run the move ended. Its completion is of the task
 // of its claim's latest stored run at this generation (record.Store.RunOfClaim).
 //   - A tester whose task moved back to its implementer's step. The late completion of a plan of
-//     one task (LEGION-212) is taken as before, keyed by its issue's phase and its task's pass, and
+//     one task (`one`) is taken as before, keyed by its issue's phase and its task's pass, and
 //     now names its task; that of a plan of two tasks that no task needs, so that none merges
-//     (LEGION-211), is taken as task a's, keyed by a's phase and a's pass.
+//     (`several`), is taken as task a's, keyed by a's phase and a's pass.
 //   - A reviewer, whose report comes after its review moved its task: it records its handoff,
-//     submits its review, then completes. Task a of LEGION-227 and LEGION-228 is `implementer
+//     submits its review, then completes. Task a of `reviewed` and `reviewedTwice` is `implementer
 //     reviewer`, its review the reviewer's own claim's, and task m, which needs a, merges
 //     (seedReviewedTasks); a's review asked for changes, which moved a back to its implementer's
 //     step. The reviewer's report is taken as a's, keyed by a's phase and a's pass, never as m's:
-//     on LEGION-227, where m is `implementer tester`, it would be read on m's walk and pull
-//     request; on LEGION-228, where m is `implementer tester reviewer` and m's review is
+//     on `reviewed`, where m is `implementer tester`, it would be read on m's walk and pull
+//     request; on `reviewedTwice`, where m is `implementer tester reviewer` and m's review is
 //     reviewer-2's, it would be refused HANDOFF_NOT_THE_STEPS_WORKER.
 //
 // The faults are reading only the running step, which loses the ended run, and selecting the

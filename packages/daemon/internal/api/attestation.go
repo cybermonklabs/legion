@@ -21,6 +21,14 @@ func failedTasksKey(tasks []string) string {
 	return ":failedTasks:" + string(encoded)
 }
 
+// attestationPlace is the reporting run's step, or the task's standing where no step run was read.
+func (p completionPosition) attestationPlace() record.TaskPlace {
+	if run := p.run.Ref.Place(); run.Task == p.task && run.Kind == record.PlaceStep {
+		return run.TaskPlace()
+	}
+	return p.at
+}
+
 // readAttestation does GitHub I/O before the fact lock. An unchanged joined read already has
 // ancestry evidence from the outbox. Every other read must contain each recorded source SHA;
 // a failed read is refused, so no completion can silently turn an outage into a passing proof.
@@ -28,20 +36,23 @@ func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p compl
 	if p.plan == nil || !p.plan.TaskAttestations || p.at.Kind != record.PlaceStep {
 		return nil, true
 	}
-	step, ok := record.StepAt(p.steps, p.at)
+	// The task stands at the first step of a join, while each member reports the step its run
+	// names. Keep p.at for the standing fence and use the run's place for the proof.
+	place := p.attestationPlace()
+	step, ok := record.StepAt(p.steps, place)
 	if !ok || !record.AttestingStep(step) && step.Type != plan.TypeImplementation {
 		return nil, true
 	}
 	task, _ := p.plan.TaskOf(p.task)
 	row := p.roleRow(role)
-	if intake.LateAttestationReport(p.plan, p.task, p.at.Position, row, p.roleEntry(role), head) {
+	if intake.LateAttestationReport(p.plan, p.task, place.Position, row, p.roleEntry(role), head) {
 		return nil, true
 	}
 	if task.StepWait != record.StepWaitNone {
 		s.writeFailure(w, r, http.StatusConflict, "ATTESTATION_WAITING", "this step waits for its inputs or its gate and accepts no completion; nothing was recorded")
 		return nil, false
 	}
-	inputs, ready := p.plan.CompletionInputs(p.task, p.at.Position)
+	inputs, ready := p.plan.CompletionInputs(p.task, place.Position)
 	if !ready {
 		s.writeFailure(w, r, http.StatusConflict, "ATTESTATION_INPUT_RUNNING", "An input has no usable recorded pass. Nothing was recorded.")
 		return nil, false
@@ -53,7 +64,7 @@ func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p compl
 		s.writeFailure(w, r, http.StatusBadRequest, "ATTESTATION_HEAD_REQUIRED", "an attesting completion must name the commit it read; nothing was recorded")
 		return nil, false
 	}
-	proof := &intake.AttestationRead{Task: p.task, Position: p.at.Position, Entry: entry, Attempt: task.JoinAttempt, Head: head, Inputs: inputs}
+	proof := &intake.AttestationRead{Task: p.task, Position: place.Position, Entry: entry, Attempt: task.JoinAttempt, Head: head, Inputs: inputs}
 	var github githubrest.Client
 	for id, source := range inputs {
 		if source == head || task.JoinedHead == head && task.JoinedInputs[id] == source {

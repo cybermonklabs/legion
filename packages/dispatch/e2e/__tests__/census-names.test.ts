@@ -91,7 +91,7 @@ test(
       [path]: [
         'import { signIn } from "../../../packages/dispatch/e2e/users";',
         'import type { SeededWorkspace } from "../../../packages/dispatch/e2e/workspace";',
-        'export { resetDatabase } from "../../../packages/dispatch/e2e/seed";',
+        'export { resetDatabase } from "../../../packages/dispatch/e2e/reset";',
         'export * as ids from "../../../packages/dispatch/e2e/session-ids";',
         'export const api = () => import("../../../packages/dispatch/e2e/api");',
         "export type Seeded = SeededWorkspace;",
@@ -106,7 +106,7 @@ test(
         "files read: 5",
         harnessHit(path, 1, "import", "../../../packages/dispatch/e2e/users"),
         harnessHit(path, 2, "import type", "../../../packages/dispatch/e2e/workspace"),
-        harnessHit(path, 3, "export { … } from", "../../../packages/dispatch/e2e/seed"),
+        harnessHit(path, 3, "export { … } from", "../../../packages/dispatch/e2e/reset"),
         harnessHit(path, 4, "export * as … from", "../../../packages/dispatch/e2e/session-ids"),
         harnessHit(path, 5, "import()", "../../../packages/dispatch/e2e/api"),
         ...counts({ outsideImports: 1 }),

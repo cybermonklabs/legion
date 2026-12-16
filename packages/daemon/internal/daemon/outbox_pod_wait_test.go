@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
@@ -29,11 +31,12 @@ import (
 // or slot with the uid of the pod (runtime.IssuePodRoles), lacksTaskBranch names the uid of the
 // pod that lacks task-branch adoption (runtime.IssuePodTaskBranches), made is the contract the
 // issue's live pod records its maker at, with that pod's uid, read against this daemon's contracts
-// as the Sandbox runtime reads it (runtime.IssuePodMergedHeads, sandboxContracts,
-// sandbox.Contracts.BelowMergedHeads), and slotsDrift, where a test sets it, is the pod's drift
-// from the slots the issue's plan names (runtime.PlanSlotsDrift); nil answers nothing, which every
-// sweep test that sets no slots reads. The zero value is a pod built with every role, with
-// task-branch adoption and by this daemon: a made that names no pod lacks nothing.
+// as the Sandbox runtime reads it (runtime.IssuePodMergedHeads, runtime.IssuePodReviewCommits,
+// sandboxContracts, sandbox.Contracts.BelowMergedHeads, sandbox.Contracts.ReviewRolesGap), and
+// slotsDrift, where a test sets it, is the pod's drift from the slots the issue's plan names
+// (runtime.PlanSlotsDrift); nil answers nothing, which every sweep test that sets no slots reads.
+// The zero value is a pod built with every role, with task-branch adoption and by this daemon: a
+// made that names no pod lacks nothing.
 type podFacts struct {
 	lacks           map[claim.Role]string
 	lacksTaskBranch string
@@ -94,6 +97,35 @@ func (r podRolesRuntime) PodLacksMergedHeads(string) (string, bool) {
 		return "", false
 	}
 	return r.made.Pod, true
+}
+
+// PodLacksReviewCommits answers as the Sandbox runtime does (sandbox's Runtime.PodLacksReviewCommits):
+// the live pod made names lacks the role-init that prepares role's recorded review commits where
+// its record stands below this daemon's review-commits capability, by the one rule a launch and
+// the daemon's waits read (sandbox.Contracts.ReviewRolesGap), which never holds the built-in
+// reviewer. Whether role is a review role is the caller's to read.
+func (r podRolesRuntime) PodLacksReviewCommits(_ string, role claim.Role) (string, runtime.DriftReason, bool) {
+	if r.made.Pod == "" {
+		return "", runtime.DriftReason{}, false
+	}
+	reason, lacks := sandboxContracts().ReviewRolesGap(r.made, role)
+	if !lacks {
+		return "", runtime.DriftReason{}, false
+	}
+	return r.made.Pod, reason, true
+}
+
+// belowReviewCommits is the record of pod's maker at the workspace-merged-heads entry: at or above
+// every capability the sweep reads of a pod but the review-commits one (sandboxContracts), so the
+// pod's role-init prepares the recorded review commits of the built-in reviewer alone.
+func belowReviewCommits(pod string) sandbox.PodContract {
+	return sandbox.PodContract{Pod: pod, Recorded: strconv.Itoa(api.DaemonAPIWorkspaceMergedHeads()), Present: true}
+}
+
+// atReviewCommits is the record of pod's maker at the joined-step-reports entry, whose role-init
+// prepares the recorded review commits of every review role.
+func atReviewCommits(pod string) sandbox.PodContract {
+	return sandbox.PodContract{Pod: pod, Recorded: strconv.Itoa(api.DaemonAPIReviewRoles()), Present: true}
 }
 
 // podWaitRunner is the outbox over a real PostgreSQL with the issue LEGION-208 stored, the

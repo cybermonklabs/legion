@@ -100,7 +100,7 @@ func TestTheBootsResumeRunsPastAReviewAndWaitsWhereTheIssueHoldsNoRow(t *testing
 
 // The boot's resume by rule leaves a root's architect alone, at admitted as in accepting, though
 // the architect works both: admitted is its own, and accepting is the owner's acceptance, the step
-// its claim works (record.PlaceRole; dispatch://INFRA-2614, R2). The architect's claim
+// its claim works (record.PlaceRole). The architect's claim
 // is started with its tree by admission and sent the work of its entry by admission's sweep, so
 // the phase owners the boot reads (suspendedPhaseOwners) name no architect, and the boot writes
 // no start for one whatever source suspended its claim. The control is a phase worker of a

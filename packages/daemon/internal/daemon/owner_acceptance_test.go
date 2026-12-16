@@ -71,7 +71,7 @@ func newOwnerRig(t *testing.T, at ownerAt) *acceptanceRig {
 	return r
 }
 
-// seedPlan writes the default steps as LEGION-208's owner-given plan, task a waiting for the
+// seedPlan writes the default steps as the issue's owner-given plan, task a waiting for the
 // issue's seed (seedIssueAt) to place it at its acceptance, step 5.
 func (r *acceptanceRig) seedPlan() {
 	r.t.Helper()
@@ -151,7 +151,7 @@ func newOwnerBase(t *testing.T, issues ...record.Issue) ownerBase {
 // historical issues and runs with that schema's columns, then migrate before any current reader.
 func ownerBaseBeforeRuns(t *testing.T, issues ...record.Issue) (ownerBase, *store.Store) {
 	t.Helper()
-	st, _ := storeBefore(t, stepRunsMigrationSuffix)
+	st, _ := storeBefore(t, migrationsFrom(t, stepRunsMigrationSuffix)...)
 	b := ownerBase{t: t, ctx: context.Background(), pool: st.Pool(), records: record.NewStore(),
 		at: time.Now().UTC().Truncate(time.Second)}
 	for _, issue := range issues {
@@ -686,15 +686,15 @@ const stepRunsMigration = 20261207052831
 const legacyReviewerRunsMigration = 20261210084214
 
 // A database the release before wrote, filled by plain SQL in the columns of that release, holds
-// LEGION-208 at accepting on the default steps and LEGION-210 at retro, each with its open run that
+// one issue at accepting on the default steps and another at retro, each with its open run that
 // an earlier release started with no agent. It boots on this release (Store.Migrate applies the
 // told migration, the step runs' migration, 20261207052831, which names each run's claim,
 // 20261210084214 after it, and lingerAndPromotionDeletedMigration, which drops the
-// issues.linger_until 20261210084214 reads), and each issue goes on: the silent pass queues
-// LEGION-208's owner-step; the test then marks it told on the new columns, as the outbox does at a
-// publish (record.Store.MarkOwnerStepTold), and the root architect's sign_off takes LEGION-208 to
-// its retro; LEGION-210's implementer moves it back to implementing, a new start that resets the
-// told columns.
+// issues.linger_until 20261210084214 reads), and each issue goes on: the silent pass queues the
+// accepting issue's owner-step; the test then marks it told on the new columns, as the outbox does
+// at a publish (record.Store.MarkOwnerStepTold), and the root architect's sign_off takes the
+// accepting issue to its retro; the other issue's implementer moves it back to implementing, a new
+// start that resets the told columns.
 // The control: the same database booted with no told migration fails the mark, whose columns it
 // lacks.
 func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {

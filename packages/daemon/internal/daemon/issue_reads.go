@@ -162,6 +162,13 @@ func (w *workflowRuntime) issuePullRequest(ctx context.Context, key, task string
 		return nil, nil
 	}
 	branch := recorded.branch
+	// The stream's position just before the list is the point each opened it applies records its
+	// pull request at (intake.PullRequestOpened.StreamAt), so the facts intake kept for it apply
+	// in stream order; a position that cannot be read fails the read, as a failed list does.
+	at, err := w.streamAt(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("read the stream's position before the list of the open pull requests of %s on %s: %w", issue.GitHubRepo, branch, err)
+	}
 	read, cancel := context.WithTimeout(ctx, issueRead)
 	pulls, err := w.openPullRequestsOn(read, issue.GitHubRepo, branch)
 	cancel()
@@ -187,6 +194,7 @@ func (w *workflowRuntime) issuePullRequest(ctx context.Context, key, task string
 		// read after it fails.
 		fact := intake.OpenedOn(repo, branch, pull)
 		fact.Reopened = recorded.numbered(repo, pull.Number) != nil
+		fact.StreamAt = at
 		eventID := fmt.Sprintf("opened-read:%s:%s:%s#%d:%d", w.dispatchProject, w.bootID, repo, pull.Number, time.Now().UnixNano())
 		if _, err := intake.ApplyFact(ctx, w.pool, "github", eventID, fact, w.handlers...); err != nil {
 			return nil, fmt.Errorf("apply the open pull request %s#%d read from GitHub: %w", repo, pull.Number, err)
@@ -619,7 +627,7 @@ func (w *workflowRuntime) ladderAtStart(ctx context.Context, issue string, pull 
 // with its opened lost, named by the task of its stored run; and each task of an issue in the
 // workflow that has begun and whose branch the record holds no open or merged pull request on
 // (taskBranchesUnrecorded), named by its stored task, whose branch GitHub may hold an open pull
-// request on with its opened lost (dispatch://INFRA-5910 D3). The stored task supplies the task's
+// request on with its opened lost. The stored task supplies the task's
 // identity for one-task, default and multi-task plans alike, so the two lists name a task the same
 // way and one read reads it. An issue with none of these - one still being planned - has no pull
 // request to read, and costs no GitHub call.

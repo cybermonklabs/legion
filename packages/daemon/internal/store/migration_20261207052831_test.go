@@ -58,22 +58,22 @@ const stepRunsRows = `select concat_ws(' ', issue, task, kind, place, starts, ge
 const stepRunsStates = `select key || ' ' || quote_literal(issue_state) from issues order by key`
 
 // stepRunsBefore is the store of the release before 20261207052831 holding running issues, each
-// row as that release writes it, one running issue at each phase of today's line: LEGION-208, with
-// plan rows, in planning, its planner's run open; LEGION-201, with plan rows, in implementing, its
+// row as that release writes it, one running issue at each phase of today's line: one, with
+// plan rows, in planning, its planner's run open; one, with plan rows, in implementing, its
 // planner's run ended and its implementer's open, with their phases rows of their steps and the
-// pull request of the issue's branch; LEGION-204, with plan rows, whose tester's run a rollback's
-// roll forward left uncounted; LEGION-205, with no plan rows, in reviewing, its implementer's run
+// pull request of the issue's branch; one, with plan rows, whose tester's run a rollback's
+// roll forward left uncounted; one, with no plan rows, in reviewing, its implementer's run
 // ended and its reviewer's open, with a phases row of no step for each role, the counts of returns
 // on the implementer's, and a row of run_retros of the line of the retro beside the merge;
-// LEGION-203, with plan rows, at its owner's acceptance, which an earlier release started with no
-// agent; LEGION-206, with no plan rows, in its retro; and LEGION-202, with plan rows, in merging,
+// one, with plan rows, at its owner's acceptance, which an earlier release started with no
+// agent; one, with no plan rows, in its retro; and one, with plan rows, in merging,
 // its retro ended and a merge GitHub had made, which the release before started with no agent, and
 // the ended run of a checker's step at place 6, which an earlier version of its plan put there and
-// the version in force took off its task's line. Beside them, LEGION-209, with plan rows, held from
+// the version in force took off its task's line. Beside them, one, with plan rows, held from
 // testing for its tester's failed claim, its task held at that step and the run of it an earlier
-// release opened with no agent; LEGION-207, with no plan rows, admitted again at generation 2,
-// whose rows of an earlier generation hand it no work at this one; and LEGION-210 in verifying and
-// LEGION-211 done, each with plan rows, its task done at its merge and its merger's run ended.
+// release opened with no agent; one, with no plan rows, admitted again at generation 2,
+// whose rows of an earlier generation hand it no work at this one; and one in verifying and
+// one done, each with plan rows, its task done at its merge and its merger's run ended.
 var stepRunsBefore = []string{
 	`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
 		('LEGION-201', 'LEGION-201', 'LEGION', 'implementing', 'implementing', 1, 'in_progress', 'A', 1),
@@ -136,8 +136,8 @@ var stepRunsBefore = []string{
 }
 
 // stepRunsWaiting is a released parent the release before left waiting, written in plain SQL in
-// that release's columns (no writer of this release made it): LEGION-212, with no plan rows, in
-// awaiting_children on its open Dispatch child LEGION-213, holding the start of testing with the
+// that release's columns (no writer of this release made it): an issue with no plan rows, in
+// awaiting_children on its open Dispatch child, holding the start of testing with the
 // wait's task text, reason, moment and children, its implementer's run ended.
 var stepRunsWaiting = []string{
 	`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, children_wait_start,
@@ -149,14 +149,14 @@ var stepRunsWaiting = []string{
 		'{"task": "default", "kind": "step", "step": 2, "agent": "legion-legion-legion-212-implementer", "generation": 1}')`,
 }
 
-// stepRunsWaitingKept is the wait of LEGION-212 (stepRunsWaiting) as the issue row holds it: the
+// stepRunsWaitingKept is the wait of the waiting parent (stepRunsWaiting) as the issue row holds it: the
 // phase, the start, the task text, the reason, whether the moments are the release before's, the
 // children and the phase a hold is from.
 const stepRunsWaitingKept = `select concat_ws(' ', phase, children_wait_start, quote_literal(children_wait_task), quote_literal(children_wait_reason),
 	(children_wait_since = '2026-12-01T02:00:00Z')::text, array_to_string(children_wait_children, ','),
 	(children_waited_at = '2026-12-01T02:00:00Z')::text, coalesce(held_from, '-')) from issues where key = 'LEGION-212'`
 
-// assertStepRunsWaitingKept fails unless LEGION-212's wait, task and runs (stepRunsWaiting) are,
+// assertStepRunsWaitingKept fails unless the waiting parent's wait, task and runs (stepRunsWaiting) are,
 // after the step runs, the wait as the release before wrote it, the task default running at the
 // start the wait holds, testing, step 3 of today's line, and no run but the implementer's it ended:
 // the conversion starts no work. when names the moment, which a failure says.
@@ -215,7 +215,7 @@ func migrateStepRuns(t *testing.T, store *Store) (int, error) {
 // (step_run_role): the merger's at a merge, the implementer's at a retro, the issue's own
 // architect's at the owner's acceptance and the plan step's role at every other step, the steps of
 // the plan of one task the migration writes for an issue with no plan rows among them; and the
-// empty role for LEGION-202's checker, whose step the plan in force no longer names. Every claim
+// empty role for the merging issue's checker, whose step the plan in force no longer names. Every claim
 // is a full token: a row the release before started with no agent takes the claim of that role,
 // the merger's for a merge GitHub had made, the issue's own architect's for the owner's acceptance
 // and the plan step's role's for the held tester's step. A run of the issue's current generation
@@ -227,7 +227,7 @@ func migrateStepRuns(t *testing.T, store *Store) (int, error) {
 // issue whose generation handed no work gets none. The held issue's task stays held at its step.
 // Each issue holds its own state (issues.issue_state): admitted, verifying and done for the issues
 // standing there, and none for each issue at a working phase and for the held one.
-// claim_agent_from_steps reads the claim and the generation of a run: of two steps of LEGION-201's
+// claim_agent_from_steps reads the claim and the generation of a run: of two steps of the implementing issue's
 // task a whose agent has the implementer's name, it answers step 2, the place of that claim's
 // latest run, over step 6, which the test adds after the migration and which the function's
 // fallback, the latest plan row of the name, would answer. Driving each of these issues on through
@@ -236,17 +236,17 @@ func migrateStepRuns(t *testing.T, store *Store) (int, error) {
 //
 // The faults it catches, each with its control in the migration: the backfill skips an issue with
 // no plan rows (`where not exists (select 1 from issue_plans plan ...)` read as `where false and not
-// exists (...)`, under which LEGION-205 and LEGION-206 hold no plan); it gives such an issue the
+// exists (...)`, under which the reviewing and retro issues hold no plan); it gives such an issue the
 // project's configured steps, implementer and reviewer, in place of today's (the plan_steps insert
 // ending `where step.role in ('implementer', 'reviewer')`, under which their steps are two); it
 // leaves the issue's own state empty for an issue at verifying (`update issues set issue_state =
 // phase where phase in ('admitted', 'verifying', 'done');` read as `update issues set issue_state =
-// phase where phase in ('admitted', 'done');`, under which LEGION-210 holds none); it writes
+// phase where phase in ('admitted', 'done');`, under which the verifying issue holds none); it writes
 // another role's claim for a running step (the owner's acceptance read as the implementer's,
-// under which LEGION-203's run names legion-legion-legion-203-implementer); and its
+// under which the accepting issue's run names legion-legion-legion-203-implementer); and its
 // claim_agent_from_steps answers the latest plan row of a claim's name over the row at the place
 // of the claim's latest run (the function's `order by s.place is not null desc, p.generation desc,
-// p.task desc, p.position desc` read without its first term, under which LEGION-201's implementer
+// p.task desc, p.position desc` read without its first term, under which the implementing issue's implementer
 // reads step:6:a).
 func TestTheStepRunMigrationBackfillsEachRunningStep(t *testing.T) {
 	t.Parallel()
@@ -321,7 +321,7 @@ func TestTheStepRunMigrationBackfillsEachRunningStep(t *testing.T) {
 	if got := rowsAsText(t, store, phases); !reflect.DeepEqual(got, stamped) {
 		t.Fatalf("the phases rows after the migration = %q, want each worker's row of no step on its step of the task default: %q", got, stamped)
 	}
-	// A later step of LEGION-201's task a whose agent has the implementer's name too: the latest
+	// A later step of the implementing issue's task a whose agent has the implementer's name too: the latest
 	// plan row of that name, which the function answers only where the claim's latest run names no
 	// place of a row of the name.
 	execAll(t, store, `insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
@@ -338,12 +338,12 @@ func TestTheStepRunMigrationBackfillsEachRunningStep(t *testing.T) {
 
 // stepRunsPullRequestsBefore is a store holding two issues of two repositories, each of which
 // carries both issues' branch names, each issue with several pull requests, as the release before
-// 20261207052831 and main's release both write them: LEGION-220 of acme/widgets and LEGION-221 of
+// 20261207052831 and main's release both write them: one of acme/widgets and one of
 // acme/gadgets, each with plan rows of one task a on the issue's own branch, its planner's run of
-// step 1 ended and its implementer's run of step 2 open. On legion/LEGION-220: acme/gadgets#3,
-// another repository's, which LEGION-220 links; acme/widgets#39, closed; #40, open onto a base of
-// its own; and #44, open onto the issue's default branch, the task's own. On legion/LEGION-221:
-// acme/widgets#5, another repository's, which LEGION-221 links; acme/gadgets#10, closed; #11,
+// step 1 ended and its implementer's run of step 2 open. On the acme/widgets issue's branch: acme/gadgets#3,
+// another repository's, which the issue links; acme/widgets#39, closed; #40, open onto a base of
+// its own; and #44, open onto the issue's default branch, the task's own. On the acme/gadgets issue's branch:
+// acme/widgets#5, another repository's, which the issue links; acme/gadgets#10, closed; #11,
 // merged onto the default branch, the task's own; and #12, open from the branch onto that base
 // after the merge.
 var stepRunsPullRequestsBefore = []string{
@@ -429,10 +429,10 @@ func runPullRequests(t *testing.T, store *Store, issues ...string) []string {
 // does, every migration main ran recorded first and then this one with
 // 20261210084214_legacy_reviewer_runs, which reads its rows, and the deletion of the linger after
 // them (notOnMain). Of the pull requests of
-// stepRunsPullRequestsBefore, every run of LEGION-220 names acme/widgets#44, the lowest of its
+// stepRunsPullRequestsBefore, every run of the acme/widgets issue names acme/widgets#44, the lowest of its
 // repository's open rows onto the default branch, never the linked acme/gadgets#3 of another
 // repository on the same branch name, the closed #39 or #40 onto a base of its own; every run of
-// LEGION-221 names acme/gadgets#11, the merge, never the linked acme/widgets#5, the closed #10 or
+// the acme/gadgets issue names acme/gadgets#11, the merge, never the linked acme/widgets#5, the closed #10 or
 // #12, which opened after that merge.
 // Each reader of a run's pull request reads that one: the stored run, PullRequestOfRun and
 // PullRequestRowOfRun. Then #44 closes and acme/widgets#45 opens onto the default branch in its
@@ -623,7 +623,7 @@ func TestTheStepRunMigrationWayBackRestoresTheReleaseBefore(t *testing.T) {
 		from plan_tasks where issue in ('LEGION-205', 'LEGION-206') order by issue, generation`
 	counts := rowsAsText(t, store, keptCounts)
 
-	// A later run of LEGION-201's planner, which the way back folds into its place's one row.
+	// A later run of the implementing issue's planner, which the way back folds into its place's one row.
 	execAll(t, store, `insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, record, entry, branch, role)
 		values ('LEGION-201', 1, 'a', 'step', 1, 3, 'legion-legion-legion-201-planner', '2026-12-02T01:00:00Z', 'ended',
 		'{"id": "planner run 3", "generation": 1}', 4, 'legion/LEGION-201', 'planner')`)
@@ -779,22 +779,22 @@ func TestTheStepRunMigrationWayBackRestoresTheReleaseBefore(t *testing.T) {
 // started, when its entry was raised. A role whose runs' highest entry no row of it holds, as a
 // role whose rows a new generation folded into its row of no step, takes that run's facts on its
 // row now as the release before picks it (the highest entry, then the later step). So the release
-// before reads the entry this release raised, and its next raise rises above it. Here LEGION-201's
+// before reads the entry this release raised, and its next raise rises above it. Here the implementing issue's
 // implementer started its step 2 again on entry 5, on a move back from testing, and then its retro
-// on entry 6, beside its rows of both steps, which still hold entry 3 and none; and LEGION-208's
+// on entry 6, beside its rows of both steps, which still hold entry 3 and none; and the planning issue's
 // planner, whose one row is the row of no step on entry 1, started its step 1 again on entry 2.
 // Run twice, as a second rollback before any roll forward runs it, the way back leaves the rows as
 // the first run left them.
 //
 // The fault it catches is a copy of an earlier run of the place than its latest (its control: the
 // way back's first update of phases reading `order by issue, role, task, place, entry) e` in place
-// of `order by issue, role, task, place, entry desc) e`, under which the row of LEGION-201's
+// of `order by issue, role, task, place, entry desc) e`, under which the row of the implementing issue's
 // implementer's step 2 holds entry 3, 'implement it', its first run's).
 func TestTheStepRunMigrationWayBackCopiesEachPlacesEntryOntoItsPhasesRow(t *testing.T) {
 	t.Parallel()
 	store := stepRunsMigrated(t)
 	execAll(t, store,
-		// LEGION-201's implementer moves back into its step 2 and then on into its retro: each
+		// The implementing issue's implementer moves back into its step 2 and then on into its retro: each
 		// start ends the run of the place before it and raises its entry on the run it opens alone.
 		`update step_starts set run = 'ended' where issue = 'LEGION-201' and task = 'a' and kind = 'step' and place = 2 and starts = 1`,
 		`insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, record, entry, entry_task, given_task,
@@ -807,7 +807,7 @@ func TestTheStepRunMigrationWayBackCopiesEachPlacesEntryOntoItsPhasesRow(t *test
 		// inserts: no entry, and no move back (record.Postgres.PutPhase).
 		`insert into phases (issue, role, claim, handoff_commit, rounds, verdict, entry_moved_back, step_task, step_place)
 			values ('LEGION-201', 'implementer', '', '', 0, '', false, 'a', 0)`,
-		// LEGION-208's planner holds one row, of no step, on entry 1, as a new generation's fold
+		// The planning issue's planner holds one row, of no step, on entry 1, as a new generation's fold
 		// leaves it, and its step 1 starts again on entry 2.
 		`insert into phases (issue, role, claim, handoff_commit, rounds, verdict, entry, entry_task, entry_moved_back)
 			values ('LEGION-208', 'planner', '', '', 0, '', 1, 'plan it', false)`,
@@ -850,15 +850,15 @@ func TestTheStepRunMigrationWayBackCopiesEachPlacesEntryOntoItsPhasesRow(t *test
 // a planned issue's role does whose row a release before the plan rows wrote. A role that holds
 // both takes the row of its step. The way back puts the entry back on that same row, so a roll
 // forward after a rollback fills the run from it again, and a late report of the run still finds
-// the entry its start raised. LEGION-208's planner holds only a row of no step, on entry 1;
-// LEGION-201's planner holds the row of its step 1 on entry 2 and a row of no step on entry 1.
+// the entry its start raised. The planning issue's planner holds only a row of no step, on entry 1;
+// the implementing issue's planner holds the row of its step 1 on entry 2 and a row of no step on entry 1.
 //
 // The faults it catches, each with its control in the migration's fill: a fill that reads only the
 // row of the step, its condition
 //
 //	and (p.step_task = w.task and p.step_place = w.place or p.step_task = '' and p.step_place = 0)
 //
-// read as `and p.step_task = w.task and p.step_place = w.place`, under which LEGION-208's run holds
+// read as `and p.step_task = w.task and p.step_place = w.place`, under which the planning issue's run holds
 // entry 0; and one that prefers the row of no step, its order
 //
 //	order by p.step_task = '' limit 1
@@ -867,7 +867,7 @@ func TestTheStepRunMigrationWayBackCopiesEachPlacesEntryOntoItsPhasesRow(t *test
 //
 //	order by p.step_task = '' desc limit 1
 //
-// under which LEGION-201's run holds entry 1, 'an earlier start'.
+// under which the implementing issue's run holds entry 1, 'an earlier start'.
 func TestTheStepRunMigrationTakesARunsEntryFromItsRolesRowOfNoStep(t *testing.T) {
 	t.Parallel()
 	store := stepRunsMigrated(t, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, pass, conflict_rounds, backward_moves, cap_told,
@@ -917,7 +917,7 @@ func TestTheStepRunTableRefusesAnEmptyClaim(t *testing.T) {
 	}
 }
 
-// stepRunsHolds is the plan task and the copy of the hold of LEGION-221 and LEGION-222, which the
+// stepRunsHolds is the plan task and the copy of the hold of the two held issues, which the
 // release before held with no phase for the hold and from admitted: where each task stands, its
 // hold's reason, whether its hold's origin is unknown, and the issue's phase, held_from and
 // hold_reason ('-' for null).
@@ -926,13 +926,13 @@ const stepRunsHolds = `select concat_ws(' ', t.issue, t.state, quote_literal(t.r
 	from plan_tasks t join issues i on i.key = t.issue and i.generation = t.generation
 	where t.issue in ('LEGION-221', 'LEGION-222') order by t.issue`
 
-// stepRunsCopies is the copy of the hold of LEGION-221 and LEGION-222 alone: phase, held_from and
+// stepRunsCopies is the copy of the hold of the two held issues alone: phase, held_from and
 // hold_reason ('-' for null).
 const stepRunsCopies = `select concat_ws(' ', key, phase, coalesce(held_from, '-'), coalesce(hold_reason, '-')) from issues
 	where key in ('LEGION-221', 'LEGION-222') order by key`
 
-// stepRunsPlans is the count of plan versions, tasks and steps LEGION-221 and LEGION-222 hold at
-// their generation, and stepRunsStamps the step of LEGION-221's implementer row.
+// stepRunsPlans is the count of plan versions, tasks and steps the two held issues hold at
+// their generation, and stepRunsStamps the step of the implementer row of the issue held with no phase.
 const (
 	stepRunsPlans = `select concat_ws(' ', i.key,
 		(select count(*) from issue_plans plan where plan.issue = i.key and plan.generation = i.generation),
@@ -954,27 +954,27 @@ const stepRunsCounterProvenance = `select issue || ' ' || legacy_phase_counts fr
 const heldWithNoPhaseAndAPlan = `select i.key from issues i where i.phase = 'held' and i.held_from is null
 	and exists (select 1 from issue_plans plan where plan.issue = i.key and plan.generation = i.generation) order by i.key`
 
-// 20261207052831 keeps that the origin of a hold is unknown on the task it holds: LEGION-221, which
+// 20261207052831 keeps that the origin of a hold is unknown on the task it holds: the first issue, which
 // the release before held with no phase for its hold, gets its plan of one task held at no act with
-// plan_tasks.hold_origin_unknown true, and LEGION-222, held from admitted, its task held at the same
+// plan_tasks.hold_origin_unknown true, and the second, held from admitted, its task held at the same
 // no act with the column false, its origin known. The table holds the column to a held or stopped
 // task at no act whose hold is not for its children (plan_tasks_hold_origin_unknown_check): it
 // refuses the task running, at a step or held for its children, and takes it stopped. The reason of
 // a hold ends with the hold, the issue's standing in held (issues_hold_reason_follows_hold): a hold
 // with no held_from keeps its reason, and an issue that leaves held loses it. The way back, run
-// twice, gives LEGION-221 back the record the release before held of it, a hold of no phase with no
+// twice, gives the first issue back the record the release before held of it, a hold of no phase with no
 // plan rows and its implementer's phases row of no step, so no issue held with no phase holds a
-// plan the release before's writer refuses; it keeps LEGION-222's plan, drops the column and writes
+// plan the release before's writer refuses; it keeps the second issue's plan, drops the column and writes
 // 0020's body back, which leaves the copy as it stands until its next write clears the reason of a
-// hold with no held_from. The roll forward writes LEGION-221's plan of one task again, held, as its
+// hold with no held_from. The roll forward writes the first issue's plan of one task again, held, as its
 // copy, whose reason that write cleared, now says, with its origin unknown and its implementer's
 // row stamped again, and keeps the origin admitted known.
 //
 // The faults it catches are a roll forward that loses the unknown origin (its control: the
 // migration's `update plan_tasks t set hold_origin_unknown = true` read as `update plan_tasks t set
-// hold_origin_unknown = false`, under which LEGION-221's task reads false after the migration), and
+// hold_origin_unknown = false`, under which the first issue's task reads false after the migration), and
 // a way back that keeps the plan of a hold of no phase (its control: the way back's delete of that
-// plan removed, under which LEGION-221 holds its plan after the way back).
+// plan removed, under which the first issue holds its plan after the way back).
 func TestTheStepRunMigrationKeepsTheUnknownOriginOfAHoldOnItsTask(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -22,11 +22,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// twoStepTasks seeds LEGION-208 at step at generation 1, whose plan holds task a, `implementer
+// twoStepTasks seeds the issue at step at generation 1, whose plan holds task a, `implementer
 // checker`, and task b, `implementer critic`, each running at its step 2, and task c,
 // `implementer`, which needs both and so merges, waiting. a's agents are impl-a and check-a, b's
 // impl-b and crit-b, and c's impl-c. a took the issue's own branch, whose pull request is #42 at
-// ownTaskHeadA, and b legion/LEGION-208.b, whose pull request is #45 at ownTaskHeadB, each open with
+// ownTaskHeadA, and b a branch of its own, whose pull request is #45 at ownTaskHeadB, each open with
 // its head confirmed conflicting with main; #45 holds ask, made of its own head (none where ask is
 // nil), and #42 none. The implementer's phases row of each task names that task's agent, a's raised
 // after b's, so the implementer's row now names a's impl-a. It answers the engine the test drives,

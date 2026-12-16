@@ -2431,12 +2431,26 @@ func TestPodUpdateNoticeKeepsTheReasonsWhole(t *testing.T) {
 	// A round held past its bound is what the notice is for: the runtime refuses its replacement.
 	rig.rt.FailReplacePod(errors.New("the api server refused the suspension"))
 
+	// The first sweep since the boot writes the round's reasons again on the implementer's claim
+	// (restateRoundReasons), a decision of its machine. That sweep runs before the bound and its
+	// decision is settled, so the sweep at the bound finds the machine free: a machine in a
+	// decision refuses the replacement's hold of its process (holdRoundMembers), and the round is
+	// told nothing until the next sweep.
+	rig.tick()
+	rig.awaitPosted(claim.RoleImplementer)
 	rig.clockAt(podUpdateBound)
 	rig.tick()
 
 	rows := rig.rows(record.OutboxKindControllerNotice)
 	if len(rows) != 1 {
-		t.Fatalf("the controller was told %d times, want once past the round's bound", len(rows))
+		// The sweep logs each step that tells nobody (the walk's readings, the replacement's last
+		// word, a refused write), and the rig's buffer is the one place that line is.
+		var calls []string
+		for _, call := range rig.rt.Calls() {
+			calls = append(calls, call.Method)
+		}
+		t.Fatalf("the controller was told %d times, want once past the round's bound\nthe runtime's calls: %s\nthe sweep's log:\n%s",
+			len(rows), strings.Join(calls, " "), rig.logs.String())
 	}
 	var payload struct {
 		Update struct {

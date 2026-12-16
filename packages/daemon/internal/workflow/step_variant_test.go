@@ -82,7 +82,7 @@ func TestEachStepRecordNamesTheVariantOfItsIssue(t *testing.T) {
 			}
 			t.Run(name, func(t *testing.T) {
 				pool := migratedPool(t)
-				// LEGION-208 stands at from on the default plan, today's line, as the walk before
+				// The root stands at from on the default plan, today's line, as the walk before
 				// it left it (seedAt).
 				seedAt(t, pool, stepRoot(t, pool, walk.from), walk.from)
 				if drawn {

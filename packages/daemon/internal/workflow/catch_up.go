@@ -376,8 +376,14 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	role := fact.Role
 	// The step's worker is given its task on the scope of its step's task (readyStepOf,
 	// scopeOfStepOn), at the phase that task stands at (TaskScope.at), which every read below of
-	// the phase the worker works takes.
+	// the phase the worker works takes. A reviewer's round is named where the reviewer's step runs:
+	// in reviewing, and at a join whose reviewer's step runs (TaskScope.reviewOpen), which stands in
+	// the phase of the join's first step.
 	issue, at := scope.issue, scope.at()
+	stood := at
+	if scope.reviewOpen() {
+		stood = phase.Reviewing
+	}
 	root, err := e.store.Issue(ctx, tx, issue.Tree)
 	if err != nil {
 		return err
@@ -441,8 +447,9 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 		return nil
 	}
 	// The resume task writes the reports of the steps before from the ready's read of the rows
-	// (standingPart), so the composition reads them no second time.
-	resume, err := e.resumeTaskFrom(ctx, tx, scope, rows)
+	// (standingPart), so the composition reads them no second time. It is composed for the role's
+	// own step, a later step of a join among them (TaskScope.of).
+	resume, err := e.resumeTaskFrom(ctx, tx, scope.of(role), rows)
 	if err != nil {
 		return err
 	}
@@ -457,11 +464,11 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 			}
 		}
 		row = reviewRunRow(row, entry)
-		other, err := otherReviewForRound(ctx, tx, e.store, issue, at, scope.plan, rows, row)
+		other, err := otherReviewForRound(ctx, tx, e.store, issue, stood, scope.plan, rows, row)
 		if err != nil {
 			return err
 		}
-		resume = namingReviewRun(resume, role, at, scope.plan, row, entry, other)
+		resume = namingReviewRun(resume, role, stood, scope.plan, row, entry, other)
 	}
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {

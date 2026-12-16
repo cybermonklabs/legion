@@ -259,9 +259,20 @@ func (p *liveProof) publishEnvelope(subject, source, eventID, payload string) {
 	}
 }
 
-// putEnvelope is publishEnvelope answering what kept the envelope off the stream rather than
-// ending the test.
+// publishEnvelopeOn publishes through js and reports any failure to the test.
+func publishEnvelopeOn(t testing.TB, js jetstream.JetStream, subject, source, eventID, payload string) {
+	t.Helper()
+	if err := putEnvelopeOn(js, subject, source, eventID, payload); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// putEnvelope answers failures instead of ending the test, including in HTTP handlers.
 func (p *liveProof) putEnvelope(subject, source, eventID, payload string) error {
+	return putEnvelopeOn(p.js, subject, source, eventID, payload)
+}
+
+func putEnvelopeOn(js jetstream.JetStream, subject, source, eventID, payload string) error {
 	envelope, err := json.Marshal(map[string]any{
 		"event_id": eventID, "source": source, "source_event_id": eventID, "topic": subject, "dedupe_key": eventID,
 		"issued_at": time.Now().UnixMilli(), "payload_summary": subject, "payload": payload, "trace_id": eventID,
@@ -271,7 +282,7 @@ func (p *liveProof) putEnvelope(subject, source, eventID, payload string) error 
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, err := p.js.Publish(ctx, subject, envelope); err != nil {
+	if _, err := js.Publish(ctx, subject, envelope); err != nil {
 		return fmt.Errorf("publish %s: %w", subject, err)
 	}
 	return nil

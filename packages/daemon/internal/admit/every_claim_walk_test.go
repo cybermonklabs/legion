@@ -174,7 +174,7 @@ func admissionStartsSecondClaim(t *testing.T) {
 	}
 }
 
-// entryRepairStartsSecondClaim seeds LEGION-314 holding a slot in implementing on a plan of two
+// entryRepairStartsSecondClaim seeds an issue holding a slot in implementing on a plan of two
 // tasks, a and b, each running at its implementer's step: a's agent the role's own name and b's
 // the numbered agent implementer-2, each step's open run that agent's claim raising its task's
 // entry (a's 4, b's 3), as TestTheSlotRepairSendsEachTasksAgentItsOwnEntryOnItsOwnTask seeds two

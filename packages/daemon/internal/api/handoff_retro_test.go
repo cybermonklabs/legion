@@ -35,7 +35,7 @@ const (
 // seedRetroAfterClose records the run key stands on as started, its retro step row as started,
 // and the retro Legion runs after key's close as open on that run, its agent the claim token
 // agent: what the close leaves for a run that had no retro (workflow's openRetroAfterClose), and
-// what the completion route reads to take the retro's report (INFRA-5602's P2). entry is the phase
+// what the completion route reads to take the retro's report. entry is the phase
 // entry of the retro's own turn that was running at the close and that the close kept
 // (record.RunRetro.Entry), and 0 for a retro the close started. key is a root, its own tree, as
 // seedIssueAt records it. It answers the run.
@@ -94,7 +94,7 @@ func newRetroAfterCloseClaim(t *testing.T, h *harness) (liveClaim, uint64) {
 	return implementer, run
 }
 
-// newClosedInRetroClaim records LEGION-208 done with the retro its close kept open on its run
+// newClosedInRetroClaim records the issue done with the retro its close kept open on its run
 // (workflow's retroAtClose, a retro running at the close): the implementer, the agent of the retro
 // on main, took the task of the retro phase of entry served before the close and is still in that
 // turn, and the run's record names kept as the entry of the retro's turn the close kept. The close
@@ -201,7 +201,7 @@ func TestACompletionOfADoneIssuesRetroAfterItsCloseIsTakenWithItsRating(t *testi
 }
 
 // The retro's own turn that was running when a person closed its issue reports the retro the close
-// kept for it (INFRA-5602's P4, servedRetroRun's second rule). The claim took the task of the
+// kept for it (servedRetroRun's second rule). The claim took the task of the
 // retro phase before the close, which carries no retro after a close, so ServingRetro answers none,
 // and the record of that retro names the phase entry of the turn it kept (record.RunRetro.Entry).
 // A completion from the retro's agent serving that run and that entry of the retro's stored role

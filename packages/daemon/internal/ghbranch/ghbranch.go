@@ -44,11 +44,9 @@ import (
 // of a ref and a sha.
 func Create(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, branch, base string, rules *leakguard.RuleSet) (err error) {
 	defer func() { err = withRefusal(err) }()
-	ref := "refs/heads/" + branch
-	if rules != nil {
-		if err := rules.Check(ctx, "the write", leakguard.RefRecord(ref)); err != nil {
-			return fmt.Errorf("create a branch of %s: %w", repo, err)
-		}
+	ref, err := refOf(ctx, repo, branch, rules)
+	if err != nil {
+		return err
 	}
 	var read struct {
 		Object struct {
@@ -62,27 +60,41 @@ func Create(ctx context.Context, github githubrest.Client, repo ghrepo.Repositor
 	if head == "" {
 		return fmt.Errorf("read refs/heads/%s of %s: %w", base, repo, errNoCommit)
 	}
-
-	return createAt(ctx, github, repo, ref, head)
+	return createRef(ctx, github, repo, ref, head)
 }
 
-// CreateAt creates a branch at an immutable commit. An existing branch keeps all of its work.
-func CreateAt(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, branch, head string, rules *leakguard.RuleSet) (err error) {
+// CreateAt is Create at commit, a full commit id, in place of the current commit of a base: it
+// reads no branch, so a caller that kept the commit a branch stood at makes the branch there
+// whatever that branch holds now. A branch GitHub already has is left where it is, with success,
+// every other answer is an error as Create's is, an empty commit is an error before anything is
+// sent, and the ref name passes rules first, as Create's does.
+func CreateAt(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, branch, commit string, rules *leakguard.RuleSet) (err error) {
 	defer func() { err = withRefusal(err) }()
+	ref, err := refOf(ctx, repo, branch, rules)
+	if err != nil {
+		return err
+	}
+	if commit == "" {
+		return fmt.Errorf("create %s on %s: %w", ref, repo, errNoCommit)
+	}
+	return createRef(ctx, github, repo, ref, commit)
+}
+
+// refOf is branch's ref, refs/heads/<branch>, once rules pass it (Create).
+func refOf(ctx context.Context, repo ghrepo.Repository, branch string, rules *leakguard.RuleSet) (string, error) {
 	ref := "refs/heads/" + branch
 	if rules != nil {
 		if err := rules.Check(ctx, "the write", leakguard.RefRecord(ref)); err != nil {
-			return fmt.Errorf("create a branch of %s: %w", repo, err)
+			return "", fmt.Errorf("create a branch of %s: %w", repo, err)
 		}
 	}
-	if head == "" {
-		return fmt.Errorf("create %s on %s: %w", ref, repo, errNoCommit)
-	}
-	return createAt(ctx, github, repo, ref, head)
+	return ref, nil
 }
 
-func createAt(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, ref, head string) error {
-	err := github.Post(ctx, "/git/refs", map[string]string{"ref": ref, "sha": head}, nil)
+// createRef creates ref on repo at commit, and reports success where GitHub has the ref already
+// (Create).
+func createRef(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, ref, commit string) error {
+	err := github.Post(ctx, "/git/refs", map[string]string{"ref": ref, "sha": commit}, nil)
 	if err == nil {
 		return nil
 	}
@@ -90,19 +102,7 @@ func createAt(ctx context.Context, github githubrest.Client, repo ghrepo.Reposit
 	if errors.As(err, &answer) && answer.Status == http.StatusUnprocessableEntity && alreadyExists(answer.Body) {
 		return nil
 	}
-	return fmt.Errorf("create %s on %s at %s: %w", ref, repo, head, err)
-}
-
-// Head reads a branch after its joins. A missing ref is an error, not an empty proof.
-func Head(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, branch string) (string, error) {
-	head, found, err := refCommit(ctx, github, repo, branch)
-	if err != nil {
-		return "", err
-	}
-	if !found {
-		return "", fmt.Errorf("read refs/heads/%s of %s: %w", branch, repo, errNoCommit)
-	}
-	return head, nil
+	return fmt.Errorf("create %s on %s at %s: %w", ref, repo, commit, err)
 }
 
 // DefaultBranch is repo's default branch as GitHub names it (Read's DefaultBranch).

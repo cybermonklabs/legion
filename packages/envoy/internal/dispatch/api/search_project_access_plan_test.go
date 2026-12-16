@@ -73,27 +73,29 @@ func seedPlanCorpus(t *testing.T, f projectAccessFixture) {
 	// one, the rest on an axis of its own, numbered by the row. Windows of one vector apiece make a
 	// degenerate HNSW graph, whose random levels decide from one build to the next how far a walk
 	// reaches before it comes back short, and so whether a read sorts its kind a second time.
-	for _, rows := range []string{
-		`select 'issue' as kind, key as id, project_key from issues where number between 2 and 601`,
-		`select 'ask_part' as kind, 'ask/' || k.id || '#b1' as id, i.project_key from asks k join issues i on i.key = k.issue_key where i.number between 2 and 601`,
-		`select 'message_block' as kind, 'message/' || m.id || '#b1' as id, i.project_key from messages m join issues i on i.key = m.issue_key where i.number between 2 and 601`,
-		`select 'comment_block' as kind, 'comment/' || c.id || '#b1' as id, i.project_key from comments c join issues i on i.key = c.issue_key where i.number between 2 and 601`,
-		`select 'document_block' as kind, a.id || '#b1' as id, a.project_key from artifacts a where slug like 'sheet-%'`,
-	} {
-		seedExec(t, f.database, "the plan corpus' vectors", `
-			insert into embeddings (kind, id, project_key, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
-			select z.kind, z.id, z.project_key, 'Routine', 'routine', 'routine', $1,
-			       (select ('[' || string_agg(case when d = 1 then z.similarity::text
-			                                       when d = 3 + z.n % ($2 - 3) then sqrt(1 - z.similarity * z.similarity)::text
-			                                       else '0' end, ',' order by d) || ']')::vector
-			          from generate_series(1, $2) d),
-			       now(), array['b1']
-			  from (select r.*, row_number() over (order by r.id) as n, 0.05 + (row_number() over (order by r.id) % 89) / 1000.0 as similarity
-			          from (`+rows+`) r) z
-			on conflict (kind, id) do update set project_key = excluded.project_key, model = excluded.model, embedding = excluded.embedding,
-				embedded_at = excluded.embedded_at, embedded_hash = excluded.embedded_hash, covers = excluded.covers`,
-			f.served.deps.Embedder.Identity(), embed.Dimension)
-	}
+	withEmbeddingsGraphsBuiltAfter(t, context.Background(), f.database, func() {
+		for _, rows := range []string{
+			`select 'issue' as kind, key as id, project_key from issues where number between 2 and 601`,
+			`select 'ask_part' as kind, 'ask/' || k.id || '#b1' as id, i.project_key from asks k join issues i on i.key = k.issue_key where i.number between 2 and 601`,
+			`select 'message_block' as kind, 'message/' || m.id || '#b1' as id, i.project_key from messages m join issues i on i.key = m.issue_key where i.number between 2 and 601`,
+			`select 'comment_block' as kind, 'comment/' || c.id || '#b1' as id, i.project_key from comments c join issues i on i.key = c.issue_key where i.number between 2 and 601`,
+			`select 'document_block' as kind, a.id || '#b1' as id, a.project_key from artifacts a where slug like 'sheet-%'`,
+		} {
+			seedExec(t, f.database, "the plan corpus' vectors", `
+				insert into embeddings (kind, id, project_key, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
+				select z.kind, z.id, z.project_key, 'Routine', 'routine', 'routine', $1,
+				       (select ('[' || string_agg(case when d = 1 then z.similarity::text
+				                                       when d = 3 + z.n % ($2 - 3) then sqrt(1 - z.similarity * z.similarity)::text
+				                                       else '0' end, ',' order by d) || ']')::vector
+				          from generate_series(1, $2) d),
+				       now(), array['b1']
+				  from (select r.*, row_number() over (order by r.id) as n, 0.05 + (row_number() over (order by r.id) % 89) / 1000.0 as similarity
+				          from (`+rows+`) r) z
+				on conflict (kind, id) do update set project_key = excluded.project_key, model = excluded.model, embedding = excluded.embedding,
+					embedded_at = excluded.embedded_at, embedded_hash = excluded.embedded_hash, covers = excluded.covers`,
+				f.served.deps.Embedder.Identity(), embed.Dimension)
+		}
+	})
 	for _, row := range []struct {
 		table, kind, event string
 		seq                int
@@ -138,12 +140,12 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		if scope != nil {
 			scope(&parameters)
 		}
-		arguments := searchQueryArguments(parameters)
+		arguments := searchQueryArguments(t.Context(), parameters)
 		if meaning {
-			arguments = searchMeaningQueryArguments(parameters, queryVector(), identity)
+			arguments = searchMeaningQueryArguments(t.Context(), parameters, queryVector(), identity)
 		}
 		if present {
-			arguments = presentSearchArguments(t, context.Background(), f.database, parameters, arguments)
+			arguments = presentSearchArguments(t, t.Context(), f.database, parameters, arguments)
 		}
 		return planCorpusStatement{name: name, sql: sql, arguments: arguments}
 	}
@@ -178,7 +180,8 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		if excluding {
 			arguments = append(arguments, []string{"OPEN-1"})
 		}
-		return planCorpusStatement{name: name, sql: sql, arguments: append(arguments, refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer))}
+		arguments = append(arguments, refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer))
+		return planCorpusStatement{name: name, sql: sql, arguments: appendSearchOrigins(t.Context(), arguments, false)}
 	}
 	cut := func(sql string) string {
 		bound, err := asof.Bind(sql, asof.CutAt(versions.Cut))

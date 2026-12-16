@@ -14,10 +14,9 @@
 #
 # So the merge job downloads without `merge-multiple`, which leaves each artifact in a directory
 # named for it whenever more than one matches, and this script picks the directories to merge.
-# The semantics are the ones .github/scripts/ci-ok-report.sh already gives the same problem for
-# the jobs' ci-ok reports (`group_by(.job) | map(max_by(.attempt | tonumber))`): the highest
-# attempt of a leg wins, and a leg the re-run did not run keeps the artifact of the attempt that
-# ran it, since a failed-only re-run uploads nothing for the legs that were green.
+# The highest attempt of a leg wins (`group_by(.job) | map(max_by(.attempt | tonumber))`), and a
+# leg the re-run did not run keeps the artifact of the attempt that ran it, since a failed-only
+# re-run uploads nothing for the legs that were green.
 #
 # It takes the directory `actions/download-artifact` filled, the directory to write, and the id
 # of the job that calls the workflow, the merge job's `${{ inputs.job }}`:
@@ -25,9 +24,7 @@
 # Every artifact name starts with that id, and the download step's pattern is `<job>-blob-*`, so
 # a caller's merge job reads only its own blobs. The `-blob-` is what keeps apart two ids that
 # share a prefix: dispatch-browser's pattern, `dispatch-browser-blob-*`, does not match
-# `dispatch-browser-pr-blob-shard-1-1`, and dispatch-browser-pr's own pattern matches none of its
-# reference rows' `dispatch-browser-pr-references-blob-shard-1-1`, whose merge job passes
-# `dispatch-browser-pr-references` as <job> and so downloads and selects those alone.
+# `dispatch-browser-pr-blob-shard-1-1`.
 #
 # That directory comes in one of two layouts, and which one is the run's, not this job's: it is
 # how many artifacts the download's pattern matches that decides it, and a run's artifact list

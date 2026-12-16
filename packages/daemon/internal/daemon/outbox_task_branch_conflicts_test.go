@@ -9,10 +9,7 @@ package daemon
 // window; these plans are the state the start of tasks leaves it in.
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"io"
 	"net/http"
 	"slices"
 	"sync"
@@ -22,7 +19,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/lockwaittest"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -30,34 +26,28 @@ import (
 )
 
 // newWindowRig is newTaskBranchRig whose fake GitHub runs during once, outside any transaction of
-// the executor, when it is asked to merge task c's branch into another: between the row's read of
-// the plan and its write of the join's conflicts. A nil during runs nothing.
+// the executor, when it is asked to merge task c's head into another branch: between the row's read
+// of the plan and its write of the join's conflicts. A nil during runs nothing.
 func newWindowRig(t *testing.T, during func(rig *taskBranchRig), tasks ...plannedTask) *taskBranchRig {
 	t.Helper()
 	rig := newTaskBranchRig(t, tasks...)
 	c := rig.branch(t, "c")
 	var once sync.Once
-	rig.runner.githubAPI = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && r.URL.Path == "/repos/acme/widgets/merges" && during != nil {
-			body, err := io.ReadAll(r.Body)
-			if err != nil {
-				t.Errorf("read the merge request: %v", err)
-			}
-			r.Body = io.NopCloser(bytes.NewReader(body))
-			var merge struct {
-				Head string `json:"head"`
-			}
-			if err := json.Unmarshal(body, &merge); err != nil {
-				t.Errorf("decode the merge request: %v", err)
-			}
-			if merge.Head == c {
-				once.Do(func() { during(rig) })
-			}
+	rig.serve(t, func(w http.ResponseWriter, r *http.Request) bool {
+		if during == nil || r.Method != http.MethodPost || r.URL.Path != "/repos/acme/widgets/merges" {
+			return false
 		}
-		if !rig.github.Handler(w, r) {
-			githubtest.Unexpected(t, w, r)
+		head, err := rig.github.TryHead(c)
+		if err != nil {
+			t.Errorf("read task c's head for the window: %v", err)
+			w.WriteHeader(http.StatusInternalServerError)
+			return true
 		}
-	}})
+		if requestFields(t, r)["head"] == head {
+			once.Do(func() { during(rig) })
+		}
+		return false
+	})
 	return rig
 }
 
@@ -163,8 +153,12 @@ func TestTheJoinsConflictsNameOnlyNeedsTheTaskHolds(t *testing.T) {
 			})
 		}, twoNeeds...)
 		a := conflictingNeeds(t, rig)
+		row, err := rig.queue("d")
+		if err != nil {
+			t.Fatalf("queue task d's row: %v", err)
+		}
 
-		if err := rig.attempt("d"); err != nil {
+		if err := rig.execute(row); err != nil {
 			t.Fatalf("the row whose task changed while it joined answered %v, want it run: the end of its join changes nothing", err)
 		}
 
@@ -216,11 +210,11 @@ func TestTheJoinsConflictsReachTheGenerationTheRunGoesOnAt(t *testing.T) {
 			t.Fatalf("task d at generation %d after the row of generation %d holds join conflicts %v, want none: that join ended at a generation the issue left",
 				next, taskBranchIssue.Generation, got)
 		}
-		row, err := rig.rowOf(next, "d")
+		row, err := rig.queueAt(next, "d")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := rig.runner.execute(context.Background(), row); err != nil {
+		if err := rig.execute(row); err != nil {
 			t.Fatalf("execute the branch row of task d at generation %d: %v", next, err)
 		}
 		if got := rig.taskAt(t, next, "d").JoinConflicts; !slices.Equal(got, []string{"c"}) {
@@ -245,7 +239,8 @@ func TestTheJoinsConflictsReachTheGenerationTheRunGoesOnAt(t *testing.T) {
 // The end of the join applies under the lock every fact applies under, not merely again: a later
 // version whose fact holds that lock when the row comes to apply it is the version the end of the
 // join reads, so the row waits for the fact's commit, and its end changes nothing, since the task
-// no longer waits for that join. An end read beside the lock would read the version the fact has
+// no longer waits for that join; the row of the task's next join joins the needs the task holds
+// then. An end read beside the lock would read the version the fact has
 // not committed yet, and write c's conflict onto a task that no longer needs c.
 func TestTheJoinsConflictsAreJudgedUnderTheFactLock(t *testing.T) {
 	t.Parallel()
@@ -265,9 +260,13 @@ func TestTheJoinsConflictsAreJudgedUnderTheFactLock(t *testing.T) {
 		}
 		held <- tx
 	}, twoNeeds...)
-	conflictingNeeds(t, rig)
+	a := conflictingNeeds(t, rig)
+	row, err := rig.queue("d")
+	if err != nil {
+		t.Fatalf("queue task d's row: %v", err)
+	}
 	done := make(chan error, 1)
-	go func() { done <- rig.attempt("d") }()
+	go func() { done <- rig.execute(row) }()
 	var fact pgx.Tx
 	select {
 	case fact = <-held:
@@ -286,10 +285,18 @@ func TestTheJoinsConflictsAreJudgedUnderTheFactLock(t *testing.T) {
 		t.Fatalf("commit the later version's fact: %v", err)
 	}
 
-	err := <-done
+	err = <-done
 
 	holdsOnlyItsNeeds(t, rig)
 	if err != nil {
 		t.Errorf("the row whose task a fact changed while it waited to apply its end answered %v, want it run: its end changes nothing", err)
+	}
+	rig.run(t, "d")
+	d := rig.task(t, "d")
+	if d.PlanVersion != 2 || !slices.Equal(d.Needs, []string{"a"}) || len(d.JoinConflicts) != 0 {
+		t.Fatalf("task d after the row's next run = version %d, needs %v, join conflicts %v; want version 2, needs [a], none", d.PlanVersion, d.Needs, d.JoinConflicts)
+	}
+	if head := rig.github.Head(t, d.BranchOf(taskBranchIssue.Key)); head != a {
+		t.Fatalf("task d's branch stands at %q, want task a's head %s", head, a)
 	}
 }

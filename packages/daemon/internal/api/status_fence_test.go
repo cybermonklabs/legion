@@ -37,7 +37,9 @@ type fencedDispatch struct {
 	h *harness
 	// move is a person's move of the issue to status, made between the controller's reading at
 	// sequence 10 and the write: the fake's lands as the write begins (statusRecorder.before), the
-	// wire's before the request, which carries the reading the controller made before it.
+	// wire's as the PATCH arrives, before Dispatch's fence reads it (wireDispatch.before): both
+	// after the route's own read of the issue, and before the write, which carries the reading the
+	// controller made before it.
 	move func(key, status string)
 	// shows is the issue as Dispatch shows it now.
 	shows func(key string) dispatch.Issue
@@ -66,7 +68,7 @@ var fencedRows = []fencedRow{
 	{"the wire", func(t *testing.T) fencedDispatch {
 		wire := newWireDispatch(t, childOfStatusRoot(fencedIssue, "todo", 10))
 		h, _, _ := statusHarnessOver(t, func(*statusRecorder) dispatch.Client { return wire.client() })
-		return fencedDispatch{h: h, move: wire.moved, shows: wire.shows, sent: wire.sentSequences}
+		return fencedDispatch{h: h, move: wire.movedAtWrite, shows: wire.shows, sent: wire.sentSequences}
 	}},
 }
 
@@ -143,10 +145,11 @@ func TestAControllerStatusWriteWithNoMoveBetweenLands(t *testing.T) {
 }
 
 // A set_status whose expectedSequence is not the issue's last_seq in Dispatch, one below it or one
-// above it, is refused by Dispatch's fence: the route answers 409 ISSUE_CHANGED saying that the
-// sequence is not the issue's last_seq, because the issue changed after the reading at it or it is
-// no sequence of the issue, and nothing is written: Dispatch shows the issue as before the call,
-// and the record and the outbox take nothing of it.
+// above it, is refused by the route's read of Dispatch, which shows the issue at another sequence,
+// before any write: the route answers 409 ISSUE_CHANGED saying that the sequence is not the issue's
+// last_seq, because the issue changed after the reading at it or it is no sequence of the issue,
+// and nothing is written: Dispatch shows the issue as before the call, and the record and the
+// outbox take nothing of it.
 func TestASetStatusAtASequenceNotTheIssuesLastSeqIsRefusedIssueChanged(t *testing.T) {
 	for _, row := range []struct {
 		name     string
@@ -155,12 +158,14 @@ func TestASetStatusAtASequenceNotTheIssuesLastSeqIsRefusedIssueChanged(t *testin
 		says string
 	}{
 		{"a sequence below the issue's last_seq", 7,
-			"Dispatch refused the status write of LEGION-213 at sequence 7: 7 is not LEGION-213's last_seq in Dispatch, " +
-				"because LEGION-213 changed after the reading at that sequence or 7 is not a sequence of LEGION-213, so nothing was written. " +
+			"The status write of LEGION-213 at sequence 7 did not land: 7 is not LEGION-213's last_seq in Dispatch, " +
+				"because LEGION-213 changed after the reading at that sequence or 7 is not a sequence of LEGION-213. " +
+				"Dispatch showed another sequence before the write, or refused the write, so nothing was written. " +
 				"Read LEGION-213 again (dispatch api --path /api/v1/issues/LEGION-213), decide again, and call with its last_seq."},
 		{"a sequence above the issue's last_seq", 12,
-			"Dispatch refused the status write of LEGION-213 at sequence 12: 12 is not LEGION-213's last_seq in Dispatch, " +
-				"because LEGION-213 changed after the reading at that sequence or 12 is not a sequence of LEGION-213, so nothing was written. " +
+			"The status write of LEGION-213 at sequence 12 did not land: 12 is not LEGION-213's last_seq in Dispatch, " +
+				"because LEGION-213 changed after the reading at that sequence or 12 is not a sequence of LEGION-213. " +
+				"Dispatch showed another sequence before the write, or refused the write, so nothing was written. " +
 				"Read LEGION-213 again (dispatch api --path /api/v1/issues/LEGION-213), decide again, and call with its last_seq."},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -245,13 +250,14 @@ func TestAStatusWriteWithNoSequenceIsRefusedUnfenced(t *testing.T) {
 		name     string
 		route    statusWriteRoute
 		grant    credential.Grant
+		asker    claim.Role
 		sequence int64
 		want     statusCall
 	}{
-		{name: "set_status's write at sequence 0", route: setStatusRoute, grant: credential.Grant{Controller: true, Session: controllerSession},
+		{name: "set_status's write at sequence 0", route: setStatusRoute, grant: credential.Grant{Controller: true, Session: controllerSession}, asker: claim.RoleController,
 			want: statusCall{route: "set_status", issue: statusChild, status: "backlog", caller: "controller session " + controllerSession}},
-		{name: "rerun_child's write at sequence -2", route: rerunChildRoute, grant: credential.Grant{Role: claim.RoleArchitect, Claim: "architect-token"}, sequence: -2,
-			want: statusCall{route: "rerun_child", issue: statusChild, status: "todo", caller: "architect claim architect-token", sequence: -2}},
+		{name: "rerun_child's write at sequence -2", route: rerunChildRoute, grant: credential.Grant{Role: claim.RoleArchitect, Claim: "architect-token"}, asker: claim.RoleArchitect,
+			sequence: -2, want: statusCall{route: "rerun_child", issue: statusChild, status: "todo", caller: "architect claim architect-token", sequence: -2}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			h, _, statuses := statusHarness(t)
@@ -259,7 +265,7 @@ func TestAStatusWriteWithNoSequenceIsRefusedUnfenced(t *testing.T) {
 			shown := statuses.issues[row.want.issue]
 			answer := httptest.NewRecorder()
 			reading := dispatch.Issue{Key: row.want.issue, Status: shown.Status, LastSeq: row.sequence}
-			if _, ok := s.setDispatchStatus(answer, httptest.NewRequest(http.MethodPost, "/", nil), row.route, callerOf(row.grant), reading, row.want.status); ok {
+			if _, ok := s.setDispatchStatus(answer, httptest.NewRequest(http.MethodPost, "/", nil), row.route, callerOf(row.grant), reading, row.want.status, row.asker, ""); ok {
 				t.Fatalf("the writer took the write at sequence %d, want it refused", row.sequence)
 			}
 			unfenced(t, h, statuses, answer, row.want, shown)
@@ -397,14 +403,17 @@ func TestRerunChildAfterACommentOnTheChildLands(t *testing.T) {
 // a fake's SetStatusAt cannot show: GET /api/v2/issues/<KEY>?exclude=artifacts, the issue row read,
 // answers the issue it holds, and PATCH /api/v1/issues/<KEY> answers 409 ISSUE_CHANGED where the
 // body's expected_sequence is absent or is not the issue's last_seq, and otherwise the issue as the
-// write left it, its sequence moved on by the write's one event. It keeps the expected_sequence each
-// PATCH carried, -1 for one that carried none. It holds its state under its own lock, since its
-// handler runs on the server's goroutines.
+// write left it, its sequence moved on by the write's one event. Every PATCH answer names the
+// request's Idempotency-Key back, as Dispatch's keyed layer does. It keeps the expected_sequence each
+// PATCH carried, -1 for one that carried none, and runs before's move of an issue as a PATCH of it
+// arrives, before its fence. It holds its state under its own lock, since its handler runs on the
+// server's goroutines.
 type wireDispatch struct {
 	server *httptest.Server
 	mu     sync.Mutex
 	issues map[string]dispatch.Issue
 	sent   []int64
+	before map[string]string
 }
 
 func newWireDispatch(t *testing.T, issues ...dispatch.Issue) *wireDispatch {
@@ -435,6 +444,14 @@ func (d *wireDispatch) serve(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		wireAnswer(w, http.StatusOK, wireIssue(issue))
 	case http.MethodPatch:
+		if idempotency := r.Header.Get(dispatch.IdempotencyKeyHeader); idempotency != "" {
+			w.Header().Set(dispatch.IdempotencyKeyHeader, idempotency)
+		}
+		if status, ok := d.before[key]; ok {
+			delete(d.before, key)
+			issue.Status, issue.LastSeq = status, issue.LastSeq+1
+			d.issues[key] = issue
+		}
 		body, err := io.ReadAll(r.Body)
 		var write struct {
 			Status           string `json:"status"`
@@ -482,13 +499,15 @@ func (d *wireDispatch) client() *dispatch.HTTPClient {
 	return dispatch.New(d.server.URL, nil)
 }
 
-// moved is a person's move of key to status: the one event it makes moves the sequence on by one.
-func (d *wireDispatch) moved(key, status string) {
+// movedAtWrite is a person's move of key to status that lands as the next PATCH of key arrives,
+// before Dispatch's fence reads the issue: a move after the route's read and before its write.
+func (d *wireDispatch) movedAtWrite(key, status string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	issue := d.issues[key]
-	issue.Status, issue.LastSeq = status, issue.LastSeq+1
-	d.issues[key] = issue
+	if d.before == nil {
+		d.before = map[string]string{}
+	}
+	d.before[key] = status
 }
 
 // shows is key as this Dispatch holds it now.

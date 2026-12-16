@@ -1210,6 +1210,8 @@ func TestTheTaskOfARetroATodoEndedIsDroppedRatherThanSent(t *testing.T) {
 				t.Fatalf("the retro's task was sent at %s before the todo, want it waiting unsent", p.DeliveredAt)
 			}
 
+			// A person's confirmation that the closed child's work never merged (D17) lets its todo take today's re-entry.
+			confirmOutboxNeverMerged(t, r.pool, closed.Key)
 			engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
 			if _, err := intake.ApplyFact(r.ctx, r.pool, "dispatch", "child-todo", intake.DispatchIssue{Key: closed.Key, ResolvedRepo: "acme/widgets",
 				Seq: closed.LastDispatchSeq + 1, Type: "issue.updated", Status: "todo", Title: closed.Title, Parent: *closed.Parent, Rank: closed.Rank}, engine); err != nil {
@@ -1688,6 +1690,8 @@ func TestACancelAfterTheRetrosIssueWentBackToTodoResumesTheRoleWithNoRetroMark(t
 	rig, closed, run := newRetroIdleRig(t)
 	wakeRetroAgent(t, rig, closed, run)
 
+	// A person's confirmation that the closed child's work never merged (D17) lets its todo take today's re-entry.
+	confirmOutboxNeverMerged(t, rig.pool, closed.Key)
 	engine := workflow.New(rig.issues, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
 	if _, err := intake.ApplyFact(ctx, rig.pool, "dispatch", "child-todo", intake.DispatchIssue{Key: closed.Key, ResolvedRepo: "acme/widgets",
 		Seq: closed.LastDispatchSeq + 1, Type: "issue.updated", Status: "todo", Title: closed.Title, Parent: *closed.Parent, Rank: closed.Rank}, engine); err != nil {

@@ -332,3 +332,99 @@ func TestAnOwedHolderKeepsTheRecordedWorkerAndEntryWithoutPlanRows(t *testing.T)
 			holder.Token, holder.Entry, holder.PlanTask, held, second)
 	}
 }
+
+// holderPlanReads counts a holder read's plan queries; the run-based holder must need none.
+type holderPlanReads struct {
+	owedHoldersStore
+	plans int
+}
+
+func (s *holderPlanReads) Plan(context.Context, pgx.Tx, string, uint64) (*StoredPlan, error) {
+	s.plans++
+	return nil, nil
+}
+
+// A step is held by the claim of the run at its own place (PhaseHolder, RunOfStep, RunningStep.At),
+// as the read of the running steps gives that place (RunningOf). Here that is the reviewer's step 3
+// of `implementer tester reviewer`, joined to the tester's, which stands at the tester's place 2 in
+// testing, and whose run at its own place 3 is on a claim of its own (reviewer-7); and the checker's
+// step 2 of `implementer checker`, a role the deployment defines, which runs as step, whose run is
+// on checker-7. Each holder is the claim of that step's own run. The control: where the checker's
+// own run does not stand, its holder is the claim of its plan step's name (checker-2).
+//
+// The fault it catches is a later step of a join read at the join's place (its control: RunOfStep
+// reading step.Place alone), under which the reviewer's step reads the tester's run as its own, its
+// news agent is the tester, and no claim holds reviewer-7's news.
+func TestAStepIsHeldByTheRunAtItsOwnPlace(t *testing.T) {
+	t.Parallel()
+	tx := runFixtureTx(t)
+	project, err := claim.ProjectToken("LEGION")
+	must(t, err)
+	token := func(key string, agent claim.Agent) claim.Token {
+		t.Helper()
+		token, err := claim.AgentToken(project, key, agent)
+		must(t, err)
+		return token
+	}
+	memberAt := func(key string, p phase.Phase, rows ...pods.RunningRow) Issue {
+		issue := Issue{Key: key, Project: "LEGION", Phase: p, Generation: 1}
+		issue.Running = RunningOf(PhaseCopy{Phase: p}, true, rows)
+		return issue
+	}
+
+	const joinedKey, checkingKey = "LEGION-807", "LEGION-808"
+	joined := memberAt(joinedKey, phase.Testing,
+		pods.RunningRow{Task: "a", Kind: PlaceStep, Position: 2, Role: "tester", Agent: "tester", At: 2, Lead: "tester"},
+		pods.RunningRow{Task: "a", Kind: PlaceStep, Position: 2, Role: "reviewer", Agent: "reviewer", At: 3, Lead: "tester"})
+	if len(joined.Running) != 2 || joined.Running[1].Place.Position != 2 || joined.Running[1].At.Position != 3 || joined.Running[1].Phase != phase.Testing {
+		t.Fatalf("the join reads the running steps %+v, want the reviewer's at the tester's place 2 in testing and at its own place 3: the case's premise",
+			joined.Running)
+	}
+	checking := memberAt(checkingKey, phase.Step, pods.RunningRow{Task: "a", Kind: PlaceStep, Position: 2, Role: "checker", Agent: "checker-2", At: 2, Lead: "checker"})
+	tester, ownReviewer := token(joinedKey, "tester"), token(joinedKey, "reviewer-7")
+	ownChecker := token(checkingKey, "checker-7")
+	joinedRuns := []Run{
+		storedReaderRun(t, tx, joinedKey, StepPlace{Task: "a", Kind: PlaceStep, Place: 2}, claim.RoleTester, tester, 2),
+		storedReaderRun(t, tx, joinedKey, StepPlace{Task: "a", Kind: PlaceStep, Place: 3}, claim.RoleReviewer, ownReviewer, 3),
+	}
+	checkerRuns := []Run{storedReaderRun(t, tx, checkingKey, StepPlace{Task: "a", Kind: PlaceStep, Place: 2}, "checker", ownChecker, 4)}
+
+	for _, tc := range []struct {
+		name   string
+		member Issue
+		runs   []Run
+		agent  claim.Agent
+		role   claim.Role
+		token  claim.Token
+		entry  int64
+		task   string
+	}{
+		{name: "a later step of a join whose own run stands", member: joined, runs: joinedRuns,
+			agent: "reviewer-7", role: claim.RoleReviewer, token: ownReviewer, entry: 3, task: "a"},
+		{name: "the first step of a join whose own run stands", member: joined, runs: joinedRuns,
+			agent: "tester", role: claim.RoleTester, token: tester, entry: 2, task: "a"},
+		{name: "a step of a role the deployment defines whose own run stands", member: checking, runs: checkerRuns,
+			agent: "checker-7", role: "checker", token: ownChecker, entry: 4, task: "a"},
+		{name: "the control: a step of a role the deployment defines whose own run does not stand", member: checking,
+			agent: "checker-2", role: "checker", token: token(checkingKey, "checker-2")},
+	} {
+		records := &holderPlanReads{owedHoldersStore: owedHoldersStore{phaseRowsStore: phaseRowsStore{runs: tc.runs}, member: tc.member}}
+		holder, held, err := PhaseHolder(t.Context(), nil, NewNewsClaims(tc.member, nil), records, tc.member, tc.agent)
+		if err != nil || !held || holder.Role != tc.role || holder.Token != tc.token || holder.Task != "a" || holder.Phase != tc.member.Phase {
+			t.Fatalf("%s: the holder of %s = %+v (held %t, %v), want claim %s of %s on task a at %s",
+				tc.name, tc.agent, holder, held, err, tc.token, tc.role, tc.member.Phase)
+		}
+		key := ToldKey{Issue: tc.member.Key, Audience: AudienceHolder, Agent: tc.agent}
+		owed, err := ReadOwedHolders(t.Context(), nil, records, NewNewsClaims(tc.member, nil), []ToldKey{key})
+		if err != nil {
+			t.Fatalf("%s: read owed holders: %v", tc.name, err)
+		}
+		got, ok := owed[key]
+		if !ok || got.Token != tc.token || got.Entry != tc.entry || got.PlanTask != tc.task {
+			t.Fatalf("%s: owed holder = %+v (held %t), want claim %s entry %d task %q", tc.name, got, ok, tc.token, tc.entry, tc.task)
+		}
+		if records.plans != 0 {
+			t.Fatalf("%s: holder reads made %d plan queries, want none: the step's run supplies its claim and entry", tc.name, records.plans)
+		}
+	}
+}

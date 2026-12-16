@@ -373,6 +373,28 @@ test("a reviewer whose review moved its issue on reports its own newest review r
   }
 });
 
+test("a reviewer whose step runs beside the tester's, while its issue stands in testing, reports its own newest review record", async () => {
+  // The steps a plan joins with `+` run together and the issue stands in the phase of the first
+  // of them: on a stored plan that joins `tester+reviewer`, the issue stands in testing while the
+  // reviewer reviews.
+  // Its completion is of reviewing, the phase its own role runs as, and the daemon takes it there
+  // as the completion of a running step (the daemon's `Engine.handoff`), naming the review record.
+  const { jj, calls } = fakeJj();
+  const { latestHandoff, reads } = recordingDispatch();
+  await expect(
+    findHandoffReport({
+      phase: "testing",
+      completionPhase: "reviewing",
+      role: "reviewer",
+      env,
+      jj,
+      latestHandoff,
+    })
+  ).resolves.toEqual({ commit: HEAD, handoffId: RECORD.id, handoffVersion: RECORD.version });
+  expect(reads).toEqual(["LEGION-208 review"]);
+  expect(calls).toEqual([]);
+});
+
 test("a tester whose issue moved on to reviewing reports its own newest test record", async () => {
   const { jj, calls } = fakeJj();
   const { latestHandoff, reads } = recordingDispatch();
@@ -1173,7 +1195,7 @@ const scratchDir = temporaryDirectories("legion-handoff");
 afterEach(forgetBrokerClients);
 afterEach(forgetHeldSecrets);
 
-/** A handoff of LEGION-208 as Dispatch lists it, without its body. */
+/** A handoff of the test's issue as Dispatch lists it, without its body. */
 interface ListedHandoff {
   readonly id: string;
   readonly issue_key: string;
@@ -1183,7 +1205,7 @@ interface ListedHandoff {
   readonly created_at: string;
 }
 
-/** A handoff of LEGION-208 as Dispatch lists it: its phase `word` at `version`, written by the
+/** A handoff of the test's issue as Dispatch lists it: its phase `word` at `version`, written by the
  * session `author`. */
 function listed(word: string, version: number, author: string): ListedHandoff {
   return {
@@ -1196,7 +1218,7 @@ function listed(word: string, version: number, author: string): ListedHandoff {
   };
 }
 
-/** A pane's Dispatch holding `handoffs` of LEGION-208, newest first, each with a body naming
+/** A pane's Dispatch holding `handoffs` of the test's issue, newest first, each with a body naming
  * `heads[id]`: the issue's handoffs route lists them without bodies and the handoff route answers
  * one by its id. Each request is recorded with its credential and its user agent. */
 function handoffsDispatch(

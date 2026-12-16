@@ -15,17 +15,17 @@ const joinWaitVersion = 20261204062900
 // read that block names it.
 const joinWaitRelease = "the release whose step waits for the join of its task's needs"
 
-// joinWaitStands is where each task of LEGION-208 stands, as text in task id order, by the columns
+// joinWaitStands is where each task of the plan stands, as text in task id order, by the columns
 // the release before reads: its state, its place, its pass and its step's wait.
 const joinWaitStands = `select task || ' ' || state || ' at ' || running_kind || ' ' || position::text || ', pass ' || pass::text ||
 	', waits for ' || quote_literal(step_wait) from plan_tasks where issue = 'LEGION-208' order by task`
 
-// joinWaitJoins is what each task of LEGION-208 holds of its joins, as text in task id order: the
+// joinWaitJoins is what each task of the plan holds of its joins, as text in task id order: the
 // attempt of its join and whether its join branch did not merge into its branch.
 const joinWaitJoins = `select task || ' attempt ' || join_attempt::text || ', unmerged ' || join_unmerged::text
 	from plan_tasks where issue = 'LEGION-208' order by task`
 
-// joinWaitOutbox is each task_branch row and each notice of LEGION-208 as text in the order they
+// joinWaitOutbox is each task_branch row and each notice of the test's issue as text in the order they
 // were queued: the kind, the notice's kind, the task and whether the payload holds the key attempt.
 const joinWaitOutbox = `select kind || ' ' || coalesce(payload->>'kind', coalesce(payload->>'task', '')) || ' ' || (payload ? 'attempt')::text
 	from outbox where issue = 'LEGION-208' and kind in ('task_branch', 'notice') order by id`

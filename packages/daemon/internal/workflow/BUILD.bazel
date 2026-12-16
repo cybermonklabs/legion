@@ -1,5 +1,7 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
+load("//bazel/go:required_cases.bzl", "required_cases_check")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")  # keep
 
 go_library(
     name = "workflow",
@@ -17,6 +19,7 @@ go_library(
         "base_push.go",
         "catch_up.go",
         "check.go",
+        "check_states.go",
         "check_wait.go",
         "children_first_notice.go",
         "clear_generation.go",
@@ -37,11 +40,14 @@ go_library(
         "hold_began.go",
         "hooks.go",
         "idle.go",
+        "join.go",
+        "late_count.go",
         "line.go",
         "linger.go",
         "links.go",
         "look_id_boot.go",
         "merge_forward.go",
+        "merge_read.go",
         "merge_snapshot.go",
         "next_change.go",
         "next_change_write.go",
@@ -57,6 +63,7 @@ go_library(
         "resume.go",
         "retro.go",
         "retro_hold.go",
+        "return_carry.go",
         "review.go",
         "review_round.go",
         "role_messages.go",
@@ -157,6 +164,7 @@ go_test(
         "check_late_report_test.go",
         "check_merging_task_test.go",
         "check_of_each_merge_test.go",
+        "check_states_store_test.go",
         "check_task_test.go",
         "check_test.go",
         "check_wait_idle_test.go",
@@ -248,6 +256,10 @@ go_test(
         "issue_phase_computed_test.go",
         "issue_phase_test.go",
         "issue_phase_writes_test.go",
+        "join_backward_test.go",
+        "join_head_test.go",
+        "join_review_wait_test.go",
+        "join_test.go",
         "kept_approval_cleared_test.go",
         "late_pull_request_test.go",
         "late_redelivery_test.go",
@@ -273,6 +285,7 @@ go_test(
         "linked_pull_request_round8_test.go",
         "linked_pull_request_round9_clock_test.go",
         "linked_pull_request_round9_follow_test.go",
+        "live_final_wait_test.go",
         "look_claim_spare_test.go",
         "look_claim_test.go",
         "look_id_boot_test.go",
@@ -301,6 +314,7 @@ go_test(
         "merge_state_read_line_test.go",
         "merged_chain_close_test.go",
         "merged_child_close_test.go",
+        "merged_new_work_test.go",
         "move_back_targets_test.go",
         "move_reason_test.go",
         "news_only_architect_test.go",
@@ -308,19 +322,26 @@ go_test(
         "news_only_task_test.go",
         "next_change_branch_start_test.go",
         "next_change_first_task_test.go",
+        "next_change_giveback_test.go",
         "next_change_merge_followed_test.go",
+        "next_change_parked_read_test.go",
         "next_change_pull_request_test.go",
+        "next_change_same_read_fault_test.go",
+        "next_change_same_read_test.go",
         "next_change_test.go",
+        "next_change_withdrawn_test.go",
         "next_change_write_test.go",
         "no_count_gates_test.go",
         "no_pull_request_test.go",
         "notice_writers_doc_test.go",
         "nul_test.go",
+        "open_change_todo_test.go",
         "owed_entry_reviewer_round_by_task_test.go",
         "owed_start_test.go",
         "owed_turn_row_now_test.go",
         "owed_turn_steps_row_test.go",
         "own_task_other_role_test.go",
+        "own_write_asker_test.go",
         "owned_child_wait_test.go",
         "owner_acceptance_test.go",
         "owners_call_test.go",
@@ -338,6 +359,7 @@ go_test(
         "plan_give_test.go",
         "plan_key_names_test.go",
         "plan_merge_passed_test.go",
+        "plan_node_join_test.go",
         "plan_node_tasks_test.go",
         "plan_ratings_test.go",
         "plan_role_model_test.go",
@@ -387,6 +409,7 @@ go_test(
         "retro_hold_test.go",
         "retro_lingering_tree_test.go",
         "retro_task_test.go",
+        "return_carry_guard_test.go",
         "return_counts_test.go",
         "review_partial_read_test.go",
         "review_range_deployment_test.go",
@@ -409,6 +432,7 @@ go_test(
         "root_close_generation_test.go",
         "root_requests_test.go",
         "round_records_test.go",
+        "round_scope_test.go",
         "run_end_test.go",
         "run_start_test.go",
         "running_steps_readers_test.go",
@@ -507,6 +531,8 @@ go_test(
         "working_copy_shell_test.go",
         "workspace_after_release_test.go",
     ],
+    # After its tests pass, check the held-merge-close and workflow-regression cases.
+    check = ":held_merge_close_check",  # keep
     data = [
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
         "//packages/daemon/cmd/legion:main.go",  # keep
@@ -519,7 +545,18 @@ go_test(
         "//packages/daemon/internal/phase:phase.go",  # keep
         "//packages/daemon/internal/record:all_files",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":workflow"],
+    # testnats's private containers, not the job's NATS: that is core-only nats 2.15.1, shared by
+    # every test process of the leg, and testnats needs JetStream on 2.15.3 for one binary at a time.
+    env = {
+        "LEGION_TEST_NATS_MONITOR_URL": "",
+        "LEGION_TEST_NATS_URL": "",
+    },
+    env_inherit = [
+        "LEGION_E2E_PG_DSN",
+        "LEGION_RUN_FUZZ_ITERS",
+    ],  # keep
     # Its tests start NATS containers through the runner's Docker (testnats).
     tags = [
         "no-sandbox",
@@ -561,6 +598,7 @@ go_test(
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/wait",
         "//packages/envoy/dispatchbody",
+        "//packages/envoy/lockwaittest",
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -568,6 +606,40 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//jetstream",
     ],
+)
+
+# The check runs over workflow_test's test.xml. The declaration holds both the held-merge-close
+# cases and the workflow-regression cases for joining failed checks to an open change.
+# keep
+required_cases_check(
+    name = "held_merge_close_check",
+    cases = "held-merge-close.json",
+)
+
+# The check over the real workflow declaration, with missing, skipped and filtered results.
+# keep
+harness_test(
+    name = "workflow_required_cases_test",
+    src = "workflow-required-cases.test.sh",
+    args = ["$(rootpath :held_merge_close_check)"],
+    data = [
+        "held-merge-close.json",
+        ":held_merge_close_check",
+    ],
+)
+
+# The skill-scenario rig runs this executable with its own -test.run selection.
+go_test_part(
+    name = "rig_binary",
+    of = "workflow_test",
+    args = [],
+    data = [],
+    # The rig calls the executable with test flags: the Go test binary, not the deadline wrapper.
+    deadline = 0,
+    gotags = ["e2e"],
+    services = [],
+    tags = ["manual"],
+    visibility = ["//packages/daemon:__pkg__"],
 )
 
 # The sources of this package's test binary and of everything it imports, which

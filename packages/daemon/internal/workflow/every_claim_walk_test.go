@@ -219,7 +219,7 @@ func stepStopReachesSecondClaim(t *testing.T) {
 	}
 }
 
-// lookLifeSecondAgent seeds a merging child (LEGION-209) whose ended tester run names its numbered
+// lookLifeSecondAgent seeds a merging child whose ended tester run names its numbered
 // agent, then applies its merge and close to open a production check. The look's start, retirement
 // and check close must each reach that ended run's claim, not the tester's own token. The numbered
 // run is the latest run of the tester's place: it starts after the runs the merging seed wrote
@@ -500,7 +500,7 @@ func leaveReachesSecondClaim(t *testing.T) {
 	}
 }
 
-// closedTreeOfTwoClaims seeds a root in merging and its member LEGION-209 in implementing,
+// closedTreeOfTwoClaims seeds a root in merging and its member in implementing,
 // holding two claims of its implementer role (seedTwoImplementerClaims), and takes the root out of
 // the workflow at done as its leave does (suspendTree), with the status done the move wrote on the
 // root before its leave (close_root): the state both walks of the tree read, the suspend of the
@@ -577,7 +577,7 @@ func treeCloseReachesSecondClaim(t *testing.T) {
 	}
 }
 
-// suspendedOwnerReachesSecondClaim seeds LEGION-208 whose one running step a numbered agent of its
+// suspendedOwnerReachesSecondClaim seeds an issue whose one running step a numbered agent of its
 // role works — the step's open run is that agent's claim — beside the role's own claim, which
 // works no step, both stored suspended, and applies each fact that starts the suspended owners of
 // the project's unfinished phases in running trees (suspendedPhaseOwners, whose read of the stored
@@ -632,7 +632,7 @@ func suspendedOwnerReachesSecondClaim(t *testing.T) {
 }
 
 // seedBootsSuspendedStep is the boot's case of suspendedOwnerReachesSecondClaim, as
-// TestTheBootResumesEachTasksSuspendedClaimOfOneRole seeds its tasks: LEGION-208 holding a slot in
+// TestTheBootResumesEachTasksSuspendedClaimOfOneRole seeds its tasks: the root holding a slot in
 // implementing, its one task a at the implementer's step, which the plan gives the numbered agent
 // implementer-2 and whose open run is that agent's claim, raised at entry 1, and the role's own
 // claim beside it, each suspended by the daemon's rule (seedSuspendedAgent). It answers the engine
@@ -654,7 +654,7 @@ func seedBootsSuspendedStep(t *testing.T, pool *pgxpool.Pool) (*Engine, string, 
 }
 
 // seedCutoversReleasedMerge is the cutover's case of suspendedOwnerReachesSecondClaim:
-// LEGION-208 in merging on its one-task plan `implementer reviewer`, its pull request #42 open,
+// the issue in merging on its one-task plan `implementer reviewer`, its pull request #42 open,
 // the merge's open run on the numbered merger merger-2, as
 // TestEnteringMergingUsesTheMergersOwnClaimInsteadOfAStaleRun seeds one, started after the runs
 // the merging seed wrote, the merger's row of the merge holding a READY head, and the merger's own
@@ -693,7 +693,7 @@ func seedReleasedAgent(t *testing.T, pool *pgxpool.Pool, key string, role claim.
 	return token
 }
 
-// settlementWakeReachesSecondClaim seeds the wake rig's LEGION-208 on a plan of two tasks, a and b,
+// settlementWakeReachesSecondClaim seeds the wake rig's root on a plan of two tasks, a and b,
 // each running at its implementer's step: a's agent the role's own name, whose open run is the
 // role's own claim, and b's the numbered agent implementer-2, whose open run is that agent's claim,
 // each claim left `released` by the pod's release and serving the issue's run. A CI settlement of
@@ -743,7 +743,7 @@ func settlementWakeReachesSecondClaim(t *testing.T) {
 	}
 }
 
-// claimTargetsFallbackReachesSecondClaim seeds LEGION-208 in implementing whose implementer's step
+// claimTargetsFallbackReachesSecondClaim seeds an issue in implementing whose implementer's step
 // the numbered agent implementer-2 works (the step's open run is that agent's claim, seedStepRun)
 // while the role's own claim is the role's one stored claim: a start already past its fences brings
 // the agent's claim up after a walk reads the stored claims. claimTargets gives each stored claim a

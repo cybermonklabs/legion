@@ -27,14 +27,14 @@ import (
 // no claim row of at all, which was given nothing. The entry is the one the start of that role's
 // open run raised (record.Run.Entry), which a phase worker's phases row holds none of, so the
 // store holds that run beside the rows (storedRuns). The given number is the claim's and not the
-// phases row's: LEGION-30's row names a token of an earlier run, and the number served is the one
+// phases row's: the tester's row names a token of an earlier run, and the number served is the one
 // held by the claim of that open run (record.Issue.RunAt), here the role's own claim, which the
 // start names; that is the claim the admission pass weighs (admit's resumeSlottedWorkers).
 //
-// The run of a role the issue has moved past is read by nothing: LEGION-20's planner stands on
+// The run of a role the issue has moved past is read by nothing: the implementing issue's planner stands on
 // an entry of its own, whose run the move ended, and the issue's view carries its implementer's.
 // At step the two numbers are the role's of the issue's running step, which the plan names and
-// no phase does: LEGION-70's checker.
+// no phase does: the checker of the issue at step.
 func TestProjectShowsThePhaseEntryAndTheEntryTheRoleWasGiven(t *testing.T) {
 	const project = "LEGION"
 	issue := func(key string, p phase.Phase, status string) record.Issue {
@@ -534,7 +534,7 @@ func TestAnIssueShowsTheEntryItsStepsWorkerWasGiven(t *testing.T) {
 //
 // The fault it catches is reading the role's latest report instead of its open run. The control is
 // Project's workerEntry selecting the Claim of the highest-entry row of the requested role in
-// rows instead of record.Issue.RunAt: LEGION-20 shows impl-a's given entry 2 and handshake instead of impl-b's 5.
+// rows instead of record.Issue.RunAt: the child shows impl-a's given entry 2 and handshake instead of impl-b's 5.
 func TestProjectReadsEachTasksStepsAgent(t *testing.T) {
 	const project = "LEGION"
 	oldQueued, oldConfirmed := projectedAt.Add(-20*time.Minute), projectedAt.Add(-19*time.Minute)
@@ -598,7 +598,7 @@ func TestProjectReadsEachTasksStepsAgent(t *testing.T) {
 //
 // The fault it catches is another task's higher entry shown beside the selected agent's given
 // entry. The control is Project replacing record.Issue.RunAt with RoleEntryRun when selecting PhaseEntry,
-// leaving workerEntry unchanged: LEGION-20 shows entry 2 given 1, a's claim behind on b's entry.
+// leaving workerEntry unchanged: the child shows entry 2 given 1, a's claim behind on b's entry.
 func TestProjectReadsTheEntryOfTheStepsOwnRowWhereClaimsGoByTask(t *testing.T) {
 	const project = "LEGION"
 	second, err := claim.AgentToken("legion", "LEGION-20", "implementer-2")
@@ -645,7 +645,7 @@ func TestProjectReadsTheEntryOfTheStepsOwnRowWhereClaimsGoByTask(t *testing.T) {
 // Each task of a plan whose steps run at once carries its own phase entry, the entry its given
 // claim was given and their role (api.TaskView.PhaseEntry, GivenEntry and PhaseEntryRole), as
 // admission weighs each open step's run against that run's own claim (admit's phaseWorkersOf).
-// LEGION-20's tasks a and b both stand at implementing under impl-a and impl-b, a level at entry 3
+// The child's tasks a and b both stand at implementing under impl-a and impl-b, a level at entry 3
 // and b behind at entry 6 given 4; d stands at reviewing, a phase that is not the issue's, level at
 // entry 2; c is held and carries none. The issue's own two numbers are a's, the first open step at
 // its phase, which a caller before the contract reads, and name no role: the role is each task's.

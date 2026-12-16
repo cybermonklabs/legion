@@ -114,13 +114,13 @@ func TestTwoTasksOfOneIssueKeepTwoPullRequests(t *testing.T) {
 // which projection.Project makes) answers each issue what its own reads answer it: an issue with
 // a merge, set or task pull request has an entry. Its Merge is the row PullRequestsOf answers,
 // and its Tasks are the rows TaskPullRequestRows reads that hold a task, each compared alone.
-// LEGION-208's tasks a and b hold #41 and #42; b needs a and merges. LEGION-209 has no plan rows,
-// and its #43 is its merge and no task's. LEGION-210 has a's #44 but no pull request of its merging
-// task b, so it has a set and a task's pull request but no Merge. LEGION-404 has none and no entry.
+// The planned issue's tasks a and b hold #41 and #42; b needs a and merges. The issue noPlan has no plan rows,
+// and its #43 is its merge and no task's. The issue noMerge has a's #44 but no pull request of its merging
+// task b, so it has a set and a task's pull request but no Merge. A key never written has none and no entry.
 //
 // Controls: in mergesOf, replace ownPullRequest(rows, rows[0].mergeTask) with
-// ownPullRequest(rows, rows[0].Task), selecting a's #41 as LEGION-208's merge; or retain projection
-// entries only when projected.Merge != nil, losing LEGION-210's set and task pull request.
+// ownPullRequest(rows, rows[0].Task), selecting a's #41 as the planned issue's merge; or retain projection
+// entries only when projected.Merge != nil, losing noMerge's set and task pull request.
 func TestTheProjectionReadsEachIssuesPullRequestsAsItsOwnReadsDo(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -191,8 +191,8 @@ func TestTheProjectionReadsEachIssuesPullRequestsAsItsOwnReadsDo(t *testing.T) {
 				t.Errorf("%s: ProjectionPullRequests names the tasks' pull requests %+v, want %+v, the rows TaskPullRequestRows reads that hold a task", key, got, want)
 			}
 		}
-		// The seed holds two tasks' rows and b's merge on LEGION-208, a merge of no task on
-		// LEGION-209, and a's row without b's merge on LEGION-210.
+		// The seed holds two tasks' rows and b's merge on the planned issue, a merge of no task on
+		// noPlan, and a's row without b's merge on noMerge.
 		if own := projected[planIssue]; own.Merge == nil || own.Merge.Number != 42 || len(own.Tasks) != 2 {
 			t.Fatalf("the projection of %s = %+v, want the merge #42 and two tasks' pull requests", planIssue, own)
 		}
@@ -387,9 +387,9 @@ func TestTheIdleViewReadsTheMergingTasksPullRequest(t *testing.T) {
 }
 
 // A conflict notice is written on the one pull request its caller read, the one its repository and
-// number name (PutConflictNotice), not on every row of the issue at the notice's head. LEGION-208's
-// plan holds task a, on legion/LEGION-208, task c, on legion/LEGION-208.c, and task b, which needs
-// both, on legion/LEGION-208.b (AssignTaskBranch). The rows are a's #7 and b's #8 in
+// number name (PutConflictNotice), not on every row of the issue at the notice's head. The issue's
+// plan holds task a, on the issue's own branch, task c, on its .c branch, and task b, which needs
+// both, on its .b branch (AssignTaskBranch). The rows are a's #7 and b's #8 in
 // acme/widgets and a linked #8 in acme/gadgets on c's branch name, all at head-shared.
 // The foreign row is no task's own pull request. The notice of head-shared written on b's #8
 // is b's alone: b's row holds it, and neither a's row nor the linked row holds a notice.
@@ -728,7 +728,7 @@ func TestAClearSavesTheSameMergeWhateverOrderItReadsTheIssuesRows(t *testing.T) 
 
 // A task's own pull request in the state's read (ProjectionPullRequests) is the one the latest run
 // of its place names, an ended run's too, and no pull request opened on its branch after that run
-// ended takes its place, whichever the ranking of the branch's rows prefers. LEGION-208's task a
+// ended takes its place, whichever the ranking of the branch's rows prefers. The issue's task a
 // stands at its step 1, whose implementer run started on #41, onto a base of its own, and ended; then
 // #42 opens on the issue's default branch, which the ranking prefers to #41 (PullRequestOfTask),
 // and which no write names on the ended run (PutPullRequest names open runs alone). The run still

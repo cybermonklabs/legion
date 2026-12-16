@@ -325,7 +325,7 @@ func TestTheHandedOffListReadsTheRuleOfLetsImplementationMove(t *testing.T) {
 //
 // Negative controls: replace the exact phases join in handedOffSQL with the role's row-now
 // lateral read to lose b's handoff; prefix the StandingOfTask guard's predicate with `false &&`
-// to list LEGION-299 too.
+// to list the issue awaiting its children too.
 func TestEachTaskHandedOffIsReadFromItsOwnImplementersStep(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

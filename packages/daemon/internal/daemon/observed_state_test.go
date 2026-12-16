@@ -222,13 +222,13 @@ func (r *observedRig) seedObserved(t *testing.T) {
 			return err
 		}
 		// Each issue stands at its phase on the rows the daemon computes it from (seedIssueAt):
-		// LEGION-308 on the plan above, every other working phase on the default plan.
+		// atStep on the plan above, every other working phase on the default plan.
 		for _, issue := range issues {
 			if _, err := seedIssueAt(ctx, tx, records, issue, issue.Phase); err != nil {
 				return err
 			}
 		}
-		// LEGION-300's implementer stands on entry 4, raised on the run of its step, where a phase
+		// The running tree's root's implementer stands on entry 4, raised on the run of its step, where a phase
 		// worker's entry is kept (recordtest.SeedEntry).
 		if _, err := recordtest.SeedEntry(ctx, tx, records, "LEGION-300", claim.RoleImplementer, record.RunEntry{Entry: 4}, opened); err != nil {
 			return err

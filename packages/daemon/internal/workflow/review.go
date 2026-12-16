@@ -20,6 +20,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
+// NoRecordedPullRequestLine is the line that names a checks settlement dropped because no pull
+// request the daemon records matches its repository and number (checks): a settlement that
+// reaches the engine with no record, one the daemon applies with no stream position. A settlement
+// a durable consumer delivers for a pull request the daemon does not record is kept for the path
+// that records it (intake's kept.go) and is not dropped; one whose pull request no path records
+// within the kept facts' bound is deleted, and the deletion pass counts it
+// (intake.Consumers.DeleteExpiredKeptFacts).
+const NoRecordedPullRequestLine = "workflow: a checks settlement was dropped: no pull request is recorded for it"
+
 // checks applies a CI settlement to the pull request and tells the roles that work the issue what
 // it says (tellChecks). It moves nothing: a failed CI check is information the worker holding the
 // phase decides on - rerun, wait, or fix - and not the daemon's to read the semantics of
@@ -29,8 +38,7 @@ import (
 // does not apply is named by one INFO line once the fact commits, since a pull request whose head
 // got no CI message otherwise leaves nothing to say whether the daemon dropped its settlement or
 // never heard it (dispatch://INFRA-4135 R6): one that no recorded pull request matches
-// (intake.NoRecordedPullRequestLine, which the consumer writes for nearly every such settlement
-// before any transaction, so here it names a record gone by the time the fact applies); one that
+// (NoRecordedPullRequestLine); one that
 // stands for no head the record holds (classify.SettlementFor), with the record's head, the head
 // its checks stand at and whether a head run is open; and one of the head that the fence takes as
 // stale or conflicting (classify.ClassifySettlement), with the generation and snapshot the record
@@ -44,7 +52,7 @@ func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 		return intake.Result{}, err
 	}
 	if pr == nil {
-		e.logDroppedSettlement(ctx, fact, intake.NoRecordedPullRequestLine)
+		e.logDroppedSettlement(ctx, fact, NoRecordedPullRequestLine)
 		return intake.Result{}, nil
 	}
 	// The listener settles every commit of the pull request, its head or not, and a settlement
@@ -279,6 +287,23 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 			"mergeable", string(fact.Mergeable), "mergeState", string(fact.MergeState))
 		return intake.Result{}, nil
 	}
+	if fact.MergeState == record.MergeStateDraft && !pr.Draft && !fact.ReadAt.IsZero() && fact.ReadAt.Before(pr.DraftChangedAt) {
+		// GitHub answers `draft` only for a draft. This compares when the answer arrived (ReadAt,
+		// the daemon's clock at the end of its read) with when the daemon recorded the pull request
+		// ready (DraftChangedAt, the same clock): an answer that arrived before that record answered
+		// for the draft the pull request then was, and a round told stuck on it would be told on a
+		// state the record no longer holds (writeDraft clears that answer for the same reason). A
+		// `draft` answer that arrives after the ready record is kept, even though GitHub may have
+		// read it while the pull request was still a draft: it can tell a round stuck once, until
+		// a later read replaces it, the same arrival-time ordering every merge-state read has
+		// (StateReadAt). Kept, it is also the only sign of a converted_to_draft the daemon never
+		// received. GitHub's updated_at (DraftAt) is no fence here: it moves on every push and
+		// other activity that leaves the flag as it is.
+		e.logOnCommit(ctx, "workflow: GitHub's merge state answers draft from before the daemon recorded the pull request ready; the read is dropped",
+			"issue", pr.Issue, "pullRequest", pr.Number, "head", pr.HeadSHA, "readAt", fact.ReadAt, "draftChangedAt", pr.DraftChangedAt,
+			"mergeable", string(fact.Mergeable))
+		return intake.Result{}, nil
+	}
 	readAt := fact.ReadAt
 	if readAt.IsZero() {
 		readAt = e.now()
@@ -359,7 +384,7 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 	issue, w := &s.issue, s.walk
 	at, hold := s.standing()
 	var reviewer record.PhaseRow
-	if at == phase.Reviewing {
+	if s.reviewRoundOpen() {
 		reviewer, err = e.phaseRowOn(ctx, tx, *issue, w, claim.RoleReviewer)
 		if err != nil {
 			return intake.Result{}, err
@@ -367,7 +392,7 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 	}
 	if decide {
 		green := classify.GreenContexts(*pr)
-		why := classify.ConflictNeedsMerge(at, hold, w.Line, pr, &reviewer, fact.Rules, green)
+		why := classify.ConflictNeedsMerge(at, hold, s.reviewerRunsAt(at), w.Line, pr, &reviewer, fact.Rules, green)
 		if why != "" {
 			var checks []string
 			if why == record.ConflictCheckNotGreen {
@@ -395,7 +420,7 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 			return intake.Result{}, err
 		}
 	}
-	if at != phase.Reviewing {
+	if !s.reviewRoundOpen() {
 		return intake.Result{}, nil
 	}
 	if fact.Mergeable == record.MergeabilityMergeable || decide && pr.HeadChecks == record.HeadChecksConcluded {
@@ -407,7 +432,7 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 	if err != nil {
 		return intake.Result{}, err
 	}
-	_, err = e.settleRound(ctx, tx, s, reviewer, pulls, e.reviewRound(at, reviewer, e.withPull(pulls, prior)), byMergeState)
+	_, err = e.settleRound(ctx, tx, s, reviewer, pulls, e.reviewRound(s.roundAt(), reviewer, e.withPull(pulls, prior)), byMergeState)
 	return intake.Result{}, err
 }
 
@@ -1115,7 +1140,7 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	}
 	// The reviewer's answer tells whenever it leaves the round stuck; any other review, only when it
 	// changes how the round is stuck.
-	before, by := e.reviewRound(s.at(), reviewer, pulls), byOtherReview
+	before, by := e.reviewRound(s.roundAt(), reviewer, pulls), byOtherReview
 	reviewerAnswered := e.reviewersAnswer(fact, reviewer, reviewerSession)
 	if reviewerAnswered {
 		before, by = round{}, byAnswer
@@ -1196,13 +1221,14 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	// The decision belongs to the review round, not to the pull request's head: the round must
 	// still know, when the reviewer completes, what the review decided, on which head, and what
 	// it said for the next round's implementer. The round is open while the task stands in
-	// reviewing, a hold from reviewing counted as standing there (TaskScope.standsAt), since the
-	// retry puts it back there with the reviewer's work kept. A review outside the round decides
-	// nothing and counts no round. An approval is judged against the head it names when the review
-	// ends (classify.ApprovalStands). Every review that gets here decides the round, and the only
-	// review-App review that does is the reviewer's own (RefusesRound), so a review the review App
-	// did not submit is a person's, whose approval waits for the reviewer's completion (reviewRound).
-	if s.standsAt() != phase.Reviewing {
+	// reviewing, or at a join that holds the reviewer's step, a hold from either counted as
+	// standing there (TaskScope.reviewRoundStands), since the retry puts it back there with the
+	// reviewer's work kept. A review outside the round decides nothing and counts no round. An
+	// approval is judged against the head it names when the review ends (classify.ApprovalStands).
+	// Every review that gets here decides the round, and the only review-App review that does is
+	// the reviewer's own (RefusesRound), so a review the review App did not submit is a person's,
+	// whose approval waits for the reviewer's completion (reviewRound).
+	if !s.reviewRoundStands() {
 		return intake.Result{}, nil
 	}
 	decision := record.ReviewDecision{State: state, Body: fact.Body, Head: e.reviewHead(fact), Person: !byApp}
@@ -1230,13 +1256,13 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 
 // decideEach writes decision, a deciding review of pr, as the decision of each pull request of
 // pulls it is of, and says whether that is the issue's own, whose decision the caller writes on the
-// reviewer's row. It is of pr, and of each other pull request of the round whose head is the head
-// the decision names: a head two open pull requests share is one review of each (dispatch://
-// INFRA-5910 decision 7). Each pull request gets a decision of its own, so a told mark written on
-// one later is no other's.
+// reviewer's row. A head shared by round members is one review of each; an excluded draft must
+// not decide the round through another member's shared head.
+// Each pull request gets a decision of its own, so a told mark written on one later is no other's.
 func (e *Engine) decideEach(ctx context.Context, tx pgx.Tx, pulls *roundPulls, pr record.PullRequest, decision record.ReviewDecision) (bool, error) {
+	inRound := mergesInRound(pr, e.roundsOwn(pulls.own, pr))
 	shares := func(other record.PullRequest) bool {
-		return e.samePullRequest(other, pr) || decision.Head != "" && other.HeadSHA == decision.Head
+		return e.samePullRequest(other, pr) || inRound && decision.Head != "" && other.HeadSHA == decision.Head
 	}
 	ownDecided := pulls.own != nil && shares(*pulls.own)
 	for at := range pulls.others {
@@ -1367,6 +1393,7 @@ const (
 	byAnswer           = "the reviewer's review"
 	byOtherReview      = "a review that is not the reviewer's answer"
 	byPush             = "a push"
+	byDraft            = "GitHub's draft flag of the pull request"
 	byMergeState       = "GitHub's merge state for the head"
 	byMerge            = "the pull request's merge"
 	byMergeStateUnread = "a read of GitHub's merge state for the head that failed"
@@ -1444,6 +1471,11 @@ const (
 // thing that would ever say so. Which round that is, is classify.RoundWaitsOnMergeState, and which
 // of the two it is, classify.MergeOutcomeOf: the engine and the state build read those rules, so
 // the issue's view carries a mergeWait exactly for the rounds the daemon reads GitHub for.
+// invalidated says at least one pull request needs another code review rather than only a later
+// GitHub merge-state answer or the head of a push on its way. A wait on one pull request cannot
+// hide a changed head on another. codeOnItsWay says the round holds an approval while a push is on
+// its way (classify.CodeOnItsWay): the head the push brings decides that approval, so the round
+// holds as it is, neither invalidated nor waiting on GitHub, until that head arrives.
 type round struct {
 	outcome           roundOutcome
 	cause             stuckCause
@@ -1452,6 +1484,8 @@ type round struct {
 	hold              record.StuckHold
 	reason            string
 	waitsOnMergeState bool
+	invalidated       bool
+	codeOnItsWay      bool
 	body              string
 	other             *record.PullRequest
 }
@@ -1517,14 +1551,14 @@ func stuckMergeStateReason(pr record.PullRequest, outcome classify.MergeOutcome)
 		pr.HeadSHA, prName(pr.Repo, pr.Number), pr.MergeState, held, headChecks(pr))
 }
 
-// reviewRound is what a task's review round comes to, at being the phase that task stands at
-// (TaskScope.at), row its reviewer's and pulls the pull requests the round judges (roundPulls): the
-// task's own, and each open pull request the issue links (dispatch://INFRA-5910 decisions 6 and
-// 7). Each is judged by its own decision (pullRound): the task's own by the decision on the
-// reviewer's row, each other by the one it holds itself (record.PullRequest.ReviewDecision). A
-// request for changes on any of them rejects the round. Else a round stuck on any of them is
-// stuck, the task's own first, then the others in their order. Else a round still open on any of
-// them is open. Only where each of them is approved is the round approved.
+// mergesInRound excludes linked drafts, but keeps the task's own pull request.
+func mergesInRound(pr record.PullRequest, own bool) bool {
+	return !pr.Draft || own
+}
+
+// reviewRound judges the task's own pull request and ready linked pull requests.
+// Drafts remain in pulls so withPull can restore their prior flags. roundAt
+// opens the round in reviewing and at joins holding the reviewer's step.
 func (e *Engine) reviewRound(at phase.Phase, row record.PhaseRow, pulls roundPulls) round {
 	if at != phase.Reviewing {
 		return round{}
@@ -1533,10 +1567,16 @@ func (e *Engine) reviewRound(at phase.Phase, row record.PhaseRow, pulls roundPul
 	if r.outcome == roundRejected {
 		return r
 	}
+	invalidated, onItsWay := r.invalidatesReport(), r.codeOnItsWay
 	for i := range pulls.others {
 		other := &pulls.others[i]
+		if !mergesInRound(*other, false) {
+			continue
+		}
 		o := e.pullRound(at, decisionRow(row, other.ReviewDecision), other, false)
 		o.other = other
+		invalidated = o.invalidatesReport() || invalidated
+		onItsWay = o.codeOnItsWay || onItsWay
 		switch {
 		case o.outcome == roundRejected:
 			return o
@@ -1545,7 +1585,15 @@ func (e *Engine) reviewRound(at phase.Phase, row record.PhaseRow, pulls roundPul
 			r = o
 		}
 	}
+	r.invalidated, r.codeOnItsWay = invalidated, onItsWay
 	return r
+}
+
+// invalidatesReport says whether this pull request's outcome takes back an already reported
+// review. GitHub's merge-state wait leaves the code review and its completed handoff intact, and
+// so does a push on its way, whose head decides the approval once it arrives.
+func (r round) invalidatesReport() bool {
+	return r.outcome != roundApproved && r.outcome != roundRejected && !r.waitsOnMergeState && !r.codeOnItsWay
 }
 
 // decisionRow is row, the reviewer's row, holding decision in place of its own: the row a round of
@@ -1555,8 +1603,9 @@ func decisionRow(row record.PhaseRow, decision *record.ReviewDecision) record.Ph
 	return row
 }
 
-// pullRound is the round of one pull request pr of a task standing at at, judged on row, the
-// reviewer's row or decisionRow of it; own says whether pr is the task's own (reviewRound).
+// pullRound is the round of one pull request pr of a task whose round is judged at at
+// (TaskScope.roundAt), judged on row, the reviewer's row or decisionRow of it; own says whether pr
+// is the task's own (reviewRound). It judges nothing outside an open round.
 func (e *Engine) pullRound(at phase.Phase, row record.PhaseRow, pr *record.PullRequest, own bool) round {
 	if at != phase.Reviewing {
 		return round{}
@@ -1576,7 +1625,7 @@ func (e *Engine) pullRound(at phase.Phase, row record.PhaseRow, pr *record.PullR
 	case decided == "approved" && classify.ApprovalStands(*pr, row.Decision.Head):
 		if row.Decision.Person {
 			if !completed {
-				return round{waitsOnMergeState: classify.RoundWaitsOnMergeState(at, row, pr)}
+				return round{waitsOnMergeState: classify.RoundWaitsOnMergeState(at, false, row, pr)}
 			}
 			if own && row.HandoffCommit != row.Decision.Head {
 				return round{outcome: roundStuck, cause: stuckApprovedOtherCode, head: pr.HeadSHA, reason: personApprovalUnreadReason(row, *pr)}
@@ -1593,7 +1642,7 @@ func (e *Engine) pullRound(at phase.Phase, row record.PhaseRow, pr *record.PullR
 		// approval of a head held in a confirmed conflict, which waits on no answer of GitHub's,
 		// since none changes until the base is merged forward: classify.RoundWaitsOnMergeState holds
 		// for neither, whatever the merge state of the second.
-		if !classify.RoundWaitsOnMergeState(at, row, pr) {
+		if !classify.RoundWaitsOnMergeState(at, false, row, pr) {
 			return round{outcome: roundApproved}
 		}
 		outcome := classify.MergeOutcomeOf(*pr, e.now())
@@ -1602,6 +1651,11 @@ func (e *Engine) pullRound(at phase.Phase, row record.PhaseRow, pr *record.PullR
 		}
 		return round{outcome: roundStuck, cause: stuckMergeState, head: pr.HeadSHA, state: pr.MergeState, hold: outcome.Hold(),
 			waitsOnMergeState: true, reason: stuckMergeStateReason(*pr, outcome)}
+	case decided == "approved" && classify.CodeOnItsWay(*pr):
+		// A push is on its way from the head: the head it brings, not this one, decides whether
+		// the approval stands (classify.ApprovalStands, ApprovalSetAside), so the round holds as it
+		// is until that head arrives.
+		return round{codeOnItsWay: true}
 	case !completed:
 		return round{}
 	case decided == "":
@@ -1614,10 +1668,9 @@ func (e *Engine) pullRound(at phase.Phase, row record.PhaseRow, pr *record.PullR
 	return round{}
 }
 
-// roundPulls is the pull requests a review round of a task judges (reviewRound): own, the task's
-// own pull request (scopePullRequestRow), nil for none; and others, each open pull request the
-// issue links (issuePullRequests, dispatch://INFRA-5910 decision 6), which the round of the task
-// that works the issue's links judges (worksLinks).
+// roundPulls keeps the task's own pull request (scopePullRequestRow), nil for none, and each open
+// linked pull request for the task that works the links (worksLinks). Drafts stay among others:
+// reviewRound skips them, but withPull needs their place to restore the flag before a fact.
 type roundPulls struct {
 	own    *record.PullRequest
 	others []record.PullRequest
@@ -1635,12 +1688,12 @@ func worksLinks(s TaskScope) bool {
 	return s.walk.Task == merging
 }
 
-// roundPullsOn is the pull requests the round of s's task judges, own being its own pull request:
-// the others are read only for the task that works the issue's links (worksLinks), while that task
-// stands in reviewing, a hold from reviewing counted (TaskScope.standsAt), and none otherwise.
+// roundPullsOn reads linked candidates for the task that works the links while
+// its review round stands, including holds and joins. Drafts remain candidates
+// so withPull can judge a fact against their prior flags.
 func (e *Engine) roundPullsOn(ctx context.Context, tx pgx.Tx, s TaskScope, own *record.PullRequest) (roundPulls, error) {
 	pulls := roundPulls{own: own}
-	if !worksLinks(s) || s.standsAt() != phase.Reviewing {
+	if !worksLinks(s) || !s.reviewRoundStands() {
 		return pulls, nil
 	}
 	scoped, err := e.issuePullRequests(ctx, tx, s.issue, own)
@@ -1785,7 +1838,19 @@ func (e *Engine) settleRound(ctx context.Context, tx pgx.Tx, s TaskScope, row re
 
 func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pulls roundPulls, before round, by string, reviewerAnswered bool) (bool, error) {
 	issue, at := s.issue, s.at()
-	r := e.reviewRound(at, row, pulls)
+	r := e.reviewRound(s.roundAt(), row, pulls)
+	// At a join (tester+reviewer), the round's end, an approval or a request for changes, is the
+	// review step's report, which moves the task once each step of the join has reported
+	// (reportJoined).
+	joined := s.walk.joinedPlace(claim.RoleReviewer)
+	if joined > 0 && r.invalidated {
+		task, _ := s.plan.TaskOf(s.walk.Task)
+		if slices.Contains(task.JoinReported, joined) {
+			// A later fact can invalidate a review after every agent reported. Recheck the
+			// barrier on the original join scope, so only its stale reviewer starts again.
+			return false, e.settleJoin(ctx, tx, s, pulls.own)
+		}
+	}
 	switch r.outcome {
 	case roundRejected:
 		if treeLeft, err := record.TreeLeft(ctx, e.store, tx, issue.Tree); err != nil || treeLeft {
@@ -1797,11 +1862,17 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 				return false, err
 			}
 		}
+		if joined > 0 {
+			return true, e.reportJoined(ctx, tx, s, joined, 0, pulls.own)
+		}
 		return true, e.transition(ctx, tx, s, TriggerReviewRejected, record.TaskPlace{}, row, pulls.own, r.body)
 	case roundApproved:
 		ready, err := e.approveAttestation(ctx, tx, s, row)
 		if err != nil || !ready {
 			return false, err
+		}
+		if joined > 0 {
+			return true, e.reportJoined(ctx, tx, s, joined, 0, pulls.own)
 		}
 		return true, e.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, row, pulls.own, "")
 	case roundStuck:
@@ -2001,6 +2072,8 @@ func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 		pr, err = e.pullRequestRow(ctx, tx, fact.Repo, fact.Number)
 	case intake.PullRequestReviewRequests:
 		pr, err = e.pullRequestRow(ctx, tx, fact.Repo, fact.Number)
+	case intake.PullRequestDraft:
+		pr, err = e.pullRequestRow(ctx, tx, fact.Repo, fact.Number)
 	case intake.HandoffComplete:
 		if fact.Role != claim.RoleReviewer {
 			return nil
@@ -2100,14 +2173,14 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 	// settlement that concludes the head's last check under a recorded `blocked` leaves in
 	// reviewing an approval the round now ends on, and GitHub's answer for the head, given with its
 	// checks concluded, is the fact that ends it (mergeability, then settleRound).
-	if s.at() != phase.Reviewing {
+	if !s.reviewRoundOpen() {
 		return cause == causeHeadSettled && settlementRedecidesConflict(s, nil, *pr), issue, nil
 	}
 	reviewer, err := e.phaseRowOn(ctx, tx, *issue, s.walk, claim.RoleReviewer)
 	if err != nil {
 		return false, issue, err
 	}
-	if e.technicalReviewReadOwed(*issue, s.at(), reviewer, pr) {
+	if e.technicalReviewReadOwed(s, reviewer, pr) {
 		return true, issue, nil
 	}
 	if cause == causeHeadSettled && settlementRedecidesConflict(s, &reviewer, *pr) {
@@ -2119,12 +2192,15 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 		if err != nil {
 			return false, issue, err
 		}
-		if !e.roundsOwn(ownPR, *pr) {
+		own = e.roundsOwn(ownPR, *pr)
+		if !mergesInRound(*pr, own) {
+			return false, issue, nil
+		}
+		if !own {
 			reviewer = decisionRow(reviewer, pr.ReviewDecision)
-			own = false
 		}
 	}
-	r := e.pullRound(s.at(), reviewer, pr, own)
+	r := e.pullRound(s.roundAt(), reviewer, pr, own)
 	return r.waitsOnMergeState || r.outcome == roundApproved, issue, nil
 }
 
@@ -2143,7 +2219,7 @@ func settlementRedecidesConflict(s TaskScope, reviewer *record.PhaseRow, pr reco
 	if _, owed := record.OwedMergeForward(pr, s.issue, nil, record.StandsAtOf(at, hold)); owed {
 		return false
 	}
-	return classify.ConflictReadsHeadChecks(at, hold, s.walk.Line, reviewer, pr)
+	return classify.ConflictReadsHeadChecks(at, hold, s.reviewerRunsAt(at), s.walk.Line, reviewer, pr)
 }
 
 // recordPass counts s's task one more pass through its steps from the one a move back goes to, which

@@ -22,8 +22,8 @@ import (
 
 // The issue every case of this file stands on, the role that works its phase, and the phase
 // entry its run already names with the work that entry was raised with. The role is the tester of
-// an issue in testing, which is the shape the incident this work was filed for was read in
-// (dispatch://INFRA-3163). The entry is above 1 so that a start that wrote some other number than
+// an issue in testing, which is the shape the incident this work was filed for was read in.
+// The entry is above 1 so that a start that wrote some other number than
 // the run's reads as a failure.
 const (
 	silenceIssue     = "LEGION-209"

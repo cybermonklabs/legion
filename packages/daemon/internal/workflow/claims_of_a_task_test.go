@@ -110,7 +110,7 @@ func TestAFailureOrARetryNamingAClaimIsOfThatClaimsTask(t *testing.T) {
 // start (placeClaim, the start's own rule, record.StepRunClaim) and the holder of the step's
 // design news (record.PhaseHolder) each name the claim the step's run will open on
 // (record.PlaceAgents). Task
-// a of LEGION-208, `implementer reviewer implementer` with the last step's agent implementer-2,
+// a of the first issue, `implementer reviewer implementer` with the last step's agent implementer-2,
 // stands at that third step before its entry, its first two steps' runs ended; in a second issue
 // at its retro, which the agent of its last step of the type implementation runs, before the
 // retro's entry, its three steps' runs ended, the third on implementer-2; and in a third at that

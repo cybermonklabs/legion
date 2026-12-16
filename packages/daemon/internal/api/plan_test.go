@@ -600,7 +600,7 @@ func needing(block dispatch.DocumentBlock, needs string) dispatch.DocumentBlock 
 // nothing. The fault is a route that checks,
 // and records, the words as the blocks write them; the control is a FromBlocks that keeps each
 // word whole, under which the first plan is refused, its need of
-// `dispatch://LEGION-208/artifact/plan-md#b-a` naming no task of the plan.
+// a, written as a reference, naming no task of the plan.
 func TestRegisterPlanReadsEachNeedAsTheTaskItNames(t *testing.T) {
 	h, facts, statuses := planHarness(t)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
@@ -629,7 +629,7 @@ func TestRegisterPlanReadsEachNeedAsTheTaskItNames(t *testing.T) {
 }
 
 // childRef is the reference to the block id of childDoc filed under the slug plan-md, as Dispatch
-// writes a reference to a block of LEGION-209's plan.
+// writes a reference to a block of the child's plan.
 func childRef(id string) string { return "dispatch://LEGION-209/artifact/plan-md#b-" + id }
 
 // givesWithSlug files childDoc under the slug plan-md, so a need of its blocks written as a
@@ -638,7 +638,7 @@ func (w planWorld) givesWithSlug() {
 	w.h.handoffs.approvals[childDoc] = dispatch.Approval{State: "none", LatestVersion: 3, Slug: "plan-md"}
 }
 
-// register_plan of the plan of tasks a to e for LEGION-209, each need written as Dispatch writes a
+// register_plan of the plan of tasks a to e for the child, each need written as Dispatch writes a
 // reference to a block (c needs b, d needs a and c, e needs d), is taken by the daemon's own
 // workflow: it stores each need as the id of the task it names, so plan_tasks.needs of d reads
 // {a,c}, and the answer names each task's needs by id, d's ["a","c"] and [] for a task that needs
@@ -674,7 +674,7 @@ func TestARegisteredPlanStoresItsNeedsAsTaskIds(t *testing.T) {
 }
 
 // registeredAdded is the `added` of register_plan's answer to giver's give of version of childDoc
-// for LEGION-209: the test fails unless the answer is 200 naming that version and a list.
+// for the child: the test fails unless the answer is 200 naming that version and a list.
 func (w planWorld) registeredAdded(t *testing.T, giver liveClaim, version int) []string {
 	t.Helper()
 	taken := registerPlan(w.h, giver.grant(t), "LEGION-209", childDoc, version)
@@ -1197,6 +1197,8 @@ func ownerKeyedSteps(role string, typ plan.Type) string {
 // another key, (c) no step implementer, (d) a review step before any implementer and (f) an
 // acceptance with no step before it. Its family (a) rows are built from Legion's own roles
 // (plan.BuiltinRoles), so none names a role of the deployment or a role a plan defines.
+// A plan's role block is taken (plan.Supported refuses none), and the key owner on a step of a role
+// the plan defines is refused by the same cause as on one of Legion's (plan.stepReasons).
 //
 // The control: the causes of these families deleted from plan.stepReasons, on a scratch copy, make
 // each registration taken.
@@ -1242,6 +1244,46 @@ func TestEachPlanThisReleaseDoesNotCarryOutYetIsRefused(t *testing.T) {
 	}
 	if got := facts.recorded(); len(got) != 0 {
 		t.Fatalf("refused registrations recorded %#v, want nothing", got)
+	}
+}
+
+func TestRegisterPlanRefusesAJoinUntilJoinsAreEnabled(t *testing.T) {
+	if os.Getenv("LEGION_TEST_PG_DSN") == "" {
+		t.Fatal("LEGION_TEST_PG_DSN is required for the staged registration proof")
+	}
+	for _, joined := range []string{"tester+reviewer", "reviewer+tester"} {
+		t.Run(joined, func(t *testing.T) {
+			w := newPlanWorld(t, true)
+			w.h.handoffs.givePlan(childDoc, 1, taskBlock("a", "implementer "+joined+" acceptance:owner"))
+			answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 1)
+			if answer.Code != http.StatusConflict {
+				t.Fatalf("status = %d, want 409; body %s", answer.Code, answer.Body)
+			}
+			var refusal PlanRefusal
+			decodeInto(t, answer, &refusal)
+			want := PlanReason{Task: "a", Reason: "task a runs the steps " + joined + " together, at steps 2 to 3. This release of Legion does not carry it out yet."}
+			if refusal.Code != "PLAN_REFUSED" || len(refusal.Reasons) != 1 ||
+				refusal.Reasons[0].Task != want.Task || refusal.Reasons[0].Reason != want.Reason {
+				t.Fatalf("joined plan refusal = %+v, want PLAN_REFUSED with the one reason %+v, naming the task and the join", refusal, want)
+			}
+			if versions, tasks := w.versionsOf(t, 1), w.tasksOf(t, 1); len(versions) != 0 || len(tasks) != 0 {
+				t.Fatalf("refused joined plan persisted versions %+v and tasks %v, want neither", versions, tasks)
+			}
+
+			serial := "implementer " + strings.ReplaceAll(joined, "+", " ") + " acceptance:owner"
+			w.h.handoffs.givePlan(childDoc, 2, taskBlock("a", serial))
+			answer = registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 2)
+			if answer.Code != http.StatusOK {
+				t.Fatalf("otherwise identical serial plan = %d %s, want 200", answer.Code, answer.Body)
+			}
+			wantVersions := []versionRow{ownersVersion(2, w.root)}
+			if got := w.versionsOf(t, 1); !reflect.DeepEqual(got, wantVersions) {
+				t.Fatalf("accepted serial plan versions = %+v, want %+v persisted", got, wantVersions)
+			}
+			if got := w.tasksOf(t, 1); !slices.Equal(got, []string{"a"}) {
+				t.Fatalf("accepted serial plan tasks = %v, want task a persisted", got)
+			}
+		})
 	}
 }
 

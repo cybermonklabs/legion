@@ -35,7 +35,7 @@ func roleRow(t *testing.T, pool *pgxpool.Pool, role claim.Role) record.PhaseRow 
 	return row
 }
 
-// reviewerEntry is the run of LEGION-208's reviewer's entry as a reader with no walk reads it
+// reviewerEntry is the run of the issue's reviewer's entry as a reader with no walk reads it
 // (entryOf): the run whose start raised the reviewer's highest entry, the entry and the task of
 // its round now, which the reviewer's run holds, never its row (record.RunEntry).
 func reviewerEntry(t *testing.T, pool *pgxpool.Pool) record.Run {
@@ -337,7 +337,7 @@ func endsNamingNoCommit(task string, entry int64) bool {
 	return strings.HasSuffix(task, reviewedPartOf("none")+reviewEntryPartOf(entry)) && strings.Count(task, reviewround.CommitLabel) == 1
 }
 
-// readsReviewingTask fails the test unless task is LEGION-208's reviewing task (reviewerEntry's) of
+// readsReviewingTask fails the test unless task is the issue's reviewing task (reviewerEntry's) of
 // the round whose tester handed off version version, the handoff read from its one copy
 // (handoffPartOf): an assertion of what a round's task lacks is only worth something once it has
 // read that round's task, since the reviewer's entry a round never reached still holds the task of

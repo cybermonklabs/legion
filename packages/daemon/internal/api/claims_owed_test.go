@@ -137,8 +137,8 @@ func TestClaimOwedFollowsThePhaseAsTheWorkflowMovesTheIssue(t *testing.T) {
 
 // Within the role's own phase the answer reads the entry the claim serves against the entry the
 // role stands on, its run's, as the completion route's entry fence reads the two (claimServes,
-// intake.EntryFence), so it never tells a claim it owes a completion that fence refuses
-// (dispatch://INFRA-2746 R1). A reviewer level with its entry whose row records its completion
+// intake.EntryFence), so it never tells a claim it owes a completion that fence refuses.
+// A reviewer level with its entry whose row records its completion
 // owes nothing: its round waits for a review, and the daemon sends a level claim no entry's work.
 // The same reviewer raised to an entry the claim does not serve leaves the claim behind it, and it
 // owes nothing there either, though the row still records the completion: the route refuses a
@@ -1071,9 +1071,9 @@ func TestClaimOwedIsThePhaseOnceTheCheckHasLeftTheLookItsTesterServed(t *testing
 	}
 }
 
-// The route never answers another claim's work: another claim's token, a wrong secret and a claim
-// the daemon does not hold are each claim.InvalidSecret, and a body naming no claim is a 400
-// naming the field. It also holds the session to the claim's session, which activity does not.
+// The route never answers another live claim's work: another claim's token, a wrong secret and
+// an unknown claim are each claim.InvalidSecret, and a body naming no claim is a 400 naming the
+// field. It also holds the session to the claim's session, which activity does not.
 func TestClaimOwedRefusesACallerThatCannotProveItsClaim(t *testing.T) {
 	h, _, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
@@ -1269,7 +1269,7 @@ func TestClaimOwedIsThePhaseOfTheClaimThatWorksTheStepAlone(t *testing.T) {
 	own.owes(t, "the testing phase of "+key)
 }
 
-// The implementer's phases row of LEGION-208 names no claim, while its run raised entry 2 under
+// The implementer's phases row of the issue names no claim, while its run raised entry 2 under
 // the role's own claim. That claim owes the implementing phase, while a numbered agent,
 // `…-implementer-2`, owes nothing there. The worker is the run's, not the row's empty Claim.
 // A reader of the row's raw Claim would find no worker, so the numbered agent would owe too.

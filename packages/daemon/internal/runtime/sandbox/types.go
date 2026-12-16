@@ -255,9 +255,6 @@ type Options struct {
 	// NATSURLs are ENVOY_NATS_URL, comma-joined; none leaves it unset.
 	NATSURLs []string
 	Tools    Tools
-	// GitHubSessionRESTBudget is every role's hourly REST allowance per agent session, including
-	// the controller's. Zero uses ghconfig.DefaultSessionRESTBudget.
-	GitHubSessionRESTBudget int
 	// AgentSecrets enrolls every pod with the secrets broker; nil enrolls none. See AgentSecrets.
 	AgentSecrets *AgentSecrets
 	// ControllerSlackChannels is the project's slack_channels, which the controller this runtime
@@ -429,7 +426,8 @@ type Options struct {
 	// wait for a process to end itself after its shutdown frame (worker_stop_timeout_seconds).
 	TerminationGrace time.Duration
 	// ProbeInterval is how often every watched claim is evaluated again, beyond the evaluation
-	// each change to its Sandbox or pod triggers (probe_interval_seconds).
+	// each change to its Sandbox or pod, and each state frame its launcher sends, triggers
+	// (probe_interval_seconds).
 	ProbeInterval time.Duration
 	// SlowCommandTimeout bounds each request a role's shim or a pod's launcher answers by running jj
 	// over the issue's working copy (slow_command_timeout_seconds): the adoption of a working copy,
@@ -540,7 +538,7 @@ type Options struct {
 	LeakCheckSetting leakguard.Setting
 	// Contracts are the daemon API contracts a pod's record of its maker is read against: the
 	// daemon's own, which each pod it makes records, and the floor below which a pod's drift
-	// carries the floor kind (Contracts, floorDrift). checkSupervision refuses a runtime without
+	// carries the floor kind (Contracts.Below). checkSupervision refuses a runtime without
 	// them.
 	Contracts Contracts
 	// VolumeReported takes one sweep of an issue pod's volume as that pod's launcher reported it

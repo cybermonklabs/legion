@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// twoImplementers seeds LEGION-208 with tasks a and b, each at its implementer step, each worked by
+// twoImplementers seeds the root with tasks a and b, each at its implementer step, each worked by
 // an agent of its own: b's run started first, on impl-b's claim, and a's after it, on impl-a's.
 // The store reads the open runs by task, so a reader that takes the first open run of the
 // implementer reads a's run whatever task it means. It answers the issue and the two claims.

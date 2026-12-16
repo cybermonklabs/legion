@@ -560,15 +560,15 @@ func TestAHandoffCompletionsResultNamesTheStartItQueued(t *testing.T) {
 		name   string
 		at     phase.Phase
 		role   claim.Role
-		want   claim.Role
+		want   []claim.Role
 		child  bool
 		busy   bool
 		held   bool
 		merged bool
 	}{
-		{name: "the planner queues the implementer", at: phase.Planning, role: claim.RolePlanner, want: claim.RoleImplementer},
-		{name: "the implementer queues the tester", at: phase.Implementing, role: claim.RoleImplementer, want: claim.RoleTester},
-		{name: "the tester queues the reviewer", at: phase.Testing, role: claim.RoleTester, want: claim.RoleReviewer},
+		{name: "the planner queues the implementer", at: phase.Planning, role: claim.RolePlanner, want: []claim.Role{claim.RoleImplementer}},
+		{name: "the implementer queues the tester", at: phase.Implementing, role: claim.RoleImplementer, want: []claim.Role{claim.RoleTester}},
+		{name: "the tester queues the reviewer", at: phase.Testing, role: claim.RoleTester, want: []claim.Role{claim.RoleReviewer}},
 		{name: "a review round still waits", at: phase.Reviewing, role: claim.RoleReviewer},
 		{name: "a child architect revival is not the next worker", at: phase.Reviewing, role: claim.RoleReviewer, child: true},
 		{name: "the next step waits for its busy agent", at: phase.Planning, role: claim.RolePlanner, busy: true},
@@ -624,12 +624,12 @@ func TestAHandoffCompletionsResultNamesTheStartItQueued(t *testing.T) {
 			if got.Refusal != nil {
 				t.Fatalf("completion refused: %+v", got.Refusal)
 			}
-			if got.Started != tc.want {
-				t.Errorf("completion started = %q, want %q", got.Started, tc.want)
+			if !slices.Equal(got.Started, tc.want) {
+				t.Errorf("completion started = %v, want %v", got.Started, tc.want)
 			}
 			starts := superviseRowsOf(t, pool, key, "start")
-			if tc.want != "" {
-				if len(starts) != 1 || starts[0].Role != tc.want || starts[0].Task == "" {
+			if len(tc.want) != 0 {
+				if len(starts) != 1 || starts[0].Role != tc.want[0] || starts[0].Task == "" {
 					t.Fatalf("queued starts = %+v, want the next worker %s's task", starts, tc.want)
 				}
 			} else if tc.child {

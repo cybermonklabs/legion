@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
-// twoTasksAtStep is LEGION-208 at step with two tasks of a plan of several running at once, each at
+// twoTasksAtStep is the issue at step with two tasks of a plan of several running at once, each at
 // its step 2 of a role the deployment defines: task a's checker, whose agent is check-a, and task
 // b's critic, whose agent is crit-b. a's step comes first in task id order.
 func twoTasksAtStep() Issue {
@@ -123,7 +123,7 @@ func (s taskRowsStore) TaskPullRequestRows(context.Context, pgx.Tx, string) ([]P
 }
 
 // The idle view reads the hold of a merge forward for each claim on its own task: of the pod of
-// LEGION-208, where a's checker agent check-a and b's critic agent crit-b each run a step at step,
+// the issue at step, where a's checker agent check-a and b's critic agent crit-b each run a step at step,
 // the claim of crit-b is held by the ask on b's #45 and the claim of check-a is not, whether b's
 // #45 is the pull request of the task that merges or not. Once the ask lands, crit-b is held no
 // more. The reminder hold and the backstop of a released or pause-stopped worker read these facts

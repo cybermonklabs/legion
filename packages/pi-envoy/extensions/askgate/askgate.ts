@@ -147,7 +147,7 @@ export interface AskGateRegistration {
  * Registers AskGate's one `tool_call` handler on `pi` now, synchronously, so no call can pass
  * between the load of Oh My Pi's modules and the gate's binding, and starts that load. Each call
  * waits for the load. Loaded, the handler runs the core's own; not loaded, it refuses each write
- * the gate would review (`loadFailureGate`), since only `askgate.enabled: false` turns AskGate off.
+ * the gate would review (`loadFailureGate`), since only the switch turns AskGate off.
  */
 export function registerAskGate(pi: PiApi, host: AskGateHost): AskGateRegistration {
   // One recorder per process for the core's records and the unmarked writes' alike: each session

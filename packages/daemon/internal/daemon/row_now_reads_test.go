@@ -63,8 +63,8 @@ func TestAMissingPullRequestOfTheDefaultTaskIgnoresOtherImplementerRows(t *testi
 // its entry on the run of a's step, so a's row, which holds no commit, is the implementer's row now
 // (record.RoleRowNowRun). The read of b's pull request after b's completion lists b's branch alone;
 // the daemon's start read lists it too, after a's, since the start reads the branch of each task
-// that has begun with no pull request recorded on it (taskBranchesUnrecorded,
-// dispatch://INFRA-5910 D3), where a's read tells nothing, a's row holding no commit. Each read
+// that has begun with no pull request recorded on it (taskBranchesUnrecorded),
+// where a's read tells nothing, a's row holding no commit. Each read
 // tells the architect pull-request-missing naming legion/CAPTURE-1.b and handoff-b once.
 //
 // The faults it catches are the read telling the commit of the implementer's row now, a's, which
@@ -121,14 +121,16 @@ func TestAMissingPullRequestIsToldAtItsOwnTasksImplementerWhileAnotherTasksRowIs
 // A conflicting head's read reads the head's checks wherever the decision on the conflict reads
 // them (classify.ConflictReadsHeadChecks), on the issue as it stands for
 // the pull request's task (workflow.StandingOfPullRequest): in implementing whatever the
-// reviewer's rows hold, and in reviewing where the reviewer's own row reviewed the head, and not
-// where only another row of the role did. In testing it reads none, whatever the reviewer's rows
-// hold. The reviewer's own row is the row of its step on the pull request's task
-// (workflow.ConflictReviewer): the seed walks the default task of today's line (seedCapture,
-// record.TodaysSteps), so the row is that task's at the reviewer's place, and its entry, the
-// highest of the role's rows, makes it the reviewer's row now too. The other rows are the role's
-// row of no step, which a release before steps wrote, and a row of a task the plan does not hold,
-// at the same place: neither is the reviewer's own row, whatever its entry.
+// reviewer's rows hold, and in an open review round where the reviewer's own row reviewed the
+// head, and not where only another row of the role did or the round has no technical handoff. A
+// review round is open in reviewing and at a joined review in testing (tester+reviewer). In testing
+// with no review step running it reads none, whatever the reviewer's rows hold. The reviewer's own
+// row is the row of its step on the pull request's task (workflow.ConflictReviewer): the seed walks
+// the default task of today's line (seedCapture, record.TodaysSteps), so the row is that task's at
+// the reviewer's place, and at the joined review the row of the joined task's reviewer step; its
+// entry, the highest of the role's rows, makes it the reviewer's row now too. The other rows are
+// the role's row of no step, which a release before steps wrote, and a row of a task the plan does
+// not hold, at the same place: neither is the reviewer's own row, whatever its entry.
 func TestAConflictingHeadIsWeighedAgainstTheReviewersRowNow(t *testing.T) {
 	t.Parallel()
 	own := record.TodaysSteps[slices.IndexFunc(record.TodaysSteps, func(step record.PlanStep) bool { return step.Role == string(claim.RoleReviewer) })]
@@ -136,33 +138,63 @@ func TestAConflictingHeadIsWeighedAgainstTheReviewersRowNow(t *testing.T) {
 		return record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleReviewer, StepTask: task, StepPlace: place, Entry: entry,
 			HandoffRecord: "review", HandoffVersion: 1, HandoffCommit: head}
 	}
-	rowNowReviewed := []record.PhaseRow{reviewer("", 0, 1, "earlier"), reviewer(own.Task, own.Position, 3, "conflicting"),
-		reviewer("a", own.Position, 2, "older")}
-	anotherReviewed := []record.PhaseRow{reviewer("", 0, 1, "conflicting"), reviewer(own.Task, own.Position, 3, "earlier"),
-		reviewer("a", own.Position, 2, "conflicting")}
+	// reviewedRows is the reviewer's rows where its own step stands at place of task: its own row,
+	// the role's row of no step and a row of a task the plan does not hold at the same place, where
+	// its own row reviewed the head (rowNow) and where only the other rows did (another).
+	reviewedRows := func(task string, place int) (rowNow, another []record.PhaseRow) {
+		return []record.PhaseRow{reviewer("", 0, 1, "earlier"), reviewer(task, place, 3, "conflicting"), reviewer("other", place, 2, "older")},
+			[]record.PhaseRow{reviewer("", 0, 1, "conflicting"), reviewer(task, place, 3, "earlier"), reviewer("other", place, 2, "conflicting")}
+	}
 	pr := record.PullRequest{Issue: "CAPTURE-1", Repo: "acme/widgets", Number: 86, State: record.PullRequestOpen, HeadSHA: "conflicting"}
-	for _, tc := range []struct {
+	for _, standing := range []struct {
 		name   string
 		from   phase.Phase
 		status string
-		rows   []record.PhaseRow
-		reads  bool
+		joined bool
 	}{
-		{"reviewing, the row now reviewed the head", phase.Reviewing, "needs_review", rowNowReviewed, true},
-		{"reviewing, only another row reviewed the head", phase.Reviewing, "needs_review", anotherReviewed, false},
-		{"implementing, only another row reviewed the head", phase.Implementing, "in_progress", anotherReviewed, true},
-		{"testing, the row now reviewed the head", phase.Testing, "testing", rowNowReviewed, false},
+		{"sequential review", phase.Reviewing, "needs_review", false},
+		{"joined review", phase.Testing, "testing", true},
+		{"testing alone", phase.Testing, "testing", false},
+		{"implementing", phase.Implementing, "in_progress", false},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(standing.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
-			seedCapture(t, pool, tc.from, tc.status)
-			w := &workflowRuntime{pool: pool, records: phaseRowsRecords{Store: record.NewStore(), rows: tc.rows}}
-			reads, err := w.conflictReadsHeadChecks(context.Background(), pr)
-			if err != nil {
-				t.Fatalf("weigh the conflicting head: %v", err)
+			task, place := own.Task, own.Position
+			if standing.joined {
+				task, place = "a", 2
+				if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+					return record.NewStore().PutPlan(ctx, tx, record.PlanVersion{Issue: "CAPTURE-1", Generation: 1, Source: record.PlanSourceDefault},
+						[]record.PlanTask{{Issue: "CAPTURE-1", Generation: 1, Task: "a", State: record.TaskWaiting}},
+						[]record.PlanStep{
+							{Issue: "CAPTURE-1", Generation: 1, Task: "a", Position: 1, Role: "tester"},
+							{Issue: "CAPTURE-1", Generation: 1, Task: "a", Position: 2, Role: "reviewer", Together: true},
+						})
+				}); err != nil {
+					t.Fatalf("seed the joined review: %v", err)
+				}
 			}
-			if reads != tc.reads {
-				t.Fatalf("the read reads the head's checks: %t, want %t", reads, tc.reads)
+			seedCapture(t, pool, standing.from, standing.status)
+			rowNowReviewed, anotherReviewed := reviewedRows(task, place)
+			for _, tc := range []struct {
+				name     string
+				rows     []record.PhaseRow
+				reviewed bool
+			}{
+				{"the row now reviewed the head", rowNowReviewed, true},
+				{"only another row reviewed the head", anotherReviewed, false},
+				{"the active round has no technical handoff", nil, false},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					w := &workflowRuntime{pool: pool, records: phaseRowsRecords{Store: record.NewStore(), rows: tc.rows}}
+					reads, err := w.conflictReadsHeadChecks(context.Background(), pr)
+					if err != nil {
+						t.Fatalf("weigh the conflicting head: %v", err)
+					}
+					want := standing.from == phase.Implementing || tc.reviewed && (standing.from == phase.Reviewing || standing.joined)
+					if reads != want {
+						t.Fatalf("the read reads the head's checks: %t, want %t", reads, want)
+					}
+				})
 			}
 		})
 	}

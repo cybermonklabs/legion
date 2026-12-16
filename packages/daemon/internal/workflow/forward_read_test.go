@@ -126,7 +126,7 @@ func TestAForwardMergeReadRecordsTheWorkersAnswerAndMovesNothing(t *testing.T) {
 					t.Fatalf("forward read after push = %+v, want a pending forward-merge read", pr.ForwardRead)
 				}
 				pending := pr.ForwardRead.ForwardMergeRead
-				// seedConflictIssue stands LEGION-208 on today's plan, whose one task is
+				// seedConflictIssue stands its issue on today's plan, whose one task is
 				// plan.DefaultTask, so its pull request's row and the read name that task.
 				wantPending := record.ForwardMergeRead{
 					ID: pending.ID, Generation: 1, Task: plan.DefaultTask, Repo: "sjawhar/legion",

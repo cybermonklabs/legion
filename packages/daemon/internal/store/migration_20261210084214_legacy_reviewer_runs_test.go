@@ -38,32 +38,32 @@ const (
 var legacyReviewNow = time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
 
 // legacyReviewBefore is plain SQL, not a write of the daemon: issues with no plan rows as the
-// release before 20261207052831_step_runs left them, each but the root LEGION-308 with the open
+// release before 20261207052831_step_runs left them, each but the done root with the open
 // pull request of its branch.
 // Each reviewer's phases row is of no step, as that release kept it, with its entry and the moment
 // it was raised.
-//   - LEGION-301, in merging, its merger's run open: its reviewer's step ran and ended before the
+//   - The unrecorded issue, in merging, its merger's run open: its reviewer's step ran and ended before the
 //     daemon recorded the runs of steps, so no row of step_starts stands for it, and its row keeps
 //     the decision of its round, approved, at entry 3.
-//   - LEGION-302, in reviewing, its implementer's run ended: its reviewer stands in its step, which
+//   - The standing issue, in reviewing, its implementer's run ended: its reviewer stands in its step, which
 //     a release before the daemon recorded the runs of steps started, so no row stands for it, and
 //     its row keeps the decision it posted, changes requested. That run is the daemon's boot's to
 //     open (record.Store.OpenUncountedStep).
-//   - LEGION-303, in merging, its merger's run open: its reviewer's run, recorded and ended, stands
+//   - The recorded issue, in merging, its merger's run open: its reviewer's run, recorded and ended, stands
 //     at count 1, and its row keeps the decision of that run, approved, at entry 2.
-//   - LEGION-304, in merging, its merger's run open: its reviewer's step ran before the daemon
+//   - The undecided issue, in merging, its merger's run open: its reviewer's step ran before the daemon
 //     recorded runs, and its row keeps entry 1 and no decision.
-//   - LEGION-305, in merging at generation 2, its merger's run of generation 2 open: its reviewer's
+//   - The uncounted issue, in merging at generation 2, its merger's run of generation 2 open: its reviewer's
 //     place holds the run of generation 1 a recording release counted at 2, which the roll forward
 //     of a rollback below that release marked uncounted (20261117064152_step_starts_roll_forward),
 //     since the release rolled back to re-admitted the issue and ran its reviewer again, counting no
 //     start; its row keeps the decision of that later round, approved, at entry 5.
-//   - LEGION-307, in reviewing, a member of LEGION-308's tree: its reviewer stands in its step with
-//     no row, as LEGION-302's does, and its row keeps the decision of its round, approved, at entry
-//     2; but LEGION-308 is done, so its tree has left the workflow (record.Issue.Left), and the
-//     release before stored its linger deadline (issues.linger_until), which this file's migration
-//     reads for it: the boot's end rule holds that step over and opens no run of it (workflow's
-//     runOverByStanding).
+//   - The held-over member, in reviewing, a member of the done root's tree: its reviewer stands in
+//     its step with no row, as the standing issue's does, and its row keeps the decision of its
+//     round, approved, at entry 2; but the root is done, so its tree has left the workflow
+//     (record.Issue.Left), and the release before stored its linger deadline
+//     (issues.linger_until), which this file's migration reads for it: the boot's end rule holds
+//     that step over and opens no run of it (workflow's runOverByStanding).
 var legacyReviewBefore = []string{
 	`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
 		('LEGION-301', 'LEGION-301', 'LEGION', 'merging', 'merging', 1, 'in_progress', 'A', 1),
@@ -313,40 +313,41 @@ func reviewerEntryRuns(t *testing.T, st *store.Store, keys ...string) map[string
 // rollback past this migration does. The store is the release before
 // 20261207052831_step_runs's (legacyReviewBefore), which that migration converts: each issue gets
 // its plan of one task, default, and each reviewer's row the stamp of that task's reviewing step,
-// place 4. The fixture also takes 20261211171401_saved_start_pull out of order, since this
-// release's run readers and StartRun name its columns; it only adds columns with defaults, so the
-// rows read are the release's.
+// place 4. The fixture also takes 20261211171401_saved_start_pull and
+// 20261212225005_pull_request_draft out of order, since this release's run readers and StartRun
+// name their columns; each only adds columns with defaults, so the rows read are the release's.
 // At the version before this one no reviewer's run of that step holds an entry
-// (reviewerEntryRuns) for LEGION-301 and LEGION-307, whose reviewer's places hold no run, nor for
-// LEGION-305, whose reviewer's place holds only the uncounted run of generation 1, to which the fill
-// gave entry 0; LEGION-303's recorded run holds its entry. This release's state serves the three
+// (reviewerEntryRuns) for the unrecorded issue and the held-over member, whose reviewer's places hold no run,
+// nor for the uncounted issue, whose reviewer's place holds only the uncounted run of generation 1, to which
+// the fill gave entry 0; the recorded issue's run holds its entry. This release's state serves the three
 // decisions even so, from the phases row of the reviewer's highest entry (record.TaskRowNow), but a
 // reader that takes the decision from the reviewer's run alone finds none of them: the store's
 // history holds no run for it. That is what this migration writes, and the control that the runs
 // come from it.
 //
 // The migration writes three runs, ended, under the reviewer's own claim, with the row's entry facts
-// and the moment its entry was raised, no pull request and no record: LEGION-301's at count 0, so
+// and the moment its entry was raised, no pull request and no record: the unrecorded issue's at count 0, so
 // the next start of its reviewing step, record.Store.StartRun on the stored task, still counts 1;
-// LEGION-307's at count 0, whose task stands in that step but whose tree's root is done and carries
-// its linger deadline, so no boot opens it; and LEGION-305's at generation 2 and count 3, one past
-// the uncounted row, as the boot's open of that row's run counts it, so the next start there counts
-// 4. It marks LEGION-305's uncounted row ended, as that open does, keeping its key and count, so the
-// reviewer's claim, which that row named working a step (record.RunsAStepOn), works none after it.
-// Every other run stays as it stood, LEGION-303's recorded run among them. It writes no run for
-// LEGION-302, whose task stands in that step in a tree whose root carries no linger deadline, which
-// the daemon's boot opens, nor for LEGION-304, whose row holds no decision, and it moves no issue,
-// changes no task and queues nothing. The way back, run twice, deletes the migration's version row
-// and keeps the runs and the mark, and the state still serves the decisions; the roll forward
-// applies the migration again and writes no second run.
+// the held-over member's at count 0, whose task stands in that step but whose tree's root is done
+// and carries its linger deadline, so no boot opens it; and the uncounted issue's at generation 2
+// and count 3, one past the uncounted row, as the boot's open of that row's run counts it, so the
+// next start there counts 4. It marks that issue's uncounted row ended, as that open does, keeping
+// its key and count, so the reviewer's claim, which that row named working a step
+// (record.RunsAStepOn), works none after it. Every other run stays as it stood, the recorded
+// issue's run among them. It writes no run for the standing issue, whose task stands in that step
+// in a tree whose root carries no linger deadline, which the daemon's boot opens, nor for the
+// undecided issue, whose row holds no decision, and it moves no issue, changes no task and queues
+// nothing. The way back, run twice, deletes the migration's version row and keeps the runs and the
+// mark, and the state still serves the decisions; the roll forward applies the migration again and
+// writes no second run.
 //
 // The faults it catches: a store left as 20261207052831_step_runs leaves it (the control); a
 // backfill of the standing step (the condition `not (t.state in ('running', 'held') and ...)`
-// dropped, under which LEGION-302 gets a run the boot would then never open); a done tree's
+// dropped, under which the standing issue gets a run the boot would then never open); a done tree's
 // standing step left with no run (the condition's `root.linger_until is not null` arm dropped,
-// under which LEGION-307 gets none); a run for a row with no report (`p.decision is not null`
-// dropped, under which LEGION-304 gets one); a place whose only run is an earlier generation's
-// uncounted one left as it was (the `latest.run = 'uncounted'` arm dropped, under which LEGION-305
+// under which the held-over member gets none); a run for a row with no report (`p.decision is not null`
+// dropped, under which the undecided issue gets one); a place whose only run is an earlier generation's
+// uncounted one left as it was (the `latest.run = 'uncounted'` arm dropped, under which the uncounted issue
 // gets no run of generation 2); a count 0 written below that uncounted row
 // (`coalesce(latest.starts + 1, 0)` read as 0); the uncounted row left working a step (the update
 // `superseded` dropped); and a way back that takes the runs away, under which the runs after it
@@ -363,6 +364,7 @@ func TestTheLegacyReviewerRunsMigrationServesTheEarlierReviewDecision(t *testing
 	}
 	store.MigrateThrough(t, st, legacyReviewerRunsVersion-1)
 	store.ApplyVersion(t, st, store.SavedStartPullVersion)
+	store.ApplyVersion(t, st, store.PullRequestDraftVersion)
 
 	keys := []string{"LEGION-301", "LEGION-303", "LEGION-305", "LEGION-307"}
 	const reviewer305 = "legion-legion-legion-305-reviewer"
@@ -500,7 +502,7 @@ func TestTheLegacyReviewerRunsMigrationKeepsClaimsAndRejectsRowsWithoutReviewerE
 	}
 }
 
-// standingReviewerBefore is plain SQL, not a write of the daemon: LEGION-306 as the release before
+// standingReviewerBefore is plain SQL, not a write of the daemon: one issue as the release before
 // 20261207052831_step_runs left it after the roll forward of a rollback below the release that
 // records each step, with no plan rows and the open pull request of its branch. The issue stands in
 // reviewing at generation 2: the release rolled back to re-admitted it and started its reviewer
@@ -527,7 +529,7 @@ var standingReviewerBefore = []string{
 // A reviewer that stands in its step at the upgrade, whose place holds only an earlier
 // generation's uncounted run, keeps its review decision through the daemon's boot. The store is
 // the release before 20261207052831_step_runs's (standingReviewerBefore), which the upgrade
-// converts: LEGION-306 gets its plan of one task, default, running at its reviewing step, place 4,
+// converts: the issue gets its plan of one task, default, running at its reviewing step, place 4,
 // its reviewer's row that step's stamp, and its uncounted run of generation 1 entry 0, the fill's
 // rule for a run of another generation. The upgrade, 20261210084214 among it, writes no run of a
 // step a task stands in, so no reviewer's run of that step holds an entry (reviewerEntryRuns): this

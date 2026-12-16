@@ -508,9 +508,9 @@ func TestAGiversGiveAgainAtGenerationZeroWritesNothing(t *testing.T) {
 	}
 }
 
-// admittedAsOrphan writes LEGION-209 as admission writes an orphan it admits as a root of its own
-// (admit's readmit): a root of its own, at generation 2, recorded as having left the tree
-// LEGION-208. With its run, its plan of generation 1 is carried to generation 2 with each task
+// admittedAsOrphan writes the issue whose plan is given as admission writes an orphan it admits as
+// a root of its own (admit's readmit): a root of its own, at generation 2, recorded as having left
+// its old tree. With its run, its plan of generation 1 is carried to generation 2 with each task
 // where it stood (record.Store.CarryPlan, carried), and it stands over those rows in the phase it
 // ran in; without, it stands at admitted and nothing is carried (recordtest.SeedAt).
 func (w planWorld) admittedAsOrphan(t *testing.T, run bool) {

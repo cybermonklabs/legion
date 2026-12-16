@@ -306,7 +306,7 @@ func TestAMergeForwardTellsNoRoleTheDeploymentLost(t *testing.T) {
 	}
 }
 
-// coderThen is the ownPlan of seedConflictIssueOn that writes the plan of LEGION-208 whose task a
+// coderThen is the ownPlan of seedConflictIssueOn that writes the plan of the issue whose task a
 // has the steps `coder <then>`, coder a role the plan defines of the type implementation, with that
 // task running at step place: a seed at step stands on such a plan (recordtest.SeedAt).
 func coderThen(t *testing.T, pool *pgxpool.Pool, then string, place int) {
@@ -356,7 +356,7 @@ func TestAMergeForwardAtTheImplementationStepAsksItsAgentAlone(t *testing.T) {
 				t.Errorf("%d checks-red notices, want none: the work the conflict needs is already where the task stands", told)
 			}
 			own := fmt.Sprintf("Your own assignment in %s stands, and so does its completion.", tc.at)
-			if text := asked[0].Message("LEGION-208", recordedPR(t, pool, "LEGION-208")); !strings.Contains(text, own) {
+			if text := asked[0].MessageOf("LEGION-208", recordedPR(t, pool, "LEGION-208"), false); !strings.Contains(text, own) {
 				t.Errorf("the ask reads %q, want it to say %q", text, own)
 			}
 

@@ -15,6 +15,7 @@ go_library(
         "architect_stall.go",
         "handlers.go",
         "judgement.go",
+        "merged_new_work.go",
         "owed_pass.go",
         "pass_record.go",
         "rank.go",
@@ -118,8 +119,10 @@ go_test(
         "main_test.go",
         "member_claims_test.go",
         "memory_test.go",
+        "merged_new_work_test.go",
         "next_change_start_test.go",
         "next_change_write_test.go",
+        "open_change_orphan_test.go",
         "operation_race_test.go",
         "operator_tree_test.go",
         "owed_pass_outcome_test.go",
@@ -147,6 +150,7 @@ go_test(
         "queued_root_slotted_test.go",
         "rank_event_slot_test.go",
         "rank_helpers_test.go",
+        "rank_revisions_test.go",
         "rank_test.go",
         "readmit_carried_reasons_test.go",
         "readmit_task_pull_requests_test.go",
@@ -156,6 +160,7 @@ go_test(
         "repository_test.go",
         "resting_roots_test.go",
         "retro_after_close_test.go",
+        "review_assignment_carry_test.go",
         "roles_that_have_run_test.go",
         "run_end_test.go",
         "running_handover_test.go",
@@ -213,7 +218,15 @@ go_test(
         "//packages/daemon/internal/record:all_files",  # keep
         "//packages/daemon/internal/workflow:all_files",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":admit"],
+    # testnats's private containers, not the job's NATS: that is core-only nats 2.15.1, shared by
+    # every test process of the leg, and testnats needs JetStream on 2.15.3 for one binary at a time.
+    env = {
+        "LEGION_TEST_NATS_MONITOR_URL": "",
+        "LEGION_TEST_NATS_URL": "",
+    },
+    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
@@ -270,6 +283,9 @@ go_test_part(
         "-test.run",
         anchored(OPERATION_RACE_TESTS),
     ],
+    deadline = 900,
+    env_inherit = [],
+    race = "on",
 )
 
 # Files the tests of other packages read, each named in the data of that test.

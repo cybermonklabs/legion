@@ -539,7 +539,7 @@ func (e *Engine) ownerPullRequestReady(ctx context.Context, tx pgx.Tx, fact inta
 	}
 	notice := noticeFor(TriggerStepPassed, written, from, phase.Merging, handoff, "the sub-owner reported its joined work", "")
 	err = e.startMove(ctx, tx, s, pr, moveStart{
-		into: phase.Merging, role: claim.RoleMerger, pull: decidedPull(pr), notice: notice,
+		into: phase.Merging, role: claim.RoleMerger, pull: decidedPull(pr), notices: []record.Notice{notice},
 		start: record.WaitedStart{StartReport: startReport(written, handoff, priorReportsOf(s.walk)), StepWaitFrom: from},
 	})
 	return intake.Result{}, err

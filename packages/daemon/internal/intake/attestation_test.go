@@ -2,6 +2,7 @@ package intake
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -102,6 +103,55 @@ func TestLateAttestationReportRequiresTheCurrentReviewerRun(t *testing.T) {
 			t.Parallel()
 			if got := LateAttestationReport(stored, "c", 2, row, tc.run, head); got != tc.want {
 				t.Fatalf("LateAttestationReport = %t, want %t for run %+v", got, tc.want, tc.run)
+			}
+		})
+	}
+
+	// The task stands at the tester while the reviewer's run and row are at the joined step.
+	joined := *stored
+	joined.Tasks = slices.Clone(stored.Tasks)
+	joined.Steps = map[string][]record.PlanStep{"c": slices.Clone(stored.Steps["c"])}
+	for i := range joined.Tasks {
+		if joined.Tasks[i].Task == "c" {
+			joined.Tasks[i].Place.Position = 1
+		}
+	}
+	joined.Steps["c"][0].Role, joined.Steps["c"][0].Type = string(claim.RoleTester), plan.TypeTesting
+	joined.Steps["c"][1].Together = true
+	for _, tc := range []struct {
+		name   string
+		run    record.Run
+		row    record.PhaseRow
+		head   string
+		mutate func(*record.StoredPlan)
+		want   bool
+	}{
+		{name: "joined reviewer", run: valid, row: row, head: head, want: true},
+		{name: "another task", run: runs[1], row: row, head: head},
+		{name: "earlier generation", run: runs[2], row: row, head: head},
+		{name: "another issue", run: runs[3], row: row, head: head},
+		{name: "another place", run: runs[4], row: row, head: head},
+		{name: "another role", run: wrongRole, row: row, head: head},
+		{name: "empty entry task", run: emptyTask, row: row, head: head},
+		{name: "different head", run: valid, row: row, head: "different"},
+		{name: "no joined step", run: valid, row: row, head: head, mutate: func(p *record.StoredPlan) {
+			p.Steps["c"][1].Together = false
+		}},
+		{name: "not waiting for attestation", run: valid, row: row, head: head, mutate: func(p *record.StoredPlan) {
+			for i := range p.Tasks {
+				p.Tasks[i].StepWait = record.StepWaitNone
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := joined
+			p.Tasks = slices.Clone(joined.Tasks)
+			p.Steps = map[string][]record.PlanStep{"c": slices.Clone(joined.Steps["c"])}
+			if tc.mutate != nil {
+				tc.mutate(&p)
+			}
+			if got := LateAttestationReport(&p, "c", 2, tc.row, tc.run, tc.head); got != tc.want {
+				t.Fatalf("LateAttestationReport = %t, want %t", got, tc.want)
 			}
 		})
 	}

@@ -177,11 +177,12 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 // issue held for another task's hold); the lookup runs only where the copy names the phase the
 // hold came from (held_from), so a hold whose origin the record does not know, which began before
 // this release and which no move of it begins, reads no time an earlier hold left in the table
-// (Hold). Its last column is no column of issues: it is the read of the
-// issue's running steps from the plan rows of its generation (pods.RunningColumn), one row for each
-// task whose step runs, which scanIssue reads as Issue.Running. So issueColumns is no constant, and
-// each statement that selects it is a package variable built once (issueByKeySQL and those beside
-// each reader below), never text built again at every call.
+// (Hold). Its last three columns are no columns of issues: the tasks of the plan rows of its
+// generation that stand at a join holding the reviewer's step (pods.JoinedReviewColumn), which
+// scanIssue reads as Issue.JoinedReviewTasks, and the read of the issue's running steps from those
+// plan rows (pods.RunningColumn), one row for each task whose step runs, which scanIssue reads
+// as Issue.Running, and whether a merge_read outbox row stands, read as Issue.MergeReadWaits.
+// Each statement selecting issueColumns is built once.
 var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.issue_state, generation, status, rank, handed_over, taken_back, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, tree_stalled_told_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, members_owed, priority, resolved_known, resolved_priority, priority_from, ` +
 	`coalesce(merge_number, 0), coalesce(merge_head, ''), coalesce(merge_sha, ''), coalesce(merge_base, ''), coalesce(merge_repo, ''), merged_at, ` +
 	`close_wait_since, close_wait, closed_on_checks_at, coalesce(next_change, 0), coalesce(next_change_follows, 0), coalesce(next_change_follows_repo, ''), coalesce(next_change_start_number, 0), coalesce(next_change_start_base, ''), coalesce(next_change_start_head, ''), branch_started_generation, next_changes, merger_completion_owed, standing_told_at, ` + string(observedStepRoleColumn) + `, tree_generation, readmitted_generation, readmitted_seq, children_wait_readmission, children_wait_owner, claim_left, ` +
@@ -189,7 +190,9 @@ var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.is
 	`slot_binding_tree, slot_binding_generation, slot_binding_task, slot_binding_pr, slot_binding_entry, ` +
 	`slot_binding_head, slot_binding_at, slot_binding_owed, ` +
 	`case when held_from is not null then (select held_at from issue_holds where issue_holds.issue = issues.key) end, ` +
-	pods.RunningColumn("issues.key", "issues.generation"))
+	pods.JoinedReviewColumn("issues.key", "issues.generation") + `, ` +
+	pods.RunningColumn("issues.key", "issues.generation") + `, ` +
+	`exists(select 1 from outbox where outbox.issue = issues.key and outbox.kind = '` + string(OutboxKindMergeRead) + `')`)
 
 // observedStepRoleColumn is the step role of the issue of the outer row of issues, as its read
 // computes it from the issue's step-run rows (stepRoleSQL, the one function of it), where those
@@ -1058,7 +1061,7 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 		&observedStepRole, &treeGeneration, &readmittedGeneration, &issue.ReadmittedSeq, &childrenWaitReadmission, &childrenWaitOwner, &claimLeft,
 		&childrenWaitPull.Known, &childrenWaitPull.Repo, &childrenWaitPull.Number,
 		&bindingTree, &bindingGeneration, &bindingTask, &bindingPR, &bindingEntry,
-		&bindingHead, &bindingAt, &bindingOwed, &heldSince, &running); err != nil {
+		&bindingHead, &bindingAt, &bindingOwed, &heldSince, &issue.JoinedReviewTasks, &running, &issue.MergeReadWaits); err != nil {
 		return nil, err
 	}
 	issue.Merge.MergedAt = utcOrZero(mergedAt)
@@ -1336,13 +1339,13 @@ func WorksAt(ctx context.Context, s Store, tx pgx.Tx, issue Issue, p phase.Phase
 // the current generation's pull requests have such a row. The issue's own merge, whose report may
 // name no merged_at, is written so at its report, and the merge of the issue's set that its checks
 // read, a linked pull request's included, at the move of the issue's merge into verifying
-// (workflow's keepMergeOfRun, dispatch://INFRA-5910 D6). Of a planned run's task pull requests,
-// callers give only the merge of a task whose work merges by itself (StoredPlan.Merges); the
-// merged pull request of a task another task needs is no merge of the issue. A clear can delete
-// several merged rows of an issue at once, each standing until the delete, so it saves the merge
-// of one alone, by a rule that no read order changes (clearPullRequests), and its save is held to
-// one more term (putMergeSnapshot): it replaces a snapshot of another pull request only where the
-// stored merged_at is unknown or no later than the moment GitHub made the merge the clear keeps
+// (workflow's keepMergeOfRun). Of a planned run's task pull requests, callers give only the merge
+// of a task whose work merges by itself (StoredPlan.Merges); the merged pull request of a task
+// another task needs is no merge of the issue. A clear can delete several merged rows of an issue
+// at once, each standing until the delete, so it saves the merge of one alone, by a rule that no
+// read order changes (clearPullRequests), and its save is held to one more term
+// (putMergeSnapshot): it replaces a snapshot of another pull request only where the stored
+// merged_at is unknown or no later than the moment GitHub made the merge the clear keeps
 // (MergeMadeAt), so a clear never moves the snapshot from a later merge back to an earlier one,
 // whatever rows it deletes (a snapshot can name a merge whose row an earlier clear deleted). The
 // row is matched by the issue, the repository and the number, the key of a pull request, the
@@ -1899,7 +1902,7 @@ func decodeDecision(column []byte) (*ReviewDecision, error) {
 // query that selects them names the table pull_requests with no alias, since pullRequestPlan and
 // pullRequestLinked refer to pull_requests.
 const pullRequestColumns = `issue, ` + pullRequestPlan + `, ` + pullRequestLinked + `, repo, number, branch, base, base_moved, head_sha,
-	head_updated_at, failing, cancelled, check_runs,
+	head_updated_at, draft, draft_at, draft_changed_at, failing, cancelled, check_runs,
 	generation, snapshot, statuses, pushes, head_moves, head_run, review_seen, review_seen_at, state,
 	checked_head, mergeability, merge_state, reviews_requested, head_checks, null_mergeable_reads, null_mergeable_since,
 	evidence_read_at, state_read_at,
@@ -2987,6 +2990,31 @@ func nameRunsPullRequest(ctx context.Context, tx pgx.Tx, issue, branch, describe
 		return fmt.Errorf("%s: name %s#%d on the open runs of %s: %w", describe, own.Repo, own.Number, branch, err)
 	}
 	return nil
+}
+
+func (s *Postgres) SetPullRequestDraft(ctx context.Context, tx pgx.Tx, repo string, number int, draft bool, at, recordedAt time.Time) (bool, error) {
+	var observedAt *time.Time
+	if !at.IsZero() {
+		observedAt = &at
+	}
+	var issue string
+	var changed bool
+	err := tx.QueryRow(ctx, `with prior as (
+			select repo, number, draft from pull_requests where lower(repo) = lower($1) and number = $2 for update)
+		update pull_requests p set draft = $3, draft_at = coalesce($4::timestamptz, p.draft_at),
+			draft_changed_at = case when prior.draft <> $3 then $5::timestamptz else p.draft_changed_at end
+		from prior where p.repo = prior.repo and p.number = prior.number
+			and ($4::timestamptz is null or p.draft_at is null or $4::timestamptz >= p.draft_at)
+			and (p.draft, p.draft_at) is distinct from ($3::boolean, coalesce($4::timestamptz, p.draft_at))
+		returning p.issue, prior.draft <> p.draft`, repo, number, draft, observedAt, recordedAt.UTC()).Scan(&issue, &changed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("record GitHub's draft flag of %s#%d: %w", repo, number, err)
+	}
+	noteIssueWrite(ctx, issue)
+	return changed, nil
 }
 
 func (s *Postgres) SetStackedCheckWait(ctx context.Context, tx pgx.Tx, issue, branch, base string, after time.Time) error {
@@ -4083,6 +4111,9 @@ func (s *Postgres) clearGeneration(ctx context.Context, tx pgx.Tx, by clearIssue
 	if err := clearNeverMergedConfirmations(ctx, tx, where, key, describe); err != nil {
 		return nil, err
 	}
+	if err := clearReviewAssignments(ctx, tx, where, key, describe); err != nil {
+		return nil, err
+	}
 	if err := s.clearSlotBindings(ctx, tx, by, key); err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
@@ -4128,6 +4159,9 @@ func (s *Postgres) ClearChangeGeneration(ctx context.Context, tx pgx.Tx, issue s
 		return err
 	}
 	if err := clearNeverMergedConfirmations(ctx, tx, where, issue, describe); err != nil {
+		return err
+	}
+	if err := clearReviewAssignments(ctx, tx, where, issue, describe); err != nil {
 		return err
 	}
 	phases := where + " and not (role = '" + string(claim.RoleArchitect) +
@@ -4240,6 +4274,21 @@ func clearNeverMergedConfirmations(ctx context.Context, tx pgx.Tx, where, key, d
 		and key in (select issue from (select key as issue from issues) covered where `+where+`)`, key)
 	if err != nil {
 		return fmt.Errorf("%s: reset the never-merged confirmation: %w", describe, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
+}
+
+// clearReviewAssignments deletes the review assignments of the issues where selects, with key as
+// $1: an architect's assignment of a pull request to an issue's reviewer is of the run it was
+// written in (ReviewAssignment), so it goes with the run, and the next run's reviewer reviews its
+// own pull request or what its architect assigns it again. It is a statement of its own, not one
+// of runStatements, so the texts each clear's loop sends stay within what the claims-read
+// inventory walks (textcheck/claimwalk's maxCombinations).
+func clearReviewAssignments(ctx context.Context, tx pgx.Tx, where, key, describe string) error {
+	tag, err := tx.Exec(ctx, "delete from review_assignments where "+where, key)
+	if err != nil {
+		return fmt.Errorf("%s: delete the review assignments: %w", describe, err)
 	}
 	noteRowsWritten(ctx, tag)
 	return nil
@@ -4510,9 +4559,9 @@ func scanPullRequest(row scanner) (*pullRequestRow, error) {
 	var scanned pullRequestRow
 	pr := &scanned.PullRequest
 	var plan, failing, cancelled, checkRuns, statuses, pushes, moves, run, conflictRead, mergeForward, forwardRead, conflictNotice, reviewDecision []byte
-	var mergedAt *time.Time
+	var mergedAt, draftAt, draftChangedAt *time.Time
 	if err := row.Scan(&pr.Issue, &plan, &pr.Linked, &pr.Repo, &pr.Number, &pr.Branch, &pr.Base, &pr.BaseMoved, &pr.HeadSHA,
-		&pr.HeadUpdatedAt, &failing, &cancelled, &checkRuns, &pr.Generation, &pr.Snapshot, &statuses,
+		&pr.HeadUpdatedAt, &pr.Draft, &draftAt, &draftChangedAt, &failing, &cancelled, &checkRuns, &pr.Generation, &pr.Snapshot, &statuses,
 		&pushes, &moves, &run, &pr.ReviewSeen.ID, &pr.ReviewSeen.SubmittedAt, &pr.State,
 		&pr.CheckedHead, &pr.Mergeability, &pr.MergeState, &pr.ReviewsRequested, &pr.HeadChecks, &pr.NullMergeableReads,
 		&pr.NullMergeableSince, &pr.EvidenceReadAt,
@@ -4523,6 +4572,7 @@ func scanPullRequest(row scanner) (*pullRequestRow, error) {
 	if mergedAt != nil {
 		pr.MergedAt = *mergedAt
 	}
+	pr.DraftAt, pr.DraftChangedAt = utcOrZero(draftAt), utcOrZero(draftChangedAt)
 	var of struct {
 		GitHubRepo    string `json:"githubRepo"`
 		Repo          string `json:"repo"`
@@ -4604,10 +4654,11 @@ func scanPullRequest(row scanner) (*pullRequestRow, error) {
 
 // productionCheckColumns reads the look id's three columns and opened_generation, which an older
 // binary leaves null on a check it inserts, as the empty id, look 0, the zero time and generation 0.
+// result_floor defaults to 0 on rows an older binary inserts; its updates leave an existing floor.
 const productionCheckColumns = `issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at, role, looks, look_open,
 	look_wake_at, last_wake_kind, last_wake_detail, last_wake_at, wake_at, last, closed_at, outcome, failed_looks,
 	coalesce(look_id, ''), coalesce(look_id_look, 0), look_id_opened_at, coalesce(opened_generation, 0), relook_seq, generation, task,
-	owed_closes`
+	result_floor, owed_closes`
 
 func (s *Postgres) ProductionCheckAt(ctx context.Context, tx pgx.Tx, issue string, openedAt time.Time) (*ProductionCheck, error) {
 	if openedAt.IsZero() {
@@ -4663,9 +4714,11 @@ func (s *Postgres) OpenProductionChecksOfIssue(ctx context.Context, tx pgx.Tx, i
 
 // PutProductionCheck writes the whole check. The look id's columns and opened_generation are
 // written null for their zero values, as an older binary, which names none of them, leaves them on
-// a check it inserts. owed_closes is not null and defaults to the empty array, which an older
-// binary's insert takes, so a check that owes no close is written as that same empty array, which
-// scanProductionCheck reads back as none.
+// a check it inserts. result_floor only rises: an update keeps the greater of the stored floor and
+// the check's (record.ProductionCheck.ResultFloor), so no copy read before a report lowers it.
+// owed_closes is not null and defaults to the empty array, which an older binary's insert takes,
+// so a check that owes no close is written as that same empty array, which scanProductionCheck
+// reads back as none.
 func (s *Postgres) PutProductionCheck(ctx context.Context, tx pgx.Tx, check ProductionCheck) error {
 	if check.Generation > maxInt64 {
 		return fmt.Errorf("put production check of %s: generation %d does not fit a bigint", check.Issue, check.Generation)
@@ -4677,6 +4730,9 @@ func (s *Postgres) PutProductionCheck(ctx context.Context, tx pgx.Tx, check Prod
 	if !check.LookIDOpenedAt.IsZero() {
 		lookIDOpenedAt = check.LookIDOpenedAt
 	}
+	if check.ResultFloor < 0 {
+		return fmt.Errorf("put production check of %s: result floor %d is negative", check.Issue, check.ResultFloor)
+	}
 	owedCloses := []byte("[]")
 	if len(check.OwedCloses) > 0 {
 		var err error
@@ -4687,9 +4743,9 @@ func (s *Postgres) PutProductionCheck(ctx context.Context, tx pgx.Tx, check Prod
 	_, err := tx.Exec(ctx, `insert into production_checks (issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at,
 		role, looks, look_open, look_wake_at, last_wake_kind, last_wake_detail, last_wake_at, wake_at,
 		last, closed_at, outcome, failed_looks, look_id, look_id_look, look_id_opened_at, opened_generation, relook_seq, generation, task,
-		owed_closes)
+		result_floor, owed_closes)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, nullif($19::text, ''), $20,
-		nullif($21::text, ''), nullif($22::integer, 0), $23, nullif($24::bigint, 0), $25, $26, $27, $28)
+		nullif($21::text, ''), nullif($22::integer, 0), $23, nullif($24::bigint, 0), $25, $26, $27, $28, $29)
 		on conflict (issue, opened_at) do update set project = excluded.project, tree = excluded.tree, repo = excluded.repo,
 		pr_number = excluded.pr_number, merge_sha = excluded.merge_sha, bound_at = excluded.bound_at,
 		role = excluded.role, looks = excluded.looks, look_open = excluded.look_open, look_wake_at = excluded.look_wake_at,
@@ -4698,12 +4754,12 @@ func (s *Postgres) PutProductionCheck(ctx context.Context, tx pgx.Tx, check Prod
 		failed_looks = excluded.failed_looks, look_id = excluded.look_id, look_id_look = excluded.look_id_look,
 		look_id_opened_at = excluded.look_id_opened_at, opened_generation = excluded.opened_generation,
 		relook_seq = excluded.relook_seq, generation = excluded.generation, task = excluded.task,
-		owed_closes = excluded.owed_closes`,
+		result_floor = greatest(production_checks.result_floor, excluded.result_floor), owed_closes = excluded.owed_closes`,
 		check.Issue, check.Project, check.Tree, check.Repo, check.Number, check.MergeSHA, check.OpenedAt, check.BoundAt,
 		string(check.Role), check.Looks, check.LookOpen, check.LookWakeAt, check.LastWakeKind, check.LastWakeDetail, check.LastWakeAt,
 		check.WakeAt, check.Last, check.ClosedAt, string(check.Outcome), check.FailedLooks,
 		check.LookID, check.LookIDLook, lookIDOpenedAt, int64(check.OpenedGeneration), check.RelookSeq, int64(check.Generation), check.Task,
-		owedCloses,
+		check.ResultFloor, owedCloses,
 	)
 	if err != nil {
 		return fmt.Errorf("put production check of %s: %w", check.Issue, err)
@@ -4767,7 +4823,7 @@ func scanProductionCheck(row scanner) (*ProductionCheck, error) {
 		&role, &check.Looks, &check.LookOpen, &check.LookWakeAt, &check.LastWakeKind, &check.LastWakeDetail, &check.LastWakeAt,
 		&check.WakeAt, &check.Last, &check.ClosedAt, &outcome, &check.FailedLooks,
 		&check.LookID, &check.LookIDLook, &lookIDOpenedAt, &openedGeneration, &check.RelookSeq, &generation, &check.Task,
-		&owedCloses); err != nil {
+		&check.ResultFloor, &owedCloses); err != nil {
 		return nil, err
 	}
 	// The empty array is what nearly every check holds, so it reads as no owed close without a
@@ -5574,6 +5630,36 @@ func (s *Postgres) SetCaughtUp(ctx context.Context, tx pgx.Tx, issue string, seq
 	return nil
 }
 
+func (s *Postgres) CheckStatesSeqs(ctx context.Context, tx pgx.Tx, issues []string) (map[string]int64, error) {
+	cursors := make(map[string]int64, len(issues))
+	if len(issues) == 0 {
+		return cursors, nil
+	}
+	rows, err := tx.Query(ctx, `select key, coalesce(check_states_seq, 0) from issues where key = any($1)`, issues)
+	if err != nil {
+		return nil, fmt.Errorf("read the check states cursors of %d issues: %w", len(issues), err)
+	}
+	var key string
+	var seq int64
+	if _, err := pgx.ForEachRow(rows, []any{&key, &seq}, func() error {
+		cursors[key] = seq
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the check states cursors of %d issues: %w", len(issues), err)
+	}
+	return cursors, nil
+}
+
+func (s *Postgres) SetCheckStatesSeq(ctx context.Context, tx pgx.Tx, issue string, seq int64) error {
+	if seq < 0 {
+		return fmt.Errorf("set the check states cursor of %s: sequence %d is negative", issue, seq)
+	}
+	if _, err := tx.Exec(ctx, `update issues set check_states_seq = greatest(coalesce(check_states_seq, 0), $2) where key = $1`, issue, seq); err != nil {
+		return fmt.Errorf("set the check states cursor of %s at %d: %w", issue, seq, err)
+	}
+	return nil
+}
+
 // nullableText is text, or SQL null when it is empty.
 func nullableText(text string) any {
 	if text == "" {
@@ -6304,10 +6390,16 @@ func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int
 // enqueue is the one insert of an outbox row that Enqueue and EnqueueID make: it refuses a payload
 // that is not JSON, writes row with createdAt as its created_at, the column's own now() where
 // createdAt is nil, answers the row's id, and hands the row to noticelog.Queued, which logs a
-// notice once tx's transaction commits.
+// notice once tx's transaction commits. A task_branch row first takes the kept heads off the rows
+// of its task it is newer than (supersedeTaskBranchHeads).
 func (s *Postgres) enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow, createdAt *time.Time) (int64, error) {
 	if !json.Valid(row.Payload) {
 		return 0, fmt.Errorf("enqueue %s for %s: payload is not JSON", row.Kind, row.Issue)
+	}
+	if row.Kind == OutboxKindTaskBranch {
+		if err := supersedeTaskBranchHeads(ctx, tx, row); err != nil {
+			return 0, err
+		}
 	}
 	var id int64
 	if err := tx.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until)
@@ -6319,11 +6411,29 @@ func (s *Postgres) enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow, create
 	return id, nil
 }
 
+// supersedeTaskBranchHeads takes the kept heads (TaskBranch.Heads) off every task_branch row
+// already queued for the issue, task and generation of row, a task_branch row about to be
+// inserted. The new row joins the needs as they stand when it runs and applies what that join
+// found (intake.TaskJoined), so an older row that runs after it must join them as they stand too:
+// heads it read before the new row was queued would write a stale join's conflicts over the new
+// one's. Each such row is updated whether it keeps heads or not, so tx holds every one's row lock
+// until it commits: a checkpoint of one of them (store.CheckpointTaskBranch) that runs meanwhile
+// waits for the lock, then reads row and keeps nothing.
+func supersedeTaskBranchHeads(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
+	if _, err := tx.Exec(ctx, `update outbox set payload = payload - 'heads'
+		where kind = $1 and issue = $2 and payload->'task' = $3::jsonb->'task' and payload->'generation' = $3::jsonb->'generation'`,
+		string(OutboxKindTaskBranch), row.Issue, string(row.Payload)); err != nil {
+		return fmt.Errorf("enqueue %s for %s: take the kept heads off its task's older rows: %w", row.Kind, row.Issue, err)
+	}
+	return nil
+}
+
 // pendingPhaseStart is an issue's queued start of a phase worker: the supervise start row that
 // names a phase and carries that phase's task, which workflow.StartOrOwe alone writes and
 // refuses to write without either. $1 is the issue. It is the shape of the row an issue holds
-// one of per wait, so it is what EnqueueStart takes out. The slot mark alone cannot do that
-// work: the start of an unbound issue in accepting, retro or merging carries none.
+// one of per wait, or one for each role of a join, whose starts stand side by side (EnqueueStart),
+// so it is what EnqueueStart takes out. The slot mark alone cannot do that work: the start of an
+// unbound issue in accepting, retro or merging carries none.
 //
 // The issue's other supervise starts name no phase or carry no task — a root's architect's
 // (admit's promotion), a child's own architect's plain start (workflow's gateOpened and
@@ -6337,6 +6447,10 @@ const pendingPhaseStart = `issue = $1 and ` + phaseStartRow
 const phaseStartRow = `kind = 'supervise'
 	and payload->>'op' = 'start' and payload ? 'task' and payload ? 'phase'`
 
+// joinRoles is plan.RolesThatRunTogether, read once: the roles whose pending starts of one plan
+// task and one phase EnqueueStart leaves side by side.
+var joinRoles = plan.RolesThatRunTogether()
+
 // EnqueueStart writes a phase worker's start as a row of its own, in one statement that takes
 // out the start the issue already owes its worker for the same wait — its oldest pending start
 // of a phase worker (pendingPhaseStart) whose slot mark is the mark row carries and that no live
@@ -6349,11 +6463,22 @@ const phaseStartRow = `kind = 'supervise'
 // run with no plan rows, or one the release before wrote, which names no plan task), and a start
 // that names none takes out only one that names none. So the starts of two tasks' steps stand side
 // by side, whatever agents work them, while the start of a task's later step takes the place of
-// its earlier step's, of another agent and another role as well. Either start also takes out a
-// pending start of a task the plan of row's generation no longer holds (plan_tasks): a version
-// that removes a task deletes its rows before the start of the task that replaces it (workflow's
-// writeVersion, then afterVersion), so that start takes the removed task's place in the waiting
-// line, and the removed task's step never starts.
+// its earlier step's, of another agent and another role as well. The one exception is the steps
+// that run together at a task's place (PlanStep.Together): their starts name one plan task, one
+// phase, the join's, and each its own role, and this release joins the steps of the tester and the
+// reviewer alone (plan.Supported), so the starts of a join are exactly a tester's and a reviewer's
+// start of one plan task at one phase. A start leaves a pending start of the same plan task and
+// the same phase alone only where the two starts' roles differ and both are roles that run
+// together (plan.RolesThatRunTogether, which the statement takes as joinRoles), so the tester's
+// and the reviewer's starts of tester+reviewer stand side by side. Every other pending start of
+// the same phase is taken out by the rules above: one of the other role of the pair that names no
+// plan task or a task the plan no longer holds, and one of any other pair of roles, such as a
+// critic's start under a checker's, both of the phase step, where the later step's start takes the
+// earlier's place. Either start also takes out a pending start of a task the plan of row's
+// generation no longer holds (plan_tasks): a version that removes a task deletes its rows before
+// the start of the task that replaces it (workflow's writeVersion, then afterVersion), so that
+// start takes the removed task's place in the waiting line, and the removed task's step never
+// starts.
 //
 // Two start rows of one issue the outbox cannot tell apart start that issue's worker twice for
 // one piece of work, and that is what this keeps to one row. The outbox's fences end a row that
@@ -6482,6 +6607,10 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 						or not exists (select from plan_tasks where plan_tasks.issue = $1
 							and plan_tasks.generation = coalesce((($2::jsonb)->>'generation')::bigint, 0)
 							and plan_tasks.task = outbox.payload->>'planTask'))
+					and not coalesce(payload->>'phase' = ($2::jsonb)->>'phase'
+						and payload->>'planTask' = ($2::jsonb)->>'planTask'
+						and payload->>'role' <> ($2::jsonb)->>'role'
+						and payload->>'role' = any($6::text[]) and ($2::jsonb)->>'role' = any($6::text[]), false)
 					and (lease_until is null or lease_until <= $3)
 				order by created_at, id limit 1)
 				and (lease_until is null or lease_until <= $3)
@@ -6495,7 +6624,7 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 			coalesce(owed.attempts, $4), coalesce(owed.next_at, $3), coalesce(owed.last_error, $5),
 			coalesce(owed.created_at, now()), '', null
 		from (values (1)) as caller(one) left join owed on true`,
-		row.Issue, string(row.Payload), row.NextAt, row.Attempts, row.LastError); err != nil {
+		row.Issue, string(row.Payload), row.NextAt, row.Attempts, row.LastError, joinRoles); err != nil {
 		return fmt.Errorf("enqueue the start of %s: %w", row.Issue, err)
 	}
 	return nil
@@ -6716,9 +6845,8 @@ var outboxClaimable builtSQL = outboxUnleasedDue + ` and ` + outboxInOrder + ` a
 var lifecycleKindNames = kindNames(laneKinds[LaneLifecycle])
 
 // lifecycleIndexKinds is the lifecycle lane's kinds, the list outbox_project_kind_due's predicate
-// names. It is laneKinds[LaneLifecycle] written out again because the claims
-// matcher (textcheck/claimwalk) reads no slice a map holds, and lifecycleKindInList is built from
-// it; TestLifecycleIndexKindsAreTheLifecycleLanesKinds holds the two lists equal.
+// names (20261211232919). TestLifecycleIndexKindsAreTheLifecycleLanesKinds holds it equal to
+// laneKinds[LaneLifecycle].
 var lifecycleIndexKinds = []OutboxKind{OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease,
 	OutboxKindCloseTree, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed,
 	OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindOwnerJoin, OutboxKindOwnerMergePrepare, OutboxKindOwnerPullRequestOpen, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove,
@@ -6727,8 +6855,7 @@ var lifecycleIndexKinds = []OutboxKind{OutboxKindSupervise, OutboxKindIssueSuspe
 // lifecycleKindInList is the lifecycle lane's kinds as an SQL IN-list of literals, identical to the
 // partial index predicate of outbox_project_kind_due, so the generic plan can prove the predicate
 // and use that index. HeldRows embeds it in place of `kind = any($5::text[])`, prefixed with the
-// table alias. It is a builtSQL, a defined string type, set once at package initialization: the
-// claims matcher reads a package-level variable only of such a type.
+// table alias.
 var lifecycleKindInList = builtSQL(func() string {
 	names := make([]string, len(lifecycleIndexKinds))
 	for i, kind := range lifecycleIndexKinds {

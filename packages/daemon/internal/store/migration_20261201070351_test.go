@@ -25,7 +25,7 @@ const designNewsAgentsReleaseBeforeVersion = 20261202072700
 const designNewsAgentsRelease = "the release that keys each holder record of the design news by its agent"
 
 // 20261201070351 keys each holder record of design_news_told by its agent, on a database of
-// legion-v26.80.1, holding rows as that release writes them. LEGION-1
+// legion-v26.80.1, holding rows as that release writes them. The tree's root
 // stands in reviewing, its holder row at version 4 of the spec, and its tester, whose phase is
 // over, holds a delivery confirmed with the spec from 4 to 5 whose turn has not ended: a standing
 // credit. LEGION-2 waits in awaiting_children with its holder row at version 4, and LEGION-1's

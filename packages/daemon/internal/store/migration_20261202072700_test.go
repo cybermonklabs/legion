@@ -281,7 +281,7 @@ func TestMigrationPullRequestsByTaskKeysEachSettledHeadByItsBranch(t *testing.T)
 // x's row. The test migrates through pullRequestsByTaskVersion, runs only that migration's way
 // back, and checks the restored table keys and deleted version row. It does not undo the
 // lower-stamped claim backstop or idle decline migrations. Migrate then applies every missing
-// migration, and b's row is LEGION-208's merge again.
+// migration, and b's row is its issue's merge again.
 //
 // The control: a way back that keeps the row on legion/<KEY> of every issue, as an issue of one
 // task holds it, where LEGION-208 keeps a's row and loses b's.

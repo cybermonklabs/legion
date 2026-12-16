@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 )
 
@@ -71,9 +72,22 @@ import (
 // is free (searchSentinelLateralSQL). They are written as that lateral answers for a text that
 // holds no private-use character, which no text of these tests holds: U+E000 and U+E001, free
 // wherever the row has a text. The oracles and document_search_oracle_test.go's share it.
+// The final three columns match the source-context scanner shape. These oracle reads request
+// no trees, so the full source and authored pieces are null; the start is the frozen window's
+// own PostgreSQL expression, not a current-state lookup.
 const mainHeadlineColumns = `ts_headline('english', src.text, q.tsq,
          'StartSel=' || U&'\E000' || ', StopSel=' || U&'\E001' || ', ' || $5) as headline,
-       src.text, U&'\E000'::text, U&'\E001'::text, src.text is not null`
+       src.text, U&'\E000'::text, U&'\E001'::text, src.text is not null,
+       case when q.term <> '' and strpos(lower(txt.text), lower(q.term)) > 0
+            then greatest(1, strpos(lower(txt.text), lower(q.term)) - 1500) else 1 end,
+       null::text, null::text[]`
+
+// searchArgumentsWithoutOrigins removes the two trailing snippet-origin arguments for frozen
+// statements that predate those inputs. The ranking, filters, credential and viewer stay
+// unchanged; withoutViewer then removes the viewer for a statement that predates it too.
+func searchArgumentsWithoutOrigins[T any](arguments []T) []T {
+	return arguments[:len(arguments)-2]
+}
 
 // mainAt4975VisibilityHead is the opening of refs' visibility predicate as main rendered it, up
 // to its comparison with the acting credential: the read of the node's graph_nodes row and the
@@ -2008,13 +2022,53 @@ func searchResultsVectorSQL(dimension, n string) string {
 		"0.9 - 0.0002 * ("+n+")")
 }
 
-// newSearchResultsFixture writes R3's corpus as SQL. Each of the five kinds has
-// searchResultsItems items holding the kind's word, item n written as searchResultsItem says.
-// The issues carry the status the others are filtered by: issue n is done for every third n and
-// todo for the rest. Item n of each of the other four kinds sits on issue n, except that a
-// document n whose n%4 is 3 or 0 is its project's own, and the comment and the ask n whose n%4
-// is 3 sit on that document. So the status filter leaves out every project document and every
-// item on one, and each kind's first item sits on the first issue, in the first project, by
+// searchResultsTemplate is the key of the template R3's corpus is written in
+// (writeSearchResultsCorpus).
+const searchResultsTemplate = "R3's corpus (writeSearchResultsCorpus)"
+
+// searchResultsProjects are the two projects of R3's corpus (searchResultsFixture.projects).
+var searchResultsProjects = [2]string{"ANSA", "BETA"}
+
+// newSearchResultsFixture answers a database of its own that holds R3's corpus, cloned from a
+// template of it (storetest.OpenFilled, searchResultsTemplate) that the first test to ask writes
+// (writeSearchResultsCorpus), so the tests that read the corpus share one write.
+func newSearchResultsFixture(t *testing.T) searchResultsFixture {
+	t.Helper()
+	embedder := &fakeEmbedder{vectors: map[string][]float32{}}
+	for dimension, kind := range searchResultsKinds {
+		vector := make([]float32, embed.Dimension)
+		vector[dimension] = 1
+		embedder.vectors[kind.word] = vector
+	}
+	database := storetest.OpenFilled(t, storetest.Filled{Key: searchResultsTemplate, Fill: func(_ context.Context, database *store.Store) error {
+		writeSearchResultsCorpus(t, database, embedder)
+		return nil
+	}})
+	fixture := searchResultsFixture{
+		database: database, embedder: embedder, projects: searchResultsProjects,
+		since: searchResultsBase.Add(searchResultsItems/2*time.Minute + 30*time.Second),
+	}
+	var issue, document, comment, ask, message string
+	if err := database.Pool.QueryRow(context.Background(), `
+		select (select key from issues where number = 1),
+		       (select id::text from artifacts where slug = 'ibex-notes-1'),
+		       (select id::text from comments where body = 'Okapi okapi okapi.'),
+		       (select id::text from asks where question = 'Quokka quokka quokka?'),
+		       (select id::text from messages where body = 'Tapir tapir tapir.')`).Scan(&issue, &document, &comment, &ask, &message); err != nil {
+		t.Fatalf("read each kind's oldest item: %v", err)
+	}
+	fixture.oldest = map[string]string{"issue": issue, "document": document, "comment": comment, "ask": ask, "message": message}
+	return fixture
+}
+
+// writeSearchResultsCorpus writes R3's corpus into database: its projects through a server of its
+// own, which stops before it returns (newStoppableTestServer), and the rest as SQL. Each of the
+// five kinds has searchResultsItems items holding the kind's word, item n written as
+// searchResultsItem says. The issues carry the status the others are filtered by: issue n is done
+// for every third n and todo for the rest. Item n of each of the other four kinds sits on issue n,
+// except that a document n whose n%4 is 3 or 0 is its project's own, and the comment and the ask n
+// whose n%4 is 3 sit on that document. So the status filter leaves out every project document and
+// every item on one, and each kind's first item sits on the first issue, in the first project, by
 // alice.
 //
 // The first item of each kind holds its word three times or more and every other item holds it
@@ -2024,23 +2078,13 @@ func searchResultsVectorSQL(dimension, n string) string {
 // kind's query: a search for one kind's word meets no other kind's window above
 // searchMeaningFloor. The issues' windows are the rows the issues' own trigger enqueued, given
 // their vectors; the other kinds' are written as crowdCommentWindows writes its own.
-func newSearchResultsFixture(t *testing.T) searchResultsFixture {
+func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *fakeEmbedder) {
 	t.Helper()
-	embedder := &fakeEmbedder{vectors: map[string][]float32{}}
-	for dimension, kind := range searchResultsKinds {
-		vector := make([]float32, embed.Dimension)
-		vector[dimension] = 1
-		embedder.vectors[kind.word] = vector
-	}
-	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
-	fixture := searchResultsFixture{
-		database: database, embedder: embedder, projects: [2]string{"ANSA", "BETA"},
-		since:  searchResultsBase.Add(searchResultsItems/2*time.Minute + 30*time.Second),
-		oldest: map[string]string{},
-	}
-	createTestProject(t, handler, fixture.projects[:]...)
+	handler, _, stop := newStoppableTestServer(t, testServerOptions{store: database, embedder: embedder})
+	defer stop()
+	createTestProject(t, handler, searchResultsProjects[:]...)
 	ctx := context.Background()
-	items := []any{fixture.projects[0], fixture.projects[1], searchResultsBase, searchResultsItems}
+	items := []any{searchResultsProjects[0], searchResultsProjects[1], searchResultsBase, searchResultsItems}
 	for _, step := range []struct {
 		what, statement string
 		arguments       []any
@@ -2114,20 +2158,9 @@ func newSearchResultsFixture(t *testing.T) searchResultsFixture {
 			t.Fatalf("writing %s wrote %d rows, want %d", step.what, written.RowsAffected(), step.rows)
 		}
 	}
-	var issue, document, comment, ask, message string
-	if err := database.Pool.QueryRow(ctx, `
-		select (select key from issues where number = 1),
-		       (select id::text from artifacts where slug = 'ibex-notes-1'),
-		       (select id::text from comments where body = 'Okapi okapi okapi.'),
-		       (select id::text from asks where question = 'Quokka quokka quokka?'),
-		       (select id::text from messages where body = 'Tapir tapir tapir.')`).Scan(&issue, &document, &comment, &ask, &message); err != nil {
-		t.Fatalf("read each kind's oldest item: %v", err)
-	}
-	fixture.oldest = map[string]string{"issue": issue, "document": document, "comment": comment, "ask": ask, "message": message}
 	if _, err := database.Pool.Exec(ctx, "analyze"); err != nil {
 		t.Fatalf("analyze the fixture: %v", err)
 	}
-	return fixture
 }
 
 // statementAnswer is one statement's answer as R3 reads it: every row as text, in the order the
@@ -2171,6 +2204,16 @@ func (a *statementAnswer) read(row pgx.CollectableRow) error {
 		a.items = append(a.items, *kind+"/"+*id)
 	}
 	return nil
+}
+
+// page is the statement's answer at offset for limit rows, cut from a, its answer from offset 0
+// at a limit of at least offset + limit: the same total and reachable, and the items from offset
+// on, as many as the page holds. A read that answers fewer items than its limit answers every item
+// the statement pages, so a page past them holds none, as the statement's own page past its last
+// row holds none. The rows are not cut: requirePresentAnswer reads no row of main's answer.
+func (a statementAnswer) page(offset, limit int) statementAnswer {
+	return statementAnswer{total: a.total, reachable: a.reachable,
+		items: a.items[min(offset, len(a.items)):min(offset+limit, len(a.items))]}
 }
 
 // searchFilterTotal is what a filter row of R3 requires of the total its answer counts.
@@ -2277,7 +2320,7 @@ func searchKeptByKeywords(t *testing.T, ctx context.Context, database *store.Sto
 	}
 	parameters.limit, parameters.offset = len(searchIndexedKinds)*contracts.SearchKindDepth, 0
 	answer := readStatementAnswer(t, ctx, database, mainAt4975Statements(uint8(parameters.kinds)).keyword,
-		mainAt4975Arguments(searchQueryArguments(parameters), false), searchScanSettings(searchKeywordScan, searchStatementBound))
+		mainAt4975Arguments(searchQueryArguments(ctx, parameters), false), searchScanSettings(searchKeywordScan, searchStatementBound))
 	if int64(len(answer.items)) != answer.reachable {
 		t.Fatalf("main's keyword page of %d rows holds %d items, want all %d it reaches", parameters.limit, len(answer.items), answer.reachable)
 	}
@@ -2336,16 +2379,25 @@ func searchKeptByKeywords(t *testing.T, ctx context.Context, database *store.Sto
 // main's, and the items only main's two arms find by meaning are not: those are found at a cut,
 // whose statements TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable holds to main's. A set
 // that ranks documents, comments or both and no other kind is held so too.
+//
+// Main's answer to a search read at both offsets is read once, from offset 0 through the page at
+// offset 50, and each page's answer is cut from it (statementAnswer.page): main's texts read the
+// limit ($3) and the offset ($6) only in the page's `limit $3 offset $6`, its totals never read
+// the page, and the page's order ends in the id, so main's page at either offset is that slice
+// of its answer. A second read would run main's exact candidate scans again for the same answer.
+//
+// Each kind's searches run beside the other kinds', each kind on a clone of the corpus of its own
+// (newSearchResultsFixture): main's meaning reads delete the unkept windows in their transactions,
+// and on one database those deletions would wait on each other's row locks.
 func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	t.Parallel()
-	fixture := newSearchResultsFixture(t)
 	ctx := context.Background()
 	for bit, kind := range searchResultsKinds {
 		if kind.kind != mainAt4975KindNames[bit] || kind.kind != searchIndexedKinds[bit] {
 			t.Fatalf("kind %d of the fixture is %q, but main's bit %d names %q and this build's %q", bit, kind.kind, bit, mainAt4975KindNames[bit], searchIndexedKinds[bit])
 		}
 	}
-	every, one := "", fixture.projects[0]
+	every, one := "", searchResultsProjects[0]
 	statements := []struct {
 		name     string
 		meaning  bool
@@ -2370,6 +2422,8 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	}
 	for index, kind := range searchResultsKinds {
 		t.Run(kind.word, func(t *testing.T) {
+			t.Parallel()
+			fixture := newSearchResultsFixture(t)
 			vectors, err := fixture.embedder.Embed(ctx, []string{kind.word}, embed.InputQuery)
 			if err != nil {
 				t.Fatalf("embed %q: %v", kind.word, err)
@@ -2383,33 +2437,43 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 			}, searchKindFilters(index)...)
 			for _, statement := range statements {
 				for _, project := range statement.projects {
+					scope := "every project"
+					if project != every {
+						scope = project
+					}
+					settings := searchScanSettings(searchKeywordScan, searchStatementBound)
+					if statement.meaning {
+						settings = searchScanSettings(searchMeaningScan, searchStatementBound)
+					}
+					if statement.generic && project != every {
+						settings = append(settings, searchGenericPlanSetting)
+					}
+					bind := func(parameters searchParameters) []any {
+						if statement.meaning {
+							return searchMeaningQueryArguments(ctx, parameters, vectors[0], fixture.embedder.Identity())
+						}
+						return searchQueryArguments(ctx, parameters)
+					}
 					for _, filter := range filters {
+						parameters := searchParameters{text: kind.word, project: project, limit: searchDefaultLimit, viewer: everyProjectViewer}
+						if filter.narrow != nil {
+							filter.narrow(&parameters)
+						}
+						live := statement.selectText(parameters.kinds.statements())
+						main := statement.selectText(mainAt4975Statements(uint8(parameters.kinds)))
 						offsets := []int{0, 50}
 						if filter.total == totalNone {
 							offsets = offsets[:1]
 						}
-						for _, offset := range offsets {
-							scope := "every project"
-							if project != every {
-								scope = project
-							}
-							t.Run(fmt.Sprintf("%s, %s, %s, offset %d", statement.name, scope, filter.name, offset), func(t *testing.T) {
-								parameters := searchParameters{text: kind.word, project: project, limit: searchDefaultLimit, offset: offset, viewer: everyProjectViewer}
-								if filter.narrow != nil {
-									filter.narrow(&parameters)
-								}
-								arguments, settings := searchQueryArguments(parameters), searchScanSettings(searchKeywordScan, searchStatementBound)
-								if statement.meaning {
-									arguments = searchMeaningQueryArguments(parameters, vectors[0], fixture.embedder.Identity())
-									settings = searchScanSettings(searchMeaningScan, searchStatementBound)
-								}
-								mainArguments := mainAt4975Arguments(arguments, statement.meaning)
-								arguments = presentSearchArguments(t, ctx, fixture.database, parameters, arguments)
-								if statement.generic && project != every {
-									settings = append(settings, searchGenericPlanSetting)
-								}
-								live := statement.selectText(parameters.kinds.statements())
-								main := statement.selectText(mainAt4975Statements(uint8(parameters.kinds)))
+						// whole is main's answer from offset 0 through the last offset's page. The first of
+						// the filter's subtests that runs reads it, with its own t, so a run that selects one
+						// subtest still reads it and a failed read fails that subtest.
+						var whole *statementAnswer
+						reference := func(t *testing.T) statementAnswer {
+							t.Helper()
+							if whole == nil {
+								through := parameters
+								through.limit = offsets[len(offsets)-1] + parameters.limit
 								referenceSettings := settings
 								if statement.meaning {
 									// Exact reference work is not a production latency check.
@@ -2422,9 +2486,19 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 										"set local enable_bitmapscan = off",
 										searchWithoutUnkeptWindows(searchKeptByKeywords(t, ctx, fixture.database, parameters)))
 								}
-								want := readStatementAnswer(t, ctx, fixture.database, main, mainArguments, referenceSettings)
+								answer := readStatementAnswer(t, ctx, fixture.database, main, mainAt4975Arguments(bind(through), statement.meaning), referenceSettings)
+								whole = &answer
+							}
+							return *whole
+						}
+						for _, offset := range offsets {
+							t.Run(fmt.Sprintf("%s, %s, %s, offset %d", statement.name, scope, filter.name, offset), func(t *testing.T) {
+								page := parameters
+								page.offset = offset
+								arguments := presentSearchArguments(t, ctx, fixture.database, page, bind(page))
+								want := reference(t).page(offset, page.limit)
 								got := readStatementAnswer(t, ctx, fixture.database, live, arguments, settings)
-								requirePresentAnswer(t, ctx, fixture.database, parameters, got, want)
+								requirePresentAnswer(t, ctx, fixture.database, page, got, want)
 								switch filter.total {
 								case totalEvery:
 									matches := int64(searchResultsItems)
@@ -2568,10 +2642,10 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				if statement.scoped && parameters.project == "" {
 					continue
 				}
-				arguments, settings := searchQueryArguments(parameters), searchScanSettings(searchKeywordScan, searchStatementBound)
+				arguments, settings := searchQueryArguments(ctx, parameters), searchScanSettings(searchKeywordScan, searchStatementBound)
 				live := searchAsOfQuery(versions, statement.ranksFirst, parameters.kinds)
 				if statement.meaning {
-					arguments = searchMeaningQueryArguments(parameters, vectors[0], w.embedder.Identity())
+					arguments = searchMeaningQueryArguments(ctx, parameters, vectors[0], w.embedder.Identity())
 					settings = searchScanSettings(searchMeaningScan, searchStatementBound)
 					live = searchAsOfMeaningQuery(versions, statement.ranksFirst, parameters.kinds)
 				}

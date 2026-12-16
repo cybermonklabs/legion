@@ -175,9 +175,9 @@ func TestARunNamesItsStepsCommits(t *testing.T) {
 // of Legion's roles does (TestARunNamesItsStepsCommits), whatever the pull request's head is when
 // the move ends it: the plan defines prober, of the type testing, and task a is `implementer
 // prober`; a push moves the head from X to Y while the prober works, and the prober's pass at X
-// ends its step at X, not at Y. Such a role runs its step in phase step, which names no role
-// (phase.RoleFor), so the end takes the completion's commit from the row of the role the step at
-// the task's place names (Walk.endingRole).
+// ends its step at X, not at Y. Such a role runs its step in phase step, which names no role,
+// so the end takes the completion's commit from the row of the role the step at the task's place
+// names (Walk.endingRole).
 func TestAStepOfARoleOfAPlanEndsAtTheCommitItsCompletionReports(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -191,7 +191,7 @@ func TestAStepOfARoleOfAPlanEndsAtTheCommitItsCompletionReports(t *testing.T) {
 	applyRefusingNothing(t, pool, engine, intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42,
 		Branch: claim.IssueBranch(root.Key), Before: "head", HeadSHA: headTwo})
 	reportsAtEntry(t, pool, engine, "probe-1", root.Key, root.Generation, "prober", "pass", "head",
-		roleRowOf(t, pool, engine, root.Key, "prober").Entry)
+		roleEntryOf(t, pool, engine, root.Key, "prober").Entry.Entry)
 
 	_, end := runRecords(t, pool, 2, 1)
 	if end == nil {

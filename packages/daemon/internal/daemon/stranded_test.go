@@ -485,7 +485,7 @@ func TestStateSnapshotKeepsStrandedClaimsConsistentWithWorkerStates(t *testing.T
 }
 
 // Two claims of one role on one issue can both be released, each the worker of a step of a task
-// of its own: LEGION-208 in implementing, its tasks a and b each at its implementer's step, a's open
+// of its own: the issue in implementing, its tasks a and b each at its implementer's step, a's open
 // run on the role's own claim and b's on the numbered agent implementer-2's, both claims left
 // `released` by the pod's release. One wake was taken since, of implementer-2's claim alone, an
 // hour ago, and its role has taken no first turn: the pod that wake was for never came back, and

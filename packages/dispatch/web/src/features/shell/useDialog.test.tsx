@@ -2,10 +2,11 @@ import { expect, spyOn, test } from "bun:test";
 import { act, render } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import { type ReactNode, StrictMode, useState } from "react";
+import { type ReactNode, StrictMode, useEffect, useRef, useState } from "react";
 
 import { PanelTrigger } from "../../components/PanelTrigger";
 import { KeymapProvider } from "./KeymapProvider";
+import { useKeymap } from "./keymap";
 import { type UseDialogOptions, useDialog } from "./useDialog";
 
 function Dialog({
@@ -40,6 +41,11 @@ test("Escape pressed outside an open dialog still closes it", async () => {
     </KeymapProvider>
   );
   try {
+    // The dialog takes the focus in the commit that opens it, and user-event sends its key to
+    // whatever holds the focus, so the focus the dialog took is given up here: the key has to
+    // reach the dialog from outside it, as one does after a press on the dialog's own text has
+    // given the focus to the page.
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
     await user.keyboard("{Escape}");
     expect(closed).toBe(1);
   } finally {
@@ -87,6 +93,148 @@ test("Escape closes the most recently opened of two sibling (non-nested) open di
   }
 });
 
+/** The issue header's Approve, with Request changes over it that Shift+R opens, its focus to start
+ *  on the reason field below its Cancel, and `children` drawn inside it after that field. */
+function ApproveOrRequestChanges({
+  children,
+  onApprove,
+}: {
+  children?: ReactNode;
+  onApprove: () => void;
+}): ReactNode {
+  const [open, setOpen] = useState(false);
+  const reason = useRef<HTMLTextAreaElement>(null);
+  useKeymap("global", [
+    {
+      effect: "moves the reader",
+      id: "request-changes",
+      keys: "Shift+R",
+      label: "Request changes",
+      run: () => setOpen(true),
+    },
+  ]);
+  const dialog = useDialog<HTMLDivElement>({
+    initialFocusRef: reason,
+    onClose: () => setOpen(false),
+    open,
+  });
+  return (
+    <>
+      <button onClick={onApprove} type="button">
+        Approve
+      </button>
+      {open ? (
+        <div aria-label="Request changes" ref={dialog.containerRef} role="dialog">
+          <button type="button">Cancel</button>
+          <textarea aria-label="What should change" ref={reason} />
+          {children}
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+// The dialog takes the focus in the commit that opens it, so the keys typed straight after the
+// press that opened it are its own. A key that still reached the opener pressed it.
+test("keys typed straight after a dialog opens land in its initial focus and none in its opener", async () => {
+  // No wait between two keys, so Shift+R and the keys after it run in one task; and no frame
+  // runs, so nothing a frame would do has happened by the time they are typed.
+  const user = userEvent.setup({ delay: null });
+  const frames = spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
+  let approvals = 0;
+  const view = render(
+    <KeymapProvider>
+      <ApproveOrRequestChanges onApprove={() => (approvals += 1)} />
+    </KeymapProvider>
+  );
+  try {
+    const approve = view.getByRole("button", { name: "Approve" });
+    act(() => approve.focus());
+    await user.keyboard("{Shift>}R{/Shift}One change.");
+
+    expect(approvals, "a key typed after Shift+R pressed Approve").toBe(0);
+    const reason = view.getByRole("textbox", { name: "What should change" });
+    expect(document.activeElement, "the focus did not start on the reason").toBe(reason);
+    expect(reason).toHaveValue("One change.");
+
+    // What held the focus before the dialog took it is where closing gives it back.
+    await user.keyboard("{Escape}");
+    expect(view.queryByRole("dialog", { name: "Request changes" })).toBeNull();
+    expect(document.activeElement, "closing left the focus off Approve").toBe(approve);
+  } finally {
+    frames.mockRestore();
+    view.unmount();
+  }
+});
+
+/** A field that focuses itself in a passive effect as it mounts, as the margin sheet's composer
+ *  does once the sheet is open (`MentionComposer`'s `autoFocus`). */
+function FocusesItselfInAnEffect(): ReactNode {
+  const field = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => field.current?.focus(), []);
+  return <textarea aria-label="Comment" ref={field} />;
+}
+
+/** A sheet a press on Open opens, whose Comment field focuses itself: by its own passive effect,
+ *  or by `autoFocus`, which React carries out in the commit before any layout effect of the
+ *  sheet's. Its Close comes first, where the sheet's own initial focus would go. */
+function SheetAroundAField({ field }: { field: "autoFocus" | "effect" }): ReactNode {
+  const [open, setOpen] = useState(false);
+  const dialog = useDialog<HTMLDivElement>({ onClose: () => setOpen(false), open });
+  return (
+    <>
+      <button onClick={() => setOpen(true)} type="button">
+        Open
+      </button>
+      {open ? (
+        <div aria-label="Sheet" ref={dialog.containerRef} role="dialog">
+          <button type="button">Close</button>
+          {field === "effect" ? (
+            <FocusesItselfInAnEffect />
+          ) : (
+            // biome-ignore lint/a11y/noAutofocus: a field that takes the focus as it is drawn is the case under test
+            <textarea aria-label="Comment" autoFocus />
+          )}
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+// A field inside the dialog that focuses itself as the dialog opens keeps that focus: one that
+// did so first is left alone, and one that does so after the dialog has moved the focus moves it
+// last. Either way, closing gives the focus back to the control the dialog was opened from, as
+// WAI-ARIA's dialog pattern has it, and not to the page's body. So it does after the `autoFocus`
+// field, which takes the focus in the commit that opens the dialog, before any layout effect of
+// the dialog's, and which the dialog's close unmounts.
+test("a field that focuses itself as its dialog opens keeps the focus, and closing gives it back to the opener", async () => {
+  for (const field of ["autoFocus", "effect"] as const) {
+    const user = userEvent.setup();
+    const view = render(
+      <KeymapProvider>
+        <SheetAroundAField field={field} />
+      </KeymapProvider>
+    );
+    try {
+      const opener = view.getByRole("button", { name: "Open" });
+      await user.click(opener);
+      expect(document.activeElement, `the ${field} field lost the focus`).toBe(
+        view.getByRole("textbox", { name: "Comment" })
+      );
+      await user.keyboard("{Escape}");
+      expect(
+        view.queryByRole("dialog", { name: "Sheet" }),
+        `the ${field} sheet stayed open`
+      ).toBeNull();
+      expect(document.activeElement, `closing the ${field} sheet left the focus off Open`).toBe(
+        opener
+      );
+    } finally {
+      view.unmount();
+    }
+  }
+});
+
 /** A control that opens a dialog over itself, as Approve's Shift+R opens Request changes over
  *  Approve, and counts its own presses. */
 function ControlUnderADialog({ onPress }: { onPress: () => void }) {
@@ -110,9 +258,10 @@ function ControlUnderADialog({ onPress }: { onPress: () => void }) {
   );
 }
 
-// The dialog's field takes the focus a frame after the dialog opens, and a loaded machine draws
-// that frame late. A key typed before it reaches nothing behind the dialog: the dialog holds the
-// focus itself from the commit that opens it. The frame is held here, so the field never takes it.
+// A dialog that names no control gives the focus to its first control a frame after it opens, and
+// a loaded machine draws that frame late. A key typed before it reaches nothing behind the dialog:
+// the dialog holds the focus itself from the commit that opens it. The frame is held here, so the
+// first control never takes it.
 test("a key typed in a dialog's first frame presses nothing behind the dialog", async () => {
   const user = userEvent.setup();
   let pressed = 0;
@@ -270,6 +419,152 @@ test("Tab wraps from a dialog's last stop the keyboard reaches, past a control w
       document.activeElement,
       "Shift+Tab from the first control went to no last stop the keyboard reaches"
     ).toBe(summary);
+  } finally {
+    frames.restore();
+    view.unmount();
+  }
+});
+
+/** A control that opens a dialog naming its Confirm button as the control it opens on
+ *  (`initialFocusRef`), as `ConfirmDialog` does, and counts the presses of that Confirm. */
+function ConfirmOverAControl({ onConfirm }: { onConfirm: () => void }): ReactNode {
+  const [open, setOpen] = useState(false);
+  const confirm = useRef<HTMLButtonElement>(null);
+  const dialog = useDialog<HTMLDivElement>({
+    initialFocusRef: confirm,
+    onClose: () => setOpen(false),
+    open,
+  });
+  return (
+    <>
+      <button onClick={() => setOpen(true)} type="button">
+        Delete
+      </button>
+      {open ? (
+        <div aria-label="Delete it?" ref={dialog.containerRef} role="dialog">
+          <button type="button">Cancel</button>
+          <button onClick={onConfirm} ref={confirm} type="button">
+            Confirm
+          </button>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+// A named button is no field to type into: an Enter or a Space typed in the dialog's first frame,
+// before the reader has seen what the dialog asks, would press it, and a Confirm would confirm.
+// So a dialog that names one holds the focus itself as it opens, as one that names nothing does,
+// and gives the focus to the button a frame later. A loaded machine draws that frame late, so the
+// row holds it while it types.
+test("an Enter or a Space typed in the first frame of a dialog that names its Confirm presses nothing, and the frame gives Confirm the focus", async () => {
+  const user = userEvent.setup();
+  let confirmed = 0;
+  const view = render(
+    <KeymapProvider>
+      <ConfirmOverAControl onConfirm={() => (confirmed += 1)} />
+    </KeymapProvider>
+  );
+  const frames = holdFrames();
+  try {
+    await user.click(view.getByRole("button", { name: "Delete" }));
+    const dialog = view.getByRole("dialog", { name: "Delete it?" });
+    await user.keyboard("{Enter} ");
+    expect(confirmed, "a key typed in the dialog's first frame pressed its Confirm").toBe(0);
+    expect(document.activeElement, "the dialog gave its Confirm the focus as it opened").toBe(
+      dialog
+    );
+    frames.run();
+    expect(document.activeElement, "the frame gave the dialog's Confirm no focus").toBe(
+      view.getByRole("button", { name: "Confirm" })
+    );
+  } finally {
+    frames.restore();
+    view.unmount();
+  }
+});
+
+// A dialog that names a text field gives it the focus in the commit that opens it, so the field
+// holds the focus from then on, and a move of the focus from it to the page or the body before the
+// dialog's first frame is the reader's: an Escape that the page takes from the field for itself
+// takes the caret out of it and leaves the focus on the body (`ThreadRecord.tsx`). A first frame
+// drawn after that, as a loaded machine draws it, leaves the focus there and does not hand it back
+// to the field. The row holds the frame while the focus moves.
+test("a focus moved off a dialog's named text field to the body before its first frame stays on the body", async () => {
+  const user = userEvent.setup();
+  const view = render(
+    <KeymapProvider>
+      <ApproveOrRequestChanges onApprove={() => {}} />
+    </KeymapProvider>
+  );
+  const frames = holdFrames();
+  try {
+    act(() => view.getByRole("button", { name: "Approve" }).focus());
+    await user.keyboard("{Shift>}R{/Shift}");
+    const reason = view.getByRole("textbox", { name: "What should change" });
+    expect(document.activeElement, "the reason took no focus as the dialog opened").toBe(reason);
+    act(() => reason.blur());
+    expect(document.activeElement, "the blur left the focus off the body").toBe(document.body);
+    frames.run();
+    expect(document.activeElement, "the first frame took the focus back to the reason").toBe(
+      document.body
+    );
+  } finally {
+    frames.restore();
+    view.unmount();
+  }
+});
+
+// A dialog that opens inside one whose first frame is still to run, with the focus in a panel of
+// its own, gives the focus back to that dialog's element (`giveBackToEnclosing`), and closed before
+// that frame it puts the focus there. That focus is the hook's, not the reader's, even in a dialog
+// whose named text field took the focus as it opened: the frame hands it to the field, and the
+// element stops being focusable.
+test("a focus a dialog inside gives back to a dialog's element before its first frame goes to the dialog's named text field", async () => {
+  const user = userEvent.setup();
+  const view = render(
+    <KeymapProvider>
+      <ApproveOrRequestChanges onApprove={() => {}}>
+        <ChildDialog label="Inner" opener="Pick a status">
+          <AutofocusedStatusList />
+        </ChildDialog>
+      </ApproveOrRequestChanges>
+    </KeymapProvider>
+  );
+  const frames = holdFrames();
+  try {
+    act(() => view.getByRole("button", { name: "Approve" }).focus());
+    await user.keyboard("{Shift>}R{/Shift}");
+    const outer = view.getByRole("dialog", { name: "Request changes" });
+    const reason = view.getByRole("textbox", { name: "What should change" });
+    expect(document.activeElement, "the reason took no focus as the dialog opened").toBe(reason);
+    await user.click(view.getByRole("button", { name: "Pick a status" }));
+    expect(document.activeElement, "the list's box took no focus as it mounted").toBe(
+      view.getByRole("textbox", { name: "Status words" })
+    );
+    await user.keyboard("{Escape}");
+    expect(
+      view.queryByRole("dialog", { name: "Status" }),
+      "the first Escape left the Status list open"
+    ).toBeNull();
+    expect(
+      view.queryByRole("dialog", { name: "Inner" }),
+      "the first Escape closed the inner dialog with its list"
+    ).not.toBeNull();
+    await user.keyboard("{Escape}");
+    expect(
+      view.queryByRole("dialog", { name: "Inner" }),
+      "the second Escape left the inner dialog open"
+    ).toBeNull();
+    expect(document.activeElement, "the inner dialog gave the focus to no outer element").toBe(
+      outer
+    );
+    frames.run();
+    expect(document.activeElement, "the first frame gave the reason no focus").toBe(reason);
+    expect(
+      outer.getAttribute("tabindex"),
+      "the dialog's element stayed focusable after its first frame"
+    ).toBeNull();
   } finally {
     frames.restore();
     view.unmount();
@@ -858,8 +1153,10 @@ for (const { control, opens, where } of [
 }
 
 /** A More panel on the page, with a control of its own, a Labels list opened from inside it, and
- *  a Search that opens the palette drawn inside the panel's element, as Request changes is drawn
- *  among a phone reading view's More controls (`usePanelDismiss`). */
+ *  a Search that opens the palette drawn inside the panel's element, as a dialog is drawn among a
+ *  phone reading view's More controls (`usePanelDismiss`). The palette names no text field: the
+ *  frame of a dialog whose named text field took the focus as it opened, as Request changes' does,
+ *  takes no such focus. */
 function PaletteInsideAPanel() {
   const [more, setMore] = useState(false);
   const [labels, setLabels] = useState(false);
@@ -883,8 +1180,8 @@ function PaletteInsideAPanel() {
 }
 
 // The panel a dialog is drawn inside, and a panel opened from inside that one, stay open under the
-// dialog, but neither is the dialog's own: a focus there when the dialog's late frame comes is
-// outside the dialog, and the frame puts it on the dialog's field.
+// dialog, but neither is the dialog's own: a focus there when the late frame of a dialog that names
+// no text field comes is outside the dialog, and the frame puts it on the dialog's field.
 for (const { control, list, where } of [
   { control: "Snooze", list: "More", where: "the panel the dialog is drawn inside" },
   { control: "bug", list: "Labels", where: "a panel opened inside the panel it is drawn inside" },
@@ -918,8 +1215,8 @@ for (const { control, list, where } of [
   });
 }
 
-// A control of the page that holds the focus when a dialog's late frame comes is no control of the
-// dialog's: the frame puts the focus on the dialog's field.
+// A control of the page that holds the focus when the late frame of a dialog that names no text
+// field comes is no control of the dialog's: the frame puts the focus on the dialog's field.
 test("a dialog's late frame takes the focus from a control of the page to its field", async () => {
   const user = userEvent.setup();
   const view = render(

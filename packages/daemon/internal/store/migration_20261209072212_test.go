@@ -63,9 +63,9 @@ func defaultPlanSQL(key string) []string {
 }
 
 // provableWaits is the store of the release before this migration holding plain-SQL waits each of
-// whose owner the store proves: LEGION-801, its plan of one task a, waiting holding reviewing;
-// LEGION-802, the task default 20261207052831_step_runs wrote, waiting holding reviewing; and
-// LEGION-803, implementing with no wait.
+// whose owner the store proves: one with its plan of one task a, waiting holding reviewing; one
+// with the task default 20261207052831_step_runs wrote, waiting holding reviewing; and one
+// implementing with no wait.
 func provableWaits() []string {
 	statements := []string{waitingIssueSQL("LEGION-801", "awaiting_children", "reviewing"),
 		waitingIssueSQL("LEGION-802", "awaiting_children", "reviewing"),

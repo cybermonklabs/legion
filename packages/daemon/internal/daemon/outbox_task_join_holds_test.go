@@ -59,7 +59,7 @@ func (rig *taskBranchRig) joinFailedNotices(t *testing.T) []string {
 // step. d's task_branch row is answered 500 and waits on its backoff, and the start of a's next
 // step, queued after it, is due at once, while d's step keeps its wait. Then GitHub has no branch of
 // c, so the row is answered 404 for it: its owner, the architect, is told once that d waits for the
-// join of its need c, whose branch legion/LEGION-208.c GitHub lacks, and the row's next 404 tells
+// join of its need c, whose branch GitHub lacks, and the row's next 404 tells
 // nobody again. Once c's branch is on GitHub, the row's next try joins it and applies the end of the
 // join.
 //

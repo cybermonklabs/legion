@@ -15,6 +15,7 @@ go_library(
         "design_news_told.go",
         "fleet_alerts.go",
         "idle.go",
+        "inflight.go",
         "issue_pod_disks.go",
         "issue_release.go",
         "issue_suspend.go",
@@ -35,6 +36,7 @@ go_library(
         "role_holders.go",
         "state_events.go",
         "store.go",
+        "task_branch_heads.go",
         "tree_lifecycle.go",
         "update_asks.go",
         "volume_notices.go",
@@ -80,11 +82,14 @@ go_test(
     data = [
         "//:docs/rollbacks/20261130141605_deployment_roles.md",
     ] + glob(["testdata/**"]),  # keep
+    deadline = 900,  # keep
     embed = [":store"],
+    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
     # Its tests use the Postgres server LEGION_TEST_PG_DSN names, which the job runs: no input of
     # the test's action holds that server's state, so no pass of it is reused.
     tags = [
         "external",
+        "requires-network",
         "x86_64",
     ],  # keep
     deps = [
@@ -108,7 +113,6 @@ go_test(
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testrollback",
         "//packages/daemon/internal/testwait",
-        "//packages/daemon/internal/textcheck/claimwalk",
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/workflow",
@@ -124,13 +128,8 @@ go_test(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
-# keep
+# The daemon's traced claims tests read the plan fixture's list of callers.
 exports_files(
-    [
-        "testdata/claims-statements-at-main.txt",
-    ],
-    visibility = [
-        "//packages/daemon/internal/textcheck/claimwalk:__pkg__",
-    ],
+    ["testdata/claims-statements.txt"],
+    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
 )

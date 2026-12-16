@@ -73,7 +73,7 @@ func TestTheBootPassBeforeAFactRefusesARunAFactLeftUncounted(t *testing.T) {
 	}
 }
 
-// seedsPlanIn writes a later version of LEGION-208's plan at generation 1 in tx beside the task of
+// seedsPlanIn writes a later version of the root's plan at generation 1 in tx beside the task of
 // today's line it stands on (seedAt): task a of steps words, running at its first step.
 func seedsPlanIn(t *testing.T, tx pgx.Tx, words ...string) {
 	t.Helper()
@@ -97,7 +97,7 @@ func testingRoot() record.Issue {
 		Project: "LEGION", Title: "root", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", LastDispatchSeq: 1}
 }
 
-// moveToTestingUncounted is a write of a fact that moves LEGION-208's task into testing through the
+// moveToTestingUncounted is a write of a fact that moves the root's task into testing through the
 // store, and its copy through the one writer (putStanding), and counts no start of it: the gap the
 // pass's check is for.
 func moveToTestingUncounted(engine *Engine) func(ctx context.Context, tx pgx.Tx) error {

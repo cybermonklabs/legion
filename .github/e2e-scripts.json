@@ -600,6 +600,17 @@
       "jj": false
     },
     {
+      "script": "check-states-publish.sh",
+      "go_version_file": "packages/envoy/go.mod",
+      "apt": ["postgresql-client"],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "",
+      "timeout_minutes": 20,
+      "why_hosted": "DATABASE_URL is required and must name a loopback host; its prerequisite loop takes go, bun, curl, psql, openssl and python3, and it starts no container",
+      "jj": false
+    },
+    {
       "script": "results-many-heads.sh",
       "go_version_file": "packages/envoy/go.mod",
       "apt": ["postgresql-client"],
@@ -781,6 +792,10 @@
       "needs": "what its Job (scripts/e2e/admission-pass-load.yaml) gives it, one pod of 8 CPUs and 32 GiB in the build farm's builds namespace: PostgreSQL 18's server programs with pg_stat_statements, psql, tmux, jj, git, Go, tar and jq, and gcloud where LOAD_OUT_URL is set"
     },
     {
+      "script": "next-change-reasons.sh",
+      "needs": "an isolated external Job, never an issue pod: NEXT_CHANGE_REASONS_EXTERNAL=1, loopback PostgreSQL 18 with pgvector and database creation rights, separate real NATS client and monitoring endpoints, Go, Bun with this checkout's node_modules, git, jj >= 0.38, compiled gh, tmux, python3, curl, psql and awk; a supplied normal daemon binary or a released-image container sharing an absolute fixture directory and loopback networking"
+    },
+    {
       "script": "trees-in-flight-judge.sh",
       "needs": "the JSON array that gcloud logging read --format=json prints for the daemon's per-minute tree lines, on its standard input, with its --revision, --from and --to, and jq"
     },
@@ -803,6 +818,10 @@
     {
       "script": "busy-relaunch-delivery.sh",
       "needs": "the pinned Oh My Pi every pane runs (LEGION_OMP_PATH, an absolute executable, which .github/actions/install-omp installs on a GitHub-hosted runner), a loopback PostgreSQL (LEGION_TEST_PG_DSN), go, git, jj 0.38 or later, awk, tar, python3 and bun with this repository's node_modules, and, for its negative control, a commit of this repository's own history to take the base tree from with `git archive` (`--base-commit`), which a shallow CI checkout carries none of"
+    },
+    {
+      "script": "check-states.sh",
+      "needs": "a Linux host, such as a credential-free builds Job, with go, awk, python3, git and jj 0.38 or later. It needs a loopback PostgreSQL with pgvector whose role may create databases (LEGION_TEST_PG_DSN). The driver makes Dispatch's database there. Its broker is the run's own nats-server, from LEGION_E2E_NATS_BIN or the pinned one installed with go install. It builds envoy-dispatch, envoy-listener and its e2e driver from the checkout unless CHECK_STATES_DISPATCH_BIN, CHECK_STATES_LISTENER_BIN and CHECK_STATES_DRIVER name binaries built from it. CHECK_STATES_EVIDENCE_DIR keeps its evidence. The daemon runs over the fake runtime and launches no agent. GitHub is the driver's own stand-in, and nothing reaches github.com or a deployed Dispatch. The driver's deadline is 30 minutes"
     },
     {
       "script": "mode-switch.sh",
@@ -837,6 +856,14 @@
       "needs": "a throwaway kind cluster with gVisor on an amd64 Linux host, with docker, go, kubectl, curl, zstd, a tar that supports --zstd and kind, and a worker image by digest (LEGION_E2E_IMAGE)"
     },
     {
+      "script": "dispatch-task-form-rows.sh",
+      "needs": "a Linux build Job or Linux host with go, bun/bunx, git, jq, tar, GNU coreutils/findutils, PostgreSQL 18 binaries with vector and pg_textsearch, Chromium's system libraries, network access to the public origin and package/browser downloads, and disk for the checkout, caches and pinned builds; --rows writers or all requires --writers-base: main at the pull request's merge base for a pull request run, the merge's first parent for a production rerun"
+    },
+    {
+      "script": "dispatch-witness-classes.sh",
+      "needs": "a Linux build Job or Linux host with go, bun/bunx, git, tar, GNU coreutils/findutils, PostgreSQL 18 binaries with vector and pg_textsearch, Chromium's system libraries, network access to the public origin and package/browser downloads, and disk for the reconstructed source, caches and both builds; the caller selects source, harness and optional build-B commits"
+    },
+    {
       "script": "daemon-go-job.sh",
       "needs": "git with origin/main, jq, python3, kubectl, gcloud, a manager kubeconfig and the build bucket of LEGION_BUILD_JOB_SETTINGS; it runs in a build Job, never on a hosted runner"
     },
@@ -847,6 +874,10 @@
     {
       "script": "dispatch-search-two-builds.sh",
       "needs": "a commit of this repository's own history to build the base from, which it takes with `git archive` from `--base-commit`: a CI checkout is shallow and carries none but its own head, and the commit this proof needs is the release before the five narrowing members, legion-envoy-v29.47.1, which no job can pick for it. It is the live proof that a search carrying one of those members reaches an older build as 404 no route rather than as unnarrowed rows, through two real `envoy-dispatch` binaries, run by hand from a full checkout with go, bun, curl, psql, git, tar, openssl and python3 (which the shared harness runs the loopback guard with) and a loopback PostgreSQL carrying pgvector (DATABASE_URL)"
+    },
+    {
+      "script": "dispatch-doc-links.sh",
+      "needs": "a commit of this repository's own history to build the Dispatch stack at, which it takes with `git archive` from `--commit`: the commit production serves for the after-merge check c-doc-links-production, and the commit of main the change started from for its negative control, which a CI checkout, shallow and carrying none but its own head, cannot supply, and which no job can pick. Its head mode also needs the ledger the base mode wrote (`--base-ledger`). It runs every step of the browser check c-doc-links on the browser suite's own stack, by hand from a full checkout with git, tar, bun, go, jq, psql, python3 and Playwright's Chromium, and the Postgres binaries DISPATCH_E2E_PG_BIN names, on a machine with at least 4 CPU, since step (4) bounds a title at 5 s"
     },
     {
       "script": "whole-text-input-production.sh",
@@ -951,6 +982,10 @@
     {
       "script": "plan-ratings-read.sh",
       "needs": "a deployed Dispatch and the operator's own credential: the dispatch command on PATH, run in the operator's own shell with its session (DISPATCH_HOST and DISPATCH_SESSION_ID) and the deployed Dispatch and token its envoy.json or DISPATCH_URL and DISPATCH_TOKEN name, a project key, and the key of one issue of that project a deployed Legion ran to done after the release that rates each plan; it reads the project's finished issues and starts nothing, and needs no checkout of this repository, only lib/dispatch-read.sh beside it"
+    },
+    {
+      "script": "plan-task-size.sh",
+      "needs": "the caller's own builds of Dispatch at 6cece6d2631c, the version-16 release before (LEGION_E2E_SIZE_V16_BINARY), of the ordinary Dispatch and of the overlay-built candidate writer, whose embedded manifest alone is raised to size's creatable_since (LEGION_E2E_SIZE_READER_BINARY and LEGION_E2E_SIZE_WRITER_BINARY), a disposable loopback PostgreSQL with pgvector and permission to create and drop databases (LEGION_TEST_PG_DSN), a writable TMPDIR, go, awk, python3 and libpq. The wrapper uses a native nats-server from LEGION_E2E_NATS_BIN or installs its pinned version. The daemon's boot also needs git and jj 0.38 or later. scripts/e2e/docs/plan-task-size.md gives the build commands"
     },
     {
       "script": "role-profile-tmux.sh",

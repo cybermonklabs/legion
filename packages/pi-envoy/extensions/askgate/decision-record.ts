@@ -337,10 +337,10 @@ export function createDecisionRecorder(deps: RecordDeps): DecisionRecorder {
     const asksCarried = entry.asksCarried ?? 0;
     const unmarked = entry.outcome === "unmarked" && asksCarried > 0;
     if (ruleOutcome === null && !override && !unmarked) return undefined;
-    // The session's own setting, else the Legion pod's project — a pod has no envoy.json, so its
-    // environment is the only setting it can carry — else no record at all. Upper-cased, because a
-    // Dispatch project key is `^[A-Z][A-Z0-9]{1,9}$` and every other spelling is a 404, while a
-    // pod's LEGION_PROJECT is the daemon's lower-cased project name.
+    // The session's own setting, else the Legion pod's project, which the daemon sets in the
+    // pod's environment, else no record at all. Upper-cased, because a Dispatch project key is
+    // `^[A-Z][A-Z0-9]{1,9}$` and every other spelling is a 404, while a pod's LEGION_PROJECT is
+    // the daemon's lower-cased project name.
     const project = (
       nonEmpty(deps.env.OMP_ASKGATE_RECORD_PROJECT) ?? nonEmpty(deps.env.LEGION_PROJECT)
     )?.toUpperCase();

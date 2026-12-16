@@ -482,12 +482,12 @@ func controllerAccountLine(pod config.PodConfig, cache config.RepositoryCacheCon
 }
 
 // defaultStepsLine is `legion config check`'s line for one project's `default_steps`: the steps
-// the project runs by default (config.Project.RunsByDefault, today's line up to the owner's
-// acceptance for a project that names none), as the file would write the list (plan.Words), and
-// what they decide.
+// the project runs by default (config.Project.RunsByDefault, today's serial line up to the owner's
+// acceptance for a project that names none), as the file would write the list (plan.Written), and
+// what they decide. Public default_steps entries that join steps are refused by the loader.
 func defaultStepsLine(key string, project config.Project) string {
 	return fmt.Sprintf("projects.%s.default_steps: [%s] — a task whose plan block names neither steps nor a sub-owner, and the one task of an issue whose owner gives no plan or whose experiment's group takes none, runs these steps, then Legion's merge, with its retro beside it",
-		key, strings.Join(plan.Words(project.RunsByDefault()), ", "))
+		key, strings.Join(plan.Written(project.RunsByDefault()), ", "))
 }
 
 // watchedWorkflowsLine is `legion config check`'s line for one project's `watched_workflows`:
@@ -895,7 +895,9 @@ func heldAdmissionSummary(held []api.HeldIssue) string {
 	return fmt.Sprintf("admission.held: %d %s — %s", len(held), noun, strings.Join(words, ", "))
 }
 
-// admissionRankLine reports an unread decision before any details of the last successful read.
+// admissionRankLine reports the last decision read and, where a fresh read is due, why: the last
+// decision still orders the line and starts the issues it ranks until the next one is read
+// (record.LineFacts.RankRanked), so its setting and read time stand beside the unread reason.
 func admissionRankLine(rank api.AdmissionRankView) string {
 	if rank.ReadAt == nil {
 		if rank.Unread != nil {
@@ -903,19 +905,21 @@ func admissionRankLine(rank api.AdmissionRankView) string {
 		}
 		return "rank: not read yet"
 	}
-	if rank.Unread != nil {
-		return "rank: not read: " + rank.Unread.Reason
-	}
-	return fmt.Sprintf("rank: %s, read %s", strings.ReplaceAll(string(rank.Setting), "_", " "),
+	line := fmt.Sprintf("rank: %s, read %s", strings.ReplaceAll(string(rank.Setting), "_", " "),
 		rank.ReadAt.UTC().Format(time.RFC3339Nano))
+	if rank.Unread != nil {
+		line += "; unread: " + rank.Unread.Reason
+	}
+	return line
 }
 
 // waitingLineLines are the lines an operator reads for the issues waiting for an admission slot
 // (api.State.Admission.Waiting), under the counts the `admission:` line gives: a header with how
 // many wait, then one line per issue — its key, its place in the line, the part of the line it
 // waits in and the daemon's own rendered sentence for why it waits there
-// (api.WaitingLineView.Reason) — in the order `waiting` publishes them. The reasons say when
-// the daemon has no current order and cannot start an issue from the line.
+// (api.WaitingLineView.Reason) — in the order `waiting` publishes them. The reasons say which
+// issues wait for the next decision, and when no decision ranks the line, that the daemon starts
+// no issue from it.
 //
 // It names waitingLineNamedCap issues and then how many more there are, the shape every capped
 // list of these commands prints (claims.go's issuesOrNone): the line on a live deployment runs to
@@ -1561,7 +1565,7 @@ type entryBehind struct {
 // issue whose tree is its own key (api.Issue.Tree, claim.IsTreeRoot), and the numbers it carries
 // past its architect's phases are its phase workers', which the line names for no root. The
 // numbers are named for each role a phase worker works on any other issue, which is
-// dispatch://INFRA-2800's line; a role of the architect's, a child at admitted among them, whose
+// what the plain line is for; a role of the architect's, a child at admitted among them, whose
 // phase the architect works, is named for nothing. Each pair is read with the role the state
 // serves beside it, which the daemon read from the step whose run raised the entry, never from the
 // phase alone: the issue's own pair where it names a role (api.Issue.PhaseEntryRole: the architect

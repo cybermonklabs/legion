@@ -134,12 +134,12 @@ func assertMergingTaskAsSeeded(t *testing.T, pool *pgxpool.Pool, ask record.Merg
 	}
 }
 
-// Tasks a, which merges, and b, which does not, of LEGION-208 each have a pull request whose head
+// Tasks a, which merges, and b, which does not, of the issue each have a pull request whose head
 // conflicts with main and whose record holds an ask of the merge forward of that head (ownTaskIssue).
 // Each row acts for b, and asks, holds, names or drops b's ask on b's #45 alone, leaving a's #42 as
 // it was:
 //   - b's step enters testing at its head while the ask of implementing stands (mergeForwardOnEntry):
-//     by main's rule since #6233 (classify.ConflictDefersForRound, withdrawUnowed) that ask is
+//     by main's rule (classify.ConflictDefersForRound, withdrawUnowed) that ask is
 //     withdrawn on b's #45, the record keeping it marked withdrawn, and no worker is held;
 //   - the ready of test-c, b's held worker, holds it again for b's head (holdSentWorker);
 //   - the ready of implementer-2's launch 2, which owes the ask made in testing while b stands at
@@ -251,7 +251,7 @@ func TestAConflictOfATaskThatDoesNotMergeIsAskedForItsOwnPullRequest(t *testing.
 }
 
 // The hold of a merge forward reaches the agent of the held step of the task it holds, whatever
-// claim the role's phases row now names: LEGION-208's task b stands at its tester's step, whose
+// claim the role's phases row now names: the issue's task b stands at its tester's step, whose
 // agent is test-c, and b's #45 holds the implementer's ask of b's head, made in testing, which holds
 // the tester (ownTaskIssue). b's tester row names test-c, as b's entry wrote it, and a later run of
 // a's tester step holds the role's highest entry, 2 (record.RoleEntryRun): a's tester is the role's

@@ -397,6 +397,9 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 		// The root closes, which takes its tree out of the workflow, the state a re-admission
 		// takes a tree back from, and its members give their slots back.
 		treeLeftAtDone(t, pool, record.NewStore(), root)
+		// The root closed with no merge in its record: a person's confirmation that its work never
+		// merged (D17) is what lets the todo below take today's re-admission.
+		confirmOutboxNeverMerged(t, pool, root)
 		passed(t, pool, "after the tree closed")
 		if held := slotHolders(t, pool); !slices.Equal(held, []string{other}) {
 			t.Fatalf("the admission slots are held by %v after the tree closed, want %s alone: the members of a tree that left the workflow give their slots back", held, other)

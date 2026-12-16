@@ -77,7 +77,7 @@ const noRole = "no_role"
 // `testing`; reviewer, `reviewing`; merger, `merging` and `awaiting_merge`. Retro is on the
 // implementer's bar because the daemon gives retro to the implementer" (R6), and the seventh, "no
 // role: `awaiting_person`, `awaiting_children` and `held`" (legion-phase-time.md), the phases no
-// role works. `awaiting_children` is on it because no role works it (dispatch://INFRA-3320): the
+// role works. `awaiting_children` is on it because no role works it: the
 // daemon's record.Issue.RunWorkerAt names no role at that phase (packages/daemon/internal/record).
 // Idle time by role reads the same bars for the six roles (idleByRole).
 var bars = []struct {

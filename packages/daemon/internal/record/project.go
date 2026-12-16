@@ -106,24 +106,24 @@ func InWorkflow(issue Issue) bool {
 // RunsAgain says whether an issue's work runs again: it is in the workflow (InWorkflow) and not
 // waiting in verifying for the checks of its goal. It is the production check's "runs again": an
 // issue in verifying has merged its work and no role works the wait, so its looks run there, and
-// a look is deferred only while its issue runs again with its check open: a root reopened after
-// it left the workflow, or a done child set back to todo (workflow's ReenterChild). A next change's start
-// closes the open check as not run (workflow's StartNextChange), so no look waits for a next
-// change. The production check's readers (workflow's check.go, the outbox's checkLookHolds) and a
-// claim's failure (workflow's claimFailed) read it.
+// ordinary looks are deferred while a root reopened after it left the workflow or a done child
+// set back to todo runs again. A next change closes the earlier run's open check as not run, but
+// may open its own retained-merge reassessment (ProductionCheck.Reassesses) beside its phase work.
+// Readers that admit those looks use that distinction without weakening this predicate.
+// Look cleanup still leaves the running issue's claims and pod alone.
 func RunsAgain(issue Issue) bool {
 	return InWorkflow(issue) && issue.Phase != phase.Verifying
 }
 
 // OnNextChange says whether the generation an issue stands on is a next change of it: one the
-// judge of its close started after its work merged (Issue.NextChange, workflow's
-// StartNextChange), still open. The branch row of such a generation starts from the newest merge
-// of the run it left in the issue's own repository (Issue.NextChangeStart, IssueBranchOf), from
-// none where that run merged nothing there, and while such a merge stands each start of a phase
-// worker moves the working copy to that branch until a start there has run
-// (Issue.BranchStartedGeneration, workflow's started), its first step takes no
-// plan of an earlier generation (workflow's planFirstStep), and another tree's release does not
-// take it (workflow's closedTreesMember).
+// judge of its close started after its work merged, or one a request for new work started once its
+// work merged (Issue.NextChange, workflow's StartNextChange and StartRequestedChange), still open.
+// The branch row of such a generation starts from the newest merge of the run it left in the
+// issue's own repository (Issue.NextChangeStart, IssueBranchOf), from none where that run merged
+// nothing there, and while such a merge stands each start of a phase worker moves the working copy
+// to that branch until a start there has run (Issue.BranchStartedGeneration, workflow's started),
+// its first step takes no plan of an earlier generation (workflow's planFirstStep), and another
+// tree's release does not take it (workflow's closedTreesMember).
 func OnNextChange(issue Issue) bool {
 	return issue.NextChange != 0 && issue.NextChange == issue.Generation
 }
@@ -133,12 +133,14 @@ func OnNextChange(issue Issue) bool {
 //
 // A carry of a check's reason or of a production check's (DefectKindCheck, DefectKindProduction)
 // always holds, whatever generation the issue stands at since. The change that carried such a
-// reason answered it: by its merge, by its end with no pull request on the check's pass or on
-// passes of every check the production look runs (workflow's changeResolved), or, where a
-// re-admission ended it, by the re-run, whose merge the checks read again. A check that fails again
-// is a reason of its own, by its new deciding result (workflow's recordCheckReasons), and the
-// production check of the newest merge answers a production reason. So a carried reason of these
-// kinds is never a reason again.
+// reason answered it: by its corrective merge, by its end with no pull request after a check's
+// pass or a fresh retained-merge production assessment (workflow's changeUnresolved), or, where a
+// re-admission ended it, by the re-run, whose merge the checks read again. Production recovery also
+// requires a fresh read passing every check in the nonempty set the production look runs; a pass
+// outside that set cannot replace the assessment bound to the carried failure. A check that fails
+// again is a reason of its own, by its new deciding result (workflow's recordCheckReasons).
+// A corrective merge gets its own production check and replaces only the retained assessment.
+// Such carried reasons never become reasons again.
 //
 // A reported defect and a request (DefectKindDefect, DefectKindRequest) hold the close until a
 // merged change carries them or a withdrawal ends them, and no read answers them. So a carry of
@@ -662,7 +664,7 @@ func (k LineKind) String() string {
 }
 
 // LinePart is which of the waiting line's two parts an entry stands in. Within each band of
-// Dispatch's decision, OrderLine puts work that came back first, in the rule's order, then new starts
+// Dispatch's decision, RankLine puts work that came back first, in the rule's order, then new starts
 // in Dispatch's order. The kind does not give the part: LineFirstPhase is returned for a tree's
 // own root and starting for a child. The zero value is no part.
 type LinePart int
@@ -688,16 +690,16 @@ func (p LinePart) String() string {
 }
 
 // LineEntry is one issue that Waiting found eligible, with its reason, part and slot holding.
-// OrderLine adds its band and place from Dispatch's decision.
+// RankLine adds its band and place from Dispatch's decision.
 type LineEntry struct {
 	Issue Issue
 	Kind  LineKind
-	// Band is the label in Dispatch's decision. It is empty before OrderLine places the entry.
+	// Band is the label in Dispatch's decision. It is empty for an entry no decision ranks (RankLine).
 	Band string
 	// Priority is the band's priority, not the issue's own. It is NoPriority for an unplaced
 	// entry or a decision that uses board rank alone.
 	Priority Priority
-	// Part is set by Waiting. PartPlace counts from 1 within the band and part after OrderLine.
+	// Part is set by Waiting. PartPlace counts from 1 within the band and part after RankLine.
 	Part      LinePart
 	PartPlace int
 	// Since is the moment work came back: the owed start, the answer or open gate, or the slot
@@ -765,8 +767,21 @@ type LineFacts struct {
 	Now time.Time
 	// RankState is the stored decision and unread state JudgeLine read in its transaction.
 	RankState RankState
-	// RankCurrent says whether JudgeLine could order this line by the stored decision.
+	// RankCurrent says whether the stored decision orders every entry of this line with no unread
+	// state, no entry it does not rank, and no hidden input past its deadline. A current decision
+	// can still be due a fresh read for the slots reading (RankRefresh).
 	RankCurrent bool
+	// RankRanked is how many entries, from the front of the line JudgeLine gives, the last stored
+	// decision ranks, in its order (RankLine), whether or not it is current. Admission starts
+	// those while a fresh read is due, and an entry behind them, which the decision does not
+	// rank, waits for that read.
+	RankRanked int
+	// RankRefresh says that the current decision was read for other holders, other issues
+	// waiting for a slot, or other returned keys than the line has now or the same in another
+	// order within a band (RankDecision.CoversReturned): it still orders the line, but its
+	// comparison of the first waiting issue with each holder is out of date, so the slots reading
+	// has no count of the holders below it, and admission asks for a fresh read.
+	RankRefresh bool
 	// RankReason is why this line has no current decision.
 	RankReason string
 	// RankFallback says that the line has no current decision because Dispatch serves no
@@ -1549,7 +1564,7 @@ func CatchesUp(issue Issue, gate TreeGate, slotted bool) bool {
 
 // WaitingLineBand is the wording shipped for where the line puts an issue whose work came back,
 // under either setting: in its band of Dispatch's decision (one of priority first's, or board
-// rank alone's one band), in that band's first part, oldest first (OrderLine). It states a
+// rank alone's one band), in that band's first part, oldest first (RankLine). It states a
 // placement, never a position: which place it gives an issue depends on what else waits. The
 // texts that state the line's order carry this fragment word for word — the
 // daemon's own comments, the architect's skills and the operator's guides — and workflow's
@@ -1561,7 +1576,7 @@ const WaitingLineBand = "within its band of Dispatch's delivery rank, among the 
 
 // Waiting gathers the issues that wait for an admission slot. The cap counts issued slots,
 // not trees, so a child waits in this line as a root does. It returns work that came back in
-// the rule's order, then new starts in key order for determinism. OrderLine applies Dispatch's
+// the rule's order, then new starts in key order for determinism. RankLine applies Dispatch's
 // decision: it places both parts in bands and sets the order of the starting part within each band.
 //
 // The returned part holds issues the daemon has already started whose work has come back to
@@ -1595,7 +1610,7 @@ const WaitingLineBand = "within its band of Dispatch's delivery rank, among the 
 // tree that runs, standing at admitted under an open design gate.
 //
 // The rule (LineFacts.Rule) puts returned work oldest first (LineReturnedOldestFirst) or
-// in board rank order (LineReturnedByRank). OrderLine keeps that order within each band.
+// in board rank order (LineReturnedByRank). RankLine keeps that order within each band.
 // Dispatch decides the starting part's order. Which issues are in the line is the same under
 // either returned order, except where the rule's phases decide whether an issue needs a slot
 // (LineFacts.NeedsSlot).
@@ -1876,7 +1891,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 
 	// Set each entry's part from the slice it ended in, so no entry lacks a part or a waiting
 	// reason. The returned part is in the rule's order, with Since taken from the timed value.
-	// The starting part is in key order for Dispatch's decision to place. OrderLine assigns the
+	// The starting part is in key order for Dispatch's decision to place. RankLine assigns the
 	// bands and positions within each part.
 	line := make([]LineEntry, 0, len(returned)+len(starting))
 	for _, waiting := range returned {
@@ -1908,16 +1923,16 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 //
 // A member of a tree whose root waits for its promotion takes no first phase before that
 // promotion opens the tree (unopened). Such a root's gate is shut, and the gate's own
-// hold holds the member, but in two cases: a re-admitted root whose tree has no lifecycle open
-// under the workflow, whose gate says nothing until its promotion (ran), and an orphan carried in
-// with an open gate. A root whose label a person took off
-// while its re-admission still owes its members their return takes no first phase of its own
-// either: nothing hands its tree to the daemon, so the admission pass brings no member back
-// (MembersReturnOwed), and a first phase would start its work ahead of them. A marked root that
-// is still handed to Legion is not held here: the pass brings its members back before the line is
-// judged, and a root that pass passes over for the promotion's hold (admit's heldKeys) is offered
-// its first phase here and stopped by the promotion loop through the same hold, so the candidates
-// behind it keep waiting.
+// hold holds the member, but in three cases: a re-admitted root whose tree has no lifecycle open
+// under the workflow and a root on the next change a request started, which keeps the gate its
+// generation before opened (D17), whose gates say nothing until their promotion (ran), and an
+// orphan carried in with an open gate. A root whose label a person took off while its members are
+// still owed their return takes no first phase of its own either: nothing hands its tree to the
+// daemon, so the admission pass brings no member back (MembersReturnOwed), and a first phase would
+// start its work ahead of them. A marked root that is still handed to Legion is not held here: the
+// pass brings its members back before the line is judged, and a root that pass passes over for the
+// promotion's hold (admit's heldKeys) is offered its first phase here and stopped by the promotion
+// loop through the same hold, so the candidates behind it keep waiting.
 //
 // A child an unfinished Dispatch issue holds where it stands (LineFacts.Held) waits for that
 // issue, not for a slot: offered one it would take it from an issue that can work, and its own
@@ -1991,13 +2006,18 @@ func queuedRoots(issues []Issue, facts LineFacts) []Issue {
 // The tree's lifecycle does not answer this alone, though it is what says the tree is live
 // (liveRoots): a lifecycle that stands open says the tree once opened, not that this generation
 // of the root is running, and a root whose tree ran and ended queues again with that row still
-// standing until its cleanup confirms. It is read in one case only, which ran states: a
-// re-admitted root whose members are still owed their return. The slot does not answer it
+// standing until its cleanup confirms. It is read in one case only, which ran states: a root
+// whose members are still owed their return. The slot does not answer it
 // either: a root arriving from another tree in a phase that keeps a slot may carry the row it
 // held there while the tree of its own has still to be opened, which Waiting's queued-root loop
 // states at the skip it guards.
+//
+// A root whose request for new work waits for its merge read (Issue.MergeReadWaits) is no queued
+// root either: its record stands at done with the status todo, which the read's apply keys on, and
+// a promotion would open its tree at done on nothing. The read's answer or a person's confirmation
+// places it first (D17).
 func QueuedRoot(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
-	if !issue.HandedOver || !claim.IsTreeRoot(issue.Key, issue.Tree) || ran(issue, lifecycle, gate) {
+	if !issue.HandedOver || !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.MergeReadWaits || ran(issue, lifecycle, gate) {
 		return false
 	}
 	return !issue.AwaitingPerson() && issue.Status == "todo"
@@ -2011,15 +2031,25 @@ func QueuedRoot(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) b
 // while its architect revises the design and its own first phase waits in the line as a member
 // of its tree (LineFirstPhase).
 // A re-admission clears the gate with the rest of the generation, so a tree Legion takes back
-// queues again as a root that never ran, which is what it is.
+// queues again as a root that never ran, which is what it is. A next change keeps the gate (D17),
+// which the paragraph below answers for.
 //
-// The gate says nothing of a root whose re-admission still owes its members their return
-// (Issue.MembersOwed) while its tree's lifecycle is not open under the workflow: its cleanup
-// reserved or confirmed, as after a tree's close, or no lifecycle at all. Such a tree has
-// nothing open to run in, and only the promotion opens its next epoch, so the root stays queued
-// whatever its gate says, and that promotion brings the members back (dispatch://INFRA-5471). A
-// re-admission of a parked tree finds the lifecycle open, and the gate's opening makes that tree
-// run at once (MembersReturnOwed).
+// The gate says nothing of a root whose members are still owed their return (Issue.MembersOwed)
+// in two cases, and the root stays queued whatever its gate says, so that its promotion opens its
+// tree, starts its architect (admit's LineQueuedRoot branch) and brings the members back
+// (admit's returnOwedMembers). One is a tree whose lifecycle is not open under the workflow: its
+// cleanup reserved or confirmed, as after a tree's close, or no lifecycle at all. Such a tree has
+// nothing open to run in, and only the promotion opens its next epoch.
+// The other is a root on the next change a request started (OnNextChange,
+// admit's continueChange, the one writer of the mark that leaves a change open: a re-admission
+// ends any), whatever its lifecycle says. That change keeps the gate the generation before it
+// opened, so the gate says nothing of the change's own generation. A request on a parked tree, or
+// on a closed one before its tree_close row reserved the cleanup, finds the lifecycle open and the
+// root's architect suspended by the root's leave. Read as running, the tree would start the root's
+// first phase and never that architect: only the promotion starts it (workflow's
+// StartPromotedArchitect). A re-admission of a parked tree finds the lifecycle open, and the
+// opening of the gate it cleared is its new generation's own, so that opening makes the tree run
+// at once (MembersReturnOwed).
 //
 // The one record that carries a run and has still to run here is a root that has just arrived
 // from another tree with the phase it ran there (Issue.HandedOverFrom): that run belonged to the
@@ -2031,7 +2061,7 @@ func QueuedRoot(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) b
 // it here again and promote it a second time, starting its merger over a merge that has already
 // been made.
 func ran(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
-	gateSaysRan := gate.EverOpened() && !(issue.MembersOwed && !lifecycle.OpenUnderWorkflow())
+	gateSaysRan := gate.EverOpened() && !(issue.MembersOwed && (!lifecycle.OpenUnderWorkflow() || OnNextChange(issue)))
 	return issue.HandedOverFrom == "" && (issue.CarriesRun() || gateSaysRan)
 }
 

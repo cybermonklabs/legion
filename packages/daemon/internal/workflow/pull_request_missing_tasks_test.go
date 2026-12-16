@@ -14,7 +14,7 @@ import (
 
 // Of a plan of several tasks, the notice that a task's pull request is missing names the topic of
 // the agent of that task's open implementer run (taskWorkerOf), not the role's first run.
-// LEGION-208's tasks a and b stand at their implementer's steps under two
+// The issue's tasks a and b stand at their implementer's steps under two
 // agents (impl-a and impl-b); b's implementer completed at head-b, and a's started since, so the
 // implementer's row now is a's, which names impl-a. Where GitHub shows no open pull request on b's
 // branch (intake.PullRequestMissing), and where b's pull request opens at another head than b's

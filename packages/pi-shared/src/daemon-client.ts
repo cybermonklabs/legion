@@ -57,6 +57,7 @@ import {
   type LegionRegistration,
   LegionReleaseRecordsRequest,
   LegionReleaseRecordsResponse,
+  LegionReviewAssignRequest,
   LegionRootCloseRequest,
   LegionSignOffRequest,
   LegionStallStoppedRequest,
@@ -298,11 +299,10 @@ export interface LegionDaemonClient {
   readonly issuePodUpdate: (
     input: z.input<typeof LegionPodUpdateRequest>
   ) => Promise<z.output<typeof LegionPodUpdateResponse>>;
-  /** The controller's read-back of one of its daemon notices: the notice the daemon published to
+  /** The daemon's read-back of one of its controller notices: the notice the daemon published to
    * this project's controller under `key`, the outbox key a notice's Envoy delivery names, as the
-   * daemon published it, and the issue it is of. A daemon notice that reaches the controller over
-   * Envoy is a hint and no proof, and the notice this answers is the one the controller is shown
-   * (pi-envoy's `controllerInbound`). Refused for a grant that is no controller's
+   * daemon published it, and the issue it is of. No plugin code calls it: the client answers every
+   * route of the daemon's table. Refused for a grant that is no controller's
    * (`CONTROLLER_REQUIRED`), a key that is no outbox key (`INVALID_KEY`), and a key under which
    * the daemon published no notice to this project's controller, or no longer keeps one past its
    * retention (`NOTICE_NOT_FOUND`, 404). A daemon that predates the route answers 404 with no
@@ -414,6 +414,16 @@ export interface LegionDaemonClient {
   readonly childRerun: (
     input: z.input<typeof LegionChildRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
+  /** The architect's `assign_review` (`POST /legion/v1/reviews/assign`, entry 20261213110235,
+   * review-assignment): the reviewer of an issue of its tree reviews one pull request of the
+   * issue's repository at one head, while the issue's own pull request is not open. The daemon
+   * records it in place of the issue's last assignment and retries the issue's reviewer where its
+   * claim failed under cause `assigned_head_moved`, a moved head of an earlier assignment, answering
+   * 503 `DAEMON_STOPPING` with the assignment recorded where the daemon's stop refused that retry;
+   * a push to that pull request needs another assignment. */
+  readonly reviewAssign: (
+    input: z.input<typeof LegionReviewAssignRequest>
+  ) => Promise<z.output<typeof LegionEmptyResponse>>;
   /** The owner's `register_plan` (contract 219): the plan in one version of a document of the
    * issue, which the daemon reads from Dispatch at that version. The answer is the plan it took,
    * each task with the tasks it needs and the plan with the tasks its version added (the contract
@@ -463,9 +473,8 @@ export class LegionDaemonApiError extends Error {
 }
 
 /** Whether `error` is the answer a daemon gives a route it has no handler for: a 404 in its
- * refusal shape with no code, so a daemon that predates the route. pi-legion's controller notice
- * reader (`src/controller-notice-reader.ts`) and its report of a stopped stall watch
- * (`src/stall-evidence.ts`) read it. */
+ * refusal shape with no code, so a daemon that predates the route. pi-legion's report of a
+ * stopped stall watch (`src/stall-evidence.ts`) reads it. */
 export function routeNotServed(error: unknown): boolean {
   return (
     error instanceof LegionDaemonApiError &&
@@ -1188,6 +1197,8 @@ export function createLegionDaemonClient(
       post("/legion/v1/roots/close", LegionRootCloseRequest, LegionEmptyResponse, input),
     childRerun: (input) =>
       post("/legion/v1/children/rerun", LegionChildRequest, LegionEmptyResponse, input),
+    reviewAssign: (input) =>
+      post("/legion/v1/reviews/assign", LegionReviewAssignRequest, LegionEmptyResponse, input),
     planRegister: (input) =>
       post(
         "/legion/v1/plans/register",

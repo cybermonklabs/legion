@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -296,19 +297,61 @@ func RunPhase(kind string, role claim.Role) (phase.Phase, bool) {
 	return "", false
 }
 
-// RunningRow is one task of an issue's plan rows as the read of its steps gives it (RunningColumn,
+// legionStepRoles is Legion's own roles of a step, as an SQL list of literals
+// built once at init (builtSQL). Each runs as a phase of its own (plan.RunsAs),
+// and a step of any other role runs as step. Each name matches the role grammar,
+// so none needs an escape.
+var legionStepRoles = builtSQL("'" + strings.Join([]string{string(claim.RolePlanner), string(claim.RoleImplementer),
+	string(claim.RoleTester), string(claim.RoleReviewer), "acceptance"}, "', '") + "'")
+
+// StepRoleSQL is the role of the step an issue stands at, over key and generation, SQL
+// expressions of the issue's key and of its run's generation: the role of the plan_steps row at
+// the place of a task of the run whose place is a step that runs as step (plan_tasks.running_kind
+// 'step', its role none of Legion's own roles of a step, legionStepRoles), the first in task id
+// order that runs or is held there (a held task stands at its place as the running task of a held
+// issue does) and whose start was delivered, else the first that is stopped there, since a stopped
+// task keeps its place; and the empty string where the run has no plan rows or no such task
+// stands at such a step: no act yet (a task that has not started, or that stopped before its first
+// step), a step of one of Legion's own roles, which runs as that role's phase, its retro or its
+// merge. So an issue at step records the role of the step of its own scope, the first running
+// step at step as the issue's running steps name it (record.Issue.WorkerAt), and never the role
+// of another task's step at a phase of Legion's own, which can come before it in task id order. A
+// step that waits for its agent (plan_tasks.step_wait) is left out, as the issue's running steps
+// leave it out (RunningColumn): nothing of it has started, and the role the state route serves is
+// the role of the first running step at step, so a role read from a step that waits would be one
+// the route never served. The subquery finds one row at most whatever the plan's count of tasks.
+//
+// It is the one statement of that rule, and its one reader embeds this text: the value each write
+// of an issue records in issues.observed_step_role (record.Postgres.PutIssue). The issue's own
+// record reads that stored value back (record.Issue.ObservedStepRole), the step role the state
+// route serves and the state events compare, and computes none; its running steps and the idle
+// view read each running step of the issue (RunningColumn). No statement of the store judges a
+// queued start by it: whether a start is the work of the step the task stands at is
+// record.Issue.HoldsQueued's one statement to say, which the workflow asks of the starts
+// store.PodRecords.SlotWaitingStarts reads.
+func StepRoleSQL(key, generation string) string {
+	return `coalesce((select s.role from plan_tasks t join plan_steps s on s.issue = t.issue and s.generation = t.generation
+		and s.task = t.task and s.position = t.position
+		where t.issue = ` + key + ` and t.generation = ` + generation + ` and t.running_kind = 'step' and s.role not in (` + string(legionStepRoles) + `)
+		and (t.state in ('running', 'held') and t.step_wait = '' or t.state = 'stopped') order by t.state = 'stopped', t.task limit 1), '')`
+}
+
+// RunningRow is one step of an issue's plan rows as the read of its steps gives it (RunningColumn,
 // StoppedColumn, ActsColumn, AgentWaitersColumn): the task, whether it is held (record.TaskHeld),
-// the place it stands at (record.TaskPlace's Kind and Position), and one plan step of the task:
-// the step at the place for a step, and for a retro and a merge the task's last step of the type
-// implementation, which runs its retro. That step's agent works a step and a retro. A merge is the
-// merger's own, which no plan step names, and its row carries the step for the one read of a merge
-// as the retro: a parent held for its children before both, which stands at its retro on every
-// line (record.RunningOf). Role, Key, Agent and At are that step's role, agent key, agent name and
-// place (record.PlanStep's Role, AgentKey, Agent and Position), and OfAnotherRole whether that step
-// is of another role than its agent's own (OfAnotherRoleSQL, record.PlanStep.OfAnotherRole), each
-// empty, zero or false where the task has no such step: a retro or a merge of a task with no step
-// of the type implementation. It holds the rows as the store keeps them and decides nothing:
-// record.RunningOf reads the steps from them.
+// the place it stands at (record.TaskPlace's Kind and Position), and a plan step of the task: the
+// step at the place for a step, each step the plan joins to it (record.PlanStep.Together) whose
+// report the join has not taken (plan_tasks.join_reported), each in a row of its own, and for a
+// retro and a merge the task's last step of the type implementation, which runs its retro. That
+// step's agent works a step and a retro. A merge is the merger's own, which no plan step names, and
+// its row carries the step for the one read of a merge as the retro: a parent held for its children
+// before both, which stands at its retro on every line (record.RunningOf). Role, Key, Agent and At
+// are that step's role, agent key, agent name and place (record.PlanStep's Role, AgentKey, Agent and
+// Position), and OfAnotherRole whether that step is of another role than its agent's own
+// (OfAnotherRoleSQL, record.PlanStep.OfAnotherRole), each empty, zero or false where the task has
+// no such step: a retro or a merge of a task with no step of the type implementation. Lead is the
+// role of the step at the task's place, the first step of a join, whose phase each step of the join
+// stands at; Role itself for a step joined to none, and empty for a retro and a merge. It holds the
+// rows as the store keeps them and decides nothing: record.RunningOf reads the steps from them.
 type RunningRow struct {
 	Task          string `json:"task"`
 	Held          bool   `json:"held"`
@@ -319,6 +362,7 @@ type RunningRow struct {
 	Agent         string `json:"agent"`
 	At            int    `json:"at"`
 	OfAnotherRole bool   `json:"of_another_role"`
+	Lead          string `json:"lead"`
 }
 
 // RunningColumn is the one read of an issue's running steps from its plan rows: an SQL expression
@@ -327,14 +371,52 @@ type RunningRow struct {
 // issue's pod (store.readIdleView, PodKeepOf): the store and record
 // import neither each other, and both import this package. It is NULL where the run has no plan
 // rows (issue_plans holds none at its generation), and otherwise a JSON array of one RunningRow
-// for each task of the run in the state running or held whose step's start was delivered
-// (plan_tasks.step_wait is empty), standing at a step its plan rows hold, at its retro or at its
-// merge, in task id order: a held task stands at its place as the running task of a held issue
+// for each step of each task of the run in the state running or held whose step's start was
+// delivered (plan_tasks.step_wait is empty), standing at a step its plan rows hold, at its retro
+// or at its merge, in task id order and then in place order: at a step, the step at the task's
+// place and each step the plan joins to it, those whose report the join has taken left out
+// (plan_tasks.join_reported). A held task stands at its place as the running task of a held issue
 // does, and its row says it is held. A step that waits for its agent is in no row, and neither is
-// a task at no act, waiting, stopped, done or left. DecodeRunning reads it.
+// a task at no act, waiting, stopped, done or left, or a task whose every step at its place has
+// reported. DecodeRunning reads it.
 func RunningColumn(key, generation string) string {
 	return stepsColumn(key, generation, `t.state in ('running', 'held') and t.step_wait = ''`, `t.task`)
 }
+
+// JoinedReviewColumn is the read of the tasks of an issue's run that stand at a join holding a
+// step of the role reviewer: an SQL expression over key and generation, as RunningColumn is, which
+// record's issueColumns reads with every issue (record.Issue.JoinedReviewTasks). It is the id of
+// each task in the state running or held that stands at a step the plan joins a later step to
+// (plan_steps.together), where that step or one joined to it is the reviewer's, in task id order,
+// and NULL where there is none. It says where the task stands, whether the reviewer's step runs,
+// waits for its agent (plan_tasks.step_wait) or has reported (plan_tasks.join_reported):
+// RunningColumn holds the step in the first case alone. It does not say the round is open there:
+// record.Issue.ReviewRoundOpen decides that, so a held task is listed while its round is closed;
+// ReviewRoundStands still counts the round as standing there.
+//
+// It reads the tasks only where the run stores a join: a plan_steps row at the key and generation
+// marked together. A run with none answers NULL without that read, as the read itself would
+// answer, so the guard changes no answer. Over a list of issues PostgreSQL runs the guard as one
+// hashed subplan, a single scan of plan_steps, as it runs stepsColumn's guard on issue_plans, so
+// the read of the tasks and its probes of plan_steps run for the runs that join alone, not once
+// for every issue of the list.
+func JoinedReviewColumn(key, generation string) string {
+	return `case when exists (select 1 from plan_steps p where p.issue = ` + key + ` and p.generation = ` + generation + ` and p.together) then ` +
+		`(select array_agg(t.task order by t.task) from plan_tasks t ` +
+		`where t.issue = ` + key + ` and t.generation = ` + generation + ` and t.state in ('running', 'held') and t.running_kind = 'step' ` +
+		`and exists (select 1 from plan_steps j where j.issue = t.issue and j.generation = t.generation and j.task = t.task ` +
+		`and j.position = t.position + 1 and j.together) ` +
+		`and exists (select 1 from plan_steps s where s.issue = t.issue and s.generation = t.generation and s.task = t.task ` +
+		`and s.role = 'reviewer' and ` + joinedToPlaceSQL + `)) end`
+}
+
+// joinedToPlaceSQL holds for s, a step of the task of t, that stands at the task's place or is
+// joined to the step there: every step after that place up to s runs together with the step before
+// it (plan_steps.together). stepsColumn reads each step of a join by it and JoinedReviewColumn
+// finds the reviewer's step among the same steps, so the two reads cannot disagree on which steps
+// a join holds. Each read keeps its own filter of whether such a step runs, waits or has reported.
+const joinedToPlaceSQL = `(s.position >= t.position and not exists (select 1 from plan_steps g where g.issue = t.issue ` +
+	`and g.generation = t.generation and g.task = t.task and g.position > t.position and g.position <= s.position and not g.together))`
 
 // StoppedColumn is RunningColumn's read of the tasks of the run in the state stopped instead:
 // the step each stands at, which its stop ended (record.StoppedStep).
@@ -357,7 +439,10 @@ func AgentWaitersColumn(key, generation string) string {
 }
 
 // stepsColumn is the read RunningColumn, StoppedColumn, ActsColumn and AgentWaitersColumn make, of
-// the tasks the SQL condition which names, over their alias t, in the SQL order order names.
+// the tasks the SQL condition which names, over their alias t, in the SQL order order names and then
+// by the place of each step. A step joins the step at the task's place where every step after that
+// place up to it runs together with the step before it (plan_steps.together), and the step of a
+// retro and of a merge is the task's last of the type implementation.
 // Pick the steps before resolving their distinct named agents, so sharing an agent across tasks
 // reads its claim once. Join those materialized roles as a set, not a per-step subquery.
 // The parenthesized groups keep each concatenation chain short, so the claims walk reads every
@@ -366,18 +451,22 @@ func stepsColumn(key, generation, which, order string) string {
 	return (`case when exists (select 1 from issue_plans p where p.issue = ` + key + ` and p.generation = ` + generation + `) then ` +
 		`coalesce((with task_steps as materialized (`) +
 		(`select t.issue, t.generation, t.task, t.state, t.running_kind, t.position, t.step_wait_since,
-			a.role, a.agent_key, a.agent, a.position as at
+			a.role, a.agent_key, a.agent, a.position as at,
+			case when t.running_kind = 'step' then coalesce((select l.role from plan_steps l
+			where l.issue = t.issue and l.generation = t.generation and l.task = t.task and l.position = t.position), '') else '' end as lead
 			from plan_tasks t left join lateral (select s.role, s.agent_key, s.agent, s.position from plan_steps s
 			where s.issue = t.issue and s.generation = t.generation and s.task = t.task
-			and (t.running_kind = 'step' and s.position = t.position or t.running_kind in ('retro', 'merge') and s.type = 'implementation')
-			order by s.position desc limit 1) a on true
+			and (t.running_kind = 'step' and ` + joinedToPlaceSQL + ` and not s.position = any(t.join_reported)
+			or t.running_kind in ('retro', 'merge') and s.type = 'implementation' `) +
+		(`and not exists (select 1 from plan_steps r where r.issue = t.issue and r.generation = t.generation and r.task = t.task
+			and r.type = 'implementation' and r.position > s.position))) a on true
 			where t.issue = ` + key + ` and t.generation = ` + generation + ` and ` + which +
 			` and (t.running_kind in ('retro', 'merge') or t.running_kind = 'step' and a.role is not null)),
 			` + AgentRolesCTE("task_steps") + ` `) +
 		(`select json_agg(json_build_object('task', t.task, 'held', t.state = 'held', 'kind', t.running_kind,
 			'position', t.position, 'role', coalesce(t.role, ''), 'key', coalesce(t.agent_key, ''), 'agent', coalesce(t.agent, ''),
-			'at', coalesce(t.at, 0), 'of_another_role', coalesce(` + OfAnotherRoleSQL("t") +
-			`, false)) order by ` + order + `)
+			'at', coalesce(t.at, 0), 'lead', t.lead, 'of_another_role', coalesce(` + OfAnotherRoleSQL("t") +
+			`, false)) order by ` + order + `, t.at)
 			from task_steps t ` + AgentRoleJoinSQL("t") + `), '[]') end`)
 }
 

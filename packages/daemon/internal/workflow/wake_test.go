@@ -28,7 +28,7 @@ var wakeAt = time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC)
 
 const wakeIssueGeneration = 7
 
-// wakeRig is a released pod the tests wake: a root LEGION-208 implementing at generation 7 on
+// wakeRig is a released pod the tests wake: a root implementing at generation 7 on
 // today's default plan (seedAt), its pull request sjawhar/legion#42 open at head1, and its
 // implementer and architect claims both suspended with the source `released`, which is the state a
 // release leaves a pod in.

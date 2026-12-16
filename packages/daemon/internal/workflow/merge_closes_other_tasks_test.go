@@ -14,10 +14,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// mergesAfterTwo is LEGION-208 standing in merging on a plan of three tasks and the tasks beside:
-// a needs b and c, so a merges by itself, and stands at its merge, its pull request #42 on the
-// issue's branch; b and c are done, b's pull request #45 open on legion/LEGION-208.b and c's #46
-// open on legion/LEGION-208.c. Each task beside holds legion/LEGION-208.<id> and no pull request.
+// mergesAfterTwo is the root standing in merging on a plan of three tasks and the tasks beside: a
+// needs b and c, so a merges by itself, and stands at its merge, its pull request #42 on the
+// issue's branch; b and c are done, b's pull request #45 open on b's own branch and c's #46 open on
+// c's. Each task beside holds a branch of its own and no pull request.
 func mergesAfterTwo(t *testing.T, beside ...planTask) (*pgxpool.Pool, func(string, intake.Fact) intake.Result) {
 	t.Helper()
 	pool := migratedPool(t)

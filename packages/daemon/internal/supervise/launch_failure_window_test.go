@@ -179,7 +179,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		h.must(RequestRetry{Claim: h.token})
 		wantWaitingOutTheHour(h, 0, epoch.Add(40*time.Minute))
 
-		if err := h.m.ForgetLaunchFailures(h.ctx, SuspendedByOperator); err != nil {
+		if err := h.m.ForgetLaunchFailures(h.ctx, string(SuspendedByOperator)); err != nil {
 			t.Fatalf("empty the window: %v", err)
 		}
 		h.advance(0)
@@ -196,7 +196,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 
 	t.Run("a person's retry that empties the window of a failed claim lets the workflow's retry launch it", func(t *testing.T) {
 		h := windowHarnessOf(t, failedWithinTheHour(failureLimit), true)
-		if err := h.m.ForgetLaunchFailures(h.ctx, SuspendedByOperator); err != nil {
+		if err := h.m.ForgetLaunchFailures(h.ctx, string(SuspendedByOperator)); err != nil {
 			t.Fatalf("empty the window: %v", err)
 		}
 		h.wantState(StateFailed)

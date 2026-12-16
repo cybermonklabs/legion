@@ -205,14 +205,6 @@ func (r *ownerRig) echo(key, status string) {
 		HandedOver: recorded.HandedOver, DaemonActor: true})
 }
 
-// deref is the string value points to, "" for nil.
-func deref(value *string) string {
-	if value == nil {
-		return ""
-	}
-	return *value
-}
-
 func (r *ownerRig) applyEvent(eventID string, fact intake.DispatchIssue) {
 	r.t.Helper()
 	if r.mirrored {
@@ -705,8 +697,9 @@ func TestTheOwningArchitectsMoveInAClosedTreeIsSetBackAndAPersonsStands(t *testi
 // with its production check open (workflow's personClosedPast, then its leave). The owner's backlog
 // on it afterwards is set back as any session's write of the tree is: the child stays done, the
 // daemon writes done back over the backlog, and the check runs on with its claims and its pod. A
-// person's backlog on the same record stands: the checking role's claim is suspended with the rest
-// and the check's pod goes.
+// person's backlog on the same record stands: the other claims of the child are suspended, while
+// the checking role's claim and the pod stay and the check runs on, since a park of a merged closed
+// child keeps a running check (workflow's leave).
 func TestTheOwningArchitectsBacklogOfAChildAPersonClosedAfterItsMergeIsSetBack(t *testing.T) {
 	t.Parallel()
 	closedAfterItsMerge := func() *ownerRig {
@@ -731,8 +724,11 @@ func TestTheOwningArchitectsBacklogOfAChildAPersonClosedAfterItsMergeIsSetBack(t
 	if got := issue(t, person.pool, ownerChild); got.Phase != phase.Done || got.Status != "backlog" {
 		t.Fatalf("%s after a person's backlog = phase %s, status %s, want done at backlog", ownerChild, got.Phase, got.Status)
 	}
-	if !slices.Contains(rolesOf(added, "suspend"), claim.RoleTester) || len(payloadsOf[record.IssueSuspend](added)) != 1 {
-		t.Fatalf("the rows a person's backlog on %s added = %#v, want the tester's claim suspended and the pod suspended", ownerChild, added)
+	suspended := rolesOf(added, "suspend")
+	if check := person.check(ownerChild); len(suspended) == 0 || slices.Contains(suspended, claim.RoleTester) ||
+		len(payloadsOf[record.IssueSuspend](added)) != 0 || check == nil || !check.Open() {
+		t.Fatalf("the rows a person's backlog on %s added = %#v, with its check %+v, want the other claims suspended, the tester's claim and the pod kept and the check open",
+			ownerChild, added, check)
 	}
 
 	owner := closedAfterItsMerge()

@@ -111,9 +111,11 @@ func closeFinishingTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, 
 }
 
 // reopenFinishingTree sets the root that left the workflow, closed or parked, todo again, a
-// person's re-admission of its tree.
+// person's re-admission of its tree. A closed root holds no merge in its record, so the person
+// first confirms that its work never merged (D17), and the todo re-admits the tree as today.
 func reopenFinishingTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler) {
 	t.Helper()
+	confirmNeverMerged(t, pool, finishedRoot)
 	apply(t, pool, admission, "root-reopened", intake.DispatchIssue{Key: finishedRoot, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo", Title: finishedRoot, Rank: "A", HandedOver: true}, engine)
 }
 

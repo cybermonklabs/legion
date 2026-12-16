@@ -68,18 +68,28 @@ been read. Until then the spec says "cause: not yet read" and the plan's first t
 The error text names only the assertion that gave up, never why the state it waited for did not
 arrive.
 
-What to read, in this order, for each failing scenario:
+What to read, in this order, for each failing scenario. The suite's own trace (`trace` in
+`packages/dispatch/e2e/playwright.config.ts`, the one CI keeps and a default local run records)
+holds no network log and no screencast frames: it sets `snapshots: false`, and Playwright 1.64.1
+then writes `*-trace.network` empty, since it records the network only beside the DOM snapshots
+(`playwright-core/lib/coreBundle.js:26931-26933`), and `screenshots: false` leaves out the
+frames. An empty `*-trace.network` is no evidence that no request failed. Read steps 2 and 3 from
+a full trace: rerun the scenario locally as the paragraph of `trace` in
+`packages/dispatch/e2e/README.md` says (`screenshots: true` and `snapshots: true` in the config's
+`trace`, then `--retries=0 --trace on`). The kept trace's own view of the page is the failure
+screenshot beside it, `test-failed-<n>.png`.
 
 1. `test.trace` — the action timeline. Find the assertion that failed, then the last action the
    test performed before it. A `page.reload()`, `page.goto()`, or `context.close()` within a few
    milliseconds of a click that starts a write is the test racing itself.
-2. `*-trace.network` — the HAR. For the request the assertion depends on, read `time` and
-   `timings.wait` (the server's share). A status of −1 is a request the browser abandoned; look at
-   what navigation started right after it. A websocket's `time` is the span from its first to its
-   last frame (playwright-core 1.63 `harTracer`), so a socket that stays busy through the failing
-   window rules out a stalled connection.
-3. The screencast frames on **the typist's own page**, not only the receiver's. If the typed text
-   is missing from the page that typed it, propagation is not the question.
+2. `*-trace.network` of a full trace — the HAR. For the request the assertion depends on, read
+   `time` and `timings.wait` (the server's share). A status of −1 is a request the browser
+   abandoned; look at what navigation started right after it. A websocket's `time` is the span
+   from its first to its last frame (playwright-core 1.63 `harTracer`), so a socket that stays
+   busy through the failing window rules out a stalled connection.
+3. The screencast frames of a full trace on **the typist's own page**, not only the receiver's
+   (the kept trace has only the failure screenshot). If the typed text is missing from the page
+   that typed it, propagation is not the question.
 
 Then classify: a test-owned race (fix the test — wait for the server-visible effect of the write
 before reloading or navigating: the reply rendered in its thread, an `expect.poll` on the API
@@ -95,8 +105,8 @@ the `dispatch` job as an artifact. Since LEGION-94 the artifact is
 addressable by name; see
 [`github/run-download-by-name-picks-one-of-several-same-named-artifacts.md`](../github/run-download-by-name-picks-one-of-several-same-named-artifacts.md)
 for why the unnumbered name lost two of the three attempts here. Unzip `trace.zip`; the files
-above sit at its root, the frames under `resources/` named by the `file` field of each
-`screencast-frame` event (not by `sha1`).
+above sit at its root, and in a full trace the frames sit under `resources/` named by the `file`
+field of each `screencast-frame` event (not by `sha1`); the trace CI keeps has no frames.
 
 ## Fixing the two races
 

@@ -46,7 +46,7 @@ func (r *outbox) ownerJoin(ctx context.Context, row record.OutboxRow, payload re
 	if !current {
 		return nil
 	}
-	head, conflicts, err := r.joinOwnerParts(ctx, issue, payload.Branch, payload.SourceHeads, payload.PartHeads, payload.AttestationHeads)
+	head, conflicts, err := r.joinOwnerParts(ctx, row, issue, payload.Branch, payload.SourceHeads, payload.PartHeads, payload.AttestationHeads)
 	if err != nil {
 		return fmt.Errorf("join parts of task %s of %s: %w", payload.Task, issue.Key, err)
 	}
@@ -60,7 +60,8 @@ func (r *outbox) ownerJoin(ctx context.Context, row record.OutboxRow, payload re
 
 // joinOwnerParts merges the sink and required attestation commits, then proves that the resulting
 // head contains every required part and attestation. Conflicts are returned for the owner to repair.
-func (r *outbox) joinOwnerParts(ctx context.Context, issue record.Issue, branch string, sources, parts, attestations map[string]string) (string, []string, error) {
+// Each need names a recorded commit, so the join keeps no heads on row (joinBranchAt's immutable).
+func (r *outbox) joinOwnerParts(ctx context.Context, row record.OutboxRow, issue record.Issue, branch string, sources, parts, attestations map[string]string) (string, []string, error) {
 	ids := slices.Sorted(maps.Keys(sources))
 	needs := make([]record.PlanTask, 0, len(ids)+len(attestations))
 	for _, id := range ids {
@@ -69,7 +70,7 @@ func (r *outbox) joinOwnerParts(ctx context.Context, issue record.Issue, branch 
 	for _, id := range slices.Sorted(maps.Keys(attestations)) {
 		needs = append(needs, record.PlanTask{Task: id, Branch: attestations[id]})
 	}
-	conflicts, unmerged, github, repo, err := r.joinBranchAt(ctx, issue, branch, needs, true)
+	conflicts, unmerged, github, repo, err := r.joinBranchAt(ctx, row, nil, issue, branch, needs, true)
 	if err != nil {
 		return "", nil, err
 	}

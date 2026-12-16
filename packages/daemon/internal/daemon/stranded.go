@@ -27,7 +27,7 @@ const strandedReportTimeout = 5 * time.Second
 // of each pod's newest release that suspended a role alone and the wakes a pause held, and the
 // rows a stuck pass has already marked included, since those are exactly the pods a wake never
 // brought back), each by the claim its wake brought back (store.PodResume.Claim) and measured from
-// its stuck clock, and none of a project paused now (decision 14 of dispatch://INFRA-3759). It is
+// its stuck clock, and none of a project paused now. It is
 // read only when the project holds a released claim, so a deployment that releases no pod makes no
 // query for one.
 //

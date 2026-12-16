@@ -30,6 +30,7 @@ go_library(
         "awareness_relay.go",
         "block_index.go",
         "block_index_roll.go",
+        "check_branches.go",
         "ci_check.go",
         "closed_version_blocks.go",
         "compaction.go",
@@ -104,6 +105,7 @@ go_library(
         "testhooks.go",
         "testhooks_late_publication.go",
         "testhooks_rooms.go",
+        "testhooks_task_progress.go",
         "tree.go",
         "typed_sources.go",
         "upload_rebuild.go",
@@ -214,6 +216,7 @@ go_test(
         "block_index_writers_test.go",
         "block_path_visits_test.go",
         "block_pointer_links_test.go",
+        "check_branches_test.go",
         "ci_check_test.go",
         "clock_seams_test.go",
         "closed_edit_source_gate_test.go",
@@ -338,6 +341,7 @@ go_test(
         "pending_authors_test.go",
         "persist_never_waits_test.go",
         "persistence_test.go",
+        "plan_task_size_test.go",
         "precondition_race_test.go",
         "precondition_token_test.go",
         "process_pair_test.go",
@@ -441,6 +445,7 @@ go_test(
         "stored_attribute_reads_test.go",
         "stored_text_earlier_renderer_test.go",
         "stored_text_read_test.go",
+        "stored_version_seed_test.go",
         "storedorder_equivalence_test.go",
         "storedorder_format_test.go",
         "storedorder_pending_test.go",
@@ -449,8 +454,10 @@ go_test(
         "suppress_slot_test.go",
         "swept_preload_test.go",
         "task_progress_backoff_test.go",
+        "task_progress_bounds_test.go",
         "task_progress_test.go",
         "testhooks_rooms_test.go",
+        "testhooks_task_progress_test.go",
         "token_corpus_test.go",
         "token_step_test.go",
         "tokens_test.go",
@@ -492,13 +499,16 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc:testdata/fixtures.json",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
+    deadline = 3600,  # keep
     embed = [":docs"],
     # Go's cleanup detector, for the one package that registers a cleanup, in every run of it.
     env = {"GODEBUG": "checkfinalizers=1"},  # keep
-    # Its tests run the host Go in the checkout, with the runner's module cache.
+    # Its tests run the host Go in the checkout, with the runner's module cache. slow: it measures
+    # above 600 s uncached in .github/ci/test-times.json, so pull requests leave it out.
     tags = [
         "no-sandbox",
         "requires-network",
+        "slow",
     ],  # keep
     deps = [
         "//packages/envoy/internal/clock",
@@ -576,6 +586,13 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[0]),
     ],
+    # Its own tags, with native-envoy-go, which docs_test lacks: the native race legs run every test
+    # of this group, and docs_test also runs tests they skip.
+    tags = [
+        "native-envoy-go",
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
 # keep
@@ -585,6 +602,13 @@ go_test_part(
     args = [
         "-test.run",
         anchored(GROUPS[1]),
+    ],
+    # Its own tags, with native-envoy-go, which docs_test lacks: the native race legs run every test
+    # of this group, and docs_test also runs tests they skip.
+    tags = [
+        "native-envoy-go",
+        "no-sandbox",
+        "requires-network",
     ],
 )
 
@@ -599,6 +623,7 @@ go_test_part(
         "^TestXidWindow",
         "-test.v",
     ],
+    deadline = 600,
     env = {
         "DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1",
         "GODEBUG": "checkfinalizers=1",
@@ -609,6 +634,7 @@ go_test_part(
     tags = [
         "exclusive",
         "external",
+        "requires-network",
     ],
 )
 
@@ -635,11 +661,16 @@ go_test_part(
         ]),
         "-test.v",
     ],
+    deadline = 480,
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
-# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
+# under this directory.
 # keep
 filegroup(
     name = "tree",

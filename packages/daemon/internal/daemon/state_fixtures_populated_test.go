@@ -218,7 +218,7 @@ func populatedRecord(s *seeding) {
 	stepHeld := issue("LEGION-241", "LEGION-241", phase.Held, "in_progress", "acme/widgets", 1, 17)
 	stepHeld.Hold = &record.Hold{From: phase.Step, Reason: record.HoldEscalated}
 
-	// LEGION-240's and LEGION-241's architects gave the owner's plan `implementer checker`, the
+	// stepAtWork's and stepHeld's architects gave the owner's plan `implementer checker`, the
 	// checker a step of the type testing (workflow's planGiven, record.Store.PutPlan), before each
 	// issue's record below stands on it: each task moved on to the checker's step 2 when its
 	// implementer completed (workflow's moveTask), which the seed of the record writes
@@ -261,20 +261,20 @@ func populatedRecord(s *seeding) {
 	} {
 		run.open(s)
 	}
-	// LEGION-208's second reviewer entry starts at the review event's moment (populatedIntake),
+	// The root's second reviewer entry starts at the review event's moment (populatedIntake),
 	// before the current implementation. SeedEntry ends it without moving the task or creating
 	// a live reviewer claim.
 	s.in("the ended review of LEGION-208", func(ctx context.Context, tx pgx.Tx) error {
 		_, err := recordtest.SeedEntry(ctx, tx, s.records, "LEGION-208", claim.RoleReviewer, record.RunEntry{Entry: 2}, at(22, 6, 2, 0))
 		return err
 	})
-	// LEGION-210's implementer stands on the entry its start raised on the run the hold keeps
+	// The escalated root's implementer stands on the entry its start raised on the run the hold keeps
 	// going, so its row reads the return counts kept on that run's task (recordtest.SeedEntry).
 	s.in("the implementer's entry of LEGION-210", func(ctx context.Context, tx pgx.Tx) error {
 		_, err := recordtest.SeedEntry(ctx, tx, s.records, "LEGION-210", claim.RoleImplementer, record.RunEntry{Entry: 1}, at(22, 6, 0, 0))
 		return err
 	})
-	// LEGION-218's and LEGION-219's starts raised implementer entries on runs that ended when
+	// The two reviewing roots' starts raised implementer entries on runs that ended when
 	// the issues moved to review; their tasks keep the return counts (recordtest.SeedEntry).
 	s.in("the implementer's entry of LEGION-218", func(ctx context.Context, tx pgx.Tx) error {
 		_, err := recordtest.SeedEntry(ctx, tx, s.records, "LEGION-218", claim.RoleImplementer, record.RunEntry{Entry: 1}, at(22, 8, 20, 0))
@@ -284,7 +284,7 @@ func populatedRecord(s *seeding) {
 		_, err := recordtest.SeedEntry(ctx, tx, s.records, "LEGION-219", claim.RoleImplementer, record.RunEntry{Entry: 2}, at(20, 13, 0, 0))
 		return err
 	})
-	// LEGION-241's checker stands on the entry the move of its task into the checker's step raised,
+	// stepHeld's checker stands on the entry the move of its task into the checker's step raised,
 	// on the run of that step, which the hold for its failed claim keeps going (recordtest.SeedEntry).
 	s.in("the checker's entry of LEGION-241", func(ctx context.Context, tx pgx.Tx) error {
 		_, err := recordtest.SeedEntry(ctx, tx, s.records, "LEGION-241", populatedChecker, record.RunEntry{Entry: 1}, at(22, 7, 58, 30))
@@ -453,10 +453,11 @@ func populatedRecord(s *seeding) {
 	// Each run with plan rows counts its implementer's returns on the plan's one task (workflow's
 	// recordPass, record.Store.PutReturnCounts), which the state serves as the implementer's counts
 	// (projection's Project): the runs of the default steps the seed of each record wrote
-	// (workflow's defaultRows, recordtest.SeedAt). LEGION-208 made three passes, two of them ended by
-	// a review that requested changes, each pair of the moves back that made them; LEGION-210's one
-	// pass ended in its round; LEGION-211's work was sent back once in LEGION-200's tree;
-	// LEGION-218's implementer passed once; and LEGION-219's twice, the first sent back by its
+	// (workflow's defaultRows, recordtest.SeedAt). The root made three passes, two of them ended by
+	// a review that requested changes, each pair of the moves back that made them; the escalated
+	// root's one pass ended in its round; the handed-over root's work was sent back once in the tree
+	// it was handed over from; the waiting reviewing root's implementer passed once; and the stuck
+	// one's twice, the first sent back by its
 	// review.
 	for _, counted := range []struct {
 		key        string
@@ -485,7 +486,7 @@ var populatedStepPlans = map[string]string{
 	"LEGION-241": "b3d5f7a9-1c2e-4d46-8f80-6a2c4e6b8d03",
 }
 
-// populatedStepSteps is the steps of the owner's plan of key, one of LEGION-240 and LEGION-241,
+// populatedStepSteps is the steps of the owner's plan of key, one of the keys of populatedStepPlans,
 // `implementer checker`, the checker a step of the type testing.
 func populatedStepSteps(key string) []record.PlanStep {
 	return []record.PlanStep{
@@ -552,10 +553,10 @@ func populatedClaims(s *seeding, rows populatedRows) {
 		// stands now, and nothing queued a start of one, so the stall reading's second arm holds
 		// (admit/architect_stall.go's architectClaimUnreachable).
 		{Issue: "LEGION-210", Role: claim.RoleArchitect, Entry: 1, EntryRaisedAt: at(21, 19, 5, 26)},
-		// LEGION-210's, LEGION-211's, LEGION-218's and LEGION-219's implementers count their returns
-		// on their runs' tasks (populatedRecord), as LEGION-208's does, so their rows hold none.
+		// The escalated, handed-over and two reviewing roots' implementers count their returns
+		// on their runs' tasks (populatedRecord), as the root's does, so their rows hold none.
 		{Issue: "LEGION-210", Role: claim.RoleImplementer, Claim: token("LEGION-210", claim.RoleImplementer)},
-		// The transition that sent LEGION-211's work back raised its implementer's entry 2 on its
+		// The transition that sent the handed-over root's work back raised its implementer's entry 2 on its
 		// run; its claim was given entry 1.
 		{Issue: "LEGION-211", Role: claim.RoleImplementer, Claim: token("LEGION-211", claim.RoleImplementer)},
 		// LEGION-220's own architect was started on its entry when the child's first phase began,
@@ -574,7 +575,7 @@ func populatedClaims(s *seeding, rows populatedRows) {
 			Decision: &record.ReviewDecision{State: "approved", Head: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
 				ToldStuckHead: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284", ToldStuckState: record.MergeStateBehind}},
 		// The move of LEGION-240's and LEGION-241's tasks into the checker's step raised the
-		// checker's run entry, which LEGION-240's waiting start carries and LEGION-241's failed
+		// checker's run entry, which stepAtWork's waiting start carries and stepHeld's failed
 		// claim was given (populatedRecord).
 		{Issue: "LEGION-240", Role: populatedChecker},
 		{Issue: "LEGION-241", Role: populatedChecker, Claim: token("LEGION-241", populatedChecker)},

@@ -144,9 +144,9 @@ func newIssueBranchAfterMergeLive(t *testing.T) *issueBranchAfterMergeLive {
 //   - the third: as the first on origin, and in the store as the start of a next change leaves it
 //     (workflow's StartNextChange): generation 2, its next change open at it, the merge its branch
 //     starts from (Issue.NextChangeStart) and the merge snapshot (Issue.Merge) naming its pull
-//     request merged into main at its head, the change following that merge, and no pull request
-//     row, since the start's clear deletes the merged one. Its status stays the in_progress
-//     Dispatch holds for it.
+//     request merged into main at its head, the change following that merge, an open request
+//     carried by the change, and no pull request row. Its status stays the in_progress Dispatch
+//     holds for it.
 func (l *issueBranchAfterMergeLive) seedHistory(r *ownerStepsRig) {
 	t := r.t
 	t.Helper()
@@ -180,6 +180,11 @@ func (l *issueBranchAfterMergeLive) seedHistory(r *ownerStepsRig) {
 		}
 		if wrote, err := r.records.PutMergeSnapshot(ctx, tx, nextChange.key, start); err != nil || !wrote {
 			return fmt.Errorf("the merge snapshot of %s: written %t, %v", nextChange.key, wrote, err)
+		}
+		if _, err := r.records.PutDefect(ctx, tx, record.Defect{Issue: nextChange.key, Generation: 1,
+			Kind: record.DefectKindRequest, Role: claim.RoleController, Text: "Continue the work after the merge.",
+			ReportedAt: at, CarriedBy: 2}); err != nil {
+			return err
 		}
 		return nil
 	}); err != nil {

@@ -33,7 +33,7 @@ var _ Store = NewStore()
 // writes nothing of them, and every read of the issue gives them back with it
 // (TestAnIssueReadsEachOfItsRunningSteps holds that read), so a round trip of such an issue wants
 // them beside the fields PutStanding writes.
-var fixtureRunning = []RunningStep{{Task: plan.DefaultTask, Place: TaskPlace{Kind: PlaceStep, Position: 2},
+var fixtureRunning = []RunningStep{{Task: plan.DefaultTask, Place: TaskPlace{Kind: PlaceStep, Position: 2}, At: TaskPlace{Kind: PlaceStep, Position: 2},
 	Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: claim.Agent(claim.RoleImplementer), RunsAsAgent: claim.Agent(claim.RoleImplementer)}}
 
 // An issue's repository, its default branch and GitHub's spelling of the repository are taken
@@ -1198,10 +1198,12 @@ func TestAWriteThatEndsAHoldEndsItsReasonWhateverWritesIt(t *testing.T) {
 	})
 }
 
-// samePullRequest compares every field pullRequestColumns selects, and what the pull request
-// remembers of its settled heads, its own and its head run's, which pull_request_settled_heads
-// holds, and nothing else: a field the store writes and reads that this passes over is a field
-// TestStoreRoundTripsEveryRecord cannot fail for, however the store treats it. The fields of
+// samePullRequest compares every field pullRequestColumns selects but draft, draft_at and
+// draft_changed_at, and what the pull request remembers of its settled heads, its own and its head
+// run's, which pull_request_settled_heads holds, and nothing else: a field the store writes and
+// reads that this passes over is a field TestStoreRoundTripsEveryRecord cannot fail for, however
+// the store treats it. The three draft columns are written by SetPullRequestDraft alone, never by
+// PutPullRequest, and TestPullRequestDraftObservationsAreFencedAndSurviveOtherWrites round-trips them. The fields of
 // record.PullRequest that no column of that list holds - the attempt counts, the required sets
 // and the head's own counted mark, which PutPullRequest writes its own literals for - are left out
 // for that same reason: the store round-trips none of them.
@@ -1260,10 +1262,10 @@ func TestStoreRoundTripsProductionChecksAndListsTheOpenOnesByTree(t *testing.T) 
 		LastWakeKind: "check wake", LastWakeDetail: "the tester's own wake", LastWakeAt: &lastWoke,
 		WakeAt: &wakeAt, Last: true, FailedLooks: 1,
 		LookID: "LOOKIDOFLOOKTWOOFTHECHECK", LookIDLook: 2, LookIDOpenedAt: opened, OpenedGeneration: 5,
-		// relook_seq and generation are read into their own fields and compared by
-		// sameProductionCheck, so each must stand apart from the other and from zero: a swap of the
-		// two, here or in scanProductionCheck, reads this check back wrong.
-		RelookSeq: 9, Generation: 7,
+		// relook_seq, result_floor and generation are read into their own fields and compared by
+		// sameProductionCheck, so each must stand apart from the others and from zero: a swap of
+		// any two, here or in scanProductionCheck, reads this check back wrong.
+		RelookSeq: 9, ResultFloor: 13, Generation: 7,
 	}
 	// done still owes the close-wait-no-result judgement of two closes, each with its own time,
 	// outcome, generation, merge commit and entry into verifying, and neither at the close the check
@@ -1321,6 +1323,35 @@ func TestStoreRoundTripsProductionChecksAndListsTheOpenOnesByTree(t *testing.T) 
 			t.Fatalf("open production checks of %s = %+v, want none: its one check is closed", other.Key, ofOther)
 		}
 	})
+	// A floor only rises: a write of a copy that holds a lower floor, as one read before a report
+	// would, keeps the stored floor, and every other field it writes stands. fresh, which no
+	// closing report reached, reads 0, the unknown floor of a row an older release wrote.
+	stale := woken
+	stale.ResultFloor, stale.FailedLooks = 4, 2
+	raised := fresh
+	raised.ResultFloor = 21
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutProductionCheck(ctx, tx, stale))
+		must(t, records.PutProductionCheck(ctx, tx, raised))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		kept := stale
+		kept.ResultFloor = woken.ResultFloor
+		for _, want := range []ProductionCheck{kept, raised} {
+			got, err := records.ProductionCheckAt(ctx, tx, want.Issue, want.OpenedAt)
+			must(t, err)
+			if !sameProductionCheck(got, want) {
+				t.Fatalf("production check of %s after a write of floor %d = %+v, want %+v", want.Issue, want.ResultFloor, got, want)
+			}
+		}
+	})
+	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		negative := fresh
+		negative.ResultFloor = -1
+		return records.PutProductionCheck(ctx, tx, negative)
+	}); err == nil || !strings.Contains(err.Error(), "result floor -1 is negative") {
+		t.Fatalf("PutProductionCheck with a negative result floor = %v, want it refused before the write", err)
+	}
 	refused := done
 	refused.Outcome = "shrug"
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error { return records.PutProductionCheck(ctx, tx, refused) }); err == nil || !strings.Contains(err.Error(), "check constraint") {
@@ -4589,4 +4620,44 @@ func TestEveryClearRecordsTheClockTheSameWay(t *testing.T) {
 			})
 		}
 	}
+}
+
+// A standing merge read is read beside, rather than in place of, an issue's running steps.
+func TestIssueReadsPendingMergeReadBesideRunningSteps(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	issue := issueFixture("LEGION-300")
+	other := issueFixture("LEGION-301")
+	inTx(t, st, func(tx pgx.Tx) {
+		seedAt(t, tx, issue, issue.Phase)
+		seedAt(t, tx, other, other.Phase)
+		before, err := records.Issue(ctx, tx, issue.Key)
+		must(t, err)
+		if before.MergeReadWaits || len(before.Running) == 0 {
+			t.Fatalf("before queueing, issue reads wait=%t, running=%+v; want no wait and a running step", before.MergeReadWaits, before.Running)
+		}
+		queued, err := records.QueueMergeRead(ctx, tx, MergeRead{Issue: issue.Key, Generation: issue.Generation,
+			Requester: RequesterPerson, Request: "new work"}, time.Now())
+		if err != nil || !queued {
+			t.Fatalf("queue merge read = %t, %v, want queued", queued, err)
+		}
+		after, err := records.Issue(ctx, tx, issue.Key)
+		must(t, err)
+		if !after.MergeReadWaits || !reflect.DeepEqual(after.Running, before.Running) ||
+			!reflect.DeepEqual(after.JoinedReviewTasks, before.JoinedReviewTasks) {
+			t.Fatalf("with merge read, issue = %+v, want wait and unchanged running and joined steps", after)
+		}
+		unrelated, err := records.Issue(ctx, tx, other.Key)
+		must(t, err)
+		if unrelated.MergeReadWaits {
+			t.Fatal("the other issue reads a merge wait, want none")
+		}
+		must(t, records.CancelMergeRead(ctx, tx, issue.Key))
+		cleared, err := records.Issue(ctx, tx, issue.Key)
+		must(t, err)
+		if cleared.MergeReadWaits || !reflect.DeepEqual(cleared.Running, before.Running) {
+			t.Fatalf("after cancelling, issue = %+v, want no wait and unchanged running steps", cleared)
+		}
+	})
 }

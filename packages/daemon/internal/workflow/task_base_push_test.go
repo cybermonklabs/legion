@@ -52,7 +52,7 @@ func assertPushRecorded(t *testing.T, pool *pgxpool.Pool, key string, number int
 
 // A push on a task's branch is also a push on the base of each pull request based on that branch.
 // Task c needs b and z needs c, so z is the task that merges and c's pull request, #45 on
-// legion/LEGION-208.c, is based on b's branch, legion/LEGION-208.b. b is done and keeps its pull
+// legion/<KEY>.c, is based on b's branch, legion/<KEY>.b. b is done and keeps its pull
 // request #44 open against main; c stands at its tester's step. A push on b's branch records the
 // commit it left that branch at on #45 (record.PullRequest.BaseMoved), asks once for GitHub's merge
 // state of the issue, since c stands in testing, and is recorded on b's own pull request, as each

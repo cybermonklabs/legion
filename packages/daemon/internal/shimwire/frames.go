@@ -911,11 +911,19 @@ const PromptStatusCompleted = "completed"
 //
 // AgentInvoked is false for a prompt that ran no turn. Status is the optional result status
 // the sender reports; older senders omit it. Error is the sender's error object, when present.
+//
+// TurnSequence is the sequence of the turn report the Claude Code bridge sent for the prompt's
+// turn (claim.TurnOutcomeRequest.Sequence), and 0 where no report names the turn: Oh My Pi
+// sends none. The bridge numbers a report by when the provider answered the turn's newest own
+// step, so a clean result whose report is numbered before a refused report of another turn ended
+// before that refusal, and ends no run of provider errors that refusal is part of (supervise's
+// promptResulted).
 type PromptResult struct {
 	ID           string       `json:"id"`
 	AgentInvoked bool         `json:"agentInvoked"`
 	Status       string       `json:"status,omitempty"`
 	Error        *PromptError `json:"error,omitempty"`
+	TurnSequence uint64       `json:"turnSequence,omitempty"`
 }
 
 // PromptError is how a prompt's work failed, as the pinned Oh My Pi declares it: `{message,

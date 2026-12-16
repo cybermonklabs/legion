@@ -13,8 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// readyPlanAgent is the claim of agent on LEGION-209, a worker of the implementer's role in the
-// tree LEGION-208 (implementersOfTwoTasks), launched and ready.
+// readyPlanAgent is the claim of agent on the child implementersOfTwoTasks records, a worker of
+// the implementer's role in its tree, launched and ready.
 func readyPlanAgent(t *testing.T, h *harness, agent claim.Agent) claim.Token {
 	t.Helper()
 	token, err := claim.AgentToken(testProject, "LEGION-209", agent)
@@ -35,7 +35,7 @@ func readyPlanAgent(t *testing.T, h *harness, agent claim.Agent) claim.Token {
 }
 
 // A request by role of an issue of several tasks that names a plan task the plan cannot answer for
-// is refused, and reaches no agent: on LEGION-209, whose tasks a and b each run a step of the
+// is refused, and reaches no agent: on the issue, whose tasks a and b each run a step of the
 // implementer under agents of their own (impl-a and impl-b, both ready) and whose implementer's
 // phases row last named impl-a's claim (implementersOfTwoTasks), a `planTask` that is no task of
 // the plan (bb, a misspelling of b) and a `planTask` that is a task of the plan with no step of the

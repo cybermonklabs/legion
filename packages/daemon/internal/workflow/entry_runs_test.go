@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// A phase worker's entry is its run's (record.RunEntry, spec R17 of dispatch://INFRA-4113): the
+// A phase worker's entry is its run's (record.RunEntry): the
 // helpers below seed it there and read it there, as the engine's readers with no walk do, and seed
 // a run of a place the test names, for a seed the role's place where the task stands does not reach
 // (an earlier generation's run, several runs of one role).

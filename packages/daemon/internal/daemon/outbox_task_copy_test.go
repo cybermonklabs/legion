@@ -123,8 +123,8 @@ func (rig *copyRig) enqueue(t *testing.T, issue string, payload record.OutboxPay
 }
 
 // The removal of a removed task's working copy removes that working copy and no other: of the plan
-// of a, which holds the issue's own branch, and c, on legion/LEGION-208.c, the row that names
-// legion/LEGION-208.b, the branch of a task a later version removed, removes the working copy
+// of a, which holds the issue's own branch, and c, on a branch of its own, the row that names
+// the branch of b, a task a later version removed, removes the working copy
 // <state>/workspaces/acme/widgets/legion-208.b, handed the issue's clone, and neither the issue's
 // own working copy nor c's.
 //
@@ -148,8 +148,8 @@ func TestTheRemovalOfARemovedTasksWorkingCopyRemovesThatCopyAlone(t *testing.T) 
 
 // A removal finishes without acting where the branch it names is held by a task of the plan the
 // issue runs now: a later generation gives the names of an earlier one again, so the working copy
-// of legion/LEGION-208.b is then a task's of that generation. The issue stands at generation 2,
-// whose plan's task b holds legion/LEGION-208.b; the row of generation 1's removal of b removes
+// of b's branch is then a task's of that generation. The issue stands at generation 2,
+// whose plan's task b holds that branch again; the row of generation 1's removal of b removes
 // nothing, and so does one on a runtime that provisions each claim's workspace in its pod, whose
 // disk the daemon does not reach.
 //
@@ -244,13 +244,13 @@ func TestTheRemovalOfAWorkingCopyWaitsForTheStopOfItsStepAndForAnyDeliveryOnItsB
 
 // A removal reads whole only the claims of its own issue, each told from the claim its machine last
 // published: a launch of another issue's claim that waits in the runtime, as a Sandbox relaunch
-// waits on a busy cluster, holding its machine through that call, holds no removal of LEGION-208's
-// working copies back. LEGION-209's architect's launch is held in the runtime until the test ends,
+// waits on a busy cluster, holding its machine through that call, holds no removal of the issue's
+// working copies back. The other issue's architect's launch is held in the runtime until the test ends,
 // and the removal of b's working copy finishes while it still waits, removing that copy.
 //
 // The fault it catches is a removal that reads every supervised claim whole (its control: the
 // executor without the read of each machine's published issue before supervise.Machine.Claim,
-// under which the removal waits on LEGION-209's launch and does not return within
+// under which the removal waits on the other issue's launch and does not return within
 // startLeftBound).
 func TestTheRemovalOfAWorkingCopyWaitsOnNoDecisionOfAnotherIssuesClaim(t *testing.T) {
 	t.Parallel()

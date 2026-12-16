@@ -92,21 +92,22 @@ type Admission struct {
 	// the count the last committed pass that ran past the pause saw (promoteHolds).
 	catchUpReleases, catchUpPassed uint64
 
-	// owed counts the passes the pass rule owes (Apply's endFact, ReleaseCatchUp), and paid is
-	// the largest owed count a committed pass read when it began (passed): a pass is owed while
-	// owed is above paid, and intake.OwedPass runs it (applyOwedPass). owedByWrite is the owed
-	// count the last owe of a fact that wrote a record admission reads raised (owe): while it is
-	// above paid, that owe stands unpaid, and the pass that pays it judges the block even where
-	// the project's pause stops it (beginPass, Apply's block rule). lastPass is the committed pass
-	// that began last, or the bound of one whose commit's outcome the store could not say
-	// (bounded): the owed pass's rest runs from its end, and its start is what the owed pass
-	// compares with the start of the pass the timer rested from (applyOwedPass, intake.OwedPass's
-	// Since). unsettled is the last pass whose commit's outcome the store could not say
-	// (unsettle), the zero report for none: its report waits for the store, and the
-	// owed pass rests from it until its report, a pass that began after it, or the owed pass that
-	// bounds its end settles it (passed, bounded). owedTimer is the daemon's timer for the owed
-	// pass (UseOwedPassTimer), told of each change; nil, which a test that registers none leaves,
-	// is told nothing.
+	// owed counts the passes the pass rule owes (Apply's endFact, ReleaseCatchUp,
+	// TreeCleanupConfirmed), and paid is the largest owed count a committed pass read when it
+	// began (passed): a pass is owed while owed is above paid, and intake.OwedPass runs it
+	// (applyOwedPass). owedByWrite is the owed count the last owe of a fact that wrote a record
+	// admission reads, or of a tree cleanup's confirmation, which writes the tree's lifecycle,
+	// raised (owe): while it is above paid, that owe stands unpaid, and the pass that pays it
+	// judges the block even where the project's pause stops it (beginPass, Apply's block rule).
+	// lastPass is the committed pass that began last, or the bound of one whose commit's outcome
+	// the store could not say (bounded): the owed pass's rest runs from its end, and its start is
+	// what the owed pass compares with the start of the pass the timer rested from (applyOwedPass,
+	// intake.OwedPass's Since). unsettled is the last pass whose commit's outcome the store could
+	// not say (unsettle), the zero report for none: its report waits for the store, and the owed
+	// pass rests from it until its report, a pass that began after it, or the owed pass that bounds
+	// its end settles it (passed, bounded). owedTimer is the daemon's timer for the owed pass
+	// (UseOwedPassTimer), told of each change; nil, which a test that registers none leaves, is
+	// told nothing.
 	owed, paid  uint64
 	owedByWrite uint64
 	lastPass    PassReport
@@ -357,18 +358,20 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 // that pass and runs none (oweWritten): its commit raises the owed count (endFact), and
 // intake.OwedPass, which the daemon's timer applies once a pass is owed and the rest since the
 // last pass has passed, runs the pass, the block judged with it as the block rule below has it
-// (applyOwedPass). A catch-up release owes its pass by itself (ReleaseCatchUp). A task confirmation
-// owes a pass because the supervisor wrote its confirmation outside the fact (applyFact).
+// (applyOwedPass). A catch-up release owes its pass by itself (ReleaseCatchUp), and so does a tree
+// cleanup's confirmation, which commits outside any fact (TreeCleanupConfirmed). A task
+// confirmation owes a pass because the supervisor wrote its confirmation outside the fact
+// (applyFact).
 // These facts run the pass in their own transaction whatever they wrote: the Dispatch consumer's position, whether
 // or not it releases a hold (release), the controller tick, a signal's deadline, a change of the
 // P0 bound and the facts passFact names. These run it in their own transaction where they wrote a
-// record (promoteWritten): a Dispatch issue fact whose observation sets, changes or
-// removes its issue's parent, re-reads a root's Dispatch chain, or first records a child under a
-// live tree (applyFact). That pass adopts queued roots into a live tree (adoptQueuedRoots), and a
-// later event can move the parent back before an owed pass would run. Every committed pass,
-// timed, synchronous or listing, pays the owed count it read when it began (beginPass, passed),
-// so a pass owed before it began is not owed after it. Any other fact that wrote nothing runs
-// none and owes none.
+// record (promoteWritten): a merge read's answer, and a Dispatch issue fact whose observation
+// sets, changes or removes its issue's parent, re-reads a root's Dispatch chain, or first records
+// a child under a live tree (applyFact). That pass adopts queued roots into a live tree
+// (adoptQueuedRoots), and a later event can move the parent back before an owed pass would run.
+// Every committed pass, timed, synchronous or listing, pays the owed count it read when it began
+// (beginPass, passed), so a pass owed before it began is not owed after it. Any other fact that
+// wrote nothing runs none and owes none.
 //
 // The block rule, which endPass and queueAdmissionBlock refer to. A fact judges the admission
 // block where it took a pass's read or a judgement of the line (last, which every pass that runs
@@ -463,20 +466,20 @@ func (a *operation) endPass(ctx context.Context, tx pgx.Tx, released []string, t
 		}
 	}
 	// A pass's own promotions change the slot holders, and often the line, after the judgement
-	// they were made from, so the decision that judgement read no longer covers them. No later
-	// fact is sure to run a pass that asks for the next read: a fact that ran a pass owes none for
-	// its own writes, and a fact that writes no record owes none at all (the pass rule, Apply). So
-	// the pass asks here, where it admitted an issue and the judgement a reader above took finds
-	// the decision not current. The ask comes after the readers, so it lists the line and the
-	// holders they read. It writes no rank state: the block was taken from this judgement, and a
-	// rank write after it would change what a judgement reads (putRankState). It takes no
-	// judgement of its own either: with the state events on, the block's reader took one after
-	// every pass that admitted, and with them off the pass asks only where a wake took one. The
-	// ask's serial is above that of every ask the pass made before it, and above the one a rank
-	// read's answer reserved (applyRankRead), so it is the ask that stands once the fact commits
-	// (askRank). A pass the project's pause stops admits nothing, so it asks nothing here either
-	// (promoteHolds).
-	if run := a.fact.pass; run != nil && run.admitted > 0 && judged != nil && !judged.judgedFacts.RankCurrent {
+	// they were made from, so the decision that judgement read no longer covers them for the slots
+	// reading (record.LineFacts.RankRefresh). No later fact is sure to run a pass that asks for the
+	// next read: a fact that ran a pass owes none for its own writes, and a fact that writes no
+	// record owes none at all (the pass rule, Apply). So the pass asks here, where it admitted an
+	// issue and the judgement a reader above took finds the decision not current or due a refresh.
+	// The ask comes after the readers, so it lists the line and the holders they read. It writes no
+	// rank state: the block was taken from this judgement, and a rank write after it would change
+	// what a judgement reads (putRankState). It takes no judgement of its own either: with the
+	// state events on, the block's reader took one after every pass that admitted, and with them
+	// off the pass asks only where a wake took one. The ask's serial is above that of every ask the
+	// pass made before it, and above the one a rank read's answer reserved (applyRankRead), so it is
+	// the ask that stands once the fact commits (askRank). A pass the project's pause stops admits
+	// nothing, so it asks nothing here either (promoteHolds).
+	if run := a.fact.pass; run != nil && run.admitted > 0 && judged != nil && (!judged.judgedFacts.RankCurrent || judged.judgedFacts.RankRefresh) {
 		a.askRank(ctx, rankAskOf(a.project, judged))
 	}
 	return nil
@@ -614,6 +617,15 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		return returned, nil, err
 	}
 
+	if read, ok := fact.(intake.MergeRead); ok {
+		// The merge read's answer places a root, an orphan and a child of a tree that does not run
+		// (applyMergeRead), after the workflow saved the merge and placed a child of a live tree.
+		if err := a.applyMergeRead(ctx, tx, read); err != nil {
+			return nil, nil, err
+		}
+		_, returned, err := a.promoteWritten(ctx, tx)
+		return returned, nil, err
+	}
 	observation, ok := fact.(intake.DispatchIssue)
 	if !ok {
 		// A signal's deadline (intake.SignalDeadline) is the timer fact whose pass admits below P0
@@ -814,9 +826,9 @@ func (a *operation) oweWritten(ctx context.Context) {
 }
 
 // promoteWritten is the pass of a fact the pass rule (Apply) keeps in its own transaction where it
-// wrote a record admission reads (record.RecordsWritten): a Dispatch issue fact that changes its
-// issue's parent (issuePass). Where it wrote none, the pass a catch-up release
-// owes is owed rather than run (oweWritten), as every other fact owes it.
+// wrote a record admission reads (record.RecordsWritten): a merge read's answer, and a Dispatch
+// issue fact that changes its issue's parent (issuePass). Where it wrote none, the pass a catch-up
+// release owes is owed rather than run (oweWritten), as every other fact owes it.
 func (a *operation) promoteWritten(ctx context.Context, tx pgx.Tx) (int, []string, error) {
 	if !record.RecordsWritten(ctx) {
 		a.oweWritten(ctx)
@@ -1519,7 +1531,7 @@ func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake
 		rankInputs = []rankInput{bootRankInput}
 	} else {
 		for _, s := range summaries {
-			rankInputs = append(rankInputs, issueRankInput(s.Key, s.Seq, s.Status, s.Blockers))
+			rankInputs = append(rankInputs, issueRankInput(s.Key, s.Seq, s.RankRevision, s.Status, s.Blockers))
 		}
 	}
 	if err := op.observeRank(ctx, tx, rankInputs...); err != nil {
@@ -1820,7 +1832,21 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	}
 	seq := max(stored.LastDispatchSeq, summary.Seq)
 	status := stored.Status
-	if summary.Status != stored.Status && stored.Behind(summary.Seq) {
+	moves := summary.Status != stored.Status
+	// A done Dispatch shows on an issue the record holds closed while Dispatch showed another
+	// status is a move all the same, which ends what its person may end (the engine's closedAgain
+	// and doneOnClosed). It reaches the engine where that move does what it does by who made it
+	// (workflow.Engine.PersonsMoveDecides): there the listing's preparation read who made the done
+	// from the issue's event log (the daemon's listedWrite).
+	if !moves && summary.Status == record.DoneStatus && stored.Phase == phase.Done && stored.DispatchStatus != record.DoneStatus &&
+		stored.Behind(summary.Seq) {
+		decides, err := a.engine.PersonsMoveDecides(ctx, tx, *stored)
+		if err != nil {
+			return fmt.Errorf("read whether a person's done of %s ends what it may end: %w", summary.Key, err)
+		}
+		moves = decides
+	}
+	if moves && stored.Behind(summary.Seq) {
 		// A snapshot that changes a recorded issue's status, strictly newer than what is stored
 		// (record.Issue.Behind), is the fact a live Dispatch event of the same change would carry,
 		// so it runs through the engine's own transition table first — leave out of
@@ -1865,7 +1891,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	// An equal-sequence listing can refresh observations, but cannot authorize re-admission.
 	// The event fence still permits an unsequenced listing.
 	if summary.Status == "todo" && handed && stored.Readmittable() && !stored.Outdates(record.EventSeq, summary.Seq) {
-		return a.readmit(ctx, tx, *stored, o, false)
+		return a.readmitRequest(ctx, tx, *stored, o, workflow.RequestOf(summary))
 	}
 	// A todo echo of an issue the record shows running is the boot listing catching a status the
 	// daemon itself wrote and Dispatch had not shown yet. Its status is taken only while the
@@ -1889,6 +1915,9 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 			}
 			return nil
 		}
+	}
+	if err := a.strandedRequest(ctx, tx, *stored, summary.Status, workflow.RequestOf(summary)); err != nil {
+		return err
 	}
 	return a.recordObservation(ctx, tx, *stored, o)
 }
@@ -1936,7 +1965,7 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 		Status: observation.Status, Shown: observation.Status, Ancestry: observation.Ancestry, HandedOver: handed, Seq: observation.Seq,
 	}
 	if observation.Status == "todo" && handed && stored.Readmittable() {
-		return a.readmit(ctx, tx, stored, o, false)
+		return a.readmitRequest(ctx, tx, stored, o, workflow.RequestOf(observation))
 	}
 	child := treerule.Child{Root: claim.IsTreeRoot(stored.Key, stored.Tree), Status: stored.Status, HandedOver: stored.HandedOver}
 	if stored.Parent != nil {
@@ -1956,9 +1985,15 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 	}
 	if effects.AdmitAsRoot && authorizedDetach {
 		// An orphan that started a phase carries that run, its phase, gate and pull request, into
-		// the tree of its own (record.Issue.CarriesRun).
+		// the tree of its own (record.Issue.CarriesRun). One in verifying or at done is the
+		// exception: its todo is a request for new work, and where its work merged its next change
+		// starts as a root of its own (readmitOrphan). A request its door kept while it stood todo
+		// is the change's (requestOn).
 		store.OnCommit(ctx, func() { a.log.Info("admission orphan", "issue", stored.Key, "tree", stored.Tree) })
-		return a.readmit(ctx, tx, stored, o, stored.CarriesRun())
+		return a.readmitOrphan(ctx, tx, stored, o, requestOn(stored, observation))
+	}
+	if err := a.strandedRequest(ctx, tx, stored, observation.Status, workflow.RequestOf(observation)); err != nil {
+		return err
 	}
 	return a.recordObservation(ctx, tx, stored, o)
 }
@@ -2054,6 +2089,13 @@ func (a *Admission) recordObservation(ctx context.Context, tx pgx.Tx, stored rec
 // a root's own todo then finds its tree back in the workflow (the root at admitted and
 // todo) and stops nothing of it, while a child's leaves the tree it moved out of to stop and close
 // as a report's end would.
+//
+// A re-admission that runs the issue again, every one but a carried orphan's, is the rerun a
+// request takes as today where the work never merged, so the new generation carries each open
+// request of the issue, whatever earlier run carried it (workflow's CarryOpenRequests): the rerun's
+// merge ends them, and the judge of its close starts no change for them. A carried orphan's run goes on where
+// it stood, past its merge where it waits in verifying, so a request kept on it stays a reason the
+// judge of that close takes.
 func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue, o observed, carry bool) error {
 	if stored.Generation == ^uint64(0) {
 		return fmt.Errorf("re-admit %s: generation overflows", stored.Key)
@@ -2061,24 +2103,21 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	orphan := carry && !claim.IsTreeRoot(stored.Key, stored.Tree)
 	oldTree, oldGeneration := stored.Tree, stored.Generation
 	oldBinding := stored.LiveSlotBinding()
-	// A member leaving another tree gets that tree's suspend for every role before the member's new
-	// generation is written. The outbox decides whether each claim still stands in the old tree.
-	if oldTree != stored.Key {
-		if err := a.engine.StopLeftTree(ctx, tx, stored); err != nil {
-			return err
-		}
-	}
 	var gates map[record.DesignStep]record.DesignGate
 	var pulls []record.PullRequest
 	var err error
+	// A member leaving another tree is suspended there and records the tree it left.
 	if orphan {
 		if err := a.engine.PrepareCarriedReviewHistory(ctx, tx, stored); err != nil {
 			return fmt.Errorf("preserve review history of re-admitted orphan %s: %w", stored.Key, err)
 		}
-		gates, err = a.store.GatesOf(ctx, tx, oldTree)
-		if err != nil {
-			return fmt.Errorf("read gate of re-admitted orphan %s: %w", stored.Key, err)
+	}
+	if oldTree != stored.Key {
+		if gates, err = a.leaveTree(ctx, tx, &stored, orphan); err != nil {
+			return err
 		}
+	}
+	if orphan {
 		pulls, err = a.store.TaskPullRequests(ctx, tx, stored.Key)
 		if err != nil {
 			return fmt.Errorf("read the pull requests of re-admitted orphan %s: %w", stored.Key, err)
@@ -2089,12 +2128,6 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	stored.HandedOver = true
 	stored.Parent = record.ParentOf(o.Parent)
 	stored.Tree = stored.Key
-	// A member leaving another tree, carried or not, is a root of its own from here on: the tree it
-	// left is recorded so nothing adopts it back (workflow's RanAsRoot). A root re-admitting itself
-	// keeps whatever its record says.
-	if oldTree != stored.Key {
-		stored.HandedOverFrom = oldTree
-	}
 	// A root that left another tree, a carried orphan with its run's mark (record.Issue.TakenBack)
 	// among them, stays its own tree (workflow's RanAsRoot) and records no chain to be held under.
 	stored.Ancestry = nil
@@ -2161,6 +2194,11 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	if err := a.engine.EndOpenRetro(ctx, tx, stored, record.RetroEndTodo); err != nil {
 		return fmt.Errorf("end the open retro of re-admitted %s: %w", stored.Key, err)
 	}
+	if !orphan {
+		if err := a.engine.CarryOpenRequests(ctx, tx, stored.Key, stored.Generation); err != nil {
+			return fmt.Errorf("carry the open requests of re-admitted %s: %w", stored.Key, err)
+		}
+	}
 	// The re-admission is a new generation of the tree: this write changes the generation, the
 	// phase, the status and, below, the facts of every issue under the root, which is news of
 	// the issue and so a movement (record.Store.MarkIssueMoved, the rule in workflow's
@@ -2205,13 +2243,9 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	// which nothing draws for. A child out of a tree nothing ever opened has run under nothing, so
 	// the carry writes it nothing and its own first promotion draws it, which the carry decides
 	// from the old tree's lifecycle row. tree_lifecycles is keyed by the normalized project token,
-	// so the carry is handed that token, as promoteHolds reads it.
+	// so the carry is handed that token, as promoteHolds reads it (carryLeftTree).
 	if oldTree != stored.Key {
-		project, err := claim.ProjectToken(a.project)
-		if err != nil {
-			return fmt.Errorf("carry the experiments of re-admitted %s: %w", stored.Key, err)
-		}
-		if _, err := a.store.CarryAssignments(ctx, tx, project, stored.Key, oldTree, a.declaredAssignments()); err != nil {
+		if err := a.carryLeftTree(ctx, tx, stored.Key, oldTree); err != nil {
 			return err
 		}
 	}
@@ -2281,39 +2315,8 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 		// (record.Store.BaselineTold, which leaves a row already there as it stands), as a tree's
 		// first opening takes its own (workflow's putGateTold). Its architect never saw the versions
 		// the old root's gate approved before, so it is owed no summary of them, and is owed what a
-		// later approval of the carried documents changes.
-		if len(gates) > 0 {
-			// The pairs the orphan itself holds before the carry: a member of a gated tree can hold
-			// a copy of its tree's gate, and the carry writes the old root's rows over that.
-			held, err := a.store.GatesOf(ctx, tx, stored.Key)
-			if err != nil {
-				return fmt.Errorf("read the gates of re-admitted orphan %s: %w", stored.Key, err)
-			}
-			for _, gate := range gates {
-				carried, err := a.carriedGate(ctx, tx, stored.Key, gate)
-				if err != nil {
-					return fmt.Errorf("carry gate to re-admitted orphan %s: %w", stored.Key, err)
-				}
-				if carried == nil {
-					continue
-				}
-				if err := a.store.PutGate(ctx, tx, *carried); err != nil {
-					return fmt.Errorf("carry gate to re-admitted orphan %s: %w", stored.Key, err)
-				}
-			}
-			if err := a.store.BaselineTold(ctx, tx, stored.Key, stored.Key, a.now()); err != nil {
-				return fmt.Errorf("take the baseline of re-admitted orphan %s's architect: %w", stored.Key, err)
-			}
-			// The carry binds this issue's steps to the old root's documents, so it moves the pairs
-			// of an orphan that held none and leaves those of one re-admitted onto the same
-			// documents (record.PublishChangedGates); a carry is the one path that gives an issue a
-			// gate without its architect registering anything, so Dispatch hears of it here or
-			// nowhere.
-			if err := record.PublishChangedGates(ctx, a.store, tx, a.engine.GatedSteps(), stored.Key, held, a.now()); err != nil {
-				return fmt.Errorf("publish the gates carried to re-admitted orphan %s: %w", stored.Key, err)
-			}
-		}
-		if err := a.store.PutHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: stored.Key, Generation: stored.Generation, GateCarried: len(gates) > 0}); err != nil {
+		// later approval of the carried documents changes (carryGateTo).
+		if err := a.carryGateTo(ctx, tx, stored, gates); err != nil {
 			return err
 		}
 		if carriedWait != nil {
@@ -2412,10 +2415,11 @@ func (a *Admission) carriedGate(ctx context.Context, tx pgx.Tx, key string, gate
 }
 
 // releaseTreeSlots frees every slot an issue of tree holds and clears the mark of a release for a
-// wait from every issue of it, at the re-admission of the tree's own root (readmit): no slot and
-// no wait mark of the generation that ended outlives it. They are the rows releaseSlots frees and
-// the marks it clears for a tree that left the workflow (record.NeedsSlot), and on a project that
-// is not paused the pass of the backlog's own fact has freed them already, so this finds nothing.
+// wait from every issue of it, at the re-admission of the tree's own root (readmit) or the next
+// change its todo starts (continueChange): no slot and no wait mark of the generation that ended
+// outlives it. They are the rows releaseSlots frees and the marks it clears for a tree that left
+// the workflow (record.NeedsSlot), and on a project that is not paused the pass of the backlog's
+// own fact has freed them already, so this finds nothing.
 // A paused project's pass releases nothing, though, and the re-admission brings back into the
 // workflow the tree that release reads as left, so a tree moved out and back during a pause would
 // otherwise come back holding its old slots: the line would read its root's as a promotion already
@@ -2980,9 +2984,10 @@ func (a *Admission) logOnCommit(ctx context.Context, msg string, args ...any) {
 // promote gives each issue of the waiting line what its promotion needs — a slot, a tree opened,
 // a first phase started, an architect resumed — in the line's own order, until the cap is full
 // or the line empties, and reports how many candidates it promoted and the slots it released.
-// It grants nothing from the line until a current Dispatch decision orders it, but where Dispatch
-// serves no delivery-rank route: that line takes the order before the reader release
-// (record.LineFacts.RankFallback), and the pass promotes from it and still asks for a decision.
+// It grants a slot only to an entry Dispatch's last decision ranks, in that decision's order
+// (record.LineFacts.RankRanked), and asks for a fresh read where that decision is not current,
+// but where Dispatch serves no delivery-rank route: that line takes the order before the reader
+// release (record.LineFacts.RankFallback), and the pass promotes from it and still asks.
 // Before it promotes any, every admitted root that now waits only on a person enters that wait
 // (workflow's ReconcileAwaiting), every issue that no longer needs its slot gives it back
 // (releaseSlots), and every root left in the workflow that nothing will ever start leaves it
@@ -3238,13 +3243,21 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	if err := a.tellStalledTrees(ctx, tx, issues, facts, slots, line, dropped, rows, floor, gate); err != nil {
 		return 0, released, err
 	}
+	// Where the decision is not current, the pass asks for a fresh read and still promotes the
+	// entries the last decision ranks, in its order (record.LineFacts.RankRanked): an entry it does
+	// not rank stands behind them and waits for that read, and a changed rank of an entry it
+	// ranks reorders it at that read. Where it is current but read for other holders, other issues
+	// waiting for a slot, or other returned keys or another order of them within a band, the pass
+	// asks for the read the slots reading needs and writes no rank state.
 	if !facts.RankCurrent {
 		if err := a.needRank(ctx, tx, judgement); err != nil {
 			return 0, released, err
 		}
 		if !facts.RankFallback {
-			line = nil
+			line = line[:facts.RankRanked]
 		}
+	} else if facts.RankRefresh {
+		a.askRank(ctx, rankAskOf(a.project, judgement))
 	}
 	if a.cap <= 0 {
 		return 0, released, nil
@@ -3253,8 +3266,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	// once until its issues change and its end once (logWaits, waitsLogged).
 	waits := a.readWaits()
 	if !facts.RankCurrent && !facts.RankFallback {
-		// The rank read holds this line; it has not ended the candidates' waits.
-		waits.stop(judgement.line)
+		// The rank read holds the entries the last decision does not rank; it has not ended their
+		// waits.
+		waits.stop(judgement.line[facts.RankRanked:])
 	}
 	for {
 		// The holders as the cap and the P0 bound count them (record.HoldersOf), which grow with
@@ -3428,6 +3442,12 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				// the row is claimable the moment it commits, and the grant wakes the issue's
 				// lifecycle lane (the daemon's projectRecords.PutSlot), so the task is delivered
 				// in the same second rather than at the next sweep.
+				// The grant is that task's start, so it is the issue's movement, as the architect
+				// start of a queued root is (record.Store.MarkIssueMoved): a later pass's stall
+				// measure reads the issue from here, not from when its work came back.
+				if err := a.store.MarkIssueMoved(ctx, tx, issue.Key, now); err != nil {
+					return admitted, released, err
+				}
 				a.logOnCommit(ctx, "admission gives a slot back to an issue whose work came back", "issue", issue.Key, "phase", issue.Phase)
 			case record.LineWaitingOnIssue:
 				// The wait is over — a candidate still waiting never reaches here, the skip
@@ -3518,11 +3538,15 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					return admitted, released, err
 				}
 				// A fresh admission hands the architect its tree: what it hands back to a person
-				// afterwards is what it may wait on (workflow's ReconcileAwaiting).
-				if err := a.store.StartHandout(ctx, tx, issue.Key); err != nil {
-					return admitted, released, fmt.Errorf("record admitted issue %s: %w", issue.Key, err)
+				// afterwards is what it may wait on (workflow's ReconcileAwaiting). A next change
+				// of the root hands nothing out: its architect's run stands, and the start below
+				// resumes it (D17).
+				if !record.OnNextChange(issue) {
+					if err := a.store.StartHandout(ctx, tx, issue.Key); err != nil {
+						return admitted, released, fmt.Errorf("record admitted issue %s: %w", issue.Key, err)
+					}
 				}
-				if err := a.enqueue(ctx, tx, issue.Key, record.IssueBranch{Generation: issue.Generation}, now); err != nil {
+				if err := a.enqueue(ctx, tx, issue.Key, record.IssueBranchOf(issue), now); err != nil {
 					return admitted, released, err
 				}
 				// The architect's start hands it work it was not on: the derivation's first task
@@ -3585,7 +3609,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				return admitted, released, err
 			}
 			if !facts.RankFallback {
-				break
+				line = line[:facts.RankRanked]
 			}
 		}
 	}
@@ -3767,6 +3791,17 @@ func (a *Admission) ReleaseCatchUp(key string) {
 	if timer != nil {
 		timer.Owe(owed)
 	}
+}
+
+// TreeCleanupConfirmed is intake.CleanupWaiter's: it owes the pass that admits a root waiting for
+// its tree's cleanup (record.PassedTreeCleanup), as ReleaseCatchUp owes the pass that decides a
+// released root. The cleanup confirms outside any fact (store.CleanupReservedTree, at the outbox's
+// tree close or the operator's), so no fact's pass rule owes a pass for it, and without this owe
+// the root would wait for whatever pass came next, a controller tick or an entry sweep up to a
+// minute later. The confirmation writes the tree's lifecycle, a record admission reads, so the
+// pass that pays the owe judges the block as the pass of a fact that wrote one does (owe).
+func (a *Admission) TreeCleanupConfirmed() {
+	a.owe(true)
 }
 
 // CatchUpHeld is every key the boot's catch-up still holds, in no order.
@@ -4501,7 +4536,7 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 	for _, standing := range members {
 		member := standing.issue
 		if member.Key != root.Key {
-			if err := a.enqueue(ctx, tx, member.Key, record.IssueBranch{Generation: member.Generation}, now); err != nil {
+			if err := a.enqueue(ctx, tx, member.Key, record.IssueBranchOf(member), now); err != nil {
 				return err
 			}
 		}
@@ -5395,6 +5430,13 @@ func stopOutlivedStart(held *record.RoleClaim, owed record.OwedStart) bool {
 // fields: no live event reopened it, so there is nothing newer to apply, only its own next
 // generation to start.
 //
+// A stranded child's accepted todo is a request for new work (D17): it is routed by the record's
+// decision (workflow's RouteRequest) with the request its record shows (workflow.RecordedRequest).
+// Its work merged: one next change of it starts in place, with no re-entry. That change carries
+// the request its door kept with who asked where one did (strandedRequest, applyMergeRead,
+// workflow's KeepRequest), and otherwise a person's request that names no person. Its request waits
+// for its merge read: it stays as it stands. Otherwise it is re-entered as today.
+//
 // What a child waits on is deliberately not read here either: this re-enters a child whose
 // previous run finished (phase.Done), and Engine.ReenterChild's own entry withholds the start of
 // one that waits on unfinished work.
@@ -5404,6 +5446,20 @@ func (a *Admission) reenterStrandedChildren(ctx context.Context, tx pgx.Tx, cand
 			continue
 		}
 		if child.Status != "todo" || child.Phase != phase.Done {
+			continue
+		}
+		request := workflow.RecordedRequest(child)
+		route, err := a.engine.RouteRequest(ctx, tx, child, request)
+		if err != nil {
+			return fmt.Errorf("route the request of stranded child %s: %w", child.Key, err)
+		}
+		switch route {
+		case workflow.RequestWaits:
+			continue
+		case workflow.RequestStartsChange:
+			if _, err := a.engine.StartRequestedChange(ctx, tx, child.Key, request, workflow.ChangeInPlace(child)); err != nil {
+				return fmt.Errorf("start the next change of stranded child %s: %w", child.Key, err)
+			}
 			continue
 		}
 		if err := a.engine.ReenterChild(ctx, tx, child, workflow.RecordedFact(child)); err != nil {
@@ -5441,4 +5497,12 @@ func sameParent(left, right *string) bool {
 		return left == nil && right == nil
 	}
 	return *left == *right
+}
+
+// deref is the string value points to, "" for nil.
+func deref(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
 }

@@ -72,7 +72,7 @@ func reviewBodyOfEntry(said, session, head string, entry int64) string {
 }
 
 // roundReviewBody is the body of session's review of the round that stands, as the reviewer
-// writes it for the task it was given: its footer names the entry LEGION-208's reviewer stands on
+// writes it for the task it was given: its footer names the entry the issue's reviewer stands on
 // when the review is built, its run's (entryOf, record.RunEntry.Entry), the number that task names.
 // It is the one helper of this package through which a fixture of the reviewer's own review
 // ("ses-reviewer", the session seedRoundOneRows records on the reviewer's claim) names its entry,

@@ -13,7 +13,7 @@ import (
 )
 
 // A task operation changes only the task its identity names. Task a stands in three plans: of
-// LEGION-208 at its generation 3, of LEGION-209 at generation 3, and of LEGION-208 at generation 2,
+// one issue at its generation 3, of another issue at generation 3, and of the first at generation 2,
 // each running at its step 1, and each identity is read from its stored plan. Each operation, a
 // move to step 2, a hold, a release and a stop, is made on each identity in turn while the other
 // two rows stand running or held, so a write that dropped the issue or the generation from its key

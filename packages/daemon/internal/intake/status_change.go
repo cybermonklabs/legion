@@ -36,6 +36,20 @@ type StatusChange struct {
 	WriteID string
 }
 
+// Person is the Dispatch user who made the change, by the rule the decoder names its event's
+// author by (DispatchIssue.PersonActor), "" where no person did.
+func (c StatusChange) Person() string {
+	return personOf(c.Actor)
+}
+
+// personOf is the person actor names as an event's author: only a user actor with an id is one.
+func personOf(actor dispatch.Actor) string {
+	if actor.Person() && actor.ID != "" {
+		return actor.ID
+	}
+	return ""
+}
+
 // StatusChangeOf reads one event of an issue's Dispatch event log, as dispatch.Client.EventsAfter
 // serves it. The outbox reads the events after a set-back's sequence with it, so that the set-back
 // never writes over a later status change. Only a status change counts for that check: a comment,
@@ -302,7 +316,7 @@ func ParentAt(events []json.RawMessage, seq int64, key, eventType, status string
 		if event.Seq > seq {
 			break
 		}
-		if !isIssueEvent(event.Type) {
+		if !IsIssueEvent(event.Type) {
 			continue
 		}
 		var issue struct {
@@ -365,12 +379,12 @@ func ParentUnchangedThrough(events []json.RawMessage, seq, end int64, key, event
 		if err := json.Unmarshal(raw, &event); err != nil {
 			return false, err
 		}
-		if event.Seq <= seq || !isIssueEvent(event.Type) {
+		if event.Seq <= seq || !IsIssueEvent(event.Type) {
 			continue
 		}
 		var issue struct {
-			Key string `json:"key"`
-			Parent json.RawMessage `json:"parent"`
+			Key     string          `json:"key"`
+			Parent  json.RawMessage `json:"parent"`
 			Changed json.RawMessage `json:"changed"`
 		}
 		if event.IssueKey != key || json.Unmarshal(event.Payload, &issue) != nil || issue.Key != key {
@@ -408,11 +422,11 @@ func IssueActorAt(events []json.RawMessage, seq int64, key, eventType, status, p
 			continue
 		}
 		var issue struct {
-			Key string `json:"key"`
-			Status string `json:"status"`
+			Key    string          `json:"key"`
+			Status string          `json:"status"`
 			Parent json.RawMessage `json:"parent"`
 		}
-		if event.Type != eventType || !isIssueEvent(event.Type) || event.IssueKey != key || json.Unmarshal(event.Payload, &issue) != nil || issue.Key != key || issue.Status != status {
+		if event.Type != eventType || !IsIssueEvent(event.Type) || event.IssueKey != key || json.Unmarshal(event.Payload, &issue) != nil || issue.Key != key || issue.Status != status {
 			return dispatch.Actor{}, false, fmt.Errorf("event %d does not match issue %s", seq, key)
 		}
 		if issue.Parent != nil {

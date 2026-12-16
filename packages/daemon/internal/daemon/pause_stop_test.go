@@ -87,7 +87,7 @@ func (r *pauseRig) claim(role claim.Role, state supervise.ClaimState) supervise.
 	return c
 }
 
-// standAt moves LEGION-208 to at, as the workflow's moves leave it there (putOutboxIssue):
+// standAt moves the rig's issue to at, as the workflow's moves leave it there (putOutboxIssue):
 // its task at the place of at, with the runs of its places before and the open run there.
 func (r *pauseRig) standAt(at phase.Phase) {
 	r.t.Helper()
@@ -1399,7 +1399,7 @@ func TestIdleOfAClaimThatOwesNothingArmsNoBackstopWhenAPauseStopsIt(t *testing.T
 	}
 }
 
-// putPhaseRow writes role's phases row now of LEGION-208 (recordtest.RowNow), with its completion
+// putPhaseRow writes role's phases row now of the rig's issue (recordtest.RowNow), with its completion
 // recorded where completed is set (the handoff record a completion names, as the workflow records
 // it), stands role on entry (0 for none) where the role keeps it — the architect on that row, a
 // phase worker on the run of its step (seedEntryRun) — and leaves the issue in its phase.

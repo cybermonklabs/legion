@@ -95,7 +95,8 @@ func TestANextChangeResetsItsBranchFromTheOwnMergeBesideALinkedSnapshot(t *testi
 			}
 
 			factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-				return engine.StartNextChange(ctx, tx, storedIssue(t, pool, root.Key), nil, ChangePlace{})
+				_, err := engine.StartNextChange(ctx, tx, storedIssue(t, pool, root.Key), nil, ChangePlace{})
+				return err
 			})
 			change := storedIssue(t, pool, root.Key)
 			if !record.OnNextChange(change) {
@@ -127,7 +128,8 @@ func TestANextChangeResetsItsBranchFromTheOwnMergeBesideALinkedSnapshot(t *testi
 		mustSpend(t, "the merge of "+linkedPR, apply("merged-6990", linked))
 		closedDone(t, pool, root.Key, "the merge of "+linkedPR)
 		factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			return engine.StartNextChange(ctx, tx, storedIssue(t, pool, root.Key), nil, ChangePlace{})
+			_, err := engine.StartNextChange(ctx, tx, storedIssue(t, pool, root.Key), nil, ChangePlace{})
+			return err
 		})
 		first := storedIssue(t, pool, root.Key)
 		if at := nextChangeStartAt(first); !record.OnNextChange(first) || first.NextChangeStart.Number != own42.Number || at == nil || at.MergedHead != own42.HeadSHA {
@@ -164,7 +166,8 @@ func TestANextChangeResetsItsBranchFromTheOwnMergeBesideALinkedSnapshot(t *testi
 		})
 
 		factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			return engine.StartNextChange(ctx, tx, storedIssue(t, pool, root.Key), nil, ChangePlace{})
+			_, err := engine.StartNextChange(ctx, tx, storedIssue(t, pool, root.Key), nil, ChangePlace{})
+			return err
 		})
 		second := storedIssue(t, pool, root.Key)
 		if !record.OnNextChange(second) || second.Generation != first.Generation+1 {

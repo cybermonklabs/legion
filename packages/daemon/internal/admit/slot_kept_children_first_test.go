@@ -183,6 +183,9 @@ func TestAParentHeldInAcceptingGivesItsSlotToItsChildAndSignsOffOnceTheChildLeav
 	}
 	standsIn(t, pool, parent, phase.Accepting, "a refused sign-off moves nothing")
 	assertSlots(t, pool, []record.Slot{kept})
+	// The read a release's own pass asks for, which the mirror write above runs no pass for: a
+	// decision that does not rank the child would start the root ranked behind it first.
+	seedFixtureRank(t, pool, admission)
 
 	spPass(t, pool, admission)
 	if got := issue(t, pool, parent); got.Phase != phase.Accepting || got.ChildrenWait != nil || got.ReleasedForWaitAt == nil {

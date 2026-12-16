@@ -1148,10 +1148,8 @@ func ClaimTx(ctx context.Context, tx pgx.Tx, token claim.Token) (supervise.Claim
 	return claims[0], nil
 }
 
-// readClaims reads the claims filter selects — a where clause over claims c that names what it
-// reads, binding args — with their pending deliveries, in token order. Every filter names a key
-// an index of claims holds (TestEveryStatementThatReadsClaimsIsInTheInventory): no read of claims
-// reads every row of the table.
+// readClaims reads the claims filter selects, with their pending deliveries, in
+// token order. The store's plan tests exercise its indexed filters.
 func readClaims(ctx context.Context, tx pgx.Tx, filter string, args ...any) ([]supervise.Claim, error) {
 	return queryClaims(ctx, tx, claimSelect+filter+" order by c.token", args...)
 }
@@ -1744,7 +1742,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		roleEntries                                          []byte
 		deliveryRole                                         string
 		waitID                                               string
-		startOwnerRunID, deliveryOwnerRunID                    string
+		startOwnerRunID, deliveryOwnerRunID                  string
 		readmissions                                         []byte
 		processEnded, endedTurn                              *time.Time
 		endedGeneration                                      int64
@@ -1958,10 +1956,10 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 			Agent: plan.AgentID(deliveryAgent),
 			// A delivery a release before this one wrote names no plan task, which the send-time
 			// read of its text reads as the plan's one task (workflow.SentTask).
-			PlanTask: planTask,
+			PlanTask:   planTask,
 			OwnerRunID: deliveryOwnerRunID,
-			Branch:   branch,
-			WaitID:   waitID,
+			Branch:     branch,
+			WaitID:     waitID,
 		}
 		if !c.Pending.PhaseAssignment {
 			c.Pending.PhaseAssignmentRevision = 0

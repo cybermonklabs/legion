@@ -152,9 +152,8 @@ test("a controller's read-back answers the notice its launch published under the
       code: "NOTICE_NOT_FOUND",
     });
     // A key the daemon's parse refuses (record.ParseOutboxKey: a positive int64, written as
-    // strconv.FormatInt writes it) is INVALID_KEY, as the daemon answers it, never NOTICE_NOT_FOUND,
-    // which the controller's reader takes as no notice; the greatest int64 is a key, under which
-    // nothing was published.
+    // strconv.FormatInt writes it) is INVALID_KEY, as the daemon answers it, never
+    // NOTICE_NOT_FOUND; the greatest int64 is a key, under which nothing was published.
     const codeOf = async (asked: string) => {
       const response = await post(standin, "/legion/v1/controller/notice", { grantId, key: asked });
       return {

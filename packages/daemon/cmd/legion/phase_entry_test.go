@@ -57,12 +57,12 @@ func TestStatePlainNamesTheRolesBehindTheirEntryAndTheRootsTheStateNamesAnArmFor
 		`"LEGION-211":{"key":"LEGION-211","generation":1,"phase":"held","status":"in_progress","workers":{}},` +
 		`"LEGION-212":{"key":"LEGION-212","generation":1,"phase":"step","stepRole":"checker","status":"in_progress","workers":{},"phaseEntry":3,"givenEntry":1,"phaseEntryRole":"checker"},` +
 		`"LEGION-213":{"key":"LEGION-213","generation":1,"phase":"held","heldFrom":"step","stepRole":"checker","status":"in_progress","workers":{}}`
-	// LEGION-214 stands in accepting on a plan whose acceptance step is no owner's, so its task's
+	// The acceptance issue stands in accepting on a plan whose acceptance step is no owner's, so its task's
 	// numbers are its acceptance worker's, which the line names; a reader of the phase alone would
 	// read the architect there and name nothing.
 	acceptance := `"LEGION-214":{"key":"LEGION-214","generation":1,"phase":"accepting","status":"in_progress","workers":{},"phaseEntry":4,"givenEntry":3,` +
 		`"tasks":[{"id":"a","state":"running","needs":[],"phase":"accepting","role":"acceptance","phaseEntry":4,"givenEntry":3,"phaseEntryRole":"acceptance","counts":{"pass":0,"rounds":0}}]}`
-	// LEGION-600's plan runs four tasks at once: a's implementer and c's are behind the entries
+	// One issue's plan runs four tasks at once: a's implementer and c's are behind the entries
 	// their runs raised, b's reviewer holds its work, and d is held, with no numbers. The issue's
 	// own two numbers are a's, with no role: the line names a and c, each by its task, and never
 	// the issue alone.
@@ -96,7 +96,7 @@ func TestStatePlainNamesTheRolesBehindTheirEntryAndTheRootsTheStateNamesAnArmFor
 	// One root for each arm the state names, a root it names two arms for, a root in implementing
 	// whose architect's claim cannot be reached while its implementer is behind the entry its row
 	// names: its architect is named with the arm and no numbers, and its implementer is not named,
-	// since a root is named for its arms alone. LEGION-405's architect works its owner's acceptance
+	// since a root is named for its arms alone. The accepting root's architect works its owner's acceptance
 	// step of task a, so it is named with the numbers that task carries.
 	named := `"LEGION-400":{"key":"LEGION-400","generation":1,"phase":"admitted","status":"in_progress","tree":"LEGION-400",` +
 		`"workers":{},"phaseEntry":1,"givenEntry":1,"phaseEntryRole":"architect","architectStalls":["took-nothing"]},` +

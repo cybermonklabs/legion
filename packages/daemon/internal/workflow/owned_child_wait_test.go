@@ -83,11 +83,11 @@ func returnRefused(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string)
 
 // The return out of a wait on open children sends its owner, alone, the start the wait holds, on
 // the owner's own canonical place, role, claim and task text (ReturnFromChildren, ownerStart).
-// LEGION-208 runs task a, `implementer:a tester`, at its tester's step 2 on agents impl-a and
+// The parent runs task a, `implementer:a tester`, at its tester's step 2 on agents impl-a and
 // tester-a, and task b, `implementer:b reviewer`, the owner, stands at its step 1, where the wait
 // holds its start of implementing before b ever ran: owner-before-run. c needs both. a sorts
 // before b, as scopesOn reads them. While the child is open b starts nothing, a's tester works on,
-// and LEGION-208 stands in testing, where a's work puts it. Once the child is done, b's implementer
+// and the parent stands in testing, where a's work puts it. Once the child is done, b's implementer
 // starts once, at b's step 1, on b's claim impl-b, with the task the wait holds, and a is given no
 // start.
 //
@@ -156,10 +156,10 @@ func TestEachTaskOfAParentGetsTheStartItsChildrenHeld(t *testing.T) {
 	})
 }
 
-// ownerAndSibling seeds LEGION-208 running task a, `implementer:a`, at its step 1 on agent impl-a,
+// ownerAndSibling seeds a parent running task a, `implementer:a`, at its step 1 on agent impl-a,
 // task b, `implementer:b`, the owner of the wait on its open child, at its step 1 on agent impl-b,
 // holding its start of implementing, the very phase a works at, and c, which needs both: an
-// unrelated task at the same phase as the wait's start, on a distinct agent. LEGION-208 stands in
+// unrelated task at the same phase as the wait's start, on a distinct agent. The parent stands in
 // implementing, where a's work puts it.
 func ownerAndSibling(t *testing.T, pool *pgxpool.Pool) (record.Issue, record.ChildrenWait) {
 	t.Helper()
@@ -315,9 +315,9 @@ func TestTheReturnFromChildrenStartsNoTaskThatHoldsNoStart(t *testing.T) {
 // the phase the owner goes back to where another task puts the parent elsewhere. Task b, the
 // owner, holds its start of reviewing at its reviewer's step 2:
 //
-//   - a waits for b: LEGION-208 stands in awaiting_children, showing in_progress, and the return
+//   - a waits for b: the parent stands in awaiting_children, showing in_progress, and the return
 //     puts it in reviewing, b's phase: one status write, needs_review;
-//   - a runs at its tester's step: LEGION-208 stands in testing, where a's work puts it, showing
+//   - a runs at its tester's step: the parent stands in testing, where a's work puts it, showing
 //     testing, and stays there after the return: no status write.
 //
 // The fault it catches is a return that writes the status of the owner's phase and then the status
@@ -364,20 +364,20 @@ func TestTheReturnFromChildrenWritesTheStatusOfWhereItsTasksStandOnce(t *testing
 }
 
 // A parent whose wait holds the start of one task stands where its other tasks' work puts it, and
-// keeps the wait whole (derivedStanding). LEGION-208's owner b holds its start of reviewing at its
-// reviewer's step, and a, which needs nothing, waits at no act: LEGION-208 stands in
+// keeps the wait whole (derivedStanding). The wait's owner b holds its start of reviewing at its
+// reviewer's step, and a, which needs nothing, waits at no act: the parent stands in
 // awaiting_children. A later version that changes a's text starts a at its first step, which no
-// open child holds, since the plan holds several tasks: a's implementer starts, LEGION-208 stands
+// open child holds, since the plan holds several tasks: a's implementer starts, the parent stands
 // in implementing, earlier than b's reviewing, and the wait keeps its owner, start, task, reason and
 // moment, and b's reviewer starts nothing while the child is open. Once the child is done, b's
-// reviewer starts once, a's implementer is not started again, and LEGION-208 stays in implementing,
+// reviewer starts once, a's implementer is not started again, and the parent stays in implementing,
 // so the return queues no status.
 //
 // The unrelated-work-finishes-before-return case takes a through its implementation and tester's
 // pass, using a's own open pull request. b's wait stays whole and its reviewer starts nothing
-// while the child is open. With a done and c still waiting, LEGION-208 is back in awaiting_children,
+// while the child is open. With a done and c still waiting, the parent is back in awaiting_children,
 // showing in_progress. The return starts b's reviewer once on b's own reviewing step, leaves a
-// done and c waiting, and puts LEGION-208 in reviewing: one status write, needs_review.
+// done and c waiting, and puts the parent in reviewing: one status write, needs_review.
 //
 // The faults it catches: a wait cleared or rewritten when unrelated work changes the issue's
 // phase, a held start of b sent or a's start held, and the compound fault where the return also
@@ -629,7 +629,7 @@ func TestAWaitOnChildrenStandsOverTheStartOfAnyRunningTask(t *testing.T) {
 // of the wait: a plan of several tasks has its starts held by no unbound child
 // (unboundChildrenHold), so the task's first step joins and starts while the child is open, its
 // scope stands where its own row puts it, and the return starts the owner alone and that task no
-// second time. LEGION-208's owner a, `implementer:a reviewer`, holds its start of reviewing at its
+// second time. The wait's owner a, `implementer:a reviewer`, holds its start of reviewing at its
 // step 2, and z, which needs it, waits. Then:
 //
 //   - a later version adds f, `implementer:f`, which needs nothing;
@@ -758,7 +758,7 @@ func TestTheFirstStepOfAnUnrelatedTaskDoesNotInheritAParentsChildWait(t *testing
 // the adoption of a todo member, which writes a fresh record (enterChild), the adoption of a member
 // parked at done (moveIntoTree), a child's re-entry (ReenterChild) and a next change
 // (StartNextChange). A write that raises the generation and keeps the wait is refused by the store
-// before it writes (record.Store.PutStanding). Each case seeds LEGION-208 waiting, its one task a the
+// before it writes (record.Store.PutStanding). Each case seeds a parent waiting, its one task a the
 // owner, holding implementing: a root of its own, but for the re-entry, where it is a child of
 // LEGION-300's live tree, since a re-entry takes only an issue Dispatch shows under a parent
 // (treerule.ShownAsRoot leaves a parentless one to admission). The re-admissions, ordinary and of
@@ -785,7 +785,8 @@ func TestEveryGenerationAdvanceClearsTheChildWaitOwner(t *testing.T) {
 			return engine.ReenterChild(ctx, tx, issue, RecordedFact(issue))
 		}},
 		{name: "next change", advance: func(ctx context.Context, tx pgx.Tx, engine *Engine, issue, _ record.Issue) error {
-			return engine.StartNextChange(ctx, tx, issue, nil, ChangeInPlace(issue))
+			_, err := engine.StartNextChange(ctx, tx, issue, nil, ChangeInPlace(issue))
+			return err
 		}},
 		{name: "a write of the next generation that keeps the wait", refused: true,
 			advance: func(ctx context.Context, tx pgx.Tx, engine *Engine, issue, _ record.Issue) error {

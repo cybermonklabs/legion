@@ -200,7 +200,7 @@ type tasksPlan struct {
 	steps map[string]string
 }
 
-// examplePlan is the spec's example plan (dispatch://INFRA-3570/spec): a and b run `implementer
+// examplePlan is the spec's example plan: a and b run `implementer
 // reviewer` with no key, c needs b, d needs a and c, c and d run `implementer:cd reviewer:r`, and
 // e, which needs d, runs `tester` alone.
 var examplePlan = tasksPlan{order: []string{"a", "b", "c", "d", "e"},

@@ -25,7 +25,7 @@ type taskKept struct {
 	entry  int64
 }
 
-// keptOf is what task of LEGION-208's plan holds now, including the entry of its own stored
+// keptOf is what task of the seeded issue's plan holds now, including the entry of its own stored
 // run at its current place.
 func keptOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, task string) taskKept {
 	t.Helper()
@@ -185,6 +185,9 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 			state: record.TaskRunning, place: stepPlace(2)},
 		{name: "a count of the reviews requested", at: phase.Reviewing, a: aTesting, b: bReviewing,
 			fact:  given(intake.PullRequestReviewRequests{Repo: repo, Number: 45, HeadSHA: "head-b"}),
+			state: record.TaskRunning, place: stepPlace(2)},
+		{name: "GitHub's draft flag", at: phase.Reviewing, a: aTesting, b: bReviewing,
+			fact:  given(intake.PullRequestDraft{Repo: repo, Number: 45, HeadSHA: "head-b", Draft: true, UpdatedAt: at}),
 			state: record.TaskRunning, place: stepPlace(2)},
 		{name: "a review", at: phase.Reviewing, a: aReviewing, b: bReviewing,
 			fact: given(intake.PullRequestReview{Repo: repo, Number: 45, ID: 1, State: "changes_requested", CommitID: "head-b",

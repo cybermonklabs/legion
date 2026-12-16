@@ -134,8 +134,8 @@ type outboxDispatch struct {
 	messages  []string
 	getErr    error
 	statusErr error
-	// statusApplied makes a SetStatusAt take the status on the issue the fake's reads answer with,
-	// whatever statusErr then answers: the write Dispatch committed and whose answer was lost.
+	// statusApplied makes a SetStatusAt take the status and advance LastSeq on the issue the
+	// fake's reads answer with, whatever statusErr then answers: the committed write, its answer lost.
 	statusApplied  bool
 	messageReadErr error
 	postErr        error
@@ -218,6 +218,12 @@ func (d *outboxDispatch) IssueRow(context.Context, string) (dispatch.Issue, erro
 	return d.issue, d.getErr
 }
 
+// SetStatusAtKeyed is this stand-in's own SetStatusAt, the key aside: no outbox row sends one, and
+// a route a test drives over this stand-in writes as SetStatusAt takes a write.
+func (d *outboxDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, _ string) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
+}
+
 // SetStatusAt is the fenced write the outbox's status row makes, which this stand-in takes at any
 // sequence: a test that drives the sequence fence runs against the real Dispatch
 // (status_scratch_dispatch_test.go).
@@ -226,6 +232,7 @@ func (d *outboxDispatch) SetStatusAt(_ context.Context, issue dispatch.Issue, st
 	d.statusSeqs = append(d.statusSeqs, issue.LastSeq)
 	if d.statusApplied {
 		d.issue.Status = status
+		d.issue.LastSeq++
 	}
 	return dispatch.Issue{}, d.statusErr
 }
@@ -334,11 +341,12 @@ func (d *outboxDispatch) PutDesignGates(context.Context, string, []dispatch.Desi
 // the outbox reads one, and a read of an ask by its id Dispatch's 404, since it keeps no ask
 // either. The results read answers an issue with no Verification document, so no check, and the
 // read of an issue's children no child. It also takes every role-holder publication and every
-// write of a step record's commits and keeps none, and lists no parked labelled issue, so a
-// person's approval prepared over it queues nothing. Every fake of the client that no test drives
-// through a message's document, close-wait.md, the results read, the children's read, an ask's
-// read, a role-holder publication, a person's handover by approval or a record's commits embeds
-// it.
+// write of a step record's commits and keeps none, lists no parked labelled issue, so a person's
+// approval prepared over it queues nothing, and reads each page of an event log as holding no
+// event, so the boot's catch-up of check states over it applies nothing. Every fake of the client
+// that no test drives through a message's document, close-wait.md, the results read, the
+// children's read, an ask's read, a role-holder publication, a person's handover by approval, a
+// record's commits or the catch-up of check states embeds it.
 type noArtifacts struct{}
 
 func (noArtifacts) DeliveryRank(_ context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
@@ -387,6 +395,9 @@ func (noArtifacts) Ask(context.Context, string) (dispatch.Ask, error) {
 func (noArtifacts) PutRoleHolders(context.Context, string, []dispatch.RoleHolder) error { return nil }
 func (noArtifacts) ParkedLabelled(context.Context, string) ([]dispatch.IssueSummary, error) {
 	return nil, nil
+}
+func (noArtifacts) EventsPage(_ context.Context, _ string, after int64) (dispatch.EventPage, error) {
+	return dispatch.EventPage{Last: after}, nil
 }
 func (noArtifacts) PutStepCommits(context.Context, string, string, dispatch.StepWrite, dispatch.StepCommits) error {
 	return nil
@@ -1809,10 +1820,10 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 		record.OutboxKindTaskPullRequestsClose: false,
 		record.OutboxKindTaskCopyRemove:        false,
 		// Branch rows create or move branches on GitHub, publishing to no role.
-		record.OutboxKindIssueBranch: false,
-		record.OutboxKindTaskBranch:  false,
-		record.OutboxKindOwnerJoin: false,
-		record.OutboxKindOwnerMergePrepare: false,
+		record.OutboxKindIssueBranch:          false,
+		record.OutboxKindTaskBranch:           false,
+		record.OutboxKindOwnerJoin:            false,
+		record.OutboxKindOwnerMergePrepare:    false,
 		record.OutboxKindOwnerPullRequestOpen: false,
 		// Check rows and a retro's bound apply facts; any role's work is queued in its own row.
 		record.OutboxKindCheckWake:  false,
@@ -3280,6 +3291,13 @@ func TestTheControllersTerminalStatesNeverReachTheWorkflow(t *testing.T) {
 // run of the issue at the phase and run the task was queued for. The role is not what is compared
 // — one role runs several phases — and a task of no phase never reaches this answer at all, which
 // is supervise's own rule.
+//
+// A task of an entry is held to the entry of its claim's own run (record.Store.RunOfClaim). Where
+// two tasks of one plan each stand at an implementer's step on a claim of its own, task a's on the
+// implementer's own claim at entry 2 and task b's on implementer-2's at entry 3, task a's task of
+// entry 2 holds though task b's run stands higher, task b's of entry 3 holds, and task a's of entry
+// 1, which entry 2 of its own run superseded, is dropped. The fault: the entry was weighed against
+// the role's latest entry, task b's, so task a's task of entry 2 was dropped.
 func TestStepStandsAnswersFromTheClaimsOpenRun(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -3321,7 +3339,8 @@ func TestStepStandsAnswersFromTheClaimsOpenRun(t *testing.T) {
 		{name: "a task of the entry the role stands on", issue: "LEGION-208", queuedFor: phase.Implementing, generation: 2, entry: 3, want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := stands(context.Background(), supervise.Claim{Token: implementer, Issue: tc.issue, Role: claim.RoleImplementer},
+			got, err := stands(context.Background(), supervise.Claim{Token: mustClaimToken(t, tc.issue, claim.RoleImplementer), Project: "legion",
+				Issue: tc.issue, Role: claim.RoleImplementer},
 				supervise.Delivery{Phase: tc.queuedFor, Generation: tc.generation, Entry: tc.entry})
 			if err != nil {
 				t.Fatalf("stepStands: %v", err)
@@ -3343,6 +3362,74 @@ func TestStepStandsAnswersFromTheClaimsOpenRun(t *testing.T) {
 	}
 	if implementing {
 		t.Fatal("the implementing task still holds after the issue reached testing")
+	}
+
+	const planned = "LEGION-209"
+	putOutboxIssue(t, pool, records, record.Issue{
+		Key: planned, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: planned, Project: "LEGION", Title: "two tasks",
+		Phase: phase.Implementing, Generation: 2, Status: "in_progress", Rank: "00001",
+	})
+	roles := record.BuiltinDeployment.Roles
+	var tasks []record.PlanTask
+	var steps []record.PlanStep
+	for _, task := range []string{"a", "b"} {
+		tasks = append(tasks, record.PlanTask{Issue: planned, Generation: 2, Task: task, PlanVersion: 1, BlockText: "Build " + task + ".",
+			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
+		for i, role := range []string{"implementer", "tester"} {
+			steps = append(steps, record.PlanStep{Issue: planned, Generation: 2, Task: task, Position: i + 1, Role: role, Type: roles[role].Type})
+		}
+	}
+	steps = record.NameAgents(nil, nil, nil, steps)
+	version := record.PlanVersion{Issue: planned, Generation: 2, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+		GivenBy: mustClaimToken(t, planned, claim.RoleArchitect), GivenAt: time.Now().UTC().Add(-time.Hour)}
+	// Each task's implementer runs on the claim its start chooses (record.StepRunClaim), and its
+	// run raises the task's entry: a phases row names no step's worker and raises no worker's entry
+	// (seedRunningPlan).
+	project, err := claim.ProjectToken(claim.ProjectOfKey(planned))
+	if err != nil {
+		t.Fatalf("the project token of %s: %v", planned, err)
+	}
+	tokens := map[string]claim.Token{}
+	for _, step := range steps {
+		if claim.Role(step.Role) != claim.RoleImplementer {
+			continue
+		}
+		token, err := record.StepRunClaim(project, planned, claim.RoleImplementer, step, true)
+		if err != nil {
+			t.Fatalf("the claim token of task %s's implementer: %v", step.Task, err)
+		}
+		tokens[step.Task] = token
+	}
+	if own := mustClaimToken(t, planned, claim.RoleImplementer); tokens["a"] != own || tokens["b"] == own {
+		t.Fatalf("the implementers run on %s and %s, want task a's on the implementer's own claim %s and task b's on another: the case's premise",
+			tokens["a"], tokens["b"], own)
+	}
+	entries := map[string]record.RunEntry{"a": {Entry: 2, Task: "Build a."}, "b": {Entry: 3, Task: "Build b."}}
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return seedRunningPlan(ctx, tx, records, version, tasks, steps, entries, tokens)
+	}); err != nil {
+		t.Fatalf("write the plan of %s and start its tasks: %v", planned, err)
+	}
+	for _, tc := range []struct {
+		name  string
+		task  string
+		entry int64
+		want  bool
+	}{
+		{name: "task a's task of its own run's entry, below task b's", task: "a", entry: 2, want: true},
+		{name: "task b's task of its own run's entry", task: "b", entry: 3, want: true},
+		{name: "task a's task of an entry its own run superseded", task: "a", entry: 1, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := stands(context.Background(), supervise.Claim{Token: tokens[tc.task], Project: "legion", Issue: planned, Role: claim.RoleImplementer},
+				supervise.Delivery{ID: "outbox:41", Phase: phase.Implementing, Generation: 2, Entry: tc.entry, PlanTask: tc.task})
+			if err != nil {
+				t.Fatalf("stepStands: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("stepStands of task %s's task of entry %d on %s = %v, want %v", tc.task, tc.entry, tokens[tc.task], got, tc.want)
+			}
+		})
 	}
 }
 
@@ -3530,6 +3617,25 @@ func putOutboxIssue(t *testing.T, pool *store.Pool, records record.Store, issue 
 		return err
 	}); err != nil {
 		t.Fatalf("seed %s at %s: %v", issue.Key, issue.Phase, err)
+	}
+}
+
+// confirmOutboxNeverMerged records a person's confirmation that the work of each of keys never
+// merged (record.Store.ConfirmNeverMerged), as a person's backlog of a closed issue does (D17 of
+// the done-by-checks plan). A todo on a closed issue whose record holds no merge waits for its
+// merge read, and only that confirmation runs it as today. So a test of today's rerun of such an
+// issue, a re-admission's whole clear or a re-entry, gives its fixture this before the todo.
+func confirmOutboxNeverMerged(t *testing.T, pool *store.Pool, keys ...string) {
+	t.Helper()
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		for _, key := range keys {
+			if err := record.NewStore().ConfirmNeverMerged(ctx, tx, key); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("confirm that the work of %v never merged: %v", keys, err)
 	}
 }
 
@@ -4059,6 +4165,9 @@ func TestAClosedTreeSetBackToTodoRelaunchesItsArchitect(t *testing.T) {
 		t.Fatalf("after the tree's close the architect is %s with %d workspace removals, want retired and one", got, removed)
 	}
 
+	// The root closed with no merge in its record: a person's confirmation that its work never
+	// merged (D17) is what lets the todo take today's re-admission.
+	confirmOutboxNeverMerged(t, pool, root.Key)
 	// The human sets the closed root back to todo.
 	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "todo-again", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: true}, engine, admission); err != nil {
 		t.Fatalf("apply the todo: %v", err)
@@ -4126,6 +4235,9 @@ func TestAnEarlierGenerationsWorkspaceRemovalLeavesTheReadmittedTreesWorkspace(t
 		t.Fatalf("after a failed removal: %d attempts, %d rows, want one attempt and its row waiting", removals, workspaceRemovals(t, pool))
 	}
 
+	// The root closed with no merge in its record: a person's confirmation that its work never
+	// merged (D17) is what lets the todo take today's re-admission.
+	confirmOutboxNeverMerged(t, pool, root.Key)
 	busy = false
 	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "todo-again", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: true}, engine, admission); err != nil {
 		t.Fatalf("apply the todo: %v", err)

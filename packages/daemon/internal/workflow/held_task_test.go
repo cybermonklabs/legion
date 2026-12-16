@@ -52,8 +52,8 @@ func assertRuns(t *testing.T, tasks map[string]record.PlanTask, task string, pla
 }
 
 // A failed claim holds the task of its agent's step and no other: task a implements and task b is
-// at its review, each step its own agent's, and c, which needs both, waits; b took the branch
-// legion/LEGION-208.b, whose pull request is #45, and a the issue's own, whose pull request is
+// at its review, each step its own agent's, and c, which needs both, waits; b took a branch
+// of its own, whose pull request is #45, and a the issue's own, whose pull request is
 // #42. The claim of b's reviewer, reviewer-2, fails: b is held at its review for the failed claim,
 // a runs on, the issue stands in implementing with no hold, and the owner's held notice names the
 // task and the step, `task b, step 2`. a's implementation then moves a to its review, whose entry

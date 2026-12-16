@@ -827,7 +827,7 @@ func TestEachSecondAgentOfARoleTakesANumberedName(t *testing.T) {
 	}
 }
 
-// exampleSteps is the steps of the spec's example plan (dispatch://INFRA-3570/spec), in the order of
+// exampleSteps is the steps of the spec's example plan, in the order of
 // its tasks: a and b run `implementer reviewer` with no key, c and d `implementer:cd reviewer:r`,
 // and e `tester`.
 var exampleSteps = []PlanStep{

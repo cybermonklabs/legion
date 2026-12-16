@@ -323,10 +323,14 @@ var IssueRecordFields = []RecordFieldDecision{
 		Reason: "the mark that holds the daily notice of the terms that still hold the close to once a day: it is the daemon's own record of what it has already told the owning architect, and a reader is told the terms themselves"},
 	{Field: "Running", Column: ColumnAgents, Keys: []string{"tasks"},
 		Reason: "a task waiting for an agent names that agent's delivered step in tasks.waitsFor"},
+	{Field: "JoinedReviewTasks", Column: ColumnWithheld,
+		Reason: "the tasks that stand at a join holding the reviewer's step, read from the run's plan rows: no contract entry of the state names a key for them, and what the review round of such a join waits on from GitHub is served as the issue's mergeWait"},
 	{Field: "ObservedStepRole", Column: ColumnAgents, Keys: []string{"stepRole"},
 		Reason: "the role of the step an issue at step, or held from it, stands at, as its last write recorded it, which the phase alone does not name and the state events name too"},
 	{Field: "ClaimLeft", Column: ColumnAgents, Keys: []string{"claimLeft"},
 		Reason: "why the newest claim release that judged the issue's Dispatch holder left that holder's claim, with the holder and when: a role reads there why a claim stays on its issue, which otherwise only the daemon's log says"},
+	{Field: "MergeReadWaits", Column: ColumnWithheld,
+		Reason: "read beside the record from the issue's standing merge_read row, it keeps a closed root out of the waiting line while its request for new work waits for its merge read: a reader sees that request as the issue at done with the status todo, and the controller is told merge-unread where the read finds nothing"},
 }
 
 // AssignmentRecordFields is every field of `record.Assignment`, in the order the record declares

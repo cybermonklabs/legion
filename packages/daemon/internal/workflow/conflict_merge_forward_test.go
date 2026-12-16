@@ -162,7 +162,7 @@ func seededClaim(t *testing.T, role claim.Role) claim.Token {
 }
 
 // todaysPlaces is the place of each role's step on today's line (record.TodaysSteps): the plan of
-// LEGION-208's one task, default, which seedConflictIssue's seed at a working phase writes
+// the issue's one task, default, which seedConflictIssue's seed at a working phase writes
 // (seedAt), with its task running at the step of the phase's role, the run of each earlier step
 // ended and the run of that step open, each under the claim of the role the plan names there
 // (seededClaim).
@@ -236,7 +236,7 @@ func TestAMergeForwardMessageNamesTheClaimOfItsRolesStep(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name string
-		// seed is LEGION-208 in testing, whose tester's step is task's step at position.
+		// seed is the issue in testing, whose tester's step is task's step at position.
 		seed     func(t *testing.T) *pgxpool.Pool
 		task     string
 		position int
@@ -2359,7 +2359,7 @@ func TestALandedMergeForwardKeepsItsFenceAfterABackwardMove(t *testing.T) {
 	}
 }
 
-// entryStands fails the test unless role's entry on LEGION-208 stands on the run and at the entry
+// entryStands fails the test unless role's entry on the issue stands on the run and at the entry
 // before named (entryRunOf), as a fact that records nothing leaves it: a worker's entry is its
 // run's, which its phases row does not hold, so a check that its row stood compares its run too.
 func entryStands(t *testing.T, pool *pgxpool.Pool, role claim.Role, before record.Run, what string) {

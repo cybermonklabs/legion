@@ -49,6 +49,11 @@ const claimRole = z.union([stepRole, z.literal("sub-owner")]);
 const issueKey = z.string().regex(DISPATCH_KEY_PATTERN);
 /** Go emits RFC 3339 through `time.Time`; a daemon on a non-UTC clock emits an offset. */
 const timestamp = z.iso.datetime({ offset: true });
+
+export const LegionRepositoryVisibilityResponse = z.object({
+  visibility: z.string(),
+  readAt: timestamp,
+});
 /** A Dispatch priority as the daemon serves it: 0 for P0 to 3 for P3, or null for none (contract
  * 250), absent where the daemon serves the caller no such key. */
 const dispatchPriority = z.number().int().min(0).max(3).nullable().optional();
@@ -252,6 +257,7 @@ export const LEGION_FAILURE_CAUSES = [
   "prompt_retires_exhausted",
   "provider_error",
   "cyber_policy",
+  "assigned_head_moved",
   "unrecorded",
 ] as const;
 
@@ -1993,14 +1999,17 @@ const legionConsumerLag = z.object({
  * at least the bound's count of times and its first failure is at least the bound's hour old; `did
  * not end`, a delivery whose handling never ended, which the next delivery found once the bound was
  * reached; `retention`, the stream would delete it before its next delivery; `undecodable`, it did
- * not decode, given up at its first delivery; and `consumer moved past`, an open failure the
- * consumer moved past without delivering it again. */
+ * not decode, given up at its first delivery; `consumer moved past`, an open failure the consumer
+ * moved past without delivering it again; and `gone`, a review kept for a pull request the daemon
+ * did not record yet whose body or author's permission GitHub answered 404 or 410 at the pull
+ * request's recording (the gone-review-give-ups entry). */
 const LEGION_INTAKE_GIVE_UP_REASONS = [
   "bound",
   "did not end",
   "retention",
   "undecodable",
   "consumer moved past",
+  "gone",
 ] as const;
 
 /** `api.IntakeGiveUpCountView` — one durable consumer's open give-ups (contract 228): its `name`,
@@ -2585,9 +2594,11 @@ export type LegionActivityRequestBody = z.output<typeof LegionActivityRequest>;
  * `claims/activity` carries — the claim, the session the claim records, and the registration's
  * secret — and no generation, since the question changes nothing. A token the daemon does not
  * hold, a wrong secret and a session the claim does not record are each refused 403 with
- * `Invalid session secret`, with one exception: a claim the daemon holds failed, asked from the
- * session the claim records (from any session when it records none), is answered 200 with
- * `owes` false whatever the secret, since a failed claim holds no secret any more. */
+ * `Invalid session secret`, with two exceptions, each answered 200 with `owes` false whatever the
+ * secret, since neither claim holds a secret any more: a claim the daemon holds failed, asked from
+ * the session the claim records (from any session when it records none), and a retired claim of
+ * the daemon's project, asked from the session it records, whether or not the daemon still holds
+ * its machine (contract entry 20261211144214). */
 export const LegionOwedRequest = z.strictObject({
   claimToken: nonEmptyString,
   sessionId: nonEmptyString,
@@ -2637,8 +2648,8 @@ export type LegionWaitNews = z.output<typeof LegionWaitNewsResponse>;
  * daemon's own notices of the issue take: the issue's own architect while its claim holds its
  * role, else the nearest one above it that does, else the tree root's. It is named for a phase
  * worker whose issue the daemon records, owed or not, and absent for an architect, the
- * controller, a failed claim and an unrecorded issue; the reminder's architect notice and the
- * stall watch's notice go to it. */
+ * controller, a failed claim, a retired claim and an unrecorded issue; the reminder's architect
+ * notice and the stall watch's notice go to it. */
 export const LegionOwedResponse = z
   .object({
     owes: z.boolean(),
@@ -2976,9 +2987,8 @@ export const LegionControllerNoticeRequest = z.strictObject({
 
 /** `api.ControllerNoticeResponse`, the notice the daemon published under the key, as it published
  * it (`origin`, `class` and `key` beside the notice's own fields), and the issue it is of: a
- * project key for a notice of no one issue. The controller's plugin shows the session this notice
- * in place of the Envoy delivery that named the key (pi-envoy's `controllerInbound`), so it reads
- * both fields (`LEGION_ANSWER_READS`). */
+ * project key for a notice of no one issue. No plugin code reads it; `LEGION_ANSWER_READS` names
+ * both fields, which the daemon always writes, so the reader keeps them required. */
 export const LegionControllerNoticeResponse = z.object({
   issue: nonEmptyString,
   notice: z.record(z.string(), z.unknown()),
@@ -3443,9 +3453,9 @@ export function legionPlanRatingLoneField(
  * summary alone: no verdict (`RETRO_VERDICT_UNEXPECTED`), no commit (`RETRO_COMMIT_UNEXPECTED`),
  * no handoff record, no `wakeAt` and no `returnTo`. The report of the retro beside the merge
  * (entry 20261201105125 (retro-beside-merge)) is the same completion of the implementer while its
- * issue stands in `merging` or is held from it, and a `commit`, `handoffId` and `handoffVersion`
- * in it, which a plugin of the release before sends, are taken and ignored. The daemon takes each
- * from the retro's own agent while that retro is open
+ * issue stands in `merging` or `verifying` or is held from either, and a `commit`, `handoffId`
+ * and `handoffVersion` in it, which a plugin of the release before sends, are taken and ignored.
+ * The daemon takes each from the retro's own agent while that retro is open
  * (`RETRO_AGENT_MISMATCH`, `RETRO_NOT_OPEN`), answers that agent's rated report sent again once
  * its report is recorded `HANDOFF_ALREADY_RECORDED`, and answers a completion of a `done` issue
  * that names no check with `checkOpenedAt` from a session working no retro after its close, or
@@ -3499,10 +3509,23 @@ export const LegionHandoffCompleteRequest = z
 
 /** `api.IssueStatusRequest`, the controller's explicit board-status write. `expectedSequence` is
  * the Dispatch `last_seq` of the caller's reading of the issue, the reading the status was decided
- * on, and the daemon writes the status at that sequence. It answers `409 ISSUE_CHANGED`, writing
- * nothing, when the issue changed in Dispatch since that reading, and refuses an issue of another
- * Dispatch project before any write (`403 ISSUE_OF_ANOTHER_PROJECT`). A request with no
- * `expectedSequence`, or one below 1, is refused `400 MISSING_FIELD`. */
+ * on, and the daemon writes the status at that sequence. It answers `409 ISSUE_CHANGED` when the
+ * issue changed in Dispatch since that reading: writing nothing where the daemon knows the write
+ * did not land, and as a write that may have landed where Dispatch's answer left it unsettled
+ * (below), so a `409 ISSUE_CHANGED` does not always mean that nothing was written. It refuses an
+ * issue of another Dispatch project before any write (`403 ISSUE_OF_ANOTHER_PROJECT`). A request
+ * with no `expectedSequence`, or one below 1, is refused `400 MISSING_FIELD`. It answers
+ * `500 RECORD_UNAVAILABLE`, writing nothing, where the daemon could not record who asked for the
+ * write before it, and a `502` with the read's code, or `DISPATCH_FAILED` where it names none,
+ * writing nothing, where its read of the issue before the write fails. Every answer that leaves
+ * the write unsettled, a lost answer among them, is answered as a write that may have landed: with
+ * Dispatch's code, or `DISPATCH_FAILED` where it names none, `409` for an `ISSUE_CHANGED` and
+ * `502` otherwise, in a text that says the write may have landed and tells the caller to read the
+ * issue again before deciding again. Among them are the `502`s that carry Dispatch's own code where
+ * Dispatch answered the write under its key with one: `KEY_IN_FLIGHT` while an earlier request
+ * under the key still runs, `KEY_REUSED` where the key names another request, and `KEY_COMMITTED`
+ * where an earlier request under the key committed, which does not show whether the status was
+ * written. */
 export const LegionIssueStatusRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,
@@ -3722,8 +3745,9 @@ export const LegionStallStoppedRequest = z.strictObject({
 });
 
 /** `api.SignOffRequest`, the owning architect's acceptance of an issue in `accepting`, which moves
- * its task to its next step, or to `retro` where the acceptance is the task's last step; the
- * daemon refuses it in every other phase (`SIGNOFF_OUTSIDE_ACCEPTING`). From
+ * its task to its next step. Final acceptance moves a new run to `merging`, with the retro beside
+ * it, and a run that started before the retro moved beside the merge to `retro`. The daemon
+ * refuses sign-off in every other phase (`SIGNOFF_OUTSIDE_ACCEPTING`). From
  * contract 219 the daemon judges it again when it applies it, and refuses it, changing nothing,
  * where the architect no longer owns the issue (`ISSUE_NOT_OWNED`, or `ISSUE_OUTSIDE_TREE` once
  * the issue left its tree), where the run of the issue it read has ended
@@ -3772,10 +3796,42 @@ export const LegionRootCloseRequest = z.strictObject({
 
 /** `api.ChildRequest`, an architect's set_child_todo or rerun_child of one issue it owns: any
  * child of its tree for the tree root's architect, and only an issue under its own issue for a
- * child's own architect (`ISSUE_NOT_OWNED` otherwise). */
+ * child's own architect (`ISSUE_NOT_OWNED` otherwise). Its write of `todo` answers as
+ * `LegionIssueStatusRequest`'s does where it is not made or not known to be made: `500
+ * RECORD_UNAVAILABLE`, writing nothing, where it is not made, and, where Dispatch's answer leaves
+ * it unsettled, so that it may have landed, Dispatch's code, or `DISPATCH_FAILED` where it names
+ * none: `409 ISSUE_CHANGED` for an `ISSUE_CHANGED`, so that `409` does not always mean that
+ * nothing was written, and a `502` otherwise, `KEY_IN_FLIGHT`, `KEY_REUSED` and `KEY_COMMITTED`
+ * among them. Such an answer says the write may have landed and tells the architect to read the
+ * child again before deciding again. */
 export const LegionChildRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,
+});
+
+/** `api.ReviewAssignRequest`, an architect's assignment of a pull request to the reviewer of an
+ * issue of its tree (`POST /legion/v1/reviews/assign`, entry 20261213110235, review-assignment): its
+ * grant; `issue`, the reviewer's issue; `repo`, that issue's own repository; `pullRequest`, the
+ * number; and `head`, the full commit ID the reviewer reviews. The daemon records it in place of
+ * the issue's last one, at the issue's generation and its tree's run, and while the issue's own pull
+ * request is not open, its reviewer launches at that head; a push to the pull request needs another
+ * assignment, which also retries a reviewer that failed on the moved head (cause
+ * `assigned_head_moved`), answering 503 `DAEMON_STOPPING`, the assignment recorded, where the
+ * daemon's stop refused that retry. It takes an architect of the issue's tree alone
+ * (`ARCHITECT_REQUIRED`, `ISSUE_OUTSIDE_TREE`), and refuses, among others, a
+ * head that is no full commit ID (`INVALID_HEAD`), a repository other than the issue's
+ * (`REVIEW_REPOSITORY_MISMATCH`), an issue whose own pull request is open (`OWN_PULL_REQUEST_OPEN`),
+ * a pull request an issue records or links (`PULL_REQUEST_RECORDED`), one GitHub does not know
+ * (`PULL_REQUEST_NOT_FOUND`), one from a fork (`PULL_REQUEST_FROM_FORK`) or that GitHub answers at
+ * another head (`HEAD_NOT_CURRENT`), a failed GitHub read (`GITHUB_UNREAD`), and an issue that left
+ * its generation, or whose tree left its run, during that read (`REVIEW_ASSIGNMENT_STALE`). It
+ * answers the empty object. */
+export const LegionReviewAssignRequest = z.strictObject({
+  grantId: nonEmptyString,
+  issue: nonEmptyString,
+  repo: nonEmptyString,
+  pullRequest: z.number().int().positive(),
+  head: z.string().regex(/^[0-9a-f]{40}$/),
 });
 
 /** `api.PlanRegisterRequest`, register_plan (contract 219): the owner of an issue, an architect of
@@ -4113,8 +4169,9 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
     "repositorySkills[].executable",
   ],
   LegionGrantResponse: ["grantId"],
-  // `controller-notice-reader.ts` hands the notice it read back to pi-envoy, which shows the
-  // controller that notice under a summary naming its issue.
+  // The client parses the controller notice answer of the route the daemon serves, and no plugin
+  // code reads it; the set names both fields, which the daemon always writes, so the reader keeps
+  // them required.
   LegionControllerNoticeResponse: ["issue", "notice"],
   // `daemon-client.ts` reads both fields of a refusal: the code is the refusal's stable name, which
   // its message carries and the record read decides by, and the sentence is what the role is

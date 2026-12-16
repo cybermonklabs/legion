@@ -25,7 +25,7 @@ type textTask struct {
 }
 
 // textPlan is the plan of joinTextKey that holds tasks: the first holds the issue's own branch and
-// each other legion/LEGION-208.<id>.
+// each other legion/<joinTextKey>.<id>.
 func textPlan(tasks ...textTask) *record.StoredPlan {
 	stored := &record.StoredPlan{Version: record.PlanVersion{Issue: joinTextKey, Generation: 1, Version: 1}, Steps: map[string][]record.PlanStep{}}
 	for i, task := range tasks {

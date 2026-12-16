@@ -3,6 +3,7 @@ package daemon
 import (
 	"slices"
 	"testing"
+	"time"
 
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 )
@@ -18,9 +19,10 @@ const joinBranchOfD = "legion/LEGION-208.d.join"
 // A task that needs several tasks and does not merge joins their work on its join branch: the join
 // branch starts at the first need's head, in the order of its needs, and each other need is merged
 // into it, and the task's branch starts at the join branch's head, so the task's pull request,
-// based on the join branch, shows the task's own work alone. A row that runs again moves no ref. A
-// start again, where GitHub has the task's branch with work of its own on it and a need moved since,
-// joins the need's new work on the join branch and merges the join branch into the task's branch.
+// based on the join branch, shows the task's own work alone. The same row run again, once its first
+// run's settle never committed, moves no ref. A start again, where GitHub has the task's branch with
+// work of its own on it and a need moved since, joins the need's new work on the join branch and
+// merges the join branch into the task's branch.
 //
 // The fault it catches is d's pull request against a's branch, which shows c's work as d's (its
 // control: record.StoredPlan.BaseOf answering the first need's branch, so no join branch is made).
@@ -29,8 +31,14 @@ func TestATaskWithSeveralNeedsStartsFromItsJoinBranch(t *testing.T) {
 	rig := newTaskBranchRig(t, joinBranchPlan...)
 	a := rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"a.txt": "a\n"}, "a")
 	c := rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"c.txt": "c\n"}, "c")
+	row, err := rig.queue("d")
+	if err != nil {
+		t.Fatalf("queue task d's row: %v", err)
+	}
 
-	rig.run(t, "d")
+	if _, ran, err := rig.runUnsettled(row, time.Now()); err != nil || ran != nil {
+		t.Fatalf("the row's first run = %v (claim: %v), want it to succeed", ran, err)
+	}
 
 	join := rig.github.Head(t, joinBranchOfD)
 	if join == "" {
@@ -51,7 +59,9 @@ func TestATaskWithSeveralNeedsStartsFromItsJoinBranch(t *testing.T) {
 	}
 
 	before := rig.refs(t)
-	rig.run(t, "d")
+	if err := rig.executeAt(row, time.Now().Add(rowLease)); err != nil {
+		t.Fatalf("the row's run again, once its unsettled first run's lease lapsed: %v", err)
+	}
 	if after := rig.refs(t); after != before {
 		t.Fatalf("the refs after the row ran again:\n%s\nwant them as they were:\n%s", after, before)
 	}

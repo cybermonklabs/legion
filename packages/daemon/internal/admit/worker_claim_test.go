@@ -649,7 +649,7 @@ func TestTheSlotRepairSendsEachTasksAgentItsOwnEntryOnItsOwnTask(t *testing.T) {
 }
 
 // A promotion brings back the agent of each task's step of a member whose plan holds two tasks at
-// steps of one role (startMidPhaseMembers): LEGION-307, a member of the running tree in implementing
+// steps of one role (startMidPhaseMembers): a member of the running tree in implementing
 // with tasks a and b each at its implementer step, of impl-a and of impl-b, each claim suspended by
 // the daemon, has impl-a started for task a and impl-b for task b, and no start of one agent names
 // the other's task.
@@ -704,7 +704,7 @@ func TestAPromotionStartsTheAgentOfEachTasksStepOfOneRole(t *testing.T) {
 
 // A promotion starts the step whose plan names no agent on the role's own claim, and never on the
 // claim the role's phases row names (startMidPhaseMembers, through workflow.OpenStepWorkers and
-// its pre-run placeClaim selection): LEGION-308, a member of the running tree in implementing with
+// its pre-run placeClaim selection): a member of the running tree in implementing with
 // tasks a and b each at its implementer step, a's under impl-a and b's naming no agent, while the
 // implementer's row names impl-a's claim, has two owners, impl-a for task a and the role's own
 // claim for task b, each claim suspended by the daemon, so a start of each task goes out, a's then
@@ -835,7 +835,7 @@ func TestAdmissionFencesHeldStartsAgainstTheirOwnTaskPhase(t *testing.T) {
 }
 
 // A task's start survives the repair of held starts (finishFencedStarts) while its sibling's start
-// is held by the issue's wait on its open child: LEGION-315's tasks a and b stand at their testing
+// is held by the issue's wait on its open child: the issue's tasks a and b stand at their testing
 // step, a's start of testing held by the wait, whose owner a is (record.ChildrenWait.Owner, read
 // from the store), and b's testing start queued. The repair keeps b's start and the wait on a's.
 func TestAdmissionKeepsATasksStartWhileItsSiblingWaitsForChildren(t *testing.T) {

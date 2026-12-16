@@ -19,7 +19,7 @@ import (
 // least finished task of a plan of several (issuePhaseOfTasks). Each case runs task a ahead of
 // task b, which keeps the issue at b's phase.
 
-// aheadOfB is LEGION-208 holding tasks a and b, each `implementer reviewer` with agents of its
+// aheadOfB is the root holding tasks a and b, each `implementer reviewer` with agents of its
 // own (a: implementer-2 and reviewer-2, b: implementer-3 and reviewer-3), each running at its
 // implementer's step, and c, needing both, waiting. a's own pull request is #44, on the branch the
 // first start gives it; stepRoot's #42 is gone, so #44 is the one row of a's branch.
