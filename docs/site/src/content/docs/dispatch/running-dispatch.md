@@ -735,8 +735,9 @@ before. It holds:
   this server's earlier answers had named in that hour. `graphql_points_bound` holds, for each
   answer that had no such count before it, such as the first of an hour, the whole used count it
   named, which includes its own cost. Both can include points other servers or programs spent, so
-  each is an upper bound of the points of the answers it counts, and their sum is an upper bound
-  of this server's GraphQL points in that hour.
+  each is an upper bound of the points of the answers it counts. Their sum is the largest used count
+  this server's answers named in that hour, so it bounds the points of every call of this server's
+  that GitHub charged up to that answer.
 
 A reading of an installation that has used its whole budget still carries the counters. Its reads
 are sent even while the server holds back its other reads of that installation, and GitHub names

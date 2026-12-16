@@ -16,8 +16,10 @@
 // An answer with no earlier used count of the program's own in its window to rise from, such as
 // the first of a window, adds its whole used count to the point bound instead: GitHub's count
 // since the reset includes that answer's own cost and every other holder's points. So each is an
-// upper bound of the points of the answers it counts, not their exact cost, and their sum bounds
-// the points of all of the program's answers in the window.
+// upper bound of the points of the answers it counts, not their exact cost. Their sum is the
+// largest used count the program's own answers named in the window, so it bounds the points of
+// every own call GitHub charged up to that answer; a call charged after it, one whose answer named
+// no used count or never came, is in neither.
 //
 // Beside the reading, a Counter tells a recorder of every call it sees (Counter.SetRecorder),
 // whatever signs it and whatever budget GitHub names, for a program's metrics.
@@ -474,7 +476,7 @@ func (c *Counter) count(request *http.Request, status int, headers http.Header, 
 // answered after it, whose cost a rise from the reading would leave out. An answer with none of
 // those counts before it, the first of a window among them, has nothing to rise from: its whole
 // used count, which includes its own cost, goes to the window's point bound, and it measures
-// nothing. An equal or a lower count costs nothing, and a core answer no points.
+// nothing.
 func (c *Counter) countWindow(installation, resource, kind string, answer Bucket, now time.Time) int {
 	counts, accepted := c.observe(installation, resource, answer, now)
 	if !accepted || counts == nil {
@@ -488,20 +490,17 @@ func (c *Counter) countWindow(installation, resource, kind string, answer Bucket
 	measured := counts.ownUsed > 0
 	counts.ownUsed = answer.Used
 	if !measured {
-		counts.bound = added(counts.bound, kind, rise)
+		if counts.bound == nil {
+			counts.bound = map[string]int{}
+		}
+		counts.bound[kind] += rise
 		return 0
 	}
-	counts.points = added(counts.points, kind, rise)
-	return rise
-}
-
-// added is counts with n added under kind, a new map where counts is nil.
-func added(counts map[string]int, kind string, n int) map[string]int {
-	if counts == nil {
-		counts = map[string]int{}
+	if counts.points == nil {
+		counts.points = map[string]int{}
 	}
-	counts[kind] += n
-	return counts
+	counts.points[kind] += rise
+	return rise
 }
 
 // statusClass is the class of an answer of status: 2xx, 3xx, 4xx or 5xx, an answer below 300
