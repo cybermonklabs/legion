@@ -59,9 +59,9 @@ if (import.meta.main) {
     for (const fault of faults) say(`::error title=dispatch-browser leg rows::${fault}`);
     process.exit(1);
   }
-  const rows = new Set(legs[0]?.selection ?? []).size;
+  const rows = new Set(legs.flatMap((leg) => leg.selection)).size;
   say(
-    `::notice title=dispatch-browser leg rows::the ${legs.length} shard legs read one selection of ` +
-      `${rows} rows and ran each of them on exactly one leg`
+    `::notice title=dispatch-browser leg rows::the ${legs.length} shard legs selected ${rows} rows ` +
+      "between them and ran each on exactly one leg of those that selected it"
   );
 }
