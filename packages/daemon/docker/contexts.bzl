@@ -13,9 +13,25 @@ this one is loaded as //packages/daemon:docker/contexts.bzl.
 # The base images, each keyed by the full reference a FROM names,
 # `ghcr.io/cybermonklabs/legion/ci@sha256:<64 hex>`, since BuildKit builds a FROM on the context of
 # that name and the FROM line stays as it is. Each label is `@worker_base_<name>//:context`.
-WORKER_IMAGE_BASES = {}
+WORKER_IMAGE_BASES = {
+    # -- bases (Part A Task 5)
+
+}
 
 # The other contexts, each keyed by the name a COPY --from= or a mount's from= reads,
 # `<kind>-<name>` with kind one of debs, fetch, gomod, npm, bun, pip and src. Each label is
 # `@worker_<kind>_<name>//:context`.
-WORKER_IMAGE_CONTEXTS = {}
+WORKER_IMAGE_CONTEXTS = {
+    # -- apt (Part A Task 3)
+
+    # -- go modules (Part A Task 4)
+
+    # -- pinned downloads (Part A Task 6)
+
+    # -- package installs (Part A Task 7)
+
+    # -- azure-cli wheels (Part A Task 8)
+
+    # -- notices (Part A Task 9)
+
+}

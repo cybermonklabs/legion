@@ -67,6 +67,16 @@ shift
 cd "$root"
 case $verb in
   pins) relock_pins "$@" ;;
+  # apt (Part A Task 3)
+
+  # gomod (Part A Task 4)
+
+  # bun, npm, corepack, playwright (Part A Task 7)
+
+  # wheels (Part A Task 8)
+
+  # notices (Part A Task 9)
+
   *)
     echo "relock.sh: unknown verb $verb" >&2
     usage

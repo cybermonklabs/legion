@@ -171,3 +171,27 @@ deb_package(
     },
     package = "postgresql",
 )
+
+# The worker image's input repositories: the rules of bazel/oci/inputs.bzl, each checking the
+# bytes it downloads, which packages/daemon/docker/contexts.bzl names for the image's build.
+
+# -- bases (Part A Task 5: oci_layout_pull of each FROM digest)
+
+
+# -- apt (Part A Task 3: apt_lock_debs of each lock, and the PGDG key)
+
+
+# -- go modules (Part A Task 4: recorded_proxy of each Go module set)
+
+
+# -- pinned downloads (Part A Task 6: dockerfile_fetch of each ARG-pinned download)
+
+
+# -- package installs (Part A Task 7: recorded_proxy of each bun, npm, corepack and Playwright install)
+
+
+# -- azure-cli wheels (Part A Task 8: url_lock_files of the wheels lock)
+
+
+# -- notices (Part A Task 9: notices_lock_files of notices.lock)
+
