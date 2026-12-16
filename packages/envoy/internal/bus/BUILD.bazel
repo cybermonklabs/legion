@@ -80,6 +80,18 @@ go_library(
     ],
 )
 
+# The tests that reach this machine's own NATS through a non-loopback address of the machine, as
+# a remote server looks (remote_nats_test.go, remoteLookingURL): a network namespace whose one
+# interface is loopback has no such address, so there they fail on GitHub Actions and skip
+# elsewhere. They run in bus_remote_reach_test below, which keeps the machine's network.
+# keep
+REMOTE_REACH = [
+    "TestConnectOwningStreamRefusesANATSServerThatIsNotThisMachines",
+    "TestConnectReachesANonLocalNATSWhenTheRunSaysSo",
+    "TestConnectRefusesANATSServerThatIsNotThisMachines",
+    "TestDialRefusesANATSServerThatIsNotThisMachines",
+]
+
 go_test(
     name = "bus_test",
     srcs = [
@@ -311,6 +323,11 @@ go_test(
         "window_request_test.go",
         "write_deadline_test.go",
     ],
+    # REMOTE_REACH runs in bus_remote_reach_test below.
+    args = [
+        "-test.skip",
+        anchored(REMOTE_REACH),
+    ],  # keep
     data = glob(["testdata/**"]) + [
         # giveup_census_test.go reads the module path from ../../go.mod and parses every non-test
         # Go file of the module; hold the module's go_tree so no directory needs a hand-kept list.
@@ -320,11 +337,6 @@ go_test(
     deadline = 1800,  # keep
     embed = [":bus"],
     race = "on",  # keep
-    # Under --config=natslive its live tests start NATS containers through testcontainers.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
     # forced-order.sh's runs of this package compile its tests (go_srcs of
     # //packages/envoy/scripts:forced_order_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
@@ -393,10 +405,20 @@ go_test_part(
         anchored(["TestHoldsSeedAllocatesAtMostOneCopyPerDecoding"]),
     ],
     deadline = 480,
-    tags = [
-        "no-sandbox",
-        "requires-network",
+)
+
+# REMOTE_REACH, in the race build as bus_test runs the rest: they need an address of the machine
+# other than loopback, so they keep the machine's network, and no pass of them is reused.
+# keep
+go_test_part(
+    name = "bus_remote_reach_test",
+    of = "bus_test",
+    args = [
+        "-test.run",
+        anchored(REMOTE_REACH),
     ],
+    race = "on",
+    tags = ["requires-network"],
 )
 
 # The listener's own cases src/__tests__/stream-topics.test.ts of //packages/envoy-client reads.
