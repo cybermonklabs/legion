@@ -55,7 +55,8 @@ Service initialization, tool and cache setup, the service checks and Bazel analy
 
 Each of the six targets is a `tool_harness_test` with the declared Go SDK (`tools = ["go"]`, `bazel/tools/defs.bzl`): `bazel/sh/harness.sh` copies the target's declared files into a tree of real files under `$TEST_TMPDIR` and runs `forced-order.sh` (or the refusal harness) there.
 go reads modules from the go tool's module tree alone (`@go_module_proxy`, `bazel/go/module_proxy.bzl`): the modules `go.work` and its modules' `go.sum` files name, and the 2.15.3 and 2.10.29 releases with their requirements (`bazel/tools/nats-server-modules`), so `go mod download` of a hooked release reads that tree and no network.
-Its module and build caches are under the test's `$TEST_TMPDIR`, so no run reads a runner's Go cache.
+The 2.15.3 runs build the workspace with requirements above its own (four modules, as `forced-order.sh`'s header says), so go loads 11 go.mod files no download of the workspace reads; `MODULE.bazel`'s `raised` entry for nats-server v2.15.3 puts every go.mod that build loads in the tree. The 2.10.29 run's build loads none the tree lacks, so it has no entry.
+go's module and build caches are under the test's `$TEST_TMPDIR`, so no run reads a runner's Go cache.
 A source file a target does not declare is not in its copy, so a build that needs one fails rather than read the checkout.
 The race builds compile their C with the runner's gcc, and the script runs the runner's `patch` and `jq`, whose bytes `LEGION_RUNNER_TOOLS` holds.
 So the targets run in the sandbox, with the network blocked, and Bazel reuses each result until one of its inputs changes.

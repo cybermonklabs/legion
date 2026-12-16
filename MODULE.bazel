@@ -413,7 +413,12 @@ go_sdk.from_file(go_work = "//:go.work")
 # The modules go.work and its modules' go.sum files name, and those of the nats-server releases
 # forced-order.sh builds a hooked copy of (bazel/tools/nats-server-modules), as the
 # GOPROXY=file:// tree a test's go tool reads (bazel/go/module_proxy.bzl): a build action, keyed on
-# those files, in a repository of its own.
+# those files, in a repository of its own. raised: forced-order.sh's -server 2.15.3 builds the
+# workspace with nats-server v2.15.3 in place of the v2.15.1 it requires, which raises four modules
+# above the workspace's requirements, so go loads 11 go.mod files no download of the workspace reads
+# (x/crypto v0.52.0 among them); the tree holds them. Its -server 2.10.29 build loads none the tree
+# lacks (a `go list -m all` of that build, with a fresh module cache, fetched no file the tree does
+# not hold), so v2.10.29 is no raised entry.
 go_module_proxy_repository = use_repo_rule("//bazel/go:module_proxy.bzl", "go_module_proxy_repository")
 
 go_module_proxy_repository(
@@ -425,6 +430,7 @@ go_module_proxy_repository(
         "@@//bazel/tools:nats-server-modules/v2.15.3/go.mod",
         "@@//bazel/tools:nats-server-modules/v2.15.3/go.sum",
     ],
+    raised = ["github.com/nats-io/nats-server/v2@v2.15.3"],
 )
 
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
