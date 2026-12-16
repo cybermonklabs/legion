@@ -29,6 +29,7 @@ func TestEveryProjectRecordThatNamesASessionPlacesIt(t *testing.T) {
 		t.Fatalf("seed PRIV's issue, its document and the fill marker: %v", err)
 	}
 
+	var placed []string
 	for _, record := range []struct {
 		what    string
 		session string
@@ -73,10 +74,17 @@ func TestEveryProjectRecordThatNamesASessionPlacesIt(t *testing.T) {
 			`insert into delivery_pull_requests (repo, number, title, url, author, issue_key, sessions)
 				values ('acme/widgets', 1, 'One', 'https://example.test/1', 'olga', 'PRIV-1', array['ses_delivery'])`,
 		},
+		{
+			"the session that retracted a check result, which is not the one that recorded it", "ses_retractor",
+			`insert into check_result_retractions (result_id, reason, session, actor)
+			select r.id, 'flaky', 'ses_retractor', '{"kind":"session","id":"ses_retractor"}'
+			from check_results r where r.session = 'ses_check'`,
+		},
 	} {
 		if _, err := database.Pool.Exec(ctx, record.write); err != nil {
 			t.Fatalf("write %s: %v", record.what, err)
 		}
+		placed = append(placed, record.session)
 		for _, reader := range []struct {
 			who   string
 			actor model.Actor
@@ -98,6 +106,27 @@ func TestEveryProjectRecordThatNamesASessionPlacesIt(t *testing.T) {
 				t.Errorf("after %s, the session rule answers %s the session %s: %t, want %t",
 					record.what, reader.who, record.session, sees, reader.sees)
 			}
+		}
+	}
+
+	// The first boot's fill empties session_projects and places the pairs again: from the
+	// records too, so a record stored before the triggers, or a pair a trigger placed before the
+	// fill ran, is placed after it.
+	if _, err := database.Pool.Exec(ctx, `delete from session_projects; delete from session_projects_filled`); err != nil {
+		t.Fatalf("empty session_projects and its marker: %v", err)
+	}
+	fillSessionProjects(t, database)
+	viewer, err := Resolve(ctx, database.Pool, cookie(bob))
+	if err != nil {
+		t.Fatalf("resolve bob: %v", err)
+	}
+	for _, session := range placed {
+		var sees bool
+		if err := database.Pool.QueryRow(ctx, `select `+SessionClause("$1", "$2"), session, viewerArg(t, viewer)).Scan(&sees); err != nil {
+			t.Fatalf("read whether bob is answered %s after the fill: %v", session, err)
+		}
+		if !sees {
+			t.Errorf("after the first boot's fill, the session rule answers bob the session %s: false, want true", session)
 		}
 	}
 }

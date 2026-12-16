@@ -21,7 +21,10 @@ const sessionProjectsFillLockNamespace int32 = 0x53455350
 // waits for the first to commit and then finds the marker. The trigger
 // events_session_projects_inserted (migration 20261215094052) records the pair of every event
 // inserted since it was made, whichever build inserts it; this fills the pairs of the events
-// stored before it.
+// stored before it. It also places, as migration 20261216042556's triggers place each new one,
+// the session each stored project record names (a controller binding, a role claim, a check
+// result or its retraction, a spec or writing check, a delivered pull request) in that record's
+// project, so the reset below keeps every pair a trigger placed before this fill ran.
 //
 // It empties both tables, then records one pair for each session a credential proved and each
 // project the stored events show it acted in, with the earliest such act's created_at as
@@ -69,6 +72,26 @@ func FillSessionProjects(ctx context.Context, tx pgx.Tx) (pairs int64, alreadyFi
 			left join issues i on i.key = e.issue_key
 			left join artifacts a on a.id = e.artifact_id
 			where named.session_id ~ '\S'
+			union all
+			select c.session, c.project_key, coalesce(c.written_at, now()) from project_controllers c where c.session ~ '\S'
+			union all
+			select c.published_session, c.project_key, coalesce(c.written_at, now()) from project_controllers c where c.published_session ~ '\S'
+			union all
+			select h.session, i.project_key, h.recorded_at from issue_role_holders h join issues i on i.key = h.issue_key
+			union all
+			select h.session, i.project_key, h.recorded_at from issue_role_session_holders h join issues i on i.key = h.issue_key
+			union all
+			select r.session, i.project_key, r.created_at from check_results r join issues i on i.key = r.issue_key where r.session ~ '\S'
+			union all
+			select x.session, i.project_key, x.created_at from check_result_retractions x
+			join check_results r on r.id = x.result_id join issues i on i.key = r.issue_key where x.session ~ '\S'
+			union all
+			select s.session, s.project_key, s.recorded_at from spec_check_results s where s.session ~ '\S'
+			union all
+			select w.act_session, w.project, w.created_at from writing_check_events w where w.act_session ~ '\S'
+			union all
+			select named.session_id, i.project_key, p.updated_at from delivery_pull_requests p
+			join issues i on i.key = p.issue_key cross join unnest(p.sessions) as named (session_id) where named.session_id ~ '\S'
 		), written as (
 			insert into session_projects (session_id, project_key, first_at)
 			select acted.session_id, acted.project_key, min(acted.created_at) from acted

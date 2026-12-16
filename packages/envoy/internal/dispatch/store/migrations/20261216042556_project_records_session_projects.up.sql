@@ -5,10 +5,13 @@
 -- session works in. Migration 20261215094052 places the session of each event a credential proved,
 -- and access.FillSessionProjects places the stored ones at the first boot. A session can also work
 -- in a project without writing an event there: a project's daemon binds it as the project's
--- controller, an issue's role is claimed for it, a check result or a writing check records it as
--- the session that ran, or a delivery pull request names it among the sessions that wrote the
--- branch. Each of those records says the session works in that project, so each places the pair
--- here, in the transaction that writes the record, as the events trigger does.
+-- controller, an issue's role is claimed for it, a check result, its retraction or a writing check
+-- records it as the session that acted, or a delivery pull request names it among the sessions
+-- that wrote the branch. Each of those records says the session works in that project, so each
+-- places the pair here, in the transaction that writes the record, as the events trigger does,
+-- and the first boot's fill places the pairs of the records stored before, beside the events', in
+-- the same transaction that empties the table (access.FillSessionProjects), so the fill keeps
+-- every pair a trigger placed before it ran.
 --
 -- Without the pair, a reader of the project that is not an open member - a project-scoped
 -- credential, a restricted member - is told nothing of the session, since the session rule passes
@@ -32,8 +35,6 @@
 --                         session or what it read, not work it did in a project. What such a
 --                         session reaches is the listener record and its token's list
 --                         (session_reached_projects), which the rule reads already.
---   check_result_retractions  it names the session that retracted a check result, whose own row
---                         places the pair already (check_results below).
 --   projects.proven_sessions  a setting of the project, not a session.
 --
 -- Each trigger inserts a pair only where no committed row holds it, and announces
@@ -107,6 +108,21 @@ $$;
 create trigger check_results_session_projects
   after insert or update of session on check_results
   for each row execute function check_results_session_projects();
+
+-- A check result's retraction: the session that retracted it, which need not be the one that
+-- recorded it, in the project of the result's issue.
+create function check_result_retractions_session_projects() returns trigger language plpgsql as $$
+begin
+  perform public.place_session_project(new.session, (
+    select i.project_key from public.check_results r join public.issues i on i.key = r.issue_key
+    where r.id = new.result_id));
+  return null;
+end;
+$$;
+
+create trigger check_result_retractions_session_projects
+  after insert or update of session on check_result_retractions
+  for each row execute function check_result_retractions_session_projects();
 
 -- A spec check result and a writing check event: each names its project itself.
 create function spec_check_results_session_projects() returns trigger language plpgsql as $$

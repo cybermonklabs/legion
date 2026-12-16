@@ -167,6 +167,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			"issue_role_holders":         {"ShareRowExclusiveLock"},
 			"issue_role_session_holders": {"ShareRowExclusiveLock"},
 			"check_results":              {"ShareRowExclusiveLock"},
+			"check_result_retractions":   {"ShareRowExclusiveLock"},
 			"spec_check_results":         {"ShareRowExclusiveLock"},
 			"delivery_pull_requests":     {"ShareRowExclusiveLock"},
 		},
