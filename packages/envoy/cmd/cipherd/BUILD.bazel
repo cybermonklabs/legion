@@ -216,13 +216,6 @@ go_test(
         "watchdog_test.go",
         "workflow_exchange_test.go",
     ],
-    args = [
-        "-test.skip",
-        anchored([
-            "TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer",
-            "TestThePreviousScalarProducerResponse",
-        ]),
-    ],  # keep
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]) + [
