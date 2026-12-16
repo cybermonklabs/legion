@@ -1,4 +1,5 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test", "same_test_script")
+load("//packages/envoy:envoy_stack.bzl", "ENVOY_STACK")
 
 _PACKAGE = glob(
     ["**"],
@@ -216,25 +217,21 @@ bun_script_test(
 # Job test-arm64: `bun run test:stall` (whose --timeout is the suite's one guard) on
 # tests/envoy-channel-stall.test.ts, which runs bin/envoy-channel.ts against the Envoy stack. The
 # stack starts the natsd, fixturebuckets and listener of //packages/envoy:envoy_stack_binaries,
-# which the target holds in its data: the test-arm64 leg builds the bundle once before any test and
-# names its copy in LEGION_ENVOY_STACK_BIN, which the target inherits (.github/scripts/ci-leg.sh
-# prepare), so it runs no host go; it reads the bundle nowhere in its own copy of the tree, so the
-# runner copies none of its binaries there: the BUN_RUNNER_RUNFILE_ONLY_ entry names the bundle's
-# runfile, which bazel/bun/runner.sh then leaves out of $TEST_TMPDIR/ws, and the bundle stays in
-# the data for the test's key. It runs outside the sandbox, as the session-stall suites of
-# //packages/envoy-client do, so the natsd of every stack on the runner claims its loopback address
-# in the one claim directory under /tmp.
+# which it reads at its runfile path (ENVOY_STACK_BINARIES) and never in its own copy of the tree,
+# so it runs no host go and the runner copies none of the bundle there; ENVOY_STACK
+# (packages/envoy/envoy_stack.bzl) gives the bundle and both entries together. It runs outside the
+# sandbox, as the session-stall suites of //packages/envoy-client do, so the natsd of every stack on
+# the runner claims its loopback address in the one claim directory under /tmp.
 bun_test(
     name = "bun_test_stall",
     srcs = ["tests/envoy-channel-stall.test.ts"],
-    data = _TEST_DATA + ["//packages/envoy:envoy_stack_binaries"],
+    data = _TEST_DATA + ENVOY_STACK.data,
     deadline = 900,
-    env = {
-        "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
-        "LEGION_E2E_DISPATCH_STACK": "1",
-        "LEGION_E2E_ENVOY_STACK": "1",
-    },
-    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
+    env = dict(
+        ENVOY_STACK.env,
+        LEGION_E2E_DISPATCH_STACK = "1",
+        LEGION_E2E_ENVOY_STACK = "1",
+    ),
     script = "test:stall",
     tags = [
         "no-sandbox",

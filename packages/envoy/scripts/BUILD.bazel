@@ -3,6 +3,7 @@ load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
+load("//packages/envoy:envoy_stack.bzl", "ENVOY_STACK")
 
 # The shell harnesses of packages/envoy/scripts, one harness_test per *.test.sh that a job runs.
 # Each holds this directory's files (:files) and what its lines name outside it, not the whole of
@@ -881,13 +882,11 @@ bun_script_test(
 
 # Job test-arm64: the count-filters HTTP driver against a real Dispatch
 # (`bun packages/envoy/scripts/count-filters/run.ts` from the root), c-count-filters' check.
-# run.ts starts the Dispatch stack, which starts the dispatch of //packages/envoy:envoy_stack_binaries,
-# which the target holds in its data and whose copy the leg names in LEGION_ENVOY_STACK_BIN, which
-# the target inherits (.github/scripts/ci-leg.sh prepare), and migrates a database of its own on the
-# leg's Postgres service (DISPATCH_TEST_DATABASE_URL, which the macros give each external target).
-# It reads the bundle nowhere in its own copy of the tree, so the BUN_RUNNER_RUNFILE_ONLY_ entry
-# keeps the bundle out of that copy (bazel/bun/runner.sh). It runs outside the sandbox with a
-# 900-second deadline.
+# run.ts starts the Dispatch stack, which starts the dispatch of //packages/envoy:envoy_stack_binaries
+# at its runfile path (ENVOY_STACK_BINARIES; ENVOY_STACK gives the bundle and both entries
+# together, so the runner copies none of it into the target's tree), and migrates a database of its
+# own on the leg's Postgres service (DISPATCH_TEST_DATABASE_URL, which the macros give each external
+# target). It runs outside the sandbox with a 900-second deadline.
 bun_script_test(
     name = "count_filters",
     before = GEN_API,
@@ -895,13 +894,10 @@ bun_script_test(
         "bun",
         "packages/envoy/scripts/count-filters/run.ts",
     ],
-    data = _COUNT_FILTERS_DATA + ["//packages/envoy:envoy_stack_binaries"],
+    data = _COUNT_FILTERS_DATA + ENVOY_STACK.data,
     deadline = 900,
     directory = "",
-    env = {
-        "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
-    },
-    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
+    env = ENVOY_STACK.env,
     tags = [
         "no-sandbox",
         "requires-network",

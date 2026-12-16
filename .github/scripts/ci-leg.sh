@@ -23,9 +23,8 @@
 # What it writes: everything under $RUNNER_TEMP/leg/, which the job uploads whole, with hidden
 # files, as the artifact bazel-bep-<job>-<leg>, in place of the one an earlier attempt of the run
 # uploaded for the leg where a re-run runs the leg again; $RUNNER_TEMP/runtime.bazelrc, whose
-# SHA-256 it keeps in leg/runtime.bazelrc.sha256; and, where prepare builds them, natsd,
-# fixturebuckets and the listener in $RUNNER_TEMP/envoy-stack-bin. It runs from the checkout's root, whatever directory it
-# is called from.
+# SHA-256 it keeps in leg/runtime.bazelrc.sha256. It runs from the checkout's root, whatever
+# directory it is called from.
 #
 # The job's steps call the subcommands in this order (every job condition of ci.yaml reads only
 # the event; the step conditions read what restores writes, and the script decides the rest):
@@ -93,15 +92,7 @@
 #             readers run (`docker image inspect`, its ID and platform). The images are recorded
 #             with the tests that read them in leg/images, one `<variable>=<tag> <label>...` line
 #             each; every later subcommand exports each recorded variable, so the ordinary and daily
-#             runs pass it to the tests that inherit it; where a test of the part inherits LEGION_ENVOY_STACK_BIN
-#             (the same query), the Go commands the live stacks start, built by Bazel as
-#             //packages/envoy:envoy_stack_binaries and copied once into
-#             $RUNNER_TEMP/envoy-stack-bin before any test runs. Each consumer declares the bundle
-#             as data, so its bytes affect the test key. The build fails the leg by name on error
-#             and is recorded with those tests in leg/envoy-stack, one
-#             `LEGION_ENVOY_STACK_BIN=<dir> <label>...` line, which every later subcommand exports
-#             as it exports leg/images, so the ordinary and daily runs pass the directory to the
-#             tests that inherit it and to no other; where a target of the part, or the inner test
+#             runs pass it to the tests that inherit it; where a target of the part, or the inner test
 #             of a wrapper it holds, links the daemon API's contract order (x_defs
 #             naming STABLE_DAEMON_CONTRACT_ORDER, a bazel query), or the part holds
 #             //packages/daemon:worker_image, whose wrapper sets the build's
@@ -189,8 +180,8 @@
 #
 # Every subcommand but evidence validates the manifest first, so each acts on the same validated
 # entry, and none acts on a manifest validate refused; on a validated empty part, prepare,
-# service, ordinary and daily do nothing. Then each exports the variables leg/images and
-# leg/envoy-stack record (export_prepared), which a subcommand before prepare finds none of. Bazel
+# service, ordinary and daily do nothing. Then each exports the variables leg/images records
+# (export_prepared), which a subcommand before prepare finds none of. Bazel
 # records its client's environment in its build events, so the script unsets the token-request
 # variables before any Bazel command.
 #
@@ -450,15 +441,6 @@ cmd_prepare() {
       --test_timeout=900 --test_env=ENVOY_SMOKE_IMAGE --test_env=ENVOY_SMOKE_HELD_PORT_IMAGE \
       "$HELD_PORT_IMAGE_TARGET"
   fi
-  # The tests that start a live stack (packages/envoy-client/test/envoy-stack.ts, dispatch-stack.ts,
-  # ci-results-stack.ts) and the role takeover smoke start its Go commands from the directory
-  # LEGION_ENVOY_STACK_BIN names and build none of them, so no build runs beside their rows that
-  # read real clocks.
-  local stack
-  stack=$(inheritors LEGION_ENVOY_STACK_BIN)
-  if [ -n "$stack" ]; then
-    build_envoy_stack "$stack"
-  fi
   # The targets that read HEAD's whole history through scripts/daemon-contract-order.sh: those
   # that link the daemon API's contract order (x_defs naming STABLE_DAEMON_CONTRACT_ORDER), a test
   # of the part or the inner test a wrapper holds in its data, whose stamp's status command runs
@@ -592,35 +574,14 @@ build_image() {
   printf '%s=%s %s\n' "$variable" "$tag" "$named" >> "$legdir/images"
 }
 
-# build_envoy_stack materializes the Bazel-built bundle into the leg's stable runtime directory.
-# The consuming tests also declare the bundle as data so its bytes participate in their keys.
-build_envoy_stack() {
-  local readers=$1 dir=$RUNNER_TEMP/envoy-stack-bin named bin
-  named=$(paste -sd ' ' - <<<"$readers")
-  echo "ci-leg: $job leg $leg: preparing the Bazel-built Envoy stack in $dir for:"
-  sed 's/^/  /' <<<"$readers"
-  bazel build --config=ci //packages/envoy:envoy_stack_binaries ||
-    fail "building //packages/envoy:envoy_stack_binaries failed, so the tests that start them cannot run: $named"
-  bin=$(bazel info --config=ci bazel-bin) || fail "reading bazel-bin for //packages/envoy:envoy_stack_binaries failed"
-  mkdir -p "$dir"
-  cp -a "$bin/packages/envoy/envoy_stack_binaries/." "$dir/" ||
-    fail "materializing //packages/envoy:envoy_stack_binaries failed: $named"
-  export "LEGION_ENVOY_STACK_BIN=$dir"
-  mkdir -p "$legdir"
-  printf 'LEGION_ENVOY_STACK_BIN=%s %s\n' "$dir" "$named" > "$legdir/envoy-stack"
-}
-
-# export_prepared: exports each variable leg/images and leg/envoy-stack record, so this
-# subcommand's Bazel commands pass what prepare readied, an image's tag or the Envoy stack's
-# directory, to the tests that inherit its variable.
+# export_prepared: exports each variable leg/images records, so this subcommand's Bazel commands
+# pass the image's tag prepare readied to the tests that inherit its variable.
 export_prepared() {
-  local record assignment
-  for record in "$legdir/images" "$legdir/envoy-stack"; do
-    [ -f "$record" ] || continue
-    while read -r assignment _; do
-      export "${assignment?}"
-    done < "$record"
-  done
+  local record=$legdir/images assignment
+  [ -f "$record" ] || return 0
+  while read -r assignment _; do
+    export "${assignment?}"
+  done < "$record"
 }
 
 # browser_identities: writes runtime.bazelrc's two service identities from `runtime-inputs browser

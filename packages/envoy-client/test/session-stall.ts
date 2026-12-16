@@ -10,15 +10,15 @@
  * role claim and the real session consumer beside it: the child subscribes its relay subject and
  * reads what the stream stored for it through `createConsumerDelivery`, the one path a message
  * reaches a session by — against the real listener and real natsd that test/envoy-stack.ts builds
- * from this checkout or starts from the directory `LEGION_ENVOY_STACK_BIN` names. The stall is
+ * from this checkout or starts from the stack bundle `ENVOY_STACK_BINARIES` names. The stall is
  * `SIGSTOP`, which stops exactly what a loaded box stops: the heartbeat, with nothing closed and
  * nothing deregistered.
  * `SIGCONT` resumes it and `SIGKILL` ends it with no deregistration, as a killed pane leaves it.
  *
  * Run it from packages/envoy-client with `LEGION_E2E_ENVOY_STACK=1 bun run test:stall:session`.
  * That script is the command this package's target bun_test_session_stall runs in the test-arm64
- * leg, with LEGION_E2E_ENVOY_STACK set by the target and LEGION_ENVOY_STACK_BIN by the leg's
- * prepare step, which builds natsd and the listener once: its `--timeout` is the one guard of the
+ * leg, with LEGION_E2E_ENVOY_STACK and ENVOY_STACK_BINARIES, the runfile path of the stack bundle
+ * Bazel builds, set by the target: its `--timeout` is the one guard of the
  * file's hooks and rows, and it loads the row-deadline preload
  * (`@legion/test-fixtures/row-deadline`) their waits end by.
  */
@@ -514,7 +514,7 @@ describe.skipIf(!envoyStackEnabled)("a session its box stalls", () => {
     });
     stopStack = start.stop;
     // What can hang is the stack's start, which builds natsd, fixturebuckets and the listener or
-    // uses them from the directory `LEGION_ENVOY_STACK_BIN` names, and waits for natsd and the
+    // uses them from the stack bundle `ENVOY_STACK_BINARIES` names, and waits for natsd and the
     // listener to serve: the start the live describes of pi-envoy and claude-envoy make. Then the
     // stalled session's start and the NATS connection after it.
     const started = await settled("the Envoy stack's start", start.started);

@@ -311,7 +311,7 @@ export interface CIResultsStackOptions {
  * Reserves the directory one stack works in, as dispatch-stack.ts's `useDispatchStackDirectory`
  * does: call it once, at a test file's module scope, and hand the path to
  * {@link startCIResultsStack}. The directory holds the four binaries the stack builds, when no
- * LEGION_ENVOY_STACK_BIN gives them, and its `afterAll` waits for its removal, for the reason
+ * stack bundle (ENVOY_STACK_BINARIES) gives them, and its `afterAll` waits for its removal, for the reason
  * `useEnvoyStackDirectory` states.
  */
 export function useCIResultsStackDirectory(): string {
@@ -378,7 +378,7 @@ function spawnLogged(
 }
 
 /** `./cmd/cipher` built from this checkout as `agent-secrets`, the name a job's step runs it by:
- *  the one in the directory LEGION_ENVOY_STACK_BIN names, else one built into `bin` here. */
+ *  the one in the stack bundle ENVOY_STACK_BINARIES names, else one built into `bin` here. */
 async function buildAgentSecrets(bin: string): Promise<string> {
   const prebuilt = prebuiltStackBin(["agent-secrets"]);
   if (prebuilt !== undefined) return path.join(prebuilt, "agent-secrets");

@@ -24,7 +24,7 @@ const {
 
 /**
  * Whether the tests that run a real Dispatch server run: they start `./cmd/dispatch`, prebuilt
- * (LEGION_ENVOY_STACK_BIN) or built with Go, and write to the Postgres `DISPATCH_TEST_DATABASE_URL`
+ * (the stack bundle ENVOY_STACK_BINARIES names) or built with Go, and write to the Postgres `DISPATCH_TEST_DATABASE_URL`
  * names, neither of which a Bun-only job has, so they run only where `LEGION_E2E_DISPATCH_STACK=1`
  * says both are there. With it set, a missing `go` where a build is needed, a missing DSN, a failed
  * build and a server that never answers each fail the test instead of skipping it.
@@ -149,8 +149,8 @@ export interface DispatchServerBuild {
 
 /**
  * The path of `./cmd/dispatch` built from `build.checkout`. This helper's own checkout's is the
- * prebuilt one LEGION_ENVOY_STACK_BIN names, when it is set and no `buildEnv` is given
- * (envoy-stack.ts's `checkoutBinaries`); any other is built into `build.bin`.
+ * prebuilt one in the stack bundle ENVOY_STACK_BINARIES names, when it is set and no `buildEnv` is
+ * given (envoy-stack.ts's `checkoutBinaries`); any other is built into `build.bin`.
  */
 export async function buildDispatchServer(build: DispatchServerBuild): Promise<string> {
   const named = {

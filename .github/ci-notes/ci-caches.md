@@ -219,7 +219,7 @@ listener, the in-process NATS server's natsd and fixturebuckets, which provision
 the buckets a listener copies. An -o ending in a separator names a directory, as
 packages/envoy-client/test/envoy-stack.ts's build does, so the three main packages build in one
 command. The test-arm64 leg's stack tests build none of them with the host go: they start Bazel's
-build, //packages/envoy:envoy_stack_binaries (.github/scripts/ci-leg.sh prepare).
+build, //packages/envoy:envoy_stack_binaries, at its runfile path (packages/envoy/envoy_stack.bzl).
 
 On x64 only, the fill also lists the dependencies of every darwin tagged-test set, which extracts the module sources the listener, natsd and fixturebuckets closure does not reach.
 The envoy-darwin-vet fill restores this entry for its module cache (#what-the-go-envoy-darwin-vet-fill-builds), and its vet downloads each tagged-test module source the entry lacks.

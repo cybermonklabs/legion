@@ -120,9 +120,9 @@ listing name the same holder (dispatch://INFRA-2747). It is the only smoke here 
 neither a model provider nor a deployment, only the tools its prerequisites (below) list, so CI
 runs it as the Bazel target `//packages/pi-envoy:smoke_role_takeover`, in the `test-arm64` leg.
 
-It builds natsd, fixturebuckets and the listener from the checkout, or uses those binaries from
-the directory `LEGION_ENVOY_STACK_BIN` names, which in CI the `test-arm64` leg's prepare step
-(`.github/scripts/ci-leg.sh prepare`) builds all three into, once, and sets for the target. It
+It builds natsd, fixturebuckets and the listener from the checkout, or under Bazel uses those of
+`//packages/envoy:envoy_stack_binaries`, which the target holds in its data and names at its
+runfile path in `ENVOY_STACK_BINARIES` (`packages/envoy/envoy_stack.bzl`). It
 provisions the local NATS server with the copied buckets before starting the listener, as
 [`packages/envoy-client/test/envoy-stack.ts`](../../envoy-client/test/envoy-stack.ts) does.
 Real client processes drive the listener on loopback:
@@ -241,22 +241,17 @@ The run ends with `SMOKE ROLE TAKEOVER PASS:`, or with the rows that did not hol
 
 ```bash
 bash packages/pi-envoy/scripts/smoke-role-takeover.sh
-LEGION_ENVOY_STACK_BIN=<dir> bash packages/pi-envoy/scripts/smoke-role-takeover.sh
+bazel test --config=ci //packages/pi-envoy:smoke_role_takeover   # natsd, fixturebuckets and the listener from the stack bundle
 bash packages/pi-envoy/scripts/smoke-role-takeover.sh --base-rev main@origin   # every row passes at b601d25b
 bash packages/pi-envoy/scripts/smoke-role-takeover.sh --listener-bin <built listener>
 SMOKE_DROP_ROLE_FROM_COPY=1 bash packages/pi-envoy/scripts/smoke-role-takeover.sh \
   --listener-bin <scratch build that serves the drop route>   # the INFRA-2747 row's control
 ```
 
-`<dir>` holds `natsd`, `fixturebuckets` and `listener` built from this checkout. Build them in
-`packages/envoy`, as the `test-arm64` leg's prepare step does in CI:
-
-```bash
-go build -o <dir>/ ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener
-```
-
-The smoke uses those binaries even if you edit `packages/envoy` after the build. It refuses with
-exit 2 if the directory is not absolute or any of the three files is missing or not executable.
+Under `bazel test` the smoke takes natsd, fixturebuckets and the listener from the stack bundle at
+`$TEST_SRCDIR/$ENVOY_STACK_BINARIES`, built by Bazel from this checkout, and builds none of them.
+It refuses with exit 2 if `ENVOY_STACK_BINARIES` is set with no `TEST_SRCDIR`, or any of the three
+files in the bundle is missing or not executable.
 
 `--base-rev <rev>` builds only the listener from that revision, leaving every client as it is in
 the working copy. Against `main@origin` at `b601d25b` (2026-11-13) none of the eighteen rows
@@ -271,8 +266,8 @@ the revision without touching the working copy (`jj --ignore-working-copy log` r
 scratch.
 
 `--listener-bin <path>` runs that built listener in place of building one, so a control can run a
-scratch build; natsd and fixturebuckets still come from the checkout or the directory
-`LEGION_ENVOY_STACK_BIN` names. A path that is not an executable file is refused with exit 2,
+scratch build; natsd and fixturebuckets still come from the checkout or the stack bundle
+`ENVOY_STACK_BINARIES` names. A path that is not an executable file is refused with exit 2,
 and so is `--listener-bin` beside `--base-rev`, since each chooses the listener.
 
 `SMOKE_DROP_ROLE_FROM_COPY=1` turns the INFRA-2747 row into its own control

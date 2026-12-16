@@ -31,9 +31,10 @@ async function failSmoke(mode: "bazel" | "standalone" | "bad-destination") {
   const directory = scratch();
   const outer = join(directory, "outer-tmpdir");
   const outputs = join(directory, "undeclared-outputs");
-  const stack = join(directory, "stack");
+  // A stand-in stack bundle at the runfile path ENVOY_STACK_BINARIES names under TEST_SRCDIR.
+  const stack = join(directory, "runfiles", "stack");
   mkdirSync(outer);
-  mkdirSync(stack);
+  mkdirSync(stack, { recursive: true });
   for (const name of ["natsd", "fixturebuckets", "listener"]) {
     const file = join(stack, name);
     writeFileSync(file, "must not run\n");
@@ -50,7 +51,8 @@ async function failSmoke(mode: "bazel" | "standalone" | "bad-destination") {
       HOME: directory,
       TMPDIR: outer,
       BASH_ENV: failure,
-      LEGION_ENVOY_STACK_BIN: stack,
+      TEST_SRCDIR: join(directory, "runfiles"),
+      ENVOY_STACK_BINARIES: "stack",
       ...(mode === "standalone" ? {} : { TEST_UNDECLARED_OUTPUTS_DIR: outputs }),
     },
     stdin: "ignore",

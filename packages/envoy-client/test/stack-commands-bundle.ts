@@ -1,11 +1,12 @@
 // packages/envoy-client/test/stack-commands-bundle.ts
 //
-// The drift check of //packages/envoy:envoy_stack_binaries, the directory a CI leg exports as
-// LEGION_ENVOY_STACK_BIN: it must hold each command STACK_COMMANDS (test/envoy-stack.ts) names, as
-// an executable file, and nothing else, since the TypeScript stack helpers start no other command
-// from it. Its control takes one listed command out of a copy of the bundle and shows both this
-// check and checkoutBinaries refusing it by name. //packages/envoy-client:stack_commands_bundle runs
-// it with the bundle's runfile in STACK_COMMANDS_BUNDLE; its name holds no .test, so bun_test's glob
+// The drift check of //packages/envoy:envoy_stack_binaries, the bundle the stacks read at its
+// runfile path (ENVOY_STACK_BINARIES): it must hold each command STACK_COMMANDS
+// (test/envoy-stack.ts) names, as an executable file, and nothing else, since the TypeScript stack
+// helpers start no other command from it. Its control takes one listed command out of a copy of
+// the bundle and shows both this check and checkoutBinaries refusing it by name.
+// //packages/envoy-client:stack_commands_bundle runs it with the bundle and ENVOY_STACK_BINARIES
+// from ENVOY_STACK (packages/envoy/envoy_stack.bzl); its name holds no .test, so bun_test's glob
 // leaves it out and the target runs it by path.
 
 import { expect, test } from "bun:test";
@@ -25,17 +26,12 @@ const makeDirectory = temporaryDirectories("stack-commands-bundle", { root: bunM
  */
 const CHILD_BOUND_MS = 30_000;
 
-/**
- * The bundle: under Bazel its runfile, which STACK_COMMANDS_BUNDLE names as an rlocationpath (the
- * runner copies it nowhere: its BUN_RUNNER_RUNFILE_ONLY_ twin), else the directory
- * LEGION_ENVOY_STACK_BIN names.
- */
+/** The bundle: its runfile, `$TEST_SRCDIR/$ENVOY_STACK_BINARIES`, which only Bazel gives. */
 function bundleDirectory(): string {
-  const { TEST_SRCDIR, STACK_COMMANDS_BUNDLE, LEGION_ENVOY_STACK_BIN } = process.env;
-  if (TEST_SRCDIR && STACK_COMMANDS_BUNDLE) return join(TEST_SRCDIR, STACK_COMMANDS_BUNDLE);
-  if (LEGION_ENVOY_STACK_BIN) return LEGION_ENVOY_STACK_BIN;
+  const { TEST_SRCDIR, ENVOY_STACK_BINARIES } = process.env;
+  if (TEST_SRCDIR && ENVOY_STACK_BINARIES) return join(TEST_SRCDIR, ENVOY_STACK_BINARIES);
   throw new Error(
-    "run it as //packages/envoy-client:stack_commands_bundle, or with LEGION_ENVOY_STACK_BIN naming the bundle's directory"
+    "run it as //packages/envoy-client:stack_commands_bundle, which gives TEST_SRCDIR and ENVOY_STACK_BINARIES"
   );
 }
 
@@ -89,12 +85,20 @@ try {
   const child = spawnWithin(
     { part: "the child bun", boundMs: CHILD_BOUND_MS },
     [process.execPath, "run", "./child.ts"],
-    { cwd: work, env: { PATH: "/usr/bin:/bin", HOME: work, LEGION_ENVOY_STACK_BIN: planted } }
+    {
+      cwd: work,
+      env: {
+        PATH: "/usr/bin:/bin",
+        HOME: work,
+        TEST_SRCDIR: work,
+        ENVOY_STACK_BINARIES: "stack-bin",
+      },
+    }
   );
 
   expect(drift(planted)).toEqual({ lacking: [name], unlisted: ["not-a-stack-command"] });
   expect(child.exitCode).toBe(0);
   expect(child.stdout.toString().trim()).toBe(
-    `threw: LEGION_ENVOY_STACK_BIN=${JSON.stringify(planted)} holds no ${name} as a regular file`
+    `threw: the stack bundle ${JSON.stringify(planted)} (ENVOY_STACK_BINARIES) holds no ${name} as a regular file`
   );
 });

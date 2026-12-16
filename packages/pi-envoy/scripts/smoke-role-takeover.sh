@@ -6,8 +6,8 @@
 # dispatch://INFRA-404/spec); and that once a session holding a role restarts, the role lookup
 # and the session listing name the same holder (INFRA-2747).
 #
-# It builds natsd, fixturebuckets and the listener from this checkout, or uses binaries from the
-# directory LEGION_ENVOY_STACK_BIN names. --base-rev and --listener-bin still choose the listener.
+# It builds natsd, fixturebuckets and the listener from this checkout, or under Bazel uses those of
+# the stack bundle ENVOY_STACK_BINARIES names. --base-rev and --listener-bin still choose the listener.
 # It starts natsd on loopback, provisions its buckets with fixturebuckets, then starts the listener
 # on loopback, as packages/envoy-client/test/envoy-stack.ts does. natsd listens on a loopback
 # address it claims for itself (127.0.0.1 off Linux), which the smoke reads from its log.
@@ -90,8 +90,8 @@
 # run waits out the 90 s and refuses with "the listener reported no address it serves on".
 #
 # `--listener-bin <path>` runs that built listener in place of building one, so a control can run
-# a scratch build; natsd and fixturebuckets still come from this checkout or the directory
-# LEGION_ENVOY_STACK_BIN names. A path that is not an executable file is refused, and so is
+# a scratch build; natsd and fixturebuckets still come from this checkout or the stack bundle
+# ENVOY_STACK_BINARIES names. A path that is not an executable file is refused, and so is
 # `--listener-bin` beside `--base-rev`, since each chooses the listener.
 #
 # SMOKE_DROP_ROLE_FROM_COPY=1 turns the INFRA-2747 row into its own control (c-live-restart of
@@ -228,10 +228,13 @@ if [[ -n "$listener_bin" ]]; then
 fi
 readonly listener_bin
 
-readonly stack_bin="${LEGION_ENVOY_STACK_BIN:-}"
-if [[ -n "$stack_bin" ]]; then
-  [[ "$stack_bin" == /* ]] ||
-    refuse "LEGION_ENVOY_STACK_BIN must name an absolute directory: ${stack_bin}"
+# ENVOY_STACK_BINARIES, when set, is the runfile path of //packages/envoy:envoy_stack_binaries,
+# which the Bazel target gives (packages/envoy/envoy_stack.bzl): the bundle is under TEST_SRCDIR.
+stack_bin=""
+if [[ -n "${ENVOY_STACK_BINARIES:-}" ]]; then
+  [[ -n "${TEST_SRCDIR:-}" ]] ||
+    refuse "ENVOY_STACK_BINARIES=${ENVOY_STACK_BINARIES} is a runfile path, and TEST_SRCDIR, the runfiles directory Bazel sets, is unset"
+  stack_bin="${TEST_SRCDIR}/${ENVOY_STACK_BINARIES}"
   missing_stack_bins=()
   for binary in natsd fixturebuckets listener; do
     if [[ ! -f "${stack_bin}/${binary}" || ! -x "${stack_bin}/${binary}" ]]; then
@@ -239,9 +242,10 @@ if [[ -n "$stack_bin" ]]; then
     fi
   done
   if ((${#missing_stack_bins[@]} > 0)); then
-    refuse "LEGION_ENVOY_STACK_BIN=${stack_bin} lacks executable regular files: ${missing_stack_bins[*]}"
+    refuse "the stack bundle ${stack_bin} (ENVOY_STACK_BINARIES) lacks executable regular files: ${missing_stack_bins[*]}"
   fi
 fi
+readonly stack_bin
 
 # SMOKE_DROP_ROLE_FROM_COPY=1 makes the live restart row its own control (row10_live_restart).
 case "${SMOKE_DROP_ROLE_FROM_COPY:-}" in
@@ -439,7 +443,7 @@ readonly listener_source
 if [[ -n "$stack_bin" ]]; then
   natsd_exe="${stack_bin}/natsd"
   fixturebuckets_exe="${stack_bin}/fixturebuckets"
-  note "natsd and fixturebuckets are in ${stack_bin} (LEGION_ENVOY_STACK_BIN)"
+  note "natsd and fixturebuckets are in ${stack_bin} (ENVOY_STACK_BINARIES)"
 else
   natsd_exe="${work}/bin/natsd"
   fixturebuckets_exe="${work}/bin/fixturebuckets"
@@ -457,7 +461,7 @@ if [[ -n "$listener_bin" ]]; then
 elif [[ -n "$stack_bin" && -z "$base_rev" ]]; then
   listener_exe="${stack_bin}/listener"
   listener_under_test="the listener at ${listener_exe}"
-  note "the listener is ${listener_exe} (LEGION_ENVOY_STACK_BIN)"
+  note "the listener is ${listener_exe} (ENVOY_STACK_BINARIES)"
 else
   listener_exe="${work}/bin/listener"
   note "building the listener from ${listener_source}"

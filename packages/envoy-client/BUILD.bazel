@@ -1,4 +1,5 @@
 load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
+load("//packages/envoy:envoy_stack.bzl", "ENVOY_STACK")
 
 # The package's `test` script is two `bun run`s, each a target: test:main (bun_test) and
 # test:long (bun_test_long). Each holds the script to those two first, so a run the script gains
@@ -102,23 +103,21 @@ bun_script_test(
 
 # The session-stall suites, one target each. They run against real stacks the test files start
 # (test/envoy-stack.ts, test/dispatch-stack.ts, test/ci-results-stack.ts), from the Go programs
-# Bazel builds once for them, //packages/envoy:envoy_stack_binaries, which each holds in its data:
-# the leg that runs them builds the bundle before any test and names its copy in
-# LEGION_ENVOY_STACK_BIN, which each inherits (.github/scripts/ci-leg.sh prepare), so none runs
-# the host go. No suite reads the bundle in its own copy of the tree, so the runner copies none of
-# its binaries there: the BUN_RUNNER_RUNFILE_ONLY_ entry names the bundle's runfile, which
-# bazel/bun/runner.sh then leaves out of $TEST_TMPDIR/ws, and the bundle stays in the data for the
-# test's key. Each runs outside the sandbox, so the natsd of every stack on the runner claims its
-# loopback address in the one claim directory under /tmp (packages/envoy/internal/testport), which
-# a sandbox's own /tmp would hide from the others; the Dispatch stack reads the leg's Postgres
-# service through DISPATCH_TEST_DATABASE_URL, which the macros give each external target.
-_STALL_DATA = _TEST_DATA + ["//packages/envoy:envoy_stack_binaries"]
+# Bazel builds for them, //packages/envoy:envoy_stack_binaries, which each reads at its runfile
+# path (ENVOY_STACK_BINARIES) and never in its own copy of the tree, so none runs the host go and
+# the runner copies none of the bundle there; ENVOY_STACK (packages/envoy/envoy_stack.bzl) gives
+# the bundle and both entries together. Each runs outside the sandbox, so the natsd of every stack
+# on the runner claims its loopback address in the one claim directory under /tmp
+# (packages/envoy/internal/testport), which a sandbox's own /tmp would hide from the others; the
+# Dispatch stack reads the leg's Postgres service through DISPATCH_TEST_DATABASE_URL, which the
+# macros give each external target.
+_STALL_DATA = _TEST_DATA + ENVOY_STACK.data
 
-_STALL_ENV = {
-    "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
-    "LEGION_E2E_DISPATCH_STACK": "1",
-    "LEGION_E2E_ENVOY_STACK": "1",
-}
+_STALL_ENV = dict(
+    ENVOY_STACK.env,
+    LEGION_E2E_DISPATCH_STACK = "1",
+    LEGION_E2E_ENVOY_STACK = "1",
+)
 
 _STALL_TAGS = [
     "no-sandbox",
@@ -134,7 +133,6 @@ bun_test(
     data = _STALL_DATA,
     deadline = 900,
     env = _STALL_ENV,
-    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     script = "test:stall:nats",
     tags = _STALL_TAGS,
 )
@@ -148,7 +146,6 @@ bun_test(
     data = _STALL_DATA,
     deadline = 900,
     env = _STALL_ENV,
-    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     script = "test:stall:session",
     tags = _STALL_TAGS,
 )
@@ -161,7 +158,6 @@ bun_test(
     data = _STALL_DATA,
     deadline = 900,
     env = _STALL_ENV,
-    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     script = None,
     tags = _STALL_TAGS,
 )
@@ -179,7 +175,6 @@ bun_test(
     data = _STALL_DATA,
     deadline = 900,
     env = _STALL_ENV,
-    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     script = None,
     tags = _STALL_TAGS,
 )
@@ -203,7 +198,6 @@ bun_test(
     data = _STALL_DATA,
     deadline = 900,
     env = _STALL_ENV,
-    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     script = None,
     tags = _STALL_TAGS,
 )
@@ -217,7 +211,6 @@ bun_test(
     data = _STALL_DATA,
     deadline = 900,
     env = _STALL_ENV,
-    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     script = "test:newer-subject",
     tags = _STALL_TAGS,
 )
@@ -232,7 +225,6 @@ bun_test(
         data = _STALL_DATA,
         deadline = 900,
         env = _STALL_ENV,
-        env_inherit = ["LEGION_ENVOY_STACK_BIN"],
         script = None,
         tags = _STALL_TAGS,
     )
@@ -264,13 +256,12 @@ bun_test(
 
 # Job test-arm64: the drift check of //packages/envoy:envoy_stack_binaries. It fails when
 # STACK_COMMANDS (test/envoy-stack.ts), the only commands the TypeScript stack helpers start from
-# LEGION_ENVOY_STACK_BIN, names one the bundle lacks, or the bundle holds an entry the list lacks;
-# its control takes a listed command out of a copy of the bundle, adds an unlisted entry, and shows
-# the check failing both ways and checkoutBinaries refusing the missing command by name. The test
-# reads the bundle at its rlocationpath (STACK_COMMANDS_BUNDLE), and the BUN_RUNNER_RUNFILE_ONLY_
-# twin keeps its binaries out of the test's copy of the tree (bazel/bun/runner.sh). --timeout 60000
-# is the command's one guard (package.json's "//"). The file's name holds no .test, so bun_test's
-# glob leaves it out and this target runs it by path.
+# the bundle, names one the bundle lacks, or the bundle holds an entry the list lacks; its control
+# takes a listed command out of a copy of the bundle, adds an unlisted entry, and shows the check
+# failing both ways and checkoutBinaries refusing the missing command by name. It reads the bundle
+# at its runfile path, as the stacks do (ENVOY_STACK). --timeout 60000 is the command's one guard
+# (package.json's "//"). The file's name holds no .test, so bun_test's glob leaves it out and this
+# target runs it by path.
 bun_test(
     name = "stack_commands_bundle",
     srcs = ["test/stack-commands-bundle.ts"],
@@ -279,11 +270,8 @@ bun_test(
         "60000",
         "./test/stack-commands-bundle.ts",
     ],
-    data = _TEST_DATA + ["//packages/envoy:envoy_stack_binaries"],
-    env = {
-        "BUN_RUNNER_RUNFILE_ONLY_STACK_COMMANDS_BUNDLE": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
-        "STACK_COMMANDS_BUNDLE": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
-    },
+    data = _TEST_DATA + ENVOY_STACK.data,
+    env = ENVOY_STACK.env,
     script = None,
 )
 

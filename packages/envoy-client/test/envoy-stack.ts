@@ -7,13 +7,13 @@ import type { Subprocess } from "bun";
 import { z } from "zod";
 
 // Destructured: claude-envoy's typecheck, which compiles this file, forbids `process.env.X`.
-// LEGION_ENVOY_STACK_BIN, when set and not empty, names an absolute directory holding the Go
-// commands the stacks start, each built from this checkout ({@link checkoutBinaries}): each stack
-// uses those binaries without running Go. In CI the test-arm64 leg's prepare step
-// (.github/scripts/ci-leg.sh prepare) builds them once as //packages/envoy:envoy_stack_binaries,
-// before any test runs, and passes LEGION_ENVOY_STACK_BIN, their directory, to the targets that
-// inherit it, so no suite compiles them beside rows that read real clocks.
-const { LEGION_E2E_ENVOY_STACK, LEGION_ENVOY_STACK_BIN } = process.env;
+// ENVOY_STACK_BINARIES, when set and not empty, is the runfile path (an rlocationpath, relative to
+// TEST_SRCDIR) of //packages/envoy:envoy_stack_binaries, the Go commands the stacks start, built
+// from this checkout. A Bazel target that starts a stack gives it with the bundle in its data, both
+// from ENVOY_STACK (packages/envoy/envoy_stack.bzl), so each stack starts those binaries where
+// Bazel put them and runs no Go beside rows that read real clocks ({@link checkoutBinaries}).
+// Outside Bazel it is unset, and each stack builds them with the host go.
+const { LEGION_E2E_ENVOY_STACK, ENVOY_STACK_BINARIES, TEST_SRCDIR } = process.env;
 
 /**
  * Whether to run the live stack tests: `LEGION_E2E_ENVOY_STACK=1` requires either prebuilt
@@ -113,14 +113,14 @@ const TAIL_LINES = 10;
 export const STOP_GRACE_MS = 10_000;
 
 /**
- * Every Go command these TypeScript stack helpers and the suites that call them start from
- * LEGION_ENVOY_STACK_BIN, by the name it takes there, and the main package of packages/envoy it is
- * built from: the whole list such a caller may ask for ({@link prebuiltStackBin} and
- * {@link checkoutBinaries} refuse any other). packages/pi-envoy/scripts/smoke-role-takeover.sh
- * reads the directory itself, for natsd, fixturebuckets and listener. The bundle
- * //packages/envoy:envoy_stack_binaries holds each name here, and
- * //packages/envoy-client:stack_commands_bundle (test/stack-commands-bundle.ts) fails when the
- * bundle lacks a name here or holds one the list lacks.
+ * Every Go command these TypeScript stack helpers and the suites that call them start from the
+ * bundle ENVOY_STACK_BINARIES names, by the name it takes there, and the main package of
+ * packages/envoy it is built from: the whole list such a caller may ask for
+ * ({@link prebuiltStackBin} and {@link checkoutBinaries} refuse any other).
+ * packages/pi-envoy/scripts/smoke-role-takeover.sh reads the bundle itself, for natsd,
+ * fixturebuckets and listener. The bundle //packages/envoy:envoy_stack_binaries holds each name
+ * here, and //packages/envoy-client:stack_commands_bundle (test/stack-commands-bundle.ts) fails when
+ * the bundle lacks a name here or holds one the list lacks.
  */
 export const STACK_COMMANDS: Readonly<Record<string, string>> = {
   natsd: "./internal/testnats/cmd/natsd",
@@ -196,28 +196,34 @@ export async function buildGoBinaries(build: GoBuild): Promise<void> {
 }
 
 /**
- * The directory LEGION_ENVOY_STACK_BIN names, which holds each of `names` as a regular file, or
- * undefined when the variable is unset. A value that is no absolute directory holding them throws,
- * naming what it lacks; so does a name {@link STACK_COMMANDS} does not list, set or not.
+ * The bundle's directory, `$TEST_SRCDIR/$ENVOY_STACK_BINARIES`, which holds each of `names` as a
+ * regular file, or undefined when ENVOY_STACK_BINARIES is unset. A bundle that lacks one of them,
+ * or an ENVOY_STACK_BINARIES with no TEST_SRCDIR to read it under, throws, naming what is missing;
+ * so does a name {@link STACK_COMMANDS} does not list, set or not.
  */
 export function prebuiltStackBin(names: readonly string[]): string | undefined {
   refuseUnlisted(names.map((name) => [name, STACK_COMMANDS[name] ?? name] as const));
-  if (!LEGION_ENVOY_STACK_BIN) return undefined;
-  const bin = LEGION_ENVOY_STACK_BIN;
-  const setting = `LEGION_ENVOY_STACK_BIN=${JSON.stringify(bin)}`;
-  if (!path.isAbsolute(bin)) throw new Error(`${setting} names no absolute directory`);
+  if (!ENVOY_STACK_BINARIES) return undefined;
+  if (!TEST_SRCDIR) {
+    throw new Error(
+      `ENVOY_STACK_BINARIES=${JSON.stringify(ENVOY_STACK_BINARIES)} is a runfile path, and TEST_SRCDIR, the runfiles directory Bazel sets, is unset`
+    );
+  }
+  const bin = path.join(TEST_SRCDIR, ENVOY_STACK_BINARIES);
   const missing = names.filter(
     (name) => statSync(path.join(bin, name), { throwIfNoEntry: false })?.isFile() !== true
   );
   if (missing.length > 0) {
-    throw new Error(`${setting} holds no ${missing.join(" and no ")} as a regular file`);
+    throw new Error(
+      `the stack bundle ${JSON.stringify(bin)} (ENVOY_STACK_BINARIES) holds no ${missing.join(" and no ")} as a regular file`
+    );
   }
   return bin;
 }
 
 /**
  * The directory that holds a binary of each of `build.packages`, built from this checkout and
- * named after the package's own directory: the one LEGION_ENVOY_STACK_BIN names
+ * named after the package's own directory: the bundle ENVOY_STACK_BINARIES names
  * ({@link prebuiltStackBin}), else `build.bin`, which {@link buildGoBinaries} fills here.
  */
 export async function checkoutBinaries(build: Omit<GoBuild, "module" | "env">): Promise<string> {

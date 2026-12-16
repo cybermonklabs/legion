@@ -1,10 +1,11 @@
 // packages/envoy-client/test/stack-binaries.test.ts
 //
-// The stack helpers under LEGION_ENVOY_STACK_BIN (test/envoy-stack.ts, test/dispatch-stack.ts): a
-// stack of this checkout starts each command it names from that directory and runs no `go`; a
-// command the directory lacks, or one STACK_COMMANDS does not name, fails by name before anything
-// runs; without the variable, and for another checkout, the command is built with `go`. Each case
-// runs in a child bun, since envoy-stack.ts reads the variable once, when it loads.
+// The stack helpers under ENVOY_STACK_BINARIES (test/envoy-stack.ts, test/dispatch-stack.ts): a
+// stack of this checkout starts each command it names from the bundle at that runfile path under
+// TEST_SRCDIR and runs no `go`; a command the bundle lacks, or one STACK_COMMANDS does not name,
+// fails by name before anything runs; without the variable, and for another checkout, the command
+// is built with `go`. Each case runs in a child bun, since envoy-stack.ts reads the variables once,
+// when it loads.
 
 import { expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
@@ -23,7 +24,7 @@ interface Run {
   readonly output: string;
   /** Whether the stand-in `go` ran. */
   readonly ranGo: boolean;
-  /** The directory LEGION_ENVOY_STACK_BIN named, when it was set. */
+  /** The bundle's directory, `$TEST_SRCDIR/$ENVOY_STACK_BINARIES`, when they were set. */
   readonly stack: string;
   /** The `bin` the call was given. */
   readonly bin: string;
@@ -31,10 +32,16 @@ interface Run {
 
 /**
  * Runs `call`, a TypeScript expression over `checkoutBinaries`, `buildDispatchServer` and `bin`,
- * in a child with `prebuilt` (name to contents) in the directory LEGION_ENVOY_STACK_BIN names
- * (unset when `prebuilt` is undefined), and a `go` first on PATH that records its run and fails.
+ * in a child with `prebuilt` (name to contents) in a stand-in bundle that TEST_SRCDIR and
+ * ENVOY_STACK_BINARIES name (both unset when `prebuilt` is undefined; TEST_SRCDIR alone unset with
+ * `noSrcdir`), and a `go` first on PATH that records its run and fails.
  */
-function run(name: string, prebuilt: Record<string, string> | undefined, call: string): Run {
+function run(
+  name: string,
+  prebuilt: Record<string, string> | undefined,
+  call: string,
+  noSrcdir = false
+): Run {
   const work = makeDirectory(name);
   const stack = join(work, "stack-bin");
   const fakeGo = join(work, "fake-go");
@@ -63,7 +70,10 @@ try {
 `
   );
   const env: Record<string, string> = { PATH: `${fakeGo}:/usr/bin:/bin`, HOME: work };
-  if (prebuilt !== undefined) env.LEGION_ENVOY_STACK_BIN = stack;
+  if (prebuilt !== undefined) {
+    env.ENVOY_STACK_BINARIES = "stack-bin";
+    if (!noSrcdir) env.TEST_SRCDIR = work;
+  }
   const child = spawnWithin(
     { part: "the child bun", boundMs: CHILD_BOUND_MS },
     [process.execPath, "run", "./child.ts"],
@@ -78,7 +88,7 @@ function checkout(packages: string[]): string {
   return `checkoutBinaries({ bin, packages: ${JSON.stringify(packages)}, stack: "test", binaries: "test" })`;
 }
 
-test("a stack of this checkout starts its commands from LEGION_ENVOY_STACK_BIN and runs no go", () => {
+test("a stack of this checkout starts its commands from the bundle ENVOY_STACK_BINARIES names and runs no go", () => {
   const { output, ranGo, stack } = run(
     "prebuilt",
     { dispatch: "prebuilt", cipherd: "prebuilt" },
@@ -89,7 +99,7 @@ test("a stack of this checkout starts its commands from LEGION_ENVOY_STACK_BIN a
   expect(ranGo).toBe(false);
 });
 
-test("a command LEGION_ENVOY_STACK_BIN does not hold fails the stack, naming it, and runs no go", () => {
+test("a command the bundle does not hold fails the stack, naming it, and runs no go", () => {
   const { output, ranGo, stack } = run(
     "missing",
     { dispatch: "prebuilt" },
@@ -97,7 +107,21 @@ test("a command LEGION_ENVOY_STACK_BIN does not hold fails the stack, naming it,
   );
 
   expect(output).toBe(
-    `threw: LEGION_ENVOY_STACK_BIN=${JSON.stringify(stack)} holds no calloutd as a regular file`
+    `threw: the stack bundle ${JSON.stringify(stack)} (ENVOY_STACK_BINARIES) holds no calloutd as a regular file`
+  );
+  expect(ranGo).toBe(false);
+});
+
+test("ENVOY_STACK_BINARIES with no TEST_SRCDIR fails the stack, naming both, and runs no go", () => {
+  const { output, ranGo } = run(
+    "no-srcdir",
+    { dispatch: "prebuilt" },
+    checkout(["./cmd/dispatch"]),
+    true
+  );
+
+  expect(output).toBe(
+    `threw: ENVOY_STACK_BINARIES="stack-bin" is a runfile path, and TEST_SRCDIR, the runfiles directory Bazel sets, is unset`
   );
   expect(ranGo).toBe(false);
 });
@@ -107,7 +131,7 @@ for (const [label, prebuilt] of [
   ["set", { dispatch: "prebuilt", "not-a-stack-command": "prebuilt" }],
   ["unset", undefined],
 ] as const) {
-  test(`a command STACK_COMMANDS does not name fails the stack, naming it, and runs no go (LEGION_ENVOY_STACK_BIN ${label})`, () => {
+  test(`a command STACK_COMMANDS does not name fails the stack, naming it, and runs no go (ENVOY_STACK_BINARIES ${label})`, () => {
     const { output, ranGo } = run(
       `unlisted-${label}`,
       prebuilt,
@@ -120,14 +144,14 @@ for (const [label, prebuilt] of [
   });
 }
 
-test("without LEGION_ENVOY_STACK_BIN a stack builds its commands with go", () => {
+test("without ENVOY_STACK_BINARIES a stack builds its commands with go", () => {
   const { output, ranGo } = run("unset", undefined, checkout(["./cmd/dispatch"]));
 
   expect(ranGo).toBe(true);
   expect(output).toContain("exited 3");
 });
 
-test("a Dispatch server of another checkout is built with go, whatever LEGION_ENVOY_STACK_BIN holds", () => {
+test("a Dispatch server of another checkout is built with go, whatever the bundle holds", () => {
   const other = makeDirectory("other-checkout");
   mkdirSync(join(other, "packages", "envoy"), { recursive: true });
   const { output, ranGo } = run(
