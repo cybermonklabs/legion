@@ -249,9 +249,10 @@ namespace (every role of an issue pod shares the pod's) that name it by the same
 at a time, under any `-p`; on darwin, those that share `/tmp`. Give any other binary a server of its own.
 Where the host has `nats-server` 2.15.3 or later installed,
 start it as `nats-server -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
-and otherwise, after `.github/scripts/fetch-ci-tool.sh nats-server "$TMPDIR/nats-server"`
-(the 2.15.3 release `.github/ci-tools.yaml` pins, held to its sha256; it needs `curl` and `python3` with PyYAML),
-as `"$TMPDIR/nats-server" -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
+and otherwise, on a Linux host, after `.github/scripts/fetch-ci-tool.sh nats-server "$TMPDIR/nats-server"`
+(the 2.15.3 release `.github/ci-tools.yaml` pins, a Linux build held to its sha256; it needs `curl` and `python3` with PyYAML),
+as `"$TMPDIR/nats-server" -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`.
+The fetch refuses any other system: a darwin host installs nats-server 2.15.3 or later itself and starts it as the first command does,
 on ports no other role of the pod holds.
 That server must be 2.15.3 or later, and the daemon's `testnats` refuses an older one, naming the version its `/varz` reports:
 an older server's stream delete can start a cleanup of the account's directories after it answers,

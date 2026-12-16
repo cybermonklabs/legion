@@ -5,8 +5,7 @@ body: >-
   `go install <package>@<version>` loads the newest release's `go.mod` before it builds, and that
   load fails in that window whatever version was asked for; on 2026-12-15 every off-box daemon Job
   that starts NATS failed that way for about half an hour. Each tool now comes from one of two
-  pinned sources, and `scripts/go-build-module.sh`, which worked around the lookup with a
-  one-version file proxy, is gone. golangci-lint, go-licenses, gopls and the NATS config reloader
+  pinned sources. golangci-lint, go-licenses, gopls and the NATS config reloader
   are built from a module of their own under `tools/pinned/<tool>`, whose `go.mod` and `go.sum`
   hold the release and every module it links; nats-server at `packages/envoy`'s pin is built in
   that module. shfmt, natscli, the NATS exporter, helm, bazelisk, bazel-remote, changie and the

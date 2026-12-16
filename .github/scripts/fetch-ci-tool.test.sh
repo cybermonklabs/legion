@@ -3,9 +3,11 @@
 # (shfmt), as a tarball (nats-server) and as a zip (natscli), it puts the executable at <out> and
 # names the tool, the version and the row; a release whose bytes are not the row's digest, and an
 # archive that holds nothing at the member path the file names, are refused, and neither leaves
-# anything at <out> or beside it; and a tool the file names no row for is refused before any
-# fetch. A last case holds each row the file names to the repository's own .github/ci-tools.yaml,
-# so a row renamed or removed there fails here rather than at the first script that fetches it.
+# anything at <out> or beside it; a tool the file names no row for is refused before any fetch;
+# and a system other than Linux (a uname stand-in answering Darwin and arm64) is refused before
+# any fetch, naming the system and the machine. A last case holds each row the file names to the
+# repository's own .github/ci-tools.yaml, so a row renamed or removed there fails here rather than
+# at the first script that fetches it.
 #
 # NO CASE REACHES THE NETWORK. A fixture manifest (CI_TOOLS_MANIFEST) names each release at its
 # github.com address, and CI_TOOLS_GITHUB_BASE=file://<dir> serves those addresses from a
@@ -140,9 +142,28 @@ check "it leaves nothing at <out> or beside it" "$(is "$(left_in "$work/out/misp
 echo "a tool the file names no row for"
 fetch "$work/manifest.yaml" no-such-tool "$work/out/none/tool"
 check "it fails" "$(is "$status" 1)"
-check "it names the tool and the machine" \
-  "$(contains "$out_text" "names no row of .github/ci-tools.yaml for no-such-tool on a $(uname -m) machine")"
+check "it names the tool, the system and the machine" \
+  "$(contains "$out_text" "names no row of .github/ci-tools.yaml for no-such-tool on a $(uname -s) $(uname -m) machine")"
 check "it makes no directory for <out>" "$(is "$(left_in "$work/out/none")" "")"
+
+# A macOS host answers `uname -m` with arm64 (or x86_64), and every row is a Linux build. Here a
+# uname stand-in first on PATH answers Darwin and arm64, and the manifest serves both shfmt rows,
+# so a helper that read the machine alone would fetch a Linux binary and succeed.
+echo "a system other than Linux"
+{
+  printf 'registry: ghcr.io/cybermonklabs/legion/ci\ntools:\n'
+  row shfmt 3.14.1 "$shfmt_url" "$(digest_of "$shfmt_url")"
+  row shfmt-aarch64 3.14.1 "$shfmt_url" "$(digest_of "$shfmt_url")"
+} >"$work/both-machines.yaml"
+mkdir -p "$work/darwin-bin"
+# shellcheck disable=SC2016 # the stand-in's own "$1", which it reads when it runs
+printf '#!/bin/sh\ncase "$1" in -s) echo Darwin ;; -m) echo arm64 ;; *) echo Darwin ;; esac\n' >"$work/darwin-bin/uname"
+chmod +x "$work/darwin-bin/uname"
+PATH="$work/darwin-bin:$PATH" fetch "$work/both-machines.yaml" shfmt "$work/out/darwin/shfmt"
+check "it fails" "$(is "$status" 1)"
+check "it names the system and the machine" "$(contains "$out_text" "this is a Darwin arm64 machine")"
+check "it fetches nothing" "$(is "$(contains "$out_text" "served the bytes")" false)"
+check "it leaves nothing at <out>" "$(is "$(left_in "$work/out/darwin")" "")"
 
 echo "the repository's own manifest"
 missing='' rows=0

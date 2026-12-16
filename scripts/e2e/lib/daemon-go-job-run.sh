@@ -28,17 +28,19 @@ daemon_go_results() {
 }
 
 # daemon_go_nats_server <dir>: puts at <dir>/nats-server the nats-server release CI pins for this
-# machine's architecture, with .github/scripts/fetch-ci-tool.sh: it reads the nats-server row of
-# .github/ci-tools.yaml (nats-server-aarch64 on arm64; CI_TOOLS_MANIFEST where set), fetches the
-# release tarball from its primary under the row's max_time, falls back to its second source,
-# refuses a tarball of another digest, and takes the binary out of it. It runs as a program, not
-# sourced: ci-tools.sh picks its fetch function at run time by a name the source scan of
-# lib/start-settings.test.ts cannot read in a file a script of scripts/e2e sources. What it says
-# goes to standard output where it succeeds and to standard error where it fails. Run from the
-# checkout's root.
+# machine's architecture, with the .github/scripts/fetch-ci-tool.sh beside this file: it reads the
+# nats-server row of .github/ci-tools.yaml (nats-server-aarch64 on arm64; CI_TOOLS_MANIFEST where
+# set), fetches the release tarball from its primary under the row's max_time, falls back to its
+# second source, refuses a tarball of another digest, and takes the binary out of it.
+# scripts/e2e/daemon-go-job.sh puts that file, ci-tools.sh and the manifest in the Job's tools.tar
+# beside this runner, so the fetch is this runner's own and not REF's, which may predate it. It
+# runs as a program, not sourced: ci-tools.sh picks its fetch function at run time by a name the
+# source scan of lib/start-settings.test.ts cannot read in a file a script of scripts/e2e sources.
+# What it says goes to standard output where it succeeds and to standard error where it fails.
 daemon_go_nats_server() {
-  local dir=$1 said
-  if ! said=$(.github/scripts/fetch-ci-tool.sh nats-server "$dir/nats-server" 2>&1); then
+  local dir=$1 said fetch
+  fetch=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/.github/scripts/fetch-ci-tool.sh
+  if ! said=$("$fetch" nats-server "$dir/nats-server" 2>&1); then
     printf '%s\n' "$said" >&2
     echo "the nats-server .github/ci-tools.yaml pins could not be fetched (above)" >&2
     return 1

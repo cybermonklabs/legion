@@ -128,6 +128,7 @@ env:
   LEGION_VERSION_ARGS: >-
     --patch-path packages/daemon/internal/prompts/roles/
     --patch-path scripts/go-third-party-notices.sh --patch-path scripts/assemble-third-party-notices.sh
+    --patch-path tools/pinned/go-licenses/go.mod --patch-path tools/pinned/go-licenses/go.sum
     --patch-path .github/go-release-targets.json
     -- packages/daemon/ packages/daemon/internal/prompts/roles/
     packages/envoy/awsbody/ packages/envoy/cicase/ packages/envoy/cievidence/
@@ -153,6 +154,7 @@ env:
     :(exclude)tools/**/*_test.go :(exclude)tools/**/testdata/**
     :(exclude)tools/moves/internal/testrepo :(exclude)tools/moves/internal/splittest
     scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh .github/go-release-targets.json
+    tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum
 
   # why: .github/ci-notes/release.md#why-goproxy-falls-through-to-direct
   GOPROXY: https://proxy.golang.org|direct

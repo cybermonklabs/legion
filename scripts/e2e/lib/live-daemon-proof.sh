@@ -24,7 +24,9 @@
 # prerequisites wants LEGION_TEST_PG_DSN, the PostgreSQL the daemon migrates and runs on, which
 # nothing here starts or prints, go, awk and python3, the libpq lib/loopback-dsn.py loads
 # (require_test_pg_dsn, given the tools), and a nats-server: LEGION_E2E_NATS_BIN's, or nats_version
-# built for the run (require_nats_server); lib/live-rig.sh's run makes those two
+# put in place for the run (require_nats_server): the default v2.15.1 built from packages/envoy,
+# another release fetched from the nats-server row of .github/ci-tools.yaml and held to its
+# sha256; lib/live-rig.sh's run makes those two
 # checks through the same two helpers. It refuses two inputs with exit 2, before the driver is built and
 # before the broker starts: a LEGION_TEST_PG_DSN that is unset, and one whose host is not
 # loopback, which lib/loopback-dsn.sh's require_loopback_dsn reads. Exit 2 covers one fault of the

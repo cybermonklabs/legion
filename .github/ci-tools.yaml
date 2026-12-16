@@ -637,9 +637,9 @@ tools:
   # //packages/envoy/loadtest:cluster_test's units part renders the load test's NATS manifests with
   # packages/envoy/loadtest/cluster/render-nats.sh. That render runs an installed helm only where
   # it answers the version the script's `HELM=` line names, and fetches this row with
-  # .github/scripts/fetch-ci-tool.sh otherwise, so this row's version is that line's. The natslive
-  # tests of packages/envoy/infra/gcp render the clustered hub's chart with this row's helm too,
-  # fetched the same way.
+  # .github/scripts/fetch-ci-tool.sh otherwise, so this row's version is that line's. Under Bazel
+  # the helm it and the natslive tests of packages/envoy/infra/gcp run is the declared one below;
+  # the fetch serves a run outside Bazel.
   # get.helm.sh is the one publisher of these bytes, so the second source is a copy, filled from
   # the primary itself; the digest is the one get.helm.sh publishes in the .sha256sum file beside
   # this tarball, and the tarball holds the binary at linux-amd64/helm. The test-x86_64 legs of
@@ -664,8 +664,8 @@ tools:
   # helm for an arm64 machine: the release of the row above, built for arm64, which
   # bazel/ci_tools.bzl's ci_tools_archive reads for the repository helm_linux_arm64 that
   # MODULE.bazel names it to, so a test that renders with helm on an arm64 leg reads a declared
-  # helm, and which the natslive tests of packages/envoy/infra/gcp fetch with
-  # .github/scripts/fetch-ci-tool.sh on the test-arm64 legs of ci.yaml. The digest is the one
+  # helm, as //packages/envoy/infra/gcp:gcp_natslive_test does; a run of those tests outside Bazel
+  # fetches this row with .github/scripts/fetch-ci-tool.sh. The digest is the one
   # get.helm.sh publishes in the .sha256sum file beside this tarball, and the tarball holds the
   # binary at linux-arm64/helm.
   - name: helm-aarch64

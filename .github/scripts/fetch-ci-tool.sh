@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # fetch-ci-tool.sh <tool> <out>: puts at <out> the executable of <tool> that .github/ci-tools.yaml
-# pins for this machine: the `<tool>` row on x86_64 and the `<tool>-aarch64` row on aarch64. It is
+# pins for this Linux machine: the `<tool>` row on x86_64 and the `<tool>-aarch64` row on aarch64,
+# each a Linux build. It refuses every other system, naming it and the machine, before any fetch:
+# a macOS host, whose `uname -m` answers arm64 or x86_64, would otherwise get a Linux binary. It is
 # how a script or a test outside .github/actions runs a pinned release of a tool rather than
 # building one with `go install <package>@<version>`, which loads the newest release's go.mod and
 # fails while a release is on the module proxy and not yet in the checksum database.
@@ -11,8 +13,8 @@
 # for the tool (ci_tools_extract, which reads a .zip with python3 and anything else with tar), or
 # is the fetched file itself for a tool released as a bare binary. It prints one line, to
 # standard error, naming the tool, its version and the row. It fails, leaving nothing at <out>,
-# for a tool or a machine this file names no row for, and for every refusal of the fetch or of
-# the extract.
+# for a system other than Linux, for a tool or a machine this file names no row for, and for every
+# refusal of the fetch or of the extract.
 #
 # The tools and their readers:
 #   bazelisk, bazel-remote     tools/bazelci/cmd/bazel-capture, where --bazel or --bazel-remote
@@ -20,7 +22,8 @@
 #   changie                    README.md's changelog command
 #   helm                       packages/envoy/loadtest/cluster/render-nats.sh, where no helm on PATH
 #                              answers its HELM version, and the natslive tests of
-#                              packages/envoy/infra/gcp
+#                              packages/envoy/infra/gcp, each outside Bazel: under Bazel the
+#                              declared helm (bazel/tools/defs.bzl) is on PATH
 #   nats-server                scripts/e2e/lib/daemon-go-job-run.sh (the daemon Job's runner),
 #                              scripts/e2e/lib/nats-server.sh's fetch_nats_release, README.md and
 #                              scripts/e2e/docs/hook-prompt-two-builds.md
@@ -38,26 +41,31 @@ set -euo pipefail
 
 [ "$#" -eq 2 ] || { echo "usage: fetch-ci-tool.sh <tool> <out>" >&2; exit 2; }
 tool=$1 out=$2
+system=$(uname -s)
 machine=$(uname -m)
+if [ "$system" != Linux ]; then
+  echo "fetch-ci-tool.sh: .github/ci-tools.yaml pins Linux builds alone, and this is a $system $machine machine; install $tool on it yourself" >&2
+  exit 1
+fi
 case "$tool:$machine" in
   bazelisk:x86_64) row=bazelisk arch=amd64 ;;
-  bazelisk:aarch64 | bazelisk:arm64) row=bazelisk-aarch64 arch=arm64 ;;
+  bazelisk:aarch64) row=bazelisk-aarch64 arch=arm64 ;;
   bazel-remote:x86_64) row=bazel-remote arch=amd64 ;;
-  bazel-remote:aarch64 | bazel-remote:arm64) row=bazel-remote-aarch64 arch=arm64 ;;
+  bazel-remote:aarch64) row=bazel-remote-aarch64 arch=arm64 ;;
   changie:x86_64) row=changie arch=amd64 ;;
-  changie:aarch64 | changie:arm64) row=changie-aarch64 arch=arm64 ;;
+  changie:aarch64) row=changie-aarch64 arch=arm64 ;;
   helm:x86_64) row=helm arch=amd64 ;;
-  helm:aarch64 | helm:arm64) row=helm-aarch64 arch=arm64 ;;
+  helm:aarch64) row=helm-aarch64 arch=arm64 ;;
   nats-server:x86_64) row=nats-server arch=amd64 ;;
-  nats-server:aarch64 | nats-server:arm64) row=nats-server-aarch64 arch=arm64 ;;
+  nats-server:aarch64) row=nats-server-aarch64 arch=arm64 ;;
   natscli:x86_64) row=natscli arch=amd64 ;;
-  natscli:aarch64 | natscli:arm64) row=natscli-aarch64 arch=arm64 ;;
+  natscli:aarch64) row=natscli-aarch64 arch=arm64 ;;
   prometheus-nats-exporter:x86_64) row=prometheus-nats-exporter arch=x86_64 ;;
-  prometheus-nats-exporter:aarch64 | prometheus-nats-exporter:arm64) row=prometheus-nats-exporter-aarch64 arch=arm64 ;;
+  prometheus-nats-exporter:aarch64) row=prometheus-nats-exporter-aarch64 arch=arm64 ;;
   shfmt:x86_64) row=shfmt arch=amd64 ;;
-  shfmt:aarch64 | shfmt:arm64) row=shfmt-aarch64 arch=arm64 ;;
+  shfmt:aarch64) row=shfmt-aarch64 arch=arm64 ;;
   *)
-    echo "fetch-ci-tool.sh: this file names no row of .github/ci-tools.yaml for $tool on a $machine machine" >&2
+    echo "fetch-ci-tool.sh: this file names no row of .github/ci-tools.yaml for $tool on a $system $machine machine" >&2
     exit 1
     ;;
 esac
