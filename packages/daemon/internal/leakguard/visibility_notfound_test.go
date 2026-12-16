@@ -55,9 +55,6 @@ func TestAVisibilityRead404IsToldAsNotFound(t *testing.T) {
 			if rest != 1 || graphql != 0 || curl != tc.curlRuns || git != 0 {
 				t.Errorf("gh's REST read ran %d times, GraphQL %d, curl %d and git %d; want 1, 0, %d and 0", rest, graphql, curl, git, tc.curlRuns)
 			}
-			if len(rig.sources) != 0 {
-				t.Errorf("the guard reported the sources %q, want none for a refused read", rig.sources)
-			}
 		})
 	}
 }

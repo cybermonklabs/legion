@@ -39,11 +39,12 @@ const (
 // Options are what a guard is built with, and a field left empty is the ordinary case, a role's:
 // every call resolves the check for itself (Resolve) in this process's own environment, and makes
 // the private copy of a check under a deployment's digest under this package's PrivateCopyBase or
-// its fallback. A caller sets what it holds of its own: `legion gh` an observer of the visibility
-// answer (OnVisibility), the daemon the environment it resolves the machine's check in (Env), and a
-// caller that is no role may set, on every call, the check it resolved for that call, the
-// environment the guard's children start from, and the directory of the private copy (Check, Env
-// and PrivateCopyBase). Visibility, Clock and Curl are seams a test fills.
+// its fallback. A caller sets what it holds of its own: `legion gh` the step a call is in (OnStep)
+// and the gh of the guard's visibility reads (GhRead), the daemon the environment it resolves the
+// machine's check in (Env), and a caller that is no role may set, on every call, the check it
+// resolved for that call, the environment the guard's children start from, and the directory of
+// the private copy (Check, Env and PrivateCopyBase). Visibility, Clock and Curl are seams a test
+// fills.
 type Options struct {
 	// Check is the shared public leak check's path, which stands in front of every place Resolve
 	// reads. Empty, every call resolves the check for itself (Resolve), as a role's `legion gh`
@@ -75,9 +76,6 @@ type Options struct {
 	GhRead func(slug string, environ []string) (GhReadChild, error)
 	// Clock supplies the time and bounded wait of a rate-limited visibility read. Nil is wall time.
 	Clock Clock
-	// OnVisibility observes the source of a successful visibility answer. A caller uses it for
-	// audit logging and leaves it nil when it has no audit record of its own.
-	OnVisibility func(VisibilitySource)
 	// OnStep is told each step of GhCall as the step starts, the shared check (StepCheck). Nil is
 	// the ordinary case. cmd/legion's `legion gh` fills it to write the step a call is in for a
 	// caller that asked (its LEGION_GH_STEP_FILE); Push and Text tell it nothing.

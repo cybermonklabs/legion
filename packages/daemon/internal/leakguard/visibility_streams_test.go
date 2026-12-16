@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -79,9 +78,6 @@ func TestTheGhReadAnswersTheVisibilityWhateverGhWritesOnStandardError(t *testing
 			if err != nil || visibility != Public {
 				t.Fatalf("read %q, %v; want gh's public", visibility, err)
 			}
-			if want := []VisibilitySource{VisibilityFromGitHub}; !slices.Equal(rig.sources, want) {
-				t.Errorf("the guard reported the sources %q, want %q", rig.sources, want)
-			}
 			if rest, graphql, curl, git := rig.runs(t); rest != 1 || graphql != 0 || curl != 0 || git != 0 {
 				t.Errorf("gh's REST read ran %d times, GraphQL %d, curl %d and git %d; want 1, 0, 0 and 0", rest, graphql, curl, git)
 			}
@@ -150,9 +146,6 @@ func TestTheGhReadReadsLegionGhsRefusalFromStandardError(t *testing.T) {
 			if err != nil || visibility != Public {
 				t.Fatalf("read %q, %v; want public from ls-remote", visibility, err)
 			}
-			if want := []VisibilitySource{VisibilityFromLsRemote}; !slices.Equal(rig.sources, want) {
-				t.Errorf("the guard reported the sources %q, want %q", rig.sources, want)
-			}
 			if rest != 1 || graphql != 0 || curl != 0 || git != 1 {
 				t.Errorf("gh's REST read ran %d times, GraphQL %d, curl %d and git %d; want 1, 0, 0 and 1", rest, graphql, curl, git)
 			}
@@ -211,9 +204,6 @@ func TestATransportFailureUnderGhDebugFallsBackAsWithoutIt(t *testing.T) {
 			visibility, err := rig.guard.Visibility(bound(t), capturedRepo)
 			if err != nil || visibility != Private {
 				t.Fatalf("read %q, %v; want curl's private", visibility, err)
-			}
-			if want := []VisibilitySource{VisibilityFromCurl}; !slices.Equal(rig.sources, want) {
-				t.Errorf("the guard reported the sources %q, want %q", rig.sources, want)
 			}
 			if rest, graphql, curl, git := rig.runs(t); rest != 1 || graphql != 0 || curl != 1 || git != 0 {
 				t.Errorf("gh's REST read ran %d times, GraphQL %d, curl %d and git %d; want 1, 0, 1 and 0", rest, graphql, curl, git)

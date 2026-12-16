@@ -433,11 +433,9 @@ func TestVisibilityNeverReadsAnUnauthenticatedRefusalAsPrivate(t *testing.T) {
 			bin := t.TempDir()
 			writeProgram(t, bin, "gh", graphQLRateLimited(filepath.Join(t.TempDir(), "graphql")))
 			writeProgram(t, bin, "git", "exec "+shQuote(git)+" -c "+shQuote("url."+server.URL+"/.insteadOf="+githubOrigin+"/")+" \"$@\"\n")
-			var sources []VisibilitySource
 			guard := New(Options{
-				Clock:        clock,
-				OnVisibility: func(source VisibilitySource) { sources = append(sources, source) },
-				Env:          loopbackEnv(t.TempDir(), pathWith(bin), "XDG_STATE_HOME="+t.TempDir()),
+				Clock: clock,
+				Env:   loopbackEnv(t.TempDir(), pathWith(bin), "XDG_STATE_HOME="+t.TempDir()),
 				Visibility: func(context.Context, string) (Visibility, error) {
 					return "", &rateLimitError{reset: reset}
 				},
@@ -460,9 +458,6 @@ func TestVisibilityNeverReadsAnUnauthenticatedRefusalAsPrivate(t *testing.T) {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("the failure %q does not say %q", err, want)
 				}
-			}
-			if len(sources) != 0 {
-				t.Errorf("the guard reported the sources %q for a refused call, want none", sources)
 			}
 		})
 	}

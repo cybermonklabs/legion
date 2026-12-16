@@ -45,24 +45,6 @@ func (wallClock) Sleep(ctx context.Context, wait time.Duration) error {
 	}
 }
 
-// VisibilitySource says where a guard's answer came from: GitHub's REST API through gh, GitHub's
-// GraphQL API, git's ls-remote, or GitHub's REST API through curl. GraphQL and ls-remote are the
-// reads the guard makes when the REST read is refused for a spent rate limit it does not wait for
-// (Guard.Visibility). curl and ls-remote are the reads it makes when gh's REST read failed on its
-// connection to GitHub, or a bound the caller's deadline shortened stopped it
-// (Guard.readWithoutGh); where curl meets a spent core limit there, the GraphQL read through gh
-// follows, as it follows gh's (readWithoutREST).
-// ls-remote is also the one read it makes when `legion gh` refuses the REST read because the
-// project's gh bundle holds no directory for the repository's owner (Guard.readUnservedOwner).
-type VisibilitySource string
-
-const (
-	VisibilityFromGitHub   VisibilitySource = "github"
-	VisibilityFromGraphQL  VisibilitySource = "graphql"
-	VisibilityFromLsRemote VisibilitySource = "ls-remote"
-	VisibilityFromCurl     VisibilitySource = "rest-curl"
-)
-
 // Visibility is what GitHub reports slug as, read afresh: `legion gh` answers the shared public
 // leak check's own read with it (cmd/legion's answerVisibilityRead). The check keeps answers of
 // its own, for a time it sets, and asks some of them fresh: it reads every other remote of a push
@@ -103,24 +85,22 @@ func (g *Guard) Visibility(ctx context.Context, slug string) (Visibility, error)
 			visibility, err = g.readVisibility(ctx, slug)
 		}
 	}
-	source := VisibilityFromGitHub
 	var unreached *transportError
 	var stoppedAfterAnswer *stoppedAfterAnswerError
 	var unserved *unservedOwnerError
 	switch {
 	case errors.As(err, &limited):
-		visibility, source, err = g.readWithoutREST(ctx, slug, limited)
+		visibility, err = g.readWithoutREST(ctx, slug, limited)
 	case errors.As(err, &unreached):
-		visibility, source, err = g.readWithoutGh(ctx, slug, unreached)
+		visibility, err = g.readWithoutGh(ctx, slug, unreached)
 	case errors.As(err, &stoppedAfterAnswer):
-		visibility, source, err = g.readWithoutGh(ctx, slug, stoppedAfterAnswer)
+		visibility, err = g.readWithoutGh(ctx, slug, stoppedAfterAnswer)
 	case errors.As(err, &unserved):
-		visibility, source, err = g.readUnservedOwner(ctx, slug, unserved)
+		visibility, err = g.readUnservedOwner(ctx, slug, unserved)
 	}
 	if err != nil {
 		return "", err
 	}
-	g.reportVisibility(source)
 	return visibility, nil
 }
 
@@ -166,24 +146,24 @@ func (g *Guard) waitFits(ctx context.Context, limited *rateLimitError) (time.Dur
 // is read with git's ls-remote and no credential (Guard.lsRemote), which answers public and
 // nothing else. Every other failure, an unauthenticated refusal of ls-remote included, refuses
 // the call, naming the spent limit and what the read said.
-func (g *Guard) readWithoutREST(ctx context.Context, slug string, limited *rateLimitError) (Visibility, VisibilitySource, error) {
+func (g *Guard) readWithoutREST(ctx context.Context, slug string, limited *rateLimitError) (Visibility, error) {
 	also := ""
 	if !limited.secondary {
 		visibility, err := g.graphQLVisibility(ctx, slug)
 		var graphQLLimited *rateLimitError
 		switch {
 		case err == nil:
-			return visibility, VisibilityFromGraphQL, nil
+			return visibility, nil
 		case !errors.As(err, &graphQLLimited):
-			return "", "", fmt.Errorf("%w, and GraphQL could not answer: %w", limited, err)
+			return "", fmt.Errorf("%w, and GraphQL could not answer: %w", limited, err)
 		}
 		also = "; GraphQL's rate limit is spent too"
 	}
 	visibility, err := g.lsRemote(ctx, githubOrigin, slug)
 	if err != nil {
-		return "", "", fmt.Errorf("%w%s, and git ls-remote could not answer: %w", limited, also, err)
+		return "", fmt.Errorf("%w%s, and git ls-remote could not answer: %w", limited, also, err)
 	}
-	return visibility, VisibilityFromLsRemote, nil
+	return visibility, nil
 }
 
 // readUnservedOwner reads slug's visibility after `legion gh` refused the REST read because the
@@ -198,12 +178,12 @@ func (g *Guard) readWithoutREST(ctx context.Context, slug string, limited *rateL
 // repository lists no ref and exits 0 all the same). Every other outcome, the 401 GitHub answers
 // an anonymous read of a private repository and of a name no repository has with included,
 // refuses the call, naming the refusal of `legion gh` and what git said.
-func (g *Guard) readUnservedOwner(ctx context.Context, slug string, unserved *unservedOwnerError) (Visibility, VisibilitySource, error) {
+func (g *Guard) readUnservedOwner(ctx context.Context, slug string, unserved *unservedOwnerError) (Visibility, error) {
 	visibility, err := g.lsRemote(ctx, githubOrigin, slug)
 	if err != nil {
-		return "", "", fmt.Errorf("%w, and git ls-remote with no credential could not answer: %w", unserved, err)
+		return "", fmt.Errorf("%w, and git ls-remote with no credential could not answer: %w", unserved, err)
 	}
-	return visibility, VisibilityFromLsRemote, nil
+	return visibility, nil
 }
 
 func (g *Guard) clock() Clock {
@@ -218,12 +198,6 @@ func (g *Guard) readVisibility(ctx context.Context, slug string) (Visibility, er
 		return read(ctx, slug)
 	}
 	return g.ghVisibility(ctx, slug)
-}
-
-func (g *Guard) reportVisibility(source VisibilitySource) {
-	if g.opts.OnVisibility != nil {
-		g.opts.OnVisibility(source)
-	}
 }
 
 // WritableRoleState is base where it is a directory this process can write, and "" otherwise, an

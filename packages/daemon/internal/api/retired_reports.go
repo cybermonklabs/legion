@@ -47,14 +47,3 @@ const retiredReportRefusal = "the claim is retired; the report was not recorded"
 func (s *server) refuseRetiredReport(w http.ResponseWriter, r *http.Request) {
 	s.writeFailure(w, r, http.StatusConflict, claim.RetiredClaimCode, retiredReportRefusal)
 }
-
-// bootOperation is what a boot-token caller asks for (claimByBootToken), as its logs and
-// refusals name it.
-type bootOperation string
-
-const bootTurnOutcome bootOperation = "turn outcome"
-
-// retiredRefusal is the sentence of a retired claim's 409: a report was not recorded.
-func (o bootOperation) retiredRefusal() string {
-	return retiredReportRefusal
-}

@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"fmt"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -32,17 +31,14 @@ func TestTheVisibilityOfAnOwnerLegionGhDoesNotServeIsReadWithNoCredential(t *tes
 	// owners is the bundle LEGION_GH_OWNERS_DIR names. Nothing reads it: Guard.unservedOwner
 	// compares that name, as text, with the one in `legion gh`'s refusal.
 	const owners = "/var/run/invented/gh"
-	public := func(t *testing.T, visibility Visibility, err error, sources []VisibilitySource) {
+	public := func(t *testing.T, visibility Visibility, err error) {
 		t.Helper()
 		if err != nil || visibility != Public {
 			t.Fatalf("read %q, %v; want public from ls-remote", visibility, err)
 		}
-		if want := []VisibilitySource{VisibilityFromLsRemote}; !slices.Equal(sources, want) {
-			t.Errorf("the guard reported the sources %q, want %q", sources, want)
-		}
 	}
-	refusedSaying := func(wants ...string) func(*testing.T, Visibility, error, []VisibilitySource) {
-		return func(t *testing.T, visibility Visibility, err error, sources []VisibilitySource) {
+	refusedSaying := func(wants ...string) func(*testing.T, Visibility, error) {
+		return func(t *testing.T, visibility Visibility, err error) {
 			t.Helper()
 			if err == nil || visibility != "" {
 				t.Fatalf("read %q, %v; want the read refused", visibility, err)
@@ -55,17 +51,14 @@ func TestTheVisibilityOfAnOwnerLegionGhDoesNotServeIsReadWithNoCredential(t *tes
 					t.Errorf("the failure %q does not say %q", err, want)
 				}
 			}
-			if len(sources) != 0 {
-				t.Errorf("the guard reported the sources %q for a read that failed, want none", sources)
-			}
 		}
 	}
 	for _, tc := range []struct {
 		name string
 		// git is what the stand-in git does after it records its call.
 		git string
-		// check reads the read's answer and the sources the guard reported.
-		check func(t *testing.T, visibility Visibility, err error, sources []VisibilitySource)
+		// check reads the read's answer.
+		check func(t *testing.T, visibility Visibility, err error)
 	}{
 		{name: "ls-remote lists the refs", git: answersTheRefs, check: public},
 		{name: "GitHub asks ls-remote for a credential", git: asksForACredential, check: refusedSaying("could not read Username")},
@@ -78,17 +71,15 @@ func TestTheVisibilityOfAnOwnerLegionGhDoesNotServeIsReadWithNoCredential(t *tes
 			writeProgram(t, bin, "gh", ghStandIn(ghAnswers(reads, 2, ownerNotServedLine("invented-org", owners)), graphQLAnswers(graphql, "PRIVATE")))
 			writeProgram(t, bin, "curl", curlStandIn(curl, filepath.Join(records, "curl-stdin"), curlAnswers("private")))
 			writeProgram(t, bin, "git", recordsItsCall(record)+tc.git)
-			var sources []VisibilitySource
 			guard := New(Options{
-				OnVisibility: func(source VisibilitySource) { sources = append(sources, source) },
-				Env:          append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir(), "LEGION_GH_OWNERS_DIR="+owners),
+				Env: append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir(), "LEGION_GH_OWNERS_DIR="+owners),
 			})
 			// The guard's curl is the stand-in, where the guard would otherwise run curlProgram:
 			// with curlProgram, a curl read would run a curl this test never counts, and the
 			// assertion below that curl never runs could not fail.
 			guard.curl = filepath.Join(bin, "curl")
 			visibility, err := guard.Visibility(bound(t), theRepo)
-			tc.check(t, visibility, err, sources)
+			tc.check(t, visibility, err)
 			if got := countLines(t, reads); got != 1 {
 				t.Errorf("gh's REST read ran %d times, want once", got)
 			}
@@ -219,16 +210,11 @@ func TestTheVisibilityOfAnOwnerLegionGhServesIsReadAsBefore(t *testing.T) {
 			writeProgram(t, bin, "gh", "echo read >> "+shQuote(reads)+"\n"+
 				printsResponse("HTTP/2.0 200 OK", []string{"X-Ratelimit-Remaining: 4999"}, string(want))+"exit 0\n")
 			writeProgram(t, bin, "git", recordsItsCall(record)+answersTheRefs)
-			var sources []VisibilitySource
 			guard := New(Options{
-				OnVisibility: func(source VisibilitySource) { sources = append(sources, source) },
-				Env:          append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir(), "LEGION_GH_OWNERS_DIR="+t.TempDir()),
+				Env: append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir(), "LEGION_GH_OWNERS_DIR="+t.TempDir()),
 			})
 			if visibility, err := guard.Visibility(bound(t), theRepo); err != nil || visibility != want {
 				t.Fatalf("read %q, %v; want %s", visibility, err, want)
-			}
-			if want := []VisibilitySource{VisibilityFromGitHub}; !slices.Equal(sources, want) {
-				t.Errorf("the guard reported the sources %q, want %q", sources, want)
 			}
 			if got := countLines(t, reads); got != 1 {
 				t.Errorf("gh's REST read ran %d times, want once", got)

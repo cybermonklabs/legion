@@ -248,28 +248,28 @@ var errNoTimeForCurl = errors.New("too little of the caller's bound is left for 
 // refuses the call too, because no bound is left for another read, and so does too little time
 // left for curl (errNoTimeForCurl), which leaves none for ls-remote either. Each refusal wraps
 // ghFailed and then what each read after it said, so its text begins with ghFailed's.
-func (g *Guard) readWithoutGh(ctx context.Context, slug string, ghFailed error) (Visibility, VisibilitySource, error) {
+func (g *Guard) readWithoutGh(ctx context.Context, slug string, ghFailed error) (Visibility, error) {
 	visibility, err := g.curlVisibility(ctx, slug)
 	var limited *rateLimitError
 	switch {
 	case err == nil:
-		return visibility, VisibilityFromCurl, nil
+		return visibility, nil
 	case errors.As(err, &limited):
-		visibility, source, err := g.readWithoutREST(ctx, slug, limited)
+		visibility, err := g.readWithoutREST(ctx, slug, limited)
 		if err != nil {
-			return "", "", fmt.Errorf("%w; the read through curl: %w", ghFailed, err)
+			return "", fmt.Errorf("%w; the read through curl: %w", ghFailed, err)
 		}
-		return visibility, source, nil
+		return visibility, nil
 	case errors.As(err, new(*transportError)), errors.Is(err, errNoCurlRead):
 		visibility, lsErr := g.lsRemote(ctx, githubOrigin, slug)
 		if lsErr != nil {
-			return "", "", fmt.Errorf("%w, %w, and git ls-remote could not answer: %w", ghFailed, err, lsErr)
+			return "", fmt.Errorf("%w, %w, and git ls-remote could not answer: %w", ghFailed, err, lsErr)
 		}
-		return visibility, VisibilityFromLsRemote, nil
+		return visibility, nil
 	case errors.Is(err, errNoTimeForCurl):
-		return "", "", fmt.Errorf("%w, and %w", ghFailed, err)
+		return "", fmt.Errorf("%w, and %w", ghFailed, err)
 	default:
-		return "", "", fmt.Errorf("%w, and curl could not answer: %w", ghFailed, err)
+		return "", fmt.Errorf("%w, and curl could not answer: %w", ghFailed, err)
 	}
 }
 

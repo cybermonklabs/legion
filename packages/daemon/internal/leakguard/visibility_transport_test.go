@@ -88,11 +88,10 @@ var curlTimesOut = printsToStderr("curl: (28) SSL connection timeout") + "exit 2
 var curlHeardThenFailed = printsResponse("HTTP/2 200", []string{"content-type: application/json; charset=utf-8"}, `{"full_name":"`) +
 	printsToStderr("curl: (56) Recv failure: Connection reset by peer") + "exit 56\n"
 
-// transportRig is one guard whose gh, curl and git are stand-ins, the directory they are in, the
-// files they record to, and the sources the guard reported.
+// transportRig is one guard whose gh, curl and git are stand-ins, the directory they are in, and
+// the files they record to.
 type transportRig struct {
 	guard                           *Guard
-	sources                         []VisibilitySource
 	bin                             string
 	reads, graphql, credential, git string
 	curl, curlStdin                 string
@@ -117,8 +116,7 @@ func newTransportRig(t *testing.T, rest string, graphql func(record string) stri
 	writeProgram(t, bin, "curl", curlStandIn(rig.curl, rig.curlStdin, curl))
 	writeProgram(t, bin, "git", recordsItsCall(rig.git)+git)
 	rig.guard = New(Options{
-		OnVisibility: func(source VisibilitySource) { rig.sources = append(rig.sources, source) },
-		Env:          append(append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir()), extra...),
+		Env: append(append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "XDG_STATE_HOME="+t.TempDir()), extra...),
 	})
 	// The guard's curl is the stand-in, where the guard would otherwise run curlProgram.
 	rig.guard.curl = filepath.Join(bin, "curl")
@@ -134,7 +132,7 @@ func (r *transportRig) runs(t *testing.T) (rest, graphql, curl, git int) {
 // When gh's REST read fails with `net/http: TLS handshake timeout`, the guard makes the same REST
 // read through curl, with the token `gh auth git-credential get` answers for the repository, and
 // makes no GraphQL read, which goes through gh too, unless curl meets a spent core limit. curl's
-// public, private and internal are the answer, reported as rest-curl. A rate limit that curl
+// public, private and internal are the answer. A rate limit that curl
 // meets goes on to the rate-limit reads, whose first is GraphQL's (here it answers). A curl that
 // fails on its connection too sends the read on to ls-remote, whose refs read public and whose
 // `could not read Username` at exit 128 refuses the call. Any other curl answer refuses the call
@@ -147,23 +145,21 @@ func TestVisibilityAfterAGhTransportFailureIsReadThroughCurl(t *testing.T) {
 		graphql func(record string) string
 		curl    string
 		git     string
-		// want is the answer, empty where the call is refused, and source where it came from;
-		// fails is what a refusal says; graphqlRuns and gitRuns how often each read ran.
+		// want is the answer, empty where the call is refused; fails is what a refusal says;
+		// graphqlRuns and gitRuns how often each read ran.
 		want                 Visibility
-		source               VisibilitySource
 		fails                []string
 		graphqlRuns, gitRuns int
 	}{
-		{name: "curl answers private", graphql: noGraphQL, curl: curlAnswers("private"), git: answersTheRefs, want: Private, source: VisibilityFromCurl},
-		{name: "curl answers public", graphql: noGraphQL, curl: curlAnswers("public"), git: answersTheRefs, want: Public, source: VisibilityFromCurl},
-		{name: "curl answers internal", graphql: noGraphQL, curl: curlAnswers("internal"), git: answersTheRefs, want: Internal, source: VisibilityFromCurl},
+		{name: "curl answers private", graphql: noGraphQL, curl: curlAnswers("private"), git: answersTheRefs, want: Private},
+		{name: "curl answers public", graphql: noGraphQL, curl: curlAnswers("public"), git: answersTheRefs, want: Public},
+		{name: "curl answers internal", graphql: noGraphQL, curl: curlAnswers("internal"), git: answersTheRefs, want: Internal},
 		{
 			name:        "curl meets the spent core limit",
 			graphql:     func(r string) string { return graphQLAnswers(r, "PRIVATE") },
 			curl:        curlRateLimited,
 			git:         answersTheRefs,
 			want:        Private,
-			source:      VisibilityFromGraphQL,
 			graphqlRuns: 1,
 		},
 		{
@@ -172,7 +168,6 @@ func TestVisibilityAfterAGhTransportFailureIsReadThroughCurl(t *testing.T) {
 			curl:    curlTimesOut,
 			git:     answersTheRefs,
 			want:    Public,
-			source:  VisibilityFromLsRemote,
 			gitRuns: 1,
 		},
 		{
@@ -234,16 +229,10 @@ func TestVisibilityAfterAGhTransportFailureIsReadThroughCurl(t *testing.T) {
 				if strings.Contains(err.Error(), theToken) {
 					t.Errorf("the failure %q holds the token", err)
 				}
-				if len(rig.sources) != 0 {
-					t.Errorf("the guard reported the sources %q, want none for a refused call", rig.sources)
-				}
 				return
 			}
 			if err != nil || visibility != tc.want {
 				t.Fatalf("read %q, %v; want %s", visibility, err, tc.want)
-			}
-			if want := []VisibilitySource{tc.source}; !slices.Equal(rig.sources, want) {
-				t.Errorf("the guard reported the sources %q, want %q", rig.sources, want)
 			}
 		})
 	}
@@ -767,10 +756,8 @@ func TestTransportFailureWithNoCurlIsReadWithLsRemote(t *testing.T) {
 	bin, git := t.TempDir(), filepath.Join(t.TempDir(), "git")
 	writeProgram(t, bin, "gh", ghTLSTimeout)
 	writeProgram(t, bin, "git", "echo ran >> "+shQuote(git)+"\n"+answersTheRefs)
-	var sources []VisibilitySource
 	guard := New(Options{
-		OnVisibility: func(source VisibilitySource) { sources = append(sources, source) },
-		Env:          append(fixtureenv.Isolated(t.TempDir()), "PATH="+bin, "XDG_STATE_HOME="+t.TempDir()),
+		Env: append(fixtureenv.Isolated(t.TempDir()), "PATH="+bin, "XDG_STATE_HOME="+t.TempDir()),
 	})
 	guard.curl = filepath.Join(t.TempDir(), "curl")
 	visibility, err := guard.Visibility(bound(t), theRepo)
@@ -779,9 +766,6 @@ func TestTransportFailureWithNoCurlIsReadWithLsRemote(t *testing.T) {
 	}
 	if got := countLines(t, git); got != 1 {
 		t.Errorf("git ran %d times, want once", got)
-	}
-	if want := []VisibilitySource{VisibilityFromLsRemote}; !slices.Equal(sources, want) {
-		t.Errorf("the guard reported the sources %q, want %q", sources, want)
 	}
 }
 
@@ -933,9 +917,6 @@ func TestTransportBoundStopsAHangingGhAndCurlAnswers(t *testing.T) {
 			}
 			if err != nil || visibility != Private {
 				t.Fatalf("read %q, %v; want curl's private", visibility, err)
-			}
-			if want := []VisibilitySource{VisibilityFromCurl}; !slices.Equal(rig.sources, want) {
-				t.Errorf("the guard reported the sources %q, want %q", rig.sources, want)
 			}
 			if rest, graphql, curl, git := rig.runs(t); rest != 1 || curl != 1 || graphql != 0 || git != 0 {
 				t.Errorf("gh's REST read ran %d times, curl %d, GraphQL %d and git %d; want 1, 1, 0 and 0", rest, curl, graphql, git)
