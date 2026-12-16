@@ -12,7 +12,7 @@ bash scripts/e2e/dispatch-github-verified.sh --dispatch-commit <commit> --listen
 # → a table of every step, then "dispatch github verified e2e: PASS in <n>s (evidence: <dir>)", exit 0
 ```
 
-Run it in a container of the CI browser image, the image `.github/workflows/dispatch-browser.yaml` pins for its `shard` job (`ghcr.io/cybermonklabs/legion/ci@sha256:<digest>`, built from `.github/docker/browser.Dockerfile`).
+Run it in a container of the CI browser image, the image ci.yaml's `test-browser` job pins (`ghcr.io/cybermonklabs/legion/ci@sha256:<digest>`, built from `.github/docker/browser.Dockerfile`).
 That image holds Node, PostgreSQL 18 in `/usr/lib/postgresql/18/bin`, Playwright's Chromium under `PLAYWRIGHT_BROWSERS_PATH`, `weed`, `jq` and `wget`, and no Go and no Bun.
 Run it from a clone of this repository whose `origin` is `https://github.com/cybermonklabs/legion`, at a commit of `main` that holds the driver; a clone made with `--filter=blob:none` is enough.
 
@@ -100,7 +100,7 @@ The run reaches no production database, bus, listener or secret, and uses no cre
 
 - each browser spec's stacks are the harness's own: their PostgreSQL from `DISPATCH_E2E_PG_BIN` (`/usr/lib/postgresql/18/bin`), their NATS bus, their fake GitHub and their issuer, all on loopback ports the harness picks
 
-- the file store is `weed server` with the `shard` job's command on `127.0.0.1:18333`, waited for with `.github/scripts/dispatch-browser-wait-for-store.sh` from the Dispatch commit
+- the file store is `weed server` with the flags of `bazel/seaweedfs/weed_server.sh` on `127.0.0.1:18333`, prepared with `.github/scripts/dispatch-browser-store-prepare.sh --wait` from the Dispatch commit
 
 - every step runs in the run's own environment: every variable the shell inherited is dropped but `PATH`, the locale (`LANG`, `LANGUAGE` and `LC_*`), `TMPDIR`, `TZ`, `TERM`, the shell's own `USER`, `LOGNAME`, `SHELL`, `HOSTNAME`, `PWD`, `OLDPWD` and `SHLVL`, `GOROOT`, `GOTOOLCHAIN`, the Go module proxy settings (`GOPROXY`, `GOSUMDB`, `GONOSUMDB`, `GOPRIVATE`, `GONOPROXY` and `GOINSECURE`), the HTTP proxies (`http_proxy`, `https_proxy` and `no_proxy`, in either case) and `SSL_CERT_FILE` and `SSL_CERT_DIR`, and `HOME` is a directory of the run's own.
   The Go build and module caches, Bun's package cache and Playwright's browsers are the caller's, named by path, so no step reads a configuration file or a credential under the caller's `HOME` (an `.npmrc`, a `.netrc`, a `.config`).
@@ -129,7 +129,7 @@ Each spec runs under its check's profile:
 
 - cache, the verified profile with `DISPATCH_E2E_GITHUB_EVENTS=1`, under which the harness gives both Dispatch processes the stack's own JetStream and starts the listener on it
 
-- ordinary, the `shard` job's profile: the static `dispatch` and `dev-oidc-issuer`, `DISPATCH_E2E_BROKER_BIN_DIR` naming `packages/envoy/out/dispatch-e2e-broker`, and the file store as `DISPATCH_E2E_FILE_STORE_ENDPOINT` (`http://127.0.0.1:18333`) and `DISPATCH_E2E_FILE_STORE_BUCKET` (`dispatch-e2e-files`)
+- ordinary, a real-stack group target's profile: the static `dispatch` and `dev-oidc-issuer`, `DISPATCH_E2E_BROKER_BIN_DIR` naming `packages/envoy/out/dispatch-e2e-broker`, and the file store as `DISPATCH_E2E_FILE_STORE_ENDPOINT` (`http://127.0.0.1:18333`) and `DISPATCH_E2E_FILE_STORE_BUCKET` (`dispatch-e2e-files`)
 
 Every browser spec also gets `DISPATCH_E2E_PG_BIN` and `DISPATCH_E2E_PG_CONNECTIONS`.
 The steps, by check:
@@ -250,4 +250,4 @@ The control's exit is 1 and not 3, since its driver is at a merged commit; a run
 
 No CI job runs it.
 Its inputs are the commits production serves, which only the after-merge check that reads production gives it, and [`.github/e2e-scripts.json`](../../../.github/e2e-scripts.json) lists it among the scripts no GitHub-hosted runner runs, with what it needs.
-CI builds the same binaries and runs the browser suite in `.github/workflows/dispatch-browser.yaml`, and Dispatch's Go tests in its Go jobs, on every change that reaches them.
+CI builds the same binaries and runs the browser suite as Bazel targets in ci.yaml's test legs, and Dispatch's Go tests in its Go jobs, on every change that reaches them.

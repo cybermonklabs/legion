@@ -1,29 +1,20 @@
 #!/usr/bin/env bash
-# What an alone leg's run left behind: the stack's own server logs, in the job's own log and
-# copied into the one record directory the upload after it takes, beside the sampler's two files
-# the browser step already wrote there.
+# What an alone target's run left behind: the stack's own server logs, in the target's log and
+# copied into the record directory, beside the sampler's two files the run already wrote there.
 #
-# Who runs it: the step "What the run left behind" of .github/workflows/dispatch-browser.yaml's
-# alone job; .github/ci-notes/dispatch-browser.md#what-the-alone-job-collects-after-a-run says why
-# it runs on every leg and not on a failed one alone. It takes
-# no argument: $RUNNER_TEMP is where the browser step before it wrote the run directory and the
-# sampler's two files.
-# The runner sets $RUNNER_TEMP for every step.
+# Who runs it: .github/scripts/dispatch-browser-alone-suite.sh, at the end of every alone target's
+# run, passed or failed (.github/ci-notes/dispatch-browser.md#what-a-target-keeps-after-a-run says
+# why), with the directory the run wrote under as its one argument. It writes the record at
+# <dir>/dispatch-e2e-record, which the suite then keeps in Bazel's undeclared outputs.
 #
-# An alone target that RUNNER_TEMP does not reach writes both under its own $TEST_TMPDIR instead,
-# and runs this script itself at its end with that directory as its one argument
-# (dispatch-browser-alone-suite.sh), so the record holds the same files.
+# The group targets' counterpart is .github/scripts/dispatch-browser-shard-record.sh, a script of
+# its own: a real-stack group runs a file store beside its stacks and collects its log too, while
+# no store runs beside an alone target.
 #
-# The shard job's step of this name is .github/scripts/dispatch-browser-shard-record.sh, a
-# script of its own: that job runs a file store beside its stacks, and collects its log too,
-# while no store runs on this job's machine.
-#
-# Run from anywhere, with $RUNNER_TEMP set: .github/scripts/dispatch-browser-alone-record.sh
-#   or with the directory the run wrote under: .github/scripts/dispatch-browser-alone-record.sh <dir>
-# CI runs it in dispatch-browser.yaml's alone job, at the step "What the run left behind".
+# Run from anywhere: .github/scripts/dispatch-browser-alone-record.sh <dir>
 set -euo pipefail
 
-root=${1:-$RUNNER_TEMP}
+root=${1:?usage: dispatch-browser-alone-record.sh <dir>, the directory the run wrote under}
 echo "=== $root ==="
 ls -l "$root"
 echo "=== the stack's own logs (tail) ==="

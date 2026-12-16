@@ -104,9 +104,9 @@ The harness (`packages/envoy/cmd/dispatch/merge_bot_runtime_harness_test.go`, `c
 So leg 3 installs the pinned Bun through `.github/actions/setup-bun` and the workspace's packages with `bun install --frozen-lockfile --ignore-scripts`, the install every other Go job that runs a TypeScript program takes.
 The other legs run no Bun and skip both steps; a change that moves `cmd/dispatch` to another leg moves their `if:` with it.
 
-The two steps' limits follow `.github/ci-notes/dispatch-browser.md`'s rule, a step's measured maximum and 15 per cent, rounded up to whole minutes and at least 2.
-Setup-bun's maximum is 218 s, the download during the GitHub release CDN outage of 2026-11-08 that file records: 218 x 1.15 = 251 s, 5 minutes.
-`bun install`'s is the 52 s that file's census of the shard job records: 52 x 1.15 = 60 s, 2 minutes by the floor.
+The two steps' limits follow [the budget rule](dispatch-browser.md#the-budget-rule), a step's measured maximum and 15 per cent, rounded up to whole minutes and at least 2.
+Setup-bun's maximum is 218 s, a download during the GitHub release CDN outage of 2026-11-08 (job 128713801668): 218 x 1.15 = 251 s, 5 minutes.
+`bun install`'s is 52 s (job 135462529348 of run 44495468251): 52 x 1.15 = 60 s, 2 minutes by the floor.
 
 ## What the backend count counts
 

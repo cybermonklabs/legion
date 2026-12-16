@@ -290,8 +290,8 @@ packages/dispatch/e2e/test-results/
 packages/dispatch/e2e/playwright-report/
 # The row map that `bun e2e/tools/row-map.ts --write` writes. Git does not keep it.
 packages/dispatch/e2e/row-map.md
-# The blob report `--reporter=blob` writes, which the CI legs send to $RUNNER_TEMP through
-# PLAYWRIGHT_BLOB_OUTPUT_DIR and a run by hand leaves here (.github/workflows/dispatch-browser.yaml).
+# The blob report `--reporter=blob` writes, which the Bazel browser targets send to their
+# undeclared outputs through PLAYWRIGHT_BLOB_OUTPUT_DIR and a run by hand leaves here.
 packages/dispatch/blob-report/
 
 .superpowers/sdd/

@@ -47,9 +47,9 @@
 # the labels and annotations its admission requires are in that deployment's own declaration.
 #
 #   --image <ref>@sha256:<64 hex>   required: the browser CI image, by digest, never by tag
-#                                   (docs/kubernetes.md, "Pin by digest, never by tag"): the one
-#                                   .github/workflows/dispatch-browser.yaml's `alone` job runs, built
-#                                   from .github/docker/browser.Dockerfile, with Playwright's
+#                                   (docs/kubernetes.md, "Pin by digest, never by tag"): the digest
+#                                   of .github/ci-images.yaml's row built from
+#                                   .github/docker/browser.Dockerfile, with Playwright's
 #                                   browsers, PostgreSQL 18, node, git, curl, unzip, jq and python3
 #                                   with PyYAML.
 #   --spec <path>                   required: the spec file, packages/dispatch/e2e/<file>.e2e.ts,

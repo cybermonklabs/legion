@@ -132,11 +132,10 @@
 #             place instead: the bytes those targets run that no target declares (the contracts
 #             bundle prepare built, the generated API types and OpenAPI document, the leg's tools,
 #             the container's image and options from BROWSER_IMAGE and BROWSER_CONTAINER_OPTIONS,
-#             and its PostgreSQL server), as main's dispatch-browser workflow declared them before
-#             each shard, the lane pull-request on the pull_request route and full on every other,
-#             built and run from the checkout's root, which it reads, so they enter the shards'
-#             keys; a failed run, or an output other than the two assignments, fails the leg by
-#             name. In a test-arm64 leg,
+#             and its PostgreSQL server), the lane pull-request on the pull_request route and
+#             full on every other, built and run from the checkout's root, which it reads, so
+#             they enter the shards' keys; a failed run, or an output other than the two
+#             assignments, fails the leg by name. In a test-arm64 leg,
 #             GOCACHE at the one fixed path the go-daemon restore fills; then every
 #             line of $RUNNER_TEMP/runtime.bazelrc.d/*.bazelrc, which a step before this one may
 #             write. Each further line must be a `test:ci --<option>=<value>` line; none may name

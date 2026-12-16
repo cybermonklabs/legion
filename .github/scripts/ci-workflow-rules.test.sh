@@ -1044,8 +1044,8 @@ run_check "$root"
 check "the disabled repository restore asks for no missing cache" "$(is "$status" 0)"
 
 # container_bazel_job <root>: after action_cache_fixture and calls_workflow, the called workflow's
-# rows job runs in a container: and sets Bazel up there, as dispatch-browser.yaml's shard and
-# alone jobs do, while ci-caches.yaml's fills run on the bare runner.
+# rows job runs in a container: and sets Bazel up there, as ci.yaml's test-browser job does, while
+# ci-caches.yaml's fills run on the bare runner.
 container_bazel_job() {
   container_job "$1"
   suite_bazel_cache "$1"

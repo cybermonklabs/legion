@@ -26,9 +26,9 @@
  *  `unlistedShotViews`. The Go test `TestTheVisualShotReadsWriteOnlyTheirCaches` exercises those
  *  lists and checks what the server writes while it answers.
  *
- *  It replaces the reverse-order second run the visual job made: that run caught a write only when
- *  some later row's shot happened to draw it, and could not say a row passes alone; this names the
- *  row that wrote, whatever any other row draws.
+ *  A second run in reverse order would catch a write only when some later row's shot happened to
+ *  draw it, and could not say a row passes alone; this names the row that wrote, whatever any
+ *  other row draws.
  *
  *  It imports nothing that reaches `./psql`, as `e2e/visual.e2e.ts` requires of what it imports. */
 

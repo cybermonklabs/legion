@@ -1,7 +1,7 @@
 /** The budget the pull-request lane is held to, read from the config the lane runs.
  *
- *  `.github/workflows/dispatch-browser.yaml`'s shard job runs the pull-request lane as
- *  `--project=chromium --project=iphone --project=stub --project=stub-phone
+ *  The group runner (`.github/scripts/dispatch-browser-shard-suite.sh`) runs the pull-request lane
+ *  as `--project=chromium --project=iphone --project=stub --project=stub-phone
  *  --project=stub-layout` with `--grep=(^|\s)@pr(\s|$)`, and the full lane as every project with
  *  no grep. This lists the config exactly that way - the grep is `tagged("pr")`'s own source, so
  *  the two readings of the lane cannot select different rows - and holds the lane to two
@@ -16,9 +16,9 @@
  *  of the lane is the stubbed layer, which pays none of that.
  *
  *  Except for the manual-only view-switch timing rows, a row with no `@pr` tag runs on the full
- *  lane, which `ci.yaml` runs for every merge group and
- *  `.github/workflows/dispatch-browser-nightly.yaml` runs daily, so `main` is gated exactly as it
- *  was. What such a full-lane row loses is feedback on the pull request itself.
+ *  lane, which `ci.yaml` runs for every merge group and in its daily full route, so `main` is
+ *  gated exactly as it was. What such a full-lane row loses is feedback on the pull request
+ *  itself.
  */
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -132,8 +132,8 @@ test(
       rows.length,
       `The pull-request lane schedules ${rows.length} rows, and its budget is ${laneBudget}, ` +
         "dispatch://INFRA-1407's R1. Take the `@pr` tag off the rows this lane " +
-        "answers least, which leaves them running on the full lane at the merge queue and the " +
-        "nightly."
+        "answers least, which leaves them running on the full lane at the merge queue and in " +
+        "ci.yaml's daily full route."
     ).toBeLessThanOrEqual(laneBudget);
     expect(
       realStack.length,

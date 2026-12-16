@@ -1185,7 +1185,7 @@ function momentReading(frames: readonly EndFrame[]): { readonly line: string; pr
  * Two of the readings are the row's own, taken where it knows what the page shows rather than
  * left to the animation frames: one while the float shows, before `hide`, and one the moment
  * `hide` has taken it away. A float this short is there for a frame or two - under four workers
- * on four cores, as the shard legs run, a chord ended by a key was read in 1 to 6 frames of the
+ * on four cores, as the group targets run, a chord ended by a key was read in 1 to 6 frames of the
  * 36 to 68 a reading holds (median 3), while frames ran 80 to 136 ms apart often enough that a
  * leg read none at all inside the moment. The reading then holds no frame the float showed in,
  * `goneAt` finds no going for the frames to run past, and the step fails 15 s later on a float

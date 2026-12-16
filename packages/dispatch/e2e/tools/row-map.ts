@@ -22,8 +22,8 @@
  *  - **A row that stayed** carries its file's `@stack real` text, which says what server
  *    behaviour its rows need.
  *  - **A row that left the pull-request lane** is a row with no `@pr` tag. Except for the
- *    manual-only view-switch timing rows, it runs on the full lane, which the merge queue and
- *    the nightly run, so it still gates `main`.
+ *    manual-only view-switch timing rows, it runs on the full lane, which runs in the merge queue
+ *    and in ci.yaml's daily run, so it still gates `main`.
  *
  *  `--search` also reads each moved row's recording for the literals its assertions name and
  *  prints the hits, which is k2's negative control made mechanical: a row whose asserted text is
@@ -142,10 +142,9 @@ if (strayFiles.length > 0) {
 // Nothing else on a pull request checks this: record mode writes the path of the row it is
 // running and deletes nothing, so a row that is renamed or removed leaves its `.har` and
 // `.scene.json` behind, the contract test goes on reading them because they are still valid
-// bodies, and the pull request merges green. The first nightly on `main` then re-records,
-// finds a committed file no row wrote, and fails - with the full lane in that same run red
-// beside it. This is the one-way half of that comparison, and it needs no harness: the
-// listing names the rows, and `recordingFor` is the same rule the fixture writes by.
+// bodies, and the pull request merges green. The next re-record on `main` then finds a committed
+// file no row wrote, and fails. This is the one-way half of that comparison, and it needs no
+// harness: the listing names the rows, and `recordingFor` is the same rule the fixture writes by.
 //
 // A row the listing marks `skipped` owns nothing, because it will not run: that is a row
 // skipped where it is declared - `test.fixme`, which is how a flaky row is parked,
@@ -244,7 +243,7 @@ ${table(["file", "row", "assertion before and after", "why a recording can answe
 One line per file, with the text of its \`@stack real\` declaration.
 The rows of \`e2e/issue-page-view-ack.e2e.ts\` are manual-only: no CI job runs them.
 Every other row of these files that the last table does not name runs on the full lane alone:
-at the merge queue, which gates \`main\`, and on the nightly.
+at the merge queue, which gates \`main\`, and on ci.yaml's daily run.
 What such a row loses is feedback on the pull request itself.
 
 ${table(["file", "the server behaviour its rows depend on"], realLines)}

@@ -6,9 +6,8 @@
 #   e2e/cross-build-run.sh <previous|first-rollout>
 #
 # The earlier build is the directory DISPATCH_PREVIOUS_BUILD or DISPATCH_FIRST_ROLLOUT_BUILD names
-# where the caller sets it (ci-job-dispatch-two-builds.yaml's steps build both under $RUNNER_TEMP
-# before this target and pass them, with FIRST_ROLLOUT_COMMIT, by --test_env). Where it is unset,
-# the target prepares the build itself into its own $TEST_TMPDIR with
+# where a run by hand sets it (and FIRST_ROLLOUT_COMMIT its commit). Where it is unset, as in a
+# test leg, the target prepares the build itself into its own $TEST_TMPDIR with
 # packages/envoy/scripts/dispatch-build-prepare.sh (a verified copy of a DISPATCH_BUILD_CACHE entry,
 # else the build), and reads the first-rollout commit from that script's pin, so no other test has
 # to run first and no two targets share a directory.

@@ -8,27 +8,22 @@
 #   .github/scripts/dispatch-browser-shard-suite.sh --target <n> <lane> <stub|real> \
 #     [--web-dist <rlocationpath>] [--split <k>/<m>] -- <spec>...
 #
-# <n> is the group's number, its `e2e-shard` tag. The blob report the group writes, its row count
-# and row lists, and the title of the sampler's readings are named `<lane>-shard-<n>`, the
+# <n> is the group's number, its `e2e-shard` tag. The blob report the group writes, its row count,
+# seconds and row lists, and the title of the sampler's readings are named `<lane>-shard-<n>`, the
 # identity ci-ok's browser row accounting (packages/dispatch/e2e/tools/dispatch-browser-target-rows.ts)
 # owes each target. <lane> is `pull-request` or `full`: it decides which projects run and whether
 # the run is held to the `@pr` rows; an unknown lane ends the script. A stub group serves the web
 # build at --web-dist and starts no file store, database or Go server. `--split <k>/<m>` runs the
-# k-th of m parts of the group's rows (Playwright's `--shard`), for a group whose rows several
-# targets split; a whole group runs as `--shard=1/1`. The specs are the group's files, relative
-# to packages/dispatch, and nothing else runs.
-#
-# They are arguments rather than keys of the step's `env:`, for the reason
-# .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
-# gives.
+# k-th of m parts of the group's rows (Playwright's own `--shard`, which places them), for a spec
+# whose rows several targets split; a whole group runs as `--shard=1/1`. The specs are the group's
+# files, relative to packages/dispatch, and nothing else runs.
 #
 # The Bazel target sets the working directory to packages/dispatch, the root the Playwright
 # config and reporter paths below are read from, and bounds the target's execution.
 #
 # Each target's store is its own, started by svcinit on ports it assigned. Bazel-built inputs reach
 # a real-stack group through dispatch-browser-built-inputs.sh, which its command runs first.
-# Reports and records are undeclared test outputs: under leg-report/ where the caller set
-# RUNNER_TEMP (the nightly), at the top of the outputs where it did not (a leg of ci.yaml).
+# Reports and records are undeclared test outputs, at the top of the outputs directory.
 set -euo pipefail
 
 usage() {
@@ -55,7 +50,8 @@ if [ "$stack" = stub ]; then
   export DISPATCH_E2E_WEB_DIST="$runfiles/$2"
   shift 2
 fi
-# A whole group is one shard of one, as e2e/shard-reporter.ts places rows under --shard.
+leg="$lane-shard-$shard"
+# A whole group is one shard of one, under which e2e/shard-reporter.ts writes its row lists.
 shard_args=(--shard=1/1)
 if [ "${1:-}" = --split ]; then
   [[ ${2:-} =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] && [ "${BASH_REMATCH[1]}" -le "${BASH_REMATCH[2]}" ] ||
@@ -85,9 +81,7 @@ fi
 outputs=${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel must provide the cached outputs directory}
 # Keep socket paths short enough for the harness's Postgres Unix sockets. The runner's
 # temporary directory is short; Bazel's TEST_TMPDIR can exceed the socket path limit.
-had_runner_temp=0
 if [ -n "${RUNNER_TEMP:-}" ]; then
-  had_runner_temp=1
   RUNNER_TEMP=$(mktemp -d "$RUNNER_TEMP/browser.XXXXXX")
 else
   RUNNER_TEMP=$(mktemp -d /tmp/dispatch-e2e.XXXXXX)
@@ -95,7 +89,6 @@ fi
 export RUNNER_TEMP
 work=$RUNNER_TEMP
 report=$RUNNER_TEMP/leg-report
-leg="$lane-shard-$shard"
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 export GITHUB_WORKSPACE="${GITHUB_WORKSPACE:-$root}"
 export TMPDIR="$RUNNER_TEMP"
@@ -178,11 +171,7 @@ finish() {
   if [ -n "${leg:-}" ] && [ -d "$RUNNER_TEMP/leg-report/rows" ]; then
     printf '%s\n' "$SECONDS" > "$RUNNER_TEMP/leg-report/rows/$leg.seconds" || cleanup_status=$?
   fi
-  if [ "$had_runner_temp" = 1 ]; then
-    mv "$RUNNER_TEMP/leg-report" "$outputs/" || cleanup_status=$?
-  else
-    cp -R "$RUNNER_TEMP/leg-report/." "$outputs/" || cleanup_status=$?
-  fi
+  cp -R "$RUNNER_TEMP/leg-report/." "$outputs/" || cleanup_status=$?
   mv "$RUNNER_TEMP/dispatch-e2e-record" "$outputs/" || cleanup_status=$?
   if [ -d "$RUNNER_TEMP/test-results" ]; then
     mv "$RUNNER_TEMP/test-results" "$outputs/" || cleanup_status=$?
@@ -206,16 +195,14 @@ sampler=$!
 # binaries provider: initdb and pg_ctl live in that directory alone, and a job inside a
 # container has no docker to run the image provider's digest with.
 export DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin
-# The blob report this leg hands the merge job. Its name carries the leg, so the legs'
-# reports keep their own names when the merge job downloads them into one directory.
+# The blob report this target keeps in its outputs, named for its leg, as ci-ok's reader owes it.
 export PLAYWRIGHT_BLOB_OUTPUT_DIR="$report/blob-report"
 export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-$leg.zip"
 # Where e2e/shard-reporter.ts writes this leg's two row lists, <leg>.selection.jsonl and
-# <leg>.ran.jsonl (DISPATCH_E2E_LEG_NAME): the rows/ directory the upload carries beside the blob
-# report, as it carries the row count written below. The merge job's reading one holds the legs'
-# lists against each other (packages/dispatch/e2e/tools/leg-rows.ts), which is what sees a row of
-# the selection that no leg ran or that two ran; the row count cannot, since it counts only what
-# the legs ran.
+# <leg>.ran.jsonl (DISPATCH_E2E_LEG_NAME): the rows/ directory beside the blob report, which holds
+# the row count written below too. ci-ok's reader holds each lane's lists against each other
+# (legRowFaults, packages/dispatch/e2e/leg-rows.ts), which is what sees a row of the selection
+# that no leg ran or that two ran; the row count cannot, since it counts only what the legs ran.
 export DISPATCH_E2E_LEG_ROWS_DIR="$report/rows"
 export DISPATCH_E2E_LEG_NAME="$leg"
 # The lane's projects, named rather than left to the config. Each arm below names all of a lane's
@@ -236,8 +223,8 @@ export DISPATCH_E2E_LEG_NAME="$leg"
 # same 7 - so the two tagged projects keep their own axis and the command's grep
 # selects the rows that carry both tags.
 # Every row without the tag runs on the full lane, which `ci.yaml` runs for every
-# merge group and the nightly runs daily, so `main` is gated exactly as it was and what
-# a displaced row loses is feedback on the pull request itself
+# merge group and in its daily full route, so `main` is gated exactly as it was and
+# what a displaced row loses is feedback on the pull request itself
 # (dispatch://INFRA-1407, departure 1). `e2e/__tests__/pull-request-lane.test.ts` holds
 # the lane to its budget by listing the config with this same grep.
 case "$lane" in
@@ -313,10 +300,9 @@ fi
 # project.default)` at Playwright 1.64.1's runner, lib/runner/index.js in its package, under its
 # `if (!projectNames)`). Naming the group's projects keeps all of them off this target.
 #
-# `list` beside `blob`: the blob reporter prints nothing, and this leg's row count is
-# read from the list reporter's `Running N tests using M workers` line, which the merge
-# job reports against the merged report's own count. $projects and $lane_grep are left
-# unquoted on purpose, to split into words.
+# `list` beside `blob`: the blob reporter prints nothing, and this leg's row count, which
+# ci-ok's reader owes, is read from the list reporter's `Running N tests using M workers`
+# line. $projects and $lane_grep are left unquoted on purpose, to split into words.
 #
 # `./e2e/failure-reporter.ts` beside them, and it has to be named HERE: a `--reporter`
 # on the command line REPLACES the config's reporter list rather than adding to it
@@ -327,12 +313,7 @@ fi
 # root (lib/cli/testActions.js:204-211).
 #
 # `./e2e/shard-reporter.ts` beside them, named here for the same reason: it writes the group's two
-# row lists (DISPATCH_E2E_LEG_ROWS_DIR and DISPATCH_E2E_LEG_NAME above), and under `--shard` it
-# places the rows by the row times main's full-lane runs measured (e2e/shard-weights.json;
-# e2e/shard-split.ts says how every part computes one placement) rather than by count, so the
-# parts of a split group share its rows by time. It prints one line to the log before the first
-# row: this part's rows, the row time it expects of this part and of the group, and how many of
-# its rows it placed by an estimate.
+# row lists (DISPATCH_E2E_LEG_ROWS_DIR and DISPATCH_E2E_LEG_NAME above).
 #
 # Keep the browser in its own session so a signal to this wrapper can stop its whole
 # process tree. The FIFO keeps tee's status separate without losing the suite's status.
@@ -380,8 +361,7 @@ if [ "$lane" = full ] && [ "$status" -eq 0 ]; then
     fi
   done
 fi
-# The row count this leg printed, for the merge job's first reading. It travels beside
-# the blob report, in a directory of its own so that `merge-reports` sees zips alone.
+# The row count this leg printed, which ci-ok's reader owes beside the blob report.
 sed -n 's/^Running \([0-9][0-9]*\) tests\? using .*/\1/p' "$work/playwright-log.txt" |
   tail -n 1 > "$report/rows/$leg.txt"
 # A pull-request group whose specs hold no @pr row ran nothing, and says so: Playwright prints no

@@ -5,10 +5,7 @@
 #
 # .github/workflows/ci-image-build.yaml builds and publishes it, and .github/ci-images.yaml holds
 # its row: `built: .github/docker/browser.Dockerfile` where a copied row holds `upstream:`, with
-# the digest the two `container:` jobs of .github/workflows/dispatch-browser.yaml pin, `shard`
-# and `alone`. They are named and not numbered: a line number in another file goes stale at the
-# next edit there, and a job name is what a reader greps for anyway. ci.yaml declares no
-# `container:` of its own: it reaches those jobs by calling that workflow.
+# the digest ci.yaml's test-browser job pins as its `container:` image.
 #
 # The base bakes the browsers and every host package they need under /ms-playwright, with
 # PLAYWRIGHT_BROWSERS_PATH pointing at it, and its Playwright version is the one bun.lock
@@ -23,12 +20,12 @@
 # preloads pg_textsearch, so every cluster the Dispatch browser harness's own initdb makes
 # preloads it (packages/dispatch/e2e/harness-postgres.ts).
 #
-# The file store the Dispatch browser suite uploads through, which CI ran as a `docker run` of
-# chrislusf/seaweedfs:3.97 published on 127.0.0.1:18333. A job inside a container cannot reach a
-# container the job started, so the binary is baked in below and the job starts it on that same
-# address. The source is this repository's own copy of that image, row seaweedfs-3.97-bb05d66d
-# of .github/ci-images.yaml; `weed` lives at /usr/bin/weed there and is a static ELF, so it
-# needs nothing else copied with it.
+# `weed`, SeaweedFS's command, on PATH: scripts/e2e/dispatch-github-verified.sh starts its file
+# store with it on 127.0.0.1:18333, since a job inside a container cannot reach a container the
+# job started, and packages/envoy/internal/tests3/one-collection.sh runs the first `weed` on PATH
+# for its `weed shell`. The source is this repository's own copy of chrislusf/seaweedfs:3.97, row
+# seaweedfs-3.97-bb05d66d of .github/ci-images.yaml; `weed` lives at /usr/bin/weed there and is a
+# static ELF, so it needs nothing else copied with it.
 #
 # The SHA-256 of apt.postgresql.org's armored signing key, checked in both stages that read that
 # repository (textsearch-build and the final stage) before apt reads one index signed by it: apt
@@ -169,9 +166,9 @@ RUN set -eux; \
       # extractZip execs `unzip` on Linux (dist/setup/index.js, extractZipNix). Without it
       # ./.github/actions/setup-bun fails in a container before anything else runs.
       unzip \
-      # build-essential supplies C and C++ tools for Bazel's `rules_cc` toolchain, used by the
-      # `shard` and `alone` jobs of .github/workflows/dispatch-browser.yaml to build and test.
-      # Their `bun install` steps use --ignore-scripts, so installs build no dependency from source.
+      # build-essential supplies C and C++ tools for Bazel's `rules_cc` toolchain, which ci.yaml's
+      # test-browser legs use to build and test. Their `bun install` uses --ignore-scripts
+      # (.github/scripts/ci-leg.sh), so installs build no dependency from source.
       #
       # build-essential and not a hand-picked `make gcc g++`: gcc pulls libc6-dev and g++
       # pulls libstdc++-13-dev either way, so the trio is 41 new packages and 236 MiB
@@ -225,7 +222,7 @@ RUN set -eux; \
       command -v "$tool" >/dev/null || { echo "::error::the image holds no $tool"; exit 1; }; \
       printf '%-10s %s\n' "$tool" "$(command -v "$tool")"; \
     done; \
-    # The uid every `container:` job of .github/workflows/dispatch-browser.yaml runs as
+    # The uid ci.yaml's test-browser job runs this image's container as
     # (`--user 1001`), which the base's own `adduser pwuser` answers for. Nothing in this file
     # creates it, so this read is what holds that promise: a base numbering pwuser differently
     # fails the build here by name, rather than publishing an image whose steps run as a uid

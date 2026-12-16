@@ -77,18 +77,17 @@ resolve() {
 }
 for commit in "$fixed" "$base" "$specs"; do resolve "$commit"; done
 for path in packages/dispatch/e2e/selection-in-view-cost.e2e.ts packages/dispatch/e2e/block-places.e2e.ts \
-  packages/dispatch/e2e/big-document.ts .github/workflows/dispatch-browser.yaml; do
+  packages/dispatch/e2e/big-document.ts .github/ci-images.yaml; do
   git -C "$repo" cat-file -e "$specs:$path" 2> /dev/null || refuse "$specs holds no $path"
 done
-image=$(git -C "$repo" show "$specs:.github/workflows/dispatch-browser.yaml" |
-  awk '/^  alone:$/ {on = 1; next} on && /^  [a-z][a-z0-9-]*:$/ {exit} on && $1 == "image:" {print $2; exit}')
-# A commit from #9777 on writes ghcr.io:443, so the runner pulls it with no login
-# (.github/scripts/check-ci-images.sh rule 4); the Jobs name the same image by its host alone,
-# through the one normalization every reader of the package's name shares.
-image=$(PYTHONDONTWRITEBYTECODE=1 python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from ci_images import canonical_reference; print(canonical_reference(sys.argv[2]))' \
-  "$here/../../../.github/scripts" "$image")
+# The browser image: the digest of the .github/ci-images.yaml row built from
+# .github/docker/browser.Dockerfile, the image ci.yaml's test-browser job pins.
+digest=$(git -C "$repo" show "$specs:.github/ci-images.yaml" |
+  awk '$1 == "-" { on = ($2 == "built:" && $3 == ".github/docker/browser.Dockerfile"); next }
+    on && $1 == "digest:" && !found { print $2; found = 1 }')
+image=ghcr.io/cybermonklabs/legion/ci@$digest
 [[ "$image" =~ ^ghcr\.io/cybermonklabs/legion/ci@sha256:[0-9a-f]{64}$ ]] ||
-  refuse "$specs's dispatch-browser.yaml names no image for its alone job"
+  refuse "$specs's .github/ci-images.yaml names no digest for its .github/docker/browser.Dockerfile row"
 declare -A commits=([fixed]="$fixed" [base]="$base")
 [ "$specs" = "$fixed" ] || [ "$specs" = "$base" ] || commits[specs]=$specs
 bins_from=specs

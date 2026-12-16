@@ -63,8 +63,8 @@ const (
 // grows a collection; that file says why a write must not.
 const collection = "tests3"
 
-// oneCollection is one-collection.sh, the one implementation of that rule, which the shard job of
-// .github/workflows/dispatch-browser.yaml runs for the browser suite's server too.
+// oneCollection is one-collection.sh, the one implementation of that rule, which
+// .github/scripts/dispatch-browser-store-prepare.sh runs for the browser suite's server too.
 //
 //go:embed one-collection.sh
 var oneCollection string
@@ -94,11 +94,11 @@ const scriptDeadline = 6 * time.Minute
 // request still open at a minute is to a server that stopped answering.
 const requestDeadline = time.Minute
 
-// portDeadline bounds a start of this store until its S3 port answers, in both places that start
-// it: startServer's wait strategy here, and the S3 port's wait of
-// .github/scripts/dispatch-browser-store-prepare.sh --wait, for a caller that starts its own store.
-// The wait ends when the port answers; its 2 minutes decide only a store that never does, and come
-// from the shard job's budget rule over the slowest store start read in CI, 66.2 s
+// portDeadline bounds a start of this store until its S3 port answers: startServer's wait strategy
+// here, and the same 2 minutes bound //bazel/seaweedfs:server's health check
+// (bazel/seaweedfs/BUILD.bazel) and the --wait of .github/scripts/dispatch-browser-store-prepare.sh.
+// The wait ends when the port answers; its 2 minutes decide only a store that never does, and
+// cover the slowest store start read in CI, 66.2 s
 // (.github/ci-notes/dispatch-browser.md#why-the-stores-readiness-wait-writes-reads-and-deletes-an-object).
 const portDeadline = 2 * time.Minute
 

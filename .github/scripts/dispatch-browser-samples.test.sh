@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Tests for `dispatch-browser-samples.sh`: the browser steps of dispatch-browser.yaml end on two
-# `::notice::` lines a person reads off the run, so each case lays down a samples file whose
-# numbers are known and asserts the line the script prints from it.
+# Tests for `dispatch-browser-samples.sh`: the browser targets' runs end on two `::notice::` lines
+# a person reads off the run, so each case lays down a samples file whose numbers are known and
+# asserts the line the script prints from it.
 #
 # The two readings are pure functions of those two files - the lowest MemAvailable over the
 # memory samples, and the per-group CPU split over the CPU samples - which is what makes them
@@ -12,7 +12,7 @@
 # NO CASE RUNS A BROWSER, A SUITE OR A NETWORK CALL: each one is a file, /proc and the script.
 #
 # Run from anywhere: .github/scripts/dispatch-browser-samples.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it in a test leg of ci.yaml.
 set -euo pipefail
 # Every fixture is built inside `dir=$(fixture …)`, and bash does not carry errexit into a
 # command substitution on its own: without this, a directory that failed to build is used anyway
@@ -27,8 +27,8 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# fixture <name>: an empty sample directory for one case, the shape $RUNNER_TEMP has when the
-# sampler has not run yet. Echoes its path. A repeated name is refused here rather than
+# fixture <name>: an empty sample directory for one case, the shape a runner's record directory has
+# when the sampler has not run yet. Echoes its path. A repeated name is refused here rather than
 # surfacing as one case reading another's samples.
 fixture() {
   local dir="$work/$1"
@@ -103,7 +103,7 @@ printf 'machine 1000\n7 500 bun\nmachine 2000\n7 100 bun\n' > "$dir/cpu-samples.
 run_report "$dir" "shard 3"
 check "the group is unchanged" "$(contains "$out" 'bun 0 (0%), everything else 10 (100%)$')"
 
-echo "case: the title is the leg the caller names"
+echo "case: the title is the run the caller names"
 dir=$(fixture title-alone)
 printf '2000000\n' > "$dir/memory-samples.txt"
 printf 'machine 500\nmachine 1500\n' > "$dir/cpu-samples.txt"
@@ -143,7 +143,7 @@ check "CPU" "$(contains "$out" 'took no CPU sample$')"
 
 echo "case: the sampler writes both files, over this machine's own /proc"
 # The one case that runs the sampler itself: the fixtures above stand in for what it writes, so
-# the shape it writes is worth holding. It is started as the browser steps start it, left to
+# the shape it writes is worth holding. It is started as the runners start it, left to
 # complete its first tick, and killed as their trap kills it.
 #
 # It waits for the tick, not for a clock. A tick is one `ps` over every process of the machine
@@ -189,7 +189,7 @@ check "every CPU line of the first tick is a pid, its ticks and its group" \
 check "the stale memory sample is gone" "$(is "$(grep -c stale "$dir/memory-samples.txt" || true)" 0)"
 check "and the stale CPU sample with it" "$(is "$(grep -c 999999999 "$dir/cpu-samples.txt" || true)" 0)"
 # The reading over what it just wrote: the numbers are the machine's, so what is asserted is
-# that it reads at all and ends with the two lines a step prints.
+# that it reads at all and ends with the two lines a run prints.
 run_report "$dir" "shard 1"
 check "the reading over its own samples exits 0" "$(is "$status" 0)"
 check "and prints the memory reading" \

@@ -167,8 +167,6 @@ filegroup(
 filegroup(
     name = "reads_dispatch_harness",
     srcs = [
-        # e2e/__tests__/shard-split.test.ts reads the shard job's matrix.
-        ".github/workflows/dispatch-browser.yaml",
         # e2e/__tests__/census-scripts.test.ts runs the census's scripts group over this
         # repository, including the testing index and its per-rule guides.
         "docs/testing.md",
@@ -355,17 +353,6 @@ exports_files(
 # keep
 exports_files(
     [
-        ".github/workflows/dispatch-browser.yaml",
-    ],
-    visibility = [
-        "//.github/scripts:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
         ".gitattributes",
     ],
     visibility = [
@@ -470,10 +457,11 @@ filegroup(
     ],
 )
 
-# Browser shards read these setup declarations as well as their package data. These pins
-# describe the runtime the shard job sets up around the target: the container image's recipe and
-# the image and tool pins it is built from, and the Bun the job's steps build the contracts with.
-# The browser workflow itself is no input: an edit to a job of it changes nothing a shard runs.
+# Browser targets read these setup declarations as well as their package data. These pins
+# describe the runtime ci.yaml's test-browser leg sets up around the target: the container image's
+# recipe and the image and tool pins it is built from, and the Bun the leg's steps build the
+# contracts with. The workflow itself is no input: an edit to a job of it changes nothing a target
+# runs.
 # keep
 filegroup(
     name = "dispatch_browser_runtime_inputs",
@@ -484,7 +472,6 @@ filegroup(
         "//.github/actions/setup-bazel:non_build_files",
         "//.github/actions/setup-bun:non_build_files",
         "//.github/scripts:ci-tools.sh",
-        "//.github/scripts:dispatch-browser-shard-by-name.sh",
     ],
     visibility = ["//packages/dispatch:__pkg__"],
 )

@@ -6,14 +6,14 @@
  *
  *  - `DISPATCH_E2E_PG_IMAGE` is a `docker run` of the image digest the caller names: a
  *    developer's path on a machine with Docker and no Postgres binaries, and the path of every
- *    CI job that runs the suite on the runner rather than in the browser image - the `visual`,
- *    `multiprocess`, `embedder` and `ask-card` jobs of `.github/workflows/dispatch-browser.yaml`
- *    and the browser half of `.github/workflows/ci-job-dispatch-two-builds.yaml` - since the
- *    binaries of an image a job does not run in are no route for it.
- *  - `DISPATCH_E2E_PG_BIN` is a directory holding `initdb` and `pg_ctl`, which is the `shard`
- *    and `alone` jobs' path and an issue pod's: those two jobs of that workflow run in a
- *    container that carries PostgreSQL 18 with `vector`, where there are Postgres binaries and
- *    no Docker socket, and they name that installation's directory.
+ *    Bazel browser target that runs on the runner rather than in the browser image - the targets
+ *    of `packages/dispatch/BUILD.bazel` tagged `leg-prepare:dispatch-host`, `e2e_visual`,
+ *    `e2e_multiprocess`, `e2e_embedder` and `e2e_ask_card` among them - since the binaries of an
+ *    image a target does not run in are no route for it.
+ *  - `DISPATCH_E2E_PG_BIN` is a directory holding `initdb` and `pg_ctl`, which is the path of the
+ *    group and alone targets and an issue pod's: ci.yaml's test-browser legs run those targets in
+ *    the browser image's container, which carries PostgreSQL 18 with `vector`, where there are
+ *    Postgres binaries and no Docker socket, and the targets name that installation's directory.
  *
  *  Both keep the stack's data under the run's own temporary directory, which the pool makes and
  *  removes (`e2e/harness-pool.ts`), and both serve on a unix socket in a directory of the stack's
@@ -72,14 +72,12 @@ const superuserReserved = 3;
  *  It comes from the Go code, so the harness holds no count of a Dispatch process's pool. The
  *  first stack that starts reads it, once per run.
  *
- *  `DISPATCH_E2E_PG_CONNECTIONS`, when set, is that number. Every CI job that starts stacks here
- *  sets it before its browser run: each Bazel browser target starts with
+ *  `DISPATCH_E2E_PG_CONNECTIONS`, when set, is that number. Every CI target that starts stacks
+ *  here sets it before its browser run: each Bazel browser target starts with
  *  `.github/scripts/dispatch-browser-built-inputs.sh`, which runs the `connections` program of
  *  `//packages/envoy:dispatch_e2e_binaries` (the command `connectionsArgs` runs), since the
- *  containers some of them run in carry no Go, and the `ask-card` job of
- *  `.github/workflows/dispatch-browser.yaml` runs `connectionsArgs` in a step of its own, outside
- *  its browser step's budget. Unset, which is a developer's or an issue pod's run, where Go is
- *  installed, the harness runs `go` with `connectionsArgs` itself. */
+ *  container some of them run in carries no Go. Unset, which is a developer's or an issue pod's
+ *  run, where Go is installed, the harness runs `go` with `connectionsArgs` itself. */
 let maxConnections: Promise<number> | undefined;
 async function readMaxConnections(env: NodeJS.ProcessEnv): Promise<number> {
   const given = env[pgConnectionsVariable];

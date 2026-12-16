@@ -33,11 +33,11 @@ set -euo pipefail
 # that the caller built, which this run execs instead of building them from this checkout (the
 # build below; run-server.sh's DISPATCH_E2E_SERVER_BIN is the precedent). A Bazel browser target
 # sets it to //packages/envoy:dispatch_e2e_binaries in its runfiles
-# (.github/scripts/dispatch-browser-built-inputs.sh): the shard legs run in a container with no Go
-# toolchain. Unset, this script builds the three into packages/envoy/out/dispatch-e2e-broker,
-# which is what a developer's machine and an issue pod do. The alone legs run in such a container
-# too, but their projects select no row of e2e/broker-approval.e2e.ts, so they start no run of
-# this script (e2e/harness-real-broker.ts).
+# (.github/scripts/dispatch-browser-built-inputs.sh): a group target in a test-browser leg of
+# ci.yaml runs in a container with no Go toolchain. Unset, this script builds the three into
+# packages/envoy/out/dispatch-e2e-broker, which is what a developer's machine and an issue pod do.
+# The alone targets run in such a container too, but their projects select no row of
+# e2e/broker-approval.e2e.ts, so they start no run of this script (e2e/harness-real-broker.ts).
 #
 # e2e/real-broker.ts runs requestseed itself, out of the directory this script runs the other two
 # from (its requestseedPath), so the check below asks a handed-over directory for all three at the

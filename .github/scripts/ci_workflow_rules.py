@@ -479,7 +479,7 @@ RUNNER_REWRITTEN = re.compile(r"(\$\{\{\s*(runner\.temp|github\.workspace)\s*\}\
 def container_restores(workflows: dict) -> dict:
     """Every restore that runs in a job with a `container:`, as family -> [(where it is, its
     with:)]: the job's own actions/cache/restore steps, and those of each composite action of this
-    repository that the job uses (dispatch-browser.yaml's shard and alone jobs run setup-bazel's)."""
+    repository that the job uses (ci.yaml's test-browser job runs setup-bazel's)."""
     restores = defaultdict(list)
     for path, job_id, job in cache_jobs(workflows):
         if job.get("container") is not None:

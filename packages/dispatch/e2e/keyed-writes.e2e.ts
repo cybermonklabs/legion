@@ -804,8 +804,8 @@ test("a 20 MB upload repeated while its first request runs is answered 409 KEY_I
   const bytes = 20 * 1024 * 1024;
   // The body's file. Its name is the one the test id and the SQL below read, and its type is
   // whatever the browser takes `.bin` for, which is no `text/markdown`, so the page uploads it as
-  // the file it was before. It is 20 MB in the row's output directory, which the shard jobs
-  // upload whole, so the row removes it once its context is closed.
+  // the file it was before. It is 20 MB in the row's output directory, which a group target keeps
+  // whole in its Bazel outputs, so the row removes it once its context is closed.
   const upload = test.info().outputPath("in-flight.bin");
   const alice = await asUser(browser, "alice");
   try {

@@ -26,10 +26,10 @@ The hook does not build it and cannot. Playwright loads
 `e2e/playwright.config.ts` before it runs any hook, and that config imports the
 package, so a run that has not built it is already dead when the hook is
 reached. Whoever starts Playwright builds it instead: `bun run e2e` and the
-package's other e2e scripts run `build:contracts` first, every CI job that runs
-the suite carries a `Build contracts for dispatch e2e` step
-(`.github/workflows/dispatch-browser.yaml`), and a Playwright command you type
-yourself needs `bun run build:contracts` once.
+package's other e2e scripts run `build:contracts` first, CI builds them in the
+preparation of each leg that runs the suite (`.github/scripts/dispatch-e2e-prepare.sh`)
+and in the re-record job's `Build contracts for dispatch e2e` step, and a
+Playwright command you type yourself needs `bun run build:contracts` once.
 The hook refuses the run before it starts a
 harness or a Postgres when Playwright has not downloaded a browser the run
 needs, naming `bun run e2e:install` and how large that download is.
@@ -337,10 +337,10 @@ the hook wrote, for the ports and for psql's database alike.
 A stack's Postgres comes from one of two variables, and a run of more than one
 stack that sets neither is refused. On a machine with Docker and no Postgres
 binaries, `DISPATCH_E2E_PG_IMAGE` is a `docker run` of the image digest you
-name. CI's visual, multiprocess, embedder and ask-card jobs and the two-build
-job's browser half also use it because they run on the runner. On a machine
-with a Postgres installation and no Docker, such as an issue pod or CI's shard
-and alone jobs, which run in a container carrying PostgreSQL 18 with `vector`,
+name. CI's Playwright targets in the `test-x86_64` legs also use it because they
+run on the runner. On a machine
+with a Postgres installation and no Docker, such as an issue pod or CI's group
+and alone targets, which run in a container carrying PostgreSQL 18 with `vector`,
 `DISPATCH_E2E_PG_BIN` is a directory holding `initdb` and `pg_ctl`.
 Each stack's data lives in its own `worker-<i>` directory under the run's own
 temporary directory and goes with the run. Either way the server runs with
@@ -416,8 +416,8 @@ defaults to and the one case that takes a `DATABASE_URL`.
 variable and the reason, so you meet a sentence rather than an `EADDRINUSE`.
 The refusal is the harness's own rule, not one caller's habit: a run of more
 than one worker meets it however you started it, because one stack owns each of
-the six. CI's shard leg sets `DISPATCH_E2E_PG_BIN` and none of the six, so
-the rule reaches no job of this repository and only a run by hand.
+the six. CI's group targets set `DISPATCH_E2E_PG_BIN` and none of the six, so
+the rule reaches no target of this repository and only a run by hand.
 
 Every other mode runs on the default one worker, and so one stack: the deployed
 run, two-process mode,
@@ -443,7 +443,7 @@ DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password
   bun run e2e:multiprocess
 ```
 
-CI's multiprocess job runs it on the harness's own Postgres instead, with the disk stall the read-mark row needs, which a run by hand can do the same way:
+CI's `e2e_multiprocess` target runs it on the harness's own Postgres instead, with the disk stall the read-mark row needs, which a run by hand can do the same way:
 
 ```bash
 cd packages/dispatch
@@ -476,7 +476,7 @@ While a process is stopped, the proxy sends every request and websocket meant fo
 Both tell the proxy to route around the process before signaling it, and both leave its kept socket available for `startProcess` or the next reset's restore.
 `e2e/define-lost-answer.multiprocess.e2e.ts` pins the browser to A with `dispatch-e2e-process`, holds the committed Define's answer in a `request_keys` update trigger, proves the row committed without answering, kills A, drops the trigger and requires B to return that definition without another model call (check df2038f1, case g).
 A SIGKILLed process runs no deregister, so its registry row would stay for the prune loop's ten minutes; the row deletes A's registry rows as A's own deregister would and starts A again, so the next multiprocess row finds two registered live processes (`forgetKilledProcess`, `e2e/define-faults.ts`).
-The full lane's multiprocess job runs it with the other `*.multiprocess.e2e.ts` specs, and the before-merge proof of check df2038f1 also runs it by name over an already-built dashboard: `bun run e2e:multiprocess:run -- --project=chromium --workers=1 --retries=0 define-lost-answer.multiprocess`.
+`//packages/dispatch:e2e_multiprocess` runs it with the other `*.multiprocess.e2e.ts` specs, and the before-merge proof of check df2038f1 also runs it by name over an already-built dashboard: `bun run e2e:multiprocess:run -- --project=chromium --workers=1 --retries=0 define-lost-answer.multiprocess`.
 It writes and attaches the same timeline and final page screenshot, and observes the same 150-second answer bound and post-answer send window, as the one-process rows.
 Any `DISPATCH_E2E_PROCESSES` other than `1`, `2` or unset is refused.
 
@@ -509,7 +509,7 @@ That build must be `legion-envoy-v30.11.0` or later, which `build-dispatch-build
 `e2e/cross-build.multiprocess.e2e.ts` splits each browser context, its page from one build and its API, sockets and `/auth` from the other.
 It refuses a `DISPATCH_E2E_WEB_DIST_B` other than A's dist without `DISPATCH_E2E_BINARY_B`, since it reads a page of B only from the build beside that binary.
 
-The two-builds rows take B's web dist alone, served by this tree's server, as CI's multiprocess job gives them the previous release's:
+The two-builds rows take B's web dist alone, served by this tree's server, as the `e2e_multiprocess` target gives them the previous release's:
 
 ```bash
 DISPATCH_E2E_WEB_DIST_B=<dir>/web bun run e2e:multiprocess -- two-builds.multiprocess
@@ -523,7 +523,7 @@ A direction with no witness cannot show that the survivor answered the outgoing 
 `bun e2e/tools/retention-pair.ts --a <A's web dist> --b <B's web dist> --out <dir>` finds that release.
 It prints the pair's verdict, and where a retention pair is needed it builds the release tags newest first with `build-dispatch-build.sh` until one qualifies.
 Its last line is that build's directory, or empty where none is needed, and its header holds the rest of its contract.
-`DISPATCH_E2E_RETENTION_BUILD` names a directory the tool took, as CI's multiprocess job sets it; where it is unset, the retention rows run the tool themselves, into a directory of the run's own.
+`DISPATCH_E2E_RETENTION_BUILD` names a directory the tool took, as the `e2e_multiprocess` target sets it; where it is unset, the retention rows run the tool themselves, into a directory of the run's own.
 
 The walk rows also check browser RUM where the run serves it.
 While B runs this tree's server (no `DISPATCH_E2E_BINARY_B`), the harness gives both servers fixture RUM settings that forward to the loopback round-robin proxy's `POST /api/v2/rum` receiver, never Datadog.
@@ -622,7 +622,7 @@ bazel test --test_env=HOME --test_env=DISPATCH_E2E_PG_BIN=<postgres-bin> //packa
 ```
 
 `--test_env=DISPATCH_E2E_PG_IMAGE=<image>` in place of `DISPATCH_E2E_PG_BIN` starts the stack's Postgres from that image in Docker, as CI does.
-CI runs the target in a `test-x86_64` leg of `.github/workflows/ci.yaml` wherever a change reaches it, after the leg's preparation (`leg-prepare:dispatch-host`) installs Chromium and pulls that image, and every night in the verified-github job of `.github/workflows/dispatch-browser.yaml`, after steps that make those same inputs.
+CI runs the target in a `test-x86_64` leg of `.github/workflows/ci.yaml` wherever a change reaches it, after the leg's preparation (`leg-prepare:dispatch-host`) installs Chromium and pulls that image.
 The sign-in spec stays in `//packages/dispatch:e2e_multiprocess`, whose sign-in run names it alone (`e2e/multiprocess-run.sh`).
 
 `e2e/github-snippet-places.e2e.ts` is not one of them: it draws a pinned snippet in every block-body place and Proof editor mount through the route map the table rows use (`visitBlockPlaces`, `e2e/markdown-table-places.ts`), in the ordinary Chromium profile.
@@ -920,7 +920,7 @@ A summary past 1 MiB is split by class, `witness-summary-<class>.md`, and a clas
 It exits 1 when any record holds an error.
 
 `concurrent-witness.e2e.ts` runs the case table on one process in the full browser lane's `chromium` project.
-`concurrent-witness.multiprocess.e2e.ts` runs it with two processes only under `DISPATCH_E2E_PROCESSES=2`, and only in a run that names it with `DISPATCH_E2E_TWO_PROCESS_WITNESS=1` or in witness mode (`DISPATCH_E2E_WITNESS=1`), so CI runs it in the full browser lane's multiprocess-witness job and in no other two-process run.
+`concurrent-witness.multiprocess.e2e.ts` runs it with two processes only under `DISPATCH_E2E_PROCESSES=2`, and only in a run that names it with `DISPATCH_E2E_TWO_PROCESS_WITNESS=1` or in witness mode (`DISPATCH_E2E_WITNESS=1`), so CI runs it in `//packages/dispatch:e2e_multiprocess_witness` and in no other two-process run.
 The existing spec suffix patterns, e2e TypeScript include and Bazel `:e2e_data` include both files without per-file registration.
 Neither file takes `@pr`.
 Outside witness mode, the one-process file's negative controls use one seed shape per class (`oneShapeControls`).
@@ -1201,10 +1201,10 @@ Each fresh page, stored page and cold load opens a context of its own, but the w
 edit runs in the first fresh page and the typing in the last cold load: when that page failed, that
 step fails without running and opens no context.
 A context close that throws or passes its deadline fails the row softly too.
-In CI, Playwright goes on to a row's next step after a missed deadline, but the 8-minute bound of
-the `chromium-alone` leg's browser step bounds the whole leg, so a row that spends more on missed
-deadlines than that bound's margin ends the leg at that step, which fails by name
-([the alone job's budget](../../../.github/ci-notes/dispatch-browser.md#alone-budget)).
+In CI, Playwright goes on to a row's next step after a missed deadline, but the Bazel timeout of
+`//packages/dispatch:e2e_chromium_alone` (`long`, 900 s) bounds the whole run, so a row that spends
+more on missed deadlines than that timeout's margin ends the target, which fails by name
+([the alone budget](../../../.github/ci-notes/dispatch-browser.md#alone-budget)).
 `DISPATCH_E2E_DEEP_SAMPLES` is the count of fresh pages, cold loads and presses each row takes: a
 whole number from 1, in decimal digits, and 1 where it is unset or empty, which is the lane's
 run; any other text is refused as the file loads.
@@ -1262,7 +1262,7 @@ it builds into `packages/envoy/out/dispatch-e2e-bus`), whose address the stack c
 publishes (`GET /__fixture/bus-frames`, 409 on a listener started with no bus). A bus changes the
 server for every row of its stack, so the project sets `default: false`, `workers: 1` and
 `retries: 0`, and a run that names it beside another project is refused before anything starts.
-`bun run e2e:bus` runs it; CI runs it as a leg of the alone job.
+`bun run e2e:bus` runs it; CI runs it as the alone target `//packages/dispatch:e2e_chromium_bus`.
 `ask-card-pictures` runs `e2e/ask-card-pictures.e2e.ts`, the ask card's 25 pictures, and only
 where the command names it (above, after the harness inputs).
 `bun run e2e:install` installs all three browsers.
@@ -1271,12 +1271,12 @@ where the command names it (above, after the harness inputs).
 
 `e2e/module-timing.ts`, which `e2e/playwright.config.ts` imports, and `e2e/tools/module-timing-preload.cjs`:
 GitHub Actions (`GITHUB_ACTIONS=true`) and local opt-in (`DISPATCH_E2E_MODULE_TIMING=1`) enable the same observation collector.
-The shard and alone commands, the sign-in command of the `e2e_multiprocess` target in `packages/dispatch/BUILD.bazel`, `e2e:multiprocess:run`, `e2e:embedder:run` and the visual Node command preload it before Playwright binds its loader exports.
+The group and alone targets' commands, the sign-in command of the `e2e_multiprocess` target in `packages/dispatch/BUILD.bazel`, `e2e:multiprocess:run`, `e2e:embedder:run` and the visual Node command preload it before Playwright binds its loader exports.
 Their activation is scoped to the Playwright command and preserves caller Node options.
 The visual launcher forwards the five execution identity fields and a separate CI-provenance flag without changing Playwright's metadata or color handling through `GITHUB_ACTIONS`.
 Actual parsed list mode never starts an invocation; `--list` as an option value or after `--` remains a row run.
 A config-only import or an unrelated preloaded Node/Bun process creates no timing directory, handoff, exit handler or output.
-The config import is a late fallback for a Playwright command without the preload, such as the nightly re-record invocation `DISPATCH_E2E_STUB_RECORD=1 bunx playwright test --config e2e/playwright.config.ts --project=stub --project=stub-phone` in `.github/workflows/dispatch-browser-nightly.yaml`.
+The config import is a late fallback for a Playwright command without the preload, such as the re-record job's invocation `DISPATCH_E2E_STUB_RECORD=1 bunx playwright test --config e2e/playwright.config.ts --project=stub --project=stub-phone` in `.github/workflows/dispatch-browser-nightly.yaml`.
 Late records explicitly report the unobserved earlier config graph and complete `loadTestFile` call counts; the reader refuses them.
 
 The source boundaries are Playwright 1.64.1's `configLoader.loadConfigFromFile` (driver) or `deserializeConfig` (worker), and every `testLoader.loadTestFile` call, from entry through awaited settlement.
@@ -1322,10 +1322,8 @@ For the full-lane `//packages/dispatch:e2e_multiprocess` target, look in the `te
 The cross-build labels `//packages/dispatch:e2e_cross_build_first_rollout` and `//packages/dispatch:e2e_cross_build_previous` also run in `test-x86_64`, on merge-group and daily routes rather than pull requests.
 Their complete logs are retained in the same layout.
 
-The call in `.github/workflows/dispatch-browser-nightly.yaml` passes no `ci-ok-changes`.
-Its by-name `bazel test --config=ci` steps upload no BEP artifact and retain no passing target's `test.log`.
 Native browser commands outside Bazel print their output in the GitHub job log.
-The `ask-card` job's `bun run e2e:ask-card:run` command has no early preload and remains outside complete collector coverage.
+The `e2e_ask_card` target's `bun run e2e:ask-card:run` command has no early preload and remains outside complete collector coverage.
 
 The Bazel browser targets with an early timing preload label CI evidence with five CI identity fields: `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT`, `GITHUB_JOB`, `RUNNER_NAME` and `GITHUB_SHA`.
 No target inherits them, since a per-run value in a test's environment is in its action key and would make every run's key unique.
@@ -1425,8 +1423,8 @@ in an ordinary profile.
 `twoProcessWitnessSpecs`:
 The two-process witness file, `e2e/concurrent-witness.multiprocess.e2e.ts`, which two-process mode runs only where the run names it: under `DISPATCH_E2E_TWO_PROCESS_WITNESS=1`, or in witness mode, under `DISPATCH_E2E_WITNESS=1` (`namesTwoProcessWitness` in `e2e/playwright.config.ts`).
 Each variable names the file only as `1`, which is how `witnessMode` (`e2e/witness/rows.ts`) reads `DISPATCH_E2E_WITNESS`.
-Outside witness mode the file runs a few controls and cases of each class (`twoProcessCiControls` and `twoProcessCiCases`, `e2e/witness/cases.ts`) at about 48 s a row, more than the multiprocess job's browser step has room for under its job's ceiling.
-So CI runs them in a job of their own, the multiprocess-witness job of `.github/workflows/dispatch-browser.yaml`, whose target (`//packages/dispatch:e2e_multiprocess_witness`) sets the variable and names the file, and every other two-process run, `bun run e2e:multiprocess` among them, leaves the file out.
+Outside witness mode the file runs a few controls and cases of each class (`twoProcessCiControls` and `twoProcessCiCases`, `e2e/witness/cases.ts`) at about 48 s a row, long enough that its run can pass Bazel's `long` timeout, which `//packages/dispatch:e2e_multiprocess` keeps.
+So CI runs them in a target of their own, `//packages/dispatch:e2e_multiprocess_witness` (timeout `eternal`), which sets the variable and names the file, and every other two-process run, `bun run e2e:multiprocess` among them, leaves the file out.
 The witness collection (the commands under "The concurrent-edit witness") sets `DISPATCH_E2E_WITNESS=1`, so it takes the file with no second variable.
 `DISPATCH_E2E_TWO_PROCESS_WITNESS=1 bun run e2e:multiprocess -- concurrent-witness.multiprocess` runs the file's CI rows by hand.
 
@@ -1569,11 +1567,10 @@ two-builds spec among them only where the run names a B (`namesBuildB` in `e2e/p
 and the two-process witness file only where the run names it (`namesTwoProcessWitness`, the paragraph
 of `twoProcessWitnessSpecs`).
 `retries: 0`, against the one retry the run takes on CI, and for a reason of its own: the `-alone` projects (`aloneProjects` in `e2e/playwright.config.ts`) also set it, but their argument is about the wall clock and does not reach here.
-This project's argument is that nothing publishes its flaky rows.
-The jobs that run it (.github/workflows/dispatch-browser.yaml's multiprocess, verified-github and multiprocess-witness jobs) write no blob report, and the merge job that reports the run's flake rate reads the shard and alone legs' blobs alone, so a row that failed and passed on a retry here would appear in no rate and no list.
-Each job's test-results upload is `if: failure()`, so a retried row would leave no trace either.
-With no retry each job stays what it has always been: a failed row fails it, the upload runs, and the trace of that one attempt is kept (`trace: 'retain-on-first-failure'` in `e2e/playwright.config.ts`).
-A blob leg for any of them would end the argument, and there is none.
+This project's argument is that no row reader would see its flaky rows.
+The targets that run it (`e2e_multiprocess`, `e2e_verified_github` and `e2e_multiprocess_witness`) write no blob report and owe ci-ok's browser row accounting no record, so a row that failed and passed on a retry here would pass with no reader naming it.
+With no retry a failed row fails its target, and the trace of that one attempt is kept (`trace: 'retain-on-first-failure'` in `e2e/playwright.config.ts`).
+A blob report from any of them would end the argument, and there is none.
 
 `readersPlaceRows`:
 The three rows of `heavy-bodies.e2e.ts` that read where a reader's place ends up once a long
@@ -2264,7 +2261,7 @@ of them carries `@phone`, so `stub-phone` runs none of them either. `layoutRowTi
 (e2e/layout-check.ts) gives a row 6 s for each reading it takes, and never less than 60 s.
 Measured in build Jobs with a 4-CPU limit and four Playwright workers, a layout row run alone
 read in a median of 1.1 to 2.0 s and at most 3.7 s. Four heavy layout rows run at once on the
-four workers, as one CI shard leg ran them, read in medians of 3.3 to 5.2 s and at most
+four workers, as one CI group target runs them, read in medians of 3.3 to 5.2 s and at most
 15.9 s, and one of them failed. With the cap a run takes its layout rows one at a time while
 its other workers run its other rows: Playwright takes `workers` per project, as the paragraph
 of `aloneProjects` says, and the run's own `workers` stays what it was given. The cap is the
@@ -2293,8 +2290,8 @@ and starts that many stacks for.
 
 `retries`:
 One retry on CI, none locally. A row that fails once and passes on the retry is reported
-`flaky` rather than failed, which is what the merged report of the dispatch-browser lane
-publishes its flake rate from. Locally a retry would hide a failure the developer is looking
+`flaky` rather than failed, and the run's report keeps both attempts. Locally a retry would hide
+a failure the developer is looking
 at, and `bun run e2e` is read as pass or fail. This is the value of every project that sets
 none of its own: the three `-alone` projects, `chromium-view-ack-timing`, `chromium-bus`, the
 two `visual` ones, the three stubbed ones and the multiprocess one each set `retries: 0`, each
@@ -2307,10 +2304,10 @@ learns how this run's rows ended, which is what decides whether its stack logs a
 list - and a `--reporter` on the command line REPLACES this list rather than adding to it,
 which is why a run given one keeps its logs whatever it did, and why
 .github/scripts/dispatch-browser-shard-suite.sh and dispatch-browser-alone-suite.sh name
-this file in theirs. `shard-reporter.ts` does nothing in a run without `--shard`, and in one
-with it places the rows on the legs by measured row time in place of Playwright's split by
-count (e2e/shard-split.ts says why), so a local `--shard` run holds the rows the CI leg of
-that number holds; the shard job names it in its own list for the same reason as above. With
+this file in theirs. `shard-reporter.ts` does nothing in a run without `--shard`; in one with it,
+where DISPATCH_E2E_LEG_ROWS_DIR names a directory, it writes the run's two row lists, which ci-ok's
+browser row reader holds against the lane's other targets' (e2e/shard-reporter.ts says how), and
+the group runner names it in its own list for the same reason as above. With
 E2E_MEASURE_FILE set, the timing fixture's reporter writes one row per test beside the list
 reporter's own output (e2e/measure-reporter.ts); the optional timing reporter is absent when E2E_MEASURE_FILE is unset. Under
 Bazel, where TEST_UNDECLARED_OUTPUTS_DIR is set, the list also holds Playwright's own `json`
@@ -2336,8 +2333,8 @@ Playwright 1.64.1 records only beside the DOM snapshots (its tracing starts the 
 playwright-core/lib/coreBundle.js:26932-26933). So a failed row's trace lists what the row
 did with no view of the page and no request; the `screenshot` below is the page's view. A
 trace is recorded on every first attempt and kept for the few that fail, so what recording
-costs, every row pays, and the shard machines are CPU-bound, so that CPU is the lane's
-machine time. Measured in the shard job's CI image on 4 CPUs, over one leg of the full lane
+costs, every row pays, and the group targets are CPU-bound, so that CPU is the lane's
+machine time. Measured in the CI browser image on 4 CPUs, over a twenty-fourth of the full lane
 (`--shard=1/24`, 158 rows): with the screencast and the DOM snapshots, three runs took 331 to
 342 s and 842 to 885 CPU-seconds; with neither, 277 s and 621 CPU-seconds, and Chromium's GPU
 process used 17 CPU-seconds against 87 to 92; with only the screencast left out, 303 s; with only

@@ -160,9 +160,10 @@ var storeCases = []storeCase{{
 // share one server, each with its script at a path of its own, and the rest run in a server each,
 // so the test starts six servers, not one a case. TestS3AgainstAnS3CompatibleServer
 // (internal/dispatch/files) runs the whole script through Start, which is the case that must
-// pass. The shard job of .github/workflows/dispatch-browser.yaml runs the same script, so these
-// cases hold for its server too. Every weed shell of the script runs behind its wait for a
-// registered volume server and under its own bound, so no case can leave a shell waiting for ever.
+// pass. .github/scripts/dispatch-browser-store-prepare.sh runs the same script for the browser
+// suite's file store, so these cases hold for its server too. Every weed shell of the script runs
+// behind its wait for a registered volume server and under its own bound, so no case can leave a
+// shell waiting for ever.
 func TestOneCollectionFailsWhenTheRuleDoesNotHold(t *testing.T) {
 	if os.Getenv("DISPATCH_TEST_NO_CONTAINERS") == "1" {
 		t.Skip("DISPATCH_TEST_NO_CONTAINERS=1: this box runs no test containers")

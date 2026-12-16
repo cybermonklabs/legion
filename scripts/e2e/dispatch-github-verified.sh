@@ -17,12 +17,12 @@
 # reports and the summary, and is kept and printed; DISPATCH_GITHUB_VERIFIED_PG_PORT (19091) is
 # the loopback port of the PostgreSQL the Go tests run on.
 #
-# Run it in a container of the CI browser image that .github/workflows/dispatch-browser.yaml pins
-# for its shard job (node, PostgreSQL 18 in /usr/lib/postgresql/18/bin, Playwright's Chromium,
-# weed, jq and wget), as a user other than root, with go and the Bun that .bun-version pins on
-# PATH and the network to reach GitHub and the Go and npm registries. Ports 18333, 9333, 8888 and
-# 8080 must be free, and so must their gRPC ports 28333, 19333, 18888 and 18080: the file store
-# binds them, as CI starts it.
+# Run it in a container of the CI browser image, the digest of .github/ci-images.yaml's row built
+# from .github/docker/browser.Dockerfile (node, PostgreSQL 18 in /usr/lib/postgresql/18/bin,
+# Playwright's Chromium, weed, jq and wget), as a user other than root, with go and the Bun that
+# .bun-version pins on PATH and the network to reach GitHub and the Go and npm registries. Ports
+# 18333, 9333, 8888 and 8080 must be free, and so must their gRPC ports 28333, 19333, 18888 and
+# 18080: the file store binds them.
 #
 # Before anything is built, the run prints the driver's own commit (this checkout's HEAD) and
 # whether the driver is at a merged commit of main: origin is https://github.com/cybermonklabs/legion,
@@ -64,8 +64,8 @@
 #                          //packages/envoy:dispatch_e2e_binaries builds them
 #   connections            the connection limit each browser stack's PostgreSQL allows
 #   postgres               the Go tests' PostgreSQL 18, on a directory and a port of the run's own
-#   file-store,            the S3 file store the ordinary profile uploads to, started and waited
-#   file-store-ready       for as the shard job does
+#   file-store,            the S3 file store the ordinary profile uploads to, started with the
+#   file-store-ready       flags of bazel/seaweedfs/weed_server.sh and prepared as a group target's is
 #   chromium               a launch of Playwright's Chromium
 #   go-*                   the supporting Go tests the checks' before-merge results ran, in
 #                          packages/envoy
@@ -743,7 +743,8 @@ postgres_start() {
   echo "the Go tests' DISPATCH_TEST_DATABASE_URL: postgres://postgres@127.0.0.1:$dgv_pg_port/postgres?sslmode=disable"
 }
 
-# file_store_start starts the S3 file store with the shard job's command, its log where
+# file_store_start starts the S3 file store with the flags of bazel/seaweedfs/weed_server.sh, on
+# weed's default ports with S3 on 18333, its log where
 # .github/scripts/dispatch-browser-store-prepare.sh reads it ($TESTS3_LOG).
 file_store_start() {
   set -euo pipefail
@@ -797,8 +798,8 @@ go_tests() {
 
 # profile_env PROFILE prints, one assignment a line, the harness's environment for a profile:
 # verified, the two-process OIDC profile with the verified binaries; cache, the same
-# with DISPATCH_E2E_GITHUB_EVENTS=1, whose stack starts the listener; ordinary, the shard job's
-# profile with the static binaries and the file store.
+# with DISPATCH_E2E_GITHUB_EVENTS=1, whose stack starts the listener; ordinary, a real-stack group
+# target's profile with the static binaries and the file store.
 profile_env() {
   echo "DISPATCH_E2E_PG_BIN=$dgv_pg_bin"
   if [ -s "$dgv_work/connections" ]; then

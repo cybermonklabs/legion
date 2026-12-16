@@ -2,19 +2,12 @@
  *
  *  `e2e/playwright.config.ts` declares `bun e2e/stub/static-server.ts` as a `webServer`, and
  *  Playwright starts a `webServer` for every run of a config but a listing - whatever projects
- *  the run selects. Two jobs of `.github/workflows/dispatch-browser.yaml` run this config
- *  without a stubbed row in sight, and one of them cannot start that command at all: `visual`
- *  runs Playwright inside the pinned container through `e2e/visual-run.sh`, and that image
- *  carries the three browser engines and node, not bun. A run given the command there dies
- *  before its first row with `[WebServer] /bin/sh: 1: bun: not found` and `Error: Process from
- *  config.webServer was not able to start. Exit code: 127`.
- *
- *  It is the full lane that this costs, and the full lane is what the merge queue runs, so a
- *  visual leg that cannot start is a merge that cannot happen; the pull-request lane skips
- *  `visual`, so no run on the pull request says a word about it. Measured on
- *  legion/INFRA-1407 at 7095aa36: the `full / visual` job of runs 42597757591 and 42576471811
- *  failed with those two lines, while main's own nightly 42596473565 was green, main declaring
- *  no `webServer` at all.
+ *  the run selects. Some targets run this config without a stubbed row in sight, and one of them
+ *  cannot start that command at all: `//packages/dispatch:e2e_visual` runs Playwright inside the
+ *  pinned container through `e2e/visual-run.sh`, and that image carries the three browser engines
+ *  and node, not bun. A run given the command there dies before its first row with
+ *  `[WebServer] /bin/sh: 1: bun: not found` and `Error: Process from config.webServer was not able
+ *  to start. Exit code: 127`, and a visual review that cannot start fails the merge queue's run.
  *
  *  So the rule this holds the config to: the run that needs the static file server is given it,
  *  and a run that selects no stub project is given no server to start.

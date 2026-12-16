@@ -25,7 +25,6 @@ E2E_READS = {
     "e2e/layout-check.ts": ["e2e/fonts/**"],
     "e2e/markdown-table-width.e2e.ts": ["e2e/fixtures/long-text-table.md"],
     "e2e/served-addresses.e2e.ts": ["e2e/run-signin-issuer.sh"],
-    "e2e/shard-reporter.ts": ["e2e/shard-weights.json"],
     "e2e/table-controls-coverage.ts": ["e2e/__tests__/fixtures/table-controls-base-inventory.tsv"],
     # paint-probes.ts reads the text of each source its TARGETS name, to find a function's
     # declaration line.

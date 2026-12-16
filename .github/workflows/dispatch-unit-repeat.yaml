@@ -44,16 +44,13 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 #
 # Why a workflow of its own. GitHub starts a `schedule` from the default branch alone, and offers
 # `workflow_dispatch` only once the default branch holds the file, which it does. So
-# `gh workflow run dispatch-unit-repeat.yaml --ref <branch>` runs a branch's copy, as
-# dispatch-browser-nightly.yaml says of its own. The workflow takes no `pull_request` trigger: a
-# pull request that changes this file, the tool (packages/dispatch/e2e/tools/unit-repeat.ts), its
-# progress preload (packages/dispatch/e2e/tools/unit-repeat-progress.ts) or the web-cold lane's
-# preload (packages/dispatch/web/src/__tests__/hold-lazy-loads.ts) starts no run, and its author
-# runs that command when the change needs a run before the merge. Main's ruleset does not require
-# this workflow's check, so it gates nothing. The other route was a job in
-# dispatch-browser-nightly.yaml. That would need a third cron there and an `if:` on that file's two
-# jobs, since both of its crons start every job. And a dispatch of that file to prove this job
-# would start the eight-runner full browser lane beside it.
+# `gh workflow run dispatch-unit-repeat.yaml --ref <branch>` runs a branch's copy. The workflow
+# takes no `pull_request` trigger: a pull request that changes this file, the tool
+# (packages/dispatch/e2e/tools/unit-repeat.ts), its progress preload
+# (packages/dispatch/e2e/tools/unit-repeat-progress.ts) or the web-cold lane's preload
+# (packages/dispatch/web/src/__tests__/hold-lazy-loads.ts) starts no run, and its author runs that
+# command when the change needs a run before the merge. Main's ruleset does not require this
+# workflow's check, so it gates nothing.
 # why: .github/ci-notes/dispatch-unit-repeat.md#why-a-pull-request-starts-no-run
 #
 # Why 20 reruns a web or harness leg and three legs a lane. Under one seed every rerun repeats one
@@ -81,8 +78,7 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 # on the run. GitHub's "Events that trigger workflows" page says: "Notifications for scheduled
 # workflows are sent to the user who last modified the cron syntax in the workflow file."
 # Nothing else is told: no check on any pull request, no issue, no message. A reader of scheduled
-# results is a separate piece of work, as dispatch-browser-nightly.yaml's head says of its own, and
-# this workflow builds no second one.
+# results is a separate piece of work, and this workflow builds none.
 #
 # How a row is reproduced. The report gives each failing row its file, the leg's seed and the
 # command that runs it again from packages/dispatch, as docs/testing.md ("A Dispatch unit test
@@ -104,10 +100,10 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 
 on:
   schedule:
-    # Saturday 09:23 UTC, hours from every other schedule of this repository:
-    # dispatch-browser-nightly.yaml's 02:17 and 13:41 daily, e2e.yaml's 04:41 daily and
-    # codeql.yaml's 04:17 on Tuesdays. Nine legs start at once, and a nightly starting beside them
-    # would queue with them for the account's runners. Off the hour, as codeql.yaml's cron is.
+    # Saturday 09:23 UTC, hours from every other `schedule:` of this repository's workflows, the
+    # nearest of them e2e.yaml's 04:41 daily and the browser re-record's 13:41 daily. Nine legs
+    # start at once, and a scheduled run starting beside them would queue with them for the
+    # account's runners. Off the hour, as codeql.yaml's cron is.
     - cron: "23 9 * * 6"
   workflow_dispatch:
     inputs:
@@ -149,11 +145,11 @@ jobs:
         # slowest leaves out the legs of branches that add harness rows of their own, #4236's and
         # #4790's, as the notes say); and the deadline, the test step's budget and the job's budget
         # set from them, with a margin of twice the slowest, each line's arithmetic beside it. The
-        # job takes the other steps twice too, where dispatch-browser.yaml's rule takes them once:
-        # a margin of this file's own, which the notes measure. The step's 60 s of slack, for the
-        # step's own start around `timeout`, rests on no reading: it sits behind the deadline and
-        # the kill-after, so it decides nothing. A budget is a hang guard only, and decides no
-        # verdict. The head says why a web or harness leg runs 20 times and a web-cold leg once.
+        # job takes the other steps twice too: a margin of this file's own, which the notes
+        # measure. The step's 60 s of slack, for the step's own start around `timeout`, rests on
+        # no reading: it sits behind the deadline and the kill-after, so it decides nothing. A
+        # budget is a hang guard only, and decides no verdict. The head says why a web or harness
+        # leg runs 20 times and a web-cold leg once.
         # why: .github/ci-notes/dispatch-unit-repeat.md#the-budgets-measured-from-cis-own-runs
         include:
           - lane: web

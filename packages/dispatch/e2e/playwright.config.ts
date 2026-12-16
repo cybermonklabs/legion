@@ -492,8 +492,9 @@ export default defineConfig({
   // Uses one retry on CI for flake-rate reporting and zero locally so failures stay visible, with
   // stricter projects overriding to `0` (e2e/README.md, "The Playwright configuration").
   retries: process.env.CI ? 1 : 0,
-  // Attaches failure, shard-weight and optional timing reporters so teardown keeps failed logs
-  // and local `--shard` matches CI legs (e2e/README.md, "The Playwright configuration").
+  // Attaches the failure, row-list and optional timing reporters, so teardown keeps failed logs and
+  // a sharded run that names DISPATCH_E2E_LEG_ROWS_DIR writes its row lists as CI's group targets do
+  // (e2e/README.md, "The Playwright configuration").
   reporter: [
     ["list"],
     [fileURLToPath(new URL("./failure-reporter.ts", import.meta.url))],

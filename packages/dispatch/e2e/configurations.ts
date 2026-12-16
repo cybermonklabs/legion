@@ -89,7 +89,7 @@ const defaultViewport = { height: 720, width: 1280 };
 
 /** What joins a row's `describe` titles to its own, so two rows of one file whose own titles
  *  match but whose blocks differ stay two rows. Playwright's own reports read this way, and so do
- *  `playwright test --list` and the list reporter; e2e/shard-split.ts keys its table by it. */
+ *  `playwright test --list` and the list reporter. */
 export const titleSeparator = " › ";
 
 /** Whether a page at `origin` is a secure context, which decides what the browser gives it:
@@ -259,10 +259,10 @@ export const verifiedGithubSpecs = new RegExp(
   `/(${verifiedGithubSpecNames.map((name) => name.replaceAll(".", "\\.")).join("|")})\\.e2e\\.ts$`
 );
 
-/** The projects the pull-request lane runs, which is what
- *  `.github/workflows/dispatch-browser.yaml`'s shard job names for `lane: pull-request`. The
- *  lane is these five and the `@pr` tag; every other project, and every row without the tag,
- *  runs on the full lane at the merge queue and on the nightly. */
+/** The projects the pull-request lane runs, which is what the group runner
+ *  (.github/scripts/dispatch-browser-shard-suite.sh) names for the `pull-request` lane. The lane
+ *  is these five and the `@pr` tag; every other project, and every row without the tag, runs on
+ *  the full lane at the merge queue and in ci.yaml's daily full route. */
 export const pullRequestLaneProjects: readonly string[] = [
   "chromium",
   "iphone",

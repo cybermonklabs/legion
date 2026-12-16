@@ -30,8 +30,9 @@ import (
 
 // baseRelease is the envoy-dispatch binary of the base release at $TMPDIR/base-dispatch, which
 // the Verification document's preamble builds once for each head from BASELINE_SHA, stamped with
-// that commit, and which CI's dispatch-two-builds job builds, stamped the same way, from the commit
-// it pins for TestNoReadReachesTheDecisionsDocument (.github/workflows/ci-job-dispatch-two-builds.yaml).
+// that commit, and which //packages/envoy/cmd/dispatch:dispatch_basebuild_test prepares, stamped the
+// same way, from the base commit packages/envoy/scripts/dispatch-build-pins.txt pins for
+// TestNoReadReachesTheDecisionsDocument.
 // It builds nothing: a test of this tag compares this head with that one build, and a binary this
 // helper built would be another. It fails the test where the binary is not there, never skips it,
 // since a skipped comparison with the previous release reads as one that held.

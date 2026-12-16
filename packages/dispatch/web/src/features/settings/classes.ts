@@ -21,7 +21,7 @@ export const settingsMonoInput = `rounded-md px-3 py-2 font-mono text-ellipsis $
  *  ascent and descent, its line gap left out, plus 1 px above and below, plus its padding, where
  *  a button takes the 20 px line the page sets. So each project row of the table stood taller
  *  than the select made it: by 2 px in DejaVu Sans, the pod's font (36 px against 34), and by
- *  1 px in WenQuanYi Zen Hei, the font the visual job's image draws (36 against 35). The text's
+ *  1 px in WenQuanYi Zen Hei, the font the visual review's image draws (36 against 35). The text's
  *  line at the font's own edges (`text-box: trim-both text`, on a `line-height: normal` line)
  *  and 9 px above and below it give the select's box in both, measured: 34 and 35 px. */
 export const settingsListTrigger = `rounded-md px-3 py-[9px] text-left leading-[normal] disabled:cursor-not-allowed disabled:opacity-50 ${inputClasses(false)} ${textPrimaryOnSurface}`;

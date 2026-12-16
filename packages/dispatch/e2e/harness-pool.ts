@@ -361,7 +361,8 @@ async function startControlServer(control: HarnessProcessControl): Promise<Contr
 
 /** The stack's bucket in the file store the caller started, made here with one request. A bucket
  *  is mutable state every stack would otherwise share; a run of one stack keeps the caller's own,
- *  the bucket it made itself (`.github/workflows/dispatch-browser.yaml`'s shard job). */
+ *  the bucket it made itself (a group target's, made by
+ *  `.github/scripts/dispatch-browser-store-prepare.sh`). */
 async function stackBucket(
   index: number,
   count: number,

@@ -146,7 +146,7 @@ every restored entry unused, the build marks what it reads or writes, and a step
 the rest (.github/scripts/go-cache-working-set.sh). Without that, an entry grew with each fill: a
 build adds the objects of every package that changed and nothing takes the replaced ones out, since
 Go's own trim deletes only what no build has used for five days and every fill was within that.
-go-envoy-test grew from 690 MB on 2026-11-22 to 2,039 MB by 19:18Z on 2026-11-23, and its restore from 15.5 s to 59 s at the median, measured in a dispatch-browser job that restored it before it built the suite's Go binaries.
+go-envoy-test grew from 690 MB on 2026-11-22 to 2,039 MB by 19:18Z on 2026-11-23, and its restore from 15.5 s to 59 s at the median, measured in a job that restored it before it built the Dispatch browser suite's Go binaries.
 The module cache keeps every extracted module version it has downloaded, with its adjacent metadata.
 `end` deletes unused build objects and module zips, not old extracted versions or their `.info`, `.mod` and `.ziphash` files.
 Those versions can accumulate across fills.
@@ -211,8 +211,7 @@ run whichever fill.
 go-envoy keys on packages/envoy/go.mod's Go, the module every job that restores it sets Go up from.
 Each push fills it again from its newest entry
 (.github/ci-notes/ci-caches.md#why-each-fill-builds-on-the-newest-entry-of-its-family). One leg per
-runner: its readers, dispatch-browser.yaml's embedder job and dispatch-browser-nightly.yaml's
-re-record job, run on ubuntu-24.04.
+runner: dispatch-browser-nightly.yaml's re-record job reads it on ubuntu-24.04.
 
 The envoy job builds the three binaries scripts/e2e-local.sh builds in //packages/envoy/scripts:e2e_local: the
 listener, the in-process NATS server's natsd and fixturebuckets, which provisions that server with
@@ -686,9 +685,9 @@ The Bazel repository cache is described in [The Bazel caches](#the-bazel-caches)
 
 ## No entry holds the browsers or the browser suite's apt packages
 
-No entry holds the Playwright browsers or the browser suite's apt packages: dispatch-browser.yaml's
-shard and alone jobs run in the image this repository builds, which carries both, and
-check-workflow-files.sh rule 14 refuses a save whose restore no job makes.
+No entry holds the Playwright browsers or the browser suite's apt packages: ci.yaml's test-browser
+legs run in the image this repository builds, which carries both, and check-workflow-files.sh rule
+14 refuses a save whose restore no job makes.
 
 ## What the refill-superseded job deletes, and why it is a job of its own
 
@@ -977,13 +976,12 @@ The digest is SHA-256 of UTF-8 JSON with recursively sorted object keys, compact
   The service step of `.github/scripts/ci-leg.sh` calls the program's `services` mode over the job's own container, as `--images-json` and `--settings-json` (`BROWSER_IMAGE` and `BROWSER_CONTAINER_OPTIONS`, which test-browser sets and a test-browser leg fails by name without); a Playwright test-browser leg calls its `browser <lane>` mode instead, which reads the same container with the shards' other inputs.
   Its ordinary and daily test commands read the resulting frozen runtime rc file with `bazel --bazelrc="$RUNNER_TEMP/runtime.bazelrc" test --config=ci …`.
   The lines are `test:ci`, not `test`: `--config=ci` on the command line expands the `test:ci --test_env=NAME` line in `.bazelrc`, which takes the client's value, after every plain `test` line of every rc file, and before the `test:ci` lines of a `--bazelrc` file; so the file applies only to a command that passes `--config=ci`.
-  Browser shard jobs build the program in their own step and call `browser <lane>` to record
-  browser service identities in `GITHUB_ENV` before their configured run.
+  In a `test-browser` leg whose entry says `playwright`, that step calls the program's `browser <lane>` mode instead and writes the browser service identities into the same file ([the browser runtime inputs](ci-job-test-browser.md#the-browser-runtime-inputs)).
 
 - `--images-json` and `--settings-json` take named JSON objects for services outside `job.services`, such as a container job's own container.
   Those declarations name immutable image bytes and effective settings, never connection coordinates.
   Names must not duplicate a job service.
-  The Dispatch browser shard job writes its service `dispatch-browser` with the same program's `browser <lane>` kind, which reads the contracts, the generated API files, the leg's tools and the container's PostgreSQL server with the same readers as `runner`; the web app and the Go programs the legs run are Bazel outputs the targets declare, so no projection reads them.
+  A `test-browser` leg names its service `dispatch-browser` with the same program's `browser <lane>` kind, which reads the contracts, the generated API files, the leg's tools and the container's PostgreSQL server with the same readers as `runner`; the web app and the Go programs the targets run are Bazel outputs the targets declare, so no projection reads them.
 
 - `.bazelrc` passes all three keys under `--config=ci`.
   A target must not override a frozen key with `env_inherit`: Bazel takes an `env_inherit` variable from the client environment over a `--bazelrc` file's value.
@@ -1025,8 +1023,8 @@ Bazel registers linux-sandbox only where it can make those namespaces.
 With no strategy named, it then runs sandboxed actions under processwrapper-sandbox, which ignores `block-network`, and says nothing.
 The pin turns that fallback into a refusal: Bazel 8.9.0 stops before the build with `'linux-sandbox' was requested for explicit default strategies but no strategy with that identifier was registered`.
 `setup-bazel` fails earlier still, in every job where `unshare --user` fails, a container job's included, and adds the lines only after that check.
-A container job, the browser shards and alone legs, cannot set the host's sysctl, and Docker's defaults refuse linux-sandbox what it needs.
-Their container options in `.github/workflows/dispatch-browser.yaml` add three, and Bazel 8.9.0's own `linux-sandbox` fails in that container without each one (measured in the CI image as uid 1001, each option removed alone):
+A container job, ci.yaml's test-browser legs, cannot set the host's sysctl, and Docker's defaults refuse linux-sandbox what it needs.
+Their container options in `.github/workflows/ci.yaml` (`&browser-options`) add three, and Bazel 8.9.0's own `linux-sandbox` fails in that container without each one (measured in the CI image as uid 1001, each option removed alone):
 
 - `--security-opt seccomp=unconfined`: Docker's default seccomp profile refuses the namespaces; without it `clone` fails with `Operation not permitted`, and so does `unshare --user`.
 - `--security-opt apparmor=linux-sandbox`, the profile Ubuntu 24.04's `apparmor` package ships for Bazel's linux-sandbox: Docker's default profile denies `mount`, and without it the sandbox's first `mount` fails with `Permission denied`. On a host that restricts unprivileged user namespaces, as GitHub's Ubuntu 24.04 runners do, this profile is also what allows one.
@@ -1152,8 +1150,8 @@ Otherwise S3 is used, with one role: the secret `LEGION_CACHE_WRITER_ROLE`, whic
 A job with some of the four R2 secrets but not all warns with the names of the empty ones and decides as with none.
 The `targets` job and the test jobs of ci.yaml pass the seven cache secrets by name to their setup-bazel steps, never `inherit`, and grant `id-token: write`, the scope the pinned AWS credential action needs to assume the S3 role with the job's OIDC token.
 A fork's run gets no secret, and a job with an empty cache input starts no cache: either runs its requested targets uncached.
-So does each call that passes no secret: docs-pages.yaml's call of docs-site.yaml, dispatch-browser-nightly.yaml's of dispatch-browser.yaml and release.yaml's of worker-image.yaml, whose files declare no secret.
-No list of refs narrows the cache: `deploy/aws/ci-cache/Pulumi.yaml` lets every OIDC subject of this repository assume the S3 role from `ci.yaml` and from the called workflows docs-site, dispatch-browser and worker-image, and the one R2 key serves every run that receives it.
+So does each call that passes no secret: docs-pages.yaml's call of docs-site.yaml and release.yaml's of worker-image.yaml, whose files declare no secret.
+No list of refs narrows the cache: `deploy/aws/ci-cache/Pulumi.yaml` lets every OIDC subject of this repository assume the S3 role from `ci.yaml` and from the called workflows docs-site and worker-image, and the one R2 key serves every run that receives it.
 Its trust still lists the retired `cache-upload.yaml` at `refs/heads/main`; removing the artifact uploader does not change that policy.
 Changing that source does not apply the IAM policy; the owner applies it separately, and until the role's trust admits a workflow, the sign-in of each of its jobs is refused.
 A sign-in that does not succeed fails setup; a job that uses R2 signs in to nothing.
@@ -1242,10 +1240,10 @@ The sampler observed the job at half-second intervals, so it is not an exact pea
 
 ### Why the caches are at /tmp/legion-bazel
 
-The fills run on a bare runner, and the jobs `.github/workflows/dispatch-browser.yaml#shard` and `.github/workflows/dispatch-browser.yaml#alone` restore in a `container:`, so the path must be one string that both see alike.
+The fills run on a bare runner, and ci.yaml's test-browser legs restore in a `container:`, so the path must be one string that both see alike.
 In a container job the runner rewrites every environment value under its work directory to the container's path before a step runs (actions/runner at commit 59540b3eb0fc, `src/Runner.Worker/Handlers/StepHost.cs`, `TranslateToContainerPath`, lines 276-282; the work directory becomes `/__w` in `src/Runner.Worker/Container/ContainerInfo.cs`, lines 54-56), and a JavaScript action gets its inputs as `INPUT_*` environment values (`src/Runner.Worker/Handlers/Handler.cs`, `AddInputsToEnvironment`, lines 175-188).
 `actions/cache` hashes its `path` input, as the step gets it, into the entry's version (actions/toolkit at commit 0c3a9c332b67, `packages/cache/src/internal/cacheUtils.ts`, `getCacheVersion`, lines 136-159), and a restore takes only an entry of its own version.
-So a path under `${{ runner.temp }}` hashes as `/__w/_temp/...` in those jobs and as `/home/runner/work/_temp/...` in the fill, and a fill never serves them: every shard and alone job of a run logs "Cache not found" for keys whose prefix the bare jobs of the same run restore.
+So a path under `${{ runner.temp }}` hashes as `/__w/_temp/...` in a container job and as `/home/runner/work/_temp/...` in the fill, and a fill never serves it: the container job logs "Cache not found" for keys whose prefix the bare jobs of the same run restore.
 `~` would not do either: the container's home is `/github/home` (`src/Runner.Worker/ContainerOperationProvider.cs`, lines 310-314), and an entry holds its paths relative to the workspace (`resolvePaths` in the same `cacheUtils.ts`, lines 48-67) and packs and unpacks them in the workspace with tar's absolute-names option (`packages/cache/src/internal/tar.ts`), so a fill's `~/x` would land at `/x` in the container.
 `/tmp` is under none of the runner's mappings, so both jobs hash the same string, and the entry, which names it from the bare workspace `/home/runner/work/legion/legion` as `../../../../../tmp/legion-bazel/...`, climbs to `/` from the container's `/__w/legion/legion` too and unpacks at the same directory.
 In the container it is the image's own `/tmp`, `drwxrwxrwt` in the base layer of the pinned image, which the job's `--user 1001` writes, and the image carries `zstd` (`.github/docker/browser.Dockerfile`), so the restore takes the fill's compression method, which the version hashes too (`getCompressionMethod`, lines 102-112).

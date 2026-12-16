@@ -2,12 +2,13 @@
  *  that must not go wrong with it: a run nobody reported on must not read as a run that passed.
  *
  *  A `--reporter` on the command line REPLACES the configured reporter list rather than adding
- *  to it (`e2e/run-outcome.ts` cites the line), so a leg that names any reporter of its own
+ *  to it (`e2e/run-outcome.ts` cites the line), so a run that names any reporter of its own
  *  loads `e2e/failure-reporter.ts` only by naming it too: `--reporter=list,blob` records no row
- *  here, and the shard and alone legs of `.github/workflows/dispatch-browser.yaml` therefore
- *  name `./e2e/failure-reporter.ts` in their `--reporter` lists. A module that answered "did a row
- *  fail" off the reporter alone answers NO for a leg that loaded none, however red it was, and
- *  the teardown then deletes the logs its reader had come for. A `globalSetup` that threw
+ *  here, and the group and alone targets' runners
+ *  (`.github/scripts/dispatch-browser-shard-suite.sh`, `dispatch-browser-alone-suite.sh`)
+ *  therefore name `./e2e/failure-reporter.ts` in their `--reporter` lists. A module that answered
+ *  "did a row fail" off the reporter alone answers NO for a run that loaded none, however red it
+ *  was, and the teardown then deletes the logs its reader had come for. A `globalSetup` that threw
  *  before the first row is the same silence from the other end.
  *
  *  The three cases of the first test are the whole of the decision a run's ROWS make, and they

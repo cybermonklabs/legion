@@ -78,7 +78,6 @@ exports_files(
         "dispatch-browser-built-inputs.sh",
         "dispatch-browser-run-identity.sh",
         "dispatch-browser-samples.sh",
-        "dispatch-browser-shard-by-name.sh",
         "dispatch-browser-shard-record.sh",
         "dispatch-browser-shard-suite.sh",
         "dispatch-browser-visual-suite.sh",

@@ -2,8 +2,7 @@ load("@bazel_skylib//lib:shell.bzl", "shell")
 load("//bazel/bun:defs.bzl", "GEN_API", "RUNNER_DATA", "bun_build", "bun_script_test", "bun_test", "same_test_script")
 load("//bazel/sh:defs.bzl", "step_test")
 load("//bazel/tools:defs.bzl", "with_tools_test")
-load(":browser-groups.bzl", "BROWSER_REAL_GROUPS", "BROWSER_SPLIT_SPECS", "BROWSER_STUB_SECONDS")
-load(":browser-legs.bzl", "browser_legs")
+load(":browser-groups.bzl", "BROWSER_REAL_GROUPS", "BROWSER_SPLIT_SPECS")
 load(":e2e/browser-imports.bzl", "e2e_modules")
 load(":e2e/browser-reads.bzl", "E2E_READS")
 load(":e2e/browser-step-specs.bzl", "E2E_CLOCK_SPECS", "E2E_OTHER_STEP_SPECS")
@@ -474,9 +473,8 @@ filegroup(
 
 # The files of this package that no browser target reads: the package's own guides beside this
 # file (AGENTS.md, README.md) and its Bazel files (this BUILD file, e2e/browser-imports.bzl). No
-# spec, harness module, suite script or step of the browser workflow (dispatch-browser.yaml) opens
-# one, and the web build's Tailwind scans the build's root alone (web/, web/vite.config.ts), so a
-# change to one of them alone starts no browser target.
+# spec, harness module or suite script opens one, and the web build's Tailwind scans the build's
+# root alone (web/, web/vite.config.ts), so a change to one of them alone starts no browser target.
 _E2E_UNREAD = [
     "*.md",
     "**/*.bzl",
@@ -619,8 +617,9 @@ _CI_IDENTITY = ["LEGION_BROWSER_IDENTITY_FILE"]
 # closure and the fixtures they open, so a change to one spec reaches its group's two targets and
 # no other. The real-stack groups are browser-groups.bzl's, packed by measured time so each runs
 # about six minutes of tests in the full lane and its start (its file store, database and servers,
-# about 90 s) once; the stub specs are one group, the layout rows among them; the concurrent-edit
-# witness, the lane's longest spec, runs in parts of its own with Playwright's --shard.
+# about 90 s) once; the stub specs are one group, the layout rows among them (about 292 s at four
+# workers); the concurrent-edit witness, the lane's longest spec, runs in parts of its own with
+# Playwright's --shard (BROWSER_SPLIT_SPECS).
 _CLOCK_BROWSER_SPECS = E2E_CLOCK_SPECS
 
 # Every spec the parallel projects run: all but those the step targets below run
@@ -630,7 +629,7 @@ _ALL_BROWSER_SPECS = glob(
     exclude = E2E_CLOCK_SPECS + E2E_OTHER_STEP_SPECS + ["e2e/**/*.multiprocess.e2e.ts"],
 )
 
-# A stub spec split in parts runs in its parts alone, not in the stub group as well.
+# A spec split in parts runs in its parts alone, not in the stub group as well.
 _STUB_BROWSER_SPECS = [
     spec
     for spec in glob(["e2e/**/*.stub.e2e.ts"])
@@ -655,13 +654,14 @@ _REAL_GROUP_OF = {
 # real-stack groups 11 up, the stub group 101, the parts of a split spec 201 up, so a group added
 # to one kind renumbers no other, and no group takes the label of one of the six all-spec shard
 # targets these replaced (e2e_<lane>_shard_1 to _6), whose measured times would otherwise attach to
-# it. `seconds` is a group's measured full-lane test time, which places it on the nightly's legs.
+# it. A split spec's parts are targets of their own, not one target with shard_count: ci.yaml's
+# planner places targets on legs, and Bazel runs every shard of one `exclusive` target in the same
+# leg one after another, which would hold that leg past its ten minutes.
 _BROWSER_GROUPS = [
     {
         "id": "real_%d" % (11 + index),
         "mode": "real",
         "number": 11 + index,
-        "seconds": group["seconds"],
         "specs": [
             spec
             for spec in _REAL_BROWSER_SPECS
@@ -672,13 +672,12 @@ _BROWSER_GROUPS = [
         ],
         "split": None,
     }
-    for index, group in enumerate(BROWSER_REAL_GROUPS)
+    for index in range(len(BROWSER_REAL_GROUPS))
 ] + [
     {
         "id": "stub",
         "mode": "stub",
         "number": 101,
-        "seconds": BROWSER_STUB_SECONDS,
         "specs": _STUB_BROWSER_SPECS,
         "split": None,
     },
@@ -687,11 +686,10 @@ _BROWSER_GROUPS = [
         "id": "split_%d" % (201 + index),
         "mode": "stub" if part[0].endswith(".stub.e2e.ts") else "real",
         "number": 201 + index,
-        "seconds": BROWSER_SPLIT_SPECS[part[0]]["seconds"] // BROWSER_SPLIT_SPECS[part[0]]["parts"],
         "specs": [part[0]],
         "split": "%d/%d" % (
             part[1],
-            BROWSER_SPLIT_SPECS[part[0]]["parts"],
+            BROWSER_SPLIT_SPECS[part[0]],
         ),
     }
     for index, part in enumerate([
@@ -700,7 +698,7 @@ _BROWSER_GROUPS = [
         if spec in _ALL_BROWSER_SPECS
         for number in range(
             1,
-            BROWSER_SPLIT_SPECS[spec]["parts"] + 1,
+            BROWSER_SPLIT_SPECS[spec] + 1,
         )
     ])
 ]
@@ -726,39 +724,16 @@ _E2E_READ_INPUTS = {
     for module, entries in E2E_READS.items()
 }
 
-# What each group's closure opens by path, once each, but a file the closure holds already. The
-# shard reporter reads the row-time table only to place a run of more than one shard
-# (e2e/shard-reporter.ts), which only a split spec's parts are.
+# What each group's closure opens by path, once each, but a file the closure holds already.
 _BROWSER_GROUP_READS = {
     group["id"]: sorted({
         path: None
         for module in _BROWSER_GROUP_MODULES[group["id"]]
         for path in _E2E_READ_INPUTS.get(module, [])
-        if path not in _BROWSER_GROUP_MODULES[group["id"]] and
-           (group["split"] or path != "e2e/shard-weights.json")
+        if path not in _BROWSER_GROUP_MODULES[group["id"]]
     })
     for group in _BROWSER_GROUPS_RUN
 }
-
-# The nightly's shard job runs six legs (dispatch-browser.yaml's matrix); a run of ci.yaml places
-# the same targets itself, by .github/ci/test-times.json.
-_NIGHTLY_LEGS = 6
-
-_NIGHTLY_LEG = browser_legs(
-    {group["id"]: group["seconds"] for group in _BROWSER_GROUPS_RUN},
-    [group["id"] for group in _BROWSER_GROUPS_RUN],
-    _NIGHTLY_LEGS,
-)
-
-# An empty test_suite runs every test of the package, so a leg with no group would run them all.
-[
-    fail("nightly leg %d holds no browser group: _NIGHTLY_LEGS is more than the groups" % leg)
-    for leg in range(
-        1,
-        _NIGHTLY_LEGS + 1,
-    )
-    if leg not in _NIGHTLY_LEG.values()
-]
 
 # What every group target's command reads beside its group's own files: the Playwright harness's
 # shared inputs and the runner scripts. The group runs through bazel/bun/runner.sh, in a copy of its
@@ -872,24 +847,7 @@ test_suite(
     tests = [":e2e_full_shard_%d" % group["number"] for group in _BROWSER_GROUPS_RUN],
 )
 
-# The nightly shard job's legs (dispatch-browser.yaml): leg k runs these groups, placed by measured
-# time (browser_legs).
-[
-    test_suite(
-        name = "e2e_full_leg_%d" % leg,
-        tests = [
-            ":e2e_full_shard_%d" % group["number"]
-            for group in _BROWSER_GROUPS_RUN
-            if _NIGHTLY_LEG[group["id"]] == leg
-        ],
-    )
-    for leg in range(
-        1,
-        _NIGHTLY_LEGS + 1,
-    )
-]
-
-# The alone job's legs (the full lane): one Playwright project each, one worker, one stack.
+# The alone targets (the full lane): one Playwright project each, one worker, one stack.
 [
     step_test(
         name = "e2e_" + project.replace("-", "_"),
@@ -929,12 +887,11 @@ test_suite(
     ]
 ]
 
-# The multiprocess job (the full lane), against the harness's Postgres in Docker
+# The multiprocess target (the full lane), against the harness's Postgres in Docker
 # (e2e/multiprocess-run.sh): the two-builds rows with B serving the previous release's dashboard
 # and the retention build on DISPATCH_E2E_RETENTION_BUILD; then the dashboard against two server
-# processes; then a sign-in across them. Where the multiprocess job's steps prepared the previous
-# release, the retention build and the stall directory (RUNNER_TEMP reaches the target), it reads
-# theirs; otherwise it prepares all three under its own $TEST_TMPDIR, the previous release with
+# processes; then a sign-in across them. It prepares the previous release, the retention build and
+# the stall directory under its own $TEST_TMPDIR, the previous release with
 # //packages/envoy/scripts:dispatch_build_prepare, so it needs no other test to run first.
 # leg-prepare:dispatch-host, on it and on each target below that runs Playwright on the host:
 # before the leg's tests, .github/scripts/dispatch-e2e-prepare.sh installs this package's Chromium
@@ -967,8 +924,7 @@ step_test(
     ],
 )
 
-# Job test-x86_64: the verified GitHub rows, which the nightly's verified-github job of
-# dispatch-browser.yaml also runs by name. UI and ACCOUNT run in the two-process OIDC profile, then
+# Job test-x86_64: the verified GitHub rows. UI and ACCOUNT run in the two-process OIDC profile, then
 # CACHE in the same profile with DISPATCH_E2E_GITHUB_EVENTS=1, which gives both servers the stack's
 # JetStream and the Postgres notification relay; each run lists its rows with --list first. Like
 # every browser target here it takes the web app, the server, the issuer and natsd from Bazel, and
@@ -1075,14 +1031,13 @@ step_test(
     ]
 ]
 
-# Job test-x86_64: the multiprocess-witness rows, which main's dispatch-browser workflow ran as its
-# own job (the full lane), against the harness's Postgres in Docker: the two-process witness file's
-# rows outside witness mode (e2e/concurrent-witness.multiprocess.e2e.ts), with both processes
-# serving this tree's web app (:web_dist, which _BUILT exports). e2e/playwright.config.ts runs that
-# file only in a run that names it (DISPATCH_E2E_TWO_PROCESS_WITNESS=1) or in witness mode, so
-# :e2e_multiprocess leaves it out. "eternal", not "long": its rows can take long enough that their
-# run can pass Bazel's 900 s. merge-group-placement keeps it off pull requests, as main held the
-# job back from them.
+# Job test-x86_64: the multiprocess-witness rows (the full lane), against the harness's Postgres in
+# Docker: the two-process witness file's rows outside witness mode
+# (e2e/concurrent-witness.multiprocess.e2e.ts), with both processes serving this tree's web app
+# (:web_dist, which _BUILT exports). e2e/playwright.config.ts runs that file only in a run that
+# names it (DISPATCH_E2E_TWO_PROCESS_WITNESS=1) or in witness mode, so :e2e_multiprocess leaves it
+# out. "eternal", not "long": its rows can take long enough that their run can pass Bazel's 900 s.
+# merge-group-placement keeps it off pull requests.
 step_test(
     name = "e2e_multiprocess_witness",
     timeout = "eternal",
@@ -1100,11 +1055,9 @@ step_test(
     directory = "packages/dispatch",
     env_inherit = _CI_IDENTITY + [
         "DISPATCH_E2E_PG_IMAGE",
-        "GITHUB_WORKSPACE",
         "HOME",
         "LANG",
         "LC_ALL",
-        "RUNNER_TEMP",
     ],
     tags = [
         "exclusive",
@@ -1116,7 +1069,7 @@ step_test(
     ],
 )
 
-# The embedder job (the full and pull-request lanes): "Browser-test the bar's two tiers against a
+# The embedder target (the full and pull-request lanes): "Browser-test the bar's two tiers against a
 # counting embedder", against the harness's Postgres in Docker.
 step_test(
     name = "e2e_embedder",
@@ -1187,7 +1140,7 @@ step_test(
     ],
 )
 
-# The visual job (the full lane): "Browser-test dispatch dashboard against its baselines", with
+# The visual target (the full lane): "Browser-test dispatch dashboard against its baselines", with
 # Playwright in the pinned container (e2e/visual-run.sh).
 step_test(
     name = "e2e_visual",

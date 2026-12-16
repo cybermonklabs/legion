@@ -67,7 +67,7 @@ The stubbed layer reads two variables of its own, and a run that is not recordin
 of them. `DISPATCH_E2E_STUB_RECORD=1` makes the stubbed rows meet the real harness and write
 what they fetched (`bun run e2e:stub:record`). And
 `DISPATCH_E2E_STUB_RECORDINGS` points a run at a set of recordings other than the committed
-one, which the nightly's re-record job uses so that it can see a committed recording no row
+one, which the re-record job of `.github/workflows/dispatch-browser-nightly.yaml` uses so that it can see a committed recording no row
 writes any more. The static file server binds port 0; Playwright sets `DISPATCH_E2E_STUB_PORT`
 to the port it got (e2e/stub/origin.ts), so nobody sets that one by hand.
 A third, `DISPATCH_E2E_STUB_ONLY=1`, is how the config carries "this run is
@@ -75,6 +75,6 @@ the stubbed layer alone" to the rest of the run; set by hand it tells `globalSet
 stack at all, for the whole run and real-stack projects included, which then find no server to
 address.
 
-Apply the nightly job's re-recorded set by replacing `e2e/__recordings__` with its artifact
+Apply the re-record job's re-recorded set by replacing `e2e/__recordings__` with its artifact
 (`dispatch-browser-recordings-<attempt>`), never by copying it over the directory: a copy keeps
 every recording no row writes any more.

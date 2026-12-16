@@ -68,8 +68,8 @@ s3() {
 # 3.97 logs this line only once its S3 listener is bound, and ends with "S3 API Server listener on
 # ... error" when another process holds the port (weed/command/s3.go, startS3Server). Without it, a
 # store another run left on the port would answer, and this would prepare that store. The two
-# minutes are the shard job's budget rule over the slowest store start read in CI, 66.2 s, and
-# match portDeadline in packages/envoy/internal/tests3/seaweedfs.go.
+# minutes cover the slowest store start read in CI, 66.2 s, and match portDeadline in
+# packages/envoy/internal/tests3/seaweedfs.go.
 if [ -n "$server" ]; then
   deadline=$(( $(date +%s) + 120 ))
   port=${endpoint##*:}

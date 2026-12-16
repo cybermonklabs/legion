@@ -1,4 +1,4 @@
-"""The real-stack browser spec groups of packages/dispatch/BUILD.bazel."""
+"""The browser spec groups of packages/dispatch/BUILD.bazel."""
 
 # Each group's specs, and their measured seconds at four workers: a spec's test time over every
 # project of the full lane, divided by the four workers its group runs (run 49665275330's
@@ -408,17 +408,10 @@ BROWSER_REAL_GROUPS = [
     },
 ]
 
-# Specs that run as several targets, each a part of the spec's rows (Playwright's --shard), with
-# the spec's measured seconds at four workers. The concurrent-edit witness is the longest spec of
-# the lane: 2,873 s of test time on main (718 s at four workers), 1,460 s (365 s) once #9750 stops
+# Specs that run as several group targets in each lane, each target a part of the spec's rows
+# (Playwright's own --shard), with how many parts. The concurrent-edit witness is the longest spec
+# of the lane: 2,873 s of test time on main (718 s at four workers), 1,460 s (365 s) once it stops
 # its 17 s sleep a row; in two parts each stays well under ten minutes either way.
 BROWSER_SPLIT_SPECS = {
-    "e2e/concurrent-witness.e2e.ts": {
-        "parts": 2,
-        "seconds": 718,
-    },
+    "e2e/concurrent-witness.e2e.ts": 2,
 }
-
-# The stub specs run as one group, the layout rows among them on one worker of its four: about
-# 239 s of stub rows at four workers and 212 s of layout rows at one (run 49665275330).
-BROWSER_STUB_SECONDS = 292

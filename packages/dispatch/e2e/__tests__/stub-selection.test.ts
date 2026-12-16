@@ -22,7 +22,7 @@ describe("which runs hold a stubbed row", () => {
     expect(selectionOf(["--project", "stub-phone"]).holdsStubRow).toBe(true);
     expect(selectionOf(["--project=chromium", "--project=stub"]).holdsStubRow).toBe(true);
     expect(selectionOf(["--project=stub-layout"]).holdsStubRow).toBe(true);
-    // The case that killed the full lane: the containerised visual job, where no bun exists.
+    // The visual target's run, whose Playwright runs in a container where no bun exists.
     expect(selectionOf(["--project=visual", "--project=visual-phone"]).holdsStubRow).toBe(false);
     expect(selectionOf(["--no-deps", "--project=webkit-alone"]).holdsStubRow).toBe(false);
   });

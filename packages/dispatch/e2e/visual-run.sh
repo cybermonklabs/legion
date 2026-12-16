@@ -10,12 +10,15 @@
 # run of the same binaries in the same image, which is the whole point of the layer.
 #
 # A baseline comes from this command alone. A machine with no container, an issue pod among
-# them, takes one from the full lane's run in CI instead:
+# them, takes one from a failed run of //packages/dispatch:e2e_visual in ci.yaml instead, whose
+# target keeps Playwright's results (.github/scripts/dispatch-browser-visual-suite.sh) in the
+# evidence artifact of the test-x86_64 leg that ran it, kept seven days:
 #
-#   1. gh run download <failed full-lane run id> --repo <owner>/<repo> \
-#        --name dispatch-browser-visual-<attempt>
-#   2. A failed row's -actual.png is under the results directory this script names on a failed
-#      run, at the same path inside the download.
+#   1. gh run download <failed ci.yaml run id> --repo <owner>/<repo> \
+#        --pattern 'bazel-bep-test-x86_64-*'
+#   2. A failed row's -actual.png is in that leg's directory of the download, under
+#      bazel-bep-test-x86_64-<leg>/ordinary/testlogs/packages/dispatch/e2e_visual/test.outputs/test-results/,
+#      at the path it has below the results directory this script names on a failed run.
 #   3. Copy it over e2e/__screenshots__/<project>/<route>-<scheme>.png only if every pixel that
 #      moved was meant to and a second run gave the same bytes (else the page is not settled),
 #      and say why in the commit message.
@@ -221,8 +224,8 @@ docker run --rm --network host --ipc=host --user "$(id -u):$(id -g)" \
 # Playwright writes a failed row's `-actual.png`, `-expected.png` and `-diff.png` under the run's
 # output directory: `e2e/test-results` (e2e/playwright.config.ts's `outputDir`) unless `--output`
 # names another. It is relative to this package, where the run works, so the line names it from
-# the repository root, as a CI log's reader and the job's upload do
-# (`packages/dispatch/e2e/test-results`); an absolute `--output` is printed as given.
+# the repository root (`packages/dispatch/e2e/test-results`); an absolute `--output` is printed as
+# given.
 # The loop reads the arguments as Playwright's `test` command does: `--output=DIR` and `--output
 # DIR`, the last one wins, an empty value names nothing, arguments after `--` are no options, and
 # the word after an option that takes a value is that value, whatever it looks like - so

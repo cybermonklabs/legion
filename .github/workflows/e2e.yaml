@@ -52,8 +52,8 @@ on:
         required: false
         default: ""
   schedule:
-    # Nightly, hours away from dispatch-browser-nightly.yaml's full lane at 02:17, so the two
-    # nightlies do not contend for runners.
+    # Nightly, hours away from dispatch-browser-nightly.yaml's 13:41 re-record and ci.yaml's 16:37
+    # full route, so the schedules do not contend for runners.
     - cron: "41 4 * * *"
 
 # The jobs clone, download pinned tools and modules, and upload an artifact of the run's own.

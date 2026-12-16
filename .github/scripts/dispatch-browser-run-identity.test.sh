@@ -12,5 +12,5 @@ check "the graph leg gets execution identity without inheriting the runner outpu
 cp "$work/identity" "$work/run-identity.env"
 result=$(env -u LEGION_BROWSER_IDENTITY_FILE RUNNER_TEMP="$work" \
   bash "$here/dispatch-browser-run-identity.sh" sh -c 'printf "%s %s" "${GITHUB_RUN_ID:-}" "$RUNNER_TEMP"')
-check "a nightly leg still reads its identity from RUNNER_TEMP" "$(is "$result" "123 $work")"
+check "with no identity file named, it reads the identity from RUNNER_TEMP" "$(is "$result" "123 $work")"
 summary "browser identity reaches execution without entering the action key"

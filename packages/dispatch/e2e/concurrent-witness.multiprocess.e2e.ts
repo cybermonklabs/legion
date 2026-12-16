@@ -2,7 +2,7 @@
  *  Postgres. Raw room observers and the document lock prove the order; stored trees, HTTP reads,
  *  reloaded writers and fresh readers measure what survived on each process. The file runs only
  *  in a run that names it, `DISPATCH_E2E_TWO_PROCESS_WITNESS=1` or witness mode
- *  (e2e/playwright.config.ts), which CI's multiprocess-witness job does. */
+ *  (e2e/playwright.config.ts), which CI's //packages/dispatch:e2e_multiprocess_witness does. */
 
 import { baseUrl } from "./api";
 import { harnessProcessCount } from "./harness-processes";

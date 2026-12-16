@@ -1,5 +1,5 @@
-/** `legRowFaults` (e2e/leg-rows.ts): each way the shard legs' lists can disagree is a fault that
- *  names its rows and legs, and lists that agree are none. */
+/** `legRowFaults` (e2e/leg-rows.ts): each way the browser group targets' row lists can disagree is
+ *  a fault that names its rows and legs, and lists that agree are none. */
 import { expect, test } from "bun:test";
 
 import { legRowFaults, rowId, shownRow } from "../leg-rows";
@@ -46,7 +46,7 @@ test("legs that read different selections, and a row outside the selection, are 
 
 test("no legs at all is a fault, never a pass", () => {
   expect(legRowFaults([])).toEqual([
-    "no shard leg's row lists were read, so no row can be said to have run",
+    "no group target's row lists were read, so no row can be said to have run",
   ]);
 });
 

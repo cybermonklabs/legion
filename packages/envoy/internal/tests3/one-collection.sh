@@ -1,7 +1,7 @@
 #!/bin/sh
 # One collection for every object a SeaweedFS server stores, grown before anything is written,
-# and the checks that say it held. This is the one implementation of that rule, and both places
-# that start this store run it: the shard job of .github/workflows/dispatch-browser.yaml, for the
+# and the checks that say it held. This is the one implementation of that rule, and both callers
+# that prepare this store run it: .github/scripts/dispatch-browser-store-prepare.sh, for the
 # browser suite's file store, and tests3.Start (seaweedfs.go beside this file, which embeds it),
 # for the Go tests' SeaweedFS server. So the order of its steps, its waits and its checks cannot
 # drift apart between the two.
@@ -16,10 +16,9 @@
 # An address is weed's own form, <host>:<port> or <host>:<port>.<gRPC port>: a `weed shell` reaches
 # an unnamed gRPC port at its HTTP port plus 10000, which can pass 65535 for an assigned port.
 # It runs `weed shell`, the first `weed` on PATH (tests3 puts its runfiles' first), and `wget`,
-# and reads the server's log from the file named. It stays POSIX: SeaweedFS's image uses busybox,
-# and the shard job runs its steps with `sh -e`. On a failure
-# it prints a `::error::` line naming what failed, what it read, and the end of the server's log,
-# and exits 1.
+# and reads the server's log from the file named. It stays POSIX: SeaweedFS's image, where tests3
+# runs it in a container, uses busybox. On a failure it prints a `::error::` line naming what
+# failed, what it read, and the end of the server's log, and exits 1.
 #
 # WHY. SeaweedFS keeps a bucket's objects in a collection of the bucket's own name and makes that
 # collection's seven volumes when the bucket's first object is written. That growth races the
@@ -79,7 +78,7 @@ fail() {
 # legs every shell took under 0.2 s by the master's log, and with the
 # store held to a tenth of a CPU on a dev box the slowest took 1.8 s. A shell still running at 60 s
 # is talking to a store that stopped answering, and 60 s fails it by name a minute in, rather than
-# at the shard job's timeout-minutes or go test's -timeout. It is ended by KILL: weed shell catches
+# at the target's Bazel timeout or go test's -timeout. It is ended by KILL: weed shell catches
 # TERM and exits 0, and busybox's timeout answers its program's own exit, so a shell ended by TERM
 # read as one that succeeded in the SeaweedFS image.
 run_shell() {
