@@ -146,7 +146,7 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 		// holds does, and a prefix that row shares with one the caller sees names that one.
 		r, seen, resolved, err := s.requestViewer(r)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.writeAuthenticationError(w, r, err)
 			return
 		}
 		// Who asks: the acting person decides which items a prefix may name at all, since an
