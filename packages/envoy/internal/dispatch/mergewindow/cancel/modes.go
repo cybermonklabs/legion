@@ -117,8 +117,6 @@ func (p *pass) startedFromStore(ctx context.Context, branch string, asking merge
 	return p.act(ctx, mergegroupcancel.DecideStarted(mergegroupcancel.Asking{ID: asking.ID, HeadBranch: branch}, listed), r)
 }
 
-// readStored is each run of ids as GitHub's read by its ID answers it (call stored_run_read), in
-// order, leaving out a run GitHub knows no longer.
 func (p *pass) readStored(ctx context.Context, ids []int64) ([]mergegroupcancel.Run, error) {
 	var runs []mergegroupcancel.Run
 	for _, id := range ids {
@@ -300,10 +298,6 @@ func (p *pass) removed(ctx context.Context) result {
 	return p.act(ctx, decision, r)
 }
 
-// removedRuns is the runs of the destroyed head on branch that removed hands its decision, and
-// where it read them (r.runsFrom): each run of stored, the runs of that head and branch the intake
-// recorded, that its record holds unfinished, read by its ID; or, where stored holds none, every
-// run of either event GitHub's listings name.
 func (p *pass) removedRuns(ctx context.Context, branch string, stored []storedRun, r *result) ([]mergegroupcancel.Run, error) {
 	if len(stored) > 0 {
 		r.runsFrom = runsFromStore

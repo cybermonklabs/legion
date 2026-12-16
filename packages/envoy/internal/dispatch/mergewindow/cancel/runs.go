@@ -49,7 +49,6 @@ func RecordRun(ctx context.Context, db DB, run RunRecord, receivedAt time.Time) 
 	return tag.RowsAffected() > 0, nil
 }
 
-// storedRun is a run's row as the worker reads it.
 type storedRun struct {
 	id     int64
 	status string
@@ -72,7 +71,6 @@ const (
 		order by run_id`
 )
 
-// readStoredRuns answers the rows sql selects, by run.
 func readStoredRuns(ctx context.Context, db DB, sql string, args ...any) ([]storedRun, error) {
 	rows, err := db.Query(ctx, sql, args...)
 	if err != nil {
@@ -88,7 +86,6 @@ func readStoredRuns(ctx context.Context, db DB, sql string, args ...any) ([]stor
 	return runs, nil
 }
 
-// unfinished is the id of each of runs whose row does not hold it completed.
 func unfinished(runs []storedRun) []int64 {
 	var ids []int64
 	for _, run := range runs {
@@ -99,7 +96,6 @@ func unfinished(runs []storedRun) []int64 {
 	return ids
 }
 
-// storedIDs is the id of each of runs.
 func storedIDs(runs []storedRun) []int64 {
 	out := make([]int64, len(runs))
 	for i, run := range runs {
