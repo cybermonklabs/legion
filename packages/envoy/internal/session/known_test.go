@@ -378,7 +378,17 @@ func (w *forwardedKeyWatcher) Updates() <-chan jetstream.KeyValueEntry { return 
 // a timed-out scan, and the store reports its bucket open once that read completes.
 func TestAStoreWhoseFirstScanTimedOutOpensOnlyOnceItsRescanCompletes(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
+	// A client on the wall clock whose request wait and bucket-read bound are the time left to the
+	// give-up (bustest.AnsweredOnTheWallClock): client.JS()'s lookup and the STREAM.INFO each
+	// handle open sends (the filling store's serving open and the bus.OpenKeyValue below) wait to
+	// the give-up, where on setupNATS's client each was bus.RequestTimeout's 10 s whatever its
+	// context, and the watcher's scan idle timer, the row's subject, keeps the real clock.
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, append(bustest.AnsweredOnTheWallClock(t), bus.WithReplicas(1))...)
+	if err != nil {
+		t.Fatalf("connect the bus client: %v", err)
+	}
+	bustest.Fixture(client.Conn)
+	t.Cleanup(client.Close)
 	const topic = "notifications.team.timed-out-scan"
 	ids := []string{"ses_timeout_1", "ses_timeout_2", "ses_timeout_3"}
 	// The filling store opens under the test's deadline, and its bucket lookups, the first and the
@@ -738,10 +748,10 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 	if err != nil {
 		t.Fatalf("open the store that fills the bucket: %v", err)
 	}
-	// The connection is a raw one, which no bus client owns, so each write's leader read and its
-	// publishes run under the test's deadline (testwait.Context): with no deadline of its own a write
-	// would wait bus.RequestTimeout's 10 s on the wall clock for that read, and the store's serve
-	// wait (knownBucketServeWait, 10 s, its bucket handle's default timeout) for each publish.
+	// Each write runs under the test's deadline (testwait.Context). Without one, only its leader
+	// read would keep a fixed limit: on this raw connection, which no bus client owns, that read
+	// waits bus.RequestTimeout's 10 s on the wall clock. Its publishes wait this store's serve wait,
+	// which the open above sets to the give-up.
 	for _, id := range held {
 		if err := filling.RecordWithin(testwait.Context(t), KnownSession{SessionID: id, Topics: []string{topic}}); err != nil {
 			t.Fatalf("write the record of %s: %v", id, err)
