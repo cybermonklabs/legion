@@ -1,5 +1,6 @@
 import {
   ComposerPrimitive,
+  type DataMessagePartComponent,
   MessagePrimitive,
   type MessageState,
   type ReasoningMessagePartComponent,
@@ -14,13 +15,7 @@ import {
   useAui,
   useAuiState,
 } from "@assistant-ui/react";
-import {
-  type AgentStreamCommand,
-  isAgentStreamEventId,
-  isAgentStreamPiCardId,
-  type MessageDeliveryMode,
-  splitAgentStreamPiCardText,
-} from "@legion/contracts";
+import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
 import { armsListTabExit, cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import {
   type ChangeEvent,
@@ -38,7 +33,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { ChevronIcon } from "../../components/DisclosureToggle";
+import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
 import { RefusableButton } from "../../components/RefusableButton";
 import { ROW_MARKER } from "../../components/row-marker";
 import { ScrollingText } from "../../components/ScrollingText";
@@ -74,6 +69,7 @@ import {
   textMutedOnSurfaceMuted,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
+  textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import {
   appendToDraft,
@@ -93,6 +89,7 @@ import { ReferenceHostIs } from "../refs/reference-host";
 import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
+import { AGENT_EVENT_PART, type AgentEventData } from "./conversation";
 import { readDispatchMarks, turnKey } from "./dispatch-marks";
 import { type AttachmentTarget, type LivePlace, useLiveViews } from "./live-views";
 import { readNativeQuestion } from "./native-question";
@@ -218,22 +215,58 @@ const MarkdownText: TextMessagePartComponent = ({ text }) => {
   );
 };
 
-const Reasoning: ReasoningMessagePartComponent = ({ text }) => {
+/** How long this view watched a reasoning part stream, in whole seconds and at least one: from
+ *  the render that first drew it streaming to the first that drew it done. No frame carries how
+ *  long a session thought, so it is undefined while the part streams and for a part already done
+ *  when the view first drew it, as on a replayed or fetched turn. */
+function useThoughtSeconds(thinking: boolean): number | undefined {
+  const [since] = useState(() => (thinking ? Date.now() : undefined));
+  const [seconds, setSeconds] = useState<number>();
+  if (!thinking && since !== undefined && seconds === undefined) {
+    setSeconds(Math.max(1, Math.round((Date.now() - since) / 1000)));
+  }
+  return seconds;
+}
+
+/** A turn's reasoning, open while the turn streams and folded to one line once it stops, so a
+ *  long chain of thought does not push the answer off the screen. Once the reader presses the
+ *  toggle, their choice holds whatever the turn does. The words draw only while it is open. */
+const Reasoning: ReasoningMessagePartComponent = ({ status, text }) => {
   const running = useAuiState((state) => state.message.status?.type === "running");
+  const thinking = status.type === "running";
+  const seconds = useThoughtSeconds(thinking);
+  const [pressed, setPressed] = useState<boolean>();
+  const expanded = pressed ?? running;
+  const wordsId = useId();
   const draft = useFrameCoalesced(text);
   const markdown = running ? draft : text;
   return (
-    <div className={`my-1 text-xs italic ${textMutedOnCanvas}`} data-testid="agent-reasoning">
-      <MarkdownBody
-        taskComments={WHOLE_TEXT}
-        elementTiming={rumTracking() && markdown.trim() !== "" ? "agent-live-content" : undefined}
-        markdown={markdown}
-        preservePaintedNodes
-        resolveReferences={!running}
-        softBreaks="line"
-        surface="agent-turn-reasoning"
-        wholeText
+    <div className="my-1" data-testid="agent-reasoning">
+      <DisclosureToggle
+        controls={wordsId}
+        expanded={expanded}
+        label={
+          thinking ? "Thinking…" : seconds === undefined ? "Reasoning" : `Thought for ${seconds} s`
+        }
+        onToggle={() => setPressed(!expanded)}
+        testId="agent-reasoning-toggle"
       />
+      <div className={`text-xs ${textMutedOnCanvas}`} id={wordsId}>
+        {expanded ? (
+          <MarkdownBody
+            taskComments={WHOLE_TEXT}
+            elementTiming={
+              rumTracking() && markdown.trim() !== "" ? "agent-live-content" : undefined
+            }
+            markdown={markdown}
+            preservePaintedNodes
+            resolveReferences={!running}
+            softBreaks="line"
+            surface="agent-turn-reasoning"
+            wholeText
+          />
+        ) : null}
+      </div>
     </div>
   );
 };
@@ -274,19 +307,6 @@ function CorrectedParts({ deleted }: { deleted: PostDeletion | null }): ReactNod
 const EVENT_PREVIEW_CHARS = 480;
 const EVENT_PREVIEW_LINES = 6;
 
-/** Only a complete backtick fence is presentation on a Pi card. Its contents stay literal. */
-function fencedCardWords(text: string): string | undefined {
-  if (!text.startsWith("```")) return undefined;
-  const end = text.indexOf("\n");
-  if (end === -1) return undefined;
-  const fence = text.slice(0, end);
-  const close = `\n${fence}`;
-  if (!/^`{3,}$/.test(fence) || text.length < end + 1 + close.length || !text.endsWith(close)) {
-    return undefined;
-  }
-  return text.slice(end + 1, -close.length);
-}
-
 function eventPreviewEnd(body: string): number {
   const end = Math.min(body.length, EVENT_PREVIEW_CHARS);
   let lines = 1;
@@ -298,41 +318,19 @@ function eventPreviewEnd(body: string): number {
   return end > 0 && (body.codePointAt(end - 1) ?? 0) > 0xffff ? end - 1 : end;
 }
 
-function EventMessage({ turn, piCard }: { turn: string; piCard: boolean }): ReactNode {
-  const content = useAuiState((state) => state.message.content);
+/** A runtime event's or an Envoy card's words (`AgentEventData`): its sender, and its body, which
+ *  folds to a preview past `EVENT_PREVIEW_LINES` lines or `EVENT_PREVIEW_CHARS` characters. */
+const EventPart: DataMessagePartComponent<AgentEventData> = ({ data: { body, code, source } }) => {
   const [expanded, setExpanded] = useState(false);
   const bodyId = useId();
-  const { body, code, previewEnd, source } = useMemo(() => {
-    const firstPart = content[0];
-    const first = firstPart?.type === "text" ? firstPart.text : "";
-    const words: string[] = [];
-    let source = first || "Conversation event:";
-    let code = false;
-    if (piCard) {
-      const { heading, body: text } = splitAgentStreamPiCardText(first);
-      source = heading;
-      const fenced = fencedCardWords(text);
-      code = fenced !== undefined;
-      if (text !== "") words.push(fenced ?? text);
-    }
-    for (let index = 1; index < content.length; index += 1) {
-      const part = content[index];
-      if (part?.type === "text") words.push(part.text);
-    }
-    const body = words.length > 1 ? words.join("\n") : (words[0] ?? "");
-    return { body, code, previewEnd: eventPreviewEnd(body), source };
-  }, [content, piCard]);
+  const previewEnd = eventPreviewEnd(body);
   const foldable = previewEnd < body.length;
   const EventBodyTag = code ? "pre" : "div";
   return (
-    <div
-      className={`mt-4 min-w-0 rounded-lg border px-3 py-2 text-sm ${card} ${borderDefault} ${textPrimaryOnCanvas}`}
-      data-message-id={turn}
-      data-testid="agent-message-event"
-    >
+    <>
       {/* The stream supplies exact characters, not Markdown to interpret. */}
       <ReferenceHostIs host="diff">
-        <h2
+        <p
           className={`mb-1 text-xs font-semibold whitespace-pre-wrap [overflow-wrap:anywhere] ${textSecondaryOnCanvas}`}
           data-testid="agent-event-source"
         >
@@ -342,7 +340,7 @@ function EventMessage({ turn, piCard }: { turn: string; piCard: boolean }): Reac
             taskComments={WHOLE_TEXT}
             variant="inline"
           />
-        </h2>
+        </p>
         {body === "" ? null : (
           <EventBodyTag
             className={`whitespace-pre-wrap [overflow-wrap:anywhere] ${code ? "font-mono text-xs" : ""}`}
@@ -359,20 +357,31 @@ function EventMessage({ turn, piCard }: { turn: string; piCard: boolean }): Reac
         )}
       </ReferenceHostIs>
       {foldable ? (
-        <button
-          aria-controls={bodyId}
-          aria-expanded={expanded}
-          className={`mt-1 flex min-h-8 items-center gap-1 text-xs font-semibold ${textSecondaryOnCanvas}`}
-          data-testid="agent-event-toggle"
-          onClick={() => setExpanded((open) => !open)}
-          type="button"
-        >
-          {expanded ? "Hide full event" : "Show full event"}
-          <span className={disclosureButtonText}>
-            <ChevronIcon expanded={expanded} />
-          </span>
-        </button>
+        <DisclosureToggle
+          controls={bodyId}
+          expanded={expanded}
+          label={expanded ? "Hide full event" : "Show full event"}
+          onToggle={() => setExpanded((open) => !open)}
+          testId="agent-event-toggle"
+          textClassName={textSecondaryOnSurface}
+        />
       ) : null}
+    </>
+  );
+};
+
+/** A module constant: `MessagePrimitive.Parts` draws a part again whenever the `data` it is
+ *  given is a new object. */
+const EVENT_PARTS = { data: { by_name: { [AGENT_EVENT_PART]: EventPart } } };
+
+function EventMessage({ turn }: { turn: string }): ReactNode {
+  return (
+    <div
+      className={`mt-4 min-w-0 rounded-lg border px-3 py-2 text-sm ${card} ${borderDefault} ${textPrimaryOnCanvas}`}
+      data-message-id={turn}
+      data-testid="agent-message-event"
+    >
+      <MessagePrimitive.Parts components={EVENT_PARTS} />
     </div>
   );
 }
@@ -414,16 +423,14 @@ function WithdrawnMark({ body, turn }: { body: string; turn: string }): ReactNod
   );
 }
 
-/** Runtime events and Pi cards have a v1 user role for compatibility, not for styling. A
- *  Dispatch turn already has its own canonical key, so its author and corrections stay intact. */
+/** Runtime events and Pi cards keep the wire's v1 user role for compatibility; what marks one is
+ *  its `agent-event` data part (`toThreadMessages`). */
 function UserMessage(): ReactNode {
   const turn = useTurnKey();
-  const piCard = isAgentStreamPiCardId(turn);
-  return isAgentStreamEventId(turn) || piCard ? (
-    <EventMessage piCard={piCard} turn={turn} />
-  ) : (
-    <PersonMessage turn={turn} />
+  const event = useAuiState((state) =>
+    state.message.content.some((part) => part.type === "data" && part.name === AGENT_EVENT_PART)
   );
+  return event ? <EventMessage turn={turn} /> : <PersonMessage turn={turn} />;
 }
 
 function PersonMessage({ turn }: { turn: string }): ReactNode {

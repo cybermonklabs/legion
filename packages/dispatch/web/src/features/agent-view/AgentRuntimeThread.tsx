@@ -48,7 +48,7 @@ import {
   messageKey,
 } from "./dispatch-marks";
 import { type LivePlace, useLiveViews } from "./live-views";
-import { sendTakes } from "./send-takes";
+import { type SendTake, sendTakes } from "./send-takes";
 import { storedMessages } from "./stored-messages";
 import {
   placeSendRows,
@@ -294,7 +294,7 @@ function mergeTranscript(
   stream: readonly StreamMessage[],
   turns: ReadonlyMap<string, DispatchTurn>,
   stored: readonly AgentConversationMessage[],
-  knownTakes: ReadonlyMap<string, StreamPosition>,
+  knownTakes: ReadonlyMap<string, SendTake>,
   previous: readonly TranscriptMessage[] | undefined,
   shellReports: StoredShellReports,
   rows: ReconciledRows,

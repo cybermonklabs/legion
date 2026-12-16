@@ -11,6 +11,7 @@ import type {
 import {
   compareAgentStreamHistoryPosition,
   completedShellOutput,
+  isAgentStreamEventId,
   isAgentStreamHistoryTie,
   isAgentStreamPiCardId,
   splitAgentStreamPiCardText,
@@ -34,19 +35,17 @@ export function transcriptKey(frame: TranscriptFrame): string {
   return frame.kind === "message" ? `m:${frame.message.id}` : `t:${frame.result.toolCallId}`;
 }
 
-type SequencedStreamMessage = AgentStreamMessage & { readonly firstSequence: number };
-
 /**
  * The live conversation a session is streaming, assembled from frames that arrive in whatever
  * order the session's own concurrent handlers produced them.
  *
  * Every frame is a whole snapshot of one message, so applying them is last-writer-wins by the
  * session's monotonic `seq`: a frame that lost a race is dropped rather than overwriting a newer
- * snapshot of the same message. The thread is ordered by journal sort time (or the host time)
- * and then by the publisher's position. Older frames without positions break ties by id.
+ * snapshot of the same message. The thread is ordered by each message's `at`. Only an older
+ * publisher sends two messages one `at`; their history tie, then their ids, order those.
  */
 export interface AgentConversation {
-  readonly messages: readonly SequencedStreamMessage[];
+  readonly messages: readonly AgentStreamMessage[];
   /** Messages first seen in an earlier transcript page, not in the live stream. */
   readonly historyMessages?: ReadonlySet<string>;
   /** Tool results keyed by tool call id, which is how they find their call. */
@@ -75,11 +74,6 @@ export const EMPTY_CONVERSATION: AgentConversation = {
   messages: [],
   results: {},
 };
-
-/** The time used to place a stream message, not necessarily the time drawn on the turn. */
-export function streamSortTime(message: Pick<AgentStreamMessage, "at" | "sortAt">): number {
-  return message.sortAt ?? message.at;
-}
 
 function clearConversation(state: AgentConversation, fence: number): AgentConversation {
   if (fence <= (state.applied.conversation ?? 0)) return state;
@@ -113,36 +107,17 @@ function readableHistoryTie({
   return isAgentStreamHistoryTie(historyTie) ? historyTie : undefined;
 }
 
-type StreamOrderKey = Pick<AgentStreamMessage, "at" | "sortAt" | "historyTie" | "order">;
-
-/** Sort time, publisher position, then readable history tie. Callers add their id or sequence tie. */
-export function compareStreamOrder(left: StreamOrderKey, right: StreamOrderKey): number {
-  const leftAt = streamSortTime(left);
-  const rightAt = streamSortTime(right);
-  const time = leftAt - rightAt;
-  if (time !== 0) return time;
-  const order = (left.order ?? 0) - (right.order ?? 0);
-  if (order !== 0) return order;
-  return compareAgentStreamHistoryPosition(
-    { at: leftAt, historyTie: left.historyTie },
-    { at: rightAt, historyTie: right.historyTie },
-    readableHistoryTie
-  );
-}
-
-/** The conversation's last tie between two streamed messages: the ids in locale order, then by
- *  code unit for two different ids the locale ranks alike. */
-function compareStreamIds(left: string, right: string): number {
-  return left.localeCompare(right) || (left < right ? -1 : left === right ? 0 : 1);
-}
+type StreamOrderKey = Pick<AgentStreamMessage, "at" | "historyTie" | "id">;
 
 /** Two streamed messages, or their positions (`StreamPosition`), in the conversation's order:
- *  `compareStreamOrder`, then `compareStreamIds`. */
-export function compareMessages(
-  left: StreamOrderKey & { readonly id: string },
-  right: StreamOrderKey & { readonly id: string }
-): number {
-  return compareStreamOrder(left, right) || compareStreamIds(left.id, right.id);
+ *  by `at`. Only an older publisher sends two messages one `at`; they go by their readable
+ *  history tie, then by id in locale order, then by code unit for ids the locale ranks alike. */
+export function compareMessages(left: StreamOrderKey, right: StreamOrderKey): number {
+  const position = compareAgentStreamHistoryPosition(left, right, readableHistoryTie);
+  if (position !== 0) return position;
+  return (
+    left.id.localeCompare(right.id) || (left.id < right.id ? -1 : left.id === right.id ? 0 : 1)
+  );
 }
 
 /** The frame the view applies once its active chain began at `afterSeq`: one that checks out, and
@@ -230,11 +205,9 @@ export function applyRenderableFrame(
   if (before !== undefined && !before.streaming && frame.message.streaming) {
     return { ...state, applied: { ...state.applied, [key]: frame.seq } };
   }
-  // A later snapshot of the same turn must not move it across a Send in the same millisecond.
-  const message = { ...frame.message, firstSequence: before?.firstSequence ?? frame.seq };
   const messages = [...state.messages];
-  if (index === -1) messages.push(message);
-  else messages[index] = message;
+  if (index === -1) messages.push(frame.message);
+  else messages[index] = frame.message;
   messages.sort(compareMessages);
   return {
     ...state,
@@ -277,19 +250,14 @@ export function mergeReplay(
     applied[key] = seq;
     return true;
   };
-  let byID: Map<string, SequencedStreamMessage> | undefined;
+  let byID: Map<string, AgentStreamMessage> | undefined;
   let messagesChanged = false;
   for (const message of replay.messages) {
     if (!accept(`m:${message.id}`)) continue;
     byID ??= new Map(state.messages.map((known) => [known.id, known]));
     const previous = byID.get(message.id);
     if (previous === undefined || previous.streaming || !message.streaming) {
-      // A held turn keeps the sequence it was first seen at, as a live snapshot does in
-      // `applyFrame`, so a replayed snapshot does not move it across a Send in the same millisecond.
-      byID.set(
-        message.id,
-        previous === undefined ? message : { ...message, firstSequence: previous.firstSequence }
-      );
+      byID.set(message.id, message);
       messagesChanged = true;
     }
   }
@@ -324,11 +292,9 @@ export function mergeReplay(
 }
 
 /** History can fill missing messages and results, but cannot update a live snapshot or set
- * live metadata. Its sequence numbers may come from the transcript rather than the stream. A
- * fetched turn is first seen at its page frame's sequence; a transcript-only copy's sequence
- * (`AGENT_STREAM_TRANSCRIPT_SEQ`) is below the stream's, so in a tie of milliseconds that no host
- * tie settles (`StreamPosition`) the turn stays above a Send, and a later live or replayed
- * snapshot keeps that first sequence. */
+ * live metadata. Its sequence numbers may come from the transcript rather than the stream: a
+ * transcript-only copy's (`AGENT_STREAM_TRANSCRIPT_SEQ`) is below the stream's, so a later live
+ * or replayed snapshot of a fetched turn replaces it. */
 export function mergeHistory(
   state: AgentConversation,
   frames: readonly unknown[]
@@ -368,58 +334,98 @@ export function mergeHistory(
 /** One content part of a message assistant-ui renders. */
 type ThreadPart = Exclude<ThreadMessageLike["content"], string>[number];
 
-/** Where a streamed message is placed against stored rows and Sends: its sort time,
- * publisher position, readable history tie, and the sequence of its first snapshot. */
+/** Where a streamed message stands against stored rows and Sends: its `at`, and for an older
+ *  publisher's equal `at` its readable history tie and its id (`compareMessages`). */
 export interface StreamPosition {
   readonly at: number;
   readonly historyTie?: string;
   readonly id: string;
-  readonly order?: number;
-  readonly sequence: number;
 }
 
 export type StreamMessage = KeyedMessage & { readonly stream: StreamPosition };
 
+/** The name of the data part a runtime event or an Envoy card becomes (`AgentEventData`). */
+export const AGENT_EVENT_PART = "agent-event";
+
+/** A runtime event or an Envoy card, read once from its frame: the sender heading, the body
+ *  under it, and whether that body is a card's fenced block, which draws as code. */
+export interface AgentEventData {
+  readonly source: string;
+  readonly body: string;
+  readonly code: boolean;
+}
+
+/** Only a complete backtick fence is presentation on a Pi card. Its contents stay literal. */
+function fencedCardWords(text: string): string | undefined {
+  if (!text.startsWith("```")) return undefined;
+  const end = text.indexOf("\n");
+  if (end === -1) return undefined;
+  const fence = text.slice(0, end);
+  const close = `\n${fence}`;
+  if (!/^`{3,}$/.test(fence) || text.length < end + 1 + close.length || !text.endsWith(close)) {
+    return undefined;
+  }
+  return text.slice(end + 1, -close.length);
+}
+
+/** The one data part a runtime event or an Envoy card becomes, or undefined for any other
+ *  message. The wire marks an event by its id alone (`AgentStreamMessage.id`), and keeps its
+ *  `user` role for webs that predate the data part. */
+function eventParts(message: AgentStreamMessage): ThreadPart[] | undefined {
+  const card = isAgentStreamPiCardId(message.id);
+  if (message.role !== "user" || (!card && !isAgentStreamEventId(message.id))) return undefined;
+  const [first = "", ...rest] = message.parts.flatMap((part) =>
+    part.type === "text" ? [part.text] : []
+  );
+  let data: AgentEventData;
+  if (card) {
+    const { body, heading } = splitAgentStreamPiCardText(first);
+    const fenced = fencedCardWords(body);
+    const words = body === "" ? rest : [fenced ?? body, ...rest];
+    data = { body: words.join("\n"), code: fenced !== undefined, source: heading };
+  } else {
+    data = { body: rest.join("\n"), code: false, source: first || "Conversation event:" };
+  }
+  return [{ data, name: AGENT_EVENT_PART, type: "data" }];
+}
+
 /**
- * The conversation as assistant-ui renders it: a tool call carries its own result.
+ * The conversation as assistant-ui renders it: a tool call carries its own result, and a runtime
+ * event or an Envoy card is one `agent-event` data part (`AgentEventData`).
  *
- * A user message emits text and nothing else. assistant-ui throws on any other part type there
- * ("Unsupported user message part type: reasoning"), and that throw happens where the runtime is
- * built — above the thread, so no boundary around the thread can catch it and the composer goes
- * with the transcript. `isRenderableFrame` already drops such a frame; this is the second guard,
- * because a part type a future publisher adds would otherwise reach the library through a frame
- * this build did not know to refuse.
+ * A user message emits text or that data part and nothing else. assistant-ui throws on any other
+ * part type there ("Unsupported user message part type: reasoning"), and that throw happens where
+ * the runtime is built — above the thread, so no boundary around the thread can catch it and the
+ * composer goes with the transcript. `isRenderableFrame` already drops such a frame; this is the
+ * second guard, because a part type a future publisher adds would otherwise reach the library
+ * through a frame this build did not know to refuse.
  */
 export function toThreadMessages(
   state: Pick<AgentConversation, "messages" | "results">
 ): StreamMessage[] {
   return state.messages.map((message) => ({
-    content: message.parts.flatMap<ThreadPart>((part) => {
-      if (part.type === "text") return [{ text: part.text, type: "text" as const }];
-      if (message.role !== "assistant") return [];
-      if (part.type === "reasoning") return [{ text: part.text, type: "reasoning" as const }];
-      const result = state.results[part.toolCallId];
-      return [
-        {
-          argsText: part.argsText,
-          isError: result?.isError ?? false,
-          result: result?.output,
-          toolCallId: part.toolCallId,
-          toolName: part.toolName,
-          type: "tool-call" as const,
-        },
-      ];
-    }),
+    content:
+      eventParts(message) ??
+      message.parts.flatMap<ThreadPart>((part) => {
+        if (part.type === "text") return [{ text: part.text, type: "text" as const }];
+        if (message.role !== "assistant") return [];
+        if (part.type === "reasoning") return [{ text: part.text, type: "reasoning" as const }];
+        const result = state.results[part.toolCallId];
+        return [
+          {
+            argsText: part.argsText,
+            isError: result?.isError ?? false,
+            result: result?.output,
+            toolCallId: part.toolCallId,
+            toolName: part.toolName,
+            type: "tool-call" as const,
+          },
+        ];
+      }),
     createdAt: new Date(message.at),
     id: message.id,
     role: message.role,
-    stream: {
-      at: streamSortTime(message),
-      historyTie: readableHistoryTie(message),
-      id: message.id,
-      order: message.order,
-      sequence: message.firstSequence,
-    },
+    stream: { at: message.at, historyTie: readableHistoryTie(message), id: message.id },
     // A status belongs to an assistant message alone: assistant-ui refuses one on a user
     // message, and a whole page would fail to render rather than one turn.
     ...(message.role === "assistant"

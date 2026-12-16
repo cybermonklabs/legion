@@ -227,7 +227,10 @@ function readRows(rows: Locator): Promise<ShownRow[]> {
           id,
           kind,
           model: part("agent-message-model")?.textContent ?? null,
-          reasoning: parts("agent-reasoning").map((reasoning) => collapse(reasoning.innerText)),
+          // The words alone, without the fold control `openFolds` pressed to draw them.
+          reasoning: parts("agent-reasoning").map((reasoning) =>
+            collapse(reasoning.querySelector<HTMLElement>(".dispatch-markdown")?.innerText ?? "")
+          ),
           tools: parts("agent-tool-call").map((card) => ({
             args: card.querySelector("pre:not([data-testid])")?.textContent ?? null,
             header: collapse(card.querySelector("button")?.innerText ?? ""),
@@ -248,10 +251,10 @@ function rowIds(rows: Locator): Promise<string[]> {
   );
 }
 
-/** Opens what the rows in `rows` fold away, as a reader does: an event's body past its preview
- *  and each tool call's arguments and result. Called once the rows are drawn, since a row draws
- *  its controls in the render that draws it, and counted once two reads agree. `what` names the
- *  rows, for the failure. */
+/** Opens what the rows in `rows` fold away, as a reader does: an event's body past its preview,
+ *  a settled turn's reasoning and each tool call's arguments and result. Called once the rows are
+ *  drawn, since a row draws its controls in the render that draws it, and counted once two reads
+ *  agree. `what` names the rows, for the failure. */
 async function openFolds(rows: Locator, what: string): Promise<void> {
   const closed = rows.locator('button[aria-expanded="false"]');
   const folds = await settledValue(`${what}: its closed folds`, () => closed.count());

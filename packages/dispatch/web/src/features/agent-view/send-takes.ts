@@ -16,38 +16,36 @@ const keptShape = shape.record({
   takes: shape.array(
     shape.record({
       messageId: shape.string,
-      position: shape.record({
-        at: shape.number,
-        historyTie: shape.optional(shape.string),
-        id: shape.string,
-        order: shape.optional(shape.number),
-        sequence: shape.number,
-      }),
+      position: shape.record({ at: shape.number, id: shape.string }),
     })
   ),
-  version: shape.oneOf(1),
+  version: shape.oneOf(2),
 });
+
+/** Where the session took a stored message: its row's `at` and id, as the session sent them. */
+export type SendTake = Pick<StreamPosition, "at" | "id">;
 
 export interface SendTakes {
   /** Where the session took each stored message, by its Dispatch id, as this tab saw it. */
-  readonly positions: ReadonlyMap<string, StreamPosition>;
+  readonly positions: ReadonlyMap<string, SendTake>;
   /** Keeps each take a merge observed, for the merges after it and for a reload. */
-  readonly remember: (observed: ReadonlyMap<string, StreamPosition>) => void;
+  readonly remember: (observed: ReadonlyMap<string, SendTake>) => void;
 }
 
 /**
- * The takes this tab saw of the stored messages of session `sessionId`: the stream position of
- * each frame whose words matched the stored message it named. The replay a reload reads holds
- * only the newest entries, so a take whose frame left it would leave its stored copy at the stored
- * time; this keeps where the take stood, so the reload draws the message there and every later row
- * below it. A view that never saw the take gets its frame back from native history ("Load earlier
- * turns"). Only what was observed is kept: no words, no acceptance time and no press slot. It is
- * kept as the page keeps its held writes (`../writes/tab-storage.ts`), for one login.
+ * This tab's cache of where the session took each stored message of session `sessionId`: the
+ * `at` and id of the session row whose words matched the stored message it named. The replay a
+ * reload reads holds only the newest entries, so a take whose row left it would leave its stored
+ * copy at the stored time; this keeps the take's `at`, so the reload draws the message there and
+ * every later row below it. A view that never saw the take draws the message at its stored time
+ * until native history brings the row back ("Load earlier turns"). Only the row's `at` and id are
+ * kept: no words, no acceptance time and no press slot. It is kept as the page keeps its held
+ * writes (`../writes/tab-storage.ts`), for one login.
  */
 export function sendTakes(sessionId: string, login: string | undefined): SendTakes {
   const storage = login === undefined ? undefined : pageStorage();
   const key = `${ENTRY_PREFIX}${login}:${sessionId}`;
-  const positions = new Map<string, StreamPosition>();
+  const positions = new Map<string, SendTake>();
   const kept = storage === undefined ? undefined : readEntry(storage, key);
   if (keptShape(kept) && kept.login === login && kept.sessionId === sessionId) {
     for (const { messageId, position } of kept.takes) positions.set(messageId, position);
@@ -56,20 +54,11 @@ export function sendTakes(sessionId: string, login: string | undefined): SendTak
     positions,
     remember(observed) {
       let changed = false;
-      for (const [messageId, position] of observed) {
+      for (const [messageId, { at, id }] of observed) {
         const before = positions.get(messageId);
-        if (
-          before !== undefined &&
-          before.id === position.id &&
-          before.at === position.at &&
-          before.order === position.order &&
-          before.historyTie === position.historyTie &&
-          before.sequence === position.sequence
-        ) {
-          continue;
-        }
+        if (before !== undefined && before.id === id && before.at === at) continue;
         positions.delete(messageId);
-        positions.set(messageId, position);
+        positions.set(messageId, { at, id });
         changed = true;
       }
       for (const messageId of positions.keys()) {
@@ -79,7 +68,7 @@ export function sendTakes(sessionId: string, login: string | undefined): SendTak
       if (!changed || storage === undefined) return;
       const takes = Array.from(positions, ([messageId, position]) => ({ messageId, position }));
       try {
-        storage.setItem(key, JSON.stringify({ login, sessionId, takes, version: 1 }));
+        storage.setItem(key, JSON.stringify({ login, sessionId, takes, version: 2 }));
       } catch {
         // A tab whose storage refuses the entry keeps its takes for this page's life only.
       }

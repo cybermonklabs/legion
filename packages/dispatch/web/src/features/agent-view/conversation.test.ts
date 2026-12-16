@@ -164,16 +164,13 @@ describe("the live conversation", () => {
     expect(toThreadMessages(state).map((entry) => entry.id)).toEqual(["u10", "a90"]);
   });
 
-  test("equal timestamps follow publisher order even when the latest snapshot arrives first", () => {
-    const reply = message(19, "a50", 50, "done", false);
-    if (reply.kind !== "message") throw new Error("expected a message frame");
-    const orderedReply = { ...reply, message: { ...reply.message, order: 14 } };
+  test("a row a millisecond after another stands after it, whatever its id, even when its latest snapshot arrives first", () => {
+    const reply = message(19, "a51", 51, "done", false);
     const announcement = {
       kind: "message",
       message: {
         at: 50,
         id: "z50",
-        order: 13,
         parts: [{ text: "Oh My Pi background result:", type: "text" }],
         role: "user",
         streaming: false,
@@ -182,30 +179,23 @@ describe("the live conversation", () => {
       v: 1,
     } satisfies AgentStreamFrame;
     const state = applyFrames(EMPTY_CONVERSATION, [
-      orderedReply,
+      reply,
       announcement,
-      { ...orderedReply, seq: 20, message: { ...orderedReply.message, streaming: true } },
+      { ...reply, seq: 20, message: { ...reply.message, streaming: true } },
     ]);
-    expect(toThreadMessages(state).map((entry) => entry.id)).toEqual(["z50", "a50"]);
+    expect(toThreadMessages(state).map((entry) => entry.id)).toEqual(["z50", "a51"]);
     expect(toThreadMessages(state)[0]?.content).toEqual(announcement.message.parts);
     expect(state.messages.at(-1)?.streaming).toBe(false);
   });
 
-  test("equal timestamps in old version-1 frames keep the same order live and on replay", () => {
+  test("equal timestamps in old version-1 frames draw the same rows live and on replay", () => {
     const draft = message(1, "z50", 50, "first draft", true);
     const other = message(2, "a50", 50, "second", false);
     const settled = message(3, "z50", 50, "first", false);
     const live = applyFrames(EMPTY_CONVERSATION, [draft, other, settled]);
     const replay = applyFrames(EMPTY_CONVERSATION, [other, settled]);
     expect(toThreadMessages(live).map((entry) => entry.id)).toEqual(["a50", "z50"]);
-    // The first snapshot's sequence is per run by design (`firstSequence`); nothing drawn is.
-    const [liveRows, replayRows] = [live, replay].map((state) =>
-      toThreadMessages(state).map(({ stream: { sequence: _sequence, ...stream }, ...row }) => ({
-        ...row,
-        stream,
-      }))
-    );
-    expect(replayRows).toEqual(liveRows);
+    expect(toThreadMessages(replay)).toEqual(toThreadMessages(live));
   });
 
   test("a late conversation clear removes abandoned frames without removing its replacement", () => {
@@ -370,6 +360,77 @@ describe("a frame this build cannot render", () => {
   });
 });
 
+/** A user message as the wire carries it to every web, old or new: version 1, text parts only. */
+function userMessage(
+  seq: number,
+  id: string,
+  ...texts: string[]
+): Extract<AgentStreamFrame, { kind: "message" }> {
+  return {
+    kind: "message",
+    message: {
+      at: seq * 10,
+      id,
+      parts: texts.map((text) => ({ text, type: "text" as const })),
+      role: "user",
+      streaming: false,
+    },
+    seq,
+    v: 1,
+  };
+}
+
+// A runtime event and an Envoy card reach the web as user messages, so a web older than the data
+// part still draws them; this web reads each one once into the part its thread draws.
+describe("a runtime event or an Envoy card in the thread", () => {
+  test("a runtime event is one agent-event data part: its first text part names the sender, the rest are its body", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      userMessage(1, "e:omp:hook", "Oh My Pi hook:", "First line", "Second line"),
+    ]);
+    const [row] = toThreadMessages(state);
+    expect(row?.role).toBe("user");
+    expect(row?.content).toEqual([
+      {
+        data: { body: "First line\nSecond line", code: false, source: "Oh My Pi hook:" },
+        name: "agent-event",
+        type: "data",
+      },
+    ]);
+  });
+
+  test("an Envoy card's sender is the heading its text opens with, and a fenced body is code", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      userMessage(1, "c10:notice", "Envoy message from Planner:\n\n```\nfrom: Planner\n```"),
+    ]);
+    expect(toThreadMessages(state)[0]?.content).toEqual([
+      {
+        data: { body: "from: Planner", code: true, source: "Envoy message from Planner:" },
+        name: "agent-event",
+        type: "data",
+      },
+    ]);
+  });
+
+  test("a runtime event whose sender part is empty is named a conversation event", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [userMessage(1, "e:omp:quiet", "", "Body")]);
+    expect(toThreadMessages(state)[0]?.content).toEqual([
+      {
+        data: { body: "Body", code: false, source: "Conversation event:" },
+        name: "agent-event",
+        type: "data",
+      },
+    ]);
+  });
+
+  test("a person's user message keeps its text parts", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [userMessage(1, "u10", "Hello", "again")]);
+    expect(toThreadMessages(state)[0]?.content).toEqual([
+      { text: "Hello", type: "text" },
+      { text: "again", type: "text" },
+    ]);
+  });
+});
+
 // A person's direct message from Dispatch becomes the session's own user turn, and the session
 // tags that user message with the Dispatch message's id, so the view can show it once. The bus is
 // open to any client, so the tag is honoured only where the publisher's contract puts it.
@@ -425,7 +486,6 @@ describe("a user message a person's Dispatch message became", () => {
         at: 20,
         dispatchMessageId: "m-card",
         id: "c20:delivery",
-        order: 4,
         parts: [
           { text: "Envoy message from dispatch:\n\nLook at this", type: "text" },
           { text: "[image]", type: "text" },
@@ -452,11 +512,7 @@ describe("a user message a person's Dispatch message became", () => {
       expect(turnSaysBody({ ...turn, text: `${turn.text}\n[approved]` }, body)).toBe(false);
       expect(turnSaysBody({ ...turn, text: `${turn.text}\n[image]` }, body)).toBe(false);
       expect(turnSaysBody({ ...turn, text: `${turn.text}\n![ship it](other)` }, body)).toBe(false);
-      expect(toThreadMessages(state)[0]?.stream).toMatchObject({
-        at: 20,
-        id: frame.message.id,
-        order: 4,
-      });
+      expect(toThreadMessages(state)[0]?.stream).toEqual({ at: 20, id: frame.message.id });
     }
   });
 

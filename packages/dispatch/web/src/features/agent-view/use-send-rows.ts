@@ -8,7 +8,6 @@ import { agentMessage, isSessionSend } from "../conversation/send-request";
 import { isViewer } from "../refs/actor";
 import {
   compareMessages,
-  compareStreamOrder,
   type DispatchTurn,
   matchTurnBody,
   type StreamMessage,
@@ -347,16 +346,10 @@ interface PlacedTranscript {
   readonly taken: ReadonlyMap<string, StreamPosition>;
 }
 
-/** A streamed row is placed at its sort time (`StreamPosition.at`), which differs from the time it
- *  draws only where the journal's order differs from the host timestamps. */
+/** A row stands at its stream position's `at` where it has one (a streamed row, or a stored
+ *  message at the session's take of it), else at the time it draws. */
 const messageTime = (message: TranscriptMessage): number =>
   message.stream?.at ?? message.createdAt?.getTime() ?? 0;
-
-/** Arrival against a Send: sort time, publisher position, history tie, then the first snapshot's
- * sequence, which a later snapshot of the same turn keeps. */
-function compareStream(left: StreamPosition, right: StreamPosition): number {
-  return compareStreamOrder(left, right) || left.sequence - right.sequence;
-}
 
 function anchorOf(message: TranscriptMessage | undefined): TranscriptTail | null {
   return message === undefined ? null : { at: messageTime(message), id: messageKey(message) };
@@ -382,7 +375,7 @@ function isAfterSend(
   }
   const stream = row.stream;
   if (stream !== undefined && send.stream !== undefined) {
-    return compareStream(stream, send.stream) > 0;
+    return compareMessages(stream, send.stream) > 0;
   }
   if (position === null) return true;
   if ("at" in position) {
@@ -393,7 +386,7 @@ function isAfterSend(
   const seen = position.seenStreamTail;
   return (
     !replayedIds.has(stream.id) &&
-    (seen === undefined || (stream.id !== seen.id && compareStream(stream, seen) > 0))
+    (seen === undefined || (stream.id !== seen.id && compareMessages(stream, seen) > 0))
   );
 }
 
@@ -401,10 +394,10 @@ function isAfterSend(
  *  My Pi took first: a turn frame lost live reaches the view with the reconnect replay, after the
  *  row. Only a take, a Send in `awaited` that now has its turn, starts a move. A Send taken in an
  *  earlier placement never starts one, since the row's side of it was settled then, so a
- *  corrected publisher order alone never moves a drawn row; a move that a later take starts can
- *  still carry the row across such a Send. The scan passes a Send whose turn the row does not
- *  follow: since Oh My Pi can take a later Send first, a Send above a take can hold a later turn,
- *  one that can reach the view live before the replay brings the take's. */
+ *  corrected `at` alone never moves a drawn row; a move that a later take starts can still carry
+ *  the row across such a Send. The scan passes a Send whose turn the row does not follow: since
+ *  Oh My Pi can take a later Send first, a Send above a take can hold a later turn, one that can
+ *  reach the view live before the replay brings the take's. */
 function belowLostEcho(
   row: TranscriptMessage,
   group: number,
@@ -418,7 +411,7 @@ function belowLostEcho(
   for (let i = group; i < sends.length; i++) {
     const send = sends[i]?.send;
     const turn = send?.stream;
-    if (send === undefined || turn === undefined || compareStream(stream, turn) <= 0) continue;
+    if (send === undefined || turn === undefined || compareMessages(stream, turn) <= 0) continue;
     pastTake ||= awaited?.has(send.message.id) === true;
     if (pastTake) below = i + 1;
   }
@@ -586,7 +579,7 @@ export function placeSendRows(
     const stream = row.stream;
     if (
       stream !== undefined &&
-      (streamTail === undefined || compareStream(stream, streamTail) > 0)
+      (streamTail === undefined || compareMessages(stream, streamTail) > 0)
     ) {
       streamTail = stream;
     }
@@ -623,7 +616,7 @@ export function placeSendRows(
       const turn = entry.send.stream;
       if (
         i > firstWaiting
-          ? row.stream !== undefined && turn !== undefined && compareStream(row.stream, turn) > 0
+          ? row.stream !== undefined && turn !== undefined && compareMessages(row.stream, turn) > 0
           : isAfterSend(row, entry.send, entry.position, replayedIds, missingAnchors)
       ) {
         group = i;
@@ -637,7 +630,7 @@ export function placeSendRows(
   }
 
   // On each side of a Send, streamed rows fill the slots streamed rows hold in stream order, which
-  // a corrected publisher position can change after they were drawn; a stored row keeps its slot.
+  // a corrected `at` can change after they were drawn; a stored row keeps its slot.
   const messages: TranscriptMessage[] = [];
   let lastRow: TranscriptMessage | undefined;
   for (let i = 0; i <= sends.length; i++) {

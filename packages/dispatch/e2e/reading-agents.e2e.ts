@@ -201,6 +201,8 @@ test("agent-turn-reasoning: a live turn's reasoning draws every form but a quest
   ]);
   await page.goto(`/agents/${READING_SESSION_ID}/live`);
   const reasoning = frontLiveView(page).getByTestId("agent-reasoning");
+  // A settled turn's reasoning is folded away until a press opens it.
+  await reasoning.getByTestId("agent-reasoning-toggle").click();
   await expectReadsReferences(reasoning, world, "link");
 });
 
@@ -221,7 +223,7 @@ test("agent-event-words: the live event heading and body keep their literal char
   );
   await page.goto(`/agents/${READING_SESSION_ID}/live`);
   const event = frontLiveView(page).getByTestId("agent-message-event");
-  const heading = event.getByRole("heading");
+  const sender = event.getByTestId("agent-event-source");
   const shown = event.getByTestId("agent-event-body");
   const toggle = event.getByRole("button");
   await toggle.click();
@@ -229,7 +231,7 @@ test("agent-event-words: the live event heading and body keep their literal char
 
   await page.reload();
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
-  expect(await heading.textContent()).toBe(source);
+  expect(await sender.textContent()).toBe(source);
   expect(await shown.textContent()).toBe(`${preview}…`);
   await toggle.click();
   await expect(toggle).toHaveAttribute("aria-expanded", "true");

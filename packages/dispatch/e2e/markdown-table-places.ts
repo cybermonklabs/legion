@@ -193,11 +193,11 @@ const READING_MOUNTS: Partial<
     "features/activity/EventBody.tsx EventBody": body("activity-event-body"),
   },
   "agent-event-words": {
-    "features/agent-view/AgentThread.tsx EventMessage #1": inline(
-      "EventMessage's source heading, under the diff host, which paints plain text"
+    "features/agent-view/AgentThread.tsx EventPart #1": inline(
+      "EventPart's source heading, under the diff host, which paints plain text"
     ),
-    "features/agent-view/AgentThread.tsx EventMessage #2": inline(
-      "EventMessage's event words, under the diff host, which paints plain text"
+    "features/agent-view/AgentThread.tsx EventPart #2": inline(
+      "EventPart's event words, under the diff host, which paints plain text"
     ),
   },
   "agent-held-send": {
@@ -753,7 +753,10 @@ export async function visitBlockPlaces(
           { text: markdown, type: "reasoning" },
           { text: "The release checks are ready.", type: "text" },
         ]);
-        return view.getByTestId("agent-reasoning");
+        const reasoning = view.getByTestId("agent-reasoning");
+        // A settled turn's reasoning is folded away until a press opens it.
+        await reasoning.getByTestId("agent-reasoning-toggle").click();
+        return reasoning;
       }),
       "agent-held-send": agents(async () => {
         const lead = "Ready for the next check.";

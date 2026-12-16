@@ -1414,15 +1414,16 @@ test("runtime events and Pi cards name their senders and keep their full folded 
   live.frame(piCard);
 
   const thread = within(await screen.findByTestId("agent-thread"));
-  await thread.findByRole("heading", { name: cardSource });
+  const sourceOf = (row: HTMLElement) => within(row).getByTestId("agent-event-source").textContent;
   const rows = () => thread.getAllByTestId("agent-message-event");
+  await waitFor(() => expect(rows().map(sourceOf)).toContain(cardSource));
   const ids = [short.message.id, long.message.id, piCard.message.id];
   const [shortRow, longRow, cardRow] = rows();
   if (shortRow === undefined || longRow === undefined || cardRow === undefined) {
     throw new Error("the live stream did not draw all three event rows");
   }
-  const sourceOf = (row: HTMLElement) => within(row).getByRole("heading").textContent;
   const bodyOf = (row: HTMLElement) => within(row).getByTestId("agent-event-body");
+  expect(thread.queryAllByRole("heading")).toEqual([]);
   expect(rows().map((row) => row.getAttribute("data-message-id"))).toEqual(ids);
   expect(sourceOf(shortRow)).toBe(shortSource);
   expect(bodyOf(shortRow).textContent).toBe(shortBody);
@@ -1466,36 +1467,34 @@ test("runtime events and Pi cards name their senders and keep their full folded 
   expect(bodyOf(longRow).textContent).toBe(longPreview);
 });
 
-test("the live thread keeps journal order when it merges stored messages", async () => {
+test("the live thread keeps the transcript's order when it merges stored messages", async () => {
   const at = Date.parse("2026-09-27T21:16:15.120Z");
   const first = userFrame(1, at, "Context first");
-  const second = userFrame(2, at - 2, "Previously timestamped card");
+  // A card stamped before the context but written after it stands a millisecond after it.
+  const second = userFrame(2, at + 1, "Card written after the context");
   renderLiveView({
     agentState: {},
     messages: [
       {
-        message: message("later", "Stored later", { created_at: "2026-09-27T21:16:15.1208Z" }),
+        message: message("later", "Stored later", { created_at: "2026-09-27T21:16:15.1218Z" }),
         replies: [],
       },
       {
-        message: message("earlier", "Stored earlier", { created_at: "2026-09-27T21:16:15.1201Z" }),
+        message: message("earlier", "Stored earlier", { created_at: "2026-09-27T21:16:15.1211Z" }),
         replies: [],
       },
     ],
     putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
-    replay: [
-      { ...second, message: { ...second.message, order: 2, sortAt: at } },
-      { ...first, message: { ...first.message, order: 1 } },
-    ],
+    replay: [second, first],
   });
 
   const thread = await screen.findByTestId("agent-thread");
-  await within(thread).findByText("Previously timestamped card");
+  await within(thread).findByText("Card written after the context");
   expect(
     within(thread)
       .getAllByTestId("agent-message-user")
       .map((node) => node.textContent)
-  ).toEqual(["Context first", "Previously timestamped card", "Stored earlier", "Stored later"]);
+  ).toEqual(["Context first", "Card written after the context", "Stored earlier", "Stored later"]);
 });
 
 test("the first live turn shows a disabled earlier-turn control until the replay settles it", async () => {
@@ -3142,19 +3141,17 @@ test.each([
   };
   const sent = message("placement-send", body, { created_at: "2026-09-27T21:17:00.000001Z" });
   const storedAnswer = sessionReply(sent.id, reply);
-  // The host clock is ahead of Dispatch's. Echo and answer share a host millisecond, which the
-  // publisher's journal position settles, live and after a reload alike.
+  // The host clock is ahead of Dispatch's. The publisher stands each row a millisecond after the
+  // one before it, so the answer stands after the echo whichever reaches the view first.
   const host = Date.parse("2026-09-27T21:18:00Z");
   const olderFrame = userFrame(1, Date.parse("2026-09-27T21:16:16Z"), streamedOlder);
   const olderLiveFrame = (seq: number, streaming: boolean) => {
-    const turn = assistantFrame(seq, host, streamedOlder, undefined, streaming);
+    const turn = assistantFrame(seq, host - 2, streamedOlder, undefined, streaming);
     return { ...turn, message: { ...turn.message, id: "older-live-turn" } };
   };
   const middleFrame = userFrame(2, host - 1, middle);
-  const echoFrame = userFrame(3, host, body, sent.id);
-  const echo = { ...echoFrame, message: { ...echoFrame.message, order: 3 } };
-  const answerFrame = assistantFrame(4, host, reply);
-  const streamedAnswer = { ...answerFrame, message: { ...answerFrame.message, order: 4 } };
+  const echo = userFrame(3, host, body, sent.id);
+  const streamedAnswer = assistantFrame(4, host + 1, reply);
   mockDispatch({
     agentState: {},
     agents: [agent],
@@ -3348,7 +3345,7 @@ test.each([
   }
 });
 
-test("a same-millisecond reply that arrives before a queued Send's turn stays above it", async () => {
+test("a reply that arrives before a queued Send's turn stays above it", async () => {
   const at = Date.now();
   const { held: answers } = holdSends();
   const first = "First queued Send";
@@ -3377,8 +3374,8 @@ test("a same-millisecond reply that arrives before a queued Send's turn stays ab
     await tick(0);
 
     view.frame(userFrame(2, at + 1, first, "queued-1"));
-    // In the echo's millisecond and after it by sequence, the reply goes below the Send it answers.
-    view.frame(assistantFrame(3, at + 1, "The reply to the first Send"));
+    // A millisecond after the echo, the reply goes below the Send it answers.
+    view.frame(assistantFrame(3, at + 2, "The reply to the first Send"));
     await tick(0);
     const reply = screen.getByText("The reply to the first Send");
     expect(screen.getByText(first)).toBe(firstText);
@@ -3848,6 +3845,10 @@ test("draft Dispatch references stay inert until the assistant turn settles", as
     expect(getReferences).not.toHaveBeenCalled();
 
     send(2, askId, false);
+    // The settled turn folds its reasoning away, and a press opens it again.
+    const toggle = turn.getByTestId("agent-reasoning-toggle");
+    await waitFor(() => expect(toggle).toHaveAttribute("aria-expanded", "false"));
+    await userEvent.setup().click(toggle);
     const href = `/issues/CORE-1/asks/${askId}`;
     await waitFor(() => {
       expect(turn.queryByTestId("agent-message-running")).not.toBeInTheDocument();
