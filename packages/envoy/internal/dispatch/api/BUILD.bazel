@@ -2018,7 +2018,7 @@ go_test(
         "//packages/envoy/internal/explaintest:testdata/bitmap_recheck.json",  # keep
         "//packages/envoy/internal/explaintest:testdata/verbose_buffers.json",  # keep
     ],
-    deadline = 4200,  # keep
+    deadline = 900,  # keep
     embed = [":api"],
     embedsrcs = [
         "testdata/listing-main-8d354c25-paged.sql",
@@ -2247,7 +2247,7 @@ go_test_part(
         anchored([name for name in GROUPS[0] if name not in DISPATCH_CLI]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
-    deadline = 4200,
+    deadline = 900,
     race = "on",
     tags = [
         "daily-compare",
@@ -2266,7 +2266,7 @@ go_test_part(
         anchored([name for name in GROUPS[1] if name not in DISPATCH_CLI]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
-    deadline = 4200,
+    deadline = 900,
     race = "on",
     tags = [
         "daily-compare",
