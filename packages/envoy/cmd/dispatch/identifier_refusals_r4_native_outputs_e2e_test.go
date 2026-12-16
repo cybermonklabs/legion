@@ -1092,7 +1092,7 @@ func r4NativeCaseClaimHolderIDAllRoutes(t *testing.T, h *identifierRefusalsHarne
 		go func() {
 			ans, te, win, logs, clocks := eph.Stack.sendBuiltWitnessed(t, req)
 			obs := r4NativeObservedFromAnswer(req.Method, ans, te, win, eph.Stack.Health.Commit)
-			obs.Clocks, obs.Sent = clocks, eph.Stack.sentRequest(req, "/api/v2/issues/{key}/claim")
+			obs.Clocks, obs.BuiltCommit, obs.Sent = clocks, eph.Stack.Input.DispatchCommit, eph.Stack.sentRequest(req, "/api/v2/issues/{key}/claim")
 			done <- result{ans: ans, obs: obs, logs: logs}
 		}()
 
