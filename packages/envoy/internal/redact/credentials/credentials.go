@@ -4,9 +4,10 @@
 //
 // It runs gitleaks' default rule set, the gitleaks.toml of the release packages/envoy/go.mod
 // pins, and the rules of credentials.toml beside it, through the gitleaks engine itself, so no
-// shape lives in Go code here. The engine runs each rule's pattern alone over the text: no
-// pattern of one rule waits on another's, so the work grows with the text and the matches, not
-// with the matches times the text.
+// shape lives in Go code here. The engine's work grows faster than the text: for each finding it
+// walks the text's line breaks to place it, and a rule's allowlist can read the finding's whole
+// line, so a text of many findings costs about the findings times the text. Spans therefore reads
+// at most the first ScanBytes of a text.
 package credentials
 
 import (
@@ -69,20 +70,40 @@ func newDetector(extra string) (*detect.Detector, error) {
 	return d, nil
 }
 
+// ScanBytes is the most of a text Spans reads: its first 4 KiB. That holds the 80 runes a
+// pull-request result line prints and the credentials it leaves out around them, an RSA private
+// key of 4096 bits (about 3.2 KB) among them, and a broker's argument whole, which a release cuts
+// to 256 bytes. The detector's work on a text made to cost it the most grows with the square of
+// the text, so the cap is what bounds the work of one call, whatever a caller passes.
+const ScanBytes = 4 << 10
+
 // Spans is the byte span, [start, end), of each credential in text, in order, with spans that
 // overlap or touch joined into one, and nil where text holds none. A span is a finding's secret:
 // the part of the match its rule captures (a URL's userinfo, an assignment's value), or the whole
 // match where the rule captures nothing (a private key). A text that holds a line break is scanned
 // again with its line breaks taken out, so a token a terminal wrapped across lines is found too,
 // at a span that runs over the break.
+//
+// Spans reads the first ScanBytes of a longer text as a cut text (CutSpans), and its last span runs
+// from the start of the word that cut runs through to the text's end: the rest is never read, so a
+// credential may stand in it.
 func Spans(text string) [][]int {
-	return spans(detector(), text)
+	if len(text) <= ScanBytes {
+		return spans(detector(), text)
+	}
+	read := text[:ScanBytes]
+	return merged(append(withLastWord(read, spans(detector(), read)), []int{len(read), len(text)}))
 }
 
 // CutSpans is Spans of a text that was cut at its end, with the last word added: the bytes after
 // the text's last blank, which may be the start of a credential no rule finds until it is whole.
 func CutSpans(text string) [][]int {
-	found := Spans(text)
+	return withLastWord(text, Spans(text))
+}
+
+// withLastWord is found with the span of text's last word added: the bytes after its last blank,
+// none where text ends in one.
+func withLastWord(text string, found [][]int) [][]int {
 	word := 0
 	if blank := strings.LastIndexFunc(text, unicode.IsSpace); blank >= 0 {
 		_, size := utf8.DecodeRuneInString(text[blank:])

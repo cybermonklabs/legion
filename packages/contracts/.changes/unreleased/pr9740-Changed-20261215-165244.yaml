@@ -5,7 +5,7 @@ body: |-
   `schemas/dispatch-openapi/` and `schemas/dispatch-openapi-v2/`, say that the pull-request body
   line carries the reading, or the check's words, as written on one line, cut to 80 runes with
   `…` at the cut, and leaves out each word that holds part of a credential the detector finds:
-  gitleaks' default rules and the rules Dispatch adds to them; that it reads the first 8 KiB of a
+  gitleaks' default rules and the rules Dispatch adds to them; that it reads the first 4 KiB of a
   reading and leaves out the word that limit runs through; that it names a CI run by every word
   of its name unless the name holds a credential; and that a check's and a requirement's text
   keep bare URLs and autolinks as written.

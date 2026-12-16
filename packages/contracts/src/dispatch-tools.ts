@@ -2909,7 +2909,7 @@ export const dispatchToolSpecs = [
       "into the pull-request body unchanged: it is the one grammar every writer uses. It carries " +
       "the reading's words as written on one line, but leaves out each word that holds part of " +
       "a credential the detector finds (gitleaks' default rules and the rules Dispatch adds to " +
-      "them), with one `…` in place of each run of them. It reads the first 8 KiB of the reading, " +
+      "them), with one `…` in place of each run of them. It reads the first 4 KiB of the reading, " +
       "leaving out the word that limit runs through, and cuts the rest at a word boundary to 80 " +
       "characters with `…` at the cut. The record keeps the whole reading. " +
       "--dry-run prints the line the record would print, and records nothing. " +

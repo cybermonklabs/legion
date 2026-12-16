@@ -13,13 +13,13 @@ body: |-
   header, a cookie a `curl -b` or `--cookie` argument sends, an AWS secret access key or Azure
   account key after its name, and a private key cut before its END line. A token a terminal
   wrapped across two lines is found too. Each run of such words leaves one `…` in its place. The
-  line reads the first 8 KiB of a text and leaves out the word that limit runs through.
-  Dispatch no longer leaves out a word that holds an issue key, a `dispatch://`
+  detector reads the first 4 KiB of a text and hides the rest from the word that limit runs
+  through. Dispatch no longer leaves out a word that holds an issue key, a `dispatch://`
   address, a URL without a credential, a host below or ending in `.internal`, a Tailscale MagicDNS
   host, one of this Dispatch's own hosts, markup, a mention or any punctuation outside a short
   list, and no longer reads its projects' keys to write the line. A CI run is named by every word
   of its name, and `the CI run the check names` where the name holds a credential or is longer
-  than 8 KiB. A check's text and a requirement's text, which `dispatch results`, the coverage
+  than 4 KiB. A check's text and a requirement's text, which `dispatch results`, the coverage
   report and the Spec tab show, now keep each bare URL and autolink as written; a Markdown link
   still keeps its text alone. The secrets broker's log of the command a release starts redacts
   each credential the same detector finds, in place of its own list of token shapes, and the last

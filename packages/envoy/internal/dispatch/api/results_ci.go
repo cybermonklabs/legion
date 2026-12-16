@@ -737,12 +737,12 @@ func ciUnconcluded(check displaymodel.CheckBlock, name string, head *delivery.Ne
 
 // ciRunOfLine is the run a check's ci_check names as a pull-request body line names it: `CI run`
 // and the name's words joined by single blanks, so the line stays one line. A name with no words,
-// one longer than the line reads of a text (lineReadBytes), which no run is named, or one that
-// holds a credential (credentials.Spans), reads `the CI run the check names`: what is left of a
-// name that lost a word is a run nobody can find.
+// or one that holds a credential (credentials.Spans), reads `the CI run the check names`: what is
+// left of a name that lost a word is a run nobody can find. So does a name longer than the
+// detector reads (credentials.ScanBytes), which no run has, since Spans hides the rest of it.
 func ciRunOfLine(name string) string {
 	fields := strings.Fields(name)
-	if len(fields) == 0 || len(name) > lineReadBytes || credentials.Spans(name) != nil {
+	if len(fields) == 0 || credentials.Spans(name) != nil {
 		return "the CI run the check names"
 	}
 	return "CI run " + strings.Join(fields, " ")

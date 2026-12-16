@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/redact/credentials"
 	"github.com/sjawhar/envoy/internal/redact/credentials/credentialstest"
 )
 
@@ -265,7 +266,7 @@ func TestTheCIVerdictLineNamesTheRunThatProvedIt(t *testing.T) {
 func TestTheLineStopsReadingOnceItsTextPassesTheCut(t *testing.T) {
 	t.Parallel()
 	body := strings.Repeat("abcd ", 17) + "box.example-tailnet.ts.net dispatch.internal.example/x efgh"
-	_, found, _ := lineReading(body)
+	found := credentials.Spans(body)
 	whole := lineCut(strings.Join(strings.Fields(body), " "))
 	if got := lineCut(lineWordsThrough(body, found, checkResultReadingRunes)); got != whole {
 		t.Fatalf("the line from the shortened reading = %q, want the whole reading's %q", got, whole)
@@ -473,10 +474,10 @@ func TestTheEarlyStopPrintsWhatJoiningTheWholeTextPrints(t *testing.T) {
 				r := rand.New(&start)
 				for range min(perShard, earlyStopBodies-shard*perShard) {
 					body := earlyStopBody(r)
-					read, found, _ := lineReading(body)
-					wholeJoined := wholeTextKept(read, found)
+					found := credentials.Spans(body)
+					wholeJoined := wholeTextKept(body, found)
 					whole := lineCut(wholeJoined)
-					stoppedJoined := lineWordsThrough(read, found, checkResultReadingRunes)
+					stoppedJoined := lineWordsThrough(body, found, checkResultReadingRunes)
 					if stoppedJoined != wholeJoined {
 						stopped.Add(1)
 					}
@@ -488,7 +489,7 @@ func TestTheEarlyStopPrintsWhatJoiningTheWholeTextPrints(t *testing.T) {
 							t.Errorf("for %q the early stop prints %q, joining the whole text prints %q", body, got, whole)
 						}
 					}
-					if lineCut(lineWordsThrough(read, found, checkResultReadingRunes-1)) != whole {
+					if lineCut(lineWordsThrough(body, found, checkResultReadingRunes-1)) != whole {
 						controlMismatches.Add(1)
 					}
 				}
@@ -560,18 +561,18 @@ func credentialProbes() []struct{ name, reading, want string } {
 // access key id, every word of a PEM private key, which spans several words, a word of more than
 // the budget that holds a token, and each probe of credentialProbes. A host, an issue key and a
 // dispatch:// address in the same text stay. A reading of which only left-out words remain says
-// so. The line reads no further than lineReadBytes: the word that limit runs through is left out,
-// and no word past it is read. The control is a word one character short of a GitHub token's
-// shape, which stays.
+// so. The detector reads no further than credentials.ScanBytes: the word that limit runs through is
+// left out, and so is every word past it. The control is a word one character short of a GitHub
+// token's shape, which stays.
 func TestBothLineKindsDropEachCredential(t *testing.T) {
 	t.Parallel()
 	agent := credentialstest.SecretOf("a Dispatch agent token")
 	github := credentialstest.SecretOf("a GitHub token")
 	aws := credentialstest.SecretOf("an AWS access key id")
 	pem := credentialstest.SecretOf("a PEM private key")
-	// Agent tokens to within 128 bytes of the line's read limit, then a word that runs through the
-	// limit, then a word past it.
-	filler := strings.Repeat(agent+" ", (lineReadBytes-128)/(len(agent)+1))
+	// Agent tokens to within 128 bytes of the detector's read limit, then a word that runs through
+	// the limit, then a word past it.
+	filler := strings.Repeat(agent+" ", (credentials.ScanBytes-128)/(len(agent)+1))
 	rows := append([]struct{ name, reading, want string }{
 		{
 			"a Dispatch token, a GitHub token and an AWS key beside a host, a key and an address",

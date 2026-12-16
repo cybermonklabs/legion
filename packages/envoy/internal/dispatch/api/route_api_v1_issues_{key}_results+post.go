@@ -3,6 +3,8 @@ package api
 import (
 	"fmt"
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/redact/credentials"
 )
 
 var _ = declareRoute(routeDecl{
@@ -95,7 +97,7 @@ var _ = declareRoute(routeDecl{
 			"last space within the first %[1]d runes, or at the limit itself where those runes hold no space, "+
 			"and ends a cut text with an ellipsis unless a mark already ends it. The stored observation keeps "+
 			"the complete text. ",
-			checkResultReadingRunes, lineReadBytes) +
+			checkResultReadingRunes, credentials.ScanBytes) +
 		"If there is no observation it says The role recorded no reading, and if only left-out words remain it " +
 		"says The reading holds only words this line leaves out. Dispatch does not store the line. It builds it " +
 		"on demand.",

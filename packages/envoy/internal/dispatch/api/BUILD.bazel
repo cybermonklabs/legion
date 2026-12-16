@@ -2148,6 +2148,7 @@ go_test(
         "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/ratelimit",
+        "//packages/envoy/internal/redact/credentials",
         "//packages/envoy/internal/redact/credentials/credentialstest",
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/routing",

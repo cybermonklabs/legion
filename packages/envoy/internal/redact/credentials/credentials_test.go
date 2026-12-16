@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/redact/credentials/credentialstest"
 )
@@ -49,6 +50,31 @@ func TestSpansFindsEachTokenOfARun(t *testing.T) {
 	want := [][]int{{0, n}, {n + 1, 2*n + 1}, {2*n + 2, 3*n + 2}}
 	if got := Spans(strings.Join([]string{token, token, token}, " ")); !reflect.DeepEqual(got, want) {
 		t.Errorf("Spans = %v, want %v", got, want)
+	}
+}
+
+// TestSpansOfAMebibyteTakesWellUnderASecond: Spans of 1 MiB returns in well under a second, for a
+// text made to cost the detector the most, one line of key= pairs, each a finding of gitleaks'
+// generic-api-key, whose cost grows with the findings times the text; its last span runs to the
+// text's end, which Spans does not read. The rules are compiled first, once for the process, as
+// every caller after the first finds them. Spans runs in a goroutine, so a scan that takes far
+// longer fails at the second, not at the package's deadline.
+func TestSpansOfAMebibyteTakesWellUnderASecond(t *testing.T) {
+	t.Parallel()
+	detector()
+	pair := strings.Join([]string{"key=", "abcdefghij", "0123456789 "}, "")
+	text := strings.Repeat(pair, (1<<20)/len(pair)+1)[:1<<20]
+	start := time.Now()
+	done := make(chan [][]int, 1)
+	go func() { done <- Spans(text) }()
+	select {
+	case found := <-done:
+		t.Logf("Spans of 1 MiB of key= pairs took %v", time.Since(start))
+		if len(found) == 0 || found[len(found)-1][1] != len(text) {
+			t.Errorf("Spans of 1 MiB found %d spans, the last not ending at the text's end, %d", len(found), len(text))
+		}
+	case <-time.After(time.Second):
+		t.Fatalf("Spans of 1 MiB of key= pairs took more than a second")
 	}
 }
 
