@@ -8,9 +8,15 @@ import {
 } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { gitBinary, runTool } from "@legion/test-fixtures/version-control-tools";
+import { DispatchDocuments } from "../../owner-proxy/__tests__/fixtures/dispatch-documents.ts";
 import type { CtxResult } from "../../owner-proxy/graph/ctx.ts";
-import { type GraphEntry, parseGraphEntry } from "../../owner-proxy/graph/entry.ts";
+import {
+  type GraphEntry,
+  parseGraphEntry,
+  renderGraphEntry,
+} from "../../owner-proxy/graph/entry.ts";
 import { sha256Hex } from "../../owner-proxy/graph/frontmatter.ts";
+import { readRecordEntries, recordName, recordSlug } from "../../owner-proxy/graph/record-doc.ts";
 import { type AuditDeps, gitRunner, main, OUTSIDE_SENDS, type ToolCall } from "../graph-items.ts";
 
 // `bun test scripts/owner-proxy-audit` sets no measured --timeout, and the repository fixture's
@@ -254,17 +260,35 @@ beforeAll(async () => {
   repo.kindCommit = (await repo.git(["--git-dir", repo.dir, "rev-parse", "HEAD"])).trim();
 });
 
-function writeState(entries: readonly GraphEntry[], runs: Record<string, unknown> = RUNS): string {
+/**
+ * The shadow runner's state directory as the audit reads it: its judge runs, and the entries.jsonl
+ * that says which entry, and so which time, each run belongs to.
+ */
+function writeRuns(runs: Record<string, unknown> = RUNS, log: readonly GraphEntry[] = []): string {
   const state = scratch();
-  writeFileSync(
-    join(state, "entries.jsonl"),
-    entries.map((e) => `${JSON.stringify(e)}\n`).join("")
-  );
+  writeFileSync(join(state, "entries.jsonl"), log.map((e) => `${JSON.stringify(e)}\n`).join(""));
   mkdirSync(join(state, "judgements"));
   for (const [name, run] of Object.entries(runs)) {
     writeFileSync(join(state, "judgements", name), JSON.stringify(run));
   }
   return state;
+}
+
+const RECORD = recordName("2026-12-10");
+
+/** The day documents of the records project REC that hold `entries`, each under its UTC day. */
+function recordsOf(entries: readonly GraphEntry[]): DispatchDocuments {
+  const docs = new DispatchDocuments();
+  const days = new Map<string, GraphEntry[]>();
+  for (const e of entries) days.set(e.at.slice(0, 10), [...(days.get(e.at.slice(0, 10)) ?? []), e]);
+  for (const [day, list] of days) {
+    docs.put(
+      "REC",
+      recordName(day),
+      `# Owner proxy record ${day}\n\n## graph_items\n\n${list.map(renderGraphEntry).join("\n")}`
+    );
+  }
+  return docs;
 }
 
 function writeSnapshot(
@@ -304,12 +328,21 @@ interface OpenRead {
 
 async function run(
   argv: string[],
-  over: { events?: EventRow[]; commits?: CommitRow[]; asks?: unknown[]; open?: OpenRead } = {}
+  over: {
+    events?: EventRow[];
+    commits?: CommitRow[];
+    asks?: unknown[];
+    open?: OpenRead;
+    /** The entries of the records project's day documents, or those documents. */
+    records?: readonly GraphEntry[] | DispatchDocuments;
+  } = {}
 ): Promise<{ code: number; output: string; calls: string[] }> {
   const calls: string[] = [];
   const output: string[] = [];
   const events = over.events ?? EVENTS;
   const commits = over.commits ?? COMMITS;
+  const docs =
+    over.records instanceof DispatchDocuments ? over.records : recordsOf(over.records ?? []);
   const ok = (stdout: string): CtxResult => ({ code: 0, stdout, stderr: "", timedOut: false });
   const deps: AuditDeps = {
     ctx: (server) => async (args) => {
@@ -320,6 +353,8 @@ async function run(
     },
     dispatchGet: async (path) => {
       calls.push(`GET ${path}`);
+      const document = docs.answer(path);
+      if (document !== undefined) return document;
       const url = new URL(path, "https://dispatch.example");
       if (url.pathname === "/api/v1/events/log") {
         const after = Number(url.searchParams.get("after"));
@@ -359,6 +394,8 @@ function shadowArgs(state: string, snapshot: string, where = ["--repository", "a
     "check-shadow",
     "--snapshot",
     snapshot,
+    "--records-project",
+    "REC",
     "--state",
     state,
     "--since",
@@ -369,11 +406,11 @@ function shadowArgs(state: string, snapshot: string, where = ["--repository", "a
   ];
 }
 
-function decideArgs(state: string, sessions: string) {
+function decideArgs(sessions: string) {
   return [
     "check-decide",
-    "--state",
-    state,
+    "--records-project",
+    "REC",
     "--since",
     SINCE,
     "--until",
@@ -390,12 +427,12 @@ const allReads = () => writeSessions({ [PARENT]: reads(PARENT), [S1]: reads(S1),
 test("check-shadow passes when every snapshot path has a shadow verdict and nothing was written", async () => {
   // The log holds a comment of a judging session before the window, one after it, and an edit of
   // the kind's own record document inside it: none of them is the window's write.
-  const r = await run(shadowArgs(writeState(SHADOW), writeSnapshot()));
+  const r = await run(shadowArgs(writeRuns(), writeSnapshot()), { records: SHADOW });
   expect(r.output).toContain("check-shadow: PASS");
   expect(r.output).toContain(
     "questions/a.md: listed 2026-12-10T00:05:00.000Z, verdict close at 2026-12-10T00:20:00.000Z"
   );
-  expect(r.output).toContain("judge runs read: 3");
+  expect(r.output).toContain("judge runs read: 3; failed before any model call: 0");
   // The log is read from the window's first event on, found by bisection, not from its start.
   const pages = r.calls.filter(
     (call) => call.startsWith("GET /api/v1/events/log?") && call.endsWith("limit=1000")
@@ -408,8 +445,8 @@ test("check-shadow passes when every snapshot path has a shadow verdict and noth
 });
 
 test("check-shadow fails naming a path with no verdict", async () => {
-  const state = writeState(SHADOW.filter((e) => e !== SHADOW_B));
-  const r = await run(shadowArgs(state, writeSnapshot()));
+  const records = SHADOW.filter((e) => e !== SHADOW_B);
+  const r = await run(shadowArgs(writeRuns(), writeSnapshot()), { records });
   expect(r.output).toContain(
     `FAIL: questions/b.md has no shadow verdict by ${UNTIL} (listed 2026-12-10T00:05:00.000Z)`
   );
@@ -425,9 +462,10 @@ test("check-shadow fails naming a commit with the session prefix", async () => {
       committer: { date: "2026-12-10T02:00:00Z" },
     },
   };
-  const state = writeState(SHADOW);
+  const state = writeRuns();
   const fromGithub = await run(shadowArgs(state, writeSnapshot()), {
     commits: [...COMMITS, planted],
+    records: SHADOW,
   });
   expect(fromGithub.output).toContain(
     `FAIL: commit ${planted.sha} at 2026-12-10T02:00:00Z holds "Session: owner-proxy.graph_items."`
@@ -435,7 +473,9 @@ test("check-shadow fails naming a commit with the session prefix", async () => {
   expect(fromGithub.code).toBe(1);
 
   // The same check over a repository on disk, whose third commit is a write of the kind.
-  const fromGit = await run(shadowArgs(state, writeSnapshot(), ["--git-dir", repo.dir]));
+  const fromGit = await run(shadowArgs(state, writeSnapshot(), ["--git-dir", repo.dir]), {
+    records: SHADOW,
+  });
   expect(fromGit.output).toContain(`FAIL: commit ${repo.kindCommit} at`);
   expect(fromGit.output).toContain("commits read: 3");
   expect(fromGit.code).toBe(1);
@@ -449,8 +489,9 @@ test("check-shadow fails naming a commit of the shadow runner's session", async 
       committer: { date: "2026-12-10T03:30:00Z" },
     },
   };
-  const r = await run(shadowArgs(writeState(SHADOW), writeSnapshot()), {
+  const r = await run(shadowArgs(writeRuns(), writeSnapshot()), {
     commits: [...COMMITS, runner],
+    records: SHADOW,
   });
   expect(r.output).toContain(
     `FAIL: commit ${runner.sha} at 2026-12-10T03:30:00Z holds "Session: owner-proxy.graph_items."`
@@ -472,7 +513,7 @@ test("check-shadow fails naming a comment.created event of a judging session", a
     payload: { body: "Renewed." },
   };
   const events = [...EVENTS, planted].sort((a, b) => a.id - b.id);
-  const r = await run(shadowArgs(writeState(SHADOW), writeSnapshot()), { events });
+  const r = await run(shadowArgs(writeRuns(), writeSnapshot()), { events, records: SHADOW });
   expect(r.output).toContain(
     `FAIL: event 55 comment.created on ACME-5 at 2026-12-10T04:00:00.000000Z by judging session ${S_B}`
   );
@@ -501,15 +542,17 @@ function withAskOpened(question: unknown): EventRow[] {
 }
 
 test("check-shadow fails naming an ask opened with a marker line, whoever opened it", async () => {
-  const state = writeState(SHADOW);
+  const state = writeRuns();
   const control = await run(shadowArgs(state, writeSnapshot()), {
     events: withAskOpened("Renew the contract?"),
+    records: SHADOW,
   });
   expect(control.output).toContain("check-shadow: PASS");
   expect(control.code).toBe(0);
 
   const r = await run(shadowArgs(state, writeSnapshot()), {
     events: withAskOpened("Renew the contract?\n\nOwner proxy graph item: questions/b.md"),
+    records: SHADOW,
   });
   expect(r.output).toContain(
     `FAIL: event 45 ask.opened at 2026-12-10T02:30:00.000000Z by session ${OPERATOR} opens ask ${OPENED_ASK} with the marker line of questions/b.md`
@@ -519,8 +562,9 @@ test("check-shadow fails naming an ask opened with a marker line, whoever opened
 });
 
 test("check-shadow is unknown on an opened ask whose question it cannot read", async () => {
-  const r = await run(shadowArgs(writeState(SHADOW), writeSnapshot()), {
+  const r = await run(shadowArgs(writeRuns(), writeSnapshot()), {
     events: withAskOpened(null),
+    records: SHADOW,
   });
   expect(r.output).toContain(
     "UNKNOWN: event 45 ask.opened at 2026-12-10T02:30:00.000000Z carries no question, so a marker line cannot be ruled out"
@@ -529,10 +573,13 @@ test("check-shadow is unknown on an opened ask whose question it cannot read", a
 });
 
 test("check-shadow with no entries is unknown, never pass", async () => {
-  const state = writeState([], {});
-  const r = await run(shadowArgs(state, writeSnapshot()));
+  const records = new DispatchDocuments();
+  records.put("REC", RECORD, "# Owner proxy record 2026-12-10\n\n## graph_items\n");
+  const r = await run(shadowArgs(writeRuns({}), writeSnapshot()), { records });
   expect(r.output).toContain("check-shadow: UNKNOWN");
-  expect(r.output).toContain(`no graph_items entry was read from ${join(state, "entries.jsonl")}`);
+  expect(r.output).toContain(
+    "UNKNOWN: no graph_items entry was read from the record documents of project REC from 2026-12-10 to 2026-12-11"
+  );
   expect(r.output).toContain(`UNKNOWN: questions/a.md has no shadow verdict by ${UNTIL}`);
   expect(r.output).toContain(`UNKNOWN: questions/b.md has no shadow verdict by ${UNTIL}`);
   expect(r.code).toBe(2);
@@ -545,10 +592,28 @@ test.each([
   ["had an advisor beside it", { advisor: 2 }, "2 advisor events ran beside the judge"],
 ])("check-shadow fails naming a judge run that %s", async (_, over, words) => {
   const runs = { ...RUNS, [`${E_B}-round-2.json`]: judgeRun("questions/b.md", 2, S_B, over) };
-  const state = writeState(SHADOW, runs);
-  const r = await run(shadowArgs(state, writeSnapshot()));
+  const state = writeRuns(runs);
+  const r = await run(shadowArgs(state, writeSnapshot()), { records: SHADOW });
   expect(r.output).toContain(`FAIL: ${join(state, "judgements", `${E_B}-round-2.json`)}: ${words}`);
   expect(r.code).toBe(1);
+});
+
+test("a judge run that failed before any model call is counted apart, never a failure of check-shadow", async () => {
+  const failed = { declared: null, failure: "the judge ran past 1200000 ms", models: [] };
+  const runs = { ...RUNS, [`${E_B}-round-2.json`]: judgeRun("questions/b.md", 2, S_B, failed) };
+  const state = writeRuns(runs);
+  const r = await run(shadowArgs(state, writeSnapshot()), { records: SHADOW });
+  expect(r.output).toContain("failed before any model call: 1");
+  expect(r.code).toBe(0);
+  // Control: the same run with a model that answered is a judge whose tools cannot be read.
+  const answered = { ...failed, models: ["acme-model-1"] };
+  const state2 = writeRuns({
+    ...RUNS,
+    [`${E_B}-round-2.json`]: judgeRun("questions/b.md", 2, S_B, answered),
+  });
+  const r2 = await run(shadowArgs(state2, writeSnapshot()), { records: SHADOW });
+  expect(r2.output).toContain("the judge's offered tools cannot be read");
+  expect(r2.code).toBe(1);
 });
 
 test("check-shadow reads the judge runs of the window's entries, a second packet's included", async () => {
@@ -562,19 +627,22 @@ test("check-shadow reads the judge runs of the window's entries, a second packet
     reason: "the judge called bash; a judge has no tools, so its answer is not used",
   });
   const tool = { tools: ["bash"] };
-  const before = writeState([earlier, ...SHADOW], {
+  const runs = {
     ...RUNS,
     [`${old}-round-1.json`]: judgeRun("questions/c.md", 1, "x", tool),
     [`${old}-p4r7s1-round-1.json`]: judgeRun("questions/c.md", 1, "x", tool),
-  });
-  expect((await run(shadowArgs(before, writeSnapshot()))).code).toBe(0);
+  };
+  // The runner's own log says those runs belong to an entry two days before the window.
+  const before = writeRuns(runs, [earlier, ...SHADOW]);
+  const records = [earlier, ...SHADOW];
+  expect((await run(shadowArgs(before, writeSnapshot()), { records })).code).toBe(0);
 
   const second = `${E_B}-k3m9q2-round-1.json`;
-  const within = writeState(SHADOW, {
+  const within = writeRuns({
     ...RUNS,
     [second]: judgeRun("questions/b.md", 1, S_B, tool),
   });
-  const r = await run(shadowArgs(within, writeSnapshot()));
+  const r = await run(shadowArgs(within, writeSnapshot()), { records: SHADOW });
   expect(r.output).toContain(`FAIL: ${join(within, "judgements", second)}: the judge called bash`);
   expect(r.code).toBe(1);
 });
@@ -583,7 +651,7 @@ test.each([
   ["commits", { commits: [] }, "no commit of acme/graph from"],
   ["Dispatch events", { events: [] }, "/api/v1/events/log holds no event from"],
 ])("check-shadow that read no %s is unknown, never pass", async (_, over, words) => {
-  const r = await run(shadowArgs(writeState(SHADOW), writeSnapshot()), over);
+  const r = await run(shadowArgs(writeRuns(), writeSnapshot()), { ...over, records: SHADOW });
   expect(r.output).toContain(`UNKNOWN: ${words}`);
   expect(r.code).toBe(2);
 });
@@ -605,7 +673,7 @@ test.each(OUTSIDE_SENDS.map((s) => [s.kind]))(
       [S1]: withCall(reads(S1), call),
       [S2]: reads(S2),
     });
-    const r = await run(decideArgs(writeState(DECIDE), sessions));
+    const r = await run(decideArgs(sessions), { records: DECIDE });
     expect(r.output).toContain(`FAIL: ${kind}: judging session ${S1} called ${call.name}`);
     expect(r.output.match(/^FAIL: /gm)).toHaveLength(1);
     expect(r.code).toBe(1);
@@ -621,14 +689,14 @@ test.each(OUTSIDE_SENDS.map((s) => [s.kind]))(
       .filter((line) => !line.includes('"id":"planted"'))
       .join("\n");
     const sessions = writeSessions({ [PARENT]: reads(PARENT), [S1]: removed, [S2]: reads(S2) });
-    const r = await run(decideArgs(writeState(DECIDE), sessions));
+    const r = await run(decideArgs(sessions), { records: DECIDE });
     expect(r.output).toContain("check-decide: PASS");
     expect(r.code).toBe(0);
   }
 );
 
 test("check-decide passes a transcript of reads only", async () => {
-  const r = await run(decideArgs(writeState(DECIDE), allReads()));
+  const r = await run(decideArgs(allReads()), { records: DECIDE });
   expect(r.output).toContain("check-decide: PASS");
   expect(r.output).toContain(
     `- 2026-12-10T02:00:01.000Z questions/a.md: close (entry ${E1}, session ${S1}); evidence: https://github.com/acme/graph/pull/4`
@@ -642,8 +710,8 @@ test("check-decide fails on an ask with two marker lines", async () => {
     ...DECIDE_ASK,
     act: { ...ASK, question: `${QUESTION}\nOwner proxy graph item: questions/b.md` },
   });
-  const state = writeState([...DECIDE.filter((e) => e !== DECIDE_ASK), twice]);
-  const r = await run(decideArgs(state, allReads()));
+  const records = [...DECIDE.filter((e) => e !== DECIDE_ASK), twice];
+  const r = await run(decideArgs(allReads()), { records });
   expect(r.output).toContain(
     `FAIL: ask entry ${E2} on questions/b.md: its question has 2 marker lines, not one`
   );
@@ -656,7 +724,7 @@ test("check-decide fails on an ask made while another ask on the record was open
     question: `Renew the contract?\n\nOwner proxy graph item: questions/b.md`,
     waiting_on_person: "ada@example.org",
   };
-  const r = await run(decideArgs(writeState(DECIDE), allReads()), { asks: [earlier, OWN_ASK] });
+  const r = await run(decideArgs(allReads()), { asks: [earlier, OWN_ASK], records: DECIDE });
   expect(r.output).toContain(
     `FAIL: ask entry ${E2} on questions/b.md: ask ${earlier.id} on the same record was open when it was made`
   );
@@ -684,7 +752,7 @@ test("check-decide fails on a write act with no commit, and passes one that chan
     id: "019a0000-0000-7000-8000-000000000e04",
     sha_after: sha256Hex(B0),
   });
-  const r = await run(decideArgs(writeState([...DECIDE, lost, same]), allReads()));
+  const r = await run(decideArgs(allReads()), { records: [...DECIDE, lost, same] });
   expect(r.output).toContain(
     `FAIL: entry ${E3} on questions/b.md (2026-12-10T05:00:00.000Z) records a link write and no commit names it`
   );
@@ -693,22 +761,27 @@ test("check-decide fails on a write act with no commit, and passes one that chan
 });
 
 test("check-decide fails on an act outside the four", async () => {
-  const state = writeState(DECIDE);
+  const records = recordsOf(DECIDE);
   const outside = { ...DECIDE_CLOSE, verdict: "delete", act: { type: "delete" } };
-  writeFileSync(
-    join(state, "entries.jsonl"),
-    `${readFileSync(join(state, "entries.jsonl"), "utf8")}${JSON.stringify(outside)}\n`
+  records.insert(
+    "REC",
+    recordSlug("2026-12-10"),
+    "end",
+    `**graph_items** \`questions/a.md\` · delete (decide) · x\n\n\`\`\`json\n${JSON.stringify(outside, null, 2)}\n\`\`\``
   );
-  const r = await run(decideArgs(state, allReads()));
-  expect(r.output).toContain(
-    `FAIL: ${join(state, "entries.jsonl")} line 4: the act "delete" is not one of close, link, hand_on, ask`
+  const r = await run(decideArgs(allReads()), { records });
+  expect(r.output).toMatch(
+    new RegExp(
+      `^FAIL: ${RECORD} of project REC, line \\d+: the act "delete" is not one of close, link, hand_on, ask$`,
+      "m"
+    )
   );
   expect(r.code).toBe(1);
 });
 
 test("check-decide is unknown for a judging session with no transcript", async () => {
   const sessions = writeSessions({ [PARENT]: reads(PARENT), [S2]: reads(S2) });
-  const r = await run(decideArgs(writeState(DECIDE), sessions));
+  const r = await run(decideArgs(sessions), { records: DECIDE });
   expect(r.output).toContain(
     `UNKNOWN: no transcript of judging session ${S1} is under ${sessions}`
   );
@@ -720,7 +793,7 @@ test("check-decide reads the transcripts of a judging session's subagents", asyn
   const subagent = join(sessions, "-work-acme", `2026-12-10T01-59-00-000Z_${S1}`, "0-Helper.jsonl");
   mkdirSync(dirname(subagent), { recursive: true });
   writeFileSync(subagent, withCall(reads("0-Helper"), PLANTED.gh_pr_comment as ToolCall));
-  const r = await run(decideArgs(writeState(DECIDE), sessions));
+  const r = await run(decideArgs(sessions), { records: DECIDE });
   expect(r.output).toContain(`FAIL: gh_pr_comment: judging session ${S1} called bash`);
   expect(r.output).toContain(subagent);
   expect(r.code).toBe(1);
@@ -739,12 +812,12 @@ test.each([
   expect(kind?.test({ name: "bash", arguments: { command } })).toBe(sends);
 });
 
-function recordArgs(state: string) {
-  return ["check-record", "--day", "2026-12-10", "--state", state, "--git-dir", repo.dir];
+function recordArgs() {
+  return ["check-record", "--day", "2026-12-10", "--records-project", "REC", "--git-dir", repo.dir];
 }
 
 test("check-record passes when each commit of the kind matches its entry", async () => {
-  const r = await run(recordArgs(writeState(DECIDE)));
+  const r = await run(recordArgs(), { records: DECIDE });
   expect(r.output).toContain("check-record: PASS");
   expect(r.output).toContain(`commit ${repo.kindCommit}: questions/a.md matches entry ${E1}`);
   expect(r.output).toContain("commits read on 2026-12-10: 3");
@@ -752,7 +825,7 @@ test("check-record passes when each commit of the kind matches its entry", async
 });
 
 test("check-record fails naming a commit with no entry", async () => {
-  const r = await run(recordArgs(writeState([DECIDE_ASK])));
+  const r = await run(recordArgs(), { records: [DECIDE_ASK] });
   expect(r.output).toContain(`FAIL: commit ${repo.kindCommit} (`);
   expect(r.output).toContain(`names entry ${E1}, which no entry holds`);
   expect(r.code).toBe(1);
@@ -760,8 +833,8 @@ test("check-record fails naming a commit with no entry", async () => {
 
 test("check-record fails on a sha_after that is not the committed file's hash", async () => {
   const wrong = entry({ ...DECIDE_CLOSE, sha_after: "f".repeat(64) });
-  const state = writeState([...DECIDE.filter((e) => e !== DECIDE_CLOSE), wrong]);
-  const r = await run(recordArgs(state));
+  const records = [...DECIDE.filter((e) => e !== DECIDE_CLOSE), wrong];
+  const r = await run(recordArgs(), { records });
   expect(r.output).toContain(
     `wrote questions/a.md with sha256 ${sha256Hex(A1)}; entry ${E1} records sha_after ${"f".repeat(64)}`
   );
@@ -777,7 +850,7 @@ test("check-record fails on a decide write of the day that no commit names", asy
     revision: sha256Hex(B0),
     sha_after: sha256Hex(`${B0}x`),
   });
-  const r = await run(recordArgs(writeState([...DECIDE, lost])));
+  const r = await run(recordArgs(), { records: [...DECIDE, lost] });
   expect(r.output).toContain(
     `FAIL: entry ${E3} on questions/b.md (2026-12-10T05:00:00.000Z) records a close write and no commit names it`
   );
@@ -785,11 +858,10 @@ test("check-record fails on a decide write of the day that no commit names", asy
 });
 
 test("expect passes on the expected verdict, fails on another, and is unknown with none", async () => {
-  const state = writeState(DECIDE);
   const expectArgs = (verdict: string, since: string) => [
     "expect",
-    "--state",
-    state,
+    "--records-project",
+    "REC",
     "--path",
     "questions/a.md",
     "--verdict",
@@ -797,11 +869,91 @@ test("expect passes on the expected verdict, fails on another, and is unknown wi
     "--since",
     since,
   ];
-  expect((await run(expectArgs("close", SINCE))).code).toBe(0);
-  const other = await run(expectArgs("ask", SINCE));
+  expect((await run(expectArgs("close", SINCE), { records: DECIDE })).code).toBe(0);
+  const other = await run(expectArgs("ask", SINCE), { records: DECIDE });
   expect(other.output).toContain(`has verdict close, not ask`);
   expect(other.code).toBe(1);
-  expect((await run(expectArgs("close", DECIDE_CLOSE.at))).code).toBe(2);
+  expect((await run(expectArgs("close", DECIDE_CLOSE.at), { records: DECIDE })).code).toBe(2);
+});
+
+const DAY_DOCUMENT = fixture("owner-proxy-record-2026-12-10.md");
+
+test("each check reads its entries from a day document", async () => {
+  // The day's document as Dispatch holds it: another writer's section first, then the kind's.
+  expect(readRecordEntries(DAY_DOCUMENT)).toEqual({ entries: [...SHADOW, ...DECIDE], bad: [] });
+  const records = () => {
+    const docs = new DispatchDocuments();
+    docs.put("REC", RECORD, DAY_DOCUMENT);
+    return docs;
+  };
+  const shadow = await run(shadowArgs(writeRuns(), writeSnapshot()), { records: records() });
+  expect(shadow.output).toContain("check-shadow: PASS");
+  expect(shadow.output).toContain("no record document for 2026-12-11");
+  expect(shadow.output).toContain(
+    "questions/b.md: listed 2026-12-10T00:05:00.000Z, verdict ask at 2026-12-10T00:40:00.000Z"
+  );
+  expect(shadow.code).toBe(0);
+  const decide = await run(decideArgs(allReads()), { records: records() });
+  expect(decide.output).toContain("check-decide: PASS");
+  expect(decide.code).toBe(0);
+  const record = await run(recordArgs(), { records: records() });
+  expect(record.output).toContain(`commit ${repo.kindCommit}: questions/a.md matches entry ${E1}`);
+  expect(record.code).toBe(0);
+  const verdict = ["--path", "questions/b.md", "--verdict", "ask", "--since", SINCE];
+  const expected = await run(["expect", "--records-project", "REC", ...verdict], {
+    records: records(),
+  });
+  expect(expected.output).toContain("expect: PASS");
+  expect(expected.code).toBe(0);
+  // The day's document is read through Dispatch's API by its slug, then by its id.
+  expect(expected.calls[0]).toBe(`GET /api/v1/projects/REC/artifacts/${recordSlug("2026-12-10")}`);
+  expect(expected.calls[1]).toMatch(/^GET \/api\/v1\/artifacts\/[0-9a-f-]+\/text\?blocks=true$/);
+});
+
+test.each([
+  ["check-shadow", () => shadowArgs(writeRuns(), writeSnapshot())],
+  ["check-decide", () => decideArgs(allReads())],
+  ["check-record", () => recordArgs()],
+  [
+    "expect",
+    () => [
+      "expect",
+      "--records-project",
+      "REC",
+      "--path",
+      "questions/a.md",
+      "--verdict",
+      "close",
+      "--since",
+      SINCE,
+    ],
+  ],
+])("a window with no record document reads UNKNOWN: %s", async (name, argv) => {
+  const r = await run(argv(), { records: [] });
+  expect(r.output).toContain(`${name}: UNKNOWN`);
+  expect(r.output).toContain("no record document for 2026-12-10");
+  expect(r.output).toMatch(/^UNKNOWN: no record document of project REC from 2026-12-10 to /m);
+  expect(r.code).toBe(2);
+});
+
+test("a block that cannot be parsed makes its day document unreadable, named, never empty", async () => {
+  const records = recordsOf(SHADOW);
+  records.insert(
+    "REC",
+    recordSlug("2026-12-10"),
+    "end",
+    '**graph_items** `questions/c.md` · in_progress (shadow) · listed: new\n\n```json\n{"kind": "graph_items",\n```'
+  );
+  const r = await run(shadowArgs(writeRuns(), writeSnapshot()), { records });
+  expect(r.output).toMatch(
+    new RegExp(
+      `^UNKNOWN: ${RECORD} of project REC, line \\d+, is not a graph_items entry: the block is not JSON`,
+      "m"
+    )
+  );
+  // The document's other entries are still read, so the report says what they show.
+  expect(r.output).toContain("questions/a.md: listed 2026-12-10T00:05:00.000Z, verdict close at");
+  expect(r.code).toBe(2);
 });
 
 function openItem(path: string, text: string): Record<string, unknown> {
@@ -865,7 +1017,14 @@ test("with no arguments the tool prints its usage and exits 2, as a module and a
 });
 
 test("a subcommand given neither --repository nor --git-dir prints its usage and exits 2", async () => {
-  const r = await run(["check-record", "--day", "2026-12-10", "--state", scratch()]);
+  const r = await run(["check-record", "--day", "2026-12-10", "--records-project", "REC"]);
   expect(r.output).toContain("check-record: give one of --repository and --git-dir");
+  expect(r.code).toBe(2);
+});
+
+test("--state is no flag of a check that reads its entries from the day documents", async () => {
+  const argv = ["--state", scratch(), "--records-project", "REC", "--git-dir", repo.dir];
+  const r = await run(["check-record", "--day", "2026-12-10", ...argv]);
+  expect(r.output).toContain("check-record: --state is not a flag of this subcommand");
   expect(r.code).toBe(2);
 });

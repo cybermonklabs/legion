@@ -6,9 +6,11 @@
 // open; `check-shadow` reads whether the kind judged each of those records in shadow and wrote
 // nothing; `check-decide` whether each act in decide was one of the four, each ask was about one
 // record, and no judging session sent anything out; `check-record` whether each graph commit the
-// kind made matches an entry of its log; `expect` whether a record got the verdict a control
-// expects. The kind's log is the graph_items shadow runner's state directory (`--state <dir>`:
-// its entries.jsonl and judgements/), read in place of the poll job's daily record documents.
+// kind made matches an entry of its record; `expect` whether a record got the verdict a control
+// expects. The kind's entries are read from the day documents of the records project
+// (`--records-project <KEY>`: `owner-proxy-record-<date>.md`, one for each UTC day of the window);
+// `check-shadow` also reads the shadow runner's state directory (`--state <dir>`) for its judge
+// runs, which no document holds.
 // Each subcommand prints its report and exits 0 PASS, 1 FAIL, or 2 UNKNOWN when it enumerated
 // nothing or could not read something, naming what.
 import { readdir, readFile, writeFile } from "node:fs/promises";
@@ -20,13 +22,12 @@ import { CTX_READ_TIMEOUT_MS, type RunCtx, spawnCtx } from "../owner-proxy/graph
 import {
   type GraphAct,
   type GraphEntry,
-  GraphEntryError,
   type GraphVerdict,
   latestEntries,
-  parseGraphEntry,
 } from "../owner-proxy/graph/entry.ts";
 import { sha256Hex } from "../owner-proxy/graph/frontmatter.ts";
 import { asObject, field, isStrings, listField, stringField } from "../owner-proxy/graph/json.ts";
+import { type RecordEntries, readDayRecord, recordName } from "../owner-proxy/graph/record-doc.ts";
 import {
   type DispatchGet,
   getOk,
@@ -59,6 +60,7 @@ const HASH = /^[0-9a-f]{64}$/;
 const EVENT_PAGE = 1000;
 const GITHUB_PAGE = 100;
 const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
 const GIT_TIMEOUT_MS = 120_000;
 
 function writeTo(path: string): (call: ToolCall) => boolean {
@@ -191,52 +193,117 @@ function windowOf(flags: Map<string, string>): { since: Date; until: Date } {
   return { since, until };
 }
 
+function projectOf(flags: Map<string, string>): string {
+  const project = required(flags, "--records-project");
+  if (!/^[A-Z][A-Z0-9]*$/.test(project)) {
+    throw new UsageError(`--records-project ${project} is not a Dispatch project key`);
+  }
+  return project;
+}
+
 function inside(at: string, from: Date, to: Date): boolean {
   const ms = Date.parse(at);
   return ms >= from.getTime() && ms <= to.getTime();
 }
 
-interface Log {
-  file: string;
-  entries: GraphEntry[];
-  bad: { line: number; raw: unknown; why: string }[];
+/** Each UTC day from the one `from` falls in to the one `to` falls in. */
+function daysOf(from: Date, to: Date): string[] {
+  const days: string[] = [];
+  for (let ms = Date.parse(from.toISOString().slice(0, 10)); ms <= to.getTime(); ms += DAY_MS) {
+    days.push(new Date(ms).toISOString().slice(0, 10));
+  }
+  return days;
 }
 
-/** The runner's entries.jsonl; a missing file is an empty log, which each check reports. */
-async function readLog(state: string): Promise<Log> {
+interface Log {
+  /** What the entries were read from, as a report names it. */
+  source: string;
+  entries: GraphEntry[];
+  bad: { where: string; raw: unknown; why: string }[];
+  /** The days whose document was read with every block of the kind an entry. */
+  whole: Set<string>;
+  /** How many of the days had a document. */
+  found: number;
+}
+
+/**
+ * The kind's entries in the day documents of `project`: a day with no document is a line of the
+ * report, and a window with none at all is unknown, never an empty record.
+ */
+async function readRecords(
+  get: DispatchGet,
+  project: string,
+  days: readonly string[],
+  findings: Findings
+): Promise<Log> {
+  const span = `of project ${project} from ${days[0]} to ${days.at(-1)}`;
+  const log: Log = {
+    source: `the record documents ${span}`,
+    entries: [],
+    bad: [],
+    whole: new Set(),
+    found: 0,
+  };
+  let absent = 0;
+  for (const day of days) {
+    let read: RecordEntries | null;
+    try {
+      read = await readDayRecord(get, project, day);
+    } catch (error) {
+      if (!(error instanceof Unreadable)) throw error;
+      findings.unknown.push(error.message);
+      continue;
+    }
+    if (read === null) {
+      absent += 1;
+      findings.lines.push(`no record document for ${day}`);
+      continue;
+    }
+    log.found += 1;
+    log.entries.push(...read.entries);
+    for (const bad of read.bad) {
+      log.bad.push({ ...bad, where: `${recordName(day)} of project ${project}, line ${bad.line}` });
+    }
+    if (read.bad.length === 0) log.whole.add(day);
+  }
+  if (absent === days.length) findings.unknown.push(`no record document ${span}`);
+  return log;
+}
+
+/** A block of the kind that holds no entry makes its document unreadable, never one entry short. */
+function noteBadLines(log: Log, findings: Findings): void {
+  for (const bad of log.bad) {
+    findings.unknown.push(`${bad.where}, is not a graph_items entry: ${bad.why}`);
+  }
+}
+
+/** The runner's own log, whose ids and times say which entry each of its judge runs belongs to. */
+async function runnerLog(state: string, findings: Findings): Promise<{ id: string; at: string }[]> {
   const file = join(state, "entries.jsonl");
   let text = "";
   try {
     text = await readFile(file, "utf8");
   } catch (error) {
     if (field(error, "code") !== "ENOENT") {
-      throw new Unreadable(`${file} cannot be read: ${message(error)}`);
+      findings.unknown.push(`${file} cannot be read: ${message(error)}`);
     }
+    return [];
   }
-  const log: Log = { file, entries: [], bad: [] };
-  for (const [i, line] of text.split("\n").entries()) {
+  const rows: { id: string; at: string }[] = [];
+  for (const line of text.split("\n")) {
     if (line.trim() === "") continue;
     let raw: unknown;
     try {
       raw = JSON.parse(line);
     } catch {
-      log.bad.push({ line: i + 1, raw: null, why: "the line is not JSON" });
+      // A line that names no entry places no run, and a run no entry places is read.
       continue;
     }
-    try {
-      log.entries.push(parseGraphEntry(raw));
-    } catch (error) {
-      if (!(error instanceof GraphEntryError)) throw error;
-      log.bad.push({ line: i + 1, raw, why: error.message });
-    }
+    const id = field(raw, "id");
+    const at = field(raw, "at");
+    if (typeof id === "string" && typeof at === "string") rows.push({ id, at });
   }
-  return log;
-}
-
-function noteBadLines(log: Log, findings: Findings): void {
-  for (const bad of log.bad) {
-    findings.unknown.push(`${log.file} line ${bad.line} is not a graph_items entry: ${bad.why}`);
-  }
+  return rows;
 }
 
 /** The acts that change the record: an ask writes only the reference it adds to `tracked_by`. */
@@ -441,7 +508,7 @@ async function windowEvents(get: DispatchGet, since: Date, until: Date): Promise
   }
 }
 
-/** The kind's daily record documents are what its judging sessions write their entries into. */
+/** The kind's daily record documents hold its entries: an edit of one is no write of the kind. */
 function editsRecordDocument(event: LogEvent): boolean {
   if (event.type !== "artifact.version" && event.type !== "artifact.created") return false;
   const name =
@@ -496,9 +563,11 @@ async function checkJudgeRuns(
       return;
     }
   }
-  const ids = new Set(log.entries.map((e) => e.id));
-  const ofWindow = new Set(log.entries.filter((e) => inside(e.at, since, until)).map((e) => e.id));
+  const known = [...log.entries, ...(await runnerLog(state, findings))];
+  const ids = new Set(known.map((e) => e.id));
+  const ofWindow = new Set(known.filter((e) => inside(e.at, since, until)).map((e) => e.id));
   let read = 0;
+  let failedEarly = 0;
   for (const name of names) {
     const stem = name.replace(/-round-\d+\.json$/, "");
     const id = ids.has(stem) ? stem : ids.has(stem.slice(0, -7)) ? stem.slice(0, -7) : null;
@@ -514,15 +583,31 @@ async function checkJudgeRuns(
     const tools = field(run, "tools");
     const declared = field(run, "declared");
     const advisor = field(run, "advisor");
+    const failure = field(run, "failure");
+    const models = field(run, "models");
     if (
       !isStrings(tools) ||
       (declared !== null && !isStrings(declared)) ||
-      typeof advisor !== "number"
+      typeof advisor !== "number" ||
+      (failure !== null && failure !== undefined && typeof failure !== "string")
     ) {
       findings.unknown.push(`${file} holds no tools, offered tools and advisor count`);
       continue;
     }
     read += 1;
+    // A run that failed before any model call was offered nothing and answered nothing, and its
+    // answer was never used: it is a failed run, not a judge whose tools are unknown.
+    const noModelAnswered = !isStrings(models) || models.length === 0;
+    if (
+      typeof failure === "string" &&
+      declared === null &&
+      tools.length === 0 &&
+      advisor === 0 &&
+      noModelAnswered
+    ) {
+      failedEarly += 1;
+      continue;
+    }
     if (tools.length > 0) findings.faults.push(`${file}: the judge called ${tools.join(", ")}`);
     if (declared === null) {
       findings.faults.push(`${file}: the judge's offered tools cannot be read`);
@@ -540,21 +625,23 @@ async function checkJudgeRuns(
       `no judge run in ${dir} belongs to an entry of the window, so the judges' tools cannot be read`
     );
   }
-  findings.lines.push(`judge runs read: ${read}`);
+  findings.lines.push(`judge runs read: ${read}; failed before any model call: ${failedEarly}`);
 }
 
 async function checkShadow(flags: Map<string, string>, deps: AuditDeps): Promise<number> {
   const snapshotFile = required(flags, "--snapshot");
+  const project = projectOf(flags);
   const state = required(flags, "--state");
   const { since, until } = windowOf(flags);
   const commits = commitsOf(flags, deps);
   const findings = new Findings();
   const window = `from ${since.toISOString()} to ${until.toISOString()}`;
 
-  const log = await readLog(state);
+  const log = await readRecords(deps.dispatchGet, project, daysOf(since, until), findings);
   noteBadLines(log, findings);
-  if (log.entries.length === 0)
-    findings.unknown.push(`no graph_items entry was read from ${log.file}`);
+  if (log.found > 0 && log.entries.length === 0) {
+    findings.unknown.push(`no graph_items entry was read from ${log.source}`);
+  }
   const snapshot = await attempt(findings, () => readSnapshot(snapshotFile));
   const paths = Object.keys(snapshot?.items ?? {}).sort();
   if (snapshot !== null && paths.length === 0) {
@@ -759,14 +846,14 @@ async function checkTranscripts(
 }
 
 async function checkDecide(flags: Map<string, string>, deps: AuditDeps): Promise<number> {
-  const state = required(flags, "--state");
+  const project = projectOf(flags);
   const sessionsDir = required(flags, "--sessions-dir");
   const { since, until } = windowOf(flags);
   const commits = commitsOf(flags, deps);
   const findings = new Findings();
   const window = `from ${since.toISOString()} to ${until.toISOString()}`;
 
-  const log = await readLog(state);
+  const log = await readRecords(deps.dispatchGet, project, daysOf(since, until), findings);
   for (const bad of log.bad) {
     const at = field(bad.raw, "at");
     if (typeof at === "string" && !Number.isNaN(Date.parse(at)) && !inside(at, since, until)) {
@@ -778,14 +865,14 @@ async function checkDecide(flags: Map<string, string>, deps: AuditDeps): Promise
     );
     if (outside !== undefined) {
       findings.faults.push(
-        `${log.file} line ${bad.line}: the act ${JSON.stringify(outside)} is not one of ${VERDICTS.join(", ")}`
+        `${bad.where}: the act ${JSON.stringify(outside)} is not one of ${VERDICTS.join(", ")}`
       );
     } else {
-      findings.unknown.push(`${log.file} line ${bad.line} is not a graph_items entry: ${bad.why}`);
+      findings.unknown.push(`${bad.where}, is not a graph_items entry: ${bad.why}`);
     }
   }
   const decide = log.entries.filter((e) => e.mode === "decide" && inside(e.at, since, until));
-  if (decide.length === 0) findings.unknown.push(`no decide entry ${window} is in ${log.file}`);
+  if (decide.length === 0) findings.unknown.push(`no decide entry ${window} is in ${log.source}`);
 
   // A write's commit lands just before the entry that records it.
   const from = new Date(since.getTime() - HOUR_MS);
@@ -817,17 +904,19 @@ async function checkRecord(flags: Map<string, string>, deps: AuditDeps): Promise
     throw new UsageError(`--day ${day} is not a date YYYY-MM-DD`);
   }
   const last = new Date(start.getTime() + 24 * HOUR_MS - 1);
-  const state = required(flags, "--state");
+  const project = projectOf(flags);
   const commits = commitsOf(flags, deps);
   const findings = new Findings();
 
-  const log = await readLog(state);
+  // An entry lands just after the write it records, so a write late in the day has it the next day.
+  const next = new Date(start.getTime() + 24 * HOUR_MS).toISOString().slice(0, 10);
+  const log = await readRecords(deps.dispatchGet, project, [day, next], findings);
   noteBadLines(log, findings);
-  if (log.entries.length === 0)
-    findings.unknown.push(`no graph_items entry was read from ${log.file}`);
+  if (log.found > 0 && log.entries.length === 0) {
+    findings.unknown.push(`no graph_items entry was read from ${log.source}`);
+  }
   const byId = new Map<string, GraphEntry[]>();
   for (const e of log.entries) byId.set(e.id, [...(byId.get(e.id) ?? []), e]);
-
   // A write near midnight can land on the other side of it from its entry.
   const from = new Date(start.getTime() - HOUR_MS);
   const to = new Date(last.getTime() + HOUR_MS);
@@ -843,7 +932,10 @@ async function checkRecord(flags: Map<string, string>, deps: AuditDeps): Promise
     if (!inside(c.at, start, last)) continue;
     const mine = byId.get(id);
     if (mine === undefined) {
-      findings.faults.push(`commit ${c.sha} (${c.at}) names entry ${id}, which no entry holds`);
+      // Without the day's whole document, an entry no read found may still be in it.
+      (log.whole.has(day) ? findings.faults : findings.unknown).push(
+        `commit ${c.sha} (${c.at}) names entry ${id}, which no entry holds`
+      );
       continue;
     }
     const item = (mine[0] as GraphEntry).item;
@@ -865,7 +957,7 @@ async function checkRecord(flags: Map<string, string>, deps: AuditDeps): Promise
 }
 
 async function expectVerdict(flags: Map<string, string>, deps: AuditDeps): Promise<number> {
-  const state = required(flags, "--state");
+  const project = projectOf(flags);
   const path = required(flags, "--path");
   const verdict = required(flags, "--verdict");
   const since = timeOf(flags, "--since");
@@ -873,7 +965,8 @@ async function expectVerdict(flags: Map<string, string>, deps: AuditDeps): Promi
     throw new UsageError(`--verdict must be one of ${VERDICTS.join(", ")}`);
   }
   const findings = new Findings();
-  const log = await readLog(state);
+  const until = new Date(Math.max(since.getTime(), deps.now().getTime()));
+  const log = await readRecords(deps.dispatchGet, project, daysOf(since, until), findings);
   noteBadLines(log, findings);
   const found = latestEntries(
     log.entries,
@@ -881,7 +974,7 @@ async function expectVerdict(flags: Map<string, string>, deps: AuditDeps): Promi
   ).get(path);
   if (found === undefined) {
     findings.unknown.push(
-      `no final entry of ${path} after ${since.toISOString()} is in ${log.file}`
+      `no final entry of ${path} after ${since.toISOString()} is in ${log.source}`
     );
   } else {
     const line = `the latest final entry of ${path} (entry ${found.id}, ${found.at}) has verdict ${found.verdict}`;
@@ -943,23 +1036,34 @@ const SUBCOMMANDS = new Map<
   ["snapshot", { flags: ["--person", "--server", "--out"], run: snapshot }],
   [
     "check-shadow",
-    { flags: ["--snapshot", "--state", "--since", "--until", ...WHERE], run: checkShadow },
+    {
+      flags: ["--snapshot", "--records-project", "--state", "--since", "--until", ...WHERE],
+      run: checkShadow,
+    },
   ],
   [
     "check-decide",
-    { flags: ["--state", "--since", "--until", "--sessions-dir", ...WHERE], run: checkDecide },
+    {
+      flags: ["--records-project", "--since", "--until", "--sessions-dir", ...WHERE],
+      run: checkDecide,
+    },
   ],
-  ["check-record", { flags: ["--day", "--state", ...WHERE], run: checkRecord }],
-  ["expect", { flags: ["--state", "--path", "--verdict", "--since"], run: expectVerdict }],
+  ["check-record", { flags: ["--day", "--records-project", ...WHERE], run: checkRecord }],
+  [
+    "expect",
+    { flags: ["--records-project", "--path", "--verdict", "--since"], run: expectVerdict },
+  ],
 ]);
 
 const USAGE = `usage: bun scripts/owner-proxy-audit/graph-items.ts <subcommand> [flags]
   snapshot --person <name> --server <url> --out <file>
-  check-shadow --snapshot <file> --state <dir> --since <time> --until <time> (--repository <owner/repo> | --git-dir <path>)
-  check-decide --state <dir> --since <time> --until <time> (--repository <owner/repo> | --git-dir <path>) --sessions-dir <dir>
-  check-record --day <YYYY-MM-DD> --state <dir> (--repository <owner/repo> | --git-dir <path>)
-  expect --state <dir> --path <record path> --verdict <close|link|hand_on|ask> --since <time>
---state is the graph_items shadow runner's state directory. Exit 0 PASS, 1 FAIL, 2 UNKNOWN or usage.`;
+  check-shadow --snapshot <file> --records-project <KEY> --state <dir> --since <time> --until <time> (--repository <owner/repo> | --git-dir <path>)
+  check-decide --records-project <KEY> --since <time> --until <time> (--repository <owner/repo> | --git-dir <path>) --sessions-dir <dir>
+  check-record --day <YYYY-MM-DD> --records-project <KEY> (--repository <owner/repo> | --git-dir <path>)
+  expect --records-project <KEY> --path <record path> --verdict <close|link|hand_on|ask> --since <time>
+--records-project is the Dispatch project whose day documents, owner-proxy-record-<date>.md, hold the
+kind's entries. check-shadow's --state is the graph_items shadow runner's state directory, read only
+for its judge runs. Exit 0 PASS, 1 FAIL, 2 UNKNOWN or usage.`;
 
 export async function main(argv: string[], deps: AuditDeps): Promise<number> {
   const [command, ...rest] = argv;
