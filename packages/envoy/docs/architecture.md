@@ -1527,10 +1527,14 @@ finds the cap reached has its wake reported at once and logs WARN `listener coul
 for its session's consumer` with `reason` `deferral_cap`, and one first seen at the stream's 20th
 and last delivery is decided there on the consumer's read with the same WARN and `reason`
 `last_delivery`. A wake for a message a live session was about to take costs the daemon a mark on
-a live claim and loses nothing. A listener that restarts during a hold holds the message once more
+a live claim, or, for a claim still in its release, a resume once the release has recorded it.
+A listener that restarts during a hold holds the message once more
 and then decides it. A record that names no consumer delivery, or a consumer that starts past the
 message, is acknowledged and counted `skipped` at once, since the consumer of the session's next
-registration delivers it. An edge listener holds nothing, as it reports no wake.
+registration delivers it. Only a listener whose NATS user holds the session consumers' calls
+holds a message (`readsSessionConsumers`, the takeover pass's answer): an edge listener, which
+reports no wake, and the listener beside envoy-dispatch (`natsgrant.Dispatch`) acknowledge it as
+before, and the listeners that hold the calls hold it.
 
 A message whose session's interest row names another listener is that listener's to decide, and
 this one acknowledges it. A message to a session with no record, or with a record past the gone
@@ -1538,8 +1542,11 @@ horizon, waits once. Its first delivery is sent back for `ENVOY_UNPLACEABLE_RETR
 60 s), counted from that delivery and not from the message's age in the stream, so a session that
 is only restarting registers again and gets the message from its consumer with no wake. When the
 session still has no record at the next delivery, the listener decides the message
-(`decideNoRecordAgentMessage`): it reads the session's consumer first, and a message that consumer
-took before the session went is acknowledged and counted `skipped` with no wake. Otherwise it
+(`decideNoRecordAgentMessage`): a listener whose user holds the session consumers' calls reads the
+session's consumer first, and a message that consumer took before the session went is acknowledged
+and counted `skipped` with no wake. The listener beside envoy-dispatch makes no such read: it
+decides the message as below, so a message the session read before its stop still gets a wake from
+it and the role still resumes for it. Otherwise the listener
 first offers the message to the session's Legion daemon
 (`offerAgentDeliveryToLegion`, under the rules of `handOffToLegion`: the Legion agent registry
 names the session, its project last said it answers, and the session bucket's leader holds no

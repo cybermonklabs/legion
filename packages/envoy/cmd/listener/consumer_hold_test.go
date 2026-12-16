@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -28,6 +29,9 @@ type holdRig struct {
 	wakes *natsgo.Subscription
 	acks  *ackWatch
 	held  *unplaceableDeferrals
+	// server is the rig's own NATS server where the row reads its log (startDispatchGrantHold),
+	// nil on the shared one.
+	server *testnats.Server
 }
 
 // holdSession says what the row registers for its session before the copy is stored.
@@ -199,6 +203,84 @@ func (r *holdRig) requireWake(t *testing.T) {
 	requireNoWake(t, newWakeReporter(t.Context(), r.harness.client), r.wakes, wakeKindAgent, r.target)
 }
 
+// startDispatchGrantHold is startHold on the grant hub (grantHub): the handler's client connects
+// as the hub's dispatch user, which holds none of the session consumers' calls
+// (natsgrant.Dispatch), and its consumer-grant answer is that user's own session delivery
+// (sessionDelivery.holdsConsumerGrant), as main.go wires the listener beside envoy-dispatch. The
+// rig's durable, its session registry and the session's consumer are on the hub's listener user,
+// as the listeners that hold the calls keep them. live registers a record naming consumer
+// delivery from the consumer's start, which the harness's cache holds before the copy is stored;
+// otherwise the session has a consumer and no record, as one whose stop landed does.
+func startDispatchGrantHold(t *testing.T, target string, live bool) *holdRig {
+	t.Helper()
+	server, listenerURL, dispatchURL := grantHub(t)
+	connect := func(url string) *bus.Client {
+		t.Helper()
+		client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
+		if err != nil {
+			t.Fatalf("connect: %v", err)
+		}
+		t.Cleanup(client.Close)
+		return client
+	}
+	harness := newListenerDeliveryHarnessOn(t, connect(listenerURL))
+	dispatchClient := connect(dispatchURL)
+	delivery, err := connectSessionDelivery([]string{dispatchURL}, 0, dispatchClient, harness.config.logger, heldClient(t)...)
+	if err != nil {
+		t.Fatalf("open the dispatch user's session delivery: %v", err)
+	}
+	t.Cleanup(delivery.close)
+	awaitConsumerDeletesAtEnd(t, delivery)
+	consumers := observeConsumers(t, listenerURL)
+	subject := contracts.LegacyAgentSubject(target)
+	start, err := consumers.Ensure(testwait.Context(t), target, []string{subject}, 0)
+	if err != nil {
+		t.Fatalf("create the consumer of %s: %v", target, err)
+	}
+	if live {
+		entry := session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Delivery: session.DeliveryConsumer, Epoch: "e", ConsumerStart: start.StartSeq}
+		if err := harness.sessions.Put(target, entry); err != nil {
+			t.Fatalf("register %s: %v", target, err)
+		}
+		if _, state := harness.sessions.Lookup(target); !notGone(state) {
+			t.Fatalf("the listener's cache answers %s as %v, want the record it holds", target, state)
+		}
+	}
+	cfg := harness.config
+	cfg.client = dispatchClient
+	cfg.consumerGrant = answeredBy(delivery.holdsConsumerGrant)
+	cfg.unplaceableRetryWindow = capWait
+	cfg.consumerHold = capWait
+	held := newUnplaceableDeferrals(capWait)
+	cfg.deferredUnplaceable = held
+	rig := &holdRig{target: target, consumers: consumers, name: start.Name, wakes: agentWakeProbe(t, harness),
+		acks: watchAcks(t, listenerURL), held: held, server: server}
+	rig.unplaceableDeliveryRun = startStoredDeliveryThrough(t, harness, jetStreamDeliveryHandler(cfg), target, subject,
+		listenerTestEnvelope(subject, "dispatch-grant-"+target))
+	return rig
+}
+
+// requireNoConsumerRead fails the test unless the listener made no read of the session's
+// consumer: the server refused no CONSUMER.INFO naming the rig's session, and the listener wrote
+// no consumer_unread line. Its control is the consumer list the grant answer asks with, which the
+// server refuses the dispatch user (refusedProbes): it waits for that refusal in the server's log,
+// so a log that shows none cannot read as no consumer read.
+func (r *holdRig) requireNoConsumerRead(t *testing.T) {
+	t.Helper()
+	testwait.Until(t, "the server to refuse the dispatch user's consumer list in its log", func() (int, bool) {
+		refused := refusedProbes(r.server)
+		return refused, refused > 0
+	})
+	for line := range strings.SplitSeq(r.server.Log(), "\n") {
+		if strings.Contains(line, "Publish Violation") && strings.Contains(line, "$JS.API.CONSUMER.INFO."+bus.Stream) && strings.Contains(line, r.target) {
+			t.Errorf("the server refused a read of %s's consumer by the listener beside envoy-dispatch: %s", r.target, line)
+		}
+	}
+	if logs := r.harness.logs.String(); strings.Contains(logs, "listener could not read how far the session's consumer has read") {
+		t.Errorf("the listener beside envoy-dispatch logged a consumer read that did not answer:\n%s", logs)
+	}
+}
+
 // requireNoWake proves no wake report of the session was raised, by a marker after the
 // handler's last answer (requireNoWake), and no wake line written.
 func (r *holdRig) requireNoWake(t *testing.T) {
@@ -209,8 +291,8 @@ func (r *holdRig) requireNoWake(t *testing.T) {
 	}
 }
 
-// TestACopyLeftToItsSessionsConsumerIsHeldUntilTheConsumerTakesIt is dispatch://INFRA-9190's
-// fix, R2 of dispatch://INFRA-3740: a message the listener leaves to a session's own consumer is
+// TestACopyLeftToItsSessionsConsumerIsHeldUntilTheConsumerTakesIt: a message the listener leaves to
+// a session's own consumer is
 // held in the stream until that consumer takes it, and the session's wake is reported, under the
 // message's own key, when it did not. Before the fix the listener acknowledged such a copy at its
 // first delivery and reported nothing, so a session whose process had ended while its record
@@ -511,7 +593,7 @@ func TestTheGonePathDoesNotWakeASessionWhoseConsumerTookTheMessage(t *testing.T)
 //     that answered such a successor by the resume record instead woke a session that read its
 //     message, at every relay restart during a hold;
 //   - the predecessor did not take it, so the successor starts at or below it and will deliver it:
-//     not taken, which reports a wake the daemon applies as a mark on a live claim.
+//     not taken, which reports a wake: a mark on a live claim, never a lost message.
 //
 // The control is a consumer created before the copy, read before and after it takes it.
 func TestTheConsumerReadComparesTheSessionsCurrentFloor(t *testing.T) {

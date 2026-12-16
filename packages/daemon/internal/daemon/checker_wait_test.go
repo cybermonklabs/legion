@@ -366,8 +366,8 @@ const idleRigCopyHold = 9 * time.Second
 // that stop reaches the listener the listener can read the session live: it then holds the
 // message for the session's consumer, a NAK of idleRigCopyHold, and at the delivery after the hold
 // reports the session's agent wake under the message's own key, the consumer of a process that
-// ended having taken nothing (dispatch://INFRA-9190). Its check is that report, by its key, within
-// idleRigHoldBound; the caller's awaitResumed then waits for the role that wake brings back.
+// ended having taken nothing. Its check is that report, by its key, within idleRigHoldBound; the
+// caller's awaitResumed then waits for the role that wake brings back.
 func checkerWaitRedelivery(t *testing.T, r *idleWakeRig, issue idleRigIssue, message string) func() {
 	t.Helper()
 	conn := testnats.Connect(t, r.natsURL)

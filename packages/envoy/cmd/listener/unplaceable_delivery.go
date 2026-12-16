@@ -292,10 +292,18 @@ func noRecordAgentDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMe
 // session's process read it and the session's stop then landed before this listener's durable
 // delivered it. A read of the consumer that did not answer is no evidence that it took the copy,
 // and is logged and decided on as one it did not take. A core delivery, or a durable one whose
-// metadata will not parse, has no sequence to read the consumer against, and an edge listener
-// decides nothing a read could change (reportNoRecordWake), so neither reads it.
+// metadata will not parse, has no sequence to read the consumer against, and a listener that may
+// not read session consumers (readsSessionConsumers) makes no read: an edge listener decides
+// nothing a read could change (reportNoRecordWake), and the listener beside envoy-dispatch, whose
+// NATS user holds none of the session consumers' calls (natsgrant.Dispatch), decides the copy as
+// it did before this read. That listener decides every message whose row names no listener, as
+// every shared listener does, so for a session that read its message before its stop the
+// listeners that hold the calls report no wake and it still reports one under the message's key:
+// the dedupe holds on those listeners alone, and the role is resumed for that message, as it was
+// before the read. Leaving the message to those listeners instead would lose its wake wherever
+// none decides it.
 func decideNoRecordAgentMessage(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) {
-	if metadata := message.metadata; metadata != nil && cfg.edge == nil {
+	if metadata := message.metadata; metadata != nil && readsSessionConsumers(cfg) {
 		took, err := consumerTookCopy(cfg, sessionID, metadata.Sequence.Stream)
 		if err != nil {
 			cfg.logger.DeliveryLog(slog.LevelWarn, "listener could not read how far the session's consumer has read, so it decides the message as one the consumer did not take",

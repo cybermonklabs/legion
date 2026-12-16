@@ -719,8 +719,7 @@ func (p *idleRigRoleProcess) run() error {
 	// again while it runs, as the plugin's heartbeat does, and deletes nothing as it stops, so the
 	// daemon's clean stop is what makes its session gone. Until that stop lands the listener reads
 	// the session live, and holds a message sent to it in that time until the session's consumer
-	// takes it, reporting the session's wake under the message's own key once nothing did
-	// (dispatch://INFRA-9190).
+	// takes it, reporting the session's wake under the message's own key once nothing did.
 	end = p.unregister
 	if plan.ExitsAsReleasedInProduction {
 		go p.refreshRegistration(plan.Topics)

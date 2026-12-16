@@ -9,9 +9,12 @@ body: |-
   session's agent wake under the message's own key. This covers direct sends, Dispatch's copies and
   a role forward's copy on its holder's subject, which before was acknowledged unread whatever its
   holder's state. The gone path reads the consumer first as well, so a message the session read
-  before its stop wakes nothing. The hold shares the 64-message deferral cap; a message that finds
-  the cap reached reports its wake at once and logs `listener could not hold a copy for its session's
-  consumer`.
+  before its stop gets no wake from that listener. Only listeners whose NATS user may read session
+  consumers hold and read: the listener beside envoy-dispatch, which may not, acknowledges such a
+  message and decides a gone session's message as before, so its wake for a message the session
+  read before its stop still resumes the role. The hold shares the 64-message deferral cap; a
+  message that finds the cap reached reports its wake at once and logs `listener could not hold a
+  copy for its session's consumer`.
 time: 2026-12-15T23:42:34Z
 custom:
     Issue: INFRA-9190

@@ -26,8 +26,10 @@ import (
 // roleForwardDedupePrefix marks an envelope already sent from the role arbiter, or the publish
 // route, to its selected agent subject (contracts.RoleForwardDedupePrefix). A role lane that takes
 // one again (an operator re-publishing a received frame) does not re-enter the arbiter with it,
-// and a session's dedupe reads it as a forward. The durable acknowledges the stored forward copy
-// by its subject (listenerDeliveryHandler): every holder has the forward another way.
+// and a session's dedupe reads it as a forward. The durable decides the stored forward copy as a
+// message on the agent subject it is stored on (listenerDeliveryHandler, agentSubjectDelivery):
+// the holder's consumer delivers it, and the listener holds it until that consumer takes it or
+// reports the holder's wake when it did not.
 const roleForwardDedupePrefix = contracts.RoleForwardDedupePrefix
 
 // roleForwardTimeout bounds one role forward's wait for the stream's acknowledgement that it
@@ -740,9 +742,8 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 		// delivered by the relay of its session consumer, so this listener delivers it to nobody
 		// and never arbitrates it again; it is decided as every message on that session's agent
 		// subject is (agentSubjectDelivery), by the session the subject names rather than by the
-		// role topic the envelope keeps. Before this release it was acknowledged here unread,
-		// which left a holder whose process had ended with no wake for the message it was
-		// forwarded (dispatch://INFRA-9190).
+		// role topic the envelope keeps, so a holder whose process had ended is woken for the
+		// message it was forwarded.
 		if message.mode == durableDelivery && strings.HasPrefix(message.msg.Subject, contracts.AgentTopicPrefix) && item.Topic != message.msg.Subject {
 			agentSubjectDelivery(cfg, message, item, agentSubjectSession(message.msg.Subject), true)
 			return

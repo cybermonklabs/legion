@@ -297,9 +297,8 @@ func checkerWaitRetiredRoleFreed(t *testing.T, r *idleWakeRig, issue idleRigIssu
 // receiver's process and then sends the clean stop of its session, so until that stop reaches the
 // listener the listener reads the session as the role's live holder, and the forward's copy goes
 // to the session's consumer. The listener holds that copy until the consumer takes it, and
-// reports the session's agent wake under the copy's own key when it did not
-// (dispatch://INFRA-9190): that report and its commit are the barrier then. Without the report
-// the barrier never ends, and the case fails here.
+// reports the session's agent wake under the copy's own key when it did not: that report and its
+// commit are the barrier then. Without the report the barrier never ends, and the case fails here.
 func checkerWaitObservedRoleMessage(t *testing.T, r *idleWakeRig, issue idleRigIssue, message string, live bool) {
 	t.Helper()
 	nc := testnats.Connect(t, r.natsURL)

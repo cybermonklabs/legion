@@ -621,9 +621,11 @@ func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, sto
 // durable reads every copy, and one hold per copy is the owner's. A copy whose row names another
 // listener, and one whose record names no consumer delivery or a consumer that starts past it, is
 // acknowledged as before, counting that skip: the owner holds the first, and no consumer of this
-// session holds the second, which the consumer its next registration starts delivers. An edge
-// listener holds nothing and acknowledges every such copy here, as before: it may not report the
-// wake a hold decides (decideConsumerCopy). A shared listener whose cached row names the edge
+// session holds the second, which the consumer its next registration starts delivers. A listener
+// that may not read session consumers (readsSessionConsumers) holds nothing and acknowledges every
+// such copy here, as before: an edge listener, which may not report the wake a hold decides, and
+// the listener beside envoy-dispatch, whose user may not read the consumer a hold is decided on
+// (decideConsumerCopy). A shared listener whose cached row names the edge
 // holds none of that edge's sessions' copies either, as a session whose row the edge holds gets
 // no wake from any listener on the gone path (reportNoRecordWake).
 //
@@ -643,7 +645,7 @@ func agentSubjectNeedsDelivery(cfg listenerDeliveryHandlerConfig, sessionID stri
 	interest, cached := cfg.registry.CachedInterest(sessionID)
 	ours := !cached || interest.MachineID == "" || interest.MachineID == cfg.machineID
 	if entry, state := cfg.sessions.Lookup(sessionID); notGone(state) {
-		if ours && cfg.edge == nil && entry.ConsumerHoldsStored(storedSeq) {
+		if ours && entry.ConsumerHoldsStored(storedSeq) && readsSessionConsumers(cfg) {
 			return durableHoldForConsumer, 0
 		}
 		return durableAcknowledge, 1

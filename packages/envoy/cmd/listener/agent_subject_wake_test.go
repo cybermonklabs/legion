@@ -1269,8 +1269,8 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 	})
 
 	// Row l: a session whose record stands, live or past the live window, whose consumer never
-	// takes the message - its process ended before its stop reached the listeners, the window of
-	// dispatch://INFRA-9190. No listener's row names either session, so each listener holds each
+	// takes the message - its process ended before its stop reached the listeners, so its record
+	// still stands. No listener's row names either session, so each listener holds each
 	// message for the session's consumer (decideConsumerCopy), and at the delivery the server
 	// makes after the hold each reads that no consumer took it and reports the session's wake
 	// under the message's own key (agentWakeID): the stream stores the first report and holds the
@@ -1509,6 +1509,41 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 		if got := storedWakeCount(t, client); got != 1 {
 			t.Errorf("the stream holds %d wake reports, want the one the delivery after the wait stored", got)
 		}
+	})
+
+	// Row m: the listener beside envoy-dispatch, whose NATS user holds none of the session
+	// consumers' calls (natsgrant.Dispatch), reads no session consumer (readsSessionConsumers).
+	// It decides as it did before the hold: a copy a live session's consumer holds is
+	// acknowledged at its first delivery, left to the listeners that hold the calls, and a message
+	// to a session that read it and then stopped is decided with no read, so it reports the wake.
+	// The server refuses no consumer read of that user and the listener writes no consumer_unread
+	// WARN: without the gate it held the first copy, and made the refused read, its ERROR and that
+	// WARN, for each message.
+	t.Run("m: the listener beside envoy-dispatch reads no session consumer", func(t *testing.T) {
+		t.Parallel()
+		t.Run("a copy a live session's consumer holds is acknowledged, not held", func(t *testing.T) {
+			t.Parallel()
+			rig := startDispatchGrantHold(t, "ses_l1_m_live_"+id.New(), true)
+			rig.requireAcknowledged(t, 1)
+			rig.requireNoWake(t)
+			rig.requireNoConsumerRead(t)
+		})
+		t.Run("a message its session read before its stop reports the wake, as before the read", func(t *testing.T) {
+			t.Parallel()
+			rig := startDispatchGrantHold(t, "ses_l1_m_gone_"+id.New(), false)
+			first := rig.acks.answer(t, rig.consumer, rig.seq, 1)
+			if !first.waited(capWait) {
+				t.Fatalf("the handler sent %s to the first delivery of a message to a session with no record, want a NAK asking the server to wait the agent wait, %s", first, capWait)
+			}
+			rig.take(t)
+			if _, err := rig.consumers.Delete(testwait.Context(t), rig.target, nil); err != nil {
+				t.Fatalf("delete the consumer of %s: %v", rig.target, err)
+			}
+			rig.acks.redeliverNow(t, first)
+			rig.requireAcknowledged(t, 2)
+			rig.requireWake(t)
+			rig.requireNoConsumerRead(t)
+		})
 	})
 
 	// Row j: the read of a live session's record fails, so the listener cannot tell a live

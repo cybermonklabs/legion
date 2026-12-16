@@ -589,9 +589,8 @@ func TestPublishRouteDoesNotForwardARepeatKeyItsHolderConfirmed(t *testing.T) {
 // which decides it as a message on that agent subject (agentSubjectDelivery) and delivers it to
 // nobody, so a session subscribed to the copy's own topic is not given the message a second time.
 // The copy's session here has no record, so the durable waits once and then reports its wake,
-// which takes two deliveries; before dispatch://INFRA-9190 the durable acknowledged every stored
-// forward copy at its first delivery, whatever its holder's state, and a holder whose process had
-// ended was never woken for it.
+// which takes two deliveries. A durable that acknowledged every stored forward copy at its first
+// delivery, whatever its holder's state, left a holder whose process had ended never woken for it.
 func TestDurableDecidesAStoredForwardCopyByItsSubjectAndDeliversNothing(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)

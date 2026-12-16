@@ -1,7 +1,7 @@
 // The policy for a copy on a session's agent subject that this listener leaves to the session's
 // own consumer: the hold it takes in the stream until that consumer takes it, the read of the
-// consumer that decides it, and the wake reported for a copy the consumer did not take
-// (dispatch://INFRA-9190, R2 of dispatch://INFRA-3740).
+// consumer that decides it, and the wake reported for a copy the consumer did not take, so that a
+// message to a Legion role whose agent process ended raises a wake.
 //
 // The window this closes: the Legion daemon ends a role's agent process and then, on a goroutine
 // of its own, sends the clean stop of the session's registration (cleanSessionStop,
@@ -41,8 +41,9 @@ import (
 // session that answers at all has acknowledged the copy within about 8 s of its store, and one
 // that has not by 9 s is one the relay itself has given up on for now. Beyond that the relay's
 // backoff doubles, and a session still silent is the window this holds for. A session that
-// answers later still is woken although it reads the copy, which costs a mark on a live claim
-// (listenerWake in packages/daemon/internal/workflow) and loses nothing.
+// answers later still is woken although it reads the copy, which loses nothing: the daemon marks a
+// live claim for it, and resumes a claim that is in its release once the release has recorded it
+// (listenerWake and listenerWakeInRelease in packages/daemon/internal/workflow).
 //
 // It also bounds how many such copies this listener holds at once together with the deferral cap
 // (unplaceableDeferralCap, 64): a cap's worth of copies each held for this long is about seven
@@ -76,6 +77,25 @@ func consumerFloorReadBound() time.Duration {
 	return deliverySessionReadBound()
 }
 
+// readsSessionConsumers reports whether cfg's listener may read session consumers, which the hold
+// and the gone path's read of a session's consumer need (consumerTookCopy). An edge listener may
+// not: it reports no wake either (natsgrant.Edge). Nor may a listener whose NATS user holds none of
+// the session consumers' calls - the shared listener beside envoy-dispatch, which connects as
+// natsgrant.Dispatch and reports agent wakes. Every CONSUMER.INFO that listener sent would be
+// refused, logged at ERROR by the connection and at WARN by its caller, and read as not taken.
+// The answer is cfg's consumer-grant answer (holdsConsumerGrant), as the takeover pass reads it
+// (passRecords): main.go's asks the server once per refusal episode and answers yes with no read
+// while a consumer call succeeded recently, so a delivery pays a read only at an episode's turn.
+// It is bounded by consumerFloorReadBound on cfg's clock.
+func readsSessionConsumers(cfg listenerDeliveryHandlerConfig) bool {
+	if cfg.edge != nil {
+		return false
+	}
+	ctx, cancel := clock.WithShownTimeout(cfg.clk(), context.Background(), consumerFloorReadBound())
+	defer cancel()
+	return cfg.holdsConsumerGrant(ctx)
+}
+
 // decideConsumerCopy decides a stored copy on the agent subject of a session whose own consumer
 // holds it: a message the session's record says its consumer delivers (session.AgentHasRecord,
 // SessionEntry.ConsumerHoldsStored), which this listener delivers to nobody.
@@ -99,7 +119,8 @@ func consumerFloorReadBound() time.Duration {
 //   - the cap is reached, so this listener may hold nothing more. The copy's wake is reported at
 //     once, as a message to a session with no record that finds the cap reached reports its own
 //     (noRecordAgentDelivery), with one WARN naming the cap. A wake for a copy a live session was
-//     about to take costs a mark on a live claim (listenerWake in
+//     about to take costs a mark on a live claim, or the resume of a claim in its release once the
+//     release records it (listenerWake, listenerWakeInRelease in
 //     packages/daemon/internal/workflow), where a copy acknowledged in silence costs the wake
 //     itself, and the load that reaches the cap is the release storm this fix is for;
 //   - a core delivery, or a durable one whose metadata will not parse, which has no sequence to
@@ -115,15 +136,21 @@ func consumerFloorReadBound() time.Duration {
 // the gone path decides there (unreadAgentDelivery). A held copy reaches its 20th delivery only
 // after nineteen deliveries that each held it, sent it back or failed its report.
 //
-// An edge listener holds nothing: its grant may not publish the wake topic (natsgrant.Edge), so
-// it could never report what a hold decides, and the shared listeners read the same copy from
-// their own durables.
+// A listener that may not read session consumers holds nothing and acknowledges the copy as this
+// path did before the hold (readsSessionConsumers). An edge listener's grant may not publish the
+// wake topic (natsgrant.Edge), so it could never report what a hold decides. The shared listener
+// beside envoy-dispatch (natsgrant.Dispatch) could report but could never read the consumer, so
+// every copy it held would read as not taken: a wake for each message a live session reads, with
+// a refused read and its ERROR and WARN lines. Leaving the copy is sound there: a record that names
+// consumer delivery was written by a listener whose user created that consumer, and the shared
+// listeners that hold the calls read the same copy from their own durables and hold it wherever
+// the session's row names them or none (agentSubjectNeedsDelivery).
 //
 // timer, when not nil, times the acknowledgement this path makes as the delivery it came from
 // timed it.
 func decideConsumerCopy(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, timer *metrics.Timer) {
 	metadata := message.metadata
-	if cfg.edge != nil || metadata == nil {
+	if metadata == nil || !readsSessionConsumers(cfg) {
 		acknowledgeConsumerCopy(cfg, message, item, sessionID, timer)
 		return
 	}
@@ -198,8 +225,9 @@ func acknowledgeConsumerCopy(cfg listenerDeliveryHandlerConfig, message delivery
 // a consumer never starts past a copy its session was not handed. Reading such a successor as not
 // taken instead would wake a session that read its message at every relay restart during a hold.
 // A successor started at or below the copy will be given it and has not taken it yet, which this
-// reports as not taken: the wake that follows costs a mark on a live claim, where reading it as
-// taken costs the wake (listenerWake in packages/daemon/internal/workflow). No consumer and no
+// reports as not taken: the wake that follows costs a mark on a live claim, or the resume of a
+// claim in its release, where reading it as taken costs the wake (listenerWake and
+// listenerWakeInRelease in packages/daemon/internal/workflow). No consumer and no
 // recorded floor is not taken: the copy is in no consumer this listener can find.
 //
 // The read is bounded by consumerFloorReadBound on cfg's clock. Its error is returned for the
