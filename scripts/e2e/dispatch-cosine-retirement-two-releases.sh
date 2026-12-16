@@ -174,14 +174,17 @@ graph_check() {
   note "embeddings_cosine is the index of its first reading, valid, ready and live"
 }
 
-# Every HNSW index of embeddings, and every index of the graph's definition, valid or not.
+# Every HNSW index of embeddings, and every index of the graph's definition, valid or not. psql
+# interpolates :'definition' only in what it reads from its input, never in a -c command.
 graphs_reading() {
-  scalar -v definition="$graph_definition" -c "select coalesce(string_agg(c.relname || ' ' || am.amname
-      || case when i.indisvalid then ' valid' else ' not-valid' end
-      || case when i.indisready then ' ready' else ' not-ready' end, ', ' order by c.relname), '')
-    from pg_index i join pg_class c on c.oid = i.indexrelid join pg_am am on am.oid = c.relam
-    where i.indrelid = 'public.embeddings'::regclass
-      and (am.amname = 'hnsw' or pg_get_indexdef(i.indexrelid) = format(:'definition', c.relname))"
+  scalar -v definition="$graph_definition" <<'SQL'
+select coalesce(string_agg(c.relname || ' ' || am.amname
+    || case when i.indisvalid then ' valid' else ' not-valid' end
+    || case when i.indisready then ' ready' else ' not-ready' end, ', ' order by c.relname), '')
+  from pg_index i join pg_class c on c.oid = i.indexrelid join pg_am am on am.oid = c.relam
+  where i.indrelid = 'public.embeddings'::regclass
+    and (am.amname = 'hnsw' or pg_get_indexdef(i.indexrelid) = format(:'definition', c.relname))
+SQL
 }
 
 # answer_rows FILE prints each result of a saved search answer as "kind key", one a line.
