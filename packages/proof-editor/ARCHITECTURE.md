@@ -34,6 +34,13 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
 
 - The web app reaches the editor stack only through this package's `exports`, writes no class into the editor's DOM, and brings each editor gap here (`packages/dispatch/ARCHITECTURE.md`).
 
+- When another writer replaces the element that holds text a page typed (a header-row delete, a Tab or Shift-Tab, a list-type replace, an API move of a list item), only that page writes the text back: it finds the new element by the replaced element's block ID and carries its own runs the other writer had not seen, never another writer's.
+  So the carry rests on the server keeping a list item's block ID through a list-type replace and writing an API move of a list item as a cut and a paste (`packages/envoy/ARCHITECTURE.md`, "The Dispatch server"); a server write that gives the item a fresh ID leaves the page no target, and its text is lost.
+
+- The carry is one undo step of the page that typed; the deletes that keep a page's deliberate delete deleted, and the yield of a doubled header promotion, remove Yjs items by ID outside both undo histories, so neither writer's Undo brings back what they removed.
+
+- A host counts those deletes through the reporter it passes the editor (`deliberateDeleteReporter`): the editor asks `enabled()` first and builds nothing when it is false, and a report carries only its kind and, for an alignment fallback, two lengths, never text, a block ID or a Yjs item ID.
+
 ## Decisions
 
 - `src/` imports the fork as `proof-sdk-upstream/src/…`, from the committed tarball `proof-sdk-<commit>.tgz`, whose `exports` give Bun and Vite the sources and tsc generated declarations, since the sources do not type-check.
