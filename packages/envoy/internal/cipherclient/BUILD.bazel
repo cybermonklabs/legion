@@ -1,5 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
-load(":package_srcs.bzl", "go_package_srcs")  # keep
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "cipherclient",
@@ -112,17 +112,17 @@ go_test(
 )
 
 # The sources of the packages of Google's auth library whose types
-# TestTheMirroredTypesAreGooglesLibrarys holds credentialFields and certificateConfig to, as this
-# package's library builds with them (package_srcs.bzl): the test reads them from its runfiles, so
-# it reads no module cache and runs in the sandbox.
+# TestTheMirroredTypesAreGooglesLibrarys holds credentialFields and certificateConfig to, as its
+# credentials package, which this package's library imports, builds with them (bazel/go:srcs.bzl):
+# the test reads them from its runfiles, so it reads no module cache and runs in the sandbox.
 # keep
-go_package_srcs(
+go_srcs(
     name = "google_auth_srcs",
-    importpaths = [
+    external_importpaths = [
         "cloud.google.com/go/auth/internal/credsfile",
         "cloud.google.com/go/auth/internal/transport/cert",
     ],
-    library = ":cipherclient",
+    deps = ["@com_google_cloud_go_auth//credentials"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.
