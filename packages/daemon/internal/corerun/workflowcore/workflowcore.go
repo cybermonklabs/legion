@@ -3,6 +3,7 @@ package workflowcore
 import (
 	"context"
 	"strconv"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -24,6 +25,10 @@ const Name = "workflow"
 // the engine reads. The adapter declares it rather than importing the engine, whose own tests
 // build the runner over their engine; *workflow.Engine satisfies it.
 type Engine interface {
+	// Now is the engine's clock: the source time of each event the engine raises in its fact's
+	// transaction (Events: settle, agent_available, settle_start, await_agent), which the runner
+	// stores beside its runner time.
+	Now() time.Time
 	// StartStep starts role's step of task as a move's start does, its task composed by the engine
 	// from where the work stands, handoff, the row of the report the step follows, and reason; the
 	// start names owed, the owe_task effect it carries out.
@@ -173,9 +178,12 @@ func DeliveredKey(id core.EffectID) string { return "delivered:" + strconv.Forma
 
 func (Core) Name() string { return Name }
 
-func (Core) At(e workflow.Event, at core.Time) workflow.Event {
+// At gives the core's step e at runner time at, and answers e's own time, its source time, which the
+// runner stores beside the runner time (corerun.Core.At).
+func (Core) At(e workflow.Event, at core.Time) (workflow.Event, core.Time) {
+	source := e.At
 	e.At = at
-	return e
+	return e, source
 }
 
 func (Core) Minted(s workflow.State) core.EffectID { return s.LastEffect }

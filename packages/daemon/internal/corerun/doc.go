@@ -30,7 +30,8 @@
 //
 //   - core_subjects: per subject, the runner time of its last apply and the last effect id its state
 //     minted. Its row is the lock every apply of the subject takes.
-//   - core_events: per spent key, the time it applied at and the effects it emitted.
+//   - core_events: per spent key, the runner time it applied at, the source time its event carried
+//     (Core.At) and the effects it emitted.
 //   - core_effects: per kept effect, its id, kind, due time (0 for none) and the effect itself.
 //
 // # Guarantees

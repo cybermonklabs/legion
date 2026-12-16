@@ -73,14 +73,17 @@ func (c composedCore) LockComposition(ctx context.Context, tx pgx.Tx, subject st
 	return now, nil
 }
 
-func (composedCore) At(event composed.WorkflowEvent, at core.Time) composed.WorkflowEvent {
+// At gives the composed step the event at runner time at, and answers the source time the event
+// carried, which the runner stores beside the runner time (corerun.Core.At).
+func (composedCore) At(event composed.WorkflowEvent, at core.Time) (composed.WorkflowEvent, core.Time) {
+	var source core.Time
 	switch event.Part {
 	case composed.PartWorkflow:
-		event.Workflow.At = at
+		source, event.Workflow.At = event.Workflow.At, at
 	case composed.PartTable:
-		event.Table.At = at
+		source, event.Table.At = event.Table.At, at
 	}
-	return event
+	return event, source
 }
 
 func (c composedCore) Load(ctx context.Context, tx pgx.Tx, subject string, event composed.WorkflowEvent,
@@ -358,7 +361,9 @@ func decodeProjectState(body []byte) (composed.WorkflowState, error) {
 	return state, nil
 }
 
-// PointEvent rechecks a due point under its project and issue locks.
+// PointEvent rechecks a due point under its project and issue locks. The point's event carries the
+// point's due time as its source time: the time it fell due, which the runner stores beside the
+// runner time a sweep applies it at.
 func (c composedCore) PointEvent(ctx context.Context, tx pgx.Tx, project, issue string, id core.EffectID, now core.Time) (composed.WorkflowEvent, bool, error) {
 	row, err := c.Core.issue(ctx, tx, issue)
 	if err != nil {
@@ -368,10 +373,10 @@ func (c composedCore) PointEvent(ctx context.Context, tx pgx.Tx, project, issue 
 		return composed.WorkflowEvent{}, false, fmt.Errorf("point project %s does not own issue %s", project, issue)
 	}
 	var kind, subject, point string
-	var episode int64
-	err = tx.QueryRow(ctx, `select kind, subject, episode, point from core_obligation_points
+	var episode, due int64
+	err = tx.QueryRow(ctx, `select kind, subject, episode, point, due from core_obligation_points
 		where core = $1 and project = $2 and issue = $3 and id = $4 and due <= $5`, Name, project, issue, id, now).
-		Scan(&kind, &subject, &episode, &point)
+		Scan(&kind, &subject, &episode, &point, &due)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return composed.WorkflowEvent{}, false, nil
 	}
@@ -379,5 +384,5 @@ func (c composedCore) PointEvent(ctx context.Context, tx pgx.Tx, project, issue 
 		return composed.WorkflowEvent{}, false, err
 	}
 	ref := composed.ID{Kind: kind, Subject: subject, Episode: episode}
-	return composed.WorkflowTableEvent(composed.PointEvent(0, ref, composed.Point(point))), true, nil
+	return composed.WorkflowTableEvent(composed.PointEvent(core.Time(due), ref, composed.Point(point))), true, nil
 }

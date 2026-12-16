@@ -415,6 +415,7 @@ go_test(
         "controller_topic_test.go",
         "controller_watch_test.go",
         "converge_entry_test.go",
+        "core_source_time_test.go",
         "core_sweep_test.go",
         "core_wiring_test.go",
         "cutover_merger_repair_test.go",

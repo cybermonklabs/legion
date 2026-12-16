@@ -203,6 +203,8 @@ func (a *completionAnswer) answered() int {
 // retro's report is none of the three: CHECK_LOOK_NOT_SERVED, naming whose report the issue
 // takes (doneNotServed).
 func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant credential.Grant, req HandoffCompleteRequest, started claim.Role, wrote dispatch.Handoff) {
+	// The completion's source time is the moment the route received it (intake.HandoffComplete.Received).
+	receivedAt := s.now().UTC()
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"summary", req.Summary}) {
 		return
 	}
@@ -557,7 +559,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		Summary: req.Summary, Verdict: req.Verdict, Commit: req.Commit, GitHubUnread: githubUnread,
 		HandoffRecord: wrote.ID, HandoffVersion: wrote.Version, Report: req.Report, Session: recordedSession(wrote, c.Session),
 		PlanRating: rating, MustRate: c.PluginContract >= PlanRatingContract,
-		ReturnTo: returnTo, Entry: entry, FailedTasks: req.FailedTasks, AttestationRead: proof}
+		ReturnTo: returnTo, Entry: entry, FailedTasks: req.FailedTasks, AttestationRead: proof, Received: receivedAt}
 	var result intake.Result
 	if s.completions != nil {
 		result, err = s.apply(r.Context(), "api", eventID, fact, workflowcore.Completion(s.completions, eventID))

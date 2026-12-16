@@ -1971,6 +1971,11 @@ type HandoffComplete struct {
 	// OwnClaim says Claim is the role's own claim of the issue (claim.NewToken), which the core reads
 	// for a completion that names no task.
 	OwnClaim bool
+	// Received is when the route received the completion, by the API server's clock: the source
+	// time of the workflow core's report of it, which the core's runner stores beside the runner
+	// time it applies the report at (workflowcore.Completion). The zero time for a fact built with
+	// none, whose report carries the source time 0.
+	Received time.Time
 }
 
 func (f HandoffComplete) namedIssue() (string, bool) { return f.Issue, true }

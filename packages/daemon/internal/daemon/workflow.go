@@ -114,6 +114,9 @@ type workflowRuntime struct {
 	// stop.
 	bootRecord int64
 	bootStore  *store.Store
+	// bootStarted is when this boot started (recordBoot), the source time of the restart the boot
+	// tells the workflow core (restartCore); the zero time where no boot was recorded.
+	bootStarted time.Time
 	// tokens mints every lease the workflow's own reads and writes use. apps is that same token
 	// source whole, the leases and the owners each App is installed on (appauth.Source), which
 	// the daemon hands on to the runtime it builds and to the API's routes (run, serve): both
@@ -1118,7 +1121,7 @@ func (w *workflowRuntime) recordBoot(ctx context.Context, st *store.Store) error
 	if err != nil {
 		return err
 	}
-	w.bootRecord, w.bootStore = id, st
+	w.bootRecord, w.bootStore, w.bootStarted = id, st, startedAt
 	w.engine.AwaitBoot(w.bootFact(id))
 	if reset.EarlierBoot != 0 {
 		w.log.Info("legion workflow boot found that an earlier release, or this release without the workflow, booted since this release's last boot with it, and put the project's design gates in version mode",
@@ -3313,22 +3316,24 @@ func (w *workflowRuntime) applyCore(ctx context.Context, issue, key string, e co
 }
 
 // owedTaskDelivered tells the workflow core that the task its effect id owed reached its claim
-// (the outbox's start), which ends the core's wait for it.
-func (w *workflowRuntime) owedTaskDelivered(ctx context.Context, issue string, id core.EffectID) error {
-	return w.applyCore(ctx, issue, workflowcore.DeliveredKey(id), coreworkflow.NewDelivered(0, id))
+// (the outbox's start) at at, the moment the outbox saw it delivered, which ends the core's wait for
+// it. at is the event's source time, which the core's runner stores beside its runner time.
+func (w *workflowRuntime) owedTaskDelivered(ctx context.Context, issue string, id core.EffectID, at time.Time) error {
+	return w.applyCore(ctx, issue, workflowcore.DeliveredKey(id), coreworkflow.NewDelivered(workflowcore.TimeOf(at), id))
 }
 
 // restartCore tells the workflow core's state of each issue the runner holds, which are this
-// project's (wireCore), that the runner started again, under key, the boot's. The restart changes
-// no state, so an issue whose apply fails is logged and holds up neither the other issues nor the
-// boot.
+// project's (wireCore), that the runner started again, under key, the boot's, at the boot's start
+// (bootStarted), the restart's source time. The restart changes no state, so an issue whose apply
+// fails is logged and holds up neither the other issues nor the boot.
 func (w *workflowRuntime) restartCore(ctx context.Context, key string) error {
 	subjects, err := w.runner.Subjects(ctx)
 	if err != nil {
 		return err
 	}
+	started := workflowcore.TimeOf(w.bootStarted)
 	for _, issue := range subjects {
-		if err := w.applyCore(ctx, issue, key, coreworkflow.NewRestart(0)); err != nil {
+		if err := w.applyCore(ctx, issue, key, coreworkflow.NewRestart(started)); err != nil {
 			w.log.Error("apply the workflow core's restart to an issue", "issue", issue, "error", err)
 		}
 	}
