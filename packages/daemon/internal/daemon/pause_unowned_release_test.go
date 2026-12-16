@@ -18,9 +18,9 @@ func TestTheUnownedSweepKeepsThePodWhileTheProjectIsPaused(t *testing.T) {
 	// now has no live claim. It is not restored again (its machine is the rig's), so the supervisor
 	// feeds one goroutine for the token, not two.
 	if _, err := rig.pool.Exec(context.Background(), `update claims
-		set state = 'suspended', suspended_by = 'daemon', locator = null,
+		set state = 'queued', locator = null,
 			updated_at = now() - interval '30 minutes' where token = $1`, string(rig.token)); err != nil {
-		t.Fatalf("suspend the rig's implementer: %v", err)
+		t.Fatalf("end the rig's implementer's session: %v", err)
 	}
 	pause := openLegionPause(t, rig.pool, time.Now().UTC())
 	if queued := rig.queuedBy(t, func() { rig.w.releaseUnownedPods(context.Background()) }); len(queued) != 0 {

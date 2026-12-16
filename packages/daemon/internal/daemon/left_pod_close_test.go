@@ -949,7 +949,7 @@ func TestALeftPodWithNoLiveClaimKeepsADiskADeclineSaysHoldsWork(t *testing.T) {
 		t.Helper()
 		rig := newLeftPodRig(t, true)
 		rig.rt.ScriptIssuePod(rig.issue.Key, "pod-a")
-		if _, err := rig.pool.Exec(ctx, `update claims set state = 'failed', suspended_by = '', locator = null,
+		if _, err := rig.pool.Exec(ctx, `update claims set state = 'failed', locator = null,
 			updated_at = now() - interval '30 minutes' where token = $1`, string(rig.token)); err != nil {
 			t.Fatalf("fail the planner: %v", err)
 		}

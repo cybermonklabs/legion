@@ -102,7 +102,7 @@ func toldAgain(t *testing.T, pool *store.Pool, w *workflowRuntime, r supervise.W
 // store found.
 func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 	t.Parallel()
-	const checkConstraint = "claims_suspended_by_check"
+	const checkConstraint = "claims_state_check"
 	for _, tc := range []struct {
 		name                 string
 		issue                string
@@ -268,18 +268,18 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 	}
 }
 
-func TestARealConstraintRefusalOfASuspendLeavesTheClaimAndItsProcessAsStored(t *testing.T) {
+func TestARealConstraintRefusalOfAnEndLeavesTheClaimAndItsProcessAsStored(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	rig := newOwedWriteRig(t, unmeasuredClaimWrite, owedRole{claim.RoleImplementer, supervise.StateIdle})
 	token := rig.token(claim.RoleImplementer)
 
-	// The idle claim holds the enrollment of its process's pod, which a suspension revokes.
+	// The idle claim holds the enrollment of its process's pod, which an end revokes.
 	seeded, found, err := rig.st.ReadClaim(ctx, token)
 	if err != nil || !found {
 		t.Fatalf("read the seeded claim = %v, %v", found, err)
 	}
-	enrollment := supervise.Enrollment{ID: "enr-refused-suspend", Incarnation: seeded.Locator.Incarnation}
+	enrollment := supervise.Enrollment{ID: "enr-refused-end", Incarnation: seeded.Locator.Incarnation}
 	seeded.Enrollment = &enrollment
 	if err := rig.st.PutClaim(ctx, seeded); err != nil {
 		t.Fatalf("record the claim's enrollment: %v", err)
@@ -300,16 +300,16 @@ func TestARealConstraintRefusalOfASuspendLeavesTheClaimAndItsProcessAsStored(t *
 	}
 	process := *machine.Claim().Locator
 
-	const constraint = "claims_refuse_this_suspension"
-	if _, err := rig.pool.Exec(ctx, fmt.Sprintf(`alter table claims add constraint %s check (token <> '%s' or state <> 'suspended')`,
+	const constraint = "claims_refuse_this_end"
+	if _, err := rig.pool.Exec(ctx, fmt.Sprintf(`alter table claims add constraint %s check (token <> '%s' or state <> 'queued')`,
 		constraint, strings.ReplaceAll(string(token), "'", "''"))); err != nil {
-		t.Fatalf("add the constraint that refuses the claim's suspension: %v", err)
+		t.Fatalf("add the constraint that refuses the end of the claim's session: %v", err)
 	}
 
 	err = rig.handle(claim.RoleImplementer, supervise.RequestEnd{Claim: token})
 	var refusal *pgconn.PgError
 	if !errors.As(err, &refusal) || refusal.Code != "23514" || refusal.ConstraintName != constraint {
-		t.Fatalf("the suspension answered %v, want the server's 23514 naming %s", err, constraint)
+		t.Fatalf("the end answered %v, want the server's 23514 naming %s", err, constraint)
 	}
 	machine.Wait()
 
@@ -317,7 +317,7 @@ func TestARealConstraintRefusalOfASuspendLeavesTheClaimAndItsProcessAsStored(t *
 	if len(lines) != 1 {
 		t.Fatalf("the refusal was logged %d times, want once:\n%s", len(lines), rig.logs.String())
 	}
-	for field, want := range map[string]any{"claim": string(token), "store": "PutClaim", "stored": "idle", "refused": "suspended",
+	for field, want := range map[string]any{"claim": string(token), "store": "PutClaim", "stored": "idle", "refused": "queued",
 		"generation": float64(1), "sqlstate": "23514", "constraint": constraint} {
 		if got := lines[0][field]; got != want {
 			t.Errorf("the refusal's line carries %s=%v, want %v: %v", field, got, want, lines[0])
@@ -328,7 +328,7 @@ func TestARealConstraintRefusalOfASuspendLeavesTheClaimAndItsProcessAsStored(t *
 	}
 
 	if held, stored := rig.held(claim.RoleImplementer), rig.stored(claim.RoleImplementer); held != supervise.StateIdle || stored != supervise.StateIdle {
-		t.Fatalf("after the refused suspension memory reads %s and the row %s, want both idle", held, stored)
+		t.Fatalf("after the refused end memory reads %s and the row %s, want both idle", held, stored)
 	}
 	row, _, err := rig.st.ReadClaim(ctx, token)
 	if err != nil {

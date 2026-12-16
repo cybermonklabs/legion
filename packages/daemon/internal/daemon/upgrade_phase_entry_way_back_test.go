@@ -118,7 +118,8 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 	if err != nil {
 		t.Fatalf("list the embedded migrations: %v", err)
 	}
-	for _, suffix := range []string{"_step_runs.up.sql", "_task_held.up.sql", "_claim_session_agent.up.sql"} {
+	// The claim suspension removal's way back runs first: the frozen claim read names suspended_by.
+	for _, suffix := range []string{"_claim_suspension_removed.up.sql", "_step_runs.up.sql", "_task_held.up.sql", "_claim_session_agent.up.sql"} {
 		var found string
 		for _, migration := range allMigrations {
 			if strings.HasSuffix(migration.Name, suffix) {

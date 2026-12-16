@@ -44,7 +44,7 @@ func noRoleRig(t *testing.T, parked bool) (*idleRig, *outboxPublisher) {
 	rig := newLeftPodRig(t, parked)
 	publisher := &outboxPublisher{}
 	rig.runner.notices = publisher
-	if _, err := rig.pool.Exec(ctx, `update claims set state = 'failed', suspended_by = '', locator = null
+	if _, err := rig.pool.Exec(ctx, `update claims set state = 'failed', locator = null
 		where token = $1`, string(rig.token)); err != nil {
 		t.Fatalf("fail the planner: %v", err)
 	}

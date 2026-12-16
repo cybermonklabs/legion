@@ -309,7 +309,7 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 
 	r.pauseProject()
 	testwait.WithinPolling(t, 3*time.Minute, 100*time.Millisecond, "the pause to stop all 101 roles", func() bool {
-		return r.count(`select count(*) from claims where project = $1 and state = 'suspended' and suspended_by = 'daemon'`, r.project) == roles
+		return r.count(`select count(*) from claims where project = $1 and state = 'queued' and locator is null`, r.project) == roles
 	})
 	for n := 1; n <= woken; n++ {
 		r.applyFact("listener", fmt.Sprintf("wake-%d", n), intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(worker(n)),
