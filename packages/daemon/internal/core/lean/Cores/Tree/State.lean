@@ -5,7 +5,7 @@ A state is a finite map from issue id to issue record, kept as an association li
 `get` reads an id's first entry, and every write of the model keeps the ids it holds (`modify`) or
 adds a new one in front (`insert`). Each issue has a status, an optional parent, the `legion` label
 or not, its project, and the count of its plan's open steps. `listed` holds the projects the parent
-rule covers.
+rule covers, and `runs` the projects the Legion deployment runs, which rule 2 reads.
 
 `Anc s d a` says that `a` is above `d`: a parent, a parent's parent, and so on, through issues of
 any project. Every rule of the design is stated over `Anc`. The walk `up` lists the first

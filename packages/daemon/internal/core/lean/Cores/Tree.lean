@@ -15,8 +15,8 @@ import Cores.Tree.Faults.UnlistedParentAccepted
 
 `lake build Cores.Tree` builds every module of the tree model: its state, Dispatch's writes, the
 repair and the engine's step, the theorems with their axioms checks, the cases for Dispatch's and
-the engine's table tests, and the faults with their refutations. Four faults are today's behaviour
-(`BacklogRefusal`, `UnlinkAtBoot`, `StopOnlyRoot`, `AnyUnlabelledStops`); three are readings LEGION
-decided against (`ReopenKeepsPlan`, `WalkStopsAtUnlisted`, `UnlistedParentAccepted`). It imports
-nothing of the workflow core's copy.
+the engine's table tests, and the faults with their refutations. Three faults are today's
+behaviour (`BacklogRefusal`, `UnlinkAtBoot`, `StopOnlyRoot`); four are readings LEGION decided
+against (`AnyUnlabelledStops`, `ReopenKeepsPlan`, `WalkStopsAtUnlisted`, `UnlistedParentAccepted`).
+It imports nothing of the workflow core's copy.
 -/

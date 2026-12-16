@@ -1211,6 +1211,27 @@ theorem blocks_label_unrun {s : State} {a : Id} {b : Bool} {x : Issue} (hx : get
   · subst hc; rw [runs_modify, hx]; simp [at_self, hr]
   · rw [runs_modify]; cases get s c <;> simp [at_ne _ _ hc]
 
+/-- Rule 2's stop rule for issues of projects the deployment does not run, as a statement over any
+stop test `B`: such an issue stops the work below it exactly when it is held. -/
+def UnrunStopsOnlyWhenHeld (B : State → Id → Prop) : Prop :=
+  ∀ s a x, get s a = some x → x.project ∉ s.runs → (B s a ↔ x.status.held = true)
+
+/-- An issue of a project the deployment does not run stops the work below it exactly when it is
+held, whatever its labels (LEGION, 00:01Z): an unlabelled SAMI-1 epic stops nothing. -/
+theorem unrun_stops_only_when_held : UnrunStopsOnlyWhenHeld Blocks := by
+  intro s a x hx hr
+  unfold Blocks
+  rw [hx]
+  simp [hr]
+
+/-- An issue of a project the deployment runs stops the work below it exactly when it is held or
+lacks the label. -/
+theorem run_stops_when_held_or_unlabelled {s : State} {a : Id} {x : Issue} (hx : get s a = some x)
+    (hr : x.project ∈ s.runs) : Blocks s a ↔ x.status.held = true ∨ x.label = false := by
+  unfold Blocks
+  rw [hx]
+  simp [hr]
+
 /-- The label of an issue of a project the deployment does not run is never read (LEGION, 00:01Z):
 changing it changes no issue's place under rule 2, so a Legion root under such an epic keeps
 running whatever the epic's labels. -/
@@ -1666,6 +1687,10 @@ info: 'Tree.relabel_restarts_what_unlabel_stopped' depends on axioms: [propext, 
 #guard_msgs in #print axioms relabel_restarts_what_unlabel_stopped
 /-- info: 'Tree.label_unread' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms label_unread
+/-- info: 'Tree.unrun_stops_only_when_held' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms unrun_stops_only_when_held
+/-- info: 'Tree.run_stops_when_held_or_unlabelled' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms run_stops_when_held_or_unlabelled
 /-- info: 'Tree.unrun_label_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms unrun_label_keeps
 /-- info: 'Tree.runs_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/

@@ -38,7 +38,10 @@ not modelled.
 Assumptions (not theorems): the repair runs at every Dispatch start while the parent rule's
 setting is on, and that setting is switched on only after every project runs the new engine, so no
 old engine reads a state the repair or a reopen writes. The listed projects change only at a
-Dispatch start (`start`), which runs the repair.
+Dispatch start (`start`), which runs the repair. The projects the deployment runs (`runs`, the
+daemon's `projects` in `legion.yaml`, read once at boot) change only at a daemon start, where the
+engine builds its set again from rule 2 (`runnableSet`, `engine_from_scratch`); no event changes
+them (`runs_step`).
 -/
 
 namespace Tree

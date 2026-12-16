@@ -167,7 +167,10 @@ example : runnableSet today 1 = false ∧ engineRepair today (runnableSet today)
 
 /-- Project 1 is listed and run; project 3 (SAMI-1's) is neither. 50 is an unlabelled SAMI-1 epic
 above Legion root 51 and its child 52; 53 is a held SAMI-1 epic above Legion root 54; 55 is an
-unlabelled issue of project 1 above 56; 57 is a labelled issue of project 3. -/
+unlabelled issue of project 1 above 56; 57 is a labelled issue of project 3. 60 is a held issue of
+project 1 above unlabelled SAMI-1 issue 61 above Legion issue 62, and 63 an unlabelled issue of
+project 1 above unlabelled SAMI-1 issue 64 above Legion issue 65: the walk must pass over the
+SAMI-1 issue and read what is above it. -/
 def sami : State := ⟨[
   (50, ⟨.todo, none, false, 3, 0⟩),
   (51, iss .todo (some 50) 1 1),
@@ -176,24 +179,38 @@ def sami : State := ⟨[
   (54, iss .todo (some 53) 1 1),
   (55, ⟨.todo, none, false, 1, 0⟩),
   (56, iss .todo (some 55) 1 1),
-  (57, iss .todo none 3 1)], [1], [1]⟩
+  (57, iss .todo none 3 1),
+  (60, iss .backlog none 1),
+  (61, ⟨.todo, some 60, false, 3, 0⟩),
+  (62, iss .todo (some 61) 1 1),
+  (63, ⟨.todo, none, false, 1, 0⟩),
+  (64, ⟨.todo, some 63, false, 3, 0⟩),
+  (65, iss .todo (some 64) 1 1)], [1], [1]⟩
 
 /-- The SAMI-1 epic's missing label is never read: 51 and 52 run. A held epic stops what is below
 it in any project; a missing label in a project the deployment runs stops what is below it; an
-issue of a project the deployment does not run never runs. -/
+issue of a project the deployment does not run never runs; and a stop above a SAMI-1 issue still
+reaches the work below it (62 and 65). -/
 example : Runnable sami 51 ∧ Runnable sami 52 ∧ ¬ Runnable sami 54 ∧ ¬ Runnable sami 56 ∧
-    ¬ Runnable sami 57 := by decide
+    ¬ Runnable sami 57 ∧ ¬ Runnable sami 62 ∧ ¬ Runnable sami 65 := by decide
 
-/-- A label write on the SAMI-1 epic stops and starts nothing; its hold stops 51 and 52 with no
-status change, and its return restarts them. -/
+/-- A label write on the SAMI-1 epic stops and starts nothing: 51 stays in the engine's set when
+the epic gains the label, and when it loses it again. -/
+def samiL : State := step sami (.setLabel 50 true)
 example : engine sami (.setLabel 50 true) (runnableSet sami) 51 = true ∧
-    engine sami (.setLabel 50 false) (runnableSet sami) 52 = true := by decide
+    engine samiL (.setLabel 50 false) (runnableSet samiL) 51 = true ∧
+    engine samiL (.setLabel 50 false) (runnableSet samiL) 52 = true := by decide
+example : Runnable (step sami (.setLabel 50 true)) 51 ↔ Runnable sami 51 :=
+  unrun_label_keeps (s := sami) (p := 50) (x := ⟨.todo, none, false, 3, 0⟩) (by decide) (by decide) 51
+
+/-- The epic's hold stops 51 and 52 with no status change, and its return restarts them. -/
 example : engine sami (.setStatus 50 .backlog) (runnableSet sami) 51 = false ∧
     engine sami (.setStatus 50 .backlog) (runnableSet sami) 52 = false ∧
     stat (step sami (.setStatus 50 .backlog)) 52 = some .todo := by decide
 example : run sami [.setStatus 50 .backlog, .setStatus 50 .todo] = sami := by decide
-example : Runnable (step sami (.setLabel 50 true)) 51 ↔ Runnable sami 51 :=
-  unrun_label_keeps (s := sami) (p := 50) (x := ⟨.todo, none, false, 3, 0⟩) (by decide) (by decide) 51
+example : engineRun sami [.setStatus 50 .backlog, .setStatus 50 .todo] (runnableSet sami) 51 = true ∧
+    engineRun sami [.setStatus 50 .backlog, .setStatus 50 .todo] (runnableSet sami) 52 = true := by
+  decide
 
 /-- A label removal of Legion root 51, in a project the deployment runs, stops it and 52. -/
 example : engine sami (.setLabel 51 false) (runnableSet sami) 51 = false ∧
