@@ -510,7 +510,7 @@ test("on the base's markup the probe times a decision's question, the editor's c
   });
 
   expect(seen.tagOf("#b1-question") ?? "").toStartWith(PREFIX);
-  expect(seen.identifiers).toContain(seen.tagOf("#b1-question"));
+  expect(seen.identifiers).toContain(seen.tagOf("#b1-question") ?? "");
   // Another decision's question in view is no part of this press's result.
   expect(seen.tagOf("#b2-question")).toBeNull();
   expect(seen.identifiers).toHaveLength(2);
@@ -525,5 +525,8 @@ test("on the eligibility control's markup the probe times the question the appli
   });
 
   expect(seen.tagOf("#b1-question")).toBeNull();
-  expect(seen.identifiers).toEqual([seen.tagOf("#early-question"), seen.tagOf("#option")]);
+  expect(seen.identifiers).toEqual([
+    seen.tagOf("#early-question") ?? "",
+    seen.tagOf("#option") ?? "",
+  ]);
 });
