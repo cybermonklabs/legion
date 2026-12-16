@@ -2,14 +2,14 @@
 // server and again when that test ends, so a connection that was not there at the start and is
 // still there at the end fails the test that left it.
 //
-// The check holds each pooled server, and each server a test starts for itself (either kind of
-// StartNkeyAuthorized or StartNkeyAuthorizedUsers) as well (armServerLeakCheck): such a server is
-// stopped or shut down when that test ends, but a client left on it outlives the test all the
-// same. One that connects with ReconnectForever, as the daemon's workflow does, keeps dialing the
-// server's address once it is gone, and a later server given its port would answer it. An
-// in-process server listens on a loopback address of its own (testnatsinprocess), and so does a
-// release process (release.go), so that stray reaches none of them, and the check is what makes
-// the client's own test fail for leaving it.
+// The check holds each pooled server, and each server a test starts for itself (StartContainer,
+// or either in-process NKey start) as well (armServerLeakCheck): such a server is removed or shut
+// down when that test ends, but a client left on it outlives the test all the same. One that
+// connects with ReconnectForever, as the daemon's workflow does, keeps dialing the server's
+// address once it is gone, and a later server given its port would answer it. An in-process
+// server listens on a loopback address of its own (testnatsinprocess), so that stray reaches none
+// of them; a container's port is published on the host, where a later container can be given it,
+// and the check is what makes the client's own test fail for leaving it.
 
 package testnats
 

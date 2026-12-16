@@ -218,12 +218,15 @@ go_test(
         "//packages/daemon/internal/intake:testdata/dispatch/issue-updated.json",  # keep
         "//packages/daemon/internal/record:all_files",  # keep
         "//packages/daemon/internal/workflow:all_files",  # keep
+        "//packages/envoy/internal/testnats/cmd/natsimage",  # keep
     ],
     deadline = 900,  # keep
     embed = [":admit"],
     # Its pool is testnats' own, not the job's NATS: that is core-only nats 2.15.1, shared by every
-    # test process of the leg, and testnats needs JetStream on 2.15.3 for one binary at a time.
+    # test process of the leg, and testnats needs JetStream on 2.15.3 for one binary at a time. It
+    # names no nats_jetstream service, so the pool's server is a container the image helper runs.
     env = {
+        "LEGION_TEST_NATS_IMAGE_HELPER": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsimage)",
         "LEGION_TEST_NATS_MONITOR_URL": "",
         "LEGION_TEST_NATS_URL": "",
     },

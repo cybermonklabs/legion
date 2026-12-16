@@ -85,7 +85,7 @@ func TestATargetThatDeclaresNoImageHelperIsRefused(t *testing.T) {
 	// Not parallel: it unsets a variable of the whole process (t.Setenv), and the refusal it
 	// checks is the start's, which every other test here takes the declared helper from.
 	t.Setenv(imageHelperEnv, "")
-	_, err := startImageHelper()
+	_, _, err := startImageHelper()
 	if err == nil || !strings.Contains(err.Error(), "natsimage") {
 		t.Fatalf("a start with %s unset: %v, want a refusal naming the helper to declare", imageHelperEnv, err)
 	}

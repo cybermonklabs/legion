@@ -685,15 +685,19 @@ deadline_test(
         "//:bazel_pins",
         "//packages/claude-envoy:tree",
         "//packages/envoy/cmd/dispatch:dispatch_test_plain",
+        "//packages/envoy/internal/testnats/cmd/natsimage",
         "//scripts:e2e/step-models-check.sh",
         "//scripts/e2e/lib:dispatch-read.sh",
         "//scripts/e2e/lib:step-models-check.ts",
     ],
     deadline = _STEP_MODELS_CHAIN_DEADLINE,
+    # Its live tests take testnats' pool, which with no nats_jetstream service named here is a
+    # container the image helper runs.
     env = {
         "GO_TEST_RUN_FROM_BAZEL": "1",
         "LEGION_TEST_BUILD_BAZEL": "1",
         "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
+        "LEGION_TEST_NATS_IMAGE_HELPER": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsimage)",
     },
     env_inherit = [
         "HOME",

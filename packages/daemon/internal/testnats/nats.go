@@ -146,10 +146,10 @@ func init() {
 	}
 }
 
-// Main runs the package's tests, then removes every container of the pool, ends the image helper
-// (container.go) and shuts down the in-process pool. It leaves an external server running and
-// returns the exit code. A package whose tests use either pool calls it from TestMain:
-// os.Exit(testnats.Main(m)).
+// Main runs the package's tests, then ends the image helper (container.go), which removes every
+// container it still runs, the pool's among them, and shuts down the in-process pool. It leaves an
+// external server running and returns the exit code. A package whose tests use either pool calls
+// it from TestMain: os.Exit(testnats.Main(m)).
 func Main(m *testing.M) int {
 	mainRuns = true
 	code := m.Run()
@@ -157,14 +157,6 @@ func Main(m *testing.M) int {
 		fmt.Fprintln(os.Stderr, err)
 		if code == 0 {
 			code = 1
-		}
-	}
-	for _, s := range legacyPool.started {
-		if s.container == nil {
-			continue
-		}
-		if err := s.container.stop(); err != nil {
-			failed(fmt.Errorf("remove one of the package's nats-server containers: %w", err))
 		}
 	}
 	if err := endImageHelper(); err != nil {

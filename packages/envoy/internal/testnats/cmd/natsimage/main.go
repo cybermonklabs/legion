@@ -6,32 +6,30 @@
 // and a test binary starts it at most once, on its first container, and keeps it until the binary
 // ends (packages/daemon/internal/testnats, container.go).
 //
-// It reads one request per line on its standard input and writes one reply per line on its
-// standard output, each a JSON object:
+// It serves Go's net/rpc, in JSON (net/rpc/jsonrpc), over its standard input and output, which are
+// the test binary's pipes to it. Its one service, Helper, has two methods:
 //
-//	{"id":1,"start":{"release":"2.15.3","config":"<nats-server.conf>","log":"<file>"}}
-//	{"id":1,"container":"<container id>","url":"nats://localhost:32770","monitor":"http://localhost:32771"}
-//	{"id":2,"stop":"<container id>"}
-//	{"id":2}
+//	Helper.Start(StartArgs{Release, Config, Log}) StartReply{Container, URL, Monitor}
+//	Helper.Stop(container id) bool
 //
-// A request that fails is answered {"id":n,"error":"..."}. Requests run concurrently, and each reply
-// carries its request's id. A container runs the release's image (images), with the NATS module's
-// JetStream and debug and protocol trace, its monitoring endpoint, its configuration at
-// /etc/nats.conf when config is not empty, capped at one CPU and 512 MiB, and the server's log goes
-// to the log file as it comes. When its standard input ends, because the test binary closed it or
-// ended, or when it is signalled, it removes every container it started and exits.
+// Start runs a container of the release's image (images), with the NATS module's JetStream and
+// debug and protocol trace, its monitoring endpoint, its configuration at /etc/nats.conf when Config
+// is not empty, capped at one CPU and 512 MiB, and writes the server's log to the Log file as it
+// comes; it answers once the server has logged that it is ready. When its standard input ends,
+// because the test binary closed it or ended, or when it is signalled, it removes every container
+// it started and exits, non-zero if a removal failed.
 //
 // It is a test fixture: nothing deployed runs it, and it lives under internal/testnats so nothing
 // outside this module imports it.
 package main
 
 import (
-	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/rpc"
+	"net/rpc/jsonrpc"
 	"os"
 	"os/signal"
 	"strings"
@@ -58,40 +56,58 @@ var images = map[string]string{
 // exposes; -m opens it.
 const monitorPort = "8222/tcp"
 
-type request struct {
-	ID    int64  `json:"id"`
-	Start *start `json:"start,omitempty"`
-	Stop  string `json:"stop,omitempty"`
+// StartArgs is what Helper.Start runs: the release, the server's whole configuration file or ""
+// for none, and the file the server's log goes to.
+type StartArgs struct {
+	Release string
+	Config  string
+	Log     string
 }
 
-type start struct {
-	Release string `json:"release"`
-	Config  string `json:"config,omitempty"`
-	Log     string `json:"log"`
-}
-
-type reply struct {
-	ID        int64  `json:"id"`
-	Container string `json:"container,omitempty"`
-	URL       string `json:"url,omitempty"`
-	Monitor   string `json:"monitor,omitempty"`
-	Error     string `json:"error,omitempty"`
+// StartReply is the container Helper.Start ran: its id, its client URL and its monitoring
+// endpoint's base URL, each on the host.
+type StartReply struct {
+	Container string
+	URL       string
+	Monitor   string
 }
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	h := &helper{out: os.Stdout, running: map[string]*running{}}
-	if err := errors.Join(h.serve(ctx, os.Stdin), h.removeAll()); err != nil {
+	h := &Helper{ctx: ctx, running: map[string]*running{}}
+	server := rpc.NewServer()
+	if err := server.Register(h); err != nil {
+		fmt.Fprintf(os.Stderr, "natsimage: register the service: %v\n", err)
+		os.Exit(1)
+	}
+	served := make(chan struct{})
+	go func() {
+		server.ServeCodec(jsonrpc.NewServerCodec(stdio{}))
+		close(served)
+	}()
+	select {
+	case <-served:
+	case <-ctx.Done():
+	}
+	if err := h.removeAll(); err != nil {
 		fmt.Fprintf(os.Stderr, "natsimage: %v\n", err)
 		os.Exit(1)
 	}
 }
 
-// helper is this process's containers and the stream its replies go to.
-type helper struct {
-	outMu sync.Mutex
-	out   io.Writer
+// stdio is this process's standard input and output as the one connection net/rpc serves.
+type stdio struct{}
+
+func (stdio) Read(p []byte) (int, error)  { return os.Stdin.Read(p) }
+func (stdio) Write(p []byte) (int, error) { return os.Stdout.Write(p) }
+func (stdio) Close() error                { return errors.Join(os.Stdin.Close(), os.Stdout.Close()) }
+
+var _ io.ReadWriteCloser = stdio{}
+
+// Helper is the service: this process's containers, which removeAll ends.
+type Helper struct {
+	ctx context.Context
 
 	mu      sync.Mutex
 	running map[string]*running
@@ -103,73 +119,16 @@ type running struct {
 	log       *os.File
 }
 
-// serve answers each request of in until in ends or ctx is done, then waits for the requests
-// still being answered.
-func (h *helper) serve(ctx context.Context, in io.Reader) error {
-	lines := make(chan string)
-	scanned := make(chan error, 1)
-	go func() {
-		scanner := bufio.NewScanner(in)
-		scanner.Buffer(make([]byte, 64<<10), 4<<20)
-		for scanner.Scan() {
-			lines <- scanner.Text()
-		}
-		scanned <- scanner.Err()
-		close(lines)
-	}()
-	var answering sync.WaitGroup
-	defer answering.Wait()
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		case line, ok := <-lines:
-			if !ok {
-				return <-scanned
-			}
-			var r request
-			if err := json.Unmarshal([]byte(line), &r); err != nil {
-				return fmt.Errorf("read the request %q: %w", line, err)
-			}
-			answering.Go(func() { h.answer(ctx, r) })
-		}
-	}
-}
-
-// answer runs r and writes its reply.
-func (h *helper) answer(ctx context.Context, r request) {
-	answer := reply{ID: r.ID}
-	var err error
-	switch {
-	case r.Start != nil:
-		answer.Container, answer.URL, answer.Monitor, err = h.start(ctx, *r.Start)
-	case r.Stop != "":
-		err = h.stop(r.Stop)
-	default:
-		err = errors.New("the request names neither a start nor a stop")
-	}
-	if err != nil {
-		answer.Error = err.Error()
-	}
-	line, err := json.Marshal(answer)
-	if err != nil {
-		line = fmt.Appendf(nil, `{"id":%d,"error":%q}`, r.ID, err.Error())
-	}
-	h.outMu.Lock()
-	defer h.outMu.Unlock()
-	_, _ = h.out.Write(append(line, '\n'))
-}
-
-// start runs a container of s's release and returns its id, its client URL and its monitoring
-// endpoint's base URL once the server has logged that it is ready.
-func (h *helper) start(ctx context.Context, s start) (id, url, monitor string, err error) {
-	image, ok := images[s.Release]
+// Start runs a container of args' release and answers its id and URLs once the server has logged
+// that it is ready.
+func (h *Helper) Start(args StartArgs, reply *StartReply) error {
+	image, ok := images[args.Release]
 	if !ok {
-		return "", "", "", fmt.Errorf("no image of nats-server %s is declared; the releases are 2.10.29, 2.15.1 and 2.15.3", s.Release)
+		return fmt.Errorf("no image of nats-server %s is declared; the releases are 2.10.29, 2.15.1 and 2.15.3", args.Release)
 	}
-	log, err := os.OpenFile(s.Log, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	log, err := os.OpenFile(args.Log, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
-		return "", "", "", fmt.Errorf("open the log of nats-server %s: %w", s.Release, err)
+		return fmt.Errorf("open the log of nats-server %s: %w", args.Release, err)
 	}
 	options := []testcontainers.ContainerCustomizer{
 		testcontainers.WithCmdArgs("-m", "8222"),
@@ -184,28 +143,28 @@ func (h *helper) start(ctx context.Context, s start) (id, url, monitor string, e
 		// v2.15 alike; the module's own wait is for the client port alone.
 		testcontainers.WithWaitStrategy(wait.ForLog("Server is ready")),
 	}
-	if s.Config != "" {
-		options = append(options, tcnats.WithConfigFile(strings.NewReader(s.Config)))
+	if args.Config != "" {
+		options = append(options, tcnats.WithConfigFile(strings.NewReader(args.Config)))
 	}
-	ctr, err := tcnats.Run(ctx, image, options...)
+	ctr, err := tcnats.Run(h.ctx, image, options...)
 	if err == nil {
-		id = ctr.GetContainerID()
-		url, err = ctr.ConnectionString(ctx)
+		reply.Container = ctr.GetContainerID()
+		reply.URL, err = ctr.ConnectionString(h.ctx)
 	}
 	if err == nil {
-		monitor, err = ctr.PortEndpoint(ctx, monitorPort, "http")
+		reply.Monitor, err = ctr.PortEndpoint(h.ctx, monitorPort, "http")
 	}
 	if err != nil {
-		return "", "", "", errors.Join(fmt.Errorf("start nats-server %s (%s): %w", s.Release, image, err), testcontainers.TerminateContainer(ctr), log.Close())
+		return errors.Join(fmt.Errorf("start nats-server %s (%s): %w", args.Release, image, err), testcontainers.TerminateContainer(ctr), log.Close())
 	}
 	h.mu.Lock()
-	h.running[id] = &running{container: ctr, log: log}
+	h.running[reply.Container] = &running{container: ctr, log: log}
 	h.mu.Unlock()
-	return id, url, monitor, nil
+	return nil
 }
 
-// stop removes the container id this process started.
-func (h *helper) stop(id string) error {
+// Stop removes the container id this process started.
+func (h *Helper) Stop(id string, removed *bool) error {
 	h.mu.Lock()
 	r, ok := h.running[id]
 	delete(h.running, id)
@@ -213,11 +172,15 @@ func (h *helper) stop(id string) error {
 	if !ok {
 		return fmt.Errorf("no container %s of this process is running", id)
 	}
-	return r.remove()
+	if err := r.remove(); err != nil {
+		return err
+	}
+	*removed = true
+	return nil
 }
 
 // removeAll removes every container this process started and still runs.
-func (h *helper) removeAll() error {
+func (h *Helper) removeAll() error {
 	h.mu.Lock()
 	all := h.running
 	h.running = map[string]*running{}

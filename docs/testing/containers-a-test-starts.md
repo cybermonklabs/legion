@@ -16,7 +16,7 @@ Tests and the live proofs run on shared dev boxes as well as on CI runners, and 
   `.github/scripts/testcontainers_links.py` holds every command and every self-starting test binary of both modules to the same rule in CI and names the import chain.
   A developer container on the host's Docker socket reads that socket as its own machine, whose 127.0.0.1 is the container's:
   for the envoy module's testcontainers tests, set `TESTCONTAINERS_HOST_OVERRIDE` to the host as the container reaches it (the bridge gateway, `host.docker.internal`), where testcontainers-go dials their ports.
-  The daemon's NATS tests start no container: `packages/daemon/internal/testnats` runs the nats-server release binaries Bazel declares as processes of their own ([A Go test that opens a NATS client](a-go-test-that-opens-a-nats-client.md)).
+  The daemon's NATS fixture (`packages/daemon/internal/testnats`) takes its pool from the target's `nats_jetstream` service where the target names it, a `rules_itest` service that runs the nats-server release Bazel declares and needs no Docker; a test of a release itself, and the pool of a target that names no such service, start containers through the Testcontainers NATS module in one helper process per test binary, `packages/envoy/internal/testnats/cmd/natsimage`, which links the library so the self-starting test binary does not ([A Go test that opens a NATS client](a-go-test-that-opens-a-nats-client.md)).
 
 - In a script, `docker run` takes `--cpus` and `--memory` before the image.
   A Postgres whose data directory is a `tmpfs` mount counts that data against its memory limit.

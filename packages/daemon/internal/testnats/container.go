@@ -5,9 +5,10 @@
 // their logs and their removal. The daemon's test binaries start themselves again (internal/daemon's
 // idle rig), so they link no testcontainers-go, whose package init each start would pay
 // (.github/scripts/testcontainers_links.py): a test binary starts the helper at most once, on its
-// first container, talks to it over its standard input and output, and closes its input at the end
-// of Main. The helper removes every container it started when its input ends, also when this
-// process is killed first, since its input then closes with it.
+// first container, calls it through Go's net/rpc (net/rpc/jsonrpc) over its standard input and
+// output, and closes its input at the end of Main. The helper removes every container it started
+// when its input ends, the pool's among them, also when this process is killed first, since its
+// input then closes with it.
 //
 // A target whose tests start a container holds the helper in its data and names its runfiles path
 // in LEGION_TEST_NATS_IMAGE_HELPER; it runs outside the sandbox, which keeps the Docker socket out.
@@ -15,13 +16,14 @@
 package testnats
 
 import (
-	"bufio"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/rpc"
+	"net/rpc/jsonrpc"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -130,12 +132,12 @@ func nkeyConfig(users []NkeyUser) string {
 // it is not empty, its log written to log, and checks that the server reports release: an image
 // the helper names for one release that runs another would otherwise pass for it.
 func startContainer(release, config, log string) (*ContainerServer, error) {
-	helper, err := imageHelperProcess()
+	helper, err := imageHelperClient()
 	if err != nil {
 		return nil, err
 	}
-	answer, err := helper.call(helperRequest{Start: &helperStart{Release: release, Config: config, Log: log}})
-	if err != nil {
+	var answer helperStarted
+	if err := helper.Call("Helper.Start", helperStart{Release: release, Config: config, Log: log}, &answer); err != nil {
 		return nil, fmt.Errorf("start nats-server %s: %w", release, err)
 	}
 	server := &ContainerServer{release: release, id: answer.Container, url: answer.URL, monitorURL: answer.Monitor, log: log}
@@ -159,9 +161,10 @@ func startContainer(release, config, log string) (*ContainerServer, error) {
 
 // stop has the image helper remove the server's container.
 func (s *ContainerServer) stop() error {
-	helper, err := imageHelperProcess()
+	helper, err := imageHelperClient()
 	if err == nil {
-		_, err = helper.call(helperRequest{Stop: s.id})
+		var removed bool
+		err = helper.Call("Helper.Stop", s.id, &removed)
 	}
 	if err != nil {
 		return fmt.Errorf("remove the container of nats-server %s at %s: %w", s.release, s.url, err)
@@ -169,65 +172,60 @@ func (s *ContainerServer) stop() error {
 	return nil
 }
 
-// helperRequest, helperStart and helperReply are the image helper's protocol (its command's doc).
-type helperRequest struct {
-	ID    int64        `json:"id"`
-	Start *helperStart `json:"start,omitempty"`
-	Stop  string       `json:"stop,omitempty"`
-}
-
+// helperStart and helperStarted are Helper.Start's arguments and reply (the image helper's doc):
+// net/rpc/jsonrpc matches them by field name.
 type helperStart struct {
-	Release string `json:"release"`
-	Config  string `json:"config,omitempty"`
-	Log     string `json:"log"`
+	Release string
+	Config  string
+	Log     string
 }
 
-type helperReply struct {
-	ID        int64  `json:"id"`
-	Container string `json:"container"`
-	URL       string `json:"url"`
-	Monitor   string `json:"monitor"`
-	Error     string `json:"error"`
+type helperStarted struct {
+	Container string
+	URL       string
+	Monitor   string
 }
 
-// imageHelper is this test binary's image helper, started by the first container (started, err)
-// and ended by Main (endImageHelper).
+// imageHelper is this test binary's image helper: its process and the net/rpc client over its
+// pipes, started by the first container (started, err) and ended by Main (endImageHelper).
 var imageHelper struct {
 	mu      sync.Mutex
 	started bool
-	process *helperProcess
+	cmd     *exec.Cmd
+	client  *rpc.Client
 	err     error
 }
 
-// imageHelperProcess is this test binary's image helper, which the first call starts.
-func imageHelperProcess() (*helperProcess, error) {
+// imageHelperClient is the client of this test binary's image helper, which the first call starts.
+func imageHelperClient() (*rpc.Client, error) {
 	imageHelper.mu.Lock()
 	defer imageHelper.mu.Unlock()
 	if !imageHelper.started {
 		imageHelper.started = true
-		imageHelper.process, imageHelper.err = startImageHelper()
+		imageHelper.cmd, imageHelper.client, imageHelper.err = startImageHelper()
 	}
-	return imageHelper.process, imageHelper.err
+	return imageHelper.client, imageHelper.err
 }
 
-// endImageHelper closes the image helper's input, if this test binary started it, and waits within
-// endTimeout for it to remove its containers and exit.
+// endImageHelper closes the client, which closes the image helper's input, if this test binary
+// started it, and waits within endTimeout for the helper to remove every container it still runs,
+// the pool's among them, and exit.
 func endImageHelper() error {
 	imageHelper.mu.Lock()
-	process := imageHelper.process
+	cmd, client := imageHelper.cmd, imageHelper.client
 	imageHelper.mu.Unlock()
-	if process == nil {
+	if client == nil {
 		return nil
 	}
-	if err := process.stdin.Close(); err != nil {
+	if err := client.Close(); err != nil {
 		return fmt.Errorf("close the NATS image helper's input: %w", err)
 	}
 	exited := make(chan error, 1)
-	go func() { exited <- process.cmd.Wait() }()
+	go func() { exited <- cmd.Wait() }()
 	select {
 	case err := <-exited:
 		if err != nil {
-			return fmt.Errorf("the NATS image helper, ending, removed its containers and exited: %w", err)
+			return fmt.Errorf("the NATS image helper, removing its containers, exited: %w", err)
 		}
 		return nil
 	case <-time.After(endTimeout):
@@ -235,107 +233,39 @@ func endImageHelper() error {
 	}
 }
 
-// helperProcess is a running image helper: its command, its input, and the replies it owes.
-type helperProcess struct {
-	cmd   *exec.Cmd
-	stdin io.WriteCloser
-
-	mu      sync.Mutex
-	next    int64
-	pending map[int64]chan helperReply
-	ended   chan struct{}
-	endErr  error
-}
-
 // startImageHelper starts the image helper that LEGION_TEST_NATS_IMAGE_HELPER names, its errors on
-// this process's standard error.
-func startImageHelper() (*helperProcess, error) {
+// this process's standard error, and returns a net/rpc client over its pipes.
+func startImageHelper() (*exec.Cmd, *rpc.Client, error) {
 	path := os.Getenv(imageHelperEnv)
 	if path == "" {
-		return nil, fmt.Errorf("%s names no NATS image helper: a target whose tests start a nats-server container holds //packages/envoy/internal/testnats/cmd/natsimage in its data and names its runfiles path there, and one whose tests take only the pool's server names the nats_jetstream service instead (bazel/go/services.bzl)", imageHelperEnv)
+		return nil, nil, fmt.Errorf("%s names no NATS image helper: a target whose tests start a nats-server container holds //packages/envoy/internal/testnats/cmd/natsimage in its data and names its runfiles path there, and one whose tests take only the pool's server names the nats_jetstream service instead (bazel/go/services.bzl)", imageHelperEnv)
 	}
 	root := cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
 	if root == "" {
-		return nil, fmt.Errorf("%s names %s in the test's runfiles, but neither RUNFILES_DIR nor TEST_SRCDIR is set", imageHelperEnv, path)
+		return nil, nil, fmt.Errorf("%s names %s in the test's runfiles, but neither RUNFILES_DIR nor TEST_SRCDIR is set", imageHelperEnv, path)
 	}
 	cmd := exec.Command(filepath.Join(root, filepath.FromSlash(path)))
 	cmd.Stderr = os.Stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return nil, fmt.Errorf("open the NATS image helper's input: %w", err)
+		return nil, nil, fmt.Errorf("open the NATS image helper's input: %w", err)
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, fmt.Errorf("open the NATS image helper's output: %w", err)
+		return nil, nil, fmt.Errorf("open the NATS image helper's output: %w", err)
 	}
 	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("start the NATS image helper %s: %w", cmd.Path, err)
+		return nil, nil, fmt.Errorf("start the NATS image helper %s: %w", cmd.Path, err)
 	}
-	process := &helperProcess{cmd: cmd, stdin: stdin, pending: map[int64]chan helperReply{}, ended: make(chan struct{})}
-	go process.read(stdout)
-	return process, nil
+	return cmd, jsonrpc.NewClient(helperPipes{stdout, stdin}), nil
 }
 
-// read hands each reply on stdout to the request it answers, until stdout ends.
-func (p *helperProcess) read(stdout io.Reader) {
-	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 64<<10), 1<<20)
-	for scanner.Scan() {
-		var answer helperReply
-		if err := json.Unmarshal(scanner.Bytes(), &answer); err != nil {
-			p.end(fmt.Errorf("read the NATS image helper's reply %q: %w", scanner.Text(), err))
-			return
-		}
-		p.mu.Lock()
-		waiting, ok := p.pending[answer.ID]
-		delete(p.pending, answer.ID)
-		p.mu.Unlock()
-		if ok {
-			waiting <- answer
-		}
-	}
-	p.end(errors.Join(errors.New("the NATS image helper closed its output"), scanner.Err()))
+// helperPipes is the image helper's output and input as the one connection the client uses.
+// Closing it closes the helper's input, which ends it.
+type helperPipes struct {
+	io.Reader
+	input io.WriteCloser
 }
 
-// end records why the helper can answer nothing more, once.
-func (p *helperProcess) end(err error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	select {
-	case <-p.ended:
-	default:
-		p.endErr = err
-		close(p.ended)
-	}
-}
-
-// call sends r and waits for its reply, answering the reply's error as an error.
-func (p *helperProcess) call(r helperRequest) (helperReply, error) {
-	waiting := make(chan helperReply, 1)
-	p.mu.Lock()
-	p.next++
-	r.ID = p.next
-	p.pending[r.ID] = waiting
-	line, err := json.Marshal(r)
-	if err == nil {
-		_, err = p.stdin.Write(append(line, '\n'))
-	}
-	if err != nil {
-		delete(p.pending, r.ID)
-	}
-	p.mu.Unlock()
-	if err != nil {
-		return helperReply{}, fmt.Errorf("send the NATS image helper a request: %w", err)
-	}
-	select {
-	case answer := <-waiting:
-		if answer.Error != "" {
-			return answer, errors.New(answer.Error)
-		}
-		return answer, nil
-	case <-p.ended:
-		p.mu.Lock()
-		defer p.mu.Unlock()
-		return helperReply{}, p.endErr
-	}
-}
+func (p helperPipes) Write(b []byte) (int, error) { return p.input.Write(b) }
+func (p helperPipes) Close() error                { return p.input.Close() }
