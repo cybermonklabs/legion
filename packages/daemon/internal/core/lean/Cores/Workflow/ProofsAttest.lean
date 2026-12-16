@@ -50,11 +50,18 @@ theorem rejectedAttestation_shape (st : Stepping) (t : Task) (row : Row) :
 
 /-! ## A return of failed inputs -/
 
+/-- `allDone` holds only of a list that names at least one task. -/
+theorem allDone_ne_nil {tasks : List Task} {ids : List String} (h : allDone tasks ids = true) : ids ≠ [] := by
+  intro hn
+  simp [allDone, hn] at h
+
 /--
-What `returnAttested` answers. The three readings `Proofs.lean` needs of its answer: it returns
+What `returnAttested` answers. The four readings `Proofs.lean` needs of its answer: it returns
 nothing on a plan that does not attest, on an implementing task, or where the step attests no input;
-it returns on an attesting plan's non-implementing task that attests inputs; and it leaves the step
-as it was when no input failed.
+it returns on an attesting plan's non-implementing task that attests inputs, unless every input
+the failure failed is done; it leaves the step as it was when no input failed; and where every
+failed input is done it returns nothing, so the failure falls to `returnPlace` (LEGION's decision of
+2026-12-16 07:45Z).
 -/
 theorem returnAttested_answers (st : Stepping) (ti : Nat) (c : Handoff) :
     let T := st.s.tasks.getD ti default
@@ -63,12 +70,13 @@ theorem returnAttested_answers (st : Stepping) (ti : Nat) (c : Handoff) :
     ((st.s.attests = false ∨ implements T = true ∨ attestedInputs st.s T T.«at» = []) →
       returnAttested st ti c = (false, st)) ∧
     (st.s.attests = true → implements T = false → attestedInputs st.s T T.«at» ≠ [] →
-      (returnAttested st ti c).1 = true) ∧
+      allDone st.s.tasks failed = false → (returnAttested st ti c).1 = true) ∧
     (st.s.attests = true → implements T = false → attestedInputs st.s T T.«at» ≠ [] → failed = [] →
-      returnAttested st ti c = (true, st)) := by
+      returnAttested st ti c = (true, st)) ∧
+    (allDone st.s.tasks failed = true → returnAttested st ti c = (false, st)) := by
   unfold returnAttested
   simp only [Id.run_pure, Id.run_bind]
-  refine ⟨fun h => ?_, fun ha hi hne => ?_, fun ha hi hne hf => ?_⟩
+  refine ⟨fun h => ?_, fun ha hi hne hd => ?_, fun ha hi hne hf => ?_, fun hd => ?_⟩
   · have hg : (!st.s.attests || implements (st.s.tasks.getD ti default) ||
         (attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).length == 0) = true := by
       rcases h with h | h | h
@@ -76,6 +84,17 @@ theorem returnAttested_answers (st : Stepping) (ti : Nat) (c : Handoff) :
       · simp only [h, Bool.or_true, Bool.true_or]
       · simp only [h, List.length_nil, beq_self_eq_true, Bool.or_true]
     simp only [hg, ↓reduceIte]
+    rfl
+  rotate_left 2
+  · split
+    · rfl
+    have hne : ((failedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»
+        (entryRun st.s.runs (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
+          (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role).1.entry).length == 0) =
+        false := by
+      simp only [beq_eq_false_iff_ne, ne_eq, List.length_eq_zero_iff]
+      exact allDone_ne_nil hd
+    simp only [hne, hd, Bool.false_eq_true, ↓reduceIte]
     rfl
   all_goals
     have hg : (!st.s.attests || implements (st.s.tasks.getD ti default) ||
@@ -86,7 +105,8 @@ theorem returnAttested_answers (st : Stepping) (ti : Nat) (c : Handoff) :
         exact hne
       simp only [ha, hi, hl, Bool.not_true, Bool.or_self, Bool.false_or]
     simp only [hg, Bool.false_eq_true, ↓reduceIte]
-  · split
+  · simp only [hd, Bool.false_eq_true, ↓reduceIte]
+    split
     · rfl
     · rfl
   · have hfe : ((failedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»
@@ -104,6 +124,9 @@ theorem returnAttested_answers (st : Stepping) (ti : Nat) (c : Handoff) :
 info: 'Workflow.returnAttested_answers' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms returnAttested_answers
+
+/-- info: 'Workflow.allDone_ne_nil' depends on axioms: [propext] -/
+#guard_msgs in #print axioms allDone_ne_nil
 
 /-! ## The failed input an `owe_task` carries -/
 

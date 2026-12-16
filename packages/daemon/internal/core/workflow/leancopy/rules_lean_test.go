@@ -263,6 +263,40 @@ func TestLean_Faults_FailReturns_returns_here_refuted(t *testing.T) {
 	r3WorkflowFaultsFailReturns.Check(t, "Workflow.Faults.FailReturns.returns_here_refuted")
 }
 
+var witnessesDoneInputs = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.DoneInputs",
+	"Workflow.Witnesses.DoneInputs.w1_runs_its_step_again",
+	"Workflow.Witnesses.DoneInputs.w2_runs_its_step_again",
+	"Workflow.Witnesses.DoneInputs.passed_input_still_waits")
+
+func TestLean_Witnesses_DoneInputs_w1_runs_its_step_again(t *testing.T) {
+	witnessesDoneInputs.Check(t, "Workflow.Witnesses.DoneInputs.w1_runs_its_step_again")
+}
+
+func TestLean_Witnesses_DoneInputs_w2_runs_its_step_again(t *testing.T) {
+	witnessesDoneInputs.Check(t, "Workflow.Witnesses.DoneInputs.w2_runs_its_step_again")
+}
+
+func TestLean_Witnesses_DoneInputs_passed_input_still_waits(t *testing.T) {
+	witnessesDoneInputs.Check(t, "Workflow.Witnesses.DoneInputs.passed_input_still_waits")
+}
+
+var faultsDoneInputsWait = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.DoneInputsWait",
+	"Workflow.Faults.DoneInputsWait.waits_differs",
+	"Workflow.Faults.DoneInputsWait.refutes",
+	"Workflow.Faults.DoneInputsWait.refutes_rule")
+
+func TestLean_Faults_DoneInputsWait_waits_differs(t *testing.T) {
+	faultsDoneInputsWait.Check(t, "Workflow.Faults.DoneInputsWait.waits_differs")
+}
+
+func TestLean_Faults_DoneInputsWait_refutes(t *testing.T) {
+	faultsDoneInputsWait.Check(t, "Workflow.Faults.DoneInputsWait.refutes")
+}
+
+func TestLean_Faults_DoneInputsWait_refutes_rule(t *testing.T) {
+	faultsDoneInputsWait.Check(t, "Workflow.Faults.DoneInputsWait.refutes_rule")
+}
+
 var r3WorkflowFaultsLateReviewAnyTask = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.LateReviewAnyTask",
 	"Workflow.Faults.LateReviewAnyTask.control",
 	"Workflow.Faults.LateReviewAnyTask.refutes",

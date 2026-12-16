@@ -6669,6 +6669,17 @@ def failReason (s : State) (t : Core.Time) (r : Report) : String :=
 /-- The fail's task as the stepping it returns from holds it. -/
 def failTask (s : State) (t : Core.Time) (r : Report) : Task := (failBase s t r).s.tasks.getD (Case.index s r) default
 
+/-- Every input the fail failed is done (`allDone`): no return takes a done input's work back, so `returnAttested`
+claims nothing and the fail returns its task by `returnPlace`, as a step that attests no input does. This is LEGION's
+decision of 2026-12-16 07:45Z, made on the owner's no-stopped-tasks comment
+dispatch://INFRA-3570/comment/cc4ed4c8-6817-4d74-9144-2e779edfc585. -/
+def FailedInputsDone (s : State) (t : Core.Time) (r : Report) : Prop :=
+  allDone (failBase s t r).s.tasks (failedOf (failBase s t r) (Case.index s r)) = true
+
+instance (s : State) (t : Core.Time) (r : Report) : Decidable (FailedInputsDone s t r) := by
+  unfold FailedInputsDone
+  infer_instance
+
 def failedReturnedEnd (s : State) (t : Core.Time) (r : Report) : List Effect :=
   if (failTask s t r).wait == WaitAttestation then []
   else [endStepOf { worked s t r with result := ResultFailed }]
@@ -6951,13 +6962,15 @@ theorem getD_at_of_noTaskMoves_base {a b : List Task} (h : NoTaskMoves a b) (i :
   simp only [List.getD_eq_getElem?_getD]
   cases hb : b[i]? <;> cases ha : a[i]? <;> simp_all [Function.comp]
 
-/-- A failed attestation returns its inputs before the attestations settle. -/
+/-- A failed attestation returns its inputs before the attestations settle, where they are not all done. -/
 theorem clause_inputsReturn (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateReviewed s r)
     (hF : FailedAttest s t r)
     (himp : implements (failTask s t r) = false)
     (hin : attestedInputs (failBase s t r).s (failTask s t r) (failTask s t r).«at» ≠ [])
-    (hf : failedOf (failBase s t r) (Case.index s r) ≠ []) :
+    (hf : failedOf (failBase s t r) (Case.index s r) ≠ []) (hnd : ¬ FailedInputsDone s t r) :
     ReturnsInputs s t r (report s t r) := by
+  have hd : allDone (failBase s t r).s.tasks (failedOf (failBase s t r) (Case.index s r)) = false :=
+    Bool.of_not_eq_true hnd
   have hc : Case.current s r = true := hv.2
   obtain ⟨k1, k2, k3, k4, k5, k6, katt⟩ := failBase_frame (t := t) hc ha
   obtain ⟨hi, -⟩ := hv.found
@@ -6968,9 +6981,9 @@ theorem clause_inputsReturn (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ L
     rw [this]
     exact hi
   have hR := returnAttested_returns (failBase s t r) (Case.index s r) (carried s t r)
-    hlen katt himp hin hf
+    hlen katt himp hin hf hd
   have hP := returnAttested_places (failBase s t r) (Case.index s r) (carried s t r)
-    hlen katt himp hin hf
+    hlen katt himp hin hf hd
   obtain ⟨hr, hap, hmat, hids, hw, hat, hother, m, hm⟩ := hR
   have heq : returnAttested (failBase s t r) (Case.index s r) (carried s t r) =
       (true, (returnAttested (failBase s t r) (Case.index s r) (carried s t r)).2) := by
@@ -7002,7 +7015,7 @@ theorem clause_inputsReturn (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ L
     rw [hmoves, hL, hYS]
     exact hP id hid hp hn
   have htrace := returnAttested_input_trace (failBase s t r) (Case.index s r) (carried s t r)
-    katt himp hin hf
+    katt himp hin hf hd
   dsimp only at htrace
   let T := (failBase s t r).s.tasks.getD (Case.index s r) default
   let F := failedTells (waitAttestation (failBase s t r) (Case.index s r)) T (failedOf (failBase s t r) (Case.index s r))
@@ -7051,11 +7064,12 @@ theorem returns_from {B : Stepping} {i : Nat} {rt : Int64} {reason : String}
   unfold preSettle at he
   exact he
 
-/-- No inputs are returned: the failed task implements, or its step attests no inputs, so `ReturnsFrom` states the
-outcome. -/
+/-- No inputs are returned: the failed task implements, its step attests no inputs, or every input it failed is done
+(`FailedInputsDone`), so `ReturnsFrom` states the outcome. -/
 def NormalReturnAttest (s : State) (t : Core.Time) (r : Report) : Prop :=
   implements (failTask s t r) = true ∨
-  attestedInputs (failBase s t r).s (failTask s t r) (failTask s t r).«at» = []
+  attestedInputs (failBase s t r).s (failTask s t r) (failTask s t r).«at» = [] ∨
+  FailedInputsDone s t r
 instance (s : State) (t : Core.Time) (r : Report) : Decidable (NormalReturnAttest s t r) := by
   unfold NormalReturnAttest
   infer_instance
@@ -7092,9 +7106,10 @@ theorem clause_normalReturnAttest (hv : Valid s r) (ha : s.attests = true) (hnl 
     show (taskIndex s.tasks (Case.task s r).id).1 = _
     rw [hti]
   have hret : returnAttested (failBase s t r) (Case.index s r) (carried s t r) = (false, failBase s t r) := by
-    rcases hn with h | h
+    rcases hn with h | h | h
     · exact (returnAttested_answers _ _ _).1 (Or.inr (Or.inl h))
     · exact (returnAttested_answers _ _ _).1 (Or.inr (Or.inr h))
+    · exact (returnAttested_answers _ _ _).2.2.2 h
   have hm := afterTaken_failAttest hv ha hnl hf
   refine ⟨afterTaken s t r, by rw [report_afterTaken hv.1]; rfl, ?_⟩
   rw [hm]
@@ -7131,7 +7146,7 @@ theorem clause_emptyFailedAttest (hv : Valid s r) (ha : s.attests = true) (hnl :
   obtain ⟨k1, k2, -, k4, k5, k6, katt⟩ := failBase_frame (t := t) hc ha
   obtain ⟨himp, hin, hfailed⟩ := he
   have hret : returnAttested (failBase s t r) (Case.index s r) (carried s t r) =
-      (true, failBase s t r) := (returnAttested_answers _ _ _).2.2 katt himp hin hfailed
+      (true, failBase s t r) := (returnAttested_answers _ _ _).2.2.1 katt himp hin hfailed
   have hretro : (Case.stands s r == Retro) = false := by
     rcases hf with ⟨hT, _⟩ | ⟨h, _, _⟩
     · rcases hT with h | h <;> rw [stands_beq h] <;> decide
@@ -7453,10 +7468,11 @@ theorem clause8_any (hv : Valid s r) (hf : Failed s t r) :
           · rfl
           · exact absurd (Or.inl h) hnormal
         have hin : attestedInputs (failBase s t r).s (failTask s t r) (failTask s t r).«at» ≠ [] :=
-          fun h => hnormal (Or.inr h)
+          fun h => hnormal (Or.inr (Or.inl h))
         by_cases hempty : failedOf (failBase s t r) (Case.index s r) = []
         · exact Or.inr (Or.inr (Or.inr (Or.inl (clause_emptyFailedAttest hv ha hlate hfail ⟨himp, hin, hempty⟩))))
-        · exact Or.inr (Or.inr (Or.inl (clause_inputsReturn hv ha hlate hfail himp hin hempty)))
+        · exact Or.inr (Or.inr (Or.inl (clause_inputsReturn hv ha hlate hfail himp hin hempty
+            fun h => hnormal (Or.inr (Or.inr h)))))
     · exact Or.inr (Or.inr (Or.inr (Or.inr (clause_reviewRejectRefused hv ha hlate hreject))))
 
 
@@ -7601,7 +7617,7 @@ def ValidReportAdvancesOn (out : State × List Effect) (s : State) (t : Core.Tim
     (Valid s r → s.attests = true → ¬ LateReviewed s r → FailedAttest s t r →
       implements (failTask s t r) = false →
       attestedInputs (failBase s t r).s (failTask s t r) (failTask s t r).«at» ≠ [] →
-      failedOf (failBase s t r) (Case.index s r) ≠ [] →
+      failedOf (failBase s t r) (Case.index s r) ≠ [] → ¬ FailedInputsDone s t r →
       ReturnsInputs s t r out) ∧
     (Valid s r → s.attests = true → ¬ LateReviewed s r → FailedAttest s t r →
       EmptyFailedAttest s t r → StaysAttest s t r out (failedReturnedEnd s t r)) ∧
@@ -8141,7 +8157,8 @@ def returnInputsCase : State :=
 
 def inputsFailReport : Report := { tester VerdictFail with task := "d" }
 
-/-- Clauses 22 and 23: the implementing task's failed test returns normally; another failed test returns its input. -/
+/-- Clauses 22 and 23: the implementing task's failed test returns normally; another failed test returns its input,
+which passed and is not done. -/
 theorem valid_report_advances_coverage_22 :
     (Valid { at_ 3 with attests := true } (tester VerdictFail) ∧
       ¬ LateReviewed { at_ 3 with attests := true } (tester VerdictFail) ∧
@@ -8153,6 +8170,7 @@ theorem valid_report_advances_coverage_22 :
       attestedInputs (failBase returnInputsCase 200 inputsFailReport).s
         (failTask returnInputsCase 200 inputsFailReport) (failTask returnInputsCase 200 inputsFailReport).«at» ≠ [] ∧
       failedOf (failBase returnInputsCase 200 inputsFailReport) (Case.index returnInputsCase inputsFailReport) = ["a"] ∧
+      ¬ FailedInputsDone returnInputsCase 200 inputsFailReport ∧
       (∀ id ∈ failedOf (failBase returnInputsCase 200 inputsFailReport) (Case.index returnInputsCase inputsFailReport),
         (failTask returnInputsCase 200 inputsFailReport).id ≠ id) ∧
       ((step returnInputsCase (NewReport 200 inputsFailReport)).1.tasks.map (·.«at»)) = [1, 1]) := by
@@ -9406,7 +9424,7 @@ def ValidReportAdvancesRuleWithOn (S : Stepping → State × List Effect → Pro
     (ReportRule.Valid s r → s.attests = true → ¬ ReportRule.Late s r → FailedAttest s t r →
       implements (failTask s t r) = false →
       attestedInputs (failBase s t r).s (failTask s t r) (failTask s t r).«at» ≠ [] →
-      failedOf (failBase s t r) (Case.index s r) ≠ [] →
+      failedOf (failBase s t r) (Case.index s r) ≠ [] → ¬ FailedInputsDone s t r →
       ReturnsInputsWith S s t r out) ∧
     (ReportRule.Valid s r → s.attests = true → ¬ ReportRule.Late s r → FailedAttest s t r →
       EmptyFailedAttest s t r → StaysAttestWith S s t r out (failedReturnedEnd s t r)) ∧

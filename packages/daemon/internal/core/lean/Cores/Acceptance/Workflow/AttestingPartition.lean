@@ -50,19 +50,22 @@ theorem partition (s : State) (t : Core.Time) (r : Report) :
   · refine Or.inr (Or.inr (Or.inl (Or.inr (Or.inr (Or.inr ?_)))))
     exact ⟨fun h => hP (Or.inl h), fun h => hP (Or.inr h), hI, fun h => hT (Or.inl h), fun h => hT (Or.inr h), hR⟩
 
-/-- A fail on an attesting plan falls under clause 31 (a normal return), 32 (the inputs it returns) or 33. -/
+/-- A fail on an attesting plan falls under clause 31 (a normal return, also where every input it failed is done), 32
+(the inputs it returns, not all done) or 33. -/
 theorem fail_split (s : State) (t : Core.Time) (r : Report) :
     NormalReturnAttest s t r ∨
     (implements (failTask s t r) = false ∧
       attestedInputs (failBase s t r).s (failTask s t r) (failTask s t r).«at» ≠ [] ∧
-      failedOf (failBase s t r) (Case.index s r) ≠ []) ∨
+      failedOf (failBase s t r) (Case.index s r) ≠ [] ∧ ¬ FailedInputsDone s t r) ∨
     EmptyFailedAttest s t r := by
   cases hi : implements (failTask s t r)
   · by_cases hn : attestedInputs (failBase s t r).s (failTask s t r) (failTask s t r).«at» = []
-    · exact Or.inl (Or.inr hn)
+    · exact Or.inl (Or.inr (Or.inl hn))
     · by_cases hf : failedOf (failBase s t r) (Case.index s r) = []
       · exact Or.inr (Or.inr ⟨hi, hn, hf⟩)
-      · exact Or.inr (Or.inl ⟨rfl, hn, hf⟩)
+      · by_cases hd : FailedInputsDone s t r
+        · exact Or.inl (Or.inr (Or.inr hd))
+        · exact Or.inr (Or.inl ⟨rfl, hn, hf, hd⟩)
   · exact Or.inl (Or.inl hi)
 
 /-- `PassingStep` falls under clause 24 or 34. -/
