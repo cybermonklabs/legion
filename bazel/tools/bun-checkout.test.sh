@@ -7,22 +7,22 @@
 # it outside the checkout (patches/vite@5.4.21.patch), so the check holds no exception for it. A
 # publication that fails partway leaves no staging directory beside the checkout.
 #
-# Its lock writes nothing: with the checkout and the directory beside it unwritable, as
-# linux-sandbox mounts a checkout outside the client's TMPDIR, a published install is verified and
-# a missing member is refused, naming the command that publishes it. chmod models that mount, so a
-# user whom chmod does not stop (root) skips those cases, and the summary says so. Two publishers of
-# one checkout at once still take turns.
+# Its lock writes nothing: in a user and mount namespace of the harness's own, where the checkout
+# and the directory beside it are one read-only bind mount, as linux-sandbox mounts a checkout
+# outside the client's TMPDIR, a published install is verified and a missing member is refused,
+# naming the command that publishes it. The mount refuses every write with EROFS for every uid,
+# root's included. Two publishers of one checkout at once still take turns.
 #
 # Run from anywhere: bash bazel/tools/bun-checkout.test.sh
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 tool=$here/bun-checkout.sh
 work=$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/bun-checkout-test.XXXXXX")
-# The logs and the tar stand-in sit outside $work, which the read-only cases make unwritable.
+# The logs and the tar stand-in sit outside $work, which the read-only cases mount read-only.
 logs=$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/bun-checkout-logs.XXXXXX")
 src=$work/source
 root=$work/checkout
-trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work" "$logs"' EXIT
+trap 'rm -rf -- "$work" "$logs"' EXIT
 deps=$work/install
 mkdir -p "$src/node_modules/pkg" "$src/packages/a/node_modules" "$root" "$deps"
 printf 'export default 1;\n' >"$src/node_modules/pkg/index.js"
@@ -34,12 +34,22 @@ printf 'packages/a\n' >"$deps/workspaces.txt"
 
 cases=0
 failures=0
-skipped=0
-# expect WANT NAME: publish the install into the checkout and hold its exit status to WANT.
+# in_read_only COMMAND...: COMMAND in a user and mount namespace of its own, where $work, the
+# checkout and the directory beside it, is a read-only bind mount.
+in_read_only() {
+  # shellcheck disable=SC2016 # the inner bash expands $1 and $@
+  unshare -rm bash -c 'mount --bind "$1" "$1" && mount -o remount,bind,ro "$1" && shift && exec "$@"' _ "$work" "$@"
+}
+# expect WANT NAME [read-only]: publish the install into the checkout and hold its exit status to
+# WANT; with read-only, the publisher runs where the checkout is a read-only mount (in_read_only).
 expect() {
-  local want=$1 name=$2 got=0
+  local want=$1 name=$2 mode=${3:-} got=0
   cases=$((cases + 1))
-  bash "$tool" publish "$deps/install.tar" "$root" >"$logs/publish.log" 2>&1 || got=$?
+  if [ "$mode" = read-only ]; then
+    in_read_only bash "$tool" publish "$deps/install.tar" "$root" >"$logs/publish.log" 2>&1 || got=$?
+  else
+    bash "$tool" publish "$deps/install.tar" "$root" >"$logs/publish.log" 2>&1 || got=$?
+  fi
   if [ "$got" = "$want" ]; then
     echo "ok: $name (exit $got)"
   else
@@ -77,41 +87,39 @@ expect 2 "a bundled config held in a member's .vite-temp is refused"
 rm -rf -- "$root/packages/a/node_modules/.vite-temp"
 expect 0 "the install restored is verified"
 
-# The checkout and the directory beside it unwritable, as linux-sandbox mounts a checkout outside
-# the client's TMPDIR, with every plain file beside the checkout unwritable too: a lock file an
-# earlier run left there would otherwise stay writable, and a publisher that writes its lock would
-# pass. The members' own modes stay as they are, since the check archives them and a mode is part
-# of what it compares. Two probes judge the model: a new file in the directory beside the checkout,
-# and a file that was there before. A user whom chmod does not stop (root) writes either, so for
-# that user chmod models no read-only mount, and the four cases that follow are skipped, not
-# passed.
-: >"$work/.existing-probe"
-beside() { find "$work" -maxdepth 1 -type f -exec chmod "$1" {} +; }
-read_only() { beside a-w; chmod a-w -- "$work" "$root"; }
-writable() { chmod u+w -- "$work" "$root"; beside u+w; }
-read_only
-if (: >"$work/.write-probe") 2>/dev/null || (: >"$work/.existing-probe") 2>/dev/null; then
-  writable
-  rm -f -- "$work/.write-probe" "$work/.existing-probe"
-  skipped=$((skipped + 4))
-  echo "SKIP: the 4 read-only cases: uid $(id -u) still writes beside the checkout after chmod a-w, as root does, so chmod cannot model linux-sandbox's read-only mount here"
+# The checkout and the directory beside it as one read-only bind mount (in_read_only), as
+# linux-sandbox mounts a checkout outside the client's TMPDIR. The first case judges the mount
+# itself: a write in it must fail with EROFS. Where unshare makes no namespace, that case fails
+# naming why, and the read-only cases run anyway and fail with it; none is skipped.
+cases=$((cases + 1))
+probe=0
+# shellcheck disable=SC2016 # the inner bash expands $1
+probe_out=$(in_read_only bash -c ': >"$1/.write-probe"' _ "$work" 2>&1) || probe=$?
+if [ "$probe" = 0 ]; then
+  rm -f -- "$work/.write-probe"
+  echo "FAIL: the namespace mounts the checkout read-only: a write in it succeeded"
+  failures=$((failures + 1))
+elif [[ "$probe_out" == *"Read-only file system"* ]]; then
+  echo "ok: the namespace mounts the checkout read-only (exit $probe: Read-only file system)"
+elif [[ "$probe_out" == unshare:* ]]; then
+  echo "FAIL: unshare -rm made no user and mount namespace ($probe_out): the read-only cases need one; the target is tagged requires-userns"
+  failures=$((failures + 1))
 else
-  expect 0 "a published install is verified in a checkout this process may not write"
-  writable
-  rm -rf -- "$root/node_modules"
-  read_only
-  expect 2 "a member missing from a checkout this process may not write is refused"
-  cases=$((cases + 1))
-  if grep -qF 'bazel run //bazel/tools:publish_bun_checkout' "$logs/publish.log"; then
-    echo "ok: the refusal names the command that publishes the install"
-  else
-    echo "FAIL: the refusal does not name bazel run //bazel/tools:publish_bun_checkout"
-    sed 's/^/  /' "$logs/publish.log"
-    failures=$((failures + 1))
-  fi
-  writable
-  expect 0 "the missing member is published once the checkout is writable"
+  echo "FAIL: the namespace mounts the checkout read-only: a write in it failed (exit $probe), but not with Read-only file system: $probe_out"
+  failures=$((failures + 1))
 fi
+expect 0 "a published install is verified in a checkout this process may not write" read-only
+rm -rf -- "$root/node_modules"
+expect 2 "a member missing from a checkout this process may not write is refused" read-only
+cases=$((cases + 1))
+if grep -qF 'bazel run //bazel/tools:publish_bun_checkout' "$logs/publish.log"; then
+  echo "ok: the refusal names the command that publishes the install"
+else
+  echo "FAIL: the refusal does not name bazel run //bazel/tools:publish_bun_checkout"
+  sed 's/^/  /' "$logs/publish.log"
+  failures=$((failures + 1))
+fi
+expect 0 "the missing member is published once the checkout is writable"
 
 # Two publishers of one checkout at once, into a checkout without its members: one publishes, and
 # the other, waiting on the lock, verifies what the first published. The tar and the flock first on
@@ -182,7 +190,5 @@ if [ "$cases" -eq 0 ]; then
   echo "UNKNOWN: no case ran"
   exit 1
 fi
-summary="bun-checkout.test.sh: $((cases - failures)) of $cases cases passed"
-[ "$skipped" -eq 0 ] || summary="$summary, $skipped skipped"
-echo "$summary"
+echo "bun-checkout.test.sh: $((cases - failures)) of $cases cases passed"
 [ "$failures" -eq 0 ]
