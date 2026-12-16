@@ -17,15 +17,17 @@ const EMPTY_BOX = "[]";
  *  item it names, the blocks a split moves into the new item and those a lift moves), every line
  *  of the paragraph a split cuts or a box intent spaces and of an item a lift moves, and the blank
  *  lines among the affected blocks. Another line of an affected block changes only in its
- *  columns before its content, and only where the block moves to another column: a split moves
- *  the split item's later lines as far as its first block moves, and each block it moves into the
- *  new item as far as that block's first line. A removal also puts in the blank line after the
- *  emptied line that its intent names (`blankLines`), and a split whose emptied marker line would
- *  read as a thematic break gives each item of its list, as `before`, the box's reading of `text`,
- *  reads it, the bullet its intent names (`bullet`), in place of the marker's one byte. The blank
- *  lines of the forms after the plain form are blank by construction. Literal code and HTML
- *  inside the affected items keep their values by check 1's readings, which leave out the columns
- *  a list key writes. */
+ *  columns before its content: where the block moves to another column, as a split moves the
+ *  split item's later lines as far as its first block moves, and each block it moves into the new
+ *  item as far as that block's first line; and by a backslash put in before the block syntax its
+ *  content or its markers open with, as the editor's writer escapes a line that would read
+ *  otherwise once the key moves the lines around it, which check 1's readings then judge. A
+ *  removal also puts in the blank line after the emptied line that its intent names
+ *  (`blankLines`), and a split whose emptied marker line would read as a thematic break gives each
+ *  item of its list, as `before`, the box's reading of `text`, reads it, the bullet its intent
+ *  names (`bullet`), in place of the marker's one byte. The blank lines of the forms after the
+ *  plain form are blank by construction. Literal code and HTML inside the affected items keep
+ *  their values by check 1's readings, which leave out the columns a list key writes. */
 export function keepsOtherLines(
   text: string,
   edits: readonly SourceEdit[],
@@ -59,7 +61,7 @@ export function keepsOtherLines(
     const now = sourceLine(result, lineStart(result, place(lead.at))).contentColumn;
     return now !== sourceLine(text, lineStart(text, lead.at)).contentColumn;
   };
-  const movesColumns = (edit: SourceEdit, line: number) => {
+  const inPrefix = (edit: SourceEdit, line: number) => {
     if (edit.start < line || edit.end > sourceLine(text, line).contentStart) return false;
     const holders = affected.filter(
       (block) => lineStart(text, block.at) <= line && line <= lineStart(text, block.end)
@@ -68,7 +70,9 @@ export function keepsOtherLines(
       (inner, block) => (inner === undefined || block.at > inner.at ? block : inner),
       undefined
     );
-    return innermost !== undefined && shifts(innermost);
+    if (innermost === undefined) return false;
+    const backslash = edit.start === edit.end && edit.text === "\\";
+    return backslash || shifts(innermost);
   };
   const blankAfter = text.indexOf("\n", item.at) + 1;
   const blankLine = (edit: SourceEdit) =>
@@ -90,7 +94,7 @@ export function keepsOtherLines(
       !blankLine(edit) &&
       !bullet(edit) &&
       linesBetween(text, edit.start, edit.end).some(
-        (line) => !written.has(line) && !blank(line) && !movesColumns(edit, line)
+        (line) => !written.has(line) && !blank(line) && !inPrefix(edit, line)
       )
   );
   return outside === undefined
@@ -374,7 +378,8 @@ export function boxReadsIntent(
           .map(([text, marks]) => `${text}${marks}`)
           .join("");
         if (box !== "[ ]") return fail("the new item has no unchecked box", block);
-        restRuns = restRuns.slice(restRuns[3]?.[0] === " " && restRuns[3][1] === "" ? 4 : 3);
+        const blank = /^[ \t]$/.test(restRuns[3]?.[0] ?? "") && restRuns[3][1] === "";
+        restRuns = restRuns.slice(blank ? 4 : 3);
       }
       const whole = runs(block);
       const keeps =

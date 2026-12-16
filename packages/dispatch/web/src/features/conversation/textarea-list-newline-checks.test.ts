@@ -221,11 +221,92 @@ for (const [name, text, caret, plan] of [
       intent: { blankLines: [8, 11, 25], item: 8, kind: "remove" },
     },
   ],
+  [
+    "a backslash put in a line after the split item",
+    "- a\n\npara\n!",
+    3,
+    wordsSplit(
+      0,
+      2,
+      [
+        { end: 3, start: 3, text: "\n- " },
+        { end: 10, start: 10, text: "\\" },
+      ],
+      6,
+      true
+    ),
+  ],
+  [
+    "a backslash put inside a moved item's later line",
+    "- A\n  - k1\n    more!",
+    3,
+    wordsSplit(
+      0,
+      2,
+      [
+        { end: 3, start: 3, text: "\n- " },
+        { end: 19, start: 19, text: "\\" },
+      ],
+      6,
+      true
+    ),
+  ],
 ] as const) {
   test(`the newline contract refuses a plan that rewrites a line the key does not write: ${name}`, () => {
     expect(() => checkedNewline(text, plan, caret)).toThrow();
   });
 }
+
+// Where the key moves a block's lines, or the lines around them, a line that would read otherwise
+// there gets a backslash before the syntax it opens with, its markers or its words, as the
+// editor's writer escapes such a line, and the line keeps its reading: in a paragraph that a split
+// moves into the new item, in a quote of an item it moves, and in the split item's own code
+// after a split at the start of its words. Where the key's text would still change a later block,
+// it changes nothing, as for indented code before the quote.
+for (const [text, caret, written] of [
+  [
+    "- a\n\n  b\n  b\n      -\n\n  c\n  c\n      -",
+    3,
+    { caret: 7, text: "- a\n\n- \n  b\n  b\n      \\-\n\n  c\n  c\n      \\-" },
+  ],
+  [
+    "- x\n  - q\n    > - \n    > - b",
+    3,
+    { caret: 6, text: "- x\n- \n  - q\n    > \\- \n    > - b" },
+  ],
+  [
+    "- - a\n\n    \tcode\n    -\n      > q\n    2. b",
+    4,
+    { caret: 9, text: "- - \n  - a\n\n    \tcode\n    \\-\n      > q\n    2. b" },
+  ],
+  [
+    "- x\n\n      code\n  - q\n    > - \n    > - b",
+    3,
+    { caret: 3, text: "- x\n\n      code\n  - q\n    > - \n    > - b" },
+  ],
+] as const) {
+  test(`the newline key escapes a moved line that would read otherwise: ${JSON.stringify(text)} at ${caret}`, () => {
+    expect(pressedNewline(text, caret)).toEqual(written);
+  });
+}
+
+// A new task after a task whose box a tab follows takes the same separator, and its words are the
+// split item's words. A second tab there would put a blank in front of them.
+test("the newline key gives a new task the tab its kept box has", () => {
+  expect(pressedNewline("- [x]\t\n\n  more", 9)).toEqual({
+    caret: 14,
+    text: "- [x]\t\n\n- [ ]\tmore",
+  });
+});
+
+test("the newline contract refuses a new task whose words gain a blank", () => {
+  const plan: NewlinePlan = {
+    caret: 15,
+    edits: [{ end: 10, start: 8, text: "- [ ]\t\t" }],
+    intent: { bare: false, box: true, item: 0, kind: "split", lead: 0, start: false, words: 10 },
+  };
+  expect(() => checkedNewline("- [x]\t\n\n  more", plan, 9)).toThrow();
+});
 
 // The newline key lifts the empty last item of a sublist into its parent's list, with that list's
 // delimiter and the next number: later items keep their numbers, and CommonMark counts on, so Two
@@ -243,7 +324,7 @@ test("the newline key lifts an empty sublist item into its parent's numbered lis
 });
 
 test("the newline key lifts the inner empty item of a numbered chain line under words", () => {
-  expect(pressedNewline("- A\n\t1. -", 9)).toEqual({ caret: 16, text: "- A\n\n\t1.\n    2. " });
+  expect(pressedNewline("- A\n\t1. -", 9)).toEqual({ caret: 16, text: "- A\n\n\t1.\n    1. " });
 });
 
 // A lift that keeps the lifted item's own marker, where the plan names the parent list's, reads as
