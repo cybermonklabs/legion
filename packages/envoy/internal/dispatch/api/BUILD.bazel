@@ -975,10 +975,15 @@ DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
 ACCESS_PLAN = ["TestTheProjectAccessTestsKeepEachStatementsPlan"]
 
 # The access-case ledger (access_cases_test.go), which reads the 13 access cases of row security
-# against testdata/access_cases.tsv. It runs in api_access_cases_test, a
-# part with no slow tag, so a pull request's CI runs it wherever a change reaches this package:
-# api_test skips it, and a group part whose group holds it leaves it out of its -test.run.
-ACCESS_CASES = ["TestTheAccessCasesReadAsTheLedgerSays"]
+# against testdata/access_cases.tsv, and the two tests that hold its count reading and its
+# observation marks to what they claim. They run in api_access_cases_test, a part with no slow
+# tag, so a pull request's CI runs them wherever a change reaches this package: api_test skips
+# them, and a group part whose group holds one leaves it out of its -test.run.
+ACCESS_CASES = [
+    "TestTheAccessCaseMarksTellOneSeededRowFromAnother",
+    "TestTheAccessCasesReadAsTheLedgerSays",
+    "TestTheWaitingCountReadingTellsARefusalFromAMissingProject",
+]
 
 # The two walks of the list of terms whose plain build counts each walk's statements in a counted
 # test binary the declared go builds in the tree of the files its part declares

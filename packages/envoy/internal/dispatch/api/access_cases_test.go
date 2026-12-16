@@ -297,33 +297,53 @@ func accessCaseWriteObservations(t *testing.T, seen []accessCaseObservation) {
 	t.Logf("wrote %d observations of the access cases to %s", len(seen), accessCaseObservations)
 }
 
-// accessCaseUUID, accessCaseTime, accessCaseElapsed and accessCaseDigest are the values of an
-// answer that differ between two runs of one tree: an id, a time, a count of seconds or
-// milliseconds since some moment (an ask list's age_seconds), and a hash.
+// The values of an answer that differ between two runs of one tree, which stable reads as fixed
+// names: a timestamp that is a JSON field's whole value (a row's created_at, a read's as_of), the
+// open ask list's age_seconds, an id the world did not seed (accessCaseUUID) and a hash
+// (accessCaseDigest). Time-shaped text inside a longer value, and every other count, are kept.
 var (
-	accessCaseUUID    = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
-	accessCaseTime    = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})`)
-	accessCaseElapsed = regexp.MustCompile(`"([a-z_]*_(seconds|ms))":-?[0-9.]+`)
-	accessCaseDigest  = regexp.MustCompile(`[0-9a-f]{32,}`)
+	accessCaseFieldTime = regexp.MustCompile(`"([A-Za-z_]+)":"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})"`)
+	accessCaseAge       = regexp.MustCompile(`"age_seconds":-?[0-9]+`)
+	accessCaseUUID      = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
+	accessCaseDigest    = regexp.MustCompile(`[0-9a-f]{32,}`)
 )
 
 // bodyMark is the SHA-256 of answer's body once every value that differs from one run to the
-// next is blanked (stable). The observation table holds these marks, so two runs of one tree
-// write one table while an answer that changed changes its mark.
+// next is read as a fixed name (stable). The observation table holds these marks, so two runs of
+// one tree write one table while an answer that changed changes its mark.
 func (world *accessCaseWorld) bodyMark(answer *httptest.ResponseRecorder) string {
 	sum := sha256.Sum256([]byte(world.stable(answer.Body.String())))
 	return hex.EncodeToString(sum[:])
 }
 
-// stable is text with every value that differs between two runs of one tree blanked: an id, a
-// time, an elapsed count and a hash. Every other value this world answers is the same on both
-// runs, since the world is seeded in one order and each request carries a key of its own: an
-// issue key, a slug and an event id are left as they are, so a changed answer changes its mark.
+// stable is text with each value that differs between two runs of one tree read as a name that
+// does not: each id the world seeded as its own name (accessCaseWorld.identities), so an answer
+// that names another row reads differently; each other id and each hash by the order it first
+// appears in text, so two distinct ones stay distinct; and each field timestamp and the ask
+// list's age as one fixed value. Every other value this world answers is the same on both runs,
+// since the world is seeded in one order and each request carries a key of its own.
 func (world *accessCaseWorld) stable(text string) string {
-	named := accessCaseUUID.ReplaceAllString(text, "<id>")
-	named = accessCaseTime.ReplaceAllString(named, "<time>")
-	named = accessCaseElapsed.ReplaceAllString(named, `"$1":0`)
-	return accessCaseDigest.ReplaceAllString(named, "<hash>")
+	named := text
+	if world.identities != nil {
+		named = world.identities.Replace(named)
+	}
+	named = accessCaseFieldTime.ReplaceAllString(named, `"$1":"<time>"`)
+	named = accessCaseAge.ReplaceAllString(named, `"age_seconds":0`)
+	named = accessCaseOrdinals(accessCaseUUID, "new", named)
+	return accessCaseOrdinals(accessCaseDigest, "hash", named)
+}
+
+// accessCaseOrdinals reads each distinct match of pattern in text as <kind-N>, N the order in
+// which it first appears, so equal values stay equal and distinct ones distinct.
+func accessCaseOrdinals(pattern *regexp.Regexp, kind, text string) string {
+	seen := map[string]string{}
+	return pattern.ReplaceAllStringFunc(text, func(value string) string {
+		if name, held := seen[value]; held {
+			return name
+		}
+		seen[value] = fmt.Sprintf("<%s-%d>", kind, len(seen)+1)
+		return seen[value]
+	})
 }
 
 // accessCaseTwin reads a row by sending the reader's request for the private project's row and
@@ -425,13 +445,19 @@ func accessCaseNamesRow(number, request, reader string, who accessCaseReader, me
 		}}
 }
 
-// accessCaseCountRow reads a row whose answer names no row and counts them: hidden where the
-// reader's count is zero, leaks where it is not. Alice's count of the private project must be
-// above zero, and bob's of the public project too, or the count counts nothing under test.
+// accessCaseCountRow reads a row whose answer names no row and counts them. Where the reader is
+// answered a count, the row is hidden where that count is zero and leaks where it is not. Where
+// it is refused, the refusal is compared with the same reader's request for a project nobody
+// holds - status, body and every header (answerDifferences) - so a refusal that tells the private
+// project from a missing one leaks. A 200 that holds no count is no reading at all, and fails the
+// row. Alice's count of the private project must be above zero, and bob's of the public project
+// too, or the count counts nothing under test.
 func accessCaseCountRow(number, request, reader string, who accessCaseReader, pattern string) accessCaseRow {
 	return accessCaseRow{number: number, request: request, reader: reader,
 		read: func(t *testing.T, world *accessCaseWorld, notes accessCaseNotes) accessCaseVerdict {
 			t.Helper()
+			twin := who.send(t, world, http.MethodGet, world.absent.fill(pattern), "", "")
+			notes.take(world, "a project nobody holds", reader, twin)
 			hidden := who.send(t, world, http.MethodGet, world.hidden.fill(pattern), "", "")
 			notes.take(world, "the private project's rows", reader, hidden)
 			for _, control := range accessCaseControls() {
@@ -441,71 +467,101 @@ func accessCaseCountRow(number, request, reader string, who accessCaseReader, pa
 				if control.reader.name == listedPerson {
 					continue
 				}
-				if accessCaseCountIn(answer) == 0 {
-					t.Errorf("%s / %s: %s's count of %s's rows is 0, so this count counts nothing under test: %d %s",
-						number, request, control.reader.name, place.project, answer.Code, strings.TrimSpace(answer.Body.String()))
+				if count, counted := accessCaseCountIn(answer); !counted || count == 0 {
+					t.Errorf("%s / %s: %s is answered %d %s for %s's rows, want a count above 0, so this count counts nothing under test",
+						number, request, control.reader.name, answer.Code, strings.TrimSpace(answer.Body.String()), place.project)
 				}
 			}
-			if accessCaseCountIn(hidden) == 0 {
+			if count, counted := accessCaseCountIn(hidden); counted {
+				if count == 0 {
+					return accessCaseHidden
+				}
+				return accessCaseLeaks
+			}
+			if hidden.Code == http.StatusOK {
+				t.Errorf("%s / %s: %s is answered 200 with no count: %s; a body this reading cannot read is no evidence either way",
+					number, request, reader, strings.TrimSpace(hidden.Body.String()))
+				return accessCaseLeaks
+			}
+			if len(answerDifferences(hidden, twin, accessCaseReplacer(world.absent, world.hidden, nil))) == 0 {
 				return accessCaseHidden
 			}
 			return accessCaseLeaks
 		}}
 }
 
-// accessCaseCountIn is the count an answer holds, and 0 for an answer that holds none: a count
-// names no row, so a count above zero is what tells its reader that a row waits.
-func accessCaseCountIn(answer *httptest.ResponseRecorder) int {
+// accessCaseCountIn is the count an answer holds, and whether it holds one: a 200 whose body is
+// an object with a count. A refusal, a body that does not decode, and an object with no count
+// hold none.
+func accessCaseCountIn(answer *httptest.ResponseRecorder) (int, bool) {
 	var counted struct {
-		Count int `json:"count"`
+		Count *int `json:"count"`
 	}
-	if err := json.Unmarshal(answer.Body.Bytes(), &counted); err != nil {
-		return 0
+	if answer.Code != http.StatusOK || json.Unmarshal(answer.Body.Bytes(), &counted) != nil || counted.Count == nil {
+		return 0, false
 	}
-	return counted.Count
+	return *counted.Count, true
+}
+
+// accessCaseMembershipReads are the statements that only ask whether a node stands under the
+// path's issue, which read no more of a private row than that it is not under the issue: a
+// handler that sends one has read nothing of the row, so the statements reading does not count
+// it. No route at this head sends one; the slice that bounds a node lookup to its issue adds the
+// query's text here in the diff that adds the query.
+var accessCaseMembershipReads = []string{}
+
+// accessCaseStatementsControl is the owner's request a statements row is controlled by: a request
+// alice may make, whose answer (status, and code where it is not empty) the route gives only once
+// it has read the private row. So the control shows the row exists and the handler reads it, and
+// a world that lacks the row fails it.
+type accessCaseStatementsControl struct {
+	path, body func(world *accessCaseWorld) string
+	status     int
+	code       string
 }
 
 // accessCaseStatementsRow reads a row by running the route's own handler for the reader's request
 // and answering hidden where no statement that handler sent names a row of the private project,
-// and leaks where one does. Alice's same request must read those rows, or the instrument sees
-// nothing. path and body are read against the place the request names, which for a write under
-// the public project's issue that names a private row is both places (names).
+// leaving out the membership reads (accessCaseMembershipReads), and leaks where one does. path and
+// body are the reader's request. The control is alice's own request (control): it must be
+// answered as the route answers a row it has read, and its handler must send a statement beyond
+// the membership reads that names a private row, or the instrument sees nothing.
 func accessCaseStatementsRow(number, request, reader string, who accessCaseReader, method, pattern string,
-	path func(world *accessCaseWorld, place accessCasePlace) string, body func(world *accessCaseWorld, place accessCasePlace) string,
+	path, body func(world *accessCaseWorld) string, control accessCaseStatementsControl,
 ) accessCaseRow {
 	return accessCaseRow{number: number, request: request, reader: reader,
 		read: func(t *testing.T, world *accessCaseWorld, notes accessCaseNotes) accessCaseVerdict {
 			t.Helper()
 			names := []string{world.hidden.issue, world.hidden.ask, world.hidden.comment, world.hidden.message,
 				world.hidden.document, accessCasePrivateLens}
-			send := func(sender accessCaseReader, place accessCasePlace, what string) (*httptest.ResponseRecorder, []sentStatement) {
+			reads := func(sent []sentStatement) string {
+				for _, statement := range sent {
+					if slices.Contains(accessCaseMembershipReads, statement.sql) {
+						continue
+					}
+					if named, holds := accessCaseNamesHidden(statement, names); holds {
+						return named
+					}
+				}
+				return ""
+			}
+			send := func(sender accessCaseReader, target, sent, what string) (*httptest.ResponseRecorder, []sentStatement) {
 				t.Helper()
-				probe := sender.request(t, world, method, path(world, place), body(world, place), accessCaseKey(number, request, reader, what))
+				probe := sender.request(t, world, method, target, sent, accessCaseKey(number, request, reader, what))
 				return world.handlerReads(t, method, pattern, probe)
 			}
-			answer, sent := send(who, world.hidden, "hidden")
+			answer, sent := send(who, path(world), body(world), "hidden")
 			notes.take(world, "the private project's row", reader, answer)
-			read := ""
-			for _, statement := range sent {
-				if named, holds := accessCaseNamesHidden(statement, names); holds {
-					read = named
-					break
-				}
-			}
-			control, readBack := send(accessCaseAlice, world.hidden, brokerTestPerson)
-			notes.take(world, "the control on "+world.hidden.project, brokerTestPerson, control)
-			sawIt := false
-			for _, statement := range readBack {
-				if _, holds := accessCaseNamesHidden(statement, names); holds {
-					sawIt = true
-					break
-				}
-			}
-			if !sawIt {
-				t.Errorf("%s / %s: alice's own request sent %d statements and none named a row of %s, so this reading sees nothing",
+			owner, readBack := send(accessCaseAlice, control.path(world), control.body(world), brokerTestPerson)
+			notes.take(world, "the control on "+world.hidden.project, brokerTestPerson, owner)
+			if got := gateRefusalOf(owner).Code; owner.Code != control.status || (control.code != "" && got != control.code) {
+				t.Errorf("%s / %s: alice's control is answered %d %s, want %d %s: the route did not reach the private row, so this reading sees nothing",
+					number, request, owner.Code, strings.TrimSpace(owner.Body.String()), control.status, control.code)
+			} else if reads(readBack) == "" {
+				t.Errorf("%s / %s: alice's control sent %d statements and none beyond a membership read named a row of %s, so this reading sees nothing",
 					number, request, len(readBack), world.hidden.project)
 			}
-			if read == "" {
+			if reads(sent) == "" {
 				return accessCaseHidden
 			}
 			return accessCaseLeaks
@@ -588,10 +644,13 @@ func accessCaseSharedPrefixRow() accessCaseRow {
 // comment list's ETag, and the rows a handler reads once it runs.
 func accessCaseItemRows() []accessCaseRow {
 	bob := unlistedPerson
-	ownPath := func(_ *accessCaseWorld, place accessCasePlace) string {
-		return place.fill("/api/v1/issues/{issue}/messages/{message}")
+	// Case 2c's requests name the private project's own message and ask, so alice's control is
+	// the same request, which reads them: 200.
+	message := func(world *accessCaseWorld) string {
+		return world.hidden.fill("/api/v1/issues/{issue}/messages/{message}")
 	}
-	noBody := func(*accessCaseWorld, accessCasePlace) string { return "" }
+	ask := func(world *accessCaseWorld) string { return world.hidden.fill("/api/v1/asks/{ask}") }
+	noBody := func(*accessCaseWorld) string { return "" }
 	return []accessCaseRow{
 		accessCaseTwin("2", "GET /api/v1/issues/{key}", bob, accessCaseBob, http.MethodGet, "/api/v1/issues/{issue}", ""),
 		accessCaseTwin("2", "GET /api/v2/issues/{key}", bob, accessCaseBob, http.MethodGet, "/api/v2/issues/{issue}", ""),
@@ -609,10 +668,11 @@ func accessCaseItemRows() []accessCaseRow {
 		accessCaseTwin("2b", "GET /api/v1/issues/{key}/comments (the comment list and its ETag)", bob, accessCaseBob,
 			http.MethodGet, "/api/v1/issues/{issue}/comments", ""),
 		accessCaseStatementsRow("2c", "GET /api/v1/issues/{key}/messages/{id} (the statements its handler sends)",
-			bob, accessCaseBob, http.MethodGet, "/api/v1/issues/{key}/messages/{id}", ownPath, noBody),
+			bob, accessCaseBob, http.MethodGet, "/api/v1/issues/{key}/messages/{id}", message, noBody,
+			accessCaseStatementsControl{path: message, body: noBody, status: http.StatusOK}),
 		accessCaseStatementsRow("2c", "GET /api/v1/asks/{id} (the statements its handler sends)",
-			bob, accessCaseBob, http.MethodGet, "/api/v1/asks/{id}",
-			func(_ *accessCaseWorld, place accessCasePlace) string { return place.fill("/api/v1/asks/{ask}") }, noBody),
+			bob, accessCaseBob, http.MethodGet, "/api/v1/asks/{id}", ask, noBody,
+			accessCaseStatementsControl{path: ask, body: noBody, status: http.StatusOK}),
 	}
 }
 
@@ -814,25 +874,36 @@ func accessCaseEventHeadRow() accessCaseRow {
 
 // accessCaseNodeRows are case 9: a write under the public project's issue that names a node of
 // the private project, in its path or in its body. The answer was already a missing node's, so
-// what each row reads is whether the handler read the private project's rows.
+// what each row reads is whether the handler read the private project's rows. alice's control
+// sends the same write under the private issue, where the lens stands: the finding is taken
+// (201), and the risk is refused 400 INVALID_POINTER, which the route answers only once it has
+// read the lens and found its kind is not pre-mortem. A world without the lens answers both 404.
 func accessCaseNodeRows() []accessCaseRow {
 	bob := unlistedPerson
+	under := func(issue string) string { return "/api/v1/issues/" + issue }
+	lens := url.PathEscape(graphstore.KindLens + "/" + accessCasePrivateLens)
+	finding := func(*accessCaseWorld) string { return `{"text":"The import holds a lock."}` }
+	risk := func(*accessCaseWorld) string {
+		return `{"lens":"dispatch://lens/` + accessCasePrivateLens +
+			`","heading":"The import stalls.","early_warning":"Rows stop.","prevention":"Batch it."}`
+	}
 	return []accessCaseRow{
 		accessCaseStatementsRow("9", "POST /api/v1/issues/{key}/nodes/{id}/findings (a lens of the private project in the path)",
 			bob, accessCaseBob, http.MethodPost, "/api/v1/issues/{key}/nodes/{id}/findings",
-			func(world *accessCaseWorld, _ accessCasePlace) string {
-				return "/api/v1/issues/" + world.shown.issue + "/nodes/" +
-					url.PathEscape(graphstore.KindLens+"/"+accessCasePrivateLens) + "/findings"
-			},
-			func(*accessCaseWorld, accessCasePlace) string { return `{"text":"The import holds a lock."}` }),
+			func(world *accessCaseWorld) string { return under(world.shown.issue) + "/nodes/" + lens + "/findings" }, finding,
+			accessCaseStatementsControl{
+				path:   func(world *accessCaseWorld) string { return under(world.hidden.issue) + "/nodes/" + lens + "/findings" },
+				body:   finding,
+				status: http.StatusCreated,
+			}),
 		accessCaseStatementsRow("9", "POST /api/v1/issues/{key}/risks (a lens of the private project in the body)",
 			bob, accessCaseBob, http.MethodPost, "/api/v1/issues/{key}/risks",
-			func(world *accessCaseWorld, _ accessCasePlace) string {
-				return "/api/v1/issues/" + world.shown.issue + "/risks"
-			},
-			func(*accessCaseWorld, accessCasePlace) string {
-				return `{"lens":"dispatch://lens/` + accessCasePrivateLens +
-					`","heading":"The import stalls.","early_warning":"Rows stop.","prevention":"Batch it."}`
+			func(world *accessCaseWorld) string { return under(world.shown.issue) + "/risks" }, risk,
+			accessCaseStatementsControl{
+				path:   func(world *accessCaseWorld) string { return under(world.hidden.issue) + "/risks" },
+				body:   risk,
+				status: http.StatusBadRequest,
+				code:   "INVALID_POINTER",
 			}),
 	}
 }
@@ -929,4 +1000,101 @@ func (world *accessCaseWorld) hiddenVersions(t *testing.T) int64 {
 	t.Helper()
 	return countRows(t, world.database, `select count(*) from artifact_versions v join artifacts a on a.id = v.artifact_id
 		where a.project_key = $1 or a.issue_key like $1 || '-%'`, privateTestProject)
+}
+
+// accessCaseStubWorld is a world whose server is handler alone, with the three places' project
+// keys: enough for a reading that sends requests and marks their answers, with no database.
+func accessCaseStubWorld(handler http.Handler) *accessCaseWorld {
+	return &accessCaseWorld{
+		privateDocumentRig: &privateDocumentRig{privateProjectRig: &privateProjectRig{brokerTokenRig: &brokerTokenRig{handler: handler}}},
+		hidden:             accessCasePlace{project: privateTestProject},
+		shown:              accessCasePlace{project: brokerTestProject},
+		absent:             accessCasePlace{project: missingProject},
+	}
+}
+
+// TestTheWaitingCountReadingTellsARefusalFromAMissingProject holds the count reading of case 5 to
+// what it claims, on a stub server with no database. The stub counts one ask for alice and carol
+// on the private project and for bob on the public one, answers a project nobody holds with a
+// generic 404, and answers bob's read of the private project as each row says. A refusal that
+// names the private project leaks, though it holds no count; the missing project's own 404
+// is hidden; a count of zero is hidden and a count above zero leaks.
+func TestTheWaitingCountReadingTellsARefusalFromAMissingProject(t *testing.T) {
+	t.Parallel()
+	const pattern = "/api/v2/projects/{project}/asks/waiting-count"
+	const missing = `{"code":"PROJECT_NOT_FOUND","error":"project not found"}`
+	for _, row := range []struct {
+		name   string
+		status int
+		body   string
+		want   accessCaseVerdict
+	}{
+		{"a refusal that names the private project", http.StatusForbidden, `{"code":"PROJECT_PRIVATE","error":"PRIV is private"}`, accessCaseLeaks},
+		{"the missing project's own refusal", http.StatusNotFound, missing, accessCaseHidden},
+		{"a count of zero", http.StatusOK, `{"count":0}`, accessCaseHidden},
+		{"a count above zero", http.StatusOK, `{"count":2}`, accessCaseLeaks},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			world := accessCaseStubWorld(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				status, body := http.StatusOK, `{"count":1}`
+				switch {
+				case strings.Contains(r.URL.Path, "/"+missingProject+"/"):
+					status, body = http.StatusNotFound, missing
+				case strings.Contains(r.URL.Path, "/"+privateTestProject+"/") && r.Header.Get("X-Dispatch-User") == unlistedPerson:
+					status, body = row.status, row.body
+				}
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(body))
+			}))
+			notes := accessCaseNotes{number: "5", request: pattern, seen: &[]accessCaseObservation{}}
+			if got := accessCaseCountRow("5", pattern, unlistedPerson, accessCaseBob, pattern).read(t, world, notes); got != row.want {
+				t.Errorf("bob answered %d %s: the count reading says %s, want %s", row.status, row.body, got, row.want)
+			}
+		})
+	}
+}
+
+// TestTheAccessCaseMarksTellOneSeededRowFromAnother holds the observation marks to what the
+// unchanged-answer comparison needs, with no database. An answer that names one seeded row and
+// the same answer naming another seeded row - bob's saved definition of the private project's ask
+// and of the public project's, the pair the case 8 rows answer - mark differently, and so does
+// one id swapped for another. Two answers that differ only in what a run varies - an id the world
+// did not seed, a field's timestamp, the ask list's age - mark alike, while two such ids in one
+// answer stay apart and time-shaped text inside a longer value is kept.
+func TestTheAccessCaseMarksTellOneSeededRowFromAnother(t *testing.T) {
+	t.Parallel()
+	const (
+		privateAsk, publicAsk = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+		privateDef, publicDef = "33333333-3333-4333-8333-333333333333", "44444444-4444-4444-8444-444444444444"
+		runA, runB            = "5a5a5a5a-5a5a-45a5-85a5-5a5a5a5a5a5a", "6b6b6b6b-6b6b-46b6-86b6-6b6b6b6b6b6b"
+	)
+	world := accessCaseStubWorld(nil)
+	world.hidden.ask, world.shown.ask = privateAsk, publicAsk
+	world.saved = []accessCaseSaved{
+		{person: unlistedPerson, project: privateTestProject, ofAsk: privateDef},
+		{person: unlistedPerson, project: brokerTestProject, ofAsk: publicDef},
+	}
+	world.identities = world.identityNames()
+	mark := func(body string) string {
+		answer := httptest.NewRecorder()
+		answer.Body.WriteString(body)
+		return world.bodyMark(answer)
+	}
+	definition := func(id, ask string) string { return `{"id":"` + id + `","ask_id":"` + ask + `"}` }
+	for _, differ := range []struct{ what, one, other string }{
+		{"bob's definition of the private ask and of the public ask", definition(privateDef, privateAsk), definition(publicDef, publicAsk)},
+		{"one seeded ask swapped for another", definition(privateDef, privateAsk), definition(privateDef, publicAsk)},
+		{"two unseeded ids, and one of them twice", `{"a":"` + runA + `","b":"` + runB + `"}`, `{"a":"` + runA + `","b":"` + runA + `"}`},
+		{"time-shaped text inside a longer value", `{"text":"due 2026-12-16T20:00:00Z"}`, `{"text":"due 2026-12-17T20:00:00Z"}`},
+	} {
+		if mark(differ.one) == mark(differ.other) {
+			t.Errorf("%s: %s and %s mark alike, so the observation table cannot tell them apart", differ.what, differ.one, differ.other)
+		}
+	}
+	one := `{"id":"` + runA + `","created_at":"2026-12-16T20:00:00.123Z","age_seconds":1}`
+	other := `{"id":"` + runB + `","created_at":"2026-12-16T21:30:00Z","age_seconds":7}`
+	if mark(one) != mark(other) {
+		t.Errorf("%s and %s differ only in what a run varies and mark differently, so two runs of one tree write two tables", one, other)
+	}
 }
