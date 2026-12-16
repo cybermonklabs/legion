@@ -30,7 +30,7 @@ import type { DatadogRum } from "@datadog/browser-rum-slim";
 import type { Browser, Response as PlaywrightResponse } from "@playwright/test";
 
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
-import { INBOX_OPEN_LATER_ATTRIBUTE } from "../web/src/lib/timing-contract";
+import { INBOX_OPEN_LATER_ATTRIBUTE } from "../web/src/lib/inbox-open-end";
 import { setLiveSessions } from "./agents";
 import {
   createComment,

@@ -9,7 +9,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
-import { INBOX_OPEN_LATER_ATTRIBUTE } from "../../lib/timing-contract";
+import { INBOX_OPEN_LATER_ATTRIBUTE } from "../../lib/inbox-open-end";
 
 /** How much a thread's first draw holds past the top of the drawn order, and past the reply the
  *  thread opens at, in characters of the replies' Markdown, so an open lays out the few long

@@ -22,13 +22,17 @@ import {
   timeNamedWrite,
   trackLiveDisplay,
 } from "./browser-timings";
-import { inboxOpenEnd, inboxOpenIdentifier, inboxOpenPrefix } from "./inbox-open-end";
+import {
+  INBOX_OPEN_LATER_ATTRIBUTE,
+  inboxOpenEnd,
+  inboxOpenIdentifier,
+  inboxOpenPrefix,
+} from "./inbox-open-end";
 import * as rum from "./rum";
 import { readRumConfig, scrubRumEvent } from "./rum";
 import {
   displayTiming,
   INBOX_OPEN_BODY_ATTRIBUTE,
-  INBOX_OPEN_LATER_ATTRIBUTE,
   INBOX_OPEN_NAMING_ATTRIBUTE,
 } from "./timing-contract";
 

@@ -26,6 +26,7 @@ import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib";
 
 import {
   INBOX_OPEN_HOLDER_KINDS,
+  INBOX_OPEN_LATER_ATTRIBUTE,
   type INBOX_OPEN_MISSING,
   type InboxOpenElementMissing,
   type InboxOpenHolderKind,
@@ -35,7 +36,7 @@ import {
   isInboxOpenIdentifier,
 } from "../web/src/lib/inbox-open-end";
 import { compareTimestamps } from "../web/src/lib/timestamps";
-import { INBOX_OPEN_LATER_ATTRIBUTE, PRESS_LIMIT_MS } from "../web/src/lib/timing-contract";
+import { PRESS_LIMIT_MS } from "../web/src/lib/timing-contract";
 import type { PressKind, PressRow, PressSeed } from "./inbox-open-press-seed";
 
 /** Each layout of the Inbox the Verification names: the reading column beside the list from 1280

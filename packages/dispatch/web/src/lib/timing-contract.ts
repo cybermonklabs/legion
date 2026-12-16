@@ -47,9 +47,6 @@ export const RENDER_SOURCE = { element: "element", frameBound: "frame_bound" } a
 export type RenderSource = (typeof RENDER_SOURCE)[keyof typeof RENDER_SOURCE];
 export type ElementTimingSupport = "supported" | "unsupported" | "unknown";
 export const INBOX_OPEN_BODY_ATTRIBUTE = "data-inbox-open-body";
-/** Stands in the result for the part of it the page draws after its first frames, so an open is
- *  not complete while it is in view. */
-export const INBOX_OPEN_LATER_ATTRIBUTE = "data-inbox-open-later";
 /** Stands on a session's byline in an Inbox result while the agent registry has not settled for
  *  that session (`SessionName`), so an open is not complete while a byline in view can still
  *  change what it draws: its name, or its state mark. */

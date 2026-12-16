@@ -27,6 +27,10 @@ export function isInboxOpenIdentifier(identifier: string): boolean {
  *  inside its link or control, which the owner builds again, tagged, for a new generation. */
 export const INBOX_OPEN_TEXT_BOX_ATTRIBUTE = "data-inbox-open-text";
 
+/** Stands in the result for the part of it the page draws after its first frames, so an open is
+ *  not complete while it is in view. */
+export const INBOX_OPEN_LATER_ATTRIBUTE = "data-inbox-open-later";
+
 /** The text holders the Markdown painter builds tagged: the text blocks, a GitHub snippet's
  *  header groups, the images, the element the plain-text fallback writes into, and a Mermaid
  *  block's disclosure summary and refusal status, which take the tag of the source they replace. */
