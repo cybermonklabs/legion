@@ -29,18 +29,24 @@ const FORBIDDEN_PATTERNS = [
   },
 ] as const;
 
+// Each line's matches of each pattern, in that order. Row I of codegraph-text.test.ts calls this
+// on every literal of the CodeGraph bundle (about 48,000), so it runs each global pattern with
+// exec from lastIndex 0 rather than matchAll, which clones the pattern for each call; the matches
+// are the same, and an empty match advances by one code unit as matchAll's does.
 export function findForbiddenMatches(text: string) {
-  return text.split(/\r?\n/).flatMap((line, index) =>
-    FORBIDDEN_PATTERNS.flatMap(({ id, name, pattern }) =>
-      Array.from(line.matchAll(pattern), ([match]) => ({
-        id,
-        name,
-        lineNumber: index + 1,
-        line,
-        match,
-      }))
-    )
-  );
+  const matches: { id: number; name: string; lineNumber: number; line: string; match: string }[] =
+    [];
+  const lines = text.split(/\r?\n/);
+  for (const [index, line] of lines.entries()) {
+    for (const { id, name, pattern } of FORBIDDEN_PATTERNS) {
+      pattern.lastIndex = 0;
+      for (let found = pattern.exec(line); found; found = pattern.exec(line)) {
+        matches.push({ id, name, lineNumber: index + 1, line, match: found[0] });
+        if (found[0] === "") pattern.lastIndex++;
+      }
+    }
+  }
+  return matches;
 }
 
 export const LEGION_CODEGRAPH_RULE =

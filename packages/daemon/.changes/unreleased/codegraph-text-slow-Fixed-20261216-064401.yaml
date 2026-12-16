@@ -1,0 +1,12 @@
+kind: Fixed
+body: >-
+  The worker image's codegraph-text-check stage no longer fails on a loaded CI
+  runner. Row I's lexer skips whole stretches of the CodeGraph bundle, not one
+  character at a time, and the forbidden-text matcher no longer clones each pattern
+  for each line. The literals and matches stay the same. The test leaves its
+  scratch directory to the build step that removes it, instead of removing about
+  1,100 files in an afterAll hook. Row I and that hook had each run past Bun's 5 s
+  deadline.
+time: 2026-12-16T06:44:01Z
+custom:
+    Issue: codegraph-text-slow
