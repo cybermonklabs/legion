@@ -345,6 +345,9 @@ func (c ListenerConfig) Env(natsURLs []string) ([]string, error) {
 		if strings.ContainsFunc(u, unicode.IsControl) {
 			return nil, InputErrorf("natsUrls", "natsUrls[%d] contains a control character", i)
 		}
+		if !strings.HasPrefix(u, "nats://") {
+			return nil, InputErrorf("natsUrls", "natsUrls[%d] is not a nats:// URL", i)
+		}
 		if !bus.LocalNATSURL(u) {
 			remote = true
 		}
