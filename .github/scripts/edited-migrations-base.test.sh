@@ -10,7 +10,12 @@
 # a branch that merged main after it forked; branches that hold a newer commit of main only along
 # a path longer than the second fetch, or than the third, beside a short path to an older one; a
 # merge queue of three groups, each entry's commit on the one ahead of it and the first on main's
-# tip; and a history that shares no commit with main. One case
+# tip; a merge train's batch that merged main's tip as a second parent; and a history that shares
+# no commit with main. Each commit writes a file of its own, and the origin serves filtered fetches
+# as GitHub does, so a case tells a commit fetched with its file from one fetched without it: the
+# fetches that find a merge base keep files, and the fetches that deepen history under a base the
+# checkout already holds (a batch's migration-base, a merge-group dispatch's supplied base) leave
+# them out. One case
 # breaks the checkout's object store once the fetch has written main's ref, so git merge-base
 # fails with 128 rather than answers. Three cases run the script in a whole clone
 # instead, as a developer's clone or worktree is, where a fetch with a depth would make the clone
@@ -48,13 +53,17 @@ git_fixture() {
 
 origin="$work/origin.git"
 git_fixture init -q --bare "$origin"
-# GitHub serves any commit reachable from a ref by its sha; a bare repository serves only its
-# tips unless told otherwise.
+# GitHub serves any commit reachable from a ref by its sha, and a filtered fetch; a bare repository
+# serves only its tips, and no filter, unless told otherwise.
 git_fixture -C "$origin" config uploadpack.allowReachableSHA1InWant true
+git_fixture -C "$origin" config uploadpack.allowFilter true
 stream="$work/history.fi"
-printf 'blob\nmark :1\ndata <<EOF\nCREATE TABLE t (id int);\nEOF\n\n' > "$stream"
-mark=1
+: > "$stream"
+mark=0
 
+# commit <text> [<parent mark> [<merge mark>]]: a commit whose 0001_init.sql holds <text>, so each
+# commit's file is an object of its own, and a case tells a commit fetched with its file from one
+# fetched without it.
 commit() {
   mark=$((mark + 1))
   {
@@ -69,7 +78,7 @@ commit() {
     if [ -n "${3:-}" ]; then
       printf 'merge :%d\n' "$3"
     fi
-    printf 'M 100644 :1 0001_init.sql\n\n'
+    printf 'M 100644 inline 0001_init.sql\ndata <<EOF\n%s\nEOF\n\n' "$1"
   } >> "$stream"
 }
 
@@ -133,6 +142,15 @@ commit 'merge group entry 2' "$entry_mark"
 entry2_mark=$mark
 commit 'merge group entry 3' "$entry2_mark"
 entry3_mark=$mark
+# A merge train's batch, as on a force-march/ ref: 58 commits on main's 100th, a merge of main's
+# tip as their second parent, and 2 commits after it. The run names main's tip as its
+# migration-base, which is off the batch's first-parent line, so the range the registry reads runs
+# down to the fork point, 61 first-parent commits below the head and 100 commits below main's tip:
+# the checkout holds it whole only once the script has fetched HEAD 256 commits deep.
+line 58 'batch, before the merge' "$fork_mark"
+commit 'Merge main into the batch' "$mark" "$main_tip_mark"
+line 2 'batch, after the merge' "$mark"
+batch_mark=$mark
 line 3 'unrelated root'
 unrelated_mark=$mark
 
@@ -157,6 +175,7 @@ entry2=${shas[$entry2_mark]}
 entry3=${shas[$entry3_mark]}
 no_ff_side=${shas[$no_ff_side_mark]}
 no_ff=${shas[$no_ff_mark]}
+batch=${shas[$batch_mark]}
 queue_ref="gh-readonly-queue/main/pr-7-$feature"
 queue2_ref="gh-readonly-queue/main/pr-8-$entry"
 queue3_ref="gh-readonly-queue/main/pr-9-$entry2"
@@ -164,7 +183,8 @@ unrelated=${shas[$unrelated_mark]}
 {
   printf 'update refs/heads/%s %s\n' main "$main_tip" feature "$feature" merged "$merged" \
     no-ff "$no_ff" two-paths "$two_paths" two-paths-mirror "$mirror" two-paths-whole "$whole" \
-    "$queue_ref" "$entry" "$queue2_ref" "$entry2" "$queue3_ref" "$entry3" unrelated "$unrelated"
+    "$queue_ref" "$entry" "$queue2_ref" "$entry2" "$queue3_ref" "$entry3" unrelated "$unrelated" \
+    force-march/batch "$batch"
   printf 'delete refs/fixture/commits\n'
 } > "$work/refs"
 git_fixture -C "$origin" update-ref --stdin < "$work/refs"
@@ -192,8 +212,26 @@ pick() {
   err=$(cat "$work/err")
 }
 
+# stored <checkout> <object id>: true when the checkout's own object store holds the object. The
+# script's deeper fetches can leave files out (--filter=blob:none), which makes the checkout a
+# partial clone of origin, where git fetches any object it lacks from origin as it reads it: a read
+# such as `git cat-file -e` would answer true for every object origin holds. The list of the
+# store's objects reads no further than the store (git warns, on stderr, that it lists no object
+# the remote holds, which is the point). A list git could not make answers neither true nor false.
+stored() {
+  local objects
+  objects=$(git -C "$1" cat-file --batch-all-objects --batch-check='%(objectname)' 2> /dev/null) || {
+    echo unreadable
+    return
+  }
+  grep -qxF -- "$2" <<< "$objects" && echo true || echo false
+}
+
 # holds <checkout> <sha>: true when the commit is in the checkout, for the check to read.
-holds() { git -C "$1" cat-file -e "$2^{commit}" 2> /dev/null && echo true || echo false; }
+holds() { stored "$1" "$2"; }
+
+# file_of <commit>: the object of the commit's 0001_init.sql in the fixture origin.
+file_of() { git_fixture -C "$origin" rev-parse "$1:0001_init.sql"; }
 
 has_lines() {
   local line
@@ -231,6 +269,8 @@ check "it names the base and why" \
   "$(contains "$err" "^edited-migrations base: $fork, the merge base of HEAD $feature with main $main_tip: this workflow_dispatch run on refs/heads/feature names no migration-base, and a branch lands onto main\$")"
 check "it raises no error" "$(is "$(contains "$err" '::error::')" false)"
 check "the base is in the checkout" "$(holds "$dir" "$fork")"
+check "the base's file is in the checkout: the fetches that find a merge base keep files" \
+  "$(stored "$dir" "$(file_of "$fork")")"
 check "it stops at the second fetch, 256 commits deep: main's 256th commit below its tip is not in the checkout" \
   "$(is "$(holds "$dir" "$(git_fixture -C "$origin" rev-parse "$main_tip~256")")" false)"
 
@@ -397,6 +437,18 @@ for ancestor_flag in '' --require-ancestor; do
   done
 done
 
+echo "case: a merge-group dispatch whose migration-base is 150 commits under its merge base deepens the merge base without its files"
+dir=$(checkout "$queue2_ref")
+pick "$dir" workflow_dispatch "refs/heads/$queue2_ref" "$entry2" "$early" --require-ancestor
+check "it answers" "$(is "$status" 0)"
+check "the base is main's merge base, not the supplied one" "$(is "$out" "$main_tip")"
+check "the supplied base's file is in the checkout: its own fetch keeps files" \
+  "$(stored "$dir" "$(file_of "$early")")"
+check "main's 100th commit below its tip is in the checkout, which only the ancestry fetch brings" \
+  "$(holds "$dir" "$(git_fixture -C "$origin" rev-parse "$main_tip~100")")"
+check "  without its file: the fetches that check the supplied base's ancestry leave files out" \
+  "$(is "$(stored "$dir" "$(file_of "$main_tip~100")")" false)"
+
 # Main moves to E1 for these two runs alone and back after them: every case below reads main at
 # main's tip.
 echo "case: once the group ahead has merged, a merge group compares with main's new tip, that group's head"
@@ -484,13 +536,37 @@ check "the off-line base is not on the merge's first-parent line" \
   "$(is "$(contains "$(git_fixture -C "$origin" rev-list --first-parent "$no_ff")" "^$no_ff_side\$")" false)"
 dir=$(checkout no-ff)
 pick "$dir" workflow_dispatch refs/heads/no-ff "$no_ff" "$no_ff_side" --require-ancestor
-check "it returns the off-line ancestor for the registry check to refuse by domain rule" \
-  "$(is "$status" 0)" "$(is "$out" "$no_ff_side")"
+check "it returns the off-line ancestor for the registry check to refuse by domain rule" "$(is "$status" 0)"
+check "  and prints that ancestor" "$(is "$out" "$no_ff_side")"
 check "every record in the required range has its expected parents" \
   "$(is "$(git -C "$dir" rev-list --first-parent --parents "$no_ff_side..HEAD")" \
     "$(git_fixture -C "$origin" rev-list --first-parent --parents "$no_ff_side..$no_ff")")"
 check "it does not fetch the rest of the first-parent line to the root" \
   "$(is "$(git -C "$dir" rev-parse --is-shallow-repository)" true)"
+
+echo "fixture: the batch's migration-base is off its first-parent line, 100 commits of main above the fork point"
+check "the batch's first-parent line holds 61 commits above the fork point" \
+  "$(is "$(git_fixture -C "$origin" rev-list --first-parent --count "$fork..$batch")" 61)"
+check "main's tip is not on that line" \
+  "$(is "$(contains "$(git_fixture -C "$origin" rev-list --first-parent "$batch")" "^$main_tip\$")" false)"
+
+echo "case: a batch's dispatch fetches the history its range needs without that history's files, and keeps the base's"
+dir=$(checkout force-march/batch)
+pick "$dir" workflow_dispatch refs/heads/force-march/batch "$batch" "$main_tip" --require-ancestor
+check "it answers" "$(is "$status" 0)"
+check "the base is the migration-base named" "$(is "$out" "$main_tip")"
+check "the registry's range reads whole: HEAD's first-parent line down to the fork point" \
+  "$(is "$(git -C "$dir" rev-list --first-parent --parents "$main_tip..HEAD")" \
+    "$(git_fixture -C "$origin" rev-list --first-parent --parents "$main_tip..$batch")")"
+check "the checkout is still shallow, short of main's root" \
+  "$(is "$(git -C "$dir" rev-parse --is-shallow-repository)" true)"
+check "the base's file is in the checkout: the migration-base's own fetch keeps files" \
+  "$(stored "$dir" "$(file_of "$main_tip")")"
+check "the fork point is in the checkout" "$(holds "$dir" "$fork")"
+check "  without its file: the fetches that deepen HEAD leave files out" \
+  "$(is "$(stored "$dir" "$(file_of "$fork")")" false)"
+check "a read of the fork point's file fetches it from origin, as a check that reads an older file does" \
+  "$(is "$(git -C "$dir" show "$fork:0001_init.sql" 2> /dev/null)" 'main, up to the fork 50')"
 
 # whole_clone <branch>: a whole clone of <branch>, its every commit with its parents, as a
 # developer's clone, and each worktree that shares it, holds the history; prints the directory.

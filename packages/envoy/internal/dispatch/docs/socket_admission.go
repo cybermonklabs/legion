@@ -275,23 +275,33 @@ func socketRoom(r *http.Request) string {
 // alone - another transport, or another handler that reaches a room name by a path of its own,
 // opens a room under whatever name it passes, and no code here can stop that.
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	actor, err := s.requestActor(r)
+	s.serveSocket(w, r, actor, err)
+}
+
+// ServeSignedIn serves a document socket request whose sign-in the caller has read already as
+// login, the person it admits, Proven as requestActor admits one, and reads the sign-in no second
+// time: the API's check of the room's project reads it to judge the room and names the person on
+// the request's access-log line (api.seenDocumentSocket), then hands it here. It is ServeHTTP in
+// every other step.
+func (s *Service) ServeSignedIn(w http.ResponseWriter, r *http.Request, login string) {
+	s.serveSocket(w, r, model.Actor{Kind: "user", ID: login, Proven: true}, nil)
+}
+
+// serveSocket is ServeHTTP for a request whose sign-in admitted actor, or failed with signIn.
+func (s *Service) serveSocket(w http.ResponseWriter, r *http.Request, actor model.Actor, signIn error) {
 	if s.hostname != "" {
 		w.Header().Set(ProcessHeader, s.hostname)
 		w = &processHeaderWriter{ResponseWriter: w, line: []byte(ProcessHeader + ": " + s.hostname + "\r\n")}
 	}
 	room := socketRoom(r)
-	actor, err := s.requestActor(r)
-	if err != nil {
-		if errors.Is(err, identity.ErrSignInUnavailable) {
-			identity.WriteError(w, err)
-			return
-		}
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	if signIn != nil {
+		refuseSignIn(w, signIn)
 		return
 	}
 	id, err := uuid.Parse(room)
 	if err != nil {
-		http.Error(w, "document not found", http.StatusNotFound)
+		documentNotFound(w)
 		return
 	}
 	if id.String() != room {
@@ -302,7 +312,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// opens here: its browser is answered not found until the document's restore.
 	issue, err := s.readIssue(r.Context(), s.queryFrom(r.Context()), room)
 	if err != nil {
-		http.Error(w, "document not found", http.StatusNotFound)
+		documentNotFound(w)
 		return
 	}
 	// A document whose delete is still standing was answered not found just above. A browser's
@@ -426,13 +436,49 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *Service) refuseRetired(w http.ResponseWriter, r *http.Request, room string) bool {
 	retired, err := documentRetired(r.Context(), s.queryFrom(r.Context()), room)
 	if err != nil {
-		http.Error(w, "document not found", http.StatusNotFound)
+		documentNotFound(w)
 		return true
 	}
 	if retired {
 		http.Error(w, "DOCUMENT_RETIRED: the document was retired; it takes no new text, and its versions stay readable", http.StatusConflict)
 	}
 	return retired
+}
+
+func documentNotFound(w http.ResponseWriter) {
+	http.Error(w, "document not found", http.StatusNotFound)
+}
+
+// RefuseHiddenDocument answers a document socket's request for a document whose project the person
+// does not read as ServeHTTP answers a room no document has: 404 with the same body and the same
+// process header (ProcessHeader), so the two cannot be told apart. The API calls it once its check of
+// the document's project refuses the person (seenDocumentSocket), before the service reads anything
+// of the room.
+func (s *Service) RefuseHiddenDocument(w http.ResponseWriter) {
+	if s.hostname != "" {
+		w.Header().Set(ProcessHeader, s.hostname)
+	}
+	documentNotFound(w)
+}
+
+// RefuseSignIn answers a document socket's request whose sign-in did not resolve as ServeHTTP
+// answers one: 503 SIGNIN_UNAVAILABLE where the issuer could not be asked (identity.WriteError),
+// else 401, with the process header (ProcessHeader). The API calls it when its own read of the
+// sign-in, made for its check of the document's project (seenDocumentSocket), fails, so the service
+// never reads the sign-in a second time and admits a socket the check never judged.
+func (s *Service) RefuseSignIn(w http.ResponseWriter, err error) {
+	if s.hostname != "" {
+		w.Header().Set(ProcessHeader, s.hostname)
+	}
+	refuseSignIn(w, err)
+}
+
+func refuseSignIn(w http.ResponseWriter, err error) {
+	if errors.Is(err, identity.ErrSignInUnavailable) {
+		identity.WriteError(w, err)
+		return
+	}
+	http.Error(w, "unauthorized", http.StatusUnauthorized)
 }
 
 // ProcessHeader names, on every answer to a document socket's request and on its upgrade above

@@ -162,13 +162,25 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 			// A block id is unique within its document alone, so it is matched among the
 			// blocks of the document the {id} names, read under the id the step above left
 			// there. An {id} that is no document's names no blocks to match among, and the
-			// route answers for that {id} rather than for its block.
+			// route answers for that {id} rather than for its block; so does the {id} of a
+			// document of a project the caller does not read (documentsHiddenFrom), so that the
+			// lookup tells such a caller nothing of the document's blocks.
 			document, err := s.documentRefKey(r.Context(), r.PathValue("id"))
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			if document != "" {
+			var hidden map[string]bool
+			// The hidden set is read and keyed by the document's canonical id, whichever spelling
+			// the path wrote it in (postgresUUID).
+			canonical, spelled := postgresUUID(r.PathValue("id"))
+			if document != "" && spelled {
+				if hidden, err = s.documentsHiddenFrom(r.Context(), actor, documentProjectsByID, []string{canonical}); err != nil {
+					s.writeHandlerError(w, r, err)
+					return
+				}
+			}
+			if document != "" && spelled && !hidden[canonical] {
 				scope := refs.Scope{Document: document}
 				if !s.resolvePathValue(w, r, "block_id", "block", scope, blockID, who, viewer, prefixNotFound{code: entry.BlockNotFound}) {
 					return
