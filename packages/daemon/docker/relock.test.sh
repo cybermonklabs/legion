@@ -145,4 +145,66 @@ check 'a context that is a path exits 2' "$(is "$status" 2)"
 relock pins
 check 'pins without a context exits 2' "$(is "$status" 2)"
 
-summary 'relock.sh: the pins verb, its rewrite and its usage errors'
+# -- wheels: the capture step of `relock.sh wheels`, azure-cli/wheel-lock.py. The verb itself runs
+# pip under docker, which no test here does; wheel-lock.py runs over wheels of this test's own and
+# an index of file:// JSON answers, so it reads no network.
+wheel_lock=$script_dir/azure-cli/wheel-lock.py
+wheels_work=$work/wheels
+mkdir -p "$wheels_work/dir" "$wheels_work/index/alpha/1.0" "$wheels_work/index/beta/2.0"
+printf 'alpha wheel\n' >"$wheels_work/dir/alpha-1.0-py3-none-any.whl"
+printf 'beta wheel\n' >"$wheels_work/dir/beta-2.0-py3-none-any.whl"
+alpha=$(sha256sum <"$wheels_work/dir/alpha-1.0-py3-none-any.whl" | cut -d' ' -f1)
+beta=$(sha256sum <"$wheels_work/dir/beta-2.0-py3-none-any.whl" | cut -d' ' -f1)
+other=$(printf 'the sdist\n' | sha256sum | cut -d' ' -f1)
+printf '%s\n' '# a header comment' \
+  'alpha==1.0 \' "    --hash=sha256:$other \\" "    --hash=sha256:$alpha" '    # via beta' \
+  "beta==2.0 --hash=sha256:$beta" >"$wheels_work/requirements.txt"
+# index <name> <version> <sha256> <filename>: writes that release's JSON answer.
+index() {
+  printf '{"urls": [{"filename": "%s", "url": "https://files.example.invalid/%s", "digests": {"sha256": "%s"}}]}\n' \
+    "$4" "$4" "$3" >"$wheels_work/index/$1/$2/json"
+}
+index alpha 1.0 "$alpha" alpha-1.0-py3-none-any.whl
+index beta 2.0 "$beta" beta-2.0-py3-none-any.whl
+
+# wheel_lock: runs wheel-lock.py over the case's files. Sets status, output (stdout) and errors.
+wheel_lock() {
+  status=0
+  output=$(python3 "$wheel_lock" "$wheels_work/requirements.txt" "$wheels_work/dir" \
+    --index "file://$wheels_work/index" 2>"$wheels_work/stderr") || status=$?
+  errors=$(<"$wheels_work/stderr")
+}
+
+echo 'case: wheel_lock_writes_one_row_per_requirement'
+wheel_lock
+check 'exits 0' "$(is "$status" 0)"
+check 'writes the header and a row of sha256, URL and file for each wheel, by file name' "$(is "$output" "$(printf '%s\n' \
+  '# wheels-lock: one wheel for each requirement of requirements.txt beside this file, which' \
+  '# packages/daemon/docker/relock.sh wheels writes. Rows: sha256, url and file, tab-separated.' \
+  "$(printf '%s\t%s\t%s' "$alpha" https://files.example.invalid/alpha-1.0-py3-none-any.whl alpha-1.0-py3-none-any.whl)" \
+  "$(printf '%s\t%s\t%s' "$beta" https://files.example.invalid/beta-2.0-py3-none-any.whl beta-2.0-py3-none-any.whl)")")"
+check 'prints no failure' "$(is "$errors" '')"
+
+echo 'case: wheel_lock_refuses_a_requirement_with_no_wheel, and a wheel no requirement allows'
+mv "$wheels_work/dir/beta-2.0-py3-none-any.whl" "$wheels_work/beta.whl"
+printf 'gamma wheel\n' >"$wheels_work/dir/gamma-3.0-py3-none-any.whl"
+gamma=$(sha256sum <"$wheels_work/dir/gamma-3.0-py3-none-any.whl" | cut -d' ' -f1)
+wheel_lock
+check 'exits 1' "$(is "$status" 1)"
+check 'names the requirement with no wheel' "$(has_line "$errors" \
+  "wheel-lock: beta==2.0: no wheel in $wheels_work/dir has a sha256 its hashes allow")"
+check 'names the wheel no requirement allows' "$(has_line "$errors" \
+  "wheel-lock: gamma-3.0-py3-none-any.whl: no requirement of $wheels_work/requirements.txt allows its sha256, $gamma")"
+check 'prints no lock' "$(is "$output" '')"
+rm "$wheels_work/dir/gamma-3.0-py3-none-any.whl"
+mv "$wheels_work/beta.whl" "$wheels_work/dir/beta-2.0-py3-none-any.whl"
+
+echo 'case: wheel_lock_refuses_a_wheel_the_index_lists_under_no_url'
+index beta 2.0 "$other" beta-2.0-py3-none-any.whl
+wheel_lock
+check 'exits 1' "$(is "$status" 1)"
+check 'names the requirement, the index answer and the sha256' "$(has_line "$errors" \
+  "wheel-lock: beta==2.0: file://$wheels_work/index/beta/2.0/json lists no file with the sha256 of beta-2.0-py3-none-any.whl, $beta")"
+check 'prints no lock' "$(is "$output" '')"
+
+summary 'relock.sh: the pins verb, its rewrite and its usage errors; wheel-lock.py'

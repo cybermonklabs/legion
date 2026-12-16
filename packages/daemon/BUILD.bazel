@@ -167,11 +167,13 @@ harness_test(
 
 # Job test-arm64: relock.sh's harness (bash packages/daemon/docker/relock.test.sh): `relock.sh pins`
 # over a scratch tree whose template is a file:// URL, which must write the checksum of the bytes
-# it fetched, never the ARG's, and leave the gate failing until the ARG follows.
+# it fetched, never the ARG's, and leave the gate failing until the ARG follows; and the wheels
+# verb's capture step, docker/azure-cli/wheel-lock.py, over wheels and a file:// index of its own.
 harness_test(
     name = "relock_test",
     src = "docker/relock.test.sh",
     data = [
+        "docker/azure-cli/wheel-lock.py",
         "docker/relock.sh",
         "//.github/scripts:test-lib.sh",
         "//scripts:check-pins-locks.sh",

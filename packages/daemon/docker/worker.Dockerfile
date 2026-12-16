@@ -1212,11 +1212,14 @@ RUN --network=none --mount=type=bind,source=packages/daemon/docker/retry-fetch.s
 # hashed lock,
 # packages/daemon/docker/azure-cli/requirements.txt, with --require-hashes and --no-deps, so every
 # byte it installs is one the lock names and nothing the lock leaves out comes in (requirements.in
-# beside it holds azure-cli's pin and the command that writes the lock). The install RUN reads the
-# CPython from the fetch-cpython context, checks it against AZURE_CLI_PYTHON_SHA256 and hands it to
-# uv through a file:// install mirror, at the path uv asks its mirror for (uv checks it again
-# against the SHA-256 it carries). The wheel install is the acquisition. The RUN after it has no
-# network, and
+# beside it holds azure-cli's pin and the command that writes the lock). The install RUN has no
+# network. It reads the CPython from the fetch-cpython context, checks it against
+# AZURE_CLI_PYTHON_SHA256 and hands it to uv through a file:// install mirror, at the path uv asks
+# its mirror for (uv checks it again against the SHA-256 it carries), and reads the wheels from the
+# pip-azure-cli context, one for each requirement, which Bazel prepares from
+# packages/daemon/docker/azure-cli/wheels.lock (`packages/daemon/docker/relock.sh wheels` writes it).
+# uv installs offline from that directory alone, so a requirement the wheels lock lacks fails the
+# install by its name. The RUN after it has no network either, and
 # compiles the environment's bytecode with the environment's own Python's compileall, because /opt
 # is read-only in a pod and Python could not write the bytecode at run time: measured with uv
 # 0.13.5's --compile-bytecode, which compiles the same files the same way, in an INFRA issue pod on
@@ -1240,8 +1243,9 @@ RUN --network=none --mount=type=bind,source=packages/daemon/docker/retry-fetch.s
 ARG AZURE_CLI_PYTHON_VERSION
 ARG AZURE_CLI_PYTHON_BUILD
 ARG AZURE_CLI_PYTHON_SHA256
-RUN --mount=type=bind,source=packages/daemon/docker/azure-cli/requirements.txt,target=/tmp/azure-cli/requirements.txt \
+RUN --network=none --mount=type=bind,source=packages/daemon/docker/azure-cli/requirements.txt,target=/tmp/azure-cli/requirements.txt \
     --mount=type=bind,from=fetch-cpython,target=/tmp/fetch-cpython \
+    --mount=type=bind,from=pip-azure-cli,target=/tmp/wheels \
     set -eu; \
     scratch="$(mktemp -d)"; export HOME="$scratch" UV_CACHE_DIR="$scratch/uv-cache"; \
     printf '%s  %s\n' "$AZURE_CLI_PYTHON_SHA256" /tmp/fetch-cpython/cpython.tar.gz > "$scratch/SHA256SUMS"; \
@@ -1250,7 +1254,7 @@ RUN --mount=type=bind,source=packages/daemon/docker/azure-cli/requirements.txt,t
       "/tmp/cpython/${AZURE_CLI_PYTHON_BUILD}/cpython-${AZURE_CLI_PYTHON_VERSION}+${AZURE_CLI_PYTHON_BUILD}-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"; \
     UV_PYTHON_INSTALL_DIR=/opt/azure-cli/python UV_PYTHON_INSTALL_MIRROR=file:///tmp/cpython UV_OFFLINE=1 \
       /out/bin/uv venv --python "cpython-${AZURE_CLI_PYTHON_VERSION}-linux-x86_64-gnu" /opt/azure-cli/env; \
-    /out/bin/uv pip install --python /opt/azure-cli/env/bin/python \
+    /out/bin/uv pip install --offline --no-index --find-links /tmp/wheels --python /opt/azure-cli/env/bin/python \
       --require-hashes --only-binary :all: --no-deps --no-compile --no-cache -r /tmp/azure-cli/requirements.txt; \
     rm -rf /opt/azure-cli/python/.lock /opt/azure-cli/python/.temp /opt/azure-cli/python/.gitignore /tmp/cpython "$scratch"
 RUN --network=none set -eu; \

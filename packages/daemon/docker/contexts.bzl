@@ -53,6 +53,7 @@ WORKER_IMAGE_CONTEXTS = {
     # -- package installs (Part A Task 7)
 
     # -- azure-cli wheels (Part A Task 8)
+    "pip-azure-cli": "@worker_pip_azure_cli//:context",
 
     # -- notices (Part A Task 9)
 

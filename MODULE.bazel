@@ -304,6 +304,12 @@ dockerfile_fetch(
 
 
 # -- azure-cli wheels (Part A Task 8: url_lock_files of the wheels lock)
+url_lock_files = use_repo_rule("//bazel/oci:inputs.bzl", "url_lock_files")
+
+url_lock_files(
+    name = "worker_pip_azure_cli",
+    lock = "//packages/daemon:docker/azure-cli/wheels.lock",
+)
 
 
 # -- notices (Part A Task 9: notices_lock_files of notices.lock)
