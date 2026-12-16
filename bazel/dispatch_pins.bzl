@@ -2,7 +2,7 @@
 
 The pins file is the one place each earlier Dispatch build's commit is written, one NAME=value a
 line. Its shell reader (packages/envoy/scripts/dispatch-build-prepare.sh) reads the file itself;
-this rule reads it for the BUILD files that build those commits (dispatch_release_build in
+this rule reads it for the BUILD files that fetch those commits (dispatch_release_source in
 packages/envoy/scripts/defs.bzl), and writes pins.bzl, whose PINS maps each NAME to its value. A
 build takes its own commit as a string, so its action's key holds that commit alone: a change to
 another line of the file changes no other build's key. Bazel reads the file again whenever it

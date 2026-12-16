@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/testexec"
@@ -142,73 +141,6 @@ func TestPrebuiltCommandManifestOfSeveralCommands(t *testing.T) {
 		if _, configured, err := prebuiltCommand(Command{Name: "first"}); !configured || err == nil || !strings.Contains(err.Error(), row.want) {
 			t.Errorf("manifest %q: configured %t, error %v; want a refusal saying %q", row.raw, configured, err, row.want)
 		}
-	}
-}
-
-// With ENVOY_TEST_GO_SOURCES naming a runfiles directory of the repository's declared Go sources,
-// a command ENVOY_TEST_BINARIES does not declare is built from those sources instead of refused,
-// and a relative Dir resolves under a copy of them in real files, the links of the runfiles
-// followed, in the process's directory of builds; a declared command is still its declared
-// binary, and a declared command with other flags is still refused. A tree path that is absolute
-// or leaves the runfiles is refused.
-func TestAnUndeclaredCommandBuildsFromTheDeclaredSourceTree(t *testing.T) {
-	// Not parallel: it uses t.Setenv to change process-wide build settings, and builds and
-	// sourceCopy, which are this process's.
-	root := t.TempDir()
-	tree := filepath.Join(root, "_main/packages/envoy/cmd/dispatch/go_tree")
-	pkg := filepath.Join(tree, "packages/envoy/cmd/dispatch")
-	if err := os.MkdirAll(pkg, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	source := filepath.Join(root, "main.go.source")
-	if err := os.WriteFile(source, []byte("package main\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	// A runfiles tree holds links, which go:embed refuses: the copy holds the files they name.
-	if err := os.Symlink(source, filepath.Join(pkg, "main.go")); err != nil {
-		t.Fatal(err)
-	}
-	saved := builds
-	builds = t.TempDir()
-	t.Cleanup(func() {
-		builds = saved
-		sourceCopy.once, sourceCopy.dir, sourceCopy.err = sync.Once{}, "", nil
-	})
-	sourceCopy.once, sourceCopy.dir, sourceCopy.err = sync.Once{}, "", nil
-	t.Setenv("TEST_SRCDIR", root)
-	t.Setenv("TEST_WORKSPACE", "_main")
-	t.Setenv("TEST_TARGET", "//packages/envoy/cmd/dispatch:dispatch_twobuild_next_test")
-	t.Setenv("ENVOY_TEST_BINARIES", `{"command":"envoy-dispatch","binaries":[{"flags":[],"path":"_main/plain"}]}`)
-	t.Setenv("ENVOY_TEST_GO_OVERLAY", "")
-	t.Setenv("ENVOY_TEST_GO_SOURCES", "_main/packages/envoy/cmd/dispatch/go_tree")
-
-	if _, configured, err := prebuiltCommand(Command{Name: "envoy-dispatch-next"}); configured || err != nil {
-		t.Errorf("an undeclared command with a declared tree: configured %t, error %v; want it built from the tree", configured, err)
-	}
-	if got, configured, err := prebuiltCommand(Command{Name: "envoy-dispatch"}); !configured || err != nil || got != filepath.Join(root, "_main/plain") {
-		t.Errorf("the declared command: %q, configured %t, error %v; want its declared binary", got, configured, err)
-	}
-	if _, configured, err := prebuiltCommand(Command{Name: "envoy-dispatch", Flags: []string{"-tags", "other"}}); !configured || err == nil {
-		t.Errorf("the declared command with undeclared flags: configured %t, error %v; want refusal", configured, err)
-	}
-	want := filepath.Join(builds, "src", "packages/envoy/cmd/dispatch")
-	got, err := sourceDir()
-	if err != nil || got != want {
-		t.Fatalf("sourceDir() = %q, %v; want %q", got, err, want)
-	}
-	info, err := os.Lstat(filepath.Join(got, "main.go"))
-	if err != nil || !info.Mode().IsRegular() {
-		t.Errorf("the copy's main.go: %v, %v; want a regular file, the one its link named", info, err)
-	}
-	for _, tree := range []string{"/abs/tree", "../outside", "_main/../../outside"} {
-		t.Setenv("ENVOY_TEST_GO_SOURCES", tree)
-		if got, err := sourceDir(); err == nil {
-			t.Errorf("sourceDir() with ENVOY_TEST_GO_SOURCES=%q = %q; want refusal", tree, got)
-		}
-	}
-	t.Setenv("ENVOY_TEST_GO_SOURCES", "")
-	if _, configured, err := prebuiltCommand(Command{Name: "envoy-dispatch-next"}); !configured || err == nil {
-		t.Errorf("an undeclared command with no declared tree: configured %t, error %v; want refusal", configured, err)
 	}
 }
 

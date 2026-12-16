@@ -100,9 +100,9 @@ go_source_tree = rule(
     },
     doc = """One directory holding srcs at their paths from the repository's root.
 
-A Go test that runs a host go build of this repository (cmdtest, with the go tool of
-bazel/tools/defs.bzl) names it in ENVOY_TEST_GO_SOURCES, and cmdtest builds in a copy of it in real
-files: go:embed refuses a link, and the runfiles tree, like a directory a sandbox stages, holds
-links. One directory, so the copy takes these files alone and none of the target's other runfiles.
+A build action that runs go on this repository's sources takes it as one input
+(dispatch_next_release_build, packages/envoy/scripts/defs.bzl, which builds release N+1 of
+envoy-dispatch with migrations edited) and builds in a copy of it in real files: go:embed refuses a
+link, and the files a sandbox stages are links. One directory, so the action holds these files alone.
 """,
 )

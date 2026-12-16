@@ -342,6 +342,37 @@ run repo-unnamed - --commit "$other_sha" --out "$work/repo-unnamed-out"
   fail "the same commit without --repo exited $status without naming it as no commit of this checkout" repo-unnamed
 printf 'PASS: without --repo, a commit outside this checkout is refused\n'
 
+# --- --node-modules extracts the caller's install into the archive and runs no bun install: a
+# stand-in bun that refuses install and finds the install's marker from the contracts' codegen. ---
+mkdir -p "$work/bin-installed" "$work/install/node_modules"
+printf 'the install\n' >"$work/install/node_modules/marker"
+tar -cf "$work/install.tar" -C "$work/install" node_modules
+cat >"$work/bin-installed/bun" <<EOF
+#!/usr/bin/env bash
+case "\$*" in
+install*) echo "stand-in bun: --node-modules gave the install, so no bun install runs" >&2; exit 3 ;;
+'run gen:go') [[ -f ../../node_modules/marker ]] || { echo "stand-in bun: no node_modules/marker in the archive" >&2; exit 3; } ;;
+esac
+exec "$work/bin/bun" "\$@"
+EOF
+chmod +x "$work/bin-installed/bun"
+# installed <name> <argument>...: run's call with the refusing stand-in bun first on PATH.
+installed() {
+  local name=$1
+  shift
+  mkdir -p "$work/cwd/$name"
+  status=0
+  (cd "$work/cwd/$name" && env "PATH=$work/bin-installed:$work/bin:$PATH" bash "$fx/packages/envoy/scripts/build-dispatch-build.sh" "$@") \
+    >"$work/$name.out" 2>"$work/$name.err" || status=$?
+}
+installed installed --commit "$other_sha" --repo "$other" --node-modules "$work/install.tar" --out "$work/installed-out"
+[[ "$status" -eq 0 && "$(<"$work/installed-out/COMMIT")" == "$other_sha" ]] ||
+  fail "the build with --node-modules exited $status, or wrote no COMMIT $other_sha" installed
+installed not-installed --commit "$other_sha" --repo "$other" --out "$work/not-installed-out"
+[[ "$status" -eq 1 ]] && grep -q "^build-dispatch-build: bun install --frozen-lockfile --ignore-scripts failed" "$work/not-installed.err" ||
+  fail "without --node-modules the refusing stand-in's install exited $status without failing the run" not-installed
+printf 'PASS: --node-modules extracts the given install and runs no bun install; without it the build installs\n'
+
 # --- A web/index.html that does not name exactly one entry chunk fails the run. ---
 # page_refused <name> <page>: a run on $work/<name>, a copy of the full build whose web/index.html
 # holds <page>, fails naming that file, prints no line of a receipt and writes no receipt file.
