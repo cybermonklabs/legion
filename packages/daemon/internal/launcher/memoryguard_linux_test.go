@@ -43,7 +43,8 @@ const microVMCaseEnv = "LEGION_LAUNCHER_TEST_MICROVM_CASE"
 // The helpers of this file are the test binary re-executed with its own LEGION_ marker, so
 // TestMain runs no Guard in them (helperChildVariables, main_test.go). The file builds only under
 // Linux, where a role's namespaces exist, so it registers its markers itself, as roleinit_test.go
-// does, and sets the stage every microVM case runs in (inMicroVMStage, memoryguard_test.go).
+// does, and sets the stage every microVM case runs in (inMicroVMStage, memoryguard_test.go) and
+// that stage's own scratch (stageScratch, rolenamespace_test.go).
 // TestControllerPodMemoryGuardEndsEachKindOfCommand's helpers take the arguments of the
 // processes they stand for, with which no test can be re-entered, so TestMain runs them itself
 // (mainHelpers).
@@ -51,6 +52,33 @@ func init() {
 	helperChildVariables = append(helperChildVariables, memoryGuardRoleEnv, microVMCaseEnv)
 	mainHelpers[controllerGuardEnv] = controllerGuardHelper
 	inMicroVMStage = runInMicroVMStage
+	stageScratch = microVMStageScratch
+}
+
+// The memory filesystem the stage of a microVM case mounts for its scratch (microVMStageScratch),
+// once: a second mount there would hide the directories the first one holds.
+var (
+	stageScratchMount sync.Once
+	stageScratchErr   error
+)
+
+// microVMStageScratch is stageScratch under Linux: in the process that is the stage of t's case
+// (runInMicroVMStage), the init of a user, mount and PID namespace of its own, the directory
+// stageMountPoint names, with a memory filesystem the stage mounts there the first time a scratch
+// asks for it. Its path is a few bytes, outside /tmp and out of every role's mounts, so the
+// sockets a case binds and connects to under it fit a unix socket path, where the HOME Bazel gives
+// the test (its $TEST_TMPDIR) does not.
+func microVMStageScratch(t *testing.T) string {
+	t.Helper()
+	if os.Getpid() != 1 || os.Getenv(microVMCaseEnv) != t.Name() {
+		return ""
+	}
+	point := stageMountPoint(t)
+	stageScratchMount.Do(func() { stageScratchErr = mountTmpfs(point, "size=64m") })
+	if stageScratchErr != nil {
+		t.Fatalf("mount the stage's own scratch on %s: %v", point, stageScratchErr)
+	}
+	return point
 }
 
 // runInMicroVMStage is inMicroVMStage under Linux. In the test process it starts the test binary
