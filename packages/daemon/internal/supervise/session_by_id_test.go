@@ -65,6 +65,13 @@ func byIDClaim(state ClaimState, generation uint64) Claim {
 	return c
 }
 
+// unfinishedLaunch is c as the boot restores a launch the previous daemon never finished: its
+// state a launch's, with no process recorded (Claim.UnfinishedLaunch).
+func unfinishedLaunch(c Claim) Claim {
+	c.Locator = nil
+	return c
+}
+
 // olderLauncher stands the rig's runtime for a pod whose launcher has not said in its hello that it
 // can look a session up by its id, on every try (fake.Runtime.RefuseLookupByID).
 func olderLauncher(h *harness) { h.rt.RefuseLookupByID = true }
@@ -362,11 +369,11 @@ func TestEveryLaunchOfAClaimWithASessionAndNoFileNamesItsSession(t *testing.T) {
 		{"the spawn of a queued claim", []path{
 			{name: "a claim queued at the generation of its last launch", claim: byIDClaim(StateQueued, 2), trigger: spawn},
 			{
-				name:  "a launch_uncertain claim released to queued",
-				claim: byIDClaim(StateLaunching, 2),
+				name:  "an unfinished launch released to queued",
+				claim: unfinishedLaunch(byIDClaim(StateLaunching, 2)),
 				before: func(r *byIDRig) {
 					if released, err := r.m.ReleaseUnfinishedLaunch(r.ctx); err != nil || !released {
-						r.t.Fatalf("release = %t, %v; want the uncertain launch released to queued", released, err)
+						r.t.Fatalf("release = %t, %v; want the unfinished launch released to queued", released, err)
 					}
 				},
 				trigger: spawn,

@@ -2906,22 +2906,29 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	if !ok {
 		return fmt.Errorf("supervise: no row for %s in %s", k.kind, k.state)
 	}
-	if r.act == nil {
+	act, ignore := r.act, r.ignore
+	parked := retriesParkedLaunch(ev, dropped)
+	if act != nil && parked && !m.claim.Launched() {
+		act, ignore = nil, parkedLaunchRetry
+	}
+	if act == nil || parked {
 		if ran, err := m.runDroppedLaunchForRetry(ctx, ev, dropped); ran {
 			return err
 		}
+	}
+	if act == nil {
 		// The refusal names the state that decided it, which is the state the gate found for a
 		// claim whose wake was just dropped: the re-park moves the claim back to launching after.
 		var refusal error
 		if name, ok := requestName(ev); ok {
-			refusal = &RefusedError{State: m.claim.State, Request: name, Reason: r.ignore}
+			refusal = &RefusedError{State: m.claim.State, Request: name, Reason: ignore}
 		}
 		m.reparkWake(ctx, dropped)
 		return refusal
 	}
 	// A row ends only in a state it names.
 	from := m.claim.State
-	err = r.act(m, ctx, ev)
+	err = act(m, ctx, ev)
 	if m.refusal == nil {
 		err = errors.Join(err, m.settle(ctx))
 	}
@@ -2947,6 +2954,28 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 // from the decision's own answer with errors.Is, whatever the error's other words, and a test that
 // reads the logs finds it by this text alone.
 var errOutsideRow = errors.New("outside the states its row names")
+
+// parkedLaunchRetry is the refusal of a retry that reached a claim whose first launch waits its
+// turn in the pacing (retriesParkedLaunch).
+const parkedLaunchRetry = "an agent whose claim is queued is spawned, not retried: its first launch waits its turn in the pacing"
+
+// retriesParkedLaunch is a retry, the workflow's or one a person or the controller asks, that
+// reached a claim whose launch waited its turn in the pacing over no process, the gate having found
+// it queued (dropWakeFor). An operator's retry outside a pause runs that launch now
+// (runDroppedLaunchForRetry), as its turn would have. Otherwise the claim decides: one that never
+// launched (Claim.Launched) is spawned, not retried, so the retry is refused and the launch parked
+// again for its turn; one that launched before — a stop, a close or the daemon's end ended its
+// session — is retried by its row, as a stopped claim always was.
+func retriesParkedLaunch(ev Event, dropped *wake) bool {
+	if dropped == nil || dropped.state != StateQueued {
+		return false
+	}
+	switch ev.(type) {
+	case RequestRetry, RequestAskedRetry:
+		return true
+	}
+	return false
+}
 
 // ReleaseUnfinishedLaunch is the boot's release of a launch the previous daemon began and never
 // finished: a claim the boot restored in a live state with no process recorded

@@ -224,11 +224,13 @@ func TestAnOperatorsCloseAskedInTheWindowIsWrittenAndARefusedCloseIsNot(t *testi
 	})
 }
 
-// A stop of a tree's root is refused by its own row, in the window as outside it: a root ends
-// only with its tree's close, which reserves the tree's cleanup too, and neither the controller,
-// which may not stop a root, nor the operator's stop may end one. The close asked after it is
-// written.
-func TestAStopOfARootInTheWindowWritesNothing(t *testing.T) {
+// A stop of a tree's root, in the window after a refused claim write's read, is an asked end, which
+// the window writes as it writes an operator's close
+// (TestAnOperatorsCloseAskedInTheWindowIsWrittenAndARefusedCloseIsNot): the root's session ends,
+// the root queued with its session kept, and its tree stays open, since a root ends with its tree
+// only through the tree's close. (Before the claim words were taken out, a root's own row refused
+// its stop, which would have retired it.) The close asked after it is taken.
+func TestAStopOfARootInTheWindowEndsItsSessionAndKeepsItsTree(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		stop RequestStop
@@ -242,12 +244,17 @@ func TestAStopOfARootInTheWindowWritesNothing(t *testing.T) {
 			refusedEnd(t, h, RequestOperatorClose{Claim: rootToken}, StateQueued)
 			attempted := counted.mark()
 
-			_ = h.handle(tc.stop)
-
-			if asked := counted.writes()[attempted:]; len(asked) != 0 {
-				t.Fatalf("%s of a root made the writes %v; only the root's close may write its retirement", tc.name, asked)
+			if err := h.handle(tc.stop); err != nil {
+				t.Fatalf("%s of a root in the window answered %v, want its session ended", tc.name, err)
 			}
-			h.wantRow(StateIdle, tc.name+" of a root in the window")
+
+			if asked := counted.writes()[attempted:]; len(asked) != 1 || asked[0] != "PutClaim" {
+				t.Fatalf("%s of a root made the writes %v, want the one write of its end", tc.name, asked)
+			}
+			h.wantRow(StateQueued, tc.name+" of a root in the window")
+			if c := h.claim(); c.Session != session {
+				t.Fatalf("the root records session %q after %s, want %q kept for its next start", c.Session, tc.name, session)
+			}
 
 			if err := h.handle(RequestOperatorClose{Claim: rootToken}); err != nil {
 				t.Fatalf("the close asked after %s answered %v", tc.name, err)

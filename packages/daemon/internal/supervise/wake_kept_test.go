@@ -492,6 +492,9 @@ func wantFreshPlaceBehind(t *testing.T, h *harness, younger *wakepace.Place, joi
 // the pause opens before the machine decides it. The request drops the released wake (dropWakeFor)
 // and the pause gate holds the new launch with no place (reserveWake, pauseGate). The gate's end
 // leaves the claim queued, and the start after the resume must join afresh behind a younger place.
+// The request is the operator's start (an exempt spawn), which the pause takes: an operator's retry
+// of a claim whose first launch waits is refused under the pause and parks that launch again
+// (retriesParkedLaunch, TestAnOperatorsRetryOfAWaitingClaimAPauseHoldsLaunchesNothing).
 //
 // The negative control is the start reusing the spent position ahead of the younger place.
 func TestAReleasedKeptPositionIsNotReusedWhenAPauseOpens(t *testing.T) {
@@ -501,12 +504,12 @@ func TestAReleasedKeptPositionIsNotReusedWhenAPauseOpens(t *testing.T) {
 		ask     Event
 	}{
 		{
-			name: "the operator's retry of a phase-retried launch",
+			name: "the operator's start of a phase-retried launch",
 			restore: func(h *harness) {
 				h.must(RequestStop{Claim: h.token, By: AskedByController})
 				h.must(RequestRetry{Claim: h.token})
 			},
-			ask: RequestAskedRetry{Claim: testToken, By: AskedByOperator},
+			ask: RequestSpawn{Claim: testToken, Exempt: true},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

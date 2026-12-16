@@ -589,10 +589,13 @@ func TestAStopWhoseRetireWriteFailsLeavesTheClaimAsStored(t *testing.T) {
 		}
 		row := h.store.load(h.token)
 		if row.State != StateQueued || row.Pending != nil {
-			t.Fatalf("after the claim's next decision the row reads %s holding %+v, want retired with no delivery", row.State, row.Pending)
+			t.Fatalf("after the claim's next decision the row reads %s holding %+v, want queued with no delivery", row.State, row.Pending)
 		}
-		if releases := h.rt.CallsOf("Release"); len(releases) != 1 {
-			t.Fatalf("the runtime released %+v, want the one release", releases)
+		// The next decision is a second stop of the claim the first one ended, which asks the
+		// runtime's release again: the runtime's own no-op over a claim it has let go (the repeat
+		// close's rule, TestStopReleasesAndRetiresTheClaim/stopped_twice).
+		if releases := h.rt.CallsOf("Release"); len(releases) != 2 {
+			t.Fatalf("the runtime released %+v, want the first stop's release and the second's", releases)
 		}
 	})
 	t.Run("refused", func(t *testing.T) {

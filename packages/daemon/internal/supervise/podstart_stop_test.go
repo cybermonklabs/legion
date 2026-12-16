@@ -185,13 +185,13 @@ func aDeletionOfThePodDuringAWait(t *testing.T) {
 		t.Fatalf("the loading claim's close: %v", err)
 	}
 	h.wantClaimState(first, StateQueued)
-	h.wantLoadEndLine(first.token, podIssue, podLoadWant{endedBy: "retirement"})
+	h.wantLoadEndLine(first.token, podIssue, podLoadWant{endedBy: "end"})
 	h.wantCalls("Release", 2)
 
 	// The start behind the closed one, whose own close has not come yet, is the next the gate
 	// grants.
 	h.wantGrantedStart(third, 1)
-	h.wantStartLine(third.token, podIssue, &podWait{claim: first.token, endedBy: "retirement"})
+	h.wantStartLine(third.token, podIssue, &podWait{claim: first.token, endedBy: "end"})
 
 	// A close keeps each claim's session whole, for a reopen to resume.
 	for _, r := range []*podRole{first, second} {
@@ -268,10 +268,10 @@ func aGrantedStartCutBeforeItRan(t *testing.T) {
 		{name: "the daemon's end", state: StateQueued, ended: "end", cut: func(h *harness, r *podRole) error {
 			return h.postPromptly(r, RequestEnd{Claim: r.token, Reason: "a person stops the role"})
 		}},
-		{name: "a retirement", state: StateQueued, ended: "retirement", cut: func(h *harness, r *podRole) error {
+		{name: "a stop", state: StateQueued, ended: "end", cut: func(h *harness, r *podRole) error {
 			return h.postPromptly(r, RequestStop{Claim: r.token, By: AskedByOperator})
 		}},
-		{name: "a close of the issue", state: StateQueued, ended: "retirement", cut: func(h *harness, r *podRole) error {
+		{name: "a close of the issue", state: StateQueued, ended: "end", cut: func(h *harness, r *podRole) error {
 			return h.postPromptly(r, RequestIssueClose{Claim: r.token})
 		}},
 		// A turn-outcome report, which every live state takes, of a turn that ran no prompt of
