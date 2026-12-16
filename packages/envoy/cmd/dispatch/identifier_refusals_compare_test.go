@@ -555,6 +555,10 @@ type identifierComparisonConfig struct {
 	// members (compareR4StoredMember), the member's name and B's and H's strings there, which the
 	// permission verified.
 	storedMember [3]string
+	// ownAttempts is each write_recipients attempt member the two answers give differently that
+	// each side's own delivery row explains (identifierOwnDeliveryConfig), which a stored copy of
+	// the answer takes as the answer does (identifierEffectContext.ownAttempt, ownAttemptToken).
+	ownAttempts []identifierOwnAttemptValue
 	// EffectPasses is the reconcile pass each side witnessed inside this answer's window, left
 	// first (identifierDerivedConfig), through which every pass time the window's calls and its
 	// rows' images after it print binds as the observed rows bind theirs
@@ -771,6 +775,7 @@ func compareIdentifierAnswersUnrecorded(left, right identifierObservedAnswer, cf
 		}
 	}
 	cfg = identifierWitnessedClockConfig(left, right, cfg, &res)
+	cfg = identifierOwnDeliveryConfig(left, right, cfg)
 	compareStatus(left, right, cfg, &res)
 	var framing identifierDerivedFraming
 	pairedGETEqual := false
@@ -6510,6 +6515,19 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 			compareIdentifierAnswers(w, h, identifierComparisonConfig{Mode: compareWToH})
 			compareR4WToB(r4Observation{Role: "W", Answers: map[string]identifierObservedAnswer{"read": wRead}},
 				r4Observation{Role: "B", Answers: map[string]identifierObservedAnswer{"read": bRead}}, r4ComparisonConfig{})
+			// A second B-to-H comparison's answers carry request effects whose rows hold a lone CR;
+			// the store keeps each side's rows, H's among them, as they came.
+			withRows := func(a identifierObservedAnswer, side string) identifierObservedAnswer {
+				a.RequestEffects = &identifierRequestEffectDelta{
+					Tables: map[string][]r4TableRow{"comments": {{Key: "id=c-" + side, Columns: map[string]any{
+						"operation": "added", "after": map[string]any{"id": "c-" + side, "body": "a\rb " + side},
+					}}}},
+					Probes: map[string]int64{}, Calls: map[string][]map[string]any{}, Window: window,
+				}
+				return a
+			}
+			bRows, hRows := withRows(*b.PairedGET, "b"), withRows(*h.PairedGET, "h")
+			compareIdentifierAnswers(bRows, hRows, identifierComparisonConfig{Mode: compareBToH})
 			fake.end()
 			if _, err := inv.writeSummary(nil); err != nil {
 				t.Fatal(err)
@@ -6592,6 +6610,31 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 					return rec["comparison"] == float64(tc.comparison) && rec["comparator"] != tc.comparator
 				}) {
 					t.Fatalf("W-to-B comparison %d: its kept answers must join its differences.jsonl records by case and comparison", tc.comparison)
+				}
+			}
+			rowsRaw, err := os.ReadFile(filepath.Join(answersDir, fmt.Sprintf("private-answers-%s-%s-2.json", sha256HexString(fake.name)[:16], compareBToH)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var keptRows identifierPrivateAnswersFile
+			if err := json.Unmarshal(rowsRaw, &keptRows); err != nil {
+				t.Fatal(err)
+			}
+			for _, side := range []struct {
+				role string
+				kept identifierRetainedSide
+				want identifierObservedAnswer
+			}{{"B", keptRows.Left, bRows}, {"H", keptRows.Right, hRows}} {
+				got, err := json.Marshal(side.kept.Answers["answer"].Tables)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want, err := json.Marshal(side.want.RequestEffects.Tables)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if side.kept.Role != side.role || !bytes.Equal(got, want) {
+					t.Fatalf("B-to-H comparison 2: %s's request-effect rows must be kept beside its answer, every value as it came: got %s, want %s", side.role, got, want)
 				}
 			}
 
@@ -9902,7 +9945,9 @@ type identifierRetainedSide struct {
 // identifierRetainedAnswer is an answer as its side observed it: every header with each name's
 // values in order, and the body as bytes, which JSON writes in base64 so a lone CR, a line feed and
 // a byte that is not UTF-8 are kept as they came. Calls is the answer's request effects' call logs
-// as captured, whose byte members JSON writes in base64 alike.
+// as captured, whose byte members JSON writes in base64 alike, and Tables the rows those effects
+// hold, each as its request found it and left it. The difference inventory keeps W's and B's rows
+// of a W-to-B comparison alone (private-request-effects), so Tables is the only record of H's.
 type identifierRetainedAnswer struct {
 	Method           string                      `json:"method"`
 	Status           int                         `json:"status"`
@@ -9914,6 +9959,7 @@ type identifierRetainedAnswer struct {
 	Sent             *identifierSentRequest      `json:"sent,omitempty"`
 	PairedGET        *identifierRetainedAnswer   `json:"paired_get,omitempty"`
 	Calls            map[string][]map[string]any `json:"calls,omitempty"`
+	Tables           map[string][]r4TableRow     `json:"tables,omitempty"`
 	// EffectsError is the error text of the answer's failed effects capture, which every report
 	// names only by its digest (identifierFailedEffects).
 	EffectsError string `json:"effects_error,omitempty"`
@@ -9929,7 +9975,7 @@ func identifierRetainAnswer(a identifierObservedAnswer) identifierRetainedAnswer
 		out.PairedGET = &get
 	}
 	if a.RequestEffects != nil {
-		out.Calls = a.RequestEffects.Calls
+		out.Calls, out.Tables = a.RequestEffects.Calls, a.RequestEffects.Tables
 		out.EffectsError = a.RequestEffects.FailureError
 	}
 	return out
@@ -11631,11 +11677,15 @@ func (c *identifierEffectContext) before(left bool, table, key string, image map
 
 // bind declares how the differing value at path binds: in ids where a pair the binder holds or a
 // string carrying only such pairs explains it, and in times where a time, epoch milliseconds, a
-// signed credential or a nested JSON text does. member is the JSON member the value sits under,
-// label the table column it is stored in, and lPrev and rPrev the column as the request found it
-// on each side, for a value read after the request. A value nothing binds is left for the
-// comparison to compare exactly.
+// signed credential, a nested JSON text or the answer's own judgement of a stored attempt member
+// (ownAttempt) does. member is the JSON member the value sits under, label the table column it is
+// stored in, and lPrev and rPrev the column as the request found it on each side, for a value read
+// after the request. A value nothing binds is left for the comparison to compare exactly.
 func (c *identifierEffectContext) bind(path, member, label string, l, r, lPrev, rPrev any, place identifierEffectPlace, ids map[string]string, times map[string]identifierTimestampBinding) {
+	if binding, ok := c.ownAttempt(path, l, r); ok {
+		times[path] = binding
+		return
+	}
 	ls, lScalar := jsonScalarString(l)
 	rs, rScalar := jsonScalarString(r)
 	if lScalar && rScalar {
@@ -11719,6 +11769,27 @@ func (c *identifierEffectContext) bind(path, member, label string, l, r, lPrev, 
 			c.bind(fmt.Sprintf("%s[%d]", path, i), member, label, lv[i], rv[i], lpi, rpi, place, ids, times)
 		}
 	}
+}
+
+// ownAttempt binds a member of a stored write answer, the response a request_keys row keeps, where
+// the answer comparison bound the same values at the same place by each side's own delivery row
+// (identifierOwnDeliveryConfig): a keyed write stores the answer it wrote, so its copy holds the
+// state the answer read.
+func (c *identifierEffectContext) ownAttempt(path string, l, r any) (identifierTimestampBinding, bool) {
+	for _, own := range c.cfg.ownAttempts {
+		if strings.HasSuffix(path, ".response.json."+own.At) && fmt.Sprint(l) == own.Left && fmt.Sprint(r) == own.Right {
+			return identifierTimestampBinding{Derived: identifierOwnAttemptBinding(nil)}, true
+		}
+	}
+	return identifierTimestampBinding{}, false
+}
+
+// ownAttemptToken reports whether two differing tokens of a stored answer's bytes, under member,
+// are values the answer comparison bound by each side's own delivery row (ownAttempt).
+func (c *identifierEffectContext) ownAttemptToken(member string, l, r any) bool {
+	return slices.ContainsFunc(c.cfg.ownAttempts, func(own identifierOwnAttemptValue) bool {
+		return own.Member == member && fmt.Sprint(l) == own.Left && fmt.Sprint(r) == own.Right
+	})
 }
 
 // timeBinding binds two RFC 3339 times: to the answer's own binding of that time where the answer
@@ -14923,15 +14994,46 @@ func identifierUnresolvedRowPair(table, lKey, rKey string, binder *identifierIDB
 
 // identifierSortAlike orders a group of one side's rows that are alike once their generated values
 // are set aside, and reports false where nothing orders it strictly: by their serial keys, the
-// side's own insertion order, or, for graph_nodes, which has none, by the least graph_tuples.seq
-// among the side's tuples that names each node (identifierSortByNamingTuples). Each paired node's
-// identity then binds every tuple that names it, so a pairing the two orders disagree on fails at
-// the tuples.
+// side's own insertion order; for graph_nodes, which has none, by the least graph_tuples.seq
+// among the side's tuples that names each node (identifierSortByNamingTuples), each paired node's
+// identity then binding every tuple that names it, so a pairing the two orders disagree on fails at
+// the tuples; and for rows of a table with no primary key, by the seq each holds
+// (identifierSortKeylessBySeq), each pair's columns then comparing exactly under the pairs the
+// binder holds, so a pairing the two orders disagree on fails at the ids those rows name, as a
+// comment_list_marks row's comment_id.
 func identifierSortAlike(table string, rows []r4TableRow, tables map[string][]r4TableRow) bool {
-	if identifierSortBySerialKey(rows) {
+	if identifierSortBySerialKey(rows) || identifierSortKeylessBySeq(rows) {
 		return true
 	}
 	return table == "graph_nodes" && identifierSortByNamingTuples(rows, tables["graph_tuples"])
+}
+
+// identifierSortKeylessBySeq orders rows of a table with no primary key by the integer seq each
+// row's own image holds, and reports false where a row is keyed, holds no such seq, or shares its
+// seq with another. A comment_list_marks row's seq is the watermark value its write raised its
+// list to (store/migrations/20261213074229_comment_list_marks.up.sql:57-83, the same at B b8d58194
+// and H), so a reply's marks of itself and of the comment it answers, which one transaction's
+// deferred triggers write (:87-116), stand in the order those triggers ran on each side.
+func identifierSortKeylessBySeq(rows []r4TableRow) bool {
+	keys := make([]int64, len(rows))
+	taken := map[int64]bool{}
+	for i, row := range rows {
+		if !identifierKeylessKey(row.Key) {
+			return false
+		}
+		n, ok := identifierRowImage(row)["seq"].(json.Number)
+		if !ok {
+			return false
+		}
+		v, err := n.Int64()
+		if err != nil || taken[v] {
+			return false
+		}
+		taken[v] = true
+		keys[i] = v
+	}
+	identifierSortRowsBy(rows, keys)
+	return true
 }
 
 // identifierSortByNamingTuples orders graph_nodes rows by the least seq of the tuples that name each
@@ -15976,6 +16078,14 @@ func compareIdentifierRawJSON(path string, left, right []byte, lObs, rObs identi
 		rv, re := decodeStrictJSON(rraw)
 		lcanonical, _ := json.Marshal(lv)
 		rcanonical, _ := json.Marshal(rv)
+		// Ahead of the type check, which no bool passes: an attempt's kept is one.
+		if cfg.effect != nil && le == nil && re == nil && bytes.Equal(lraw, lcanonical) && bytes.Equal(rraw, rcanonical) && cfg.effect.ownAttemptToken(member, lv, rv) {
+			bindings = append(bindings, identifierBindingRecord{
+				Path: fmt.Sprintf("%s.token[%d]", path, n), Kind: "own-delivery-row",
+				Source: member + ": the attempt member the answer comparison bound by each side's own delivery row",
+			})
+			continue
+		}
 		sameType := false
 		switch lv.(type) {
 		case string:
@@ -16655,6 +16765,125 @@ func identifierBindWriteRecipients(lBody, rBody []byte, lWin, rWin identifierTim
 	}
 }
 
+// identifierOwnAttemptValue is one member of a write_recipients attempt that the two answers give
+// differently and each side's own delivery row explains (identifierOwnDeliveryConfig): At is its
+// path below the answer's root, and Left and Right each side's value as fmt prints it.
+type identifierOwnAttemptValue struct {
+	At, Member, Left, Right string
+}
+
+// identifierOwnDeliveryConfig is cfg with a binding at each state and kept of a write_recipients
+// attempt that the two answers give differently, judged on each side against that side's own
+// message_deliveries row as its request effects left it. A broadcast answers once its messages
+// commit and delivers behind its answer (api/broadcasts.go:247-268 at B b8d58194, :251-272 at H),
+// and the answer reads each attempt's state as it then stands, its kept being state == "queued"
+// (api/write_recipients.go:367-392 at B and H). The attempt's row is written pending
+// (api/broadcasts.go:565 at B, :569 at H) and leaves pending once, for its settled state
+// (api/message_delivery.go:836-837 and :605-606 at B, :837-838 and :606-607 at H, each updating
+// only a pending row). So each side's state must be pending or its own row's settled state, its
+// kept must follow that state, and the two rows must have settled alike; the rows themselves
+// still compare exactly, and any other difference stays one.
+func identifierOwnDeliveryConfig(left, right identifierObservedAnswer, cfg identifierComparisonConfig) identifierComparisonConfig {
+	lItems, _ := identifierJSONAt(identifierDecodedBody(left), "$.write_recipients.items")
+	rItems, _ := identifierJSONAt(identifierDecodedBody(right), "$.write_recipients.items")
+	la, _ := lItems.([]any)
+	ra, _ := rItems.([]any)
+	paths := map[string]identifierTimestampBinding{}
+	var own []identifierOwnAttemptValue
+	for i := 0; i < len(la) && i < len(ra); i++ {
+		lAttempts, _ := identifierJSONAt(la[i], "$.attempts")
+		rAttempts, _ := identifierJSONAt(ra[i], "$.attempts")
+		lAtt, _ := lAttempts.([]any)
+		rAtt, _ := rAttempts.([]any)
+		for j := 0; j < len(lAtt) && j < len(rAtt); j++ {
+			l, _ := lAtt[j].(map[string]any)
+			r, _ := rAtt[j].(map[string]any)
+			if l == nil || r == nil || jsonEqualExact(l["state"], r["state"]) && jsonEqualExact(l["kept"], r["kept"]) {
+				continue
+			}
+			lSettled, lErr := identifierOwnAttemptSettled(l, left.RequestEffects)
+			rSettled, rErr := identifierOwnAttemptSettled(r, right.RequestEffects)
+			var why error
+			switch {
+			case lErr != nil:
+				why = fmt.Errorf("left: %w", lErr)
+			case rErr != nil:
+				why = fmt.Errorf("right: %w", rErr)
+			case lSettled != rSettled:
+				why = fmt.Errorf("the two delivery rows settled as %q and %q", lSettled, rSettled)
+			}
+			at := fmt.Sprintf("write_recipients.items[%d].attempts[%d]", i, j)
+			for _, member := range []string{"state", "kept"} {
+				if jsonEqualExact(l[member], r[member]) {
+					continue
+				}
+				paths["$."+at+"."+member] = identifierTimestampBinding{Derived: identifierOwnAttemptBinding(why)}
+				if why == nil {
+					own = append(own, identifierOwnAttemptValue{At: at + "." + member, Member: member, Left: fmt.Sprint(l[member]), Right: fmt.Sprint(r[member])})
+				}
+			}
+		}
+	}
+	if len(paths) == 0 {
+		return cfg
+	}
+	merged := make(map[string]identifierTimestampBinding, len(cfg.TimestampPaths)+len(paths))
+	maps.Copy(merged, cfg.TimestampPaths)
+	maps.Copy(merged, paths)
+	cfg.TimestampPaths, cfg.ownAttempts = merged, own
+	return cfg
+}
+
+// identifierOwnAttemptSettled is the state that attempt's message_deliveries row, attempt being one
+// attempt of a side's write_recipients, settled to in that side's request effects, or why the
+// attempt's state and kept are not ones that row held: pending or the row's settled state, with
+// kept true for queued alone.
+func identifierOwnAttemptSettled(attempt map[string]any, effects *identifierRequestEffectDelta) (string, error) {
+	state, _ := attempt["state"].(string)
+	kept, isBool := attempt["kept"].(bool)
+	item, _ := attempt["item_id"].(string)
+	number, isNumber := attempt["attempt"].(json.Number)
+	switch {
+	case !isBool || item == "" || !isNumber:
+		return "", fmt.Errorf("the attempt names no item, attempt number or kept")
+	case kept != (state == "queued"):
+		return "", fmt.Errorf("the attempt's kept %t does not follow its state %q", kept, state)
+	case effects == nil:
+		return "", fmt.Errorf("the side observed no request effects")
+	}
+	var settled []string
+	for _, row := range effects.Tables["message_deliveries"] {
+		image := identifierRowImage(row)
+		if image["message_id"] == item && image["attempt"] == number {
+			rowState, _ := image["state"].(string)
+			settled = append(settled, rowState)
+		}
+	}
+	switch {
+	case len(settled) != 1:
+		return "", fmt.Errorf("its request effects hold %d message_deliveries rows of the attempt", len(settled))
+	case settled[0] == "pending":
+		return "", fmt.Errorf("its delivery row has not left pending")
+	case state != "pending" && state != settled[0]:
+		return "", fmt.Errorf("the attempt's state %q is neither pending nor its own delivery row's settled state %q", state, settled[0])
+	}
+	return settled[0], nil
+}
+
+// identifierOwnAttemptBinding binds a member identifierOwnDeliveryConfig judged: why is nil where
+// each side's own delivery row explains the member's value, and otherwise says why it does not.
+func identifierOwnAttemptBinding(why error) func(path string, left, right any, permit func(left, right any) error, res *identifierComparisonResult) {
+	return func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
+		if why != nil {
+			res.differ(fmt.Sprintf("%s is not a value its own delivery row explains: %v", path, why), identifierGeneratedFact("own-delivery-row", path, "not a value its own delivery row explains", left, right))
+			return
+		}
+		res.Bindings = append(res.Bindings, identifierBindingRecord{
+			Path: path, Kind: "own-delivery-row", Source: "pending or its own message_deliveries row's settled state on each side, both rows settled alike",
+		})
+	}
+}
+
 // identifierSoftT is the testing.TB a W-to-B binder runs under: the difference inventory records
 // the W-to-B comparison and never asserts it, so a binder check that fails there fails no test.
 // It logs and counts each failure, and a fatal one stops the binder alone (identifierRunSoftly).
@@ -16841,6 +17070,53 @@ func TestIdentifierRefusalBuildBindingsRejectOtherSources(t *testing.T) {
 			if check(events, attempts) {
 				t.Errorf("%s: the value must stay unbound", name)
 			}
+		}
+	})
+
+	t.Run("an-attempt-state-binds-as-one-its-own-delivery-row-held", func(t *testing.T) {
+		// Each side's broadcast answer, kept in its own request_keys row, with the message_deliveries
+		// row its request effects left for the attempt.
+		side := func(item string, win identifierTimeWindow, state string, kept bool, settled string) identifierObservedAnswer {
+			text := fmt.Sprintf(`{"id":"b","write_recipients":{"known":true,"items":[{"kind":"session","id":"s","state":"attempted","attempts":[{"item_id":%q,"target":"session:s","state":%q,"delivery":"btw","session_id":"s","kept":%t,"attempt":1}]}],"event_ids":[]}}`+"\n", item, state, kept)
+			a := answer(text, win, http.Header{"Content-Length": {strconv.Itoa(len(text))}})
+			a.RequestEffects = &identifierRequestEffectDelta{
+				Tables: map[string][]r4TableRow{
+					"message_deliveries": {{Key: "message_id=" + item + ",attempt=1", Columns: map[string]any{"operation": "added", "after": map[string]any{
+						"message_id": item, "attempt": json.Number("1"), "delivery": "btw", "session_id": "s", "state": settled,
+					}}}},
+					"request_keys": {{Key: "login=ada,idempotency_key=k", Columns: map[string]any{"operation": "added", "after": map[string]any{
+						"login": "ada", "idempotency_key": "k", "response": identifierEffectPayload([]byte(text)),
+					}}}},
+				},
+				Probes: map[string]int64{}, Calls: map[string][]map[string]any{}, Window: win,
+			}
+			return a
+		}
+		compare := func(l, r identifierObservedAnswer) identifierComparisonResult {
+			binder := newIdentifierIDBinder()
+			if err := binder.BindPair("m-l", "m-r", "messages.id"); err != nil {
+				t.Fatal(err)
+			}
+			return compareIdentifierAnswersUnrecorded(l, r, identifierComparisonConfig{
+				Mode: compareBToH, IDBinder: binder, IDPaths: map[string]string{"$.write_recipients.items[0].attempts[0].item_id": "messages.id"},
+			})
+		}
+		pending := side("m-l", lWin, "pending", false, "queued")
+		if res := compare(pending, side("m-r", rWin, "queued", true, "queued")); !res.Equal {
+			t.Fatalf("an answer that read its attempt pending and one that read it queued must bind, stored copies and lengths included, where both rows settled queued: %v", res.Differences)
+		}
+		for name, right := range map[string]identifierObservedAnswer{
+			"a-state-its-own-row-never-held":      side("m-r", rWin, "failed", false, "queued"),
+			"kept-that-does-not-follow-its-state": side("m-r", rWin, "queued", false, "queued"),
+			"rows-that-settled-apart":             side("m-r", rWin, "failed", false, "failed"),
+			"a-row-that-has-not-left-pending":     side("m-r", rWin, "queued", true, "pending"),
+		} {
+			if res := compare(pending, right); res.Equal {
+				t.Errorf("%s: the answers must differ", name)
+			}
+		}
+		if res := compare(side("m-l", lWin, "queued", true, "failed"), side("m-r", rWin, "queued", true, "queued")); res.Equal {
+			t.Fatal("equal answers over delivery rows that settled apart must fail at the rows")
 		}
 	})
 
@@ -18881,6 +19157,34 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		}
 		if marks("9", [2]string{"5", "7"}) {
 			t.Fatal("a mark's seq the binder pairs with another value must fail")
+		}
+		// A reply marks itself and the comment it answers in one list, so each side's window holds
+		// two marks alike but for their comment ids and seqs.
+		const lParent, rParent = "0195d1a0-3242-7000-8000-0000000000fa", "0195d1a0-3242-7000-8000-0000000000fb"
+		replied := func(rMarks ...map[string]any) bool {
+			binder := newIdentifierIDBinder()
+			for _, p := range [][2]string{{lComment, rComment}, {lParent, rParent}} {
+				if err := binder.BindPair(p[0], p[1], "comments.id"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return equal(
+				delta(lWin, 0, nil, map[string][]map[string]any{}, keyless(t, "comment_list_marks", mark(lComment, "12"), mark(lParent, "14"))),
+				delta(rWin, 0, nil, map[string][]map[string]any{}, keyless(t, "comment_list_marks", rMarks...)),
+				identifierComparisonConfig{IDBinder: binder},
+			)
+		}
+		if !replied(mark(rComment, "12"), mark(rParent, "14")) {
+			t.Fatal("a reply's two marks must pair in the order of their own seqs and bind")
+		}
+		if !replied(mark(rParent, "19"), mark(rComment, "17")) {
+			t.Fatal("two marks must pair in the order of their seqs, whatever order the rows are listed in")
+		}
+		if replied(mark(rComment, "14"), mark(rParent, "12")) {
+			t.Fatal("marks whose seq order pairs each comment with the other side's other comment must fail at the comment ids")
+		}
+		if replied(mark(rComment, "12"), mark(rParent, "12")) {
+			t.Fatal("two marks of one side that share a seq tie and must fail")
 		}
 		changes := func(lSeq, rSeq string, held ...[2]string) bool {
 			row := func(win identifierTimeWindow, seq string) map[string][]r4TableRow {
