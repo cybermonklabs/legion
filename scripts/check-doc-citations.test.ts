@@ -131,12 +131,20 @@ test("an anchor carries GitHub's suffix on a repeat and is read whole", () => {
       "// README.md#gcpdispatch.nowhere names no heading.",
       "",
     ].join("\n"),
+    "docs/guide.md": [
+      "[inputs](../packages/envoy/infra/README.md#inputs-1)",
+      "[deploys](../packages/envoy/infra/README.md#gcpdispatch.)",
+      "[elsewhere](../packages/envoy/infra/README.md#gcpdispatch,nowhere)",
+      "",
+    ].join("\n"),
   });
   const { status, lines } = check(root);
   expect(lines).toEqual([
+    `docs/guide.md:2: cites #gcpdispatch. of ${INFRA}, which holds no such section`,
+    `docs/guide.md:3: cites #gcpdispatch,nowhere of ${INFRA}, which holds no such section`,
     `packages/envoy/infra/gcp/dispatch.go:4: cites #inputs-2 of ${INFRA}, which holds no such section`,
     `packages/envoy/infra/gcp/dispatch.go:7: cites #gcpdispatch.nowhere of ${INFRA}, which holds no such section`,
-    "doc-citations: 5 citations with a section of 1 documents, 2 stale",
+    "doc-citations: 8 citations with a section of 1 documents, 4 stale",
   ]);
   expect(status).toBe(1);
 });
@@ -204,21 +212,23 @@ test("backticks and inline HTML in a heading do not count", () => {
   expect(status).toBe(0);
 });
 
-test("a heading inside a code fence is no section", () => {
+test("a heading inside a code fence or YAML front matter is no section", () => {
   const root = repository({
-    [ENVOY]: "# envoy\n\n```sh\n## Not a heading\n```\n\n## Development\n",
+    [ENVOY]: "---\nname: Metadata\n---\n\n# envoy\n\n```sh\n## Not a heading\n```\n\n## Development\n",
     "packages/envoy/x.go": [
       "package envoy",
       "",
       '// (README.md, "Development")',
       '// (README.md, "Not a heading")',
+      '// (README.md, "name: Metadata")',
       "",
     ].join("\n"),
   });
   const { status, lines } = check(root);
   expect(lines).toEqual([
     `packages/envoy/x.go:4: cites "Not a heading" of ${ENVOY}, which holds no such section`,
-    "doc-citations: 2 citations with a section of 1 documents, 1 stale",
+    `packages/envoy/x.go:5: cites "name: Metadata" of ${ENVOY}, which holds no such section`,
+    "doc-citations: 3 citations with a section of 1 documents, 2 stale",
   ]);
   expect(status).toBe(1);
 });
@@ -349,6 +359,7 @@ test("a possessive path names its section, and every section a path names is rea
       '// (cmd/dispatch/README.md, "Tests", "Gone two")',
       '// cmd/dispatch/README.md, "Tests" and "Builds", says so',
       '// `cmd/dispatch/README.md`\'s "Builds" too',
+      '// ([Tests](../cmd/dispatch/README.md#tests), "Gone three")',
       "",
     ].join("\n"),
   });
@@ -356,7 +367,8 @@ test("a possessive path names its section, and every section a path names is rea
   expect(lines).toEqual([
     `packages/envoy/x/a.go:3: cites "Gone" of ${DISPATCH_SERVER}, which holds no such section`,
     `packages/envoy/x/a.go:4: cites "Gone two" of ${DISPATCH_SERVER}, which holds no such section`,
-    "doc-citations: 6 citations with a section of 1 documents, 2 stale",
+    `packages/envoy/x/a.go:7: cites "Gone three" of ${DISPATCH_SERVER}, which holds no such section`,
+    "doc-citations: 8 citations with a section of 1 documents, 3 stale",
   ]);
   expect(status).toBe(1);
 });
