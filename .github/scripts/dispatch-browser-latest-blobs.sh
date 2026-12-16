@@ -2,12 +2,12 @@
 # The newest attempt of each leg's blob report, and no other, for the merge job of
 # .github/workflows/dispatch-browser.yaml.
 #
-# A run's artifact list holds every attempt's artifacts, and the merge job used to download them
-# with `merge-multiple: true`: a leg re-run by `gh run rerun --failed` then had two artifacts
-# matching the download pattern (`dispatch-browser-blob-shard-1-1` and
-# `dispatch-browser-blob-shard-1-2`), whose inner paths are the same file names
-# (`blob-report/report-shard-1.zip`, `rows/shard-1.txt`), so the two attempts overwrote one
-# another in an order nothing fixes. Driven with real Playwright 1.64.1 blobs, one copy order
+# A run's artifact list holds every attempt's artifacts. A leg re-run by `gh run rerun --failed`
+# has two artifacts matching the download pattern (`dispatch-browser-blob-shard-1-1` and
+# `dispatch-browser-blob-shard-1-2`), whose inner paths are the same file names (the leg's
+# manifest `rows/shard-1.targets`, and its groups' `blob-report/report-full-shard-12.zip` and
+# `rows/full-shard-12.txt`), so downloaded with `merge-multiple: true` the two attempts overwrite
+# one another in an order nothing fixes. Driven with real Playwright 1.64.1 blobs, one copy order
 # gave a merged report of {"expected":2,"unexpected":0,"flaky":0} and the other
 # {"expected":0,"unexpected":1,"flaky":0}: a green re-run could be published red, or a red one
 # green.
@@ -50,9 +50,11 @@
 # (`<job>-blob-*`), so the one artifact it matched is that caller's.
 #
 # It writes <out-dir>/blob-report and <out-dir>/rows, holding each leg's selected attempt's files
-# and no other's. Where several artifacts matched it prints one line per leg saying which attempt
-# it took and which it passed over - the merge job's log is where a reader looks when a re-run's
-# number surprises them; where one matched it prints one line naming the files it took.
+# and no other's. A file that two selected legs both supply, such as one group's blob report in
+# two legs' artifacts, fails the step by name rather than let one leg's copy replace the other's.
+# Where several artifacts matched it prints one line per leg saying which attempt it took and
+# which it passed over - the merge job's log is where a reader looks when a re-run's number
+# surprises them; where one matched it prints one line naming the files it took.
 #
 # An empty or absent <download-dir> is not a failure here: it writes the two empty directories
 # and says so. The merge step after it already fails when there is nothing to merge, and the
@@ -187,8 +189,9 @@ if [ "${#unreadable[@]}" -gt 0 ]; then
   exit 1
 fi
 
-# Each leg's selected directory, copied whole: its blob report and the row count that travels
-# with it come from the one attempt, so a leg contributes both or neither.
+# Each leg's selected directory, copied whole: its blob reports, its row counts and lists, and a
+# shard leg's manifest come from the one attempt, so a leg contributes all of them or none. A file
+# another selected leg already supplied is refused by name, as the head says, before the copy.
 #
 # One leg per line, not `for leg in $(…)`: a leg name is an artifact name's tail and a project
 # may be named with a space, which word splitting would read as two legs. A here-string rather
@@ -199,6 +202,18 @@ while IFS= read -r leg; do
   src=${taken_dir[$leg]}
   for part in blob-report rows; do
     if [ -d "$src/$part" ]; then
+      collision=0
+      if ! find "$src/$part" -type f -print0 |
+        while IFS= read -r -d '' file; do
+          relative=${file#"$src/$part/"}
+          if [ -e "$out_dir/$part/$relative" ]; then
+            echo "::error::multiple selected legs supplied $part/$relative; refusing to overwrite it" >&2
+            collision=1
+          fi
+        done; then
+        list_failed "$src/$part"
+      fi
+      [ "$collision" -eq 0 ] || exit 1
       cp -R "$src/$part/." "$out_dir/$part/"
     fi
   done

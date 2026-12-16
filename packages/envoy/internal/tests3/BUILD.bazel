@@ -36,7 +36,10 @@ go_test(
         anchored(CONTAINERS),
     ],  # keep
     embed = [":tests3"],
-    deps = ["@com_github_testcontainers_testcontainers_go//:testcontainers-go"],
+    deps = [
+        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
+        "@com_github_testcontainers_testcontainers_go//wait",
+    ],
 )
 
 # The container cases: they need the runner's Docker, so they run outside the sandbox.
