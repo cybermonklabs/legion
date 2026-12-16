@@ -60,6 +60,7 @@ type connectOpts struct {
 	reconnectWaitTick           func()
 	lifeEndGate                 func()
 	jetStreamWatchTaken         func()
+	besideWatchBegins           func()
 	beforeStoredSend            func(resend bool)
 	beforeRequestSend           func()
 	beforeRequestFlush          func()
@@ -696,6 +697,11 @@ type Client struct {
 	// jetStreamWatchTaken counts watches taken by a legacy wrapper or RequestOnConnection.
 	// Nothing outside a test sets it.
 	jetStreamWatchTaken func()
+	// besideWatchBegins, when not nil, runs on the goroutine that takes a generic watched call's
+	// watch (watchedBy), after the call has taken what it follows from before its start and before
+	// the watch reads the connection. Nothing outside a test sets it: a test sets it
+	// (withBesideWatchBegins, loss_epoch_test.go) to hold that read while the connection drops.
+	besideWatchBegins func()
 	// beforeStoredSend runs after sendStored reads its first JetStream context (resend false),
 	// and before its closed-connection retry waits for a connection (resend true).
 	// Nothing outside a test sets it.
@@ -1266,6 +1272,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		reconnectWaitTick:           opts.reconnectWaitTick,
 		lifeEndGate:                 opts.lifeEndGate,
 		jetStreamWatchTaken:         opts.jetStreamWatchTaken,
+		besideWatchBegins:           opts.besideWatchBegins,
 		beforeStoredSend:            opts.beforeStoredSend,
 		beforeRequestSend:           opts.beforeRequestSend,
 		beforeRequestFlush:          opts.beforeRequestFlush,

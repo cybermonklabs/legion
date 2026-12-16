@@ -187,6 +187,7 @@ go_test(
         "listener_state_keys_test.go",
         "log_url_test.go",
         "loss_at_once_test.go",
+        "loss_epoch_test.go",
         "lost_reply_before_wait_test.go",
         "lost_reply_test.go",
         "lost_stream_wait_test.go",
