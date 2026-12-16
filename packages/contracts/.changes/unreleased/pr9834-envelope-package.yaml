@@ -7,4 +7,4 @@ body: |-
   envelope types as aliases of the new package.
 time: 2026-12-16T08:09:56Z
 custom:
-  Issue: envelope-package
+  Issue: pr9834

@@ -8,4 +8,4 @@ body: |-
   `envelope`.
 time: 2026-12-16T08:09:56Z
 custom:
-  Issue: envelope-package
+  Issue: pr9834

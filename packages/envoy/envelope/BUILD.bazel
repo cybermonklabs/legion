@@ -12,6 +12,7 @@ filegroup(
 go_library(
     name = "envelope",
     srcs = [
+        "doc.go",
         "envelope_generated.go",
         "expects_reply.go",
     ],

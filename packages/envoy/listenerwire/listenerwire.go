@@ -5,21 +5,21 @@
 // /v1/registry/<session_id>, GET /v1/interests/, GET /v1/roles/<role>, the GET routes of
 // /v1/legion/agents and DELETE /v1/sessions/<session_id>, GET /healthz's answer, the hand-off the
 // listener publishes for a stopped Legion agent's daemon (LegionHandoff) and the subject it
-// publishes it on (LegionHandoffSubject), and the envelope and the states they carry. The
-// listener (cmd/listener) writes and reads these types, and so does each of its Go clients: the
-// broker's wake (internal/cipher/wake), Dispatch's client (internal/dispatch/envoy), the load-test
-// harness's listener client (loadtest/listenerclient), the refill rig
-// (internal/testnats/cmd/refillrig), and the Legion daemon's publisher, controller probe and agent
-// registry writer, which are another module and so need this package public. LegionHandoff is not
-// an HTTP body: the listener publishes it on the bus for a prospective daemon hand-off reader;
-// no daemon opens that reader yet.
+// publishes it on (LegionHandoffSubject), and the states they carry; the envelope a body carries
+// is the envelope package's. The listener (cmd/listener) writes and reads these types, and so does
+// each of its Go clients: the broker's wake (internal/cipher/wake), Dispatch's client
+// (internal/dispatch/envoy), the load-test harness's listener client (loadtest/listenerclient), the
+// refill rig (internal/testnats/cmd/refillrig), and the Legion daemon's publisher, controller probe
+// and agent registry writer, which are another module and so need this package public.
+// LegionHandoff is not an HTTP body: the listener publishes it on the bus for a prospective daemon
+// hand-off reader; no daemon opens that reader yet.
 //
-// It imports the standard library and httpoutage, which imports nothing else (deps_test.go), so a
-// client links nothing of the server by reading its bodies, and clients_test.go holds each of those
-// clients to these types: one that encodes or decodes a body of its own, even one field of one,
-// fails it. The load-test harness's main package also calls Dispatch, NATS and Cloud SQL, so the
-// test reads its listener client instead, and holds the main package to naming no listener route
-// of its own.
+// It imports the standard library, httpoutage and envelope, each of which imports nothing else
+// (deps_test.go), so a client links nothing of the server by reading its bodies, and
+// clients_test.go holds each of those clients to these types: one that encodes or decodes a body of
+// its own, even one field of one, fails it. The load-test harness's main package also calls
+// Dispatch, NATS and Cloud SQL, so the test reads its listener client instead, and holds the main
+// package to naming no listener route of its own.
 //
 // A request's fields are omitempty but where the listener reads an absent field differently from
 // an empty one: the listener only decodes a request, so each client sends the fields it sets. A

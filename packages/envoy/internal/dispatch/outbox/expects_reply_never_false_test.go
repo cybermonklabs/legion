@@ -33,7 +33,7 @@ import (
 //
 //   - the server's own source under internal/dispatch, refused if any of it names
 //     ExpectsReplyNone, the one value that marshals to false, under either package that declares
-//     it: listenerwire, and contracts, which names listenerwire's. That covers the paths no
+//     it: envelope, and contracts, which names envelope's. That covers the paths no
 //     envelope of this package builds: the comment and message deliveries' HTTP body
 //     (internal/dispatch/api, internal/dispatch/envoy), whatever their delivery mode.
 //     The read is of each file's syntax tree, so the constant named in a comment - as
@@ -111,7 +111,7 @@ func TestNoDispatchServerPathWritesExpectsReplyFalse(t *testing.T) {
 					return true
 				}
 				pkg, ok := selector.X.(*ast.Ident)
-				if !ok || (pkg.Name != "contracts" && pkg.Name != "listenerwire") {
+				if !ok || (pkg.Name != "contracts" && pkg.Name != "envelope") {
 					return true
 				}
 				t.Errorf(
