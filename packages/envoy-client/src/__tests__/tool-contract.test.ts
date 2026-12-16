@@ -657,7 +657,10 @@ describe("sessionsOnMachine", () => {
   });
 
   test("finds a session by the machine label its launch named, and still by its host and listener", () => {
-    const inPod = { ...session("ses_in_pod", "gke", "example-pod-a"), machine_label: "example-devpods" };
+    const inPod = {
+      ...session("ses_in_pod", "gke", "example-pod-a"),
+      machine_label: "example-devpods",
+    };
     const all = [...sessions, inPod];
 
     expect(sessionsOnMachine(all, "example-devpods")).toEqual([inPod]);

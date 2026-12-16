@@ -16835,7 +16835,9 @@ describe("envoy OMP extension", () => {
         topics: [],
       });
     });
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?register-labelled-session");
+    const { default: envoyExtension }: EnvoyModule = await import(
+      "./envoy.ts?register-labelled-session"
+    );
     const fixture = createPi();
 
     await envoyExtension(fixture.pi);
