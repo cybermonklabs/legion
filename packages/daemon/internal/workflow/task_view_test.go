@@ -77,7 +77,7 @@ func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 			return err
 		}
 		if run != nil && run.TaskAttestations {
-			nameHeads(ordered, steps)
+			nameHeads(ordered)
 		}
 		return recordtest.PutPlan(ctx, tx, records, v, ordered, steps)
 	})
@@ -87,15 +87,12 @@ func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 // nameHeads names on each of rows, in the order recordtest.PutPlan takes them, the heads a run that
 // takes task attestations leaves where the row names none: head-<id> as the passed head of a task
 // whose own steps passed (record.Store.PassStep), and head-<id> as the joined head of a task whose
-// start's join ended, with the inputs that join read (record.StoredPlan.JoinInputs), as the engine's
-// end of that join writes them (record.Store.EndJoin). A start joins where the task needs others or
+// start's join ended and that names no passed head (record.Store.EndJoin, which reads that join's
+// inputs from the passed heads of the task's needs; where the task names a passed head, its join's
+// end and its pass write that head as the joined one). A start joins where the task needs others or
 // works on a branch of its own, which each task to start takes but the first, which takes the
-// issue's own branch (record.Store.AssignTaskBranch).
-func nameHeads(rows []record.PlanTask, steps []record.PlanStep) {
-	stored := &record.StoredPlan{TaskAttestations: true, Tasks: rows, Steps: map[string][]record.PlanStep{}}
-	for _, step := range steps {
-		stored.Steps[step.Task] = append(stored.Steps[step.Task], step)
-	}
+// issue's own branch (record.Store.StartTask).
+func nameHeads(rows []record.PlanTask) {
 	first := true
 	for i := range rows {
 		row := &rows[i]
@@ -107,13 +104,9 @@ func nameHeads(rows []record.PlanTask, steps []record.PlanStep) {
 		}
 		joins := !first || len(row.Needs) > 0
 		first = false
-		if !joins || row.StepWait == record.StepWaitJoin {
-			continue
-		}
-		if row.PassedHead == "" && row.JoinedHead == "" {
+		if joins && row.StepWait != record.StepWaitJoin && row.PassedHead == "" && row.JoinedHead == "" {
 			row.JoinedHead = "head-" + row.Task
 		}
-		row.JoinedInputs, _ = stored.JoinInputs(row.Task)
 	}
 }
 
