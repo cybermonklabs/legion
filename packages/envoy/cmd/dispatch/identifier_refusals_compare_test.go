@@ -9914,6 +9914,9 @@ type identifierRetainedAnswer struct {
 	Sent             *identifierSentRequest      `json:"sent,omitempty"`
 	PairedGET        *identifierRetainedAnswer   `json:"paired_get,omitempty"`
 	Calls            map[string][]map[string]any `json:"calls,omitempty"`
+	// EffectsError is the error text of the answer's failed effects capture, which every report
+	// names only by its digest (identifierFailedEffects).
+	EffectsError string `json:"effects_error,omitempty"`
 }
 
 func identifierRetainAnswer(a identifierObservedAnswer) identifierRetainedAnswer {
@@ -9927,6 +9930,7 @@ func identifierRetainAnswer(a identifierObservedAnswer) identifierRetainedAnswer
 	}
 	if a.RequestEffects != nil {
 		out.Calls = a.RequestEffects.Calls
+		out.EffectsError = a.RequestEffects.FailureError
 	}
 	return out
 }
@@ -11341,6 +11345,10 @@ type identifierRequestEffectDelta struct {
 	Probes  map[string]int64
 	Calls   map[string][]map[string]any
 	Failure *identifierEffectCaptureFailure
+	// FailureError is the failed capture's error text, which Failure and every report name only by
+	// its digest, since the text can hold an identifier; only the private evidence store writes a
+	// delta (recordComparison), so the cause of a failure is read there.
+	FailureError string
 	// Window runs from the before snapshot to the after snapshot: every value the request had its
 	// stack write or send falls inside it, on that stack's clock.
 	Window identifierTimeWindow
@@ -11404,7 +11412,7 @@ type identifierRequestEffectDelta struct {
 func identifierFailedEffects(stage string, err error) *identifierRequestEffectDelta {
 	return &identifierRequestEffectDelta{Failure: &identifierEffectCaptureFailure{
 		Area: "effects", Stage: stage, ErrorSHA256: sha256HexString(err.Error()),
-	}}
+	}, FailureError: err.Error()}
 }
 
 func identifierRequestEffectsObserved(d *identifierRequestEffectDelta) bool {
