@@ -158,6 +158,25 @@ test("a POST answered with no route is sent again with the same body", async () 
   expect(second?.init?.body).toBe(first?.init?.body);
 });
 
+// A rebuild from markdown the caller supplies stores that text, so it names the document's count
+// of deletes the markdown was made at, as an upload does. A rebuild from the latest saved version
+// stores no caller's text, which no count judges, so it names none.
+test("a rebuild of supplied markdown carries its count of deletes, and one from the latest version none", async () => {
+  const stub = scriptedFetch([() => Response.json({}), () => Response.json({})]);
+  const api = createApiClient(stub.fetch, undefined, recordedSleep().sleep);
+
+  await api.rebuildArtifact(
+    "artifact-1",
+    { deleteCount: 2, markdown: "# Notes\n" },
+    { key: "rebuild-1" }
+  );
+  await api.rebuildArtifact("artifact-1", undefined, { key: "rebuild-2" });
+  expect(stub.requests.map(({ init, path }) => [path, JSON.parse(String(init?.body))])).toEqual([
+    ["/api/v1/artifacts/artifact-1/rebuild", { delete_count: 2, markdown: "# Notes\n" }],
+    ["/api/v1/artifacts/artifact-1/rebuild", {}],
+  ]);
+});
+
 test("a 404 NOT_FOUND for a resource the server does not know is not sent again", async () => {
   const stub = scriptedFetch([
     () => Response.json({ code: "NOT_FOUND", error: "issue not found" }, { status: 404 }),

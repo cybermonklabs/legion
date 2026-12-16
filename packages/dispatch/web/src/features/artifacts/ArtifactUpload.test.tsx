@@ -94,6 +94,7 @@ async function uploadNotes(text: Mock<typeof api.ownerArtifactText>): Promise<vo
 
 test("an upload over a document the issue already holds names the base it replaces", async () => {
   const ownerArtifactText = spyOn(api, "ownerArtifactText").mockResolvedValue({
+    delete_count: 2,
     markdown: "# Notes\n",
     token: "sha256:live-notes",
     version: 1,
@@ -109,6 +110,32 @@ test("an upload over a document the issue already holds names the base it replac
     expect(ownerArtifactText.mock.calls[0]).toEqual([{ issue: "CORE-1" }, "notes.md"]);
     const [, input] = uploadArtifact.mock.calls[0] ?? [];
     expect(input?.precondition).toEqual({ document: "sha256:live-notes" });
+    // The document's count of deletes, from the read that gave the token.
+    expect(input?.delete_count).toBe(2);
+  } finally {
+    view.unmount();
+    uploadArtifact.mockRestore();
+    ownerArtifactText.mockRestore();
+  }
+});
+
+// A server of the build before the count answers a text read with none, and is sent none.
+test("a base read that answers no count of deletes names none", async () => {
+  const ownerArtifactText = spyOn(api, "ownerArtifactText").mockResolvedValue({
+    markdown: "# Notes\n",
+    token: "sha256:live-notes",
+    version: 1,
+    unsettled: false,
+  });
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue(UPLOADED);
+  const view = renderHarness();
+
+  try {
+    await uploadNotes(ownerArtifactText);
+    await waitFor(() => expect(uploadArtifact).toHaveBeenCalledTimes(1));
+    const [, input] = uploadArtifact.mock.calls[0] ?? [];
+    expect(input?.precondition).toEqual({ document: "sha256:live-notes" });
+    expect(input?.delete_count).toBeUndefined();
   } finally {
     view.unmount();
     uploadArtifact.mockRestore();
@@ -128,6 +155,7 @@ test("the first upload of a name has no base to name, and names none", async () 
     await waitFor(() => expect(uploadArtifact).toHaveBeenCalledTimes(1));
     const [, input] = uploadArtifact.mock.calls[0] ?? [];
     expect(input?.precondition).toBeUndefined();
+    expect(input?.delete_count).toBeUndefined();
   } finally {
     view.unmount();
     uploadArtifact.mockRestore();
@@ -142,12 +170,14 @@ test("the base is read when the file is chosen, and the press sends that one", a
   const user = userEvent.setup();
   const ownerArtifactText = spyOn(api, "ownerArtifactText")
     .mockResolvedValueOnce({
+      delete_count: 1,
       markdown: "# Notes\n",
       token: "sha256:chosen",
       version: 1,
       unsettled: false,
     })
     .mockResolvedValue({
+      delete_count: 2,
       markdown: "# Notes\n",
       token: "sha256:moved-on",
       version: 2,
@@ -168,6 +198,7 @@ test("the base is read when the file is chosen, and the press sends that one", a
     expect(ownerArtifactText).toHaveBeenCalledTimes(1);
     const [, input] = uploadArtifact.mock.calls[0] ?? [];
     expect(input?.precondition).toEqual({ document: "sha256:chosen" });
+    expect(input?.delete_count).toBe(1);
   } finally {
     view.unmount();
     uploadArtifact.mockRestore();
@@ -208,9 +239,11 @@ test("a markdown file whose declared type carries a charset names its base", asy
 });
 
 // Two answers mean there is no base to name, and no others: the owner holds no document under
-// that name, and the document's tree is outside the Proof schema, which an upload repairs. A
-// read that failed any other way is carried back, because an upload naming no base replaces the
-// document, and "the page could not read it" is no reason to do that.
+// that name, and the document's tree is outside the Proof schema, which an upload repairs. That
+// refusal answers the document's count of deletes, which the repair names; a server of the build
+// before the count answers none. A read that failed any other way is carried back, because an
+// upload naming no base replaces the document, and "the page could not read it" is no reason to
+// do that.
 test("only a missing document and a tree outside the Proof schema mean no base to name", async () => {
   const file = new File(["content"], "notes.md", { type: "text/markdown" });
   const owner = { issue: "CORE-1" };
@@ -220,16 +253,25 @@ test("only a missing document and a tree outside the Proof schema mean no base t
     text.mockRejectedValueOnce(
       new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" })
     );
-    expect(await captureUploadBase(owner, file)).toEqual({ token: undefined });
+    expect(await captureUploadBase(owner, file)).toEqual({
+      deleteCount: undefined,
+      token: undefined,
+    });
 
-    text.mockRejectedValueOnce(
-      new ApiError(409, {
-        code: "DOC_SCHEMA",
-        error:
-          "document is outside the Proof schema; replace the document from markdown to repair it",
-      })
-    );
-    expect(await captureUploadBase(owner, file)).toEqual({ token: undefined });
+    const outsideSchema = {
+      code: "DOC_SCHEMA",
+      error:
+        "document is outside the Proof schema; replace the document from markdown to repair it",
+    };
+    const counted = { ...outsideSchema, delete_count: 2 };
+    text.mockRejectedValueOnce(new ApiError(409, counted));
+    expect(await captureUploadBase(owner, file)).toEqual({ deleteCount: 2, token: undefined });
+
+    text.mockRejectedValueOnce(new ApiError(409, outsideSchema));
+    expect(await captureUploadBase(owner, file)).toEqual({
+      deleteCount: undefined,
+      token: undefined,
+    });
 
     const unreachable = new NetworkError(
       "/api/v1/issues/CORE-1/artifacts/notes.md/text",
@@ -247,6 +289,34 @@ test("only a missing document and a tree outside the Proof schema mean no base t
     expect(await captureUploadBase(owner, file)).toEqual({ unreadable: down });
   } finally {
     text.mockRestore();
+  }
+});
+
+// The repair of a document outside the Proof schema names no token, which the document has none
+// of, and the count of deletes its refusal answered, so a document deleted and restored before it
+// is repaired is not refused as content made before the delete.
+test("a repair of a document outside the Proof schema sends the count its refusal answered", async () => {
+  const refusal = {
+    code: "DOC_SCHEMA",
+    delete_count: 2,
+    error: "document is outside the Proof schema; replace the document from markdown to repair it",
+  };
+  const ownerArtifactText = spyOn(api, "ownerArtifactText").mockRejectedValue(
+    new ApiError(409, refusal)
+  );
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue(UPLOADED);
+  const view = renderHarness();
+
+  try {
+    await uploadNotes(ownerArtifactText);
+    await waitFor(() => expect(uploadArtifact).toHaveBeenCalledTimes(1));
+    const [, input] = uploadArtifact.mock.calls[0] ?? [];
+    expect(input?.precondition).toBeUndefined();
+    expect(input?.delete_count).toBe(2);
+  } finally {
+    view.unmount();
+    uploadArtifact.mockRestore();
+    ownerArtifactText.mockRestore();
   }
 });
 

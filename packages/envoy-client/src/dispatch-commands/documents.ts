@@ -57,8 +57,13 @@ import {
   storedTextCheckFailed,
   uploadedFile,
 } from "./stored-text";
-import { liveTextAsks, settledAskLines } from "./text-asks";
-import { artifactNameExistsProblem, artifactUnderName, uploadKindOf } from "./upload-checks";
+import { deleteCountOf, liveTextAsks, settledAskLines } from "./text-asks";
+import {
+  artifactNameExistsProblem,
+  artifactUnderName,
+  uploadIsDocument,
+  uploadKindOf,
+} from "./upload-checks";
 import { newestVersion, readUploadedFile } from "./uploaded-file";
 
 /** How many characters of a block's text `dispatch doc-read --blocks` shows: enough to tell blocks
@@ -190,11 +195,13 @@ export async function docEditCommand(context: CommandContext): Promise<DispatchT
   const summary = optionalString(args, "summary");
   const precondition = optionalPrecondition<EditPrecondition>(args);
   await refuseRemovingOpenDecisionBlocks(client, input.tool, resolved, ops);
+  const deleteCount = await deleteCountOf(client.docRead(resolved.artifact.id));
   const edited = await client
     .docEdit(resolved.artifact.id, {
       ops,
       ...(summary === undefined ? {} : { summary }),
       ...(precondition === undefined ? {} : { precondition }),
+      ...(deleteCount === undefined ? {} : { delete_count: deleteCount }),
       actor,
     })
     .catch((error: unknown) => {
@@ -694,45 +701,52 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
   if (stored?.kind === "refused") throw stored.refusal;
   if (stored?.kind === "failed") throw storedTextCheckFailed(stored);
   // An upload under a name the owner already holds writes that document's next version, over
-  // the text it holds, so the command reads what the owner holds and refuses it. --force is
-  // what asks for the version, and the API writes one for every other caller as before.
+  // the text it holds, so the command reads what the owner holds: without --force it refuses
+  // the upload, and with it, which is what asks for the version, a Markdown upload names the
+  // count of deletes of the document it replaces. A file or a picture writes no document's text,
+  // so with --force it reads nothing. The API writes the version for every other caller as before.
   // A create that stores nothing - no path, and content absent or blank - is held to none of
   // this: it has no version to write, so the server refuses it under a held name whatever
   // force says, and that refusal names the rule which applies to it. Refusing it here would
   // answer it with --force, which writes nothing for a create that stores nothing, so it goes
   // through and reads the server's own answer.
-  if ((path !== undefined || !blank) && !force) {
-    const held = artifactUnderName(
-      artifactOwner.kind === "project"
-        ? // unlinked, as every other read of a project's own documents is: without it the
-          // answer carries every issue-attached document of the project too, and an upload
-          // naming one of those is refused although the server would write a new document.
-          await client.listProjectArtifacts(artifactOwner.project, true)
-        : await client.listIssueArtifacts(issue()),
-      name
-    );
-    if (held !== undefined) {
-      // The kind Dispatch would store this upload as decides what the refusal may advise: an
-      // upload of another kind than the name holds is refused under that name whatever it
-      // carries, so it is told to take another name, save a Markdown upload over an issue's plan
-      // or Verification document held as a file or a picture, which Dispatch takes as that
-      // artifact's next version and makes a document, so it is told to send --force
-      // (artifactNameExistsProblem). Only a path that is not Markdown has bytes to read, and only
-      // their first PICTURE_SNIFF_BYTES decide.
-      const kind = await uploadKindOf(name, path, input.cwd, (named) =>
-        readPictureHead(resolvePath(input.cwd, named))
-      );
-      throw new ToolInputError(input.tool, [
-        artifactNameExistsProblem(
-          held,
+  const held =
+    (path !== undefined || !blank) && (!force || uploadIsDocument(args, input.cwd))
+      ? artifactUnderName(
           artifactOwner.kind === "project"
-            ? `project ${artifactOwner.project}`
-            : `issue ${issue()}`,
-          kind
-        ),
-      ]);
-    }
+            ? // unlinked, as every other read of a project's own documents is: without it the
+              // answer carries every issue-attached document of the project too, and an upload
+              // naming one of those is refused although the server would write a new document.
+              await client.listProjectArtifacts(artifactOwner.project, true)
+            : await client.listIssueArtifacts(issue()),
+          name
+        )
+      : undefined;
+  if (held !== undefined && !force) {
+    // The kind Dispatch would store this upload as decides what the refusal may advise: an
+    // upload of another kind than the name holds is refused under that name whatever it
+    // carries, so it is told to take another name, save a Markdown upload over an issue's plan
+    // or Verification document held as a file or a picture, which Dispatch takes as that
+    // artifact's next version and makes a document, so it is told to send --force
+    // (artifactNameExistsProblem). Only a path that is not Markdown has bytes to read, and only
+    // their first PICTURE_SNIFF_BYTES decide.
+    const kind = await uploadKindOf(name, path, input.cwd, (named) =>
+      readPictureHead(resolvePath(input.cwd, named))
+    );
+    throw new ToolInputError(input.tool, [
+      artifactNameExistsProblem(
+        held,
+        artifactOwner.kind === "project" ? `project ${artifactOwner.project}` : `issue ${issue()}`,
+        kind
+      ),
+    ]);
   }
+  // Only a document's text is judged by its count: a file or a picture the name holds, which a
+  // Markdown upload makes a document seeded from its text, is not, and neither is a name the
+  // owner holds nothing under, whose upload makes a new document.
+  const deleteCount =
+    held?.kind === "doc" ? await deleteCountOf(client.docRead(held.id)) : undefined;
+  const carried = deleteCount === undefined ? options : { ...options, delete_count: deleteCount };
   // A call with a path uploads that file, one with content stores that text, and one with
   // neither makes an empty document the writer fills in afterwards with dispatch doc-edit. A
   // document's bytes, read above, are sent as they were read, under the file's own type. The
@@ -744,12 +758,12 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
   const artifactInput =
     file !== undefined
       ? {
-          ...options,
+          ...carried,
           file: documentBytes === undefined ? file : new Blob([documentBytes], { type: file.type }),
         }
       : sent !== undefined
-        ? { ...options, content: sent }
-        : options;
+        ? { ...carried, content: sent }
+        : carried;
   const result =
     artifactOwner.kind === "project"
       ? await client.projectArtifact(artifactOwner.project, artifactInput)

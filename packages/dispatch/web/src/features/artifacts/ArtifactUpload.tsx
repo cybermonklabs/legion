@@ -73,30 +73,35 @@ function uploadName(file: File, name: string | undefined): string {
 
 /**
  * The base one press of Upload sends: the token of the document it replaces, `undefined` where
- * there is none to name, or the failure the read of it ended with.
+ * there is none to name, with the document's count of deletes the same read answered
+ * (`deleteCount`, `undefined` where it answered none); or the failure the read of it ended with.
  *
  * It is read once, when the person chooses the file, and every attempt of that press sends this
- * one value. Dispatch's key covers the whole body, the `precondition` field included
- * (`bodyDigest` in the server's `api/request_keys.go`), so an attempt made again under the key
- * with a base read afresh would be answered `422 KEY_REUSED` rather than with what the first
- * attempt did.
+ * one value. Dispatch's key covers the whole body, the `precondition` and `delete_count` fields
+ * included (`bodyDigest` in the server's `api/request_keys.go`), so an attempt made again under
+ * the key with a base read afresh would be answered `422 KEY_REUSED` rather than with what the
+ * first attempt did.
  */
-export type UploadBase = { readonly token: string | undefined } | { readonly unreadable: unknown };
+export type UploadBase =
+  | { readonly token: string | undefined; readonly deleteCount: number | undefined }
+  | { readonly unreadable: unknown };
 
 /**
- * Reads the base for `file`'s upload to `owner`: the token of the live document the owner
- * already holds under the name this upload is stored as, through the route that resolves a slug
- * or a filename.
+ * Reads the base for `file`'s upload to `owner`: the token and the count of deletes of the live
+ * document the owner already holds under the name this upload is stored as, through the route
+ * that resolves a slug or a filename.
  *
  * Two answers mean there is no base to name, and no others: `404 ARTIFACT_NOT_FOUND`, where the
  * owner holds no document under that name and this upload is its first; and `409 DOC_SCHEMA`,
  * where the document's tree is outside the Proof schema, so it renders no markdown and has no
  * token, and an upload is the only way to repair it, which the server takes naming no base (the
- * repair exception in `docs.Service.ReplaceText`). Every other failure - the request never
- * reached Dispatch, the session lapsed, Dispatch answered a 5xx, or the name is one that more
- * than one document answers to (`400 ARTIFACT_REFERENCE_AMBIGUOUS`) - comes back as `unreadable`
- * and ends the upload (`UploadBaseUnreadableError`): the page does not know what it would be
- * replacing, and Dispatch refuses an upload over an existing document that names no base.
+ * repair exception in `docs.Service.ReplaceText`). That refusal answers the document's count of
+ * deletes in its body, which the repair sends; a server of the build before the count answers
+ * none. Every other failure - the request never reached Dispatch, the session lapsed, Dispatch
+ * answered a 5xx, or the name is one that more than one document answers to
+ * (`400 ARTIFACT_REFERENCE_AMBIGUOUS`) - comes back as `unreadable` and ends the upload
+ * (`UploadBaseUnreadableError`): the page does not know what it would be replacing, and Dispatch
+ * refuses an upload over an existing document that names no base.
  *
  * Only a document has a base, and Dispatch decides that by the media type alone (`artifactKind`
  * in the server's `api/artifacts.go`: a `text/markdown` upload is a document and everything else
@@ -110,13 +115,18 @@ export async function captureUploadBase(
   name?: string
 ): Promise<UploadBase> {
   if ("session" in owner || mediaTypeOf(file) !== "text/markdown") {
-    return { token: undefined };
+    return { deleteCount: undefined, token: undefined };
   }
   try {
-    return { token: (await api.ownerArtifactText(owner, uploadName(file, name))).token };
+    const text = await api.ownerArtifactText(owner, uploadName(file, name));
+    return { deleteCount: text.delete_count, token: text.token };
   } catch (error) {
-    if (isArtifactNotFound(error) || isDocumentSchemaError(error)) {
-      return { token: undefined };
+    if (isArtifactNotFound(error)) {
+      return { deleteCount: undefined, token: undefined };
+    }
+    if (error instanceof ApiError && isDocumentSchemaError(error)) {
+      const count = error.body.delete_count;
+      return { deleteCount: typeof count === "number" ? count : undefined, token: undefined };
     }
     return { unreadable: error };
   }
@@ -145,14 +155,15 @@ export async function uploadFile(
   if ("unreadable" in options.base) {
     throw new UploadBaseUnreadableError(options.base.unreadable);
   }
-  const base = options.base.token;
+  const { deleteCount, token } = options.base;
   return api.uploadArtifact(
     owner,
     {
+      delete_count: deleteCount,
       file,
       name: uploadName(file, options.name),
       summary: options.summary,
-      ...(base === undefined ? {} : { precondition: { document: base } }),
+      ...(token === undefined ? {} : { precondition: { document: token } }),
       uploadSource: options.uploadSource,
     },
     bounds

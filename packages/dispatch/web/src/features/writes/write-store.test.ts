@@ -22,6 +22,7 @@ import {
   type WriteRequest,
 } from "../../api/client";
 import { reachable, routeOf, unreachable } from "../../api/reachability";
+import { captureUploadBase, uploadFile } from "../artifacts/ArtifactUpload";
 import {
   KEYED_SEND_ATTEMPT_MS,
   OneRequestPerWriteError,
@@ -810,6 +811,101 @@ test("an upload's file survives a reload and the upload resumes with it", async 
     }
   });
 });
+
+/** The `delete_count` a write's body carries: its form's field, or its JSON body's member. */
+function sentDeleteCount(body: unknown): unknown {
+  if (body instanceof FormData) return body.get("delete_count");
+  return typeof body === "object" && body !== null && "delete_count" in body
+    ? body.delete_count
+    : undefined;
+}
+
+// A reload makes a kept write again as the request it last went out as, so a write of a
+// document's content goes with the count of deletes it was made at (`delete_count`), whatever
+// count the page has read since: Dispatch refuses content made before a delete, and content sent
+// at a count read afresh would pass for content made after it. Each press reads the document's
+// text first and writes at the count that read answered, as the page's upload does.
+test.each([
+  {
+    what: "an upload",
+    file: spec,
+    press: async (bounds: WriteBounds) => {
+      const base = await captureUploadBase({ issue: "CORE-1" }, spec);
+      return uploadFile({ issue: "CORE-1" }, spec, { base }, bounds);
+    },
+    sent: "1",
+  },
+  {
+    what: "a rebuild of supplied markdown",
+    file: undefined,
+    press: async (bounds: WriteBounds) => {
+      const read = await api.ownerArtifactText({ issue: "CORE-1" }, "spec.md");
+      return api.rebuildArtifact(
+        "artifact-1",
+        { deleteCount: read.delete_count, markdown: read.markdown },
+        bounds
+      );
+    },
+    sent: 1,
+  },
+])(
+  "a reload makes $what again at the count of deletes it was made at",
+  async ({ file, press, sent }) => {
+    await onFakeClock(async () => {
+      const tab = keptTab();
+      const files = memoryFiles();
+      const text = spyOn(api, "ownerArtifactText")
+        .mockResolvedValueOnce({
+          delete_count: 1,
+          markdown: "# Spec\n",
+          token: "sha256:a",
+          unsettled: false,
+          version: 1,
+        })
+        .mockResolvedValue({
+          delete_count: 2,
+          markdown: "# Spec\n",
+          token: "sha256:b",
+          unsettled: false,
+          version: 2,
+        });
+      const send = spyOn(api, "send").mockImplementation(((request, bounds) => {
+        bounds.sent?.(request);
+        return Promise.withResolvers<never>().promise;
+      }) as typeof api.send);
+      const before = new Writes(signedIn(), tab.page(), files);
+      try {
+        void before
+          .run({
+            detail: null,
+            file,
+            kind: plainWrite,
+            label: "Write of spec.md",
+            method: "POST",
+            presentation: "indicator",
+            write: (bounds): Promise<unknown> => press(bounds),
+          })
+          .catch(() => {});
+        await settle();
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(sentDeleteCount(send.mock.calls[0]?.[0].body)).toBe(sent);
+        // The page reads the document again, at the count of a delete since.
+        expect((await api.ownerArtifactText({ issue: "CORE-1" }, "spec.md")).delete_count).toBe(2);
+
+        send.mockResolvedValue({});
+        const after = new Writes(signedIn(), tab.page(), files);
+        after.resume("alice");
+        await settle();
+        expect(send).toHaveBeenCalledTimes(2);
+        expect(sentDeleteCount(send.mock.calls[1]?.[0].body)).toBe(sent);
+      } finally {
+        send.mockRestore();
+        text.mockRestore();
+        tab.close();
+      }
+    });
+  }
+);
 
 // W24. A Retry Dispatch's refusal sends under a new key takes the upload's file with it: the file
 // is kept under the key its attempt carries, so one row is left, under the new key, and a reload

@@ -1,5 +1,6 @@
 import type { TextAsk } from "@legion/contracts";
 import { askOpenerAttributes, askOpenerLines, hasControlCharacter } from "@legion/contracts";
+import { DispatchServiceError } from "../dispatch-http";
 import { oneLineJson } from "./one-line-json";
 
 /**
@@ -7,9 +8,36 @@ import { oneLineJson } from "./one-line-json";
  * release answers each ask block's state and answer in `asks`, and its markdown holds none of
  * them; for a document that holds no ask block it sends no `asks`. One of the release before
  * sends no `asks` for any document and writes them on each ask block's opening line instead, as
- * the block's server-owned attributes.
+ * the block's server-owned attributes. `delete_count` is how many times the document was deleted,
+ * which a Dispatch older than the count does not answer.
  */
-export type LiveText = { readonly markdown: string; readonly asks?: readonly TextAsk[] | null };
+export type LiveText = {
+  readonly markdown: string;
+  readonly asks?: readonly TextAsk[] | null;
+  readonly delete_count?: number;
+};
+
+/**
+ * The count of deletes that `read`, a read of a document's live text, answers: the count a write
+ * of the caller's content to that document names as the one it was made at (`delete_count`), which
+ * Dispatch holds to the document's own and refuses `409 DOCUMENT_DELETED_SINCE_READ` where the two
+ * differ. A document whose stored tree is outside the Proof schema, which an upload repairs, is
+ * refused `409 DOC_SCHEMA` with its count beside the refusal. Undefined where the answer names
+ * none, as a Dispatch older than the count answers, and where Dispatch refuses the read for any
+ * other reason, a name its owner holds no document under (404) among them: the write then names
+ * none, which Dispatch reads as 0, so the write can be refused for its count but never stored past
+ * a delete. A read that Dispatch itself did not answer fails the call, as every other read of the
+ * call does.
+ */
+export async function deleteCountOf(read: Promise<LiveText>): Promise<number | undefined> {
+  try {
+    const { delete_count: count } = await read;
+    return typeof count === "number" ? count : undefined;
+  } catch (error) {
+    if (!(error instanceof DispatchServiceError) || !error.fromDispatch) throw error;
+    return error.code === "DOC_SCHEMA" ? error.deleteCount : undefined;
+  }
+}
 
 /**
  * The asks of `text`, one per ask block in document order: its `asks` member, or, where it sends

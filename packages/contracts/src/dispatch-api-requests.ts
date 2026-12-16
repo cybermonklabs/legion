@@ -59,6 +59,10 @@ interface CreateArtifactOptions {
    *  in a `current`, and no mismatch to report, so the refusal asks for the upload again naming
    *  no token. */
   readonly precondition?: UploadPrecondition;
+  /** The document's count of deletes, as its text read answers `delete_count`, that the upload's
+   *  content was made at; absent is 0. An upload over a document at another count is refused
+   *  `409 DOCUMENT_DELETED_SINCE_READ` and stores nothing. */
+  readonly delete_count?: number;
   readonly actor?: Actor;
 }
 
@@ -137,4 +141,8 @@ export interface DispatchServiceErrorShape {
   /** On every refusal of `POST /api/v1/issues/{key}/status-change`: the entry of each step that
    *  wrote before the refusal, in the order the steps ran, and `[]` when none did. */
   readonly changed?: StatusChangeEntry[] | null;
+  /** On a `409 DOC_SCHEMA` of a document text read: the document's count of deletes, which a
+   *  Dispatch older than the count does not answer. An upload that repairs the document names it
+   *  as its `delete_count`. */
+  readonly delete_count?: number;
 }

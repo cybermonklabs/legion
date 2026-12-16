@@ -44,6 +44,7 @@ import {
   followsAsk,
   withWriteRecipients,
 } from "./results";
+import { deleteCountOf } from "./text-asks";
 
 function askUrgency(args: ToolArguments): AskUrgency | undefined {
   const value = args.urgency;
@@ -427,12 +428,17 @@ export async function editAskCommand(context: CommandContext): Promise<DispatchT
   const options = args.options;
   const multiple = optionalBoolean(args, "multiple");
   const urgency = askUrgency(args);
-  const { id } = await resolveAskArgument(input.tool, args, client, hostSession);
+  const { id, read } = await resolveAskArgument(input.tool, args, client, hostSession);
+  // An ask held in a document's block is reworded in that document's text, so the edit names the
+  // count of deletes its own read of that text answered. An ask of no block writes no document.
+  const block = (read ?? (await client.getAsk(id))).ask.block_artifact?.id;
+  const deleteCount = block === undefined ? undefined : await deleteCountOf(client.docRead(block));
   const ask = await client.editAsk(id, {
     ...(question === undefined ? {} : { question }),
     ...(Array.isArray(options) ? { options: options as NonNullable<EditAskInput["options"]> } : {}),
     ...(multiple === undefined ? {} : { multiple }),
     ...(urgency === undefined ? {} : { urgency }),
+    ...(deleteCount === undefined ? {} : { delete_count: deleteCount }),
     actor,
   });
   return withWriteRecipients(

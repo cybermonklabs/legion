@@ -215,11 +215,13 @@ export type RouteAnswer =
 /** The members of Dispatch's refusal beside its code and its message that `DispatchServiceError`
  *  keeps: one list, which the refusal reader (`DispatchRefusal`) and the error's own details
  *  both name, so a member one of them carries cannot be dropped by the other. Each keeps its name
- *  but a block guard's `unguarded_blocks`, which both name `unguardedBlocks`. */
+ *  but a block guard's `unguarded_blocks` and a text read's `delete_count`, which both name
+ *  `unguardedBlocks` and `deleteCount`. */
 type RefusalMember = "candidates" | "changed" | "current" | "hint" | "issues" | "mismatches";
 
 type RefusalMembers = { readonly [Member in RefusalMember]: DispatchServiceErrorShape[Member] } & {
   readonly unguardedBlocks: DispatchServiceErrorShape["unguarded_blocks"];
+  readonly deleteCount: DispatchServiceErrorShape["delete_count"];
 };
 
 export class DispatchServiceError extends Error {
@@ -239,6 +241,9 @@ export class DispatchServiceError extends Error {
   /** A block guard's refusal: each block the edit would remove that the guard does not name, with
    *  the token it carries now (`unguarded_blocks`). */
   readonly unguardedBlocks: DispatchServiceErrorShape["unguarded_blocks"] | undefined;
+  /** A `409 DOC_SCHEMA` text read's count of the document's deletes (`delete_count`), which a
+   *  Dispatch older than the count does not answer. */
+  readonly deleteCount: DispatchServiceErrorShape["delete_count"] | undefined;
   /**
    * Whether Dispatch marked the answer as its refusal of a text for the text alone
    * (`TEXT_REFUSAL_HEADER`), whatever its status: the refusals of the two markdown round trips,
@@ -255,8 +260,8 @@ export class DispatchServiceError extends Error {
     readonly status: number,
     message: string,
     /** The members of Dispatch's refusal beside its message that a caller reads off the error:
-     *  its answer's JSON, whose `unguarded_blocks` it is given as `unguardedBlocks`, or another
-     *  refusal whose members it keeps. */
+     *  its answer's JSON, whose `unguarded_blocks` and `delete_count` it is given as
+     *  `unguardedBlocks` and `deleteCount`, or another refusal whose members it keeps. */
     details: {
       readonly [Member in keyof RefusalMembers]?: RefusalMembers[Member] | undefined;
     } & {
@@ -272,6 +277,7 @@ export class DispatchServiceError extends Error {
     this.issues = details.issues;
     this.changed = details.changed;
     this.unguardedBlocks = details.unguardedBlocks;
+    this.deleteCount = details.deleteCount;
     this.textRefusal = details.textRefusal ?? false;
     this.hint = details.hint;
   }
@@ -1295,6 +1301,7 @@ function refusalIn(json: ParsedJson): DispatchRefusal | undefined {
     issues: shape.issues,
     mismatches: shape.mismatches,
     unguardedBlocks: shape.unguarded_blocks,
+    deleteCount: typeof shape.delete_count === "number" ? shape.delete_count : undefined,
   };
 }
 
@@ -4428,7 +4435,8 @@ export class DispatchClient {
   /** An upload to an owner's artifact route: a file as multipart, and everything else as JSON -
    *  inline content, and a name alone, which makes an empty document. A base the upload names
    *  travels in the JSON body as `precondition`, and in a multipart form as the field
-   *  `precondition` holding that same JSON object's text, which is how the route reads it. */
+   *  `precondition` holding that same JSON object's text, which is how the route reads it; the
+   *  count of deletes, `delete_count`, likewise as the number's JSON text. */
   async #upload<T>(
     path: readonly string[],
     input: CreateArtifactInput,
@@ -4443,6 +4451,7 @@ export class DispatchClient {
     if (input.summary !== undefined) form.set("summary", input.summary);
     if (input.precondition !== undefined)
       form.set("precondition", JSON.stringify(input.precondition));
+    if (input.delete_count !== undefined) form.set("delete_count", String(input.delete_count));
     if (input.actor !== undefined) form.set("actor", JSON.stringify(input.actor));
     form.set("file", input.file, input.name);
     return this.#form(path, form, row, key);
