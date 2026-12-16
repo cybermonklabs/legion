@@ -302,11 +302,15 @@ theorem return_rule : ReturnRule returnWork := by
     (returnAttested_implements c round (by rw [hTdef]; exact himp)) (by rw [hTdef]; exact hne)
   rw [hTdef] at heq
   let P := returnPlace T rt
-  let T2 : Task := { T with wait := "", «at» := P.1, pass := T.pass + 1 }
+  let T2 : Task := { T with wait := "", «at» := P.1, pass := T.pass + 1,
+                            reruns := if (P.1 == T.«at») = true then T.reruns + 1 else 0 }
   let ct := if (round || P.2) = true then countRound st.s T2 st.s.pullRequest T.«at» else (T2, [])
   let w : StepRecord := { worked with result := ResultFailed, returnedTo := P.1 }
   let E := enter { st with s.tasks := putTask st.s.tasks ti ct.1 } ct.1 true c reason ended
-  let L := tellsLoop ct.2 E
+  let R := rerunTells E.s ct.1 (P.1 == T.«at»)
+  let M := if R.1 = true then markFresh E st.effects.length ct.1.id else E
+  let L := rerunTail E st.effects.length ct.1.id ct.1 (P.1 == T.«at») ct.2
+  have hL : L = tellsLoop (ct.2 ++ R.2) M := rfl
   let endE : Effect := { (default : Effect) with kind := EffectEndStep, step := w }
   have hout : returnWork st ti rt c reason round ended worked = (emit L endE).2 := heq
   rw [hout]
@@ -326,9 +330,14 @@ theorem return_rule : ReturnRule returnWork := by
   have hwd : Working T P.1 := working_dest T rt P.1 hsteps hN hw hwrt hspec
   have hs : stepAt ct.1 ct.1.«at» = stepAt T P.1 := by rw [hcat, stepAt_congr hcline]
   have hkk : (taskIndex st.s.tasks ct.1.id).1 = ti := by rw [hcid]; exact hfirst
-  obtain ⟨hfr, hkey, hdef, hst, -⟩ := enterTail_spec st ti ct.1 ct.2 c reason ended hkk hti
+  obtain ⟨hfr, hkey, hdef, hst, -⟩ := enterTail_spec st ti ct.1 ct.1.id ct.2 (P.1 == T.«at») c reason ended hkk hti
     (by rw [hcid, hTdef]) (by rw [hs]; exact hwd.1) (by rw [hs]; exact hwd.2.1) (by rw [hs]; exact hwd.2.2) hq
-  have hLt : L.s.tasks = (Id.run (forIn ct.2 E fun e r => pure (ForInStep.yield (emit r e).2))).s.tasks := rfl
+  have hM : ∀ p : Effect → Bool, (∀ e : Effect, p { e with owe.fresh := true } = p e) → count p M = count p E := by
+    intro p hp
+    show count p (if R.1 = true then markFresh E st.effects.length ct.1.id else E) = count p E
+    split
+    · exact count_markFresh p hp E _ _
+    · rfl
   have hk : key ((emit L endE).2.s.tasks.getD ti default) = key ct.1 := by rw [emit_tasks]; exact hkey
   simp only [key, Prod.mk.injEq] at hk
   have hat : ((emit L endE).2.s.tasks.getD ti default).«at» = P.1 := hk.2.1.trans hcat
@@ -345,8 +354,9 @@ theorem return_rule : ReturnRule returnWork := by
     fun h => hk.2.2.2.1.trans (hcr0 (hnc h)), ?_, ?_, fun j hj => ?_, ?_, ?_, ?_⟩
   · show count (isStart T.id) st < count (isStart T.id) (emit L endE).2
     rw [count_emit, hendStart]
-    rw [hcid] at hst
-    exact hst
+    have hmv : ∀ X : Stepping, starts ct.1.id st < starts ct.1.id X → starts T.id st < starts T.id X :=
+      fun X h => hcid ▸ h
+    exact hmv L hst
   · show count isDefect (emit L endE).2 = count isDefect st
     rw [count_emit, hendDef]
     exact hdef
@@ -356,8 +366,9 @@ theorem return_rule : ReturnRule returnWork := by
   · intro hn
     have hn' : (ended.kind != "") = true := by simpa using hn
     have htold := told_enter ended { st with s.tasks := putTask st.s.tasks ti ct.1 } ct.1 true c reason hn'
+    rw [← hM (isTold ended ct.1.id) (fun _ => rfl)] at htold
     obtain ⟨e, he, hp⟩ := List.countP_pos_iff.mp (Nat.lt_of_le_of_lt (Nat.zero_le _) htold)
-    refine ⟨e, mem_emit_of_mem _ ((tells_loop_mem ct.2 E).1 e he), ?_⟩
+    refine ⟨e, mem_emit_of_mem _ (hL ▸ (tells_loop_mem (ct.2 ++ R.2) M).1 e he), ?_⟩
     simp only [isTold, Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true] at hp
     rw [hcid] at hp
     exact hp
@@ -366,10 +377,12 @@ theorem return_rule : ReturnRule returnWork := by
     have hct' : ct = countRound st.s T2 st.s.pullRequest T.«at» := by simp only [ct, hc, ↓reduceIte]
     have hcs := countRound_cap st.s T2 st.s.pullRequest T.«at» hm hcap
     rw [← hct'] at hcs
-    have hag : capTask st.s T ((emit L endE).2.s.tasks.getD ti default).«at» =
-        { T2 with rounds := T2.rounds + 1, capTold := st.s.roundCap } := by rw [hat]; rfl
+    have hag : capAgents st.s (capTask st.s T ((emit L endE).2.s.tasks.getD ti default).«at») =
+        capAgents st.s { T2 with rounds := T2.rounds + 1, capTold := st.s.roundCap } := by
+      rw [hat]; exact capAgents_congr rfl rfl
     rw [hag]
-    exact capSeen_lift hcs (fun e he => (fun ⟨i, hi⟩ => ⟨i, mem_emit_of_mem _ hi⟩) ((tells_loop_mem ct.2 E).2 e he))
+    exact capSeen_lift hcs (fun e he => (fun ⟨i, hi⟩ => ⟨i, mem_emit_of_mem _ (hL ▸ hi)⟩)
+      ((tells_loop_mem (ct.2 ++ R.2) M).2 e (List.mem_append_left _ he)))
 
 /-- info: 'Workflow.Rows.ReturnRule.return_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms return_rule
