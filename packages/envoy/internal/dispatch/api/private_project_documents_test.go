@@ -1104,3 +1104,79 @@ func TestTheDocumentSocketRefusesASignInItsCheckCouldNotRead(t *testing.T) {
 		}
 	}
 }
+
+// TestAnAbsentTargetIsAValueNoRowCanHold: serveAsAbsent's substitute for a hidden target is a value
+// no row can ever hold, and the write-back gives the caller's own value back. A document id's
+// substitute, over a thousand draws for each spelling Postgres reads, keeps the caller's spelling -
+// its length, the case of each letter, its hyphens and its braces - and has version digit 0, which
+// no uuid generator Dispatch uses makes; the write-back turns the substitute back into the caller's
+// value as spelled, in canonical form, in upper case and inside a JSON body. An issue key's
+// substitute is absentProject's issue of the caller's number, and the write-back gives back the key
+// and its project part. Both create-project routes refuse absentProject, so no project and no issue
+// of one is ever written under it; the control is a key one letter from it, which they create.
+func TestAnAbsentTargetIsAValueNoRowCanHold(t *testing.T) {
+	t.Parallel()
+	const id = "6f1c041c-a6ce-4f2a-9b3e-12ab34cd56ef"
+	class := func(c byte) byte {
+		switch {
+		case '0' <= c && c <= '9':
+			return 'd'
+		case 'a' <= c && c <= 'f':
+			return 'l'
+		case 'A' <= c && c <= 'F':
+			return 'u'
+		}
+		return c
+	}
+	for _, spelled := range []string{id, strings.ToUpper(id), hyphenatedEveryFour(id), "{" + id + "}", strings.ReplaceAll(id, "-", "")} {
+		canonical, _ := postgresUUID(spelled)
+		for range 1000 {
+			substitute, writeBack := absentValue(absentUUID, spelled)
+			substituteCanonical, ok := postgresUUID(substitute)
+			if !ok || substituteCanonical[14] != '0' || len(substitute) != len(spelled) {
+				t.Fatalf("the substitute for %s is %s, want a uuid Postgres reads, of version 0, as long as the caller's", spelled, substitute)
+			}
+			digit := 0
+			for index := range len(spelled) {
+				if c := class(spelled[index]); c == 'd' || c == 'l' || c == 'u' {
+					digit++
+					if digit == 13 {
+						continue
+					}
+				}
+				if class(substitute[index]) != class(spelled[index]) {
+					t.Fatalf("the substitute for %s is %s, which spells byte %d otherwise", spelled, substitute, index)
+				}
+			}
+			for _, echo := range []struct{ substitute, original string }{
+				{substitute, spelled},
+				{substituteCanonical, canonical},
+				{strings.ToUpper(substituteCanonical), strings.ToUpper(canonical)},
+				{`{"id":"` + substitute + `","link":"/api/v2/artifacts/` + substituteCanonical + `"}`, `{"id":"` + spelled + `","link":"/api/v2/artifacts/` + canonical + `"}`},
+			} {
+				if got := writeBack.Replace(echo.substitute); got != echo.original {
+					t.Fatalf("the write-back of %q for %s is %q, want %q", echo.substitute, spelled, got, echo.original)
+				}
+			}
+		}
+	}
+	substitute, writeBack := absentValue(absentIssueKey, "PRIV-12")
+	if substitute != absentProject+"-12" {
+		t.Errorf("the substitute for PRIV-12 is %s, want %s-12", substitute, absentProject)
+	}
+	echo := "no issue " + substitute + " in " + absentProject + "; see /api/v1/issues/" + substitute + "/artifacts"
+	if got, want := writeBack.Replace(echo), "no issue PRIV-12 in PRIV; see /api/v1/issues/PRIV-12/artifacts"; got != want {
+		t.Errorf("the write-back of %q is %q, want %q", echo, got, want)
+	}
+	handler, _, _ := newTestServer(t, testServerOptions{})
+	for _, path := range []string{"/api/v1/projects", "/api/v2/projects"} {
+		refused := dispatchRequest(t, handler, http.MethodPost, path, map[string]any{"key": absentProject, "name": "Reserved"}, "alice")
+		if code, _ := refusalOf(t, refused); refused.Code != http.StatusBadRequest || !strings.HasSuffix(code, "INVALID_PROJECT") {
+			t.Errorf("POST %s with key %s answers %d %s, want 400 INVALID_PROJECT", path, absentProject, refused.Code, strings.TrimSpace(refused.Body.String()))
+		}
+	}
+	control := strings.TrimSuffix(absentProject, "0") + "1"
+	if created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]any{"key": control, "name": "Control"}, "alice"); created.Code != http.StatusCreated {
+		t.Errorf("the control POST /api/v1/projects with key %s answers %d %s, want 201", control, created.Code, strings.TrimSpace(created.Body.String()))
+	}
+}

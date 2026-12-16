@@ -5,6 +5,7 @@ load(":test_groups.bzl", "GROUPS", "NO_DATABASE")  # keep
 go_library(
     name = "api",
     srcs = [
+        "absent_target.go",
         "agent_artifacts.go",
         "agent_interrupts.go",
         "agent_stream.go",
