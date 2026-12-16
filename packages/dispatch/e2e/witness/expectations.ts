@@ -419,19 +419,17 @@ export function rowExpectation(row: RowPlace): RowExpectation {
     const why = "a deletion control: the delete it names";
     return { class: "deletion control", why, ...placed(placement) };
   }
-  // A case that names main's result for its edits (`asAtMain`) holds it in every topology: an
-  // edit the rewrite keeps in place needs no carry, so an old typist loses nothing more there.
-  const oldTypists =
-    row.crossBuild && structural && witnessCase.asAtMain?.[order] === undefined
-      ? typistsOf(witnessCase).filter(previous)
-      : [];
+  // An old typist's result is the one the case names for it (`whenOld`); else a case that names
+  // main's result for its edits (`asAtMain`) holds it in every topology, since an edit the rewrite
+  // keeps in place needs no carry, so an old typist loses nothing more there.
+  const oldTypists = row.crossBuild && structural ? typistsOf(witnessCase).filter(previous) : [];
   if (oldTypists.length > 0) {
     const why = "decision D1: a typist's page runs the previous release, so it carries nothing";
     const [only, ...more] = oldTypists;
     const named =
       only === undefined || more.length > 0 ? undefined : witnessCase.whenOld?.[only]?.[order];
     if (named !== undefined) return { class: "lost to a limit", why, ...asMeasured(named) };
-    return limit(why, oldTypists);
+    if (witnessCase.asAtMain?.[order] === undefined) return limit(why, oldTypists);
   }
   const apiPrevious = row.crossBuild && topology.writers.api === "b";
   if (structural && retypedByApi && apiPrevious) {

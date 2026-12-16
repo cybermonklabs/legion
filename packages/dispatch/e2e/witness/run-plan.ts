@@ -74,9 +74,9 @@ export interface PreparedRun {
  *    `both-local`. In a cross-build run the previous release's page replaces on this server;
  *  - `all-on-a`: every page and the API on a, b serving only its room, in a cross-build run: a
  *    typist of this release beside a replacing page and an API of this release;
- *  - `a-on-b`: page A on b and every other writer on a, in a cross-build run, for the API's move
- *    of a whole list that page A types into: page A of the previous release beside this
- *    release's page B and API. */
+ *  - `a-on-b`: page A on b and every other writer on a, in a cross-build run, for a case whose
+ *    page A types beside another writer's structural edit: page A of the previous release beside
+ *    this release's other writers. */
 export const topologyNames = [
   "default",
   "replacer-b",
@@ -136,7 +136,7 @@ export function typistOf(witnessCase: WitnessCase): "A" | "B" | undefined {
  *  case that names where its text stands (`placement`, a case of the structural edits or one of
  *  their variants), `replacer-b` and `old-page-new-server` where a page makes the structural edit
  *  and `api-b` where the API writes; and where b serves the previous release (`crossBuild`),
- *  `all-on-a`, and `a-on-b` for the API's move of a whole list beside page A's typing. */
+ *  `all-on-a`, and `a-on-b` where page A types beside another writer's structural edit. */
 export function topologiesOf(
   witnessCase: WitnessCase,
   processes: 1 | 2,
@@ -145,9 +145,7 @@ export function topologiesOf(
   if (processes === 1 || witnessCase.placement === undefined) return ["default"];
   const replacer = replacingPageOf(witnessCase);
   const api = witnessCase.steps.some((step) => step.writer === "api");
-  const listMoveBesideA =
-    witnessCase.steps.some(({ edit, writer }) => writer === "api" && edit.kind === "list-moved") &&
-    typistsOf(witnessCase).includes("A");
+  const typistA = typistsOf(witnessCase).includes("A");
   return [
     "default",
     ...(replacer === "A" || replacer === "B"
@@ -155,7 +153,7 @@ export function topologiesOf(
       : []),
     ...(api ? (["api-b"] as const) : []),
     ...(crossBuild ? (["all-on-a"] as const) : []),
-    ...(crossBuild && listMoveBesideA ? (["a-on-b"] as const) : []),
+    ...(crossBuild && typistA ? (["a-on-b"] as const) : []),
   ];
 }
 

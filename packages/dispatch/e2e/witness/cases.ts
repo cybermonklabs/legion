@@ -2233,6 +2233,16 @@ const listScenarios: readonly Scenario[] = [
     ),
     seed: dropSeed,
     steps: [tabTargetByB, typeKeptInTargetByA, apiWordAfterDrop],
+    // Page A of the previous release carries nothing: KEPT goes with the element B's Tab replaces,
+    // and KAPI as at main.
+    whenOld: {
+      A: {
+        lost: ["word KAPI", `word ${KEPT}`],
+        placement: inIntroDocument(
+          itemTwo(nestedList, [placed("KTARGET"), placed("KDROP")], "KTARGET KDROP")
+        ),
+      },
+    },
   }),
   // The API moves a whole list past a shorter one while page B types into one of its items and
   // checks another's box and page A types into a third. With a paragraph between the lists, both

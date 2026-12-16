@@ -160,6 +160,18 @@ test("a cross-build run adds every writer on a, and page A alone on the previous
   expect(rowExpectation(plan("K-api-move", "api-while-held", "all-on-a")).class).toBe("preserved");
   const listMove = named("K-api-move-list");
   expect(topologiesOf(listMove, 2, true)).toEqual(["default", "api-b", "all-on-a", "a-on-b"]);
+  // A case that names main's result for its edits still holds an old page A to its own result.
+  const adjacent = rowExpectation(plan("K-api-move-list-adjacent", "api-while-held", "a-on-b"));
+  expect(adjacent).toMatchObject({ class: "lost to a limit" });
+  expect(adjacent.namedLosses).toContain("word KNEW");
+  const apiWord = rowExpectation(plan("K-tab-api-word", "page-before-api", "a-on-b"));
+  expect(apiWord).toMatchObject({
+    class: "lost to a limit",
+    namedLosses: ["word KAPI", "word KEPT"],
+  });
+  expect(rowExpectation(plan("K-api-move-list-adjacent", "api-while-held", "default")).class).toBe(
+    "preserved"
+  );
   expect(topologiesOf(named("K-api-move-list-delete-third"), 2, true)).not.toContain("a-on-b");
   expect(topologyOf(listMove, 2, "a-on-b")).toMatchObject({
     pages: { A: "b", B: "a" },
