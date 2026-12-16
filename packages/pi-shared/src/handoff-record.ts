@@ -50,12 +50,13 @@ import { staleGitLockNote } from "./git-lock";
  * completion naming no commit says nothing about a head. A role of the deployment or of the
  * issue's plan writes no record and reports `@-`, which the daemon refuses
  * `HANDOFF_HEAD_MERGED_FORWARD` when it is a head a merge forward replaced. The tester's `test`
- * record goes as it stands in testing too, and the tool relays what the daemon answers: it refuses
- * a new completion whose record carries no check states serial (`CHECK_STATES_SERIAL_REQUIRED`)
- * and then one naming no head (`TESTED_HEAD_REQUIRED`), each naming the record to write again, and
- * answers a completion the release before recorded, sent again with its record unchanged,
- * `HANDOFF_ALREADY_RECORDED`. Only the daemon's record tells those two apart, so this module
- * refuses neither.
+ * record goes as it stands in testing too, and the tool relays what the daemon answers: that
+ * record decides the testing move's source, so the daemon refuses a completion whose record
+ * carries a check states serial and names no head (`TESTED_HEAD_REQUIRED`) or carries a verdict
+ * (`VERDICT_NOT_TAKEN`), and one whose record carries no serial and no verdict
+ * (`TESTER_VERDICT_REQUIRED`), and answers a completion the release before recorded, sent again
+ * with its record unchanged, `HANDOFF_ALREADY_RECORDED`. Only the daemon's read of the record
+ * tells those apart, so this module refuses none of them.
  *
  * While the step stands in implementing, the phase the implementer works, its round is the
  * commit its working copy stands on, `@-`, so its record and its branch are held to that commit:

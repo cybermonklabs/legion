@@ -200,7 +200,8 @@ func (s TaskScope) stepsToStart() []TaskScope {
 // holds the round, onItsWay says the review holds an approval while a push is on its way, and told
 // is the task's current head. For the tester, failing is the testing move back the held states at
 // its tested head decide (judgeTested), nil for a pass, and testWaits says those states decide
-// nothing yet.
+// nothing yet; a tester whose test record carries no serial is judged by its verdict instead
+// (decideTesting), so failing and testWaits are both unset and passed reads that verdict.
 type joinedStep struct {
 	place       int
 	row         record.PhaseRow
@@ -215,14 +216,15 @@ type joinedStep struct {
 }
 
 // passed says whether the step's report is a pass: the reviewer's approval, the tester's check
-// states with no check that fails at its tested head, and another role's verdict pass. An approval
+// states with no check that fails at its tested head, or, where its record carries no serial, its
+// own verdict, and another role's verdict pass. An approval
 // that stands on unchanged heads and waits only on GitHub's merge state (waiting) is a pass:
 // GitHub's answer decides when the join may advance, not the review's verdict.
 func (j joinedStep) passed() bool {
-	switch j.row.Role {
-	case claim.RoleReviewer:
+	switch {
+	case j.row.Role == claim.RoleReviewer:
 		return j.review == roundApproved || j.waiting
-	case claim.RoleTester:
+	case j.row.Role == claim.RoleTester && j.row.StatesSerial != nil:
 		return j.failing == nil
 	}
 	return j.row.Verdict == "pass"
@@ -372,7 +374,7 @@ func (e *Engine) settleJoin(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 				steps[i].told = pr.HeadSHA
 			}
 		}
-		if role == claim.RoleTester {
+		if role == claim.RoleTester && row.StatesSerial != nil {
 			judged, err := e.judgeTested(ctx, tx, issue, row, pr)
 			if err != nil {
 				return err
@@ -403,9 +405,10 @@ func (e *Engine) settleJoin(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 		}
 	}
 	// The tester's inputs are attested here, once the states decide its step on the head the join
-	// settles on, as a lone testing step attests them when its move is decided (decideTesting).
+	// settles on, as a lone testing step attests them when its move is decided (decideTesting). A
+	// tester whose record carries no serial attested them at its completion, from its verdict.
 	for _, step := range steps {
-		if step.row.Role != claim.RoleTester {
+		if step.row.Role != claim.RoleTester || step.row.StatesSerial == nil {
 			continue
 		}
 		if s, err = e.testerAttestations(ctx, tx, s, step.row, step.failing != nil); err != nil {

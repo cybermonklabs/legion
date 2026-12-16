@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+    Daemon API contract entry `20261216064430` serial-less-tester-verdict: the tester's `test`
+    record decides what moves its completion of testing. A record that carries
+    `check_states_serial` moves by Dispatch's check states, and the completion carries no verdict
+    (`400 VERDICT_NOT_TAKEN`), names the head it tested while its task stands in testing
+    (`400 TESTED_HEAD_REQUIRED`), and may name `returnTo` and `failedTasks`, which the move uses
+    only if the checks fail. A record that carries none, as a Dispatch that publishes no check
+    states writes, moves by the tester's verdict: the completion carries pass or fail on every
+    plugin contract (`400 TESTER_VERDICT_REQUIRED`), names `returnTo` only with the fail
+    (`400 RETURN_TO_NEEDS_FAIL`) and `failedTasks` only with the fail
+    (`409 FAILED_TASKS_NEED_FAILURE`), and needs no tested head. Its key keeps the verdict segment
+    the release before wrote, so a completion that release recorded, sent again naming the same
+    record, still answers `409 HANDOFF_ALREADY_RECORDED`, before any of those refusals. The route
+    reads the test record before it judges the verdict. No refusal records anything. The daemon no
+    longer refuses a tester's completion whose record carries no serial
+    (`409 CHECK_STATES_SERIAL_REQUIRED`, entry `20261207081611`, which this entry replaces).
+time: 2026-12-16T06:44:30Z
+custom:
+    Issue: serial-less-tester-verdict

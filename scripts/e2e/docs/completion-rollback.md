@@ -66,7 +66,7 @@ The original session, launch generation and pane/shim/bridge/host PIDs and host 
 Before stopping H, the proof records unresolved pod-replacement preparations and requires that read to be empty.
 The current daemon must resolve a preparation before downgrade.
 An older daemon does not honor it.
-The proof then stops H alone and extracts the actual fenced command from [The ways back a rollback runs](../../../docs/kubernetes.md#the-ways-back-a-rollback-runs) in H's checkout.
+The proof then stops H alone and extracts the actual fenced command from [The ways back a rollback runs](../../../docs/kubernetes/the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs) in H's checkout.
 It substitutes the resolved target tag and private connection inputs, then executes that command against the isolated store.
 The command selects migrations by the store's recorded set minus the target tag's files, in reverse `applied_at` order with version as its tie-breaker.
 The driver does not compare version numbers to infer release membership.

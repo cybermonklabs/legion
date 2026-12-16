@@ -97,7 +97,7 @@ func appliedFactKinds(t *testing.T) []string {
 			PullRequestMergeStateUnread PullRequestMergeability PullRequestMerged PullRequestMissing
 			PullRequestOpened PullRequestReview PullRequestReviewRequests PullRequestDraft PullRequestSynchronized Push
 			ReparentRead RestartPhase RetroBoundEnded RetroReport RetryOrEscalate SessionLost
-			SessionStoreFault SignOff TaskJoined TaskStopped TestingHeadUnread VolumeNearFull WaitDeclared WaitDue WaitNews
+			SessionStoreFault SignOff TaskJoined TaskStopped TestingFenceUnmet TestingHeadUnread VolumeNearFull WaitDeclared WaitDue WaitNews
 			WorkerBackgroundStalled WorkerSilent`,
 		"admit.go": `
 			ChildAdoption ControllerTick DispatchConsumerPosition DispatchIssue EntrySweep Handover
@@ -539,6 +539,9 @@ func zeroFact(t *testing.T, kind string) intake.Fact {
 		// The end of a read of a pull request after a tester's completion, which names no issue
 		// here, so it moves nothing.
 		intake.TestingHeadUnread{},
+		// The bound of the testing move's wait for the check states, which names no issue here, so
+		// it moves nothing.
+		intake.TestingFenceUnmet{},
 		// A role's report of a defect and the architect's withdrawal of one, which name no issue
 		// here, so each is refused ISSUE_NOT_FOUND and moves nothing: neither call moves a phase.
 		intake.DefectReport{}, intake.DefectWithdrawal{},

@@ -5,9 +5,9 @@
 -- 20261207134405_phase_verdict_gone rewrites every project's queued phase-finished step notices
 -- from `verdict` to `step_verdict`, a form the release before refuses (its outbox decoder sets
 -- DisallowUnknownFields and has no `step_verdict` field), and its ways back drop
--- `phases.states_serial` and `phases.return_to`, which this release reads for every project. So
--- this is not a rolling upgrade: stop every daemon of the database before the migration, and start
--- the earlier release only after the full set of ways back has run.
+-- `phases.states_serial`, `phases.return_to` and `phases.failed_tasks`, which this release reads
+-- for every project. So this is not a rolling upgrade: stop every daemon of the database before
+-- the migration, and start the earlier release only after the full set of ways back has run.
 --
 -- Dispatch counts each issue's check.state_changed events from 1, one counter across all its heads
 -- (intake.DispatchCheckState.Serial), and a test record carries the serial through which Dispatch
@@ -38,7 +38,8 @@
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
 -- .down.sql file exists. The release before this one names neither table, and decodes no outbox
--- row of the kind testing_head_read, so the way back deletes each such row. The drops and the
+-- row of the kinds testing_head_read and testing_fence_bound, so the way back deletes each such
+-- row. The drops and the
 -- delete of this migration's row go together, and are owed to the roll-forward rather than to the
 -- release before, which needs none of them: with the tables gone and the row deleted, store.apply
 -- finds no row of this version and runs this file again, which creates both tables empty and sets
@@ -50,7 +51,7 @@
 -- begin;
 -- drop table if exists check_state_serials;
 -- drop table if exists check_state_cursors;
--- delete from outbox where kind = 'testing_head_read';
+-- delete from outbox where kind in ('testing_head_read', 'testing_fence_bound');
 -- delete from schema_version where version = 20261207134404;
 -- commit;
 create table check_state_serials (

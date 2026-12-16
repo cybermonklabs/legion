@@ -154,9 +154,10 @@ func recordsNothingOf(t *testing.T, h *harness, facts *factRecorder, key, stored
 // is the same completion while the issue still stands in testing.
 //
 // The fault it catches is a lookup of the release before's keys at the task's position now alone,
-// which a move of that release's changed: each row is refused CHECK_STATES_SERIAL_REQUIRED, the
-// behind one by the entry fence (its control: keyedBefore's walk of the positions the resent
-// completion can have been keyed at removed).
+// which a move of that release's changed: each row, whose record carries no serial and whose
+// completion no verdict, is refused TESTER_VERDICT_REQUIRED, the behind one by the entry fence (its
+// control: keyedBefore's walk of the positions the resent completion can have been keyed at
+// removed).
 func TestACompletionRecordedBeforeTheReleaseIsAnsweredAlreadyRecordedWhereverItsVerdictMovedTheIssue(t *testing.T) {
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	for n, tc := range []struct {
@@ -251,12 +252,13 @@ func TestACompletionRecordedBeforeTheReleaseIsAnsweredAlreadyRecordedWhereverIts
 // own: every part of the key but the issue's position and the verdict is the resent call's, and the
 // lookup at an earlier position is made only while the tester's row holds the claim's own
 // completion naming the same record at the same version. So each completion below, whose test record
-// carries no check states serial, is answered as it is with no such key stored: the release before
-// stored a key of the same record at testing, and the issue stands in reviewing, or back in
-// implementing a pass on, where the key differs from the completion's own by the tree's generation,
-// the issue's, the run, the task, the return step it names or does not, or where the row holds
-// another claim's completion or another version of the record; each is refused
-// CHECK_STATES_SERIAL_REQUIRED. A tester whose next start of testing cleared its row, now behind
+// carries no check states serial and which names no verdict, is answered as it is with no such key
+// stored: the release before stored a key of the same record at testing, and the issue stands in
+// reviewing, or back in implementing a pass on, where the key differs from the completion's own by
+// the tree's generation, the issue's, the run, the task, the return step it names or does not, or
+// where the row holds another claim's completion or another version of the record; each is
+// refused TESTER_VERDICT_REQUIRED, since its record leaves the move to the tester's verdict. A
+// tester whose next start of testing cleared its row, now behind
 // that start's run's entry, is refused HANDOFF_STALE_ENTRY by the entry fence, as a new entry's
 // completion is. A record another session wrote is refused HANDOFF_SESSION_MISMATCH: the record is
 // held to the claim's session before any completion is answered as received. None records
@@ -384,7 +386,7 @@ func TestAResentCompletionTakesNoOtherCompletionsKeyOfTheReleaseBefore(t *testin
 
 			status, code, says := tc.status, tc.code, tc.writes
 			if code == "" {
-				status, code, says = http.StatusConflict, "CHECK_STATES_SERIAL_REQUIRED", "carries no check states serial"
+				status, code, says = http.StatusBadRequest, "TESTER_VERDICT_REQUIRED", "carries no check states serial"
 			}
 			message := refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Commit: headSHA, HandoffID: written, HandoffVersion: 1,
 				ReturnTo: tc.returnTo}), status, code)

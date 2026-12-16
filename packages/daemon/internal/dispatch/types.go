@@ -1163,8 +1163,9 @@ func artifactNotFound(refusal *Error) bool {
 // `check_states_serial`: the issue's check states serial Dispatch stored once each state the
 // tester's results changed was published, so every check.state_changed event those results caused
 // carries a serial at or below it, and 0 for an issue with no state event yet. It is nil where
-// Dispatch answers none: every other phase's record, and a test record written before Dispatch
-// kept one, which the completion route refuses (api's handoffRecord, CHECK_STATES_SERIAL_REQUIRED).
+// Dispatch answers none: every other phase's record, and a test record a Dispatch that publishes
+// no check states wrote, whose completion the testing move takes by the tester's verdict instead
+// (api's answerCompletion, TESTER_VERDICT_REQUIRED).
 type Handoff struct {
 	ID                string
 	IssueKey          string

@@ -33,7 +33,10 @@ func completionAttestations(s TaskScope, row record.PhaseRow, run record.Run, fa
 	inputs := s.plan.AttestedInputs(w.Task, w.Place.Position)
 	fails := fact.Verdict == "fail" || fact.Role == claim.RoleReviewer && (len(fact.FailedTasks) > 0 || row.Decision != nil && row.Decision.State == "changes_requested")
 	if fact.Role == claim.RoleTester {
-		fails = len(fact.FailedTasks) > 0
+		// The states at the tested head decide a tester's step, so the inputs it names are failed
+		// only once they do (testerAttestations); where its test record carries no serial, no state
+		// of that head is published and its own verdict decides, at its completion.
+		fails = len(fact.FailedTasks) > 0 || fact.StatesSerial == nil && fact.Verdict == "fail"
 	}
 	failed, refusal := intake.AttestationReport(s.plan, w.Task, w.Place.Position, fact.FailedTasks, fails)
 	if refusal != nil {
@@ -598,12 +601,16 @@ func joinedAttestationNeedsRejoin(stored *record.StoredPlan, task record.PlanTas
 	return false
 }
 
-// testerFailedAt says the check states at the head the tester tested fail its step, row being the
-// tester's completion and pr the pull request of its task (judgeTested), false for a row of
-// another role or a judgement that still waits.
+// testerFailedAt says the tester's step failed, row being its completion and pr the pull request
+// of its task: the check states at the head it tested fail it (judgeTested), or, where its test
+// record carries no serial, its own verdict does (verdictMove). It is false for a row of another
+// role and for a judgement that still waits.
 func (e *Engine) testerFailedAt(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.PhaseRow, pr *record.PullRequest) (bool, error) {
 	if row.Role != claim.RoleTester || !row.Completed() {
 		return false, nil
+	}
+	if row.StatesSerial == nil {
+		return row.Verdict == "fail", nil
 	}
 	judged, err := e.judgeTested(ctx, tx, issue, row, pr)
 	return judged.back != nil, err

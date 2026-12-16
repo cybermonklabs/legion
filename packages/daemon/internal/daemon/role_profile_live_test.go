@@ -1017,8 +1017,8 @@ func (l *roleProfileLeg) daemonEnviron() []string {
 	return environ
 }
 
-// tmuxRuntime is the tmux runtime boot's factory (tmuxRuntime, daemon.go) builds, from the same
-// options (tmuxOptions) and launchers (resolveLaunchers, Oh My Pi's included), with the pane's
+// tmuxRuntime is the tmux runtime boot's factory (tmuxRuntime, daemon_tmux.go) builds, from the
+// same options (tmuxOptions) and launchers (resolveLaunchers, Oh My Pi's included), with the pane's
 // `legion` this checkout's rather than this test binary. It hands no gh bundle source: the panes
 // of this proof push nothing, as a daemon with no GitHub Apps hands none.
 func (l *roleProfileLeg) tmuxRuntime(environ []string, lookup func(string) (string, bool), getenv func(string) string, log *slog.Logger) runtimeFactory {

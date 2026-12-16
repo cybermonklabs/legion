@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -365,5 +366,52 @@ func TestTheStatesFenceNeedsEverySerialThroughTheHandoffs(t *testing.T) {
 		return records.PutCheckStateSerial(ctx, tx, "ACME-1", 0)
 	}); err == nil || !strings.Contains(err.Error(), "serial 0") {
 		t.Fatalf("putting serial 0 answered %v, want an error naming it: a serial counts from 1", err)
+	}
+}
+
+// A tester's verdict reads back only from a row that holds no check states serial, the completion
+// whose test record named none and which its verdict decides (phaseColumns). The same row with a
+// serial, 0 included, reads no verdict, since the check states decide it; a deployment role's
+// verdict reads back whatever its serial. Control: with phaseColumns masking every tester's
+// verdict, the first read answers "" (the fault the nil-serial fallback met).
+func TestATestersVerdictReadsBackOnlyFromARowWithNoSerial(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	var records Store = NewStore()
+	issue := issueFixture("LEGION-288")
+	inTx(t, st, func(tx pgx.Tx) { must(t, writeIssue(ctx, tx, records, issue)) })
+	verdictOf := func(role claim.Role, serial *int64, verdict string) string {
+		t.Helper()
+		var read string
+		inTx(t, st, func(tx pgx.Tx) {
+			must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: role, Claim: claim.Token("legion-288-" + string(role)),
+				HandoffCommit: checkStatesH1, StatesSerial: serial, Verdict: verdict, Summary: "done"}))
+			rows, err := records.Phases(ctx, tx, issue.Key)
+			must(t, err)
+			for _, row := range rows {
+				if row.Role == role {
+					read = row.Verdict
+				}
+			}
+		})
+		return read
+	}
+	for _, tc := range []struct {
+		name    string
+		role    claim.Role
+		serial  *int64
+		verdict string
+		want    string
+	}{
+		{"a tester's row with no serial", claim.RoleTester, nil, "pass", "pass"},
+		{"the tester's row with serial 3", claim.RoleTester, new(int64(3)), "pass", ""},
+		{"the tester's row with serial 0", claim.RoleTester, new(int64(0)), "fail", ""},
+		{"the tester's row with no serial again", claim.RoleTester, nil, "fail", "fail"},
+		{"a deployment role's row with a serial", "checker", new(int64(3)), "fail", "fail"},
+	} {
+		if got := verdictOf(tc.role, tc.serial, tc.verdict); got != tc.want {
+			t.Errorf("%s written with verdict %q reads %q, want %q", tc.name, tc.verdict, got, tc.want)
+		}
 	}
 }

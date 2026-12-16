@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+    `LegionHandoffCompleteRequest` documents that the tester's `test` record decides what moves its completion of testing: a record that carries the check states serial moves by Dispatch's check states, and the completion carries no verdict and names the tested head; a record that carries none moves by the tester's verdict, pass or fail (`400 TESTER_VERDICT_REQUIRED`), with `returnTo` and `failedTasks` only beside the fail. The plugin sends the tester's record as it stands for the daemon to decide, and the daemon still answers `409 HANDOFF_ALREADY_RECORDED` to a completion the release before recorded.
+time: 2026-12-16T06:44:30Z
+custom:
+    Issue: serial-less-tester-verdict

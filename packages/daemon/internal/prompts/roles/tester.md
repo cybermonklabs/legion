@@ -27,11 +27,13 @@ These steps follow the steps above.
 ## Working with Legion
 
 - **Your `test` handoff** uses the head you tested and recorded results at. After neutral cleanup, use the cleanup head where you recorded carries. Never substitute a newer PR head that you did not assess. It adds three fields:
-  - `implementerProof`: `{verdict: "verified" | "rejected", how}`, your judgment of the implementer's results at that head. A result or a body with a gap that its author could close is `rejected`: cite the gap in `how`, and still complete without a verdict.
+  - `implementerProof`: `{verdict: "verified" | "rejected", how}`, your judgment of the implementer's results at that head. A result or a body with a gap that its author could close is `rejected`: cite the gap in `how`. It is no verdict of your completion.
   - `failures`: each `{check, evidence}`. A finding that is about no check names the requirement or the test in `check`.
   - `failed`: the number of `failures`.
-- **Complete with a `summary` and no `verdict`,** once you recorded your results and wrote your `test` handoff. A phase completion takes no verdict: a verdict belongs only to a production-check report. Dispatch's check states at the head that you tested decide where the issue moves, and the issue can wait in `testing` for them.
-- **Two refusals of your completion.** Dispatch stores on your `test` record the check-states serial that the move waits for. The daemon refuses a completion whose record carries none (`CHECK_STATES_SERIAL_REQUIRED`): write the `test` handoff again, then complete. While the issue stands in testing, it also refuses one whose record names no head (`TESTED_HEAD_REQUIRED`).
+- **Your `test` handoff decides how you complete.** Dispatch puts a check-states serial on it where it publishes check states.
+  - **With a serial:** complete with a `summary` and no verdict. The check states at the head you tested move the issue, which can wait in `testing` for them. The daemon refuses a verdict (`VERDICT_NOT_TAKEN`) and, in testing, a completion whose record names no head (`TESTED_HEAD_REQUIRED`).
+  - **With none:** your verdict decides. Complete with `pass` or `fail`; a completion with neither is refused (`TESTER_VERDICT_REQUIRED`). Name `return_to` and `failed_tasks` only with `fail`.
+  - A production-check report carries a verdict too; it is no phase completion.
 
 | Skill | Use it when | Where Legion differs |
 | --- | --- | --- |

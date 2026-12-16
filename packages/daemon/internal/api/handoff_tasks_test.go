@@ -687,14 +687,14 @@ func TestACompletionSentAgainIsRefusedNamingItsTask(t *testing.T) {
 // a fail that named its return step on such a record. The same completion through this release's
 // route, which sends no verdict, is refused naming task a, applies no fact, tells the completion
 // hook nothing, and records no key of its own. The rows on a record with no serial are answered so
-// too, not refused for the serial.
+// too, not refused for the verdict that record leaves to the tester.
 //
 // The fault it catches is a tester's completion looked up under this release's key alone, whose
 // verdict segment is empty, so a completion the release before took is taken a second time and
-// moves its task again, or is refused CHECK_STATES_SERIAL_REQUIRED where its record carries no
-// serial (its control: answerCompletion's lookup of the release before's keys removed, under which
-// the pass and the fail are answered 200 and applied, and the other two rows are refused
-// CHECK_STATES_SERIAL_REQUIRED).
+// moves its task again, or is refused TESTER_VERDICT_REQUIRED where its record carries no serial
+// (its control: answerCompletion's lookup of the release before's keys removed, under which the
+// pass and the fail are answered 200 and applied, and the other two rows are refused
+// TESTER_VERDICT_REQUIRED).
 func TestACompletionRecordedBeforeTheReleaseIsAnsweredAlreadyRecorded(t *testing.T) {
 	const key = "LEGION-226"
 	for _, tc := range []struct {

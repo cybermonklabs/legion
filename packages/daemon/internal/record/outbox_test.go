@@ -419,7 +419,7 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 		OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRoleMessage, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk,
 		OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindClaimRelease, OutboxKindDesignGatesPublish,
 		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindDesignChanges, OutboxKindRoleHoldersPublish,
-		OutboxKindStepRecord, OutboxKindConflictConfirm, OutboxKindTestingHeadRead, OutboxKindMergeForward, OutboxKindPlanRecord,
+		OutboxKindStepRecord, OutboxKindConflictConfirm, OutboxKindTestingHeadRead, OutboxKindTestingFenceBound, OutboxKindMergeForward, OutboxKindPlanRecord,
 		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead,
 		OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead, OutboxKindForwardMergeRead,
 		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound, OutboxKindWaitDue}
@@ -521,6 +521,9 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		// The read of a pull request after a tester's completion reads it from GitHub and applies
 		// what it read as a fact, as the conflict's second read does, and starts no turn.
 		OutboxKindTestingHeadRead: "",
+		// The bound of the testing move's wait for the check states applies a fact, whose notice to
+		// the architect is a row of its own, and starts no turn.
+		OutboxKindTestingFenceBound: "",
 		// The read of a pull request an issue links reads it from GitHub in its own repository and
 		// applies what it read as a fact, as the conflict's second read does, and starts no turn.
 		OutboxKindPullRequestLinkRead: "",

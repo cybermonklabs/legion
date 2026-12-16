@@ -289,13 +289,29 @@ func (r *statesProof) complete(issue *statesIssue, summary string) time.Time {
 // since the moment the command returns says nothing of when the turn ran.
 func (r *statesProof) completeAnswer(issue *statesIssue, summary string) (toolResult, time.Time) {
 	r.t.Helper()
+	return r.completeArgs(issue, map[string]any{"op": "handoff_complete", "summary": summary})
+}
+
+// completeVerdictAnswer is completeAnswer with the tester's verdict, which its test record's
+// missing check states serial makes the testing move's own (api's TESTER_VERDICT_REQUIRED).
+func (r *statesProof) completeVerdictAnswer(issue *statesIssue, summary, verdict string) (toolResult, time.Time) {
+	r.t.Helper()
+	return r.completeArgs(issue, map[string]any{"op": "handoff_complete", "summary": summary, "verdict": verdict})
+}
+
+// completeArgs has the tester's pane complete testing through its real `legion` tool with args:
+// an operator's task (`legion claims deliver`) starts a turn the tester's stand-in answers with
+// one call of handoff_complete carrying them. It answers what the tool answered the turn, and the
+// moment of the completion.
+func (r *statesProof) completeArgs(issue *statesIssue, args map[string]any) (toolResult, time.Time) {
+	r.t.Helper()
 	token := r.token(issue.key, claim.RoleTester)
 	r.until("completion", "the tester's pane to be between turns", time.Minute, func() bool {
 		state := r.claim(token).State
 		return state == string(supervise.StateIdle) || state == string(supervise.StateReady)
 	})
 	marker := fmt.Sprintf("CHECK-STATES %s: complete testing (%d)", issue.key, time.Now().UnixNano())
-	call := r.panes.tester.arm(marker, map[string]any{"op": "handoff_complete", "summary": summary}, true)
+	call := r.panes.tester.arm(marker, args, true)
 	defer call.release()
 	task := marker + " with the legion tool."
 	from := r.daemon.count()
@@ -458,8 +474,9 @@ func (p *statesPlayed) serve() {
 // completePlayed posts the driver's tester's completion of testing to the daemon's route, as the
 // `legion` tool's handoff_complete posts one: a grant minted for the claim now, then the
 // completion, naming issue's newest test record at its version and the tested head, with summary
-// and no verdict. It answers the status and the refusal, if any, and the moment it posted.
-func (r *statesProof) completePlayed(issue *statesIssue, summary string) (int, api.Failure, time.Time) {
+// and verdict, "" for none. It answers the status and the refusal, if any, and the moment it
+// posted.
+func (r *statesProof) completePlayed(issue *statesIssue, summary, verdict string) (int, api.Failure, time.Time) {
 	t := r.t
 	t.Helper()
 	p := issue.played
@@ -473,7 +490,7 @@ func (r *statesProof) completePlayed(issue *statesIssue, summary string) (int, a
 		t.Fatalf("decode the grant of %s: %v", p.token, err)
 	}
 	record := r.dispatch.latest(issue.key, "test")
-	request := api.HandoffCompleteRequest{GrantID: granted.GrantID, Summary: summary, Commit: issue.h1(), HandoffID: record.ID, HandoffVersion: record.Version}
+	request := api.HandoffCompleteRequest{GrantID: granted.GrantID, Summary: summary, Verdict: verdict, Commit: issue.h1(), HandoffID: record.ID, HandoffVersion: record.Version}
 	posted := time.Now()
 	status, body = r.d.request(http.MethodPost, "/legion/v1/handoff/complete", request, false)
 	var failure api.Failure
@@ -482,7 +499,7 @@ func (r *statesProof) completePlayed(issue *statesIssue, summary string) (int, a
 			t.Fatalf("decode the refusal %s: %v", body, err)
 		}
 	}
-	r.note("the driver-played tester %s posted POST /legion/v1/handoff/complete naming test record %s version %d at %s, no verdict: %d %s %s",
-		p.token, record.ID, record.Version, issue.h1(), status, failure.Code, failure.Error)
+	r.note("the driver-played tester %s posted POST /legion/v1/handoff/complete naming test record %s version %d at %s, verdict %q: %d %s %s",
+		p.token, record.ID, record.Version, issue.h1(), verdict, status, failure.Code, failure.Error)
 	return status, failure, posted
 }

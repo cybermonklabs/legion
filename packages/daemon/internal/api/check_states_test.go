@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -152,68 +153,102 @@ func TestATestersCompletionNamingNoHeadIsRefused(t *testing.T) {
 	}
 }
 
-// A tester's completion whose test record carries no check states serial, as one written before
-// Dispatch stored the serial does, is refused 409 CHECK_STATES_SERIAL_REQUIRED on either contract
-// and records nothing: no fact, no key, no change to the tester's row, and the issue stays in
-// testing. The route reads the record before it decides the tested head, so a completion that
-// names no commit either is refused for its serial. The tester writes its test handoff again,
-// which Dispatch stores a serial on, 0 here, for an issue with no state event when it was written,
-// and the completion naming it is taken with that serial and moves the issue by the states.
-func TestATestersCompletionWhoseRecordCarriesNoSerialIsRefused(t *testing.T) {
+// The tester's test record decides which source decides its completion of testing. A record that
+// carries no check states serial was written by a Dispatch that publishes no check states, so the
+// tester's verdict decides: the completion must carry pass or fail, on either plugin contract, and
+// is refused 400 TESTER_VERDICT_REQUIRED otherwise, recording nothing. A pass or a fail is taken,
+// its fact carrying the verdict and no serial under the key with that verdict's segment, and a
+// return step names it only with the fail (RETURN_TO_NEEDS_FAIL). A record that carries a serial
+// moves by the check states, and a verdict beside it is refused (VERDICT_NOT_TAKEN).
+func TestATestersVerdictDecidesWhereItsTestRecordCarriesNoSerial(t *testing.T) {
 	const issue = "LEGION-208"
+	why := "carries no check states serial, so the Dispatch that wrote it publishes no check states and the tester's verdict decides"
 	for _, tc := range []struct {
-		name    string
-		legacy  bool
-		commit  string
-		verdict string
+		name     string
+		legacy   bool
+		serial   bool
+		verdict  string
+		returnTo *int
+		code     string
+		says     string
 	}{
-		{name: "current contract", commit: headSHA},
-		{name: "current contract naming no commit"},
-		{name: "previous contract", legacy: true, commit: headSHA, verdict: "pass"},
+		{name: "no verdict", code: "TESTER_VERDICT_REQUIRED", says: why},
+		{name: "no verdict from the previous contract", legacy: true, code: "TESTER_VERDICT_REQUIRED", says: why},
+		{name: "a pending", verdict: "pending", code: "TESTER_VERDICT_REQUIRED", says: why},
+		{name: "a pass", verdict: "pass"},
+		{name: "a pass from the previous contract", legacy: true, verdict: "pass"},
+		{name: "a fail naming its return step", verdict: "fail", returnTo: new(1)},
+		{name: "a pass naming a return step", verdict: "pass", returnTo: new(1), code: "RETURN_TO_NEEDS_FAIL", says: "with the verdict fail"},
+		{name: "a pass beside a record that carries a serial", serial: true, verdict: "pass", code: "VERDICT_NOT_TAKEN", says: "carries no verdict"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			facts := &factRecorder{}
-			h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard, facts)
+			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 			seedIssueAt(t, h, issue, phase.Testing)
-			seedPullRequest(t, h, issue, headSHA)
-			seedEntry(t, h, issue, claim.RoleTester, 1)
 			tester := newLiveClaim(t, h, issue, claim.RoleTester)
 			written := tester.writeUnserialedTestHandoff(1)
+			if tc.serial {
+				written = tester.writeTestHandoff(1, 0)
+			}
 			if tc.legacy {
 				h.makeStale(t, tester.token, tester.session, tester.secret, entryNumber(testingCompletionContract)-1)
 			}
 			before := phaseRowOf(t, h, issue, claim.RoleTester)
-			if before == nil || before.Completed() {
-				t.Fatalf("the tester's row before the completion = %+v, want an open entry", before)
-			}
-
-			message := refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "Every check ran.",
-				Verdict: tc.verdict, Commit: tc.commit, HandoffID: written, HandoffVersion: 1}), http.StatusConflict, "CHECK_STATES_SERIAL_REQUIRED")
-			for _, want := range []string{"carries no check states serial", "dispatch handoff-write --issue " + issue + " --phase test --body-file <file>", "nothing was recorded"} {
-				if !strings.Contains(message, want) {
-					t.Fatalf("the refusal = %q, want it to say %q", message, want)
+			req := HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "Every check ran.", Verdict: tc.verdict, ReturnTo: tc.returnTo,
+				Commit: headSHA, HandoffID: written, HandoffVersion: 1}
+			if tc.code != "" {
+				message := refused(t, h.complete(req), http.StatusBadRequest, tc.code)
+				if !strings.Contains(message, tc.says) {
+					t.Fatalf("the refusal = %q, want it to say %q", message, tc.says)
 				}
+				if got := facts.recorded(); len(got) != 0 {
+					t.Fatalf("facts after the refusal = %#v, want none", got)
+				}
+				if keys := completionKeys(t, h, issue); len(keys) != 0 {
+					t.Fatalf("the completion keys after the refusal = %q, want none", keys)
+				}
+				if after := phaseRowOf(t, h, issue, claim.RoleTester); !reflect.DeepEqual(after, before) {
+					t.Fatalf("the tester's row after the refusal = %+v, want it unchanged: %+v", after, before)
+				}
+				return
 			}
-			if got := facts.recorded(); len(got) != 0 {
-				t.Fatalf("facts after the refusal = %#v, want none", got)
+			completion(t, h.complete(req))
+			fact := lastCompletion(t, facts)
+			if fact.Role != claim.RoleTester || fact.HandoffRecord != written || fact.Verdict != tc.verdict || fact.StatesSerial != nil {
+				t.Fatalf("the completion = %+v, want the tester's naming %s with the verdict %s and no serial", fact, written, tc.verdict)
 			}
-			if keys := completionKeys(t, h, issue); len(keys) != 0 {
-				t.Fatalf("the completion keys after the refusal = %q, want none", keys)
+			want := fmt.Sprintf("handoff:%s:1:1:1:tester:testing:%s:0:%s:%s", issue, plan.DefaultTask, written, tc.verdict)
+			if tc.returnTo != nil {
+				if fact.ReturnTo != *tc.returnTo {
+					t.Fatalf("the completion returns to %d, want %d", fact.ReturnTo, *tc.returnTo)
+				}
+				want += fmt.Sprintf(":%d", *tc.returnTo)
 			}
-			if after := phaseRowOf(t, h, issue, claim.RoleTester); !reflect.DeepEqual(after, before) {
-				t.Fatalf("the tester's row after the refusal = %+v, want it unchanged: %+v", after, before)
+			if keys := completionKeys(t, h, issue); len(keys) != 1 || keys[0] != want {
+				t.Fatalf("the completion keys = %q, want [%q]", keys, want)
 			}
-			assertIssuePhase(t, h, phase.Testing)
-
-			again := tester.writeTestHandoff(2, 0)
-			testedAs(t, h, issue, headSHA, true)
-			completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "Every check ran.",
-				Verdict: tc.verdict, Commit: headSHA, HandoffID: again, HandoffVersion: 2}))
-			if fact := lastCompletion(t, facts); fact.HandoffRecord != again || !serialIs(fact.StatesSerial, 0) {
-				t.Fatalf("the completion = %+v, want the tester's naming %s with the record's serial 0", fact, again)
-			}
-			assertIssuePhase(t, h, phase.Reviewing)
 		})
+	}
+}
+
+// Where the tester's test record carries no serial, its verdict decides, and its failed inputs
+// follow the verdict as a review's do: a pass naming one is refused 409 FAILED_TASKS_NEED_FAILURE
+// and records nothing, and a fail naming it is taken, its fact carrying both.
+func TestATestersFailedInputsNeedItsFailWhereItsTestRecordCarriesNoSerial(t *testing.T) {
+	const key = "LEGION-211"
+	h, facts, tester, req := attestationHandoffFixture(t, claim.RoleTester, nil)
+	req.HandoffID = tester.writeUnserialedTestHandoff(1)
+	req.Verdict, req.FailedTasks, req.GrantID = "pass", []string{"a"}, tester.grant(t)
+	refused(t, h.complete(req), http.StatusConflict, "FAILED_TASKS_NEED_FAILURE")
+	if got := facts.recorded(); len(got) != 0 {
+		t.Fatalf("facts after the refusal = %#v, want none", got)
+	}
+	if keys := completionKeys(t, h, key); len(keys) != 0 {
+		t.Fatalf("the completion keys after the refusal = %q, want none", keys)
+	}
+	req.Verdict, req.GrantID = "fail", tester.grant(t)
+	completion(t, h.complete(req))
+	if fact := lastCompletion(t, facts); fact.Verdict != "fail" || fact.StatesSerial != nil || !slices.Equal(fact.FailedTasks, []string{"a"}) {
+		t.Fatalf("the completion = %+v, want the verdict fail, no serial and the failed input a", fact)
 	}
 }
 

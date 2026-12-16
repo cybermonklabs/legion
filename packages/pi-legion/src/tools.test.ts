@@ -1044,8 +1044,9 @@ test("every phase worker is given the same description of the legion tool", asyn
   );
   expect(new Set(described).size).toBe(1);
   // Each worker's tool, built as toolFor builds it, refuses a step's completion carrying a
-  // verdict before it asks the daemon anything.
-  for (const role of ["planner", "implementer", "tester", "reviewer", "merger"] as const) {
+  // verdict before it asks the daemon anything. The tester's goes to the daemon, which reads its
+  // test record and decides (TESTER_VERDICT_REQUIRED, VERDICT_NOT_TAKEN).
+  for (const role of ["planner", "implementer", "reviewer", "merger"] as const) {
     const { calls, daemon } = recordingDaemon({});
     const result = await createLegionTool({
       pi,
@@ -2229,15 +2230,26 @@ test("a reviewer of a task that stands behind the issue's phase reports its own 
  * of its look gives the checking role. */
 const LOOK_ID = "AW4FVNJMOMMYLHJQ7XVPHX5RIA";
 
+// refusedVerdict is the verdict the tool refuses before any daemon call for a worker of role, and
+// the code it names. A tester's pass or fail goes to the daemon, which reads its test record and
+// decides (TESTER_VERDICT_REQUIRED where that record carries no check states serial), so only its
+// pending, which no record takes, is refused here.
+function refusedVerdict(role: string): { verdict: "pass" | "pending"; code: string } {
+  return role === "tester"
+    ? { verdict: "pending", code: "TESTER_VERDICT_REQUIRED" }
+    : { verdict: "pass", code: "VERDICT_NOT_TAKEN" };
+}
+
 async function expectStepVerdictRefused(
   calls: readonly unknown[],
-  run: () => Promise<unknown>
+  run: () => Promise<unknown>,
+  code = "VERDICT_NOT_TAKEN"
 ): Promise<void> {
   const sent = calls.length;
   const refused = await run();
   expect(refused).toMatchObject({
     isError: true,
-    content: [{ type: "text", text: expect.stringContaining("VERDICT_NOT_TAKEN") }],
+    content: [{ type: "text", text: expect.stringContaining(code) }],
   });
   expect(calls).toHaveLength(sent);
 }
@@ -2287,15 +2299,28 @@ test("a named look's report posts its check_opened_at and look_id, and a step's 
   );
   expect(calls.at(-1)?.[1]).not.toHaveProperty("checkOpenedAt");
   expect(calls.at(-1)?.[1]).not.toHaveProperty("lookId");
-  // A step's completion carrying a verdict is refused before any daemon call.
-  await expectStepVerdictRefused(calls, () =>
-    tool.execute(
-      "",
-      { op: "handoff_complete", summary: "tested", verdict: "pass" },
-      undefined,
-      undefined,
-      context()
-    )
+  // The tester's step completion carrying a verdict goes to the daemon, which reads its test
+  // record and decides; a pending, which no record takes, is refused before any daemon call.
+  await tool.execute(
+    "",
+    { op: "handoff_complete", summary: "tested", verdict: "pass" },
+    undefined,
+    undefined,
+    context()
+  );
+  expect(calls.at(-1)?.[1]).toMatchObject({ verdict: "pass" });
+  expect(calls.at(-1)?.[1]).not.toHaveProperty("checkOpenedAt");
+  await expectStepVerdictRefused(
+    calls,
+    () =>
+      tool.execute(
+        "",
+        { op: "handoff_complete", summary: "tested", verdict: "pending" },
+        undefined,
+        undefined,
+        context()
+      ),
+    "TESTER_VERDICT_REQUIRED"
   );
 });
 
@@ -2625,7 +2650,8 @@ test("handoff_complete finds the phase's handoff record and the pushed tip, and 
   }
   expect(calls).toHaveLength(before);
 
-  // Without check_opened_at, pending is refused as a phase completion before any daemon call.
+  // Without check_opened_at, a tester's pending is refused as a phase completion before any
+  // daemon call: no test record takes it, where its pass or fail goes to the daemon to judge.
   const pendingOnPhase = await run(claimSession("tester"), {
     op: "handoff_complete",
     summary: "Waiting on the deploy.",
@@ -2635,7 +2661,7 @@ test("handoff_complete finds the phase's handoff record and the pushed tip, and 
   expect(pendingOnPhase.content).toEqual([
     {
       type: "text",
-      text: expect.stringContaining("VERDICT_NOT_TAKEN"),
+      text: expect.stringContaining("TESTER_VERDICT_REQUIRED"),
     },
   ]);
   expect(calls).toHaveLength(before);
@@ -2744,15 +2770,20 @@ test("the planner, the tester and the reviewer post their phase's handoff record
         handoffVersion: RECORD.version,
       },
     ]);
-    // The same completion carrying a verdict is refused before any read or daemon call.
-    await expectStepVerdictRefused(calls, () =>
-      tool.execute(
-        "",
-        { op: "handoff_complete", summary: "Done.", verdict: "pass" },
-        undefined,
-        undefined,
-        context()
-      )
+    // The same completion carrying the verdict the tool refuses for this role is refused before
+    // any read or daemon call (refusedVerdict).
+    const refused = refusedVerdict(role);
+    await expectStepVerdictRefused(
+      calls,
+      () =>
+        tool.execute(
+          "",
+          { op: "handoff_complete", summary: "Done.", verdict: refused.verdict },
+          undefined,
+          undefined,
+          context()
+        ),
+      refused.code
     );
     expect(reads).toEqual([`LEGION-208 ${word}`]);
   }
@@ -2867,15 +2898,20 @@ test("a completion once the issue moved on posts the role's own newest record of
         ...report,
       },
     ]);
-    // The same completion carrying a verdict is refused before any read or daemon call.
-    await expectStepVerdictRefused(calls, () =>
-      tool.execute(
-        "",
-        { op: "handoff_complete", summary: "Done.", verdict: "pass" },
-        undefined,
-        undefined,
-        context()
-      )
+    // The same completion carrying the verdict the tool refuses for this role is refused before
+    // any read or daemon call (refusedVerdict).
+    const refused = refusedVerdict(role);
+    await expectStepVerdictRefused(
+      calls,
+      () =>
+        tool.execute(
+          "",
+          { op: "handoff_complete", summary: "Done.", verdict: refused.verdict },
+          undefined,
+          undefined,
+          context()
+        ),
+      refused.code
     );
     expect(reads).toEqual([...read]);
   }
@@ -2980,16 +3016,20 @@ test("a tester with no record on a held issue posts @-, and the daemon's answer 
     isError: true,
     content: [{ type: "text", text: expect.stringContaining("409 HANDOFF_NOT_CURRENT_PHASE") }],
   });
-  // The same completion carrying a verdict is refused before any read or daemon call: the agent
-  // is told VERDICT_NOT_TAKEN, not the daemon's answer.
-  await expectStepVerdictRefused(calls, () =>
-    tool.execute(
-      "",
-      { op: "handoff_complete", summary: "Tests finished.", verdict: "pass" },
-      undefined,
-      undefined,
-      context()
-    )
+  // The same completion carrying a pending is refused before any read or daemon call: the agent
+  // is told TESTER_VERDICT_REQUIRED, not the daemon's answer. A pass or a fail goes to the
+  // daemon, which reads the record its phase ends with and decides.
+  await expectStepVerdictRefused(
+    calls,
+    () =>
+      tool.execute(
+        "",
+        { op: "handoff_complete", summary: "Tests finished.", verdict: "pending" },
+        undefined,
+        undefined,
+        context()
+      ),
+    "TESTER_VERDICT_REQUIRED"
   );
   expect(reads).toEqual(["LEGION-208 test"]);
 });

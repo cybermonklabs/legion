@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -197,12 +198,21 @@ const (
 	// atHeadUnread is the end, at its bound, of the read the move owed with no read GitHub
 	// answered (testingHeadUnread).
 	atHeadUnread
+	// atFenceBound is the bound of the wait for the check states through the test record's serial
+	// coming due with those states still not held (testingFenceUnmet).
+	atFenceBound
 )
 
 // testingHeadReadAfter is how long after the move that owes it the read of the pull request
 // (record.TestingHeadRead) is due. The read the tester's completion or a head move asks for of its
 // own is made within it as a rule, and the row then finishes with no read.
 const testingHeadReadAfter = 30 * time.Second
+
+// testingFenceWait is how long the testing move waits for the check states through the serial of
+// the tester's test record before it tells the architect they have not arrived (testingFenceUnmet).
+// It is StrandedReleaseWake, the daemon's bound for a wait that has stopped being news and needs a
+// person or an agent to act: no second ten minutes of its own.
+const testingFenceWait = StrandedReleaseWake
 
 // decideTesting moves s's task out of testing by the states the daemon holds of its issue's
 // checks at the tested head, the tester's completion row being row, the tester's row of the step
@@ -211,14 +221,21 @@ const testingHeadReadAfter = 30 * time.Second
 // not the issue is recorded yet, and the serial of the tester's test record came with its
 // completion (api's handoffRecord).
 //
-// The route refuses a completion of testing that names no head, and one whose test record carries
-// no check states serial (api's handoffRecord, CHECK_STATES_SERIAL_REQUIRED). If such a row
-// reaches the move, it reads no state, moves nothing and sends no notice; the completion's
+// One source decides each completion, and the record its tester wrote chooses it. A record that
+// carries a check states serial is decided by the states, as below. A record that carries none
+// means Dispatch published no state of that head, and the tester's verdict decides instead
+// (verdictMove), which the route takes in its place (api's handoffRecord,
+// TESTER_VERDICT_REQUIRED). The route refuses a completion of testing that names no head. If such
+// a row reaches the move, it reads no state, moves nothing and sends no notice; the completion's
 // committed fact warns once. With a tested head and a serial the move waits until the daemon
 // holds every state event of the issue from serial 1 through the record's
 // (record.Store.StatesFenceReached), since each event the tester's results caused has a serial at
 // or below it: below that fence the states held may be the ones from before those results, or
-// lack a state an earlier event set and no later one replaced. At
+// lack a state an earlier event set and no later one replaced. A Dispatch that wrote the serial
+// but never sends an event through it would leave that wait with nobody told, so the wait that
+// starts at the tester's completion writes a durable bound (record.TestingFenceBound), due
+// testingFenceWait later, at which the architect is told once and nothing moves
+// (testingFenceUnmet). At
 // the fence it decides only once every check it reads holds a conclusive state there
 // (judgeStates with Config.TestingLeavesCI: every check,
 // those a CI job runs among them, as the daemon wires it; only the checks that no CI job runs
@@ -269,10 +286,7 @@ func (e *Engine) decideTesting(ctx context.Context, tx pgx.Tx, s TaskScope, row 
 		return nil
 	}
 	if row.StatesSerial == nil {
-		if by == atTesterCompletion {
-			e.warnOnCommit(ctx, "workflow: the testing move has no check states serial; the completion route refuses such a completion", "issue", issue.Key)
-		}
-		return nil
+		return e.verdictMove(ctx, tx, s, row, pr, by)
 	}
 	judged, err := e.judgeTested(ctx, tx, issue, row, pr)
 	if err != nil {
@@ -281,6 +295,13 @@ func (e *Engine) decideTesting(ctx context.Context, tx pgx.Tx, s TaskScope, row 
 	if judged.owesRead && (by == atTesterCompletion || by == atHeadMove) {
 		read := record.TestingHeadRead{Repo: pr.Repo, Number: pr.Number, Task: row.StepTask, Entry: row.Entry, Tested: head, CompletedAt: row.CompletedAt.Truncate(time.Microsecond)}
 		if err := e.enqueueAt(ctx, tx, issue.Key, read, e.now().Add(testingHeadReadAfter)); err != nil {
+			return err
+		}
+	}
+	if fence := judged.wait; by == atTesterCompletion && fence != nil && fence.WaitsFor == waitsForFence && fence.Serial >= 1 {
+		bound := record.TestingFenceBound{Task: s.walk.Task, Entry: row.Entry, Record: row.HandoffRecord, Serial: fence.Serial, Tested: head,
+			CompletedAt: row.CompletedAt.Truncate(time.Microsecond)}
+		if err := e.enqueueAt(ctx, tx, issue.Key, bound, e.now().Add(testingFenceWait)); err != nil {
 			return err
 		}
 	}
@@ -317,6 +338,43 @@ func (e *Engine) decideTesting(ctx context.Context, tx pgx.Tx, s TaskScope, row 
 			"issue", issue.Key, "head", head, "returnTo", row.ReturnTo)
 	}
 	return nil
+}
+
+// verdictMove moves s's task out of testing by the verdict of row, a tester's completion whose
+// test record carries no check states serial, so no state of its head decides it (decideTesting).
+// It is the move a tester made before the states decided any: a pass goes on to the task's next
+// step, and a fail returns the work to the step the completion named (row.ReturnTo), or, where it
+// named none, to the first implementation step before the tester (transition's returnOf). At a
+// join the decision is the tester's report of its step instead (reportJoined), as a judged
+// completion's is. The tester's input attestations are written here, from the verdict
+// (testerAttestations). Only the completion decides: by names it, and every other fact leaves the
+// row alone, since nothing of this row is still owed. A row with no verdict either, which the
+// route refuses, moves nothing and warns once.
+func (e *Engine) verdictMove(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pr *record.PullRequest, by testingCause) error {
+	if by != atTesterCompletion {
+		return nil
+	}
+	fails := row.Verdict == "fail"
+	if !fails && row.Verdict != "pass" {
+		e.warnOnCommit(ctx, "workflow: the testing move has neither a check states serial nor a verdict; the completion route refuses such a completion",
+			"issue", s.issue.Key)
+		return nil
+	}
+	if place := s.walk.joinedPlace(claim.RoleTester); place > 0 && s.walk.joins() {
+		returnTo := 0
+		if fails {
+			returnTo = e.namedReturn(ctx, s, row).Position
+		}
+		return e.reportJoined(ctx, tx, s, place, returnTo, pr)
+	}
+	s, err := e.testerAttestations(ctx, tx, s, row, fails)
+	if err != nil {
+		return err
+	}
+	if fails {
+		return e.transition(ctx, tx, s, TriggerTesterFailed, e.namedReturn(ctx, s, row), row, pr, moveWhy{})
+	}
+	return e.transition(ctx, tx, s, TriggerTesterPassed, record.TaskPlace{}, row, pr, moveWhy{})
 }
 
 // testedJudgement is what the states the daemon holds at the tested head decide of a tester's
@@ -395,12 +453,16 @@ const (
 	// waitsForHeadUnread is waitsForHead once the read the move owed ended at its bound with no
 	// read GitHub answered (testingHeadUnread): the move holds the task in testing.
 	waitsForHeadUnread = "head-unread"
+	// waitsForFenceUnmet is waitsForFence once its bound passed with the states through the serial
+	// still not held (testingFenceUnmet): the move holds the task in testing until they arrive.
+	waitsForFenceUnmet = "fence-unmet"
 )
 
 // testingMove is one wait or one move back of the testing move at the tested head Head
 // (decideTesting): a wait names what it waits for (WaitsFor), the fence's serial (Serial), the
-// checks whose states it waits for (Waiting) and, for a wait for the head, the head the record
-// holds (Recorded); a move back has no WaitsFor, and names each check that does not pass
+// checks whose states it waits for (Waiting), for a wait for the head the head the record holds
+// (Recorded), and for a fence whose bound passed the test record that named the serial (Record); a
+// move back has no WaitsFor, and names each check that does not pass
 // (Failing). Its sentence is the words of the task of the step the work goes back to and of the
 // architect's notice, and its notice carries the sentence and these values, so the words and the
 // fields are one value.
@@ -410,6 +472,7 @@ type testingMove struct {
 	Serial   int64
 	Waiting  []string
 	Recorded string
+	Record   string
 	Failing  []record.FailingCheck
 }
 
@@ -428,6 +491,10 @@ func (m testingMove) sentence() string {
 	case waitsForHeadUnread:
 		return "the move could not read the pull request after the tester's completion, so it holds the task: the tester tested " + m.Head +
 			", the record holds " + m.Recorded + ", and " + strings.Join(m.Waiting, ", ") + " have not ended at " + m.Head
+	case waitsForFenceUnmet:
+		return fmt.Sprintf("the move holds the task in testing: test record %s names check states serial %d, and after %s the daemon still holds "+
+			"no state event of the issue through it, so nothing has decided the tester's step at %s; an event that reaches serial %d decides it then",
+			m.Record, m.Serial, testingFenceWait, m.Head, m.Serial)
 	}
 	named := make([]string, len(m.Failing))
 	for i, check := range m.Failing {
@@ -469,13 +536,16 @@ func (e *Engine) namedReturn(ctx context.Context, s TaskScope, row record.PhaseR
 // and logs the wait from the same move (logTestingMove). At the end of the read the move owed with
 // no read (atHeadUnread) it does the same for a wait for the head alone, told as
 // waitsForHeadUnread, since the architect was told the move waits for a read that is not coming.
-// At any other decision, and for any other wait at that end, it does neither, since the architect
-// was told.
+// At the bound of the wait for the fence (atFenceBound) it does the same for that wait, told as
+// waitsForFenceUnmet with the test record that named the serial. At any other decision, and for any
+// other wait at either end, it does neither, since the architect was told.
 func (e *Engine) testingWaits(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.PhaseRow, by testingCause, wait testingMove) error {
 	switch {
 	case by == atTesterCompletion:
 	case by == atHeadUnread && wait.WaitsFor == waitsForHead:
 		wait.WaitsFor = waitsForHeadUnread
+	case by == atFenceBound && wait.WaitsFor == waitsForFence:
+		wait.WaitsFor, wait.Record = waitsForFenceUnmet, row.HandoffRecord
 	default:
 		return nil
 	}
@@ -655,4 +725,40 @@ func (e *Engine) testingHeadUnread(ctx context.Context, tx pgx.Tx, fact intake.T
 		return intake.Result{}, err
 	}
 	return intake.Result{}, e.decideTesting(ctx, tx, s, row, pr, atHeadUnread)
+}
+
+// testingFenceUnmet tells the architect that the check states through the serial of the tester's
+// test record have not arrived within testingFenceWait, once the bound the completion wrote comes
+// due (record.TestingFenceBound, intake.TestingFenceUnmet). It acts only while the fact's task
+// stands in testing, its tester's row is still the completion the bound was written for (the same
+// entry, completion time, test record and serial), and the daemon still holds no state event of the
+// issue through that serial (record.Store.StatesFenceReached): a bound whose states came, which
+// have decided the move or are what it waits on, or one of an earlier completion, does nothing. It
+// moves nothing and reads nothing of Dispatch: the task stays in testing, the architect is told once
+// in the tester's phase-finished notice (testingWaits, waitsForFenceUnmet), and an event that
+// reaches the serial later decides the move as it would have (checkState).
+func (e *Engine) testingFenceUnmet(ctx context.Context, tx pgx.Tx, fact intake.TestingFenceUnmet) (intake.Result, error) {
+	issue, err := e.store.Issue(ctx, tx, fact.Issue)
+	if err != nil || issue == nil {
+		return intake.Result{}, err
+	}
+	scopes, err := e.scopes(ctx, tx, *issue)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	at := slices.IndexFunc(scopes, func(s TaskScope) bool { return s.walk.Task == fact.Task && s.at() == phase.Testing })
+	if at < 0 {
+		return intake.Result{}, nil
+	}
+	s := scopes[at]
+	row, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleTester)
+	if err != nil || !row.Completed() || row.Entry != fact.Entry || !row.CompletedAt.Equal(fact.CompletedAt) || row.HandoffRecord != fact.Record ||
+		row.StatesSerial == nil || *row.StatesSerial != fact.Serial {
+		return intake.Result{}, err
+	}
+	reached, err := e.store.StatesFenceReached(ctx, tx, issue.Key, fact.Serial)
+	if err != nil || reached {
+		return intake.Result{}, err
+	}
+	return intake.Result{}, e.testingWaits(ctx, tx, *issue, row, atFenceBound, testingMove{Head: fact.Tested, WaitsFor: waitsForFence, Serial: fact.Serial})
 }

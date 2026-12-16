@@ -2289,6 +2289,9 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 		record.OutboxKindSupervise: false,
 		// A declared wait's time wake applies a workflow fact, not a role message.
 		record.OutboxKindWaitDue: false,
+		// The bound of the testing move's wait for the check states applies a workflow fact; the
+		// notice it queues is another row.
+		record.OutboxKindTestingFenceBound: false,
 		// Seeds read Dispatch and apply facts, publishing no role message themselves.
 		record.OutboxKindGateSeed:         false,
 		record.OutboxKindPendingBasisSeed: false,
@@ -5243,4 +5246,47 @@ func openOutboxStore(t *testing.T, pool *store.Pool) *store.Store {
 	}
 	t.Cleanup(st.Close)
 	return st
+}
+
+// fenceBoundCapture is a workflow that keeps each bound of the testing move's wait for the check
+// states applied to it, and changes nothing.
+type fenceBoundCapture struct{ applied []intake.TestingFenceUnmet }
+
+func (c *fenceBoundCapture) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	if unmet, ok := fact.(intake.TestingFenceUnmet); ok {
+		c.applied = append(c.applied, unmet)
+	}
+	return intake.Result{}, nil
+}
+
+// A bound of the testing move's wait for the check states (record.TestingFenceBound) that a stopped
+// daemon left in the outbox is run by the next one: it applies the workflow's fact once, carrying
+// every field of the row, and the same row run again applies nothing more, since the fact's event
+// id names the row.
+func TestATestingFenceBoundRowAppliesItsFactOnce(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", LastDispatchSeq: 1})
+	completedAt := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	payload := fmt.Sprintf(`{"task":"default","entry":2,"record":"test-1","serial":3,"tested":"abc","completed_at":%q}`, completedAt.Format(time.RFC3339Nano))
+	var id int64
+	if err := pool.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ($1, 'LEGION-208', $2::jsonb, 0, now(), '') returning id`,
+		string(record.OutboxKindTestingFenceBound), payload).Scan(&id); err != nil {
+		t.Fatalf("insert the row a stopped daemon left: %v", err)
+	}
+	capture := &fenceBoundCapture{}
+	runner := &outbox{pool: pool, records: records, log: quietLogger(), handlers: []intake.Handler{capture}}
+	row := record.OutboxRow{ID: id, Kind: record.OutboxKindTestingFenceBound, Issue: "LEGION-208", Payload: json.RawMessage(payload)}
+	for range 2 {
+		if err := runner.execute(ctx, row); err != nil {
+			t.Fatalf("run the bound row: %v", err)
+		}
+	}
+	want := intake.TestingFenceUnmet{Issue: "LEGION-208", Task: "default", Record: "test-1", Tested: "abc", Serial: 3, Entry: 2, CompletedAt: completedAt}
+	if len(capture.applied) != 1 || capture.applied[0] != want {
+		t.Fatalf("the bound row run twice applied %+v, want %+v once", capture.applied, want)
+	}
 }

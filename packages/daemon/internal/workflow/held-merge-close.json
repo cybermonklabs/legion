@@ -154,6 +154,11 @@
     "TestATestingStepPassesWhenItsChecksPass",
     "TestAFailStateBeforeTheTesterCompletesStartsNothing",
     "TestTheTestingMoveWaitsForCanonicalRepositoryStates",
-    "TestTheTestingMoveReadsTheCanonicalRepositoryKey"
+    "TestTheTestingMoveReadsTheCanonicalRepositoryKey",
+    "TestAnUnmetFenceTellsTheArchitectOnceAtItsBound",
+    "TestTheStatesBeforeTheFenceBoundDecideAndTheBoundDoesNothing",
+    "TestTheStatesAfterTheFenceBoundStillDecide",
+    "TestTheFenceBoundOutlivesARestart",
+    "TestAnUnmetFenceAtAJointStepTellsTheArchitectOnceAndMovesNothing"
   ]
 }

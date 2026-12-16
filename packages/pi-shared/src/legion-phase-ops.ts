@@ -460,17 +460,18 @@ export function legionToolDescription(host: {
     "or a role's first completion of the phase it left, which it records and which moves nothing, " +
     "and the checking role's report that gives `check_opened_at` and `look_id`, or the report of the retro Legion runs after the close or beside the merge, which only the retro's agent makes) reports this phase complete: `summary` (two sentences for the " +
     "architect). Use `verdict` only on a production check report, pass, pending or fail, and on the completion of a step of a role of the deployment or of the issue's plan, pass|fail (STEP_VERDICT_REQUIRED). " +
-    "The completion of a step of Legion's own roles carries no verdict (VERDICT_NOT_TAKEN). " +
-    "Dispatch's check states at the tested commit decide the testing move, so the tester's `test` handoff must carry the check states serial Dispatch stores on it and name the tested head: the daemon refuses a new completion whose handoff carries no serial, as one written before Dispatch stored one does (CHECK_STATES_SERIAL_REQUIRED), or, while the issue stands in testing, names no head (TESTED_HEAD_REQUIRED), and records nothing; write the `test` handoff again, then complete. " +
-    "A completion the daemon recorded before it took serials, sent again naming the same record, is answered HANDOFF_ALREADY_RECORDED rather than refused for its serial: that completion stands. " +
+    "The completion of a step of Legion's own roles carries no verdict (VERDICT_NOT_TAKEN), but for the tester's, which its `test` record decides. " +
+    "Where that record carries the check states serial Dispatch stores on it, Dispatch's check states at the tested commit decide the testing move: send no verdict, and name the tested head, which the daemon requires while the issue stands in testing (TESTED_HEAD_REQUIRED). " +
+    "Where it carries none, the Dispatch that wrote it publishes no check states, so your verdict decides: send pass or fail (TESTER_VERDICT_REQUIRED). " +
+    "A completion the daemon recorded before it took serials, sent again naming the same record, is answered HANDOFF_ALREADY_RECORDED: that completion stands. " +
     "A tester may name `return_to`, the position of an earlier step of the task, starting at 1. " +
-    "The daemon uses it only if the checks fail. A role of the deployment or of the issue's plan names it only with the verdict fail (RETURN_TO_NEEDS_FAIL). " +
+    "Where the check states decide, the daemon uses it only if the checks fail; where your verdict decides, name it only with the fail. A role of the deployment or of the issue's plan names it only with the verdict fail (RETURN_TO_NEEDS_FAIL). " +
     "Without it, the task returns to the first implementation step before the step that failed, and stops where there is none. " +
     "The daemon refuses a position below 1 (INVALID_RETURN_TO) or a step the task cannot return to (RETURN_REFUSED). " +
     "A testing or review step in a task with no implementer attests its implementation inputs. A failed report names every failed input " +
     "with `failed_tasks`, a list of task ids; all other inputs passed that read. A multi-input failure without identities is refused " +
     "(FAILED_TASKS_REQUIRED). Legion returns only those inputs to their last implementation step, then rejoins and asks this step to read again in its existing session. " +
-    "A tester may name `failed_tasks` too, with no verdict, as it names `return_to`: the daemon uses them only if the checks fail. " +
+    "A tester may name `failed_tasks` too, as it names `return_to`: with no verdict where the checks decide, and with the fail alone where its verdict decides (FAILED_TASKS_NEED_FAILURE). " +
     "Before completing a planning, implementing, testing or reviewing phase, write a handoff record on the " +
     "Dispatch issue with `dispatch handoff-write --issue <issue> --phase <plan|implement|test|review> --body-file <file>`. " +
     "This call reads from Dispatch the newest record your session wrote of the phase the daemon's record names for your claim's completion (`completionPhase`), the phase you work or, once the issue has moved on, the one your run left, " +
@@ -809,12 +810,27 @@ export async function executePhaseOp(
         );
       }
       // A role of the deployment or of the issue's plan reports its step pass or fail, which the
-      // daemon holds to those two (STEP_VERDICT_REQUIRED); no other phase completion carries a
-      // verdict, and only a tester's completion or such a role's fail names the step to return to.
+      // daemon holds to those two (STEP_VERDICT_REQUIRED). A tester reports one where its `test`
+      // record carries no check states serial, which only the daemon's read of that record tells,
+      // so its verdict goes to the daemon to judge (TESTER_VERDICT_REQUIRED, VERDICT_NOT_TAKEN).
+      // No other phase completion carries a verdict.
       const deploymentRole = !isLegionRole(claim.role);
-      if (!namesCheck(args) && args.verdict !== undefined && !deploymentRole) {
+      if (
+        !namesCheck(args) &&
+        args.verdict !== undefined &&
+        !deploymentRole &&
+        claim.role !== "tester"
+      ) {
         throw new Error(
           `VERDICT_NOT_TAKEN: A step of Legion's own roles completes with no verdict. For a production check report: ${LOOK_REPORT_RULE}`
+        );
+      }
+      // A tester's pass or fail goes to the daemon, which reads its `test` record and takes it
+      // where that record carries no check states serial (TESTER_VERDICT_REQUIRED) and refuses it
+      // where it does (VERDICT_NOT_TAKEN). A pending is neither, so no record can take it.
+      if (!namesCheck(args) && claim.role === "tester" && args.verdict === "pending") {
+        throw new Error(
+          `TESTER_VERDICT_REQUIRED: A tester's phase completion names pass or fail. For a production check report: ${LOOK_REPORT_RULE}`
         );
       }
       if (

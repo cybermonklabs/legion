@@ -244,8 +244,7 @@ test.each(["done", "verifying"] as const)(
       ...REPORT,
     });
     for (const [input, code] of [
-      [{ verdict: "pass" }, "VERDICT_NOT_TAKEN"],
-      [{ verdict: "pending" }, "Send check_opened_at and look_id from the task of the look."],
+      [{ verdict: "pending" }, "TESTER_VERDICT_REQUIRED"],
       [{ wake_at: NEXT_LOOK }, "check_opened_at"],
       [{ verdict: "pass", look_id: LOOK_ID }, "check_opened_at"],
     ] as const) {
@@ -1829,13 +1828,24 @@ test("the check's last look asks for no wake: a pending there is posted without 
   });
 });
 
-test("a tester's phase completion cannot submit a verdict or mint a grant", async () => {
-  const { ops, routes, lookups } = runtime({ ...implementer, role: "tester" });
+// A tester's verdict goes to the daemon, which reads its `test` record: where that record carries
+// no check states serial the verdict decides the testing move, and the tool cannot tell, since
+// only the daemon reads the record. A pending is no step's verdict, so the tool refuses it here.
+test("a tester's phase completion sends its verdict, and a pending is refused before any request", async () => {
+  const { ops, posted, lookups } = runtime({ ...implementer, role: "tester" });
+  await executePhaseOp(ops, {
+    op: "handoff_complete",
+    summary: "Tests finished.",
+    verdict: "pass",
+  });
+  expect(lookups).toEqual(["implementing tester"]);
+  expect(posted.at(-1)).toMatchObject({ summary: "Tests finished.", verdict: "pass" });
+  const fresh = runtime({ ...implementer, role: "tester" });
   await expect(
-    executePhaseOp(ops, { op: "handoff_complete", summary: "Tests finished.", verdict: "pass" })
-  ).rejects.toThrow("VERDICT_NOT_TAKEN");
-  expect(routes).toEqual([]);
-  expect(lookups).toEqual([]);
+    executePhaseOp(fresh.ops, { op: "handoff_complete", summary: "Waiting.", verdict: "pending" })
+  ).rejects.toThrow("TESTER_VERDICT_REQUIRED");
+  expect(fresh.routes).toEqual([]);
+  expect(fresh.lookups).toEqual([]);
 });
 
 // A retro is reported by the implementer, one of Legion's own roles, so the verdict guard refuses
@@ -1874,7 +1884,8 @@ test("wake_at is a check report's: a phase completion carrying one is refused, s
   );
   expect(routes).toEqual([]);
   expect(lookups).toEqual([]);
-  // A wake beside a verdict is refused for the verdict, which the tool checks first.
+  // A wake beside a tester's verdict is refused for the wake: the daemon reads the tester's
+  // record, so its verdict passes the tool.
   await expect(
     executePhaseOp(ops, {
       op: "handoff_complete",
@@ -1882,7 +1893,7 @@ test("wake_at is a check report's: a phase completion carrying one is refused, s
       verdict: "pass",
       wake_at: NEXT_LOOK,
     })
-  ).rejects.toThrow("VERDICT_NOT_TAKEN");
+  ).rejects.toThrow("A step's completion carries no wake.");
   expect(routes).toEqual([]);
   expect(lookups).toEqual([]);
 });

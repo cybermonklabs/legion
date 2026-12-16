@@ -1436,6 +1436,14 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.conflictConfirm(ctx, row, value)
 	case record.TestingHeadRead:
 		return r.testingHeadRead(ctx, row, value)
+	case record.TestingFenceBound:
+		// The bound of the testing move's wait for the check states through the test record's
+		// serial: its one act is the workflow's fact, which tells the architect once where the task
+		// still waits for those states. The event id names the row, so a retry applies it once.
+		_, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("testing-fence-unmet:%s:%d", row.Issue, row.ID),
+			intake.TestingFenceUnmet{Issue: row.Issue, Task: value.Task, Record: value.Record, Tested: value.Tested, Serial: value.Serial,
+				Entry: value.Entry, CompletedAt: value.CompletedAt}, r.handlers...)
+		return err
 	case record.MergeForwardMessage:
 		return r.mergeForwardMessage(ctx, row, value)
 	case record.PullRequestLinkRead:

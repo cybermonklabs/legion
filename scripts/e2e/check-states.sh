@@ -63,11 +63,13 @@
 #         for the fence 10 seconds and starts no worker, and the issue goes to reviewing within 10
 #         seconds of the SIGCONT;
 #       serial-less-completion: a group of six rows (check_states_live_serial_test.go): refusal, a
-#         new completion naming a test record with no serial refused CHECK_STATES_SERIAL_REQUIRED by
-#         the daemon, to the driver's own tester and through a real pane's tool, recording nothing,
-#         its rewrite taken; state-ready-refusal, the same completion from a real pane refused once
-#         the pull request is open and the daemon holds the head's set and each check's yes, the
-#         issue staying in testing for 10 seconds and recording nothing; resend, resend-after-pass
+#         completion with no verdict naming a test record with no serial refused
+#         TESTER_VERDICT_REQUIRED by the daemon, to the driver's own tester and through a real
+#         pane's tool, recording nothing, and the same completion with the verdict pass taken, that
+#         verdict moving the issue to reviewing with no state of it published; state-ready-refusal,
+#         the same refusal from a real pane once the pull request is open and the daemon holds the
+#         head's set and each check's yes, the issue staying in testing for 10 seconds and
+#         recording nothing; resend, resend-after-pass
 #         and resend-after-fail, a completion the release before recorded, sent again from a real
 #         pane naming its record unchanged and with no serial, answered HANDOFF_ALREADY_RECORDED
 #         while the issue is in testing, after the pass moved it to reviewing and after the fail

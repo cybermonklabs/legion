@@ -312,9 +312,9 @@ func TestTheMoveReadsTheStatesAtTheTestedHead(t *testing.T) {
 	})
 }
 
-// A tester's completion naming no head or no serial, which the route refuses, neither moves the
-// issue nor sends a wait notice. A later state event does not change that; a corrected completion
-// naming both fields does move it.
+// A tester's completion naming no head, or naming neither a serial nor a verdict, which the route
+// refuses, neither moves the issue nor sends a wait notice, and warns once. A later state event does
+// not change that; a corrected completion naming a head and a serial does move it.
 func TestATesterRowMissingItsHeadOrSerialMovesNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -322,7 +322,7 @@ func TestATesterRowMissingItsHeadOrSerialMovesNothing(t *testing.T) {
 		serial              *int64
 	}{
 		{"no head", "", "workflow: the testing move has no tested head; the completion route refuses such a completion", new(int64(2))},
-		{"no serial", headOne, "workflow: the testing move has no check states serial; the completion route refuses such a completion", nil},
+		{"no serial and no verdict", headOne, "workflow: the testing move has neither a check states serial nor a verdict; the completion route refuses such a completion", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newStatesRig(t, phase.Testing)

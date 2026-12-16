@@ -1,4 +1,4 @@
-20261207134404_check_state_serials adds `check_state_serials`, the serials of the `check.state_changed` events the daemon applied, and `check_state_cursors`, the catch-up cursor of each issue the workflow holds no row of, sets `issues.check_states_seq` back to 0 on every issue, and touches none of the six columns the phase entry's block drops, so that block holds over it; [Rolling back the release whose testing move follows Dispatch's check states](#rolling-back-the-release-whose-testing-move-follows-dispatchs-check-states) drops both tables, deletes the queued `testing_head_read` rows and deletes its version row for the roll-forward.
+20261207134404_check_state_serials adds `check_state_serials`, the serials of the `check.state_changed` events the daemon applied, and `check_state_cursors`, the catch-up cursor of each issue the workflow holds no row of, sets `issues.check_states_seq` back to 0 on every issue, and touches none of the six columns the phase entry's block drops, so that block holds over it; [Rolling back the release whose testing move follows Dispatch's check states](#rolling-back-the-release-whose-testing-move-follows-dispatchs-check-states) drops both tables, deletes the queued `testing_head_read` and `testing_fence_bound` rows and deletes its version row for the roll-forward.
 
 ## Rolling back the release whose testing move follows Dispatch's check states
 
@@ -77,21 +77,21 @@ SQL
 ```
 
 Run the way back of `20261207134404_check_state_serials` last.
-It drops `check_state_serials` and `check_state_cursors`, deletes every queued `testing_head_read` row of `outbox`, which the earlier daemon does not decode, and deletes the migration's row; the roll-forward creates both tables empty and resets the catch-up cursor again.
+It drops `check_state_serials` and `check_state_cursors`, deletes every queued `testing_head_read` and `testing_fence_bound` row of `outbox`, which the earlier daemon does not decode, and deletes the migration's row; the roll-forward creates both tables empty and resets the catch-up cursor again.
 A rollback that also drops the check states and their cursor runs the ways back of `20261207134403_check_states_seq` and `20261207134402_check_states` after these three, newest first.
 This release holds `20261207134404_check_state_serials`, `20261207134405_phase_verdict_gone` and `20261207134406_phase_return_to`.
 It reaches main after every migration main held at its merge, up to `20261215015540_kept_review_hold`, despite its lower stamps, so a database applies these three after all of those.
 So a rollback that also runs the ways back of an earlier release, such as that of `20261208143936_step_commits` or the two check-state migrations above, runs these three first.
 They drop `check_state_serials`, `check_state_cursors`, `phases.return_to`, `phases.failed_tasks` and `phases.states_serial`.
 They rewrite only the `verdict` and handoff columns of tester rows of `phases` and the keys `head`, `waits_for`, `waiting`, `failing`, `step_verdict` and `verdict` of queued `notice` rows of `outbox`.
-They delete the queued `testing_head_read` rows of `outbox` and their own version rows, and touch no column, table or outbox key of the step-commits release.
+They delete the queued `testing_head_read` and `testing_fence_bound` rows of `outbox` and their own version rows, and touch no column, table or outbox key of the step-commits release.
 
 ```sh
 psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1 <<'SQL'
 begin;
 drop table if exists check_state_serials;
 drop table if exists check_state_cursors;
-delete from outbox where kind = 'testing_head_read';
+delete from outbox where kind in ('testing_head_read', 'testing_fence_bound');
 delete from schema_version where version = 20261207134404;
 commit;
 SQL

@@ -1911,6 +1911,22 @@ type TestingHeadUnread struct {
 
 func (f TestingHeadUnread) namedIssue() (string, bool) { return f.Issue, true }
 
+// TestingFenceUnmet is the bound of the testing move's wait for the check states through a test
+// record's serial (record.TestingFenceBound) coming due: never decoded from an event. Issue's task
+// Task is the one whose tester completed at CompletedAt, its row's entry Entry, naming test record
+// Record with check states serial Serial after testing head Tested. The workflow tells the
+// architect once that the states have not arrived (workflow's testingFenceUnmet), only while the
+// task still stands in testing on that completion and the daemon still holds no state event of
+// the issue through Serial, so a bound whose states came, or of an earlier completion, does
+// nothing. Nothing moves.
+type TestingFenceUnmet struct {
+	Issue, Task, Record, Tested string
+	Serial, Entry               int64
+	CompletedAt                 time.Time
+}
+
+func (f TestingFenceUnmet) namedIssue() (string, bool) { return f.Issue, true }
+
 // PullRequestLinkReadDone is the daemon's read of a pull request that Issue links in Dispatch
 // (record.PullRequestLinkRead) ending: never decoded from an event. Repo and Number are the link,
 // the repository as the link names it (PullRequestLink), which need not be the issue's. A read
@@ -2163,10 +2179,10 @@ type HandoffComplete struct {
 	// results caused has a serial at or below it, so the testing move waits until the daemon holds
 	// each serial through it (record.Store.StatesFenceReached), and a serial of 0, a record written
 	// while the issue had no state event, passes that fence at once. Nil for every other
-	// completion, whose record is no test record or which names none. The route refuses a tester's
-	// completion whose test record carries no serial (api's handoffRecord,
-	// CHECK_STATES_SERIAL_REQUIRED), and the testing move never decides on a row that holds none
-	// (workflow's decideTesting).
+	// completion, whose record is no test record or which names none, and for a tester's whose
+	// test record carries none: such a record comes from a Dispatch that publishes no check
+	// states, so the completion carries the tester's verdict and the move follows that verdict
+	// (api's answerCompletion, TESTER_VERDICT_REQUIRED; workflow's decideTesting).
 	StatesSerial *int64
 	// PlanRating is the rating of the plan the issue ran, as the completion named it: the route held
 	// it to the scale and to a reason (api's planRatingOf, its one producer), and nil is a

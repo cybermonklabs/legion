@@ -92,7 +92,7 @@ func TestADeploymentRoleReportsWithAVerdictAndACommit(t *testing.T) {
 		{name: "fail naming returnTo 1", role: "checker", req: HandoffCompleteRequest{Summary: "a gap", Verdict: "fail", Commit: headSHA, ReturnTo: &one}, status: http.StatusOK},
 		{name: "a reviewer's verdict", role: claim.RoleReviewer, req: HandoffCompleteRequest{Summary: "looked", Verdict: "pass", Commit: headSHA},
 			status: http.StatusBadRequest, code: "VERDICT_NOT_TAKEN",
-			text: "A completion of a step of Legion's own roles carries no verdict; only a role of the deployment or of the issue's plan reports one. Dispatch's check states decide the testing move. Send the completion again without verdict."},
+			text: "A completion of a step of Legion's own roles carries no verdict; only a role of the deployment or of the issue's plan reports one, and a tester whose test record carries no check states serial. Dispatch's check states decide the testing move. Send the completion again without verdict."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, _, facts := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,

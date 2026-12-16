@@ -1,18 +1,20 @@
--- 20261207134405_phase_verdict_gone.up.sql — the record keeps no verdict of the tester's: the
--- states Dispatch publishes of the issue's before_merge checks at the tested head decide the
--- testing phase (workflow's decideTesting), and the tester's row keeps the check states serial of
--- the test record its completion named.
+-- 20261207134405_phase_verdict_gone.up.sql — where a tester's test record names a check states
+-- serial, the states Dispatch publishes of the issue's before_merge checks at the tested head
+-- decide the testing phase (workflow's decideTesting), the record keeps no verdict of that
+-- tester's, and the tester's row keeps the serial.
 --
 -- Every daemon of one database moves to this release, and back from it, together. Migration
 -- 20261207134405_phase_verdict_gone rewrites every project's queued phase-finished step notices
 -- from `verdict` to `step_verdict`, a form the release before refuses (its outbox decoder sets
 -- DisallowUnknownFields and has no `step_verdict` field), and its ways back drop
--- `phases.states_serial` and `phases.return_to`, which this release reads for every project. So
--- this is not a rolling upgrade: stop every daemon of the database before the migration, and start
--- the earlier release only after the full set of ways back has run.
+-- `phases.states_serial`, `phases.return_to` and `phases.failed_tasks`, which this release reads
+-- for every project. So this is not a rolling upgrade: stop every daemon of the database before
+-- the migration, and start the earlier release only after the full set of ways back has run.
 --
--- phases.verdict stays for deployment roles and the way back. Every insert names the column
--- (record.Postgres.PutPhase), so it keeps no default; this daemon does not read a tester's value.
+-- phases.verdict stays for deployment roles, for a tester whose test record carries no check
+-- states serial, which a Dispatch that publishes no check states writes, and for the way back.
+-- Every insert names the column (record.Postgres.PutPhase), so it keeps no default. This daemon
+-- reads a tester's value only on a row that holds no serial (record's phaseColumns).
 --
 -- phases.states_serial is new: on the tester's row, the check states serial of the test record its
 -- completion named (record.PhaseRow.StatesSerial), through which the move waits until the daemon
@@ -20,9 +22,9 @@
 -- takes 0, which passes that fence at once, as a test record written while its issue had no state
 -- event does. The column is nullable, with 0 for its default and its check kept. This release
 -- writes a null on each row that holds no serial, and its read of a phase row takes a null as no
--- serial (record.Postgres.Phases), on which the testing move decides nothing (workflow's
--- decideTesting); the completion route refuses a tester's completion whose test record carries
--- none (api's handoffRecord, CHECK_STATES_SERIAL_REQUIRED).
+-- serial (record.Postgres.Phases): the testing move then decides by the tester's verdict
+-- (workflow's decideTesting), which the completion route requires where the test record carries
+-- no serial (api's TESTER_VERDICT_REQUIRED).
 --
 -- A deployment role's phase-finished notice of its step names its pass or fail under the key
 -- step_verdict, and the release before names it under verdict. So the migration moves the verdict
