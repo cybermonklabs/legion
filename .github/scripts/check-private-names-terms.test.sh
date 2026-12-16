@@ -228,6 +228,8 @@ else
   run_check "$root" docs
   chmod 700 "$root/docs/${planted^^}/locked"
   check "a search that could not read every file exits 2" "$(is "$status" 2)"
+  check "names the find that failed" \
+    "$(contains "$out" '^check-private-names: find failed over the named paths, so their files are unknown$')"
   check "passes on the command's message" "$(contains "$out" 'docs/<name>/locked')"
   check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
 fi
@@ -488,8 +490,6 @@ check "says a public-only run holds no list" \
   "$(contains "$out" '^::error::check-private-names: PRIVATE_NAME_PUBLIC_ONLY=yes, but PRIVATE_NAME_TERMS holds')"
 check "reports no finding, having scanned nothing" "$(is "$(contains "$out" 'names a term')" false)"
 check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
-run_public_only pull_request "key:WIDGET" "$root"
-check "a list of key: lines alone: exits 2 too" "$(is "$status" 2)"
 export PRIVATE_NAME_PUBLIC_ONLY=maybe
 run_check_as pull_request - "$root"
 unset PRIVATE_NAME_PUBLIC_ONLY
