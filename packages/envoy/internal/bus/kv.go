@@ -791,6 +791,8 @@ func awaitConnectedFor(ctx context.Context, conn *nats.Conn) error {
 // its close for good), taken before the admission with no lock of nats.go's, end the wait from the
 // start, so a drop or a close after call sent its request is the loss at once however late the
 // watch beside call reads the connection, also while a reconnect's handshake holds nats.go's lock.
+// An admission that replaced a closed connection hands call the replacement, and the early signals
+// are taken again, of the replacement, so the closed connection's end is not read as call's loss.
 func BoundedOnConnection[T any](ctx context.Context, client *Client, call func() (T, error)) (T, bool, error) {
 	conn := client.Connection()
 	// Taken before the admission, as BoundedOn takes them.
@@ -799,6 +801,11 @@ func BoundedOnConnection[T any](ctx context.Context, client *Client, call func()
 		if err := client.connForRequest(ctx); err != nil {
 			var zero T
 			return zero, false, closedIfStopped(err)
+		}
+		// The admission may have installed a replacement for a closed conn, and call goes out on
+		// it: the early signals are the replacement's, not those of the connection it replaced.
+		if now := client.Connection(); now != conn {
+			conn, early = now, earlyWatchOf(client, now)
 		}
 	}
 	return boundedBeside(ctx, client.log, early, func() connWatch {
