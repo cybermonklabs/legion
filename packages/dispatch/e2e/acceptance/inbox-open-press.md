@@ -684,8 +684,7 @@ packages/dispatch/e2e/acceptance/inbox-thread-parity-launch.sh --chosen --ref <c
   --expect-sha256 <the fixed file's sha256> --out <new file>
 TIMING_KUBECONFIG=<manager kubeconfig> LEGION_REMOTE_TEST=<legion-remote-test.sh> \
   packages/dispatch/e2e/acceptance/inbox-thread-parity-launch.sh --ref <commit> \
-    --expect-sha256 <the fixed file's sha256> --label <timing label value> --jobs <n> \
-    --rounds <r> --out <new dir>
+    --expect-sha256 <the fixed file's sha256> --jobs <n> --rounds <r> --out <new dir>
 ```
 
 Both refuse a fixed file at `<commit>` whose sha256 is not the expected one.
@@ -695,7 +694,7 @@ Each pairing's pair count is the fixed file's, and half of each count must split
 The fixed plan runs as `--jobs 45 --rounds 1` where the class places 45 anti-affine pods without long waits, and as `--jobs 15 --rounds 3` otherwise.
 Every Job runs every pairing and both controls in each of its rounds.
 Each block's plan line gives the index of its first pair in its pairing (`DISPATCH_E2E_PAIR_OFFSET`), so each pair of a pairing has its own index in the launch.
-`--pairs <p>` gives every pairing `<p>` pairs for a smoke launch, which the judge reports as no pass.
+`--pairs <p>` gives every pairing `<p>` pairs for a smoke launch, whose Jobs run `--untimed` and which the judge reports as no pass.
 `--gather <dir>` gathers and judges a launch again.
 The judge alone is:
 
@@ -711,26 +710,26 @@ It exits 0 on pass, 1 on fail, 3 on no pass and 2 on missing or malformed input.
 
 Every Job of the Inbox open's issue is launched by `e2e/acceptance/timing-job-launch.sh` at a full 40-hex commit: timed, the `c-open` gates, profiles and controls, the `c-thread` single builds, the two-build Jobs and the app run; `--untimed`, the functional, Go-test, smoke and packing Jobs.
 It renders the Job with `legion-remote-test.sh --dry-run` and adds what the runner has no option for:
-the pod label `theorem.dev/timing-set=<value>`, one value for every Job of the issue; for a timed Job, a required pod anti-affinity on `kubernetes.io/hostname` against that label, so the scheduler places it on no node where another Job of the issue runs and no Job of the issue on its node, and a wait for a node is a wait, and `size.theorem.dev/held` with the reason the launch gives; and, from the downward API, the pod's node (`NODE_NAME`, `spec.nodeName`) and its CPU request after the admission policy (`TIMING_CPU_REQUEST_MILLIS`, `requests.cpu` with divisor `1m`).
+the pod label `theorem.dev/timing-set`, whose one value for every Job of the issue is the one committed in `e2e/acceptance/timing-label`, which the launch script and the record check read and no launch can change; for a timed Job, a required pod anti-affinity on `kubernetes.io/hostname` against that label, so the scheduler places it on no node where another Job of the issue runs and no Job of the issue on its node, and a wait for a node is a wait, and `size.theorem.dev/held` with the reason the launch gives; and, from the downward API, the pod's node (`NODE_NAME`, `spec.nodeName`) and its CPU request after the admission policy (`TIMING_CPU_REQUEST_MILLIS`, `requests.cpu` with divisor `1m`).
 The Job's command runs through `e2e/acceptance/timing-placement.sh`, which writes the Job's placement, one object of the names the record checker reads (`job`, `runId`, `label`, `node`, `cpuRequestMillis`, `builtCommit`, `side`, `timed`, `startedAt`, `endedAt`, `pressure`), to `placement.json` in the Job's `--artifacts` directory and prints it on a `placement-start:` line before the command, with no end, and on a `placement:` line after it; `inbox-open-press.sh` puts the ended object in `run.json` and on the first line of `report.md`, and `inbox-thread-parity-job.sh` in `builds.json`, which it copies into its artifacts.
-`--record` names the Job's record inside the artifacts: `press/run.json`, `builds.json`, or `placement.json` for a Job with no record of its own.
+`--record` names the Job's record inside the artifacts: `press/run.json`, `builds.json`, or `placement.json` for a Job with no record of its own; the runner packs the artifacts directory by its own name, so the archive holds the record under that name.
 `launch` creates the Job on the manager that `TIMING_KUBECONFIG` names, tries a create the quota refused or the network cut off again after looking the Job up by its run label, and starts a follower in a session of its own, which the end of the caller's shell does not end.
 `status` and `wait` decide a launch from the manager's record of the Job and the run's stored pod log and artifacts, never from a runner process: a launch is collected once its log has the exit line and its archive holds the record with an ended placement, so a build that failed or a spec that wrote no `run.json` is partial, and a step after `wait <dir>... &&` starts only once each launch is collected.
-`wait` keeps the last placement line of each launch's log, ended or only started, as `<dir>/placement.json`.
-`e2e/acceptance/timing-record-check.ts` holds each timed record to the run terms: the label, a 6 CPU request, a start after 2026-12-16T04:14:04Z or a later `--after`, an end, the commit its side builds, and no other Job of the record set on its node in an overlapping window, a run with no end holding its node from its start on; an untimed record is never of record.
+`wait` keeps the last placement line of each launch's log as `<dir>/placement.json`; a placement whose command never ended takes the end of the manager's record of the Job (a `Failed` condition's `lastTransitionTime`, the `completionTime`, a `Complete` condition's `lastTransitionTime`, or the first read that found the Job gone), named in `endedFrom`, and only a launch the manager never showed keeps no end.
+`e2e/acceptance/timing-record-check.ts` holds each timed record to the run terms: the committed label value, a 6 CPU request, a start after 2026-12-16T04:14:04Z or a later `--after`, a command that ended, the commit its side builds, and no other Job of the record set on its node in an overlapping window, a run with no end at all holding its node from its start on; an untimed record is never of record.
 From the repository root, a `c-open` gate at a head, then its record check:
 
 ```bash
 TIMING_KUBECONFIG=<manager kubeconfig> LEGION_REMOTE_TEST=<legion-remote-test.sh> \
   packages/dispatch/e2e/acceptance/timing-job-launch.sh launch --ref <head> --side candidate \
-    --label <timing label value> --held "<reason>" --record press/run.json --out <new dir> -- \
+    --held "<reason>" --record press/run.json --out <new dir> -- \
     --browser --namespace builds-linux --class build-nosandbox-spot --cpus 6 --cpu-request 6 \
     --mem 12Gi --deadline 5400 --artifacts /work/out --sh "bun install --frozen-lockfile && \
     cd packages/dispatch && OUT=/work/out/press MODE=gate SEED=small bash e2e/acceptance/inbox-open-press.sh"
 TIMING_KUBECONFIG=<manager kubeconfig> \
   packages/dispatch/e2e/acceptance/timing-job-launch.sh wait <dir> &&
   tar -xzf <dir>/artifacts.tar.gz -C <dir> &&
-  (cd packages/dispatch && bun e2e/acceptance/timing-record-check.ts --label <timing label value> \
+  (cd packages/dispatch && bun e2e/acceptance/timing-record-check.ts \
     --head <head> <dir>/out/press/run.json)
 ```
 

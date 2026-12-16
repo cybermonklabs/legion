@@ -6,7 +6,7 @@
 #
 #   TIMING_KUBECONFIG=<manager kubeconfig> LEGION_REMOTE_TEST=<legion-remote-test.sh> \
 #     packages/dispatch/e2e/acceptance/timing-job-launch.sh launch --ref <40-hex commit> \
-#     --side candidate|base --label <value> (--held <reason> | --untimed) --record <path> \
+#     --side candidate|base (--held <reason> | --untimed) --record <path> \
 #     --out <new dir> -- <legion-remote-test.sh arguments> --sh <command>
 #   LEGION_REMOTE_TEST=<legion-remote-test.sh> \
 #     packages/dispatch/e2e/acceptance/timing-job-launch.sh render <the arguments of launch>
@@ -20,11 +20,12 @@
 # name none of --ref, --out, --dry-run and --pr-base: the Job builds --ref as it is. The command
 # runs through timing-placement.sh, which writes the Job's placement. --record names the Job's
 # record by its path inside the --artifacts directory: press/run.json for a c-open Job,
-# builds.json for a two-build Job, placement.json for a Job with no record of its own.
+# builds.json for a two-build Job, placement.json for a Job with no record of its own; the runner
+# packs that directory by its own name, so the archive holds the record under <its name>/<path>.
 # legion-remote-test.sh has no option for where a pod may run, so render then writes
 # <dir>/launched.json, that Job with:
-# - the label theorem.dev/timing-set=<value> on its pod, the one label every Job of the issue
-#   carries;
+# - the label theorem.dev/timing-set on its pod, whose one value for every Job of the issue is the
+#   committed one in timing-label beside this script; it takes no other;
 # - for a timed Job, a required pod anti-affinity on kubernetes.io/hostname against that label, so
 #   the scheduler places it on no node where another Job of the issue, timed or untimed, runs, and
 #   places no Job of the issue on its node while it runs (it reads existing pods' required
@@ -62,16 +63,22 @@
 #   75 unknown         the manager or the store did not answer; read again
 # wait reads each <dir>'s status every TIMING_POLL_SECONDS (60) until each launch is collected,
 # partial or never admitted, whatever any runner process did. At that end it keeps the stored pod
-# log and artifacts in <dir>, and the last placement line of the log, ended or only started, as
-# <dir>/placement.json, deletes the Job on the manager and writes the line to <dir>/outcome. It
-# exits 0 when every launch was collected and 1 otherwise, so a step run after
-# `timing-job-launch.sh wait <dir>... &&` starts only once each launch is collected.
+# log and artifacts in <dir>, and the last placement line of the log as <dir>/placement.json, deletes
+# the Job on the manager and writes the line to <dir>/outcome. A placement that never ended takes
+# the end of the manager's record of the Job there (a Failed condition's lastTransitionTime, the
+# completionTime, a Complete condition's lastTransitionTime, or the first read that found the Job
+# gone), named in its endedFrom; one the manager never showed keeps no end. It exits 0 when every
+# launch was collected and 1 otherwise, so a step run after `timing-job-launch.sh wait <dir>... &&`
+# starts only once each launch is collected.
 set -uo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 self="$here/$(basename "$0")"
 repo=$(cd "$here/../../../.." && pwd)
 label_key=theorem.dev/timing-set
+# The one value every Job of the issue carries, which the record check reads too: a typo in one
+# launch would leave its Job unrepelled by the timed Jobs' anti-affinity.
+label=$(<"$here/timing-label") || exit 2
 wrapper=packages/dispatch/e2e/acceptance/timing-placement.sh
 poll=${TIMING_POLL_SECONDS:-60}
 
@@ -89,7 +96,7 @@ need_kubeconfig() {
 }
 
 render() {
-  local ref="" side="" label="" held="" out="" record="" timed=1
+  local ref="" side="" held="" out="" record="" timed=1
   while (($#)) && [[ $1 != -- ]]; do
     if [[ $1 == --untimed ]]; then
       timed=0
@@ -100,7 +107,7 @@ render() {
     case $1 in
       --ref) ref=$2 ;;
       --side) side=$2 ;;
-      --label) label=$2 ;;
+      --label) refuse "every Job of the issue carries the label value of $here/timing-label, $label; --label is not taken" ;;
       --held) held=$2 ;;
       --record) record=$2 ;;
       --out) out=$2 ;;
@@ -114,7 +121,7 @@ render() {
   [[ $side == candidate || $side == base ]] || refuse "--side is candidate or base, not '$side'"
   local label_rule='^[a-z0-9]([-a-z0-9_.]{0,61}[a-z0-9])?$'
   [[ $label =~ $label_rule ]] ||
-    refuse "--label takes a label value of lower-case letters, digits, '-', '_' and '.', not '$label'"
+    refuse "$here/timing-label holds no label value of lower-case letters, digits, '-', '_' and '.'"
   if ((timed)); then
     [[ -n $held ]] || refuse "--held takes the reason the Job keeps its requests"
   else
@@ -273,7 +280,14 @@ status_read() {
   fi
   local said=${ended:-$([[ $admitted == yes ]] && echo admitted || echo queued)}
   if $gone; then
-    if [[ -s $seen ]]; then said="gone, last seen $said"; else said="gone, never seen"; fi
+    if [[ -s $seen ]]; then
+      said="gone, last seen $said"
+      # The first read that found the Job gone: the end of a Job the manager lost or someone
+      # deleted before it recorded one.
+      [[ -s $dir/gone-at ]] || date -u +%Y-%m-%dT%H:%M:%SZ >"$dir/gone-at"
+    else
+      said="gone, never seen"
+    fi
   fi
   if [[ -z $ended ]] && ! $gone; then
     status_line="job=$job run=$run manager=$said"
@@ -313,7 +327,7 @@ status_read() {
       status_line="unknown job=$job run=$run manager=$said: the copy of $base/artifacts.tar.gz failed: $(head -c 300 "$err")"
       return 75
     }
-    tar -xzOf "$dir/artifacts.tar.gz" "${artifacts#/work/}/$record" 2>/dev/null |
+    tar -xzOf "$dir/artifacts.tar.gz" "${artifacts##*/}/$record" 2>/dev/null |
       jq -e '.placement.endedAt | type == "string"' >/dev/null 2>&1 ||
       missing+=("the placement in $record")
   else
@@ -336,8 +350,11 @@ status_read() {
 }
 
 # What wait does once the launch in $1 ended: delete the Job, keep the last placement its log
-# printed as <dir>/placement.json, ended or only started, so the record check reads the node and
-# the window of a run that never ended too, and keep the status line, $2.
+# printed as <dir>/placement.json, so the record check reads the node and the window of a run that
+# never ended too, and keep the status line, $2. A placement with no end takes the end the
+# manager's record gives the Job, and says so in endedFrom: a Job killed at its deadline or taken
+# back with its Spot node held its node until then, not for ever. Only a launch the manager never
+# showed keeps no end.
 collect() {
   local dir=$1 line
   read_launch "$dir"
@@ -345,7 +362,20 @@ collect() {
   if [[ -s $dir/pod.log ]]; then
     line=$(grep -aoE 'placement(-start)?: \{.*' "$dir/pod.log" | tail -n 1)
     if [[ -n $line ]]; then
-      if jq -c '{placement: .}' <<<"${line#*: }" >"$dir/placement.json.$$" 2>/dev/null; then
+      if jq -c --slurpfile seen <(cat "$dir/manager.json" 2>/dev/null) \
+        --arg gone "$(cat "$dir/gone-at" 2>/dev/null)" '
+        ($seen[0] // null) as $job
+        | [$job.status.conditions[]? | select(.status == "True")] as $held
+        | ([$held[] | select(.type == "Failed") | .lastTransitionTime] | first) as $failed
+        | ([$held[] | select(.type == "Complete") | .lastTransitionTime] | first) as $complete
+        | if .endedAt != null then .
+          elif $failed != null then .endedAt = $failed | .endedFrom = "manager.Failed.lastTransitionTime"
+          elif $job.status.completionTime != null then
+            .endedAt = $job.status.completionTime | .endedFrom = "manager.completionTime"
+          elif $complete != null then .endedAt = $complete | .endedFrom = "manager.Complete.lastTransitionTime"
+          elif $job != null and $gone != "" then .endedAt = $gone | .endedFrom = "launcher.goneSeenAt"
+          else . end
+        | {placement: .}' <<<"${line#*: }" >"$dir/placement.json.$$" 2>/dev/null; then
         mv "$dir/placement.json.$$" "$dir/placement.json"
       else
         rm -f "$dir/placement.json.$$"

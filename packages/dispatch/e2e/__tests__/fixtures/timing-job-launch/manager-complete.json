@@ -19,12 +19,14 @@
       {
         "type": "SuccessCriteriaMet",
         "status": "True",
-        "reason": "CompletionsReached"
+        "reason": "CompletionsReached",
+        "lastTransitionTime": "2026-12-16T05:41:07Z"
       },
       {
         "type": "Complete",
         "status": "True",
-        "reason": "CompletionsReached"
+        "reason": "CompletionsReached",
+        "lastTransitionTime": "2026-12-16T05:41:07Z"
       }
     ]
   }

@@ -2,17 +2,19 @@
  * The run terms' check of the records of the issue's Jobs (inbox-open-press.md, "The timing
  * launch path"). Each record is a file that holds the Job's `placement` as `timing-placement.sh`
  * writes it: `run.json` of a c-open Job, `builds.json` of a two-build Job, `placement.json` of any
- * Job, the one a partial launch keeps with no end among them.
- * A timed record passes when its placement names the issue's timing label, a CPU request of 6 CPU
- * (6000m), a start after the posted moment, an ended run, the commit its side builds (the posted
- * head or a posted control on the candidate side, the frozen base on the base side) and a node that
- * no other Job of the record set held in an overlapping window. Every pair of records with a node
- * and a start is compared, whatever label each carries, and a run with no end holds its node from
- * its start on. An untimed record is never of record: it is held to the label and the commit, and
- * shares no node with a timed one, but takes no CPU or start rule. Two records of one run must hold
- * one placement.
+ * Job, the one a partial launch keeps among them.
+ * A timed record passes when its placement names the issue's timing label (the value committed in
+ * `timing-label`), a CPU request of 6 CPU (6000m), a start after the posted moment, a command that
+ * ended, the commit its side builds (the posted head or a posted control on the candidate side,
+ * the frozen base on the base side) and a node that no other Job of the record set held in an
+ * overlapping window. Every pair of records with a node and a start is compared, whatever label
+ * each carries. A partial launch's placement whose command never ended ends where the manager's
+ * record of the Job ended it (its `endedFrom` names which time); one with no end at all, a Job the
+ * manager never showed, holds its node from its start on. An untimed record is never of record: it
+ * is held to the label and the commit, and shares no node with a timed one, but takes no CPU or
+ * start rule. Two records of one run must hold one placement.
  *
- *   bun e2e/acceptance/timing-record-check.ts --label <value> --head <40-hex> [--base <40-hex>] \
+ *   bun e2e/acceptance/timing-record-check.ts --head <40-hex> [--base <40-hex>] \
  *     [--control <40-hex>]... [--after <RFC 3339>] <record.json>...
  *
  * `--after` names the moment after which a timed Job must start, `TIMED_RUNS_AFTER` or later. It
@@ -26,12 +28,18 @@ import { parseArgs } from "node:util";
 
 /** The key of the one label every Job of the issue carries (`timing-job-launch.sh`). */
 export const TIMING_LABEL_KEY = "theorem.dev/timing-set";
+/** Its one value, committed beside the launch script, which takes no other. */
+export const TIMING_LABEL_VALUE = readFileSync(
+  new URL("timing-label", import.meta.url),
+  "utf8"
+).trim();
 /** The CPU request, in thousandths of a CPU, that a timed Job's record must show. */
 export const TIMING_CPU_REQUEST_MILLIS = 6000;
 /** No timed run that started before the build cluster kept held requests counts. */
 export const TIMED_RUNS_AFTER = "2026-12-16T04:14:04Z";
 
-/** Where and with what one Job ran, as `timing-placement.sh` writes it. */
+/** Where and with what one Job ran, as `timing-placement.sh` writes it; `endedFrom` names the
+ *  manager's time that `timing-job-launch.sh` took as the end of a command that never ended. */
 export interface Placement {
   readonly job: string;
   readonly runId: string;
@@ -43,12 +51,12 @@ export interface Placement {
   readonly timed: boolean;
   readonly startedAt: string;
   readonly endedAt: string | null;
+  readonly endedFrom?: string;
   readonly pressure: unknown;
 }
 
 /** The posted terms a record is held to; `after` is `TIMED_RUNS_AFTER` where unset. */
 export interface RunTerms {
-  readonly label: string;
   readonly head: string;
   readonly base?: string;
   readonly controls: readonly string[];
@@ -90,7 +98,7 @@ function placementOf(record: unknown): Placement | undefined {
 export function checkRecords(records: readonly StoredRecord[], terms: RunTerms): RecordVerdict[] {
   const after = terms.after ?? TIMED_RUNS_AFTER;
   const placements = records.map(({ record }) => placementOf(record));
-  // A run that never ended holds its node from its start on.
+  // A run with no end at all, which the manager never showed, holds its node from its start on.
   const windows = placements.map((placement) => {
     const start = moment(placement?.startedAt);
     return start === undefined
@@ -114,8 +122,10 @@ export function checkRecords(records: readonly StoredRecord[], terms: RunTerms):
     const label = placement.label;
     if (label?.key !== TIMING_LABEL_KEY || !text(label.value))
       problems.push(`its pod carried no ${TIMING_LABEL_KEY} label`);
-    else if (label.value !== terms.label)
-      problems.push(`its pod carried ${TIMING_LABEL_KEY}=${label.value}, not ${terms.label}`);
+    else if (label.value !== TIMING_LABEL_VALUE)
+      problems.push(
+        `its pod carried ${TIMING_LABEL_KEY}=${label.value}, not ${TIMING_LABEL_VALUE}`
+      );
     if (!text(placement.node)) problems.push("it names no node");
     if (typeof placement.timed !== "boolean")
       problems.push("it does not say whether its Job was timed");
@@ -148,6 +158,10 @@ export function checkRecords(records: readonly StoredRecord[], terms: RunTerms):
       const ended = moment(placement.endedAt);
       if (ended === undefined || (window !== undefined && ended < window.start))
         problems.push("it names no RFC 3339 end after its start");
+      else if (text(placement.endedFrom))
+        problems.push(
+          `its command never ended: its window ends at ${placement.endedAt}, the ${placement.endedFrom}`
+        );
     }
     records.forEach((other, at) => {
       const theirs = placements[at];
@@ -187,12 +201,15 @@ function terms(args: string[]): { terms: RunTerms; files: string[] } {
       label: { type: "string" },
     },
   });
+  if (values.label !== undefined)
+    throw new Error(
+      `every Job of the issue carries the committed label value of timing-label, ${TIMING_LABEL_VALUE}; --label is not taken`
+    );
   const commits = [values.head, values.base, ...(values.control ?? [])].filter(
     (commit) => commit !== undefined
   );
   const after = values.after ?? TIMED_RUNS_AFTER;
   if (
-    !text(values.label) ||
     values.head === undefined ||
     commits.some((commit) => !COMMIT.test(commit)) ||
     !RFC3339.test(after) ||
@@ -200,17 +217,11 @@ function terms(args: string[]): { terms: RunTerms; files: string[] } {
     positionals.length === 0
   )
     throw new Error(
-      `usage: bun e2e/acceptance/timing-record-check.ts --label <value> --head <40-hex> [--base <40-hex>] [--control <40-hex>]... [--after <RFC 3339, ${TIMED_RUNS_AFTER} or later>] <record.json>...`
+      `usage: bun e2e/acceptance/timing-record-check.ts --head <40-hex> [--base <40-hex>] [--control <40-hex>]... [--after <RFC 3339, ${TIMED_RUNS_AFTER} or later>] <record.json>...`
     );
   return {
     files: positionals,
-    terms: {
-      after,
-      base: values.base,
-      controls: values.control ?? [],
-      head: values.head,
-      label: values.label,
-    },
+    terms: { after, base: values.base, controls: values.control ?? [], head: values.head },
   };
 }
 

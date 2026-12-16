@@ -7,15 +7,17 @@
  *  Job the file the row put in its state, and each create as the row scripts it) and `gcloud` (the
  *  store, a directory the row fills, its artifacts an archive of `out/` as the runner packs it).
  *
- *  The render rows check each rendered Job with jq: the timing label on the pod, the required pod
- *  anti-affinity against it and `size.theorem.dev/held` (neither on an --untimed Job), and the two
- *  downward-API values; then they run the Job's command as its pod would, after Kubernetes's
- *  `$(NAME)` expansion and in an environment of its own, and hold the placement it writes, before
- *  the command and after it, to the record checker. The lifecycle rows decide a stored launch from
- *  stored manager and store answers, a run whose command ended before its record among them,
- *  retry a create as the manager answers it, and launch one to show that its follower is a durable
- *  runner and that a later step starts only once the store and the manager show the run collected,
- *  whatever became of the follower. */
+ *  The render rows check each rendered Job with jq: the committed timing label on the pod, the
+ *  required pod anti-affinity against it and `size.theorem.dev/held` (neither on an --untimed Job),
+ *  and the two downward-API values; then they run the Job's command as its pod would, after
+ *  Kubernetes's `$(NAME)` expansion and in an environment of its own, and hold the placement it
+ *  writes, before the command and after it, to the record checker. The lifecycle rows decide a
+ *  stored launch from stored manager and store answers, a run whose command ended before its record
+ *  and a record with no ended placement among them, end the placement a partial launch keeps where
+ *  the manager's record ended its Job, retry a create as the manager answers it, run the thread
+ *  comparison's launcher with a stand-in judge, and launch one to show that its follower is a
+ *  durable runner and that a later step starts only once the store and the manager show the run
+ *  collected, whatever became of the follower. */
 
 import { expect, test } from "bun:test";
 import {
@@ -31,7 +33,11 @@ import {
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
-import { checkRecords, TIMING_LABEL_KEY } from "../acceptance/timing-record-check";
+import {
+  checkRecords,
+  TIMING_LABEL_KEY,
+  TIMING_LABEL_VALUE,
+} from "../acceptance/timing-record-check";
 import { parsePressure } from "../inbox-open-press-record";
 import { eventually, rowLimit, runBounded } from "./bounded-subprocess";
 import { committed } from "./committed-tree";
@@ -40,7 +46,7 @@ import { dispatchPackage, type Printed, printed, said } from "./production-look-
 const acceptance = join(dispatchPackage, "e2e/acceptance");
 const fixtures = join(import.meta.dir, "fixtures/timing-job-launch");
 const directories = temporaryDirectories("timing-job-launch");
-const label = "linux-3826-onepass";
+const label = TIMING_LABEL_VALUE;
 const held =
   "cpu, memory, ephemeral-storage: a timed run keeps the shape its recorded runs were measured in";
 const fixture = (name: string) => readFileSync(join(fixtures, name), "utf8");
@@ -131,10 +137,39 @@ case $2 in
     done
     $found || { echo "ERROR: (gcloud.storage.ls) One or more URLs matched no objects." >&2; exit 1; }
     ;;
-  cp) cp "$(local_of "$3")" "$4" ;;
+  cp) [[ $3 == -r ]] || cp "$(local_of "$3")" "$4" ;;
 esac
 `,
 } as const;
+
+/** The judge of the thread comparison, as inbox-thread-parity-launch.sh calls it: a plan that
+ *  splits, no chosen pairs, and no pass. */
+const judge = `#!/usr/bin/env bash
+case " $* " in
+  *" --plan "*) exit 0 ;;
+  *" --chosen "*) echo '{"chosen":[]}' ;;
+  *) exit 3 ;;
+esac
+`;
+
+/** What inbox-thread-parity-launch.sh holds to the launch's commit beside the launch path: stand-ins
+ *  of its verdict sources, which only the stand-in judge reads, and its fixed input file. */
+const parityTree = {
+  "packages/dispatch/e2e/acceptance/inbox-thread-parity-launch.sh": readFileSync(
+    join(acceptance, "inbox-thread-parity-launch.sh"),
+    "utf8"
+  ),
+  "packages/dispatch/e2e/acceptance/inbox-thread-parity-launch.json": '{"pairs":{"ab":4}}\n',
+  ...Object.fromEntries(
+    [
+      "packages/dispatch/e2e/acceptance/inbox-thread-parity-judge.ts",
+      "packages/dispatch/e2e/acceptance/inbox-thread-parity-compare.ts",
+      "packages/dispatch/e2e/acceptance/inbox-thread-parity-stages.ts",
+      "packages/dispatch/e2e/inbox-thread-pair-observations.ts",
+      "packages/dispatch/web/src/lib/seeded-delay.ts",
+    ].map((path) => [path, "export {};\n"])
+  ),
+};
 
 interface Rig {
   readonly dir: string;
@@ -145,18 +180,18 @@ interface Rig {
   readonly env: Record<string, string>;
 }
 
-/** A repository holding the launch path, the stand-ins, and an empty manager and store. */
-function rig(): Rig {
+/** A repository holding the launch path (and, with `parity`, the thread comparison's launcher with
+ *  a stand-in judge), the stand-ins, and an empty manager and store. */
+function rig({ parity = false } = {}): Rig {
   const dir = directories();
   const repo = committed(directories, {
-    "packages/dispatch/e2e/acceptance/timing-job-launch.sh": readFileSync(
-      join(acceptance, "timing-job-launch.sh"),
-      "utf8"
+    ...Object.fromEntries(
+      ["timing-job-launch.sh", "timing-placement.sh", "timing-label"].map((name) => [
+        `packages/dispatch/e2e/acceptance/${name}`,
+        readFileSync(join(acceptance, name), "utf8"),
+      ])
     ),
-    "packages/dispatch/e2e/acceptance/timing-placement.sh": readFileSync(
-      join(acceptance, "timing-placement.sh"),
-      "utf8"
-    ),
+    ...(parity ? parityTree : {}),
   });
   const versionControl = versionControlEnvironment(join(dir, "home"));
   const head = Bun.spawnSync(["git", "-C", repo, "rev-parse", "HEAD"], { env: versionControl })
@@ -166,7 +201,7 @@ function rig(): Rig {
   const state = join(dir, "state");
   for (const path of [bin, join(state, "manager"), join(dir, "tmp")])
     mkdirSync(path, { recursive: true });
-  for (const [name, text] of Object.entries(standIns)) {
+  for (const [name, text] of Object.entries({ ...standIns, ...(parity ? { bun: judge } : {}) })) {
     writeFileSync(join(bin, name), text);
     chmodSync(join(bin, name), 0o755);
   }
@@ -201,8 +236,6 @@ const launchArgs = (
   ref,
   "--side",
   side,
-  "--label",
-  label,
   ...(untimed ? ["--untimed"] : ["--held", held]),
   "--record",
   record,
@@ -526,7 +559,7 @@ test(
       },
     });
     expect(
-      checkRecords(records, { label, head: r.head, base: r.head, controls: [] }).map(
+      checkRecords(records, { head: r.head, base: r.head, controls: [] }).map(
         ({ problems }) => problems
       )
     ).toEqual([[], [], []]);
@@ -571,7 +604,6 @@ test(
     const untimedRecord = json(join(work, "untimed/placement.json"));
     expect(
       checkRecords([{ name: "untimed placement.json", record: untimedRecord }], {
-        label,
         head: r.head,
         controls: [],
       })
@@ -669,8 +701,6 @@ test(
           r.head,
           "--side",
           "candidate",
-          "--label",
-          label,
           "--untimed",
           "--held",
           held,
@@ -682,6 +712,11 @@ test(
           ...sh,
         ],
         "takes no --held",
+      ],
+      [
+        "a label value of the caller's",
+        ["--label", "linux-3826-typo", ...launchArgs(join(r.dir, "j"), "candidate", r.head, sh)],
+        "carries the label value of",
       ],
     ];
     for (const [name, args, reason] of cases) {
@@ -707,14 +742,14 @@ test(
       reason: true,
     });
   },
-  rowLimit("short", "short", "short", "short", "short", "short", "short", "short", "short")
+  rowLimit("short", "short", "short", "short", "short", "short", "short", "short", "short", "short")
 );
 
 /** What the store holds of a run: a file's text, or for artifacts.tar.gz the files of the
- *  --artifacts directory /work/out, which the runner stores as an archive of `out/`. */
+ *  --artifacts directory, which the runner packs by its own name (`-C <parent> <name>`). */
 type Stored = Record<string, string | Record<string, string>>;
 
-function storeRun(r: Rig, run: string, stored: Stored): void {
+function storeRun(r: Rig, run: string, stored: Stored, packed = "out"): void {
   const store = join(r.state, "store/out/legion", run);
   mkdirSync(store, { recursive: true });
   for (const [name, content] of Object.entries(stored)) {
@@ -724,27 +759,34 @@ function storeRun(r: Rig, run: string, stored: Stored): void {
     }
     const root = directories();
     for (const [path, text] of Object.entries(content)) {
-      mkdirSync(join(root, "out", path, ".."), { recursive: true });
-      writeFileSync(join(root, "out", path), text);
+      mkdirSync(join(root, packed, path, ".."), { recursive: true });
+      writeFileSync(join(root, packed, path), text);
     }
-    const packed = Bun.spawnSync(["tar", "-czf", join(store, name), "-C", root, "out"]);
-    if (!packed.success) throw new Error(`tar: ${packed.stderr.toString()}`);
+    const tarred = Bun.spawnSync(["tar", "-czf", join(store, name), "-C", root, packed]);
+    if (!tarred.success) throw new Error(`tar: ${tarred.stderr.toString()}`);
   }
 }
 
-/** A launch directory from the stored launch, with the manager answering `manager` (or nothing,
- *  a Job gone) and having last seen `seen`, and the store holding `stored`. */
+/** A launch directory from the stored launch, with its --artifacts directory `artifacts`, the
+ *  manager answering `manager` (or nothing, a Job gone) and having last seen `seen`, and the store
+ *  holding `stored`. */
 function storedLaunch(
   r: Rig,
-  { manager, seen, stored }: { manager?: string; seen?: string; stored: Stored }
+  {
+    manager,
+    seen,
+    stored,
+    artifacts = "/work/out",
+  }: { manager?: string; seen?: string; stored: Stored; artifacts?: string }
 ): string {
   const dir = join(r.dir, "launch");
   mkdirSync(dir);
-  copyFileSync(join(fixtures, "launch.json"), join(dir, "launch.json"));
+  const launch = { ...json(join(fixtures, "launch.json")), artifacts };
+  writeFileSync(join(dir, "launch.json"), `${JSON.stringify(launch)}\n`);
   if (manager !== undefined)
     copyFileSync(join(fixtures, manager), join(r.state, "manager/legion-rt-fixture.json"));
   if (seen !== undefined) copyFileSync(join(fixtures, seen), join(dir, "manager.json"));
-  storeRun(r, json(join(dir, "launch.json")).run, stored);
+  storeRun(r, launch.run, stored, artifacts.slice(artifacts.lastIndexOf("/") + 1));
   return dir;
 }
 
@@ -752,7 +794,8 @@ function storedLaunch(
 function printedPlacement(log: string, prefix: string): string {
   const line = fixture(log)
     .split("\n")
-    .findLast((entry) => entry.startsWith(prefix));
+    .reverse()
+    .find((entry: string) => entry.startsWith(prefix));
   return line?.slice(prefix.length) ?? "";
 }
 const endedPlacement = printedPlacement("pod-collected.pod-log.txt", "placement: ");
@@ -854,6 +897,38 @@ for (const [name, given, code, line] of [
     4,
     `running ${run1} manager=admitted`,
   ],
+  [
+    "a gate whose run.json holds no placement is partial",
+    {
+      manager: "manager-complete.json",
+      stored: {
+        "pod.log": fixture("pod-collected.pod-log.txt"),
+        "artifacts.tar.gz": { "press/run.json": '{"mode":"gate","seed":"small"}\n' },
+      },
+    },
+    1,
+    `partial ${run1} manager=Complete exit=0 lacks=the placement in press/run.json`,
+  ],
+  [
+    "a gate whose run.json holds a placement that never ended is partial",
+    {
+      manager: "manager-complete.json",
+      stored: {
+        "pod.log": fixture("pod-collected.pod-log.txt"),
+        "artifacts.tar.gz": {
+          "press/run.json": `{"mode":"gate","seed":"small","placement":${startedPlacement}}\n`,
+        },
+      },
+    },
+    1,
+    `partial ${run1} manager=Complete exit=0 lacks=the placement in press/run.json`,
+  ],
+  [
+    "a Job whose --artifacts directory lies deeper than /work/<name> is read under that directory's own name",
+    { manager: "manager-complete.json", stored: collectedStore, artifacts: "/work/out/timing" },
+    0,
+    `collected ${run1} manager=Complete exit=0`,
+  ],
 ] as const) {
   test(
     name,
@@ -895,41 +970,84 @@ test(
   rowLimit("short", "short")
 );
 
+/** What wait keeps of a partial launch: its outcome's first word, whether a later step started,
+ *  and the placement it kept. */
+async function waitedOn(r: Rig, dir: string) {
+  const waited = await runBounded({
+    argv: ["bash", "-c", 'bash "$0" wait "$1" && touch "$1/later"', r.script, dir],
+    bound: "short",
+    cwd: r.dir,
+    env: r.env,
+    from: import.meta.url,
+  }).then(printed);
+  return {
+    code: waited.code,
+    later: existsSync(join(dir, "later")),
+    outcome: readFileSync(join(dir, "outcome"), "utf8").split(" ")[0],
+    log: readFileSync(join(dir, "pod.log"), "utf8"),
+    kept: existsSync(join(dir, "placement.json")) ? json(join(dir, "placement.json")) : null,
+    deleted: !existsSync(join(r.state, "manager/legion-rt-fixture.json")),
+    said: said(waited),
+  };
+}
+
+const cutStore: Stored = {
+  "pod.log": fixture("pod-cut.pod-log.txt"),
+  "artifacts.tar.gz": { "placement.json": `{"placement":${startedPlacement}}\n` },
+};
+
 test(
-  "a later step after wait does not start on a partial run, and the run's started placement is kept",
+  "a later step after wait does not start on a partial run, whose started placement is kept and ends at the manager's Failed time",
   async () => {
     const r = rig();
-    const dir = storedLaunch(r, {
-      manager: "manager-failed.json",
-      stored: {
-        "pod.log": fixture("pod-cut.pod-log.txt"),
-        "artifacts.tar.gz": { "placement.json": `{"placement":${startedPlacement}}\n` },
-      },
-    });
-    const waited = await runBounded({
-      argv: ["bash", "-c", 'bash "$0" wait "$1" && touch "$1/later"', r.script, dir],
-      bound: "short",
-      cwd: r.dir,
-      env: r.env,
-      from: import.meta.url,
-    }).then(printed);
-    expect(
-      {
-        code: waited.code,
-        later: existsSync(join(dir, "later")),
-        outcome: readFileSync(join(dir, "outcome"), "utf8").split(" ")[0],
-        log: readFileSync(join(dir, "pod.log"), "utf8"),
-        kept: existsSync(join(dir, "placement.json")) ? json(join(dir, "placement.json")) : null,
-        deleted: !existsSync(join(r.state, "manager/legion-rt-fixture.json")),
-      },
-      said(waited)
-    ).toEqual({
+    const { said: told, ...waited } = await waitedOn(
+      r,
+      storedLaunch(r, { manager: "manager-failed.json", stored: cutStore })
+    );
+    expect(waited, told).toEqual({
       code: 1,
       later: false,
       outcome: "partial",
       log: fixture("pod-cut.pod-log.txt"),
-      kept: { placement: JSON.parse(startedPlacement) },
+      kept: {
+        placement: {
+          ...JSON.parse(startedPlacement),
+          endedAt: "2026-12-16T05:32:10Z",
+          endedFrom: "manager.Failed.lastTransitionTime",
+        },
+      },
       deleted: true,
+    });
+  },
+  rowLimit("short")
+);
+
+test(
+  "a partial launch the manager lost after it showed the Job running ends at the first read that found it gone",
+  async () => {
+    const r = rig();
+    const dir = storedLaunch(r, { seen: "manager-running.json", stored: cutStore });
+    const { said: told, kept } = await waitedOn(r, dir);
+    expect(
+      { endedAt: kept?.placement.endedAt, endedFrom: kept?.placement.endedFrom },
+      told
+    ).toEqual({
+      endedAt: readFileSync(join(dir, "gone-at"), "utf8").trim(),
+      endedFrom: "launcher.goneSeenAt",
+    });
+    expect(kept?.placement.endedAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+  },
+  rowLimit("short")
+);
+
+test(
+  "a partial launch the manager never showed keeps a placement with no end",
+  async () => {
+    const r = rig();
+    const { said: told, outcome, kept } = await waitedOn(r, storedLaunch(r, { stored: cutStore }));
+    expect({ outcome, kept }, told).toEqual({
+      outcome: "partial",
+      kept: { placement: JSON.parse(startedPlacement) },
     });
   },
   rowLimit("short")
@@ -977,6 +1095,62 @@ for (const [name, answers, code, creates, opening] of [
         },
         `${launch.stdout}\n${launch.stderr}`
       ).toEqual({ code, creates, first: opening, job: code === 0 ? "legion-rt-1" : undefined });
+    },
+    rowLimit("short")
+  );
+}
+
+for (const [name, smoke, timed] of [
+  ["the thread comparison's smoke launches its Jobs --untimed", ["--pairs", "2"], false],
+  ["the thread comparison's decisive launch launches its Jobs timed", [], true],
+] as const) {
+  test(
+    name,
+    async () => {
+      const r = rig({ parity: true });
+      copyFileSync(join(fixtures, "manager-complete.json"), join(r.state, "on-create.json"));
+      const sha = new Bun.CryptoHasher("sha256")
+        .update(parityTree["packages/dispatch/e2e/acceptance/inbox-thread-parity-launch.json"])
+        .digest("hex");
+      const out = join(r.dir, "parity");
+      const launched = await runBounded({
+        argv: [
+          "bash",
+          join(r.repo, "packages/dispatch/e2e/acceptance/inbox-thread-parity-launch.sh"),
+          "--ref",
+          r.head,
+          "--expect-sha256",
+          sha,
+          "--jobs",
+          "1",
+          "--rounds",
+          "1",
+          "--out",
+          out,
+          ...smoke,
+        ],
+        bound: "short",
+        cwd: r.repo,
+        env: r.env,
+        from: import.meta.url,
+      }).then(printed);
+      const job = join(out, "job-1/launched.json");
+      const terms = existsSync(job) ? json(join(out, "job-1/launch.json")) : {};
+      const rendered = existsSync(job) ? checked(job) : {};
+      expect(
+        {
+          label: rendered.label,
+          antiAffinity: rendered.antiAffinity,
+          held: existsSync(job)
+            ? (
+                json(job).spec.template.metadata.annotations["size.theorem.dev/held"] ?? ""
+              ).startsWith("cpu, memory, ephemeral-storage: the thread comparison's decisive run")
+            : undefined,
+          timed: terms.timed,
+          record: terms.record,
+        },
+        said(launched)
+      ).toEqual({ label: true, antiAffinity: timed, held: timed, timed, record: "builds.json" });
     },
     rowLimit("short")
   );

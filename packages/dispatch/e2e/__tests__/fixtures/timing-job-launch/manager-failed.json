@@ -18,12 +18,14 @@
       {
         "type": "FailureTarget",
         "status": "True",
-        "reason": "DeadlineExceeded"
+        "reason": "DeadlineExceeded",
+        "lastTransitionTime": "2026-12-16T05:32:10Z"
       },
       {
         "type": "Failed",
         "status": "True",
-        "reason": "DeadlineExceeded"
+        "reason": "DeadlineExceeded",
+        "lastTransitionTime": "2026-12-16T05:32:10Z"
       }
     ]
   }

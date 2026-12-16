@@ -3,9 +3,10 @@
  *  whose pod's CPU request was 2.75 CPU (2750m), two whose Jobs held one node in overlapping
  *  windows, one whose pod carried no timing label, one whose pod carried another issue's, and an
  *  untimed record: only the good one passes, and the untimed one is never of record. The rows
- *  beside them hold the commit each side builds, the node of a neighbour that carried no label or
- *  never ended, a node a Job used again after the other Job ended, two records of one run, the
- *  posted start, and untimed records beside timed ones. */
+ *  beside them hold the commit each side builds, the node of a neighbour that carried no label,
+ *  another label value, no end at all or only the manager's end, a node a Job used again after the
+ *  other Job ended, two records of one run, the posted start, and untimed records beside timed
+ *  ones. */
 
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -24,7 +25,7 @@ const fixtures = join(import.meta.dir, "fixtures/timing-records");
 const head = "0123456789abcdef0123456789abcdef01234567";
 const base = "89abcdef0123456789abcdef0123456789abcdef";
 const control = "fedcba9876543210fedcba9876543210fedcba98";
-const terms: RunTerms = { label: "linux-3826-onepass", head, base, controls: [control] };
+const terms: RunTerms = { head, base, controls: [control] };
 const storedNames = [
   "good.json",
   "cpu-2750.json",
@@ -85,7 +86,7 @@ test(
         env: { HOME: process.env.HOME ?? "", PATH: process.env.PATH ?? "" },
         from: import.meta.url,
       }).then(printed);
-    const checked = await check(["--label", terms.label, "--head", head, "--base", base, ...files]);
+    const checked = await check(["--head", head, "--base", base, ...files]);
     expect(
       { code: checked.code, lines: checked.lines.map((line) => line.split(":")[0]) },
       said(checked)
@@ -101,17 +102,20 @@ test(
         `untimed ${files[6]}`,
       ],
     });
-    for (const args of [
-      ["--head", head, files[0] ?? ""],
-      ["--label", terms.label, "--head", head.slice(0, 12), files[0] ?? ""],
-      ["--label", terms.label, "--head", head],
-      ["--label", terms.label, "--head", head, "--after", "2026-12-15T19:42:41Z", files[0] ?? ""],
-    ]) {
+    for (const [args, says] of [
+      [["--head", head.slice(0, 12), files[0] ?? ""], "usage:"],
+      [["--head", head], "usage:"],
+      [["--head", head, "--after", "2026-12-15T19:42:41Z", files[0] ?? ""], "usage:"],
+      [
+        ["--label", "linux-3826-typo", "--head", head, files[0] ?? ""],
+        "every Job of the issue carries the committed label value of timing-label, linux-3826-onepass",
+      ],
+    ] as const) {
       const refused = await check(args);
-      expect(
-        { code: refused.code, usage: refused.stderr.startsWith("usage:") },
-        said(refused)
-      ).toEqual({ code: 2, usage: true });
+      expect({ code: refused.code, says: refused.stderr.startsWith(says) }, said(refused)).toEqual({
+        code: 2,
+        says: true,
+      });
     }
   },
   rowLimit("short", "short", "short", "short", "short")
@@ -198,11 +202,11 @@ test("a neighbour whose pod carried no label shares the good record's node, and 
   });
 });
 
-test("a neighbour that never ended holds its node from its start on, and both fail", () => {
+test("a neighbour the manager never showed, with no end at all, holds its node from its start on, and both fail", () => {
   const unended = variant("unended.json", {
     job: "legion-rt-unended",
     runId: "r-unended",
-    startedAt: "2026-12-16T05:10:00Z",
+    startedAt: "2026-12-16T04:30:00Z",
     endedAt: null,
   });
   expect(problemsOf([stored("good.json"), unended])).toEqual({
@@ -211,6 +215,51 @@ test("a neighbour that never ended holds its node from its start on, and both fa
     ],
     "unended.json": [
       "its run never ended",
+      "node node-a also ran good.json (Job legion-rt-good) in an overlapping window",
+    ],
+  });
+});
+
+test("a neighbour whose command never ended holds its node until the manager's end: it fails, and so does a Job on its node before that end", () => {
+  const killed = (end: string) =>
+    variant("killed.json", {
+      job: "legion-rt-killed",
+      runId: "r-killed",
+      startedAt: "2026-12-16T04:30:00Z",
+      endedAt: end,
+      endedFrom: "manager.Failed.lastTransitionTime",
+    });
+  const neverEnded = (end: string) =>
+    `its command never ended: its window ends at ${end}, the manager.Failed.lastTransitionTime`;
+  expect(problemsOf([stored("good.json"), killed("2026-12-16T05:20:00Z")])).toEqual({
+    "good.json": [
+      "node node-a also ran killed.json (Job legion-rt-killed) in an overlapping window",
+    ],
+    "killed.json": [
+      neverEnded("2026-12-16T05:20:00Z"),
+      "node node-a also ran good.json (Job legion-rt-good) in an overlapping window",
+    ],
+  });
+  expect(problemsOf([stored("good.json"), killed("2026-12-16T04:50:00Z")])).toEqual({
+    "good.json": [],
+    "killed.json": [neverEnded("2026-12-16T04:50:00Z")],
+  });
+});
+
+test("a record whose pod carried another label value shares a timed record's node, and both fail", () => {
+  const typo = variant("typo.json", {
+    job: "legion-rt-typo",
+    runId: "r-typo",
+    label: { key: "theorem.dev/timing-set", value: "linux-3826-onepas" },
+    cpuRequestMillis: 2000,
+    timed: false,
+    startedAt: "2026-12-16T05:20:00Z",
+    endedAt: "2026-12-16T05:50:00Z",
+  });
+  expect(problemsOf([stored("good.json"), typo])).toEqual({
+    "good.json": ["node node-a also ran typo.json (Job legion-rt-typo) in an overlapping window"],
+    "typo.json": [
+      "its pod carried theorem.dev/timing-set=linux-3826-onepas, not linux-3826-onepass",
       "node node-a also ran good.json (Job legion-rt-good) in an overlapping window",
     ],
   });
