@@ -26,6 +26,7 @@ go_library(
 go_binary(
     name = "mcpbridge_test_mock_server",
     srcs = ["testdata/mock_mcp_server/main.go"],
+    visibility = ["//packages/envoy:__pkg__"],
 )
 
 go_test(

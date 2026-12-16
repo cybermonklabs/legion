@@ -51,6 +51,7 @@ _STAMPED = {
 go_binary(
     name = "cipher-helper_test_release",
     embed = [":cipher-helper_lib"],
+    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {_TAG: _STAMPED["cipher-helper_test_release"]},
 )
 
@@ -58,6 +59,7 @@ go_binary(
 go_binary(
     name = "cipher-helper_test_tag",
     embed = [":cipher-helper_lib"],
+    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {_TAG: _STAMPED["cipher-helper_test_tag"]},
 )
 

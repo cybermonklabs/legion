@@ -33,6 +33,7 @@ go_library(
 go_binary(
     name = "pgmigrate_test_trapchild",
     srcs = ["testdata/trapchild/main.go"],
+    visibility = ["//packages/envoy:__pkg__"],
     deps = [":pgmigrate"],
 )
 

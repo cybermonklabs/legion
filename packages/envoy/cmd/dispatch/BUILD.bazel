@@ -220,6 +220,7 @@ go_binary(
     name = "dispatch_test_c1",
     embed = [":dispatch_lib"],
     race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {"main.buildCommit": _STAMPED["dispatch_test_c1"][1]},
 )
 
@@ -228,6 +229,7 @@ go_binary(
     name = "dispatch_test_c2",
     embed = [":dispatch_lib"],
     race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {"main.buildCommit": _STAMPED["dispatch_test_c2"][1]},
 )
 
@@ -236,6 +238,7 @@ go_binary(
     name = "dispatch_test_facts_c1",
     embed = [":dispatch_lib"],
     race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {"main.buildCommit": _STAMPED["dispatch_test_facts_c1"][1]},
 )
 
@@ -244,6 +247,7 @@ go_binary(
     name = "dispatch_test_facts_c2",
     embed = [":dispatch_lib"],
     race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {"main.buildCommit": _STAMPED["dispatch_test_facts_c2"][1]},
 )
 
@@ -252,6 +256,7 @@ go_binary(
     name = "dispatch_test_merge_group_cancel",
     embed = [":dispatch_lib"],
     race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {"main.buildCommit": _STAMPED["dispatch_test_merge_group_cancel"][1]},
 )
 
@@ -260,6 +265,7 @@ go_binary(
     name = "dispatch_test_nats_down",
     embed = [":dispatch_lib"],
     race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {"main.buildCommit": _STAMPED["dispatch_test_nats_down"][1]},
 )
 
