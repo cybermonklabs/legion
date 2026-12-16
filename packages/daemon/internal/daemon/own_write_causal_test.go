@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -492,9 +493,9 @@ func (r *causalRig) assertCausalRequests(t *testing.T, calls [2]*causalRouteCall
 	}
 }
 
-// causalDispatch is the scratch Dispatch the schedules share: project ACME on acme/widgets, its
-// root ACME-1 running under the legion label, and the child ACME-2 the schedules write, with the
-// root's sequence.
+// causalDispatch is a scratch Dispatch that the schedules run on one store share, one at a time:
+// project ACME on acme/widgets, its root ACME-1 running under the legion label, and the child
+// ACME-2 the schedules write, with the root's sequence.
 func causalDispatch(t *testing.T) (*mnwDispatch, *dispatch.HTTPClient, int64) {
 	t.Helper()
 	d := newMNWDispatch(t)
@@ -540,13 +541,20 @@ func TestAscendingStatusWritesKeepTheEarlierPersonsRequest(t *testing.T) {
 	}
 }
 
-// causalStore is the one store a matrix's schedules run on in turn: the tables a fresh migration
-// leaves empty, which each schedule's reset empties again, and every other table's rows, which no
-// schedule may change.
+// causalStore is a store a matrix's schedules run on in turn: the tables a fresh migration leaves
+// empty, which each schedule's reset empties again, and every other table's rows, which no
+// schedule may change. held is one query that names (by its place in empty) each empty table a
+// schedule wrote: one that holds a row now, or whose own sequence (sequences, of the table at the
+// same place in owners) a row drew from, though the row may be gone. No schedule writes two empty
+// tables one of which names the other by a foreign key, so reset deletes in empty's order; one that
+// did would fail its reset on that key, by name.
 type causalStore struct {
-	pool   *store.Pool
-	empty  []string
-	seeded map[string]int64
+	pool      *store.Pool
+	empty     []string
+	seeded    map[string]int64
+	held      string
+	sequences []string
+	owners    []int32
 }
 
 func newCausalStore(t *testing.T) *causalStore {
@@ -560,14 +568,49 @@ func newCausalStore(t *testing.T) *causalStore {
 	if err != nil {
 		t.Fatalf("list the store's tables: %v", err)
 	}
+	empty := map[string]bool{}
 	for _, table := range tables {
-		count := s.count(t, table)
-		if count == 0 {
-			s.empty = append(s.empty, pgx.Identifier{table}.Sanitize())
-		} else {
+		if count := s.count(t, table); count != 0 {
 			s.seeded[table] = count
+		} else {
+			empty[table] = true
 		}
 	}
+	if len(empty) == 0 {
+		t.Fatal("the migration left no table empty, so no schedule's rows can be told from its rows")
+	}
+	emptyAt := map[string]int32{}
+	var held []string
+	for _, table := range tables {
+		if !empty[table] {
+			continue
+		}
+		emptyAt[table] = int32(len(s.empty))
+		held = append(held, fmt.Sprintf("(%d, exists (select from %s))", len(s.empty), pgx.Identifier{table}.Sanitize()))
+		s.empty = append(s.empty, pgx.Identifier{table}.Sanitize())
+	}
+	// A table's own sequence is a serial column's (an auto dependency) or an identity column's (an
+	// internal one): the sequences truncate's restart identity restarts.
+	rows, err = s.pool.Query(t.Context(), `select seq.relname, tbl.relname from pg_class seq
+		join pg_depend d on d.classid = 'pg_class'::regclass and d.objid = seq.oid and d.refclassid = 'pg_class'::regclass and d.deptype in ('a', 'i')
+		join pg_class tbl on tbl.oid = d.refobjid
+		where seq.relkind = 'S' and seq.relnamespace = current_schema()::text::regnamespace`)
+	if err != nil {
+		t.Fatalf("list the store's sequences: %v", err)
+	}
+	owned, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct{ Sequence, Owner string }])
+	if err != nil {
+		t.Fatalf("list the store's sequences: %v", err)
+	}
+	for _, sequence := range owned {
+		if at, ok := emptyAt[sequence.Owner]; ok {
+			s.sequences, s.owners = append(s.sequences, sequence.Sequence), append(s.owners, at)
+		}
+	}
+	// A sequence's last value is null until a row draws from it, and again once reset restarts it.
+	s.held = `select n from (values ` + strings.Join(held, ", ") + `) as held(n, wrote) where wrote
+		union select own.n from unnest($1::text[], $2::int[]) as own(seq, n)
+		join pg_sequences s on s.schemaname = current_schema() and s.sequencename = own.seq where s.last_value is not null`
 	return s
 }
 
@@ -582,11 +625,38 @@ func (s *causalStore) count(t *testing.T, table string) int64 {
 
 // reset empties every table the migration left empty, with its sequences, once the schedule before
 // has ended and its cleanups have run, and fails where a schedule changed a table the migration
-// filled.
+// filled. Only the empty tables the schedule wrote (held) hold a row or a drawn sequence: reset
+// deletes their rows, in empty's order and in one transaction, and restarts each drawn sequence at
+// its start. The restart is what lets held see only the tables the next schedule writes (a drawn
+// sequence marks its table as written until it restarts), and gives each schedule's rows the ids a
+// fresh store gives them; no assertion reads an id. Every other empty table holds no row and its
+// sequence stands where the migration left it. It truncates nothing: a truncate gives each table,
+// its indexes and every table whose foreign key names it new files, which every connection of the
+// pool then reads again, and that cost each schedule more than its own steps.
 func (s *causalStore) reset(t *testing.T) {
 	t.Helper()
-	if _, err := s.pool.Exec(t.Context(), `truncate table `+strings.Join(s.empty, ", ")+` restart identity`); err != nil {
-		t.Fatalf("empty the store's tables between schedules: %v", err)
+	rows, err := s.pool.Query(t.Context(), s.held, s.sequences, s.owners)
+	if err != nil {
+		t.Fatalf("find the tables the schedule before wrote: %v", err)
+	}
+	written, err := pgx.CollectRows(rows, pgx.RowTo[int32])
+	if err != nil {
+		t.Fatalf("find the tables the schedule before wrote: %v", err)
+	}
+	if len(written) != 0 {
+		slices.Sort(written)
+		var deletes strings.Builder
+		for _, at := range written {
+			deletes.WriteString("delete from " + s.empty[at] + ";\n")
+		}
+		// With no arguments, Exec sends the deletes as one simple query, which runs in one transaction.
+		if _, err := s.pool.Exec(t.Context(), deletes.String()); err != nil {
+			t.Fatalf("empty the store's tables between schedules: %v", err)
+		}
+		if _, err := s.pool.Exec(t.Context(), `select setval(format('%I.%I', schemaname, sequencename)::regclass, start_value, false)
+			from pg_sequences where schemaname = current_schema() and sequencename = any($1) and last_value is not null`, s.sequences); err != nil {
+			t.Fatalf("restart the store's sequences between schedules: %v", err)
+		}
 	}
 	for table, want := range s.seeded {
 		if got := s.count(t, table); got != want {
@@ -600,28 +670,38 @@ func (s *causalStore) reset(t *testing.T) {
 // actually leave (causalEnabled), through the real routes: a route's own refusal (rerun_child of a
 // child it cannot run again, a reading another write holds) and Dispatch's refusal leave nothing,
 // a lost answer of a committed write leaves its event, and a request sent again after it was never
-// sent is one operation. The schedules run one at a time on one store, which each empties first.
+// sent is one operation. Each pair of askers runs its 25 rows in a subtest of its own, at the same
+// time as the other pairs, on a scratch Dispatch and a store of its own, so no two schedules that
+// run at once share the child or the record they write; a pair's schedules run one at a time on its
+// store, which each empties first.
 func TestEveryOrderOfTwoStatusRequestsKeepsItsInitiatingRequest(t *testing.T) {
 	t.Parallel()
-	d, client, rootSeq := causalDispatch(t)
-	shared := newCausalStore(t)
 	roles := []claim.Role{record.RequesterPerson, claim.RoleController, claim.RoleArchitect}
-	schedules, rows := 0, 0
+	var schedules atomic.Int64
+	rows := 0
 	for _, first := range roles {
 		for _, second := range roles {
+			askers := [2]claim.Role{first, second}
+			var pairRows [][2]causalWriteOutcome
 			for _, firstOutcome := range causalWriteOutcomes {
 				for _, secondOutcome := range causalWriteOutcomes {
 					rows++
-					askers := [2]claim.Role{first, second}
-					outcomes := [2]causalWriteOutcome{firstOutcome, secondOutcome}
-					t.Run(fmt.Sprintf("%s-%s/%s-%s", first, second, firstOutcome, secondOutcome), func(t *testing.T) {
+					pairRows = append(pairRows, [2]causalWriteOutcome{firstOutcome, secondOutcome})
+				}
+			}
+			t.Run(fmt.Sprintf("%s-%s", first, second), func(t *testing.T) {
+				t.Parallel()
+				d, client, rootSeq := causalDispatch(t)
+				shared := newCausalStore(t)
+				for _, outcomes := range pairRows {
+					t.Run(fmt.Sprintf("%s-%s", outcomes[0], outcomes[1]), func(t *testing.T) {
 						pending := [][]causalRouteAction{nil}
 						explored := 0
 						for len(pending) != 0 {
 							prefix := pending[len(pending)-1]
 							pending = pending[:len(pending)-1]
 							explored++
-							schedules++
+							schedules.Add(1)
 							t.Run(fmt.Sprintf("schedule-%d", explored), func(t *testing.T) {
 								shared.reset(t)
 								r := newCausalRig(t, d, client, rootSeq, shared.pool)
@@ -632,11 +712,12 @@ func TestEveryOrderOfTwoStatusRequestsKeepsItsInitiatingRequest(t *testing.T) {
 						}
 					})
 				}
-			}
+			})
 		}
 	}
 	if rows != 225 {
 		t.Fatalf("the matrix holds %d rows, want every pair of the 3 askers and the 5 outcomes: 225", rows)
 	}
-	t.Logf("explored %d schedules over %d asker and outcome rows", schedules, rows)
+	// The pairs' subtests run once this function has returned, and its cleanup once they all have.
+	t.Cleanup(func() { t.Logf("explored %d schedules over %d asker and outcome rows", schedules.Load(), rows) })
 }

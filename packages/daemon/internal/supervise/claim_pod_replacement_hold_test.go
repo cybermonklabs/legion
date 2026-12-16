@@ -9,6 +9,7 @@ import (
 )
 
 func TestAReplacementHoldRestoresBeforeAResultCanRetireItsTask(t *testing.T) {
+	t.Parallel()
 	for _, stage := range []string{"prepared", "aborted result persisted"} {
 		t.Run(stage, func(t *testing.T) {
 			h := newHarness(t)
@@ -46,6 +47,7 @@ func TestAReplacementHoldRestoresBeforeAResultCanRetireItsTask(t *testing.T) {
 }
 
 func TestAReplacementHoldSurvivesARefusedDepartureAfterItsTaskWasTakenBack(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.inPod(testRoundPod)
 	h.openUpdate(testRound, testReasons)

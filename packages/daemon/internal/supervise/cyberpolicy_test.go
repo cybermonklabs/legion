@@ -28,6 +28,7 @@ import (
 // the run and changes nothing of that ladder: the task goes again 30 s after the refusal, behind
 // a sentence that names it. A daemon before this one failed the claim on that result.
 func TestALateCyberPolicyReportLeavesTheLadderOfTheRacingPromptAsItIs(t *testing.T) {
+	t.Parallel()
 	h := idleClaim(t)
 	sent := len(h.prompts())
 	h.must(StreamTurnStart{Claim: h.token})
@@ -67,6 +68,7 @@ func TestALateCyberPolicyReportLeavesTheLadderOfTheRacingPromptAsItIs(t *testing
 // and no class is the control: it fails the claim on each path, so the reads below can see a
 // failed claim.
 func TestACyberPolicyRefusalEndsOnlyItsOperationOnEitherPath(t *testing.T) {
+	t.Parallel()
 	type refusal struct {
 		status int
 		code   string
@@ -183,6 +185,7 @@ func failedByAnEarlierDaemon(h *harness, cause FailureCause) {
 // session. The refused model's cooldown in that session's transcript decides when the session goes
 // back to that model.
 func TestEveryRetryResumesAClaimAnEarlierDaemonHeldForCyberPolicy(t *testing.T) {
+	t.Parallel()
 	for _, cause := range []FailureCause{CauseCyberPolicy, CauseProviderError} {
 		for _, tc := range []struct {
 			name    string
@@ -221,6 +224,7 @@ func TestEveryRetryResumesAClaimAnEarlierDaemonHeldForCyberPolicy(t *testing.T) 
 // (TestTheOperatorsRetryOfTheControllerIsRefused). The daemon before refused the keeper's retry
 // and admitted the operator's.
 func TestTheKeeperRetriesAControllerAnEarlierDaemonHeldForCyberPolicy(t *testing.T) {
+	t.Parallel()
 	for _, cause := range []FailureCause{CauseCyberPolicy, CauseProviderError} {
 		t.Run(string(cause), func(t *testing.T) {
 			h := newHarnessOf(t, controllerClaim())
@@ -248,6 +252,7 @@ func TestTheKeeperRetriesAControllerAnEarlierDaemonHeldForCyberPolicy(t *testing
 // road. Once the reservation is gone, the same retry leaves the session behind and launches the
 // agent in a new one, which is the control: the claim is one the retry does reach.
 func TestARefusedAdmissionLeavesTheSessionARetryInANewSessionWouldLeaveBehind(t *testing.T) {
+	t.Parallel()
 	stopped := retiredOfEpoch(1)
 	stopped.ProviderErrorRun = 3
 	store := &epochStore{epoch: 1, reserved: true}
@@ -289,6 +294,7 @@ func TestARefusedAdmissionLeavesTheSessionARetryInANewSessionWouldLeaveBehind(t 
 // its class and clears whatever its status, a 400 among them; a client error that is none of 401,
 // 403, 408 and 429 fails under provider_error, a cost cap among them, and every other error clears.
 func TestOneClassificationNamesAProviderErrorAndDecidesItsFailure(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		status int
 		code   string

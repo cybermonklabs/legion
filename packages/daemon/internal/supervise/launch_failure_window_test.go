@@ -92,6 +92,7 @@ func failedWithinTheHour(failures int) Claim {
 }
 
 func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
+	t.Parallel()
 	t.Run("the launches that end before ready within the hour hold the next one until the hour has passed", func(t *testing.T) {
 		h := windowHarnessOf(t, queuedClaim(), true)
 		h.launch()
