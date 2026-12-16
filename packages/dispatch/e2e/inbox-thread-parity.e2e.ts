@@ -1410,17 +1410,24 @@ test("R4: a reopen in one document keeps the composer's draft, focus, caret and 
       return [root.id, other.id].every((id) => listed.some((row) => row.thread_id === id));
     })
     .toBe(true);
+  // What the page marks the thread read through: the newest reply A's Inbox row carries.
+  const newestShownAt = (
+    (await listMyReplies({ kind: ["reply"], state: "inbox" })).rows ?? []
+  ).find((row) => row.thread_id === root.id)?.reply.created_at;
+  if (newestShownAt === undefined) throw new Error("thread A's Inbox row carries no reply");
   const artifact = root.anchor?.artifact_id;
   expect(artifact, "thread A anchors to a block of the spec").toBeTruthy();
   const rowA = replyRowId(root.id);
   const rowB = replyRowId(other.id);
   const readMarks: string[] = [];
+  const readMarkTimes: number[] = [];
   page.on("request", (request) => {
     if (
       request.method() === "PUT" &&
       new URL(request.url()).pathname === `/api/v1/me/threads/${root.id}/read`
     ) {
       const mark: unknown = request.postDataJSON();
+      readMarkTimes.push(Date.now());
       readMarks.push(
         mark !== null && typeof mark === "object" && "read_through" in mark
           ? String(mark.read_through)
@@ -1499,9 +1506,11 @@ test("R4: a reopen in one document keeps the composer's draft, focus, caret and 
     await selectWords(`${threadA} [data-inbox-thread-turn="${root.id}"]`, 4, 26);
   }
 
-  // A real Mermaid and code draw, and the unread replies crossing their read-mark dwell: the base's
-  // rule marks read through the newest unread reply that stands three quarters in view for the
-  // dwell, so that is the one mark the page may send.
+  // A real Mermaid and code draw. The read mark watches only the thread's newest message, by the
+  // base's rule (`useMarkThreadRead`): once that message stands three quarters on screen for the
+  // dwell, the page marks the thread read through the row's newest reply, and through nothing
+  // else. Both builds are read the same way, once the marks, the column and that message's place
+  // stand still across two dwells.
   await expect(placedA.locator(".dispatch-mermaid svg")).toHaveCount(1);
   await expect(
     placedA.locator('pre[data-language="ts"] > code .proof-code-token').first()
@@ -1527,57 +1536,97 @@ test("R4: a reopen in one document keeps the composer's draft, focus, caret and 
       words: codeLine,
     });
   }
-  const eligible = await page.evaluate(
-    ({ ids, thread }) => {
-      const column = document.querySelector("[data-inbox-pane-scroller]")?.getBoundingClientRect();
-      if (column === undefined) throw new Error("the column is not drawn");
-      return ids.filter((id) => {
+  const newestTurn = replies[replies.length - 1].id;
+  const newestShown = () =>
+    page.evaluate(
+      ({ id, thread }) => {
+        const column = document
+          .querySelector("[data-inbox-pane-scroller]")
+          ?.getBoundingClientRect();
         const turn = document
           .querySelector(`${thread} [data-inbox-thread-turn="${id}"]`)
           ?.getBoundingClientRect();
-        if (turn === undefined || turn.height <= 0) return false;
+        if (column === undefined || turn === undefined || turn.height <= 0) return false;
         const shown = Math.min(turn.bottom, column.bottom) - Math.max(turn.top, column.top);
         return shown >= 0.75 * turn.height;
-      });
-    },
-    { ids: replies.slice(4).map((reply) => reply.id), thread: threadA }
+      },
+      { id: newestTurn, thread: threadA }
+    );
+  const firstRead = await settledValue(
+    "the read marks, the column and the newest message's place after A's first open",
+    async () => ({
+      marks: [...readMarks],
+      newest: await newestShown(),
+      top: await page.evaluate(
+        () => document.querySelector("[data-inbox-pane-scroller]")?.scrollTop ?? null
+      ),
+    }),
+    { intervals: [2 * DWELL_MS], timeout: 15_000 }
   );
-  const expectedMark = replies
-    .filter((reply) => eligible.includes(reply.id))
-    .map((reply) => reply.created_at)
-    .sort()
-    .at(-1);
+  if (candidate) {
+    expect(
+      firstRead.marks,
+      `the read marks after A's first open, by the base's rule on what the page shows, where the newest message ${firstRead.newest ? "stands" : "does not stand"} three quarters in view`
+    ).toEqual(firstRead.newest ? [newestShownAt] : []);
+  }
   const markedReply = (mark: string) => {
     const at = replies.findIndex((reply) => reply.created_at === mark);
     return at < 0 ? -1 : at + 1;
   };
-  if (candidate) {
+  const marksAfterFirstOpen = readMarks.map(markedReply);
+
+  // The read mark still works once the thread stands in its block: the reader's wheel brings the
+  // newest message three quarters into view, and after the dwell, not before, the page sends one
+  // mark, through the row's newest reply.
+  const expectNewestMarked = async () => {
     expect(
-      expectedMark,
-      "cannot decide: no unread reply stands three quarters in view"
-    ).toBeDefined();
+      readMarks,
+      "cannot decide: the page marked the thread read through its newest reply before the reader scrolled to it"
+    ).not.toContain(newestShownAt);
+    const before = readMarks.length;
+    const below = await page.evaluate(
+      ({ id, thread }) => {
+        const column = document
+          .querySelector("[data-inbox-pane-scroller]")
+          ?.getBoundingClientRect();
+        const turn = document
+          .querySelector(`${thread} [data-inbox-thread-turn="${id}"]`)
+          ?.getBoundingClientRect();
+        if (column === undefined || turn === undefined) {
+          throw new Error("the column or thread A's newest message is not drawn");
+        }
+        return Math.ceil(turn.bottom - column.bottom + 8);
+      },
+      { id: newestTurn, thread: threadA }
+    );
+    expect(below, "cannot decide: the newest message already stands in view").toBeGreaterThan(0);
+    await pane.locator("[data-inbox-pane-scroller]").first().hover();
+    const wheeled = Date.now();
+    await page.mouse.wheel(0, below);
     await expect
-      .poll(() => readMarks, {
-        message: "the read marks the page sent once the unread replies in view crossed the dwell",
+      .poll(newestShown, {
+        message: "the reader's wheel brings the newest message three quarters into view",
+      })
+      .toBe(true);
+    await expect
+      .poll(() => readMarks.slice(before), {
+        message: "the read mark once the newest message dwelled in view",
         timeout: 15_000,
       })
-      .toEqual([expectedMark]);
-  } else {
-    // The base places the column at the anchored block's section and brings the comment's mark
-    // into view, and scrolls to no unread reply in a document, so it may send no read mark. Its
-    // marks are read once they and the column's scroll stand still across two dwells.
-    await settledValue(
-      "the base's read marks and column after A's first open",
-      async () => ({
-        marks: [...readMarks],
-        top: await page.evaluate(
-          () => document.querySelector("[data-inbox-pane-scroller]")?.scrollTop ?? null
-        ),
-      }),
-      { intervals: [2 * DWELL_MS], timeout: 15_000 }
-    );
-  }
-  const marksAfterFirstOpen = readMarks.map(markedReply);
+      .toEqual([newestShownAt]);
+    expect(
+      readMarkTimes[before] - wheeled,
+      "how long after the reader's wheel the read mark went, against the dwell"
+    ).toBeGreaterThanOrEqual(DWELL_MS);
+    expect(
+      await settledValue(
+        "the read marks after the newest message dwelled",
+        async () => readMarks.slice(before),
+        { intervals: [2 * DWELL_MS], timeout: 15_000 }
+      ),
+      "the read marks the reader's wheel led to"
+    ).toEqual([newestShownAt]);
+  };
   const fold = placedA.getByRole("button", { name: /^Show \d+ earlier repl/ });
   if (candidate) {
     await expect(fold, "cannot decide: thread A draws no folded reply group").toBeVisible();
@@ -1704,6 +1753,7 @@ test("R4: a reopen in one document keeps the composer's draft, focus, caret and 
     const path = info.outputPath(BASE_REOPEN_FILE);
     await writeFile(path, JSON.stringify(recorded, null, 2));
     await info.attach(BASE_REOPEN_FILE, { contentType: "application/json", path });
+    await expectNewestMarked();
     return;
   }
   const frozen = process.env.DISPATCH_E2E_THREAD_PARITY_FROZEN_BASE ?? "";
@@ -1764,7 +1814,8 @@ test("R4: a reopen in one document keeps the composer's draft, focus, caret and 
     overflow: 0,
     words: codeLine,
   });
-  expect(readMarks, "the read marks the page sent, after three reopens").toEqual([expectedMark]);
+  expect(readMarks, "the read marks the page sent, after three reopens").toEqual(firstRead.marks);
+  await expectNewestMarked();
 
   // A reply sent after the reopen lands under thread A's root, on the issue.
   await pane.getByRole("button", { exact: true, name: "Send" }).click();
