@@ -3281,9 +3281,13 @@ test("the forced anchoring sequence's two anchoring scrolls name neither the rea
 
 /** The forced anchoring sequence's thread as its column lays it out: the turns in a wrapper that
  *  draws no box (`QuotableText`), the root with its byline and its body, a paragraph of the body
- *  that the column shows once placed, and the replies under the root. Answers the boxes' places,
- *  and what draws more of the body above that paragraph, by `grown` px. */
-function forcedThread(pane: HTMLElement): { readonly grow: (grown: number) => void } {
+ *  that the column shows once placed, and the replies under the root. Answers the root, and what
+ *  draws more of the body by `grown` px: above that paragraph (`grow`), or after it (`attach`). */
+function forcedThread(pane: HTMLElement): {
+  readonly root: HTMLElement;
+  readonly grow: (grown: number) => void;
+  readonly attach: (grown: number) => void;
+} {
   const layOut = laidOutColumn(pane);
   const body = document.createElement("div");
   const quotable = document.createElement("div");
@@ -3305,13 +3309,21 @@ function forcedThread(pane: HTMLElement): { readonly grow: (grown: number) => vo
   quotable.append(thread);
   body.append(quotable);
   pane.prepend(body);
+  const pushed = (grown: number) => {
+    for (const box of [...boxes, wordsAt]) box.height += grown;
+    repliesAt.offset += grown;
+  };
   return {
+    attach: (grown) => {
+      words.append(document.createElement("p"));
+      pushed(grown);
+    },
     grow: (grown) => {
       paragraph.before(document.createElement("p"));
-      for (const box of [...boxes, wordsAt]) box.height += grown;
+      pushed(grown);
       paragraphAt.offset += grown;
-      repliesAt.offset += grown;
     },
+    root,
   };
 }
 
@@ -3469,6 +3481,100 @@ test("the reader's wheel after the page moved the reading column with no sample 
     expect(mark).not.toHaveProperty("missed_paint.ambiguous_scroll");
   });
 });
+
+// The forced anchoring sequence as Chromium 156 ran it at b4528de8: the commit places the column
+// at the reply with the root's body partly drawn, so what the column shows once placed is the root,
+// down to the body's last paragraph so far. In one task before the first frame, the body attaches
+// more after that paragraph and the root is left out of the browser's choice of an anchor, which
+// becomes the replies the attached words push down; the browser's anchoring scrolls the column
+// past them to 1360 px. The replies are the box the browser takes in place of the root, and they
+// moved by as far as the column did.
+test("the browser's anchoring to the box after one it no longer anchors to names neither the reader's scroll nor an ambiguous one", async () => {
+  await withNativeInboxOpen(async ({ timings, press, pane, content, screen, frame, to }) => {
+    const thread = forcedThread(pane);
+    let top = 900;
+    content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
+    moveTheBox(pane, 10);
+    pane.dispatchEvent(new Event("scroll"));
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    moveTheBox(pane, 1_250);
+    await mutationsDelivered();
+    to(207);
+    thread.attach(100);
+    thread.root.style.overflowAnchor = "none";
+    pane.scrollTop = 1_360;
+    await mutationsDelivered();
+    to(209);
+    pane.dispatchEvent(new Event("scroll"));
+    to(230);
+    screen.emit([paintedOutOfView(content, 220)]);
+    to(300);
+    top = 0;
+    frame(316);
+    frame(332);
+    to(1_332);
+    expect(screen.mark).toHaveBeenCalledTimes(1);
+    const mark = screen.mark.mock.calls[0]?.[1];
+    expect(mark).toMatchObject({
+      missed_paint: { checks: { not_visible: 1 }, unpainted: ["root"] },
+      render_source: "frame_bound",
+    });
+    expect(mark).not.toHaveProperty("missed_paint.reader_scroll");
+    expect(mark).not.toHaveProperty("missed_paint.ambiguous_scroll");
+  });
+});
+
+// When the box the browser anchors the column to leaves the page, the browser takes the next box
+// the view shows in its place, and the box that left takes its height with it: the next box moves
+// up and the browser's anchoring scrolls the column up by as far. A box out of the page's flow
+// can stand below the view ahead of that next box.
+test.each([
+  ["beside it", false],
+  ["past an absolutely positioned box below the view", true],
+] as const)(
+  "the browser's anchoring to the box %s after the one the reading column showed first left the page names neither the reader's scroll nor an ambiguous one",
+  (_, positioned) =>
+    withNativeInboxOpen(({ timings, press, pane, content, screen, frame, to }) => {
+      const layOut = laidOutColumn(pane);
+      const first = document.createElement("div");
+      const next = document.createElement("div");
+      layOut(first, 400, 40);
+      const nextAt = layOut(next, 460, 40);
+      const boxes = [first];
+      if (positioned) {
+        const pinned = document.createElement("div");
+        pinned.style.position = "absolute";
+        layOut(pinned, 2_000, 40);
+        boxes.push(pinned);
+      }
+      pane.prepend(...boxes, next);
+      let top = 900;
+      content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+      to(210);
+      screen.emit([paintedOutOfView(content, 205)]);
+      to(250);
+      moveTheBox(pane, 300);
+      pane.dispatchEvent(new Event("scroll"));
+      to(300);
+      first.remove();
+      nextAt.offset -= 60;
+      pane.scrollTop -= 60;
+      top = 0;
+      pane.dispatchEvent(new Event("scroll"));
+      frame(316);
+      frame(332);
+      to(1_332);
+      expect(screen.mark).toHaveBeenCalledTimes(1);
+      const mark = screen.mark.mock.calls[0]?.[1];
+      expect(mark).toMatchObject({
+        missed_paint: { checks: { not_visible: 1 }, unpainted: ["root"] },
+        render_source: "frame_bound",
+      });
+      expect(mark).not.toHaveProperty("missed_paint.reader_scroll");
+      expect(mark).not.toHaveProperty("missed_paint.ambiguous_scroll");
+    })
+);
 
 // CSS Scroll Anchoring passes over an absolutely positioned box only where its containing block
 // stands outside the scroller: one placed against a box inside the column, first in view, is the

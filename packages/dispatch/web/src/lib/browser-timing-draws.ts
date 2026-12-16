@@ -171,15 +171,18 @@ function offsetIn(column: HTMLElement, element: Element): number {
 }
 
 /** An element of what a column shows, how far down the column's content it stood, and how tall
- *  it stood. */
+ *  it stood; `beside` where it is the next box in view after the one a chain took at its level,
+ *  which the browser takes in that one's place once it may no longer anchor to it, and which is
+ *  read for its move alone. */
 interface ShownAt {
   readonly element: Element;
   readonly offset: number;
   readonly height: number;
+  readonly beside?: true;
 }
 
 /** What a column shows that the browser may anchor its scroll to (`shownIn`): chains of boxes, each
- *  from the outer box down to the deepest. */
+ *  from the outer box down to the deepest, with the box beside each. */
 type Shown = readonly (readonly ShownAt[])[];
 
 /**
@@ -189,12 +192,16 @@ type Shown = readonly (readonly ShownAt[])[];
  * focused element, where that is an anchor priority candidate: a field that takes typed text
  * (`takesText`), in view, with no box from it up to the column that the browser passes over. The
  * other starts at the column. Down from a box, each takes the first box in the page's order that
- * stands in the view, and looks into it while the view shows it only in part. A box stands in the
- * view by its border box, down to the foot of its scrollable overflow where it lets its overflow
- * show. A box whose `display` is `contents` draws no box of its own, and the browser takes the
- * boxes inside it in its place. The browser passes over a box with no height, one whose
- * `overflow-anchor` is `none`, a fixed or sticky one, and an absolutely positioned one whose
- * containing block (`offsetParent`) stands outside the column.
+ * stands in the view, and looks into it while the view shows it only in part; beside it, each
+ * holds the next box in view at that level. The browser anchors to that next box in place of the
+ * one taken once the one taken has left the page or had its `overflow-anchor` turned to `none`: it
+ * finds its new anchor where the last layout left the boxes, before the change it then scrolls
+ * through (`ScrollAnchor::NotifyBeforeLayout`). A box stands in the view by its border box, down to
+ * the foot of its scrollable overflow where it lets its overflow show. A box whose `display` is
+ * `contents` draws no box of its own, and the browser takes the boxes inside it in its place. The
+ * browser passes over a box with no height, one whose `overflow-anchor` is `none`, a fixed or
+ * sticky one, and an absolutely positioned one whose containing block (`offsetParent`) stands
+ * outside the column.
  *
  * Unlike the browser, the walk takes no run of text, takes a box whose `display` is `inline` as a
  * box, looks for an absolutely positioned box only under its DOM parent, and takes no
@@ -220,12 +227,15 @@ function shownIn(column: HTMLElement): ShownAt[][] {
         column.contains(element.offsetParent)
       ));
   /** Where the view shows `element` at all, its border box and whether the view shows it whole;
-   *  `contents` where it draws no box of its own. */
-  const inView = (element: Element): { rect: DOMRect; whole: boolean } | "contents" | undefined => {
+   *  `contents` where it draws no box of its own, and `below` where it stands below the view. */
+  const inView = (
+    element: Element
+  ): { rect: DOMRect; whole: boolean } | "contents" | "below" | undefined => {
     const rect = element.getBoundingClientRect();
     if (rect.width === 0 && rect.height === 0 && getComputedStyle(element).display === "contents") {
       return "contents";
     }
+    if (rect.top >= bottom) return "below";
     let foot = rect.bottom;
     let style: CSSStyleDeclaration | undefined;
     const overflowFoot = rect.top + element.clientTop + element.scrollHeight;
@@ -233,31 +243,36 @@ function shownIn(column: HTMLElement): ShownAt[][] {
       style = getComputedStyle(element);
       if (style.overflowX === "visible" && style.overflowY === "visible") foot = overflowFoot;
     }
-    if (foot <= rect.top || foot <= top || rect.top >= bottom) return;
+    if (foot <= rect.top || foot <= top) return;
     if (passedOver(element, style ?? getComputedStyle(element))) return;
     return { rect, whole: rect.top >= top && foot <= bottom };
   };
-  /** The first box under `inside`, in the page's order, that the view shows and the browser may
-   *  anchor to, looked for inside a box that draws none of its own as if its boxes stood in its
-   *  place. */
-  const firstShown = (
-    inside: Element
-  ): { element: Element; rect: DOMRect; whole: boolean } | undefined => {
+  type Seen = { element: Element; rect: DOMRect; whole: boolean };
+  /** The first two boxes under `inside`, in the page's order, that the view shows and the browser
+   *  may anchor to, looked for inside a box that draws none of its own as if its boxes stood in its
+   *  place. The second is looked for no further than the first box in flow below the view, since
+   *  what follows that box in flow stands lower still. */
+  const shownUnder = (inside: Element, found: Seen[] = []): Seen[] => {
     for (const child of inside.children) {
       const seen = inView(child);
-      if (seen === "contents") {
-        const found = firstShown(child);
-        if (found !== undefined) return found;
-      } else if (seen !== undefined) {
-        return { element: child, ...seen };
-      }
+      if (seen === "contents") shownUnder(child, found);
+      else if (seen === "below") {
+        if (found.length > 0 && ["static", "relative"].includes(getComputedStyle(child).position)) {
+          break;
+        }
+      } else if (seen !== undefined) found.push({ element: child, ...seen });
+      if (found.length === 2) break;
     }
+    return found;
   };
   const chain = (from: Element, shown: ShownAt[]): ShownAt[] => {
-    let found = firstShown(from);
-    while (found !== undefined) {
-      shown.push(placed(found.element, found.rect));
-      found = found.whole ? undefined : firstShown(found.element);
+    for (let box: Element | undefined = from; box !== undefined; ) {
+      const [taken, next] = shownUnder(box);
+      box = undefined;
+      if (taken === undefined) break;
+      shown.push(placed(taken.element, taken.rect));
+      if (next !== undefined) shown.push({ ...placed(next.element, next.rect), beside: true });
+      if (!taken.whole) box = taken.element;
     }
     return shown;
   };
@@ -272,7 +287,7 @@ function shownIn(column: HTMLElement): ShownAt[][] {
       }
     }
     const seen = viable ? inView(field) : undefined;
-    if (seen !== undefined && seen !== "contents") {
+    if (typeof seen === "object") {
       const first = [placed(field, seen.rect)];
       chains.push(seen.whole ? first : chain(field, first));
     }
@@ -306,30 +321,48 @@ interface ReaderActs {
   readonly resize: { at?: number };
 }
 
+/** Whether the browser may no longer anchor to `element`: it has left the page, or its
+ *  `overflow-anchor` is `none`. */
+function leftTheChoice(element: Element): boolean {
+  return !element.isConnected || getComputedStyle(element).overflowAnchor === "none";
+}
+
 /** What moved `column` by `by` where the page did not write it, read against `was`, what it showed
  *  before the change this scroll answers: the browser's anchoring, where something it showed moved
  *  down its content by as far as the column moved, so it stands where it stood in the view;
  *  somebody else, where nothing it showed moved at all; else one of the limits of
- *  `INBOX_AMBIGUOUS_SCROLL`. A box that has left the page says nothing; the deepest box of a chain
- *  still in it changing height with its top still is `text_anchor`, since the browser may have
- *  anchored to text inside it, or to a box put in it in place of one that left. */
+ *  `INBOX_AMBIGUOUS_SCROLL`. A box beside one a chain took counts only where the browser may no
+ *  longer anchor to that one but may still anchor to it, and only for a move by as far as the
+ *  column moved. A box that has left the page says nothing; the deepest box of a chain still in it
+ *  changing height with its top still is `text_anchor`, since the browser may have anchored to text
+ *  inside it, or to a box put in it in place of one that left. */
 function columnScrollCause(
   column: HTMLElement,
   was: Shown,
   by: number
 ): "anchoring" | "other" | InboxAmbiguousScrollLimit {
-  const kept = was.flat().filter(({ element }) => element.isConnected);
-  if (kept.length === 0) return INBOX_AMBIGUOUS_SCROLL.firstScroll;
+  const kept: ShownAt[] = [];
+  for (const chain of was) {
+    for (const [at, shown] of chain.entries()) {
+      const taken = shown.beside ? chain[at - 1] : undefined;
+      if (taken === undefined) {
+        if (shown.element.isConnected) kept.push(shown);
+      } else if (leftTheChoice(taken.element) && !leftTheChoice(shown.element)) {
+        kept.push(shown);
+      }
+    }
+  }
   let shifted = false;
-  for (const { element, offset } of kept) {
+  for (const { element, offset, beside } of kept) {
     const moved = offsetIn(column, element) - offset;
     if (Math.abs(moved - by) < 1) return "anchoring";
-    if (Math.abs(moved) >= 1) shifted = true;
+    if (Math.abs(moved) >= 1 && !beside) shifted = true;
   }
+  if (kept.every(({ beside }) => beside)) return INBOX_AMBIGUOUS_SCROLL.firstScroll;
   if (shifted) return INBOX_AMBIGUOUS_SCROLL.mixedFrame;
   for (const chain of was) {
     let deepest: ShownAt | undefined;
-    for (const shown of chain) if (shown.element.isConnected) deepest = shown;
+    for (const shown of chain) if (shown.element.isConnected && !shown.beside) deepest = shown;
     if (
       deepest !== undefined &&
       Math.abs(deepest.element.getBoundingClientRect().height - deepest.height) >= 1
