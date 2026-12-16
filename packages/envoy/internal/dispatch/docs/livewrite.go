@@ -418,6 +418,12 @@ func (s *Service) forkLive(ctx context.Context, write *liveWrite) (*crdt.Doc, er
 	if err != nil {
 		return nil, err
 	}
+	// An operation that takes a fork an earlier one of the transaction left, or rebuilds it, reads
+	// no count of its own: the count the transaction's read made under the document's advisory lock,
+	// still held, judges a write of an earlier page's text, as it judged the read's own write.
+	if err := refuseEarlierPageTextAt(ctx, write.deletes); err != nil {
+		return nil, err
+	}
 	if s.afterForkRead != nil {
 		s.afterForkRead(write.artifactID)
 	}

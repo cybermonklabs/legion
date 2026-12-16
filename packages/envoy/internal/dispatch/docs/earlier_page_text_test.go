@@ -253,3 +253,57 @@ func TestAnEarlierPageWritesNoTextToADeletedDocument(t *testing.T) {
 		}
 	}
 }
+
+// A write of an earlier page's text that follows another write of the same document in its
+// transaction takes the fork the first write read (forkLive), with no read of its own: it is
+// refused all the same, by the count that first read made under the document's lock, and the
+// transaction stores nothing. Here the first write is a comment's anchor (MarkQuote), which takes
+// no page's text, and the second an edit batch. The same transaction from a page that names the
+// capability stores both.
+func TestAnEarlierPagesTextAfterAnotherWriteInItsTransactionIsRefused(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	service := newTestServiceOn(t, database)
+	service.settle = time.Hour
+	for number, state := range []struct {
+		name    string
+		page    func(context.Context) context.Context
+		refused bool
+	}{
+		{name: "an earlier page", page: earlierPageContext, refused: true},
+		{name: "a page with the capability", page: capabilityPageContext},
+	} {
+		issueKey := fmt.Sprintf("DOC-%d", number+1)
+		artifactID := pageDocument(t, database, service, number+1, "Notes.\n")
+		markDocumentDeleted(t, database, issueKey, artifactID)
+		if err := restoreDocument(context.Background(), database, issueKey, artifactID); err != nil {
+			t.Fatalf("restore %s: %v", artifactID, err)
+		}
+		t.Run(state.name, func(t *testing.T) {
+			before := readStoredDocument(t, database, artifactID)
+			err := pageTextTransaction(state.page(context.Background()), service, func(ctx context.Context) error {
+				if _, err := service.MarkQuote(ctx, artifactID, MarkSpec{Kind: MarkComment, ID: "c-first", By: pageActor}, "Notes.", nil); err != nil {
+					return fmt.Errorf("the first write, the comment's anchor: %w", err)
+				}
+				_, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "replace", Find: "Notes.", With: "Notes, edited."}}, pageActor, nil)
+				return err
+			})
+			after := readStoredDocument(t, database, artifactID)
+			if state.refused {
+				if !errors.Is(err, ErrEarlierPageRefused) {
+					t.Fatalf("the transaction answered %v, want ErrEarlierPageRefused", err)
+				}
+				if after != before {
+					t.Fatalf("the refused transaction left the document at %+v, want %+v as it stood", after, before)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("the transaction answered %v, want it stored", err)
+			}
+			if after == before {
+				t.Fatalf("the transaction left the document at %+v, want it stored", after)
+			}
+		})
+	}
+}

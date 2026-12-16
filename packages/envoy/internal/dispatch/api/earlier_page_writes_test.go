@@ -174,8 +174,18 @@ func TestEveryRouteOfAPagesTextRefusesAnEarlierPage(t *testing.T) {
 	issue, askID := seedBlockAsk(t, handler, "An earlier page's writes", "a1", askBlock, "Which one?")
 	spec := issue.PrimaryArtifactID
 	notes := createIssueDocument(t, handler, issue.Key, "notes.md", "Notes.\n").ID
+	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/TEST/artifacts", map[string]string{
+		"name": "project-notes.md", "content": "Project notes.\n",
+	}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create the project document: status=%d body=%s", created.Code, created.Body.String())
+	}
+	projectNotes := decodeBody[struct {
+		Artifact model.Artifact `json:"artifact"`
+	}](t, created).Artifact.ID
 	markDeletedAndRestored(t, handler, database, spec)
 	markDeletedAndRestored(t, handler, database, notes)
+	markDeletedAndRestored(t, handler, database, projectNotes)
 	var committed openAPIDocumentForTest
 	if err := json.Unmarshal(committedOpenAPIOf(t, apiV2), &committed); err != nil {
 		t.Fatalf("read the committed /api/v2 document: %v", err)
@@ -226,6 +236,21 @@ func TestEveryRouteOfAPagesTextRefusesAnEarlierPage(t *testing.T) {
 			operation: "/api/v2/issues/{key}/artifacts",
 			body: func(*testing.T) any {
 				return map[string]string{"name": "notes.md", "content": "Notes, uploaded at v2.\n"}
+			},
+			stored: http.StatusCreated,
+		},
+		{
+			name: "an upload over a project document at /api/v1", method: http.MethodPost, path: "/api/v1/projects/TEST/artifacts", document: projectNotes,
+			body: func(*testing.T) any {
+				return map[string]string{"name": "project-notes.md", "content": "Project notes, uploaded at v1.\n"}
+			},
+			stored: http.StatusCreated,
+		},
+		{
+			name: "an upload over a project document at /api/v2", method: http.MethodPost, path: "/api/v2/projects/TEST/artifacts", document: projectNotes,
+			operation: "/api/v2/projects/{key}/artifacts",
+			body: func(*testing.T) any {
+				return map[string]string{"name": "project-notes.md", "content": "Project notes, uploaded at v2.\n"}
 			},
 			stored: http.StatusCreated,
 		},
