@@ -1975,10 +1975,10 @@ func answerAll(deliveries []delivery, err error) {
 // A stop of the turn is settled at its step's end (settleStop), with what the result that ended
 // the step says of it; another turn's result settles none. Where what it withdraws waits for that
 // read (awaitsTranscript), the turn's end is still told at once, and the stop is settled once the
-// read ends (reconciled). So is a stop whose step this result
-// ended without the echo of a delivery with a native UUID: that delivery is taken where the loaded
-// snapshot records it once a read of the transcript that starts after this result has ended, and
-// only otherwise the stop's to withdraw or answer not taken, once such a read has succeeded, so
+// read ends (reconciled). So is a stop whose step this result ended without the echo of a
+// delivery with a native UUID: that delivery is taken where the loaded snapshot records it once a
+// read of the transcript that starts after this result has ended, and otherwise the stop withdraws
+// it, answers it not taken or leaves it undecided (unfound), once such a read has succeeded, so
 // the stop waits for such a read (readFrom), which starts here unless one is under way, and, where
 // reads fail, for one that succeeds or for its bound. A stop settled from this result while it was
 // held (settleHeld) only ends the turn here: its answer, and its withdrawals, came then.
