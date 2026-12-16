@@ -71,6 +71,7 @@ func TestReadProjectRefuses(t *testing.T) {
 		{"an entry of another id", map[string]string{"entries/step-a.json": strings.Replace(stepEntry, `"step-x"`, `"step-y"`, 1)}, `names its own file's id, "step-a"`},
 		{"an entry without its shape", map[string]string{"entries/step-x.json": `{"id": "step-x", "limit": "5m"}`}, "it lacks lean.modules, lean.archive"},
 		{"an entry module with no file", map[string]string{"entries/step-x.json": strings.Replace(stepEntry, `"Cores.A"`, `"Cores.Nope"`, 1)}, "step-x.json names the module Cores.Nope"},
+		{"a theorem of a module the entry does not build", map[string]string{"Cores/B.lean": "\n", "entries/step-x.json": strings.Replace(stepEntry, `"module": "Cores.A"`, `"module": "Cores.B"`, 1)}, "names the module Cores.B, which none of the entry's lean.modules and lean.archive imports"},
 		{"a model without modules", map[string]string{"entries/models/m.json": `{"id": "m"}`}, "a model entry has lean.modules"},
 	} {
 		files := map[string]string{"Cores/A.lean": "\n"}
@@ -99,13 +100,15 @@ func TestLimitSeconds(t *testing.T) {
 func TestVerdict(t *testing.T) {
 	e := entry{ID: "step-x"}
 	e.Theorems = append(e.Theorems, struct {
-		Test string `json:"test"`
-	}{"TestLean_a"})
+		Module string `json:"module"`
+		Test   string `json:"test"`
+	}{"Cores.A", "TestLean_a"})
 	e.Faults = append(e.Faults, struct {
 		Kind      string `json:"kind"`
+		Module    string `json:"module"`
 		Test      string `json:"test"`
 		ValidTest string `json:"valid_test"`
-	}{"lean", "TestLean_witness", "TestLean_control"})
+	}{"lean", "Cores.A", "TestLean_witness", "TestLean_control"})
 	e.Go.Packages = []string{"./internal/core/x/..."}
 	pkg := "packages/daemon/internal/core/x/leancopy"
 	pass := func(test string) event { return event{Action: "pass", Package: pkg, Test: test} }

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The tests of the daemon cores' Lean copies (cores.bzl, lean_cores), run under with-tools.sh with
 # the declared lean, lake and go first on PATH; LEANCORES is leancores, which reads the entries and
-# the runs.
+# the runs, and FUZZ_BINARY, for entry and fuzz, the test binary of the entry's fuzz package built
+# with coverage instrumentation (cores.bzl's lean_fuzz_binary), which every fuzz run runs.
 #
 # entry, harness, seeded and fuzz run the Go test binaries lean_go_tests built with the tag
 # leancopy, each linked with its entry's archive. Each runs from its package's directory of a copy
@@ -87,12 +88,16 @@ events=$TEST_TMPDIR/events
 mkdir -p "$events"
 remaining=$((deadline - ($(date +%s) - start)))
 run() { # <index of the binary> <output name> <argument>...: the binary, from its package's directory
-  local index=$1 name=$2 status=0
-  shift 2
+  run_binary "${binaries[$1]}" "$@"
+}
+run_env=() # more VAR=value pairs for the binary run_binary starts
+run_binary() { # <binary> <index of the binary of its package> <output name> <argument>...
+  local binary=$1 index=$2 name=$3 status=0
+  shift 3
   (
     cd "$root/_main/${packages[$index]}"
     env -u XML_OUTPUT_FILE -u RUNFILES_MANIFEST_FILE TEST_SRCDIR="$root" RUNFILES_DIR="$root" \
-      GO_TEST_RUN_FROM_BAZEL=1 GO_TEST_WRAP=0 "$TEST_SRCDIR/${binaries[$index]}" \
+      GO_TEST_RUN_FROM_BAZEL=1 GO_TEST_WRAP=0 "${run_env[@]}" "$TEST_SRCDIR/$binary" \
       -test.timeout="${remaining}s" "$@" > "$events/$name.out" 2>&1
   ) || status=$?
   echo "$status" > "$events/$name.status"
@@ -101,8 +106,16 @@ fuzz_index=
 for index in "${!binaries[@]}"; do
   [ "${packages[$index]}" != "$fuzz_package" ] || fuzz_index=$index
 done
-fuzz() { # <fuzz time>: the entry's fuzz target
-  run "$fuzz_index" fuzz -test.run '^$' -test.fuzz "^$fuzz_target\$" -test.fuzztime "$1" \
+fuzz() { # <fuzz time> <workers>: the entry's fuzz target, in the binary built with coverage
+  # instrumentation (FUZZ_BINARY, cores.bzl's lean_fuzz_binary), from its package's directory.
+  # The workers are given, and GOMAXPROCS with them: by default the engine starts a worker, each a
+  # process with the Lean runtime, for every CPU Go counts, and Go counts the machine's CPUs where a
+  # cgroup grants fewer (288 workers on a box whose cpu.max grants 8, which filled its 24 GiB and
+  # stalled the 30 minutes' run at 28).
+  local time=$1 workers=$2
+  local run_env=("GOMAXPROCS=$workers")
+  run_binary "${FUZZ_BINARY:?cores.bzl names the instrumented fuzz binary in FUZZ_BINARY}" "$fuzz_index" fuzz \
+    -test.run '^$' -test.fuzz "^$fuzz_target\$" -test.fuzztime "$time" -test.parallel "$workers" \
     -test.fuzzcachedir "$TEST_TMPDIR/fuzzcache"
 }
 outputs=${TEST_UNDECLARED_OUTPUTS_DIR:-$TEST_TMPDIR/outputs}
@@ -110,8 +123,10 @@ mkdir -p "$outputs"
 case $mode in
   entry | harness)
     for index in "${!binaries[@]}"; do run "$index" "$index" -test.v=test2json & done
-    # The entry's fuzz target for 60 s, beside the tests, as ci-job-lean-cores' ci depth fuzzed it.
-    [ "$mode" != entry ] || [ -z "$fuzz_index" ] || fuzz 60s &
+    # The entry's fuzz target for 60 s, beside the tests, as ci-job-lean-cores' ci depth fuzzed it,
+    # with two workers, so the tests keep the cores (with a worker for every CPU Go counted,
+    # step_daemon_test's checks took 279 s of their 300, from 191).
+    [ "$mode" != entry ] || [ -z "$fuzz_index" ] || fuzz 60s 2 &
     ;;
   seeded)
     # Seeds of this run's own: a failing seed is printed and kept, so it runs again by hand.
@@ -119,7 +134,8 @@ case $mode in
     echo "LEANCOPY_SEED=$LEANCOPY_SEED LEANCOPY_DURATION=$LEANCOPY_DURATION"
     for index in "${!binaries[@]}"; do run "$index" "$index" -test.v=test2json -test.skip '^TestLean_' & done
     ;;
-  fuzz) [ -z "$fuzz_index" ] || fuzz 30m & ;;
+  # The CPUs this test is granted: nproc reads the affinity and the cgroup's cpu.max.
+  fuzz) [ -z "$fuzz_index" ] || fuzz 30m "$(nproc)" & ;;
 esac
 wait
 

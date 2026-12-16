@@ -23,9 +23,10 @@ module and what each entry builds; no BUILD line names a module. lean_cores decl
     Each Go package that links Lean takes :link as cdeps, so the binaries link the entry's
     archive; anywhere else :link is the empty :no_link, and a build without the tag reads no Lean;
   - `<id>_test` (entry-test.sh entry): the binaries' run, with lean and lake first on PATH, in a
-    writable copy of their runfiles beside a copy of the project that holds every source and the
-    build of each of the entry's modules, where each TestLean_ test's own `lake build` finds the
-    entry's modules built (and builds there a module the entry does not);
+    writable copy of their runfiles beside a copy of the project that holds the source and the
+    build of each of the entry's modules and nothing else, where each TestLean_ test's own
+    `lake build` finds every module it names built, so no test builds Lean (leancores refuses an
+    entry whose theorem or fault names a module its lean.modules does not reach);
     the entry's fuzz target for 60 s beside them; every test the entry names held to a pass, the
     binaries' packages to the entry's go.packages, and the run to the entry's limit, its deadline;
   - `<id>_seeded_test` and `<id>_fuzz_test`, the deep runs: the comparison over seeds of its own
@@ -42,6 +43,15 @@ load(":modules.bzl", "ENTRIES", "HARNESS", "MODELS", "MODULES")
 
 _LINK_FLAG = "//packages/daemon/internal/core/lean:link"
 _GO_TAGS = "@rules_go//go/config:tags"
+_GC_GOOPTS = "@rules_go//go/config:gc_goopts"
+
+# The compiler flag `go test -fuzz` builds every package with but a few of the runtime's
+# (cmd/go's FuzzInstrumentFlags): the coverage counters and comparison hooks the fuzzing engine
+# reads. rules_go builds no test for -fuzz, so a binary built without it fuzzes blind: Go warns
+# that it "was not built with coverage instrumentation". Set through gc_goopts it reaches every
+# package, the standard library and the runtime included, which go test leaves out; a test binary
+# so built fuzzes with coverage guidance (README.md).
+_FUZZ_GC_GOOPTS = ["-d=libfuzzer"]
 
 # The deadline of a step entry's test and of the harness's, in seconds (deadline_test: the deadline
 # tag the CI legs read, and deadline.sh around the run): entry-test.sh holds each entry's limit
@@ -85,17 +95,18 @@ def _toolchain_file(files, suffix):
 
 def _lake_settings_reset_impl(_settings, _attr):
     return {
+        _GC_GOOPTS: [],
         _GO_TAGS: [],
         _LINK_FLAG: Label("//packages/daemon/internal/core/lean:no_link"),
     }
 
 # The Lean build reads no Go setting. The test holds the modules in the build's configuration, and
-# the binaries reach an archive through :link in lean_go_tests' configuration; with both settings
+# the binaries reach an archive through :link in lean_go_tests' configuration; with the settings
 # reset, the two are one configuration, so one action builds each module and each archive.
 _lake_settings_reset = transition(
     implementation = _lake_settings_reset_impl,
     inputs = [],
-    outputs = [_GO_TAGS, _LINK_FLAG],
+    outputs = [_GC_GOOPTS, _GO_TAGS, _LINK_FLAG],
 )
 
 _TRANSITION_ALLOWLIST = attr.label(default = "@bazel_tools//tools/allowlists/function_transition_allowlist")
@@ -285,6 +296,7 @@ lean_link = rule(
 
 def _lean_go_transition_impl(_settings, attr):
     return {
+        _GC_GOOPTS: attr.gc_goopts,
         _GO_TAGS: ["leancopy"],
         _LINK_FLAG: attr.link,
     }
@@ -292,8 +304,14 @@ def _lean_go_transition_impl(_settings, attr):
 _lean_go_transition = transition(
     implementation = _lean_go_transition_impl,
     inputs = [],
-    outputs = [_GO_TAGS, _LINK_FLAG],
+    outputs = [_GC_GOOPTS, _GO_TAGS, _LINK_FLAG],
 )
+
+_LEAN_GO_ATTRS = {
+    "gc_goopts": attr.string_list(doc = "The compiler flags of every package the binaries build."),
+    "link": attr.string(mandatory = True, doc = "The lean_link the binaries link, as a label."),
+    "_allowlist_function_transition": _TRANSITION_ALLOWLIST,
+}
 
 def _lean_go_tests_impl(ctx):
     executables = []
@@ -307,15 +325,34 @@ def _lean_go_tests_impl(ctx):
 lean_go_tests = rule(
     implementation = _lean_go_tests_impl,
     doc = "Go test binaries built with the tag leancopy and the label_flag :link set to `link`, with their runfiles.",
-    attrs = {
-        "link": attr.string(mandatory = True, doc = "The lean_link the binaries link, as a label."),
-        "tests": attr.label_list(cfg = _lean_go_transition, mandatory = True),
-        "_allowlist_function_transition": _TRANSITION_ALLOWLIST,
-    },
+    attrs = dict(
+        _LEAN_GO_ATTRS,
+        tests = attr.label_list(cfg = _lean_go_transition, mandatory = True),
+    ),
 )
 
-def _entry_tests(name, entry, modules, archive, go_tests, mode_args, deadline):
-    """`<name>_archive`, `<name>_link`, `<name>_go_tests` and the test `<name>_test`."""
+def _lean_fuzz_binary_impl(ctx):
+    executable = ctx.attr.test[0][DefaultInfo].files_to_run.executable
+
+    # Under a path of this target's own: the binary has the short path of the uninstrumented one
+    # lean_go_tests builds, and a test that holds both would hold two files at one runfiles path.
+    # Its data are that one's too, which the test's runfiles hold.
+    binary = ctx.actions.declare_file("%s/%s" % (ctx.label.name, executable.basename))
+    ctx.actions.symlink(output = binary, target_file = executable, is_executable = True)
+    return [DefaultInfo(files = depset([binary]), runfiles = ctx.runfiles([binary]))]
+
+lean_fuzz_binary = rule(
+    implementation = _lean_fuzz_binary_impl,
+    doc = "One Go test binary as lean_go_tests builds it, under this target's name, to fuzz with gc_goopts.",
+    attrs = dict(
+        _LEAN_GO_ATTRS,
+        test = attr.label(cfg = _lean_go_transition, mandatory = True),
+    ),
+)
+
+def _entry_tests(name, entry, modules, archive, go_tests, fuzz_test, mode_args, deadline):
+    """`<name>_archive`, `<name>_link`, `<name>_go_tests`, with fuzz_test `<name>_fuzz_binary`, and
+    the test `<name>_test`."""
     lean_archive(
         name = name + "_archive",
         module = ":" + archive,
@@ -327,23 +364,39 @@ def _entry_tests(name, entry, modules, archive, go_tests, mode_args, deadline):
         toolchain = "//bazel/tools:lean_toolchain",
         visibility = ["//packages/daemon:__subpackages__"],
     )
+    link = str(native.package_relative_label(":%s_link" % name))
     lean_go_tests(
         name = name + "_go_tests",
-        link = str(native.package_relative_label(":%s_link" % name)),
+        link = link,
         testonly = True,
         tests = go_tests,
     )
-    _runner(name + "_test", mode_args, entry, [":sources"] + [":" + module for module in modules], name + "_go_tests", [], deadline)
+    fuzz_binary = None
+    if fuzz_test:
+        fuzz_binary = name + "_fuzz_binary"
+        lean_fuzz_binary(
+            name = fuzz_binary,
+            gc_goopts = _FUZZ_GC_GOOPTS,
+            link = link,
+            testonly = True,
+            test = fuzz_test,
+        )
+    _runner(name + "_test", mode_args, entry, [":" + module for module in modules], name + "_go_tests", fuzz_binary, [], deadline)
 
-def _runner(name, mode_args, entry, data, go_tests, tags, deadline):
-    """A test that runs entry-test.sh with lean, lake, go (its test2json) and leancores."""
+def _runner(name, mode_args, entry, data, go_tests, fuzz_binary, tags, deadline):
+    """A test that runs entry-test.sh with lean, lake, go (its test2json) and leancores, and the
+    coverage-instrumented fuzz binary in FUZZ_BINARY."""
     args = list(mode_args)
+    env = {"LEANCORES": "$(rlocationpath //packages/daemon/internal/core/lean/leancores)"}
     if entry:
         args.append("$(rlocationpath %s)" % entry)
         data = data + [entry]
     if go_tests:
         args.append("$(rlocationpaths :%s)" % go_tests)
         data = data + [":" + go_tests]
+    if fuzz_binary:
+        env["FUZZ_BINARY"] = "$(rlocationpath :%s)" % fuzz_binary
+        data = data + [":" + fuzz_binary]
     with_tools_test(
         name = name,
         test = ":entry-test.sh",
@@ -358,10 +411,17 @@ def _runner(name, mode_args, entry, data, go_tests, tags, deadline):
             "//:bazel_pins",
             "//packages/daemon/internal/core/lean/leancores",
         ],
-        env = {"LEANCORES": "$(rlocationpath //packages/daemon/internal/core/lean/leancores)"},
+        env = env,
         deadline = deadline,
         tags = tags,
     )
+
+def _fuzz_test(id, entry, go_tests):
+    """The go_test target of go_tests in the package of the entry's go.fuzz target."""
+    for label in go_tests:
+        if native.package_relative_label(label).package == entry["fuzz_package"]:
+            return label
+    fail("lean_cores: entries/%s.json fuzzes in %s, and its go_tests hold no target of that package" % (id, entry["fuzz_package"]))
 
 def lean_cores(go_tests):
     """The targets of every module, entry, model entry and of the harness (modules.bzl).
@@ -383,14 +443,6 @@ def lean_cores(go_tests):
             toolchain = "//bazel/tools:lean_toolchain",
         )
 
-    # Every source of the project, in each entry test's data beside its modules' builds: a TestLean_
-    # test may name a module the entry does not build, whose `lake build` then builds it, and what
-    # it imports beyond the entry's modules, in the test's copy, as it did from the checkout.
-    native.filegroup(
-        name = "sources",
-        srcs = native.glob(["Cores/**/*.lean"]),
-    )
-
     for id in go_tests:
         if id != "harness" and id not in ENTRIES:
             fail("lean_cores: go_tests names %s, and entries/ holds no %s.json" % (id, id))
@@ -399,12 +451,14 @@ def lean_cores(go_tests):
             fail("lean_cores: entries/%s.json has no go_tests, the go_test targets of its go.packages" % id)
         name = id.replace("-", "_")
         entry_file = "entries/%s.json" % id
+        fuzz_test = _fuzz_test(id, entry, go_tests[id])
         _entry_tests(
             name = name,
             entry = entry_file,
             modules = entry["modules"],
             archive = entry["archive"],
             go_tests = go_tests[id],
+            fuzz_test = fuzz_test,
             mode_args = ["entry", str(_ENTRY_DEADLINE)],
             deadline = _ENTRY_DEADLINE,
         )
@@ -412,8 +466,8 @@ def lean_cores(go_tests):
         # The archive the binaries link, which they reach through :link where `bazel query` does
         # not follow, so a change to a module of it reaches the deep runs in the graph too.
         archive = [":%s_archive" % name]
-        _runner(name + "_seeded_test", ["seeded"], entry_file, archive, name + "_go_tests", DEEP_TAGS, _SEEDED_DEADLINE)
-        _runner(name + "_fuzz_test", ["fuzz"], entry_file, archive, name + "_go_tests", DEEP_TAGS, _FUZZ_DEADLINE)
+        _runner(name + "_seeded_test", ["seeded"], entry_file, archive, name + "_go_tests", None, DEEP_TAGS, _SEEDED_DEADLINE)
+        _runner(name + "_fuzz_test", ["fuzz"], entry_file, archive, name + "_go_tests", name + "_fuzz_binary", DEEP_TAGS, _FUZZ_DEADLINE)
 
     if "harness" not in go_tests:
         fail("lean_cores: entries/harness/harness.json has no go_tests, the go_test targets of its go.packages")
@@ -423,9 +477,10 @@ def lean_cores(go_tests):
         modules = HARNESS["modules"],
         archive = HARNESS["archive"],
         go_tests = go_tests["harness"],
+        fuzz_test = None,
         mode_args = ["harness"],
         deadline = _ENTRY_DEADLINE,
     )
 
     models = sorted({module: True for modules in MODELS.values() for module in modules}.keys())
-    _runner("models_test", ["models"] + models, None, [":" + module for module in models], None, [], None)
+    _runner("models_test", ["models"] + models, None, [":" + module for module in models], None, None, [], None)

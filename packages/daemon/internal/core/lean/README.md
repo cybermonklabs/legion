@@ -45,9 +45,12 @@ bazel build //packages/daemon/internal/core/lean:Cores.Workflow.Step   # one mod
 
 Each module is a target of its own, named after it: `lake build <module>` in a project that holds its source, its imports' sources and their builds, so Lake builds that module alone, and Bazel's caches rebuild a changed module and its importers and nothing else.
 A broken proof or a `#guard_msgs` axioms line fails the module's build.
-An entry's `<id>_test` runs each Go test target `go_tests` names for it, built with the tag `leancopy` and linked with the archive of its `lean.archive` (`<id>_link`, through the label_flag `:link` every Go package that links Lean takes as `cdeps`), in a writable copy of their runfiles beside the project, every source and the build of each of the entry's modules, so each `TestLean_` test's own `lake build` finds the entry's modules built, and builds there a module the entry does not.
+An entry's `<id>_test` runs each Go test target `go_tests` names for it, built with the tag `leancopy` and linked with the archive of its `lean.archive` (`<id>_link`, through the label_flag `:link` every Go package that links Lean takes as `cdeps`), in a writable copy of their runfiles beside the project with the source and the build of each of the entry's modules and nothing else, so each `TestLean_` test's own `lake build` finds every module it names built and no test builds Lean.
+A theorem or fault whose `module` the entry's `lean.modules` and `lean.archive` do not reach is refused by `leancores`: add that module to `lean.modules`.
 It fuzzes the entry's fuzz target for 60 s beside them, then holds each test the entry names to a pass, the targets' packages to `go.packages`, and the run to the entry's `limit`, the target's deadline.
 `harness_test` does the same for the harness every copy links.
+Every fuzz run runs `<id>_fuzz_binary`: the fuzz package's test built with `-d=libfuzzer` on every package (rules_go's `gc_goopts` setting), the compiler flag `go test -fuzz` adds. Built without it, as rules_go builds a test, the binary warns that it "was not built with coverage instrumentation" and fuzzes blind.
+Each fuzz run names its workers: two beside the entry's tests, and as many as `nproc` grants for `<id>_fuzz_test`. Left to itself, the engine starts a worker for every CPU Go counts, which on a machine whose cgroup grants fewer CPUs than it has is far too many: 288 workers into 8 CPUs filled 24 GiB and stalled a 30-minute run.
 The deep runs, `<id>_seeded_test` (the comparison over seeds of its own for 20 minutes) and `<id>_fuzz_test` (30 minutes of the fuzz target), run on CI's scheduled run alone; by hand, `bazel test` them by name.
 
 By hand, from the repository root, with the toolchain `lean-toolchain` names on PATH:

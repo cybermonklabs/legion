@@ -90,6 +90,9 @@ MODULES = {
     "Cores.Acceptance.Workflow.AwaitBusyStartClosed": [
         "Cores.Workflow.C5Points",
     ],
+    "Cores.Acceptance.Workflow.AwaitForgedStart": [
+        "Cores.Acceptance.Workflow.SettleForgedCauses",
+    ],
     "Cores.Acceptance.Workflow.AwaitKeepsOwedClosed": [
         "Cores.Acceptance.Workflow.Transport",
     ],
@@ -190,6 +193,10 @@ MODULES = {
         "Cores.Workflow.Proofs",
         "Cores.Workflow.PullRequestRules",
     ],
+    "Cores.Acceptance.Workflow.SettleForgedCauses": [
+        "Cores.Workflow.C5",
+        "Cores.Workflow.SettleDetermined",
+    ],
     "Cores.Acceptance.Workflow.SettleSkipsAttest": [
         "Cores.Workflow.SettlePasses",
     ],
@@ -215,6 +222,7 @@ MODULES = {
         "Cores.Workflow.C5Points",
         "Cores.Workflow.C5Settle",
         "Cores.Workflow.C5Starts",
+        "Cores.Workflow.SettlePasses",
     ],
     "Cores.Codec": [
         "Cores.Core",
@@ -475,8 +483,7 @@ MODULES = {
         "Cores.Workflow.Faults.Compare",
         "Cores.Workflow.Faults.DeliveredDiscards",
         "Cores.Workflow.Faults.FailReturns",
-        "Cores.Workflow.Faults.FailedFixCountsAll",
-        "Cores.Workflow.Faults.FailedFixUncounted",
+        "Cores.Workflow.Faults.GateReadAfterOthers",
         "Cores.Workflow.Faults.L15",
         "Cores.Workflow.Faults.LateReviewAnyTask",
         "Cores.Workflow.Faults.MootAnyBy",
@@ -491,6 +498,11 @@ MODULES = {
         "Cores.Workflow.Faults.ResetAllocator",
         "Cores.Workflow.Faults.RestartMoots",
         "Cores.Workflow.Faults.ReturnOweFailure",
+        "Cores.Workflow.Faults.ReviewReturnExactRefused",
+        "Cores.Workflow.Faults.ReviewReturnRefused",
+        "Cores.Workflow.Faults.ReviewReturnRefused2",
+        "Cores.Workflow.Faults.ReviewReturnSol",
+        "Cores.Workflow.Faults.ReviewReturnWholeSol",
         "Cores.Workflow.Faults.RoundStuckOpened",
         "Cores.Workflow.Faults.RunEndLeavesOwed",
         "Cores.Workflow.Faults.RunEndOwnEnds",
@@ -511,7 +523,10 @@ MODULES = {
         "Cores.Workflow.PullRequestMergeWitness",
         "Cores.Workflow.PullRequestRules",
         "Cores.Workflow.ReportRuleSettle",
-        "Cores.Workflow.Rows.FailedFix",
+        "Cores.Workflow.Rows.EnterExact",
+        "Cores.Workflow.Rows.OpenSpec",
+        "Cores.Workflow.Rows.ReturnRule",
+        "Cores.Workflow.Rows.ReturnWhole",
         "Cores.Workflow.SettleDetermined",
         "Cores.Workflow.SettlePasses",
         "Cores.Workflow.SettleRules",
@@ -540,6 +555,7 @@ MODULES = {
         "Cores.Workflow.C5Frames",
         "Cores.Workflow.C5Reach",
         "Cores.Workflow.PullRequestMergeWitness",
+        "Cores.Workflow.Rows.InputsOf",
     ],
     "Cores.Workflow.C5Answers": [
         "Cores.Workflow.C5",
@@ -558,6 +574,7 @@ MODULES = {
         "Cores.Workflow.C5Frames",
         "Cores.Workflow.ProofsReturn",
         "Cores.Workflow.ProofsSettle",
+        "Cores.Workflow.Rows.Return",
     ],
     "Cores.Workflow.C5Settle": [
         "Cores.Workflow.C5",
@@ -624,11 +641,8 @@ MODULES = {
     "Cores.Workflow.Faults.FailReturns": [
         "Cores.Workflow.SettleAttest",
     ],
-    "Cores.Workflow.Faults.FailedFixCountsAll": [
-        "Cores.Workflow.Rows.FailedFix",
-    ],
-    "Cores.Workflow.Faults.FailedFixUncounted": [
-        "Cores.Workflow.Rows.FailedFix",
+    "Cores.Workflow.Faults.GateReadAfterOthers": [
+        "Cores.Workflow.Faults.SettleGateFaults",
     ],
     "Cores.Workflow.Faults.L15": [
         "Cores.Workflow.C5",
@@ -673,6 +687,25 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.ReturnOweFailure": [
         "Cores.Workflow.ProofsReturn",
+    ],
+    "Cores.Workflow.Faults.ReviewReturnExactRefused": [
+        "Cores.Workflow.Faults.ReviewReturnSol",
+        "Cores.Workflow.Rows.ReturnWhole",
+    ],
+    "Cores.Workflow.Faults.ReviewReturnRefused": [
+        "Cores.Workflow.Faults.ReviewReturnSol",
+        "Cores.Workflow.Rows.ReturnWhole",
+    ],
+    "Cores.Workflow.Faults.ReviewReturnRefused2": [
+        "Cores.Workflow.Faults.ReviewReturnWholeSol",
+    ],
+    "Cores.Workflow.Faults.ReviewReturnSol": [
+        "Cores.Workflow.Rows.Fixtures",
+        "Cores.Workflow.Rows.ReturnRule",
+    ],
+    "Cores.Workflow.Faults.ReviewReturnWholeSol": [
+        "Cores.Workflow.Faults.ReviewReturnSol",
+        "Cores.Workflow.Rows.ReturnWhole",
     ],
     "Cores.Workflow.Faults.RoundStuckOpened": [
         "Cores.Workflow.Proofs",
@@ -771,9 +804,15 @@ MODULES = {
     "Cores.Workflow.RoundRules": [
         "Cores.Workflow.Review",
     ],
-    "Cores.Workflow.Rows.FailedFix": [
-        "Cores.Workflow.Rows.Fixtures",
-        "Cores.Workflow.Rows.Return",
+    "Cores.Workflow.Rows.Effects": [
+        "Cores.Workflow.Rows.Frame",
+    ],
+    "Cores.Workflow.Rows.EnterExact": [
+        "Cores.Workflow.Rows.Inputs",
+        "Cores.Workflow.Rows.OpenSpec",
+    ],
+    "Cores.Workflow.Rows.EnterFields": [
+        "Cores.Workflow.Rows.Frame",
     ],
     "Cores.Workflow.Rows.Fixtures": [
         "Cores.Workflow.Step",
@@ -781,8 +820,34 @@ MODULES = {
     "Cores.Workflow.Rows.Frame": [
         "Cores.Workflow.Step",
     ],
+    "Cores.Workflow.Rows.Inputs": [
+        "Cores.Workflow.Rows.EnterFields",
+        "Cores.Workflow.Rows.LastImpl",
+        "Cores.Workflow.Rows.StartsExact",
+    ],
+    "Cores.Workflow.Rows.InputsOf": [
+        "Cores.Workflow.Rows.Inputs",
+    ],
+    "Cores.Workflow.Rows.LastImpl": [
+        "Cores.Workflow.Rows.Return",
+    ],
+    "Cores.Workflow.Rows.OpenSpec": [
+        "Cores.Workflow.Rows.StartsExact",
+    ],
     "Cores.Workflow.Rows.Return": [
         "Cores.Workflow.Rows.Frame",
+    ],
+    "Cores.Workflow.Rows.ReturnRule": [
+        "Cores.Workflow.Rows.InputsOf",
+    ],
+    "Cores.Workflow.Rows.ReturnWhole": [
+        "Cores.Workflow.Rows.EnterExact",
+        "Cores.Workflow.Rows.OpenSpec",
+        "Cores.Workflow.Rows.ReturnRule",
+        "Cores.Workflow.Rows.StartsExact",
+    ],
+    "Cores.Workflow.Rows.StartsExact": [
+        "Cores.Workflow.Rows.Effects",
     ],
     "Cores.Workflow.SettleAttest": [
         "Cores.Workflow.GateRules",
@@ -836,10 +901,11 @@ MODULES = {
     ],
 }
 
-# Each step entry's lean.modules and lean.archive.
+# Each step entry's lean.modules and lean.archive, and the package of its go.fuzz target.
 ENTRIES = {
     "step-daemon": {
         "archive": "Cores.Daemon.WorkflowLink",
+        "fuzz_package": "packages/daemon/internal/core/daemon",
         "modules": [
             "Cores.Acceptance.Daemon.ControllerUnfaulted",
             "Cores.Acceptance.Daemon.RouteEffectIds",
@@ -902,6 +968,7 @@ ENTRIES = {
     },
     "step-workflow": {
         "archive": "Cores.Workflow.Link",
+        "fuzz_package": "packages/daemon/internal/core/workflow/leancopy",
         "modules": [
             "Cores.Acceptance.Settle.Common",
             "Cores.Acceptance.Settle.DoneMidLoop",
@@ -944,6 +1011,7 @@ ENTRIES = {
             "Cores.Acceptance.Workflow.StuckForgetsHeldStart",
             "Cores.Acceptance.Workflow.Transport",
             "Cores.Workflow",
+            "Cores.Workflow.Witnesses.WorkStandsGap",
         ],
     },
 }

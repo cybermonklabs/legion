@@ -41,10 +41,12 @@ type entry struct {
 		} `json:"fuzz"`
 	} `json:"go"`
 	Theorems []struct {
-		Test string `json:"test"`
+		Module string `json:"module"`
+		Test   string `json:"test"`
 	} `json:"theorems"`
 	Faults []struct {
 		Kind      string `json:"kind"`
+		Module    string `json:"module"`
 		Test      string `json:"test"`
 		ValidTest string `json:"valid_test"`
 	} `json:"faults"`
@@ -215,6 +217,7 @@ func readProject(dir string) (project, error) {
 		for _, module := range append(slices.Clone(e.Lean.Modules), e.Lean.Archive) {
 			known(filepath.Base(file), module)
 		}
+		problems = append(problems, p.unbuilt(filepath.Base(file), e)...)
 		p.entries[e.ID] = e
 	}
 	models, err := filepath.Glob(filepath.Join(dir, "entries", "models", "*.json"))
@@ -253,6 +256,42 @@ func readProject(dir string) (project, error) {
 	return p, nil
 }
 
+// unbuilt is a problem for each module a theorem or a fault of the entry names that the entry's
+// build does not reach: its lean.modules, its lean.archive and every module they import. The
+// entry's test runs with those modules built and no other source, so a TestLean_ test of such a
+// module would find nothing to build; the entry names it in lean.modules instead.
+func (p project) unbuilt(where string, e entry) []string {
+	built := map[string]bool{}
+	var visit func(string)
+	visit = func(module string) {
+		if built[module] {
+			return
+		}
+		built[module] = true
+		for _, imported := range p.modules[module] {
+			visit(imported)
+		}
+	}
+	for _, module := range append(slices.Clone(e.Lean.Modules), e.Lean.Archive) {
+		visit(module)
+	}
+	var named []string
+	for _, theorem := range e.Theorems {
+		named = append(named, theorem.Module)
+	}
+	for _, fault := range e.Faults {
+		named = append(named, fault.Module)
+	}
+	slices.Sort(named)
+	var problems []string
+	for _, module := range slices.Compact(named) {
+		if module != "" && !built[module] {
+			problems = append(problems, fmt.Sprintf("%s: a theorem or fault names the module %s, which none of the entry's lean.modules and lean.archive imports: add it to lean.modules, so its test finds it built", where, module))
+		}
+	}
+	return problems
+}
+
 // render is modules.bzl: the project as Starlark, every list and key sorted.
 func (p project) render() string {
 	var b strings.Builder
@@ -268,10 +307,11 @@ this file is not what that writes. Do not edit it.
 `)
 	b.WriteString("MODULES = ")
 	writeDict(&b, p.modules)
-	b.WriteString("\n# Each step entry's lean.modules and lean.archive.\nENTRIES = {\n")
+	b.WriteString("\n# Each step entry's lean.modules and lean.archive, and the package of its go.fuzz target.\nENTRIES = {\n")
 	for _, id := range sortedKeys(p.entries) {
 		e := p.entries[id]
-		fmt.Fprintf(&b, "    %q: {\n        \"archive\": %q,\n        \"modules\": ", id, e.Lean.Archive)
+		fmt.Fprintf(&b, "    %q: {\n        \"archive\": %q,\n        \"fuzz_package\": %q,\n        \"modules\": ", id, e.Lean.Archive,
+			"packages/daemon/"+strings.TrimPrefix(e.Go.Fuzz.Package, "./"))
 		writeList(&b, e.Lean.Modules, "        ")
 		b.WriteString(",\n    },\n")
 	}
