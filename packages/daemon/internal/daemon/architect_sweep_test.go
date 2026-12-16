@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -59,7 +60,7 @@ func TestTheArchitectSweepTickSendsARootArchitectTheWorkOfItsEntry(t *testing.T)
 	}
 	const entry = 2
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, root); err != nil {
+		if err := recordtest.WriteIssue(ctx, tx, records, root); err != nil {
 			return err
 		}
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: root.Key, Index: 0, AdmittedAt: time.Now().UTC()}); err != nil {
@@ -220,7 +221,7 @@ func seedQuietArchitectStall(t *testing.T, pool *store.Pool) record.Issue {
 	const entry = 2
 	queued := now.Add(-20 * time.Minute)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, root); err != nil {
+		if err := recordtest.WriteIssue(ctx, tx, records, root); err != nil {
 			return err
 		}
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: root.Key, Index: 0, AdmittedAt: queued}); err != nil {
@@ -337,11 +338,11 @@ func TestEntrySweepExpiresTechnicalReviewWithoutOtherWork(t *testing.T) {
 		Phase: phase.Reviewing, Status: "needs_review", Generation: 1, HandedOver: true,
 		Rank: key, Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main"}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, issue); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, issue, issue.Phase); err != nil {
 			return err
 		}
 		if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: issue.Repo,
-			Number: 91, HeadSHA: "head-91", ConflictingHead: "head-91", State: record.PullRequestOpen}); err != nil {
+			Number: 91, Branch: claim.IssueBranch(key), HeadSHA: "head-91", ConflictingHead: "head-91", State: record.PullRequestOpen}); err != nil {
 			return err
 		}
 		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer,

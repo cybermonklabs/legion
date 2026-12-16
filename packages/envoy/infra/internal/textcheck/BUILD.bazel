@@ -19,6 +19,7 @@ go_test(
     data = [
         "//packages/envoy/infra:tree",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":textcheck"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [

@@ -30,6 +30,7 @@ import {
   getArtifactText,
   getAsk,
   getComment,
+  getCommentBlocks,
   getIssueArtifactText,
   getIssueEvents,
   getMyState,
@@ -61,6 +62,7 @@ import {
   answerOf,
   keptEditEntry,
   keptEditsPanel,
+  missingCount,
   missingRows,
   olderBuildCopies,
   openedOffline,
@@ -1982,6 +1984,164 @@ test(`a comment edit (d): a save a page of ${builds.a} kept unsent is listed in 
   }
 });
 
+/** Why row (e) cannot run with the B this run was given, or undefined where it can. The row needs
+ *  a previous build whose page takes a save this tree's page kept back to its editor, and makes it
+ *  again from the record over the comment body route: a page that holds "comment-body-save". A
+ *  build before that saves over PATCH /api/v1/comments/{id}, and row (d) reads what it does. */
+const noBodySaveTakeUp =
+  binaryB === undefined
+    ? "one build: Dispatch B runs this tree (DISPATCH_E2E_BINARY_B is unset), so no page of a " +
+      "previous build takes up the save in row (e)"
+    : assetsContain(webDistOf("b"), "comment-body-save")
+      ? undefined
+      : "Dispatch B is a build before the comment body routes, which never makes this tree's " +
+        "kept save again; row (d) reads what its page does with it.";
+
+/** The comment of row (e) as alice first wrote it: three blocks of three characters each. Dispatch
+ *  gives a carried id to the block its start falls in, each block running to the next one's start
+ *  (`itemblocks.Carry`), so a start moved by the eight characters typed before the first block
+ *  falls in a later block, or past the end of the text. */
+const SHORT_BLOCKS = "One\n\nTwo\n\nSix";
+
+for (const [ends, typedBefore, typedAfter] of [
+  ["with whitespace at its ends", "   \n   \n", "!  "],
+  ["with no whitespace at its ends (the control)", "", "!"],
+] as const) {
+  // (e) A save of a comment edit this tree's page keeps, through a rollback. Every attempt of the
+  // save fails at the connection, so it reaches Dispatch nowhere, and the tab reloads with its
+  // page and its API the previous build's while the save is still out. That build makes the save
+  // again from the tab's record: the edit's text trimmed, with the block ids the record keeps at
+  // the starts it keeps. The comment then holds the text as typed less its ends, and each block
+  // keeps its id. Ids measured in the text as typed would move into later blocks, or past the end
+  // of the trimmed text, which Dispatch refuses 400 INVALID_COMMENT. The control types nothing at
+  // the ends, so trimming changes nothing.
+  // SLOW(>=2s): two page loads in one tab, an editor's read of the body, and the save made again
+  // by the page reloaded.
+  test(`a comment edit (e): a save of an edit ${ends} a page of ${builds.a} kept unsent is made by a page of ${builds.b} reloaded in the same tab, as typed less its ends, each block keeping its id`, async ({
+    browser,
+  }) => {
+    test.setTimeout(120_000);
+    if (noBodySaveTakeUp !== undefined) console.log(noBodySaveTakeUp);
+    test.skip(noBodySaveTakeUp !== undefined, noBodySaveTakeUp);
+    const on = { process: "a" as const };
+    await createProject({ key: "XB", name: "Cross build" }, on);
+    const issue = await createIssue({ project: "XB", title: `A trimmed edit ${ends}` }, on);
+    const comment = await createComment(issue.key, { body: SHORT_BLOCKS }, on);
+    const bodyPath = `/api/v2/comments/${comment.id}/body`;
+    const blocksOf = async () =>
+      ((await getCommentBlocks(comment.id, on)).blocks ?? []).map(({ id, text }) => ({ id, text }));
+    const before = await blocksOf();
+    expect(before, "the comment's three blocks, each with an id").toEqual([
+      { id: expect.any(String), text: "One" },
+      { id: expect.any(String), text: "Two" },
+      { id: expect.any(String), text: "Six" },
+    ]);
+
+    // This tree's release: the tab's page and its API are both A's.
+    const context = await splitContext(browser, "a", "a");
+    try {
+      const page = await context.newPage();
+      page.on("dialog", (dialog) => void dialog.accept());
+      const entry = page.locator('head > script[type="module"][src^="/assets/"]');
+      const saves = watchBodySaves(page, bodyPath);
+      // The outage: every attempt of the save fails at the connection, as on a network that is
+      // down, until the reloaded document commits, so no attempt of this page's reaches Dispatch
+      // before the page of the previous build is the tab's.
+      let reloading = false;
+      let down = true;
+      page.on("framenavigated", (frame) => {
+        if (reloading && frame === page.mainFrame()) down = false;
+      });
+      await page.route(`**${bodyPath}`, (route) =>
+        down && route.request().method() === "PUT"
+          ? route.abort("internetdisconnected")
+          : route.fallback()
+      );
+      await measuredLoad(page, "a", "a", () => page.goto(`/issues/${issue.key}/conversation`));
+      await expect(entry, `the page is ${builds.a}'s`).toHaveAttribute(
+        "src",
+        entryChunkOf(webDistOf("a"))
+      );
+      const card = commentCard(page, comment.id);
+      await card.getByRole("button", { name: "Expand thread" }).click();
+      const opening = answerTo(page, "GET", bodyPath);
+      await card.getByRole("button", { exact: true, name: "Edit" }).click();
+      const field = card.getByLabel("Edit comment");
+      await expect(field).toHaveValue(SHORT_BLOCKS);
+      expect((await opening).status(), "the editor read the body and its blocks").toBe(200);
+      const save = card.getByRole("button", { exact: true, name: "Save" });
+      await expect(save).toBeVisible();
+      // Typed key by key, so the field follows each block through the edit: the end first, then
+      // the start.
+      await field.press("Control+End");
+      await field.pressSequentially(typedAfter);
+      await field.press("Control+Home");
+      for (const character of typedBefore) {
+        if (character === "\n") await field.press("Enter");
+        else await field.pressSequentially(character);
+      }
+      const typed = `${typedBefore}${SHORT_BLOCKS}${typedAfter}`;
+      await expect(field).toHaveValue(typed);
+      await save.click();
+      await expect
+        .poll(() => keptBodySaves(page, bodyPath), { message: "the save the tab keeps" })
+        .toHaveLength(1);
+      await expect.poll(() => saves.length, { message: "the save was tried" }).toBeGreaterThan(0);
+      expect(
+        (saves[0]?.body as { blocks?: { id: string }[] } | undefined)?.blocks?.map(({ id }) => id),
+        "the save carries each block's id"
+      ).toEqual(before.map(({ id }) => id));
+      expect(
+        (await proxiedRequests()).filter(
+          (request) => request.method === "PUT" && request.path === bodyPath
+        ),
+        "no attempt of the save reached either server"
+      ).toEqual([]);
+
+      // The rollback: the same tab, its page and its API the previous build's, reloaded while
+      // the save is out, the network back once that page is the tab's.
+      await context.addCookies([
+        { name: pagePinCookie, url: baseUrl, value: "b" },
+        { name: apiPinCookie, url: baseUrl, value: "b" },
+      ]);
+      const madeAgain = answerTo(page, "PUT", bodyPath);
+      reloading = true;
+      await measuredLoad(page, "b", "b", () => page.reload());
+      await expect(entry, `the page rolled back to is ${builds.b}'s`).toHaveAttribute(
+        "src",
+        entryChunkOf(webDistOf("b"))
+      );
+      const made = await madeAgain;
+      const answer: unknown = await made.json().catch(() => null);
+      expect(
+        {
+          code:
+            answer !== null && typeof answer === "object" && "code" in answer
+              ? answer.code
+              : undefined,
+          status: made.status(),
+        },
+        `${builds.b}'s page made the save again from the tab's record`
+      ).toEqual({ code: undefined, status: 200 });
+      const stored = typed.trim();
+      expect(
+        await storedBodies(comment.id),
+        "the comment holds the edit as typed less its ends"
+      ).toEqual({
+        a: stored,
+        b: stored,
+      });
+      expect(await blocksOf(), "each block keeps its id, the reworded one included").toEqual([
+        { id: before[0]?.id, text: "One" },
+        { id: before[1]?.id, text: "Two" },
+        { id: before[2]?.id, text: "Six!" },
+      ]);
+    } finally {
+      await context.close();
+    }
+  });
+}
+
 /** Why the mention row cannot run with the B this run was given, or undefined where it can. The
  *  row reads B's stored mentions of the comment a page of A sends, so it needs a server of B that
  *  resolves a role mention: a build from before `dispatch://role/` resolves none, and its server
@@ -2363,6 +2523,131 @@ test(`saved edits (c-pages, the root's test): neither the restore nor the read-o
   }
 });
 
+// R-1 of the spec's residuals, counted rather than asserted: a page of a build before the kept
+// rows, admitted read-only, deletes a saved row of its own key whose updates change nothing in
+// the document. Production's tabs are such pages until each is reloaded, so the pass reports how
+// many rows that build's page pruned and fails on none of it; a count of 0 is no reading at all,
+// and the pass says so rather than passing.
+// SLOW(>=2s): a document typed into offline, restored and sent, and a page of B admitted
+// read-only over it.
+test(`residual R-1: a page of ${builds.b} admitted read-only prunes the rows of its own key that change nothing`, async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  if (noOlderSavedEdits !== undefined) console.log(noOlderSavedEdits);
+  test.skip(noOlderSavedEdits !== undefined, noOlderSavedEdits);
+  const [document] = await savedEditDocuments("Residual R-1", ["R-1 notes"]);
+  if (document === undefined) throw new Error("one document");
+  const issue = document.path.split("/")[2] ?? "";
+  const stored = " Typed once and stored.";
+  const context = await splitContext(browser, "a", "a");
+  let pruned = 0;
+  let seeded = 0;
+  try {
+    // The text reaches the document: a tab types it offline, and a page of A restores and sends
+    // it. Copies of its rows in the older build's key then change nothing.
+    const tab = await typedOffline(context, document, stored);
+    await tab.page.close();
+    const sending = await context.newPage();
+    await sending.goto(document.path);
+    await expect(connectedDot(sending)).toHaveText("connected");
+    await expect
+      .poll(async () => (await getArtifactText(document.id, { process: "a" })).markdown)
+      .toContain(stored.trim());
+    const copies = olderBuildCopies(document.id, tab.rows, controlClients[0]);
+    seeded = copies.length;
+    await seedRows(sending, copies);
+    await sending.close();
+
+    // A page of the older build, admitted read-only: the issue is closed.
+    await changeIssueStatus(issue, { status: "done" }, { process: "a" });
+    await pinContext(context, "b", "b");
+    const older = await context.newPage();
+    await older.goto(document.path);
+    await expect(documentEditor(older)).toContainText(stored.trim());
+    // Read-only, as R-1 asks: a writable admission would drop the same rows by its restore, which
+    // is R-2 and not this pass's.
+    await expect(
+      documentEditor(older),
+      `${builds.b}'s page of the closed issue's document, admitted read-only`
+    ).toHaveAttribute("contenteditable", "false");
+    // A pruned row has nothing on the page to say it has gone: the count waits, bounded, for all
+    // of them, and reports how many went (`missingCount`).
+    pruned = await missingCount(older, document.id, copies);
+  } finally {
+    await context.close();
+  }
+  test.info().annotations.push({
+    description: `${pruned} of ${seeded} rows that change nothing were pruned by ${builds.b}'s read-only page`,
+    type: "residual R-1",
+  });
+  console.log(`residual R-1: ${pruned} of ${seeded} rows pruned`);
+  // Counted, never failed on: the pass reports what the older build does. A count of 0 means the
+  // pass read nothing - that page's read-only admission pruned none - so it is no result.
+  test.skip(pruned === 0, "no row was pruned: this pass read nothing of R-1");
+});
+
+// R-2 of the spec's residuals in the older build's tabs, counted rather than asserted: a page of
+// a build before the kept rows, admitted writable, restores the saved rows of its own key and
+// drops each whose text the document already holds. Production's tabs are such pages until each
+// is reloaded, so the pass reports how many rows that build's page dropped and fails on none of
+// it; a count of 0 is no reading at all, and the pass says so rather than passing.
+// SLOW(>=2s): a document typed into offline, restored and sent, and a page of B admitted
+// writable over it.
+test(`residual R-2: a page of ${builds.b} admitted writable drops the rows of its own key whose text the document already holds`, async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  if (noOlderSavedEdits !== undefined) console.log(noOlderSavedEdits);
+  test.skip(noOlderSavedEdits !== undefined, noOlderSavedEdits);
+  const [document] = await savedEditDocuments("Residual R-2 older", ["R-2 older notes"]);
+  if (document === undefined) throw new Error("one document");
+  const stored = " Typed once and stored.";
+  const context = await splitContext(browser, "a", "a");
+  let dropped = 0;
+  let seeded = 0;
+  try {
+    // The text reaches the document: a tab types it offline, and a page of A restores and sends
+    // it. Copies of its rows in the older build's key then hold text the document already holds.
+    const tab = await typedOffline(context, document, stored);
+    await tab.page.close();
+    const sending = await context.newPage();
+    await sending.goto(document.path);
+    await expect(connectedDot(sending)).toHaveText("connected");
+    await expect
+      .poll(async () => (await getArtifactText(document.id, { process: "a" })).markdown)
+      .toContain(stored.trim());
+    const copies = olderBuildCopies(document.id, tab.rows, controlClients[0]);
+    seeded = copies.length;
+    await seedRows(sending, copies);
+    await sending.close();
+
+    // A page of the older build, admitted writable: the issue is open.
+    await pinContext(context, "b", "b");
+    const older = await context.newPage();
+    await older.goto(document.path);
+    await expect(documentEditor(older)).toContainText(stored.trim());
+    // Writable, as R-2 asks: a read-only admission would prune the same rows, which is R-1.
+    await expect(
+      documentEditor(older),
+      `${builds.b}'s page of the open issue's document, admitted writable`
+    ).toHaveAttribute("contenteditable", "true");
+    // A dropped row has nothing on the page to say it has gone: the count waits, bounded, for all
+    // of them, and reports how many went (`missingCount`).
+    dropped = await missingCount(older, document.id, copies);
+  } finally {
+    await context.close();
+  }
+  test.info().annotations.push({
+    description: `${dropped} of ${seeded} rows whose text the document already held were dropped by ${builds.b}'s writable page`,
+    type: "residual R-2",
+  });
+  console.log(`residual R-2 (${builds.b}): ${dropped} of ${seeded} rows dropped`);
+  // Counted, never failed on: the pass reports what the older build does. A count of 0 means the
+  // pass read nothing - that page's writable restore dropped none - so it is no result.
+  test.skip(dropped === 0, "no row was dropped: this pass read nothing of R-2");
+});
+
 // SLOW(>=2s): a document typed into offline on a page of A that B serves, and that page reloaded
 // with its admission meeting the document's removal.
 test(`saved edits (c-pages): a page of ${builds.a} answered 404 ARTIFACT_NOT_FOUND by the server of ${builds.b} keeps its saved edits and shows them in the removed-document view`, async ({
@@ -2460,6 +2745,52 @@ const noRollbackBuild =
 function failedRegion(page: Page): Locator {
   return page.getByText(/Something went wrong in |Could not load /u);
 }
+
+// A page of this tree reads the records its references name in one request
+// (`GET /api/v1/reference-reads`). A build before that route - `legion-envoy-v37.0.0`, the
+// release production serves, which this release rolls out from - answers it no route on every
+// attempt, and during the roll a page of this tree is answered by such a pod. The page then
+// reads each record at its own route, which every build serves (`getReferenceReads` in
+// web/src/api/client.ts), and the references read as their targets' names.
+// SLOW(>=2s): a document page load whose references wait on the rolling-release waits (1, 2 and
+// 4 s, jittered) before the page reads each record alone.
+test(`a page of ${builds.a} against the server of ${builds.b} reads its references as their targets' names`, async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const on = { process: "b" } as const;
+  await createProject({ key: "XF", name: "Cross build references" }, on);
+  const named = await createIssue(
+    { project: "XF", spec: "# Named\n\nThe target.\n", title: "The reference's target" },
+    on
+  );
+  const host = await createIssue(
+    {
+      project: "XF",
+      spec: `# Host\n\nIt names dispatch://${named.key} in its spec.\n`,
+      title: "Names another issue",
+    },
+    on
+  );
+  const context = await splitContext(browser, "a", "b");
+  try {
+    const page = await context.newPage();
+    await page.goto(`/issues/${host.key}/spec`);
+    const editor = documentEditor(page);
+    await expect(editor).toContainText("It names");
+    // The reference reads as what it names - its target's key, status and title - which the page
+    // knows only from the read of that record. Until that read answers it reads as the address
+    // its writer typed, and against a server without the route the page reaches that answer only
+    // after the rolling-release waits (1, 2 and 4 s, jittered) and a read of its own.
+    await expect(
+      editor.getByRole("link", { name: `${named.key}, Triage, ${named.title}` }),
+      `the reference on ${builds.a}'s page against ${builds.b}`
+    ).toBeVisible({ timeout: 60_000 });
+    await expect(failedRegion(page), `${builds.a}'s page against ${builds.b}`).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
 
 // SLOW(>=2s): an issue written through A with a document removed and restores tried, A stopped, and
 // three pages of B, each waiting on its own content: the Activity tab, the margin's Pinned and the

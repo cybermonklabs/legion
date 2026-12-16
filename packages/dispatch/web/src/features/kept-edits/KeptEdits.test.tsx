@@ -8,6 +8,7 @@
  */
 
 import { afterEach, expect, spyOn, test } from "bun:test";
+import * as pendingStore from "@legion/proof-editor/pending-store";
 import {
   discardPendingEdits,
   listKeptDocuments,
@@ -25,6 +26,7 @@ import {
   Y,
 } from "@legion/proof-editor/testing";
 import type { ConnectionCallbacks, PendingState } from "@legion/proof-editor/transport";
+import * as transport from "@legion/proof-editor/transport";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -152,7 +154,8 @@ function admitWritable(connection: ScriptedConnection | undefined): void {
 }
 
 /** `children` under a router, a document runtime and a query client whose sign-in read answers
- *  `login`. The runtime's connections connect nowhere unless a row drives them. */
+ *  `login`. The runtime's connections connect nowhere unless a row drives them. `redraw` draws
+ *  other children in the same tree. */
 function renderSignedIn(
   login: string,
   children: ReactNode,
@@ -162,14 +165,15 @@ function renderSignedIn(
     defaultOptions: { queries: { retry: false } },
   });
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login });
-  const view = render(
+  const tree = (drawn: ReactNode) => (
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
-        <DocumentRuntime.Provider value={runtime}>{children}</DocumentRuntime.Provider>
+        <DocumentRuntime.Provider value={runtime}>{drawn}</DocumentRuntime.Provider>
       </QueryClientProvider>
     </MemoryRouter>
   );
-  return { queryClient, view };
+  const view = render(tree(children));
+  return { queryClient, redraw: (drawn: ReactNode) => view.rerender(tree(drawn)), view };
 }
 
 const live = (deleteCount: number): ArtifactText => ({
@@ -688,5 +692,99 @@ test("a refused read of the document still shows the signed-in person's own rows
     expect(held?.rows).toHaveLength(2);
   } finally {
     getArtifactText.mockRestore();
+  }
+});
+
+// The panel reads its entries' text from their rows' Yjs updates, once for a set of rows and an
+// answer. A host draws it with a new answer object on each render of its own (the document's page
+// writes `{ kind: "removed" }` inline), which says the same: the text is not read again for it.
+test("a new answer object that says the same reads no entry's text again", async () => {
+  const artifactId = documentId();
+  await save(artifactId, alice, [" typed once"]);
+  const keptEntries = spyOn(transport, "keptEntries");
+  try {
+    const { redraw } = renderSignedIn(
+      "alice",
+      <KeptEditsPanel answer={{ kind: "removed" }} artifactId={artifactId} />
+    );
+    await screen.findByTestId("kept-edits");
+    const read = keptEntries.mock.calls.length;
+    expect(read).toBeGreaterThan(0);
+    for (let render = 0; render < 3; render += 1) {
+      redraw(<KeptEditsPanel answer={{ kind: "removed" }} artifactId={artifactId} />);
+    }
+    await screen.findByTestId("kept-edits");
+    expect(keptEntries.mock.calls.length).toBe(read);
+  } finally {
+    keptEntries.mockRestore();
+  }
+});
+
+// A Discard the browser's store refuses - its quota, a private window closing - removes nothing:
+// the entry says so and stays, so the person can copy the text or try again.
+test("a Discard the browser refuses says so, and the entry stays", async () => {
+  const user = userEvent.setup();
+  const artifactId = documentId();
+  await save(artifactId, alice, [" still here"]);
+  const refusing = spyOn(pendingStore, "discardPendingEdits").mockRejectedValue(
+    new DOMException("The quota has been exceeded.", "QuotaExceededError")
+  );
+  try {
+    renderSignedIn(
+      "alice",
+      <KeptEditsPanel answer={{ kind: "removed" }} artifactId={artifactId} />
+    );
+    const panel = await screen.findByTestId("kept-edits");
+    await user.click(within(panel).getByRole("button", { name: "Discard" }));
+
+    expect((await within(panel).findByRole("alert")).textContent).toContain(
+      "These edits are still here: the browser refused to discard them."
+    );
+    expect(within(panel).getAllByTestId("kept-edit")).toHaveLength(1);
+    const held = (await listKeptDocuments("alice")).find((each) => each.artifactId === artifactId);
+    expect(held?.rows).toHaveLength(1);
+  } finally {
+    refusing.mockRestore();
+  }
+});
+
+// What a read of a document answered is that reader's: another login's read of the same document
+// can answer otherwise (a project they may not read). So a panel of bob's, with his read still
+// out, draws nothing from the answer alice's read left in the same page's cache.
+test("a panel of another login draws nothing from the first login's answer while its own read is out", async () => {
+  const artifactId = documentId();
+  written.push(artifactId);
+  await savedOldFormChanges(artifactId, serverWith("shared", 100), (browser) =>
+    typeInto(browser, " typed before the delete")
+  );
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(live(1));
+  const getArtifact = spyOn(api, "getArtifact").mockRejectedValue(
+    new ApiError(500, { code: "INTERNAL", error: "not named in this row" })
+  );
+  const drawn = (login: string) =>
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <KeptEditsPanel artifactId={artifactId} login={login} />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+  try {
+    const forAlice = drawn("alice");
+    expect(
+      await screen.findByRole("heading", { name: "Saved before this document's last delete" })
+    ).not.toBeNull();
+    forAlice.unmount();
+
+    // Bob's read never answers in this row.
+    getArtifactText.mockImplementation(() => new Promise(() => {}));
+    drawn("bob");
+    await waitFor(() => expect(getArtifactText).toHaveBeenCalledTimes(2));
+    expect(screen.queryByTestId("kept-edits")).toBeNull();
+  } finally {
+    getArtifactText.mockRestore();
+    getArtifact.mockRestore();
   }
 });

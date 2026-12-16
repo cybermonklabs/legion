@@ -27,6 +27,7 @@
 
 import { committed, settled } from "./indexed-db";
 import { PendingCount } from "./pending-count";
+import { announce, type Follower, listen } from "./pending-notices";
 
 const DATABASE = "dispatch-pending-edits";
 const STORE = "edits";
@@ -152,10 +153,28 @@ function visibleTo(row: PendingRow, login: string | undefined): boolean {
   return row.login === undefined || row.login === login;
 }
 
-/** Whether a reader at `deleteCount` keeps a row it can see but never sends it: a row that parks,
- *  or one written before the document's last delete the reader knows of. */
-function keptUnsent(row: PendingRow, deleteCount: number | undefined): boolean {
-  return row.parked === true || (deleteCount !== undefined && (row.deletes ?? 0) < deleteCount);
+/** Whether a row parks: a writable restore met it and could not apply it, so no page sends it. */
+export function rowParks(row: { parked?: boolean }): boolean {
+  return row.parked === true;
+}
+
+/** Whether `row` was written before the document's last delete the reader knows of, `deleteCount`.
+ *  A row that names no count reads as one written before the document's first delete. */
+export function rowBelowDeleteCount(
+  row: { deletes?: number | undefined },
+  deleteCount: number | undefined
+): boolean {
+  return deleteCount !== undefined && (row.deletes ?? 0) < deleteCount;
+}
+
+/** Whether a reader at `deleteCount` keeps a row it can see but never sends it: one that parks or
+ *  one below the count. The view of kept rows groups them by which of the two it is
+ *  (`features/kept-edits/kept-rows.ts`, through `rowParks` and `rowBelowDeleteCount`). */
+function keptUnsent(
+  row: { parked?: boolean; deletes?: number | undefined },
+  deleteCount: number | undefined
+): boolean {
+  return rowParks(row) || rowBelowDeleteCount(row, deleteCount);
 }
 
 function keptRow(row: PendingRow): KeptRow {
@@ -227,66 +246,6 @@ function keyText([storedId, clientId, seq]: PendingKey): string {
   return `${storedId}\u0000${clientId}\u0000${seq}`;
 }
 
-/** The channel a tab's stores tell every other tab's on that a document's rows changed. */
-const CHANNEL = "dispatch-pending-edits";
-
-/** This tab's stores of each document: what each does when another writer changes its rows. */
-const listening = new Map<string, Set<() => void>>();
-
-/** This tab's end of `CHANNEL`, open while a store listens. A channel delivers nothing it posts
- *  to itself, so this tab hears each change of another tab once. */
-let channel: BroadcastChannel | undefined;
-
-/** Calls `changed` when another store of this tab, or another tab, changes `artifactId`'s rows;
- *  answers the call that stops it. */
-function listen(artifactId: string, changed: () => void): () => void {
-  let stores = listening.get(artifactId);
-  if (stores === undefined) {
-    stores = new Set();
-    listening.set(artifactId, stores);
-  }
-  stores.add(changed);
-  if (channel === undefined && typeof BroadcastChannel === "function") {
-    channel = new BroadcastChannel(CHANNEL);
-    channel.onmessage = (event: MessageEvent) => {
-      const told = (event.data as { artifactId?: unknown } | null)?.artifactId;
-      if (typeof told !== "string") return;
-      for (const tell of listening.get(told) ?? []) tell();
-    };
-    // A test process, or a page, ends whether or not this channel is open.
-    (channel as { unref?: () => void }).unref?.();
-  }
-  const held = stores;
-  return () => {
-    held.delete(changed);
-    if (held.size === 0) listening.delete(artifactId);
-    if (listening.size === 0 && channel !== undefined) {
-      channel.close();
-      channel = undefined;
-    }
-  };
-}
-
-/** Tells this tab's other stores of `artifactId` at once that its rows change - each reads them
- *  again with a transaction created after the change's - and every other tab once `done`
- *  settles, whether or not the change was made. `except` is the writing store's own listener. */
-function announce(artifactId: string, except: (() => void) | undefined, done: Promise<void>): void {
-  for (const tell of listening.get(artifactId) ?? []) {
-    if (tell !== except) tell();
-  }
-  const tellOtherTabs = (): void => {
-    if (typeof BroadcastChannel !== "function") return;
-    if (channel !== undefined) {
-      channel.postMessage({ artifactId });
-      return;
-    }
-    const once = new BroadcastChannel(CHANNEL);
-    once.postMessage({ artifactId });
-    once.close();
-  };
-  done.then(tellOtherTabs, tellOtherTabs);
-}
-
 /**
  * Opens the store of one document's rows for the tab whose Yjs client is `clientId`. Each row it
  * records names `deleteCount`, the count of the document's deletes the tab's connection carries
@@ -351,15 +310,19 @@ export async function openPendingEdits(
     if (count !== undefined) apply(count);
     else sinceRead?.push(apply);
   };
-  const told = (): void => {
-    forget();
-    for (const listener of changedElsewhere) listener();
+  // This store as another writer's follower: it forgets the count as the change is asked for,
+  // and tells its page once that writer's burst has settled (`announce`).
+  const follower: Follower = {
+    forget,
+    notify: () => {
+      for (const listener of changedElsewhere) listener();
+    },
   };
-  const stopListening = listen(artifactId, told);
+  const stopListening = listen(artifactId, follower);
   // Tells the document's other stores of this write, and reads the document again where the
   // write fails, since the count may hold a change the store never made.
   const written = (done: Promise<void>): Promise<void> => {
-    announce(artifactId, told, done);
+    announce(artifactId, follower, done);
     return done.catch((error: unknown) => {
       forget();
       throw error;

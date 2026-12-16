@@ -13,7 +13,12 @@
  * access can be checked for it then; a read that was refused or failed shows it to no one.
  */
 
-import type { KeptRow, RowDocument } from "@legion/proof-editor/pending-store";
+import {
+  type KeptRow,
+  type RowDocument,
+  rowBelowDeleteCount,
+  rowParks,
+} from "@legion/proof-editor/pending-store";
 import type { KeptEntry } from "@legion/proof-editor/transport";
 
 import { api, isArtifactDeleted, isDocumentRemoved } from "../../api/client";
@@ -125,9 +130,9 @@ export function keptGroups(
     "read-only": [],
   };
   for (const row of rows) {
-    if (row.parked) {
+    if (rowParks(row)) {
       groups.parked.push(row);
-    } else if (answer.deleteCount !== undefined && (row.deletes ?? 0) < answer.deleteCount) {
+    } else if (rowBelowDeleteCount(row, answer.deleteCount)) {
       groups["before-delete"].push(row);
     } else if (waitingReadOnly) {
       groups["read-only"].push(row);
@@ -162,7 +167,7 @@ export function entryChanges(
   const last = changes.pop();
   const what =
     last === undefined
-      ? "changes no text and no formatting"
+      ? "changes no text and no formatting; it may hold content of another kind, an image among them"
       : changes.length === 0
         ? last
         : `${changes.join(", ")} and ${last}`;

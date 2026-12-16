@@ -72,9 +72,9 @@ func Require(t testing.TB, dir string) {
 
 // RequireTag is Require for the files of one build tag. It exists for a package whose test files of
 // other builds do not keep the rule, as cmd/dispatch's do not: such a package cannot run Require,
-// and can still hold one build's files to the rule. It selects those files as the configured
-// planner's tag filter (configurations.TaggedFilter in tools/bazelci) does, so that it reads
-// exactly the files whose tests that tag's CI unit runs: each _test.go file directly in dir whose
+// and can still hold one build's files to the rule. It selects those files as the tagged-tests
+// wrapper's tag filter (TaggedFilter in tools/bazelci/cmd/tagged-tests) does, so that it reads
+// exactly the files whose tests that tag's Bazel target runs: each _test.go file directly in dir whose
 // `//go:build` line, in the comments before the package clause, reads the tag alone, whitespace
 // aside, whatever the file's name. It fails t, naming the file, for each file whose constraint
 // names the tag in any other shape (a conjunction, a disjunction, a negation, a parenthesised form,
@@ -99,7 +99,7 @@ func RequireTag(t testing.TB, dir, tag string) {
 	}
 	if len(misshapen) > 0 {
 		t.Errorf("each of these test files of %s names the tag %s in a constraint other than `//go:build %s` alone:\n\t%s\n"+
-			"the configured planner's tag filter (configurations.TaggedFilter in tools/bazelci) refuses such a file, which fails CI's planning before any test of the tag runs: put the tag's tests in a file constrained by `//go:build %s` alone",
+			"the tagged-tests wrapper's tag filter (TaggedFilter in tools/bazelci/cmd/tagged-tests) refuses such a file, which fails the tag's Bazel target before any of its tests runs: put the tag's tests in a file constrained by `//go:build %s` alone",
 			dir, tag, tag, strings.Join(misshapen, "\n\t"), tag)
 	}
 	read, broken, marked, err := serialTestsIn(selected)
@@ -162,8 +162,8 @@ func testFiles(dir string) ([]string, error) {
 	return filepath.Glob(filepath.Join(dir, "*_test.go"))
 }
 
-// filesOfTag answers which of the test files at paths the CI unit of tag runs the tests of, by
-// the configured planner's tag filter's reading. selected are those whose `//go:build` line reads
+// filesOfTag answers which of the test files at paths the tag's Bazel target runs the tests of, by
+// the tagged-tests wrapper's tag filter's reading. selected are those whose `//go:build` line reads
 // the tag alone, whitespace aside. misshapen are the names of those whose constraint names the tag
 // in any other shape, each with its `//go:build` line. It parses each file's package clause and
 // the comments before it alone, since a constraint binds only there.

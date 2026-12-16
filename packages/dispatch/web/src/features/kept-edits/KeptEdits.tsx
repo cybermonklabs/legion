@@ -1,6 +1,6 @@
 import type { DocumentConnection } from "@legion/proof-editor/transport";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useContext, useEffect, useRef, useState } from "react";
+import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
@@ -125,8 +125,9 @@ function savedRange(entry: KeptEntry): string {
 /** One entry: when its edits were saved, what they change, their text as text whose place is
  *  unknown, and what a person may do with it: copy that text, where the entry inserted text;
  *  apply it to the document, where `onApply` is given; or discard it. Discard removes this entry's
- *  rows and no other row. `restorable` is whether the entry's document can be restored, which
- *  shows the exact effect of an entry read from its saved edits alone (`entryChanges`). */
+ *  rows and no other row; where the browser's store refuses a Discard or an Apply, the entry says
+ *  so and stays. `restorable` is whether the entry's document can be restored, which shows the
+ *  exact effect of an entry read from its saved edits alone (`entryChanges`). */
 function KeptEditEntry({
   entry,
   onApply,
@@ -138,7 +139,7 @@ function KeptEditEntry({
 }): ReactNode {
   const queryClient = useQueryClient();
   const [applying, setApplying] = useState(false);
-  const [refused, setRefused] = useState(false);
+  const [refusal, setRefusal] = useState<string | undefined>(undefined);
   const { insertedText, insertsText } = entry.summary;
   return (
     <li className="space-y-1" data-testid="kept-edit">
@@ -151,6 +152,11 @@ function KeptEditEntry({
           Position unknown: “{insertedText}”
         </p>
       ) : null}
+      {refusal === undefined ? null : (
+        <p className={dangerText} role="alert">
+          {refusal}
+        </p>
+      )}
       <div className="flex flex-wrap justify-end gap-2">
         {insertsText ? (
           <button
@@ -167,11 +173,11 @@ function KeptEditEntry({
             disabled={applying}
             onClick={() => {
               setApplying(true);
-              setRefused(false);
+              setRefusal(undefined);
               void onApply().catch((error: unknown) => {
                 console.error("Could not apply kept edits to the document", error);
                 setApplying(false);
-                setRefused(true);
+                setRefusal("These edits could not be applied.");
               });
             }}
             type="button"
@@ -183,8 +189,18 @@ function KeptEditEntry({
           className={secondaryButtonCompact}
           onClick={() =>
             void (async () => {
-              const { discardPendingEdits } = await loadKeptStore();
-              await discardPendingEdits(entry.keys);
+              setRefusal(undefined);
+              try {
+                const { discardPendingEdits } = await loadKeptStore();
+                await discardPendingEdits(entry.keys);
+              } catch (error) {
+                setRefusal(
+                  `These edits are still here: the browser refused to discard them. ${
+                    error instanceof Error ? error.message : String(error)
+                  }`
+                );
+                return;
+              }
               // Every query of this view sits under `kept-edits`, so each reads again.
               await queryClient.invalidateQueries({ queryKey: ["kept-edits"] });
             })()
@@ -194,11 +210,6 @@ function KeptEditEntry({
           Discard
         </button>
       </div>
-      {refused ? (
-        <p className={`text-xs ${dangerText}`} role="alert">
-          These edits could not be applied.
-        </p>
-      ) : null}
     </li>
   );
 }
@@ -360,7 +371,9 @@ export function KeptEditsPanel({
   const read = useQuery({
     enabled: answer === undefined && shows,
     queryFn: () => readDocumentAnswer(artifactId),
-    queryKey: ["kept-edits", "answer", artifactId],
+    // By the login too: the answer is that person's own read, and another login's read of the
+    // same document can answer otherwise (a project they may not read).
+    queryKey: ["kept-edits", "answer", artifactId, login],
     staleTime: 0,
   });
   const documentAnswer = answer ?? read.data;
@@ -371,24 +384,47 @@ export function KeptEditsPanel({
     queryFn: () => nameFromDispatch(artifactId),
     queryKey: ["kept-edits", "name", artifactId],
   });
-  const groups =
-    rows.data === undefined || documentAnswer === undefined
-      ? []
-      : keptGroups(rows.data, documentAnswer, waitingReadOnly);
-  const deleteCount = documentAnswer?.kind === "live" ? documentAnswer.deleteCount : undefined;
+  // The text of an entry is read from its rows' Yjs updates, which a render must not redo: the
+  // groups and their entries are made again only when the rows, the answer, the transport or the
+  // current document change.
+  // The answer is compared by what it says, not by its object: a host draws the panel with a new
+  // `{ kind: "removed" }` on every render of its own.
+  const answerKind = documentAnswer?.kind;
+  const answerDeleteCount =
+    documentAnswer?.kind === "live" ? documentAnswer.deleteCount : undefined;
+  const groups = useMemo(() => {
+    if (rows.data === undefined || answerKind === undefined) {
+      return [];
+    }
+    const said: DocumentAnswer =
+      answerKind === "live"
+        ? { deleteCount: answerDeleteCount, kind: "live" }
+        : { kind: answerKind };
+    return keptGroups(rows.data, said, waitingReadOnly);
+  }, [rows.data, answerKind, answerDeleteCount, waitingReadOnly]);
   const { applied, current } = useCurrentDocument({
     artifactId,
-    deleteCount,
+    deleteCount: answerDeleteCount,
     document: recorded,
     login,
     wanted: groups.some(({ reason }) => APPLICABLE[reason]),
   });
-  if (transport.data === undefined || groups.length === 0) {
+  const grouped = useMemo(() => {
+    const transportModule = transport.data;
+    if (transportModule === undefined) {
+      return [];
+    }
+    return groups.map(({ reason, rows: group }) => ({
+      entries: transportModule.keptEntries(group, APPLICABLE[reason] ? current : undefined),
+      reason,
+    }));
+  }, [transport.data, groups, current]);
+  if (grouped.length === 0) {
     return null;
   }
   const apply = async (entry: KeptEntry): Promise<void> => {
     const { applyKeptRows } = await loadKeptStore();
-    await applyKeptRows(entry.keys, { deleteCount, login });
+    await applyKeptRows(entry.keys, { deleteCount: answerDeleteCount, login });
     applied();
     await queryClient.invalidateQueries({ queryKey: ["kept-edits"] });
   };
@@ -396,7 +432,7 @@ export function KeptEditsPanel({
   return (
     <section aria-label="Unsent edits" className="space-y-4 text-sm" data-testid="kept-edits">
       <p className={textSecondaryOnSurface}>{name}</p>
-      {groups.map(({ reason, rows: grouped }) => (
+      {grouped.map(({ reason, entries }) => (
         <div className="space-y-2" key={reason}>
           <h2 className={`text-base font-semibold ${textPrimaryOnSurface}`}>
             {KEPT_HEADINGS[reason]}
@@ -407,16 +443,14 @@ export function KeptEditsPanel({
             </p>
           ) : null}
           <ul className="space-y-3">
-            {transport.data
-              .keptEntries(grouped, APPLICABLE[reason] ? current : undefined)
-              .map((entry) => (
-                <KeptEditEntry
-                  entry={entry}
-                  key={entry.keys.map((key) => key.join(":")).join(" ")}
-                  onApply={entry.applies ? () => apply(entry) : undefined}
-                  restorable={reason === "deleted"}
-                />
-              ))}
+            {entries.map((entry) => (
+              <KeptEditEntry
+                entry={entry}
+                key={entry.keys.map((key) => key.join(":")).join(" ")}
+                onApply={entry.applies ? () => apply(entry) : undefined}
+                restorable={reason === "deleted"}
+              />
+            ))}
           </ul>
         </div>
       ))}

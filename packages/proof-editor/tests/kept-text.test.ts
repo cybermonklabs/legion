@@ -257,3 +257,20 @@ test("an entry whose rows need an earlier entry's rows does not apply alone", ()
 
   expect(keptEntries([first, third], current).map((entry) => entry.applies)).toEqual([true, false]);
 });
+
+// One entry can hold a long run: a person typing offline for an hour, or a paste. Its text is
+// read by placing each character against the others, which must cost the run's length and not its
+// square. The row holds no clock of its own: the run is long enough that a reading of the square's
+// cost runs past the deadline the suite gives every row (`bun test --timeout 47000`). Measured
+// here, the quadratic reading took 9.2 s at 60,000 characters, so about 100 s at 200,000, and the
+// linear one a fraction of a second.
+test("an entry of one run of two hundred thousand characters reads its text", () => {
+  const server = serverWith("shared", 100);
+  const typed = "A sentence of the person's own. ".repeat(6_250);
+  expect(typed.length).toBe(200_000);
+  const rows = rowsOf(server, 7, [(browser) => typeInto(browser, typed)]);
+
+  const [entry] = keptEntries(rows);
+
+  expect(entry?.summary.insertedText).toBe(typed);
+});
