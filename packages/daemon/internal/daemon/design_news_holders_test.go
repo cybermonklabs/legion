@@ -751,10 +751,13 @@ func TestTwoClaimsOfOneRoleAreEachToldAtTheirOwnStepsEntryAndTask(t *testing.T) 
 	for _, start := range r.newsStarts() {
 		starts[start.request.PlanTask], rows[start.request.PlanTask] = start.request, start.row
 	}
+	// The root's seed at testing started its default task on the root's own branch, so a and b
+	// each started on a branch of its own, which its start names.
 	want := map[string]record.SuperviseRequest{
-		"a": {Op: "start", Tree: reconcileRoot, Role: claim.RoleTester, Generation: 1, Phase: phase.Testing, News: true, PlanTask: "a"},
+		"a": {Op: "start", Tree: reconcileRoot, Role: claim.RoleTester, Generation: 1, Phase: phase.Testing, News: true, PlanTask: "a",
+			Branch: "legion/" + reconcileRoot + ".a"},
 		"b": {Op: "start", Tree: reconcileRoot, Role: claim.RoleTester, Claim: held["b"].token, Generation: 1, Phase: phase.Testing, News: true,
-			PlanTask: "b"},
+			PlanTask: "b", Branch: "legion/" + reconcileRoot + ".b"},
 	}
 	if !reflect.DeepEqual(starts, want) {
 		t.Fatalf("the news-only starts by task = %+v, want %+v: one for each claim, on its own task", starts, want)

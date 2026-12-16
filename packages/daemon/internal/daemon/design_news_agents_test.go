@@ -295,9 +295,6 @@ func TestANewsOnlyStartOfATaskInAnotherPhaseNamesItsTasksBranch(t *testing.T) {
 	revToken := agentClaimToken(t, reconcileRoot, claim.Agent(claim.RoleReviewer))
 	const taskBBranch = "legion/" + reconcileRoot + ".b"
 	r.inTx(func(tx pgx.Tx) error {
-		if _, err := tx.Exec(r.ctx, `delete from plan_branches where issue = $1`, reconcileRoot); err != nil {
-			return err
-		}
 		if err := r.records.DeleteTasks(r.ctx, tx, reconcileRoot, 1, []string{planwords.DefaultTask}); err != nil {
 			return err
 		}

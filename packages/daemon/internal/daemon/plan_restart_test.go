@@ -1107,8 +1107,8 @@ func (r *ownerStepsRig) seededChildOnBoard(title, status string, plan func(key s
 
 // putSeededChild records issue as a seeded child stands: the issue with its retained merge
 // snapshot, its approved design gate, plan and run entry, and defect, whose id it answers. Each of
-// tasks is given waiting with the counts and branch it names (recordtest.PutPlan), and the seed
-// puts it where issue's phase stands (recordtest.SeedAt).
+// tasks starts at its first step with the counts and branch it names (recordtest.PutPlan), and the
+// seed puts it where issue's phase stands (recordtest.SeedAt).
 func (r *ownerStepsRig) putSeededChild(ctx context.Context, tx pgx.Tx, issue record.Issue, gate string, plan record.PlanVersion,
 	tasks []record.PlanTask, steps []record.PlanStep, row record.PhaseRow, from phase.Phase, defect record.Defect) (int64, error) {
 	if err := recordtest.WriteIssue(ctx, tx, r.records, issue); err != nil {
@@ -1162,7 +1162,8 @@ func (r *ownerStepsRig) seedMergedChildForChange() (string, int64) {
 		defect, err = r.putSeededChild(ctx, tx, issue, child.PrimaryArtifactID,
 			record.PlanVersion{Issue: child.Key, Generation: 1, Version: 1, Source: record.PlanSourceOwner, GivenBy: r.token(claim.RoleArchitect), GivenAt: now},
 			[]record.PlanTask{{Issue: child.Key, Generation: 1, Task: "old", PlanVersion: 1, BlockText: "The merged work.",
-				State: record.TaskWaiting, Counts: record.ReturnCounts{Pass: 3}, Branch: claim.IssueBranch(child.Key)}},
+				State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Counts: record.ReturnCounts{Pass: 3},
+				Branch: claim.IssueBranch(child.Key)}},
 			[]record.PlanStep{{Issue: child.Key, Generation: 1, Task: "old", Position: 1, Role: "implementer",
 				Type: planwords.TypeImplementation, Agent: "implementer"}},
 			record.PhaseRow{Issue: child.Key, Role: claim.RoleMerger, Claim: r.tokenOf(child.Key, claim.RoleMerger), Entry: 7,
@@ -1209,7 +1210,7 @@ func (r *ownerStepsRig) seedRunningChildChange() (string, int64) {
 			record.PlanVersion{Issue: child.Key, Generation: 2, Version: 1, ArtifactID: artifact,
 				Source: record.PlanSourceOwner, GivenBy: r.token(claim.RoleArchitect), GivenAt: now},
 			[]record.PlanTask{{Issue: child.Key, Generation: 2, Task: "a", PlanVersion: 1, BlockText: "Keep the retry within its budget.",
-				State:  record.TaskWaiting,
+				State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1},
 				Counts: record.ReturnCounts{Pass: 3}, Branch: claim.IssueBranch(child.Key)}},
 			[]record.PlanStep{
 				{Issue: child.Key, Generation: 2, Task: "a", Position: 1, Role: "implementer", Type: planwords.TypeImplementation, Agent: "implementer"},
