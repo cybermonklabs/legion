@@ -1,4 +1,4 @@
-"""The Bun test macros, and the Bun build rule.
+"""The Bun test macros, and the Bun build rules.
 
 bun_test: one `bun test` run of a workspace package (or of one test directory outside a
   workspace). The package's main run is named bun_test; a second run a job reports on its own is
@@ -11,12 +11,16 @@ bun_script_test: one other step of a package that a job runs (typecheck, build, 
 bun_build: a package script that writes a directory (a web app's bundle), as a build action whose
   output is that directory, so the targets that read it hold its bytes and the remote cache holds
   the build.
+bun_output: the same build action for a command that writes a directory outside the checkout it
+  runs in (a plugin's release pack, claude-envoy's built plugin), given that directory as its last
+  argument.
 
 The two test macros run bazel/bun/runner.sh, which copies declared files into $TEST_TMPDIR.
 Every target holds the pinned Bun, .bun-version and //:bazel_pins; targets with the install
 also hold the node_modules repository and //:bun_install_inputs. A deadline bounds the whole
-run through //bazel/sh:deadline.sh. bun_build uses bazel/bun/build.sh and the declared
-@bun_checkout//:install archive to publish the install into its build copy.
+run through //bazel/sh:deadline.sh. bun_build and bun_output use bazel/bun/build.sh and
+bazel/bun/output.sh and the declared @bun_checkout//:install archive to publish the install into
+their build copy.
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
@@ -258,4 +262,56 @@ bun_build = rule(
         "_publisher": attr.label(default = "//bazel/tools:bun-checkout.sh", allow_single_file = True),
     },
     doc = "A package script's output directory, built with the pinned Bun and the workspace's install.",
+)
+
+def _bun_output_impl(ctx):
+    sources = {}
+    for file in ctx.files.srcs + ctx.files._install_inputs:
+        if not file.is_source:
+            fail("%s: %s is built by another target, and bun_output copies source files by their paths from the root" % (ctx.label, file.short_path))
+        sources[file.path] = file
+    listing = ctx.actions.declare_file(ctx.label.name + ".files")
+    ctx.actions.write(listing, "".join([path + "\n" for path in sorted(sources.keys())]))
+    output = ctx.actions.declare_directory(ctx.label.name)
+    ctx.actions.run(
+        executable = ctx.executable._output,
+        arguments = [
+            ctx.file._bun.path,
+            ctx.file._publisher.path,
+            ctx.file._install_archive.path,
+            listing.path,
+            output.path,
+        ] + ctx.attr.command,
+        inputs = depset(
+            [listing, ctx.file._bun, ctx.file._publisher] + sources.values(),
+            transitive = [ctx.attr._install_archive[DefaultInfo].default_runfiles.files, ctx.attr._install_archive[DefaultInfo].files],
+        ),
+        outputs = [output],
+        # No PATH of the host's beyond the system directories: output.sh puts the pinned Bun first,
+        # as bun, bunx and node.
+        env = {"PATH": "/usr/bin:/bin"},
+        mnemonic = "BunOutput",
+        progress_message = "Building %%{label} (%s)" % " ".join(ctx.attr.command),
+    )
+    return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output]))]
+
+bun_output = rule(
+    implementation = _bun_output_impl,
+    attrs = {
+        "srcs": attr.label_list(
+            allow_files = True,
+            mandatory = True,
+            doc = "Every file the command reads, each a source file, copied under its path from the root.",
+        ),
+        "command": attr.string_list(
+            mandatory = True,
+            doc = "The command, run from the copy's root; the output directory is its last argument.",
+        ),
+        "_output": attr.label(default = "//bazel/bun:output.sh", executable = True, cfg = "exec", allow_single_file = True),
+        "_bun": attr.label(default = "@bun//:bun", allow_single_file = True, cfg = "exec"),
+        "_install_archive": attr.label(default = "@bun_checkout//:install", allow_single_file = True),
+        "_install_inputs": attr.label(default = "//:bun_install_inputs"),
+        "_publisher": attr.label(default = "//bazel/tools:bun-checkout.sh", allow_single_file = True),
+    },
+    doc = "A directory a command writes outside its copy of the declared files, run with the pinned Bun and the workspace's install.",
 )
