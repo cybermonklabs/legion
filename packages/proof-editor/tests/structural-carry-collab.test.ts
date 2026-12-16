@@ -37,6 +37,7 @@ import {
   PROMOTION_YIELD_META,
   type PromotionRange,
   type PromotionRun,
+  PromotionYield,
   readPromotionRuns,
 } from "../src/promotion-yield";
 import * as carryPlanner from "../src/structural-carry";
@@ -952,6 +953,43 @@ describe("carries during the progressive build", () => {
         expectConverged(room);
         for (const doc of [alice.doc, bob.doc, room.server]) {
           expect(textOf(elementById(doc, unitId))).toBe("azb");
+        }
+      }
+    );
+  });
+
+  test("a promotion yield whose write fails at the adoption is dropped with one warning, and the waiting compensating delete still goes in", async () => {
+    const held = heldBuild();
+    await withRoom(
+      LONG_AZB,
+      { bob: { betweenBatches: held.betweenBatches }, relay: "room" },
+      async (room) => {
+        const { alice, bob } = room;
+        await endOfTask();
+        const unitId = textblockId(bob.view.state.doc, "azb");
+        deletesTheZ(bob.view, unitId);
+        caretAt(alice.view, positionIn(alice.view.state.doc, unitId));
+        expect(pressKey(alice.view, "Tab").defaultPrevented).toBe(true);
+        room.sync();
+        await room.settle();
+        const fail = spyOn(PromotionYield.prototype, "adopted").mockImplementationOnce(() => {
+          throw new Error("yield refused");
+        });
+        try {
+          const warnings = await carryWarnings(async () => {
+            held.release();
+            await bob.bound;
+          });
+          expect(fail).toHaveBeenCalledTimes(1);
+          expect(warnings).toEqual([expect.stringContaining("whose write failed: yield refused")]);
+        } finally {
+          fail.mockRestore();
+        }
+        expect(bob.handle).toBeDefined();
+        await room.settle();
+        expectConverged(room);
+        for (const doc of [alice.doc, bob.doc, room.server]) {
+          expect(textOf(elementById(doc, unitId))).toBe("ab");
         }
       }
     );

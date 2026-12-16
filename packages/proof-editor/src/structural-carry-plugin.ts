@@ -210,7 +210,7 @@ export class StructuralCarry {
   adopted(): void {
     if (this.isAdopted || this.destroyed) return;
     this.isAdopted = true;
-    this.promotions.adopted();
+    dropOnFailure("the promotion yield", () => this.promotions.adopted());
     const deletes = this.waitingDeletes;
     const work = this.waitingWork;
     this.waitingDeletes = [];
