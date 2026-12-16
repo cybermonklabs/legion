@@ -154,7 +154,9 @@ func TestRenewLoopOutlivesAnOutageOnlyAboveTheLeaseBound(t *testing.T) {
 			// Fire each renewal the loop arms, one at a time, until the loop ends (the lease
 			// ran out) or a renewal gets through (the lease outlived the outage). A renewal
 			// that got through is read before the next one is fired, so the rig launches no
-			// renewal the model does not walk.
+			// renewal the model does not walk. The broker marks such a renewal before the loop
+			// arms the next one, so the mark is read after what is armed: a timer the loop armed
+			// after that renewal is never fired.
 			ended, got := false, false
 			for !ended && !(!c.wantLapse && broker.renewed()) {
 				next := testwait.Until(t, "the renew loop to arm its next renewal, end, or renew", func() (time.Time, bool) {
@@ -164,10 +166,10 @@ func TestRenewLoopOutlivesAnOutageOnlyAboveTheLeaseBound(t *testing.T) {
 						return time.Time{}, true
 					default:
 					}
+					armed := fake.Armed()
 					if !c.wantLapse && broker.renewed() {
 						return time.Time{}, true
 					}
-					armed := fake.Armed()
 					if len(armed) == 0 {
 						return time.Time{}, false
 					}
