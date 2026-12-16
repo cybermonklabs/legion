@@ -200,8 +200,8 @@ bun_test(
 )
 
 # Job test-arm64: the check "Check every citation of a README section names a section the README
-# holds" (`bun scripts/check-doc-citations.ts` from the root). It reads every file of the tree and
-# asks git which ones the checkout tracks; it imports nothing but node:.
+# holds" (`bun scripts/check-doc-citations.ts` from the root). It reads every file of the tree,
+# asks git which ones the checkout tracks, and reads the READMEs with the install's Markdown parser.
 bun_script_test(
     name = "check_doc_citations",
     command = [
@@ -214,7 +214,6 @@ bun_script_test(
     ],
     directory = "",
     git_index = True,
-    install = False,
 )
 
 # Job test-arm64: "Check the Go daemon's formatting" for scripts/check-comment-citations.go, which

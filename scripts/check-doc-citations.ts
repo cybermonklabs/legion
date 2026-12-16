@@ -5,25 +5,26 @@
  * not hold, so a change that renames or deletes a section repoints every citation of it.
  *
  * The governed documents are packages/dispatch/README.md and every README.md under
- * packages/envoy/. Their sections are each Markdown heading outside a code fence and the bold text
- * that opens a line (`**Rotating the hold signing key.** ...`, `- **Request bodies.**`), compared
- * with links and backticks taken out, runs of white space made one space and a last "." dropped.
- * A heading's anchor is the one GitHub gives it, with GitHub's -1, -2 ... on a repeat.
+ * packages/envoy/. Their sections are each heading and each bold text that opens a paragraph or a
+ * list item (`**Rotating the hold signing key.** ...`, `- **Request bodies.**`), read as GitHub
+ * renders them and compared with backticks taken out, runs of white space made one space and a
+ * last "." dropped. A heading's anchor is the one GitHub gives it, with its -1, -2 ... on a repeat.
  *
  * A citation is a path ending in README.md that names a governed document, followed by `#` and an
- * anchor, or by a quoted section: backticks or quotes, an optional ")", "," and "(", then the
- * section in double quotes, read over the path's line and the next two with their comment marks
- * and Go's `\"` escapes taken off, as in `(cmd/dispatch/README.md, "Tests")`. A path starting
- * ./ or ../ names a file from the citing file's directory; any other names the file it names from
- * the citing file's directory or else from the nearest directory above that holds it. A link to
- * this repository on GitHub at main names its path from the root; one at another ref, or to
- * another repository, cites nothing. A path a quote ends is a string literal, not a citation. In a
- * governed document, a link to `#anchor` outside a code fence cites that document.
+ * anchor, or by quoted sections: backticks or quotes, or a possessive 's, an optional ")", "," and
+ * "(", then a section in double quotes, and each further one after "," or "and", read over the
+ * path's line and the next two with their comment marks and Go's `\"` escapes taken off, as in
+ * `(cmd/dispatch/README.md, "Tests")`. A path starting ./ or ../ names a file from the citing
+ * file's directory; any other names the file it names from the citing file's directory or else
+ * from the nearest directory above that holds it. A link to this repository on GitHub at main
+ * names its path from the root; one at another ref, or to another repository, cites nothing. A
+ * path a quote ends is a string literal, not a citation. A governed document's own links and link
+ * definitions to `#anchor` cite that document.
  *
- * It reads each file git tracks or would track, but for the history paths, any .changes/ and
- * CHANGELOG.md, the migration files, whose checksums keep them from changing, and JSON files,
- * which hold paths as data. It also fails on a heading of packages/dispatch/README.md that names a
- * section moved out of it.
+ * It reads each file git tracks, but for the history paths, any .changes/ and CHANGELOG.md, the
+ * migration files, whose checksums keep them from changing, and JSON files, which hold paths as
+ * data. It also fails on a heading of packages/dispatch/README.md that names a section moved out
+ * of it.
  *
  * Exit status: 0 when every citation names a section its document holds, 1 when one does not, 2
  * when git cannot list the files or no citation with a section was found: a check that read none
@@ -32,6 +33,9 @@
 
 import { readFileSync, statSync } from "node:fs";
 import { join, posix } from "node:path";
+import { fromMarkdown } from "mdast-util-from-markdown";
+import { gfmFromMarkdown } from "mdast-util-gfm";
+import { gfm } from "micromark-extension-gfm";
 
 const DISPATCH_WEB_README = "packages/dispatch/README.md";
 const MOVED_SECTIONS: Readonly<Record<string, readonly string[]>> = {
@@ -50,29 +54,37 @@ const THIS_REPOSITORY: Readonly<Record<string, true>> = {
 const UNREAD =
   /^(?:docs\/(?:plans|solutions|superpowers|research)\/|\.github\/ci-notes\/)|(?:^|\/)(?:\.changes\/|CHANGELOG\.md$)|\/migrations\/[^/]+\.sql$|\.json$/;
 
-const HEADING = /^ {0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/;
-const FENCE = /^[ \t]*(`{3,}|~{3,})/;
-const BOLD_LABEL = /^[ \t]*(?:>[ \t]*)*(?:(?:[-*+]|[0-9]{1,9}[.)])[ \t]+)?\*\*(?!\s)(.+?)\*\*/;
-const LINK = /\[([^\]]*)\]\([^)]*\)/g;
 // A path ending in README.md that no path character comes before, or one after the base of a
 // GitHub link (its repository and its ref).
 const TOKEN =
   /(?:https?:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(?:blob|tree)\/([^/\s]+)\/|(?<![\w./:-]))((?:[\w.-]+\/)*README\.md)(?![\w-])/g;
-const ANCHOR = /^#([\p{L}\p{M}\p{N}_-]+)/u;
-const SELF_LINK = /\]\(#([\p{L}\p{M}\p{N}_-]+)\)/gu;
+// The whole fragment, up to what ends a link or a code span in prose; no anchor GitHub gives holds
+// any of these characters.
+const ANCHOR = /^#([^\s()[\]<>{}`"'|*,;\\$]+)/;
+const POSSESSIVE = /^`?['’]s(?!\w)/;
 const COMMENT_MARK = /^[ \t]*(?:\/\/|#|\/\*|\*)?/;
 // Backticks and quotes (taken whole, never given back), an optional `)`, `,` and `(`, each perhaps
-// after one space, and the section in straight or curly double quotes.
-const QUOTED_SECTION = /^(?=([`'"]*))\1 ?\)? ?,? ?\(? ?["“]([^"”]*)["”]/;
+// after one space, and the section in straight or curly double quotes; then each further section
+// after a "," or an "and".
+const QUOTED_SECTION = /^(?=([`'"]*))\1 ?\)? ?,? ?\(? ?["“](?<section>[^"”]*)["”]/;
+const FURTHER_SECTION = /^ ?(?:,|,? and|,? or) ?["“](?<section>[^"”]*)["”]/;
 
 class Unreadable extends Error {}
+
+/** A node of the tree fromMarkdown reads, by the fields this check reads. */
+interface MarkdownNode {
+  readonly type: string;
+  readonly value?: string;
+  readonly url?: string;
+  readonly children?: readonly MarkdownNode[];
+  readonly position?: { readonly start: { readonly line: number } };
+}
 
 interface Sections {
   readonly names: ReadonlySet<string>;
   readonly anchors: ReadonlySet<string>;
   readonly headings: readonly { readonly line: number; readonly text: string }[];
-  /** The numbers of the lines inside a code fence, its fence lines among them. */
-  readonly fenced: ReadonlySet<number>;
+  readonly links: readonly { readonly line: number; readonly fragment: string }[];
 }
 
 interface Citation {
@@ -100,25 +112,28 @@ function git(root: string, args: readonly string[], allowed: readonly number[] =
   return result.stdout.toString();
 }
 
-function linesOf(text: string): string[] {
-  const lines = text.split(/\r?\n/);
-  if (lines.at(-1) === "") lines.pop();
-  return lines;
+function normalized(section: string): string {
+  return section.replaceAll("`", "").replace(/\s+/g, " ").trim().replace(/\.$/, "");
 }
 
-function normalized(section: string): string {
-  return section
-    .replace(LINK, "$1")
-    .replaceAll("`", "")
-    .replace(/\s+/g, " ")
-    .trim()
-    .replace(/\.$/, "");
+/** The text GitHub renders for a node: inline code's and plain text's, never an HTML tag's. */
+function textOf(node: MarkdownNode): string {
+  if (node.type === "html") return "";
+  return node.value ?? (node.children ?? []).map(textOf).join("");
+}
+
+/** A link's fragment as the anchor it names: percent escapes decoded. */
+function decoded(fragment: string): string {
+  try {
+    return decodeURIComponent(fragment);
+  } catch {
+    return fragment;
+  }
 }
 
 /** GitHub's anchor of a heading, given the anchors of the headings above it, which it records. */
 function anchorOf(heading: string, occurrences: Map<string, number>): string {
   const base = heading
-    .replace(LINK, "$1")
     .toLowerCase()
     .replace(/[^\p{L}\p{M}\p{N}_ -]/gu, "")
     .replaceAll(" ", "-");
@@ -136,34 +151,30 @@ function sectionsOf(markdown: string): Sections {
   const names = new Set<string>();
   const anchors = new Set<string>();
   const headings: { line: number; text: string }[] = [];
-  const fenced = new Set<number>();
+  const links: { line: number; fragment: string }[] = [];
   const occurrences = new Map<string, number>();
-  let fence: string | null = null;
-  for (const [index, line] of linesOf(markdown).entries()) {
-    const marker = FENCE.exec(line)?.[1];
-    if (
-      marker !== undefined &&
-      (fence === null || (marker[0] === fence[0] && marker.length >= fence.length))
-    ) {
-      fence = fence === null ? marker : null;
-      fenced.add(index + 1);
-      continue;
+  const visit = (node: MarkdownNode): void => {
+    const line = node.position?.start.line ?? 0;
+    const first = node.children?.[0];
+    if (node.type === "heading") {
+      const text = textOf(node);
+      headings.push({ line, text });
+      names.add(normalized(text));
+      anchors.add(anchorOf(text, occurrences));
+    } else if (node.type === "paragraph" && first?.type === "strong") {
+      names.add(normalized(textOf(first)));
+    } else if ((node.type === "link" || node.type === "definition") && node.url?.startsWith("#")) {
+      links.push({ line, fragment: decoded(node.url.slice(1)) });
     }
-    if (fence !== null) {
-      fenced.add(index + 1);
-      continue;
-    }
-    const heading = HEADING.exec(line)?.[1];
-    if (heading !== undefined) {
-      headings.push({ line: index + 1, text: heading });
-      names.add(normalized(heading));
-      anchors.add(anchorOf(heading, occurrences));
-      continue;
-    }
-    const label = BOLD_LABEL.exec(line)?.[1];
-    if (label !== undefined) names.add(normalized(label));
-  }
-  return { names, anchors, headings, fenced };
+    for (const child of node.children ?? []) visit(child);
+  };
+  visit(
+    fromMarkdown(markdown, {
+      extensions: [gfm()],
+      mdastExtensions: [gfmFromMarkdown()],
+    }) as MarkdownNode
+  );
+  return { names, anchors, headings, links };
 }
 
 function resolveCited(token: string, citingFile: string, files: ReadonlySet<string>) {
@@ -184,21 +195,22 @@ function citationsIn(
   files: ReadonlySet<string>,
   docs: ReadonlyMap<string, Sections>
 ): Citation[] {
-  const lines = linesOf(text);
-  const own = docs.get(file);
   const citations: Citation[] = [];
-  for (const [index, line] of lines.entries()) {
-    const at = { file, line: index + 1 };
-    if (own !== undefined && !own.fenced.has(index + 1)) {
-      for (const link of line.matchAll(SELF_LINK)) {
-        citations.push({ ...at, doc: file, sections: own, cited: link[1], anchor: true });
-      }
+  const own = docs.get(file);
+  if (own !== undefined) {
+    for (const { line, fragment } of own.links) {
+      citations.push({ file, line, doc: file, sections: own, cited: fragment, anchor: true });
     }
+  }
+  const lines = text.split(/\r?\n/);
+  for (const [index, line] of lines.entries()) {
     if (!line.includes("README.md")) continue;
     for (const token of line.matchAll(TOKEN)) {
       const [whole, repository, ref, path] = token;
-      const after = line.slice(token.index + whole.length);
-      if (after.startsWith('"') || after.startsWith("'")) continue;
+      let after = line.slice(token.index + whole.length);
+      const possessive = POSSESSIVE.exec(after);
+      if (possessive !== null) after = after.slice(possessive[0].length);
+      else if (after.startsWith('"') || after.startsWith("'")) continue;
       const doc =
         repository === undefined
           ? resolveCited(path, file, files)
@@ -207,18 +219,21 @@ function citationsIn(
             : null;
       const sections = doc === null ? undefined : docs.get(doc);
       if (doc === null || sections === undefined) continue;
-      const anchor = ANCHOR.exec(after);
-      if (anchor !== null) {
-        citations.push({ ...at, doc, sections, cited: anchor[1], anchor: true });
+      const at = { file, line: index + 1, doc, sections };
+      const anchor = ANCHOR.exec(after)?.[1].replace(/[.:!?]+$/, "");
+      if (anchor) {
+        citations.push({ ...at, cited: decoded(anchor), anchor: true });
         continue;
       }
       const next = lines
         .slice(index + 1, index + 3)
         .map((later) => later.replace(COMMENT_MARK, ""));
-      const joined = [after, ...next].join(" ").replaceAll('\\"', '"').replace(/\s+/g, " ");
-      const quoted = QUOTED_SECTION.exec(joined);
-      if (quoted !== null) {
-        citations.push({ ...at, doc, sections, cited: quoted[2].trim(), anchor: false });
+      let rest = [after, ...next].join(" ").replaceAll('\\"', '"').replace(/\s+/g, " ");
+      let quoted = QUOTED_SECTION.exec(rest);
+      while (quoted !== null) {
+        citations.push({ ...at, cited: (quoted.groups?.section ?? "").trim(), anchor: false });
+        rest = rest.slice(quoted[0].length);
+        quoted = FURTHER_SECTION.exec(rest);
       }
     }
   }
@@ -235,7 +250,7 @@ function isFile(path: string): boolean {
 
 function main(): number {
   const root = git(process.cwd(), ["rev-parse", "--show-toplevel"]).trim();
-  const listed = git(root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
+  const listed = git(root, ["ls-files", "-z"])
     .split("\0")
     .filter((path) => path !== "" && isFile(join(root, path)));
   const files = new Set(listed);
@@ -248,7 +263,7 @@ function main(): number {
       )
       .map((doc) => [doc, sectionsOf(readFileSync(join(root, doc), "utf8"))] as const)
   );
-  const grepped = git(root, ["grep", "-l", "-z", "-I", "-F", "--untracked", "README.md"], [0, 1])
+  const grepped = git(root, ["grep", "-l", "-z", "-I", "-F", "README.md"], [0, 1])
     .split("\0")
     .filter((path) => path !== "");
   const candidates = [...new Set([...grepped, ...docs.keys()])]
