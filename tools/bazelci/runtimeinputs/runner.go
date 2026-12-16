@@ -441,9 +441,9 @@ func (r *runner) python3Imports(python string) (any, error) {
 // under prefix/lib/postgresql, what a test that takes that major reads: the programs of its bin
 // directory (a symlink to one counts as that program) as executableInputs gives them, and the trees
 // of its lib directory, the modules its server loads, and of share/postgresql/<major>/extension,
-// each null where it is not there. dev_postgres_test, legion-testpg and the API's restore take the
-// newest major, and /usr/bin/psql is postgresql-common's wrapper that runs the newest major's psql:
-// whichever major a test takes, and whether it finds one, is in the value. An empty prefix is null,
+// each null where it is not there. The API's restore takes the newest major, and /usr/bin/psql is
+// postgresql-common's wrapper that runs the newest major's psql: whichever major a test takes, and
+// whether it finds one, is in the value. An empty prefix is null,
 // and a prefix with no lib/postgresql holds nothing.
 func (r *runner) hostPostgreSQL(prefix string) (any, error) {
 	if prefix == "" {

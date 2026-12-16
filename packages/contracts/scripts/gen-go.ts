@@ -55,6 +55,8 @@ import {
   DOCUMENT_TOO_LARGE_CLOSE_REASON,
   DOCUMENT_TOO_TANGLED_CLOSE_REASON,
   DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
+  GITHUB_SNIPPET_REPOSITORY_ID_HEADER,
+  GITHUB_SNIPPET_VALIDITY_MS_HEADER,
   HANDOFF_BODIES_MAX_BYTES,
   HANDOFF_BODIES_MAX_IDS,
   HISTORICAL_TREE_BOUNDARIES,
@@ -103,6 +105,8 @@ import {
   MAX_ISSUE_PAGE_LIMIT,
   MAX_THREAD_PAGE_LIMIT,
   NO_LIVE_SESSION,
+  NO_ROUTE_RETRY_DELAYS_MS,
+  NO_ROUTE_ROLLING_RELEASE_MESSAGE,
   POST_HISTORY_PAGE_LIMIT,
   PRIORITY_ID_MAX,
   PROJECT_NAME_MAX,
@@ -864,6 +868,12 @@ const MarkdownDocumentTooLarge = ${JSON.stringify(MARKDOWN_DOCUMENT_TOO_LARGE)}
 // which reads an answer carrying it as the call's own refusal, name it once.
 const TextRefusalHeader = ${JSON.stringify(TEXT_REFUSAL_HEADER)}
 
+// GitHubSnippetRepositoryIDHeader identifies the numeric repository on an answer containing lines.
+const GitHubSnippetRepositoryIDHeader = ${JSON.stringify(GITHUB_SNIPPET_REPOSITORY_ID_HEADER)}
+
+// GitHubSnippetValidityMSHeader gives remaining authority in whole milliseconds from request start.
+const GitHubSnippetValidityMSHeader = ${JSON.stringify(GITHUB_SNIPPET_VALIDITY_MS_HEADER)}
+
 // PlanRatingLeast and PlanRatingMost are the scale of a retro's rating of the plan its issue ran,
 // from the plan cost the work to the plan fit the work, and PlanReasonMax the most characters,
 // counted as Unicode code points, the rating's reason holds. Generated from
@@ -1104,6 +1114,15 @@ const IdempotencyKeyInFlight = ${JSON.stringify(IDEMPOTENCY_KEY_IN_FLIGHT)}
 const IdempotencyKeyCommitted = ${JSON.stringify(IDEMPOTENCY_KEY_COMMITTED)}
 const IdempotencyKeyInvalid = ${JSON.stringify(IDEMPOTENCY_KEY_INVALID)}
 const IdempotencyAnswerNotKept = ${JSON.stringify(IDEMPOTENCY_ANSWER_NOT_KEPT)}
+
+// NoRouteRetryDelaysMS are the waits, in milliseconds, before each new attempt of a request a
+// Dispatch process answered with no route, and NoRouteRollingReleaseMessage what a client says
+// once every attempt met such an answer. Generated from NO_ROUTE_RETRY_DELAYS_MS and
+// NO_ROUTE_ROLLING_RELEASE_MESSAGE in packages/contracts so the GitHub link's relay page retries
+// as the page and the dispatch command do.
+var NoRouteRetryDelaysMS = []int{${NO_ROUTE_RETRY_DELAYS_MS.join(", ")}}
+
+const NoRouteRollingReleaseMessage = ${JSON.stringify(NO_ROUTE_ROLLING_RELEASE_MESSAGE)}
 
 // CheckStatesUnsettled is the code of the 503 a test handoff answers when the check states its
 // issue's results changed are not all published within its wait: nothing is recorded. The keyed
@@ -2017,7 +2036,7 @@ const outputs = [
     language: "go",
   },
   ...Object.entries(renderDispatchTools()).map(([name, rendered]) => ({
-    path: resolve(import.meta.dir, "../../envoy/internal/contracts", name),
+    path: resolve(import.meta.dir, "../../envoy/internal/dispatch/toolspec", name),
     rendered,
     language: "go" as const,
   })),
@@ -2065,7 +2084,7 @@ const outputs = [
 ] satisfies { path: string; rendered: string; language: "go" | "ts" | "json" }[];
 
 // Removed tools and the old aggregate must not survive a regeneration.
-const toolDirectory = resolve(import.meta.dir, "../../envoy/internal/contracts");
+const toolDirectory = resolve(import.meta.dir, "../../envoy/internal/dispatch/toolspec");
 // The web image starts without Go output directories.
 // Check mode must remain read-only.
 if (!process.argv.includes("--check")) {
@@ -2075,7 +2094,7 @@ const expectedTools = new Set(
   Object.keys(renderDispatchTools()).map((name) => resolve(toolDirectory, name))
 );
 const toolRoot = process.env.GEN_GO_CHECK_ROOT
-  ? resolve(process.env.GEN_GO_CHECK_ROOT, "packages/envoy/internal/contracts")
+  ? resolve(process.env.GEN_GO_CHECK_ROOT, "packages/envoy/internal/dispatch/toolspec")
   : toolDirectory;
 for (const name of new Bun.Glob("dispatch_tool*_generated.go").scanSync(toolRoot)) {
   if (expectedTools.has(resolve(toolDirectory, name))) continue;

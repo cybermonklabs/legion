@@ -502,10 +502,10 @@ type Options struct {
 	// Paused is the project's pause flag: the id of the open pause and true while the project is
 	// paused, 0 and false while it runs (internal/pause's Service.Paused, one atomic load, as
 	// supervise.Deps.Paused is). While it reads paused the sweep keeps no repository cache: it makes
-	// none and deletes every cache it made without waiting for the retention, once the cache sends
-	// no tar (retirePausedCache), since a paused project launches no issue pod, the one kind of pod
-	// that reads a cache. The first sweep after the resume makes the cache set's caches again. nil
-	// is a daemon whose project is never paused.
+	// none and deletes every cache it made without waiting for the retention, once no issue pod
+	// still sets up from the cache and the cache sends no tar (retirePausedCache), since a paused
+	// project launches no issue pod, the one kind of pod that reads a cache. The first sweep after
+	// the resume makes the cache set's caches again. nil is a daemon whose project is never paused.
 	Paused func() (int64, bool)
 	// GitBaseURL is the deployment's git base URL (`git_base_url`, workspace.GitOrigin's Base), ""
 	// for GitHub, and GitCA the CA bundle git trusts for that base alone (`git_ca_file`, as boot

@@ -20,8 +20,9 @@ jobs:
     name: shard-share (${{ matrix.shard }})
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#shard-container
+    # ghcr.io:443, so the runner pulls it with no login (check-ci-images.sh rule 4).
     container:
-      image: &browser_image ghcr.io/cybermonklabs/legion/ci@sha256:16a4233544d0cfcae863db136df8fa4681ae362f9ca67bbb9ee7b2b8ca73391c
+      image: &browser_image ghcr.io:443/cybermonklabs/legion/ci@sha256:16a4233544d0cfcae863db136df8fa4681ae362f9ca67bbb9ee7b2b8ca73391c
       options: &browser_options --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
     # why: .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
     # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
@@ -60,13 +61,6 @@ jobs:
       - name: Build contracts for dispatch e2e
         run: bun run build:dispatch
         working-directory: packages/contracts
-      # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      # why: .github/ci-notes/dispatch-browser.md#what-the-legs-take-from-bazel
-      - name: Build the legs' data with Bazel
-        run: bazel build --config=ci //packages/dispatch:e2e_data
-      # why: .github/ci-notes/dispatch-browser.md#shard-postgres
-      - name: Read the lanes' PostgreSQL and time its provider
-        run: .github/scripts/dispatch-browser-postgres.sh 4
       # The step builds runtime-inputs itself, as setup-bazel does only in a job with the remote
       # cache: the nightly's jobs and a fork's have none, and their shards run all the same.
       - name: Declare the browser runtime inputs
@@ -106,8 +100,9 @@ jobs:
     name: alone-share (${{ matrix.project }})
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#alone-jobs
+    # ghcr.io:443, so the runner pulls it with no login (check-ci-images.sh rule 4).
     container:
-      image: ghcr.io/cybermonklabs/legion/ci@sha256:16a4233544d0cfcae863db136df8fa4681ae362f9ca67bbb9ee7b2b8ca73391c
+      image: ghcr.io:443/cybermonklabs/legion/ci@sha256:16a4233544d0cfcae863db136df8fa4681ae362f9ca67bbb9ee7b2b8ca73391c
       options: --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
     # why: .github/ci-notes/dispatch-browser.md#alone-budget
     timeout-minutes: 22
@@ -135,7 +130,7 @@ jobs:
         working-directory: packages/contracts
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
-        run: bazel build --config=ci //packages/dispatch:e2e_data
+        run: bazel build --config=ci //packages/dispatch:e2e_harness_data
       # why: .github/ci-notes/dispatch-browser.md#alone-postgres
       - name: Read the lanes' PostgreSQL and time its provider
         run: .github/scripts/dispatch-browser-postgres.sh 1
@@ -233,7 +228,7 @@ jobs:
         working-directory: packages/contracts
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
-        run: bazel build --config=ci //packages/dispatch:e2e_data
+        run: bazel build --config=ci //packages/dispatch:e2e_harness_data
       # why: .github/ci-notes/dispatch-browser.md#what-the-legs-take-from-bazel
       - name: Find this tree's web dist, which the build above downloaded
         id: web-dist
@@ -282,6 +277,51 @@ jobs:
           name: ${{ inputs.job }}-multiprocess-test-results-${{ github.run_attempt }}
           path: packages/dispatch/e2e/test-results
 
+  # why: .github/ci-notes/dispatch-browser.md#verified-github-rows
+  verified-github:
+    runs-on: ubuntu-24.04
+    # why: .github/ci-notes/dispatch-browser.md#verified-github-budget
+    timeout-minutes: 35 # 4 + 14 min plus 135 + 120 + 32 + 32 + 296 s = 28 min 15 s.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
+      - *setup_bazel
+      # why: .github/ci-notes/dispatch-browser.md#one-install
+      - *publish_install
+      # why: .github/ci-notes/dispatch-browser.md#why-every-job-that-runs-the-suite-builds-contracts-first
+      - name: Build contracts for dispatch e2e
+        run: bun run build:dispatch
+        working-directory: packages/contracts
+      # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
+      - name: Build the legs' data with Bazel
+        run: bazel build --config=ci //packages/dispatch:e2e_harness_data
+      # why: .github/ci-notes/dispatch-browser.md#chromium-install
+      - name: Install Playwright Chromium
+        timeout-minutes: 4
+        run: bunx playwright install chromium
+        working-directory: packages/dispatch
+      # why: .github/ci-notes/dispatch-browser.md#postgres-image
+      - name: Pull the verified GitHub stack's Postgres image
+        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+      # why: .github/ci-notes/dispatch-browser.md#verified-github-rows
+      # why: .github/ci-notes/dispatch-browser.md#verified-github-environment
+      - name: Browser-test verified GitHub snippets, accounts and shared cache
+        timeout-minutes: 14 # Kept below the 15-min row estimate: the 62 rows took 253 s.
+        env:
+          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+        run: >-
+          bazel test --config=ci --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP
+          //packages/dispatch:e2e_verified_github
+      # why: .github/ci-notes/dispatch-browser.md#multiprocess-traces
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: failure()
+        with:
+          name: ${{ inputs.job }}-verified-github-test-results-${{ github.run_attempt }}
+          path: packages/dispatch/e2e/test-results
+
   # why: .github/ci-notes/dispatch-browser.md#two-process-witness-job
   multiprocess-witness:
     runs-on: ubuntu-24.04
@@ -310,7 +350,7 @@ jobs:
         run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
-        run: bazel build --config=ci //packages/dispatch:e2e_data
+        run: bazel build --config=ci //packages/dispatch:e2e_harness_data
       # why: .github/ci-notes/dispatch-browser.md#two-process-witness-job
       - name: Browser-test the two-process witness rows against two server processes
         timeout-minutes: 21 # 1,079 s x 1.15, up to the next whole minute.
@@ -354,7 +394,7 @@ jobs:
         run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
-        run: bazel build --config=ci //packages/dispatch:e2e_data
+        run: bazel build --config=ci //packages/dispatch:e2e_harness_data
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Browser-test the bar's two tiers against a counting embedder
         timeout-minutes: 3
@@ -401,7 +441,7 @@ jobs:
         run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
-        run: bazel build --config=ci //packages/dispatch:e2e_data
+        run: bazel build --config=ci //packages/dispatch:e2e_harness_data
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Browser-test dispatch dashboard against its baselines
         timeout-minutes: 4
@@ -424,7 +464,7 @@ jobs:
   # why: .github/ci-notes/dispatch-browser.md#report-merge
   merge:
     # why: .github/ci-notes/dispatch-browser.md#merge-dependencies
-    needs: [shard, alone, multiprocess, multiprocess-witness, embedder, visual]
+    needs: [shard, alone, multiprocess, verified-github, multiprocess-witness, embedder, visual]
     if: ${{ !cancelled() && (needs.shard.result != 'skipped' || needs.alone.result != 'skipped') }}
     # why: .github/ci-notes/dispatch-browser.md#merge-runner
     runs-on: ubuntu-24.04-arm
@@ -496,4 +536,4 @@ jobs:
         run: >-
           .github/scripts/dispatch-browser-verdict.sh "${{ needs.shard.result }}"
           "${{ needs.alone.result }}" "${{ needs.multiprocess.result }}"
-          "${{ needs.visual.result }}"
+          "${{ needs.visual.result }}" "${{ needs.verified-github.result }}"

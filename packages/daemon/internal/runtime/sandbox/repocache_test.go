@@ -1223,6 +1223,109 @@ func TestTheSweepKeepsNoCacheWhileTheProjectIsPaused(t *testing.T) {
 	}
 }
 
+// While the project is paused, an issue pod that has not finished setting up keeps the cache of the
+// repository its workspace-init names: a pod whose launch passed the pause's gate just before the
+// pause, whose workspace-init waits for the cache to become ready and so reads no tar from it yet.
+// The paused sweep logs that it keeps the cache, naming the pod, and deletes the cache at the first
+// sweep after the pod's workspace-init has ended 0, as it deletes at once the cache whose issue
+// pods have set up already or are stuck before they start: one placed on a node two days ago that
+// has not made it ready to start its containers since (neverStarted), which runs no workspace-init
+// and which nothing replaces while the project is paused. An issue pod of another repository,
+// still setting up, keeps no cache.
+func TestThePausedSweepKeepsTheCacheAnIssuePodStillSetsUpFrom(t *testing.T) {
+	t.Parallel()
+	const pauseID = 7
+	var paused atomic.Bool
+	gadgets, sprockets := ghrepo.MustParse("acme/gadgets"), ghrepo.MustParse("acme/sprockets")
+	logs := &logBuffer{}
+	g := newRig(t, nil, withLog(logs), withOptions(func(o *Options) {
+		o.CacheRepositories = func() []ghrepo.Repository { return []ghrepo.Repository{cacheRepo, gadgets} }
+		o.Paused = func() (int64, bool) {
+			if paused.Load() {
+				return pauseID, true
+			}
+			return 0, false
+		}
+	}))
+	for _, repo := range []ghrepo.Repository{cacheRepo, gadgets} {
+		if err := g.r.EnsureRepositoryCache(g.ctx, repo); err != nil {
+			t.Fatalf("make the cache of %s: %v", repo, err)
+		}
+		cacheStored(g, repo)
+	}
+	waitsForTheCache := corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}
+	setUp := corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0}}
+	issuePod := func(name string, repo ghrepo.Repository, phase corev1.PodPhase, init corev1.ContainerState) *corev1.Pod {
+		pod := podObject(name, "uid-"+name, "", map[string]string{labelProject: testProject},
+			corev1.PodStatus{Phase: phase, InitContainerStatuses: []corev1.ContainerStatus{{Name: initContainer, State: init}}})
+		pod.Spec.InitContainers = []corev1.Container{{Name: initContainer,
+			Command: []string{"legion", "workspace-init", "provision", "--issue", name, "--repo", repo.String()}}}
+		return pod
+	}
+	pods := []*corev1.Pod{
+		issuePod("legion-legion-widgets-1", cacheRepo, corev1.PodPending, waitsForTheCache),
+		issuePod("legion-legion-gadgets-1", gadgets, corev1.PodRunning, setUp),
+		stuckBeforeItStarts(issuePod("legion-legion-gadgets-2", gadgets, corev1.PodPending, corev1.ContainerState{})),
+		issuePod("legion-legion-sprockets-1", sprockets, corev1.PodPending, waitsForTheCache),
+	}
+	for _, pod := range pods {
+		if err := g.kube.Tracker().Add(pod); err != nil {
+			t.Fatalf("add the issue pod %s: %v", pod.Name, err)
+		}
+	}
+	g.eventually("the issue pods in the store", func() bool {
+		return !slices.ContainsFunc(pods, func(pod *corev1.Pod) bool { return g.r.storedPod(pod.Name) == nil })
+	})
+	widgetsCache, gadgetsCache := CacheSandboxName(testProject, cacheRepo), CacheSandboxName(testProject, gadgets)
+	sweep := func(what string) {
+		t.Helper()
+		if err := g.r.ReconcileOrphans(g.ctx, nil, 0); err != nil {
+			t.Fatalf("ReconcileOrphans %s: %v", what, err)
+		}
+	}
+
+	paused.Store(true)
+	sweep("of the paused project while an issue pod sets up from a cache")
+	if g.sandbox(widgetsCache) == nil {
+		t.Fatalf("the cache of %s was deleted while the issue pod %s waits for it in its workspace-init, want it kept until that pod has set up", cacheRepo, pods[0].Name)
+	}
+	keeps := fmt.Sprintf(`retired once no issue pod sets up from it" sandbox=%s repo=%s pause=%d pod=%s`,
+		widgetsCache, regexp.QuoteMeta(cacheRepo.String()), pauseID, pods[0].Name)
+	if !regexp.MustCompile(keeps).MatchString(logs.String()) {
+		t.Errorf("the sweep did not log that it keeps the cache of %s for the pod %s:\n%s", cacheRepo, pods[0].Name, logs)
+	}
+	if g.sandbox(gadgetsCache) != nil {
+		t.Errorf("the cache of %s, whose issue pods have set up or are stuck before they start, is %+v, want it deleted while the project is paused", gadgets, g.sandbox(gadgetsCache))
+	}
+
+	g.update(g.pod(pods[0].Name), func(p *corev1.Pod) {
+		p.Status.Phase = corev1.PodRunning
+		p.Status.InitContainerStatuses[0].State = setUp
+	})
+	g.eventually("the issue pod's ended workspace-init in the store", func() bool {
+		pod := g.r.storedPod(pods[0].Name)
+		return pod != nil && pod.Status.Phase == corev1.PodRunning
+	})
+	sweep("of the paused project once the issue pod has set up")
+	if g.sandbox(widgetsCache) != nil {
+		t.Fatalf("the cache of %s is %+v once its issue pod has set up, want it deleted while the project is paused", cacheRepo, g.sandbox(widgetsCache))
+	}
+}
+
+// stuckBeforeItStarts is pod, made and placed on a node two days before the rig's time, that the
+// node has not made ready to start its containers since, so its init containers have no status:
+// the pod neverStarted reads as stuck, whatever the start bound.
+func stuckBeforeItStarts(pod *corev1.Pod) *corev1.Pod {
+	placed := metav1.NewTime(rigNow.Add(-48 * time.Hour))
+	pod.CreationTimestamp = placed
+	pod.Status.InitContainerStatuses = nil
+	pod.Status.Conditions = []corev1.PodCondition{
+		{Type: corev1.PodScheduled, Status: corev1.ConditionTrue, LastTransitionTime: placed},
+		{Type: corev1.PodReadyToStartContainers, Status: corev1.ConditionFalse, LastTransitionTime: placed},
+	}
+	return pod
+}
+
 // collected is the end of name's foreground deletion, which the fake API leaves to the test, since
 // it runs no garbage collector: the cache Sandbox's pod goes, as the deletion takes it before the
 // Sandbox, and the runtime's stores hold neither. The fake controller makes no pod for a Sandbox
