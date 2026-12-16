@@ -130,6 +130,10 @@ case $tool in
     ;;
   shellcheck) declared shellcheck >/dev/null && prints "$release" shellcheck --version ;;
   squawk) declared squawk >/dev/null && prints "$release" squawk --version ;;
+  uv)
+    names LEGION_TEST_UV uv
+    prints "$release" uv --version
+    ;;
   nats_servers)
     for variable in TESTNATS_SERVER_2_10_29 TESTNATS_SERVER_2_15_1 TESTNATS_SERVER_2_15_3; do
       server=${!variable:-}

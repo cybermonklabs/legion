@@ -292,6 +292,18 @@ ci_tools_archive(
     row = "crane-aarch64",
 )
 
+# The uv the worker image ships, which the sandbox's UV_LINK_MODE proof runs: the row's digest is
+# of the binary itself, the member of the release tarball, so the repository holds that one file.
+# The release has no arm64 build this row pins, and the proof's target is x86_64 (bazel/tools's
+# linux_tool, arm64 = False).
+ci_tools_archive(
+    name = "uv_linux_amd64",
+    build_file_content = 'exports_files(["uv"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    executable = "uv",
+    row = "uv",
+)
+
 # The Lean toolchain lean-toolchain names, whole: lean and lake find their library beside them.
 ci_tools_archive(
     name = "lean_linux_amd64",
