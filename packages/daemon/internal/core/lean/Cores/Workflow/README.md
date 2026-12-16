@@ -90,6 +90,16 @@ contract: the engine's own read covers every step of a join (`stepAgentsForStart
 `JoinReported`. The pull request that turns joins back on adds both to the core's busy read before any registration
 accepts one (LEGION's plan v70, p-joins).
 
+Every wait for an agent the loader gives is the core's own: its `Episode` is the `await_agent` effect that opened
+it, never 0. S2 takes the two sources of a wait the core does not own out of the Go: `CarryPlan` stops copying
+`step_wait` and the `start_*` columns into a new generation, and the adapter's `adoptWaits`
+(`corerun/workflowcore/events.go:120-169`) goes, so a record wait row and the project's open start obligation are
+written and cleared together (`keepAgentWait`, and the close or moot of the obligation). The loader
+(`corerun/workflowcore/settle_inputs.go:99-157`) skips a row whose mark names no open obligation rather than
+reading it as a waiter of no episode. The copy keeps the branches that read `Episode` 0 (`invalidAgentWait`,
+`mootAgentTask`, `agentAvailable`, the Since an `AwaitAgent` takes from such a wait), as the Go core does, so the
+statements that speak of them stay true of states outside the contract.
+
 ## The daemon's mechanics, and the element that holds each
 
 | Mechanic | Element of the copy | What the step does with it |

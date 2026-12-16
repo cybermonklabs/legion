@@ -101,8 +101,8 @@ theorem one_live_start :
 /-- A run stored under an agent-named claim at the start's own place: the busy read uses the stored claim, so the
 hand-off waits, and the start the wait keeps is the step's (claim `i`, the line's). -/
 theorem stored_claim_waits :
-    startIdentity storedClaim (storedClaim.tasks.headD default) (Witness.line.getD 1 default) "i" =
-      { planned := "", claim := "legacy" } ∧
+    (startIdentity storedClaim (storedClaim.tasks.headD default) (Witness.line.getD 1 default) "i").claim =
+      "legacy" ∧
     (step storedClaim handOff).2.map (·.kind) = [EffectAwaitAgent, EffectOpen] ∧
     ((step storedClaim handOff).2.getD 0 default).owe.claim = "i" ∧
     ((step storedClaim handOff).1.tasks.headD default).wait = WaitAgent := by
@@ -111,8 +111,7 @@ theorem stored_claim_waits :
 /-- The control: with no running step of the task at that place, the start runs as its line names it, the other
 task's stored `legacy` holds nothing of it, and the same hand-off starts at once. -/
 theorem line_claim_starts :
-    startIdentity lineClaim (lineClaim.tasks.headD default) (Witness.line.getD 1 default) "i" =
-      { planned := "", claim := "i" } ∧
+    (startIdentity lineClaim (lineClaim.tasks.headD default) (Witness.line.getD 1 default) "i").claim = "i" ∧
     (step lineClaim handOff).2.map (·.kind) = [EffectOweTask, EffectOpen] ∧
     (step lineClaim handOff).1.agentWaiters = [] := by
   decide +kernel

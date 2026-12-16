@@ -1,4 +1,5 @@
 import Cores.Workflow.StartHandedOff
+import Cores.Workflow.C5Answers
 
 /-!
 # StartAlwaysWaits: the core waits for a free agent
@@ -64,9 +65,22 @@ theorem control_other_events {s : State} {e : Event} (h : ¬ e.kind = EventAwait
     step s e = Workflow.step s e := by
   simp only [step, beq_iff_eq, h, ↓reduceIte]
 
+/-- CLOSED: `AwaitAgentOwesFreeStart` (`C5Answers.lean`) refuses the plant: on a free hand-off the rule owes the
+start with an `owe_task`, and the plant writes an `await_agent` and no `owe_task`. -/
+theorem refutes : ¬ AwaitAgentOwesFreeStart step := by
+  intro h
+  obtain ⟨-, -, -, g, hgm, -, -, -, -, hgk, -⟩ :=
+    h free handOff rfl (by unfold C5Frames.DistinctTasks; decide +kernel) (free.tasks.headD default) (by decide +kernel) (by decide +kernel)
+      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  have hno : ∀ x ∈ (step free handOff).2, x.kind ≠ EffectOweTask := by decide +kernel
+  exact hno g hgm hgk
+
 /-- info: 'Workflow.Faults.StartAlwaysWaits.fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms fires
 /-- info: 'Workflow.Faults.StartAlwaysWaits.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms control
+/-- info: 'Workflow.Faults.StartAlwaysWaits.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms refutes
 
 end Workflow.Faults.StartAlwaysWaits

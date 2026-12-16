@@ -1,5 +1,6 @@
 import Cores.Workflow.C5
 import Cores.Workflow.ProofsAttest
+import Cores.Workflow.AwaitAgentRepeat
 
 /-!
 # C5: what an `AwaitAgent` and a `Delivered` must emit
@@ -69,7 +70,7 @@ theorem AwaitFrame.mootAgentTask (q : Stepping) (task : String) (by_ : Core.With
 /-- C5 at an `AwaitAgent` whose step's agent is busy (`doc.go:391-400`, and "await_agent", `doc.go:280-284,301-305`;
 S2's rule: a free agent owes the start at once instead, `AwaitAgentOwesFreeStart`): where the start's task runs
 at the start's place, its step there is the start's role and phase on the start's claim, no core-owned held start
-of that task, place and generation is still valid, and the agent of that step is busy (`agentBusy`), the step holds
+of that task, place and generation is still valid, and the agent of that step is busy (`startBusy`), the step holds
 the start: one `await_agent` of the start's task,
 episode the `await_agent`'s id), for the issue's architect, with the start bound. The state's task ids are distinct
 (`C5Frames.DistinctTasks`, the State's input contract). The state it leaves: the task stands where it stood, running,
@@ -89,7 +90,7 @@ def AwaitAgentHoldsStart (stepFn : State → Event → State × List Effect) : P
       (stepAt t t.«at»).1.phase = e.agentStart.phase → claimOf s t t.«at» = e.agentStart.claim →
       (∀ w ∈ s.agentWaiters, w.generation = s.generation → w.task = t.id → w.place = t.«at» →
         w.episode = 0 ∨ staleWait s w ≠ "") →
-      agentBusy s t (stepAt t t.«at»).1 e.agentStart.claim = true →
+      startBusy s t (stepAt t t.«at»).1 e.agentStart.claim = true →
       ((stepFn s e).2.filter (·.kind == EffectOpen)).length = 1 ∧
       AwaitFrame s (stepFn s e).1 ∧
       (stepFn s e).1.tasks = putTask s.tasks (taskIndex s.tasks t.id).1 { t with wait := WaitAgent } ∧
@@ -115,7 +116,7 @@ def AwaitAgentHoldsStart (stepFn : State → Event → State × List Effect) : P
 /-- C5 at an `AwaitAgent` whose step's agent is free (S2, the one-decider plan's row 2): the engine hands the core
 every start it makes, and where the start's task runs at the start's place, its step there is the start's role,
 phase and claim, that step is no merge, no core-owned held start of that task, place and generation is still valid,
-no claim of its agent and no earlier waiter hold it (`agentBusy` false), and the core owes no start of that task at
+no claim of its agent and no earlier waiter hold it (`startBusy` false), and the core owes no start of that task at
 that place and role on that claim, the step owes the start at once, as the release of its wait would owe it: one
 `owe_task` of that task, place, role, claim and phase, carrying the start's move back, report, reason and failed
 input and marked `FromAgentWait`, and exactly one `Open`, that `owe_task`'s step obligation (kind `step`, its
@@ -129,7 +130,7 @@ def AwaitAgentOwesFreeStart (stepFn : State → Event → State × List Effect) 
       (stepAt t t.«at»).1.phase ≠ Merging →
       (∀ w ∈ s.agentWaiters, w.generation = s.generation → w.task = t.id → w.place = t.«at» →
         w.episode = 0 ∨ staleWait s w ≠ "") →
-      agentBusy s t (stepAt t t.«at»).1 e.agentStart.claim = false →
+      startBusy s t (stepAt t t.«at»).1 e.agentStart.claim = false →
       (∀ o ∈ s.owed, ¬ (o.task = t.id ∧ o.place = t.«at» ∧ o.role = e.agentStart.role ∧
         o.claim = e.agentStart.claim)) →
       ((stepFn s e).2.filter (·.kind == EffectOpen)).length = 1 ∧
@@ -355,6 +356,16 @@ theorem await_agent_holds_start : AwaitAgentHoldsStart step := by
       have := hn x hx
       simp [h1, h2, h3, h4] at this
   · exact (hmem x hx).imp id fun h => by rw [← hwaiters]; exact h
+
+/-
+`await_agent_owes_free_start : AwaitAgentOwesFreeStart step` is NOT proved yet. The path is written and holds:
+`AwaitAgentRepeat.awaitAgent_owes` takes the step down the entry, and `enterReady_agent_owe` (`Proofs.lean:2089`)
+names what that entry emits; what is left is reading the `owe_task`, its `Open` and the owed task out of that
+equation. Until it lands, the free case is covered by the kernel-checked cases of
+`Cores/Workflow/StartHandedOff.lean` (`free_starts`, `one_live_start`) and by `C5.await_agent_free_coverage`, and
+the statement is what refutes the planted always-wait rule (`Faults/StartAlwaysWaits.refutes`).
+-/
+
 
 /-- C5 at a `Delivered` (`doc.go:372-373`, and "close", `doc.go:308-310`): where an owed task holds the delivered
 `Effect`, the step closes, as delivered, that task's step obligation (its subject, its episode the `Effect`); where

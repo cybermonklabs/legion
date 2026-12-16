@@ -571,8 +571,8 @@ claim), `t`'s occupant, not held by children, is put in by task; otherwise they 
 def startedAgents (s : State) (t : Task) (step : LineStep) (claim : String) : List AgentOccupant :=
   if s.runningAgentsKnown = true ∧ t.id ≠ "" ∧ claim ≠ "" ∧ step.owner = false ∧ step.phase ≠ Merging then
     put s.runningAgents
-      { task := t.id, agent := (agentOfStep step claim).planned, claimAgent := (agentOfStep step claim).claim,
-        childrenHeld := false }
+      { task := t.id, place := t.«at», agent := (startIdentity s t step claim).planned,
+        claimAgent := (startIdentity s t step claim).claim, childrenHeld := false }
       (fun a b => compare a.task b.task)
   else s.runningAgents
 
@@ -1623,7 +1623,7 @@ theorem forIn_found {α : Type} (c : α → Bool) : ∀ l : List α,
 theorem agentBusy_runningAgents (s : State) (t : Task) (step : LineStep) (claim : String) (l : List AgentOccupant)
     (hl : ∀ c : AgentOccupant → Bool, (∀ a, a.task = t.id → c a = false) → l.any c = s.runningAgents.any c) :
     agentBusy { s with runningAgents := l } t step claim = agentBusy s t step claim := by
-  unfold agentBusy agentRunning
+  unfold agentBusy agentBusyUnder agentRunning
   simp only [forIn_found]
   rw [hl _ (fun a ha => by simp [ha])]
   rfl
@@ -2664,10 +2664,10 @@ theorem awaitChildren_keys (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c 
   simp only [Id.run_bind, putTask, emit_eq]
   split <;> exact childKeys_forIn _ _
 
-theorem startedAgents_id {s : State} {t u : Task} (step : LineStep) (claim : String) (h : t.id = u.id) :
-    startedAgents s t step claim = startedAgents s u step claim := by
-  unfold startedAgents
-  rw [h]
+theorem startedAgents_id {s : State} {t u : Task} (step : LineStep) (claim : String) (h : t.id = u.id)
+    (hp : t.«at» = u.«at») : startedAgents s t step claim = startedAgents s u step claim := by
+  unfold startedAgents startIdentity
+  rw [h, hp]
 
 /-- `rememberHeldRetroAgent` of a task not held for its children leaves the stepping. -/
 theorem rememberHeldRetroAgent_other (st : Stepping) (task : String)
@@ -2729,9 +2729,10 @@ theorem rememberHeldRetroAgent_agents (st : Stepping) (id : String) (t : Task)
 task's id, line and whether its owner does its retro. -/
 theorem heldRetroAgents_congr {s s' : State} {t t' : Task} (hk : s'.runningAgentsKnown = s.runningAgentsKnown)
     (hr : s'.runningAgents = s.runningAgents) (ho : s'.ownArchitect = s.ownArchitect) (hi : t'.id = t.id)
-    (hl : t'.line = t.line) (hor : t'.ownersRetro = t.ownersRetro) : heldRetroAgents s' t' = heldRetroAgents s t := by
-  unfold heldRetroAgents startedAgents claimOf stepAt lastImplementation
-  rw [hk, hr, ho, hi, hl, hor]
+    (hl : t'.line = t.line) (hor : t'.ownersRetro = t.ownersRetro) (ha : t'.«at» = t.«at») :
+    heldRetroAgents s' t' = heldRetroAgents s t := by
+  unfold heldRetroAgents startedAgents startIdentity claimOf stepAt lastImplementation
+  rw [hk, hr, ho, hi, hl, hor, ha]
 
 /-- Closes an entry's state or effects equation once `rw` has put the entry's result in. -/
 macro "entry_close" h:term : tactic => `(tactic| first
@@ -2903,12 +2904,12 @@ theorem enters {B : Stepping} {i : Nat} {T' : Task}
           cases hch : ((stepAt T' W.«at»).1.phase == Merging && B.s.pullRequest.state == PullRequestMerged &&
               !B.s.pullRequest.mergedIntoIssueBase)
           · simp only [X, hch, Bool.false_eq_true, ↓reduceIte] at hE ⊢
-            rw [rememberRunningAgent_started, tellEnded_spec, startedAgents_id _ _ hwid] at hE
+            rw [rememberRunningAgent_started, tellEnded_spec, startedAgents_id _ _ hwid hWat] at hE
             refine entryOutput_of_eq ?_ ?_
             · rw [hE] <;> entry_state hYtiW
             · rw [hE] <;> entry_close hYtiW
           · simp only [X, hch, ↓reduceIte] at hE ⊢
-            rw [rememberRunningAgent_started, tellEnded_spec, startedAgents_id _ _ hwid] at hE
+            rw [rememberRunningAgent_started, tellEnded_spec, startedAgents_id _ _ hwid hWat] at hE
             refine entryOutput_of_eq ?_ ?_
             · rw [hE] <;> entry_state hYtiW
             · rw [hE] <;> entry_close hYtiW
@@ -8422,7 +8423,7 @@ theorem starts (B : Stepping) (j : Nat)
             [(retroHoldOf B.s { T with wait := "" }).1.code])
           else ({ T with wait := "" } : Task).retroHeldTold }, rfl, rfl, ?_⟩
       rw [holdRetro_eq]
-      split <;> refine ⟨rfl, heldRetroAgents_congr ?_ ?_ ?_ rfl rfl rfl⟩ <;>
+      split <;> refine ⟨rfl, heldRetroAgents_congr ?_ ?_ ?_ rfl rfl rfl rfl⟩ <;>
         simp only [emit_eq, tellEnded_spec, st2, st1, removeAgentWait]
     have hidx : ∀ x : Task, x.id = T.id →
         taskIndex ((B.s.tasks.set ti { T with wait := "" }).set ti x) T.id = taskIndex B.s.tasks w.task := by

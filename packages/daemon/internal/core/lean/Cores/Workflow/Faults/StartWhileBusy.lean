@@ -1,4 +1,5 @@
 import Cores.Workflow.StartHandedOff
+import Cores.Workflow.C5Answers
 
 /-!
 # StartWhileBusy: the core starts a step whose agent is at work
@@ -56,6 +57,17 @@ theorem fires :
 theorem control : step free handOff = Workflow.step free handOff := by
   decide +kernel
 
+/-- CLOSED: `AwaitAgentHoldsStart` (`C5Answers.lean`) refuses the plant: on a busy hand-off the rule holds the
+start in a wait, and the plant owes it instead, writing no `await_agent`. -/
+theorem refutes : ¬ AwaitAgentHoldsStart step := by
+  intro h
+  obtain ⟨-, -, -, -, -, g, hgm, -, -, -, -, hgk, -⟩ :=
+    h busy handOff rfl (by unfold C5Frames.DistinctTasks; decide +kernel) (busy.tasks.headD default) (by decide +kernel) (by decide +kernel)
+      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  have hno : ∀ x ∈ (step busy handOff).2, x.kind ≠ EffectAwaitAgent := by decide +kernel
+  exact hno g hgm hgk
+
 /-- The control, wider: the plant is the copy at every event that is not an `AwaitAgent`. -/
 theorem control_other_events {s : State} {e : Event} (h : ¬ e.kind = EventAwaitAgent) :
     step s e = Workflow.step s e := by
@@ -65,5 +77,7 @@ theorem control_other_events {s : State} {e : Event} (h : ¬ e.kind = EventAwait
 #guard_msgs in #print axioms fires
 /-- info: 'Workflow.Faults.StartWhileBusy.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms control
+/-- info: 'Workflow.Faults.StartWhileBusy.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms refutes
 
 end Workflow.Faults.StartWhileBusy

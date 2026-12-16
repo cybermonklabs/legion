@@ -60,10 +60,13 @@ def agentRunning (s : State) (except : String) (identity : AgentIdentity) : Bool
       return true
   return false
 
+/-- Go's `rememberRunningAgent` (`agent_wait.go`): the task occupies the agent its step runs as at its place. The
+claim agent it records is the one the start runs as (`startIdentity`), so a run stored under an agent-named claim
+keeps that name in the snapshot the step leaves, as the record's own next read gives it. -/
 def rememberRunningAgent (st : Stepping) (t : Task) (step : LineStep) (claim : String) : Stepping :=
   if !st.s.runningAgentsKnown || t.id == "" || claim == "" || step.owner || step.phase == Merging then st
   else
-    let a := agentOfStep step claim
+    let a := startIdentity st.s t step claim
     let occupant : AgentOccupant :=
       { task := t.id, place := t.«at», agent := a.planned, claimAgent := a.claim, childrenHeld := false }
     { st with s.runningAgents := put st.s.runningAgents occupant fun a b => compare a.task b.task }
@@ -171,17 +174,17 @@ def agentWaitReady (s : State) (index : Nat) : Bool := Id.run do
         agentsMatch identity { planned := earlier.agent, claim := earlier.claimAgent } then return false
   return true
 
-/-- Go's `agentBusy` (`step.go`): the step of `t` at its place waits for its agent rather than starts, because a
-claim of that agent works another task's step, or another task's wait for it stands already. It reads the one step at
-the task's place, which is the whole rule under the input contract that no plan the daemon registers runs two steps
-together (README, "The input's contracts": `plan.Refusals` refuses every join, `plan/validate_steps.go:138-142`).
-The engine's own read covers each step of a join (`stepAgentsForStart`, `workflow/effects.go:1134-1148`), and the
-pull request that turns joins back on gives `LineStep` a `Together` and `Task` a `JoinReported` for this read first.
-The agent it tests is the start's own (`startIdentity`). -/
-def agentBusy (s : State) (t : Task) (step : LineStep) (claim : String) : Bool := Id.run do
+/-- Go's `agentBusy` (`step.go`) under the agent `identity`: the step of `t` at its place waits for that agent
+rather than starts, because a claim of it works another task's step, or another task's wait for it stands already.
+It reads the one step at the task's place, which is the whole rule under the input contract that no plan the daemon
+registers runs two steps together (README, "The input's contracts": `plan.Refusals` refuses every join,
+`plan/validate_steps.go:138-142`). The engine's own read covers each step of a join (`stepAgentsForStart`,
+`workflow/effects.go:1134-1148`), and the pull request that turns joins back on gives `LineStep` a `Together` and
+`Task` a `JoinReported` for this read first. -/
+def agentBusyUnder (s : State) (t : Task) (step : LineStep) (claim : String) (identity : AgentIdentity) :
+    Bool := Id.run do
   if t.id == "" || claim == "" || step.phase == Merging || step.owner then
     return false
-  let identity := startIdentity s t step claim
   if agentRunning s t.id identity then return true
   if s.runningAgentsKnown then
     for w in s.agentWaiters do
@@ -194,6 +197,16 @@ def agentBusy (s : State) (t : Task) (step : LineStep) (claim : String) : Bool :
     if u.id != t.id && ok && u.state == TaskRunning && u.wait == WaitAgent && !u.agentHeldByChildren &&
         agentsMatch identity (agentOfStep other (claimOf s u u.«at»)) then return true
   return false
+
+/-- The busy read of a move's own entry, under the agents the line gives the step: `enter` forgets the task's
+running agent before it asks (`forgetRunningAgent`), so no stored claim of its own stands to read. -/
+def agentBusy (s : State) (t : Task) (step : LineStep) (claim : String) : Bool :=
+  agentBusyUnder s t step claim (agentOfStep step claim)
+
+/-- The busy read of a start the engine hands the core: under the agent that start runs as (`startIdentity`), the
+stored claim of the task's own open run at that place where the record holds one. -/
+def startBusy (s : State) (t : Task) (step : LineStep) (claim : String) : Bool :=
+  agentBusyUnder s t step claim (startIdentity s t step claim)
 
 def takesMergeAtMove (s : State) : Bool :=
   s.pullRequest.state == PullRequestMerged && !s.pullRequest.mergedIntoIssueBase && !s.closeHeld
@@ -725,7 +738,7 @@ def awaitAgent (s : State) (at_ : Core.Time) (start : Owe) : State × List Effec
     if w.episode == 0 then
       since := w.since
   let mut st : Stepping := { s, effects := [], «at» := at_ }
-  if !agentBusy s t step start.claim then
+  if !startBusy s t step start.claim then
     if s.owed.any (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role && o.claim == start.claim) then
       return (s, [])
     st := enterReady st t step start.claim start.movedBack start.report start.reason default true start.failed

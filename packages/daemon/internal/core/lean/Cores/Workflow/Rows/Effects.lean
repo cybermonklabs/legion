@@ -318,4 +318,131 @@ theorem starts_enter_ge (id : String) (st : Stepping) (t : Task) (mb : Bool) (c 
       | omega
       | exact Nat.le_trans h1 (hr _ _ _ _ _ _ _ _ _ _)
 
+
+/-! ## An entry opens at most one obligation -/
+
+/-- How many obligations the effects of `st` open. -/
+abbrev opens (st : Stepping) : Nat := count (fun e => e.kind == EffectOpen) st
+
+theorem moot_not_open : ∀ e : Effect, e.kind = EffectMoot → (fun e : Effect => e.kind == EffectOpen) e = false := by
+  intro e h
+  simp [h, EffectMoot, EffectOpen]
+
+theorem opens_mootOwed (st : Stepping) (m : Owed → Bool) (by_ : Core.Withdrawal) :
+    opens (mootOwed st m by_) = opens st := count_mootOwed _ moot_not_open st m by_
+
+theorem opens_mootAgentTask (st : Stepping) (task : String) (by_ : Core.Withdrawal) :
+    opens (mootAgentTask st task by_) = opens st := count_mootAgentTask _ moot_not_open st task by_
+
+/-- The kinds an entry emits, by name, so `simp` can read `(kind == EffectOpen)` of a literal effect. -/
+macro "openKinds" : tactic =>
+  `(tactic| simp (config := { decide := true }) only [opens, count_mk, EffectNotice, EffectMoot, EffectOpen,
+    EffectOweTask, EffectAwaitAgent, EffectAwaitChildren, EffectTakeMerge, EffectTellCloseHolds, EffectEndStep,
+    EffectPost, EffectTell, EffectClose, EffectJoin, String.reduceBEq, beq_self_eq_true, Bool.false_eq_true,
+    ↓reduceIte, Nat.add_zero, ite_self])
+
+/-- An owed task opens its one step obligation. -/
+theorem opens_owe (st : Stepping) (o : Owe) : opens (owe st EffectOweTask o) = opens st + 1 := by
+  simp only [opens, count, owe, emit, List.countP_append, List.countP_singleton]
+  simp (config := { decide := true }) [EffectOpen, EffectOweTask]
+
+/-- Taking a merge already made opens nothing. -/
+theorem opens_takeMerge (st : Stepping) (t : Task) (step : LineStep) (claim : String) (ended : Notice) :
+    opens (takeMerge st t step claim ended) = opens st := by
+  unfold takeMerge
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite, count_ite', count_emit, count_mk,
+    count_tellEnded]
+  openKinds
+  simp
+
+set_option maxHeartbeats 2000000 in
+/-- An entry opens at most one obligation: the step obligation of the task it owes. Its moots, the merge it may
+take and the notices it tells open none. -/
+theorem opens_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
+    (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) :
+    opens (enterReady st t step claim mb c reason ended fromAgent failed) ≤ opens st + 1 := by
+  have htm : ∀ x : Stepping, count (fun e => e.kind == EffectOpen) (takeMerge x t step claim ended) =
+      count (fun e => e.kind == EffectOpen) x := fun x => opens_takeMerge x t step claim ended
+  unfold enterReady
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite, count_ite', count_emit,
+    count_tellEnded, count_forget, count_remember, count_rememberHeld, opens_mootOwed, opens_mootAgentTask,
+    opens_owe, count_mk, htm]
+  openKinds
+  repeat' split
+  all_goals first
+    | omega
+    | (simp only [htm, count_mootOwed _ moot_not_open, count_mootAgentTask _ moot_not_open, count_mk]; omega)
+    | (simp; omega)
+    | (exfalso; simp_all)
+
+/-- An owed task writes no `await_agent`. -/
+theorem awaits_owe (st : Stepping) (o : Owe) :
+    count (fun e => e.kind == EffectAwaitAgent) (owe st EffectOweTask o) =
+      count (fun e => e.kind == EffectAwaitAgent) st := by
+  simp only [count, owe, emit, List.countP_append, List.countP_singleton]
+  simp (config := { decide := true }) [EffectAwaitAgent, EffectOweTask, EffectOpen]
+
+
+/-- An owed task writes one `owe_task`. -/
+theorem owes_owe (st : Stepping) (o : Owe) :
+    count (fun e => e.kind == EffectOweTask) (owe st EffectOweTask o) =
+      count (fun e => e.kind == EffectOweTask) st + 1 := by
+  simp only [count, owe, emit, List.countP_append, List.countP_singleton]
+  simp (config := { decide := true }) [EffectOweTask, EffectOpen]
+
+set_option maxHeartbeats 2000000 in
+/-- An entry at a step that is no merge owes its task: one `owe_task` more than it was handed. -/
+theorem owes_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
+    (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) (hm : step.phase ≠ Merging) :
+    count (fun e => e.kind == EffectOweTask) (enterReady st t step claim mb c reason ended fromAgent failed) =
+      count (fun e => e.kind == EffectOweTask) st + 1 := by
+  have hm' : (step.phase == Merging) = false := by simpa using hm
+  have hmo : ∀ e : Effect, e.kind = EffectMoot → (fun e : Effect => e.kind == EffectOweTask) e = false := by
+    intro e h
+    simp [h, EffectMoot, EffectOweTask]
+  unfold enterReady
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite, count_ite', count_emit,
+    count_tellEnded, count_forget, count_remember, count_rememberHeld, count_mootOwed _ hmo,
+    count_mootAgentTask _ hmo, count_mk, owes_owe, hm', Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+  simp (config := { decide := true }) only [EffectOweTask, EffectNotice, EffectOpen, EffectTellCloseHolds,
+    count_mk, String.reduceBEq, Bool.false_eq_true, ↓reduceIte, Nat.add_zero, ite_self]
+  repeat' split
+  all_goals first
+    | rfl
+    | omega
+    | (simp; omega)
+    | (simp_all; done)
+
+set_option maxHeartbeats 2000000 in
+/-- An entry writes no `await_agent`: it owes the start, or takes a merge already made, or tells the phase; it
+never holds the start in a wait. -/
+theorem awaits_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
+    (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) :
+    count (fun e => e.kind == EffectAwaitAgent) (enterReady st t step claim mb c reason ended fromAgent failed) =
+      count (fun e => e.kind == EffectAwaitAgent) st := by
+  have hm : ∀ e : Effect, e.kind = EffectMoot → (fun e : Effect => e.kind == EffectAwaitAgent) e = false := by
+    intro e h
+    simp [h, EffectMoot, EffectAwaitAgent]
+  have htm : ∀ x : Stepping, count (fun e => e.kind == EffectAwaitAgent) (takeMerge x t step claim ended) =
+      count (fun e => e.kind == EffectAwaitAgent) x := by
+    intro x
+    unfold takeMerge
+    simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite, count_ite', count_emit, count_mk,
+      count_tellEnded]
+    simp (config := { decide := true }) only [EffectAwaitAgent, EffectNotice, EffectTakeMerge, count_mk,
+      String.reduceBEq, Bool.false_eq_true, ↓reduceIte, Nat.add_zero, ite_self]
+    simp
+  unfold enterReady
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite, count_ite', count_emit,
+    count_tellEnded, count_forget, count_remember, count_rememberHeld, count_mootOwed _ hm,
+    count_mootAgentTask _ hm, count_mk, htm, awaits_owe]
+  simp (config := { decide := true }) only [EffectAwaitAgent, EffectNotice, EffectOpen, EffectOweTask,
+    EffectTellCloseHolds, count_mk, String.reduceBEq, Bool.false_eq_true, ↓reduceIte, Nat.add_zero, ite_self]
+  repeat' split
+  all_goals first
+    | rfl
+    | omega
+    | (simp only [htm, count_mootOwed _ hm, count_mootAgentTask _ hm, count_mk]; omega)
+    | (simp; omega)
+    | (simp_all; done)
 end Workflow.Rows

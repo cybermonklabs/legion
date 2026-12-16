@@ -90,20 +90,34 @@ def WaitsFor (s : State) (except : String) (a : AgentIdentity) : Prop :=
 instance (s : State) (except : String) (a : AgentIdentity) : Decidable (WaitsFor s except a) := by
   unfold WaitsFor; infer_instance
 
-/-- The agent of `t`'s step `step` under `claim` is busy (doc.go 597-603, 86-89): a step or retro place, not the
-owner's and not the merge, of a task with an id and a claim, waits for its own agent where another task runs under the
-same logical or claim agent, or already waits for one; never for another agent of the issue. A retro's agent is the
-implementer (R13), who does one step at a time, so a retro waits like a step (`retro_place_waits_for_its_own_busy_agent`).
-Its own agent is the one the start runs as (`startIdentity`): the step's names, but the claim agent of its task's
-own running step at that place where the record holds one, since a run admitted before the upgrade that moved a
-cross-role step onto its own role's claim keeps the agent-named claim it was stored with.
--/
-def AgentBusy (s : State) (t : Task) (step : LineStep) (claim : String) : Prop :=
+/-- The agent `a` is busy for `t`'s step `step` under `claim` (doc.go 597-603, 86-89): a step or retro place, not
+the owner's and not the merge, of a task with an id and a claim, waits for its agent where another task runs under
+the same logical or claim agent, or already waits for one; never for another agent of the issue. A retro's agent is
+the implementer (R13), who does one step at a time, so a retro waits like a step
+(`retro_place_waits_for_its_own_busy_agent`). -/
+def AgentBusyUnder (s : State) (t : Task) (step : LineStep) (claim : String) (a : AgentIdentity) : Prop :=
   t.id ≠ "" ∧ claim ≠ "" ∧ step.phase ≠ Merging ∧ step.owner = false ∧
-    (RunsUnder s t.id (startIdentity s t step claim) ∨ WaitsFor s t.id (startIdentity s t step claim))
+    (RunsUnder s t.id a ∨ WaitsFor s t.id a)
+
+instance (s : State) (t : Task) (step : LineStep) (claim : String) (a : AgentIdentity) :
+    Decidable (AgentBusyUnder s t step claim a) := by unfold AgentBusyUnder; infer_instance
+
+/-- The rule a move's own entry reads: the agents the line gives the step, since `enter` forgets the task's running
+agent before it asks. -/
+def AgentBusy (s : State) (t : Task) (step : LineStep) (claim : String) : Prop :=
+  AgentBusyUnder s t step claim (agentOfStep step claim)
+
+/-- The rule a start handed to the core reads: the agent that start runs as (`startIdentity`), the stored claim of
+the task's own open run at that place where the record holds one, since a run admitted before the upgrade that
+moved a cross-role step onto its own role's claim keeps the agent-named claim it was stored with. -/
+def StartBusy (s : State) (t : Task) (step : LineStep) (claim : String) : Prop :=
+  AgentBusyUnder s t step claim (startIdentity s t step claim)
 
 instance (s : State) (t : Task) (step : LineStep) (claim : String) : Decidable (AgentBusy s t step claim) := by
   unfold AgentBusy; infer_instance
+
+instance (s : State) (t : Task) (step : LineStep) (claim : String) : Decidable (StartBusy s t step claim) := by
+  unfold StartBusy; infer_instance
 
 /-- The agent the held start `w` waits for: the one a start of its task at its place runs as now
 (`startIdentity`, as `AgentBusy` reads it), and the names the wait recorded where the state holds no such task or
@@ -325,10 +339,10 @@ theorem runsUnder_iff (s : State) (except : String) (a : AgentIdentity) :
         rw [skip_or_done]
         split <;> split <;> first | rfl | (exfalso; simp_all [sameAgent_iff, bne_iff_ne]; done)
 
-/-- The busy rule is the copy's `agentBusy`. -/
-theorem agentBusy_iff (s : State) (t : Task) (step : LineStep) (claim : String) :
-    AgentBusy s t step claim ↔ agentBusy s t step claim = true := by
-  unfold AgentBusy agentBusy
+/-- The busy rule under one agent is the copy's `agentBusyUnder`. -/
+theorem agentBusyUnder_iff (s : State) (t : Task) (step : LineStep) (claim : String) (a : AgentIdentity) :
+    AgentBusyUnder s t step claim a ↔ agentBusyUnder s t step claim a = true := by
+  unfold AgentBusyUnder agentBusyUnder
   by_cases hg : (t.id == "" || claim == "" || step.phase == Merging || step.owner) = true
   · simp only [hg, ↓reduceIte]
     refine iff_of_false ?_ (by intro h; cases h)
@@ -338,10 +352,10 @@ theorem agentBusy_iff (s : State) (t : Task) (step : LineStep) (claim : String) 
     simp only [Bool.or_eq_true, beq_iff_eq, not_or, Bool.not_eq_true] at hg'
     obtain ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩ := hg'
     simp only [hg, Bool.false_eq_true, ↓reduceIte]
-    by_cases hr : agentRunning s t.id (startIdentity s t step claim) = true
+    by_cases hr : agentRunning s t.id a = true
     · simp only [hr, ↓reduceIte]
       exact iff_of_true ⟨h1, h2, h3, h4, Or.inl ((runsUnder_iff _ _ _).2 hr)⟩ rfl
-    · have hnr : ¬ RunsUnder s t.id (startIdentity s t step claim) := fun h => hr ((runsUnder_iff _ _ _).1 h)
+    · have hnr : ¬ RunsUnder s t.id a := fun h => hr ((runsUnder_iff _ _ _).1 h)
       simp only [hr, Bool.false_eq_true, ↓reduceIte, h1, h2, h3, h4, hnr, false_or, true_and, ne_eq,
         not_false_eq_true]
       unfold WaitsFor
@@ -350,7 +364,7 @@ theorem agentBusy_iff (s : State) (t : Task) (step : LineStep) (claim : String) 
         rw [forIn_any]
         by_cases hany : (s.agentWaiters.any fun w => w.task != t.id && w.generation == s.generation &&
             !w.childrenHeld && invalidAgentWait s w == "" &&
-            agentsMatch (startIdentity s t step claim) { planned := w.agent, claim := w.claimAgent }) = true
+            agentsMatch a { planned := w.agent, claim := w.claimAgent }) = true
         · simp only [hany, ↓reduceIte]
           obtain ⟨w, hw, hc⟩ := List.any_eq_true.1 hany
           simp only [Bool.and_eq_true, bne_iff_ne, beq_iff_eq, Bool.not_eq_true'] at hc
@@ -365,7 +379,7 @@ theorem agentBusy_iff (s : State) (t : Task) (step : LineStep) (claim : String) 
         simp only [hk', Bool.false_eq_true, ↓reduceIte, Id.run_bind]
         let Q := fun u : Task => u.id ≠ t.id ∧ (stepAt u u.«at»).2 = true ∧ u.state = TaskRunning ∧
           u.wait = WaitAgent ∧ u.agentHeldByChildren = false ∧
-          SameAgent (startIdentity s t step claim) (agentOfStep (stepAt u u.«at»).1 (claimOf s u u.«at»))
+          SameAgent a (agentOfStep (stepAt u u.«at»).1 (claimOf s u u.«at»))
         rw [forIn_congr _ _ (g := fun u _ => if decide (Q u) = true then pure (ForInStep.done (some true, ()))
           else pure (ForInStep.yield (none, ()))) ?_, forIn_any]
         · by_cases hany : (s.tasks.any fun u => decide (Q u)) = true
@@ -379,6 +393,16 @@ theorem agentBusy_iff (s : State) (t : Task) (step : LineStep) (claim : String) 
         · intro u b
           simp only [Q]
           split <;> split <;> first | rfl | (exfalso; simp_all [sameAgent_iff, bne_iff_ne]; done)
+
+/-- The busy rule of a move's own entry is the copy's `agentBusy`. -/
+theorem agentBusy_iff (s : State) (t : Task) (step : LineStep) (claim : String) :
+    AgentBusy s t step claim ↔ agentBusy s t step claim = true :=
+  agentBusyUnder_iff s t step claim (agentOfStep step claim)
+
+/-- The busy rule of a start handed to the core is the copy's `startBusy`. -/
+theorem startBusy_iff (s : State) (t : Task) (step : LineStep) (claim : String) :
+    StartBusy s t step claim ↔ startBusy s t step claim = true :=
+  agentBusyUnder_iff s t step claim (startIdentity s t step claim)
 
 /-- The ready rule is the copy's `agentWaitReady`. -/
 theorem waitReady_iff (s : State) (j : Nat) : WaitReady s j ↔ agentWaitReady s j = true := by
@@ -489,7 +513,7 @@ theorem retro_place_waits_for_its_own_busy_agent :
       ¬ AgentBusy RetroWait.other RetroWait.a RetroWait.retro "LEG-7/implementer" := by
   decide +kernel
 
-/-- info: 'Workflow.retro_place_waits_for_its_own_busy_agent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Workflow.retro_place_waits_for_its_own_busy_agent' depends on axioms: [propext] -/
 #guard_msgs in #print axioms retro_place_waits_for_its_own_busy_agent
 
 end Workflow

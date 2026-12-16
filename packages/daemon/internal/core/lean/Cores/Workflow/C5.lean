@@ -3735,13 +3735,17 @@ def SettleStartLeavesNothingOwed (stepFn : State → Event → State × List Eff
   ∀ (s : State) (e : Event), e.kind = EventSettleStart →
     ∀ g ∈ (stepFn s e).2, g.kind = EffectEndStep → 0 < g.step.entry → ∀ o ∈ (stepFn s e).1.owed, ¬ OwedForRun o g
 
-/-- C5 at an `AwaitAgent` (`doc.go`, "await_agent": "the core opens a bounded start obligation"): it opens at most
-one obligation, a start, for the issue's architect, with the start bound. -/
+/-- C5 at an `AwaitAgent` (`doc.go`, "await_agent": "the core opens a bounded start obligation"; S2's rule, where a
+free agent's start is owed at once instead of waiting): it opens at most one obligation, for the issue's owner —
+the start obligation of the wait it opens, with the start bound, or the step obligation of the start it owes, with
+the deliver bound. -/
 def AwaitAgentOpensOneStart (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), e.kind = EventAwaitAgent →
     ((stepFn s e).2.filter (·.kind == EffectOpen)).length ≤ 1 ∧
     ∀ f ∈ (stepFn s e).2, f.kind = EffectOpen →
-      f.open.kind = "start" ∧ f.open.owner = s.owner ∧ f.open.workLimit = Core.StartBound
+      f.open.owner = s.owner ∧
+        ((f.open.kind = "start" ∧ f.open.workLimit = Core.StartBound) ∨
+          (f.open.kind = ObligationStep ∧ f.open.workLimit = Core.DeliverBound))
 
 /-- C5 for a start found busy again (`doc.go`, "AwaitAgent at time t": "Where AgentWaiters holds a core-owned wait
 (Episode above 0) of that task, place and Generation that is still valid, nothing changes: a start found busy again
@@ -3763,9 +3767,11 @@ theorem step_awaitAgent_eq {s : State} {e : Event} (he : e.kind = EventAwaitAgen
     step s e = awaitAgent s e.«at» e.agentStart := by
   simp [step, he, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable, EventAwaitAgent]
 
-/-- C5 at an `AwaitAgent`: at most one `Open`, a start's. -/
-theorem await_agent_opens_one_start : AwaitAgentOpensOneStart step := by
-  intro s e he
+/-- The `Open`s an `AwaitAgent` emits: at most one. A free agent's start opens its step obligation through the
+entry (`Rows.opens_enterReady`), a busy one the start obligation of its wait (`awaitAgent_main_opens`), and a
+hand-off the guard refuses opens none. -/
+theorem await_agent_opens_at_most_one {s : State} {e : Event} (he : e.kind = EventAwaitAgent) :
+    ((step s e).2.filter (·.kind == EffectOpen)).length ≤ 1 := by
   rw [step_awaitAgent_eq he]
   unfold awaitAgent
   dsimp only [Id.run, pure, bind]
@@ -3773,12 +3779,12 @@ theorem await_agent_opens_one_start : AwaitAgentOpensOneStart step := by
   obtain ⟨ti, ok⟩ := p
   dsimp only
   split
-  · exact ⟨by simp, by simp⟩
+  · simp
   generalize stepAt (s.tasks.getD ti default) e.agentStart.place = q
-  obtain ⟨step, ok2⟩ := q
+  obtain ⟨step', ok2⟩ := q
   dsimp only
   split
-  · exact ⟨by simp, by simp⟩
+  · simp
   have key : ∀ (f : AgentWaiter → Option (State × List Effect) × Core.Time →
         Id (ForInStep (Option (State × List Effect) × Core.Time))) (r : State × List Effect),
       (∀ a b, (Id.run (f a b)).value.1 = none ∨ (Id.run (f a b)).value.1 = some (s, [])) →
@@ -3793,8 +3799,17 @@ theorem await_agent_opens_one_start : AwaitAgentOpensOneStart step := by
       all_goals dsimp only [ForInStep.value]
       all_goals first | exact Or.inl rfl | exact Or.inr rfl) hr
     subst hrs
-    exact ⟨by simp, by simp⟩
-  · exact awaitAgent_main_opens s e.«at» _ step e.agentStart _ _
+    simp
+  split
+  · split
+    · simp
+    · have h := Rows.opens_enterReady { s, effects := [], «at» := e.«at» } (s.tasks.getD ti default) step'
+        e.agentStart.claim e.agentStart.movedBack e.agentStart.report e.agentStart.reason default true
+        e.agentStart.failed
+      simp only [Rows.opens, Rows.count] at h
+      rw [← List.countP_eq_length_filter]
+      simpa using h
+  · exact (awaitAgent_main_opens s e.«at» _ step' e.agentStart _ _).1
 
 /-- C5 for a start found busy again: nothing changes. -/
 theorem await_agent_held_changes_nothing : AwaitAgentHeldChangesNothing step := by
@@ -3894,6 +3909,23 @@ theorem open_once : OpenOnce step := by
     have ha := taken_applied hT hk
     have hap := appliedOf_putApplied (b := e.report.body) hT.1.1.1.1.1.2.1
     exact ⟨hT.1.1.1.1.1.1, by rw [ha, hap], by rw [ha, hap]⟩
+
+/-- C5 at an `AwaitAgent`: at most one `Open`, the wait's start obligation or the owed start's step obligation. -/
+theorem await_agent_opens_one_start : AwaitAgentOpensOneStart step := by
+  intro s e he
+  refine ⟨await_agent_opens_at_most_one he, fun f hf hk => ?_⟩
+  obtain ⟨i, hi, hie⟩ := List.getElem_of_mem hf
+  obtain ⟨-, h2, -, -⟩ := open_once s e
+  obtain ⟨j, hj, o, -, hexp, hfo⟩ := h2 i hi (by rw [hie]; exact hk)
+  rw [hie] at hfo
+  unfold expects at hexp
+  split at hexp
+  · obtain rfl := Option.some.inj hexp.symm
+    exact ⟨by rw [hfo], Or.inr ⟨by rw [hfo], by rw [hfo]⟩⟩
+  · split at hexp
+    · obtain rfl := Option.some.inj hexp.symm
+      exact ⟨by rw [hfo], Or.inl ⟨by rw [hfo], by rw [hfo]⟩⟩
+    · exact absurd hexp (by simp)
 
 theorem resend_opens_nothing : ResendOpensNothing step := by
   intro s e
@@ -4279,6 +4311,14 @@ def startPoint : Event := NewWorkPoint 300 "start" (startSubject "L-7" "a" 2 Imp
 def implStart : Owe :=
   { (default : Owe) with claim := "i", role := Implementer, task := "a", place := 2, phase := Implementing }
 
+/-- Task `a` at place 2 with another task's claim running under its agent, as the record's snapshot holds it: the
+hand-off of `implStart` finds the agent busy and waits. With no such claim at work (`at_ 2`) the same hand-off is
+free and the start is owed at once. -/
+def busyAt2 : State :=
+  { at_ 2 with
+    runningAgentsKnown := true,
+    runningAgents := [{ task := "z", place := 1, agent := "", claimAgent := "i", childrenHeld := false }] }
+
 /-- The start task `a` holds in `waiting` (episode 1), handed over again. -/
 def heldAgain : Event := NewAwaitAgent 300 (waiting.agentWaiters.getD 0 default).start
 
@@ -4344,8 +4384,11 @@ theorem open_once_coverage :
     (kinds (step (at_ 1) (NewReport 200 planner)).2).take 2 = [EffectOweTask, EffectOpen] ∧
     (expects (at_ 1) ((step (at_ 1) (NewReport 200 planner)).2.getD 0 default)).isSome ∧
     (kinds (step reentered (NewReport 200 staleTester)).2).take 2 = [EffectOweEntry, EffectOpen] ∧
-    (kinds (step (at_ 2) (NewAwaitAgent 300 implStart)).2).take 2 =
+    (kinds (step busyAt2 (NewAwaitAgent 300 implStart)).2).take 2 =
       [EffectAwaitAgent, EffectOpen] ∧
+    (expects busyAt2
+      ((step busyAt2 (NewAwaitAgent 300 implStart)).2.getD 0 default)).isSome ∧
+    (kinds (step (at_ 2) (NewAwaitAgent 300 implStart)).2).take 2 = [EffectOweTask, EffectOpen] ∧
     (expects (at_ 2)
       ((step (at_ 2) (NewAwaitAgent 300 implStart)).2.getD 0 default)).isSome ∧
     AppliedSame { at_ 1 with applied := [{ key := planner.key, report := planner.body }] } planner ∧
@@ -4445,10 +4488,20 @@ theorem start_point_refutes_old_work_point_contract : ¬ OldWorkPointClosesNothi
   exact absurd hr (by decide)
 
 
-/-- An `AwaitAgent` holds the start it is handed: one `await_agent` and exactly one `Open`, a start. -/
+/-- An `AwaitAgent` whose agent is busy holds the start it is handed: one `await_agent` and exactly one `Open`, a
+start's. -/
 theorem await_agent_coverage :
-    (kinds (step (at_ 2) (NewAwaitAgent 300 implStart)).2) = [EffectAwaitAgent, EffectOpen] ∧
-    ((step (at_ 2) (NewAwaitAgent 300 implStart)).2.filter (·.kind == EffectOpen)).length = 1 := by
+    (kinds (step busyAt2 (NewAwaitAgent 300 implStart)).2) = [EffectAwaitAgent, EffectOpen] ∧
+    ((step busyAt2 (NewAwaitAgent 300 implStart)).2.filter (·.kind == EffectOpen)).length = 1 := by
+  decide
+
+/-- An `AwaitAgent` whose agent is free owes the start at once: one `owe_task` from the agent's wait and exactly
+one `Open`, its step obligation, with no wait left behind. -/
+theorem await_agent_free_coverage :
+    (kinds (step (at_ 2) (NewAwaitAgent 300 implStart)).2) = [EffectOweTask, EffectOpen] ∧
+    ((step (at_ 2) (NewAwaitAgent 300 implStart)).2.filter (·.kind == EffectOpen)).length = 1 ∧
+    ((step (at_ 2) (NewAwaitAgent 300 implStart)).2.getD 0 default).owe.fromAgentWait = true ∧
+    (step (at_ 2) (NewAwaitAgent 300 implStart)).1.agentWaiters = [] := by
   decide
 
 /-- The same start handed over again while task `a` holds it: nothing changes. -/
@@ -4476,6 +4529,8 @@ theorem run_end_coverage :
 #guard_msgs in #print axioms settle_start_leaves_nothing_owed
 /-- info: 'Workflow.await_agent_opens_one_start' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms await_agent_opens_one_start
+/-- info: 'Workflow.await_agent_opens_at_most_one' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms await_agent_opens_at_most_one
 /-- info: 'Workflow.await_agent_held_changes_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms await_agent_held_changes_nothing
 /-- info: 'Workflow.good_awaitAgent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -4492,6 +4547,8 @@ theorem run_end_coverage :
 #guard_msgs in #print axioms Ok.joinCarried
 /-- info: 'Workflow.await_agent_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms await_agent_coverage
+/-- info: 'Workflow.await_agent_free_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms await_agent_free_coverage
 /-- info: 'Workflow.await_agent_again_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms await_agent_again_coverage
 /-- info: 'Workflow.run_end_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
