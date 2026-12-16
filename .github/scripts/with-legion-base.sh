@@ -16,8 +16,7 @@
 # from origin without blobs, one commit deep in a shallow checkout
 # (.github/scripts/fetch-depth-if-shallow.sh). Bazel runs these targets beside each other in one
 # checkout, and two fetches with a depth into one .git at once fail on
-# .git/shallow.lock, so the fetch holds a lock in the git directory, the one
-# .github/scripts/dispatch-boundary.sh holds for the fetch of its mode script.
+# .git/shallow.lock, so the fetch holds a lock in the git directory.
 #
 # A run with no base carries the no-base fact CI_COMPARISON_KIND=none in place of LEGION_BASE_SHA
 # (edited-migrations-base.sh writes it outside Actions alone, and ci-leg.sh exports it): then this
