@@ -7,6 +7,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -37,7 +38,7 @@ func TestAnotherSubscriptionOnOneTransportIsRefused(t *testing.T) {
 		{name: "another queue group", queue: "held-queue", otherSubject: held, otherQueue: "other-queue"},
 	} {
 		t.Run(refused.name, func(t *testing.T) {
-			client, err := bus.Connect([]string{uri})
+			client, err := bus.Connect([]string{uri}, bustest.Answered(t)...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}

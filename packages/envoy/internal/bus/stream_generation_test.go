@@ -63,7 +63,7 @@ func TestAnOwningClientLeavesAStreamANewerGenerationStampedUntouched(t *testing.
 		{"a client that names none", []ConnectOption{WithName("dispatch")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			client, err := ConnectOwningStream(urls, tc.options...)
+			client, err := ConnectOwningStream(urls, answered(t, tc.options...)...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
@@ -111,7 +111,7 @@ func TestTheResumeLaneSurvivesTheBuildOfTheGenerationBefore(t *testing.T) {
 
 	uri := testnats.URL(t)
 	js := rawJetStream(t, uri)
-	client, err := ConnectOwningStream([]string{uri})
+	client, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("this build connects: %v", err)
 	}
@@ -124,14 +124,14 @@ func TestTheResumeLaneSurvivesTheBuildOfTheGenerationBefore(t *testing.T) {
 		t.Fatalf("stream subjects = %v, want this build's stream to carry %s", stamped.Subjects, resumeLane)
 	}
 
-	subjects, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, &older, capsAnUnsetStream, atStart)
+	subjects, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), js, &older, capsAnUnsetStream, atStart)
 	if err != nil {
 		t.Fatalf("the build before this one starts: %v", err)
 	}
 	if !slices.Contains(subjects, resumeLane) {
 		t.Fatalf("the start of the build before this one leaves subjects %v, want %s among them", subjects, resumeLane)
 	}
-	if _, err := keepStream(t.Context(), slog.Default(), js, &older, capsAnUnsetStream); err != nil {
+	if _, err := keepStream(testwait.Context(t), slog.Default(), js, &older, capsAnUnsetStream); err != nil {
 		t.Fatalf("the keeper of the build before this one: %v", err)
 	}
 	if got := deployedStream(t, js).Config.Subjects; !slices.Equal(got, stamped.Subjects) {
@@ -150,7 +150,7 @@ func TestAnOwningClientStampsItsGenerationOnAnUnstampedStream(t *testing.T) {
 	if _, err := js.AddStream(&unstamped); err != nil {
 		t.Fatalf("the previous build creates the stream: %v", err)
 	}
-	client, err := ConnectOwningStream([]string{uri})
+	client, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -165,13 +165,13 @@ func TestAnOwningClientStampsItsGenerationOnAnUnstampedStream(t *testing.T) {
 func TestAStreamDeletedWhileTheClientRunsIsRecreatedOnItsReconnect(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
-	client, err := ConnectOwningStream([]string{uri})
+	client, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
 	admin := testnats.Connect(t, uri)
-	adminJS, err := admin.JetStream()
+	adminJS, err := admin.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
@@ -185,6 +185,7 @@ func TestAStreamDeletedWhileTheClientRunsIsRecreatedOnItsReconnect(t *testing.T)
 
 	checker := testnats.Connect(t, uri)
 	t.Cleanup(checker.Close)
+	// No shared wait: its one request is asked inside a poll that sends it again when it fails.
 	checkerJS, err := checker.JetStream()
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)

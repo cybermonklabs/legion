@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A panic in a call the wait of BoundedOn and BoundedOnConnection runs on a goroutine of its own
@@ -28,7 +29,7 @@ func TestABoundedBesideCallsPanicReachesItsCallerWithTheCallsStack(t *testing.T)
 	var logs logtest.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logs, nil))
 	recovered := recoverFrom(func() {
-		_, _, _ = boundedBeside(t.Context(), func() *slog.Logger { return logger },
+		_, _, _ = boundedBeside(testwait.Context(t), func() *slog.Logger { return logger },
 			func() connWatch { return connWatch{} }, panicsInABoundedBesideCall)
 	})
 	requireCarried(t, recovered, &logs, "panicsInABoundedBesideCall")
@@ -43,7 +44,7 @@ func TestABoundedCallsPanicReachesItsCallerWithTheCallsStack(t *testing.T) {
 	// connection logs to.
 	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewJSONHandler(&logs, nil))
-	recovered := recoverFrom(func() { _, _, _ = Bounded(t.Context(), nil, panicsInABoundedCall) })
+	recovered := recoverFrom(func() { _, _, _ = Bounded(testwait.Context(t), nil, panicsInABoundedCall) })
 	requireCarried(t, recovered, &logs, "panicsInABoundedCall")
 }
 
@@ -54,9 +55,10 @@ func TestANestedBoundedCallsPanicIsLoggedAtEachWait(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(&logs, nil))
 	log := func() *slog.Logger { return logger }
 	followsNone := func() connWatch { return connWatch{} }
+	ctx := testwait.Context(t)
 	recovered := recoverFrom(func() {
-		_, _, _ = boundedBeside(t.Context(), log, followsNone, func() (int, error) {
-			value, _, err := boundedBeside(t.Context(), log, followsNone, panicsInANestedBoundedCall)
+		_, _, _ = boundedBeside(ctx, log, followsNone, func() (int, error) {
+			value, _, err := boundedBeside(ctx, log, followsNone, panicsInANestedBoundedCall)
 			return value, err
 		})
 	})
@@ -77,10 +79,11 @@ func TestAThreeLevelBoundedPanicKeepsItsValueAndLogsEachWait(t *testing.T) {
 	log := func() *slog.Logger { return logger }
 	followsNone := func() connWatch { return connWatch{} }
 	original := &struct{ value string }{value: "original panic"}
+	ctx := testwait.Context(t)
 	recovered := recoverFrom(func() {
-		_, _, _ = boundedBeside(t.Context(), log, followsNone, func() (int, error) {
-			returned, _, err := boundedBeside(t.Context(), log, followsNone, func() (int, error) {
-				inner, _, err := boundedBeside(t.Context(), log, followsNone, func() (int, error) {
+		_, _, _ = boundedBeside(ctx, log, followsNone, func() (int, error) {
+			returned, _, err := boundedBeside(ctx, log, followsNone, func() (int, error) {
+				inner, _, err := boundedBeside(ctx, log, followsNone, func() (int, error) {
 					panic(original)
 				})
 				return inner, err
@@ -105,9 +108,10 @@ func TestABoundedCallCanRecoverTheOriginalInnerPanic(t *testing.T) {
 	followsNone := func() connWatch { return connWatch{} }
 	original := &struct{ value string }{value: "original panic"}
 	intermediate := make(chan any, 1)
-	value, answered, err := boundedBeside(t.Context(), log, followsNone, func() (int, error) {
+	ctx := testwait.Context(t)
+	value, answered, err := boundedBeside(ctx, log, followsNone, func() (int, error) {
 		intermediate <- recoverFrom(func() {
-			_, _, _ = boundedBeside(t.Context(), log, followsNone, func() (int, error) {
+			_, _, _ = boundedBeside(ctx, log, followsNone, func() (int, error) {
 				panic(original)
 			})
 		})
@@ -158,6 +162,7 @@ func TestAPanicAsABoundedWaitLeavesReachesItsCaller(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
+				// No shared wait: the ctx's own Done and Err end the wait; its Background bounds nothing.
 				ctx := &panicsAsTheWaitLeaves{Context: context.Background(),
 					done: make(chan struct{}), started: make(chan struct{}), release: make(chan struct{})}
 				if row.atCtxEnd {
@@ -187,6 +192,7 @@ func TestABoundedBesideCallsPanicAfterItsWaitEndedEndsTheProcess(t *testing.T) {
 		want  error
 	}{
 		{"at ctx's end", func(call func() (int, error), started <-chan struct{}) error {
+			// No shared wait: this cancel is the row's subject, in a copy whose 30 s -timeout has no give-up.
 			ctx, cancel := context.WithCancel(context.Background())
 			go func() {
 				<-started
@@ -201,6 +207,7 @@ func TestABoundedBesideCallsPanicAfterItsWaitEndedEndsTheProcess(t *testing.T) {
 			changed := make(chan struct{})
 			close(changed)
 			watch := connWatch{client: &Client{}, conn: &nats.Conn{}, changed: changed}
+			// No shared wait: only the loss may end this wait, so its ctx never ends.
 			_, _, err := boundedBeside(context.Background(), discardLog, func() connWatch { return watch }, call)
 			return err
 		}, ErrRequestLostWithConnection},

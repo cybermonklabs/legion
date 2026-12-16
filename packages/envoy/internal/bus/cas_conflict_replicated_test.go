@@ -27,7 +27,7 @@ func TestAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(t *testing.
 	cluster := testnats.StartCluster(t, 3)
 	conn, js := memberJetStream(t, cluster, 0)
 	const bucket = "envoy_replicated_conflict_test"
-	opened, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3, History: 5})
+	opened, err := EnsureKeyValue(testwait.Context(t), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3, History: 5})
 	if err != nil {
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
@@ -109,7 +109,7 @@ func TestACreateOverADeleteMarkerThatLosesToAReplicatingWriteIsACASConflict(t *t
 	cluster := testnats.StartCluster(t, 3)
 	conn, js := memberJetStream(t, cluster, 0)
 	const bucket = "envoy_replicated_marker_test"
-	opened, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3, History: 5})
+	opened, err := EnsureKeyValue(testwait.Context(t), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3, History: 5})
 	if err != nil {
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
@@ -186,7 +186,7 @@ func TestIsCASConflictAnswersNoOtherError(t *testing.T) {
 func TestACursorWriteThatLosesToAReplicatingWriteIsCursorMoved(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
-	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, WithReplicas(3))
+	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, answered(t, WithReplicas(3))...)
 	if err != nil {
 		t.Fatalf("start on member %s: %v", cluster.Name(0), err)
 	}
@@ -217,7 +217,7 @@ func TestACursorWriteThatLosesToAReplicatingWriteIsCursorMoved(t *testing.T) {
 func TestATakeoverRecordWriteThatLosesToAReplicatingWriteIsMoved(t *testing.T) {
 	// Not parallel: routes frozen past the 4 s election timeout let a follower campaign.
 	cluster := testnats.StartCluster(t, 3)
-	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, WithReplicas(3))
+	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, answered(t, WithReplicas(3))...)
 	if err != nil {
 		t.Fatalf("start on member %s: %v", cluster.Name(0), err)
 	}

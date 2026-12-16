@@ -41,7 +41,7 @@ func TestARecordsCopyWhoseReplyTheDropLostEndsAtTheDrop(t *testing.T) {
 	admin, err := testnats.ConnectSeed(t, url, adminSeed)
 	require.NoError(t, err)
 	t.Cleanup(admin.Close)
-	js, err := admin.JetStream()
+	js, err := admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	kv, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket})
 	require.NoError(t, err)
@@ -67,7 +67,7 @@ func TestARecordsCopyWhoseReplyTheDropLostEndsAtTheDrop(t *testing.T) {
 		}
 	})
 	require.NoError(t, err)
-	require.NoError(t, admin.Flush())
+	require.NoError(t, admin.FlushWithContext(testnats.Context(t)))
 	dropped := make(chan time.Time, 1)
 	reports := operator.StatusChanged(nats.RECONNECTING, nats.DISCONNECTED, nats.CLOSED)
 	t.Cleanup(func() { operator.RemoveStatusListener(reports) })
@@ -86,15 +86,16 @@ func TestARecordsCopyWhoseReplyTheDropLostEndsAtTheDrop(t *testing.T) {
 		at  time.Time
 	}
 	answered := make(chan answer, 1)
+	ctx := testwait.Context(t)
 	go func() {
-		_, err := kvrecords.Write(t.Context(), operator, bucket, dir, key)
+		_, err := kvrecords.Write(ctx, operator, bucket, dir, key)
 		answered <- answer{err, time.Now()}
 	}()
 	select {
 	case <-arrived:
 	case got := <-answered:
 		t.Fatalf("the copy answered %v before its info request reached the server", got.err)
-	case <-testwait.Context(t).Done():
+	case <-ctx.Done():
 		t.Fatal("gave up waiting for the copy's info request to reach the server while its reply is frozen")
 	}
 	cut := time.Now()

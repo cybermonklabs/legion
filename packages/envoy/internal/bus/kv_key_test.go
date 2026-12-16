@@ -25,25 +25,27 @@ import (
 // whether the open created the bucket or found it.
 func TestAKeyValueHandleRefusesAKeyNATSWouldRefuse(t *testing.T) {
 	t.Parallel()
-	client, err := Connect([]string{testnats.URL(t)})
+	client, err := Connect([]string{testnats.URL(t)}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream()
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	created, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: "kv_key_check", Storage: nats.MemoryStorage})
+	// No span of its own: an answer can come late on a loaded machine with nothing wrong.
+	ctx := testwait.Context(t)
+	created, err := EnsureKeyValue(ctx, client.Conn, js, &nats.KeyValueConfig{Bucket: "kv_key_check", Storage: nats.MemoryStorage})
 	if err != nil {
 		t.Fatalf("create bucket: %v", err)
 	}
 	t.Cleanup(func() { _ = js.DeleteKeyValue("kv_key_check") })
-	found, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: "kv_key_check", Storage: nats.MemoryStorage})
+	found, err := EnsureKeyValue(ctx, client.Conn, js, &nats.KeyValueConfig{Bucket: "kv_key_check", Storage: nats.MemoryStorage})
 	if err != nil {
 		t.Fatalf("find bucket: %v", err)
 	}
-	opened, err := OpenKeyValue(context.Background(), client.Conn, js, "kv_key_check")
+	opened, err := OpenKeyValue(ctx, client.Conn, js, "kv_key_check")
 	if err != nil {
 		t.Fatalf("open bucket: %v", err)
 	}
@@ -59,19 +61,19 @@ func TestAKeyValueHandleRefusesAKeyNATSWouldRefuse(t *testing.T) {
 // takes one and still takes the longest key that fits, the control keys spelled with letter.
 func requireKeysChecked(t *testing.T, client *Client, kv KeyValue, letter string) {
 	t.Helper()
-	// No span of its own: the leader's answer can come late on a loaded machine with nothing wrong.
-	leaderRead := testwait.Context(t)
+	// No span of its own: a read's answer can come late on a loaded machine with nothing wrong.
+	ctx := testwait.Context(t)
 
 	calls := map[string]func(key string) error{
 		"Get": func(key string) error { _, err := kv.Get(key); return err },
 		// The leader-answered read builds its own request rather than letting nats.go build one,
 		// so it refuses the keys Get refuses itself, before anything is sent (RefusesRead).
 		"GetFromLeader": func(key string) error {
-			_, err := kv.GetFromLeader(leaderRead, key)
+			_, err := kv.GetFromLeader(ctx, key)
 			return err
 		},
 		"GetRevisionFromLeader": func(key string) error {
-			_, err := kv.GetRevisionFromLeader(leaderRead, key, 1)
+			_, err := kv.GetRevisionFromLeader(ctx, key, 1)
 			return err
 		},
 		"Put":       func(key string) error { _, err := kv.Put(key, []byte("v")); return err },
@@ -81,13 +83,13 @@ func requireKeysChecked(t *testing.T, client *Client, kv KeyValue, letter string
 		"Delete":    func(key string) error { return kv.Delete(key) },
 		"Purge":     func(key string) error { return kv.Purge(key) },
 		"ReadHistory": func(key string) error {
-			_, err := kv.ReadHistory(context.Background(), key)
+			_, err := kv.ReadHistory(ctx, key)
 			return err
 		},
 		"WatchKeys": func(key string) error {
-			ctx, cancel := context.WithCancel(context.Background())
+			watched, cancel := context.WithCancel(ctx)
 			defer cancel()
-			watcher, err := kv.WatchKeys(ctx, key)
+			watcher, err := kv.WatchKeys(watched, key)
 			if err == nil {
 				_ = watcher.Stop()
 			}
@@ -150,7 +152,7 @@ func requireKeysChecked(t *testing.T, client *Client, kv KeyValue, letter string
 		if entry, err := kv.GetRevision(key, revision); err != nil || entry.Revision() != revision {
 			t.Fatalf("get %d-byte key at revision %d = %v; want that revision", len(key), revision, err)
 		}
-		history, err := kv.ReadHistory(context.Background(), key)
+		history, err := kv.ReadHistory(ctx, key)
 		if err != nil || len(history) != 1 {
 			t.Fatalf("history of %d-byte key = %d entries, %v; want one", len(key), len(history), err)
 		}
@@ -180,12 +182,12 @@ func requireKeysChecked(t *testing.T, client *Client, kv KeyValue, letter string
 // stopping at check.
 func TestRefusesReadAnswersTheSameRefusalAGetOfTheKeyAnswers(t *testing.T) {
 	t.Parallel()
-	client, err := Connect([]string{testnats.URL(t)})
+	client, err := Connect([]string{testnats.URL(t)}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream()
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -203,7 +205,7 @@ func TestRefusesReadAnswersTheSameRefusalAGetOfTheKeyAnswers(t *testing.T) {
 			t.Fatalf("store the %d-byte key as an earlier listener did: %v", len(key), err)
 		}
 	}
-	kv, err := OpenKeyValue(context.Background(), client.Conn, js, bucket)
+	kv, err := OpenKeyValue(testwait.Context(t), client.Conn, js, bucket)
 	if err != nil {
 		t.Fatalf("open bucket: %v", err)
 	}
@@ -283,17 +285,17 @@ func TestRefusesReadAnswersTheSameRefusalAGetOfTheKeyAnswers(t *testing.T) {
 // all.
 func TestRefusesWriteAnswersTheSameRefusalAPutOfTheKeyAnswers(t *testing.T) {
 	t.Parallel()
-	client, err := Connect([]string{testnats.URL(t)})
+	client, err := Connect([]string{testnats.URL(t)}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream()
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
 	const bucket = "kv_refuses_write"
-	kv, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	kv, err := EnsureKeyValue(testwait.Context(t), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
 	if err != nil {
 		t.Fatalf("create bucket: %v", err)
 	}
@@ -355,17 +357,17 @@ func TestRefusesWriteAnswersTheSameRefusalAPutOfTheKeyAnswers(t *testing.T) {
 // bound but inside the delete's, must still delete. A key just past the delete's bound is refused.
 func TestRefusesDeleteAnswersTheSameRefusalADeleteOfTheKeyAnswers(t *testing.T) {
 	t.Parallel()
-	client, err := Connect([]string{testnats.URL(t)})
+	client, err := Connect([]string{testnats.URL(t)}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream()
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
 	const bucket = "kv_refuses_delete"
-	kv, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	kv, err := EnsureKeyValue(testwait.Context(t), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
 	if err != nil {
 		t.Fatalf("create bucket: %v", err)
 	}
@@ -429,12 +431,12 @@ func TestRefusesDeleteAnswersTheSameRefusalADeleteOfTheKeyAnswers(t *testing.T) 
 // deletes, so a store can serve it or skip it, and a reaper can remove it, rather than fail.
 func TestAKeyAnEarlierListenerStoredStaysListableAndDeletable(t *testing.T) {
 	t.Parallel()
-	client, err := Connect([]string{testnats.URL(t)})
+	client, err := Connect([]string{testnats.URL(t)}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream()
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -449,7 +451,7 @@ func TestAKeyAnEarlierListenerStoredStaysListableAndDeletable(t *testing.T) {
 			t.Fatalf("store the %d-byte key as an earlier listener did: %v", len(key), err)
 		}
 	}
-	kv, err := OpenKeyValue(context.Background(), client.Conn, js, "kv_legacy")
+	kv, err := OpenKeyValue(testwait.Context(t), client.Conn, js, "kv_legacy")
 	if err != nil {
 		t.Fatalf("open bucket: %v", err)
 	}
@@ -487,7 +489,8 @@ func TestAKeyAnEarlierListenerStoredStaysListableAndDeletable(t *testing.T) {
 // this package cannot import).
 func listedKeys(t *testing.T, kv KeyValue) []string {
 	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
+	waited := testwait.Context(t)
+	ctx, cancel := context.WithCancel(waited)
 	defer cancel()
 	watcher, err := kv.WatchKeys(ctx, jetstream.AllKeys, jetstream.MetaOnly(), jetstream.IgnoreDeletes())
 	if err != nil {
@@ -495,7 +498,6 @@ func listedKeys(t *testing.T, kv KeyValue) []string {
 	}
 	defer func() { _ = watcher.Stop() }()
 	var keys []string
-	waited := testwait.Context(t)
 	for {
 		select {
 		case entry, open := <-watcher.Updates():
@@ -516,7 +518,7 @@ func listedKeys(t *testing.T, kv KeyValue) []string {
 // the key's value, then the nil that ends its scan.
 func watchKey(t *testing.T, kv KeyValue, key string) {
 	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 	watcher, err := kv.WatchKeys(ctx, key)
 	if err != nil {

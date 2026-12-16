@@ -67,18 +67,19 @@ func TestASessionConsumerCallWhileTheConnectionIsClosedAnswersAtOnce(t *testing.
 func lossAtOnceRow(t *testing.T, sessionID string, closeIt bool) {
 	t.Helper()
 	url := testnats.URL(t)
-	owner, err := ConnectOwningStream([]string{url}, WithReplicas(1))
+	owner, err := ConnectOwningStream([]string{url}, answered(t, WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
 	proxy := testnats.StartProxy(t, url)
-	consumers, err := ConnectSessionConsumers([]string{proxy.URL()}, 0, nil)
+	consumers, err := ConnectSessionConsumers([]string{proxy.URL()}, 0, nil, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the session consumers through the proxy: %v", err)
 	}
 	t.Cleanup(consumers.Close)
 	filter := []string{contracts.AgentSubject(contracts.NoProject, sessionID)}
+	// No shared wait: Background only parents ownWait, the row's own bound, the shared wait less a spare.
 	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
 	defer cancel()
 	var start SessionConsumerStart
@@ -120,6 +121,7 @@ func lossAtOnceRow(t *testing.T, sessionID string, closeIt bool) {
 	}
 	var lost error
 	for _, call := range calls {
+		// No shared wait: the call must answer while this ownWait bound runs, which the row asserts.
 		callCtx, cancel := context.WithTimeout(context.Background(), ownWait(t))
 		started := time.Now()
 		err := call.call(callCtx)

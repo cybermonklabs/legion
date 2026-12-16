@@ -31,7 +31,9 @@ func TestASecondReconnectRunsItsHooksWithoutWaitingOutTheFirstRunsRequest(t *tes
 	t.Parallel()
 	_, uri := testnats.Start(t)
 	proxy := newFlapProxy(t, strings.TrimPrefix(uri, "nats://"))
-	client, err := ConnectOwningStream([]string{"nats://" + proxy.addr()}, WithName(t.Name()))
+	// The row's defect is a run held behind the first run's request for the client's own request
+	// wait, the bus's RequestTimeout, so it sets that over answered's.
+	client, err := ConnectOwningStream([]string{"nats://" + proxy.addr()}, answered(t, WithName(t.Name()), WithRequestWait(RequestTimeout))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

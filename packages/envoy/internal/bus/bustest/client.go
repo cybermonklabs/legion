@@ -78,6 +78,7 @@ func started(t testing.TB, uri string, options []bus.ConnectOption) *bus.Client 
 		if dialling == nil {
 			dialling = make(chan start, 1)
 			go func(ended chan<- start) {
+				// No shared wait: every caller's options come through Answered, AnsweredOnTheWallClock or Held.
 				connected, err := bus.Connect([]string{uri}, options...)
 				ended <- start{client: connected, err: err}
 			}(dialling)

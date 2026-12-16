@@ -18,16 +18,16 @@ import (
 func leaderReadBucket(t *testing.T, bucket string) (string, KeyValue) {
 	t.Helper()
 	uri := testnats.URL(t)
-	client, err := Connect([]string{uri})
+	client, err := Connect([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream()
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	kv, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	kv, err := EnsureKeyValue(testwait.Context(t), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
 	if err != nil {
 		t.Fatalf("create bucket %s: %v", bucket, err)
 	}
@@ -86,7 +86,7 @@ func TestTheLeaderReadSendsTheStreamMessageGetWhereGetSendsTheDirectGet(t *testi
 		t.Fatalf("put %s: %v", key, err)
 	}
 
-	watcher, err := Connect([]string{uri})
+	watcher, err := Connect([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the second connection: %v", err)
 	}
@@ -279,7 +279,7 @@ func TestTheNewestLeaderReadAnswersAMarkerAtTheSequenceItIsStoredAt(t *testing.T
 	source := testnats.LastSequence(t, conn, bucket, "ses_source")
 	copied := testnats.ServerCopiesKey(t, conn, bucket, "ses_copied", bucket, "ses_source")
 
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}

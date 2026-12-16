@@ -87,7 +87,7 @@ func TestSupersededRunsPastTheRepairGraceRaiseTheStallError(t *testing.T) {
 				srv, uri := testnats.Start(t)
 				clock := &steppedClock{now: time.Now()}
 				logs := captureLogs()
-				client, err := Connect([]string{uri}, WithName(t.Name()), WithReconnectErrClock(clock.Now), WithLogger(logs.logger), WithReconnectWait(shortReconnectWait))
+				client, err := Connect([]string{uri}, answered(t, WithName(t.Name()), WithReconnectErrClock(clock.Now), WithLogger(logs.logger), WithReconnectWait(shortReconnectWait))...)
 				if err != nil {
 					t.Fatalf("connect: %v", err)
 				}
@@ -165,9 +165,11 @@ func TestARunWhoseConnectionLeftConnectedIsSuperseded(t *testing.T) {
 	}
 	t.Cleanup(conn.Close)
 
+	// No shared wait: runSuperseded reads its context's Err and waits on nothing; the row needs it live.
 	if err := runSuperseded(context.Background(), conn); err != nil {
 		t.Fatalf("a live run on a CONNECTED connection reads %v, want nil", err)
 	}
+	// No shared wait: the row's subject is a run whose context has already ended.
 	ended, end := context.WithCancel(context.Background())
 	end()
 	if err := runSuperseded(ended, conn); !errors.Is(err, errRunSuperseded) || !errors.Is(err, context.Canceled) {
@@ -179,6 +181,7 @@ func TestARunWhoseConnectionLeftConnectedIsSuperseded(t *testing.T) {
 		status := conn.Status()
 		return status, status == nats.RECONNECTING
 	})
+	// No shared wait: runSuperseded reads its context's Err and waits on nothing; the row needs it live.
 	err = runSuperseded(context.Background(), conn)
 	if !errors.Is(err, errRunSuperseded) || !errors.Is(err, errRunConnectionLost) {
 		t.Fatalf("a live run on a RECONNECTING connection reads %v, want errRunSuperseded for the lost connection", err)

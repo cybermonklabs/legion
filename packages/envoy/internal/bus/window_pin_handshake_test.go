@@ -30,6 +30,7 @@ import (
 func heldHandshakeClient(t *testing.T, options ...ConnectOption) (*Client, *testnats.HandshakeHold) {
 	t.Helper()
 	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
+	// No shared wait: each caller names its options, answered(t) or a clock it holds or moves.
 	client, err := ConnectOwningStream([]string{hold.URL()}, options...)
 	if err != nil {
 		t.Fatalf("connect through the handshake hold: %v", err)
@@ -89,7 +90,7 @@ func TestAWindowsPinIsNotHeldAcrossAHeldHandshake(t *testing.T) {
 	}
 
 	t.Run("pinned before the hold", func(t *testing.T) {
-		client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()))
+		client, hold := heldHandshakeClient(t, answered(t, WithWindowClock(clocktest.Held()))...)
 		w := client.WindowUntil(nil).(*window)
 		if err := firstSend(t, w, "control: the window's first send to pin the connection before the hold"); err != nil {
 			t.Fatalf("control: the window's first send could not pin the connection before the hold: %v", err)
@@ -106,7 +107,7 @@ func TestAWindowsPinIsNotHeldAcrossAHeldHandshake(t *testing.T) {
 	})
 
 	t.Run("first send during the hold", func(t *testing.T) {
-		client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()))
+		client, hold := heldHandshakeClient(t, answered(t, WithWindowClock(clocktest.Held()))...)
 		if err := firstSend(t, client.WindowUntil(nil).(*window), "control: a window's first send to pin the connection before the hold"); err != nil {
 			t.Fatalf("control: a window could not pin the connection before the hold: %v", err)
 		}
@@ -186,7 +187,7 @@ func heardReconnects(client *Client) <-chan struct{} {
 // event since the pin for a loss refuses the new window once the client heard.
 func TestAWindowPinnedBeforeTheClientHearsOfAReconnectKeepsIt(t *testing.T) {
 	t.Parallel()
-	client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()))
+	client, hold := heldHandshakeClient(t, answered(t, WithWindowClock(clocktest.Held()))...)
 	conn := client.Connection()
 	before := conn.Stats().Reconnects
 	old := client.WindowUntil(nil).(*window)
@@ -266,7 +267,7 @@ func TestAWindowPinnedBeforeTheClientHearsOfAReconnectKeepsIt(t *testing.T) {
 func TestAWindowDoesNotTakeAHeldWriteForALostConnection(t *testing.T) {
 	// Not parallel: its negative control reads nats.go's status within 100 ms of the wall clock on
 	// every send, which parallel load pushed past (#5217).
-	client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()))
+	client, hold := heldHandshakeClient(t, answered(t, WithWindowClock(clocktest.Held()))...)
 	w := client.WindowUntil(nil).(*window)
 	if err := firstSend(t, w, "control: the window's first send to pin the connection before the held write"); err != nil {
 		t.Fatalf("control: the window's first send could not pin the connection: %v", err)

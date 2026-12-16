@@ -43,8 +43,9 @@ func TestADeniedBucketLookupIsNotSentAgain(t *testing.T) {
 	conn, js := relayedJetStream(t, relay, fake, WithEnvironment(testnats.SeedOnly(seed)))
 
 	relay.Arm(0)
+	ctx := testwait.Context(t)
 	opened := runCall(func() (KeyValue, error) {
-		return EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+		return EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
 	})
 	_, err := opened.await(t, "the start whose lookup the grant refuses to end on the refusal: no wait of its lookup ends within the row")
 
@@ -87,11 +88,12 @@ func TestARaiseTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 	const bucket = "envoy_denied_raise"
 	stream := "KV_" + bucket
 	conn, js := grantedClient(t, clocktest.New(time.Now()), accountInfoSubject(), openSubject(bucket), createSubject(bucket))
-	if _, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage}); err != nil {
+	ctx := testwait.Context(t)
+	if _, err := EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage}); err != nil {
 		t.Fatalf("create the one-copy bucket: %v", err)
 	}
 	raised := runCall(func() (KeyValue, error) {
-		return EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage, Replicas: 3})
+		return EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage, Replicas: 3})
 	})
 	_, err := raised.await(t, "the raise the grant refuses to end on the refusal: no wait of it ends within the row")
 	if !errors.Is(err, ErrPublishDenied) {
@@ -111,8 +113,9 @@ func TestACreateTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_denied_create"
 	conn, js := grantedClient(t, clocktest.New(time.Now()), accountInfoSubject(), openSubject(bucket))
+	ctx := testwait.Context(t)
 	created := runCall(func() (KeyValue, error) {
-		return EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+		return EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
 	})
 	_, err := created.await(t, "the create the grant refuses to end on the refusal: no wait of it ends within the row")
 	if !errors.Is(err, ErrPublishDenied) {
@@ -154,7 +157,7 @@ func TestAConsumerCreateAndDeleteTheGrantRefusesEndAtOnceNamingTheRefusal(t *tes
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			wait, release := fakeWait(t.Context(), fake)
+			wait, release := fakeWait(testwait.Context(t), fake)
 			defer release()
 			called := runCall(func() (struct{}, error) { return struct{}{}, row.call(wait) })
 			_, err := called.await(t, "the "+row.name+" the grant refuses to end on the refusal: its wait runs on a clock the row never moves")
@@ -237,8 +240,9 @@ func shortWaitKeyValue(t *testing.T, conn *nats.Conn, bucket string) KeyValue {
 	if err != nil {
 		t.Fatalf("open the JetStream context of the short wait: %v", err)
 	}
+	ctx := testwait.Context(t)
 	return testwait.Until(t, "the open of "+bucket+"'s handle on the short wait to be answered", func() (KeyValue, bool) {
-		kv, err := OpenKeyValue(t.Context(), conn, js, bucket)
+		kv, err := OpenKeyValue(ctx, conn, js, bucket)
 		if unanswered(err) {
 			return kv, false
 		}
@@ -276,7 +280,7 @@ func TestAKeyReadWriteAndWatchTheGrantRefusesNameTheRefusal(t *testing.T) {
 		t.Fatalf("connect the client that creates the bucket: %v", err)
 	}
 	t.Cleanup(creator.Close)
-	if _, err := EnsureKeyValue(t.Context(), creator.Conn, fakeWaitJetStreamOn(t, creator.Conn, creatorClock), config); err != nil {
+	if _, err := EnsureKeyValue(testwait.Context(t), creator.Conn, fakeWaitJetStreamOn(t, creator.Conn, creatorClock), config); err != nil {
 		t.Fatalf("create the bucket: %v", err)
 	}
 	for _, row := range []struct {
@@ -318,7 +322,7 @@ func TestAKeyReadWriteAndWatchTheGrantRefusesNameTheRefusal(t *testing.T) {
 				short := shortWaitKeyValue(t, client.Conn, bucket)
 				err = refusedInTime(t, relay, client, row.name, row.refused, func() error { return row.call(ctx, short) })
 			} else {
-				kv, openErr := EnsureKeyValue(t.Context(), client.Conn, fakeWaitJetStreamOn(t, client.Conn, fake), config)
+				kv, openErr := EnsureKeyValue(ctx, client.Conn, fakeWaitJetStreamOn(t, client.Conn, fake), config)
 				if openErr != nil {
 					t.Fatalf("open the bucket on the row's client: %v", openErr)
 				}
@@ -390,7 +394,7 @@ func TestARefusalOfASubjectAReadDoesNotSendAnswersItNothing(t *testing.T) {
 	bare := jsAPI("DIRECT.GET", stream)
 	conn, js := grantedClient(t, clocktest.New(time.Now()), accountInfoSubject(), openSubject(bucket), createSubject(bucket),
 		"$KV."+bucket+".>", bare+".>", jsAPI("STREAM.MSG.GET", stream))
-	kv, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	kv, err := EnsureKeyValue(testwait.Context(t), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
 	if err != nil {
 		t.Fatalf("create the bucket: %v", err)
 	}
@@ -429,8 +433,9 @@ func TestAStreamEnsureTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 			t.Parallel()
 			seed, public := testnats.User(t)
 			grant := testnats.StartNkeyGranted(t, public, append([]string{"_INBOX.>"}, row.allow...)...)
-			options := answered(t, WithEnvironment(testnats.SeedOnly(seed)), WithClock(clocktest.New(time.Now())))
-			started := runCall(func() (*Client, error) { return ConnectOwningStream([]string{grant.URL}, options...) })
+			started := runCall(func() (*Client, error) {
+				return ConnectOwningStream([]string{grant.URL}, answered(t, WithEnvironment(testnats.SeedOnly(seed)), WithClock(clocktest.New(time.Now())))...)
+			})
 			client, err := started.await(t, "the start whose stream ensure the grant refuses to end on the refusal: no wait of it ends within the row")
 			if err == nil {
 				client.Close()
@@ -459,7 +464,7 @@ func TestADeniedBucketOpenNamesTheRefusedSubject(t *testing.T) {
 	// A client's connection, as every caller of OpenKeyValue holds one: the refusal is read from the
 	// record of the client that owns it (clientOwning). The seed comes from a lookup of the test's
 	// own rather than the process environment, so the test runs beside the others.
-	client, err := Connect([]string{grant.URL}, WithEnvironment(testnats.SeedOnly(seed)))
+	client, err := Connect([]string{grant.URL}, answered(t, WithEnvironment(testnats.SeedOnly(seed)))...)
 	if err != nil {
 		t.Fatalf("connect the client whose connection opens the bucket: %v", err)
 	}
@@ -469,7 +474,7 @@ func TestADeniedBucketOpenNamesTheRefusedSubject(t *testing.T) {
 		t.Fatalf("open JetStream: %v", err)
 	}
 
-	_, err = OpenKeyValue(context.Background(), client.Conn, js, bucket)
+	_, err = OpenKeyValue(testwait.Context(t), client.Conn, js, bucket)
 
 	if !errors.Is(err, ErrPublishDenied) {
 		t.Fatalf("an open whose bucket lookup the server refused = %v, want ErrPublishDenied", err)
@@ -527,8 +532,9 @@ func TestARefusalOfAnotherSubjectDoesNotAnswerAnUnansweredLookup(t *testing.T) {
 	// Every send of the lookup is dropped, so the step sends until its hang guard passes: each
 	// send a read waited for up to its read limit (readAgain), sent again after it.
 	relay.Arm(1 << 30)
+	ctx := testwait.Context(t)
 	opened := runCall(func() (KeyValue, error) {
-		return EnsureKeyValue(context.Background(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+		return EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
 	})
 	_, denial := refusalOfAnotherSubject(t, relay, owner, conn, deleteSubject, opened.ended)
 	lookupsUntilTheGuard(t, fake, relay, start, opened)

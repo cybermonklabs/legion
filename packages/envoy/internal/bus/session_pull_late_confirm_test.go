@@ -97,6 +97,7 @@ func TestAReleaseAfterNatsDrainDroppedTheInboxReportsTheLostDelivery(t *testing.
 		t.Fatalf("flush the restored connection after the inbox was removed: %v", err)
 	}
 	// Production handOverCtx has no deadline until a stop.
+	// No shared wait: the row plays that hand-over's live no-deadline ctx, past Detach's own flush bound.
 	returned, err := pull.Release(context.Background())
 	t.Logf("Release after link restore: returned=%d err=%v (stored=%v)", returned, err, stored)
 	if err == nil {
