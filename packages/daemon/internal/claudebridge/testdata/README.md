@@ -31,7 +31,7 @@ The cases:
 - a provider switch (`CLAUDE_CODE_USE_BEDROCK=1`), with which no capture starts;
 - user settings, project settings, local settings, and the launch's own `--settings` file, each naming the provider's URL as `ANTHROPIC_BASE_URL` while the bridge's environment and each settings file before it in Claude Code's order name the decoy, so the capture must chain in front of the provider and the `--settings` the bridge passes must win over each of them;
 - user settings naming the provider, then user, project and local settings changed while Claude Code runs to name the decoy, turn `CLAUDE_CODE_USE_BEDROCK` on and add a header, with Sends until a request carries that header, so Claude Code has applied the change;
-- a gateway login (`enterpriseGateway` in the configuration directory's `.credentials.json`) for a stand-in gateway, stored before Claude Code starts, with which no capture starts and the model call reaches the gateway;
+- a gateway login (`enterpriseGateway` in the configuration directory's `.credentials.json`) for a stand-in gateway, stored before Claude Code starts, with which no capture starts and Claude Code turns to the gateway, asking it first for its settings;
 - the same login stored while Claude Code runs, after which no call reaches the gateway and each still goes through the capture.
 
 For each case, the test asserts:

@@ -109,9 +109,9 @@ func callSitesBar(version string, calls int) string {
 // call without it. Settings files changed while Claude Code runs, to name the decoy and turn a
 // provider switch on, send no call past the capture either, though Claude Code applies the
 // change: a request after it carries the header only the changed files name. A gateway login
-// stored before Claude Code starts sends its calls to that gateway, and no capture starts; one
-// stored while Claude Code runs sends none there, since Claude Code restores a stored login only
-// as it starts.
+// stored before Claude Code starts turns it to that gateway, and no capture starts; one stored
+// while Claude Code runs sends no call there, since Claude Code restores a stored login only as it
+// starts.
 func TestEveryModelCallOfALegionLaunchGoesThroughTheCaptureOrRecoveryStaysClosed(t *testing.T) {
 	binary := os.Getenv(coverageClaudeEnv)
 	if binary == "" {
@@ -162,8 +162,6 @@ type coverageCase struct {
 	// closed is what recovery must find in the capture's start: "" for a capture that opens it,
 	// "no capture" where none must start, or words of the bar it must read.
 	closed string
-	// inbox is whether a case where no capture starts still delivers through the bridge's inbox.
-	inbox bool
 }
 
 // coverageRequest is one request the stand-in provider received. special marks the one request
@@ -583,26 +581,28 @@ func coverageCases() []coverageCase {
 			},
 		},
 		{
-			// The shape of the login the next case stores: Claude Code started with it sends its
-			// model calls to the gateway, and the bridge starts no capture.
+			// The shape of the login the next case stores: Claude Code started with it restores it
+			// and turns to that gateway, which it first asks for its settings (the stand-in serves
+			// none Claude Code accepts, so it says it could not load them and exits), and the
+			// bridge starts no capture.
 			name: "a gateway login stored before Claude Code starts",
 			prepare: func(run *coverageRun) (args, env []string) {
 				run.startGateway()
 				run.storeGatewayLogin()
 				return nil, nil
 			},
-			inbox: true,
 			drive: func(run *coverageRun) {
-				run.deliver(run.marker)
+				turned := "Couldn't load settings from Cloud gateway " + run.gateway
 				for deadline := time.Now().Add(2 * time.Minute); ; time.Sleep(50 * time.Millisecond) {
 					run.mu.Lock()
-					gatewayed, provided, egress := len(run.gatewayed), len(run.requests), slices.Clone(run.egress)
+					gatewayed, provided := slices.Clone(run.gatewayed), len(run.requests)
 					run.mu.Unlock()
-					if gatewayed > 0 {
+					if len(gatewayed) > 0 || strings.Contains(run.log.String(), turned) {
+						run.t.Logf("the stand-in gateway received %q", gatewayed)
 						return
 					}
 					if time.Now().After(deadline) {
-						run.t.Fatalf("no request reached the stored gateway within 2 m: the provider received %d, the egress witness read %q; the bridge logged:\n%s", provided, egress, run.log)
+						run.t.Fatalf("Claude Code did not turn to the stored gateway within 2 m: the provider received %d; the bridge logged:\n%s", provided, run.log)
 					}
 				}
 			},
@@ -796,7 +796,7 @@ exec `+shellprefix.Literal(binary)+` "$@"
 			t.Logf("the bridge logged:\n%s", run.log)
 		}
 	})
-	if c.closed == "no capture" && !c.inbox {
+	if c.closed == "no capture" {
 		return run
 	}
 	run.waitFor("Claude Code to start", func() bool { _, err := os.Stat(inboxFile); return err == nil })
