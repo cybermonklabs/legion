@@ -16,7 +16,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
@@ -60,18 +59,14 @@ func sortedTopics(sets ...[]string) []string {
 	return slices.Compact(slices.Sorted(slices.Values(slices.Concat(sets...))))
 }
 
-// smallPayloadConn is the connection of a bus client of the test's own (bustest.HeldClient) to a
-// NATS server of the test's own whose max payload is kvchunktest.MaxPayload
-// (kvchunktest.SmallPayloadURL), so the deadlines the bus arms for the bucket calls of a registry
-// opened on it run on that client's clock, held to the test's give-up. The client closes when the
-// test ends. It is marked as a fixture's connection so stores may create their copied buckets.
+// smallPayloadConn is kvchunktest.SmallPayloadNATS: the connection of a bus client of the test's
+// own to a NATS server of the test's own whose max payload is kvchunktest.MaxPayload, so the
+// deadlines the bus arms for the bucket calls of a registry opened on it run on that client's
+// clock, held to the test's give-up. The client closes when the test ends, and the connection is
+// marked as a fixture's so stores may create their copied buckets.
 func smallPayloadConn(t *testing.T) *natsgo.Conn {
 	t.Helper()
-	conn := bustest.Fixture(bustest.HeldClient(t, kvchunktest.SmallPayloadURL(t)).Connection())
-	if got := conn.MaxPayload(); got != kvchunktest.MaxPayload {
-		t.Fatalf("the server's max payload is %d bytes, want %d", got, kvchunktest.MaxPayload)
-	}
-	return conn
+	return kvchunktest.SmallPayloadNATS(t)
 }
 
 // A record whose encoding is past the server's max payload is stored in chunks a manifest under the
