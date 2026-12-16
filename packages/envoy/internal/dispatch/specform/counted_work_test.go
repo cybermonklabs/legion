@@ -109,8 +109,6 @@ func countedBinary(t *testing.T) countedBuild {
 	return withInventory(t, countedBuild{binary: binary, packages: packages})
 }
 
-// withInventory is counted with the packages its binary's run of no test names, failing t on one of
-// those the binary does not count.
 func withInventory(t *testing.T, counted countedBuild) countedBuild {
 	t.Helper()
 	inventory, err := countedtest.Inventory(counted.binary, t.TempDir())

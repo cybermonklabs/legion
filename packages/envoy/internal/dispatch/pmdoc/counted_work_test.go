@@ -283,8 +283,6 @@ func buildCounted(t *testing.T) error {
 	return setCounted(t, binary, modules)
 }
 
-// setCounted keeps binary, the packages it counts (modules) and those its profiles name, which its
-// run of no test names, refusing one of those the binary does not count.
 func setCounted(t *testing.T, binary string, modules map[string]string) error {
 	t.Helper()
 	inventory, err := countedtest.Inventory(binary, t.TempDir())
