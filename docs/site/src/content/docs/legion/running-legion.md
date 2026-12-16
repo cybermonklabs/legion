@@ -317,13 +317,21 @@ its GraphQL counter (`graphql_used`, `graphql_limit`, `graphql_reset`), and the 
 on each counter since its reset, by the code path that made them (`core_own`, `graphql_own`:
 `pull_request_reads`, `merge_state_reads`, `outbox`, `review_body`, `review_permission`,
 `default_branch`, `role_file`, `watched_run`, `boot_links` (the boot's read of the pull requests
-the running issues link), `handoff_pull_request`, `review_assign`,
+the running issues link), `launch` (a launch's spec and its credentials, a reviewer's base read
+among them), `project_visibility` (a repository's visibility read), `attestation` (a completion's
+read of its inputs' ancestry), `repository_refresh` (the refresher's jobs), `intake_prepare` (an
+intake fact's preparation, which reads the repository Dispatch resolves its issue to), `app_logins` and
+`app_key_proof` (the boot's two reads under each App's own credential), `credential_refresh` (the
+runtime's refresh of the pods' and panes' credentials), `handoff_pull_request`, `review_assign`,
 `token_identity`, `leak_check`, `rate_reading`, and
-`other` for every other call). An App on `token_command` is not read (below), so `token_identity`,
-the kind of the checks a released token is held to, shows on no line today. The first call of
-each code path that counts under `other` also logs one `github_call_untagged` line at WARN,
-naming the request's method and path, the installation and the code that made the call, so the
-path can be given a kind of its own.
+`other` for a call no code path names, which none makes). An App on `token_command` is not read
+(below), so `token_identity`, the kind of the checks a released token is held to, shows on no line
+today. A read inside a code path that names a narrower kind keeps it: a launch's role file read
+counts as `role_file`. Only the calls made with an installation's token reach `core_own` and
+`graphql_own`; the calls under an App's own credential count in the GitHub call series alone. The
+first call of each code path that still counts under `other` logs one `github_call_untagged` line
+at WARN, naming the request's method and path, the installation and the code that made the call,
+so the path can be given a kind of its own.
 
 The used count is the largest observed in the established window, not necessarily the latest
 answer. An answer with used zero is idle: it starts no window and moves none. A live window

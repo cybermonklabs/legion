@@ -487,6 +487,7 @@ go_test(
         "//packages/daemon/internal/wakepace",
         "//packages/daemon/internal/workflow",
         "//packages/envoy/dispatchbody",
+        "//packages/envoy/githubrate",
         "//packages/envoy/steprecord",
         "//packages/envoy/testcheckout",
         "@com_github_jackc_pgx_v5//:pgx",

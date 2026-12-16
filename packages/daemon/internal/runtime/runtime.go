@@ -302,6 +302,12 @@ var ErrResumeDirectoryUnknown = errors.New("the pod cannot show that its Oh My P
 // cannot be made, keeps that pod.
 const BreakingDrift = "[breaks the pod] "
 
+// CredentialRefreshCaller is the caller kind (githubrate.WithCaller) of every GitHub call a
+// runtime's refresh of its processes' credentials makes: each tick's mints of the roles' bundles,
+// of the pods' provisioning tokens and of the repository caches' tokens. The daemon's rate reading
+// and its GitHub call series count those calls by it.
+const CredentialRefreshCaller = "credential_refresh"
+
 // Breaks is whether reason is of a drift that breaks the pod: it opens on BreakingDrift. It reads
 // a round's recorded reasons (RoundReasons): those open on the mark exactly where one of the
 // round's reasons does, and the mark inside a displayed value further on says nothing.

@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
+
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
@@ -58,6 +60,24 @@ func TestProjectVisibilityExpiresFromTheGitHubRead(t *testing.T) {
 				t.Fatalf("expired read = %q, %v, %d reads; want new private answer", got, err, reads.Load())
 			}
 		})
+	}
+}
+
+// The read of a repository's visibility mints its token and reads GitHub on a context tagged
+// project_visibility, whoever asked for it (a pod's leak check through the API, or the launch's
+// guard), so its calls count under that kind and none under other.
+func TestProjectVisibilityCountsUnderItsOwnKind(t *testing.T) {
+	t.Parallel()
+	url := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprint(w, `{"visibility":"public"}`)
+	}})
+	contexts := make(chan context.Context, 1)
+	cache := newProjectVisibility(observedVisibilityTokens{contexts: contexts}, url, time.Now)
+	if _, _, err := cache.read(context.Background(), ghrepo.MustParse("acme/widgets")); err != nil {
+		t.Fatalf("read the visibility: %v", err)
+	}
+	if kind := githubrate.CallerOf(<-contexts); kind != "project_visibility" {
+		t.Fatalf("the visibility read ran under the caller kind %q, want project_visibility", kind)
 	}
 }
 

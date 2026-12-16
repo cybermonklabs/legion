@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
+
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
@@ -256,6 +258,7 @@ func (s *startWaits) register(begin, until time.Time) (time.Time, time.Duration)
 // without the setting: an empty login is no one's (byReviewApp), so no review would ever be the
 // reviewer's own.
 func appLoginsAtBoot(ctx context.Context, apps appauth.Logins, oneAppForBothRoles bool, waits *startWaits, log *slog.Logger) (string, error) {
+	ctx = githubrate.WithCaller(ctx, callerAppLogins)
 	const call = "GitHub App logins read"
 	logins := map[appauth.AppRole]string{}
 	err := bootprobe.RunOn(ctx, waits.bounds.clock, call, waits.bounds.retry, log, appAttempt(waits, call, func(ctx context.Context) error {
@@ -306,6 +309,7 @@ func appLoginsAtBoot(ctx context.Context, apps appauth.Logins, oneAppForBothRole
 // against it (appauth.GitHubDirs), since no mint has run at boot to say which of those owners a
 // bundle leaves out. Nothing of the boot mints a token for an owner.
 func proveAppKeys(ctx context.Context, apps appauth.OwnerInstallations, installed *appauth.Installed, waits *startWaits, log *slog.Logger) error {
+	ctx = githubrate.WithCaller(ctx, callerAppKeyProof)
 	const call = "GitHub App key proof"
 	owners := make(map[appauth.AppRole][]string, len(appauth.Roles))
 	err := bootprobe.RunOn(ctx, waits.bounds.clock, call, waits.bounds.retry, log, appAttempt(waits, call, func(ctx context.Context) error {

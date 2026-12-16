@@ -27,8 +27,11 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
+	"github.com/sjawhar/envoy/githubrate"
+
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -900,6 +903,7 @@ func (r *Runtime) storedCaches() []*unstructured.Unstructured {
 // within the kubelet's sync period. A write that fails is logged with the Sandbox's name and tried
 // at the next tick.
 func (r *Runtime) refreshCacheTokens(ctx context.Context) {
+	ctx = githubrate.WithCaller(ctx, runtime.CredentialRefreshCaller)
 	for _, u := range r.storedCaches() {
 		repo, err := cacheRepository(u.GetAnnotations())
 		if err != nil {
