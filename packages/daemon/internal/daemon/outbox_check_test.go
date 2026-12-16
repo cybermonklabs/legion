@@ -1266,8 +1266,8 @@ func TestTheBootFactCarriesTheBootAlone(t *testing.T) {
 
 // lookRetirement is the rig of a `retire_look` row: checkRoot's lingering root, its production
 // check worked by the tester (openCheck at look 1, open, holding checkLookID), and the outbox over
-// a supervisor whose look and phase fences are the daemon's own (workflowRuntime), as daemon.go
-// wires them. The tester's claim is made by each row in the state it needs.
+// a supervisor whose look and phase fences are the daemon's own (workflowRuntime), as
+// daemon_supervision.go wires them. The tester's claim is made by each row in the state it needs.
 type lookRetirement struct {
 	t       *testing.T
 	ctx     context.Context

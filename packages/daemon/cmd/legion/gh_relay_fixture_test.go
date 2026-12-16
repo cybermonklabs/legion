@@ -546,11 +546,12 @@ func ghRelayFixtureTransport(socket, proxyAddress, roots string) (*http.Transpor
 
 // The curl stand-in still makes real HTTP to the capture proxy. It reads the actual Bearer
 // header on stdin, as CurlGet supplies it. The script fixes proxy and roots independently of
-// the environment CurlGet filters; no shell token or network curl is involved.
+// the environment CurlGet filters; no shell token or network curl is involved. It names
+// copyGORACE itself, since that filtered environment holds none.
 func ghRelayCurlProgram(t *testing.T, proxy *captureProxy) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "curl")
-	script := "#!/bin/sh\nexec " + shellWord(legionCopy(t)) + " --test-gh-relay-curl " + shellWord(proxy.url) + " " + shellWord(proxy.caFile) + " \"$@\"\n"
+	script := "#!/bin/sh\nGORACE=" + shellWord(copyGORACE) + " exec " + shellWord(legionCopy(t)) + " --test-gh-relay-curl " + shellWord(proxy.url) + " " + shellWord(proxy.caFile) + " \"$@\"\n"
 	if err := execfile.Write(path, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
