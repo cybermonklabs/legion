@@ -4,8 +4,9 @@ import type { Y } from "@legion/proof-editor/sync-wire";
 
 import * as ports from "../harness-ports";
 import type { DispatchProcess } from "../harness-processes";
-import type { DocWire } from "../witness/doc-wire";
-import { recheckEachProcess } from "../witness/run";
+import type { DocWire, WireClose } from "../witness/doc-wire";
+import type { RoomProbe } from "../witness/room-probe";
+import { recheckEachProcess, settle } from "../witness/settle";
 import type { StoredState } from "../witness/shadow";
 import * as shadow from "../witness/shadow";
 import * as surfaces from "../witness/surfaces";
@@ -177,6 +178,99 @@ test("a revoked writer's replacement admission must finish before the recheck se
   await rechecked;
   expect(finished).toBe(true);
 });
+
+/** A writer's wire on connection `writer#1`, admitted writable, that has sent no frame; `extra`
+ *  replaces any of its logs. */
+function quietWire(extra: Partial<Pick<DocWire, "closes" | "navigations">> = {}): DocWire {
+  return {
+    admissions: [{ connection: "writer#1", scope: "read-write" }],
+    closes: [],
+    current: () => "writer#1",
+    frames: [],
+    navigations: [],
+    ...extra,
+  } as unknown as DocWire;
+}
+
+// Each read of the store moves the rig's clock 500 ms, so a settle with nothing moving and no
+// change ends on its third read: the fingerprint repeats on the second, and 1,500 ms of quiet have
+// passed by the third. Each of the settle's terms below must hold it past that.
+test("a writer's close after the settle's start holds it a whole quiet window past the close", async () => {
+  const row = rig({});
+  const close = { at: Date.now() + 1_000, by: "page", code: 1000, connection: "writer#1" };
+  const wire = quietWire({ closes: [{ ...close, page: "A", unsent: 0 } as WireClose] });
+  row.driving.pages.set("A", { wire } as surfaces.DocumentPage);
+  await settle(row.driving, "the row", Date.now());
+  expect(row.reads()).toBeGreaterThanOrEqual(5);
+});
+
+test("a writer's navigation after the settle's start holds it a whole quiet window past it", async () => {
+  const row = rig({});
+  const navigation = { at: Date.now() + 1_000, by: "page", url: "http://dispatch/WIT-1" };
+  const wire = quietWire({ navigations: [navigation] as unknown as DocWire["navigations"] });
+  row.driving.pages.set("A", { wire } as surfaces.DocumentPage);
+  await settle(row.driving, "the row", Date.now());
+  expect(row.reads()).toBeGreaterThanOrEqual(5);
+});
+
+test("a room observer's close after the settle's start holds it a whole quiet window past it", async () => {
+  const row = rig({});
+  const probe = {
+    closes: [{ at: Date.now() + 1_000 }],
+    frames: [],
+    state: () => new Uint8Array(),
+  } as unknown as RoomProbe;
+  row.driving.probes.set("a", probe);
+  await settle(row.driving, "the row", Date.now());
+  expect(row.reads()).toBeGreaterThanOrEqual(5);
+});
+
+test("a writer's admission that changes between reads keeps the settle from ending", async () => {
+  const row = rig({});
+  row.driving.pages.set("A", { wire: quietWire() } as surfaces.DocumentPage);
+  let reads = 0;
+  // The first four reads each find another admission; from the fifth on it holds.
+  const admission = spyOn(surfaces, "admissionOf").mockImplementation(() => {
+    reads++;
+    return { connection: reads <= 4 ? `writer#${reads}` : "writer#5", synced: true };
+  });
+  restores.push(() => admission.mockRestore());
+  await settle(row.driving, "the row", Date.now());
+  expect(row.reads()).toBeGreaterThanOrEqual(6);
+});
+
+// Which closes of a writer's connection from before the hooks make the re-check's settle wait for
+// the replacement connection's answer (`endedByRecheck`): the server's 4412 (the row above), its
+// 1006 and its end with no code, where the page missed the close frame; never the page's own close,
+// whatever its code.
+for (const [what, close, waits] of [
+  ["the server's 1006", { by: "server", code: 1006 }, 1],
+  ["the server's end with no code", { by: "server" }, 1],
+  ["the page's own close with 4412", { by: "page", code: 4412 }, 0],
+] as const) {
+  test(`${what} makes the re-check's settle wait for ${waits} replacement`, async () => {
+    const row = rig({ a: 0 });
+    const wire = quietWire();
+    row.driving.pages.set("A", { wire } as surfaces.DocumentPage);
+    const hook = spyOn(surfaces, "recheckSchemaAdmission").mockImplementation(async () => {
+      wire.closes.push({ at: Date.now(), connection: "writer#1", page: "A", unsent: 0, ...close });
+      return 0;
+    });
+    let waited = 0;
+    const admitted = spyOn(surfaces, "awaitAdmission").mockImplementation(async () => {
+      waited++;
+      if (waits === 0) throw new Error(`a replacement was awaited after ${what}`);
+      return { connection: "writer#2", scope: "read-write", synced: true };
+    });
+    restores.push(
+      () => hook.mockRestore(),
+      () => admitted.mockRestore()
+    );
+    await recheckEachProcess(row.driving);
+    expect(waited).toBeGreaterThanOrEqual(waits);
+    if (waits === 0) expect(waited).toBe(0);
+  });
+}
 
 test("the real hook client falls back only on 404/405 and refuses failed or malformed answers", async () => {
   let status = 200;
