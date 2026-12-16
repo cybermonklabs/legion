@@ -315,9 +315,10 @@ concluded is no such fact: no webhook carries it, and the daemon reads it only w
 the read. Once the start's reads end, it logs one `boot_read_summary` line with the open pull
 requests it read (`read`), those whose read failed or that a rate limit left unread (`failed`),
 those of `read` whose record owed the start a read (`owed`), and those it recovered a fact of
-(`recovered`). A read that finds a fact and then fails to apply it counts in `failed` alone, and
-logs none of its facts. So a stretch of starts shows that the start read recovers nothing only
-where both `recovered` and `failed` stay 0.
+(`recovered`). A read that finds a merge or a close and then fails to apply it counts in `failed`
+alone, and logs none of its facts; a failed apply of a head it follows, of the mergeability or of
+a review is logged as a warning, and the read's facts are still logged. So a stretch of starts
+shows that the start read recovers nothing only where both `recovered` and `failed` stay 0.
 
 The daemon also logs a rate reading: one `github_rate_reading` line for each installation GitHub
 lists for each App the daemon holds a key for (`GET /app/installations`), whichever owners the
