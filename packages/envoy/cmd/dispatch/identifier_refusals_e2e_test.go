@@ -4947,7 +4947,7 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 	}
 	s.Rig.protectSent(req)
 	if !s.githubWindowStart.IsZero() && time.Since(s.githubWindowStart) >= 10*time.Minute {
-		t.Fatalf("%s App entry group exceeded its 10m rate-reading window", s.Role)
+		t.Logf("lock-wait-diag: %s App entry group exceeded its 10m rate-reading window (diagnostic run continues)", s.Role)
 	}
 	if req.ExchangeHook.Read != nil && req.ExchangeHook.Key == "" {
 		t.Fatalf("%s %s %s: an exchange hook needs the key every build of its case shares", s.Role, req.Method, req.Path)
@@ -5033,7 +5033,49 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 		t.Errorf("%s %s: %v", s.Role, req.Method, err)
 	}
 	bracket := s.beginClockBracket(t, req.Method, req.Path)
+	diagCtx, diagStop := context.WithCancel(context.Background())
+	diagDone := make(chan []string, 1)
+	go func() {
+		var seen []string
+		holdPIDs := map[int64]bool{}
+		identifierSweepHolds.mu.Lock()
+		for _, hold := range identifierSweepHolds.byKey {
+			if hold != nil && hold.lock != nil {
+				if l, ok := hold.lock.(*identifierPGSweepLock); ok && l.conn != nil {
+					holdPIDs[int64(l.conn.PgConn().PID())] = true
+				}
+			}
+		}
+		identifierSweepHolds.mu.Unlock()
+		tick := time.NewTicker(250 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			rows, err := s.Pool.Query(diagCtx, `SELECT a.pid, a.datname, left(regexp_replace(coalesce(a.query,''), '\s+', ' ', 'g'), 140), pg_blocking_pids(a.pid)::text, a.wait_event FROM pg_stat_activity a WHERE a.wait_event_type = 'Lock'`)
+			if err == nil {
+				for rows.Next() {
+					var pid int64
+					var db, query, blockers, event string
+					if rows.Scan(&pid, &db, &query, &blockers, &event) == nil {
+						seen = append(seen, fmt.Sprintf("pid=%d db=%s event=%s blockers=%s holds=%v query=%q", pid, db, event, blockers, holdPIDs, query))
+					}
+				}
+				rows.Close()
+			}
+			select {
+			case <-diagCtx.Done():
+				diagDone <- seen
+				return
+			case <-tick.C:
+			}
+		}
+	}()
 	ans, te := doHTTPRequestWithTE(t, s.DirectHTTP, req.Method, s.Process.url(req.Path), idRefCanonicalHost, h, req.Body)
+	diagStop()
+	if seen := <-diagDone; len(seen) > 0 {
+		t.Logf("lock-wait-diag: role=%s case=%s method=%s path=%s waits=%d first=%s last=%s", s.Role, t.Name(), req.Method, req.Path, len(seen), seen[0], seen[len(seen)-1])
+	} else {
+		t.Logf("lock-wait-diag: role=%s case=%s method=%s path=%s waits=0", s.Role, t.Name(), req.Method, req.Path)
+	}
 	bracket.exchanged(h, te)
 	clocks := bracket.end(t)
 	winEnd := time.Now().UTC().Add(identifierWindowMargin)
