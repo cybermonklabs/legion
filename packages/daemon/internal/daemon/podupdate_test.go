@@ -22,7 +22,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -2459,27 +2458,22 @@ func TestPodUpdateNoticeKeepsTheReasonsWhole(t *testing.T) {
 	rig.clockAt(podUpdateBound)
 	rig.tick()
 
-	rows := rig.rows(record.OutboxKindControllerNotice)
-	if len(rows) != 1 {
+	notices := rig.notices()
+	if len(notices) != 1 {
 		// The sweep logs each step that tells nobody (the walk's readings, the replacement's last
 		// word, a refused write), and the rig's buffer is the one place that line is.
 		var calls []string
 		for _, call := range rig.rt.Calls() {
 			calls = append(calls, call.Method)
 		}
-		t.Fatalf("the controller was told %d times, want once past the round's bound\nthe runtime's calls: %s\nthe sweep's log:\n%s",
-			len(rows), strings.Join(calls, " "), rig.logs.String())
+		t.Fatalf("the architect was told %d times, want once past the round's bound\nthe runtime's calls: %s\nthe sweep's log:\n%s",
+			len(notices), strings.Join(calls, " "), rig.logs.String())
 	}
-	var payload struct {
-		Update struct {
-			Reasons json.RawMessage `json:"reasons"`
-		} `json:"update"`
+	if notices[0].Update == nil {
+		t.Fatalf("the notice %+v carries no account of the round", notices[0])
 	}
-	if err := json.Unmarshal(rows[0].Payload, &payload); err != nil {
-		t.Fatalf("decode the notice: %v", err)
-	}
-	if got, want := string(payload.Update.Reasons), strconv.Quote(recordedReasons(podUpdateTwoReasons)); got != want {
-		t.Fatalf("the notice carries reasons %s, want the one string the round records, %s", got, want)
+	if got, want := notices[0].Update.Reasons, recordedReasons(podUpdateTwoReasons); got != want {
+		t.Fatalf("the notice carries reasons %q, want the one string the round records, %q", got, want)
 	}
 }
 
