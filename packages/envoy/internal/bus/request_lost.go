@@ -92,6 +92,13 @@ type connWatch struct {
 	// watch wakes on before the watch reads the connection again (lost, bound), for the same
 	// reason. Only the one goroutine that waits on the watch reads or replaces it.
 	changed <-chan struct{}
+	// sent is conn's count of the publishes nats.go accepted (nats.Conn.Stats OutMsgs), read before
+	// the request's send when counted is true (watchedBy). It is the one fact that tells, at a loss
+	// the watch sees, a request the loss cut off from one nats.go refused: nats.go returns nothing
+	// to a request at a drop, and the refusal can reach the request's caller after the loss does
+	// (unsentAtLoss).
+	sent    uint64
+	counted bool
 }
 
 // watchConnection reads the client's connection for a request about to go out on it, and that
@@ -197,8 +204,9 @@ func (w *connWatch) lostAtEvent(done <-chan struct{}) bool {
 // waits on it to end at the loss rather than at ctx's deadline, and so does a wait that must read
 // no state of nats.go's itself (boundedBeside, the wait of BoundedOn and BoundedOnConnection),
 // since the loss is read here: at the end of the life, or at a connection event that found the
-// request lost (lostAtEvent). After each event it wakes on it takes the next channel before it
-// reads the connection, as lost does, so an event between the two is seen.
+// request lost (lostAtEvent), unless a watch that counted nats.go's accepted publishes before the
+// send finds that nothing was sent since (unsentAtLoss). After each event it wakes on it takes the
+// next channel before it reads the connection, as lost does, so an event between the two is seen.
 func (w connWatch) bound(ctx context.Context) (context.Context, context.CancelFunc) {
 	bounded, cancel := context.WithCancelCause(ctx)
 	go func() {
@@ -207,13 +215,16 @@ func (w connWatch) bound(ctx context.Context) (context.Context, context.CancelFu
 			case <-bounded.Done():
 				return
 			case <-w.life:
+				if w.unsentAtLoss() {
+					continue
+				}
 				w.client.lifeEndGateForTest()
 				cancel(ErrRequestLostWithConnection)
 				return
 			case <-w.changed:
 			}
 			w.changed = w.client.ConnectionChanged()
-			if w.lostAtEvent(bounded.Done()) {
+			if w.lostAtEvent(bounded.Done()) && !w.unsentAtLoss() {
 				w.client.lifeEndGateForTest()
 				cancel(ErrRequestLostWithConnection)
 				return
@@ -221,6 +232,42 @@ func (w connWatch) bound(ctx context.Context) (context.Context, context.CancelFu
 		}
 	}()
 	return bounded, func() { cancel(nil) }
+}
+
+// unsentAtLoss reports whether a loss the watch saw cut off nothing of its request, and then
+// follows conn's next life from now on. nats.go counts a publish only once it accepts it, and
+// refuses each one while it reconnects or once it has closed the connection (nats.go@v1.55.0
+// publish, nats.go:4738-4761, before the count at :4819). So a count that has not moved since the
+// one read before the send says the request put nothing on the connection the loss ended: nats.go
+// refused it, or will, or it goes out on the connection that comes back. Its own answer then
+// decides, and the next life carries the watch on. A count that moved can be another caller's
+// publish, which nothing nats.go reports tells from this request's, so the loss stands; so it does
+// for a watch that counted nothing, for a connection whose following has ended (closed: its last
+// life stays ended), and for a read that has not answered within ConnLockWait, which nats.go's
+// lock held through a reconnect's handshake keeps.
+func (w *connWatch) unsentAtLoss() bool {
+	if !w.counted {
+		return false
+	}
+	life := followedLife(w.conn)
+	if life == nil || !lifeCurrent(life) {
+		return false
+	}
+	stats, answered := statsWithinLockWait(w.conn)
+	if !answered || stats.OutMsgs != w.sent {
+		return false
+	}
+	w.life, w.reconnects = life, stats.Reconnects
+	return true
+}
+
+// statsWithinLockWait is conn's statistics, read within ConnLockWait (readWithin): a read that has
+// not answered by then waits for the connection lock nats.go holds through a reconnect's dial and
+// handshake, and answered is false.
+func statsWithinLockWait(conn *nats.Conn) (stats nats.Statistics, answered bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), ConnLockWait)
+	defer cancel()
+	return readWithin(ctx, conn.Stats)
 }
 
 // lifeEndGateForTest runs the client's lifeEndGate test hook, when one is set, right before a

@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A JetStream request or KV bucket call that nats.go refuses while NATS reconnects fails as
+  `bus: NATS is reconnecting` (`bus.ErrReconnecting`), as the bus says such a call does. When the
+  bus saw a drop, or a failed reconnect attempt, before the call's refusal came back, the call
+  failed instead as `bus: the request was lost with its NATS connection`, which says the request
+  may have reached the server. Such a call is now ended at a drop only when nats.go has accepted a
+  send on the connection since the call began, or when a reconnect's handshake keeps nats.go's
+  count from being read within 100 ms. When another caller's send on the same connection was
+  accepted in that time, a refused call still reads as lost, as before: nats.go reports nothing
+  that tells the two sends apart.
+time: 2026-12-16T06:01:14Z
+custom:
+  Issue: INFRA-3904

@@ -163,21 +163,23 @@ func alreadyWatched(ctx context.Context) bool {
 }
 
 // watchedRequest takes no pre-send reconnect wait: nats.go still refuses a request made while it
-// reconnects at once, and namedOn keeps that refusal ErrReconnecting. Both the watch's reads of
-// nats.go and the call run beside the wait, so a held handshake cannot hold the caller past ctx.
+// reconnects at once, and namedOn keeps that refusal ErrReconnecting. The watch's reads of nats.go
+// and the call run beside the wait, so a held handshake cannot hold the caller past ctx; the one
+// read before the send waits at most ConnLockWait (watchedBy).
 //
 // The connection's life is taken before the send, on the caller's goroutine, when something
 // already follows the connection (followedLife), which reads no state of nats.go's. The goroutine
 // beside the call that takes the rest of the watch can run only after the call has sent its
-// request and the connection has dropped. Without that life it found the drop already made, took
-// the connection for one down before the send, and left a request the drop had lost to wait out
-// its own bound. A connection nats.go is connecting when that goroutine runs is still read as one
-// that has no in-flight request to lose, so the call is waited for with no watch (in particular,
-// a bucket lookup's pre-send version check keeps its existing reconnect name), unless the life
-// taken before the send has ended by then: the drop came after it, and the call is waited for
-// beside that life alone, so its end is the loss. Otherwise the watch the goroutine takes follows
-// that life. A connection nothing follows yet is followed by the watch itself (watchConnection),
-// since following it waits for nats.go's connection lock.
+// request and the connection has dropped; without that life it would find the drop already made
+// and leave a request the drop had lost to wait out its own bound. A connection nothing follows yet
+// is followed by the watch itself (watchConnection), since following it waits for nats.go's
+// connection lock.
+//
+// The count of the publishes nats.go accepted is read before the send too. A loss the watch sees
+// ends the call only once that count has moved (connWatch.unsentAtLoss): nats.go returns nothing to
+// a request at a drop, and the drop's report can reach the watch before nats.go's refusal of the
+// call, made while it reconnects, reaches the call's caller. A count read that a reconnect's
+// handshake holds past ConnLockWait counts nothing, and any loss the watch sees then ends the call.
 func watchedRequest[T any](j namedRequests, ctx context.Context, call func() (T, error)) (T, error) {
 	if j.unwatched || alreadyWatched(ctx) || ctx.Err() != nil {
 		return call()
@@ -193,25 +195,31 @@ func watchedBy[T any](j namedRequests, ctx context.Context, owner *Client, call 
 		return call()
 	}
 	life := followedLife(j.conn)
-	value, _, err := boundedBeside(ctx, owner.log, func() connWatch {
-		if connecting(j.conn) {
-			if life == nil || lifeCurrent(life) {
-				return connWatch{}
-			}
-			return connWatch{client: owner, conn: j.conn, life: life}
-		}
-		watch, _ := watchOwnedConnection(j.conn)
-		if life != nil && watch.conn == j.conn {
-			watch.life = life
-		}
-		return watch
-	}, call)
+	before, counted := statsWithinLockWait(j.conn)
+	value, _, err := boundedBeside(ctx, owner.log, func() connWatch { return callWatch(j.conn, life, before, counted) }, call)
 	// The outer wait can reach ctx's end before the inner named request does. Keep that
 	// request's reconnect name too, without renaming a server refusal read above it.
 	if ctx.Err() != nil && err == ctx.Err() {
 		err = namedOn(ctx, j.conn, err)
 	}
 	return value, err
+}
+
+// callWatch is the watch of a call on conn, which a client owns, taken beside the call: it follows
+// life, conn's life taken before the call when something followed conn then, and before, conn's
+// statistics read before the call when counted (watchedRequest).
+func callWatch(conn *nats.Conn, life <-chan struct{}, before nats.Statistics, counted bool) connWatch {
+	watch, _ := watchOwnedConnection(conn)
+	if watch.conn != conn {
+		return connWatch{}
+	}
+	if life != nil {
+		watch.life = life
+	}
+	if counted {
+		watch.reconnects, watch.sent, watch.counted = before.Reconnects, before.OutMsgs, true
+	}
+	return watch
 }
 
 func namedCall[T any](j namedRequests, ctx context.Context, call func() (T, error)) (T, error) {
