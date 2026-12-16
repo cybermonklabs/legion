@@ -40,8 +40,8 @@ A given `--cpus` or `--mem` sets that request to its limit.
 | `web` | 3 (1) | 8Gi (7Gi) | 1Gi | 6Gi | 2400 | 7200 |
 | `browser` | 2 (1) | 6Gi (5Gi) | 3Gi | 20Gi | 3300 | 10800 |
 | `compare` | 4 (2) | 20Gi (20Gi) | 1Gi | 16Gi | 14400 | 21600 |
-| `census`, set 1 | 2 (1) | 6Gi (2Gi) | 1Gi | 4Gi | 3600 | 10800 |
-| `census`, set 2 | 2 (1) | 6Gi (1Gi) | 512Mi | 4Gi | 3600 | 10800 |
+| `census`, set 1 | 2 (1) | 6Gi (2Gi) | 1Gi | 8Gi | 3600 | 10800 |
+| `census`, set 2 | 2 (1) | 6Gi (1Gi) | 512Mi | 8Gi | 3600 | 10800 |
 | `old-new` | 3 (2) | 6Gi (3Gi) | 512Mi | 6Gi | 3600 | 10800 |
 
 The requests ask at most about twice what the whole pod used in the runs at `43330afc`, as the runner's usage line reads it from the gVisor sandbox, and each work disk about twice what its work directories held when the run ended (`/work/out` not counted but for `compare`, whose output is large); `old-new`'s come from [Old-new shards](#old-new-shards) instead:
@@ -57,6 +57,7 @@ The requests ask at most about twice what the whole pod used in the runs at `433
 Two floors of the runner hold a pod above twice its use: PostgreSQL and NATS each take 1Gi of ephemeral storage beside the work disk, in every Job; and a census Job asks 2.25 CPU, since the runner takes whole CPUs for the test container and PostgreSQL and starts PostgreSQL and NATS for every Job, though the census uses neither.
 A whole-set `compare` run peaks near 20 GiB, so with less memory its four collect processes end at the memory limit.
 The `browser` shard that holds the timing rows also checks out, installs and builds `main`'s client, so its work disk has room for a second checkout beside the measured 6.8 GiB.
+A census Job's work disk is 8Gi: its checkout takes 2.0 GiB and the runner's Go cache up to 1.5 GiB beside it, and census Jobs on a 4Gi work volume were evicted when it filled.
 
 ## How a Job runs
 
@@ -559,7 +560,7 @@ EOF
 ```
 
 It prints `OLD_NEW_SHARDS` with the set, its size, the differences and the shards' common inputs once the shards hold the set once, and then exits 0 with `OLD_NEW_SHARDS_PASS` only when no result differs; check that those inputs name the commits and the tools commit meant.
-For the control, the `OLD_NEW_SHARDS` lines must show `Enter` differences for the census sets and none for `generated`, and the check then exits 1.
+For the control, the `OLD_NEW_SHARDS` lines must show differences, `Enter` ones in each census set among them, and the check then exits 1.
 
 After the checkout's dependencies are installed, run the narrow verdict smoke in a remote runner Job:
 
@@ -578,6 +579,16 @@ python3 -B jobs/origin-smoke.py
 ```
 
 It first shows that git's own failure repeats the URL, then that `lib/job.py`'s checkout and file fetch and `launch.sh`'s tools fetch, each failing, print and keep only `owner/repo`, with the origin's host and host:port forms removed too.
+
+The writer checks' negative controls run in one Job of the runner, at the head and against a checkout of the base branch's commit, with `jobs/writer-controls.sh`.
+The runner's `--sh` runs at the head's checkout, which holds no tools, so the command carries the script's text, from the root of this checkout.
+Each `CTL-` line gives a control's exit, broken and restored, and the counts it read:
+
+```sh
+<runner> --ref <head> --cpus 3 --mem 8Gi --work-disk 10Gi --deadline 3600 \
+  --namespace <namespace> --project <project> --out <log> \
+  --sh "CTL_MAIN=<base> bash -c $(printf '%q' "$(cat jobs/writer-controls.sh)")"
+```
 
 ## Against the previous round's scripts
 
