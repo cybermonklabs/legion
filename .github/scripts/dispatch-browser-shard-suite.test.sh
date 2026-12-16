@@ -218,23 +218,47 @@ case "$MODE" in
   suite-failure | failed-growth | sampler-stubborn-failure | store-delayed-failure | store-stubborn-failure) exit 42 ;;
 esac
 STANDIN
-  # As in gh-read.test.sh, advance a stand-in clock at sleep rather than wait out a
-  # real deadline. SECONDS is a shell variable, so this sleep must run in the wrapper.
-  # Only the wrapper's clock changes; its owned processes remain real.
-  cat > "$dir/clock.sh" <<'STANDIN'
+  # The wrapper's own `wait` and `sleep`, through BASH_ENV: each bash the wrapper's pid execs reads
+  # this file, and only that pid defines the functions, which its `&` jobs inherit, so inside them
+  # `$$` is the wrapper. As the wrapper starts its readiness wait (`wait -n -p`), `wait` records the
+  # bound's pid, before a fast readiness can have the bound stopped, and marks that the wrapper
+  # waits; the builtin then waits as it would. The bound, `sleep 180` as a `&` job, ends at the
+  # test's word in preparation-timeout rather than after 180 real seconds; the wrapper's owned
+  # processes stay real. In signal-preparation a sleep of the wrapper's own shell during
+  # preparation, as a poll of the wrapper's would run, is a command substitution that closes its
+  # output at once, so bash waits for that process itself; it marks the wait once the wrapper sleeps
+  # on it (state S in /proc/PID/stat, after the comm `(bash)`) and holds it until the test has sent
+  # its signal.
+  cat > "$dir/wrapper-sleep.sh" <<'STANDIN'
 if [ -f "$CONTROL/wrapper.pid" ] && [ "$BASHPID" = "$(cat "$CONTROL/wrapper.pid")" ]; then
-  unset SECONDS
-  SECONDS=0
+  wait() {
+    if [ "$BASHPID" = "$$" ] && [ "${1-}" = -n ] && [ "${2-}" = -p ]; then
+      printf '%s\n' "$ready_bound" > "$CONTROL/bound.pid"
+      : > "$CONTROL/wrapper.waiting"
+    fi
+    builtin wait "$@"
+  }
   sleep() {
-    if [ "$MODE" = preparation-timeout ] && [ ! -f "$CONTROL/readiness.deadline" ]; then
-      if [ -f "$CONTROL/readiness.ready" ] && [ -f "$CONTROL/readiness.advance" ]; then
-        SECONDS=181
-        printf '%s\n' "$SECONDS" > "$CONTROL/readiness.clock"
-        : > "$CONTROL/readiness.deadline"
-      else
-        command sleep "$@"
+    local state=
+    if [ "$BASHPID" != "$$" ] && [ "$*" = 180 ]; then
+      if [ "$MODE" = preparation-timeout ]; then
+        until [ -f "$CONTROL/readiness.advance" ]; do command sleep 0.05; done
+        printf '%s\n' "$*" > "$CONTROL/readiness.deadline"
+        exit 0
       fi
-      return
+      exec sleep "$@"
+    fi
+    if [ "$MODE" = signal-preparation ] && [ "$BASHPID" = "$$" ] &&
+      [ -f "$CONTROL/preparation.ready" ] && [ ! -f "$CONTROL/signal.sent" ]; then
+      : "$(
+        exec >&-
+        until [ "$state" = S ]; do
+          command sleep 0.01
+          read -r _ _ state _ < "/proc/$$/stat" || break
+        done
+        : > "$CONTROL/wrapper.waiting"
+        until [ -f "$CONTROL/signal.sent" ]; do command sleep 0.01; done
+      )"
     fi
     command sleep "$@"
   }
@@ -249,11 +273,8 @@ STANDIN
 
 start_suite() {
   local dir=$1 mode=$2 lane=$3
-  local legacy_env=() clock_env=()
+  local legacy_env=()
   [ "$lane" != full ] || legacy_env=(DISPATCH_E2E_LEGACY_WEB_DIST="$dir/legacy")
-  case "$mode" in
-    preparation-timeout) clock_env=(BASH_ENV="$dir/clock.sh") ;;
-  esac
   # Per-run identity comes from the reader, not Bazel's environment or the tool wrapper.
   (
     cd "$dir/repo/packages/dispatch"
@@ -267,7 +288,7 @@ start_suite() {
       LEGION_WRAPPED_TEST="${4:-_main/bazel/sh/checkout.sh}" DISPATCH_E2E_PG_CONNECTIONS=100 \
       REAL_TIMEOUT="$real_timeout" REAL_SETSID="$real_setsid" \
       RUNNER_TEMP="$dir/temp" GITHUB_WORKSPACE="$dir/repo" TEST_UNDECLARED_OUTPUTS_DIR="$dir/outputs" \
-      "${legacy_env[@]}" "${clock_env[@]}" "$real_timeout" --kill-after=5s 50s \
+      BASH_ENV="$dir/wrapper-sleep.sh" "${legacy_env[@]}" "$real_timeout" --kill-after=5s 50s \
       bash -c 'echo "$$" > "$CONTROL/wrapper.pid"; exec bash "$TEST_SRCDIR/_main/bazel/tools/with-tools.sh" --in packages/dispatch -- ../../.github/scripts/dispatch-browser-run-identity.sh ../../.github/scripts/dispatch-browser-shard-suite.sh 1 "$LANE" 6'
   ) > "$dir/log" 2>&1 &
   wrapper=$!
@@ -312,6 +333,7 @@ for lane in full pull-request; do
     "$(is "$(cat "$dir/control/browser.identity")" "run-$lane|2|shard|GitHub Actions 7|sha-$lane|unset")"
   check 'stops its store' "$(stopped "$dir/control/store.pid")"
   check 'stops its sampler' "$(stopped "$dir/control/sampler.pid")"
+  check 'stops its readiness bound' "$(stopped "$dir/control/bound.pid")"
   check 'stops its sampler before its report reads the samples' "$(is "$(cat "$dir/control/report.sampler")" stopped)"
   check 'keeps the store log' "$([ -s "$dir/outputs/dispatch-e2e-record/weed.log" ] && echo true || echo false)"
   read -r store_pid store_start < "$dir/outputs/dispatch-e2e-record/weed.pid"
@@ -361,6 +383,7 @@ for mode in suite-failure growth failed-growth prepare-failure readiness-failure
     "$(is "$(cat "$dir/control/browser.identity")" 'unset|unset|unset|unset|unset|unset')"
   check 'stops its owned store' "$(stopped "$dir/control/store.pid")"
   check 'stops its sampler' "$(stopped "$dir/control/sampler.pid")"
+  check 'stops its readiness bound' "$(stopped "$dir/control/bound.pid")"
   check 'keeps the diagnostic log after failure' "$([ -s "$dir/outputs/dispatch-e2e-record/weed.log" ] && echo true || echo false)"
   case "$mode" in
     growth | failed-growth)
@@ -391,7 +414,7 @@ check 'the nested timeout leads its own process group' \
   "$(is "$(proc_group "$(cat "$dir/control/nested.pid")")" "$(cat "$dir/control/nested.pid")")"
 : > "$dir/control/readiness.advance"
 finish_suite "$dir"
-check 'advances the wrapper clock past 180 s' "$(is "$(cat "$dir/control/readiness.clock")" 181)"
+check 'ends readiness at its own 180 s bound' "$(is "$(cat "$dir/control/readiness.deadline")" 180)"
 check 'returns the readiness deadline status without the watchdog' "$(is "$status" 124)"
 check 'names the readiness deadline' "$(contains "$out" '124 is the 180 s bound')"
 check 'stops in-flight preparation at the deadline' "$(stopped "$dir/control/preparation.pid")"
@@ -411,13 +434,19 @@ for phase in browser preparation; do
     await_file "$dir/control/$phase.ready"
     if [ "$phase" = preparation ]; then
       check 'recognizes in-flight preparation as running' "$(is "$(stopped "$dir/control/preparation.pid")" false)"
+      # The signal lands while the wrapper waits for readiness: it has entered `wait -n -p`, or a
+      # sleep of its own shell holds it waiting for a process (wrapper-sleep.sh), where bash 5.2
+      # drops a SIGINT sent to the shell alone.
+      await_file "$dir/control/wrapper.waiting"
     fi
     kill -"$signal" "$(cat "$dir/control/wrapper.pid")"
+    : > "$dir/control/signal.sent"
     finish_suite "$dir"
     case "$signal" in TERM) expected=143 ;; HUP) expected=129 ;; INT) expected=130 ;; esac
     check 'keeps the signal status' "$(is "$status" "$expected")"
     check 'stops its store' "$(stopped "$dir/control/store.pid")"
     check 'stops its sampler' "$(stopped "$dir/control/sampler.pid")"
+    check 'stops its readiness bound' "$(stopped "$dir/control/bound.pid")"
     if [ "$phase" = browser ]; then
       check 'stops the browser descendant' "$(stopped "$dir/control/browser-child.pid")"
       check 'allows graceful browser teardown' "$(contains "$out" browser-interrupted)"
@@ -428,6 +457,40 @@ for phase in browser preparation; do
     check 'keeps signal diagnostics in test outputs' "$([ -s "$dir/outputs/dispatch-e2e-record/weed.log" ] && echo true || echo false)"
   done
 done
+
+echo 'case: TERM to the target, its readiness bound and its store at once stops it, keeping diagnostics'
+dir=$(fixture preparation-group-TERM)
+start_suite "$dir" signal-preparation full
+await_file "$dir/control/preparation.ready"
+await_file "$dir/control/wrapper.waiting"
+# As a TERM to the wrapper's process group would, the bound and the store end as the wrapper's wait
+# is cut short. The group itself is not signalled: the outer watchdog leads it, and a TERM to the
+# watchdog arms its kill 5 s on.
+kill -TERM "$(cat "$dir/control/wrapper.pid")" "$(cat "$dir/control/bound.pid")" "$(cat "$dir/control/store.pid")"
+: > "$dir/control/signal.sent"
+finish_suite "$dir"
+check 'keeps the signal status without the watchdog' "$(is "$status" 143)"
+check 'stops in-flight preparation' "$(stopped "$dir/control/preparation.pid")"
+check 'stops the nested timeout descendant' "$(stopped "$dir/control/nested.pid")"
+check 'stops its sampler' "$(stopped "$dir/control/sampler.pid")"
+check 'keeps signal diagnostics in test outputs' "$([ -s "$dir/outputs/dispatch-e2e-record/weed.log" ] && echo true || echo false)"
+
+echo 'case: the cleanup signals and reaps only a child of the shell that runs it'
+dir=$(fixture end-child)
+# end_child, as the script defines it, against a process this shell did not start (its parent left)
+# and against a child of its own: a pid bash lost or the kernel gave to another is the first kind.
+bash -c '
+  eval "$(sed -n "/^end_child() {/,/^}/p" "$1/repo/.github/scripts/dispatch-browser-shard-suite.sh")"
+  (sleep 300 & echo "$!" > "$1/control/stranger.pid")
+  sleep 300 & echo "$!" > "$1/control/child.pid"
+  end_child TERM "$(cat "$1/control/stranger.pid")"; echo "stranger: $?"
+  end_child TERM "$(cat "$1/control/child.pid")"; echo "child: $?"
+' _ "$dir" > "$dir/log" 2>&1
+out=$(cat "$dir/log")
+check 'leaves running a process it did not start' "$(is "$(stopped "$dir/control/stranger.pid")" false)"
+check 'returns at once for it' "$(contains "$out" '^stranger: 0$')"
+check 'stops its own child' "$(stopped "$dir/control/child.pid")"
+check 'and reaps it, returning its status' "$(contains "$out" '^child: 143$')"
 
 # These stand-ins stop before the browser, readiness or sampler establishes its session.
 # The outer watchdog makes a missed direct child finite.
@@ -446,6 +509,7 @@ for phase in browser preparation sampler; do
   check 'keeps the signal status without the watchdog' "$(is "$status" 143)"
   check 'stops the pre-group direct child' "$(stopped "$dir/control/launch.pid")"
   check 'stops its owned store' "$(stopped "$dir/control/store.pid")"
+  check 'stops its readiness bound' "$(stopped "$dir/control/bound.pid")"
   if [ "$phase" != sampler ]; then
     check 'stops its sampler' "$(stopped "$dir/control/sampler.pid")"
   else

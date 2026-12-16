@@ -33,6 +33,11 @@
 # CI runs it in dispatch-browser.yaml's shard job, at the step "Browser-test dispatch dashboard
 # (shard ${{ matrix.shard }} of ${{ strategy.job-total }})".
 set -euo pipefail
+# The readiness wait below is bash 5.1's `wait -n -p`: refuse an older bash before anything starts.
+if ((BASH_VERSINFO[0] < 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] < 1))); then
+  echo "::error::dispatch-browser-shard-suite.sh needs bash 5.1 or later (wait -n -p), not $BASH_VERSION"
+  exit 1
+fi
 
 usage() {
   echo "::error::dispatch-browser-shard-suite.sh takes this leg's shard number, the run's" \
@@ -81,8 +86,29 @@ source "$GITHUB_WORKSPACE/scripts/e2e/lib/process-tree.sh"
 sampler=
 store=
 readiness=
+ready_bound=
 browser=
 reporter=
+
+# end_child SIGNAL PID signals PID, a child of this shell, and waits for it, only while the kernel
+# still names this shell its parent, as it does a child that has exited and is not yet reaped.
+# bash 5.2 can lose the exit of a child that ends as a trapped signal interrupts `wait`: waitchld
+# (jobs.c) reaps it, then leaves at CHECK_WAIT_INTR before it records the status, and bash holds
+# the child running from then on. A bare `wait` on it waits until every other child of this shell
+# has ended, and its pid can be another process's by then (packages/envoy/scripts/dev-stack.sh's
+# running_child says where that was seen). A signal to this wrapper's process group ends such a
+# child as it interrupts the wrapper's wait: the readiness bound, the store and the reporter are in
+# that group. The parent is read from /proc/PID/stat in this shell, past the last `) ` since a
+# process names itself, and not through a command substitution, which bash would wait for.
+end_child() {
+  local stat=
+  local parent=
+  { IFS= read -r -d '' stat <"/proc/$2/stat"; } 2>/dev/null || :
+  read -r _ parent _ <<<"${stat##*) }"
+  [ "$parent" = "$$" ] || return 0
+  kill -"$1" "$2" 2>/dev/null
+  wait "$2" 2>/dev/null
+}
 
 # A signal can arrive before setsid creates the owned group. In that case signal its
 # direct child, too, and track both identities until the grace period ends before reaping.
@@ -96,8 +122,7 @@ stop_owned_group() {
     echo "::warning::the target's $label did not stop within $grace s; killing its owned processes"
   fi
   kill -KILL -- "-$pid" 2>/dev/null || true
-  kill -KILL "$pid" 2>/dev/null || true
-  wait "$pid" 2>/dev/null || true
+  end_child KILL "$pid" || true
 }
 
 # Bun and Playwright must receive INT rather than inherit the ignore of a shell's & job.
@@ -119,13 +144,11 @@ finish() {
     # one-collection.sh's nested timeouts lead groups of their own. Freeze the direct
     # child before walking its children, so those groups cannot escape by reparenting.
     stop_tree "$readiness" || cleanup_status=$?
-    wait "$readiness" 2>/dev/null
+    end_child KILL "$readiness"
   fi
+  [ -z "$ready_bound" ] || end_child TERM "$ready_bound"
   stop_browser
-  if [ -n "$reporter" ]; then
-    kill "$reporter" 2>/dev/null
-    wait "$reporter" 2>/dev/null
-  fi
+  [ -z "$reporter" ] || end_child TERM "$reporter"
   if [ -n "$sampler" ]; then
     stop_owned_group "$sampler" TERM 5 sampler
   fi
@@ -148,8 +171,7 @@ finish() {
     # the volume server that carries no request (httpdown's StopTimeout; the connection's idle
     # deadline), and the store's own filer and S3 gateway leave such connections. The weed.log
     # line "graceful stop cluster http server" is where such a stop waits.
-    kill -KILL "$store" 2>/dev/null
-    wait "$store" 2>/dev/null
+    end_child KILL "$store"
   fi
   "$scripts/dispatch-browser-shard-record.sh" || cleanup_status=$?
   if [ -f "$RUNNER_TEMP/playwright-log.txt" ]; then
@@ -266,18 +288,40 @@ mv -f "$RUNNER_TEMP/weed.pid.tmp" "$RUNNER_TEMP/weed.pid"
 ready_status=0
 # Readiness runs in a session of its own: stopping its tree at the deadline freezes and kills
 # only that session's processes, never a member of this wrapper's own process group.
-(cd "$GITHUB_WORKSPACE" && exec setsid "$scripts/dispatch-browser-wait-for-store.sh" "$store") &
-readiness=$!
-ready_deadline=$((SECONDS + 180))
-while [ -n "$(proc_start "$readiness")" ] && [ "$SECONDS" -lt "$ready_deadline" ]; do sleep 0.1; done
-if [ -n "$(proc_start "$readiness")" ]; then
+#
+# Readiness or a 180 s bound process, whichever ends first, in `wait -n -p`: a trapped signal, or
+# a trap pending when it starts, ends that wait at once (wait.def). The `$(proc_start …)` and
+# `sleep 0.1` poll that stood here made bash wait for its own commands, and bash 5.2 holds a SIGINT
+# that reaches the shell alone during a command, to act on once the command ends. It drops one
+# that arrives while it waits for a command substitution's process whose output has closed, since
+# it keeps no job for one, or after it has recorded the command's end (jobs.c: wait_sigint_handler,
+# waitchld); the target then waited for readiness until a watchdog ended it. A trap run while bash
+# parsed the substitution's text again, as it does at each expansion, could also fail to parse
+# (eval.c's parse_command runs pending traps) and end the target with 2.
+#
+# The launch and the wait are one compound command, which bash reads whole before it runs any of
+# it: as it reads each next line of a script it forgets a background job that a signal has ended
+# (jobs.c, notify_of_job_status), and `wait -n` would then wait for the bound alone.
+{
+  (cd "$GITHUB_WORKSPACE" && exec setsid "$scripts/dispatch-browser-wait-for-store.sh" "$store") &
+  readiness=$!
+  sleep 180 &
+  ready_bound=$!
+  wait -n -p ready_ended "$readiness" "$ready_bound" || ready_status=$?
+}
+# `wait -p` unsets ready_ended first and sets it only for a child that ended (wait.def); after a
+# signal it stays unset, and finish stops readiness.
+if [ "${ready_ended-}" = "$ready_bound" ]; then
   ready_status=124
   stop_tree "$readiness" || true
-  wait "$readiness" 2>/dev/null || true
-else
-  wait "$readiness" || ready_status=$?
+  end_child KILL "$readiness" || true
+  readiness=
+elif [ "${ready_ended-}" = "$readiness" ]; then
+  readiness=
 fi
-readiness=
+# A bound that ended has been reaped, so end_child leaves its pid alone; one that runs is stopped.
+end_child TERM "$ready_bound" || true
+ready_bound=
 if [ "$ready_status" -ne 0 ]; then
   echo "::error::the target's file-store readiness failed (exit $ready_status; 124 is the 180 s bound)"
   cat "$RUNNER_TEMP/weed.log"
