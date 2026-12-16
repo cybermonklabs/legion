@@ -377,9 +377,6 @@ func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if !s.readsOwningDocument(w, r, comment.ArtifactID) {
-		return
-	}
 	comment, replies, err := s.readCommentThreadAround(r.Context(), s.deps.Store.Pool, who, comment)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
